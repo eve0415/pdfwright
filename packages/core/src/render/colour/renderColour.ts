@@ -7,6 +7,7 @@ import type { IccProfile } from '../../icc/iccProfile.ts';
 import type { PdfDictionaryEntries } from '../../object/pdfDictionaryEntries.ts';
 import type { PdfDirectObject, PdfObject } from '../../object/pdfObject.ts';
 import type { DecodedStream } from '../page/paintColour.ts';
+import type { OmittedColorants } from './omittedColorants.ts';
 
 import { adapt } from '../../color/calibratedSource.ts';
 import { createColorTransform } from '../../color/createColorTransform.ts';
@@ -42,6 +43,7 @@ export interface RenderColourWarning {
    * `indexed-lookup-short`: an Indexed lookup shorter than m × (hival + 1) bytes, whose missing bytes are taken as 0.
    * `tint-transform-failed`: a tint transform that failed for a colour, which then takes the alternate space's minimum of each component.
    * `colour-space-unreadable`: a colour space that cannot be read at all, which paints nothing.
+   * `colorant-not-omitted`: a DeviceN space some of whose components the resolver's `omitColorants` names, drawn with its named components as written, since a tint of 0 for them cannot be relied on to leave them out.
    */
   readonly kind:
     | 'icc-profile-unusable'
@@ -50,7 +52,8 @@ export interface RenderColourWarning {
     | 'output-intent-unusable'
     | 'indexed-lookup-short'
     | 'tint-transform-failed'
-    | 'colour-space-unreadable';
+    | 'colour-space-unreadable'
+    | 'colorant-not-omitted';
   readonly detail: string;
   /** The `reason` of the error behind the warning, where it carries one, as an InvalidProfileError does; `color-space-bytes` for a `colour-space-unreadable` space refused because what it read or built counts more than the 16 MiB the kept spaces may count in all. */
   readonly reason?: string;
@@ -82,12 +85,13 @@ export interface ColourConverter {
 }
 
 /**
- * What a colour space paints: colours converted to sRGB; a Pattern space, whose paint the caller draws from the pattern, with the space an uncoloured tiling pattern is painted in (ISO 32000-1:2008, 8.6.6.2); `none` for a Separation space whose colorant is None, which "shall never produce any visible output" (8.6.6.4), a DeviceN space of None colorants alone (8.6.6.5) and an Indexed space on either, with its components and whether its samples are indices, as a space that paints has them; `unreadable` for a space that cannot be read, which the resolver warns of.
+ * What a colour space paints: colours converted to sRGB; a Pattern space, whose paint the caller draws from the pattern, with the space an uncoloured tiling pattern is painted in (ISO 32000-1:2008, 8.6.6.2), `omitted` where the resolver's `omitColorants` leaves that space out; `none` for a Separation space whose colorant is None, which "shall never produce any visible output" (8.6.6.4), a DeviceN space of None colorants alone (8.6.6.5) and an Indexed space on either, with its components and whether its samples are indices, as a space that paints has them; `omitted` for a space whose colorants the resolver's `omitColorants` leaves out (`OmittedColorants`), with its components and whether its samples are indices; `unreadable` for a space that cannot be read, which the resolver warns of.
  */
 export type RenderSpace =
   | ColourConverter
-  | { readonly kind: 'pattern'; readonly underlying: ColourConverter | undefined }
+  | { readonly kind: 'pattern'; readonly underlying: ColourConverter | 'omitted' | undefined }
   | { readonly kind: 'none'; readonly components: number; readonly readsIndices: boolean }
+  | { readonly kind: 'omitted'; readonly components: number; readonly readsIndices: boolean }
   | { readonly kind: 'unreadable' };
 
 // A colour space's conversion before memoising: components in their ranges to packed 8-bit sRGB.
@@ -147,6 +151,12 @@ const ALTERNATE = pdfName('Alternate').bytes;
 const WHITE_POINT = pdfName('WhitePoint').bytes;
 const GAMMA = pdfName('Gamma').bytes;
 const MATRIX = pdfName('Matrix').bytes;
+const SUBTYPE_ENTRY = pdfName('Subtype').bytes;
+const PROCESS = pdfName('Process').bytes;
+const COMPONENTS = pdfName('Components').bytes;
+const DOMAIN = pdfName('Domain').bytes;
+// ISO 32000-1:2008, 8.6.6.5, Table 72: a Process dictionary's Components name the components of its ColorSpace, which has at most four.
+const MAX_PROCESS_COMPONENTS = 4;
 
 // ISO 32000-1:2008, 8.6.5.6: the Default space of each device family.
 const DEFAULT_KEYS: Readonly<Record<DeviceFamily, Uint8Array>> = {
@@ -373,20 +383,40 @@ interface KeyFound {
   key: PdfObject | string | undefined;
 }
 
-// The spaces kept under one resources dictionary, or under none, by family name or space object; and the space objects refused, held weakly, since a refused space counts nothing, so that it holds nothing it was refused for.
+// The spaces kept under one resources dictionary, or under none, by family name or space object; the space objects refused, held weakly, since a refused space counts nothing, so that it holds nothing it was refused for; and the space objects among both that name, or have a part that names, a colorant `omitColorants` names, held weakly too.
 interface KeptSpaces {
   readonly spaces: Map<PdfObject | string, Resolved>;
   readonly refused: WeakSet<PdfObject>;
+  readonly named: WeakSet<PdfObject>;
 }
 
-const keptSpaces = (): KeptSpaces => ({ spaces: new Map(), refused: new WeakSet() });
+const keptSpaces = (): KeptSpaces => ({ spaces: new Map(), refused: new WeakSet(), named: new WeakSet() });
 const keptByMode = (): Record<ColourMode, WeakMap<PdfDictionaryEntries, KeptSpaces>> => ({ page: new WeakMap(), 'device-luminosity': new WeakMap() });
 const keptWithoutResourcesByMode = (): Record<ColourMode, KeptSpaces> => ({ page: keptSpaces(), 'device-luminosity': keptSpaces() });
+// The spaces kept under `resources` in `byResources`, added when there are none yet.
+const keptUnder = (byResources: WeakMap<PdfDictionaryEntries, KeptSpaces>, resources: PdfDictionaryEntries): KeptSpaces => {
+  let kept = byResources.get(resources);
+  if (kept === undefined) {
+    kept = keptSpaces();
+    byResources.set(resources, kept);
+  }
+  return kept;
+};
 
 const UNREADABLE: Resolved = { space: { kind: 'unreadable' }, converter: undefined, bytes: 0, profiles: [] };
+// The space `kept` holds under `key`, or unreadable for one it remembers as refused.
+const foundIn = (kept: KeptSpaces | undefined, key: PdfObject | string): Resolved | undefined =>
+  typeof key !== 'string' && kept?.refused.has(key) === true ? UNREADABLE : kept?.spaces.get(key);
 // A space that paints nothing, of `components` components, whose samples are indices into a lookup when `readsIndices`.
 const none = (components: number, readsIndices: boolean): Resolved => ({
   space: { kind: 'none', components, readsIndices },
+  converter: undefined,
+  bytes: 0,
+  profiles: [],
+});
+// A space whose colorants are left out, of `components` components, whose samples are indices into a lookup when `readsIndices`.
+const omitted = (components: number, readsIndices: boolean): Resolved => ({
+  space: { kind: 'omitted', components, readsIndices },
   converter: undefined,
   bytes: 0,
   profiles: [],
@@ -406,6 +436,9 @@ const profileBytes = (profile: IccProfile): number => PROFILE_FACTOR * retained(
 
 /** Whether building a tint transform charges the running operation for its build: `charged` one processed byte for each value of each object its function reader reads, as the content interpreter charges a tint transform built again, whether or not the document has the object parsed, before building from it; `free` nothing beyond the reading and decoding the document charges. */
 export type TintBuilds = 'charged' | 'free';
+
+/** Whether a space is resolved with the colorants the resolver's `omitColorants` names left out, `left-out`, as a paint's space is, or drawn as without that option, `drawn`, as an image's soft mask's ColorSpace is, which is not a paint, and as a paint's space is while a soft mask's group is drawn, where ISO 32000-1:2008, 11.7.3 makes no spot colorant available and substitutes the alternate colour space. */
+export type NamedColorants = 'left-out' | 'drawn';
 
 /** How the warnings a resolved space raises name it: `name` gives the words for the space, and `stream`, if given, those for the content stream whose resources it is resolved against; each is called only when a warning needs it. */
 export interface SpaceNaming {
@@ -436,14 +469,20 @@ export interface RenderColoursOptions {
   /** `honour` (the default) reads the document's output intent; `ignore` reads none, for DeviceGray, DeviceRGB and DeviceCMYK alike. */
   readonly outputIntent?: 'honour' | 'ignore';
   /** A parsed CMYK profile that converts DeviceCMYK where neither a DefaultCMYK space nor an honoured output intent applies, in place of the built-in default CMYK profile; what building its transform throws propagates from the first DeviceCMYK conversion, which renderPage never reaches, since it builds that transform when it checks its options. */
-  readonly defaultCmykProfile?: IccProfile;
+  readonly defaultCmykProfile?: IccProfile | undefined;
+  /**
+   * The colorants left out, by which a space resolved with NamedColorants `left-out` where Default spaces apply, as a paint names it, the base of an Indexed space and the underlying space of a Pattern space among them, resolves to `omitted` when `OmittedColorants.omission` leaves it out whole, from its colorant names alone, before its alternate or tint transform is read, an Indexed space on an omitted base included; the alternate of a Separation or DeviceN space is resolved with NamedColorants `drawn`, and a Default space and an ICCBased space's Alternate are never left out.
+   * A DeviceN space left out in part converts its colours with each named component's tint taken as 0, the minimum amount of that colorant (ISO 32000-1:2008, 8.6.6.5), before its tint transform, so that the transform gives the file's own colour of the other colorants; it is drawn as written instead, with one `colorant-not-omitted` warning naming the space, where its attributes dictionary is present and not a dictionary or its Subtype cannot be read, its Subtype is NChannel and its Process dictionary is present and not a dictionary, has Components that are not an array of at most 4 names, or lists a named component while its ColorSpace cannot be read or is not a CMYK space (DeviceCMYK, as a name or an array of that name alone, or an ICCBased space whose N is 4), since 8.6.6.5 gives process components of any other space in "their natural form", or where its tint transform's Domain for a named component does not contain 0, its minimum above 0 or its maximum below 0, to which the 0 would be clipped (7.10.1). Those entries are read only for a space left out in part.
+   * A space resolved with NamedColorants `drawn`, as an image's soft mask's ColorSpace is and, while `paintColorants` is `drawn`, a paint's space is, is resolved as without the option; where it, or a part of it, names a colorant the option names, it is kept apart from the spaces resolved with `left-out`, and otherwise shares them.
+   */
+  readonly omitColorants?: OmittedColorants | undefined;
 }
 
 /**
- * Resolves the colour spaces of a document's paints, as the content interpreter's paint events carry them, to conversions into 8-bit sRGB, and collects what it could not use as `warnings`.
+ * Resolves the colour spaces of a document's paints, as the content interpreter's paint events carry them, to conversions into 8-bit sRGB, and collects what it could not use as `warnings`; with the `omitColorants` option, a space whose colorants it names resolves to `omitted`, or converts with the named components at 0, unless it is resolved with NamedColorants `drawn`, as `RenderColoursOptions.omitColorants` describes.
  * Precedence (ISO 32000-1:2008, 8.6.5.6 and 14.11.5): an ICCBased, CalGray, CalRGB or Lab space converts through its own definition; DeviceCMYK through the DefaultCMYK space of the resources, else the document's output intent when its DestOutputProfile is a usable CMYK profile and the `outputIntent` option is not `ignore`, else the `defaultCmykProfile` option, else the built-in default CMYK profile (`defaultCmykProfile`); DeviceRGB through DefaultRGB, else an RGB output intent (unless ignored), else as sRGB; DeviceGray through DefaultGray, else a Gray output intent (unless ignored), else as sRGB's grey axis. That is the `page` mode; in the `device-luminosity` mode (`ColourMode`, set through `mode`) a device space no Default space replaces converts without calibration instead, and every other space as in `page`.
  * ICC conversions are relative colorimetric with black point compensation into the ICC's sRGB2014 profile. Compensation changes nothing where the source's black and sRGB's are both zero, as for the built-in profile, whose 400 % ink maps to L* 0, and for Lab.
- * The resolver keeps up to 256 resolved spaces (KEPT_SPACES), keyed by the mode, the space object or family name and the resources, the spaces of both modes counted together, whose conversions are counted as holding up to 16 MiB (KEPT_BYTES) in all, and drops them all when either bound would be passed. A space that alone counts more than KEPT_BYTES, with the profiles it names, is refused as unreadable, with a `colour-space-unreadable` warning whose reason is `color-space-bytes`, and remembered as refused, so that it is not read again while it stays kept, its object, unless it is a name, held weakly, so that the resolver keeps nothing alive for a space it counts nothing for; this holds for a space whose own object alone counts more, since a space is counted only once the key it is kept under is found. Its build stops as soon as what it has read, what its tint transform has read or what its Indexed lookup and palette would hold counts more than KEPT_BYTES, or a profile it parsed does at twice its buffer, and the innermost space being built is the one refused, so that a Default space or an ICCBased space's Alternate past the bound is ignored as one that cannot be read is, a Default space raising `default-space-unusable` beside the `colour-space-unreadable` warning; and the kept spaces are dropped as soon as they and what the space being built has counted would pass KEPT_BYTES together. A space is counted in one place, when it is kept: as what its parts name, and at least as what building it read. Its parts name each ICC profile at twice its buffer, shared by profile stream among kept spaces and counted once; each function object a tint transform builds at 3,072 bytes, 23 more for each byte of a calculator program, and each object the transform reads, the values in it counted as the content interpreter's tint transforms count them once for each function object that reads it, since each copies the arrays it names, with the decoded bytes of its streams, an unfiltered stream at its own length; the Indexed lookups, copied to the bytes their entries use, and palettes; and what its base or alternate holds, which is counted again for that space when it is kept too. What building it read is each object read, the space itself unless it is a name, counted in the same way, once for each nested part that reads it, and the decoded bytes of each stream, so that a buffer no part names is counted all the same; the output intent, which lives as long as the resolver, and the ColorSpace dictionary of the resources are not counted against a space, and the resources a space is kept under are held weakly. The resolver keeps up to 1,024 colours converted for paints, for all its spaces together, each keyed by its space and that space's own components, with keys of up to 32,768 characters in all, which no count includes. Measured on Node 26 as what the resolver alone keeps alive, with the resources it keeps spaces under held and no parsed object cached by the document, the kept spaces hold at most 1.12 × KEPT_BYTES + KEPT_SPACES × 2,960 bytes, about 18.6 MiB: 1.12 is the most heap any shape held per byte counted, DeviceN spaces whose attributes hold arrays nested 100 deep, and 2,960 bytes the most a kept space held beyond its count, among 34 FOGRA28L profiles and 221 CalRGB spaces, which held 15.8 MiB. The converted colours hold at most 563,184 bytes, measured as 1,024 colours of two components in as many spaces, with keys of 32,768 characters in all, and the warnings 1,024 × 640 bytes, about 0.63 MiB, measured with every detail at 256 characters, so one live resolver holds at most about 19.8 MiB. Besides that bound are the output intent's conversion and the device conversions, the caller's CMYK profile among them, and what the space being built holds beyond what it has counted: the stream it is decoding, of at most the document's maxDecodedBytes, before its data is counted, and the function objects of the tint transform it is building, which are counted only once the function reader has built them all. An array that several kept spaces read is counted for each of them, so such spaces may drop one another from the cache. An edit of the document's objects drops the kept spaces and the output intent read, and a conversion built for a space that is then not used, such as a Default space of another number of components, is not kept, though the space that read it counts what it read. It reads objects under the running operation, which decoding streams charges, and each evaluation of a tint transform charges the running operation what the content interpreter's tint transforms charge for it, so colours in a Separation or DeviceN space are converted inside an operation. A space resolved with TintBuilds `charged`, as an image paint resolves its image's and its soft mask's, also charges each tint transform built for it, whenever it is built, one byte for each value of each object the transform reads, so that a paint that evaluates none still pays for the build.
+ * The resolver keeps up to 256 resolved spaces (KEPT_SPACES), keyed by the mode, the space object or family name and the resources, and by NamedColorants for a space that names a colorant `omitColorants` names or has a part that does, the spaces of both modes counted together, whose conversions are counted as holding up to 16 MiB (KEPT_BYTES) in all, and drops them all when either bound would be passed. A space that alone counts more than KEPT_BYTES, with the profiles it names, is refused as unreadable, with a `colour-space-unreadable` warning whose reason is `color-space-bytes`, and remembered as refused, so that it is not read again while it stays kept, its object, unless it is a name, held weakly, so that the resolver keeps nothing alive for a space it counts nothing for; this holds for a space whose own object alone counts more, since a space is counted only once the key it is kept under is found. Its build stops as soon as what it has read, what its tint transform has read or what its Indexed lookup and palette would hold counts more than KEPT_BYTES, or a profile it parsed does at twice its buffer, and the innermost space being built is the one refused, so that a Default space or an ICCBased space's Alternate past the bound is ignored as one that cannot be read is, a Default space raising `default-space-unusable` beside the `colour-space-unreadable` warning; and the kept spaces are dropped as soon as they and what the space being built has counted would pass KEPT_BYTES together. A space is counted in one place, when it is kept: as what its parts name, and at least as what building it read. Its parts name each ICC profile at twice its buffer, shared by profile stream among kept spaces and counted once; each function object a tint transform builds at 3,072 bytes, 23 more for each byte of a calculator program, and each object the transform reads, the values in it counted as the content interpreter's tint transforms count them once for each function object that reads it, since each copies the arrays it names, with the decoded bytes of its streams, an unfiltered stream at its own length; the Indexed lookups, copied to the bytes their entries use, and palettes; and what its base or alternate holds, which is counted again for that space when it is kept too. What building it read is each object read, the space itself unless it is a name, counted in the same way, once for each nested part that reads it, and the decoded bytes of each stream, so that a buffer no part names is counted all the same, apart from the entries of a DeviceN space left out in part that `omitColorants` reads, which nothing kept holds; the output intent, which lives as long as the resolver, and the ColorSpace dictionary of the resources are not counted against a space, and the resources a space is kept under are held weakly. The resolver keeps up to 1,024 colours converted for paints, for all its spaces together, each keyed by its space and that space's own components, with keys of up to 32,768 characters in all, which no count includes. Measured on Node 26 as what the resolver alone keeps alive, with the resources it keeps spaces under held and no parsed object cached by the document, the kept spaces hold at most 1.12 × KEPT_BYTES + KEPT_SPACES × 2,960 bytes, about 18.6 MiB: 1.12 is the most heap any shape held per byte counted, DeviceN spaces whose attributes hold arrays nested 100 deep, and 2,960 bytes the most a kept space held beyond its count, among 34 FOGRA28L profiles and 221 CalRGB spaces, which held 15.8 MiB. The converted colours hold at most 563,184 bytes, measured as 1,024 colours of two components in as many spaces, with keys of 32,768 characters in all, and the warnings 1,024 × 640 bytes, about 0.63 MiB, measured with every detail at 256 characters, so one live resolver holds at most about 19.8 MiB. Besides that bound are the output intent's conversion and the device conversions, the caller's CMYK profile among them, and what the space being built holds beyond what it has counted: the stream it is decoding, of at most the document's maxDecodedBytes, before its data is counted, and the function objects of the tint transform it is building, which are counted only once the function reader has built them all. An array that several kept spaces read is counted for each of them, so such spaces may drop one another from the cache. An edit of the document's objects drops the kept spaces and the output intent read, and a conversion built for a space that is then not used, such as a Default space of another number of components, is not kept, though the space that read it counts what it read. It reads objects under the running operation, which decoding streams charges, and each evaluation of a tint transform charges the running operation what the content interpreter's tint transforms charge for it, so colours in a Separation or DeviceN space are converted inside an operation. A space resolved with TintBuilds `charged`, as an image paint resolves its image's and its soft mask's, also charges each tint transform built for it, whenever it is built, one byte for each value of each object the transform reads, so that a paint that evaluates none still pays for the build.
  */
 export class RenderColours {
   private readonly document: FontSource & Pick<DocumentInternals, 'structure'>;
@@ -454,9 +493,19 @@ export class RenderColours {
   private readonly converted = new ConvertedColours();
   /** The mode the spaces `resolve` resolves convert in, `page` unless the caller sets another. */
   mode: ColourMode = 'page';
+  /** How `resolve` treats the colorants `omitColorants` names where its caller gives no NamedColorants, as for a paint: `left-out` unless the caller sets `drawn`, as the frames do while a soft mask's group is drawn. */
+  paintColorants: NamedColorants = 'left-out';
+
+  /** Whether a paint's space resolved now may resolve to `omitted`: the resolver has `omitColorants` and `paintColorants` is `left-out`. */
+  get omitting(): boolean {
+    return this.options.omitColorants !== undefined && this.paintColorants === 'left-out';
+  }
   // The kept spaces of each mode by the resources they were resolved with, held weakly so that the resolver keeps no resources dictionary alive, and those resolved with none; the modes share one count and one bound.
   private kept = keptByMode();
   private keptWithoutResources = keptWithoutResourcesByMode();
+  // The kept spaces resolved with NamedColorants `drawn` that name a colorant `omitColorants` names, or have a part that does, by mode and resources as the others are, and counted with them.
+  private keptDrawn = keptByMode();
+  private keptDrawnWithoutResources = keptWithoutResourcesByMode();
   private keptSpaces = 0;
   private counted = 0;
   // The ICC conversions the kept spaces hold, by the reference of their profile stream and their Range, so that spaces naming one stream, or one space parsed again, parse it once; dropped with the kept spaces, whose bytes count their profiles.
@@ -473,6 +522,10 @@ export class RenderColours {
   private stream: (() => string) | undefined;
   // Whether the tint transforms built for the space being resolved charge their build, as the last call of `resolve` said.
   private builds: TintBuilds = 'free';
+  // Whether the space being resolved is resolved with the colorants `omitColorants` names left out or drawn.
+  private colorants: NamedColorants = 'left-out';
+  // Whether the space being kept, or a part of it, names a colorant `omitColorants` names, while one is resolved.
+  private namesOmitted = false;
   // The document's object revision when the kept spaces and the output intent were read.
   private revision: number;
 
@@ -491,10 +544,17 @@ export class RenderColours {
 
   /**
    * The conversion of colours in `space`, a colour space as a paint event's `ColorSpaceUse.space` gives it, with `resources` the paint's resource dictionary, whose ColorSpace entries supply the Default spaces.
+   * `colorants` says whether the colorants the `omitColorants` option names are left out, as for a paint outside a soft mask's group, or drawn, as for an image's soft mask (NamedColorants); by default it is `paintColorants`.
    * `naming`, when given, gives the words a warning names the space by, such as `/CS1 (12 0 R)`: every warning resolving it raises, and every warning its tint transforms raise as its colours are converted, has a detail that starts `colour space ` and the name, so that two spaces refused alike give two warnings; a Default space that replaces a device space is named instead by its key, `/DefaultCMYK`, with its reference where it has one, or else with the content stream whose resources list it, as `stream` names it, `/DefaultCMYK, which has no object number, in form /Fm1 (103 0 R)`, so that Default spaces of two streams give two warnings; and the output intent by no name. Each function is called only when a warning is raised, and `name` when a Separation or DeviceN space is built, whose tint transform keeps the name as a string. A space resolved again, or met again while kept, raises nothing.
    */
-  resolve(space: PdfObject | undefined, resources: PdfDictionaryEntries | undefined, naming?: SpaceNaming, builds: TintBuilds = 'free'): RenderSpace {
-    return this.resolution(space, resources, naming, builds).space;
+  resolve(
+    space: PdfObject | undefined,
+    resources: PdfDictionaryEntries | undefined,
+    naming?: SpaceNaming,
+    builds: TintBuilds = 'free',
+    colorants: NamedColorants = this.paintColorants,
+  ): RenderSpace {
+    return this.resolution(space, resources, naming, builds, colorants).space;
   }
 
   /**
@@ -579,13 +639,19 @@ export class RenderColours {
     const outer = this.mode;
     this.mode = mode;
     try {
-      return this.resolution(space, resources, naming, 'charged');
+      return this.resolution(space, resources, naming, 'charged', 'left-out');
     } finally {
       this.mode = outer;
     }
   }
 
-  private resolution(space: PdfObject | undefined, resources: PdfDictionaryEntries | undefined, naming: SpaceNaming | undefined, builds: TintBuilds): Resolved {
+  private resolution(
+    space: PdfObject | undefined,
+    resources: PdfDictionaryEntries | undefined,
+    naming: SpaceNaming | undefined,
+    builds: TintBuilds,
+    colorants: NamedColorants,
+  ): Resolved {
     // An edit of the document's objects can change what a kept space, a profile reference or the output intent reads, so it drops them all.
     if (this.document.objects.objectRevision !== this.revision) {
       this.revision = this.document.objects.objectRevision;
@@ -595,6 +661,7 @@ export class RenderColours {
     const outer = this.stream;
     this.stream = naming?.stream;
     this.builds = builds;
+    this.colorants = colorants;
     try {
       return this.named(naming?.name, () => this.resolved(space, resources, { depth: 0, defaults: true }));
     } finally {
@@ -616,6 +683,8 @@ export class RenderColours {
   private dropKept(): void {
     this.kept = keptByMode();
     this.keptWithoutResources = keptWithoutResourcesByMode();
+    this.keptDrawn = keptByMode();
+    this.keptDrawnWithoutResources = keptWithoutResourcesByMode();
     this.iccKept = new Map();
     this.keptSpaces = 0;
     this.counted = 0;
@@ -916,6 +985,18 @@ export class RenderColours {
       }
       return built;
     }
+    // Whether this space names a colorant `omitColorants` names is found apart from the space around it, which then names one too.
+    const outerNames = this.namesOmitted;
+    this.namesOmitted = false;
+    try {
+      return this.keptResolved(space, resources, scope);
+    } finally {
+      this.namesOmitted ||= outerNames;
+    }
+  }
+
+  // A space where Default spaces apply, kept, or found kept, under its key.
+  private keptResolved(space: PdfObject | undefined, resources: PdfDictionaryEntries | undefined, scope: Scope): Resolved {
     // Every object a kept space reads, the space itself among them unless it is a name, and every stream it decodes is counted in its reading.
     const reading: Reading = { objects: new Map(), bytes: 0, chain: { bytes: 0 } };
     const keyed: KeyFound = { key: undefined };
@@ -1001,7 +1082,7 @@ export class RenderColours {
       this.dropKept();
       fresh = this.freshProfiles(resolved);
     }
-    this.keptFor(resources).spaces.set(key, resolved);
+    this.keptFor(key, resources).spaces.set(key, resolved);
     for (const profile of fresh.profiles) {
       this.iccKept.set(profile.key, profile);
     }
@@ -1018,7 +1099,7 @@ export class RenderColours {
     if (this.keptSpaces >= KEPT_SPACES) {
       this.dropKept();
     }
-    const kept = this.keptFor(resources);
+    const kept = this.keptFor(key, resources);
     if (typeof key === 'string') {
       kept.spaces.set(key, UNREADABLE);
     } else {
@@ -1028,20 +1109,37 @@ export class RenderColours {
     return UNREADABLE;
   }
 
-  // The space kept, or remembered as refused, under `key` and `resources` in the current mode.
+  // The space kept, or remembered as refused, under `key` and `resources` in the current mode, noting whether it names a colorant `omitColorants` names: for a space resolved with NamedColorants `drawn`, one kept apart for that, else one kept for both unless it names such a colorant.
   private known(key: PdfObject | string, resources: PdfDictionaryEntries | undefined): Resolved | undefined {
-    const kept = resources === undefined ? this.keptWithoutResources[this.mode] : this.kept[this.mode].get(resources);
-    return typeof key !== 'string' && kept?.refused.has(key) === true ? UNREADABLE : kept?.spaces.get(key);
+    const shared = resources === undefined ? this.keptWithoutResources[this.mode] : this.kept[this.mode].get(resources);
+    const named = typeof key !== 'string' && shared?.named.has(key) === true;
+    if (this.colorants === 'drawn') {
+      const drawn = resources === undefined ? this.keptDrawnWithoutResources[this.mode] : this.keptDrawn[this.mode].get(resources);
+      const found = foundIn(drawn, key);
+      if (found !== undefined) {
+        this.namesOmitted = true;
+        return found;
+      }
+      if (named) {
+        return undefined;
+      }
+    }
+    const found = foundIn(shared, key);
+    if (found !== undefined && named) {
+      this.namesOmitted = true;
+    }
+    return found;
   }
 
-  private keptFor(resources: PdfDictionaryEntries | undefined): KeptSpaces {
-    if (resources === undefined) {
-      return this.keptWithoutResources[this.mode];
-    }
-    let kept = this.kept[this.mode].get(resources);
-    if (kept === undefined) {
-      kept = keptSpaces();
-      this.kept[this.mode].set(resources, kept);
+  // The kept spaces under `resources` in the current mode that a space being kept under `key` joins: those kept apart for NamedColorants `drawn` when it names a colorant `omitColorants` names, else those kept for both, where it is marked when it names one.
+  private keptFor(key: PdfObject | string, resources: PdfDictionaryEntries | undefined): KeptSpaces {
+    const apart = this.colorants === 'drawn' && this.namesOmitted;
+    const kept =
+      resources === undefined
+        ? (apart ? this.keptDrawnWithoutResources : this.keptWithoutResources)[this.mode]
+        : keptUnder((apart ? this.keptDrawn : this.kept)[this.mode], resources);
+    if (this.namesOmitted && typeof key !== 'string') {
+      kept.named.add(key);
     }
     return kept;
   }
@@ -1072,11 +1170,14 @@ export class RenderColours {
     if (family === 'Pattern') {
       // 8.6.6.2: [/Pattern underlying] gives the space of an uncoloured tiling pattern's colour; its Default space applies (8.6.5.6).
       const underlying = items[1] === undefined ? undefined : this.resolved(items[1], resources, { depth: scope.depth + 1, defaults: scope.defaults });
-      if (underlying !== undefined && underlying.converter === undefined) {
+      if (underlying !== undefined && underlying.converter === undefined && underlying.space.kind !== 'omitted') {
         this.warn('colour-space-unreadable', 'the underlying space of a Pattern space is not a colour space');
       }
       return {
-        space: { kind: 'pattern', underlying: underlying?.space.kind === 'colour' ? underlying.space : undefined },
+        space: {
+          kind: 'pattern',
+          underlying: underlying?.space.kind === 'colour' ? underlying.space : underlying?.space.kind === 'omitted' ? 'omitted' : undefined,
+        },
         converter: undefined,
         bytes: underlying?.bytes ?? 0,
         profiles: underlying?.profiles ?? [],
@@ -1234,6 +1335,9 @@ export class RenderColours {
     if (base.space.kind === 'none') {
       return none(1, true);
     }
+    if (base.space.kind === 'omitted') {
+      return omitted(1, true);
+    }
     const hival = this.read(items[2]);
     const lookup = this.read(items[3]);
     let table: Uint8Array | undefined;
@@ -1296,22 +1400,30 @@ export class RenderColours {
     scope: Scope,
   ): Resolved {
     const names = this.read(items[1]);
-    const colorants =
-      family === 'Separation'
-        ? names?.kind === 'name'
-          ? [latin1(names.bytes)]
-          : undefined
-        : names?.kind === 'array'
-          ? names.items.map(item => this.read(item)).map(item => (item?.kind === 'name' ? latin1(item.bytes) : undefined))
-          : undefined;
+    const nameObjects =
+      family === 'Separation' ? (names?.kind === 'name' ? [names] : undefined) : names?.kind === 'array' ? names.items.map(item => this.read(item)) : undefined;
+    const colorants = nameObjects?.map(item => (item?.kind === 'name' ? latin1(item.bytes) : undefined));
     if (colorants === undefined || colorants.length === 0 || colorants.some(name => name === undefined)) {
       this.warn('colour-space-unreadable', `a ${family} space has no colorant names`);
       return UNREADABLE;
     }
+    // The colorants left out apply where Default spaces do, so never inside a Default space or an ICCBased space's Alternate.
+    const omitting = scope.defaults ? this.options.omitColorants : undefined;
+    const decided =
+      names === undefined
+        ? undefined
+        : omitting?.omission(family, names, () => (nameObjects ?? []).flatMap(item => (item?.kind === 'name' ? [item.bytes] : [])));
+    if (decided !== undefined && decided.kind !== 'untouched') {
+      this.namesOmitted = true;
+    }
+    const omission = this.colorants === 'left-out' ? decided : undefined;
     if (family === 'Separation') {
       // ISO 32000-1:2008, 8.6.6.4: None "shall never produce any visible output", and All applies the tint "to all available colorants at once", the alternate space and tint transform ignored for both; on sRGB, every colorant at the tint is the grey 1 − tint, as Ghostscript 10.05.1 draws it.
       if (colorants[0] === 'None') {
         return none(1, false);
+      }
+      if (omission?.kind === 'whole') {
+        return omitted(1, false);
       }
       if (colorants[0] === 'All') {
         const converter: Converter = {
@@ -1326,8 +1438,19 @@ export class RenderColours {
     if (colorants.every(name => name === 'None')) {
       return none(colorants.length, false);
     }
+    if (omission?.kind === 'whole') {
+      return omitted(colorants.length, false);
+    }
     // 8.6.6.4 and 8.6.6.5: a device without the colorants paints the alternate space's colour the tint transform gives, which compositing in sRGB always does; the alternate's Default space then applies, the alternate being "actually selected" (8.6.5.6).
-    const alternate = this.resolved(items[2], resources, { depth: scope.depth + 1, defaults: scope.defaults });
+    // The alternate is a conversion, not a paint, so it is resolved with the named colorants drawn (NamedColorants `drawn`), and an alternate that is itself a space of colorants, which 8.6.6.4 and 8.6.6.5 forbid, is never left out.
+    const outerColorants = this.colorants;
+    this.colorants = 'drawn';
+    let alternate: Resolved;
+    try {
+      alternate = this.resolved(items[2], resources, { depth: scope.depth + 1, defaults: scope.defaults });
+    } finally {
+      this.colorants = outerColorants;
+    }
     const alternateConverter = alternate.converter;
     const functionBytes = { bytes: 0 };
     // What the space holds so far, checked as the function's objects are read, and again once its function objects are counted, which happens only once they are built.
@@ -1358,6 +1481,7 @@ export class RenderColours {
       return UNREADABLE;
     }
     const tintTransform = tint;
+    const zeroed = omission?.kind === 'partly' ? this.zeroedComponents(items, omission.named, nameObjects ?? []) : undefined;
     // A tint transform fails as colours are converted, after the space was resolved, so its warning keeps the name the space was resolved under, as a string, so that the kept space holds nothing the name was read from.
     const label = this.naming?.();
     const naming = label === undefined ? undefined : () => label;
@@ -1371,6 +1495,11 @@ export class RenderColours {
       convert: values => {
         for (let component = 0; component < inputs; component++) {
           tints[component] = values[component] ?? 0;
+        }
+        if (zeroed !== undefined) {
+          for (const component of zeroed) {
+            tints[component] = 0;
+          }
         }
         // Each evaluation charges the operation what the content interpreter's tint transforms charge for it.
         const meter = currentMeter();
@@ -1398,6 +1527,122 @@ export class RenderColours {
       },
     };
     return { space: colourSpace(converter, this.converted), converter, bytes: alternate.bytes + functionBytes.bytes, profiles: alternate.profiles };
+  }
+
+  // The components at `named` of a DeviceN space left out in part, whose tints are taken as 0, or undefined, with a `colorant-not-omitted` warning naming the space, where a tint of 0 cannot be relied on to leave a named colorant out, as `RenderColoursOptions.omitColorants` lists; `colorants` are the space's component names.
+  private zeroedComponents(
+    items: ReadonlyArray<PdfDirectObject>,
+    named: ReadonlyArray<number>,
+    colorants: ReadonlyArray<PdfObject | undefined>,
+  ): Array<number> | undefined {
+    const why = this.zeroKept(items, named, colorants);
+    if (why === undefined) {
+      return [...named];
+    }
+    this.warn('colorant-not-omitted', `the DeviceN space is drawn with its named colorants, since ${why}`);
+    return undefined;
+  }
+
+  // Why a tint of 0 cannot leave the named components of a DeviceN space out, or undefined when it can; it reads only the entries it decides from, none of them walked or counted, and no item of Components before its length is checked, so that its work does not grow with what those objects hold.
+  private zeroKept(items: ReadonlyArray<PdfDirectObject>, named: ReadonlyArray<number>, colorants: ReadonlyArray<PdfObject | undefined>): string | undefined {
+    const namedBytes = named.flatMap(index => {
+      const colorant = colorants[index];
+      return colorant?.kind === 'name' ? [colorant.bytes] : [];
+    });
+    // ISO 32000-1:2008, 8.6.6.5, Table 71: the attributes dictionary, whose Subtype NChannel gives process components in its Process dictionary, which hold their values "in their natural form" for an additive space; "Any component not specified in the process dictionary shall be considered to be a spot colorant".
+    const attributes = this.attempt(items[4]);
+    if (attributes === 'unreadable' || (attributes !== undefined && attributes.kind !== 'dictionary')) {
+      return 'its attributes dictionary cannot be read';
+    }
+    const subtype = this.attempt(attributes?.entries.get(SUBTYPE_ENTRY));
+    if (subtype === 'unreadable') {
+      return "its attributes dictionary's Subtype cannot be read";
+    }
+    if (attributes !== undefined && subtype?.kind === 'name' && nameIs(subtype.bytes, 'NChannel')) {
+      const process = this.attempt(attributes.entries.get(PROCESS));
+      if (process === 'unreadable' || (process !== undefined && process.kind !== 'dictionary')) {
+        return 'its Process dictionary cannot be read';
+      }
+      if (process !== undefined) {
+        const components = this.attempt(process.entries.get(COMPONENTS));
+        if (components === 'unreadable' || components?.kind !== 'array' || components.items.length > MAX_PROCESS_COMPONENTS) {
+          return 'its Process dictionary has no Components of at most 4 names';
+        }
+        const listed = new Set<string>();
+        for (const item of components.items) {
+          const component = this.uncounted(item);
+          if (component?.kind !== 'name') {
+            return 'its Process dictionary has no Components of at most 4 names';
+          }
+          if (component.bytes.length <= MAX_NAME_BYTES) {
+            listed.add(latin1(component.bytes));
+          }
+        }
+        const processColorant = namedBytes.find(bytes => listed.has(latin1(bytes)));
+        if (processColorant !== undefined) {
+          const space = this.attempt(process.entries.get(COLOR_SPACE));
+          if (space === 'unreadable' || space === undefined) {
+            return "its Process dictionary's ColorSpace cannot be read";
+          }
+          if (!this.isCmykSpace(space)) {
+            return `its Process dictionary lists ${quotedName(processColorant)} as a component of a process colour space that is not CMYK`;
+          }
+        }
+      }
+    }
+    // ISO 32000-1:2008, 7.10.1: an input outside the Domain is clipped to it, so a component whose Domain does not contain 0, its minimum above 0 or its maximum below 0, never takes 0; only the bounds of each named component are read, and a Domain that cannot be read is left to the function's build.
+    const transform = this.attempt(items[3]);
+    const domain = transform === 'unreadable' ? undefined : this.attempt(dictionaryOf(transform)?.get(DOMAIN));
+    if (domain !== 'unreadable' && domain?.kind === 'array' && domain.items.length >= colorants.length * 2) {
+      for (const index of named) {
+        const minimum = numberOf(this.uncounted(domain.items[index * 2]));
+        const maximum = numberOf(this.uncounted(domain.items[index * 2 + 1]));
+        const colorant = colorants[index];
+        if (((minimum !== undefined && minimum > 0) || (maximum !== undefined && maximum < 0)) && colorant?.kind === 'name') {
+          return `its tint transform's Domain for ${quotedName(colorant.bytes)} does not contain 0`;
+        }
+      }
+    }
+    return undefined;
+  }
+
+  // Whether a Process dictionary's ColorSpace is a CMYK space: DeviceCMYK as a name or an array of that name alone, or an ICCBased space whose stream's N is 4.
+  private isCmykSpace(space: PdfObject): boolean {
+    if (space.kind === 'name') {
+      return nameIs(space.bytes, 'DeviceCMYK');
+    }
+    if (space.kind !== 'array') {
+      return false;
+    }
+    const family = this.uncounted(space.items[0]);
+    if (family?.kind !== 'name') {
+      return false;
+    }
+    if (space.items.length === 1) {
+      return nameIs(family.bytes, 'DeviceCMYK');
+    }
+    const stream = nameIs(family.bytes, 'ICCBased') ? this.uncounted(space.items[1]) : undefined;
+    return stream?.kind === 'stream' && numberOf(this.uncounted(stream.dictionary.get(N))) === 4;
+  }
+
+  // The object `value` names, not counted, since nothing kept holds what these reads find: undefined for an absent or null one, and `unreadable` for one that cannot be read.
+  private attempt(value: PdfObject | undefined): PdfObject | undefined | 'unreadable' {
+    if (value?.kind !== 'reference') {
+      return value?.kind === 'null' ? undefined : value;
+    }
+    let object: PdfObject | undefined;
+    try {
+      object = this.document.objects.deref(value);
+    } catch (error: unknown) {
+      if (!unreadable(error)) {
+        throw error;
+      }
+      return 'unreadable';
+    }
+    if (object === undefined || object.kind === 'null') {
+      return undefined;
+    }
+    return object;
   }
 }
 

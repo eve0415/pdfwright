@@ -1,6 +1,7 @@
 /**
  * What a render warning reports:
  * - `icc-profile-unusable`, `calibrated-space-unusable`, `default-space-unusable`, `output-intent-unusable`, `indexed-lookup-short`, `tint-transform-failed`, `colour-space-unreadable`: a colour space or profile that could not be used as written, and what was drawn instead;
+ * - `colorant-not-omitted`: a DeviceN space some of whose components, but not all, the `omitColorants` option names, drawn with those components as written rather than at a tint of 0, since 0 cannot be relied on to leave them out there: an NChannel space whose Process dictionary lists one as a component of a process colour space that is not CMYK, a tint transform whose Domain for one does not contain 0, or an attributes dictionary, its Subtype or a Process dictionary that cannot be read; one warning for each space and resources dictionary it is kept under, its detail naming it as the other colour warnings do;
  * - `font-not-drawn`: a font whose glyphs, or some of them, are drawn as grey boxes, since neither its program nor one from `fontProvider` gives their outlines, or a font, or a part of one, that could not be read, or whose predefined Encoding CMap is not available, so that its text is drawn from what could be read or not drawn, its subject being the font's key whichever of the renderer and the content interpreter found it;
  * - `image-not-drawn`: an image drawn as a grey placeholder because its data cannot be decoded: a JPXDecode, JBIG2Decode or CCITTFaxDecode filter or another filter that cannot be decoded, a BitsPerComponent that is not 1, 2, 4, 8 or 16, or 16 bits in a space that reads indices;
  * - `image-damaged`: an image whose data or dictionary is damaged: a Decode array or colour key that is not two finite numbers per component, an SMask or Mask of a type the specification does not allow, or a soft mask's Matte of the wrong length, which is ignored, data that ends or fails after some rows, which are drawn and the rest left undrawn, or an image that cannot be read at all, drawn as a grey placeholder, or an image that is not an image mask in a `d1` glyph procedure, which is not drawn;
@@ -23,6 +24,7 @@ export type RenderWarningKind =
   | 'indexed-lookup-short'
   | 'tint-transform-failed'
   | 'colour-space-unreadable'
+  | 'colorant-not-omitted'
   | 'font-not-drawn'
   | 'image-not-drawn'
   | 'image-damaged'

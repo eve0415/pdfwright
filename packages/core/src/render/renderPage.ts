@@ -9,6 +9,7 @@ import type { RenderSize } from './page/deviceSpace.ts';
 import type { FontProvider } from './page/drawText.ts';
 import type { RenderWarning, RenderWarningKind } from './page/renderWarnings.ts';
 
+import { borrowBytes } from '../bytes/fixedBytes.ts';
 import { isUint8Array } from '../bytes/isUint8Array.ts';
 import { createColorTransform } from '../color/createColorTransform.ts';
 import { srgbColorSource } from '../color/srgbSource.ts';
@@ -25,6 +26,7 @@ import { FontCache } from '../font/loadFont.ts';
 import { parseIccProfile } from '../icc/iccProfile.ts';
 import { pdfName } from '../object/pdfObject.ts';
 
+import { MAX_COLORANT_NAME_BYTES, MAX_OMITTED_COLORANTS, OmittedColorants } from './colour/omittedColorants.ts';
 import { RenderColours } from './colour/renderColour.ts';
 import { ClipChain } from './page/clipChain.ts';
 import { deviceSpace } from './page/deviceSpace.ts';
@@ -48,6 +50,9 @@ const RESOURCES = pdfName('Resources').bytes;
 /** A page boundary renderPage can draw: the page is drawn inside the box, intersected with the MediaBox (ISO 32000-1:2008, 14.11.2). */
 export type RenderBox = 'CropBox' | 'MediaBox' | 'BleedBox' | 'TrimBox' | 'ArtBox';
 
+/** A colorant's name as `omitColorants` takes it: its bytes with `#xx` escapes decoded, as `listColorants` gives `ColorantUse.name`, or a string, which stands for its UTF-8 bytes, as a Separation's name given as a string is written. */
+export type ColorantName = string | Uint8Array;
+
 /** Options for renderPage. */
 export interface RenderPageOptions {
   /** The size of the result, by default `{ kind: 'fit', width: 1024, height: 1024 }`. */
@@ -64,6 +69,8 @@ export interface RenderPageOptions {
   readonly defaultCmykProfile?: Uint8Array;
   /** `paper` (the default) draws on opaque white; `transparent` on transparent black. */
   readonly background?: 'paper' | 'transparent';
+  /** Colorants whose paints are left out, as if the page did not paint them, at most 256 names of at most 127 bytes each, compared with the names of Separation and DeviceN spaces exactly, byte for byte: a paint in a Separation space whose colorant is named, or in a DeviceN space all of whose colorants other than None are named, is not drawn, and a DeviceN space only some of whose colorants are named is drawn with their tints at 0, as docs/rendering.md describes. Paints drawn while a soft mask's group is drawn, the forms, groups and soft masks inside it included, are drawn as without the option, since ISO 32000-1:2008, 11.7.3 makes no spot colorant available there. Process colours are never left out, whatever the names, so naming Cyan leaves out a Separation space named Cyan and not DeviceCMYK's cyan. A string must be well formed, without a lone surrogate. Empty, the default, leaves out nothing. */
+  readonly omitColorants?: ReadonlyArray<ColorantName>;
   /** Gives a font program for a font whose own program cannot be drawn, called once per font; what it throws propagates from renderPage unchanged. */
   readonly fontProvider?: FontProvider;
   /** Supplies predefined CMaps that Type 0 fonts name, as for text extraction. */
@@ -188,6 +195,74 @@ const sizeOf = (value: unknown): RenderSize => {
   throw refused('size.kind', value.kind, 'one of resolution, fit');
 };
 
+// An option refused whose value is a string, quoted where it has at most 127 code units and otherwise shown by its length alone, so that the message does not grow with the string.
+const refusedString = (name: string, value: string, expected: string): InvalidArgumentError =>
+  value.length > MAX_COLORANT_NAME_BYTES
+    ? new InvalidArgumentError(
+        `renderPage: ${name}, a string of ${String(value.length)} UTF-16 code units, is not ${expected}`,
+        'render-options',
+        `options.${name}`,
+      )
+    : refused(name, value, expected);
+
+// A plain view of the bytes a Uint8Array item holds, refused with `detached-input` naming the item where its buffer is detached or the view is out of bounds of a shrunk resizable buffer.
+const borrowedName = (name: string, item: Uint8Array): Uint8Array => {
+  try {
+    return borrowBytes(item);
+  } catch (error: unknown) {
+    if (error instanceof InvalidArgumentError && error.reason === 'detached-input') {
+      throw new InvalidArgumentError(`renderPage: ${name} ${error.message}`, 'detached-input', `options.${name}`);
+    }
+    throw error;
+  }
+};
+
+// The colorant names `omitColorants` holds, each as its bytes, copied, or undefined when it names none; each item is read once, and none before its length is checked.
+const omittedNames = (value: unknown): Array<Uint8Array> | undefined => {
+  if (value === undefined) {
+    return undefined;
+  }
+  if (!Array.isArray(value)) {
+    throw typeof value === 'string'
+      ? refusedString('omitColorants', value, 'an array of colorant names')
+      : refused('omitColorants', value, 'an array of colorant names');
+  }
+  const { length } = value;
+  if (length > MAX_OMITTED_COLORANTS) {
+    throw refused('omitColorants', value, `an array of at most ${String(MAX_OMITTED_COLORANTS)} colorant names`);
+  }
+  const names: Array<Uint8Array> = [];
+  for (let index = 0; index < length; index++) {
+    const item: unknown = value[index];
+    const name = `omitColorants[${String(index)}]`;
+    let bytes: Uint8Array;
+    if (typeof item === 'string') {
+      // UTF-8 has at least one byte for each UTF-16 code unit, so a longer string is refused before it is encoded.
+      if (item.length > MAX_COLORANT_NAME_BYTES) {
+        throw refusedString(name, item, `a colorant name of at most ${String(MAX_COLORANT_NAME_BYTES)} bytes`);
+      }
+      if (!item.isWellFormed()) {
+        throw refused(name, item, 'a well-formed string');
+      }
+      bytes = new TextEncoder().encode(item);
+    } else if (isUint8Array(item)) {
+      // The bytes are read through the intrinsic typed array getters, so that a subclass or an overridden property cannot change the length checked or what is copied.
+      const view = borrowedName(name, item);
+      if (view.length > MAX_COLORANT_NAME_BYTES) {
+        throw refused(name, item, `a colorant name of at most ${String(MAX_COLORANT_NAME_BYTES)} bytes`);
+      }
+      bytes = view.slice();
+    } else {
+      throw refused(name, item, 'a string or a Uint8Array');
+    }
+    if (bytes.length > MAX_COLORANT_NAME_BYTES) {
+      throw refused(name, item, `a colorant name of at most ${String(MAX_COLORANT_NAME_BYTES)} bytes`);
+    }
+    names.push(bytes);
+  }
+  return names.length === 0 ? undefined : names;
+};
+
 const refusedProfile = (message: string): InvalidArgumentError =>
   new InvalidArgumentError(`renderPage: defaultCmykProfile ${message}`, 'render-options', 'options.defaultCmykProfile');
 
@@ -241,6 +316,7 @@ interface Checked {
   readonly maxFontBytes: number | undefined;
   readonly maxCoefficientBytes: number;
   readonly content: ContentLimits;
+  readonly omitColorants: ReadonlyArray<Uint8Array> | undefined;
 }
 
 // The limits of the content interpretation a caller gave, each absent where the option is absent, so that the interpretation's default applies.
@@ -301,6 +377,7 @@ const checked = (options: RenderPageOptions): Checked => {
     maxCoefficientBytes:
       options.maxCoefficientBytes === undefined ? DEFAULT_COEFFICIENT_BYTES : positiveCount('maxCoefficientBytes', options.maxCoefficientBytes),
     content: contentLimits(options),
+    omitColorants: omittedNames(options.omitColorants),
     defaultCmykProfile: undefined,
   };
   return { ...result, defaultCmykProfile: cmykProfileOf(options.defaultCmykProfile) };
@@ -413,7 +490,8 @@ const render = (
   const warnings = new RenderWarnings();
   const warn = warnings.add.bind(warnings);
   const { outputIntent, defaultCmykProfile } = settings;
-  const colours = new RenderColours(parts, defaultCmykProfile === undefined ? { outputIntent } : { outputIntent, defaultCmykProfile });
+  const omitColorants = settings.omitColorants === undefined ? undefined : new OmittedColorants(settings.omitColorants, parts);
+  const colours = new RenderColours(parts, { outputIntent, defaultCmykProfile, omitColorants });
   const charges = new RenderCharges();
   const frames = new Frames({ rgba, width, height, memory, charges, colours, masks: new SoftMasks(memory) });
   const surface = {
@@ -441,6 +519,7 @@ const render = (
     masks: frames.masks,
     transfers: new TransferTables(parts),
     pageResources: pageResourcesOnce(parts, pageIndex),
+    omitColorants,
   });
   const missing = new MissingAppearances(parts, pageIndex);
   const pending = new PendingWarnings();
@@ -486,8 +565,9 @@ const render = (
 
 /**
  * Renders page `pageIndex` of `document` to 8-bit sRGB pixels with straight alpha, rows top to bottom, inside one document operation: the page box chosen by `box`, rotated by the page's Rotate and scaled by its UserUnit (ISO 32000-1:2008, 14.11.2, Table 30), at the size `size` gives, with the content interpreted as the page's content streams and the chosen annotations' appearances describe it.
+ * Paints in the colorants `omitColorants` names are left out, as if the page did not paint them, except inside a soft mask's group (ISO 32000-1:2008, 11.7.3).
  * Paths, text and clips are drawn with anti-aliasing; a transparency group below alpha 1 or under a soft mask is composited as a unit under Normal and soft masks a graphics state sets are applied (ISO 32000-1:2008, 11.4, 11.6), while knockout groups, blend modes other than Normal, shadings and patterns are approximated, images are decoded and drawn over the pixels whose centres they cover, enlarged by the nearest sample unless they request interpolation and reduced by box averaging, those that cannot be decoded as grey placeholders, and a font whose program cannot be drawn is drawn from `fontProvider` or as grey boxes, each with a warning.
- * Throws InvalidArgumentError with reason `render-document` for a document this library did not load, `render-page-index` for a page index that is not a page, and `render-options` for options that are not an object (an array included) and an option outside its domain, a limit option of `null` among them, its `argument` naming the page index or the option, such as `options.size.width`; ResourceLimitError `max-render-pixels` before anything is allocated for a page past `maxPixels`, and for the processed-bytes meter, the interpreter's limits and the colour resolver's; and what `fontProvider` throws, unchanged. An object past a limit that bounds one object, or that cannot be read, is skipped with a `paint-not-drawn` warning, except that a transparency group whose buffer would pass `maxRenderBytes` is drawn directly, and unmasked when it has a soft mask, and a soft mask past such a limit or that cannot be read is not applied and the paints under it are drawn unmasked, each with a `transparency-approximated` warning; a soft mask whose clip in force at its gs fails so as the mask begins is warned of with `paint-not-drawn` instead, and nothing under that clip is drawn.
+ * Throws InvalidArgumentError with reason `render-document` for a document this library did not load, `render-page-index` for a page index that is not a page, and `render-options` for options that are not an object (an array included) and an option outside its domain, a limit option of `null` among them, and `detached-input` for an `omitColorants` item whose buffer is detached or that is out of bounds of a shrunk resizable buffer, its `argument` naming the page index, the option or the item, such as `options.size.width`; ResourceLimitError `max-render-pixels` before anything is allocated for a page past `maxPixels`, and for the processed-bytes meter, the interpreter's limits and the colour resolver's; and what `fontProvider` throws, unchanged. An object past a limit that bounds one object, or that cannot be read, is skipped with a `paint-not-drawn` warning, except that a transparency group whose buffer would pass `maxRenderBytes` is drawn directly, and unmasked when it has a soft mask, and a soft mask past such a limit or that cannot be read is not applied and the paints under it are drawn unmasked, each with a `transparency-approximated` warning; a soft mask whose clip in force at its gs fails so as the mask begins is warned of with `paint-not-drawn` instead, and nothing under that clip is drawn.
  */
 export const renderPage = (document: LoadedDocument, pageIndex: number, options: RenderPageOptions = {}): RenderedPage =>
   renderPageObserved(document, pageIndex, options, () => undefined);
