@@ -117,33 +117,33 @@ describe('CIDs past 65,535', () => {
   });
 });
 
-describe('charges', () => {
-  const MAX = Number.MAX_SAFE_INTEGER;
-  const ARRAY_OF_1000 = `[${Array.from({ length: 1000 }, (_, index) => String(100 + index)).join(' ')}]`;
-  const OTHER_ARRAY_OF_1000 = `[${Array.from({ length: 1000 }, (_, index) => String(5000 + index)).join(' ')}]`;
+const MAX = Number.MAX_SAFE_INTEGER;
+const ARRAY_OF_1000 = `[${Array.from({ length: 1000 }, (_, index) => String(100 + index)).join(' ')}]`;
+const OTHER_ARRAY_OF_1000 = `[${Array.from({ length: 1000 }, (_, index) => String(5000 + index)).join(' ')}]`;
 
-  // A CIDFont dictionary written as object 10, with `parsed` beside it, parsed with it before it is read, and `unparsed`.
-  const parsedFont = (body: string, parsed: ReadonlyArray<TestObject>, unparsed: ReadonlyArray<TestObject> = []): Parameters<typeof readWidths> => {
-    const document = fontDocument([{ number: 10, body }, ...parsed, ...unparsed], { maxObjectValues: 1_000_000 });
-    const font = inOperation(() => {
-      for (const { number } of parsed) {
-        document.objects.deref(pdfReference(number, 0));
-      }
-      return document.objects.deref(pdfReference(10, 0));
-    });
-    if (font?.kind !== 'dictionary') {
-      throw new Error('object 10 is not a dictionary');
+// A CIDFont dictionary written as object 10, with `parsed` beside it, parsed with it before it is read, and `unparsed`.
+const parsedFont = (body: string, parsed: ReadonlyArray<TestObject>, unparsed: ReadonlyArray<TestObject> = []): Parameters<typeof readWidths> => {
+  const document = fontDocument([{ number: 10, body }, ...parsed, ...unparsed], { maxObjectValues: 1_000_000 });
+  const font = inOperation(() => {
+    for (const { number } of parsed) {
+      document.objects.deref(pdfReference(number, 0));
     }
-    return [document, font.entries];
-  };
+    return document.objects.deref(pdfReference(10, 0));
+  });
+  if (font?.kind !== 'dictionary') {
+    throw new Error('object 10 is not a dictionary');
+  }
+  return [document, font.entries];
+};
 
-  // The processed bytes reading the font's W and W2 charges, and the width and vertical metrics it reads for `cid`.
-  const read = ([document, font]: Parameters<typeof readWidths>, cid: number, maxProcessedBytes = MAX): [number, number, unknown] => {
-    const budgets = operationBudgets({ maxProcessedBytes, maxImageBytes: MAX });
-    const [width, vertical] = withBudgets(budgets, () => [readWidths(document, font)(cid), readVertical(document, font)(cid, 1000)]);
-    return [budgets.meter.used, width, vertical];
-  };
+// The processed bytes reading the font's W and W2 charges, and the width and vertical metrics it reads for `cid`.
+const read = ([document, font]: Parameters<typeof readWidths>, cid: number, maxProcessedBytes = MAX): [number, number, unknown] => {
+  const budgets = operationBudgets({ maxProcessedBytes, maxImageBytes: MAX });
+  const [width, vertical] = withBudgets(budgets, () => [readWidths(document, font)(cid), readVertical(document, font)(cid, 1000)]);
+  return [budgets.meter.used, width, vertical];
+};
 
+describe('charges', () => {
   it('charges 144 bytes for each W entry built, duplicates included, before it is built, and keeps the last definition of a CID', () => {
     // 299 groups name array 11 and the last names array 12, all from CID 0: 300,000 entries, of which those of array 12 are read.
     const groups = `${'0 11 0 R '.repeat(299)}0 12 0 R`;
@@ -183,6 +183,57 @@ describe('charges', () => {
   });
 });
 
+// Groups that may overlap and repeat CIDs, near CID 0 and near 65,535, each of `size` numbers a metric.
+const overlapping = (size: number) =>
+  fc.array(
+    fc.record({
+      start: fc.oneof(fc.integer({ min: 0, max: 40 }), fc.integer({ min: 65_495, max: 65_535 })),
+      metrics: fc.array(fc.array(fc.integer({ min: -2000, max: 2000 }), { minLength: size, maxLength: size }), { minLength: 1, maxLength: 5 }),
+      span: fc.integer({ min: 0, max: 12 }),
+      range: fc.boolean(),
+    }),
+    { maxLength: 25 },
+  );
+
+// An independent reading of valid groups: of the singles for one CID the last wins, a range of one CID being a single; a single beats any range; of the ranges that contain a CID, the one with the highest first CID wins, ties to the last.
+const reference = (groups: ReadonlyArray<{ start: number; metrics: ReadonlyArray<ReadonlyArray<number>>; span: number; range: boolean }>) => {
+  const singles = new Map<number, ReadonlyArray<number>>();
+  const ranges: Array<{ first: number; last: number; metric: ReadonlyArray<number> }> = [];
+  const written: Array<string> = [];
+  for (const { start, metrics, span, range } of groups) {
+    const [metric = []] = metrics;
+    const last = Math.min(start + span, 65_535);
+    if (range) {
+      written.push(`${String(start)} ${String(last)} ${metric.join(' ')}`);
+      if (last === start) {
+        singles.set(start, metric);
+      } else {
+        ranges.push({ first: start, last, metric });
+      }
+    } else {
+      const kept = metrics.slice(0, 65_536 - start);
+      written.push(`${String(start)}[${kept.flat().join(' ')}]`);
+      for (const [index, value] of kept.entries()) {
+        singles.set(start + index, value);
+      }
+    }
+  }
+  const find = (cid: number): ReadonlyArray<number> | undefined => {
+    const single = singles.get(cid);
+    if (single !== undefined) {
+      return single;
+    }
+    let found: { first: number; metric: ReadonlyArray<number> } | undefined;
+    for (const { first, last, metric } of ranges) {
+      if (first <= cid && cid <= last && (found === undefined || first >= found.first)) {
+        found = { first, metric };
+      }
+    }
+    return found?.metric;
+  };
+  return { written: written.join(' '), find };
+};
+
 describe('properties', () => {
   // Disjoint groups of consecutive CIDs, each written in the `c [w1 … wn]` form or the `cfirst clast w` form.
   const group = fc.record({
@@ -214,57 +265,6 @@ describe('properties', () => {
       }),
     );
   });
-
-  // Groups that may overlap and repeat CIDs, near CID 0 and near 65,535, each of `size` numbers a metric.
-  const overlapping = (size: number) =>
-    fc.array(
-      fc.record({
-        start: fc.oneof(fc.integer({ min: 0, max: 40 }), fc.integer({ min: 65_495, max: 65_535 })),
-        metrics: fc.array(fc.array(fc.integer({ min: -2000, max: 2000 }), { minLength: size, maxLength: size }), { minLength: 1, maxLength: 5 }),
-        span: fc.integer({ min: 0, max: 12 }),
-        range: fc.boolean(),
-      }),
-      { maxLength: 25 },
-    );
-
-  // An independent reading of valid groups: of the singles for one CID the last wins, a range of one CID being a single; a single beats any range; of the ranges that contain a CID, the one with the highest first CID wins, ties to the last.
-  const reference = (groups: ReadonlyArray<{ start: number; metrics: ReadonlyArray<ReadonlyArray<number>>; span: number; range: boolean }>) => {
-    const singles = new Map<number, ReadonlyArray<number>>();
-    const ranges: Array<{ first: number; last: number; metric: ReadonlyArray<number> }> = [];
-    const written: Array<string> = [];
-    for (const { start, metrics, span, range } of groups) {
-      const [metric = []] = metrics;
-      const last = Math.min(start + span, 65_535);
-      if (range) {
-        written.push(`${String(start)} ${String(last)} ${metric.join(' ')}`);
-        if (last === start) {
-          singles.set(start, metric);
-        } else {
-          ranges.push({ first: start, last, metric });
-        }
-      } else {
-        const kept = metrics.slice(0, 65_536 - start);
-        written.push(`${String(start)}[${kept.flat().join(' ')}]`);
-        for (const [index, value] of kept.entries()) {
-          singles.set(start + index, value);
-        }
-      }
-    }
-    const find = (cid: number): ReadonlyArray<number> | undefined => {
-      const single = singles.get(cid);
-      if (single !== undefined) {
-        return single;
-      }
-      let found: { first: number; metric: ReadonlyArray<number> } | undefined;
-      for (const { first, last, metric } of ranges) {
-        if (first <= cid && cid <= last && (found === undefined || first >= found.first)) {
-          found = { first, metric };
-        }
-      }
-      return found?.metric;
-    };
-    return { written: written.join(' '), find };
-  };
 
   const CIDS = [...Array.from({ length: 60 }, (_, cid) => cid), ...Array.from({ length: 50 }, (_, index) => 65_486 + index)];
 
