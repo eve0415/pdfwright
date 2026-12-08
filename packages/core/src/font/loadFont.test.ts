@@ -1074,6 +1074,34 @@ const textCharge = (font: FontModel, string: string): number => {
   });
 };
 
+// A TrueType program of 20,000 bytes and more, whose glyph for A is a rectangle.
+const LARGE_PROGRAM = syntheticTrueType({
+  name: 'Test',
+  glyphs: [{ advance: 1000 }, { advance: 1000, box: [0, 0, 500, 700] }],
+  characters: [[0x41, 1]],
+  extraTables: [['zzzz', Array.from({ length: 20_000 }, () => 0)]],
+});
+
+// Font 20, a CIDFontType2 font whose descriptor, 12, embeds that program as FontFile2 stream 13; font 22 drops it; object 30 is an integer an edit can change.
+const PROGRAM_DOCUMENT = uncached([
+  { number: 20, body: type0Font('/Identity-H', `${CID_FONT_TYPE2}/FontDescriptor 12 0 R`) },
+  { number: 12, body: '<</Type/FontDescriptor/FontName/Test/Flags 4/FontFile2 13 0 R>>' },
+  fontFile2(LARGE_PROGRAM),
+  counting(22, MAX_FONT_CACHE_BYTES),
+  { number: 30, body: '1' },
+]);
+
+// The processed bytes reading `font`'s glyph boxes charges, and the boxes.
+const boundsCharge = (font: FontModel): [number, ReturnType<FontModel['embeddedGlyphBounds']>] =>
+  inOperation(() => {
+    const before = currentMeter().used;
+    const bounds = font.embeddedGlyphBounds();
+    return [currentMeter().used - before, bounds];
+  });
+
+// The box of the glyph for A in boxes read from LARGE_PROGRAM.
+const boxOf = (bounds: ReturnType<FontModel['embeddedGlyphBounds']>): unknown => (bounds?.kind === 'bounds' ? bounds.bounds.bounds(1) : bounds?.kind);
+
 describe('the bound on the font cache', () => {
   it('charges a font read again after it was dropped its counted bytes beside what loading it charges', () => {
     const document = uncached([padded(20, 0), padded(21, 1000, 7), counting(22, MAX_FONT_CACHE_BYTES)]);
@@ -1256,6 +1284,47 @@ describe('the bound on the font cache', () => {
       [100, 0],
       [100, 100, 0],
       ['fi', undefined],
+    ]);
+  });
+
+  it('decodes the TrueType program of a font once for its key and object revision, however often the cache drops the font, and counts none of it', () => {
+    const counted = (readProgram: boolean): number => {
+      const cache = new FontCache(PROGRAM_DOCUMENT, undefined);
+      const font = read(cache, 20);
+      if (readProgram) {
+        inOperation(() => font.embeddedGlyphBounds());
+      }
+      read(cache, 22);
+      return charged(() => read(cache, 20));
+    };
+    const cache = new FontCache(PROGRAM_DOCUMENT, undefined);
+    const first = read(cache, 20);
+    const [decoded, bounds] = boundsCharge(first);
+    read(cache, 22);
+    const again = read(cache, 20);
+    const [reread, sameBounds] = boundsCharge(again);
+    expect([counted(true) - counted(false), decoded > LARGE_PROGRAM.length, again === first, reread, sameBounds === bounds]).toStrictEqual([
+      0,
+      true,
+      false,
+      0,
+      true,
+    ]);
+  });
+
+  it('decodes the TrueType program of a font read again after an edit, and of a font read by another cache', () => {
+    const cache = new FontCache(PROGRAM_DOCUMENT, undefined);
+    const [, bounds] = boundsCharge(read(cache, 20));
+    read(cache, 22);
+    PROGRAM_DOCUMENT.objects.set(pdfReference(30, 0), { kind: 'integer', value: 2 });
+    const [edited, editedBounds] = boundsCharge(read(cache, 20));
+    const [other, otherBounds] = boundsCharge(read(new FontCache(PROGRAM_DOCUMENT, undefined), 20));
+    expect([edited > LARGE_PROGRAM.length, editedBounds === bounds, boxOf(editedBounds), other > LARGE_PROGRAM.length, otherBounds === bounds]).toStrictEqual([
+      true,
+      false,
+      [0, 0, 0.5, 0.7],
+      true,
+      false,
     ]);
   });
 });

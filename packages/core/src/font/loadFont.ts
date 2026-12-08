@@ -132,7 +132,12 @@ interface LoadContext {
   // Reports bytes the model keeps, counted as FontCache describes: at load, and as the model grows.
   readonly held: (bytes: number) => void;
   readonly retention: Retention;
+  // The embedded tables of the fonts the cache has read, by font key and object revision, and this model's key there.
+  readonly tables: Map<string, EmbeddedTables>;
+  readonly tablesKey: string;
 }
+
+type EmbeddedTables = Pick<FontModel, 'embeddedCmap' | 'embeddedGlyphBounds'>;
 
 // Whether the model's FontCache keeps it. When the cache drops the model it sets `kept` to false and calls each function in `onDrop`, which empties a store of glyphs the model keeps for reuse; the model then keeps no glyph beyond the string that shows it.
 interface Retention {
@@ -314,16 +319,11 @@ const once = <T>(compute: () => T): (() => T) => {
   };
 };
 
-// Table 122, FontFile2: "(Optional; PDF 1.1) A stream containing a TrueType font program". The program is decoded once, on the first call that reads it, and kept, and each table is read once.
-const embeddedTablesOf = (context: LoadContext, descriptor?: PdfDictionaryEntries): Pick<FontModel, 'embeddedCmap' | 'embeddedGlyphBounds'> => {
-  const { source } = context;
+// Table 122, FontFile2: "(Optional; PDF 1.1) A stream containing a TrueType font program". The program is decoded once, on the first call that reads it, and each table is read once.
+const readEmbeddedTables = (source: FontSource, descriptor: PdfDictionaryEntries): EmbeddedTables => {
   const program = once((): Uint8Array | string | undefined => {
-    const stream = source.objects.deref(descriptor?.get(FONT_FILE_2));
-    const data = stream?.kind === 'stream' ? decodedData(source, stream) : undefined;
-    if (typeof data === 'object') {
-      context.held(data.byteLength);
-    }
-    return data;
+    const stream = source.objects.deref(descriptor.get(FONT_FILE_2));
+    return stream?.kind === 'stream' ? decodedData(source, stream) : undefined;
   });
   return {
     embeddedCmap: once((): CmapReading | undefined => {
@@ -341,6 +341,24 @@ const embeddedTablesOf = (context: LoadContext, descriptor?: PdfDictionaryEntrie
       return typeof data === 'string' ? { kind: 'unreadable', reason: data } : readTrueTypeGlyphBounds(data);
     }),
   };
+};
+
+const NO_TABLES: EmbeddedTables = { embeddedCmap: () => undefined, embeddedGlyphBounds: () => undefined };
+
+// The tables of the program `descriptor` embeds, taken from the cache's store, where they are put on the first read of either, so that a model read again after its cache dropped it decodes nothing again. The store is not counted: a program is charged its decode, once for each key and object revision.
+const embeddedTablesOf = (context: LoadContext, descriptor?: PdfDictionaryEntries): EmbeddedTables => {
+  if (descriptor === undefined) {
+    return NO_TABLES;
+  }
+  const tables = once((): EmbeddedTables => {
+    let stored = context.tables.get(context.tablesKey);
+    if (stored === undefined) {
+      stored = readEmbeddedTables(context.source, descriptor);
+      context.tables.set(context.tablesKey, stored);
+    }
+    return stored;
+  });
+  return { embeddedCmap: () => tables().embeddedCmap(), embeddedGlyphBounds: () => tables().embeddedGlyphBounds() };
 };
 
 // ISO 32000-1:2008, Table 111, Encoding: "a name or dictionary"; Table 114 gives the dictionary's BaseEncoding and Differences.
@@ -772,6 +790,7 @@ export class FontCache {
   private readonly fonts = new Map<string, { readonly model: FontModel; readonly counted: Counted; readonly retention: Retention }>();
   // The counted bytes of each dropped font when it was dropped, charged if it is read again.
   private readonly dropped = new Map<string, number>();
+  private readonly tables = new Map<string, EmbeddedTables>();
   private bytes = 0;
 
   constructor(source: FontSource, provider: CMapProvider | undefined) {
@@ -786,6 +805,7 @@ export class FontCache {
       this.fonts.set(key, kept);
       return kept.model;
     }
+    const revision = this.source.objects.objectRevision;
     const charge = this.dropped.get(key);
     if (charge !== undefined) {
       currentMeter().charge(charge);
@@ -800,7 +820,11 @@ export class FontCache {
       }
     };
     const retention: Retention = { kept: true, onDrop: [] };
-    const model = loadFont({ source: this.source, cmaps: this.cmaps, warnings: [], held, retention }, value, key);
+    const model = loadFont(
+      { source: this.source, cmaps: this.cmaps, warnings: [], held, retention, tables: this.tables, tablesKey: `${key}@${String(revision)}` },
+      value,
+      key,
+    );
     this.fonts.set(key, { model, counted, retention });
     this.bytes += counted.bytes;
     this.drop(key);
