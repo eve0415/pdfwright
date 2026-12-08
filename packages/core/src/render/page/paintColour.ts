@@ -39,6 +39,16 @@ export type Srgb = readonly [red: number, green: number, blue: number];
 /** The flat colour a coloured tiling pattern and a mesh shading without Background are drawn in. */
 export const MIDDLE_GREY: Srgb = [128, 128, 128];
 
+/** The colour a paint's part is drawn in: sRGB, `omitted` where the colorants `omitColorants` names leave it out, or undefined where it paints nothing. */
+export type PaintColour = Srgb | 'omitted' | undefined;
+
+// A pattern warning raised before the space the pattern paints in is resolved, held until that space is known not to be left out.
+interface HeldWarning {
+  readonly kind: RenderWarningKind;
+  readonly subject: string;
+  readonly detail: string;
+}
+
 /** The reasons of the limits that bound one PDF function rather than the call, and of the bound on what building the functions of one shading, or one soft mask's transfer function, may count: a function past one cannot be built or evaluated, and the shading that names it is skipped, or the soft mask that names it fails. */
 export const FUNCTION_LIMITS: ReadonlySet<string> = new Set([
   'function-cycle',
@@ -221,6 +231,8 @@ export class PaintColours {
   private readonly counted = new WeakMap<object, number>();
   // How many of the resolver's warnings have been forwarded.
   private forwarded = 0;
+  // A pattern warning held while the space the pattern paints in is resolved.
+  private held: HeldWarning | undefined;
 
   constructor(colours: RenderColours, document: DocumentInternals, warn: (kind: RenderWarningKind, subject: string, detail: string, reason?: string) => void) {
     this.colours = colours;
@@ -237,11 +249,43 @@ export class PaintColours {
   /** Forwards the resolver's warnings added since the last call, leaving its list as it is; each warning's subject is its detail. */
   drain(): void {
     const { warnings } = this.colours;
+    if (this.forwarded < warnings.length) {
+      this.release();
+    }
     while (this.forwarded < warnings.length) {
       const warning = warnings[this.forwarded];
       this.forwarded++;
       if (warning !== undefined) {
         this.warn(warning.kind, warning.detail, warning.detail, warning.reason);
+      }
+    }
+  }
+
+  // Raises the pattern warning held, if any, so that it comes before every warning raised after it, as it does when it is not held.
+  private release(): void {
+    const { held } = this;
+    if (held !== undefined) {
+      this.held = undefined;
+      this.warn(held.kind, held.subject, held.detail);
+    }
+  }
+
+  // The colour `colour` gives a pattern paint, with the pattern's warning raised first; while the paint may be left out (RenderColours `omitting`) the warning is held until the space the pattern paints in is resolved, and dropped when that space is left out, so that a paint left out raises no warning of its own after the point its space is known, while every other warning comes in the order it would without the option.
+  private patternColour(kind: RenderWarningKind, subject: string, detail: string, colour: () => PaintColour): PaintColour {
+    if (!this.colours.omitting) {
+      this.warn(kind, subject, detail);
+      return colour();
+    }
+    this.held = { kind, subject, detail };
+    let result: PaintColour | 'failed' = 'failed';
+    try {
+      result = colour();
+      return result;
+    } finally {
+      if (result === 'omitted') {
+        this.held = undefined;
+      } else {
+        this.release();
       }
     }
   }
@@ -309,10 +353,10 @@ export class PaintColours {
   }
 
   /**
-   * The colour space at `index` of a paint in sRGB, or undefined when it paints nothing: a space that resolves to none, is left out or cannot be read, a Pattern space with no pattern or one that is neither a tiling nor a shading pattern.
-   * A pattern warning's subject is the pattern's reference, or for a pattern that is not an indirect object the content stream that holds the paint.
+   * The colour space at `index` of a paint in sRGB; `omitted` when the colorants `omitColorants` names leave it out, the space itself, or the one a pattern paints in, resolving to `omitted`; or undefined when it paints nothing: a space that resolves to none or cannot be read, a Pattern space with no pattern or one that is neither a tiling nor a shading pattern.
+   * A pattern warning's subject is the pattern's reference, or for a pattern that is not an indirect object the content stream that holds the paint; for a paint left out it is not raised.
    */
-  colourOf(event: PaintEvent, index: number): Srgb | undefined {
+  colourOf(event: PaintEvent, index: number): PaintColour {
     const use = event.colorSpaces[index];
     if (use === undefined) {
       return undefined;
@@ -326,15 +370,18 @@ export class PaintColours {
    * The fill colour of the graphics state a paint happened in, in sRGB, resolved against the paint's resources, whether or not the paint lists the fill space; undefined as for `colourOf`.
    * A pattern is drawn flat as `colourOf` draws it, a shading pattern in the colour of its shading in the shading's own ColorSpace (ISO 32000-1:2008, 8.7.4.1).
    */
-  fillOf(event: PaintEvent): Srgb | undefined {
+  fillOf(event: PaintEvent): PaintColour {
     return this.useColour(event.state.fill, { kind: 'unlisted' }, event);
   }
 
-  private useColour(use: ColorSpaceUse, painted: PaintedSpace, event: PaintEvent): Srgb | undefined {
+  private useColour(use: ColorSpaceUse, painted: PaintedSpace, event: PaintEvent): PaintColour {
     const { resources } = event;
     const space = this.resolve(use, resources, event);
     if (space.kind === 'colour') {
       return this.convert(space, use.components);
+    }
+    if (space.kind === 'omitted') {
+      return 'omitted';
     }
     if (space.kind !== 'pattern' || use.pattern === undefined) {
       return undefined;
@@ -354,23 +401,26 @@ export class PaintColours {
     const paintedUse = painted.kind === 'listed' ? painted.use : undefined;
     if (type === 1) {
       const { subject, object } = named('tiling pattern');
-      this.warn('pattern-approximated', subject, `${object} is drawn in one flat colour`);
-      // ISO 32000-1:2008, 8.7.3.3: an uncoloured pattern's cell is painted in the colour scn gave in the underlying space.
-      if (numberOf(this.read(dictionary?.get(PAINT_TYPE))) !== 2) {
-        return MIDDLE_GREY;
-      }
-      if (paintedUse !== undefined) {
-        const base = this.resolve(paintedUse, resources, event);
-        return base.kind === 'colour' ? this.convert(base, paintedUse.components) : undefined;
-      }
-      return space.underlying === undefined ? undefined : this.convert(space.underlying, use.components);
+      return this.patternColour('pattern-approximated', subject, `${object} is drawn in one flat colour`, () => {
+        // ISO 32000-1:2008, 8.7.3.3: an uncoloured pattern's cell is painted in the colour scn gave in the underlying space.
+        if (numberOf(this.read(dictionary?.get(PAINT_TYPE))) !== 2) {
+          return MIDDLE_GREY;
+        }
+        if (paintedUse !== undefined) {
+          const base = this.resolve(paintedUse, resources, event);
+          return base.kind === 'colour' ? this.convert(base, paintedUse.components) : base.kind === 'omitted' ? 'omitted' : undefined;
+        }
+        const { underlying } = space;
+        return underlying === undefined || underlying === 'omitted' ? underlying : this.convert(underlying, use.components);
+      });
     }
     if (type === 2) {
       const { subject, object } = named('shading pattern');
-      this.warn('shading-approximated', subject, `${object} is drawn in one flat colour`);
-      const shading = dictionary?.get(SHADING);
-      const shadingUse = painted.kind === 'listed' ? paintedUse : this.shadingSpace(shading);
-      return shadingUse === undefined ? undefined : this.shadingColour(shading, shadingUse, resources, true, undefined, event);
+      return this.patternColour('shading-approximated', subject, `${object} is drawn in one flat colour`, () => {
+        const shading = dictionary?.get(SHADING);
+        const shadingUse = painted.kind === 'listed' ? paintedUse : this.shadingSpace(shading);
+        return shadingUse === undefined ? undefined : this.shadingColour(shading, shadingUse, resources, true, undefined, event);
+      });
     }
     return undefined;
   }
@@ -385,7 +435,7 @@ export class PaintColours {
   }
 
   /**
-   * The one colour a shading is drawn in, in its ColorSpace `use` resolved against `resources`, or undefined when the space paints nothing: for types 1 to 3 its Function at the middle of its Domain (for type 1 the centre of the Domain rectangle, [0 1 0 1] by default; for types 2 and 3 (t0 + t1) / 2 of [0 1] by default), each evaluation charged as the content interpreter charges a function's; for types 4 to 7 the Background of a shading pattern when it has one (ISO 32000-1:2008, 8.7.4.5.1, Table 78: Background applies only to a shading pattern), else sRGB 128 128 128.
+   * The one colour a shading is drawn in, in its ColorSpace `use` resolved against `resources`, `omitted` when the colorants `omitColorants` names leave that space out, before the shading's functions are built, or undefined when the space paints nothing: for types 1 to 3 its Function at the middle of its Domain (for type 1 the centre of the Domain rectangle, [0 1 0 1] by default; for types 2 and 3 (t0 + t1) / 2 of [0 1] by default), each evaluation charged as the content interpreter charges a function's; for types 4 to 7 the Background of a shading pattern when it has one (ISO 32000-1:2008, 8.7.4.5.1, Table 78: Background applies only to a shading pattern), else sRGB 128 128 128.
    * `reference` is the indirect object the shading was read from, if any, under which its functions are kept; `event` is the paint, if any, whose content stream names a Default space that is not an indirect object in a warning.
    * A shading that cannot be read throws ParseError.
    */
@@ -396,7 +446,7 @@ export class PaintColours {
     pattern: boolean,
     reference: PdfReference | undefined = shading?.kind === 'reference' ? shading : undefined,
     event?: PaintEvent,
-  ): Srgb | undefined {
+  ): PaintColour {
     const object = this.read(shading);
     const dictionary = object?.kind === 'stream' ? object.dictionary : dictionaryOf(object);
     if (dictionary === undefined) {
@@ -405,7 +455,7 @@ export class PaintColours {
     const type = numberOf(this.read(dictionary.get(SHADING_TYPE)));
     const space = this.resolve(use, resources, event);
     if (space.kind !== 'colour') {
-      return undefined;
+      return space.kind === 'omitted' ? 'omitted' : undefined;
     }
     if (type === 4 || type === 5 || type === 6 || type === 7) {
       const background = pattern ? this.numbers(dictionary.get(BACKGROUND)) : undefined;

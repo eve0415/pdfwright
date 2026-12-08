@@ -247,8 +247,8 @@ describe('text', () => {
   });
 
   describe('in a Type 3 font', () => {
-    it('draws and warns of nothing in a d1 glyph shown in a named colour, the image it may not paint included', () => {
-      // A d1 glyph is painted in the text's fill colour (ISO 32000-1:2008, 9.6.5), and an image that is not a mask is not drawn in one, with an image-damaged warning; each text has its own font and image, so that each warns of its own image.
+    it('draws nothing of a d1 glyph shown in a named colour, and warns of the image it may not paint as without the option', () => {
+      // A d1 glyph is painted in the text's fill colour (ISO 32000-1:2008, 9.6.5), and an image that is not a mask is not drawn in one, with an image-damaged warning, in no colour, so it is never left out; each text has its own font and image, so that each warns of its own image.
       const glyph = '400 0 0 0 400 400 d1 0 0 400 400 re f /Im Do';
       const objects = [...type3(160, glyph, '/XObject<</Im 162 0 R>>'), ...type3(170, glyph, '/XObject<</Im 172 0 R>>')];
       const resources = '/Font<</T0 160 0 R/T1 170 0 R>>';
@@ -256,7 +256,8 @@ describe('text', () => {
       const twin = { content: `${GROUND} ${shownType3('T1', '/O cs 1 scn', 6)}`, resources, objects };
       expect(outcome(spec).warnings.map(kindAndObject)).toStrictEqual(['image-damaged (162 0 R)', 'image-damaged (172 0 R)']);
       expect(outcome(twin).warnings.map(kindAndObject)).toStrictEqual(['image-damaged (172 0 R)']);
-      expect(drawnBoth(spec, ['Spot'])).toStrictEqual(asTwin(twin));
+      expect(outcome(spec, ['Spot'])).toStrictEqual({ rgba: outcome(twin).rgba, warnings: outcome(spec).warnings });
+      expect(outcome(spec).rgba).not.toStrictEqual(outcome(twin).rgba);
     });
 
     it("decides each paint of a d0 glyph by its own colour, not the text's", () => {
@@ -368,7 +369,7 @@ describe('paints in a d1 glyph shown in a pattern', () => {
     ['an uncoloured tiling pattern painted in a named Separation', '/U cs 1 /T scn', tiling(110)],
     ['a shading pattern whose shading is in a named Separation', '/Pattern cs /T scn', { number: 110, body: '<</PatternType 2/Shading 111 0 R>>' }],
   ] as const)('leaves out every paint of a d1 glyph shown in %s', (_name, colour, pattern) => {
-    const objects = [...type3(160, glyph, '/XObject<</Im 162 0 R>>'), pattern, shading(111, '100 0 R')];
+    const objects = [...type3(160, '400 0 0 0 400 400 d1 0 0 400 400 re f 0 0 200 200 re S', ''), pattern, shading(111, '100 0 R')];
     expect(drawnBoth({ content: `${GROUND} ${shownType3('T0', colour, 1)}`, resources, objects }, ['Spot'])).toStrictEqual(
       asTwin({ content: GROUND, resources, objects }),
     );
@@ -423,16 +424,6 @@ describe('coloured tiling patterns in a Pattern space over a named space', () =>
     ['a named Separation whose tint transform cannot be built', '[/Separation/Spot/DeviceRGB<</FunctionType 99>>]', 'Spot'],
     ['an Indexed space over a named Separation', '[/Indexed 100 0 R 1<00ff>]', 'Spot'],
     ['a DeviceN space of a named colorant whose tint transform cannot be built', '[/DeviceN[/Spot]/DeviceRGB<</FunctionType 99>>]', 'Spot'],
-    [
-      'a Separation space whose alternate is a named Separation and whose tint transform cannot be built',
-      '[/Separation/Outer 100 0 R<</FunctionType 99>>]',
-      'Spot',
-    ],
-    [
-      'a Separation space whose alternate is Separation All, with All named, and whose tint transform cannot be built',
-      '[/Separation/Outer[/Separation/All/DeviceRGB<</FunctionType 2/Domain[0 1]/C0[1 1 1]/C1[1 0 0]/N 1>>]<</FunctionType 99>>]',
-      'All',
-    ],
   ] as const)('resolves %s as left out, raising no colour warning', (_name, space, name) => {
     const spec = {
       content: `${GROUND} /V cs /C scn 1 1 3 4 re f`,
@@ -442,6 +433,27 @@ describe('coloured tiling patterns in a Pattern space over a named space', () =>
     const drawnTwin = outcome(twin);
     expect(drawnTwin.warnings.map(warning => warning.kind)).toStrictEqual(['pattern-approximated']);
     expect(outcome(spec, [name])).toStrictEqual(drawnTwin);
+  });
+});
+
+describe('Pattern spaces over a space whose alternate is a named Separation', () => {
+  it.each([
+    ['a named Separation', '[/Separation/Outer 100 0 R<</FunctionType 99>>]', 'Spot'],
+    [
+      'Separation All, with All named',
+      '[/Separation/Outer[/Separation/All/DeviceRGB<</FunctionType 2/Domain[0 1]/C0[1 1 1]/C1[1 0 0]/N 1>>]<</FunctionType 99>>]',
+      'All',
+    ],
+  ] as const)('resolves an underlying space whose alternate is %s as without the option, its tint transform warned of', (_name, space, name) => {
+    // An alternate is never left out, so the underlying space is resolved, and its tint transform of FunctionType 99, which cannot be built, raises colour-space-unreadable as without the option.
+    const spec = {
+      content: `${GROUND} /V cs /C scn 1 1 3 4 re f`,
+      resources: `/ColorSpace<</V[/Pattern ${space}]>>/Pattern<</C 110 0 R>>`,
+      objects: [colouredTiling(110)],
+    };
+    const unset = outcome(spec);
+    expect(unset.warnings.map(warning => warning.kind)).toStrictEqual(['colour-space-unreadable', 'colour-space-unreadable', 'pattern-approximated']);
+    expect(outcome(spec, [name])).toStrictEqual(unset);
   });
 });
 
@@ -511,12 +523,15 @@ describe('spaces that are never left out', () => {
 });
 
 describe('spaces nested in others', () => {
-  it('leaves out a Separation space whose alternate is a named Separation', () => {
-    // ISO 32000-1:2008, 8.6.6.4 does not allow a Separation alternate; Outer's tint 1 is Spot's tint 1, red, when drawn.
+  it.each([
+    ['before', '/V cs 1 scn 1 1 3 4 re f /S cs 1 scn 6 1 3 4 re f', '/V cs 1 scn 1 1 3 4 re f'],
+    ['after', '/S cs 1 scn 6 1 3 4 re f /V cs 1 scn 1 1 3 4 re f', '/V cs 1 scn 1 1 3 4 re f'],
+  ] as const)('draws a Separation space whose alternate is a named Separation, %s a paint in that Separation, which is left out', (_order, content, twin) => {
+    // ISO 32000-1:2008, 8.6.6.4 does not allow a Separation alternate; an alternate is a conversion rather than a paint, so it is never left out, and Outer's tint 1 is Spot's tint 1, red, whether or not the same space object, painted in alone, is left out.
     const resources = `/ColorSpace<<${COLOUR_SPACES}/V[/Separation/Outer 100 0 R<</FunctionType 2/Domain[0 1]/C0[0]/C1[1]/N 1>>]>>`;
-    const other = '/O cs 1 scn 6 1 3 4 re f';
-    expect(drawnBoth({ content: `${GROUND} /V cs 1 scn 1 1 3 4 re f ${other}`, resources }, ['Spot'])).toStrictEqual(
-      asTwin({ content: `${GROUND} ${other}`, resources }),
+    expect(drawnBoth({ content: `${GROUND} ${content}`, resources }, ['Spot'])).toStrictEqual(asTwin({ content: `${GROUND} ${twin}`, resources }));
+    expect(outcome({ content: `${GROUND} ${twin}`, resources }).rgba).toStrictEqual(
+      grid('gggggggggg', 'gRRRgggggg', 'gRRRgggggg', 'gRRRgggggg', 'gRRRgggggg', 'gggggggggg'),
     );
   });
 });
@@ -538,5 +553,91 @@ describe('a white plate', () => {
     };
     expect(page(['White'])).toStrictEqual({ rgba: artwork, warnings: [] });
     expect(page()).toStrictEqual({ rgba: Array.from({ length: 60 }, () => pixel(204, 204)).flat(), warnings: [] });
+  });
+});
+
+describe('paints decided as their colour space is resolved', () => {
+  // X, object 102, is a Separation space whose colorant name is object 125, Spot, so that only resolving the space reads the name; P is a Pattern space over it, and Q one whose family, object 103, is an indirect object.
+  const indirect: ReadonlyArray<TestObject> = [
+    { number: 102, body: '[/Separation 125 0 R/DeviceRGB<</FunctionType 2/Domain[0 1]/C0[1 1 1]/C1[1 0 0]/N 1>>]' },
+    { number: 125, body: '/Spot' },
+    { number: 103, body: '/Pattern' },
+    { number: 110, body: streamBody('/Type/XObject/Subtype/Image/ImageMask true/Width 1/Height 1', '\u0000') },
+    // An image in X whose data is damaged, which drawing it reads and warns of.
+    { number: 111, body: streamBody('/Type/XObject/Subtype/Image/Width 1/Height 1/ColorSpace 102 0 R/BitsPerComponent 8/Filter/FlateDecode', 'xx') },
+    shading(112, '102 0 R'),
+    tiling(113),
+    { number: 114, body: '<</PatternType 2/Shading 112 0 R>>' },
+    { number: 150, body: '<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>' },
+  ];
+  const resources = `/ColorSpace<<${COLOUR_SPACES}/X 102 0 R/P[/Pattern 102 0 R]/Q[103 0 R 100 0 R]>>/XObject<</M 110 0 R/I 111 0 R>>/Shading<</Sh 112 0 R>>/Pattern<</T 113 0 R/H 114 0 R>>/Font<</F 150 0 R>>/ExtGState<</Mul<</BM/Multiply>>>>`;
+
+  it.each([
+    ['a fill', '/X cs 1 scn 1 1 3 4 re f', []],
+    ['a stroke', '/X CS 1 SCN 1 w 1 1 3 4 re S', []],
+    ['text, which is not shaped, so its font is not read', 'BT /F 4 Tf /X cs 1 scn 1 1 Td (A) Tj ET', ['font-not-drawn ']],
+    ['a stencil mask', `/X cs 1 scn ${placed('M', 1)}`, []],
+    ['an image, whose data is not read', placed('I', 1), ['image-damaged (111 0 R)']],
+    ['a shading', '/Sh sh', ['shading-approximated (112 0 R)']],
+    ['an uncoloured tiling pattern', '/P cs 1 /T scn 1 1 3 4 re f', ['pattern-approximated (113 0 R)']],
+    ['an uncoloured tiling pattern in a Pattern space whose family is an indirect object', '/Q cs 1 /T scn 1 1 3 4 re f', ['pattern-approximated (113 0 R)']],
+    ['a shading pattern', '/Pattern cs /H scn 1 1 3 4 re f', ['shading-approximated (114 0 R)']],
+  ] as const)('leaves out %s, raising none of its own warnings', (_paint, paint, warned) => {
+    const unset = outcome({ content: `${GROUND} ${paint}`, resources, objects: indirect });
+    expect(unset.warnings.map(kindAndObject)).toStrictEqual(warned);
+    expect(unset.rgba).not.toStrictEqual(outcome({ content: GROUND, resources, objects: indirect }).rgba);
+    expect(outcome({ content: `${GROUND} ${paint}`, resources, objects: indirect }, ['Spot'])).toStrictEqual(
+      outcome({ content: GROUND, resources, objects: indirect }),
+    );
+  });
+
+  // The kinds of the warnings `paint`, under the blend mode Multiply, raises with Spot named.
+  const kinds = (paint: string): Array<string> =>
+    outcome({ content: `${GROUND} /Mul gs ${paint}`, resources, objects: indirect }, ['Spot']).warnings.map(warning => warning.kind);
+
+  it('raises the warning of a blend mode for a paint decided as its space is resolved, and none for one decided before it is drawn', () => {
+    // A blend mode is warned of before the paint's colour space is resolved; S, object 100, names Spot in the space itself, so its fill is decided before anything of it is looked up.
+    expect(kinds('/X cs 1 scn 1 1 3 4 re f')).toStrictEqual(['transparency-approximated']);
+    expect(kinds('/S cs 1 scn 1 1 3 4 re f')).toStrictEqual([]);
+  });
+
+  it('draws a JPXDecode image whose colorant name is an indirect object as its placeholder, as without the option, since the placeholder is drawn before its space is resolved', () => {
+    const jpx: TestObject = {
+      number: 115,
+      body: streamBody('/Type/XObject/Subtype/Image/Width 1/Height 1/ColorSpace 102 0 R/BitsPerComponent 8/Filter/JPXDecode', 'x'),
+    };
+    const spec = { content: `${GROUND} ${placed('J', 1)}`, resources: `${resources}/XObject<</J 115 0 R>>`, objects: [...indirect, jpx] };
+    const unset = outcome(spec);
+    expect(unset.warnings.map(warning => warning.kind)).toStrictEqual(['image-not-drawn']);
+    expect(outcome(spec, ['Spot'])).toStrictEqual(unset);
+  });
+
+  it("decides a shading that sh paints in a d1 glyph by the shading's own space, in which it is drawn", () => {
+    // The text is shown in Other, so the glyph's fill is drawn; the shading inside it is in Spot, and is left out.
+    const glyph = '400 0 0 0 400 400 d1 0 0 200 400 re f /Sh sh';
+    const glyphResources = '/Shading<</Sh 112 0 R>>';
+    const objects = [...indirect, ...type3(160, glyph, glyphResources)];
+    const twinObjects = [...indirect, ...type3(160, '400 0 0 0 400 400 d1 0 0 200 400 re f', glyphResources)];
+    const fonts = `${resources}/Font<</T0 160 0 R>>`;
+    expect(drawnBoth({ content: `${GROUND} ${shownType3('T0', '/O cs 1 scn', 1)}`, resources: fonts, objects }, ['Spot'])).toStrictEqual(
+      asTwin({ content: `${GROUND} ${shownType3('T0', '/O cs 1 scn', 1)}`, resources: fonts, objects: twinObjects }),
+    );
+  });
+
+  it('draws an image after a soft mask whose group first resolved a DeviceN space of None components alone in that space, as without the option', () => {
+    // N0, object 104, is a DeviceN space of None components alone whose alternate is Spot. The soft mask's group fills in N0, which the resolver resolves with nothing left out; the image after it, behind JPXDecode, paints in N0 too, which paints nothing and is never left out, so its placeholder is drawn and warned of.
+    const objects: ReadonlyArray<TestObject> = [
+      { number: 104, body: '[/DeviceN[/None/None]100 0 R<</FunctionType 2/Domain[0 1 0 1]/C0[0]/C1[1]/N 1>>]' },
+      { number: 120, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 10 6]/Group<</S/Transparency/CS/DeviceRGB>>', '/N0 cs 1 1 scn 0 0 10 6 re f') },
+      { number: 116, body: streamBody('/Type/XObject/Subtype/Image/Width 1/Height 1/ColorSpace 104 0 R/BitsPerComponent 8/Filter/JPXDecode', 'x') },
+    ];
+    const spec = {
+      content: `${GROUND} q /Lum gs 1 1 0 rg 0 0 1 1 re f Q ${placed('J', 6)}`,
+      resources: '/ColorSpace<</N0 104 0 R>>/ExtGState<</Lum<</SMask<</S/Luminosity/G 120 0 R>>>>>>/XObject<</J 116 0 R>>',
+      objects,
+    };
+    const unset = outcome(spec);
+    expect(unset.warnings.map(warning => warning.kind)).toContain('image-not-drawn');
+    expect(outcome(spec, ['Spot'])).toStrictEqual(unset);
   });
 });

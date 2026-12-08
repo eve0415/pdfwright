@@ -14,7 +14,7 @@ import type { TransferReading, TransferTables } from '../transparency/transfer.t
 import type { ClipChain } from './clipChain.ts';
 import type { TextDrawer } from './drawText.ts';
 import type { FillSurface, PageRender } from './pageRender.ts';
-import type { PaintColours, Srgb } from './paintColour.ts';
+import type { PaintColour, PaintColours, Srgb } from './paintColour.ts';
 import type { RenderWarningKind } from './renderWarnings.ts';
 
 import { FILLING_MODES, STROKING_MODES, ownPaintAlpha } from '../../content/interpreter.ts';
@@ -116,21 +116,15 @@ const maskSubject = (mask: SoftMask): string => (mask.group === undefined ? 'sof
 // The words that name a soft mask in a warning.
 const maskWords = (mask: SoftMask): string => (mask.group === undefined ? 'a soft mask' : `the soft mask whose group is ${referenceSubject(mask.group)}`);
 
-const part = (colour: Srgb | undefined, alpha: number): Part | undefined => (colour === undefined ? undefined : { colour, alpha: alphaByte(alpha) });
+const part = (colour: PaintColour, alpha: number): Part | undefined =>
+  colour === undefined || colour === 'omitted' ? undefined : { colour, alpha: alphaByte(alpha) };
 
-// The parts of a paint drawn, either of them undefined when the paint does not draw it.
+// The parts of a paint drawn, either of them undefined when the paint does not draw it, and whether the colorants `omitColorants` names leave out every part the paint draws.
 interface PaintParts {
   readonly fill: Part | undefined;
   readonly stroke: Part | undefined;
+  readonly leftOut: boolean;
 }
-
-// Which parts of a paint the named colorants leave out: `fill` the fill, or the one colour space of an image, a stencil mask or a shading, and `stroke` the stroke.
-interface LeftOut {
-  readonly fill: boolean;
-  readonly stroke: boolean;
-}
-
-const NOTHING_LEFT_OUT: LeftOut = { fill: false, stroke: false };
 
 // What every glyph of one text paint is drawn with: the fill and stroke colours the render mode paints and that resolve, each with its alpha from 0 to 255, the inverse of the CTM, and the matrix from user space to device space.
 interface GlyphPaint {
@@ -604,9 +598,8 @@ export class PageDrawer {
     if (event.kind === 'clip') {
       return;
     }
-    // A paint whose every part is left out is decided before anything of it is looked up, so that it draws, reads, charges and warns of nothing, as if the page did not paint it.
-    const leftOut = this.leftOutOf(event, shape);
-    if (leftOut === 'whole') {
+    // A paint whose every part the paint event alone shows to be left out is decided before anything of it is looked up, so that it draws, reads, charges and warns of nothing, as if the page did not paint it; any other is decided where its colour space is resolved.
+    if (this.leftOutAhead(event, shape)) {
       return;
     }
     // Only a path or glyphs joins the union of a d1 glyph's paints; anything else composites it first.
@@ -623,7 +616,7 @@ export class PageDrawer {
       this.glyphs.enter(event, joinable, frames.paintMask);
       try {
         this.blendWarning(event);
-        this.dispatch(event, shape, sequence, leftOut);
+        this.dispatch(event, shape, sequence);
       } finally {
         frames.paintMask = undefined;
       }
@@ -650,15 +643,13 @@ export class PageDrawer {
     }
   }
 
-  // The parts of a paint the named colorants leave out, decided from its colour spaces' objects alone (OmittedColorants.useLeftOut), or `whole` when every part it draws is left out; a paint that draws no part, such as text in render mode 3 or 7, is never left out whole, and nothing is left out while a soft mask's group is drawn, whose frame draws the colorants (BufferFrame.colorants), since ISO 32000-1:2008, 11.7.3 makes no spot colorant available there and substitutes the alternate colour space. A path or text paint decides its fill by its fill space and its stroke by its stroke space; an image by its own space; a stencil mask by its fill space; a shading by its ColorSpace; and in a d1 glyph procedure, and the forms and glyph procedures it runs, every paint by the text's fill colour, in which ISO 32000-1:2008, 9.6.5, Table 113 paints the glyph.
-  private leftOutOf(event: PaintEvent, shape: DrawShape): LeftOut | 'whole' {
+  // Whether the colorants `omitColorants` names leave out every part a paint draws, decided from what the paint event holds alone (OmittedColorants.paintLeftOut), reading no object; false while a soft mask's group is drawn, whose frame draws the colorants (BufferFrame.colorants), since ISO 32000-1:2008, 11.7.3 makes no spot colorant available there. Each part is decided by the colour space the paint is drawn in: a path's or text's fill by its fill space and its stroke by its stroke space, or in a d1 glyph procedure, and the forms and glyph procedures it runs, by the text's fill colour, in which 9.6.5, Table 113 paints the glyph; a stencil mask by its fill space; an image by its own space, except in a d1 glyph procedure, which does not draw it; and a shading by its ColorSpace.
+  private leftOutAhead(event: PaintEvent, shape: DrawShape): boolean {
     const omit = this.parts.omitColorants;
     if (omit === undefined || this.parts.frames.frame.colorants === 'drawn') {
-      return NOTHING_LEFT_OUT;
+      return false;
     }
-    if (event.context.colour === 'd1-glyph') {
-      return this.drawsAPart(event, shape) && omit.useLeftOut(event.state.fill, 'unlisted') ? 'whole' : NOTHING_LEFT_OUT;
-    }
+    const d1 = event.context.colour === 'd1-glyph';
     // A pattern's own space is decided by the space the content interpreter appended for it, which is the space it paints in.
     const listed = (index: number): boolean => {
       const use = event.colorSpaces[index];
@@ -666,33 +657,30 @@ export class PageDrawer {
         return false;
       }
       const appended = event.spaceOf.findIndex((own, at) => own === index && at !== index);
-      return omit.useLeftOut(use, appended < 0 ? undefined : event.colorSpaces[appended]);
+      return omit.paintLeftOut(use, appended < 0 ? undefined : event.colorSpaces[appended]);
     };
-    const [fills, strokeIndex] = this.paintedParts(event, shape);
-    const fill = fills && listed(0);
-    const stroke = strokeIndex !== undefined && listed(strokeIndex);
-    return (fills || strokeIndex !== undefined) && fill === fills && stroke === (strokeIndex !== undefined) ? 'whole' : { fill, stroke };
-  }
-
-  // Whether a paint draws any part at all.
-  private drawsAPart(event: PaintEvent, shape: DrawShape): boolean {
-    const [fills, strokeIndex] = this.paintedParts(event, shape);
-    return fills || strokeIndex !== undefined;
-  }
-
-  // Whether a paint fills, its one colour space counting as its fill for an image, a stencil mask or a shading, and the index of its stroke space, undefined for a paint that does not stroke.
-  private paintedParts(event: PaintEvent, shape: DrawShape): readonly [fills: boolean, strokeIndex: number | undefined] {
+    let fills: boolean;
+    let strokeIndex: number | undefined;
     if (shape.kind === 'path') {
-      return [event.kind === 'fill' || event.kind === 'fill-stroke', event.kind === 'stroke' ? 0 : event.kind === 'fill-stroke' ? 1 : undefined];
+      fills = event.kind === 'fill' || event.kind === 'fill-stroke';
+      strokeIndex = event.kind === 'stroke' ? 0 : event.kind === 'fill-stroke' ? 1 : undefined;
+    } else if (shape.kind === 'glyphs') {
+      fills = FILLING_MODES.has(event.state.renderMode);
+      strokeIndex = STROKING_MODES.has(event.state.renderMode) ? (fills ? 1 : 0) : undefined;
+    } else {
+      return !(d1 && (event.kind === 'image' || event.kind === 'inline-image')) && listed(0);
     }
-    if (shape.kind === 'glyphs') {
-      const filling = FILLING_MODES.has(event.state.renderMode);
-      return [filling, STROKING_MODES.has(event.state.renderMode) ? (filling ? 1 : 0) : undefined];
+    const fill = fills && listed(0);
+    if (strokeIndex === undefined) {
+      return fill;
     }
-    return [true, undefined];
+    if (fills && !fill) {
+      return false;
+    }
+    return d1 ? fill || omit.paintLeftOut(event.state.fill, 'unlisted') : listed(strokeIndex);
   }
 
-  private dispatch(event: PaintEvent, shape: DrawShape, sequence: number, leftOut: LeftOut): void {
+  private dispatch(event: PaintEvent, shape: DrawShape, sequence: number): void {
     const { device, paints } = this.parts;
     const { surface } = this;
     const { clip } = this;
@@ -701,11 +689,10 @@ export class PageDrawer {
       case 'path': {
         // ISO 32000-1:2008, 8.5.3.1 and 11.7.4.4: B and its variants fill and stroke the path as one object.
         const strokeIndex = event.kind === 'stroke' ? 0 : event.kind === 'fill-stroke' ? 1 : undefined;
-        const { fill, stroke } = this.partsOf(
-          event,
-          (event.kind === 'fill' || event.kind === 'fill-stroke') && !leftOut.fill,
-          leftOut.stroke ? undefined : strokeIndex,
-        );
+        const { fill, stroke, leftOut } = this.partsOf(event, event.kind === 'fill' || event.kind === 'fill-stroke', strokeIndex);
+        if (leftOut) {
+          return;
+        }
         paintRawPath(
           surface,
           clip,
@@ -717,23 +704,24 @@ export class PageDrawer {
         return;
       }
       case 'glyphs':
-        this.text(event, shape.glyphs, sequence, leftOut);
+        this.text(event, shape.glyphs, sequence);
         return;
       case 'image':
-      case 'inline-image':
-        // ISO 32000-1:2008, 8.9.6.2: a stencil mask paints the fill colour, a pattern included; it is resolved only for the two mask kinds.
-        drawImage(this.page, {
-          paint: event,
-          shape,
-          toDevice: multiply(state.ctm, device),
-          alpha: alphaByte(this.alphaOf(event, 0)),
-          fill: event.kind === 'image-mask' || event.kind === 'inline-image-mask' ? paints.colourOf(event, 0) : undefined,
-        });
+      case 'inline-image': {
+        // ISO 32000-1:2008, 8.9.6.2: a stencil mask paints the fill colour, a pattern included; it is resolved only for the two mask kinds, and a stencil mask whose fill colour is left out is not read.
+        const toDevice = multiply(state.ctm, device);
+        const alpha = alphaByte(this.alphaOf(event, 0));
+        const fill = event.kind === 'image-mask' || event.kind === 'inline-image-mask' ? paints.colourOf(event, 0) : undefined;
+        if (fill === 'omitted') {
+          return;
+        }
+        drawImage(this.page, { paint: event, shape, toDevice, alpha, fill });
         return;
+      }
       case 'shading': {
         const use = event.colorSpaces[0];
         const colour = use === undefined ? undefined : paints.shadingColour(shape.shading, use, event.resources, false, shape.reference, event);
-        if (colour === undefined) {
+        if (colour === undefined || colour === 'omitted') {
           return;
         }
         // ISO 32000-1:2008, 8.7.4.2 and 8.7.4.5.1: sh paints the current clip, within the shading's BBox when it has one.
@@ -768,26 +756,40 @@ export class PageDrawer {
   // ISO 32000-1:2008, 9.6.5, Table 113: a d1 glyph's colour "shall be determined by the graphics state in effect each time this glyph is painted by a text-showing operator", so a stroke in a d1 glyph procedure, and in the forms and glyph procedures it runs, is drawn with the text's fill colour at the fill alpha, as Ghostscript 10.05.1 and Poppler 25.03 draw it in every render mode and MuPDF 1.25.1 in render mode 0, and its stroke space is not resolved.
   private partsOf(event: PaintEvent, fills: boolean, strokeIndex: number | undefined): PaintParts {
     const { paints } = this.parts;
-    const fill = fills ? part(paints.colourOf(event, 0), this.alphaOf(event, 0)) : undefined;
+    const fillColour = fills ? paints.colourOf(event, 0) : undefined;
+    const fill = part(fillColour, this.alphaOf(event, 0));
     if (strokeIndex === undefined) {
-      return { fill, stroke: undefined };
+      return { fill, stroke: undefined, leftOut: fillColour === 'omitted' };
     }
     if (event.context.colour !== 'd1-glyph') {
-      return { fill, stroke: part(paints.colourOf(event, strokeIndex), this.alphaOf(event, strokeIndex)) };
+      const strokeColour = paints.colourOf(event, strokeIndex);
+      return {
+        fill,
+        stroke: part(strokeColour, this.alphaOf(event, strokeIndex)),
+        leftOut: (!fills || fillColour === 'omitted') && strokeColour === 'omitted',
+      };
     }
-    return { fill, stroke: fills ? fill : part(paints.fillOf(event), this.alphaOf({ kind: 'fill', state: event.state }, 0)) };
+    if (fills) {
+      return { fill, stroke: fill, leftOut: fillColour === 'omitted' };
+    }
+    const strokeColour = paints.fillOf(event);
+    return { fill, stroke: part(strokeColour, this.alphaOf({ kind: 'fill', state: event.state }, 0)), leftOut: strokeColour === 'omitted' };
   }
 
   // ISO 32000-1:2008, 9.3.6, Table 106: render modes 0, 2, 4 and 6 fill, 1, 2, 5 and 6 stroke, and 2 and 6 fill and stroke each glyph as one object (11.7.4.4).
   // Each glyph is its own object: one that meets a limit bounding one object, or a ParseError, an UnsupportedFeatureError or a GeometryError, is skipped and the others are drawn.
   // The paint warns once for each reason a glyph was skipped, with the subject `<sequence>:<position>` of the first glyph skipped for it, and a detail that gives the count of glyphs skipped for it and the first one's message.
-  private text(event: PaintEvent, glyphs: Extract<DrawShape, { readonly kind: 'glyphs' }>['glyphs'], sequence: number, leftOut: LeftOut): void {
+  private text(event: PaintEvent, glyphs: Extract<DrawShape, { readonly kind: 'glyphs' }>['glyphs'], sequence: number): void {
     const { text, warn } = this.parts;
     const { state } = event;
     text.refresh();
     const filling = FILLING_MODES.has(state.renderMode);
     const stroking = STROKING_MODES.has(state.renderMode);
-    const { fill, stroke } = this.partsOf(event, filling && !leftOut.fill, stroking && !leftOut.stroke ? (filling ? 1 : 0) : undefined);
+    const { fill, stroke, leftOut } = this.partsOf(event, filling, stroking ? (filling ? 1 : 0) : undefined);
+    // Text whose every part is left out is not shaped, so its font is not read for it.
+    if (leftOut) {
+      return;
+    }
     const paint: GlyphPaint = {
       fill,
       stroke,

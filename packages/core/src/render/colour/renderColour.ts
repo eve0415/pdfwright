@@ -84,11 +84,11 @@ export interface ColourConverter {
 }
 
 /**
- * What a colour space paints: colours converted to sRGB; a Pattern space, whose paint the caller draws from the pattern, with the space an uncoloured tiling pattern is painted in (ISO 32000-1:2008, 8.6.6.2); `none` for a Separation space whose colorant is None, which "shall never produce any visible output" (8.6.6.4), a DeviceN space of None colorants alone (8.6.6.5) and an Indexed space on either, with its components and whether its samples are indices, as a space that paints has them; `omitted` for a space whose colorants the resolver's `omitColorants` leaves out (`OmittedColorants`), with its components and whether its samples are indices; `unreadable` for a space that cannot be read, which the resolver warns of.
+ * What a colour space paints: colours converted to sRGB; a Pattern space, whose paint the caller draws from the pattern, with the space an uncoloured tiling pattern is painted in (ISO 32000-1:2008, 8.6.6.2), `omitted` where the resolver's `omitColorants` leaves that space out; `none` for a Separation space whose colorant is None, which "shall never produce any visible output" (8.6.6.4), a DeviceN space of None colorants alone (8.6.6.5) and an Indexed space on either, with its components and whether its samples are indices, as a space that paints has them; `omitted` for a space whose colorants the resolver's `omitColorants` leaves out (`OmittedColorants`), with its components and whether its samples are indices; `unreadable` for a space that cannot be read, which the resolver warns of.
  */
 export type RenderSpace =
   | ColourConverter
-  | { readonly kind: 'pattern'; readonly underlying: ColourConverter | undefined }
+  | { readonly kind: 'pattern'; readonly underlying: ColourConverter | 'omitted' | undefined }
   | { readonly kind: 'none'; readonly components: number; readonly readsIndices: boolean }
   | { readonly kind: 'omitted'; readonly components: number; readonly readsIndices: boolean }
   | { readonly kind: 'unreadable' };
@@ -469,7 +469,7 @@ export interface RenderColoursOptions {
   /** A parsed CMYK profile that converts DeviceCMYK where neither a DefaultCMYK space nor an honoured output intent applies, in place of the built-in default CMYK profile; what building its transform throws propagates from the first DeviceCMYK conversion, which renderPage never reaches, since it builds that transform when it checks its options. */
   readonly defaultCmykProfile?: IccProfile | undefined;
   /**
-   * The colorants left out, by which a space resolved with NamedColorants `left-out` where Default spaces apply, as a paint names it, the base of an Indexed space, the underlying space of a Pattern space or the alternate of a Separation or DeviceN space among them, resolves to `omitted` when `OmittedColorants.omission` leaves it out whole, an Indexed space on an omitted base and a Separation or DeviceN space on an omitted alternate included; a Default space and an ICCBased space's Alternate are never left out.
+   * The colorants left out, by which a space resolved with NamedColorants `left-out` where Default spaces apply, as a paint names it, the base of an Indexed space and the underlying space of a Pattern space among them, resolves to `omitted` when `OmittedColorants.omission` leaves it out whole, from its colorant names alone, before its alternate or tint transform is read, an Indexed space on an omitted base included; the alternate of a Separation or DeviceN space is resolved with NamedColorants `drawn`, and a Default space and an ICCBased space's Alternate are never left out.
    * A DeviceN space left out in part converts its colours with each named component's tint taken as 0, the minimum amount of that colorant (ISO 32000-1:2008, 8.6.6.5), before its tint transform, so that the transform gives the file's own colour of the other colorants; it is drawn as written instead, with one `colorant-not-omitted` warning naming the space, where its attributes dictionary is present and not a dictionary or its Subtype cannot be read, its Subtype is NChannel and its Process dictionary is present and not a dictionary, has Components that are not an array of at most 4 names, or lists a named component while its ColorSpace cannot be read or is not a CMYK space (DeviceCMYK, as a name or an array of that name alone, or an ICCBased space whose N is 4), since 8.6.6.5 gives process components of any other space in "their natural form", or where its tint transform's Domain for a named component does not contain 0, its minimum above 0 or its maximum below 0, to which the 0 would be clipped (7.10.1). Those entries are read only for a space left out in part.
    * A space resolved with NamedColorants `drawn`, as an image's soft mask's ColorSpace is and, while `paintColorants` is `drawn`, a paint's space is, is resolved as without the option; where it, or a part of it, names a colorant the option names, it is kept apart from the spaces resolved with `left-out`, and otherwise shares them.
    */
@@ -493,6 +493,11 @@ export class RenderColours {
   mode: ColourMode = 'page';
   /** How `resolve` treats the colorants `omitColorants` names where its caller gives no NamedColorants, as for a paint: `left-out` unless the caller sets `drawn`, as the frames do while a soft mask's group is drawn. */
   paintColorants: NamedColorants = 'left-out';
+
+  /** Whether a paint's space resolved now may resolve to `omitted`: the resolver has `omitColorants` and `paintColorants` is `left-out`. */
+  get omitting(): boolean {
+    return this.options.omitColorants !== undefined && this.paintColorants === 'left-out';
+  }
   // The kept spaces of each mode by the resources they were resolved with, held weakly so that the resolver keeps no resources dictionary alive, and those resolved with none; the modes share one count and one bound.
   private kept = keptByMode();
   private keptWithoutResources = keptWithoutResourcesByMode();
@@ -1161,7 +1166,10 @@ export class RenderColours {
         this.warn('colour-space-unreadable', 'the underlying space of a Pattern space is not a colour space');
       }
       return {
-        space: { kind: 'pattern', underlying: underlying?.space.kind === 'colour' ? underlying.space : undefined },
+        space: {
+          kind: 'pattern',
+          underlying: underlying?.space.kind === 'colour' ? underlying.space : underlying?.space.kind === 'omitted' ? 'omitted' : undefined,
+        },
         converter: undefined,
         bytes: underlying?.bytes ?? 0,
         profiles: underlying?.profiles ?? [],
@@ -1426,10 +1434,14 @@ export class RenderColours {
       return omitted(colorants.length, false);
     }
     // 8.6.6.4 and 8.6.6.5: a device without the colorants paints the alternate space's colour the tint transform gives, which compositing in sRGB always does; the alternate's Default space then applies, the alternate being "actually selected" (8.6.5.6).
-    const alternate = this.resolved(items[2], resources, { depth: scope.depth + 1, defaults: scope.defaults });
-    // An alternate that is itself a space of colorants, which 8.6.6.4 and 8.6.6.5 forbid, leaves the space out when it is left out.
-    if (alternate.space.kind === 'omitted') {
-      return omitted(colorants.length, false);
+    // The alternate is a conversion, not a paint, so it is resolved with the named colorants drawn (NamedColorants `drawn`), and an alternate that is itself a space of colorants, which 8.6.6.4 and 8.6.6.5 forbid, is never left out.
+    const outerColorants = this.colorants;
+    this.colorants = 'drawn';
+    let alternate: Resolved;
+    try {
+      alternate = this.resolved(items[2], resources, { depth: scope.depth + 1, defaults: scope.defaults });
+    } finally {
+      this.colorants = outerColorants;
     }
     const alternateConverter = alternate.converter;
     const functionBytes = { bytes: 0 };

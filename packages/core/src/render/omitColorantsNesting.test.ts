@@ -7,6 +7,7 @@ import { describe, expect, it } from 'vitest';
 
 import { createBudget } from '../document/budget.ts';
 import { loadDocument } from '../document/loadDocument.ts';
+import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { pdfName, pdfReference } from '../object/pdfObject.ts';
 import { streamBody } from '../testing/pdfBuilder.ts';
 import { textPdfBytes } from '../testing/textPdf.ts';
@@ -33,12 +34,6 @@ const SPOT = '[/Separation/Spot/DeviceRGB<</FunctionType 2/Domain[0 1]/C0[1 1 1]
 const OTHER = '[/Separation/Other/DeviceRGB<</FunctionType 2/Domain[0 1]/C0[1 1 1]/C1[0 0 1]/N 1>>]';
 const GROUND = '0 1 0 rg 0 0 10 6 re f';
 
-// A cache of parsed objects too small to keep more than a few of them, so that an object read again after other objects are parsed is parsed and charged again.
-const SMALL_CACHE = { parsedObjectCacheBytes: 1000 } as const satisfies LoadOptions;
-
-// A clip, set in q, whose cubic spans 10^12 device pixels, past the depth to which a curve is flattened, so that it is not built and no paint under it is drawn; the scale is undone after it.
-const HUGE_CLIP = 'q 1000000 0 0 1000000 0 0 cm 0 0 m 1000000 0 1000000 1000000 0 1 c h W n 0.000001 0 0 0.000001 0 0 cm';
-
 // What renderPage draws, warns of and charges for the page `spec` over the green ground, with Spot as object 100 and Other as object 101, loaded afresh with `load` so that no object is parsed beforehand.
 const charged = (
   { content, resources, objects }: Spec,
@@ -56,6 +51,19 @@ const charged = (
     renderPage(document, 0, omitColorants === undefined ? { size: PPI_72, ...options } : { size: PPI_72, ...options, omitColorants }),
   );
   return { rgba: [...page.rgba], warnings: page.warnings, processed: budget.processedBytes.spent };
+};
+
+// The reason of the ResourceLimitError that drawing `spec` throws, or `drawn` when it draws.
+const limitMet = (spec: Spec, omitColorants?: ReadonlyArray<ColorantName>): string => {
+  try {
+    charged(spec, omitColorants);
+    return 'drawn';
+  } catch (error: unknown) {
+    if (error instanceof ResourceLimitError) {
+      return error.reason;
+    }
+    throw error;
+  }
 };
 
 const drawn = (spec: Spec, omitColorants?: ReadonlyArray<ColorantName>): Pick<Charged, 'rgba' | 'warnings'> => {
@@ -76,20 +84,33 @@ const jpxPage = (space: string, objects: ReadonlyArray<TestObject> = []): Spec =
   objects: [jpx(110, space), ...objects],
 });
 
+// A decodable image of one sample, 1, in `space`, as object `number`; an Indexed space's lookup <00ff> maps it to its base's tint 1, Spot's red.
+const sample = (number: number, space: string, data = '\u0001'): TestObject => ({
+  number,
+  body: streamBody(`/Type/XObject/Subtype/Image/Width 1/Height 1/ColorSpace ${space}/BitsPerComponent 8`, data),
+});
+
+// The decodable image, object 110, in `space`, over columns 1 to 3 of rows 1 to 4.
+const samplePage = (space: string, objects: ReadonlyArray<TestObject> = [], data?: string): Spec => ({
+  content: 'q 3 0 0 4 1 1 cm /Im Do Q',
+  resources: '/XObject<</Im 110 0 R>>',
+  objects: [sample(110, space, data), ...objects],
+});
+
+// Indexed spaces nested `levels` deep, each the base of the one above it, the innermost over `inner`, so that `inner` is `levels` levels below the outermost.
+const indexed = (levels: number, inner: string): string => Array.from({ length: levels }).reduce<string>(space => `[/Indexed ${space} 1<00ff>]`, inner);
+
 // A Separation space of the colorant `name` whose alternate is `alternate`, with a tint transform of one output.
 const separation = (name: string, alternate: string): string => `[/Separation/${name} ${alternate}<</FunctionType 2/Domain[0 1]/C0[0]/C1[1]/N 1>>]`;
-
-// Separation spaces nested `levels` deep, each the alternate of the one above it, the innermost on `inner`.
-const nested = (levels: number, inner: string): string =>
-  Array.from({ length: levels }, (_, level) => level).reduce((space, level) => separation(`L${String(level)}`, space), inner);
 
 const symbols = new Map([
   ['g', [0, 255, 0, 255]],
   ['p', [128, 128, 128, 255]],
   ['b', [126, 223, 126, 255]],
+  ['r', [255, 0, 0, 255]],
 ]);
 
-// One letter for each pixel, rows top to bottom: `g` the green ground, `p` the grey placeholder and `b` the ground under a part of a grey box, each opaque.
+// One letter for each pixel, rows top to bottom: `g` the green ground, `p` the grey placeholder, `b` the ground under a part of a grey box and `r` red, each opaque.
 const grid = (...rows: ReadonlyArray<string>): Array<number> =>
   rows.flatMap(row =>
     Array.from(row).flatMap(symbol => {
@@ -107,15 +128,54 @@ const PLACEHOLDER = {
   warnings: [{ kind: 'image-not-drawn', detail: 'image /Im (110 0 R) is not drawn: its JPXDecode filter is not decoded' }],
 };
 
-describe('a space whose base or alternate is in a named colorant', () => {
+const RED_SQUARE = grid('gggggggggg', 'grrrgggggg', 'grrrgggggg', 'grrrgggggg', 'grrrgggggg', 'gggggggggg');
+
+describe('a space whose base is in a named colorant', () => {
   it.each([
-    ['an Indexed space over a named Separation', '[/Indexed 100 0 R 1<00ff>]'],
-    ['a Separation space whose alternate is a named Separation', separation('Outer', '100 0 R')],
-    ['a DeviceN space whose alternate is a named Separation', '[/DeviceN[/Outer/Inner]100 0 R<</FunctionType 2/Domain[0 1 0 1]/C0[0]/C1[1]/N 1>>]'],
-    ['an Indexed space over a Separation space whose alternate is a named Separation', `[/Indexed ${separation('Outer', '100 0 R')} 1<00ff>]`],
-  ])('leaves out an image in %s before reading it', (_name, space) => {
-    expect(drawn(jpxPage(space), ['Spot'])).toStrictEqual(NOTHING);
-    expect(drawn(jpxPage(space))).toStrictEqual(PLACEHOLDER);
+    ['an Indexed space over a named Separation written in it', `[/Indexed ${SPOT} 1<00ff>]`],
+    ['an Indexed space over a named Separation that is an indirect object', '[/Indexed 100 0 R 1<00ff>]'],
+    ['an Indexed space whose family is an indirect object, over a named Separation', '[131 0 R 100 0 R 1<00ff>]'],
+  ])('leaves out an image in %s', (_name, space) => {
+    const spec = samplePage(space, [{ number: 131, body: '/Indexed' }]);
+    expect(drawn(spec, ['Spot'])).toStrictEqual(NOTHING);
+    expect(drawn(spec)).toStrictEqual({ rgba: RED_SQUARE, warnings: [] });
+  });
+
+  it.each([
+    ['written in it', SPOT],
+    ['that is an indirect object', '100 0 R'],
+  ])('leaves out an inline image in an Indexed space written I over a named Separation %s, as one written Indexed', (_name, base) => {
+    // ISO 32000-1:2008, 8.9.7, Table 94: an inline image may write Indexed as I.
+    const inline = (family: string): Spec => ({
+      content: `q 3 0 0 4 1 1 cm BI /W 1 /H 1 /BPC 8 /CS [/${family} ${base} 1<00ff>] ID \u0001 EI Q`,
+      resources: '',
+      objects: [],
+    });
+    expect(drawn(inline('I'), ['Spot'])).toStrictEqual(NOTHING);
+    expect(drawn(inline('Indexed'), ['Spot'])).toStrictEqual(NOTHING);
+    expect(drawn(inline('I'))).toStrictEqual({ rgba: RED_SQUARE, warnings: [] });
+  });
+
+  it('leaves out a JPXDecode inline image in an Indexed space written I over a named Separation written in it before reading it', () => {
+    // The JPXDecode filter would draw a grey placeholder before the space is resolved, so the image is left out only by the decision made before it is read.
+    const inline: Spec = { content: `q 3 0 0 4 1 1 cm BI /W 1 /H 1 /BPC 8 /CS [/I ${SPOT} 1<00ff>] /F /JPXDecode ID x EI Q`, resources: '', objects: [] };
+    expect(drawn(inline, ['Spot'])).toStrictEqual(NOTHING);
+    expect(drawn(inline).warnings.map(warning => warning.kind)).toStrictEqual(['image-not-drawn']);
+  });
+});
+
+describe('alternates', () => {
+  it.each([
+    ['a Separation space whose alternate is a named Separation that is an indirect object', separation('Outer', '100 0 R'), '\u0001'],
+    ['a Separation space whose alternate is a named Separation written in it', separation('Outer', SPOT), '\u0001'],
+    ['a DeviceN space whose alternate is a named Separation', '[/DeviceN[/Outer/Inner]100 0 R 132 0 R]', '\u0001\u0001'],
+    ['an Indexed space over a Separation space whose alternate is a named Separation', `[/Indexed ${separation('Outer', '100 0 R')} 1<00ff>]`, '\u0001'],
+  ])('draws an image in %s as without the option, since an alternate is never left out', (_name, space, data) => {
+    // Object 132 is a tint transform of two inputs that gives the first.
+    const spec = samplePage(space, [{ number: 132, body: streamBody('/FunctionType 4/Domain[0 1 0 1]/Range[0 1]', '{ pop }') }], data);
+    const unset = drawn(spec);
+    expect(unset.rgba).not.toStrictEqual(NOTHING.rgba);
+    expect(drawn(spec, ['Spot'])).toStrictEqual(unset);
   });
 
   it.each([
@@ -130,98 +190,71 @@ describe('a space whose base or alternate is in a named colorant', () => {
       ['Spot'],
     ],
     ['a Separation space whose alternate cannot be read', separation('Other', '130 0 R'), ['Spot']],
-  ] as const)('draws an image in %s, which the colour resolver does not leave out for a named alternate', (_name, space, names) => {
-    // The colour resolver paints Separation None and All, and a DeviceN space of None components alone, without reading the alternate (ISO 32000-1:2008, 8.6.6.4 and 8.6.6.5), and gives up on a space that is not a Separation or DeviceN space with names, so drawing the image is what decides.
+  ] as const)('draws an image in %s as without the option', (_name, space, names) => {
     const spec = jpxPage(space, [{ number: 130, body: '<< garbage' }]);
     expect(drawn(spec, names)).toStrictEqual(PLACEHOLDER);
   });
 });
 
-describe('alternates nested 32 levels deep', () => {
-  // The colour resolver follows alternates 32 levels deep, so a named Separation 32 levels below the image's space leaves it out, and one 33 levels below is left for drawing to decide.
-  it('leaves out an image whose named Separation is 32 levels below its space', () => {
-    expect(drawn(jpxPage(nested(32, '100 0 R')), ['Spot'])).toStrictEqual(NOTHING);
-  });
-
-  it('draws an image whose named Separation is 33 levels below its space', () => {
-    expect(drawn(jpxPage(nested(33, '100 0 R')), ['Spot'])).toStrictEqual(PLACEHOLDER);
-  });
-
+describe('Indexed bases 32 levels deep', () => {
+  // The colour resolver nests spaces 32 levels deep, so a named Separation 32 levels below the image's space leaves it out, and one 33 levels below is resolved as without the option, whether the decision is made before the image is read, from a Separation written in the space, or as its space is resolved, from one that is an indirect object.
   it.each([
-    ['first', 'q 3 0 0 4 1 1 cm /Im Do Q q 3 0 0 4 6 1 cm /Deep Do Q'],
-    ['second', 'q 3 0 0 4 6 1 cm /Deep Do Q q 3 0 0 4 1 1 cm /Im Do Q'],
-  ] as const)('decides a space met %s 20 levels down and then 40 levels down by how deep it is met each time', (_order, content) => {
-    // Object 120 is a space whose named Separation is 20 levels below it; /Im paints in it, and /Deep, object 111, in 120 nested 20 levels deeper still, 40 levels above the named Separation.
-    const spec: Spec = {
-      content,
-      resources: '/XObject<</Im 110 0 R/Deep 111 0 R>>',
-      objects: [{ number: 120, body: nested(20, '100 0 R') }, jpx(110, '120 0 R'), jpx(111, nested(20, '120 0 R'))],
-    };
-    expect(drawn(spec, ['Spot'])).toStrictEqual({
-      rgba: grid('gggggggggg', 'ggggggpppg', 'ggggggpppg', 'ggggggpppg', 'ggggggpppg', 'gggggggggg'),
-      warnings: [{ kind: 'image-not-drawn', detail: 'image /Deep (111 0 R) is not drawn: its JPXDecode filter is not decoded' }],
-    });
-  });
-
-  it('leaves out a second fill in a space 32 levels above its named Separation from what the first kept, though the cache has dropped the Separation', () => {
-    // Both fills paint in the space the graphics state holds, object 120, whose named Separation, object 100, is 32 levels below it; parsing the image between them drops object 100 from a cache of 1,000 bytes, so deciding the second fill again would parse object 100 again.
-    const spec: Spec = {
-      content: '/T cs 1 scn 0 0 2 2 re f q 3 0 0 4 1 1 cm /Im Do Q 8 0 2 2 re f',
-      resources: '/ColorSpace<</T 120 0 R>>/XObject<</Im 110 0 R>>',
-      objects: [{ number: 120, body: nested(32, '100 0 R') }, jpx(110, '/DeviceGray')],
-    };
-    expect(charged(spec, ['Spot'], {}, SMALL_CACHE)).toStrictEqual({ ...PLACEHOLDER, processed: 96_965 });
+    ['written in the space', SPOT],
+    ['that is an indirect object', '100 0 R'],
+  ])('leaves out an image whose named Separation, %s, is 32 levels below its space, and not one 33 levels below', (_name, inner) => {
+    expect(drawn(samplePage(indexed(32, inner)), ['Spot'])).toStrictEqual(NOTHING);
+    // 33 levels end the call with ResourceLimitError color-space-depth as the space is resolved, with the option as without it.
+    const deeper = samplePage(indexed(33, inner));
+    expect(limitMet(deeper, ['Spot'])).toBe('color-space-depth');
+    expect(limitMet(deeper)).toBe('color-space-depth');
   });
 });
 
-describe('a space that cannot be decided', () => {
-  it('draws each of two images in a space whose alternate cannot be read, and reads the alternate once more than without the option', () => {
-    // Object 120's alternate, object 130, cannot be parsed, so the space is not left out and each image draws its placeholder.
-    const objects = [{ number: 120, body: separation('Outer', '130 0 R') }, { number: 130, body: '<< garbage' }, jpx(110, '120 0 R'), jpx(111, '120 0 R')];
-    const once: Spec = { content: 'q 3 0 0 4 1 1 cm /Im Do Q', resources: '/XObject<</Im 110 0 R/Im2 111 0 R>>', objects };
-    const twice: Spec = { ...once, content: 'q 3 0 0 4 1 1 cm /Im Do Q q 3 0 0 4 6 1 cm /Im2 Do Q' };
-    expect(drawn(twice, ['Spot'])).toStrictEqual({
-      rgba: grid('gggggggggg', 'gpppggpppg', 'gpppggpppg', 'gpppggpppg', 'gpppggpppg', 'gggggggggg'),
-      warnings: [
-        { kind: 'image-not-drawn', detail: 'image /Im (110 0 R) is not drawn: its JPXDecode filter is not decoded' },
-        { kind: 'image-not-drawn', detail: 'image /Im2 (111 0 R) is not drawn: its JPXDecode filter is not decoded' },
-      ],
-    });
-    // The second image's space is decided from what the first kept, so it costs no more than without the option.
-    expect(charged(twice, ['Spot']).processed - charged(once, ['Spot']).processed).toBe(charged(twice).processed - charged(once).processed);
+interface Reads {
+  readonly reads: number;
+  readonly processed: number;
+}
+
+// A cache of 64 bytes keeps no parsed object of these, so every read of an object parses it again, which beforeRead sees, and what a paint reads is counted however often it reads one object.
+const reads = (paints: number, omitColorants?: ReadonlyArray<ColorantName>): Reads => {
+  // Object 120 is a Separation space of a colorant of 127 bytes whose alternate, object 121, starts a chain of 34 Separation spaces, each the alternate of the one before, more than the colour resolver nests; the image in it, object 111, is outside the page, so its space is never resolved, and the image of object 200 on the page is parsed between its paints.
+  const chain = Array.from({ length: 34 }, (_, level): TestObject => ({
+    number: 121 + level,
+    body: separation(`L${String(level)}`, level === 33 ? '/DeviceGray' : `${String(122 + level)} 0 R`),
+  }));
+  const spec: Spec = {
+    content: Array.from({ length: paints }, () => 'q 3 0 0 4 20 20 cm /Im Do Q q 3 0 0 4 1 1 cm /G Do Q').join(' '),
+    resources: '/XObject<</Im 111 0 R/G 200 0 R>>',
+    objects: [{ number: 120, body: separation('L'.repeat(127), '121 0 R') }, ...chain, sample(111, '120 0 R'), sample(200, '/DeviceGray')],
+  };
+  let count = 0;
+  const result = charged(
+    spec,
+    omitColorants,
+    {},
+    {
+      parsedObjectCacheBytes: 64,
+      beforeRead: () => {
+        count++;
+      },
+    },
+  );
+  return { reads: count, processed: result.processed };
+};
+
+describe('paints of one space again and again', () => {
+  it.each([10, 200])('reads and charges %i paints of a space that is never resolved as without the option', paints => {
+    expect(reads(paints, ['Absent'])).toStrictEqual(reads(paints));
   });
 
-  it('reads the colorant names of a space nested past 32 levels once, and its alternates once for each paint, under a clip that cannot be built', () => {
-    // Object 120 is a DeviceN space of Spot and Other, objects 51 and 52, whose alternate, object 121, nests 16 levels over object 122, which nests 17 more, so that no answer is kept for it. The clip, a cubic too large to flatten, is not built, so neither the text nor the path under it is drawn or has its space resolved, and each is decided again from the objects, which a cache of 1,000 bytes drops between reads: the text, in render mode 1, decides only its stroke, and the path takes what object 120's names decide from what the text kept.
-    const spec: Spec = {
-      content: `${HUGE_CLIP} BT /F 8 Tf 1 Tr /D CS 1 1 SCN 1 1 Td (A) Tj ET 0 0 m 4 4 l S Q`,
-      resources: '/ColorSpace<</D 120 0 R>>/Font<</F 140 0 R>>',
-      objects: [
-        { number: 120, body: '[/DeviceN[51 0 R 52 0 R]121 0 R<</FunctionType 2/Domain[0 1 0 1]/C0[0]/C1[1]/N 1>>]' },
-        { number: 121, body: nested(16, '122 0 R') },
-        { number: 122, body: nested(17, '/DeviceGray') },
-        { number: 51, body: '/Spot' },
-        { number: 52, body: '/Other' },
-        { number: 140, body: '<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>' },
-      ],
-    };
-    expect(charged(spec, ['Spot'], {}, SMALL_CACHE)).toStrictEqual({
-      rgba: NOTHING.rgba,
-      warnings: [
-        {
-          kind: 'paint-not-drawn',
-          detail: 'paint 2 is not drawn: A cubic exceeds the flattening depth at a tolerance of one tenth of a pixel.',
-          reason: 'flatten-depth',
-        },
-      ],
-      processed: 177_506,
-    });
+  it('reads the same number of objects for each further paint as without the option', () => {
+    expect(reads(200, ['Absent']).reads - reads(10, ['Absent']).reads).toBe(reads(200).reads - reads(10).reads);
   });
 });
 
 describe('a document edited while the page is drawn', () => {
   it('decides a space again once an object it reads is edited', () => {
-    // Object 120 is a DeviceN space whose one colorant is named by object 125, Other at first. A font with no program makes renderPage ask fontProvider for it between the two images, and fontProvider makes object 125 Spot, so that the second image, in the same space, is left out.
+    // Object 120 is a DeviceN space whose one colorant is named by object 125, Other at first. A font with no program makes renderPage ask fontProvider for it between the two images, and fontProvider makes object 125 Spot, so that the second image, in the same space, is left out as its space is resolved again.
     const bytes = textPdfBytes({
       pages: [
         {
@@ -233,8 +266,8 @@ describe('a document edited while the page is drawn', () => {
       objects: [
         { number: 120, body: '[/DeviceN[125 0 R]/DeviceRGB<</FunctionType 2/Domain[0 1]/C0[1 1 1]/C1[1 0 0]/N 1>>]' },
         { number: 125, body: '/Other' },
-        jpx(110, '120 0 R'),
-        jpx(111, '120 0 R'),
+        { number: 110, body: streamBody('/Type/XObject/Subtype/Image/Width 1/Height 1/ColorSpace 120 0 R/BitsPerComponent 8', 'ÿ') },
+        { number: 111, body: streamBody('/Type/XObject/Subtype/Image/Width 1/Height 1/ColorSpace 120 0 R/BitsPerComponent 8', 'ÿ') },
         { number: 140, body: '<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>' },
       ],
     });
@@ -249,17 +282,14 @@ describe('a document edited while the page is drawn', () => {
     });
     // The text's grey box covers a part of the bottom left pixel.
     expect({ rgba: [...page.rgba], warnings: page.warnings }).toStrictEqual({
-      rgba: grid('gggggggggg', 'gpppgggggg', 'gpppgggggg', 'gpppgggggg', 'gpppgggggg', 'bggggggggg'),
-      warnings: [
-        { kind: 'image-not-drawn', detail: 'image /Im (110 0 R) is not drawn: its JPXDecode filter is not decoded' },
-        { kind: 'font-not-drawn', detail: 'Helvetica: not-embedded: the font embeds no program; fontProvider gave no program' },
-      ],
+      rgba: grid('gggggggggg', 'grrrgggggg', 'grrrgggggg', 'grrrgggggg', 'grrrgggggg', 'bggggggggg'),
+      warnings: [{ kind: 'font-not-drawn', detail: 'Helvetica: not-embedded: the font embeds no program; fontProvider gave no program' }],
     });
   });
 });
 
-describe('an empty list of names', () => {
-  it('reads nothing of the space of an image outside the page, as without the option', () => {
+describe('an empty list of names and names the page does not use', () => {
+  it('read nothing of the space of an image outside the page, as without the option', () => {
     // The image is placed outside the CropBox, so its colour space is never resolved; its alternate, object 120, is an indirect object.
     const spec: Spec = {
       content: 'q 3 0 0 4 20 20 cm /Im Do Q',
@@ -269,7 +299,6 @@ describe('an empty list of names', () => {
     const unset = charged(spec);
     expect(unset.rgba).toStrictEqual(NOTHING.rgba);
     expect(charged(spec, [])).toStrictEqual(unset);
-    // Names, even of no colorant on the page, have the image's space decided, which parses and charges its alternate, object 120.
-    expect(charged(spec, ['Third']).processed - unset.processed).toBe(3045);
+    expect(charged(spec, ['Third'])).toStrictEqual(unset);
   });
 });
