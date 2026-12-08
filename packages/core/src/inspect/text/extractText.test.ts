@@ -416,6 +416,16 @@ describe('text extraction', () => {
     ]);
   });
 
+  it('reports no cmap for a simple TrueType font, though it embeds a program with a (3,1) cmap', () => {
+    const program = syntheticTrueType({ name: 'Test', glyphs: [{ advance: 1000 }, { advance: 1000, box: [100, 0, 900, 700] }], characters: [[0x41, 1]] });
+    const text = extract({ content: 'BT /T 10 Tf (A) Tj ET', resources: '/Font<</T 205 0 R>>' }, [
+      { number: 205, body: '<</Type/Font/Subtype/TrueType/BaseFont/Test/FirstChar 65/LastChar 65/Widths[600]/FontDescriptor 210 0 R>>' },
+      { number: 210, body: '<</Type/FontDescriptor/FontName/Test/Flags 32/FontFile2 211 0 R>>' },
+      { number: 211, body: streamBody('', latin1Text(program)) },
+    ]);
+    expect(text.fonts).toStrictEqual([{ key: '205.0', cmap: undefined, cmapMissing: false, simpleTrueType: true }]);
+  });
+
   it('reports a CIDFontType2 font whose embedded program has no readable cmap', () => {
     // ISO 32000-1:2008, Table 122: FontFile2 holds the TrueType program; the first 20 bytes of one end inside its table directory.
     const program = syntheticTrueType({ name: 'Test', glyphs: [{ advance: 1000 }, { advance: 1000, box: [100, 0, 900, 700] }], characters: [[0x5c_71, 1]] });
