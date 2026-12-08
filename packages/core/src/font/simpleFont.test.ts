@@ -23,6 +23,26 @@ const widthsOf = (body: string, subtype: FontSubtype): SimpleWidths => {
   return simpleWidths({ source: document, font: object.entries, subtype, descriptor: readDescriptor(document, object.entries) });
 };
 
+describe('Widths', () => {
+  const widths300 = Array.from({ length: 300 }, (_, index) => String(1000 + index));
+
+  it('takes the width of code 255 from a Widths array longer than the codes it can reach', () => {
+    // Table 111, Widths: "The first element in the array shall be the width of the glyph for the character code that equals FirstChar".
+    const read = widthsOf(`<</FirstChar 0/LastChar 299/Widths[${widths300.join(' ')}]/FontDescriptor<</MissingWidth 7>>>>`, 'TrueType');
+    expect([0, 1, 254, 255].map(code => read?.(code))).toStrictEqual([1000, 1001, 1254, 1255]);
+  });
+
+  it('takes codes 0 to 255 from the entries after those of codes below 0', () => {
+    const read = widthsOf(`<</FirstChar -3/Widths[${widths300.join(' ')}]/FontDescriptor<</MissingWidth 7>>>>`, 'Type1');
+    expect([0, 1, 255].map(code => read?.(code))).toStrictEqual([1003, 1004, 1258]);
+  });
+
+  it('gives no widths when one item of Widths is not a number, however far past the codes it lies', () => {
+    const damaged = [...widths300.slice(0, 299), '/x'].join(' ');
+    expect(widthsOf(`<</FirstChar 0/Widths[${damaged}]>>`, 'Type1')).toBeUndefined();
+  });
+});
+
 describe('properties', () => {
   const layout = fc.record({
     first: fc.integer({ min: 0, max: 255 }),

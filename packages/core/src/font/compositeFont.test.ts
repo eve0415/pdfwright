@@ -1,10 +1,15 @@
+import type { TestObject } from '../testing/pdfBuilder.ts';
+
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
-import { inOperationOf } from '../testing/inOperation.ts';
+import { operationBudgets, withBudgets } from '../document/operation.ts';
+import { ResourceLimitError } from '../error/resourceLimitError.ts';
+import { pdfReference } from '../object/pdfObject.ts';
+import { inOperation, inOperationOf } from '../testing/inOperation.ts';
 
 import { cidVertical as readVertical, cidWidths as readWidths } from './compositeFont.ts';
-import { objectIn } from './testing/fontDocument.ts';
+import { fontDocument, objectIn } from './testing/fontDocument.ts';
 
 // The readers, each call made inside an operation, as loading a font makes it.
 const cidWidths = inOperationOf(readWidths);
@@ -86,6 +91,98 @@ describe('CIDFont metrics', () => {
   });
 });
 
+describe('CIDs past 65,535', () => {
+  it('builds a c [ … ] group up to CID 65,535 and none from past it, and reads on with the next group', () => {
+    // ISO 32000-1:2008, Annex C, Table C.1: 65,535 is the "Maximum value of a CID".
+    const widths = cidWidths(...cidFont('<</W[65534[2 3 4] 65536[7] 10[8]]/DW 1>>'));
+    expect([65_534, 65_535, 65_536, 65_537, 10].map(cid => widths(cid))).toStrictEqual([2, 3, 1, 1, 8]);
+  });
+
+  it('keeps a range that reaches past 65,535, and the rules that end the reading at a range', () => {
+    const reaching = cidWidths(...cidFont('<</W[65530 70000 5]/DW 1>>'));
+    // A range beats no single, and a range whose clast is below its cfirst ends the reading, however far past 65,535 its CIDs lie.
+    const overridden = cidWidths(...cidFont('<</W[65535[2] 65535 70000 1]/DW 9>>'));
+    const ended = cidWidths(...cidFont('<</W[70000 60000 5 0[500]]/DW 9>>'));
+    expect([reaching(65_535), reaching(65_536), reaching(70_001), overridden(65_535), overridden(65_536), ended(0)]).toStrictEqual([5, 5, 1, 2, 1, 9]);
+  });
+
+  it('builds a W2 c [ … ] group up to CID 65,535 and keeps a W2 range past it', () => {
+    const vertical = cidVertical(...cidFont('<</W2[65535[-900 1 2 -800 3 4] 65536[-700 5 6] 10[-600 7 8] 65530 70000 -500 9 10]/DW2[880 -1000]>>'));
+    expect([10, 65_535, 65_536, 70_000].map(cid => vertical(cid, 600))).toStrictEqual([
+      { w1: -600, vx: 7, vy: 8 },
+      { w1: -900, vx: 1, vy: 2 },
+      { w1: -500, vx: 9, vy: 10 },
+      { w1: -500, vx: 9, vy: 10 },
+    ]);
+  });
+});
+
+describe('charges', () => {
+  const MAX = Number.MAX_SAFE_INTEGER;
+  const ARRAY_OF_1000 = `[${Array.from({ length: 1000 }, (_, index) => String(100 + index)).join(' ')}]`;
+  const OTHER_ARRAY_OF_1000 = `[${Array.from({ length: 1000 }, (_, index) => String(5000 + index)).join(' ')}]`;
+
+  // A CIDFont dictionary written as object 10, with `parsed` beside it, parsed with it before it is read, and `unparsed`.
+  const parsedFont = (body: string, parsed: ReadonlyArray<TestObject>, unparsed: ReadonlyArray<TestObject> = []): Parameters<typeof readWidths> => {
+    const document = fontDocument([{ number: 10, body }, ...parsed, ...unparsed], { maxObjectValues: 1_000_000 });
+    const font = inOperation(() => {
+      for (const { number } of parsed) {
+        document.objects.deref(pdfReference(number, 0));
+      }
+      return document.objects.deref(pdfReference(10, 0));
+    });
+    if (font?.kind !== 'dictionary') {
+      throw new Error('object 10 is not a dictionary');
+    }
+    return [document, font.entries];
+  };
+
+  // The processed bytes reading the font's W and W2 charges, and the width and vertical metrics it reads for `cid`.
+  const read = ([document, font]: Parameters<typeof readWidths>, cid: number, maxProcessedBytes = MAX): [number, number, unknown] => {
+    const budgets = operationBudgets({ maxProcessedBytes, maxImageBytes: MAX });
+    const [width, vertical] = withBudgets(budgets, () => [readWidths(document, font)(cid), readVertical(document, font)(cid, 1000)]);
+    return [budgets.meter.used, width, vertical];
+  };
+
+  it('charges 144 bytes for each W entry built, duplicates included, before it is built, and keeps the last definition of a CID', () => {
+    // 299 groups name array 11 and the last names array 12, all from CID 0: 300,000 entries, of which those of array 12 are read.
+    const groups = `${'0 11 0 R '.repeat(299)}0 12 0 R`;
+    const objects = [
+      { number: 11, body: ARRAY_OF_1000 },
+      { number: 12, body: OTHER_ARRAY_OF_1000 },
+    ];
+    const withW = parsedFont(`<</W[${groups}]/DW 1>>`, objects);
+    const [bare] = read(parsedFont('<</DW 1>>', objects), 0);
+    const charge = bare + 300_000 * 144;
+    expect([read(withW, 999), read(withW, 999, charge)]).toStrictEqual([
+      [charge, 5999, { w1: -1000, vx: 500, vy: 880 }],
+      [charge, 5999, { w1: -1000, vx: 500, vy: 880 }],
+    ]);
+    expect(() => read(withW, 999, charge - 1)).toThrow(ResourceLimitError);
+    expect(() => read(withW, 999, charge - 1)).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
+  });
+
+  it('charges 144 bytes for each W range and 192 for each W2 entry', () => {
+    const font = parsedFont('<</W[1 9 500 5 20 600 7[700 800]]/W2[1[-900 1 2 -800 3 4] 2 30 -700 5 6]/DW 1>>', []);
+    const [bare] = read(parsedFont('<</DW 1>>', []), 0);
+    const charge = bare + 4 * 144 + 3 * 192;
+    expect([read(font, 7), read(font, 6), read(font, 2)]).toStrictEqual([
+      [charge, 700, { w1: -700, vx: 5, vy: 6 }],
+      [charge, 600, { w1: -700, vx: 5, vy: 6 }],
+      [charge, 500, { w1: -800, vx: 3, vy: 4 }],
+    ]);
+  });
+
+  it('reads no item of a c [ … ] array past the first that is not a number', () => {
+    // Array 11 starts with a name and goes on with references to objects 100 to 199, which reading them would parse and charge.
+    const references = Array.from({ length: 100 }, (_, index) => `${String(100 + index)} 0 R`).join(' ');
+    const numbers = Array.from({ length: 100 }, (_, index) => ({ number: 100 + index, body: String(index) }));
+    const array = { number: 11, body: `[/x ${references}]` };
+    const [bare] = read(parsedFont('<</DW 1>>', [array], numbers), 0);
+    expect(read(parsedFont(`<</W[${'0 11 0 R '.repeat(2000)}]/DW 1>>`, [array], numbers), 0)).toStrictEqual([bare, 1, { w1: -1000, vx: 500, vy: 880 }]);
+  });
+});
+
 describe('properties', () => {
   // Disjoint groups of consecutive CIDs, each written in the `c [w1 … wn]` form or the `cfirst clast w` form.
   const group = fc.record({
@@ -114,6 +211,84 @@ describe('properties', () => {
         const read = cidWidths(...cidFont(`<</W[${written.join(' ')}]/DW ${String(dw)}>>`));
         const cids = Array.from({ length: next + 2 }, (_, cid) => cid);
         expect(cids.map(cid => read(cid))).toStrictEqual(cids.map(cid => expected.get(cid) ?? dw));
+      }),
+    );
+  });
+
+  // Groups that may overlap and repeat CIDs, near CID 0 and near 65,535, each of `size` numbers a metric.
+  const overlapping = (size: number) =>
+    fc.array(
+      fc.record({
+        start: fc.oneof(fc.integer({ min: 0, max: 40 }), fc.integer({ min: 65_495, max: 65_535 })),
+        metrics: fc.array(fc.array(fc.integer({ min: -2000, max: 2000 }), { minLength: size, maxLength: size }), { minLength: 1, maxLength: 5 }),
+        span: fc.integer({ min: 0, max: 12 }),
+        range: fc.boolean(),
+      }),
+      { maxLength: 25 },
+    );
+
+  // An independent reading of valid groups: of the singles for one CID the last wins, a range of one CID being a single; a single beats any range; of the ranges that contain a CID, the one with the highest first CID wins, ties to the last.
+  const reference = (groups: ReadonlyArray<{ start: number; metrics: ReadonlyArray<ReadonlyArray<number>>; span: number; range: boolean }>) => {
+    const singles = new Map<number, ReadonlyArray<number>>();
+    const ranges: Array<{ first: number; last: number; metric: ReadonlyArray<number> }> = [];
+    const written: Array<string> = [];
+    for (const { start, metrics, span, range } of groups) {
+      const [metric = []] = metrics;
+      const last = Math.min(start + span, 65_535);
+      if (range) {
+        written.push(`${String(start)} ${String(last)} ${metric.join(' ')}`);
+        if (last === start) {
+          singles.set(start, metric);
+        } else {
+          ranges.push({ first: start, last, metric });
+        }
+      } else {
+        const kept = metrics.slice(0, 65_536 - start);
+        written.push(`${String(start)}[${kept.flat().join(' ')}]`);
+        for (const [index, value] of kept.entries()) {
+          singles.set(start + index, value);
+        }
+      }
+    }
+    const find = (cid: number): ReadonlyArray<number> | undefined => {
+      const single = singles.get(cid);
+      if (single !== undefined) {
+        return single;
+      }
+      let found: { first: number; metric: ReadonlyArray<number> } | undefined;
+      for (const { first, last, metric } of ranges) {
+        if (first <= cid && cid <= last && (found === undefined || first >= found.first)) {
+          found = { first, metric };
+        }
+      }
+      return found?.metric;
+    };
+    return { written: written.join(' '), find };
+  };
+
+  const CIDS = [...Array.from({ length: 60 }, (_, cid) => cid), ...Array.from({ length: 50 }, (_, index) => 65_486 + index)];
+
+  it('reads the W of valid overlapping and repeated groups as the reference reading does', () => {
+    fc.assert(
+      fc.property(overlapping(1), groups => {
+        const { written, find } = reference(groups);
+        const read = cidWidths(...cidFont(`<</W[${written}]/DW 3333>>`));
+        expect(CIDS.map(cid => read(cid))).toStrictEqual(CIDS.map(cid => find(cid)?.[0] ?? 3333));
+      }),
+    );
+  });
+
+  it('reads the W2 of valid overlapping and repeated groups as the reference reading does', () => {
+    fc.assert(
+      fc.property(overlapping(3), groups => {
+        const { written, find } = reference(groups);
+        const read = cidVertical(...cidFont(`<</W2[${written}]/DW2[880 -1000]>>`));
+        expect(CIDS.map(cid => read(cid, 600))).toStrictEqual(
+          CIDS.map(cid => {
+            const [w1 = -1000, vx = 300, vy = 880] = find(cid) ?? [];
+            return { w1, vx, vy };
+          }),
+        );
       }),
     );
   });

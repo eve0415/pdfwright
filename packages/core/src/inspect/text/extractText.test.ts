@@ -584,6 +584,28 @@ describe('text extraction', () => {
       expect(() => read('W n', 100_000)).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
     });
 
+    it('charges the W entries of a composite font as they are built, so a W of groups that all name one array is bounded by maxProcessedBytes', () => {
+      // 300 groups name the 1,000 widths of object 120 from CID 0: 300,000 entries charged 144 bytes each, 43,200,000 bytes, before they are built.
+      const array: TestObject = { number: 120, body: `[${Array.from({ length: 1000 }, () => '700').join(' ')}]` };
+      const font: TestObject = { ...CID_FONT, body: CID_FONT.body.replace('/W[32[500]]', `/W[${'0 120 0 R '.repeat(300)}]`) };
+      const read = (maxProcessedBytes: number): PageText =>
+        extractText(
+          loadDocument(
+            textPdfBytes({
+              pages: [{ content: 'BT /H 10 Tf 15 50 Td <0020> Tj ET', resources: FONT_RESOURCES }],
+              objects: [...FONTS.filter(object => object !== CID_FONT), font, array],
+            }),
+            {
+              maxProcessedBytes,
+            },
+          ),
+          0,
+        );
+      expect(read(50_000_000).glyphs.map(glyph => [glyph.cid, glyph.width])).toStrictEqual([[32, 0.7]]);
+      expect(() => read(43_000_000)).toThrow(ResourceLimitError);
+      expect(() => read(43_000_000)).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
+    });
+
     const APPEARANCE: TestObject = { number: 130, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 10 10]', 'q Q') };
     const ANNOTATION: TestObject = { number: 131, body: '<</Type/Annot/Subtype/Square/Rect[0 0 10 10]/F 4/AP<</N 130 0 R>>>>' };
     const ANNOTATED = { content: 'q Q', entries: '/Annots[131 0 R]' };
