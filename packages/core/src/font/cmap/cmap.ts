@@ -42,7 +42,7 @@ const readValue = (bytes: Uint8Array, offset: number, length: number): number =>
   return value;
 };
 
-/** A code's text, built only when it is read, and its length in UTF-16 code units, known before it is built. */
+/** A code's text, built when it is read from a string destination and decoded with the CMap from an array destination, and its length in UTF-16 code units, known before it is read. */
 export interface UnicodeText {
   readonly units: number;
   readonly text: () => string;

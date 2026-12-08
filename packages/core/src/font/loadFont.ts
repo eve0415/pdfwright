@@ -197,12 +197,12 @@ const standardWidths = (metrics: Standard14Metrics | undefined, names: EncodingT
 const extentWithMetrics = (extent: VerticalExtent, metrics: Standard14Metrics | undefined): VerticalExtent =>
   extent.estimated && metrics !== undefined ? { descent: metrics.bbox[1], ascent: metrics.bbox[3], estimated: false } : extent;
 
-// The processed bytes building one code's ToUnicode text charges: 2 for each UTF-16 code unit of the text and 96 for the string's headers and the entry that keeps it.
+// The processed bytes reading one code's ToUnicode text charges: 2 for each UTF-16 code unit of the text and 96 for the string's headers and the entry that keeps it.
 // Measured in Node 26 over 8,192 to 65,536 distinct codes of one bfrange, and over 16,384 codes mapped one bfchar each or by bfranges of two codes, a text of one two-byte code unit held at most 84 bytes with its entry and a text of 512, flattened or not, at most 1,113 bytes: at most 0.86 and 0.99 bytes held for each byte charged.
 const TEXT_UNIT_BYTES = 2;
 const TEXT_ENTRY_BYTES = 96;
 
-// Each distinct code's ToUnicode text, built and charged when first asked for and kept for the model's life.
+// Each distinct code's ToUnicode text, charged when first asked for, built then from a string destination, and kept for the model's life.
 // A code the CMap does not map is looked up once and kept as null, uncharged: measured in Node 26 over 1,000 to 1,000,000 distinct codes of one to four bytes, an entry held at most 73 bytes, and there is one for each distinct code read, as there is a glyph.
 const toUnicodeTextOf = (cmap: CMap | undefined): FontModel['toUnicodeText'] => {
   const kept = new Map<number, string | null>();
