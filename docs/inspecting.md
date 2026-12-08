@@ -22,6 +22,7 @@ They throw `ResourceLimitError` past their limits.
 `extractText`, `listFonts`, `listColorants` and `walkPaints` take `maxOperations` and `maxContentBytes` as options, a non-negative safe integer each, and apply them to each page.
 An absent or `null` option is the default.
 `listFonts` checks them always, but they bound content only when `shownOn` has it interpret the pages.
+`walkPaints` and `extractText` also take `maxGlyphs`; `listFonts` and `listColorants` take no `maxGlyphs` option and count the glyphs each page shows, text inside Type 3 glyph procedures included, against the fixed limit of 1,000,000, `listFonts` only when `shownOn` has it interpret the pages.
 
 The same four take `maxProcessedBytes`, which caps the bytes the whole call processes below the document's own `maxProcessedBytes` and never raises it.
 See [a cap on one call](../packages/core/README.md#a-cap-on-one-call).
