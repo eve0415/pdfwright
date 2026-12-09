@@ -603,4 +603,73 @@ describe('what a reader keeps of each reading', () => {
     const catalog = properties(`/AS[${applications.join('')}]`, '13 0 R 14 0 R 15 0 R 16 0 R');
     expect(memberships(catalog, objects, [13, 14, 15, 16])).toStrictEqual(['visible', 'visible optional-content', 'visible optional-content', 'visible']);
   });
+
+  it('reads once an expression that reads an expression read before', () => {
+    // Expression 41 lists 99,000 entries: read once for the twelve membership dictionaries it is under, it stays under the limit of 1,000,000 entries; read again for each, it would pass it.
+    const objects = [
+      { number: 40, body: `[/Not ${B}]` },
+      { number: 41, body: `[/And 40 0 R ${repeat(A, 98_998)}]` },
+      ...numbered(['<</Type/OCMD/VE 40 0 R>>', ...Array.from({ length: 12 }, (_, index) => `<</Type/OCMD/VE 41 0 R/Name(${String(index)})>>`)]),
+    ];
+    const numbers = Array.from({ length: 13 }, (_, index) => 20 + index);
+    expect(memberships(properties(`/OFF[${B}]`), objects, numbers)).toStrictEqual(numbers.map(() => 'visible'));
+  });
+
+  it('keeps what the operands of a malformed expression raised', () => {
+    const objects = [{ number: 14, body: '<</Type/OCG>>' }, ...numbered([`<</Type/OCMD/VE[/Foo 14 0 R]/OCGs[${A}]>>`])];
+    expect(whole(reader(properties(''), objects).membership(pdfReference(20, 0)))).toStrictEqual([
+      'visible',
+      [unlistedWarning(dictionary(20)), malformedWarning(dictionary(20))],
+      true,
+      true,
+    ]);
+  });
+
+  it('marks every membership contested when the default configuration repeats a key, those without a warning of their own among them', () => {
+    const content = reader(`/OCProperties<</OCGs[${A} ${B}]/D<<>>/D<</OFF[${B}]>>>>`, numbered([`<</Type/OCMD/OCGs[${A}]>>`]));
+    expect([10, 11, 20].map(number => whole(content.membership(pdfReference(number, 0))))).toStrictEqual([
+      ['visible', [], true, true],
+      ['hidden', [], true, true],
+      ['visible', [], true, true],
+    ]);
+  });
+
+  it('reports the message of the first configuration object that cannot be read', () => {
+    // BaseState is read before Intent, so object 31 fails first.
+    const objects = [
+      { number: 30, body: '<</Damaged' },
+      { number: 31, body: '<</Other 1 2>>>>' },
+    ];
+    const document = textPdf({ pages: [{}], objects: [...GROUPS, ...objects], catalog: properties('/Intent[/View 30 0 R]/BaseState 31 0 R') });
+    const messageOf = (number: number): string => {
+      try {
+        inOperation(() => document.objects.resolve(number, 0));
+      } catch (error: unknown) {
+        return error instanceof Error ? error.message : '';
+      }
+      return '';
+    };
+    const [first, second] = [messageOf(31), messageOf(30)];
+    expect([first === second, first === '']).toStrictEqual([false, false]);
+    expect(new OptionalContent(document).membership(pdfReference(10, 0)).warnings.map(warning => warning.detail)).toStrictEqual([
+      `the optional content configuration reads 2 objects that cannot be read, the first: ${first}`,
+    ]);
+  });
+
+  it('keeps the categories of a group that many usage applications name, each once, apart from those that look alike in fewer bits', () => {
+    // Group 13 is named by 12 applications that all give Print; group 14 is off, and Language with an entry and an off View keep it off; group 15 prints off through View, which only the first of two applications names.
+    const objects = [
+      { number: 13, body: '<</Type/OCG/Usage<</Print<</PrintState/ON>>/Export<</ExportState/OFF>>>>>>' },
+      { number: 14, body: '<</Type/OCG/Usage<</Language<</Lang(en)>>/View<</ViewState/OFF>>>>>>' },
+      { number: 15, body: '<</Type/OCG/Usage<</View<</ViewState/OFF>>>>>>' },
+    ];
+    const applications = [
+      ...Array.from({ length: 12 }, () => '<</Event/Print/Category[/Print]/OCGs[13 0 R]>>'),
+      '<</Event/Print/Category[/Language/View]/OCGs[14 0 R]>>',
+      '<</Event/Print/Category[/View]/OCGs[15 0 R]>>',
+      '<</Event/Print/Category[/Print]/OCGs[15 0 R]>>',
+    ];
+    const catalog = properties(`/OFF[14 0 R]/AS[${applications.join('')}]`, '13 0 R 14 0 R 15 0 R');
+    expect(memberships(catalog, objects, [13, 14, 15])).toStrictEqual(['visible', 'hidden', 'visible optional-content']);
+  });
 });
