@@ -2503,10 +2503,11 @@ const readSetsBesideKept = (cache: FontCache): number => {
       return;
     }
     seen.add(value);
-    if (value instanceof ReadSet) {
+    const prototype: unknown = Object.getPrototypeOf(value);
+    if (prototype === ReadSet.prototype) {
       found++;
-    } else if (value instanceof Map) {
-      value.forEach((item: unknown, key: unknown) => {
+    } else if (prototype === Map.prototype) {
+      Map.prototype.forEach.call(value, (item: unknown, key: unknown) => {
         visit(key);
         visit(item);
       });
@@ -2522,6 +2523,23 @@ const readSetsBesideKept = (cache: FontCache): number => {
     }
   }
   return found;
+};
+
+// Font 20 reads its W array, 30, and the 40 integers it names, 42 objects, and counts 4,325 bytes; font 22 counts the bound less `room` bytes; font 20 is read, then 22, then 20 again: what the three reads charge, and whether the last read gives the first model.
+const readingPastBound = (room: number): [number, boolean] => {
+  const { font, objects = [] } = readingShape(40);
+  const document = uncached([{ number: 20, body: font }, ...objects, counting(22, MAX_FONT_CACHE_BYTES - room)]);
+  const cache = new FontCache(document, undefined, 'least-recently-used');
+  let first: FontModel | undefined;
+  let again: FontModel | undefined;
+  const charge = inOperation(() => {
+    const before = currentMeter().used;
+    first = read(cache, 20);
+    read(cache, 22);
+    again = read(cache, 20);
+    return currentMeter().used - before;
+  });
+  return [charge, again === first];
 };
 
 describe('fonts in a call with no edit', () => {
@@ -2540,23 +2558,7 @@ describe('fonts in a call with no edit', () => {
   });
 
   it('counts a font whose load read more than 16 objects as it counts one that read fewer, so that it is dropped only when the fonts count past the bound', () => {
-    // Font 20 reads its W array, 30, and the 40 integers it names, 42 objects, and counts 4,325 bytes; font 22 counts the bound less `room` bytes; font 20 is read, then 22, then 20 again: what the three reads charge, and whether the last read gives the first model.
-    const reading = (room: number): [number, boolean] => {
-      const { font, objects = [] } = readingShape(40);
-      const document = uncached([{ number: 20, body: font }, ...objects, counting(22, MAX_FONT_CACHE_BYTES - room)]);
-      const cache = new FontCache(document, undefined, 'least-recently-used');
-      let first: FontModel | undefined;
-      let again: FontModel | undefined;
-      const charge = inOperation(() => {
-        const before = currentMeter().used;
-        first = read(cache, 20);
-        read(cache, 22);
-        again = read(cache, 20);
-        return currentMeter().used - before;
-      });
-      return [charge, again === first];
-    };
-    expect([reading(4325), reading(4324)]).toStrictEqual([
+    expect([readingPastBound(4325), readingPastBound(4324)]).toStrictEqual([
       [30_289_791, true],
       [30_296_825, false],
     ]);
