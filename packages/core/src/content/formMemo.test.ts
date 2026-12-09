@@ -206,6 +206,14 @@ describe('long resource names', () => {
     expect(first === again).toBe(alike);
   });
 
+  it('leaves all the long-name bytes free when it numbers a 64-byte name', () => {
+    const memo = new FormMemo({ ...FORM_MEMO_LIMITS, nameBytes: 65 });
+    const short = 'S'.repeat(64);
+    const first = memo.colour(noted(memo, short, 1));
+    const numbers = [first, memo.colour(noted(memo, LONG, 1)), memo.colour(noted(memo, LONG, 1))];
+    expect(numbers.map(number => numbers.indexOf(number))).toStrictEqual([0, 1, 1]);
+  });
+
   it('frees the bytes of the names of reads that ended for the names of later reads, and only those', () => {
     const memo = new FormMemo({ ...FORM_MEMO_LIMITS, nameBytes: 65 });
     const other = `${'L'.repeat(64)}M`;
