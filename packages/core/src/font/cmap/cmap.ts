@@ -83,7 +83,7 @@ const localRanges = (parsed: ParsedCMap, chain: ReadonlyArray<ReadonlyArray<Code
 /**
  * A CMap ready for lookups: code splitting by codespace ranges, character codes to CIDs and to Unicode text, with the CMap a usecmap names as `parent`.
  * ISO 32000-1:2008, Table 120, UseCMap: "the referencing CMap shall specify only the character mappings that differ from the referenced CMap", so codespace ranges and the writing mode come from the parent unless this CMap defines its own, and a code this CMap does not map is looked up in the parent.
- * What it keeps of the file is the parse's: each code, bound and CID in as few bytes as it needs and each destination's code units in 2 bytes a unit, so a CMap holds about as many bytes as the entries of its file take there.
+ * Its mappings use compact columns for codes, bounds and CIDs, and store Unicode destinations as 2-byte code units.
  */
 export class CMap {
   readonly name: string | undefined;
