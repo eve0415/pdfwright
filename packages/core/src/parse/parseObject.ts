@@ -88,6 +88,9 @@ const RECURSION_DEPTH = 256;
 
 type NameToken = Extract<Token, { kind: 'name' }>;
 
+// The latin1 spelling of a key's decoded bytes, by which repeated keys are found, since a name the lexer does not share is an array of its own: the lexer's own, when it spelled the name to look it up in its table, so that the key is spelled once.
+const spellingOf = (key: NameToken): string => key.spelling ?? latin1(key.bytes);
+
 /** A container left open by the explicit-stack parse, with the key it will be stored under in its parent dictionary. */
 type OpenContainer =
   | { readonly kind: 'array'; readonly start: number; readonly key: NameToken | undefined; readonly items: Array<SourceNode> }
@@ -254,8 +257,7 @@ class DirectObjectParser {
       if (token.kind === 'dictionaryClose') {
         fail(lexer, 'a dictionary key has no value', token);
       }
-      // Equal keys are compared by their bytes: a name the lexer does not share is an array of its own.
-      const spelling = latin1(key.bytes);
+      const spelling = spellingOf(key);
       if (seen.has(spelling)) {
         lexer.warn({ code: 'duplicate-key', detail: `duplicate dictionary key /${spelling}`, key: key.bytes.slice() }, key.start);
       }
@@ -325,7 +327,7 @@ class DirectObjectParser {
         if (token.kind === 'dictionaryClose') {
           fail(lexer, 'a dictionary key has no value', token);
         }
-        const spelling = latin1(key.bytes);
+        const spelling = spellingOf(key);
         if (open.seen.has(spelling)) {
           lexer.warn({ code: 'duplicate-key', detail: `duplicate dictionary key /${spelling}`, key: key.bytes.slice() }, key.start);
         }
