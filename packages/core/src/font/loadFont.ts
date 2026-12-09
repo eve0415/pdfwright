@@ -144,6 +144,8 @@ interface LoadContext {
   readonly includeToUnicodeWarnings: boolean;
   // Reports bytes the model keeps, counted as FontCache describes: at load, and as the model grows.
   readonly held: (bytes: number) => void;
+  // Whether the cache reads the counts `held` reports; a whole-call cache, which drops nothing, does not, so the load does not walk the dictionaries for them.
+  readonly counts: boolean;
   readonly retention: Retention;
   // The embedded tables of the fonts the cache has read, by font key and identity generation, and this model's key there.
   readonly tables: Map<string, StoredTables>;
@@ -918,14 +920,16 @@ const withoutMetricArrays = (dictionary: PdfDictionaryEntries, descendant: Desce
     ...readToUnicode(context, dictionary),
   };
   const { parts, descriptor } = subtype === 'Type0' ? compositeModel(context, loaded) : simpleModel(context, loaded);
-  context.held(
-    (subtype === 'Type0' ? COMPOSITE_FONT_BYTES : FONT_BYTES) +
-      // The descendant's W and W2 arrays are left out, as the lookups built from them are (see FontCache).
-      directBytes([dictionary, parts.descendant?.dictionary, parts.type3?.charProcs, descriptor], {
-        entries: parts.descendant?.dictionary,
-        keys: [WIDTH_ARRAY, VERTICAL_ARRAY],
-      }),
-  );
+  if (context.counts) {
+    context.held(
+      (subtype === 'Type0' ? COMPOSITE_FONT_BYTES : FONT_BYTES) +
+        // The descendant's W and W2 arrays are left out, as the lookups built from them are (see FontCache).
+        directBytes([dictionary, parts.descendant?.dictionary, parts.type3?.charProcs, descriptor], {
+          entries: parts.descendant?.dictionary,
+          keys: [WIDTH_ARRAY, VERTICAL_ARRAY],
+        }),
+    );
+  }
   const fields = {
     key,
     reference,
@@ -1171,6 +1175,7 @@ export class FontCache {
           warnings: [],
           includeToUnicodeWarnings: this.diagnostics === 'all',
           held,
+          counts: !whole,
           retention,
           tables: this.tables,
           tablesKey,
