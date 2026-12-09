@@ -422,21 +422,26 @@ describe('NumBlock', () => {
     expect(readIllustratorContainer(pdf, decompress).native).toStrictEqual(content);
   });
 
-  // Each malformed name in the page, which the load reads, is a warning: 1,000 leave the document's warnings whole, and 1,100 cut them short at 1,024, after which a repeated block key could have gone unreported.
+  // Each malformed name in the page, which the load reads, is a warning: 1,024 leave the document's warnings whole, and 1,025 cut them short at 1,024, after which a repeated block key could have gone unreported.
   it.each([
-    { names: 1000, refused: false },
-    { names: 1100, refused: true },
-  ])('refuses counted blocks only when the warnings of the loaded document were cut short ($names warnings on the page)', ({ names, refused }) => {
-    const pdf = illustratorShapedPdf({
-      streams: blockStreams(['1', '2', '3']),
-      privateEntries: '/NumBlock 3',
-      pieceInfo: `<< /Illustrator 5 0 R >>/Junk[${'/A#zz '.repeat(names)}]`,
-    });
-    const outcome = thrown(() => readIllustratorContainer(pdf, decompress));
-    expect(outcome === undefined ? 'read' : [outcome.name, outcome instanceof IllustratorContainerError ? outcome.containerReason : undefined]).toStrictEqual(
-      refused ? ['IllustratorContainerError', 'block-numbering'] : 'read',
-    );
-  });
+    { names: 1024, blocks: ['1', '2', '3'], privateEntries: '/NumBlock 3', outcome: 'read' },
+    { names: 1025, blocks: ['1', '2', '3'], privateEntries: '/NumBlock 3', outcome: ['IllustratorContainerError', 'warnings-truncated'] },
+    { names: 1025, blocks: ['1', '2', '3'], privateEntries: '', outcome: 'read' },
+    { names: 1025, blocks: ['1', '2'], privateEntries: '/NumBlock 3', outcome: ['IllustratorContainerError', 'block-numbering'] },
+  ])(
+    'refuses counted blocks it cannot rule out repeats in after $names warnings on the page (blocks $blocks, "$privateEntries")',
+    ({ names, blocks, privateEntries, outcome }) => {
+      const pdf = illustratorShapedPdf({
+        streams: blockStreams(blocks),
+        privateEntries,
+        pieceInfo: `<< /Illustrator 5 0 R >>/Junk[${'/A#zz '.repeat(names)}]`,
+      });
+      const error = thrown(() => readIllustratorContainer(pdf, decompress));
+      expect(error === undefined ? 'read' : [error.name, error instanceof IllustratorContainerError ? error.containerReason : undefined]).toStrictEqual(
+        outcome,
+      );
+    },
+  );
 
   it('refuses a block key repeated in a Private dictionary held directly by an indirect PieceInfo dictionary', () => {
     const pdf = illustratorShapedPdf({
