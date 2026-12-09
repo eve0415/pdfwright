@@ -286,6 +286,7 @@ describe('annotations whose normal appearance is not drawn', () => {
       ['FT Sig inherited from its parent field and NoView', signature('/Parent 300 0 R/F 36', [SIG_PARENT]), []],
       ['FT Sig, visible', signature('/FT/Sig/F 4'), [widgetWarning]],
       ['FT Tx and NoView', signature('/FT/Tx/F 36'), [widgetWarning]],
+      ['FT a string (Sig) rather than a name, and NoView', signature('/FT(Sig)/F 36'), [widgetWarning]],
       ['its own FT Tx under a parent field of FT Sig, and NoView', signature('/FT/Tx/Parent 300 0 R/F 36', [SIG_PARENT]), [widgetWarning]],
       [
         'an FT referring to null under a parent field of FT Sig, and NoView',

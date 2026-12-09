@@ -530,6 +530,23 @@ describe('counts of entries that scale to 0, kept at 1', () => {
     expect(chargedBeyond(fieldsPage(1), 32_767, { annotations: 'printable' })).toBe(0);
   });
 
+  it('keeps exactly one clipping path at 4,095, ending a page that keeps a second', () => {
+    expect([refusal(LONE_CLIP, { maxKeptBytes: 4095 }), refusal(one('0 0 m W n 0 0 m W n 0 g 0 0 2 1 re f'), { maxKeptBytes: 4095 })]).toStrictEqual([
+      'none',
+      'clip-paths',
+    ]);
+  });
+
+  it('keeps exactly one font entry at 32,767, making the first font again after a second, which charges both their Differences', () => {
+    // F10, F11, F10: F11 is made while F10 is kept, dropping it, and F10 is made again, each charged 1 for each of its 6 Differences entries.
+    expect(chargedBeyond(pageOf(fontParts(2)), 32_767)).toBe(2 * 6);
+  });
+
+  it('keeps exactly one field type at 32,767, so that a widget sharing the second parent walks its step again', () => {
+    // fieldsPage(2) is widgets under parents 310, 311 and 311; with one kept, the third walks its step, charged 16.
+    expect(chargedBeyond(fieldsPage(2), 32_767, { annotations: 'printable' })).toBe(16);
+  });
+
   // Axial shadings in DeviceGray, each of an exponential function of its own, painted by name in turn.
   const shadingsPainted = (painted: ReadonlyArray<string>): Uint8Array =>
     one(
