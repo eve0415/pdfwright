@@ -563,7 +563,31 @@ describe('the stream an operation read for execution takes its last operand from
   });
 
   it('is the stream an array operand that the streams divide is completed in', () => {
-    expect(operandStreams(['[/A', '/B] /N', 'cs'])).toStrictEqual([['cs', 2, 1]]);
+    expect(operandStreams(['[(A)', '20 (B)]', 'TJ'])).toStrictEqual([['TJ', 2, 1]]);
+  });
+
+  it('reports a newly carried name only when its stream ends', () => {
+    const ended: Array<[number, string | undefined]> = [];
+    const reader = readTransientContent(
+      ['/A /B', '', 'cs /C 2', 'MP'].map(stream => latin1Bytes(stream)),
+      32,
+      undefined,
+      (stream, name) => {
+        ended.push([stream, name === undefined ? undefined : latin1Text(name)]);
+      },
+    );
+    expect(reader.next().value).toMatchObject({ operator: 'cs', stream: 2, operandStream: 0 });
+    expect(ended).toStrictEqual([
+      [0, 'B'],
+      [1, undefined],
+    ]);
+    expect(reader.next().value).toMatchObject({ operator: 'MP', stream: 3, operandStream: 2 });
+    expect(reader.next()).toStrictEqual({ done: true, value: [] });
+    expect(ended).toStrictEqual([
+      [0, 'B'],
+      [1, undefined],
+      [2, undefined],
+    ]);
   });
 });
 

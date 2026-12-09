@@ -137,8 +137,7 @@ export class FormMemo {
   private readonly interned = new Map<string, number>();
   private readonly identities = new WeakMap<WeakKey, number>();
   private readonly values = new WeakMap<WeakKey, number>();
-  // The read each long resource name was parsed in, and the long names numbered for each read still running.
-  private readonly nameReads = new WeakMap<Uint8Array, number>();
+  // The long names numbered for each read still running.
   private readonly readNames = new Map<number, ReadNames>();
   private nameBytes = 0;
 
@@ -169,10 +168,10 @@ export class FormMemo {
     return id;
   }
 
-  /** Records that a ColorSpace resource name was parsed in the read of content numbered `read`, so that `colour` numbers a name of more than 64 bytes by its bytes within that read. */
+  /** Numbers a long ColorSpace resource name by its bytes within its read, while that read can still see an equal name. */
   noteName(name: Uint8Array, read: number): void {
     if (name.length > MAX_NAME) {
-      this.nameReads.set(name, read);
+      this.longName(name, read);
     }
   }
 
@@ -187,15 +186,10 @@ export class FormMemo {
     }
   }
 
-  // A number for a long name, the same for equal bytes parsed in one read, as one array the read's lexer shared for them would have, and new for each read; a name whose read is unknown, or a name met in its read once the long names held reach `limits.nameBytes`, is numbered by identity.
-  private longName(name: Uint8Array): number {
-    const known = this.identities.get(name);
-    if (known !== undefined) {
-      return known;
-    }
-    const read = this.nameReads.get(name);
-    if (read === undefined) {
-      return this.identity(name);
+  // Keep the number on the array after dropping the read's table of spellings.
+  private longName(name: Uint8Array, read: number): void {
+    if (this.identities.has(name)) {
+      return;
     }
     let names = this.readNames.get(read);
     const spelling = latin1(name);
@@ -213,7 +207,6 @@ export class FormMemo {
       }
     }
     this.identities.set(name, id);
-    return id;
   }
 
   // The number of a description, the same for equal descriptions while they fit the bounds; past them, `otherwise`.
@@ -246,7 +239,7 @@ export class FormMemo {
       const spaceText = space?.kind === 'name' && space.bytes.length <= MAX_NAME ? `n${text(latin1(space.bytes))}` : `o${String(this.identity(space))}`;
       let nameText = 'u';
       if (resourceName !== undefined) {
-        nameText = resourceName.length <= MAX_NAME ? `n${text(latin1(resourceName))}` : `o${String(this.longName(resourceName))}`;
+        nameText = resourceName.length <= MAX_NAME ? `n${text(latin1(resourceName))}` : `o${String(this.identity(resourceName))}`;
       }
       const components = use.components.map(value => num(value)).join(',');
       const indirect = use.reference === undefined ? 'u' : `${reference(use.reference)}@${use.revision === undefined ? 'u' : num(use.revision)}`;

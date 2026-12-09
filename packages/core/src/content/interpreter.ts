@@ -1442,13 +1442,24 @@ class Interpreter {
     }
     const firstRead = this.reads;
     this.reads += streams.length;
+    const { memo } = this;
+    const endStream =
+      memo === undefined || streams.length < 2
+        ? undefined
+        : (stream: number, carriedName: Uint8Array | undefined): void => {
+            const read = firstRead + stream;
+            if (carriedName !== undefined) {
+              memo.noteName(carriedName, read);
+            }
+            memo.endReads(read, 1);
+          };
     try {
       if (boxClip !== undefined) {
         stopAt(this.draw?.({ kind: 'clip', clip: boxClip, context: scope.context, sequence: this.drawSequence++ }));
       }
       const step = new Step(scope, firstRead);
       const storage: OperandStorage = { kind: 'known', values: [], surplus: 0 };
-      for (const operation of readTransientContent(streams, this.document.maxNesting, this.handlers.irregularToken)) {
+      for (const operation of readTransientContent(streams, this.document.maxNesting, this.handlers.irregularToken, endStream)) {
         if (++this.operations > this.maxOperations) {
           throw new ResourceLimitError('max-operations', `the page executes more than maxOperations (${String(this.maxOperations)}) content operations`);
         }
@@ -1461,8 +1472,8 @@ class Interpreter {
       }
       this.warn('content-unreadable', `the content cannot be read further: ${error.message}`, true);
     } finally {
-      // A stream run inside another restores every state it could change, so no name its reads parsed is met again.
-      this.memo?.endReads(firstRead, streams.length);
+      // Also release the current read on an early exit and for a run of a single stream.
+      memo?.endReads(firstRead, streams.length);
     }
   }
 
