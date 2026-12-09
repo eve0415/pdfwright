@@ -2567,6 +2567,32 @@ const countedAfterNames = (filler: number | undefined): number => {
 };
 
 describe('what the font cache counts for a name the document does not share', () => {
+  it('counts edited dictionary keys and name values as shared, including inside arrays', () => {
+    const reference = pdfReference(20, 0);
+    const results = ['', `/${'k'.repeat(128)}/${'v'.repeat(128)}`].map(extra => {
+      const { document, reload } = reloadCharges([
+        { number: 20, body: `<</Type/Font/Subtype/Type1/BaseFont 30 0 R/Extra[<</Name/Extra${extra}>>]>>` },
+        { number: 30, body: '/Helvetica' },
+        counting(22, MAX_FONT_CACHE_BYTES),
+      ]);
+      const counted = (): number => {
+        const cache = new FontCache(document, undefined, 'least-recently-used');
+        read(cache, 20);
+        read(cache, 22);
+        return reload(cache)[1];
+      };
+      const parsed = counted();
+      inOperation(() => {
+        document.objects.set(reference, document.objects.get(reference));
+      });
+      return [parsed, counted()];
+    });
+    expect(results).toStrictEqual([
+      [5788, 5788],
+      [6804, 6100],
+    ]);
+  });
+
   it('counts a name value of 128 bytes, and a key of 128 bytes, as bytes of their own, and those of 127 bytes, which the document shares, as one value and an entry of their length', () => {
     // Bare Helvetica counts 4,891. An entry N whose value the document shares counts an entry, 112, the key's byte and a value, 72; a value of 128 bytes counts 224 and its length more. An entry of a shared key of 127 bytes counts 112, 127 and a value; a key of 128 bytes counts 224 and its length more.
     expect(

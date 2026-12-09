@@ -147,6 +147,7 @@ interface LoadContext {
   readonly held: (bytes: number) => void;
   // Whether the cache reads the counts `held` reports; a whole-call cache, which drops nothing, does not, so the load does not walk the dictionaries for them.
   readonly counts: boolean;
+  readonly sharesName: EditedObjects['sharesName'];
   readonly retention: Retention;
   // The embedded tables of the fonts the cache has read, by font key and identity generation, and this model's key there.
   readonly tables: Map<string, StoredTables>;
@@ -237,7 +238,9 @@ const PROCEDURE_BYTES = 256;
 
 const sameBytes = (left: Uint8Array, right: Uint8Array): boolean => left.length === right.length && left.every((byte, index) => byte === right[index]);
 
-// The counted bytes of the direct values under `roots`, each dictionary walked once and no reference followed, leaving out the entries of `skipped` with the given keys: what a model keeps of the dictionaries it holds when the document's cache of parsed objects has dropped them. A name value counts as a value alone, and a key as an entry and its length, when its bytes are the array the document shares for every name so spelled (`shared`, ObjectStore `sharesName`); a name or key with bytes of its own, one longer than 127 bytes or read once the document shared all the names it keeps, counts BYTES_OBJECT_BYTES and its length more. A null entry is stored, and counted, though no read sees it.
+// Counts the direct values under `roots`, each dictionary walked once and no reference followed, leaving out the entries of `skipped` with the given keys.
+// A name value counts as a value alone and a key as an entry and its length when the document holds its byte array in its name table or edited objects (`shared`).
+// Every other name or key counts BYTES_OBJECT_BYTES and its length more. A null entry is stored and counted.
 const directBytes = (
   roots: ReadonlyArray<PdfDictionaryEntries | undefined>,
   skipped: { readonly entries: PdfDictionaryEntries | undefined; readonly keys: ReadonlyArray<Uint8Array> },
@@ -943,7 +946,7 @@ const loadFont = (
             entries: parts.descendant?.dictionary,
             keys: [WIDTH_ARRAY, VERTICAL_ARRAY],
           },
-          bytes => source.objects.store.sharesName(bytes),
+          context.sharesName,
         ),
     );
   }
@@ -1083,7 +1086,7 @@ const holdersOf = (key: string): Holders => {
  * Damage in a font becomes a warning on its model, never an exception; decoded streams past the document's `maxDecodedBytes` and CMaps past their entry limit throw ResourceLimitError.
  *
  * With `least-recently-used` retention the cache keeps models up to MAX_FONT_CACHE_BYTES counted bytes, dropping the least recently read first; a read of a kept font makes it the most recent. With `whole-call` retention it drops nothing, so it neither counts a model nor records the objects a model read, and reads no font again after an edit.
- * A model's counted bytes are a fixed amount for its kind, 4,096 for a simple font and 2,048 for a Type 0 font, plus what the model keeps of the dictionaries it holds (the font dictionary, the descendant CIDFont but its W and W2 arrays, the CharProcs dictionary and a TrueType descriptor, walked once without following references, a name or key counted with its bytes when they are its own rather than the array the document shares for its spelling, ObjectStore `sharesName`), the glyph names its Differences give, its Widths, a CIDToGIDMap's decoded bytes, the objects its reads decided it from past the first 16 (`modelReadSetBytes`), and as it grows the glyphs it keeps, each Type 3 procedure it summarises and the ToUnicode text of each code read. A composite font's W and W2 lookups are built once for each identity of its key, each entry charged as it is built, and a TrueType program a model reads is decoded once for each identity of its key, its decoding charged; the cache keeps for the call, outside the count, the lookups each font last built and every program it decoded, each with the objects the models that share it read, so that only those charges bound them, as it keeps the CMaps the resolver parses, which are charged as they are parsed. A model keeps no W or W2 array: when its descendant holds one directly, the model keeps a copy of the descendant without them (`withoutMetricArrays`), so that the arrays are held only by what holds the objects they are written in, the document's cache of parsed objects or a content stream's resources.
+ * A model's counted bytes are a fixed amount for its kind, 4,096 for a simple font and 2,048 for a Type 0 font, plus the direct values of the font dictionary, the descendant CIDFont except its W and W2 arrays, the CharProcs dictionary and a TrueType descriptor, each dictionary walked once without following references. The count includes an indirect TrueType descriptor. The font reads that descriptor and keeps only its FontFile2 reference. A name or key counts with its bytes when the document holds the array in neither its shared name table nor its edited objects. The count also includes the glyph names its Differences give, its Widths, a CIDToGIDMap's decoded bytes, the objects its reads decided it from past the first 16 (`modelReadSetBytes`), and as it grows the glyphs it keeps, each Type 3 procedure it summarises and the ToUnicode text of each code read. A composite font's W and W2 lookups are built once for each identity of its key, each entry charged as it is built, and a TrueType program a model reads is decoded once for each identity of its key, its decoding charged; the cache keeps for the call, outside the count, the lookups each font last built and every program it decoded, each with the objects the models that share it read, so that only those charges bound them, as it keeps the CMaps the resolver parses, which are charged as they are parsed. A model keeps no W or W2 array: when its descendant holds one directly, the model keeps a copy of the descendant without them (`withoutMetricArrays`), so that the arrays are held only by what holds the objects they are written in, the document's cache of parsed objects or a content stream's resources.
  * Measured on Node 26 with the document's cache of parsed objects off, the bytes a model holds for each byte counted were at most: 0.97 for a simple font with Type, Subtype and BaseFont, which counts 4,891 bytes, so 3,430 such fonts fit, 0.95 with one glyph kept and 0.90 with 256; 0.81 for one whose Encoding has 256 Differences beside 256 Widths, and 0.87 for 256 Differences names of 127 bytes; 1.04 for a font whose dictionary holds 100 names of 8 bytes the document does not share, 0.96 for 100 names of 200 bytes, and 0.97 and 0.96 for a dictionary of 100 such keys of 8 and of 200 bytes; 0.89 for a Type 0 font, 0.85 with 16,384 codes kept and a ToUnicode CMap, and 0.84 with the text of each code read; 0.77 for a Type 3 font with 256 procedures summarised, 0.89 for one of 32,769 CharProcs entries; 0.83 for a simple TrueType font and 0.89 for a CIDFontType2 font, each with its program read, which the cache's store holds at about 1.07 bytes for each byte of the program; 0.93 for Widths entries; and 1.00 for a font dictionary holding unread entries: arrays of up to 99,000 values, 10,000 entries and strings up to 1,000,000 bytes. Beside those, the objects a model's reads decided it from, which it does not count up to 16 objects (`modelReadSetBytes`), and their recording held about 210 bytes more for the simple font, about 4 percent of its count. A cmap's index from glyph to characters, which only text matching builds, after the call, is not counted.
  * A model that grows past the bound drops other models, least recent first, and never itself, so the cache holds at most MAX_FONT_CACHE_BYTES plus its largest model, which the document's limits bound: at most MAX_CACHED_CODES glyphs, about 9 MiB; a CIDToGIDMap of at most `maxDecodedBytes`; the values of its dictionaries, each parsed object of at most `maxObjectValues` values; and in `extractText` the texts it reads, which are charged.
  * A model dropped while the content still draws with it, from a saved graphics state, an enclosing content stream or a text clip, empties the glyphs and texts it kept and from then on keeps a glyph for the string that shows it alone, making it again, at no charge, for each string, and builds and charges each text it reads again; it keeps the Type 3 procedure summaries it read, since reading a procedure again is charged, and grows uncounted only by a summary for each further glyph name it shows, at most one for each of its 256 codes.
@@ -1293,6 +1296,7 @@ export class FontCache {
       includeToUnicodeWarnings: this.diagnostics === 'all',
       held,
       counts: !whole,
+      sharesName: this.source.objects.sharesName,
       retention,
       tables: this.tables,
       tablesKey,

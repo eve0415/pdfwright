@@ -86,6 +86,74 @@ const name = (text: string): Uint8Array => pdfName(text).bytes;
 const ref = (number: number, generation = 0): PdfReference => pdfReference(number, generation);
 
 describe('object changes', () => {
+  it('shares the actual name arrays held by edits until their last edited object is replaced or deleted', () => {
+    const objects = editsOf(load());
+    const added = objects.add(pdfName('Added'));
+    const stored = objects.resolve(added.objectNumber, added.generation);
+    if (stored.kind !== 'name') {
+      throw new Error('the added object is not a name');
+    }
+    const known = (edits: EditedObjects): Array<boolean> => [edits.sharesName(stored.bytes), edits.sharesName(name('Added'))];
+    const initial = known(objects);
+    const fork = objects.fork();
+    const inherited = known(fork);
+    objects.adopt(fork);
+    const holder = ref(5, 2);
+    fork.setOwned(holder, { kind: 'stream', dictionary: new PdfDictionaryEntries([[name('Names'), pdfArray([stored, stored])]]), data: new Uint8Array() });
+    fork.delete(added);
+    const forked = known(fork);
+    const original = known(objects);
+    objects.adopt(fork);
+    const adopted = known(objects);
+    objects.set(holder, pdfName('Replacement'));
+    expect([initial, inherited, forked, original, adopted, known(objects), known(fork)]).toStrictEqual([
+      [true, false],
+      [true, false],
+      [true, false],
+      [true, false],
+      [true, false],
+      [false, false],
+      [true, false],
+    ]);
+    fork.delete(holder);
+    expect(known(fork)).toStrictEqual([false, false]);
+  });
+
+  it('walks each shared container once when taking or releasing names from an owned object', () => {
+    let arrayWalks = 0;
+    let dictionaryWalks = 0;
+    class Items extends Array<PdfDirectObject> {
+      override [Symbol.iterator](): ArrayIterator<PdfDirectObject> {
+        arrayWalks++;
+        return super[Symbol.iterator]();
+      }
+    }
+    class Entries extends PdfDictionaryEntries {
+      override entries(): IterableIterator<[Uint8Array<ArrayBuffer>, PdfDirectObject]> {
+        dictionaryWalks++;
+        return super.entries();
+      }
+    }
+    const leaf = pdfName('Leaf');
+    const items = new Items(leaf);
+    const entries = new Entries([[name('Leaf'), leaf]]);
+    const value = pdfArray([
+      { kind: 'array', items },
+      { kind: 'dictionary', entries },
+      { kind: 'array', items },
+      { kind: 'dictionary', entries },
+    ]);
+    const objects = editsOf(load());
+    const holder = ref(5, 2);
+    objects.setOwned(holder, value);
+    const stored = [arrayWalks, dictionaryWalks, objects.sharesName(leaf.bytes)];
+    objects.delete(holder);
+    expect([stored, [arrayWalks, dictionaryWalks, objects.sharesName(leaf.bytes)]]).toStrictEqual([
+      [1, 1, true],
+      [2, 2, false],
+    ]);
+  });
+
   it('recognises assigned object numbers at both ends of the added range, including deleted additions', () => {
     const objects = editsOf(load());
     const before = [5, 6, 7].map(number => objects.added(number));

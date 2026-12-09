@@ -8,6 +8,7 @@ import type { ObjectStore, Spelling } from './objectStore.ts';
 
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { cloneDirect, cloneObject, copyObject } from '../object/cloneObject.ts';
+import { forEachEntry } from '../object/pdfDictionaryEntries.ts';
 import { retainStreamBytes, streamBytesFromSpans, streamDescriptorBytes } from '../object/streamBytes.ts';
 import { withTrailerChanges } from '../save/trailerCopy.ts';
 import { ABSENT, COMPRESSED, IN_FILE } from '../xref/objectIndex.ts';
@@ -86,6 +87,7 @@ export class EditedObjects implements ObjectResolver {
   readonly store: ObjectStore;
   readonly changes: Map<number, ObjectChange> = new Map<number, ObjectChange>();
   readonly producedStreams: Map<number, StreamProducer> = new Map<number, StreamProducer>();
+  private readonly nameOwners = new WeakMap<Uint8Array, number>();
   private next: number;
   private revision = 0;
   private watched: { readonly numbers: ReadonlySet<number>; revision: number } | undefined;
@@ -250,6 +252,47 @@ export class EditedObjects implements ObjectResolver {
     return this.resolve(value.objectNumber, value.generation);
   }
 
+  /** Whether the document keeps this name array in its edits or its table of shared names. */
+  readonly sharesName: (bytes: Uint8Array) => boolean = bytes => this.nameOwners.has(bytes) || this.store.sharesName(bytes);
+
+  // Counts occurrences in one stored object, once per container, without following references.
+  private countNames(change: ObjectChange | undefined, amount: 1 | -1): void {
+    if (change === undefined || 'deleted' in change) {
+      return;
+    }
+    const pending: Array<PdfObject> = [change.value];
+    const seen = new WeakSet<object>();
+    const count = (bytes: Uint8Array): void => {
+      const owners = (this.nameOwners.get(bytes) ?? 0) + amount;
+      if (owners === 0) {
+        this.nameOwners.delete(bytes);
+      } else {
+        this.nameOwners.set(bytes, owners);
+      }
+    };
+    for (let value = pending.pop(); value !== undefined; value = pending.pop()) {
+      if (value.kind === 'name') {
+        count(value.bytes);
+      } else if (value.kind === 'array') {
+        if (!seen.has(value.items)) {
+          seen.add(value.items);
+          for (const item of value.items) {
+            pending.push(item);
+          }
+        }
+      } else if (value.kind === 'dictionary' || value.kind === 'stream') {
+        const entries = value.kind === 'dictionary' ? value.entries : value.dictionary;
+        if (!seen.has(entries)) {
+          seen.add(entries);
+          forEachEntry(entries, (key, item) => {
+            count(key);
+            pending.push(item);
+          });
+        }
+      }
+    }
+  }
+
   /**
    * How the source writes an object (`ObjectStore.spelling`). An object that was set is judged by what the source wrote for its number, since a save copies the values a change left alone from the source as they are written; a new object has no written form until it is saved, and is regular.
    */
@@ -364,6 +407,8 @@ export class EditedObjects implements ObjectResolver {
       'value' in change ? change.value : undefined,
     );
     this.producedStreams.delete(objectNumber);
+    this.countNames(previous, -1);
+    this.countNames(change, 1);
     this.changes.set(objectNumber, change);
     this.objectChanged(objectNumber);
   }
@@ -430,11 +475,17 @@ export class EditedObjects implements ObjectResolver {
   adopt(other: EditedObjects): void {
     for (const [number, previous] of this.changes) {
       const replacement = other.changes.get(number);
-      if ('value' in previous && previous !== replacement) {
-        this.store.discardStreamJoin(number, previous.value, replacement !== undefined && 'value' in replacement ? replacement.value : undefined);
+      if (previous !== replacement) {
+        this.countNames(previous, -1);
+        if ('value' in previous) {
+          this.store.discardStreamJoin(number, previous.value, replacement !== undefined && 'value' in replacement ? replacement.value : undefined);
+        }
       }
     }
     for (const [number, replacement] of other.changes) {
+      if (this.changes.get(number) !== replacement) {
+        this.countNames(replacement, 1);
+      }
       if (!this.changes.has(number)) {
         this.store.discardStreamJoin(number, undefined, 'value' in replacement ? replacement.value : undefined);
       }
@@ -465,8 +516,7 @@ export class EditedObjects implements ObjectResolver {
   add(value: PdfObject): PdfReference {
     const copy = keptObject(value);
     const objectNumber = this.next++;
-    this.changes.set(objectNumber, { generation: 0, value: copy });
-    this.objectChanged(objectNumber);
+    this.change(objectNumber, { generation: 0, value: copy });
     return { kind: 'reference', objectNumber, generation: 0 };
   }
 }
