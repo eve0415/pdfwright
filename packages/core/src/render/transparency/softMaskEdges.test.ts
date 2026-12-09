@@ -591,6 +591,14 @@ describe('soft masks at the page edge', () => {
   });
 
   // A page 0.02 points wide at 72 ppi is one pixel the page covers by 5 of 255: a grey 0.7 mask over a backdrop of 0.2 through a transfer function that is 0 below 0.75 is 0 there, as inside a wider page, and masks the red out.
+  // A knockout's fill and stroke in a mask's group are cut to the page box before they are scanned, so the black stroke 2 points wide of a rectangle whose sides all lie off a page 10.8 points wide, its right side at x 11.9 stroked from x 10.9 to 12.9, adds nothing to the page's last column, which the white fill leaves 255 as inside, and the red there draws as unmasked, 204. Scanned over the column's whole pixel, the stroke would darken the mask there to 0.9 of the part on the page, and the red to 183.
+  it('keeps a knockout stroke off the page out of the mask at the page edge', () => {
+    const page = { ...MEDIA_BOX_PAGE, mediaBox: '0 0 10.8 5' };
+    const masked = renderOf(page, 72, 'transparent', `/Sm gs ${RED_FILL}`, [maskGroup(FAR, '0 G 1 g 2 w -10 -5 21.9 20 re B')], STATES);
+    expect(Array.from({ length: 5 }, (_, y) => pixelAt(masked, 10, y))).toStrictEqual(Array.from({ length: 5 }, () => [255, 0, 0, 204]));
+    expect(masked.rgba).toStrictEqual(renderOf(page, 72, 'transparent', RED_FILL, [], STATES).rgba);
+  });
+
   it('masks the red out on a page narrower than half a pixel under a mask that is 0 on it', () => {
     const page = { ...MEDIA_BOX_PAGE, mediaBox: '0 0 0.02 5.88' };
     const states = '/ExtGState<</Sm<</SMask<</S/Luminosity/G 101 0 R/BC[0.2]/TR 102 0 R>>>>>>';
