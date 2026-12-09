@@ -132,11 +132,11 @@ export interface PageGlyph {
 export interface TextFont {
   /** The font's key, as `listFonts` reports it. */
   readonly key: string;
-  /** Whether this is a simple TrueType font with character names from its Encoding. */
+  /** Whether this is a simple TrueType font with character names from its Encoding; false for a font the page shows again after an edit made during the call, such as one a `cmapProvider` makes, changed an object its load read, since the glyphs before and after the edit may come from different programs. */
   readonly simpleTrueType: boolean;
   /**
    * The Unicode cmap of the font's embedded TrueType program (FontFile2, ISO 32000-1:2008, Table 122), for a Type 0 font with a CIDFontType2 descendant, whose glyph indexes are known from CIDToGIDMap (Table 117).
-   * Undefined for other fonts, and when the program has no readable Unicode cmap.
+   * Undefined for other fonts, when the program has no readable Unicode cmap, and for a font the page shows again after an edit made during the call changed an object its load read, whose glyphs `matchText` then judges by their text alone.
    */
   readonly cmap: EmbeddedCmap | undefined;
   /** Whether such a font embeds a TrueType program whose Unicode cmap is absent or cannot be read, so that nothing in the program confirms which glyph a code shows. */
@@ -331,11 +331,12 @@ const hiddenPart = (covers: CoverIndex, { core, inner, clip }: { core: Quad; inn
   return samples(inner).some(point => hidden(point)) ? 'partly' : 'none';
 };
 
-// What `fonts()` reports of a shown font, kept in place of its model: its key, whether it is a simple TrueType font, and for a CIDFontType2 font the function that reads its embedded cmap when the fonts are listed, which keeps the font's decoded program once read.
+// What `fonts()` reports of a shown font, kept in place of its model: its key, whether it is a simple TrueType font, and for a CIDFontType2 font the function that reads its embedded cmap when the fonts are listed, which keeps the font's decoded program once read; with the identity of the first model shown for the key. A key shown from a model of another identity too, after an edit of the font's objects during the call, is mixed: its models may embed different programs, so it is listed with neither.
 interface ShownFont {
   readonly key: string;
-  readonly simpleTrueType: boolean;
-  readonly embeddedCmap: FontModel['embeddedCmap'] | undefined;
+  readonly identity: object;
+  simpleTrueType: boolean;
+  embeddedCmap: FontModel['embeddedCmap'] | undefined;
 }
 
 // The embedded cmap of a CIDFontType2 font, and whether it embeds a TrueType program without a usable one; a program that cannot be read has none.
@@ -398,12 +399,17 @@ class TextCollector {
     if (this.glyphs.length + event.glyphs.length + (event.unsplit === undefined ? 0 : 1) > this.maxGlyphs) {
       throw new ResourceLimitError('max-glyphs', `the page shows more than maxGlyphs (${String(this.maxGlyphs)}) glyphs`);
     }
-    if (!this.shownFonts.has(font.key)) {
+    const shown = this.shownFonts.get(font.key);
+    if (shown === undefined) {
       this.shownFonts.set(font.key, {
         key: font.key,
+        identity: font.identity,
         simpleTrueType: font.subtype === 'TrueType',
         embeddedCmap: font.descendant?.subtype === 'CIDFontType2' ? font.embeddedCmap : undefined,
       });
+    } else if (shown.identity !== font.identity) {
+      shown.simpleTrueType = false;
+      shown.embeddedCmap = undefined;
     }
     const source = sourceOf(event.context.sources);
     const markedContent = event.markedContent.map(({ tag, properties }) => ({ tag: this.tag(tag), mcid: mcidOf(this.document, properties) }));

@@ -1,3 +1,4 @@
+import type { LoadedDocument } from '../../document/loadDocument.ts';
 import type { CMapProvider } from '../../font/cmap/cmapProvider.ts';
 import type { TestObject } from '../../testing/pdfBuilder.ts';
 import type { TestPage } from '../../testing/textPdf.ts';
@@ -15,6 +16,7 @@ import { syntheticTrueType } from '../../testing/syntheticTrueType.ts';
 import { textPdfBytes } from '../../testing/textPdf.ts';
 
 import { extractText } from './extractText.ts';
+import { matchText } from './matchText.ts';
 
 // Code 32 is 250 thousandths wide, A (65) 600 and B (66) 500; the descriptor gives descent −200 and ascent 800.
 const WIDTHS = [250, ...Array.from({ length: 32 }, () => 0), 600, 500].join(' ');
@@ -1627,5 +1629,108 @@ describe('properties', () => {
         expect(next).toStrictEqual(shown.slice(1).map(glyph => round(glyph.origin)));
       }),
     );
+  });
+});
+
+// A Type 0 font with a CIDFontType2 descendant whose descriptor embeds stream `stream` as FontFile2, with ToUnicode 9.
+const editedFont = (stream: number): string =>
+  `<</Type/Font/Subtype/Type0/BaseFont/Test/Encoding/Identity-H/ToUnicode 9 0 R/DescendantFonts[<</Type/Font/Subtype/CIDFontType2/BaseFont/Test/DW 500/FontDescriptor<</Flags 4/Ascent 700/Descent -200/FontFile2 ${String(stream)} 0 R>>>>]>>`;
+// A program whose cmap maps A to glyph 1 and B to glyph `bGlyph`.
+const editedProgram = (bGlyph: number): string =>
+  streamBody(
+    '',
+    latin1Text(
+      syntheticTrueType({
+        name: 'Boxes',
+        glyphs: [{ advance: 500 }, { advance: 500, box: [0, 0, 450, 700] }, { advance: 500, box: [0, 0, 480, 400] }],
+        characters: [
+          [0x41, 1],
+          [0x42, bGlyph],
+        ],
+      }),
+    ),
+  );
+// Font 10, whose program, 13, maps B to glyph 1; fonts 11 and 15 ask the CMap provider for Custom-H and Other-H; fonts 20 to 22 drop every other font; object 30 is read by no font.
+const EDITED_OBJECTS: ReadonlyArray<TestObject> = [
+  { number: 9, body: streamBody('', '1 begincodespacerange <0000> <FFFF> endcodespacerange 2 beginbfchar <0001> <0041> <0002> <0042> endbfchar') },
+  { number: 10, body: editedFont(13) },
+  { number: 11, body: '<</Type/Font/Subtype/Type0/BaseFont/Change/Encoding/Custom-H>>' },
+  { number: 12, body: editedFont(14) },
+  { number: 13, body: editedProgram(1) },
+  { number: 14, body: editedProgram(2) },
+  { number: 15, body: '<</Type/Font/Subtype/Type0/BaseFont/Change/Encoding/Other-H>>' },
+  ...[20, 21, 22].map(number => ({ number, body: `<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Pad[${'0 '.repeat(90_000)}]>>` })),
+  { number: 30, body: '1' },
+];
+// Sets font 10 to font 12, which embeds program 14.
+const replaceFont = (document: LoadedDocument): void => {
+  document.set(pdfReference(10, 0), document.get(pdfReference(12, 0)));
+};
+
+// The fonts, the glyphs as font, glyph index and text, and how matchText judges `intended`, for `content` on a page whose CMap provider edits the document as `edits` says for the CMap it is asked for.
+const extracted = (content: string, edits: Readonly<Record<string, (document: LoadedDocument) => void>>, intended = 'AB') => {
+  const document = loadDocument(
+    textPdfBytes({
+      pages: [{ resources: '/Font<</A 10 0 R/M 11 0 R/N 15 0 R/P 20 0 R/U 21 0 R/V 22 0 R>>', content, mediaBox: '0 0 60 30' }],
+      objects: EDITED_OBJECTS,
+    }),
+  );
+  const text = extractText(document, 0, {
+    cmapProvider: {
+      cmap: name => {
+        edits[name]?.(document);
+        return undefined;
+      },
+    },
+  });
+  const { status, differences } = matchText(text, intended);
+  return [text.fonts, text.glyphs.map(glyph => [glyph.font, glyph.gid, glyph.text]), status, differences];
+};
+
+describe('fonts whose objects an edit changed during the call', () => {
+  const withheld = [{ key: '10.0', cmap: undefined, cmapMissing: false, simpleTrueType: false }];
+
+  it('lists a font shown before and after an edit of its own object without its program, so that matchText judges its glyphs by text', () => {
+    const content = 'BT /A 10 Tf 1 0 0 1 10 10 Tm <0001> Tj /M 10 Tf /P 10 Tf /U 10 Tf /V 10 Tf /A 10 Tf <0002> Tj ET';
+    const unedited = extracted(content, {});
+    expect([extracted(content, { 'Custom-H': replaceFont }), unedited.slice(2)]).toStrictEqual([
+      [
+        withheld,
+        [
+          ['10.0', 1, 'A'],
+          ['10.0', 2, 'B'],
+        ],
+        'match',
+        [],
+      ],
+      ['mismatch', [{ kind: 'glyph-disagrees', text: 'B', expectedGid: 1, drawnGid: 2, glyphs: [1] }]],
+    ]);
+  });
+
+  it('lists a font without its program when its program is edited in place after the font was read again with the identity of its dropped model', () => {
+    const content = 'BT /A 10 Tf 1 0 0 1 10 10 Tm <0001> Tj /M 10 Tf /P 10 Tf /U 10 Tf /V 10 Tf /A 10 Tf <0001> Tj /N 10 Tf /A 10 Tf <0002> Tj ET';
+    expect(
+      extracted(
+        content,
+        {
+          'Custom-H': document => {
+            document.set(pdfReference(30, 0), { kind: 'integer', value: 2 });
+          },
+          'Other-H': document => {
+            document.set(pdfReference(13, 0), document.get(pdfReference(14, 0)));
+          },
+        },
+        'AAB',
+      ),
+    ).toStrictEqual([
+      withheld,
+      [
+        ['10.0', 1, 'A'],
+        ['10.0', 1, 'A'],
+        ['10.0', 2, 'B'],
+      ],
+      'match',
+      [],
+    ]);
   });
 });
