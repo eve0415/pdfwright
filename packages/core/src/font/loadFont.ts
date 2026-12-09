@@ -197,18 +197,16 @@ interface DroppedRecord extends RecencyLinks<DroppedRecord> {
   readonly bytes: number;
   readonly identity: object;
   readonly generation: number;
-  // The objects the dropped model read, kept when an edit was made in the call or when the cache's W and W2 lookups or tables keep them, and the object revision at which no edit had changed them yet.
+  // The objects the dropped model read, which a record made after an edit in the call keeps and counts, and the object revision at which no edit had changed them yet.
   readonly reads: ReadSet | undefined;
   checked: number;
-  // Whether the record counts the objects its model read, which it does when it was made after an edit in the call, and what it counts (`droppedRecordBytes`), counted again when those objects grow.
-  readonly countsReads: boolean;
-  size: number;
 }
 
 // What a record holds, in counted bytes: RECORD_OBJECT_BYTES for the record with its links, its identity object, its key's header and its other fields, RECORD_SLOT_BYTES for its place in the cache's map, whose table keeps two to four places of 28 bytes for each record as records are added and forgotten, one byte for each character of the key, and the objects its model read (`readSetBytes`), which a record made after an edit in the call keeps once the model is gone.
 const RECORD_OBJECT_BYTES = 128;
 const RECORD_SLOT_BYTES = 128;
-const droppedRecordBytes = (key: string, counted: ReadSet | undefined): number => RECORD_OBJECT_BYTES + RECORD_SLOT_BYTES + key.length + (counted?.bytes ?? 0);
+const droppedRecordBytes = ({ key, reads }: Pick<DroppedRecord, 'key' | 'reads'>): number =>
+  RECORD_OBJECT_BYTES + RECORD_SLOT_BYTES + key.length + (reads?.bytes ?? 0);
 
 /**
  * What a FontCache keeps (see `FontCache`): `least-recently-used` keeps fonts up to MAX_FONT_CACHE_BYTES counted bytes and drops the least recently read first; `whole-call` keeps every font it reads, for a caller that reads the same fonts across the pages of a document, or keeps the models it reads to the end of the call.
@@ -966,7 +964,7 @@ class ReadRecorder {
   private add(numbers: Iterable<number>): void {
     const fresh = [...numbers].filter(number => !this.reads.has(number));
     if (fresh.length > 0) {
-      const before = this.reads.modelBytes;
+      const before = { modelBytes: this.reads.modelBytes, bytes: this.reads.bytes };
       this.reads.addAll(fresh);
       this.cache.grown(this.key, this.reads, before);
     }
@@ -1144,28 +1142,32 @@ export class FontCache {
   }
 
   /** Counts what the objects a model of `key` read add once it has loaded (see ReadRecorder): to the model while the cache keeps it, or to its record while the cache keeps that, forgetting the oldest records, each charged its count, until the records count no more than MAX_DROPPED_RECORD_BYTES. */
-  grown(key: string, reads: ReadSet, modelBytes: number): void {
+  grown(key: string, reads: ReadSet, before: { readonly modelBytes: number; readonly bytes: number }): void {
     const kept = this.fonts.get(key);
     if (kept?.model.reads === reads) {
-      const added = reads.modelBytes - modelBytes;
+      const added = reads.modelBytes - before.modelBytes;
       kept.counted.bytes += added;
       this.bytes += added;
       this.drop(key);
       return;
     }
     const record = this.dropped.get(key);
-    if (record?.reads !== reads || !record.countsReads) {
+    if (record?.reads !== reads) {
       return;
     }
-    const size = droppedRecordBytes(key, reads);
-    this.droppedBytes += size - record.size;
-    record.size = size;
+    this.droppedBytes += reads.bytes - before.bytes;
     for (let oldest = this.dropped.oldest(); oldest !== undefined && this.droppedBytes > MAX_DROPPED_RECORD_BYTES; oldest = this.dropped.oldest()) {
       this.forgot = true;
       currentMeter().charge(oldest.bytes);
       this.dropped.delete(oldest.key);
-      this.droppedBytes -= oldest.size;
+      this.droppedBytes -= droppedRecordBytes(oldest);
     }
+  }
+
+  // The objects the W and W2 lookups or the tables the cache keeps for `key` were built from by the identity of generation `generation`, if it keeps any.
+  private lineage(key: string, generation: number): ReadSet | undefined {
+    const metrics = this.metrics.get(key);
+    return metrics?.generation === generation ? metrics.reads : this.tables.get(`${key}@${String(generation)}`)?.reads;
   }
 
   // The generation of a font loaded with a new identity: 0 for a key's first identity, known while the cache has forgotten nothing, and for a font read again with no edit in the call; otherwise the next of the cache's count.
@@ -1202,9 +1204,10 @@ export class FontCache {
     if (dropped !== undefined) {
       currentMeter().charge(dropped.bytes);
       this.dropped.delete(key);
-      this.droppedBytes -= dropped.size;
+      this.droppedBytes -= droppedRecordBytes(dropped);
     }
-    const same = dropped !== undefined && !changed && !this.stale(dropped, dropped.reads);
+    // A record that keeps none of the objects its model read is checked against those the cache's W and W2 lookups or tables built by its identity keep, if any.
+    const same = dropped !== undefined && !changed && !this.stale(dropped, dropped.reads ?? this.lineage(key, dropped.generation));
     const identity = same ? dropped.identity : {};
     const generation = same ? dropped.generation : this.generationFor(dropped !== undefined || changed);
     const counted: Counted = { bytes: 0 };
@@ -1267,21 +1270,15 @@ export class FontCache {
   }
 
   // Removes a kept model, keeping a record of it for the next read of its key, and empties what the model kept for reuse.
-  // A record made in a call no edit was made in counts none of the objects its model read, and keeps them only while the cache's lookups or tables of the font keep them: with no edit since, it is the same font whatever it read, and after a later edit, without them, it is read again as a new font.
+  // A record made in a call no edit was made in keeps none of the objects its model read: with no edit since, it is the same font whatever it read, and after a later edit it is checked against what the cache's lookups or tables of the font keep, or else read again as a new font.
   private forget(key: string, { model, counted, retention, checked }: KeptFont): void {
-    const { reads: modelReads, generation } = model;
-    const countsReads = this.source.objects.objectRevision !== this.firstRevision;
-    const lineage = this.metrics.get(key)?.reads === modelReads || this.tables.get(`${key}@${String(generation)}`)?.reads === modelReads;
-    const reads = countsReads || lineage ? modelReads : undefined;
     this.recordDrop({
       key,
       bytes: counted.bytes,
       identity: model.identity,
-      generation,
-      reads,
+      generation: model.generation,
+      reads: this.source.objects.objectRevision === this.firstRevision ? undefined : model.reads,
       checked,
-      countsReads,
-      size: droppedRecordBytes(key, countsReads ? reads : undefined),
       older: undefined,
       newer: undefined,
     });
@@ -1310,7 +1307,8 @@ export class FontCache {
 
   // Makes room before storing the record, charging each forgotten count so that a later reload charges only the load and takes a new identity.
   private recordDrop(record: DroppedRecord): void {
-    while (this.droppedBytes + record.size > MAX_DROPPED_RECORD_BYTES) {
+    const size = droppedRecordBytes(record);
+    while (this.droppedBytes + size > MAX_DROPPED_RECORD_BYTES) {
       const oldest = this.dropped.oldest();
       this.forgot = true;
       if (oldest === undefined) {
@@ -1319,9 +1317,9 @@ export class FontCache {
       }
       currentMeter().charge(oldest.bytes);
       this.dropped.delete(oldest.key);
-      this.droppedBytes -= oldest.size;
+      this.droppedBytes -= droppedRecordBytes(oldest);
     }
     this.dropped.set(record);
-    this.droppedBytes += record.size;
+    this.droppedBytes += size;
   }
 }
