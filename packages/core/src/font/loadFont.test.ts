@@ -8,6 +8,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { EditedObjects } from '../document/editedObjects.ts';
 import { currentMeter, operationBudgets, withBudgets } from '../document/operation.ts';
 import { RecencyMap } from '../document/recencyMap.ts';
+import { GenerationMismatchError } from '../error/generationMismatchError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { PdfDictionaryEntries, pdfArray, pdfDictionary, pdfInteger, pdfReference } from '../object/pdfObject.ts';
 import { inOperation } from '../testing/inOperation.ts';
@@ -2310,6 +2311,35 @@ describe('edits made during the call', () => {
     // Each glyph shown counts its procedure summary, 256 bytes, and its glyph, 448. The font's own object and 15 procedures are 16 objects; the 16th procedure takes the set past 16, which then counts 320 bytes and 4 for each of its 17 objects.
     const [c14, c15, c16] = [counted(14), counted(15), counted(16)];
     expect([c15 - c14, c16 - c15]).toStrictEqual([256 + 448, 256 + 448 + 320 + 4 * 17]);
+  });
+
+  it('gives a font read after a load that failed after an edit a generation no earlier model of its key has', () => {
+    // Font 20 is set to font 21, whose descendant's FontDescriptor names generation 1 of object 40, whose generation is 0, so that loading it throws, and then to font 22.
+    const document = uncached([
+      { number: 20, body: type0Font('/Identity-H', MINIMAL_CID_FONT) },
+      { number: 21, body: type0Font('/Identity-H', `${MINIMAL_CID_FONT}/FontDescriptor 40 1 R`) },
+      { number: 22, body: type0Font('/Identity-H', `${MINIMAL_CID_FONT}/DW 500`) },
+      { number: 40, body: '<</Type/FontDescriptor/FontName/Test/Flags 4>>' },
+    ]);
+    const cache = new FontCache(document, undefined, 'least-recently-used');
+    const first = read(cache, 20);
+    document.objects.set(
+      pdfReference(20, 0),
+      inOperation(() => document.objects.get(pdfReference(21, 0))),
+    );
+    let failure: unknown;
+    try {
+      read(cache, 20);
+    } catch (error: unknown) {
+      failure = error;
+    }
+    document.objects.set(
+      pdfReference(20, 0),
+      inOperation(() => document.objects.get(pdfReference(22, 0))),
+    );
+    const again = read(cache, 20);
+    expect(failure).toBeInstanceOf(GenerationMismatchError);
+    expect([first.generation, again.generation, widthOf(again)]).toStrictEqual([0, 2, 0.5]);
   });
 
   it('reads no font again in a whole-call cache, whatever the edit', () => {

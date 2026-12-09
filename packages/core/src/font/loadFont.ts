@@ -1119,27 +1119,37 @@ export class FontCache {
       recorder?.note(holder);
     }
     const source = recorder === undefined ? this.source : recorder.source(this.source);
-    const model = loadFont(
-      {
-        source,
-        cmaps: this.cmaps,
-        warnings: [],
-        includeToUnicodeWarnings: this.diagnostics === 'all',
-        held,
-        retention,
-        tables: this.tables,
-        tablesKey,
-        metrics,
-        reads,
-        record: value => {
-          if (value?.kind === 'reference') {
-            recorder?.note(value.objectNumber);
-          }
+    let loaded = false;
+    let model: FontModel;
+    try {
+      model = loadFont(
+        {
+          source,
+          cmaps: this.cmaps,
+          warnings: [],
+          includeToUnicodeWarnings: this.diagnostics === 'all',
+          held,
+          retention,
+          tables: this.tables,
+          tablesKey,
+          metrics,
+          reads,
+          record: value => {
+            if (value?.kind === 'reference') {
+              recorder?.note(value.objectNumber);
+            }
+          },
         },
-      },
-      value,
-      { key, identity, generation },
-    );
+        value,
+        { key, identity, generation },
+      );
+      loaded = true;
+    } finally {
+      // A load that fails after the font's kept model or record was let go leaves nothing of the generation it took, so a later load of the key takes a new one when the call was edited.
+      if (!loaded && (dropped !== undefined || changed)) {
+        this.forgot = true;
+      }
+    }
     if (recorder !== undefined) {
       recorder.seal();
       held(reads.modelBytes);
