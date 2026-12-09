@@ -194,7 +194,7 @@ describe('long resource names', () => {
     expect([memo.colour(use) === memo.colour({ ...use }), memo.colour(use) === memo.colour(named(LONG))]).toStrictEqual([true, false]);
   });
 
-  // Two names of 65 bytes come to 130 bytes: held at a bound of 130, and the second not held at 129, so a later array of it in the same read is numbered apart.
+  // Two distinct names of 65 bytes come to 130 bytes, even when the first is selected twice. The second is held at 130 and not held at 129, so a later array of it in the same read is numbered apart.
   it.each([
     [130, true],
     [129, false],
@@ -202,6 +202,7 @@ describe('long resource names', () => {
     const memo = new FormMemo({ ...FORM_MEMO_LIMITS, nameBytes });
     const second = `${'L'.repeat(64)}M`;
     memo.colour(noted(memo, LONG, 1));
+    noted(memo, LONG, 1);
     const [first, again] = [noted(memo, second, 1), noted(memo, second, 1)].map(use => memo.colour(use));
     expect(first === again).toBe(alike);
   });
@@ -212,6 +213,26 @@ describe('long resource names', () => {
     const first = memo.colour(noted(memo, short, 1));
     const numbers = [first, memo.colour(noted(memo, LONG, 1)), memo.colour(noted(memo, LONG, 1))];
     expect(numbers.map(number => numbers.indexOf(number))).toStrictEqual([0, 1, 1]);
+  });
+
+  it('keeps an over-bound name distinct when carried to the next read, with the same description cost regardless of unused names', () => {
+    const describeCarried = (unused: number) => {
+      const memo = new FormMemo({ ...FORM_MEMO_LIMITS, nameBytes: 65 });
+      for (let index = 0; index < unused; index++) {
+        noted(memo, `${'U'.repeat(64)}${String(index)}`, 1);
+      }
+      const carried = new TextEncoder().encode(LONG);
+      memo.noteName(carried, 1);
+      memo.endReads(1, 1);
+      memo.noteName(carried, 2);
+      const first = memo.colour({ ...gray(1), resourceName: carried });
+      const second = memo.colour(noted(memo, LONG, 2));
+      return { distinct: first !== second, described: memo.described };
+    };
+
+    const one = describeCarried(1);
+    const ten = describeCarried(10);
+    expect([one.distinct, ten.distinct, ten.described]).toStrictEqual([true, true, one.described]);
   });
 
   it('frees the bytes of the names of reads that ended for the names of later reads, and only those', () => {

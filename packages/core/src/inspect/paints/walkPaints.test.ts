@@ -2194,7 +2194,7 @@ describe('forms walked once for each state', () => {
     const name = `C${'q'.repeat(length - 1)}`;
     const resources = `/ColorSpace<</${name} ${SPOT('Spot')}>>/XObject<</F 120 0 R/O 121 0 R>>`;
     const objects = [form(120, FILL), formWith(121, resources, `/${name} cs 0.7 sc /F Do`)];
-    const streams = onceBytes({ content: [`/${name} cs 0.7 sc /F Do`, `/${name} cs 0.7 sc /F Do`], resources }, objects);
+    const streams = onceBytes({ content: ['0 g', `/${name} cs 0.7 sc /F Do`, `/${name} cs 0.7 sc /F Do`], resources }, objects);
     const runs = onceBytes({ content: '0.1 g /O Do 0.2 g /O Do', resources }, objects);
     expect([streams, runs].map(bytes => walkPaints(loadDocument(bytes), 0, none, { forms: 'once-per-state' }).paints)).toStrictEqual([walks, walks]);
   });
