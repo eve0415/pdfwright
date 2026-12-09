@@ -445,6 +445,42 @@ describe('damaged CMap entries', () => {
     expect(kept(text)).toStrictEqual(expected);
   });
 
+  it('gives each damaged entry its own detail, in the order read', () => {
+    const parsed = parse(
+      [
+        '2 begincodespacerange <00> <0000> <00> endcodespacerange',
+        '6 begincidchar /x 1 <41> /y <4142> -1 <414243> 1.5 <41424344> (z) <41> endcidchar',
+        '1 begincidrange <4142> <4141> 3 endcidrange',
+        '2 beginbfchar <00> 5 <01> endbfchar',
+        '4 beginbfrange <02> <01> <41> <03> <04> 7 <00> <03> [<0041> /x] <10> <11> [] endbfrange',
+        'usecmap <05> endbfrange (unterminated',
+      ].join(' '),
+    );
+    expect([...parsed.problems]).toStrictEqual(
+      [
+        'a codespace range is not two codes of one length',
+        'a codespace range has no upper bound',
+        'a CID mapping at <> is malformed',
+        'a CID mapping at <41> is malformed',
+        'a CID mapping at <4142> is malformed',
+        'a CID mapping at <414243> is malformed',
+        'a CID mapping at <41424344> is malformed',
+        'a CID mapping is incomplete',
+        'a CID mapping at <4142> is malformed',
+        'a bfchar entry is not a code and a string',
+        'a bfchar entry is incomplete',
+        'a bfrange has malformed bounds',
+        'a bfrange destination is not a string or an array',
+        'a bfrange array holds a value that is not a string',
+        'a bfrange array has 2 strings for 4 codes',
+        'a bfrange array has 0 strings for 2 codes',
+        'usecmap is not preceded by a name',
+        'a bfrange entry is incomplete',
+        'the CMap cannot be read past byte 331: unterminated literal string',
+      ].map(detail => ({ kind: 'damaged', detail })),
+    );
+  });
+
   it('reports a usecmap that follows no name and names no CMap', () => {
     const parsed = parse('5 usecmap');
     expect([parsed.useCMap, [...parsed.problems].map(problem => problem.kind)]).toStrictEqual([undefined, ['damaged']]);
