@@ -1,6 +1,7 @@
 import type { DocumentInternals } from '../../document/documentInternals.ts';
 import type { LoadOptions } from '../../document/loadDocument.ts';
 import type { FontGlyph, FontModel } from '../../font/fontModel.ts';
+import type { PdfDirectObject } from '../../object/pdfObject.ts';
 import type { TestObject } from '../../testing/pdfBuilder.ts';
 import type { SyntheticCffGlyph, SyntheticCffOptions } from '../../testing/syntheticCff.ts';
 import type { SyntheticGlyph } from '../../testing/syntheticTrueType.ts';
@@ -15,7 +16,7 @@ import { FontCache } from '../../font/loadFont.ts';
 import { fontDocument } from '../../font/testing/fontDocument.ts';
 import { pdfName, pdfReference } from '../../object/pdfObject.ts';
 import { inOperation } from '../../testing/inOperation.ts';
-import { latin1Bytes, streamBody } from '../../testing/pdfBuilder.ts';
+import { latin1Bytes, latin1Text, streamBody } from '../../testing/pdfBuilder.ts';
 import { dictNumber, syntheticCff, syntheticCffTable } from '../../testing/syntheticCff.ts';
 import { i16, syntheticFontTables, syntheticSfnt, syntheticTrueType, u16, u32 } from '../../testing/syntheticTrueType.ts';
 
@@ -1535,6 +1536,37 @@ const symbolicSelection = (flags: number): Array<number | string> => {
     }),
   );
 };
+
+// A value outlineFont keeps, written as PDF syntax, with a dictionary's entries in the order it keeps them.
+const written = (value: PdfDirectObject | undefined): string => {
+  if (value?.kind === 'dictionary') {
+    return `<<${[...value.entries.entries()].map(([key, item]) => `/${latin1Text(key)} ${written(item)}`).join(' ')}>>`;
+  }
+  if (value?.kind === 'array') {
+    return `[${value.items.map(written).join(' ')}]`;
+  }
+  if (value?.kind === 'name') {
+    return `/${latin1Text(value.bytes)}`;
+  }
+  if (value?.kind === 'integer') {
+    return String(value.value);
+  }
+  return value?.kind === 'reference' ? `${String(value.objectNumber)} ${String(value.generation)} R` : String(value?.kind);
+};
+
+describe('what outlineFont keeps of a descriptor and an Encoding written in the font dictionary, entry by entry', () => {
+  it('keeps each code a Differences array names once, and no array or dictionary written as an entry', () => {
+    const loaded = load(
+      writtenInFont('/Encoding<</BaseEncoding/WinAnsiEncoding/Differences[65/A/B 65/C 66/C]>>', '/Flags<</A 1>>/MissingWidth[250]/FontFile3 12 0 R'),
+      [program('/Subtype/Type1C', NAMED_PROGRAM)],
+    );
+    const kept = outlineFont(loaded.font);
+    expect([written(kept.descriptor), written(kept.encoding)]).toStrictEqual([
+      '<</FontFile3 12 0 R>>',
+      '<</BaseEncoding /WinAnsiEncoding /Differences [65 /g /g]>>',
+    ]);
+  });
+});
 
 describe('what outlineFont keeps of a TrueType descriptor written in the font dictionary', () => {
   it('keeps its Flags, which choose the cmap subtable a code selects its glyph through', () => {
