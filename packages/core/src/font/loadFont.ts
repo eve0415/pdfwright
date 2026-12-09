@@ -134,6 +134,7 @@ interface LoadContext {
   readonly source: FontSource;
   readonly cmaps: CMapResolver;
   readonly warnings: Array<FontWarning | CMapWarnings>;
+  readonly includeToUnicodeWarnings: boolean;
   // Reports bytes the model keeps, counted as FontCache describes: at load, and as the model grows.
   readonly held: (bytes: number) => void;
   readonly retention: Retention;
@@ -248,8 +249,16 @@ const readToUnicode = (context: LoadContext, dictionary: PdfDictionaryEntries): 
   }
   const result = context.cmaps.stream(value);
   if (result.kind !== 'cmap') {
-    context.warnings.push({ code: 'to-unicode-unreadable', detail: result.kind === 'unreadable' ? result.reason : `the CMap ${result.name} is not available` });
+    if (context.includeToUnicodeWarnings) {
+      context.warnings.push({
+        code: 'to-unicode-unreadable',
+        detail: result.kind === 'unreadable' ? result.reason : `the CMap ${result.name} is not available`,
+      });
+    }
     return { toUnicode: undefined, toUnicodeState: 'unreadable' };
+  }
+  if (!context.includeToUnicodeWarnings) {
+    return { toUnicode: result.cmap, toUnicodeState: 'present' };
   }
   const { cmap, problems } = result;
   if (!problems.empty) {
@@ -860,6 +869,7 @@ export class FontCache {
   private readonly source: FontSource;
   private readonly cmaps: CMapResolver;
   private readonly retention: FontRetention;
+  private readonly diagnostics: 'all' | 'rendering';
   // In order of use, least recent first.
   private readonly fonts = new Map<
     string,
@@ -872,10 +882,11 @@ export class FontCache {
   private readonly metrics = new Map<string, { readonly revision: number; readonly metrics: CidMetrics }>();
   private bytes = 0;
 
-  constructor(source: FontSource, provider: CMapProvider | undefined, retention: FontRetention) {
+  constructor(source: FontSource, provider: CMapProvider | undefined, retention: FontRetention, diagnostics: 'all' | 'rendering' = 'all') {
     this.source = source;
     this.cmaps = new CMapResolver(source, provider);
     this.retention = retention;
+    this.diagnostics = diagnostics;
   }
 
   font(value: PdfDirectObject, key: string): FontModel {
@@ -910,6 +921,7 @@ export class FontCache {
         source: this.source,
         cmaps: this.cmaps,
         warnings: [],
+        includeToUnicodeWarnings: this.diagnostics === 'all',
         held,
         retention,
         tables: this.tables,

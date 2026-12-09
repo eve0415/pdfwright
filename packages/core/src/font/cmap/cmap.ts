@@ -24,6 +24,7 @@ export interface CodeRead {
 type CodespaceGroup = Uint8Array;
 
 const NO_RANGES: CodespaceGroup = new Uint8Array();
+const NO_GROUPS: ReadonlyArray<CodespaceGroup> = [];
 
 // How many leading bytes of the code at `offset` lie within the range starting at byte `at` of `group`, whose codes have `length` bytes.
 const matchesPrefix = (group: CodespaceGroup, at: number, length: number, bytes: Uint8Array, offset: number): number => {
@@ -54,6 +55,10 @@ export type { UnicodeText } from './codeMappings.ts';
 
 // The ranges `parsed` defines that neither an earlier range of the file nor a CMap of the usecmap chain defines, grouped by code length.
 const localRanges = (parsed: ParsedCMap, chain: ReadonlyArray<ReadonlyArray<CodespaceGroup>>): ReadonlyArray<CodespaceGroup> => {
+  const { records } = parsed.codespaces;
+  if (records.length === 0) {
+    return NO_GROUPS;
+  }
   const keys = new Set<string>();
   for (const groups of chain) {
     for (const [index, group] of groups.entries()) {
@@ -63,7 +68,6 @@ const localRanges = (parsed: ParsedCMap, chain: ReadonlyArray<ReadonlyArray<Code
     }
   }
   const kept: Array<Array<number>> = [[], [], [], []];
-  const { records } = parsed.codespaces;
   for (let at = 0; at < records.length;) {
     const length = records[at] ?? 1;
     const key = rangeKey(records, at + 1, length);
@@ -172,7 +176,11 @@ export class CMap {
 
   /** The CID a character mapping gives the code, here or in the CMap usecmap names, or undefined when none does. */
   mapped(code: CMapCode): number | undefined {
-    return this.cids.find(code, true) ?? this.parent?.mapped(code);
+    let cid = this.cids.find(code, true);
+    for (let cmap = this.parent; cid === undefined && cmap !== undefined; cmap = cmap.parent) {
+      cid = cmap.cids.find(code, true);
+    }
+    return cid;
   }
 
   /**
@@ -180,7 +188,11 @@ export class CMap {
    * A notdef range maps every code in it to its one CID, a substitute glyph (9.7.6.3): the 9.7.5.4 EXAMPLE maps codes <00> to <1F> to CID 231, the CID its cidrange gives the space code <20>.
    */
   notdef(code: CMapCode): number | undefined {
-    return this.notdefs.find(code, false) ?? this.parent?.notdef(code);
+    let cid = this.notdefs.find(code, false);
+    for (let cmap = this.parent; cid === undefined && cmap !== undefined; cmap = cmap.parent) {
+      cid = cmap.notdefs.find(code, false);
+    }
+    return cid;
   }
 
   /**
@@ -193,8 +205,11 @@ export class CMap {
 
   /** The text a ToUnicode CMap maps the code to (ISO 32000-1:2008, 9.10.3), with its length, here or in the CMap usecmap names; undefined when neither maps it, or when the mapping that holds it is an array with no string for it (see UnicodeMappings). */
   unicodeText(code: CMapCode): UnicodeText | undefined {
-    const found = this.unicodes.text(code);
-    return found === undefined ? this.parent?.unicodeText(code) : (found ?? undefined);
+    let found = this.unicodes.text(code);
+    for (let cmap = this.parent; found === undefined && cmap !== undefined; cmap = cmap.parent) {
+      found = cmap.unicodes.text(code);
+    }
+    return found ?? undefined;
   }
 
   /** The text a ToUnicode CMap maps the code to, as `unicodeText` gives it, or undefined when it has no mapping for it. */

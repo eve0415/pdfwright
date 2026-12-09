@@ -159,43 +159,27 @@ class ByteList {
   }
 }
 
-/**
- * The problems of one CMap file and of the CMaps its usecmap chain names, in that order, each read as a CMapProblem when listed.
- * A problem is kept as a code of one byte with the few numbers and the destination bytes its detail shows, not as its text, so that what a CMap keeps of its damage stays within the bytes of the entries that caused it.
- */
-export class CMapProblems implements Iterable<CMapProblem> {
+// The compact record of one file's problems, shared with every CMap that uses it.
+class ProblemDetails {
   private readonly codes: Uint8Array;
   private readonly values: Uint32Array;
   private readonly shown: Uint8Array;
-  // Why the file could not be read to its end, which is its last problem.
   private readonly ending: string | undefined;
-  private readonly next: CMapProblems | undefined;
+  private listed: ReadonlyArray<CMapProblem> | undefined;
 
-  constructor(
-    own: { readonly codes: Uint8Array; readonly values: Uint32Array; readonly shown: Uint8Array; readonly ending: string | undefined },
-    next?: CMapProblems,
-  ) {
-    this.codes = own.codes;
-    this.values = own.values;
-    this.shown = own.shown;
-    this.ending = own.ending;
-    this.next = next;
+  constructor(codes: Uint8Array, values: Uint32Array, shown: Uint8Array, ending: string | undefined) {
+    this.codes = codes;
+    this.values = values;
+    this.shown = shown;
+    this.ending = ending;
   }
 
-  /** Whether there are none. */
-  get empty(): boolean {
-    return this.codes.length === 0 && this.ending === undefined && (this.next?.empty ?? true);
+  list(): ReadonlyArray<CMapProblem> {
+    this.listed ??= Array.from(this.details());
+    return this.listed;
   }
 
-  /** These problems followed by `next`'s, sharing what both keep. */
-  followedBy(next: CMapProblems): CMapProblems {
-    if (next.empty) {
-      return this;
-    }
-    return new CMapProblems({ codes: this.codes, values: this.values, shown: this.shown, ending: this.ending }, next);
-  }
-
-  *[Symbol.iterator](): Generator<CMapProblem> {
+  private *details(): Generator<CMapProblem> {
     let value = 0;
     let byte = 0;
     for (const code of this.codes) {
@@ -234,19 +218,54 @@ export class CMapProblems implements Iterable<CMapProblem> {
     if (this.ending !== undefined) {
       yield { kind: 'damaged', detail: this.ending };
     }
-    if (this.next !== undefined) {
-      yield* this.next;
+  }
+}
+
+/**
+ * The problems of a CMap followed by those of the CMaps it uses, in file order.
+ * Each file keeps compact problem records and builds its detail strings once, when first listed.
+ */
+export class CMapProblems implements Iterable<CMapProblem> {
+  private readonly entries: ProblemDetails | readonly [CMapProblems, CMapProblems] | undefined;
+
+  constructor(entries: ProblemDetails | readonly [CMapProblems, CMapProblems] | undefined) {
+    this.entries = entries;
+  }
+
+  /** Whether there are none. */
+  get empty(): boolean {
+    return this.entries === undefined;
+  }
+
+  /** These problems followed by `next`'s, sharing what both keep. */
+  followedBy(next: CMapProblems): CMapProblems {
+    if (this.empty) {
+      return next;
+    }
+    if (next.empty) {
+      return this;
+    }
+    return new CMapProblems([this, next]);
+  }
+
+  *[Symbol.iterator](): Generator<CMapProblem> {
+    const pending: Array<CMapProblems> = [this];
+    for (let current = pending.pop(); current !== undefined; current = pending.pop()) {
+      const { entries } = current;
+      if (entries === undefined) {
+        continue;
+      }
+      if ('list' in entries) {
+        yield* entries.list();
+      } else {
+        pending.push(entries[1], entries[0]);
+      }
     }
   }
 }
 
 /** The problems of a CMap with none. */
-export const NO_CMAP_PROBLEMS: CMapProblems = new CMapProblems({
-  codes: new Uint8Array(),
-  values: new Uint32Array(),
-  shown: new Uint8Array(),
-  ending: undefined,
-});
+export const NO_CMAP_PROBLEMS: CMapProblems = new CMapProblems(undefined);
 
 // The problems of a CMap file as it is read.
 class ProblemLog {
@@ -298,7 +317,7 @@ class ProblemLog {
     if (this.codes.length === 0 && this.ending === undefined) {
       return NO_CMAP_PROBLEMS;
     }
-    return new CMapProblems({ codes: Uint8Array.from(this.codes), values: Uint32Array.from(this.values), shown: this.shown.bytes(), ending: this.ending });
+    return new CMapProblems(new ProblemDetails(Uint8Array.from(this.codes), Uint32Array.from(this.values), this.shown.bytes(), this.ending));
   }
 }
 

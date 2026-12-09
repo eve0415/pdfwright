@@ -3,7 +3,7 @@ import type { LoadedDocument } from '@pdfwright/core';
 import { createBudget, createDocument, embedFont, extractText, loadDocument, parseOpenTypeFont, pt, rect } from '@pdfwright/core';
 import { renderPage } from '@pdfwright/core/render';
 import { buildPdf, streamBody } from '@pdfwright/core/testing';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { syntheticTrueType } from '../../testing/syntheticTrueType.ts';
 
@@ -67,6 +67,32 @@ const encodingPage = (): LoadedDocument =>
   ]);
 
 describe('the charges of reading CMaps', () => {
+  it('formats a shared ToUnicode destination warning once for extraction and never for rendering', () => {
+    const damaged = streamBody('', '1 beginbfchar <41> <D800ABCD> endbfchar');
+    const fonts = [10, 11, 12].map(number => ({ number, body: '<</Type/Font/Subtype/Type1/BaseFont/Helvetica/ToUnicode 9 0 R>>' }));
+    const open = (): LoadedDocument =>
+      page('BT /A 12 Tf 10 100 Td (A) Tj /B 12 Tf (A) Tj /C 12 Tf (A) Tj ET', '/A 10 0 R/B 11 0 R/C 12 0 R', [{ number: 9, body: damaged }, ...fonts]);
+    using subarray = vi.spyOn(Uint8Array.prototype, 'subarray');
+    const detailsBuilt = (): number =>
+      subarray.mock.contexts.filter(bytes => {
+        if (!ArrayBuffer.isView(bytes) || bytes.byteLength !== 4) {
+          return false;
+        }
+        const shown = new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+        return shown[0] === 0xd8 && shown[3] === 0xcd;
+      }).length;
+
+    renderPage(open(), 0, { size: { kind: 'fit', width: 32, height: 32 } });
+    const rendered = detailsBuilt();
+    subarray.mockClear();
+    const warnings = extractText(open(), 0).warnings;
+    expect([rendered, detailsBuilt(), warnings.map(warning => [warning.code, warning.detail])]).toStrictEqual([
+      0,
+      1,
+      [10, 11, 12].map(number => ['to-unicode-unreadable', `font ${String(number)}.0: the destination <d800abcd> has an unpaired surrogate`]),
+    ]);
+  });
+
   it('charges a page of Type 0 fonts with embedded Encoding CMaps, a UseCMap chain and ToUnicode CMaps what it was charged when each mapping was an object', () => {
     expect(charges(encodingPage)).toStrictEqual([13_545, 13_376]);
   });

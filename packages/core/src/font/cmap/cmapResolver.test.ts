@@ -123,15 +123,19 @@ describe('resolved CMaps, at their limits', () => {
 
   it('follows the usecmap of an embedded CMap stream without a UseCMap entry through the provider, keeping the problems of both', () => {
     const parent = `${PARENT} 1 begincidchar <0042> -1 endcidchar`;
-    const internals = fontDocument([{ number: 4, body: streamBody('/Type/CMap', '/Parent usecmap 2 begincidchar <0041> 7 <0043> endcidchar') }]);
+    const internals = fontDocument([{ number: 4, body: streamBody('/Type/CMap', '/Parent usecmap 2 begincidchar <0041> 7 <0043> endcidchar (cut') }]);
     const result = inOperation(() => new CMapResolver(internals, provider({ Parent: parent })).encoding(pdfReference(4, 0)));
     const cmap = cmapOf(result);
-    // The child's incomplete cidchar and the parent's negative CID are one problem each.
+    // The child's final lexer error follows its incomplete cidchar and precedes the parent's malformed CID.
     expect([
       cmap.cid({ value: 0x41, length: 2 }),
       cmap.cid({ value: 0x44, length: 2 }),
       result.kind === 'cmap' ? [...result.problems].map(problem => problem.detail) : [],
-    ]).toStrictEqual([7, 168, ['a CID mapping is incomplete', 'a CID mapping at <0042> is malformed']]);
+    ]).toStrictEqual([
+      7,
+      168,
+      ['a CID mapping is incomplete', 'the CMap cannot be read past byte 58: unterminated literal string', 'a CID mapping at <0042> is malformed'],
+    ]);
   });
 
   it('keeps the problems of the CMap a usecmap names when the CMap that names it has none', () => {
@@ -139,7 +143,54 @@ describe('resolved CMaps, at their limits', () => {
     const result = inOperation(() =>
       new CMapResolver(internals, provider({ Parent: `${PARENT} 1 begincidchar <0042> -1 endcidchar` })).encoding(pdfReference(4, 0)),
     );
-    expect(result.kind === 'cmap' ? [...result.problems].map(problem => problem.detail) : result.kind).toStrictEqual(['a CID mapping at <0042> is malformed']);
+    expect(result.kind === 'cmap' ? [result.problems.empty, ...Array.from(result.problems, problem => problem.detail)] : result.kind).toStrictEqual([
+      false,
+      'a CID mapping at <0042> is malformed',
+    ]);
+  });
+
+  it('reads mappings and warnings through a cached usecmap chain deeper than maxNesting', () => {
+    const length = 12_000;
+    const resolver = new CMapResolver(fontDocument([], { maxNesting: 2 }), {
+      cmap: name => {
+        const index = Number(name.slice(1));
+        return latin1Bytes(
+          index === 0
+            ? `${PARENT} 1 beginnotdefchar <0141> 19 endnotdefchar 1 beginbfchar <0041> <0058> endbfchar`
+            : `/C${String(index - 1)} usecmap 1 begincidchar <${index.toString(16).padStart(4, '0')}> -1 endcidchar`,
+        );
+      },
+    });
+    let result = resolver.named('C0');
+    for (let index = 1; index <= length; index++) {
+      result = resolver.named(`C${String(index)}`);
+    }
+    const cmap = cmapOf(result);
+    expect(result.kind === 'cmap' ? Array.from(result.problems, problem => problem.detail) : result.kind).toStrictEqual(
+      Array.from({ length }, (_, index) => `a CID mapping at <${(length - index).toString(16).padStart(4, '0')}> is malformed`),
+    );
+    const a = { value: 0x41, length: 2 };
+    expect([cmap.mapped(a), cmap.notdef({ value: 0x141, length: 2 }), cmap.unicode(a)]).toStrictEqual([165, 19, 'X']);
+  });
+
+  it('does not rebuild the keys of inherited codespace ranges for children with only a writing mode', () => {
+    const ranges = Array.from({ length: 1000 }, (_, index) => {
+      const code = index.toString(16).padStart(4, '0');
+      return `<${code}> <${code}>`;
+    }).join(' ');
+    const resolver = new CMapResolver(fontDocument(), {
+      cmap: name => latin1Bytes(name === 'Parent' ? `1000 begincodespacerange ${ranges} endcodespacerange` : '/Parent usecmap /WMode 1 def'),
+    });
+    using keys = vi.spyOn(String, 'fromCharCode');
+    const parent = cmapOf(resolver.named('Parent'));
+    const parentKeys = keys.mock.calls.filter(call => call.length === 5).length;
+    keys.mockClear();
+    const children = [cmapOf(resolver.named('A')), cmapOf(resolver.named('B')), cmapOf(resolver.named('C'))];
+    expect([parentKeys, keys.mock.calls.filter(call => call.length === 5).length]).toStrictEqual([1000, 0]);
+    const bytes = Uint8Array.of(3, 0xe7);
+    expect([parent, ...children].map(cmap => [cmap.writingMode, cmap.read(bytes, 0, { checks: 0 })])).toStrictEqual(
+      [0, 1, 1, 1].map(mode => [mode, { code: { value: 999, length: 2 }, valid: true }]),
+    );
   });
 
   it('reads an embedded CMap stream whose UseCMap entry cannot be read as unreadable', () => {

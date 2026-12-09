@@ -936,6 +936,18 @@ describe('composite fonts, damaged', () => {
     ]).toStrictEqual([[0x42], [['font-unreadable', true]]]);
   });
 
+  it('reports ToUnicode damage before Encoding and descendant damage', () => {
+    const font = fontOf('<</Type/Font/Subtype/Type0/Encoding 12 0 R/ToUnicode 13 0 R>>', [
+      { number: 12, body: streamBody('', `${CODESPACE_2} 1 begincidchar <0041> -1 endcidchar`) },
+      { number: 13, body: streamBody('', '1 beginbfchar <0041> <d800> endbfchar') },
+    ]);
+    expect(font.warnings).toStrictEqual([
+      { code: 'to-unicode-unreadable', detail: 'the destination <d800> has an unpaired surrogate' },
+      { code: 'font-unreadable', detail: 'the Encoding CMap: a CID mapping at <0041> is malformed' },
+      { code: 'font-unreadable', detail: 'the Type 0 font has no descendant CIDFont dictionary' },
+    ]);
+  });
+
   it('gives no CID for a code that only the unavailable CMap its usecmap names could map', () => {
     const cmap = streamBody('/Type/CMap', `/UniJIS-UTF16-H usecmap ${CODESPACE_2} 1 begincidchar <0041> 7 endcidchar 1 beginnotdefchar <0043> 9 endnotdefchar`);
     const font = fontOf(type0Font('12 0 R', CID_FONT_TYPE2), [{ number: 12, body: cmap }]);
