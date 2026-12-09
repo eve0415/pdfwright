@@ -475,3 +475,90 @@ describe('optional content limits', () => {
     expect(() => reader(properties(''), objects).membership(pdfReference(21, 0))).toThrow(expect.objectContaining({ reason: 'visibility-expression-depth' }));
   });
 });
+
+// A full summary: visibility, warning details, completeness and whether renderers differ.
+const whole = ({ visibility, warnings, complete, contested }: Membership): ReadonlyArray<unknown> => [
+  visibility,
+  warnings.map(warning => warning.detail),
+  complete,
+  contested,
+];
+
+const dictionary = (number: number): string => `the membership dictionary ${String(number)} 0 R`;
+
+const printedWarnings = (label: string): ReadonlyArray<string> => [
+  `${label} reads an optional content group whose state printing could change, through its own PrintState or a usage application dictionary with Event Print; the default configuration's state is used`,
+  `${label} reads an object that cannot be read, which is ignored`,
+];
+
+const unlistedWarning = (label: string): string => `${label} reads an optional content group that OCProperties OCGs does not list, which has no effect`;
+
+const malformedWarning = (label: string): string => `${label} has a malformed visibility expression VE, so OCGs and P are used`;
+
+describe('what a reader keeps of each reading', () => {
+  it('gives every membership that reads a group read before the notes and state that group raised', () => {
+    // Group 13 repeats a key, names an Intent that cannot be read and prints otherwise; group 14 is unlisted and repeats a key; group 15 is off.
+    const objects = [
+      { number: 13, body: '<</Type/OCG/Intent 90 0 R/Usage<</Print<</PrintState/OFF>>>>/Type/OCG>>' },
+      { number: 14, body: '<</Type/OCG/Type/OCG>>' },
+      { number: 15, body: '<</Type/OCG>>' },
+      { number: 90, body: '<</Damaged' },
+      ...numbered([
+        '<</Type/OCMD/OCGs 13 0 R>>',
+        '<</Type/OCMD/OCGs[13 0 R]>>',
+        '<</Type/OCMD/OCGs 14 0 R/P/AllOff>>',
+        '<</Type/OCMD/OCGs[14 0 R]/P/AllOff>>',
+        '<</Type/OCMD/OCGs[15 0 R]/P/AllOn>>',
+        '<</Type/OCMD/OCGs[15 0 R]/P/AnyOff>>',
+      ]),
+    ];
+    const content = reader(properties('/OFF[15 0 R]', `${A} 13 0 R 15 0 R`), objects);
+    expect([20, 21, 22, 23, 24, 25, 13, 14, 15].map(number => whole(content.membership(pdfReference(number, 0))))).toStrictEqual([
+      ['visible', printedWarnings(dictionary(20)), false, true],
+      ['visible', printedWarnings(dictionary(21)), false, true],
+      ['none', [unlistedWarning(dictionary(22))], true, true],
+      ['none', [unlistedWarning(dictionary(23))], true, true],
+      ['hidden', [], true, true],
+      ['visible', [], true, false],
+      ['visible', printedWarnings('the optional content group 13 0 R'), false, true],
+      ['none', [unlistedWarning('the optional content group 14 0 R')], true, true],
+      ['hidden', [], true, false],
+    ]);
+  });
+
+  it('gives every membership that reads an expression read before the value, notes and height it had', () => {
+    // Expression 30 reads unlisted group 14 beside off group 15, 31 is malformed and 32 reads only the unlisted group; 33 holds 32 arrays, the most a membership can enter.
+    const objects = [
+      { number: 14, body: '<</Type/OCG>>' },
+      { number: 15, body: '<</Type/OCG>>' },
+      { number: 30, body: '[/And 15 0 R 14 0 R]' },
+      { number: 31, body: '[/Not 15 0 R 15 0 R]' },
+      { number: 32, body: '[/And 14 0 R]' },
+      { number: 33, body: nestedExpression(32, '15 0 R') },
+      ...numbered([
+        '<</Type/OCMD/VE 30 0 R>>',
+        '<</Type/OCMD/VE[/And 30 0 R]>>',
+        `<</Type/OCMD/VE 31 0 R/OCGs[${A}]>>`,
+        `<</Type/OCMD/VE[/Or 31 0 R]/OCGs[${A}]>>`,
+      ]),
+      { number: 24, body: '<</Type/OCMD/VE 32 0 R>>' },
+      { number: 25, body: '<</Type/OCMD/VE[/Or 32 0 R]>>' },
+      { number: 26, body: '<</Type/OCMD/VE 33 0 R>>' },
+      { number: 27, body: '<</Type/OCMD/VE 33 0 R/OCGs[15 0 R]>>' },
+      { number: 28, body: '<</Type/OCMD/VE[/Not 33 0 R]>>' },
+    ];
+    const content = reader(properties('/OFF[15 0 R]', `${A} 15 0 R`), objects);
+    expect([20, 21, 22, 23, 24, 25, 26, 27].map(number => whole(content.membership(pdfReference(number, 0))))).toStrictEqual([
+      ['hidden', [unlistedWarning(dictionary(20))], true, true],
+      ['hidden', [unlistedWarning(dictionary(21))], true, true],
+      ['visible', [malformedWarning(dictionary(22))], true, true],
+      ['visible', [malformedWarning(dictionary(23))], true, true],
+      ['none', [unlistedWarning(dictionary(24))], true, true],
+      ['none', [unlistedWarning(dictionary(25))], true, true],
+      ['hidden', [], true, true],
+      ['hidden', [], true, true],
+    ]);
+    // Read again one array deeper, expression 33 would reach depth 33.
+    expect(() => content.membership(pdfReference(28, 0))).toThrow(expect.objectContaining({ reason: 'visibility-expression-depth' }));
+  });
+});

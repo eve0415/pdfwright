@@ -81,4 +81,30 @@ describe('what an optional content reader keeps for the call', () => {
     );
     expect(held < 150).toBe(true);
   });
+
+  it('keeps each group read as one integer beside its listed state', () => {
+    // A record and a set of notes for each group held about 275 bytes a group with the configuration's state; one integer holds about 80.
+    const held = heldPerEntry(
+      {
+        catalog: listed(references(COUNT)),
+        objects: [...numberedFrom(() => '<</Type/OCG/Name(G)>>', COUNT), { number: 20, body: `<</Type/OCMD/OCGs[${references(COUNT)}]>>` }],
+        values: [pdfReference(20, 0)],
+      },
+      COUNT,
+    );
+    expect(held < 140).toBe(true);
+  });
+
+  it('keeps each visibility expression read as one integer', () => {
+    // A record and a set of notes for each expression held about 280 bytes; one integer holds about 55.
+    const held = heldPerEntry(
+      {
+        catalog: listed(GROUP),
+        objects: [...numberedFrom(() => `[/And ${GROUP}]`, COUNT), { number: 20, body: `<</Type/OCMD/VE[/And ${references(COUNT)}]>>` }],
+        values: [pdfReference(20, 0)],
+      },
+      COUNT,
+    );
+    expect(held < 100).toBe(true);
+  });
 });
