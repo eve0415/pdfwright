@@ -1401,6 +1401,17 @@ const WRITTEN_IN_FONT: ReadonlyArray<readonly [string, string, ReadonlyArray<Tes
     [...BUILT_IN, [254, 1], [255, 2]],
   ],
   ['Differences starting at a negative code', writtenInFont('/Encoding<</Differences[-1/A/B]>>'), [], [[0, 2], ...BUILT_IN]],
+  ['Differences naming a new code after a gap', writtenInFont('/Encoding<</Differences[65/A 70/B]>>'), [], [[0x41, 1], ...BUILT_IN.slice(1), [70, 2]]],
+  [
+    'Differences going back to a code no earlier name gave',
+    writtenInFont('/Encoding<</Differences[66/A/B 65/C]>>'),
+    [],
+    [
+      [0x41, 3],
+      [0x42, 1],
+      [0x43, 2],
+    ],
+  ],
   [
     'Differences naming a code twice',
     writtenInFont('/Encoding<</Differences[65/A 65/C]>>'),
