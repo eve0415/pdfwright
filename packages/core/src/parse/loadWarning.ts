@@ -44,3 +44,12 @@ export interface LoadWarning {
   /** For `duplicate-key`, the bytes of the key the dictionary repeats, as decoded from the name; the dictionary as read keeps its last value. */
   readonly key?: Uint8Array;
 }
+
+/** The most bytes of the file a load warning's detail quotes. */
+export const MAX_QUOTED_BYTES = 256;
+
+/** Bytes of the file as a load warning's detail quotes them: each of the first MAX_QUOTED_BYTES as the Latin-1 character of its value, so that a cut never splits a character, then `…` when there were more, decoded in one step so that the detail holds one flat string. */
+export const quotedBytes = (bytes: Uint8Array): string => {
+  const quoted = String.fromCharCode(...bytes.subarray(0, MAX_QUOTED_BYTES));
+  return bytes.length > MAX_QUOTED_BYTES ? `${quoted}…` : quoted;
+};

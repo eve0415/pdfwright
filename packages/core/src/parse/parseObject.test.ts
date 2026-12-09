@@ -50,6 +50,9 @@ const entryText = (value: PdfDirectObject, key: string): string => text(entry(va
 
 const keyLengths = (value: PdfDirectObject): Array<number> => (value.kind === 'dictionary' ? [...value.entries.entries()].map(([key]) => key.length) : []);
 
+// Characters 0x80 to 0xFF in turn, which are regular in a name or keyword, so that the 256th is 0xFF and the 257th 0x80, and a cut one character off shows.
+const quotable = (length: number): string => Array.from({ length }, (_, index) => String.fromCodePoint(0x80 + (index % 128))).join('');
+
 describe('direct object parser', () => {
   it('parses scalars, arrays and dictionaries', () => {
     expect(parse('true').value).toStrictEqual({ kind: 'boolean', value: true });
@@ -92,6 +95,23 @@ describe('direct object parser', () => {
     }
     const later = parseObject(new Lexer({ bytes: encode('<</K 3>>'), base: 0, final: true }, 0, context), 256);
     expect([warnings.length, entryText(later, 'K')]).toStrictEqual([1, '3']);
+  });
+
+  it.each([
+    { length: 256, quoted: quotable(256) },
+    { length: 257, quoted: `${quotable(256)}…` },
+  ])('quotes at most 256 characters of a repeated key or a kept token in its warning ($length characters)', ({ length, quoted }) => {
+    const name = quotable(length);
+    const nested = 257;
+    const shallow = parse(`[<</${name} 1 /${name} 2>> k${name.slice(1)}]`).warnings;
+    const deep = parse(`${'<</A'.repeat(nested)}<</${name} 1 /${name} 2>>${'>>'.repeat(nested)}`, 1000).warnings;
+    const kept = `k${quoted.slice(1)}`;
+    // Each name past 127 bytes is also reported as too long, by its length alone.
+    expect([...shallow, ...deep].flatMap(warning => (warning.code === 'name-too-long' ? [] : [warning.detail]))).toStrictEqual([
+      `duplicate dictionary key /${quoted}`,
+      `kept the token ${kept} as raw bytes (unknown-keyword)`,
+      `duplicate dictionary key /${quoted}`,
+    ]);
   });
 
   it('detects duplicate keys by their decoded bytes and warns at each repeat', () => {

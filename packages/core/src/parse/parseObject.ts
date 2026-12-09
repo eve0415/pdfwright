@@ -6,6 +6,8 @@ import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { parsedDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 
+import { quotedBytes } from './loadWarning.ts';
+
 /** A parsed value with the span of its bytes in the lexer's buffer; containers also record their children's spans. */
 export interface SourceNode {
   readonly value: PdfDirectObject;
@@ -22,14 +24,6 @@ export interface SourceEntry {
   readonly keyEnd: number;
   readonly node: SourceNode;
 }
-
-const latin1 = (bytes: Uint8Array): string => {
-  let text = '';
-  for (const byte of bytes) {
-    text += String.fromCodePoint(byte);
-  }
-  return text;
-};
 
 const fail = (lexer: Lexer, message: string, token: Token): never => {
   throw new ParseError(message, lexer.base + token.start);
@@ -52,7 +46,7 @@ const referenceAfter = (lexer: Lexer, first: Extract<Token, { kind: 'integer' }>
 
 const invalid = (lexer: Lexer, token: Token, reason: Extract<PdfDirectObject, { kind: 'invalid' }>['reason']): PdfDirectObject => {
   const bytes = lexer.slice(token.start, token.end);
-  lexer.warn({ code: 'invalid-token', detail: `kept the token ${latin1(bytes)} as raw bytes (${reason})` }, token.start);
+  lexer.warn({ code: 'invalid-token', detail: `kept the token ${quotedBytes(bytes)} as raw bytes (${reason})` }, token.start);
   return { kind: 'invalid', bytes, reason };
 };
 
@@ -255,7 +249,7 @@ class DirectObjectParser {
         fail(lexer, 'a dictionary key has no value', token);
       }
       if (seen.has(key.bytes)) {
-        lexer.warn({ code: 'duplicate-key', detail: `duplicate dictionary key /${latin1(key.bytes)}`, key: key.bytes.slice() }, key.start);
+        lexer.warn({ code: 'duplicate-key', detail: `duplicate dictionary key /${quotedBytes(key.bytes)}`, key: key.bytes.slice() }, key.start);
       }
       seen.add(key.bytes);
       read(key, token);
@@ -324,7 +318,7 @@ class DirectObjectParser {
           fail(lexer, 'a dictionary key has no value', token);
         }
         if (open.seen.has(key.bytes)) {
-          lexer.warn({ code: 'duplicate-key', detail: `duplicate dictionary key /${latin1(key.bytes)}`, key: key.bytes.slice() }, key.start);
+          lexer.warn({ code: 'duplicate-key', detail: `duplicate dictionary key /${quotedBytes(key.bytes)}`, key: key.bytes.slice() }, key.start);
         }
         open.seen.add(key.bytes);
       }
