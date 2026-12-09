@@ -311,7 +311,7 @@ describe('soft masks at the page edge', () => {
     },
   );
 
-  // A group with no BBox clip starts under the page's whole pixels too, so the page edge counts once; a black group, which masks every paint out, shows the mask is built and applied rather than dropped.
+  // A group with no BBox clip is clipped to the page box alone, and the page edge counts once there too; a black group, which masks every paint out, shows the mask is built and applied rather than dropped.
   it.each(UNBOXED.flatMap(unboxed => MATRIX.map(page => ({ ...page, ...unboxed }))))(
     'draws the page edge once under a white mask whose group has $unboxed, on $name at $pixelsPerInch ppi on a $background background',
     ({ mediaBox, entries, pixelsPerInch, background, bbox }) => {
@@ -344,7 +344,7 @@ describe('soft masks at the page edge', () => {
     },
   );
 
-  // A mask's group whose BBox is the page box, or ends past it inside the last pixel, clips nothing of the page on its right and bottom sides, so the page edge counts once there; mid grey shows the mask applied, and black over a white BC, which on the page's partial edge pixels would let the backdrop through in the part the BBox leaves out, shows nothing drawn.
+  // A mask's group whose BBox is the page box, or ends past it inside the last pixel, leaves the page box whole, so the page edge counts once there; mid grey shows the mask applied, and black over a white BC, which on the page's partial edge pixels would let the backdrop through in the part the BBox leaves out, shows nothing drawn.
   it.each(BOXED)(
     'draws the page edge once under a mask whose BBox is $bbox, on $name at $pixelsPerInch ppi on a $background background',
     ({ box, pixelsPerInch, background, page }) => {
@@ -360,7 +360,7 @@ describe('soft masks at the page edge', () => {
     },
   );
 
-  // Inside a group whose BBox runs past the page, a form whose BBox is the page box and a rectangular clip of the page box clip nothing of the page either.
+  // Inside a group whose BBox runs past the page, a form whose BBox is the page box and a rectangular clip of the page box leave the page box whole too.
   it.each(NESTED)(
     'draws the page edge once under a mask whose group holds $inner, on $name at $pixelsPerInch ppi on a $background background',
     ({ inner, pixelsPerInch, background, page }) => {
@@ -480,7 +480,7 @@ describe('soft masks at the page edge', () => {
     expect(masked.warnings).toStrictEqual([]);
   });
 
-  // The page is 10.8 points wide, so its last pixel column, x 10 to 11, lies partly outside it. A clip from x 10.85 to 10.95 leaves no pixel of the page, as one from x 20.85 to 20.95 does, so the mask set under either is built over no pixel and the fill under it draws nothing: the two pages charge the same processed bytes. Looked up under the page's whole pixels, as the mask's own group is, the first clip would hold part of column 10 and build the mask there.
+  // The page is 10.8 points wide, so its last pixel column, x 10 to 11, lies partly outside it. A clip from x 10.85 to 10.95 leaves no pixel of the page, as one from x 20.85 to 20.95 does, so the mask set under either is built over no pixel and the fill under it draws nothing: the two pages charge the same processed bytes. Looked up under the page's whole pixels, the first clip would hold part of column 10 and build the mask there.
   it('looks the clip in force at a gs up under the page edge, not under its whole pixels', () => {
     const drawn = (left: string) => {
       const document = loadDocument(
