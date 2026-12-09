@@ -11,6 +11,7 @@ import type { RenderCharges } from './renderCharges.ts';
 import type { RenderWarningKind } from './renderWarnings.ts';
 
 import { currentMeter } from '../../document/operation.ts';
+import { isExhausted } from '../../error/workBudget.ts';
 import { clipCoverage } from '../clip.ts';
 import { compositeBand, compositeColours, compositeKnockout } from '../composite.ts';
 import { coverageModeOf } from '../coverageMode.ts';
@@ -117,14 +118,29 @@ export interface FillSurface {
   readonly guard: Bounds;
 }
 
-/** Runs `run` with a fresh count of geometry work, whose records are taken through `held` when given, and charges what it counted when `run` returns or throws, so that work a limit ends is paid for as work that completes is. */
+/**
+ * Runs `run` with a fresh count of geometry work, whose records are taken through `held` when given, and charges what it counted when `run` returns or throws, so that work a limit ends is paid for as work that completes is.
+ * When a budget of the operation stopped `run`, as a round arc's dropped points can, that budget's error is the one thrown, even if charging the counted work then passes another budget's limit.
+ */
 export const withWork = <T>(charges: RenderCharges, run: (work: GeometryWork) => T, held?: HeldRecords): T => {
   const work = geometryWork(held);
+  let result: T;
   try {
-    return run(work);
-  } finally {
-    charges.work(work);
+    result = run(work);
+  } catch (error: unknown) {
+    if (!isExhausted(error)) {
+      charges.work(work);
+      throw error;
+    }
+    try {
+      charges.work(work);
+    } catch {
+      // The budget that stopped the work is the limit the call reports.
+    }
+    throw error;
   }
+  charges.work(work);
+  return result;
 };
 
 /** Flattens a device path at a tenth of a pixel, charging each segment it emitted, a throw included, and taking HELD_SEGMENT_BYTES for each through `held` before keeping it. */

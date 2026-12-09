@@ -4,6 +4,7 @@ import type { StrokeStyle } from './stroke.ts';
 
 import { expect, it } from 'vitest';
 
+import { operationBudgets, withBudgets } from '../document/operation.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 
 import { geometryWork } from './path.ts';
@@ -217,6 +218,80 @@ it('discards successive identical vertices when both sides of a round cap emit a
     return points.filter(({ x, y }, i) => x === previous[i]?.x && y === previous[i].y);
   });
   expect(duplicates).toStrictEqual([]);
+});
+
+// Strokes `input` under a processed-bytes budget of `points` points, counting the outline points it keeps, and returns the outline or the error with what was charged and kept.
+const metered = (input: FlatPath, style: StrokeStyle, points: number) => {
+  const budget = operationBudgets({ maxProcessedBytes: points * 16, maxImageBytes: 0 });
+  let kept = 0;
+  const pointMap = (point: Point): Point => {
+    kept++;
+    return point;
+  };
+  try {
+    return { outline: withBudgets(budget, () => strokePath(input, { ...style, pointMap })), charged: budget.meter.used, kept };
+  } catch (error: unknown) {
+    return { error, charged: budget.meter.used, kept };
+  }
+};
+
+it('charges nothing for the arc points of round joins and caps at ordinary scales', () => {
+  const corner = path(subpath(p(2, 3), p(6, 3), p(6, 7)));
+  // The outer side keeps its two ends, the start of the join and the arc's eight points, and the inner side its two ends and the corner.
+  expect(metered(corner, { width: 2, join: 'round' }, 0)).toStrictEqual({ outline: strokePath(corner, { width: 2, join: 'round' }), charged: 0, kept: 11 + 3 });
+  // The outline keeps the ends of the sides and each cap's 16 arc points; the start of the second side, equal to the last point of the cap before it, is dropped uncharged, since no arc computed it.
+  const line = path(subpath(p(2, 3), p(6, 3)));
+  expect(metered(line, { width: 2, cap: 'round' }, 0)).toStrictEqual({ outline: strokePath(line, { width: 2, cap: 'round' }), charged: 0, kept: 3 + 2 * 16 });
+  // Points sampled along a straight line turn by a few units in the last place at some vertices, where a join's single chord ends on the point it starts from and is dropped.
+  const end = p(2400.3, 3100.7);
+  const straight = path(subpath(p(0, 0), ...Array.from({ length: 100 }, (_, i) => p((end.x * (i + 1)) / 100, (end.y * (i + 1)) / 100))));
+  expect(metered(straight, { width: 1, join: 'round' }, 0)).toStrictEqual({
+    outline: strokePath(straight, { width: 1, join: 'round' }),
+    charged: 0,
+    kept: 2 * 101,
+  });
+});
+
+it('charges each point of a bisected round dot arc that rounds to the point before it, and refuses a budget one point short', () => {
+  // A radius of 1 needs eight chords a quadrant, and at 2^60 every point of them rounds to the centre.
+  const centre = p(2 ** 60, 2 ** 60);
+  const dot = path(subpath(centre, centre));
+  expect(metered(dot, { width: 2, cap: 'round' }, 32)).toStrictEqual({
+    outline: { fillRule: 'nonzero', subpaths: [{ start: centre, points: [], closed: true }], coverageMode: 'accumulate' },
+    charged: 32 * 16,
+    kept: 1,
+  });
+  const short = metered(dot, { width: 2, cap: 'round' }, 31);
+  expect(short.error).toBeInstanceOf(ResourceLimitError);
+  expect(short.error).toMatchObject({ reason: 'max-processed-bytes' });
+  expect([short.charged, short.kept]).toStrictEqual([32 * 16, 1]);
+  // A radius of 0.2 bisects each quadrant once, into two chords whose ends are charged.
+  expect(metered(dot, { width: 0.4, cap: 'round' }, 8)).toStrictEqual({
+    outline: { fillRule: 'nonzero', subpaths: [{ start: centre, points: [], closed: true }], coverageMode: 'accumulate' },
+    charged: 8 * 16,
+    kept: 1,
+  });
+});
+
+// Far from the origin consecutive chord ends of this radius mostly round to the same coordinates, and a quadrant takes 65,536 chords, the most an arc can.
+const far = 2 ** 70;
+const farRadius = 250_658_593.99688867;
+
+it('charges every arc point of a round dot or join that the outline does not keep', () => {
+  const dot = metered(path(subpath(p(far, far), p(far, far))), { width: 2 * farRadius, cap: 'round' }, 2 ** 30);
+  // The dot keeps its first point and 11,376 of its 4 × 65,536 arc points, and is charged for the rest.
+  expect([dot.charged, dot.kept]).toStrictEqual([(4 * 65_536 - 11_376) * 16, 1 + 11_376]);
+  const join = metered(path(subpath(p(far - 2 ** 40, far), p(far, far), p(far, far + 2 ** 40))), { width: 2 * farRadius, join: 'round' }, 2 ** 30);
+  // Besides the arc's points the outline keeps the ends of both sides, the start of the join and the inner corner.
+  expect([join.charged, join.kept]).toStrictEqual([(65_536 - 2844) * 16, 6 + 2844]);
+});
+
+it('stops a round dot whose arc points mostly round to one another at the first dropped point past the budget', () => {
+  const refused = metered(path(subpath(p(far, far), p(far, far))), { width: 2 * farRadius, cap: 'round' }, 4096);
+  expect(refused.error).toBeInstanceOf(ResourceLimitError);
+  expect(refused.error).toMatchObject({ reason: 'max-processed-bytes' });
+  // Beside the dot's first point, it has kept 101 arc points when the 4,097th dropped one is charged.
+  expect([refused.charged, refused.kept]).toStrictEqual([4097 * 16, 1 + 101]);
 });
 
 it('bisects a round dot 16 times and refuses a radius that needs a 17th bisection', () => {
