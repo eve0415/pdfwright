@@ -388,7 +388,9 @@ describe('the glyph outline cache, under maxKeptBytes', () => {
     const drawn = { rgba: [255, 166, 166, 255, 255, 166, 166, 255], warnings: [] };
     const refused = {
       rgba: [255, 255, 255, 255, 255, 255, 255, 255],
-      warnings: [{ kind: 'paint-not-drawn', detail: 'paint 1 is not drawn: The live render buffers exceed the render byte limit.', reason: 'max-render-bytes' }],
+      warnings: [
+        { kind: 'paint-not-drawn', detail: 'paint 1 is not drawn: The live render buffers exceed the render byte limit.', reason: 'max-render-bytes' },
+      ],
     };
     expect([view(33_554_432, 211_054), view(262_144, 211_054), view(33_554_432, 211_053), view(262_144, 211_053)]).toStrictEqual([
       drawn,

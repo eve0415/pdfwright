@@ -480,9 +480,7 @@ const defaultSpaceForms = (): Uint8Array<ArrayBuffer> =>
   ]);
 
 // The warnings a pinned page raises: none but those of defaultSpaceForms, the fallback of the Default space it refuses, whose pixels are those of DeviceGray.
-const expectedWarnings: Readonly<Record<string, ReadonlyArray<string>>> = {
-  defaultSpaceForms: ['colour-space-unreadable', 'default-space-unusable'],
-};
+const expectedWarnings = new Map([['defaultSpaceForms', ['colour-space-unreadable', 'default-space-unusable']]]);
 
 const sha256 = async (bytes: Uint8Array<ArrayBuffer> | Uint8ClampedArray<ArrayBuffer>): Promise<string> =>
   new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)).toHex();
@@ -524,7 +522,7 @@ it('pins the render revision and the pixels and PNG bytes of fixed pages', async
       Object.entries(inputs).map(async ([name, bytes]) => {
         const page = renderPage(loadDocument(bytes), 0, { size: PPI_144 });
         // Each page is one that is drawn without approximation, so every pinned pixel is one the renderer claims to draw correctly.
-        expect({ name, warnings: page.warnings.map(warning => warning.kind) }).toStrictEqual({ name, warnings: expectedWarnings[name] ?? [] });
+        expect({ name, warnings: page.warnings.map(warning => warning.kind) }).toStrictEqual({ name, warnings: expectedWarnings.get(name) ?? [] });
         return [name, { rgba: await sha256(page.rgba), png: await sha256(encodePng(page)) }] as const;
       }),
     ),

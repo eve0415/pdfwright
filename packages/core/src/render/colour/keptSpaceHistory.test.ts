@@ -218,15 +218,16 @@ describe('a colour space that shares an ICC profile with a space resolved before
   });
 });
 
+// Pattern spaces 10 0 R to 10 + levels − 1 0 R, each over the next, over DeviceGray, so that the first is levels deep.
+const chain = (levels: number): TextPdf => ({
+  pages: [{ content: '0 0 1 1 re f' }],
+  objects: Array.from({ length: levels }, (_, index) => ({
+    number: 10 + index,
+    body: index === levels - 1 ? '/DeviceGray' : `[/Pattern ${String(11 + index)} 0 R]`,
+  })),
+});
+
 describe('a colour space nested deeper than 32 levels', () => {
-  // Pattern spaces 10 0 R to 10 + levels − 1 0 R, each over the next, over DeviceGray, so that the first is levels deep.
-  const chain = (levels: number): TextPdf => ({
-    pages: [{ content: '0 0 1 1 re f' }],
-    objects: Array.from({ length: levels }, (_, index) => ({
-      number: 10 + index,
-      body: index === levels - 1 ? '/DeviceGray' : `[/Pattern ${String(11 + index)} 0 R]`,
-    })),
-  });
   const top: Lookup = { space: pdfReference(10, 0), components: [], name: '/P' };
   const inner: Lookup = { space: pdfReference(20, 0), components: [], name: '/Q' };
   const outcome = (levels: number, lookups: ReadonlyArray<Lookup>): string => {
