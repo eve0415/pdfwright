@@ -16,7 +16,10 @@ import {
   listColorants,
   listFonts,
   loadDocument,
+  pdfDictionary,
+  pdfName,
   pdfReference,
+  pdfString,
   placePage,
   prepareFlateImage,
   prepareJpegImage,
@@ -29,6 +32,8 @@ import { renderPage } from '@pdfwright/core/render';
 import { buildPdf, latin1Bytes, latin1Text, streamBody } from '@pdfwright/core/testing';
 import { assert, expect, it } from 'vitest';
 
+import displayP3Bytes from '../../../tests/fixtures/icc/DisplayP3-v4.icc?icc-bytes';
+import fograBytes from '../../../tests/fixtures/icc/fogra28l.icc?icc-bytes';
 import outputProfileBytes from '../../../tests/fixtures/icc/synthetic-cmyk.icc?icc-bytes';
 
 import expected from './chargeRevisionCharges.json';
@@ -78,6 +83,9 @@ const expectedInputs = {
   trueTypeTextSource: '7fd9997f2b80e13eb62affeb125ce93cc229b2e5bfae6ba8fd6385f63847361b',
   compositeGlyphSource: '063df079c1e6f3f703d209d94756c4d5de76aa3621f8447d10c31fa5420ff685',
   textClipSource: '49e15856c938fa8b266ac925c709beb175c5168450dfb08969e220cee123e83b',
+  textClipReadAgainSource: 'f9b1c24fe168d8bb8e940f4bff325a987960306693e9ccf512eb7b5453c46b3d',
+  untrackedFormsSource: 'f839008c925ecf0a69cd99f7955b2290572ffda4ea979bff87654bc6866b95f3',
+  sharedProfileSource: 'dc5a232b9c1b9780873d436471a50c6f41031ac19cd5fa2251fc8d75b23f047b',
   cffTextSource: 'fb432cdf53fc263d9852b3c6a918b6cd4bd5678caba6bfcc2348a1f0079772b4',
   providedFontSource: 'fae13bae3c4dbc39c03064181331309d9ab2faad6cab140f7c3a2b8f66c90294',
   tintSource: '09bacf40d6684c1a8d5912d1a1e00378d5529fd1b3829fab965e1fc60015a0ff',
@@ -182,6 +190,14 @@ const expectedInputs = {
   refusedDirectTransferSource: 'fa852a1afa181d268a6454187b314fbabae1886599bd568483dd84ef8f3fbecf',
   defaultGrayMaskSource: 'ae403072921321738c04c3483975b845b41f29a09cdec32c1b2b2d652d3d9aa4',
   d1MaskUnionSource: 'f5bf0d2d890e83e446dea9badeb477d360e35b38b38079a91c7ab15720be3d50',
+  profileGroupsSource: 'e412202c5ae91507e0d3ca60c9673ea62ed0016593f07a6ffc8061aa22d29f6d',
+  reparsedColorantSource: '560a68a9d2a7cbc42fc8eb0ead28845812f0f7afbfe962ccaa91f2c9f8dd93a7',
+  parentFieldEditSource: '6a96ea2ebf8e584c562904dec60c32e2fde358156b2da8c2c0b8e2e69d78ad3b',
+  defaultSpaceNameFormsSource: 'deb8ab8942c71dd5f627ccb521dbcf19f572f0be032bb650b88b5ae7ec1d8a71',
+  cachedSpaceDepthSource: '8295e40288029e973cec2a25d896dc87bf0225abd2948809eaaccecf12fbf3a3',
+  keptProfileIndexedSource: 'bc8feac59ba1cd2eec79ab2d6d2a5b76d3df4ceafccd7c066afe68ed2f31c47e',
+  keptAfterBuildDropSource: 'd121d9c8f7a170a16105e05dbd13b43244d5dbf59f90ac0fdb1694d25fa19258',
+  keptOverDroppedBaseSource: 'c8c83ff8e142155cdcaf49678e97ae984d42034c2bc2fe26828520e6374171c3',
 };
 
 // A one-page PDF: catalog 1, page tree 2, page 3 with content stream 4, then `objects`.
@@ -840,6 +856,164 @@ const repeatedGlyphSource = (program: Uint8Array): Uint8Array<ArrayBuffer> =>
 // C, the composite of 7 points, shown six times on itself in render mode 7: each copy's points are charged as the union of the boxes is measured and again as it is flattened, and the copies are scanned together as one nonzero path into the mask, which is small; then a fill of a corner within the clip.
 const textClipGlyphsSource = (program: Uint8Array): Uint8Array<ArrayBuffer> =>
   renderSource('/Font<</F1 10 0 R>>', 'BT /F1 8 Tf 7 Tr -4.8 Tc 3 5 Td (CCCCCC) Tj ET 0 0 1 rg 0 0 5 5 re f', trueTypeFontObjects(program));
+
+// 100 triangle glyphs, GIDs 1 to 100, of a TrueType program under Identity-H, each shown twice in one text object as a clip, then a fill within it.
+const textClipReadAgainSource = (): Uint8Array<ArrayBuffer> => {
+  const triangles = 100;
+  const program = syntheticTrueType({
+    name: 'Tri',
+    glyphs: [
+      { advance: 500 },
+      ...Array.from({ length: triangles }, () => ({
+        advance: 500,
+        box: [0, 0, 500, 700] as const,
+        contours: [
+          [
+            [0, 0, true],
+            [500, 0, true],
+            [250, 700, true],
+          ] as const,
+        ],
+      })),
+    ],
+    characters: [[0x41, 1]],
+  });
+  const codes = `<${Array.from({ length: triangles }, (_, index) => (index + 1).toString(16).padStart(4, '0')).join('')}>`;
+  return renderSource('/Font<</F1 10 0 R>>', `BT 7 Tr /F1 1 Tf ${codes} Tj 0 0 Td ${codes} Tj ET 0 0 1 rg 0 0 40 30 re f`, [
+    { number: 10, body: '<</Type/Font/Subtype/Type0/BaseFont/Tri/Encoding/Identity-H/DescendantFonts[13 0 R]>>' },
+    { number: 11, body: '<</Type/FontDescriptor/FontName/Tri/Flags 4/Ascent 800/Descent -200/FontFile2 12 0 R>>' },
+    { number: 12, body: streamBody('', latin1Text(program)) },
+    {
+      number: 13,
+      body: '<</Type/Font/Subtype/CIDFontType2/BaseFont/Tri/CIDSystemInfo<</Registry(Adobe)/Ordering(Identity)/Supplement 0>>/FontDescriptor 11 0 R/CIDToGIDMap/Identity/DW 500>>',
+    },
+  ]);
+};
+
+// A fill in T, an ICCBased space over the Display P3 profile, then one in S, a Separation space over the same profile with a direct type 2 tint transform: at a maxKeptBytes of 16,000, S, which counts within the profile's length of the bound, is drawn after T as it is drawn alone, counting and checking the profile T kept as decoding it would.
+const sharedProfileSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource('/ColorSpace<</S 5 0 R/T 7 0 R>>', '/T cs 0.2 0.4 0.6 sc 0 0 20 30 re f /S cs 1 sc 20 0 20 30 re f', [
+    { number: 5, body: '[/Separation/Spot[/ICCBased 102 0 R]<</FunctionType 2/Domain[0 1]/C0[0 0 0]/C1[1 0.5 0]/N 1>>]' },
+    { number: 7, body: '[/ICCBased 102 0 R]' },
+    { number: 102, body: streamBody('/N 3/Filter/ASCIIHexDecode', `${Array.from(displayP3Bytes, byte => byte.toString(16).padStart(2, '0')).join('')}>`) },
+  ]);
+
+// Empty forms /A and /B drawn once and /C three times, each naming its filter through an object of its own.
+const untrackedFormsSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource(
+    '/XObject<</A 10 0 R/B 12 0 R/C 14 0 R>>',
+    '/A Do /B Do /C Do /C Do /C Do',
+    [10, 12, 14].flatMap(number => [
+      { number, body: streamBody(`/Type/XObject/Subtype/Form/BBox[0 0 1 1]/Filter ${String(number + 1)} 0 R`, '>') },
+      { number: number + 1, body: '/ASCIIHexDecode' },
+    ]),
+  );
+
+// 36 unfiltered copies of the FOGRA28L CMYK profile, objects 200 to 235, each named by three ICCBased spaces of their own objects, 10 to 117; each of the 108 spaces is painted once and then all are painted again in the same order.
+const profileGroupsSource = (): Uint8Array<ArrayBuffer> => {
+  const spaces = Array.from({ length: 108 }, (_, index) => index);
+  const profile = latin1Text(fograBytes);
+  const paints = spaces.map(index => `/C${String(index)} cs 0 0 0 0.5 sc 0 0 1 1 re f`).join(' ');
+  return renderSource(`/ColorSpace<<${spaces.map(index => `/C${String(index)} ${String(10 + index)} 0 R`).join('')}>>`, `${paints} ${paints}`, [
+    ...spaces.map(index => ({ number: 10 + index, body: `[/ICCBased ${String(200 + Math.floor(index / 3))} 0 R]` })),
+    ...Array.from({ length: 36 }, (_, index) => ({ number: 200 + index, body: streamBody('/N 4', profile) })),
+  ]);
+};
+
+// X, a Separation space over DeviceRGB whose colorant is object 9, the name ASCIIHexDecode, which the Filter of its calculator tint transform names too, and whose array holds 23 zeros and a string of 104 bytes, so that it counts close to the 8,000 bytes one space may count at a maxKeptBytes of 16,000; the DefaultRGB space's array holds 200,000 spaces, and building it while X is built pushes object 9 out of the document's 65,536 bytes of parsed objects before the transform reads it again. X counts object 9 once, and is drawn.
+const reparsedColorantSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource('/ColorSpace<</DefaultRGB 20 0 R/X 5 0 R>>', '/X cs 1 sc 0 0 1 1 re f', [
+    { number: 5, body: `[/Separation 9 0 R/DeviceRGB 10 0 R ${Array.from({ length: 23 }, () => '0').join(' ')} (${'x'.repeat(104)})]` },
+    { number: 9, body: '/ASCIIHexDecode' },
+    // The calculator program {dup dup}.
+    { number: 10, body: streamBody('/FunctionType 4/Domain[0 1]/Range[0 1 0 1 0 1]/Filter 9 0 R', `${latin1Bytes('{dup dup}').toHex()}>`) },
+    { number: 20, body: `[/CalRGB 21 0 R${' '.repeat(200_000)}]` },
+    { number: 21, body: '<</WhitePoint[0.9505 1 1.089]>>' },
+  ]);
+
+// Widgets 100 and 102, printing NoView widgets with no appearance, share parent field 50 of FT /Tx; a Square, 101, drawn between them, shows text in a font with no program, so that fontProvider is asked for one, and the provider sets object 50 to a field of FT /Sig, so that the field type of 102 is read again after the edit.
+const parentFieldEditSource = (): Uint8Array<ArrayBuffer> =>
+  Uint8Array.from(
+    textPdfBytes({
+      pages: [{ content: '', resources: '', entries: '/CropBox[0 0 20 20]/Annots[100 0 R 101 0 R 102 0 R]' }],
+      objects: [
+        { number: 50, body: '<</FT/Tx/T(p)/Kids[100 0 R 102 0 R]>>' },
+        { number: 100, body: '<</Type/Annot/Subtype/Widget/Rect[0 0 10 10]/F 36/Parent 50 0 R>>' },
+        { number: 101, body: '<</Type/Annot/Subtype/Square/F 4/Rect[0 0 10 10]/AP<</N 103 0 R>>>>' },
+        { number: 102, body: '<</Type/Annot/Subtype/Widget/Rect[0 0 10 10]/F 36/Parent 50 0 R>>' },
+        { number: 103, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 10 10]/Resources<</Font<</F2 20 0 R>>>>', 'BT /F2 10 Tf 1 1 Td (A) Tj ET') },
+        { number: 20, body: '<</Type/Font/Subtype/TrueType/BaseFont/Missing/Encoding/WinAnsiEncoding/FirstChar 65/LastChar 65/Widths[500]>>' },
+      ],
+    }),
+  );
+
+// A fill in CS0, an Indexed space over the name DeviceGray given through a reference, 5 0 R, then a fill in DeviceGray given by name, under a CalGray DefaultGray: a device name given through a reference is kept apart from the name given directly, so the Default space is resolved once for each form, on a document that keeps no parsed object parsing its object again.
+const defaultSpaceNameFormsSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource('/ColorSpace<</DefaultGray 6 0 R/CS0[/Indexed 5 0 R 1<0080>]>>', '/CS0 cs 1 sc 0 0 1 1 re f 0.5 g 1 0 1 1 re f', [
+    { number: 5, body: '/DeviceGray' },
+    { number: 6, body: '[/CalGray<</WhitePoint[0.9505 1 1.089]>>]' },
+  ]);
+
+// A fill in K, an ICCBased space over profile 200, and then one in P, an Indexed space over an Indexed space over K, which finds K kept; profiles 200 to 230 hold no data, each naming the next in an ICCBased Alternate and the last DeviceRGB, which lies 31 levels below K and so 33 below P, past the 32 levels colour spaces may nest: ResourceLimitError `color-space-depth` ends the page at P.
+const cachedSpaceDepthSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource('/ColorSpace<</K 10 0 R/P 12 0 R>>', '/K cs 1 0 0 sc 0 0 1 1 re f /P cs 1 sc 1 0 1 1 re f', [
+    { number: 10, body: '[/ICCBased 200 0 R]' },
+    { number: 11, body: '[/Indexed 10 0 R 1<00ff0033ff33>]' },
+    { number: 12, body: '[/Indexed 11 0 R 1<00ff>]' },
+    ...Array.from({ length: 31 }, (_, index) => ({
+      number: 200 + index,
+      body: streamBody(`/N 3/Alternate${index === 30 ? '/DeviceRGB' : `[/ICCBased ${String(201 + index)} 0 R]`}`, ''),
+    })),
+  ]);
+
+// A fill in A, an ICCBased space over the Display P3 profile, then one in X, an Indexed space given in the page's resources over an ICCBased base on the same profile whose array also holds a string of 323,613 bytes, then one in S, a space that names DeviceRGB through a reference, and then X again: at a maxKeptBytes of 655,360 the profile and X count just under the bound together, X finds the profile kept and its own check drops the kept colour spaces, and S is then kept, so the second X is built again unless a space kept after the drop counts what it counts alone.
+const keptProfileIndexedSource = (): Uint8Array<ArrayBuffer> =>
+  Uint8Array.from(
+    textPdfBytes({
+      pages: [
+        {
+          content: '/A cs 0.2 0.4 0.6 sc 0 0 1 1 re f /X cs 0 sc 0 0 1 1 re f /S cs 0.2 0.4 0.6 sc 0 0 1 1 re f /X cs 0 sc 0 0 1 1 re f',
+          resources: `/ColorSpace<</A 7 0 R/X[/Indexed[/ICCBased 103 0 R(${'A'.repeat(323_613)})]255 10 0 R]/S 11 0 R>>`,
+        },
+      ],
+      objects: [
+        { number: 7, body: '[/ICCBased 103 0 R]' },
+        { number: 10, body: streamBody('', 'A'.repeat(768)) },
+        { number: 11, body: '/DeviceRGB' },
+        { number: 103, body: streamBody('/N 3/Filter/ASCIIHexDecode', `${Array.from(displayP3Bytes, byte => byte.toString(16).padStart(2, '0')).join('')}>`) },
+      ],
+    }),
+  );
+
+// A fill in T, an ICCBased space over the sRGB profile, then one in X, an Indexed space over a base on the same profile whose array holds 380 zeros, then one in Z, a CalRGB space whose array holds 380 zeros, and then X again: at a maxKeptBytes of 262,144, where two colour spaces are kept, X finds the profile kept, its lookup and palette drop the kept spaces as they are counted, and Z is kept beside X, so the second X finds X kept unless X counts more than it counts alone.
+const keptAfterBuildDropSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource(
+    '/ColorSpace<</T 7 0 R/X 9 0 R/Z 12 0 R>>',
+    '/T cs 0.2 0.4 0.6 sc 0 0 1 1 re f /X cs 0 sc 0 0 1 1 re f /Z cs 0.2 0.4 0.6 sc 0 0 1 1 re f /X cs 0 sc 0 0 1 1 re f',
+    [
+      { number: 7, body: '[/ICCBased 103 0 R]' },
+      { number: 8, body: `[/ICCBased 103 0 R ${Array.from({ length: 380 }, () => '0').join(' ')}]` },
+      { number: 9, body: `[/Indexed 8 0 R 255<${'00'.repeat(768)}>]` },
+      { number: 12, body: `[/CalRGB<</WhitePoint[0.9505 1 1.089]>> ${Array.from({ length: 380 }, () => '0').join(' ')}]` },
+      { number: 103, body: streamBody('/N 3/Filter/ASCIIHexDecode', `${srgbProfileBytes().toHex()}>`) },
+    ],
+  );
+
+// Fills in T, an ICCBased space over the sRGB profile, F and G, a CalRGB and a CalGray space, B, an ICCBased space on the same profile whose array holds 300 zeros, I, an Indexed space over B, Z, a CalRGB space whose array holds 580 zeros, and I again: at a maxKeptBytes of 393,216, where three colour spaces are kept, B finds the profile kept and keeping it drops the kept spaces, I finds B kept and Z is kept beside B and I, so the second I finds I kept unless I counts from B more than B counts alone.
+const keptOverDroppedBaseSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource(
+    '/ColorSpace<</T 7 0 R/F 13 0 R/G 14 0 R/B 8 0 R/I 9 0 R/Z 12 0 R>>',
+    '/T cs 0.2 0.4 0.6 sc 0 0 1 1 re f /F cs 0.2 0.4 0.6 sc 0 0 1 1 re f /G cs 0.5 sc 0 0 1 1 re f /B cs 0.2 0.4 0.6 sc 0 0 1 1 re f /I cs 0 sc 0 0 1 1 re f /Z cs 0.2 0.4 0.6 sc 0 0 1 1 re f /I cs 0 sc 0 0 1 1 re f',
+    [
+      { number: 7, body: '[/ICCBased 103 0 R]' },
+      { number: 8, body: `[/ICCBased 103 0 R ${Array.from({ length: 300 }, () => '0').join(' ')}]` },
+      { number: 9, body: `[/Indexed 8 0 R 255<${'00'.repeat(768)}>]` },
+      { number: 12, body: `[/CalRGB<</WhitePoint[0.9505 1 1.089]>> ${Array.from({ length: 580 }, () => '0').join(' ')}]` },
+      { number: 13, body: '[/CalRGB<</WhitePoint[0.9505 1 1.089]>>]' },
+      { number: 14, body: '[/CalGray<</WhitePoint[0.9505 1 1.089]>>]' },
+      { number: 103, body: streamBody('/N 3/Filter/ASCIIHexDecode', `${srgbProfileBytes().toHex()}>`) },
+    ],
+  );
 
 // Two As 30 points apart in render mode 7: the mask over the union of their boxes spans the page between them, its pixels charged as cells, while the glyphs cover little of it; then a fill of a corner within the clip.
 const textClipMaskSource = (program: Uint8Array): Uint8Array<ArrayBuffer> =>
@@ -1978,6 +2152,17 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     trueTypeTextSource: trueTypeTextSource(trueTypeProgram()),
     compositeGlyphSource: compositeGlyphSource(trueTypeProgram()),
     textClipSource: textClipSource(trueTypeProgram()),
+    textClipReadAgainSource: textClipReadAgainSource(),
+    untrackedFormsSource: untrackedFormsSource(),
+    sharedProfileSource: sharedProfileSource(),
+    profileGroupsSource: profileGroupsSource(),
+    reparsedColorantSource: reparsedColorantSource(),
+    parentFieldEditSource: parentFieldEditSource(),
+    defaultSpaceNameFormsSource: defaultSpaceNameFormsSource(),
+    cachedSpaceDepthSource: cachedSpaceDepthSource(),
+    keptProfileIndexedSource: keptProfileIndexedSource(),
+    keptAfterBuildDropSource: keptAfterBuildDropSource(),
+    keptOverDroppedBaseSource: keptOverDroppedBaseSource(),
     cffTextSource: cffTextSource(cffProgram()),
     providedFontSource: providedFontSource(),
     tintSource: tintSource(),
@@ -2406,6 +2591,60 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     'renderPage.refusedDirectTransfer': rendered(inputs.refusedDirectTransferSource),
     'renderPage.defaultGrayMask': drawn(inputs.defaultGrayMaskSource),
     'renderPage.d1MaskUnion': drawn(inputs.d1MaskUnionSource),
+    'renderPage.textClipReadAgain': drawn(inputs.textClipReadAgainSource, { maxKeptBytes: 262_144, maxRenderBytes: 211_396 }),
+    'renderPage.sharedProfile': drawn(inputs.sharedProfileSource, { maxKeptBytes: 16_000 }),
+    'renderPage.untrackedForms': chargedOn(() => {
+      const document = loadDocument(inputs.untrackedFormsSource, { parsedObjectCacheBytes: 0 });
+      return {
+        documents: [document],
+        call: () => {
+          renderPage(document, 0, { size: PPI_72, maxKeptBytes: 8192 });
+        },
+      };
+    }),
+    'renderPage.profileGroups': drawn(inputs.profileGroupsSource),
+    'renderPage.reparsedColorant': chargedOn(() => {
+      const document = loadDocument(inputs.reparsedColorantSource, { parsedObjectCacheBytes: 65_536 });
+      return {
+        documents: [document],
+        call: () => {
+          expect(renderPage(document, 0, { size: PPI_72, maxKeptBytes: 16_000 }).warnings, 'The page must be drawn without a warning.').toStrictEqual([]);
+        },
+      };
+    }),
+    'renderPage.parentFieldEdit': chargedOn(() => {
+      const document = loadDocument(inputs.parentFieldEditSource);
+      const sig = new PdfDictionaryEntries([
+        [pdfName('FT').bytes, pdfName('Sig')],
+        [pdfName('T').bytes, pdfString(Uint8Array.of(0x70))],
+      ]);
+      return {
+        documents: [document],
+        call: () => {
+          renderPage(document, 0, {
+            size: PPI_72,
+            annotations: 'printable',
+            fontProvider: () => {
+              document.set(pdfReference(50, 0), pdfDictionary(sig));
+              return undefined;
+            },
+          });
+        },
+      };
+    }),
+    'renderPage.defaultSpaceNameForms': chargedOn(() => {
+      const document = loadDocument(inputs.defaultSpaceNameFormsSource, { parsedObjectCacheBytes: 0 });
+      return {
+        documents: [document],
+        call: () => {
+          expect(renderPage(document, 0, { size: PPI_72 }).warnings, 'The page must be drawn without a warning.').toStrictEqual([]);
+        },
+      };
+    }),
+    'renderPage.cachedSpaceDepth': renderedUntil(inputs.cachedSpaceDepthSource, 'color-space-depth'),
+    'renderPage.keptProfileIndexed': drawn(inputs.keptProfileIndexedSource, { size: { kind: 'resolution', pixelsPerInch: 1 }, maxKeptBytes: 655_360 }),
+    'renderPage.keptAfterBuildDrop': drawn(inputs.keptAfterBuildDropSource, { size: { kind: 'resolution', pixelsPerInch: 1 }, maxKeptBytes: 262_144 }),
+    'renderPage.keptOverDroppedBase': drawn(inputs.keptOverDroppedBaseSource, { size: { kind: 'resolution', pixelsPerInch: 1 }, maxKeptBytes: 393_216 }),
   };
   charges['placePage.structureBytes'] = placed.structureBytes;
   charges['placePage.partsStructureBytes'] = placed.partsStructureBytes;
