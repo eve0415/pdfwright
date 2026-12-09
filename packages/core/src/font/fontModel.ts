@@ -143,9 +143,9 @@ export interface FontModel {
   readonly collectionMap: { readonly name: string; readonly available: boolean } | undefined;
   readonly type3: Type3Parts | undefined;
   readonly warnings: ReadonlyArray<FontWarning>;
-  /** An object the models of one key share while the cache keeps the record of a dropped one and no edit was made since that model's last check, and for a font written directly in a resource dictionary none in the call, so that a font its cache dropped and read again with nothing edited in between is known as the same font. */
+  /** An object the models of one key share while the cache keeps the record of a dropped one and no edit was made since that model's last check, and for a font written directly in a resource dictionary none in the call, so that a font its cache dropped and read again with nothing edited in between is known as the same font until its next read after any edit, which reads it again with a new identity. */
   readonly identity: object;
-  /** The identity generation the font's cache gave the model: 0 for the first identity of its key, and shared by the identities of a key the cache reads again after it forgot the key's record in a call with no edit, which read the same objects; any other new identity takes the next value of one count for the cache, from 1, so that a generation is never given to two identities that may differ, and what a caller keeps by key and generation is never served for another such identity. */
+  /** The identity generation the font's cache gave the model: 0 for the first identity of its key, and shared by the identities of a key the cache reads again after it forgot the key's record in a call with no edit, which read the same objects, each until its next read after any edit, which reads it again with a new identity; any other new identity takes the next value of one count for the cache, from 1, so that a generation is never given to two identities that may differ, and what a caller keeps by key and generation is never served for another such identity. */
   readonly generation: number;
   /** A superset of the indirect objects whose reads decided the model (see FontCache), which its cache checks against the edits made since the model's last check; undefined with `whole-call` retention, which records none. */
   readonly reads: ReadSet | undefined;
