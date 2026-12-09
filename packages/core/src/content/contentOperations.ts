@@ -195,7 +195,8 @@ class OperationReader<Data extends StreamBytes> {
     this.outputImage = outputImage;
     this.maxNesting = maxNesting;
     this.meter = meter;
-    this.buffer = storage === 'reused' ? { operator: '', operands: this.operands, stream: 0, offset: 0, start: 0, endStream: 0, end: 0, operandStream: 0 } : undefined;
+    this.buffer =
+      storage === 'reused' ? { operator: '', operands: this.operands, stream: 0, offset: 0, start: 0, endStream: 0, end: 0, operandStream: 0 } : undefined;
     this.names = names;
     this.irregularToken = irregularToken;
   }
@@ -436,20 +437,19 @@ const spannedOperations = function* <Data extends StreamBytes>(
 
 /**
  * Reads operations for immediate execution. The operation and its operand array are valid only until the reader advances.
- * Equal names of one stream share one array, for every name with `per-stream` and for at most 128 names of at most 127 bytes with `bounded`; each operation says which stream's reading parsed its last operand.
+ * Equal names of one stream share one array for at most 128 names of at most 127 bytes, as with `bounded`; each operation says which stream's reading parsed its last operand.
  * `irregularToken`, where given, is called as `LexContext.irregularToken` is, with offsets in the token's stream, before the operation the token is an operand of is given.
  */
 export const readTransientContent = (
   content: ReadonlyArray<StreamBytes>,
   maxNesting: number,
-  names: Exclude<NameSharing, 'none'>,
   irregularToken?: LexContext['irregularToken'],
 ): Generator<SpannedContentOperation<StreamBytes>, ReadonlyArray<ContentOperand>> => {
   const first = content[0];
   if (content.length === 1 && first !== undefined) {
-    return new OperationReader(maxNesting, undefined, names, 'reused', borrowedImage, irregularToken).read(first, 0, true);
+    return new OperationReader(maxNesting, undefined, 'bounded', 'reused', borrowedImage, irregularToken).read(first, 0, true);
   }
-  return spannedOperations(content, maxNesting, undefined, names, 'reused', borrowedImage, irregularToken);
+  return spannedOperations(content, maxNesting, undefined, 'bounded', 'reused', borrowedImage, irregularToken);
 };
 
 // Each operation past maxOperations is refused before it is yielded.

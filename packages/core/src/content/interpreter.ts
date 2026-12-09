@@ -1448,9 +1448,7 @@ class Interpreter {
       }
       const step = new Step(scope, firstRead);
       const storage: OperandStorage = { kind: 'known', values: [], surplus: 0 };
-      // A draw handler holds the page's buffers beside the content, so the names a stream shares arrays for are bounded there; without one every name of a stream shares.
-      const names = this.draw === undefined ? 'per-stream' : 'bounded';
-      for (const operation of readTransientContent(streams, this.document.maxNesting, names, this.handlers.irregularToken)) {
+      for (const operation of readTransientContent(streams, this.document.maxNesting, this.handlers.irregularToken)) {
         if (++this.operations > this.maxOperations) {
           throw new ResourceLimitError('max-operations', `the page executes more than maxOperations (${String(this.maxOperations)}) content operations`);
         }

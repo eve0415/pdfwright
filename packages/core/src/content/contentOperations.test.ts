@@ -498,8 +498,8 @@ const bare = (text: string): Array<ContentOperation> => {
 const dictionaries = (depth: number): string => `${'<</K '.repeat(depth)}1${'>>'.repeat(depth)} BDC`;
 
 // The array of the name each operation takes as its first operand, read by readTransientContent, which reuses its operations, as each is given.
-const transientNameArrays = (content: string, names: Exclude<NameSharing, 'none'>): Array<Uint8Array | undefined> =>
-  Array.from(readTransientContent([latin1Bytes(content)], 32, names), operation => {
+const transientNameArrays = (content: string): Array<Uint8Array | undefined> =>
+  Array.from(readTransientContent([latin1Bytes(content)], 32), operation => {
     const operand = operation.operands[0];
     return operand?.kind === 'name' ? operand.bytes : undefined;
   });
@@ -522,8 +522,8 @@ describe('names shared within one stream', () => {
       }),
     );
 
-  it('shares the array of each of the first 128 distinct names of at most 127 bytes of a stream when bounded, and of no name after them', () => {
-    const shared = sharing(transientNameArrays(`${names} ${names}`, 'bounded'));
+  it('shares the array of each of the first 128 distinct names of at most 127 bytes of a stream read for execution, and of no name after them', () => {
+    const shared = sharing(transientNameArrays(`${names} ${names}`));
     expect([shared.slice(0, 128).every(Boolean), shared[128], shared[129]]).toStrictEqual([true, false, false]);
   });
 
@@ -536,18 +536,19 @@ describe('names shared within one stream', () => {
       true,
     ]);
   });
-
-  it('shares the array of every name of a stream, however many and however long, per stream', () => {
-    const shared = sharing(transientNameArrays(`${names} ${names}`, 'per-stream'));
-    expect([shared.length, shared.every(Boolean)]).toStrictEqual([130, true]);
-  });
 });
 
-describe('the stream an operation read for execution takes its last operand from', () => {
-  // Each operation as its operator, its stream and the stream its last operand was parsed in, read from the streams given.
-  const operandStreams = (streams: ReadonlyArray<string>): Array<[string, number, number | undefined]> =>
-    Array.from(readTransientContent(streams.map(stream => latin1Bytes(stream)), 32, 'bounded'), ({ operator, stream, operandStream }) => [operator, stream, operandStream]);
+// Each operation as its operator, its stream and the stream its last operand was parsed in, read from the streams given.
+const operandStreams = (streams: ReadonlyArray<string>): Array<[string, number, number | undefined]> =>
+  Array.from(
+    readTransientContent(
+      streams.map(stream => latin1Bytes(stream)),
+      32,
+    ),
+    ({ operator, stream, operandStream }) => [operator, stream, operandStream],
+  );
 
+describe('the stream an operation read for execution takes its last operand from', () => {
   it("is the operator's stream for operands read there, and the earlier stream that holds the last operand of an operation the streams divide", () => {
     expect(operandStreams(['/A cs /B', '', 'cs 1 /C', 'cs 0 0 m'])).toStrictEqual([
       ['cs', 0, 0],
