@@ -2712,11 +2712,11 @@ describe('counts of entries the resolver keeps that scale to 0, kept at 1', () =
   });
 });
 
-// A DeviceN space, object 5, whose six colorants alternate the names 7 0 R and 8 0 R, over DeviceGray with a calculator tint transform that keeps the first tint. Each name is 130 bytes long, past the 127 bytes up to which the parser shares one array among equal names, so that each parse gives bytes of its own; and a document keeping at most 1,024 bytes of parsed objects, each name costing 40 bytes for each of its 131 source bytes and 128 more, keeps neither once another object is parsed, so that reading either name parses it again.
+// A DeviceN space, object 5, whose six colorants alternate the names 7 0 R and 8 0 R, over DeviceGray with a calculator tint transform that keeps the first tint. Each name is 1,000 bytes long, past the 127 bytes up to which the parser shares one array among equal names, so that each parse gives bytes of its own, and counts 1,160 bytes, so that what reading the space counts, 7,635 bytes with each name once, passes the 7,093 bytes its parts name; and a document keeping at most 1,024 bytes of parsed objects, each name costing 40 bytes for each of its 1,001 source bytes and 128 more, keeps neither once another object is parsed, so that reading either name parses it again.
 const ALTERNATING_NAMES: ReadonlyArray<TestObject> = [
   { number: 5, body: '[/DeviceN[7 0 R 8 0 R 7 0 R 8 0 R 7 0 R 8 0 R]/DeviceGray 9 0 R]' },
-  { number: 7, body: `/${'C'.repeat(130)}` },
-  { number: 8, body: `/${'M'.repeat(130)}` },
+  { number: 7, body: `/${'C'.repeat(1000)}` },
+  { number: 8, body: `/${'M'.repeat(1000)}` },
   { number: 9, body: streamBody('/FunctionType 4/Domain[0 1 0 1 0 1 0 1 0 1 0 1]/Range[0 1]', '{pop pop pop pop pop}') },
 ];
 
@@ -2783,21 +2783,21 @@ describe('objects a space reads through a reference', () => {
     expect({ ...result, held }).toStrictEqual({
       shown: [[51, 51, 51]],
       warnings: [],
-      bytes: 7093,
+      bytes: 7635,
       parses: [3, 3],
       held: [['first', 'second', 'first', 'second', 'first', 'second']],
     });
   });
 
   it('keeps such a space at the bytes it counts and refuses it a byte below, whether or not the document parses its objects again', () => {
-    // keptBytes 2n bounds what a space counts at n bytes (KEPT_BYTES, 16 MiB, scaled by keptBytes / 32 MiB); the space counts 7,093 bytes, each name once, though the first document parses each name three times and the second once.
-    const kept = { shown: [[51, 51, 51]], warnings: [], bytes: 7093 };
+    // keptBytes 2n bounds what a space counts at n bytes (KEPT_BYTES, 16 MiB, scaled by keptBytes / 32 MiB); the space counts 7,635 bytes, each name once, though the first document parses each name three times and the second once.
+    const kept = { shown: [[51, 51, 51]], warnings: [], bytes: 7635 };
     const refused = {
       shown: ['unreadable'],
-      warnings: [{ kind: 'colour-space-unreadable', detail: 'the colour space counts more than 7092 bytes', reason: 'color-space-bytes' }],
+      warnings: [{ kind: 'colour-space-unreadable', detail: 'the colour space counts more than 7634 bytes', reason: 'color-space-bytes' }],
       bytes: 0,
     };
-    expect([alternatingNamesAt(2 * 7093), alternatingNamesAt(2 * 7093 - 1)]).toStrictEqual([
+    expect([alternatingNamesAt(2 * 7635), alternatingNamesAt(2 * 7635 - 1)]).toStrictEqual([
       [
         { ...kept, parses: [3, 3] },
         { ...kept, parses: [1, 1] },
