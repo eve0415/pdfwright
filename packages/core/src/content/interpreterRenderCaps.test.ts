@@ -341,8 +341,8 @@ describe('warnings given to a warning handler', () => {
 
 const hex = (text: string): string => Array.from(new TextEncoder().encode(text), byte => byte.toString(16).padStart(2, '0')).join('');
 
-// The decoded content of each form below, 1,024 bytes, a fill padded with spaces, so that a bound that keeps it also holds the 512 bytes of records each stream tracked counts.
-const FORM_CONTENT = '0 g 0 0 1 1 re f'.padEnd(1024, ' ');
+// The decoded content of each form below, 16 bytes.
+const FORM_CONTENT = '0 g 0 0 1 1 re f';
 
 // The bytes charged to interpret a page that draws a form of FORM_CONTENT 50 times, in a new document each time, since a document charges the objects it parses only the first time.
 const chargedForDraws = (options: InterpretOptions): number => {
@@ -392,15 +392,15 @@ const drawnAfterPrefix = (bound: number | undefined, edit: boolean): number => {
   return used(100, options, '/Fm2 Do\n', around) - used(3, options, '/Fm2 Do\n', around);
 };
 
-// What 97 more draws of empty form /C charge after `before`, where each form names its filter through an object of its own and the document keeps no parsed object but the one read last, so that a draw that decodes a form again parses its filter object again.
-const emptyFormDraws = (bound: number | undefined, before = ''): number => {
+// What 97 more draws of empty form 120 charge, where it names its filter through object 121 and the document keeps no parsed object but the one read last, so that a draw that decodes the form again parses object 121 again.
+const emptyFormDraws = (bound: number | undefined): number => {
   const charged = (draws: number): number => {
     const bytes = textPdfBytes({
-      pages: [{ content: `${before}${'/C Do\n'.repeat(draws)}`.padEnd(16_000, ' '), resources: '/XObject<</A 120 0 R/B 122 0 R/C 124 0 R>>' }],
-      objects: [120, 122, 124].flatMap(number => [
-        { number, body: streamBody(`/Type/XObject/Subtype/Form/BBox[0 0 50 50]/Filter ${String(number + 1)} 0 R`, '>') },
-        { number: number + 1, body: '/ASCIIHexDecode' },
-      ]),
+      pages: [{ content: '/Fm Do\n'.repeat(draws).padEnd(16_000, ' '), resources: '/XObject<</Fm 120 0 R>>' }],
+      objects: [
+        { number: 120, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 50 50]/Filter 121 0 R', '>') },
+        { number: 121, body: '/ASCIIHexDecode' },
+      ],
     });
     const document = internalsOf(loadDocument(bytes, { parsedObjectCacheBytes: 0 }));
     if (document === undefined) {
@@ -417,9 +417,9 @@ const emptyFormDraws = (bound: number | undefined, before = ''): number => {
 describe('form content kept for later draws', () => {
   it('keeps content up to maxKeptContentBytes, and decodes it at each draw past it, which charges the objects its filter names again', () => {
     const unbounded = used(100, {}) - used(3, {});
-    const atBound = used(100, { maxKeptContentBytes: 1024 }) - used(3, { maxKeptContentBytes: 1024 });
-    const pastBound = used(100, { maxKeptContentBytes: 1023 }) - used(3, { maxKeptContentBytes: 1023 });
-    const decodedEachTime = used(4, { maxKeptContentBytes: 1023 }) - used(3, { maxKeptContentBytes: 1023 });
+    const atBound = used(100, { maxKeptContentBytes: 16 }) - used(3, { maxKeptContentBytes: 16 });
+    const pastBound = used(100, { maxKeptContentBytes: 15 }) - used(3, { maxKeptContentBytes: 15 });
+    const decodedEachTime = used(4, { maxKeptContentBytes: 15 }) - used(3, { maxKeptContentBytes: 15 });
     expect(atBound).toBe(unbounded);
     expect(pastBound).toBe(97 * decodedEachTime);
     expect(pastBound).toBeGreaterThan(unbounded);
@@ -432,31 +432,21 @@ describe('form content kept for later draws', () => {
       return used(100, options, both) - used(3, options, both);
     };
     const unbounded = drawn(undefined);
-    expect(drawn(2048)).toBe(unbounded);
-    expect(drawn(2047)).toBeGreaterThan(unbounded);
-    expect(drawn(2047)).toBeLessThan(drawn(1023));
+    expect(drawn(32)).toBe(unbounded);
+    expect(drawn(31)).toBeGreaterThan(unbounded);
+    expect(drawn(31)).toBeLessThan(drawn(15));
   });
 
   // An edit drops the content kept before it, and with it the bytes counted.
   it('counts no content kept before an edit of the document against maxKeptContentBytes', () => {
-    expect(drawnAfterPrefix(1024, true)).toBe(drawnAfterPrefix(undefined, true));
-    expect(drawnAfterPrefix(1024, false)).toBeGreaterThan(drawnAfterPrefix(undefined, false));
+    expect(drawnAfterPrefix(16, true)).toBe(drawnAfterPrefix(undefined, true));
+    expect(drawnAfterPrefix(16, false)).toBeGreaterThan(drawnAfterPrefix(undefined, false));
   });
 
-  it('tracks no stream at a maxKeptContentBytes of 0, so that an empty form is decoded again at each draw', () => {
+  it('keeps nothing at a maxKeptContentBytes of 0, so that an empty form is decoded again at each draw, where 1 keeps it', () => {
     const unbounded = emptyFormDraws(undefined);
-    expect(emptyFormDraws(512)).toBe(unbounded);
-    expect(emptyFormDraws(511)).toBeGreaterThan(unbounded);
-    expect(emptyFormDraws(0)).toBe(emptyFormDraws(511));
-  });
-
-  it('tracks as many streams as maxKeptContentBytes holds records of 512 bytes, and decodes a stream first decoded past them again at each draw', () => {
-    // A and B, drawn once, take two records; C takes the third that 1,536 bytes hold, so its content is kept, and 1,535 hold two, so it is decoded at each draw.
-    const before = '/A Do /B Do\n';
-    const unbounded = emptyFormDraws(undefined, before);
-    expect(emptyFormDraws(1536, before)).toBe(unbounded);
-    expect(emptyFormDraws(1535, before)).toBeGreaterThan(unbounded);
-    expect(emptyFormDraws(1535, before)).toBe(emptyFormDraws(0, before));
+    expect(emptyFormDraws(1)).toBe(unbounded);
+    expect(emptyFormDraws(0)).toBeGreaterThan(unbounded);
   });
 
   it('charges the draws of content it does not keep what kept content charges, when the document keeps the objects its filter names', () => {

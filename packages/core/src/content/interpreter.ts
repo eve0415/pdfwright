@@ -535,7 +535,7 @@ export interface InterpretOptions extends InterpretHandlers {
    */
   readonly maxContentBytes?: number;
   /**
-   * The decoded bytes of form, pattern cell and annotation content the page keeps at once for later draws of the same stream, from its second decode until the call ends or an edit of the document's objects drops it; content that would take the kept bytes past it is decoded again at each draw instead. Such a draw charges what a draw of kept content charges, and beside it what parsing the objects its Filter and DecodeParms name costs when the document's cache has dropped them. It bounds the streams tracked for keeping too, apart from their content: each stream decoded under its reference is tracked from its first decode at 512 bytes of records, so that at most `maxKeptContentBytes / 512`, rounded down, are tracked at once, and a stream first decoded once that many are is decoded again at each draw, as content past the bound is; at 0 nothing is tracked or kept. Absent, kept content is bounded by `maxContentBytes` alone, and the streams tracked by the draws the operations allow.
+   * The decoded bytes of form, pattern cell and annotation content the page keeps at once for later draws of the same stream, from its second decode until the call ends or an edit of the document's objects drops it; content that would take the kept bytes past it is decoded again at each draw instead. Such a draw charges what a draw of kept content charges, and beside it what parsing the objects its Filter and DecodeParms name costs when the document's cache has dropped them. At 0 no stream is tracked for keeping, so that nothing is kept, an empty content included. Absent, kept content is bounded by `maxContentBytes` alone.
    */
   readonly maxKeptContentBytes?: number;
   /** The glyphs the page may show, counting the text of a form, tiling pattern cell, Type 3 glyph procedure, soft-mask group or annotation appearance each time it runs, although text-show events do not deliver the text of a glyph procedure; past it ResourceLimitError `max-glyphs` is thrown. Default 1,000,000. */
@@ -1014,9 +1014,6 @@ interface IgnoredSelections {
   readonly stroke?: ColorSpaceUse;
 }
 
-// What the records of one stream decoded under its reference count against maxKeptContentBytes, apart from its kept content: its reference among the streams decoded once and, once its content is kept, its entry, measured on Node 26 as about 250 bytes together and 340 for an empty content decoded into a buffer of its own, so that 512 covers each.
-const KEPT_CONTENT_RECORD_BYTES = 512;
-
 // A form's decoded content, and what decoding its data charged, which each later draw charges again.
 interface KeptContent {
   readonly data: StreamBytes;
@@ -1159,8 +1156,6 @@ class Interpreter {
   private keptContent = new Map<string, KeptContent>();
   private keptBytes = 0;
   private readonly maxKeptContentBytes: number | undefined;
-  // The streams decodedOnce may hold, maxKeptContentBytes / KEPT_CONTENT_RECORD_BYTES rounded down, which bounds keptContent too, since only a stream in decodedOnce is kept; unbounded without maxKeptContentBytes.
-  private readonly maxKeptContentRecords: number;
   private keptRevision: number;
   // The draws of forms already run, when forms are run once for each state; the number of the streams being drawn; the Type 3 glyph text paints made in a colour, which tell a run that made one; the reads of streams an edit set or added, which tell a run that read one; the unreadable errors swallowed from a paint handler, which cut a stream's run short, and from a font load, which can call the caller's CMap provider, either of which may succeed at the next draw; and the fewest sources of a paint event made since the innermost run began.
   private readonly memo: FormMemo | undefined;
@@ -1204,8 +1199,6 @@ class Interpreter {
     this.maxDrawnClipSegments = optionalLimit('maxDrawnClipSegments', options.maxDrawnClipSegments);
     this.maxDrawnPathSegments = optionalLimit('maxDrawnPathSegments', options.maxDrawnPathSegments);
     this.maxKeptContentBytes = optionalLimit('maxKeptContentBytes', options.maxKeptContentBytes);
-    this.maxKeptContentRecords =
-      this.maxKeptContentBytes === undefined ? Number.POSITIVE_INFINITY : Math.floor(this.maxKeptContentBytes / KEPT_CONTENT_RECORD_BYTES);
   }
 
   // Counts a clip node against maxClipPaths and the bytes its path or glyphs keep against maxClipPathBytes, and charges it, before it is kept; a text clip's glyphs leave pendingClipGlyphs as its node counts them.
@@ -2016,7 +2009,7 @@ class Interpreter {
           this.keptContent.set(key, { data, charged });
           this.keptBytes += data.byteLength;
         }
-      } else if (key !== undefined && !this.active.has(key) && this.decodedOnce.size < this.maxKeptContentRecords) {
+      } else if (key !== undefined && !this.active.has(key) && this.maxKeptContentBytes !== 0) {
         this.decodedOnce.add(key);
       }
       return data;
