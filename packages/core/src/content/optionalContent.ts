@@ -56,8 +56,8 @@ export interface OptionalContentConfiguration {
   readonly states: ReadonlyMap<string, 'on' | 'off'>;
   /** The intents whose groups are used, or `all`. */
   readonly intents: ReadonlySet<string> | 'all';
-  /** For each listed group that a usage application dictionary with Event Print names, the categories of every such dictionary that names it; a group's usage dictionary is read only when the group is. */
-  readonly printCategories: ReadonlyMap<string, ReadonlySet<string>>;
+  /** For each listed group that a usage application dictionary with Event Print names, the categories of Table 102 of every such dictionary that names it, as `packCategory` keeps them; a group's usage dictionary is read only when the group is. */
+  readonly printCategories: ReadonlyMap<string, number>;
   /** At most one warning of each kind, so that copying them into each membership costs a constant. */
   readonly warnings: ReadonlyArray<InspectWarning>;
   readonly complete: boolean;
@@ -73,36 +73,100 @@ type State = 'on' | 'off' | 'none';
 // What reading a membership met, reported once for the value read.
 type Note = 'unlisted' | 'print-changed' | 'unreadable' | 'missing' | 'not-group' | 'malformed-expression' | 'unknown-policy' | 'renderers-differ';
 
-type Trace = Set<Note>;
+// Each note is one bit of a set of notes, so that a group or expression read is kept as one small integer.
+const NOTE_BITS = {
+  unlisted: 1,
+  'print-changed': 2,
+  unreadable: 4,
+  missing: 8,
+  'not-group': 16,
+  'malformed-expression': 32,
+  'unknown-policy': 64,
+  'renderers-differ': 128,
+} as const satisfies Record<Note, number>;
 
-const QUIET: ReadonlySet<Note> = new Set();
+// The notes that give a membership a warning of its own: every note but renderers-differ.
+const WARNED_NOTES = 127;
 
-interface GroupRead {
-  readonly state: State;
-  readonly notes: ReadonlySet<Note>;
+// The notes a reading met, as bits of NOTE_BITS.
+class Trace {
+  bits = 0;
+
+  add(note: Note): void {
+    this.merge(NOTE_BITS[note]);
+  }
+
+  merge(bits: number): void {
+    this.bits |= bits;
+  }
 }
+
+const hasNote = (bits: number, note: Note): boolean => (bits & NOTE_BITS[note]) !== 0;
 
 interface ExpressionRead {
   readonly value: State | 'malformed';
   /** Levels of arrays from this expression down, 1 for an expression of groups only. */
   readonly height: number;
-  readonly notes: ReadonlySet<Note>;
+  /** Bits of NOTE_BITS. */
+  readonly notes: number;
   /** The depth of the shallowest expression still being read that this one leads back to, or Infinity; a result that leads back above itself depends on where it was entered and is not kept. */
   readonly reached: number;
 }
 
-type Failed = (error: Error) => void;
+// A state or an expression's value in two bits.
+const valueCode = (value: State | 'malformed'): number => (value === 'on' ? 0 : value === 'off' ? 1 : value === 'none' ? 2 : 3);
+
+const stateOf = (code: number): State => (code === 0 ? 'on' : code === 1 ? 'off' : 'none');
+
+// A group read is kept as its state in the two low bits and its notes above them.
+const packGroup = (state: State, notes: number): number => valueCode(state) | (notes << 2);
+
+// An expression read is kept as its value in the two low bits, its height in the next six, at most MAX_EXPRESSION_DEPTH, and its notes above them; only a read that leads back to no expression above it is kept, so its reached is Infinity.
+const packExpression = ({ value, height, notes }: ExpressionRead): number => valueCode(value) | (height << 2) | (notes << 8);
+
+const unpackExpression = (packed: number): ExpressionRead => {
+  const code = packed & 3;
+  return { value: code === 3 ? 'malformed' : stateOf(code), height: (packed >> 2) & 63, notes: packed >> 8, reached: Infinity };
+};
+
+// Takes the message of the error an object raised, the only part of it any reading reports.
+type Failed = (message: string) => void;
 
 const NONE: Membership = { visibility: 'none', warnings: [], complete: true, contested: false };
 
 const POLICIES = new Set(['AllOn', 'AnyOn', 'AnyOff', 'AllOff']);
 
 // The categories of Table 102 a usage application dictionary can name.
-const CATEGORY_KEYS: ReadonlyMap<string, Uint8Array> = new Map(
-  ['Print', 'View', 'Export', 'Zoom', 'User', 'Language'].map(name => [name, pdfName(name).bytes]),
-);
+const CATEGORY_NAMES = ['Print', 'View', 'Export', 'Zoom', 'User', 'Language'] as const;
 
-const PRINT_CATEGORY: ReadonlySet<string> = new Set(['Print']);
+const CATEGORY_KEYS: ReadonlyMap<string, Uint8Array> = new Map(CATEGORY_NAMES.map(name => [name, pdfName(name).bytes]));
+
+const CATEGORY_CODES: ReadonlyMap<string, number> = new Map(CATEGORY_NAMES.map((name, index) => [name, index + 1]));
+
+const PRINT_CATEGORY: ReadonlyArray<string> = ['Print'];
+
+// A group's print categories are kept as one integer: the position in CATEGORY_NAMES plus one of each category in the order first named, three bits each. A name the table does not define is left out, since a usage dictionary is never read for it.
+const packCategory = (packed: number, category: string): number => {
+  const code = CATEGORY_CODES.get(category) ?? 0;
+  let shift = 0;
+  for (let rest = packed; rest !== 0; rest >>= 3, shift += 3) {
+    if ((rest & 7) === code) {
+      return packed;
+    }
+  }
+  return code === 0 ? packed : packed | (code << shift);
+};
+
+const categoriesOf = (packed: number): Array<string> => {
+  const names: Array<string> = [];
+  for (let rest = packed; rest !== 0; rest >>= 3) {
+    const name = CATEGORY_NAMES[(rest & 7) - 1];
+    if (name !== undefined) {
+      names.push(name);
+    }
+  }
+  return names;
+};
 
 const STATE_ENTRIES: ReadonlyMap<string, string> = new Map([
   ['Print', 'PrintState'],
@@ -138,8 +202,8 @@ export const checkOptionalContentEntries = (count: number): void => {
 class Reads {
   private readonly objects: OptionalContentObjects;
   private entries = 0;
-  // The object store keeps no record of an object that failed to parse, so the failure is kept here rather than parsing the object again at each reference.
-  private readonly failures = new Map<string, Error>();
+  // The object store keeps no record of an object that failed to parse, so the failure is kept here rather than parsing the object again at each reference: its message alone, since the error would keep its stack too.
+  private readonly failures = new Map<string, string>();
 
   constructor(objects: OptionalContentObjects) {
     this.objects = objects;
@@ -175,8 +239,8 @@ class Reads {
       if (!unreadable(error)) {
         throw error;
       }
-      this.failures.set(key, error);
-      failed(error);
+      this.failures.set(key, error.message);
+      failed(error.message);
       return undefined;
     }
   }
@@ -236,8 +300,8 @@ const recommendation = (reads: Reads, usage: PdfDictionaryEntries | undefined, c
 };
 
 // The categories of the usage application dictionaries with Event Print that name each listed group. Table 103 and the paragraph after it: a group is ON only when every category of every such dictionary recommends ON, so the categories of all of them are taken together.
-const printCategories = (reads: Reads, entries: PdfDictionaryEntries, states: ReadonlyMap<string, 'on' | 'off'>, failed: Failed): Map<string, Set<string>> => {
-  const categoriesOf = new Map<string, Set<string>>();
+const printCategories = (reads: Reads, entries: PdfDictionaryEntries, states: ReadonlyMap<string, 'on' | 'off'>, failed: Failed): Map<string, number> => {
+  const packedOf = new Map<string, number>();
   for (const item of reads.items(entries.get(AUTO_STATE), failed)) {
     const application = reads.dictionary(item, failed);
     if (application === undefined || nameOf(reads.read(application.get(EVENT), failed)) !== 'Print') {
@@ -250,20 +314,20 @@ const printCategories = (reads: Reads, entries: PdfDictionaryEntries, states: Re
         continue;
       }
       reads.charge(categories.size);
-      const known = categoriesOf.get(key) ?? new Set();
+      let known = packedOf.get(key) ?? 0;
       for (const category of categories) {
-        known.add(category);
+        known = packCategory(known, category);
       }
-      categoriesOf.set(key, known);
+      packedOf.set(key, known);
     }
   }
-  return categoriesOf;
+  return packedOf;
 };
 
 // Whether printing could give a group another state than the default configuration does: any OFF recommendation makes it OFF, whatever the categories that depend on the surroundings give.
 const printChanges = (
   reads: Reads,
-  { usage, categories, state }: { usage: PdfDictionaryEntries | undefined; categories: ReadonlySet<string>; state: 'on' | 'off' },
+  { usage, categories, state }: { usage: PdfDictionaryEntries | undefined; categories: ReadonlyArray<string>; state: 'on' | 'off' },
   failed: Failed,
 ): boolean => {
   const found = new Set<'on' | 'off' | 'maybe'>();
@@ -289,9 +353,9 @@ export const readOptionalContentConfiguration = (
 const readConfiguration = (reads: Reads, value: PdfDirectObject | undefined): OptionalContentConfiguration | undefined => {
   let failures = 0;
   let firstFailure = '';
-  const failed = (error: Error): void => {
+  const failed = (message: string): void => {
     failures += 1;
-    firstFailure ||= error.message;
+    firstFailure ||= message;
   };
   const warnings: Array<InspectWarning> = [];
   const unreadableWarnings = (): Array<InspectWarning> =>
@@ -370,7 +434,7 @@ const readConfiguration = (reads: Reads, value: PdfDirectObject | undefined): Op
     const autoState = reads.read(entries.get(AUTO_STATE), failed);
     shape.malformed ||= autoState !== undefined && autoState.kind !== 'array';
   }
-  const printCategoriesOf = entries === undefined ? new Map<string, Set<string>>() : printCategories(reads, entries, states, failed);
+  const printCategoriesOf = entries === undefined ? new Map<string, number>() : printCategories(reads, entries, states, failed);
   return {
     readable: true,
     entryCount: reads.entryCount,
@@ -392,7 +456,7 @@ const readConfiguration = (reads: Reads, value: PdfDirectObject | undefined): Op
 const expressionLimit = (): ResourceLimitError =>
   new ResourceLimitError('visibility-expression-depth', `a visibility expression nests more than ${String(MAX_EXPRESSION_DEPTH)} arrays`);
 
-const MALFORMED: ExpressionRead = { value: 'malformed', height: 0, notes: QUIET, reached: Infinity };
+const MALFORMED: ExpressionRead = { value: 'malformed', height: 0, notes: 0, reached: Infinity };
 
 /**
  * Reads the visibility that optional content groups and membership dictionaries give content (ISO 32000-1:2008, 8.11), under the document's default configuration as a printing application uses it (8.11.4.5).
@@ -404,8 +468,12 @@ export class OptionalContent {
   private configuration: OptionalContentConfiguration | undefined | null = null;
   private readonly byReference = new Map<string, Membership>();
   private readonly byIdentity = new WeakMap<PdfDictionaryEntries, Membership>();
-  private readonly groups = new Map<string, GroupRead>();
-  private readonly expressions = new Map<string, ExpressionRead>();
+  // The membership of each visibility and contested value whose reading met no note with a warning, shared by every value that gives it.
+  private readonly plain: Array<Membership | undefined> = [];
+  // Each group read, by reference, as packGroup gives it.
+  private readonly groups = new Map<string, number>();
+  // Each expression read that is kept, by reference, as packExpression gives it.
+  private readonly expressions = new Map<string, number>();
   // The expressions being read, by reference, with the depth each was entered at.
   private readonly active = new Map<string, number>();
 
@@ -440,8 +508,8 @@ export class OptionalContent {
   private defaultConfiguration(): OptionalContentConfiguration | undefined {
     if (this.configuration === null) {
       const warnings: Array<InspectWarning> = [];
-      const catalog = this.reads.read(this.document.structure.trailer.get(ROOT), error => {
-        warnings.push({ code: 'content-unreadable', detail: `the document catalog cannot be read: ${error.message}` });
+      const catalog = this.reads.read(this.document.structure.trailer.get(ROOT), message => {
+        warnings.push({ code: 'content-unreadable', detail: `the document catalog cannot be read: ${message}` });
       });
       if (warnings.length > 0) {
         this.configuration = unreadableConfiguration(warnings);
@@ -454,13 +522,13 @@ export class OptionalContent {
   }
 
   private read(configuration: OptionalContentConfiguration, value: PdfDirectObject, key: string | undefined): Membership {
-    const trace: Trace = new Set();
+    const trace = new Trace();
     const failed = (): void => {
       trace.add('unreadable');
     };
     // 7.3.10 reads a reference to an object that does not exist as null, which has no effect; the group or membership dictionary it named is lost, so what it hid is not known.
     if (value.kind === 'reference' && this.document.objects.generationOf(value.objectNumber) !== value.generation) {
-      return this.verdict(configuration, 'none', new Set(['missing']), `object ${keyOf(value.objectNumber, value.generation)} R`);
+      return this.verdict(configuration, 'none', NOTE_BITS.missing, `object ${keyOf(value.objectNumber, value.generation)} R`);
     }
     const object = this.reads.read(value, failed);
     if (object?.kind === 'dictionary' && repeatsKeys(object.entries)) {
@@ -468,17 +536,26 @@ export class OptionalContent {
     }
     const type = object?.kind === 'dictionary' ? nameOf(this.reads.read(object.entries.get(TYPE), failed)) : undefined;
     if (object?.kind !== 'dictionary' || (type !== 'OCG' && type !== 'OCMD')) {
-      return trace.size === 0 ? NONE : this.verdict(configuration, 'none', trace, key === undefined ? 'an optional content entry' : `object ${key} R`);
+      return trace.bits === 0 ? NONE : this.verdict(configuration, 'none', trace.bits, key === undefined ? 'an optional content entry' : `object ${key} R`);
     }
     const label = `${type === 'OCG' ? 'the optional content group' : 'the membership dictionary'} ${key === undefined ? 'written in place' : `${key} R`}`;
     if (!configuration.readable) {
-      return this.verdict(configuration, 'none', trace, label);
+      return this.verdict(configuration, 'none', trace.bits, label);
     }
     const state = type === 'OCG' ? this.group(configuration, key, object.entries, trace) : this.membershipDictionary(configuration, object.entries, trace);
-    return this.verdict(configuration, state, trace, label);
+    return this.verdict(configuration, state, trace.bits, label);
   }
 
-  private verdict(configuration: OptionalContentConfiguration, state: State, notes: ReadonlySet<Note>, label: string): Membership {
+  private verdict(configuration: OptionalContentConfiguration, state: State, notes: number, label: string): Membership {
+    const visibility = state === 'none' ? 'none' : state === 'on' ? 'visible' : 'hidden';
+    const contested = hasNote(notes, 'renderers-differ') || configuration.repeated;
+    // Without a warning of its own, a membership is the configuration's warnings and completeness with this visibility, so one object serves every value that gives it; one with warnings of its own keeps them, since a page reports each warning object once.
+    if ((notes & WARNED_NOTES) === 0) {
+      const index = (state === 'none' ? 0 : state === 'on' ? 2 : 4) + (contested ? 1 : 0);
+      const shared = this.plain[index] ?? { visibility, warnings: configuration.warnings, complete: configuration.complete, contested };
+      this.plain[index] = shared;
+      return shared;
+    }
     const warnings = [...configuration.warnings];
     const details: ReadonlyArray<readonly [Note, string]> = [
       ['unlisted', `${label} reads an optional content group that OCProperties OCGs does not list, which has no effect`],
@@ -492,19 +569,14 @@ export class OptionalContent {
       ['unknown-policy', `${label} has a visibility policy P other than AllOn, AnyOn, AnyOff and AllOff, which reads as AnyOn`],
     ];
     for (const [note, detail] of details) {
-      if (notes.has(note)) {
+      if (hasNote(notes, note)) {
         warnings.push(recovery(detail));
       }
     }
-    if (notes.has('unreadable')) {
+    if (hasNote(notes, 'unreadable')) {
       warnings.push({ code: 'content-unreadable', detail: `${label} reads an object that cannot be read, which is ignored` });
     }
-    return {
-      visibility: state === 'none' ? 'none' : state === 'on' ? 'visible' : 'hidden',
-      warnings,
-      complete: configuration.complete && !notes.has('unreadable') && !notes.has('missing'),
-      contested: notes.has('renderers-differ') || configuration.repeated,
-    };
+    return { visibility, warnings, complete: configuration.complete && !hasNote(notes, 'unreadable') && !hasNote(notes, 'missing'), contested };
   }
 
   // The state of a group dictionary: none for a group OCProperties OCGs does not list (a group must be indirect to be listed, Table 100) and for one whose intents the configuration does not use (8.11.2.3: "the group shall have no effect on visibility").
@@ -513,7 +585,7 @@ export class OptionalContent {
     if (known !== undefined) {
       return known;
     }
-    const own: Trace = new Set();
+    const own = new Trace();
     if (repeatsKeys(entries)) {
       own.add('renderers-differ');
     }
@@ -535,18 +607,16 @@ export class OptionalContent {
           own.add('unreadable');
         };
         const usage = this.reads.dictionary(entries.get(USAGE), failed);
-        const changes = (categories: ReadonlySet<string>): boolean => printChanges(this.reads, { usage, categories, state: listed }, failed);
-        if ((named !== undefined && changes(named)) || changes(PRINT_CATEGORY)) {
+        const changes = (categories: ReadonlyArray<string>): boolean => printChanges(this.reads, { usage, categories, state: listed }, failed);
+        if ((named !== undefined && changes(categoriesOf(named))) || changes(PRINT_CATEGORY)) {
           own.add('print-changed');
         }
       }
     }
     if (key !== undefined) {
-      this.groups.set(key, { state, notes: own });
+      this.groups.set(key, packGroup(state, own.bits));
     }
-    for (const note of own) {
-      trace.add(note);
-    }
+    trace.merge(own.bits);
     return state;
   }
 
@@ -573,10 +643,11 @@ export class OptionalContent {
   // The state of a group read before, with what its reading met.
   private knownGroup(key: string | undefined, trace: Trace): State | undefined {
     const known = key === undefined ? undefined : this.groups.get(key);
-    for (const note of known?.notes ?? []) {
-      trace.add(note);
+    if (known === undefined) {
+      return undefined;
     }
-    return known?.state;
+    trace.merge(known >> 2);
+    return stateOf(known & 3);
   }
 
   // Table 99: a valid VE is used in preference to OCGs and P (NOTE 2); without one, P (default AnyOn) applies to the OCGs entries that have an effect, ignoring "Null values or references to deleted objects", and none having an effect leaves the dictionary without effect.
@@ -588,9 +659,7 @@ export class OptionalContent {
     if (this.reads.read(expression, failed) !== undefined && expression !== undefined) {
       trace.add('renderers-differ');
       const read = this.expression(configuration, expression, 1);
-      for (const note of read.notes) {
-        trace.add(note);
-      }
+      trace.merge(read.notes);
       if (read.value !== 'malformed') {
         return read.value;
       }
@@ -645,18 +714,19 @@ export class OptionalContent {
     if (entered !== undefined) {
       return { ...MALFORMED, reached: entered };
     }
-    const known = this.expressions.get(key);
-    if (known !== undefined) {
+    const packed = this.expressions.get(key);
+    if (packed !== undefined) {
+      const known = unpackExpression(packed);
       if (depth + known.height - 1 > MAX_EXPRESSION_DEPTH) {
         throw expressionLimit();
       }
       return known;
     }
-    const trace: Trace = new Set();
+    const trace = new Trace();
     const object = this.reads.read(value, () => {
       trace.add('unreadable');
     });
-    let read: ExpressionRead = { ...MALFORMED, notes: trace };
+    let read: ExpressionRead = { ...MALFORMED, notes: trace.bits };
     if (object !== undefined) {
       this.active.set(key, depth);
       try {
@@ -669,7 +739,7 @@ export class OptionalContent {
       return read;
     }
     const stored = { ...read, reached: Infinity };
-    this.expressions.set(key, stored);
+    this.expressions.set(key, packExpression(stored));
     return stored;
   }
 
@@ -685,7 +755,7 @@ export class OptionalContent {
     const [operator, ...operands] = value.items;
     const name = operator?.kind === 'name' ? nameOf(operator) : undefined;
     let malformed = !(name === 'Not' ? operands.length === 1 : (name === 'And' || name === 'Or') && operands.length > 0);
-    const trace: Trace = new Set();
+    const trace = new Trace();
     const values: Array<'on' | 'off'> = [];
     let height = 1;
     let reached = Infinity;
@@ -694,9 +764,7 @@ export class OptionalContent {
       let state: State | 'absent' | 'other' | 'malformed';
       if (this.isExpression(operand)) {
         const read = this.expression(configuration, operand, depth + 1);
-        for (const note of read.notes) {
-          trace.add(note);
-        }
+        trace.merge(read.notes);
         height = Math.max(height, read.height + 1);
         reached = Math.min(reached, read.reached);
         state = read.value;
@@ -710,14 +778,14 @@ export class OptionalContent {
       }
     }
     if (malformed) {
-      return { value: 'malformed', height, notes: trace, reached };
+      return { value: 'malformed', height, notes: trace.bits, reached };
     }
     if (values.length === 0) {
-      return { value: 'none', height, notes: trace, reached };
+      return { value: 'none', height, notes: trace.bits, reached };
     }
     const on = values.includes('on');
     const result = name === 'And' ? !values.includes('off') : name === 'Or' ? on : !on;
-    return { value: result ? 'on' : 'off', height, notes: trace, reached };
+    return { value: result ? 'on' : 'off', height, notes: trace.bits, reached };
   }
 
   // An array, or a reference to one, is an expression; a reference is resolved here only to tell the two apart.
