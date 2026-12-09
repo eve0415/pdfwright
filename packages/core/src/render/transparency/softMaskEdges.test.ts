@@ -404,6 +404,26 @@ describe('soft masks at the page edge', () => {
     },
   );
 
+  // ISO 32000-1:2008, 11.6.6: a white mask set inside a transparency group drawn at alpha 0.5 applies to the group's content as no mask does, so the group draws the page edge once, at the fill, and composites it at 0.5 as the group unmasked does.
+  it.each(
+    EDGE_PAGES.flatMap(page => [72, 144].flatMap(pixelsPerInch => BACKGROUNDS.map(background => ({ name: page.name, page, pixelsPerInch, background })))),
+  )(
+    'draws the page edge as unmasked under a white mask whose BBox is the page box inside a group at alpha 0.5, on $name at $pixelsPerInch ppi on a $background background',
+    ({ page, pixelsPerInch, background }) => {
+      const states = '/ExtGState<</Half<</ca 0.5>>>>/XObject<</G 103 0 R>>';
+      const group = (inside: string): TestObject => ({
+        number: 103,
+        body: streamBody(`/Type/XObject/Subtype/Form/BBox[${FAR}]/Group<</S/Transparency>>/Resources<<${STATES}>>`, inside),
+      });
+      const draw = (inside: string): RenderedPage =>
+        renderOf(page, pixelsPerInch, background, '/Half gs /G Do', [group(inside), ...maskOf(page.pageBBox, { content: `1 g ${page.rect} re f` })], states);
+      const masked = draw(`/Sm gs ${RED_FILL}`);
+      expect(masked.rgba).toStrictEqual(draw(RED_FILL).rgba);
+      expect(masked.rgba).not.toStrictEqual(renderOf(page, pixelsPerInch, background, RED_FILL, [], STATES).rgba);
+      expect(masked.warnings).toStrictEqual([]);
+    },
+  );
+
   // A mask that is one value m along each row of the page, but not 255, draws an opaque paint at m on every whole pixel of the row and at ⌊(c m + 127) / 255⌋ on a pixel the page covers by c: the page edge counts once, at the paint, and the mask there is the mask inside. The page's last row takes the value of the row above it, which the same sample of the raster covers.
   it.each(UNIFORM_MASKS.flatMap(mask => mask.pages.flatMap(page => [72, 144].map(pixelsPerInch => ({ name: page.name, page, mask, pixelsPerInch })))))(
     'draws the page edge once under $mask.name whose BBox is the page box, on $name at $pixelsPerInch ppi',
