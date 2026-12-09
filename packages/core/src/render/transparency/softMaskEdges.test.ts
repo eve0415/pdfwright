@@ -707,4 +707,29 @@ describe('soft masks at the page edge', () => {
     expect(united.rgba).toStrictEqual(drawn('').rgba);
     expect(united.warnings).toStrictEqual([]);
   });
+
+  // A transparency group outside any soft mask keeps the page's partial coverage of its last pixels: a red fill past the page in a group at an alpha of 0.5, on a page 40.3 by 28.3 points at 144 ppi, 80.6 by 56.6 pixels, draws 0.6 of the last column at 128, 77, 0.6 of the last row at 77 and 0.36 of their corner at 46, where taking the page's part as whole pixels would draw 128.
+  it('keeps the page edge of a group outside a soft mask at the page part of its pixels', () => {
+    const group: TestObject = {
+      number: 101,
+      body: streamBody('/Type/XObject/Subtype/Form/BBox[-50 -50 200 200]/Group<</S/Transparency>>', RED_FILL),
+    };
+    const page = renderPage(
+      loadDocument(
+        textPdfBytes({
+          pages: [{ content: '/H gs /Fm Do', mediaBox: '0 0 40.3 28.3', resources: '/ExtGState<</H<</ca 0.5>>>>/XObject<</Fm 101 0 R>>' }],
+          objects: [group],
+        }),
+      ),
+      0,
+      { size: { kind: 'resolution', pixelsPerInch: 144 }, background: 'transparent' },
+    );
+    expect({ width: page.width, height: page.height }).toStrictEqual({ width: 81, height: 57 });
+    expect([pixelAt(page, 30, 20), pixelAt(page, 80, 20), pixelAt(page, 30, 56), pixelAt(page, 80, 56)]).toStrictEqual([
+      [255, 0, 0, 128],
+      [255, 0, 0, 77],
+      [255, 0, 0, 77],
+      [255, 0, 0, 46],
+    ]);
+  });
 });
