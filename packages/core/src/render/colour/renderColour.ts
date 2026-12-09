@@ -5,7 +5,7 @@ import type { FontSource } from '../../font/fontValues.ts';
 import type { FunctionResolver, PdfFunction } from '../../function/pdfFunction.ts';
 import type { IccProfile } from '../../icc/iccProfile.ts';
 import type { PdfDictionaryEntries } from '../../object/pdfDictionaryEntries.ts';
-import type { PdfDirectObject, PdfObject } from '../../object/pdfObject.ts';
+import type { PdfDirectObject, PdfObject, PdfReference } from '../../object/pdfObject.ts';
 import type { DecodedStream } from '../page/paintColour.ts';
 import type { OmittedColorants } from './omittedColorants.ts';
 
@@ -376,8 +376,8 @@ interface Resolved {
 
 // What building one space has read: the objects counted, and the bytes they are counted as holding, with the decoded bytes of each stream read; and `chain`, what the kept space being built and every part of it has read so far, which each part adds to as it reads and which the kept space's own reading reaches once its parts are built.
 interface Reading {
-  // Each object counted, with its count, which a build that reads the object reuses rather than counting it again.
-  readonly objects: Map<PdfObject, Counted>;
+  // Each object counted, with its count, which a build that reads the object reuses rather than counting it again: an object read through a reference by that reference and the object revision, so that an object the document parses again while the space is built counts once, as it does when the document still holds it; any other by the object itself.
+  readonly objects: Map<PdfObject | string, Counted>;
   bytes: number;
   readonly chain: { bytes: number };
 }
@@ -785,7 +785,7 @@ export class RenderColours {
   private read(value: PdfObject | undefined): PdfObject | undefined {
     const object = this.uncounted(value);
     if (object !== undefined && value?.kind === 'reference') {
-      this.note(object);
+      this.note(object, value);
     }
     return object;
   }
@@ -806,14 +806,22 @@ export class RenderColours {
     }
   }
 
-  // Counts an object the kept space being built read, once, as the content interpreter's tint transforms count an object they read (`countedObject`).
-  private note(object: PdfObject): void {
+  // Counts an object the kept space being built read, once, as the content interpreter's tint transforms count an object they read (`countedObject`), one read through `reference` once for that reference however often the document parses it again; the object is noted beside its reference, so that countOf finds it.
+  private note(object: PdfObject, reference: PdfReference | undefined): void {
     const reading = this.reading;
-    if (reading !== undefined && !reading.objects.has(object)) {
-      const counted = countedObject(object);
-      reading.objects.set(object, counted);
-      this.count(counted.bytes);
+    if (reading === undefined) {
+      return;
     }
+    const key = reference === undefined ? object : `${String(this.document.objects.objectRevision)} ${String(reference.objectNumber)} ${String(reference.generation)}`;
+    const known = reading.objects.get(key);
+    if (known !== undefined) {
+      reading.objects.set(object, known);
+      return;
+    }
+    const counted = countedObject(object);
+    reading.objects.set(key, counted);
+    reading.objects.set(object, counted);
+    this.count(counted.bytes);
   }
 
   // What `object` is counted as holding (`countedObject`), as the reading of the kept space being built counted it if it did.
@@ -995,7 +1003,7 @@ export class RenderColours {
           if (replacement === undefined) {
             return undefined;
           }
-          this.note(replacement);
+          this.note(replacement, value?.kind === 'reference' ? value : undefined);
           this.checkDepth(scope.depth + 1);
           return this.build(replacement, resources, { depth: scope.depth + 1, defaults: false });
         });
@@ -1064,7 +1072,7 @@ export class RenderColours {
             return { known };
           }
           if (space?.kind === 'reference' || value.kind !== 'name') {
-            this.note(value);
+            this.note(value, space?.kind === 'reference' ? space : undefined);
           }
           return { built: this.build(value, resources, scope) };
         });
