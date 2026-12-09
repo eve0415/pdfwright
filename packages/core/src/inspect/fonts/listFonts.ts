@@ -114,8 +114,10 @@ export interface FontEntry {
 export interface FontInventory {
   /** Ordered by the first page that reaches or shows each font, then by object number, with direct fonts after indirect ones. */
   readonly fonts: ReadonlyArray<FontEntry>;
-  /** The first 1,024 distinct page and reason pairs for unreadable resources or content, then a final entry with page -1 and the count of further reports that were omitted. */
-  readonly unreadable: ReadonlyArray<{ readonly page: number; readonly reason: string }>;
+  /** The first 1,024 distinct page and reason pairs for unreadable resources or content. AcroForm problems use `page: -1`. When reports are omitted, a final entry uses `page: -1` and carries their count in `omitted`, a field present only on that entry. */
+  readonly unreadable: ReadonlyArray<
+    { readonly page: number; readonly reason: string; readonly omitted?: never } | { readonly page: -1; readonly reason: string; readonly omitted: number }
+  >;
 }
 
 /** Controls font inventory: `shownOn` defaults true, `cmapProvider` supplies non-Identity predefined CMaps when available under ISO 32000-1:2008, 9.7.5, and `maxOperations` and `maxContentBytes` bound the content read of each page for `shownOn`. No option sets the glyphs a page may show: `shownOn` counts them, text inside Type 3 glyph procedures included, against the fixed limit of 1,000,000 per page. */
@@ -416,7 +418,11 @@ class UnreadableEntries {
 
   result(): FontInventory['unreadable'] {
     if (this.#omitted > 0) {
-      this.#entries.push({ page: -1, reason: `${String(this.#omitted)} further unreadable entries were not kept past the first ${String(MAX_UNREADABLE)}` });
+      this.#entries.push({
+        page: -1,
+        reason: `${String(this.#omitted)} further unreadable entries were not kept past the first ${String(MAX_UNREADABLE)}`,
+        omitted: this.#omitted,
+      });
     }
     return this.#entries;
   }

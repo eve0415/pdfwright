@@ -20,7 +20,9 @@ Only the current page keeps full details for comparison, one per distinct warnin
 Completeness still accounts for omitted warnings.
 
 `listFonts` keeps the first 1,024 distinct page and reason pairs in `unreadable` across the entire call, with full reasons.
-If further reports are omitted, the final entry has `page: -1` and gives their count in `reason`, excluding repeats of pairs already shown.
+AcroForm problems have `page: -1`.
+If further reports are omitted, only the final entry has an `omitted` field with their count, excluding repeats of pairs already shown.
+That entry also has `page: -1` and states the count in `reason`.
 
 They throw `InvalidArgumentError` for:
 

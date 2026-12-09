@@ -117,7 +117,22 @@ describe('inspection warning lists', () => {
         { page: 1, reason: 'm at offset 0 of form 100.0' },
         ...(count === 1024
           ? [{ page: 2, reason: 'm at offset 0 of form 100.0' }]
-          : [{ page: -1, reason: '2 further unreadable entries were not kept past the first 1024' }]),
+          : [{ page: -1, reason: '2 further unreadable entries were not kept past the first 1024', omitted: 2 }]),
+      ],
+    });
+  });
+
+  it('excludes repeats of an unreadable entry kept when the list filled', () => {
+    const bytes = textPdfBytes({
+      pages: [{ content: `${'m '.repeat(1023)}/Form Do /Form Do m`, resources: '/XObject<</Form 100 0 R>>' }],
+      objects: [{ number: 100, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 10 10]/Resources<<>>', 'm') }],
+    });
+    expect(listFonts(loadDocument(bytes))).toStrictEqual({
+      fonts: [],
+      unreadable: [
+        ...Array.from({ length: 1023 }, (_, index) => ({ page: 0, reason: `m at offset ${String(index * 2)} of content stream 0` })),
+        { page: 0, reason: 'm at offset 0 of form 100.0' },
+        { page: -1, reason: '1 further unreadable entries were not kept past the first 1024', omitted: 1 },
       ],
     });
   });

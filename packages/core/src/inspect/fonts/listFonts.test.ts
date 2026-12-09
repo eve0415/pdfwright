@@ -72,6 +72,37 @@ const fontResources = (numbers: ReadonlyArray<number>): string =>
 const codes = (entry: FontEntry): Array<string> => entry.problems.map(problem => problem.code);
 
 describe('font inventory', () => {
+  it('distinguishes omissions from an unreadable AcroForm resource', () => {
+    const bytes = textPdfBytes({
+      pages: [{ content: 'm '.repeat(1030) }],
+      objects: [{ number: 100, body: '<<0>>' }],
+      catalog: '/AcroForm<</DR 100 0 R/Fields[]>>',
+    });
+    const result = listFonts(loadDocument(bytes));
+    expect(result).toStrictEqual({
+      fonts: [],
+      unreadable: [
+        { page: -1, reason: expect.stringMatching(/a dictionary key must be a name/u) },
+        ...Array.from({ length: 1023 }, (_, index) => ({ page: 0, reason: `m at offset ${String(index * 2)} of content stream 0` })),
+        { page: -1, reason: '7 further unreadable entries were not kept past the first 1024', omitted: 7 },
+      ],
+    });
+  });
+
+  it('counts an unreadable Resources entry once even beyond the limit', () => {
+    const reason = 'the Resources of the page is not a dictionary';
+    const bytes = textPdfBytes({
+      pages: Array.from({ length: 1025 }, () => ({ content: '', entries: '/Resources[1 2]' })),
+    });
+    expect(listFonts(loadDocument(bytes))).toStrictEqual({
+      fonts: [],
+      unreadable: [
+        ...Array.from({ length: 1024 }, (_, page) => ({ page, reason })),
+        { page: -1, reason: '1 further unreadable entries were not kept past the first 1024', omitted: 1 },
+      ],
+    });
+  });
+
   it('lists a font only named by AcroForm default resources', () => {
     const { bytes } = buildPdf([
       {

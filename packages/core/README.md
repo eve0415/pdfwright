@@ -417,7 +417,9 @@ The content interpreter that `renderPage`, `walkPaints`, `extractText`, `listCol
 `listColorants` keeps each distinct warning once per page and shares 1,024 places across the entire call.
 Each kept detail takes at most 512 UTF-16 code units, so one call returns at most 1 MiB of warning detail text plus one `warnings-truncated` entry for each page with omissions.
 Omitted warnings still affect completeness.
-`listFonts` keeps up to 1,024 distinct page and reason pairs with their full reasons in `unreadable`, then a final entry with `page: -1` and a reason giving the number of omitted reports.
+`listFonts` keeps up to 1,024 distinct page and reason pairs with their full reasons in `unreadable`.
+AcroForm problems use `page: -1`, as does the final entry that appears when reports were omitted.
+Only the final entry has an `omitted` field with the count of omitted reports, excluding repeats of pairs already shown.
 
 ## Document parsing limits
 
