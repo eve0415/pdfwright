@@ -740,3 +740,108 @@ describe('properties', () => {
     );
   });
 });
+
+// `changedSince` from `revision`, with the numbers it asks about, in order, and whether any of `numbers` changed.
+const asked = (objects: EditedObjects, revision: number, numbers: ReadonlyArray<number>): [boolean, Array<number>] => {
+  const questions: Array<number> = [];
+  const changed = objects.changedSince(revision, number => {
+    questions.push(number);
+    return numbers.includes(number);
+  });
+  return [changed, questions];
+};
+
+describe('the objects edits changed since an object revision', () => {
+  it('asks about each object changed since the revision once, latest change last, and about none when nothing changed', () => {
+    const objects = editsOf(load());
+    const start = objects.objectRevision;
+    objects.set(ref(3), pdfInteger(1));
+    const middle = objects.objectRevision;
+    objects.set(ref(1), pdfInteger(1));
+    objects.set(ref(3), pdfInteger(2));
+    const added = objects.add(pdfInteger(3));
+    objects.delete(ref(5, 2));
+    expect([
+      asked(objects, objects.objectRevision, [1, 3]),
+      asked(objects, start, []),
+      asked(objects, middle, []),
+      asked(objects, middle, [3]),
+      asked(objects, middle, [5]),
+    ]).toStrictEqual([
+      [false, []],
+      [false, [1, 3, added.objectNumber, 5]],
+      [false, [1, 3, added.objectNumber, 5]],
+      [true, [1, 3]],
+      [true, [1, 3, added.objectNumber, 5]],
+    ]);
+  });
+
+  it('asks about an object changed 10,000 times once', () => {
+    const objects = editsOf(load());
+    const start = objects.objectRevision;
+    for (let edit = 0; edit < 10_000; edit++) {
+      objects.set(ref(3), pdfInteger(edit));
+    }
+    objects.set(ref(1), pdfInteger(1));
+    expect(asked(objects, start, [])).toStrictEqual([false, [3, 1]]);
+  });
+
+  it('answers that anything may have changed after a trailer edit or an adoption, without asking, and asks only about changes after it', () => {
+    const objects = editsOf(load());
+    objects.set(ref(3), pdfInteger(1));
+    const beforeTrailer = objects.objectRevision;
+    objects.setTrailerEntry(name('Custom'), pdfInteger(1));
+    const afterTrailer = objects.objectRevision;
+    objects.set(ref(1), pdfInteger(1));
+    const beforeAdoption = objects.objectRevision;
+    objects.adopt(objects.fork());
+    const afterAdoption = objects.objectRevision;
+    objects.set(ref(5, 2), pdfInteger(1));
+    expect([
+      asked(objects, beforeTrailer, []),
+      asked(objects, afterTrailer, []),
+      asked(objects, beforeAdoption, []),
+      asked(objects, afterAdoption, []),
+    ]).toStrictEqual([
+      [true, []],
+      [true, []],
+      [true, []],
+      [false, [5]],
+    ]);
+  });
+
+  describe('properties', () => {
+    const step: fc.Arbitrary<{ readonly kind: 'set' | 'trailer' | 'adopt'; readonly number: number }> = fc.record({
+      kind: fc.constantFrom('set', 'set', 'set', 'trailer', 'adopt'),
+      number: fc.constantFrom(1, 2, 3),
+    });
+
+    it('agrees with a record of every change, asking at most once for each object changed since the revision', () => {
+      fc.assert(
+        fc.property(fc.array(step, { maxLength: 40 }), fc.subarray([1, 2, 3]), (steps, numbers) => {
+          const objects = editsOf(load());
+          // The object revision after each step, and the number each step changed, or `all` for a trailer edit or an adoption, after which any object may resolve differently.
+          const history: Array<{ readonly revision: number; readonly changed: number | 'all' | undefined }> = [
+            { revision: objects.objectRevision, changed: undefined },
+          ];
+          for (const [index, { kind, number }] of steps.entries()) {
+            if (kind === 'set') {
+              objects.set(ref(number), pdfInteger(index));
+            } else if (kind === 'trailer') {
+              objects.setTrailerEntry(name('Custom'), pdfInteger(index));
+            } else {
+              objects.adopt(objects.fork());
+            }
+            history.push({ revision: objects.objectRevision, changed: kind === 'set' ? number : 'all' });
+          }
+          for (const [index, { revision }] of history.entries()) {
+            const later = history.slice(index + 1);
+            const expected = later.some(({ changed }) => changed === 'all' || (changed !== undefined && numbers.includes(changed)));
+            const [changed, questions] = asked(objects, revision, numbers);
+            expect([changed, new Set(questions).size === questions.length]).toStrictEqual([expected, true]);
+          }
+        }),
+      );
+    });
+  });
+});

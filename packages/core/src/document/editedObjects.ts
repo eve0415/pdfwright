@@ -89,6 +89,12 @@ export class EditedObjects implements ObjectResolver {
   private next: number;
   private revision = 0;
   private watched: { readonly numbers: ReadonlySet<number>; revision: number } | undefined;
+  // The objects changed since the last trailer edit or adoption, each at the object revision of its latest change, oldest first, with -1 where a later change of the same number superseded an entry; and the object revision of that trailer edit or adoption, which may change how any object resolves.
+  private edited: Array<number> = [];
+  private editRevisions: Array<number> = [];
+  private readonly lastEdit = new Map<number, number>();
+  private superseded = 0;
+  private wholeStoreRevision = 0;
 
   private objectStreams: ReadonlySet<number> | undefined = undefined;
   private readonly trailerEdits = new Map<string, TrailerChange>();
@@ -135,11 +141,79 @@ export class EditedObjects implements ObjectResolver {
     return watch;
   }
 
+  /**
+   * Whether an edit made after the object revision `revision` may change how an object for whose number `read` returns true resolves: a change of such an object, or a trailer edit or adoption, which may change how any object resolves.
+   * It calls `read` once for each object changed since `revision` at most, and not at all when nothing changed since.
+   */
+  changedSince(revision: number, read: (objectNumber: number) => boolean): boolean {
+    if (revision === this.revision) {
+      return false;
+    }
+    if (this.wholeStoreRevision > revision) {
+      return true;
+    }
+    const revisions = this.editRevisions;
+    let low = 0;
+    let high = revisions.length;
+    while (low < high) {
+      const middle = Math.floor((low + high) / 2);
+      if ((revisions[middle] ?? 0) > revision) {
+        high = middle;
+      } else {
+        low = middle + 1;
+      }
+    }
+    for (let index = low; index < this.edited.length; index++) {
+      const number = this.edited[index] ?? -1;
+      if (number >= 0 && read(number)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   private objectChanged(number: number): void {
     this.revision++;
     if (this.watched?.numbers.has(number) === true) {
       this.watched.revision++;
     }
+    const earlier = this.lastEdit.get(number);
+    if (earlier !== undefined) {
+      this.edited[earlier] = -1;
+      this.superseded++;
+    }
+    this.lastEdit.set(number, this.edited.length);
+    this.edited.push(number);
+    this.editRevisions.push(this.revision);
+    // Superseded entries are removed once they outnumber the others, so the log holds at most twice the objects changed since the last trailer edit or adoption, and each change costs a constant amount of work on average.
+    if (this.superseded > this.lastEdit.size) {
+      this.compactEdits();
+    }
+  }
+
+  private compactEdits(): void {
+    const edited: Array<number> = [];
+    const revisions: Array<number> = [];
+    for (const [index, number] of this.edited.entries()) {
+      if (number >= 0) {
+        this.lastEdit.set(number, edited.length);
+        edited.push(number);
+        revisions.push(this.editRevisions[index] ?? 0);
+      }
+    }
+    this.edited = edited;
+    this.editRevisions = revisions;
+    this.superseded = 0;
+  }
+
+  // A change that may change how any object resolves: every entry of the log is older than it, so the log starts again.
+  private wholeStoreChanged(): void {
+    this.revision++;
+    this.wholeStoreRevision = this.revision;
+    this.edited = [];
+    this.editRevisions = [];
+    this.lastEdit.clear();
+    this.superseded = 0;
   }
 
   /** Whether `objectNumber` was assigned by `add` rather than read from the source file. */
@@ -305,7 +379,7 @@ export class EditedObjects implements ObjectResolver {
     }
     this.trailerEdits.delete(name);
     this.trailerEdits.set(name, { key: Uint8Array.from(key), value: value === undefined ? undefined : cloneDirect(value) });
-    this.revision++;
+    this.wholeStoreChanged();
   }
 
   /** Marks the edits as needing a full rewrite: a save in auto mode then rewrites, and an incremental save throws InvalidArgumentError with this reason. */
@@ -382,7 +456,7 @@ export class EditedObjects implements ObjectResolver {
     this.rewriteReason = other.rewriteReason;
     this.incrementalRequired = other.incrementalRequired;
     this.hook = other.hook;
-    this.revision++;
+    this.wholeStoreChanged();
     if (this.watched !== undefined) {
       this.watched.revision++;
     }
