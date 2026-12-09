@@ -197,6 +197,7 @@ const expectedInputs = {
   keptProfileIndexedSource: 'bc8feac59ba1cd2eec79ab2d6d2a5b76d3df4ceafccd7c066afe68ed2f31c47e',
   keptAfterBuildDropSource: 'd121d9c8f7a170a16105e05dbd13b43244d5dbf59f90ac0fdb1694d25fa19258',
   keptOverDroppedBaseSource: 'c8c83ff8e142155cdcaf49678e97ae984d42034c2bc2fe26828520e6374171c3',
+  tintBuildRoutesSource: '6fd70ca1ad965fe7fcd9bd7ff806bd0bea4d1ce2b2adf4a255c8dd84c4e5cb8e',
 };
 
 // A one-page PDF: catalog 1, page tree 2, page 3 with content stream 4, then `objects`.
@@ -961,6 +962,25 @@ const keptAfterBuildDropSource = (): Uint8Array<ArrayBuffer> =>
       { number: 9, body: `[/Indexed 8 0 R 255<${'00'.repeat(768)}>]` },
       { number: 12, body: `[/CalRGB<</WhitePoint[0.9505 1 1.089]>> ${Array.from({ length: 380 }, () => '0').join(' ')}]` },
       { number: 103, body: streamBody('/N 3/Filter/ASCIIHexDecode', `${srgbProfileBytes().toHex()}>`) },
+    ],
+  );
+
+// Three Separation spaces whose tint transforms are distinct Type 2 functions: a fill through an uncoloured tiling pattern over the first, a stroke in the second and an axial shading in the third painted with sh, each transform charged for its build, one byte for each value of its object, 14 for each, beside its evaluations.
+const tintBuildRoutesSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource(
+    '/ColorSpace<</P[/Pattern 10 0 R]/S 11 0 R>>/Pattern<</T 15 0 R>>/Shading<</Sh 16 0 R>>',
+    '/P cs 0.5 /T scn 2 2 10 10 re f /S CS 0.5 SCN 2 20 m 30 20 l S 20 2 10 10 re W n /Sh sh',
+    [
+      { number: 10, body: '[/Separation/SpotA/DeviceRGB 12 0 R]' },
+      { number: 11, body: '[/Separation/SpotB/DeviceRGB 13 0 R]' },
+      { number: 12, body: '<</FunctionType 2/Domain[0 1]/C0[1 1 1]/C1[0.2 0.4 0.6]/N 1>>' },
+      { number: 13, body: '<</FunctionType 2/Domain[0 1]/C0[1 1 1]/C1[0.6 0.2 0.4]/N 1>>' },
+      { number: 14, body: '<</FunctionType 2/Domain[0 1]/C0[1 1 1]/C1[0.4 0.6 0.2]/N 1>>' },
+      { number: 15, body: streamBody('/PatternType 1/PaintType 2/TilingType 1/BBox[0 0 1 1]/XStep 1/YStep 1/Resources<<>>', '0 0 1 1 re f') },
+      {
+        number: 16,
+        body: '<</ShadingType 2/ColorSpace[/Separation/SpotC/DeviceRGB 14 0 R]/Coords[20 0 30 0]/Function<</FunctionType 2/Domain[0 1]/C0[0]/C1[1]/N 1>>>>',
+      },
     ],
   );
 
@@ -2128,6 +2148,7 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     keptProfileIndexedSource: keptProfileIndexedSource(),
     keptAfterBuildDropSource: keptAfterBuildDropSource(),
     keptOverDroppedBaseSource: keptOverDroppedBaseSource(),
+    tintBuildRoutesSource: tintBuildRoutesSource(),
     cffTextSource: cffTextSource(cffProgram()),
     providedFontSource: providedFontSource(),
     tintSource: tintSource(),
@@ -2603,6 +2624,7 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     'renderPage.keptProfileIndexed': drawn(inputs.keptProfileIndexedSource, { size: { kind: 'resolution', pixelsPerInch: 1 }, maxKeptBytes: 655_360 }),
     'renderPage.keptAfterBuildDrop': drawn(inputs.keptAfterBuildDropSource, { size: { kind: 'resolution', pixelsPerInch: 1 }, maxKeptBytes: 262_144 }),
     'renderPage.keptOverDroppedBase': drawn(inputs.keptOverDroppedBaseSource, { size: { kind: 'resolution', pixelsPerInch: 1 }, maxKeptBytes: 393_216 }),
+    'renderPage.tintBuildRoutes': rendered(inputs.tintBuildRoutesSource),
   };
   charges['placePage.structureBytes'] = placed.structureBytes;
   charges['placePage.partsStructureBytes'] = placed.partsStructureBytes;

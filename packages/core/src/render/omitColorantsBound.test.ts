@@ -143,7 +143,7 @@ describe('names the page does not use, under a cache of parsed objects that evic
         resources: '/ColorSpace<</C 110 0 R>>/XObject<</G 130 0 R>>',
         objects: [...outer(OTHER), grey],
       },
-      32_370,
+      32_394,
     ],
     [
       'fills in a DeviceN space whose names are an indirect object',
@@ -152,7 +152,7 @@ describe('names the page does not use, under a cache of parsed objects that evic
         resources: '/ColorSpace<</D 112 0 R>>/XObject<</G 130 0 R>>',
         objects: [{ number: 112, body: `[/DeviceN 113 0 R/DeviceGray ${FUNCTION}]` }, { number: 113, body: '[/Outer]' }, grey],
       },
-      29_408,
+      29_418,
     ],
     [
       'fills in an uncoloured tiling pattern over a Separation space',
@@ -165,7 +165,7 @@ describe('names the page does not use, under a cache of parsed objects that evic
           grey,
         ],
       },
-      47_813,
+      47_861,
     ],
     [
       'images outside the page in a Separation space whose alternate is an indirect object',
