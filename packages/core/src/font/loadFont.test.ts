@@ -24,6 +24,7 @@ import {
   fontResourceOwner,
   graphicsStateFontOwner,
   MAX_CACHED_CODES,
+  MAX_COMPARED_FONT_STEPS,
   MAX_FONT_CACHE_BYTES,
 } from './loadFont.ts';
 import { ReadSet } from './readSet.ts';
@@ -2499,6 +2500,60 @@ describe('direct fonts', () => {
       otherDescriptor === changed,
       afterDrop.identity === otherDescriptor.identity,
     ]).toStrictEqual([true, true, 0, false, true, 0.8, false, false]);
+  });
+});
+
+// A direct Helvetica font whose dictionary also holds an array of `items` zeros: comparing it with an equal value takes 45 steps beside one for each item.
+const paddedDirectFont = (items: number): PdfDirectObject =>
+  pdfDictionary(
+    new PdfDictionaryEntries([
+      [latin1Bytes('Type'), pdfName('Font')],
+      [latin1Bytes('Subtype'), pdfName('Type1')],
+      [latin1Bytes('BaseFont'), pdfName('Helvetica')],
+      [latin1Bytes('Pad'), pdfArray(Array.from({ length: items }, () => pdfInteger(0)))],
+    ]),
+  );
+
+// After an edit, `selections` selections of a direct font, each with a new value equal to the one it was read from: the selections that read it again, the comparisons the cache made and the steps they took.
+const equalSelections = (items: number, selections: number): [number, number, number] => {
+  const document = uncached([{ number: 31, body: '1' }]);
+  const cache = new FontCache(document, undefined, 'least-recently-used');
+  const key = 'direct:5.0:4631';
+  let model = cache.font(paddedDirectFont(items), key);
+  document.objects.set(pdfReference(31, 0), pdfInteger(2));
+  let reads = 0;
+  for (let selection = 0; selection < selections; selection++) {
+    const next = cache.font(paddedDirectFont(items), key);
+    if (next !== model) {
+      reads++;
+    }
+    model = next;
+  }
+  return [reads, cache.compared.comparisons, cache.compared.steps];
+};
+
+describe('comparing direct font values', () => {
+  it('keeps nothing of a value found equal, so that a second selection with the same value object compares it again', () => {
+    const document = uncached([
+      { number: 12, body: '<</Type/FontDescriptor/FontName/Test/Flags 32>>' },
+      { number: 31, body: '1' },
+    ]);
+    const cache = new FontCache(document, undefined, 'least-recently-used');
+    const key = 'direct:5.0:4631';
+    const first = cache.font(directFont(500), key);
+    document.objects.set(pdfReference(31, 0), pdfInteger(2));
+    const equal = directFont(500);
+    const again = [cache.font(equal, key), cache.font(equal, key)];
+    expect([again.map(model => model === first), cache.compared.comparisons]).toStrictEqual([[true, true], 2]);
+  });
+
+  it('compares each value in at most MAX_COMPARED_FONT_STEPS steps, keeping the font for an equal value at the bound and reading it again one step past it', () => {
+    // 4,051 items take 4,096 steps.
+    expect(MAX_COMPARED_FONT_STEPS).toBe(4096);
+    expect([equalSelections(4051, 50), equalSelections(4052, 50)]).toStrictEqual([
+      [0, 50, 50 * 4096],
+      [50, 50, 50 * 4096],
+    ]);
   });
 });
 
