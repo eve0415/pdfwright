@@ -1066,10 +1066,18 @@ interface PaintCount {
 /** The operation being executed in one stream, with its location formatted when needed. */
 class Step {
   readonly scope: Scope;
+  // The page's read number for the first stream in this run.
+  readonly firstRead: number;
   operation: SpannedContentOperation<StreamBytes> = { operator: '', operands: [], stream: 0, offset: 0, start: 0, endStream: 0, end: 0 };
 
-  constructor(scope: Scope) {
+  constructor(scope: Scope, firstRead: number) {
     this.scope = scope;
+    this.firstRead = firstRead;
+  }
+
+  /** The page's read number for the stream containing the current operator. */
+  get read(): number {
+    return this.firstRead + this.operation.stream;
   }
 
   get where(): string {
@@ -1180,6 +1188,8 @@ class Interpreter {
   // The draws skipped, and those run whose state the memo could not store because it was full.
   private skippedDraws = 0;
   private drawsPastBounds = 0;
+  // The reads of content streams begun, which number each read for the memo.
+  private reads = 0;
 
   constructor(document: DocumentInternals, options: InterpretOptions, fonts: FontCache) {
     this.document = document;
@@ -1441,15 +1451,26 @@ class Interpreter {
     if (this.contentBytes > this.maxContentBytes) {
       throw new ResourceLimitError('max-content-bytes', `the page interprets more than maxContentBytes (${String(this.maxContentBytes)} bytes) of content`);
     }
+    const firstRead = this.reads;
+    this.reads += streams.length;
+    const { memo } = this;
+    const endStream =
+      memo === undefined || streams.length < 2
+        ? undefined
+        : (stream: number, carriedName: Uint8Array | undefined): void => {
+            const read = firstRead + stream;
+            if (carriedName !== undefined) {
+              memo.noteName(carriedName, read);
+            }
+            memo.endReads(read, 1);
+          };
     try {
       if (boxClip !== undefined) {
         stopAt(this.draw?.({ kind: 'clip', clip: boxClip, context: scope.context, sequence: this.drawSequence++ }));
       }
-      const step = new Step(scope);
+      const step = new Step(scope, firstRead);
       const storage: OperandStorage = { kind: 'known', values: [], surplus: 0 };
-      // A draw handler holds the page's buffers beside the content, so the names a stream shares arrays for are bounded there; without one every name of a stream shares, so that a form memo keyed by a long name's array finds equal names equal.
-      const names = this.draw === undefined ? 'per-stream' : 'bounded';
-      for (const operation of readTransientContent(streams, this.document.maxNesting, names, this.handlers.irregularToken)) {
+      for (const operation of readTransientContent(streams, this.document.maxNesting, this.handlers.irregularToken, endStream)) {
         if (++this.operations > this.maxOperations) {
           throw new ResourceLimitError('max-operations', `the page executes more than maxOperations (${String(this.maxOperations)}) content operations`);
         }
@@ -1461,6 +1482,9 @@ class Interpreter {
         throw error;
       }
       this.warn('content-unreadable', `the content cannot be read further: ${error.message}`, true);
+    } finally {
+      // Also release the current read on an early exit and for a run of a single stream.
+      memo?.endReads(firstRead, streams.length);
     }
   }
 
@@ -2932,6 +2956,8 @@ class Interpreter {
     }
     const value = this.resource(step, COLOR_SPACE, name);
     const space = value === undefined ? undefined : this.deref(value);
+    // A name carried from an earlier stream already has a representative from that read.
+    this.memo?.noteName(name, step.read);
     const use: ColorSpaceUse = { space, resourceName: name, components: this.initialComponents(space, previous), pattern: undefined };
     return value?.kind === 'reference' ? { ...use, reference: value, revision: this.document.objects.objectRevision } : use;
   }
