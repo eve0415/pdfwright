@@ -86,6 +86,8 @@ const expectedInputs = {
   clipPathsGlyphsSource: 'ea2e78862473693db8126a402097bbf1e46d0662b938a8a6803ffbd96728dd63',
   clipPathsNodeSource: '2ca533f9c6d7577e7401372d26094f6011213beda914da7b051cc6f3d108915a',
   strokeSource: '095ba1c078606ada91cb8c2510c1b0ac13932af15e8b7bce2aab8f331db029d0',
+  roundJoinedStrokeSource: '5898880f1307a29111d20e3dfec5ebacd05fc040a4fb4795ab81798200a2e636',
+  farRoundJoinSource: '706db414bf747c96f7a163ff42479f8e1ae7fa2d8fef12a8b20c4440e399545e',
   dashedStrokeSource: 'de7c402cd8f55289ee2b2eefa29354bc2f2bca9bb89ecfa48e0e074ec0b55252',
   thinStrokeSource: '603d124ba9fd2fcc0445910068c9b15865d69d5b34565ab735f7c1cc87dddad3',
   unevenThinStrokeSource: 'ffefd91ba1539ae092f47ba3e69844dc9e2fa463447e47978decc905d9f4dc7c',
@@ -910,6 +912,16 @@ const shadingFunctionArraySource = (): Uint8Array<ArrayBuffer> =>
 
 // A right angle 2 wide, stroked: the stroker emits the outline's points, and filling the outline flattens and scans it.
 const strokeSource = (): Uint8Array<ArrayBuffer> => renderSource('', '0 0 1 RG 2 w 4 4 m 36 4 l 36 26 l S');
+
+// The same right angle with a round join, whose arc on the outside of the turn adds eight points to the outline, which charges them as segments and nothing more.
+const roundJoinedStrokeSource = (): Uint8Array<ArrayBuffer> => renderSource('', '0 0 1 RG 2 w 1 j 4 4 m 36 4 l 36 26 l S');
+
+// A round join of a line 1 wide that turns by 2^-11 in 6 near 3e12 under a scale of 1e15, stroked where its arc's 16,384 points each round to the point before them, so that the outline drops each one and the arc charges it.
+const farRoundJoinSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource(
+    '',
+    '0 0 1 RG 1000000000000000 0 0 1000000000000000 -3000000000000000000000000000.0 -3000000000000000000000000000.0 cm 1 w 1 j 3000000000000 3000000000000 m 3000000000006 3000000000000.0005 l 3000000000012 3000000000000 l S',
+  );
 
 // The same right angle with a pen of 0.001 point, which is drawn one pixel wide, and a second right angle of that pen whose centre line lies 2 pixels beyond the page's guard box, a stroke that the reach of its widened pen, 5 pixels with miter joins at the default miter limit, takes in: the stroker emits the outlines' points, and filling them flattens and scans them.
 const thinStrokeSource = (): Uint8Array<ArrayBuffer> => renderSource('', '0 0 1 RG 0.001 w 4 4 m 36 4 l 36 26 l S 4 -3 m 36 -3 l 36 -10 l S');
@@ -1957,6 +1969,8 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
       `0 0 m ${Array.from({ length: 8 }, (_, index) => `${String(index + 1)} ${String(index % 2)} l`).join(' ')} W n`,
     ),
     strokeSource: strokeSource(),
+    roundJoinedStrokeSource: roundJoinedStrokeSource(),
+    farRoundJoinSource: farRoundJoinSource(),
     clippedKnockoutSource: clippedKnockoutSource(),
     shadingFunctionArraySource: shadingFunctionArraySource(),
     dashedStrokeSource: dashedStrokeSource(),
@@ -2217,6 +2231,8 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     'renderPage.clipPathsGlyphs': renderedUntil(inputs.clipPathsGlyphsSource, 'clip-paths'),
     'renderPage.clipPathsNode': renderedUntil(inputs.clipPathsNodeSource, 'clip-paths'),
     'renderPage.stroke': rendered(inputs.strokeSource),
+    'renderPage.roundJoinedStroke': rendered(inputs.roundJoinedStrokeSource),
+    'renderPage.farRoundJoin': rendered(inputs.farRoundJoinSource),
     'renderPage.dashedStroke': rendered(inputs.dashedStrokeSource),
     'renderPage.thinStroke': rendered(inputs.thinStrokeSource),
     'renderPage.unevenThinStroke': rendered(inputs.unevenThinStrokeSource),
