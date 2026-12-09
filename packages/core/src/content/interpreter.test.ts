@@ -3,6 +3,7 @@ import type { FontGlyph } from '../font/fontModel.ts';
 import type { PdfDirectObject } from '../object/pdfObject.ts';
 import type { TestObject } from '../testing/pdfBuilder.ts';
 import type { TestPage } from '../testing/textPdf.ts';
+import type { InspectWarning } from './inspectWarning.ts';
 import type {
   ColorSelectEvent,
   ColorSpaceUse,
@@ -21,6 +22,7 @@ import { internalsOf } from '../document/documentInternals.ts';
 import { loadDocument } from '../document/loadDocument.ts';
 import { currentMeter, withOperation } from '../document/operation.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
+import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { FontCache } from '../font/loadFont.ts';
 import { inOperationOf } from '../testing/inOperation.ts';
@@ -1871,6 +1873,73 @@ describe('damaged content', () => {
     const { warnings } = interpretPage(document, 0);
     expect(warnings.map(warning => warning.code)).toStrictEqual(['unknown-operator']);
     expect(warnings[0]?.detail).toMatch(/\bcontent stream 2$/u);
+  });
+
+  it('keeps the first 1,024 warnings in order and counts all further warnings', () => {
+    const kept = Array.from({ length: 1024 }, (_, index) => ({
+      code: 'unknown-operator',
+      detail: `${index % 2 === 0 ? 'z' : 'x'} at offset ${String(index * 2)} of content stream 0`,
+    }));
+    const content = 'z x '.repeat(512);
+    for (const extra of [0, 1, 16_384]) {
+      const result = interpretPage(textPdf({ pages: [{ content: content + 'zz '.repeat(extra) }] }), 0);
+      expect([result.complete, result.operations, result.warnings, result.droppedWarnings ?? 0]).toStrictEqual([true, 1024 + extra, kept, extra]);
+    }
+  });
+
+  it('cuts long operator and resource details and forwards the original details to a warning handler', () => {
+    const name = 'b'.repeat(600);
+    const operator = 'z'.repeat(600);
+    const location = ' at offset 0 of content stream 0';
+    const atLimit = 'x'.repeat(512 - location.length);
+    const pastLimit = `${atLimit}x${location}`;
+    const boundary = (token: string): InterpretResult => interpretPage(textPdf({ pages: [{ content: token }] }), 0);
+    const document = textPdf({ pages: [{ content: `${operator} /${name} Do` }] });
+    const original = [
+      { code: 'unknown-operator', detail: `${operator}${location}` },
+      { code: 'resource-missing', detail: `Do at offset 1203 of content stream 0: the XObject resource ${name} is not defined` },
+    ];
+    const seen: Array<InspectWarning> = [];
+    const forwarded = interpretPage(document, 0, {
+      warning: warning => {
+        seen.push(warning);
+      },
+    });
+    const kept = interpretPage(document, 0);
+    expect([
+      boundary(atLimit).warnings,
+      boundary(`${atLimit}x`).warnings,
+      kept.warnings,
+      seen,
+      forwarded.warnings,
+      kept.complete,
+      forwarded.complete,
+    ]).toStrictEqual([
+      [{ code: 'unknown-operator', detail: `${atLimit}${location}` }],
+      [{ code: 'unknown-operator', detail: `${pastLimit.slice(0, 511)}…` }],
+      original.map(({ code, detail }) => ({ code, detail: `${detail.slice(0, 511)}…` })),
+      original,
+      [],
+      false,
+      false,
+    ]);
+  });
+
+  it('cuts an unreadable content detail before a surrogate pair', () => {
+    const prefix = 'the content cannot be read further: ';
+    const document = textPdf({ pages: [{ content: '0 0 10 10 re f' }] });
+    for (const [beforePair, kept] of [
+      [509, '😀'],
+      [510, ''],
+    ] as const) {
+      const text = 'x'.repeat(beforePair - prefix.length);
+      const { complete, warnings } = interpretPage(document, 0, {
+        paint: () => {
+          throw new ParseError(`${text}😀yz`, 0);
+        },
+      });
+      expect([complete, warnings]).toStrictEqual([false, [{ code: 'content-unreadable', detail: `${prefix}${text}${kept}…` }]]);
+    }
   });
 
   it('lets an error that is not about unreadable content propagate', () => {

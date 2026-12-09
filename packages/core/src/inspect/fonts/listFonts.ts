@@ -482,7 +482,7 @@ const showPage = (listing: Listing, index: number): void => {
       reach(listing, index, font).shownOn.add(index);
     }
   };
-  const result = interpretPage(listing.document, index, {
+  interpretPage(listing.document, index, {
     fonts: listing.fonts,
     inheritance: listing.cache,
     ...listing.limits,
@@ -497,13 +497,13 @@ const showPage = (listing: Listing, index: number): void => {
         shown(event.state.font);
       }
     },
+    warning: ({ code, detail }) => {
+      // The resource walk has already reported the page's Resources.
+      if (INCOMPLETE.has(code) && detail !== listing.resourcesProblems[index]) {
+        listing.problems.push({ page: index, reason: detail });
+      }
+    },
   });
-  for (const warning of result.warnings) {
-    // The resource walk has already reported the page's Resources.
-    if (INCOMPLETE.has(warning.code) && warning.detail !== listing.resourcesProblems[index]) {
-      listing.problems.push({ page: index, reason: warning.detail });
-    }
-  }
 };
 
 /**

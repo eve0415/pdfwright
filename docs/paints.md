@@ -2,6 +2,9 @@
 
 `walkPaints(document, pageIndex, visit, options)` calls `visit` with each painting operation of a page in content order, then with those of the annotations its `annotations` option chooses, until `visit` returns `'stop'`.
 
+The result keeps the first 1,024 warnings, with up to 1,049,600 bytes of detail text including the final `warnings-truncated` summary if any warnings were omitted.
+The [inspection warning rules](inspecting.md) also describe how omitted warnings affect `complete`.
+
 ## What a walk visits
 
 `walkPaints` walks fills, strokes, glyph fills and strokes, images, image masks and shadings, in forms, tiling pattern cells, Type 3 glyph procedures, soft-mask groups and annotation appearances.
@@ -93,7 +96,7 @@ Since a skipped draw decodes nothing, a walked draw can decode the form where th
 What stays equal to `every-draw` is:
 
 - the set of paints compared without `sequence`, `transform`, `sources` and `markedContent`
-- the warning codes
+- the warning codes when both walks keep all warnings
 - `complete`
 - every judgement made from that set, such as whether the page paints only white
 

@@ -8,6 +8,7 @@ import type { PdfObject } from '../../object/pdfObject.ts';
 import type { AlternateSummary, ColorantKind, ColorantsBudget, SpaceColorant } from './colorSpaceColorants.ts';
 
 import { DefaultColorSpaces } from '../../content/defaultColorSpace.ts';
+import { InspectWarnings } from '../../content/inspectWarning.ts';
 import { interpretPage, interpreterLimits, paintAlpha, processedBytesCap } from '../../content/interpreter.ts';
 import { OptionalContent } from '../../content/optionalContent.ts';
 import { unreadable } from '../../content/unreadable.ts';
@@ -222,8 +223,7 @@ class PageScan {
   private readonly spaces = new Map<PdfObject, ReadonlyArray<SpaceColorant>>();
   private readonly budget: ColorantsBudget = { entries: 0, views: new WeakMap() };
   private readonly defaults = new DefaultColorSpaces(value => this.read(value));
-  readonly warnings: Array<InspectWarning> = [];
-  private readonly reported = new Set<string>();
+  readonly warnings = new InspectWarnings();
   // The marks of paints whose colour an uncoloured tiling cell or a d1 glyph procedure shapes, by the paint's sequence and its own space, until the cell or procedure has run.
   private readonly shaped = new Map<string, Array<{ readonly space: PdfObject | undefined; readonly paint: () => void }>>();
   complete = true;
@@ -233,11 +233,7 @@ class PageScan {
   }
 
   warn(warning: InspectWarning, incomplete: boolean): void {
-    const key = `${warning.code} ${warning.detail}`;
-    if (!this.reported.has(key)) {
-      this.warnings.push(warning);
-    }
-    this.reported.add(key);
+    this.warnings.add(warning.code, warning.detail);
     if (incomplete) {
       this.complete = false;
     }
@@ -599,14 +595,21 @@ const scanPage = (context: Scan, index: number): PageColorants => {
       scan.drawn(event);
     },
   });
-  for (const warning of result.warnings) {
-    scan.warn(warning, false);
-  }
+  scan.warnings.append(result.warnings, result.droppedWarnings ?? 0);
   if (!result.complete) {
     scan.complete = false;
   }
   scanResources(context, index, scan);
-  return { page: index, colorants: scan.result(), complete: scan.complete, warnings: scan.warnings };
+  const reported = new Set<string>();
+  const warnings = scan.warnings.result().filter(({ code, detail }) => {
+    const key = `${code} ${detail}`;
+    if (reported.has(key)) {
+      return false;
+    }
+    reported.add(key);
+    return true;
+  });
+  return { page: index, colorants: scan.result(), complete: scan.complete, warnings };
 };
 
 const isList = (value: unknown): value is ReadonlyArray<unknown> => Array.isArray(value);

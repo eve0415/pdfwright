@@ -9,6 +9,15 @@
 Damaged content never makes these functions throw.
 What cannot be read becomes a warning or a problem, and the page results of `listColorants`, `walkPaints` and `extractText` say `complete: false`.
 
+For each page, `extractText`, `walkPaints` and `listColorants` keep the first 1,024 warnings in result order, counting repeats towards the limit.
+Each kept detail takes at most 512 UTF-16 code units, including a final `…` when cut at a character boundary.
+When further warnings were omitted, the warnings array ends with a `warnings-truncated` entry giving their count.
+Each list and its summary hold at most 1,049,600 bytes of detail text, plus the warning objects and array overhead.
+`walkPaints` and `listColorants` can hold two such lists while gathering interpreter and inspection warnings separately.
+`listColorants` lists equal kept warnings only once per page.
+Omitted warnings still affect `complete`.
+`listFonts` records all unreadable content problems that affect its inventory as it interprets each page, with their full details.
+
 They throw `InvalidArgumentError` for:
 
 - a page index that is not a page

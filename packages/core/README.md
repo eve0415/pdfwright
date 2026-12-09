@@ -413,6 +413,10 @@ The subpath `@pdfwright/core/render` exports `renderPage(document, pageIndex, op
 
 The content interpreter that `renderPage`, `walkPaints`, `extractText`, `listColorants` and `listFonts` (with `shownOn`, the default) run keeps in its graphics states the colour components that colour operators and colour space selections set, and under `renderPage` also the dash arrays `d` sets. A page holds at most 65,536 of these values at once in arrays of more than 4 values, across the current and saved graphics states of all open streams, an array that several states share counted once; a `Q`, a replacement or the end of a stream releases an array no state holds any longer. The operator whose array would pass the bound throws `ResourceLimitError` with reason `graphics-state-operands` before the array is built. Arrays of 4 values or fewer, such as device colours and short dash patterns, are not counted: the 65 content streams a page may nest, each with its current state and 64 saved ones and 2 ignored colour selections, hold at most 51,220 such values. Dash arrays from an ExtGState's `D` entry are kept with the ExtGState and not counted.
 
+`extractText`, `walkPaints` and `listColorants` keep the first 1,024 warnings per page, with details of at most 512 UTF-16 code units each, then a final `warnings-truncated` entry when further warnings were omitted.
+Each list holds at most 1,049,600 bytes of detail text including the summary, plus the warning objects and array overhead.
+Omitted warnings still affect completeness, and `listFonts` records its unreadable content problems with their full details as each page is interpreted.
+
 ## Document parsing limits
 
 `loadDocument(input, options)` applies these limits when reading file objects, including objects read on demand, during reconstruction, or again during save or comparison.
