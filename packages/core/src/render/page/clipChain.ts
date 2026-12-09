@@ -1,7 +1,6 @@
 import type { DrawClip, DrawEvent, DrawGlyph } from '../../content/interpreter.ts';
 import type { Matrix } from '../../content/matrix.ts';
 import type { Clip, Mask } from '../clip.ts';
-import type { GlyphPath } from '../glyph/glyphPath.ts';
 import type { Bounds, DevicePath, FlatPath, FlatSubpath, PathSubpath } from '../path.ts';
 import type { CoverageMode } from '../scan.ts';
 import type { GlyphShape, TextDrawer } from './drawText.ts';
@@ -96,7 +95,7 @@ const reasonOf = (error: unknown): string | undefined =>
  * A text clip node scans its glyphs as one nonzero path, each glyph outline, or the box of a glyph drawn as a box as shapePath traces it, a subpath of that path, in the coverage mode coverageModeOf decides for the whole path.
  * When the glyphs flattened together pass MAX_PATH_SEGMENTS, the node is built glyph by glyph instead: each glyph, from the first, is scanned on its own in the overlapping mode into a coverage buffer over its box within the mask, reserved while it is used, and united into the mask as a + b − ab, and its flat path is given back once it is united; the node is reported once with `clip-approximated`, since the union treats the glyphs' coverages of a pixel as independent: glyphs meeting inside a pixel can then leave a seam, glyphs overlapping inside a pixel cover it more than their union of area does, and glyphs of opposite winding no longer cancel. A glyph that alone flattens past MAX_PATH_SEGMENTS fails the node with `render-path-segments`.
  * It charges each glyph outline's points at OUTLINE_POINT_BYTES twice, once as the union of the glyphs' boxes is measured and once as the glyph is flattened, the coverage mode test of the whole path, and the pixels of its mask as cells, beside what flattening each glyph and scanning the path charge; built glyph by glyph, it charges each glyph's scan and the pixels of its box as cells once more as it is united.
- * While a node is built, the paths it makes are taken from the render memory before they are made and given back once its mask is built, a throw included: a path node's mapped subpaths, given back once flattened, unless it is flattened straight from the path's arrays as rawFlatPart flattens it, the guard band's copies, given back once flattened, and its flat path; a text clip node's glyph shapes, each looked up once for both the measure and the scan and given back once its glyph's path is made to be flattened, the outlines they keep, each counted once however many glyphs share it, its glyph paths, each given back once flattened, and the flat paths of all its glyphs.
+ * While a node is built, the paths it makes are taken from the render memory before they are made and given back once its mask is built, a throw included: a path node's mapped subpaths, given back once flattened, unless it is flattened straight from the path's arrays as rawFlatPart flattens it, the guard band's copies, given back once flattened, and its flat path; a text clip node's glyph shapes, each looked up once for both the measure and the scan and given back once its glyph's path is made to be flattened, the outlines they keep, each counted once for each font and glyph index however many glyphs share it, the first one read kept for every glyph that shares it, its glyph paths, each given back once flattened, and the flat paths of all its glyphs.
  * Each mask's bytes are reserved with the render memory for as long as its node stays in the current chain, and released, the record dropping the mask with them, when the node leaves it or when `release` is called at the end of the call, a throw included; the chain diff costs nothing for a clip no paint uses, since it is made at the next paint.
  * A node whose build fails throws to the paint that needed it and is never built again in the call: every later paint under it, or under a chain that contains it, is skipped without building anything, and the nodes built before it stay until the chain moves on.
  * Each node found under a failed node is remembered as failed too, so that a later walk up a chain stops at the first such node: every node is walked a bounded number of times however deep the chain under a failed node grows.
@@ -330,7 +329,7 @@ export class ClipChain {
   }
 
   // ISO 32000-1:2008, 9.3.6: the glyph outlines of a text object in render modes 4 to 7 "shall be combined into a single path, treating the individual outlines as subpaths of that path and applying the nonzero winding number rule", and added to the clip at ET.
-  // Each glyph's shape is looked up once and kept until its glyph's path is made to be flattened, so that the mask is measured from the shapes it scans, whatever a later lookup would give once the font programs held have changed; each kept shape is taken through `held` at KEPT_SHAPE_BYTES, given back once its glyph's device path is made for flattening, and each distinct outline it keeps at its arrays' bytes and KEPT_OUTLINE_BYTES, given back once the mask is built.
+  // Each glyph's shape is looked up once and kept until its glyph's path is made to be flattened, so that the mask is measured from the shapes it scans, whatever a later lookup would give once the font programs held have changed; each kept shape is taken through `held` at KEPT_SHAPE_BYTES, given back once its glyph's device path is made for flattening, and each outline it keeps, one for each font and glyph index, at its arrays' bytes and KEPT_OUTLINE_BYTES, given back once the mask is built.
   private glyphNode(node: Extract<DrawClip, { readonly kind: 'glyphs' }>, parent: Clip, held: HeldTally): BuiltNode {
     this.text.refresh();
     const shapes: Array<GlyphShape | undefined> = [];
@@ -445,14 +444,17 @@ export class ClipChain {
     // The subpaths whose coverage mode is decided, kept while they hold at most MAX_PATH_SEGMENTS segments with a closing line each: coverageModeOf decides any path of more than 1,024 overlapping without reading it, and overlapping is right for any path.
     let decided: Array<PathSubpath> | undefined = [];
     const decidedHeld = new HeldTally(held);
-    const outlines = new Set<GlyphPath>();
+    // The outlines kept, by font and glyph index, so that an outline the outline cache dropped and read again while the clip is built is kept and reserved once, as one the cache still held is, whatever the cache's size.
+    const outlines = new Map<string, GlyphShape>();
     let recorded = 0;
     for (const glyph of node.glyphs) {
-      const shape = this.text.shape(glyph);
+      const looked = this.text.shape(glyph);
+      const known = looked.kind === 'outline' ? outlines.get(looked.glyph) : undefined;
+      const shape = known ?? looked;
       keep(shape);
-      if (shape.kind === 'outline' && !outlines.has(shape.path)) {
+      if (shape.kind === 'outline' && known === undefined) {
         held.reserve(pathBytes(shape.path) + KEPT_OUTLINE_BYTES);
-        outlines.add(shape.path);
+        outlines.set(shape.glyph, shape);
       }
       const glyphHeld = new HeldTally(decidedHeld);
       const { subpaths } = this.glyphPath(glyph, shape, glyphHeld);

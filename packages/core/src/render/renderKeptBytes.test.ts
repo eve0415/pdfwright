@@ -383,18 +383,18 @@ describe('the glyph outline cache, under maxKeptBytes', () => {
 
   const view = (maxKeptBytes: number, maxRenderBytes: number): Pick<Charged, 'rgba' | 'warnings'> => viewOf(charged(clipped, { maxKeptBytes, maxRenderBytes }));
 
-  it('reserves an outline the cache dropped and read again within one text clip twice, refusing at a maxRenderBytes the default draws at', () => {
-    // At 262,144 the outline cache keeps 32,768 bytes, less than the 100 outlines of about 680 bytes each, so the second show reads each again; the clip bounds there, 64 paths and 36,864 bytes, hold the 200 glyphs at 164 bytes each, 32,800. The clip draws from 211,054 render bytes at the default and from 267,454 at 262,144, both recorded from the implementation.
+  it('reserves an outline the cache dropped and read again within one text clip once, so that the clip draws from the render bytes the default draws it from', () => {
+    // At 262,144 the outline cache keeps 32,768 bytes, less than the 100 outlines of about 680 bytes each, so the second show reads each again; the clip bounds there, 64 paths and 36,864 bytes, hold the 200 glyphs at 164 bytes each, 32,800. The clip draws from 211,054 render bytes at either value, recorded from the implementation.
     const drawn = { rgba: [255, 166, 166, 255, 255, 166, 166, 255], warnings: [] };
-    expect([view(33_554_432, 267_453), view(262_144, 267_454), view(262_144, 267_453)]).toStrictEqual([
+    const refused = {
+      rgba: [255, 255, 255, 255, 255, 255, 255, 255],
+      warnings: [{ kind: 'paint-not-drawn', detail: 'paint 1 is not drawn: The live render buffers exceed the render byte limit.', reason: 'max-render-bytes' }],
+    };
+    expect([view(33_554_432, 211_054), view(262_144, 211_054), view(33_554_432, 211_053), view(262_144, 211_053)]).toStrictEqual([
       drawn,
       drawn,
-      {
-        rgba: [255, 255, 255, 255, 255, 255, 255, 255],
-        warnings: [
-          { kind: 'paint-not-drawn', detail: 'paint 1 is not drawn: The live render buffers exceed the render byte limit.', reason: 'max-render-bytes' },
-        ],
-      },
+      refused,
+      refused,
     ]);
   });
 });
