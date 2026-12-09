@@ -944,6 +944,12 @@ interface KeptFont {
 // Runs a read a model makes after its load with the objects it dereferences recorded into the model's ReadSet.
 const later = <T>(context: LoadContext, read: () => T): T => (context.reads === undefined ? read() : context.recorder.recording(context.reads, read));
 
+/** The comparisons a FontCache made of a font written directly in a resource dictionary with the value it was read from, and the steps they took together, at most MAX_COMPARED_FONT_STEPS each. */
+export interface DirectFontComparisons {
+  comparisons: number;
+  steps: number;
+}
+
 /**
  * The fonts of one document, read by key (see `fontKey`), with the CMaps they use resolved through one CMapResolver and the caller's provider.
  * Damage in a font becomes a warning on its model, never an exception; decoded streams past the document's `maxDecodedBytes` and CMaps past their entry limit throw ResourceLimitError.
@@ -982,8 +988,8 @@ export class FontCache {
   // The W and W2 lookups of each composite font the cache has loaded, built at its last successful load, with the identity generation of that load.
   private readonly metrics = new Map<string, { readonly generation: number; readonly metrics: CidMetrics }>();
   private bytes = 0;
-  /** The comparisons of direct font values the cache has made (see `sameValue`), and the steps they took together, at most MAX_COMPARED_FONT_STEPS each; uncharged work, counted so that it can be observed. */
-  readonly compared: { comparisons: number; steps: number } = { comparisons: 0, steps: 0 };
+  /** The comparisons of direct font values the cache has made, uncharged work counted so that it can be observed. */
+  readonly compared: DirectFontComparisons = { comparisons: 0, steps: 0 };
 
   constructor(
     source: FontSource & { readonly objects: EditedObjects },

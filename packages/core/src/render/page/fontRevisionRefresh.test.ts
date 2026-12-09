@@ -293,6 +293,11 @@ const reselectedAfterEdit = (
 const type0 = (ordering: string): string =>
   `<</Type/Font/Subtype/Type0/BaseFont/Bar/Encoding/Identity-H/DescendantFonts[<</Type/Font/Subtype/CIDFontType2/BaseFont/Bar/CIDSystemInfo<</Registry(Adobe)/Ordering(${ordering})/Supplement 0>>/DW 500>>]>>`;
 
+// What a provider that changes the request it is given does to it.
+const renameRequest = (font: MissingFont): void => {
+  Reflect.set(font, 'name', 'Changed');
+};
+
 const FOO: MissingFont = { name: 'Foo', subtype: 'TrueType', reason: 'not-embedded', flags: 32, ordering: undefined };
 
 describe('what fontProvider gave for a font whose objects an edit made during the call changed', () => {
@@ -305,10 +310,7 @@ describe('what fontProvider gave for a font whose objects an edit made during th
   });
 
   it('is not asked for again with the same request when it changed the request it was given', () => {
-    const change = (font: MissingFont): void => {
-      Reflect.set(font, 'name', 'Changed');
-    };
-    expect(reselectedAfterEdit(missingFont('Foo', 600), missingFont('Foo', 500), '(A)', change)).toStrictEqual({ asked: [FOO], pixels: [0, 0] });
+    expect(reselectedAfterEdit(missingFont('Foo', 600), missingFont('Foo', 500), '(A)', renameRequest)).toStrictEqual({ asked: [FOO], pixels: [0, 0] });
   });
 
   it('is asked for again when the edit changed only the Subtype, the Flags, the reason or the Ordering it is asked with', () => {
