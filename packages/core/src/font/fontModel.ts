@@ -2,6 +2,7 @@ import type { Matrix } from '../content/matrix.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfDirectObject, PdfReference } from '../object/pdfObject.ts';
 import type { CodespaceBudget } from './cmap/cmap.ts';
+import type { ReadSet } from './readSet.ts';
 import type { CmapReading } from './trueType/cmapTable.ts';
 import type { GlyphBoundsReading } from './trueType/glyphBounds.ts';
 
@@ -146,6 +147,10 @@ export interface FontModel {
   readonly identity: object;
   /** 0 for the first identity the font's cache gives the key, raised by one for each later identity it gives the key, so that what a caller keeps by key and generation is never served for another identity of the key. */
   readonly generation: number;
+  /** The indirect objects whose reads decided the model (see FontCache), which a later model of its key reads too while no edit since `loadRevision` changed one; empty with `whole-call` retention, which records none. */
+  readonly reads: ReadSet;
+  /** The document's object revision before the model's load read its first object. */
+  readonly loadRevision: number;
   /**
    * The Unicode `cmap` subtable of the font's embedded TrueType program (FontFile2, ISO 32000-1:2008, Table 122), read on the first call; undefined for a font that embeds no such program.
    * For a simple TrueType font the descriptor is the font's own, for a Type 0 font its CIDFontType2 descendant's. The program and its tables are kept by the font's cache, so the models of one identity decode the program once between them.

@@ -17,6 +17,7 @@ import { syntheticTrueType } from '../testing/syntheticTrueType.ts';
 
 import { CMap } from './cmap/cmap.ts';
 import { FontCache as FontCacheOutsideOperation, fontKey, fontResourceOwner, MAX_CACHED_CODES, MAX_FONT_CACHE_BYTES } from './loadFont.ts';
+import { ReadSet } from './readSet.ts';
 import { fontDocument } from './testing/fontDocument.ts';
 
 // A FontCache whose reads run inside an operation, as they do when a page's fonts are loaded.
@@ -1412,14 +1413,19 @@ describe('the bound on the font cache', () => {
     expect([atLimit === cached, past === later, past]).toStrictEqual([true, false, later]);
   });
 
-  it('gives a font read again after it was dropped the identity of the model it replaces, also after an edit of an object it did not read, and a new one after an edit of its own object', () => {
-    const document = uncached([padded(20, 0), counting(22, MAX_FONT_CACHE_BYTES), { number: 30, body: '1' }]);
+  it('gives a font read again after it was dropped the identity of the model it replaces, also after an edit of an object it did not read when its record was made after an edit, and a new one after an edit of its own object', () => {
+    const document = uncached([padded(20, 0), counting(22, MAX_FONT_CACHE_BYTES), { number: 30, body: '1' }, { number: 31, body: '1' }]);
     const cache = new FontCache(document, undefined, 'least-recently-used');
     const first = read(cache, 20);
     read(cache, 22);
     const again = read(cache, 20);
+    // Dropped in a call with no edit yet, its record keeps nothing of what it read, so an edit of any object gives it a new identity.
     read(cache, 22);
     document.objects.set(pdfReference(30, 0), { kind: 'integer', value: 2 });
+    const afterFirstEdit = read(cache, 20);
+    // Dropped after an edit, its record keeps what it read, so an edit of an object it did not read keeps its identity.
+    read(cache, 22);
+    document.objects.set(pdfReference(31, 0), { kind: 'integer', value: 2 });
     const unrelated = read(cache, 20);
     read(cache, 22);
     document.objects.set(
@@ -1431,11 +1437,12 @@ describe('the bound on the font cache', () => {
     expect([
       again === first,
       again.identity === first.identity,
-      unrelated.identity === first.identity,
-      edited.identity === first.identity,
-      [first.generation, unrelated.generation, edited.generation],
+      afterFirstEdit.identity === first.identity,
+      unrelated.identity === afterFirstEdit.identity,
+      edited.identity === unrelated.identity,
+      [first.generation, afterFirstEdit.generation, unrelated.generation, edited.generation],
       other.identity === edited.identity,
-    ]).toStrictEqual([false, true, true, false, [0, 0, 1], false]);
+    ]).toStrictEqual([false, true, false, true, false, [0, 1, 1, 2], false]);
   });
 
   it('gives a font value that is not a dictionary, read again after it was dropped, the identity of the model it replaces', () => {
@@ -1451,8 +1458,8 @@ describe('the bound on the font cache', () => {
   });
 });
 
-// A dropped font's record counts RECORD_BYTES beside the characters of its key: 288, and 112 for the one object each font here reads, its own.
-const RECORD_BYTES = 400;
+// A dropped font's record counts RECORD_BYTES beside the characters of its key, in a call no edit was made in.
+const RECORD_BYTES = 256;
 const RECORD_LIMIT = 4_194_304;
 // A key of `length` characters for font `number`.
 const longKey = (number: number, length: number): string => `${String(number)}:`.padEnd(length, 'k');
@@ -2363,3 +2370,61 @@ class CountingObjects extends EditedObjects {
     });
   }
 }
+
+// A Type 3 font, object 25, whose glyph a has its procedure in object 12, read when a is first shown.
+const LATE_PROCEDURE: ReadonlyArray<TestObject> = [{ number: 25, body: type3Font('') }, ...PROCEDURES];
+
+// After an edit of object 30, which no font reads, so that the records keep the objects their models read, 112 bytes for one: reads font 21 under a key of 1,000,000 characters and Type 3 font 25 under one whose record, with 21's, counts the bound less 8 bytes plus `extra`; drops both; shows a in the dropped Type 3 model, whose procedure read adds one object to the objects its record keeps, 8 bytes more; then reads font 21 again: what that charges beyond its load, and whether it keeps its identity.
+const growRecord = (extra: number): [number, boolean] => {
+  const document = uncached([padded(21, 10), ...LATE_PROCEDURE, counting(22, MAX_FONT_CACHE_BYTES), { number: 30, body: '1' }]);
+  const load = charged(() => read(new FontCache(document, undefined, 'least-recently-used'), 21));
+  const cache = new FontCache(document, undefined, 'least-recently-used');
+  document.objects.set(pdfReference(30, 0), pdfInteger(2));
+  const keys = [longKey(21, 1_000_000), longKey(25, RECORD_LIMIT - 2 * (RECORD_BYTES + 112) - 1_000_000 - 8 + extra)];
+  const first = readAs(cache, 21, keys[0] ?? '');
+  const type3 = readAs(cache, 25, keys[1] ?? '');
+  read(cache, 22);
+  glyphsOf(type3, 'a');
+  let again: FontModel | undefined;
+  const charge = charged(() => (again = readAs(cache, 21, keys[0] ?? ''))) - load;
+  return [charge, again?.identity === first.identity];
+};
+
+// The ReadSet merges a read of glyph a in a Type 3 font makes, whose procedure's DecodeParms names `references` objects the document lacks, read one by one as the procedure is decoded.
+const mergesOfOneRead = (references: number): number => {
+  const parameters = Array.from({ length: references }, (_, index) => `${String(1000 + index)} 0 R`).join(' ');
+  const document = uncached([
+    { number: 25, body: type3Font('') },
+    { number: 12, body: streamBody(`/Filter/ASCIIHexDecode/DecodeParms[null ${parameters}]`, '>') },
+    { number: 13, body: streamBody('', '100 0 d0 0 0 m') },
+  ]);
+  const font = read(new FontCache(document, undefined, 'least-recently-used'), 25);
+  using merges = vi.spyOn(ReadSet.prototype, 'addAll');
+  glyphsOf(font, 'a');
+  return merges.mock.calls.length;
+};
+
+describe('the objects a font reads after its load', () => {
+  it('adds the objects one read of a glyph procedure reads at once, however many there are', () => {
+    expect([mergesOfOneRead(1), mergesOfOneRead(1000)]).toStrictEqual([1, 1]);
+  });
+
+  it('counts the objects a dropped model reads with its record, keeping records that count the bound and forgetting the oldest, charged its count, when they count a byte more', () => {
+    expect([growRecord(0), growRecord(1)]).toStrictEqual([
+      [PADDED_BYTES + 10 * ITEM_BYTES, true],
+      [0, false],
+    ]);
+  });
+
+  it('records no object number past the largest one an object can have, so that an edit of the object its low bits name reads nothing again', () => {
+    // 4,294,967,326 is 2^32 + 30.
+    const document = uncached([
+      { number: 20, body: '<</Type/Font/Subtype/TrueType/BaseFont/Test/FontDescriptor 4294967326 0 R>>' },
+      { number: 30, body: '1' },
+    ]);
+    const cache = new FontCache(document, undefined, 'least-recently-used');
+    const first = read(cache, 20);
+    document.objects.set(pdfReference(30, 0), pdfInteger(2));
+    expect(read(cache, 20) === first).toBe(true);
+  });
+});

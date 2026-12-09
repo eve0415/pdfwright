@@ -387,7 +387,7 @@ describe('the fonts the content interpreter keeps', () => {
     readUpTo(60_000);
     const half = heldBytes() - kept;
     readUpTo(120_000);
-    // 56,570 and 116,570 records of these keys would count more than MAX_DROPPED_RECORD_BYTES many times over, and hold about 11 MB and 22 MB; a record of a key of 20 characters whose font reads two objects, the font and the key's holder, counts 428 bytes, so the cache keeps about 9,800 of them while it adds and forgets others.
+    // 56,570 and 116,570 records of these keys would count more than MAX_DROPPED_RECORD_BYTES many times over, and hold about 11 MB and 22 MB; a record of a key of 20 characters counts 276 bytes, so the cache keeps about 15,200 of them while it adds and forgets others.
     expect([half <= MAX_DROPPED_RECORD_BYTES, heldBytes() - kept <= MAX_DROPPED_RECORD_BYTES]).toStrictEqual([true, true]);
   });
 });
