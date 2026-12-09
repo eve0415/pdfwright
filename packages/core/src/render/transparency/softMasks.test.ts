@@ -104,6 +104,23 @@ describe('reduceMask', () => {
     expect(reducedAtEdge({ left: 0, top: 0, right: 3, bottom: 2 }, pixels, IDENTITY, false, 0)).toStrictEqual([30, 0, 153, 6, 199, 255]);
   });
 
+  // Half of c is rounded down: at the corner, c = 77, an alpha of 8 gives ⌊(2,040 + 38) / 77⌋ = 26, where rounding half of 77 up would give 27.
+  it('rounds half of the page coverage down as it divides by it', () => {
+    expect(reducedAtEdge({ left: 2, top: 1, right: 3, bottom: 2 }, [[0, 0, 0, 8]], IDENTITY, false, 0)).toStrictEqual([26]);
+  });
+
+  // A page 0.001 of a pixel wide covers its one pixel by 0.255 of 255, rounded to 0: nothing can be divided by it, and the pixel keeps its alpha.
+  it('leaves a pixel the page box covers by 0 as it is', () => {
+    const bytes = new Uint8Array(1);
+    reduceMask({ rgba: Uint8ClampedArray.from([0, 0, 0, 77]), box: { left: 0, top: 0, right: 1, bottom: 1 } }, bytes, IDENTITY, false, 0, {
+      left: 0,
+      top: 0,
+      right: 0.001,
+      bottom: 1,
+    });
+    expect([...bytes]).toStrictEqual([77]);
+  });
+
   // A luminosity mask's buffer starts opaque in the backdrop colour, so the part of the pixel off the page holds the backdrop's luminosity b: the content's byte is ⌊(255 v − (255 − c) b + ⌊c / 2⌋) / c⌋, clamped to a byte, before the transfer function.
   it('takes the backdrop out of the part off the page of a luminosity mask pixel, clamps the result to a byte and maps it through the table after', () => {
     // The box starts at column 1. Column 1 of row 0 is whole: 71 maps to 135. Column 2, c = 153, under b = 200: 2,550 − 20,400 is below 0, so 0, which maps to 100, where dividing the table's 105 instead would give 42. Row 1, c = 128: ⌊(58,650 − 25,400 + 64) / 128⌋ = 260, clamped to 255, which maps to 227. The corner, c = 77: ⌊(38,250 − 35,600 + 38) / 77⌋ = 34, which maps to 117; without the backdrop it would be 255.

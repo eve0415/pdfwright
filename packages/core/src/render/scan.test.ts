@@ -7,7 +7,7 @@ import { describe, expect, it } from 'vitest';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 
 import { RenderMemory } from './renderMemory.ts';
-import { scanCoverage } from './scan.ts';
+import { rectangleCoverage, scanCoverage } from './scan.ts';
 
 const polygon = (start: Point, ...points: ReadonlyArray<Point>): FlatPath['subpaths'][number] => ({ start, points, closed: false });
 const point = (x: number, y: number): Point => ({ x, y });
@@ -147,6 +147,25 @@ const areaInPixel = (points: ReadonlyArray<Point>, x: number, y: number): number
 };
 
 describe('properties', () => {
+  // rectangleCoverage gives the byte the accumulate scan gives a pixel of a fill of the rectangle from the origin, without scanning it; 10 + 0.5 / 255 puts the right side where rounding the part of the height right of it decides the byte, 1 rather than 0.
+  it('gives each pixel a rectangle from the origin reaches the coverage the accumulate scan gives it', () => {
+    fc.assert(
+      fc.property(fc.double({ min: 0.001, max: 40, noNaN: true }), fc.double({ min: 0.001, max: 40, noNaN: true }), (right, bottom) => {
+        const columns = Math.ceil(right);
+        const rows = Math.ceil(bottom);
+        const each = Array.from({ length: columns * rows }, (_, index) => rectangleCoverage(right, bottom, index % columns, Math.floor(index / columns)));
+        expect(each).toStrictEqual(draw([rectangle(0, 0, right, bottom)], { left: 0, top: 0, right: columns, bottom: rows }));
+      }),
+      {
+        examples: [
+          [10.001960784313725, 5],
+          [10.71, 11.899999999999999],
+          [2.6, 1.5],
+        ],
+      },
+    );
+  });
+
   const band = { left: -2, top: -2, right: 5, bottom: 5 };
   const width = band.right - band.left;
   const height = band.bottom - band.top;
