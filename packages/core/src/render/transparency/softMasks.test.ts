@@ -1,7 +1,6 @@
 import type { SoftMask } from '../../content/interpreter.ts';
 import type { TestObject } from '../../testing/pdfBuilder.ts';
 import type { CoverageMask } from '../composite.ts';
-import type { Bounds } from '../path.ts';
 import type { RenderedPage, RenderPageOptions } from '../renderPage.ts';
 
 import { describe, expect, it } from 'vitest';
@@ -16,7 +15,7 @@ import { textPdfBytes } from '../../testing/textPdf.ts';
 import { RenderMemory } from '../renderMemory.ts';
 import { renderPage, renderPageObserved } from '../renderPage.ts';
 
-import { KEPT_MASK_CHARGE_BYTES, KEPT_MASK_RECORD_BYTES, reduceMask, SoftMasks } from './softMasks.ts';
+import { KEPT_MASK_CHARGE_BYTES, KEPT_MASK_RECORD_BYTES, reduceMask, restoreCoverage, SoftMasks, stretchPageEdge } from './softMasks.ts';
 
 const PPI_72 = { kind: 'resolution', pixelsPerInch: 72 } as const;
 
@@ -36,25 +35,12 @@ const coverage = (bytes: ReadonlyArray<number>, outside: number): CoverageMask =
 const HALVING = Uint8Array.from({ length: 256 }, (_, k) => 100 + Math.floor(k / 2));
 const IDENTITY = Uint8Array.from({ length: 256 }, (_, k) => k);
 
-// Reduces `pixels`, one row on a page whose pixels are all whole, through `table`, one output byte a pixel; the backdrop byte 200 is taken out of no pixel.
+// Reduces `pixels` through `table`, one output byte a pixel.
 const reduced = (pixels: ReadonlyArray<Pixel>, table: Uint8Array, luminosity: boolean): Array<number> => {
   const bytes = new Uint8Array(pixels.length);
-  const box = { left: 0, top: 0, right: pixels.length, bottom: 1 };
-  reduceMask({ rgba: Uint8ClampedArray.from(pixels.flat()), box }, bytes, table, luminosity, 200, box);
+  reduceMask(Uint8ClampedArray.from(pixels.flat()), bytes, table, luminosity);
   return [...bytes];
 };
-
-// A page box 2.6 by 1.5 pixels: column 2 is 0.6 inside it, 153 of 255; row 1 is 0.5 inside it, 127.5 rounded half up to 128; and their corner 0.3, 76.5 rounded to 77.
-const EDGE_PAGE = { left: 0, top: 0, right: 2.6, bottom: 1.5 };
-
-// Reduces `pixels`, over `box` on EDGE_PAGE, through `table` with the backdrop byte `backdrop`.
-const reducedAtEdge = (box: Bounds, pixels: ReadonlyArray<Pixel>, table: Uint8Array, luminosity: boolean, backdrop: number): Array<number> => {
-  const bytes = new Uint8Array(pixels.length);
-  reduceMask({ rgba: Uint8ClampedArray.from(pixels.flat()), box }, bytes, table, luminosity, backdrop, EDGE_PAGE);
-  return [...bytes];
-};
-
-const grey = (value: number): Pixel => [value, value, value, 255];
 
 describe('reduceMask', () => {
   // Each pixel's luminosity differs from its alpha, and the second is transparent with a green colour.
@@ -89,43 +75,35 @@ describe('reduceMask', () => {
     ];
     expect(reduced(pixels, IDENTITY, true)).toStrictEqual([77, 150, 28, 0, 1, 128, 254, 255]);
   });
+});
 
-  // ISO 32000-1:2008, 11.6.4.3: a pixel the page box covers by c of 255 holds the group's content over that part and nothing over the rest, so its alpha v is the content's taken c times, and ⌊(255 v + ⌊c / 2⌋) / c⌋ gives it back once.
-  it('takes an alpha mask pixel the page box covers in part as the content over that part alone, rounded half up, the corner by both sides', () => {
-    // Whole pixels keep 30 and 0; column 2, c = 153: ⌊(23,460 + 76) / 153⌋ = 153; row 1, c = 128: ⌊(765 + 64) / 128⌋ = 6, where flooring 5.98 would give 5, and ⌊(25,500 + 64) / 128⌋ = 199, where c 127 would give 201; the corner, c = 77: ⌊(19,635 + 38) / 77⌋ = 255, where the smaller side's 128 would give 153.
-    const pixels = [
-      [0, 0, 0, 30],
-      [9, 9, 9, 0],
-      [0, 0, 0, 92],
-      [0, 0, 0, 3],
-      [0, 0, 0, 100],
-      [0, 0, 0, 77],
-    ] as const satisfies Array<Pixel>;
-    expect(reducedAtEdge({ left: 0, top: 0, right: 3, bottom: 2 }, pixels, IDENTITY, false, 0)).toStrictEqual([30, 0, 153, 6, 199, 255]);
+// A page box 2.6 by 1.5 pixels: column 2 is 0.6 inside it, 153 of 255; row 1 is 0.5 inside it, 127.5 rounded half up to 128; and their corner 0.3, 76.5 rounded to 77.
+const EDGE_PAGE = { left: 0, top: 0, right: 2.6, bottom: 1.5 };
+
+describe('stretchPageEdge', () => {
+  // ISO 32000-1:2008, 11.6.4.3: a paint's coverage of a pixel the page covers by c is rescaled to its share of that part, ⌊(255 v + ⌊c / 2⌋) / c⌋, clamped to 255.
+  it('rescales the coverage of the last column, row and corner to the share of the part on the page, rounding half of c down, and leaves whole pixels and 0', () => {
+    // Whole pixels keep 200 and 10; column 2, c = 153: ⌊(25,500 + 76) / 153⌋ = 167; row 1, c = 128: ⌊(765 + 64) / 128⌋ = 6, where flooring 5.98 would give 5, and 0 stays 0; the corner, c = 77: ⌊(2,040 + 38) / 77⌋ = 26, where rounding half of 77 up would give 27 and the smaller side's 128 would give 16.
+    const coverage = Uint8Array.from([200, 10, 100, 3, 0, 8]);
+    const replaced = stretchPageEdge({ left: 0, top: 0, right: 3, bottom: 2 }, coverage, EDGE_PAGE);
+    expect([...coverage]).toStrictEqual([200, 10, 167, 6, 0, 26]);
+    expect(replaced).toStrictEqual([2, 100, 5, 8, 3, 3]);
+    restoreCoverage(coverage, replaced);
+    expect([...coverage]).toStrictEqual([200, 10, 100, 3, 0, 8]);
   });
 
-  // Half of c is rounded down: at the corner, c = 77, an alpha of 8 gives ⌊(2,040 + 38) / 77⌋ = 26, where rounding half of 77 up would give 27.
-  it('rounds half of the page coverage down as it divides by it', () => {
-    expect(reducedAtEdge({ left: 2, top: 1, right: 3, bottom: 2 }, [[0, 0, 0, 8]], IDENTITY, false, 0)).toStrictEqual([26]);
+  it('clamps a coverage past the part on the page to 255 and finds the edge by its coordinates within a band that does not start at the origin', () => {
+    // The band is column 2 of rows 0 and 1: 200 of c = 153 gives 333, clamped to 255, and 77 of the corner's 77 gives 255.
+    const coverage = Uint8Array.from([200, 77]);
+    stretchPageEdge({ left: 2, top: 0, right: 3, bottom: 2 }, coverage, EDGE_PAGE);
+    expect([...coverage]).toStrictEqual([255, 255]);
   });
 
-  // A page 0.001 of a pixel wide covers its one pixel by 0.255 of 255, rounded to 0: nothing can be divided by it, and the pixel keeps its alpha.
+  // A page 0.001 of a pixel wide covers its one pixel by 0.255 of 255, rounded to 0: nothing can be divided by it, and the coverage stays.
   it('leaves a pixel the page box covers by 0 as it is', () => {
-    const bytes = new Uint8Array(1);
-    reduceMask({ rgba: Uint8ClampedArray.from([0, 0, 0, 77]), box: { left: 0, top: 0, right: 1, bottom: 1 } }, bytes, IDENTITY, false, 0, {
-      left: 0,
-      top: 0,
-      right: 0.001,
-      bottom: 1,
-    });
-    expect([...bytes]).toStrictEqual([77]);
-  });
-
-  // A luminosity mask's buffer starts opaque in the backdrop colour, so the part of the pixel off the page holds the backdrop's luminosity b: the content's byte is ⌊(255 v − (255 − c) b + ⌊c / 2⌋) / c⌋, clamped to a byte, before the transfer function.
-  it('takes the backdrop out of the part off the page of a luminosity mask pixel, clamps the result to a byte and maps it through the table after', () => {
-    // The box starts at column 1. Column 1 of row 0 is whole: 71 maps to 135. Column 2, c = 153, under b = 200: 2,550 − 20,400 is below 0, so 0, which maps to 100, where dividing the table's 105 instead would give 42. Row 1, c = 128: ⌊(58,650 − 25,400 + 64) / 128⌋ = 260, clamped to 255, which maps to 227. The corner, c = 77: ⌊(38,250 − 35,600 + 38) / 77⌋ = 34, which maps to 117; without the backdrop it would be 255.
-    const pixels = [grey(71), grey(10), grey(230), grey(150)];
-    expect(reducedAtEdge({ left: 1, top: 0, right: 3, bottom: 2 }, pixels, HALVING, true, 200)).toStrictEqual([135, 100, 227, 117]);
+    const coverage = Uint8Array.from([77]);
+    expect(stretchPageEdge({ left: 0, top: 0, right: 1, bottom: 1 }, coverage, { left: 0, top: 0, right: 0.001, bottom: 1 })).toStrictEqual([]);
+    expect([...coverage]).toStrictEqual([77]);
   });
 });
 

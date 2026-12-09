@@ -17,11 +17,10 @@ import {
   compositeKnockout,
   compositeKnockoutIn,
   compositeLayer,
-  luminosityByte,
 } from '../composite.ts';
 import { bandPixels, FLAT_SUBPATH_BYTES, HELD_SEGMENT_BYTES, SUBPATH_POINT_BYTES, SUBPATH_RECORD_BYTES } from '../path.ts';
 
-import { KEPT_MASK_CHARGE_BYTES, KEPT_MASK_RECORD_BYTES, reduceMask } from './softMasks.ts';
+import { KEPT_MASK_CHARGE_BYTES, KEPT_MASK_RECORD_BYTES, reduceMask, restoreCoverage, stretchPageEdge } from './softMasks.ts';
 
 /** The bytes a buffered frame's record is reserved at beside its pixels: the frame, its raster, its box, the wrapper of its pixel array without the pixels, the entry and level that hold it, and for a soft mask's frame what it is reduced with. Measured at 430 to 500 bytes of heap on Node for a group's, and about 50 more for a soft mask's. */
 export const BUFFER_RECORD_BYTES = 1024;
@@ -98,6 +97,8 @@ interface Level {
   // The innermost buffer frame and the folded alpha inside the entry.
   readonly frame: BufferFrame;
   readonly folded: number;
+  // Whether the entry lies inside a soft mask's group, its own or one it is drawn into.
+  readonly masking: boolean;
 }
 
 /** What the frames of one renderPage call are made over. */
@@ -254,8 +255,9 @@ export class Frames {
 
   /** Pushes an entry, which takes over the reservation it holds. */
   push(entry: FrameEntry): void {
+    const masking = (this.levels.at(-1)?.masking ?? false) || (entry.kind === 'buffer' && entry.frame.kind === 'mask');
     if (entry.kind === 'buffer') {
-      this.levels.push({ entry, frame: entry.frame, folded: 1 });
+      this.levels.push({ entry, frame: entry.frame, folded: 1, masking });
       this.colours.mode = entry.frame.colourMode;
       this.colours.paintColorants = entry.frame.colorants;
       return;
@@ -263,7 +265,7 @@ export class Frames {
     if (entry.kind === 'discard') {
       this.discards++;
     }
-    this.levels.push({ entry, frame: this.frame, folded: entry.kind === 'direct' ? this.folded * entry.alpha : this.folded });
+    this.levels.push({ entry, frame: this.frame, folded: entry.kind === 'direct' ? this.folded * entry.alpha : this.folded, masking });
   }
 
   /**
@@ -330,14 +332,12 @@ export class Frames {
     parent.dirty = union(parent.dirty, area);
   }
 
-  private keep(raster: Raster, build: MaskBuild): void {
-    const { box } = raster;
+  private keep({ rgba, box }: Raster, build: MaskBuild): void {
     const pixels = bandPixels(box);
     this.charges.cells(pixels);
     currentMeter().charge(KEPT_MASK_CHARGE_BYTES);
     const bytes = new Uint8Array(pixels);
-    const [red, green, blue] = build.backdrop;
-    reduceMask(raster, bytes, build.table, build.luminosity, build.luminosity ? luminosityByte(red, green, blue) : 0, this.pageBox);
+    reduceMask(rgba, bytes, build.table, build.luminosity);
     this.masks.keep(build.begin, { bytes, box, outside: build.outside });
   }
 
@@ -359,7 +359,9 @@ export class Frames {
             compositeBand(rgba, width, band, coverage, colour);
           },
           (raster, mask) => {
-            compositeBandIn(raster, band, coverage, colour, mask);
+            this.onPageEdge([{ band, coverage }], () => {
+              compositeBandIn(raster, band, coverage, colour, mask);
+            });
           },
         );
       },
@@ -371,7 +373,9 @@ export class Frames {
             compositeKnockout(rgba, width, fill, stroke);
           },
           (raster, mask) => {
-            compositeKnockoutIn(raster, fill, stroke, mask);
+            this.onPageEdge([fill, stroke], () => {
+              compositeKnockoutIn(raster, fill, stroke, mask);
+            });
           },
         );
       },
@@ -382,11 +386,29 @@ export class Frames {
             compositeColours(rgba, width, band, coverage, colours, alpha);
           },
           (raster, mask) => {
-            compositeColoursIn(raster, band, coverage, colours, alpha, mask);
+            this.onPageEdge([{ band, coverage }], () => {
+              compositeColoursIn(raster, band, coverage, colours, alpha, mask);
+            });
           },
         );
       },
     };
+  }
+
+  // Runs `composite` with the coverages of `parts` rescaled at the page's partial last pixels while a soft mask's group is drawn (stretchPageEdge), and puts them back afterwards, so that a caller's coverage is left as it was.
+  private onPageEdge(parts: ReadonlyArray<{ readonly band: Bounds; readonly coverage: Uint8Array }>, composite: () => void): void {
+    if (!(this.levels.at(-1)?.masking ?? false)) {
+      composite();
+      return;
+    }
+    const replaced = parts.map(({ band, coverage }) => stretchPageEdge(band, coverage, this.pageBox));
+    try {
+      composite();
+    } finally {
+      parts.forEach(({ coverage }, index) => {
+        restoreCoverage(coverage, replaced[index] ?? []);
+      });
+    }
   }
 
   // Composites one band: into the page through the page kernels when the page is the innermost buffer and no mask applies, else into the innermost buffer over the band cut to its box, and to the mask's box where the mask is 0 outside it, extending the buffer's dirty area.

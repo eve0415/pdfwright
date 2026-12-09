@@ -1,5 +1,5 @@
 import type { SoftMask } from '../../content/interpreter.ts';
-import type { CoverageMask, Raster } from '../composite.ts';
+import type { CoverageMask } from '../composite.ts';
 import type { Bounds } from '../path.ts';
 import type { RenderMemory } from '../renderMemory.ts';
 
@@ -24,24 +24,54 @@ interface Kept {
   readonly reserved: number;
 }
 
-// The byte v of a mask's pixel that the page box covers by c of 255, c above 0, taken as the group's content over the part on the page alone: that part holds the content, clipped to the page box as every paint is, and the rest the backdrop byte b, so v is the content's byte weighted by c and b weighted by 255 - c, and the content's is ⌊(255 v - (255 - c) b + ⌊c / 2⌋) / c⌋, clamped to a byte.
-const onPage = (value: number, coverage: number, backdrop: number): number =>
-  Math.min(255, Math.max(0, Math.floor((255 * value - (255 - coverage) * backdrop + Math.floor(coverage / 2)) / coverage)));
+/**
+ * Reduces a soft mask's group, drawn into `rgba` over a box of `bytes.length` pixels, to one byte a pixel in `bytes` (ISO 32000-1:2008, 11.6.5.2): the alpha for S Alpha, the luminosity for S Luminosity, ⌊(30 R + 59 G + 11 B + 50) / 100⌋ of its sRGB bytes (11.5.3, the weights of its NOTE 3), each then mapped through the transfer table `table`.
+ */
+export const reduceMask = (rgba: Uint8ClampedArray, bytes: Uint8Array, table: Uint8Array, luminosity: boolean): void => {
+  for (let index = 0, at = 0; index < bytes.length; index++, at += 4) {
+    const value = luminosity ? luminosityByte(rgba[at] ?? 0, rgba[at + 1] ?? 0, rgba[at + 2] ?? 0) : (rgba[at + 3] ?? 0);
+    bytes[index] = table[value] ?? 0;
+  }
+};
 
 /**
- * Reduces a soft mask's group, drawn into `raster`, to one byte a pixel of its box in `bytes` (ISO 32000-1:2008, 11.6.5.2): the alpha for S Alpha, the luminosity for S Luminosity, ⌊(30 R + 59 G + 11 B + 50) / 100⌋ of its sRGB bytes (11.5.3, the weights of its NOTE 3), each then mapped through the transfer table `table`.
- * A pixel of the page's last column or row that the page box `page` covers in part, by c of 255, as a fill of the page box covers it, is reduced before `table` to the byte of the content over the part on the page alone, with `backdrop`, the luminosity of the backdrop colour for S Luminosity and 0 for S Alpha, taken out of the part off it, so that the part covers the pixel once, at each paint the mask applies to (11.6.4.3), and not in the mask as well. A pixel the page box covers by 0 is left as it is.
+ * Rescales in place the coverage, one byte a pixel of `band`, of a paint drawn into a soft mask's group, at each pixel of the page's last column or row that the page box `page` covers in part, by c of 255 as a fill of the page box covers it: to the share of that part the paint covers, ⌊(255 × coverage + ⌊c / 2⌋) / c⌋ clamped to 255. Every paint is clipped to the page box, so its coverage there counts the part on the page only, and the mask built from the group holds at that pixel the mask over that part, which each paint the mask applies to then takes at its own coverage of the pixel (ISO 32000-1:2008, 11.6.4.3, 11.6.5.2): the page's partial coverage counts once, at that paint, and two paints of the group overlapping there composite as over a whole pixel. A pixel the page box covers by 0 is left as it is.
+ * Returns the bytes it replaced, as pairs of an index into `coverage` and the byte, for restoreCoverage to put back.
  */
-export const reduceMask = ({ rgba, box }: Raster, bytes: Uint8Array, table: Uint8Array, luminosity: boolean, backdrop: number, page: Bounds): void => {
-  let index = 0;
-  for (let y = box.top; y < box.bottom; y++) {
-    const edgeRow = y + 1 > page.bottom;
-    for (let x = box.left; x < box.right; x++, index++) {
-      const at = 4 * index;
-      const value = luminosity ? luminosityByte(rgba[at] ?? 0, rgba[at + 1] ?? 0, rgba[at + 2] ?? 0) : (rgba[at + 3] ?? 0);
-      const coverage = edgeRow || x + 1 > page.right ? rectangleCoverage(page.right, page.bottom, x, y) : 255;
-      bytes[index] = table[coverage === 255 || coverage === 0 ? value : onPage(value, coverage, backdrop)] ?? 0;
+export const stretchPageEdge = (band: Bounds, coverage: Uint8Array, page: Bounds): Array<number> => {
+  const replaced: Array<number> = [];
+  const stride = band.right - band.left;
+  const stretch = (x: number, y: number): void => {
+    const index = (y - band.top) * stride + x - band.left;
+    const value = coverage[index] ?? 0;
+    const share = rectangleCoverage(page.right, page.bottom, x, y);
+    if (value === 0 || share === 0 || share === 255) {
+      return;
     }
+    replaced.push(index, value);
+    coverage[index] = Math.min(255, Math.floor((255 * value + Math.floor(share / 2)) / share));
+  };
+  const column = Math.floor(page.right);
+  const row = Math.floor(page.bottom);
+  if (column < page.right && column >= band.left && column < band.right) {
+    for (let y = band.top; y < band.bottom; y++) {
+      stretch(column, y);
+    }
+  }
+  if (row < page.bottom && row >= band.top && row < band.bottom) {
+    for (let x = band.left; x < band.right; x++) {
+      if (x !== column) {
+        stretch(x, row);
+      }
+    }
+  }
+  return replaced;
+};
+
+/** Puts back the bytes stretchPageEdge replaced in `coverage`. */
+export const restoreCoverage = (coverage: Uint8Array, replaced: ReadonlyArray<number>): void => {
+  for (let at = 0; at < replaced.length; at += 2) {
+    coverage[replaced[at] ?? 0] = replaced[at + 1] ?? 0;
   }
 };
 

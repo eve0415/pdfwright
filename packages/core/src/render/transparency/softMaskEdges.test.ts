@@ -235,8 +235,15 @@ const MASK_CONTENTS = [
   },
 ] as const;
 
-// Masks that are one value along each row of the page, not 255, with the pages they are drawn on and the values they take: 1 − x of the luminosity of 0.2, 255 − 51, an alpha of 0.6, and an image of two rows, drawn on pages that are not turned so that its rows stay rows.
+// Masks that are one value along each row of the page, not 255, with the pages they are drawn on and the values they take: the luminosity of 0.7 over a backdrop of 0.3, 1 − x of the luminosity of 0.2, 255 − 51, an alpha of 0.6, and an image of two rows, drawn on pages that are not turned so that its rows stay rows.
 const UNIFORM_MASKS = [
+  {
+    name: 'a luminosity mask of grey 0.7 over a backdrop of 0.3',
+    states: '/ExtGState<</Sm<</SMask<</S/Luminosity/G 101 0 R/BC[0.3]>>>>>>',
+    pages: EDGE_PAGES,
+    of: (page: EdgePage): MaskContent => ({ content: `0.7 g ${page.rect} re f` }),
+    inside: [179],
+  },
   {
     name: 'a luminosity mask of grey 0.2 through a transfer function of 1 − x',
     states: '/ExtGState<</Sm<</SMask<</S/Luminosity/G 101 0 R/TR<</FunctionType 2/Domain[0 1]/C0[1]/C1[0]/N 1>>>>>>>>',
@@ -441,28 +448,51 @@ describe('soft masks at the page edge', () => {
     },
   );
 
-  // A luminosity mask's buffer holds the content composited over the backdrop rounded to a byte, so taking the backdrop out of a pixel the page covers in part can leave the mask there a level off the mask inside: grey 0.7, 179, over a backdrop of 0.3, 77, at 204 of 255 composites to 158.6, rounded to 159, and (255 × 159 − 51 × 77 + 102) / 204 gives 180, so the red draws ⌊(204 × 180 + 127) / 255⌋ = 144 there rather than the 143 that 179 gives; at 144 ppi row 11, 194 of 255, takes 137 rather than 136. Every other edge pixel takes the mask inside.
+  // Paints of a mask's group that overlap at a pixel the page covers in part composite there as over a whole pixel, each at the share of the part on the page it covers, so the mask there is the mask inside, m, and the red draws ⌊(c m + 127) / 255⌋ where the page covers c: white then black over the whole page is 0 and masks the red out everywhere, grey 0.6 drawn twice over a backdrop of 0.2 is grey 0.6, and two white fills at alpha 0.5 are 192.
   it.each([
-    { pixelsPerInch: 72, column: [144, 144, 144, 144, 144, 126], row: [157, 157, 157, 157, 157, 157, 157, 157, 157, 157, 126] },
-    { pixelsPerInch: 144, column: [107, 107, 107, 107, 107, 107, 107, 107, 107, 107, 107, 81], row: [...Array.from({ length: 21 }, () => 137), 81] },
-  ] as const)(
-    'draws the page edge under a luminosity mask of grey 0.7 over a backdrop of 0.3 at the mask inside or a level off it, at $pixelsPerInch ppi',
-    ({ pixelsPerInch, column, row }) => {
-      const states = '/ExtGState<</Sm<</SMask<</S/Luminosity/G 101 0 R/BC[0.3]>>>>>>';
-      const masked = renderOf(
-        MEDIA_BOX_PAGE,
-        pixelsPerInch,
-        'transparent',
-        `/Sm gs ${RED_FILL}`,
-        [maskGroup(MEDIA_BOX_PAGE.pageBBox, `0.7 g ${MEDIA_BOX_PAGE.rect} re f`)],
-        states,
-      );
-      expect(pixelAt(masked, 0, 0)).toStrictEqual([255, 0, 0, 179]);
-      expect(Array.from({ length: masked.height }, (_, y) => pixelAt(masked, masked.width - 1, y)[3])).toStrictEqual(column);
-      expect(Array.from({ length: masked.width }, (_, x) => pixelAt(masked, x, masked.height - 1)[3])).toStrictEqual(row);
-      expect(masked.warnings).toStrictEqual([]);
+    { name: 'white then black', subtype: 'Luminosity', bc: '', content: '1 g -100 -100 300 300 re f 0 g -100 -100 300 300 re f', resources: '', inside: 0 },
+    {
+      name: 'grey 0.6 twice over 0.2',
+      subtype: 'Luminosity',
+      bc: '/BC[0.2]',
+      content: '0.6 g -100 -100 300 300 re f 0.6 g -100 -100 300 300 re f',
+      resources: '',
+      inside: 153,
     },
-  );
+    {
+      name: 'two white fills at alpha 0.5',
+      subtype: 'Alpha',
+      bc: '',
+      content: '/A gs 1 g -100 -100 300 300 re f -100 -100 300 300 re f',
+      resources: '/Resources<</ExtGState<</A<</ca 0.5>>>>>>',
+      inside: 192,
+    },
+  ] as const)('composites overlapping paints of a mask group at the page edge as on whole pixels: $name', ({ subtype, bc, content, resources, inside }) => {
+    const states = `/ExtGState<</Sm<</SMask<</S/${subtype}/G 101 0 R${bc}>>>>>>`;
+    const plain = renderOf(MEDIA_BOX_PAGE, 72, 'transparent', RED_FILL, [], states);
+    const masked = renderOf(MEDIA_BOX_PAGE, 72, 'transparent', `/Sm gs ${RED_FILL}`, [maskGroup(FAR, content, resources)], states);
+    expect(pixelAt(masked, 0, 0)[3]).toBe(inside);
+    const expected = Uint8ClampedArray.from(plain.rgba);
+    for (let at = 3; at < expected.length; at += 4) {
+      expected[at] = Math.floor(((expected[at] ?? 0) * inside + 127) / 255);
+      if (expected[at] === 0) {
+        expected.fill(0, at - 3, at);
+      }
+    }
+    expect(Uint8ClampedArray.from(masked.rgba)).toStrictEqual(expected);
+    expect(masked.warnings).toStrictEqual([]);
+  });
+
+  // A page 0.02 points wide at 72 ppi is one pixel the page covers by 5 of 255: a grey 0.7 mask over a backdrop of 0.2 through a transfer function that is 0 below 0.75 is 0 there, as inside a wider page, and masks the red out.
+  it('masks the red out on a page narrower than half a pixel under a mask that is 0 on it', () => {
+    const page = { ...MEDIA_BOX_PAGE, mediaBox: '0 0 0.02 5.88' };
+    const states = '/ExtGState<</Sm<</SMask<</S/Luminosity/G 101 0 R/BC[0.2]/TR 102 0 R>>>>>>';
+    const threshold: TestObject = { number: 102, body: streamBody('/FunctionType 4/Domain[0 1]/Range[0 1]', '{ 0.75 ge { 1 } { 0 } ifelse }') };
+    const masked = renderOf(page, 72, 'transparent', `/Sm gs ${RED_FILL}`, [maskGroup(FAR, '0.7 g -100 -100 300 300 re f'), threshold], states);
+    expect({ width: masked.width, height: masked.height }).toStrictEqual({ width: 1, height: 6 });
+    expect(masked.rgba).toStrictEqual(renderOf(page, 72, 'transparent', '', [], states).rgba);
+    expect(masked.warnings).toStrictEqual([]);
+  });
 
   // A mask whose BBox is the page box and whose content lies only between the page side and the side of its last pixel, or is a clip a ten-millionth of a point wide ending on the page side, holds nothing on the page, and nor does one whose BBox runs to the side of the last pixel with that content, so the red is masked out everywhere. At one pixel a point the page is 10.5 pixels wide, its last column x 10 to 11. The same content 0.4 of a pixel wide and moved onto the page, at x 9.6 or ending at x 10.5, draws 0.4 of a pixel, 102, in column 9 or 10.
   it.each([
