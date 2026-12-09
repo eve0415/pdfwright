@@ -198,6 +198,7 @@ const expectedInputs = {
   keptAfterBuildDropSource: 'd121d9c8f7a170a16105e05dbd13b43244d5dbf59f90ac0fdb1694d25fa19258',
   keptOverDroppedBaseSource: 'c8c83ff8e142155cdcaf49678e97ae984d42034c2bc2fe26828520e6374171c3',
   tintBuildRoutesSource: '6fd70ca1ad965fe7fcd9bd7ff806bd0bea4d1ce2b2adf4a255c8dd84c4e5cb8e',
+  refusedReparsedSource: '887a19ffcb78fa4a0f85973524779a546d668a5a86b8f1e5ab15b27393195dc5',
 };
 
 // A one-page PDF: catalog 1, page tree 2, page 3 with content stream 4, then `objects`.
@@ -983,6 +984,16 @@ const tintBuildRoutesSource = (): Uint8Array<ArrayBuffer> =>
       },
     ],
   );
+
+// Two fills in R, a Separation space over DeviceGray whose tint transform, object 11, is a stitching function of 85 Type 2 functions, whose 86 function objects count more than the 262,144 bytes one space may count at a maxKeptBytes of 524,288, set with cs before each, so that the space is refused at the first and, on a document that keeps no parsed object, found refused by its reference at the second, which parses object 10 again but builds nothing.
+const refusedReparsedSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource('/ColorSpace<</R 10 0 R>>', '/R cs 0.5 scn 2 2 10 10 re f /R cs 0.5 scn 20 2 10 10 re f', [
+    { number: 10, body: '[/Separation/Spot/DeviceGray 11 0 R]' },
+    {
+      number: 11,
+      body: `<</FunctionType 3/Domain[0 1]/Functions[${'<</FunctionType 2/Domain[0 1]/C0[1]/C1[0]/N 1>>'.repeat(85)}]/Bounds[${Array.from({ length: 84 }, (_, bound) => String((bound + 1) / 85)).join(' ')}]/Encode[${'0 1 '.repeat(85)}]>>`,
+    },
+  ]);
 
 // Fills in T, an ICCBased space over the sRGB profile, F and G, a CalRGB and a CalGray space, B, an ICCBased space on the same profile whose array holds 300 zeros, I, an Indexed space over B, Z, a CalRGB space whose array holds 580 zeros, and I again: at a maxKeptBytes of 393,216, where three colour spaces are kept, B finds the profile kept and keeping it drops the kept spaces, I finds B kept and Z is kept beside B and I, so the second I finds I kept unless I counts from B more than B counts alone.
 const keptOverDroppedBaseSource = (): Uint8Array<ArrayBuffer> =>
@@ -2149,6 +2160,7 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     keptAfterBuildDropSource: keptAfterBuildDropSource(),
     keptOverDroppedBaseSource: keptOverDroppedBaseSource(),
     tintBuildRoutesSource: tintBuildRoutesSource(),
+    refusedReparsedSource: refusedReparsedSource(),
     cffTextSource: cffTextSource(cffProgram()),
     providedFontSource: providedFontSource(),
     tintSource: tintSource(),
@@ -2625,6 +2637,15 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     'renderPage.keptAfterBuildDrop': drawn(inputs.keptAfterBuildDropSource, { size: { kind: 'resolution', pixelsPerInch: 1 }, maxKeptBytes: 262_144 }),
     'renderPage.keptOverDroppedBase': drawn(inputs.keptOverDroppedBaseSource, { size: { kind: 'resolution', pixelsPerInch: 1 }, maxKeptBytes: 393_216 }),
     'renderPage.tintBuildRoutes': rendered(inputs.tintBuildRoutesSource),
+    'renderPage.refusedReparsed': chargedOn(() => {
+      const document = loadDocument(inputs.refusedReparsedSource, { parsedObjectCacheBytes: 64 });
+      return {
+        documents: [document],
+        call: () => {
+          expect(renderPage(document, 0, { size: PPI_72, maxKeptBytes: 524_288 }).warnings.map(warning => warning.reason)).toStrictEqual(['color-space-bytes']);
+        },
+      };
+    }),
   };
   charges['placePage.structureBytes'] = placed.structureBytes;
   charges['placePage.partsStructureBytes'] = placed.partsStructureBytes;

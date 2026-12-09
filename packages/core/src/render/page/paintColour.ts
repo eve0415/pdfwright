@@ -307,7 +307,7 @@ export class PaintColours {
 
   /**
    * The space of `use` resolved, its warnings named as `spaceName` names it, those raised since forwarded.
-   * `event` is the paint that names the space, if any, whose content stream names a space, or a Default space replacing it, that is not an indirect object; `colorants` says whether the colorants `omitColorants` names are left out, by default as the resolver's `paintColorants` says for a paint.
+   * `event` is the paint that names the space, if any, whose content stream names a space, or a Default space replacing it, that is not an indirect object; `colorants` says whether the colorants `omitColorants` names are left out, by default as the resolver's `paintColorants` says for a paint. The space is given with the reference it was read from while that reference still resolves to it, at the document's current object revision, so that a space refused for what it counts is found again by it.
    */
   private resolve(
     use: ColorSpaceUse,
@@ -321,6 +321,7 @@ export class PaintColours {
       resources,
       name === undefined ? undefined : { name, stream: event === undefined ? undefined : () => paintStream(this.document, event).description },
       colorants,
+      use.revision === this.document.objects.objectRevision ? use.reference : undefined,
     );
     this.drain();
     return space;
