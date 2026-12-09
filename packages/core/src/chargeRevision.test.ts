@@ -357,14 +357,16 @@ const droppedTextSource = (): Uint8Array<ArrayBuffer> => {
   ]);
 };
 
+// A name of 200 bytes, which the document never shares, distinct for each index.
+const unsharedName = (index: number): string => `${String(index).padStart(4, '0')}${'n'.repeat(196)}`;
+
 // A page that selects font A, whose dictionary holds 1,000 names of 200 bytes and a dictionary of 100 keys of 200 bytes, then three fonts of 90,000 values each, so that the content interpreter's font cache drops A, and then selects A again, which charges the count A had when it was dropped. A name or key longer than 127 bytes has bytes of its own, never the array the document shares for its spelling, and the count takes them in.
 const unsharedNamesSource = (): Uint8Array<ArrayBuffer> => {
   const pads = [21, 22, 23];
   const resources = `/Font<</A 10 0 R${pads.map(number => `/P${String(number)} ${String(number)} 0 R`).join('')}>>`;
   const content = `BT /A 10 Tf ${pads.map(number => `/P${String(number)} 10 Tf`).join(' ')} /A 10 Tf ET`;
-  const long = (index: number): string => `${String(index).padStart(4, '0')}${'n'.repeat(196)}`;
-  const names = Array.from({ length: 1000 }, (_, index) => `/${long(index)}`).join(' ');
-  const keys = Array.from({ length: 100 }, (_, index) => `/${long(index)} 0`).join(' ');
+  const names = Array.from({ length: 1000 }, (_, index) => `/${unsharedName(index)}`).join(' ');
+  const keys = Array.from({ length: 100 }, (_, index) => `/${unsharedName(index)} 0`).join(' ');
   return onePage(resources, content, [
     { number: 10, body: `<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Names[${names}]/Keys<<${keys}>>>>` },
     ...pads.map(number => ({ number, body: `<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Pad[${'0 '.repeat(90_000)}]>>` })),
