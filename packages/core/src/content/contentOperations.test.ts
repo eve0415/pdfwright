@@ -542,30 +542,7 @@ describe('names shared within one stream', () => {
   });
 });
 
-// Each operation as its operator, its stream and the stream its last operand was parsed in, read from the streams given.
-const operandStreams = (streams: ReadonlyArray<string>): Array<[string, number, number | undefined]> =>
-  Array.from(
-    readTransientContent(
-      streams.map(stream => latin1Bytes(stream)),
-      32,
-    ),
-    ({ operator, stream, operandStream }) => [operator, stream, operandStream],
-  );
-
-describe('the stream an operation read for execution takes its last operand from', () => {
-  it("is the operator's stream for operands read there, and the earlier stream that holds the last operand of an operation the streams divide", () => {
-    expect(operandStreams(['/A cs /B', '', 'cs 1 /C', 'cs 0 0 m'])).toStrictEqual([
-      ['cs', 0, 0],
-      ['cs', 2, 0],
-      ['cs', 3, 2],
-      ['m', 3, 3],
-    ]);
-  });
-
-  it('is the stream an array operand that the streams divide is completed in', () => {
-    expect(operandStreams(['[(A)', '20 (B)]', 'TJ'])).toStrictEqual([['TJ', 2, 1]]);
-  });
-
+describe('pending names between streams', () => {
   it('reports a newly carried name only when its stream ends', () => {
     const ended: Array<[number, string | undefined]> = [];
     const reader = readTransientContent(
@@ -576,12 +553,12 @@ describe('the stream an operation read for execution takes its last operand from
         ended.push([stream, name === undefined ? undefined : latin1Text(name)]);
       },
     );
-    expect(reader.next().value).toMatchObject({ operator: 'cs', stream: 2, operandStream: 0 });
+    expect(reader.next().value).toMatchObject({ operator: 'cs', stream: 2 });
     expect(ended).toStrictEqual([
       [0, 'B'],
       [1, undefined],
     ]);
-    expect(reader.next().value).toMatchObject({ operator: 'MP', stream: 3, operandStream: 2 });
+    expect(reader.next().value).toMatchObject({ operator: 'MP', stream: 3 });
     expect(reader.next()).toStrictEqual({ done: true, value: [] });
     expect(ended).toStrictEqual([
       [0, 'B'],

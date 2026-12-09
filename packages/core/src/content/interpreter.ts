@@ -1063,7 +1063,7 @@ interface PaintCount {
 /** The operation being executed in one stream, with its location formatted when needed. */
 class Step {
   readonly scope: Scope;
-  // The number of the read of the stream's first stream; each stream of it is read in turn, numbered from it.
+  // The page's read number for the first stream in this run.
   readonly firstRead: number;
   operation: SpannedContentOperation<StreamBytes> = { operator: '', operands: [], stream: 0, offset: 0, start: 0, endStream: 0, end: 0 };
 
@@ -1072,9 +1072,9 @@ class Step {
     this.firstRead = firstRead;
   }
 
-  /** The number of the read that parsed the current operation's last operand. */
-  get operandRead(): number {
-    return this.firstRead + (this.operation.operandStream ?? this.operation.stream);
+  /** The page's read number for the stream containing the current operator. */
+  get read(): number {
+    return this.firstRead + this.operation.stream;
   }
 
   get where(): string {
@@ -2945,7 +2945,8 @@ class Interpreter {
     }
     const value = this.resource(step, COLOR_SPACE, name);
     const space = value === undefined ? undefined : this.deref(value);
-    this.memo?.noteName(name, step.operandRead);
+    // A name carried from an earlier stream already has a representative from that read.
+    this.memo?.noteName(name, step.read);
     const use: ColorSpaceUse = { space, resourceName: name, components: this.initialComponents(space, previous), pattern: undefined };
     return value?.kind === 'reference' ? { ...use, reference: value, revision: this.document.objects.objectRevision } : use;
   }
