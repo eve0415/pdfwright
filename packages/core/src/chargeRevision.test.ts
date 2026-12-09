@@ -147,6 +147,8 @@ const expectedInputs = {
   reloadedProgramSource: '7d7aa95cf94e555dd7b27606e549272edb65ee459d5af7b3171ac108522733e9',
   droppedTextSource: '975497f84ab950be02acac9aaed965bdf22462e4308d54d773de02db2b34855c',
   editedFontSource: 'a76415e9fcf74ab3b77525b572e4cd693b4e57b61f128be6e769d28ed30b1be1',
+  droppedRecordsSource: '3bc6ead51eed0d8f009c9ed88ac00e5a51690831f6b82a86c7d94624892778c5',
+  forgottenRecordSource: 'f0d31e6d9354e2e3bd4fbc6cbdadb123d6fcf747335129c2e93db12340e2b272',
   keptFontEntriesSource: 'e63f7f225c9ef6ffed6bebec4291d346a337f0c23b94c47adc7f9488f39fcc8d',
   cidWidthsSource: 'f7826f7265678b6b7a469cc3b707e940dd2d2ba5abcee3c7008ec3f554bf743d',
   largeCidWidthsSource: '8b60daca41be0b15c385bec450dee388454954cd679a14734d6fa484593cb746',
@@ -336,6 +338,12 @@ const droppedTextSource = (): Uint8Array<ArrayBuffer> => {
     { number: 11, body: streamBody('', '1 begincodespacerange <00> <FF> endcodespacerange 1 beginbfchar <41> <00660069> endbfchar') },
     ...pads.map(number => ({ number, body: `<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Pad[${'0 '.repeat(90_000)}]>>` })),
   ]);
+};
+
+// A page whose content selects, in turn, `count` distinct direct empty font dictionaries of its Font subdictionary: each counts 4,320 bytes, so the content interpreter's font cache keeps the last 3,883 and records each font it drops, the record counting 288 bytes beside its key, `direct:3.0:` and the resource name in hexadecimal, and 112 for the one object the font's load reads, the page that holds it. The first font's name has 61 bytes and every other font's 4, so the records of 10,010 fonts, those dropped when 13,893 are selected, count 4 MiB, the bound on them, and a font more makes the cache forget the record of the first font and charge its count.
+const droppedRecordsSource = (count: number): Uint8Array<ArrayBuffer> => {
+  const names = Array.from({ length: count }, (_, index) => (index === 0 ? 'A'.repeat(61) : index.toString(36).padStart(4, '0')));
+  return onePage(`/Font<<${names.map(name => `/${name}<<>>`).join('')}>>`, `BT ${names.map(name => `/${name} 1 Tf`).join(' ')} ET`, []);
 };
 
 const textSource = (): Uint8Array<ArrayBuffer> => {
@@ -2084,6 +2092,8 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     reloadedProgramSource: reloadedProgramSource(),
     droppedTextSource: droppedTextSource(),
     editedFontSource: editedFontSource(),
+    droppedRecordsSource: droppedRecordsSource(13_893),
+    forgottenRecordSource: droppedRecordsSource(13_894),
   };
   assert.deepEqual(
     await hashBytes(inputs),
@@ -2219,6 +2229,8 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     'extractText.reloadedFont': charged(inputs.reloadedFontSource, document => extractText(document, 0)),
     'extractText.reloadedProgram': charged(inputs.reloadedProgramSource, document => extractText(document, 0)),
     'extractText.droppedFontText': charged(inputs.droppedTextSource, document => extractText(document, 0)),
+    'extractText.droppedFontRecords': charged(inputs.droppedRecordsSource, document => extractText(document, 0)),
+    'extractText.forgottenFontRecord': charged(inputs.forgottenRecordSource, document => extractText(document, 0)),
     'extractText.cidWidths': charged(inputs.cidWidthsSource, document => extractText(document, 0)),
     'extractText.largeCollectionCid': charged(inputs.largeCollectionCidSource, document => {
       const { glyphs } = extractText(document, 0, { cmapProvider: largeCollectionCidProvider });

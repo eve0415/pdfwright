@@ -142,7 +142,7 @@ export interface FontModel {
   readonly collectionMap: { readonly name: string; readonly available: boolean } | undefined;
   readonly type3: Type3Parts | undefined;
   readonly warnings: ReadonlyArray<FontWarning>;
-  /** An object the models of one key share while no object their loads read has changed, so that a font its cache dropped and read again, with no edit of those objects in between, is known as the same font. */
+  /** An object the models of one key share while no object their loads read has changed and the cache keeps the record of a dropped one, so that a font its cache dropped and read again, with no edit of those objects in between, is known as the same font. */
   readonly identity: object;
   /** 0 for the first identity the font's cache gives the key, raised by one for each later identity it gives the key, so that what a caller keeps by key and generation is never served for another identity of the key. */
   readonly generation: number;
