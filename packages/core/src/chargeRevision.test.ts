@@ -189,6 +189,7 @@ const expectedInputs = {
   parentFieldEditSource: '6a96ea2ebf8e584c562904dec60c32e2fde358156b2da8c2c0b8e2e69d78ad3b',
   defaultSpaceNameFormsSource: 'deb8ab8942c71dd5f627ccb521dbcf19f572f0be032bb650b88b5ae7ec1d8a71',
   cachedSpaceDepthSource: '8295e40288029e973cec2a25d896dc87bf0225abd2948809eaaccecf12fbf3a3',
+  keptProfileIndexedSource: 'bc8feac59ba1cd2eec79ab2d6d2a5b76d3df4ceafccd7c066afe68ed2f31c47e',
 };
 
 // A one-page PDF: catalog 1, page tree 2, page 3 with content stream 4, then `objects`.
@@ -860,6 +861,25 @@ const cachedSpaceDepthSource = (): Uint8Array<ArrayBuffer> =>
       body: streamBody(`/N 3/Alternate${index === 30 ? '/DeviceRGB' : `[/ICCBased ${String(201 + index)} 0 R]`}`, ''),
     })),
   ]);
+
+// A fill in A, an ICCBased space over the Display P3 profile, then one in X, an Indexed space given in the page's resources over an ICCBased base on the same profile whose array also holds a string of 323,613 bytes, then one in S, a space that names DeviceRGB through a reference, and then X again: at a maxKeptBytes of 655,360 the profile and X count just under the bound together, X finds the profile kept and its own check drops the kept colour spaces, and S is then kept, so the second X is built again unless a space kept after the drop counts what it counts alone.
+const keptProfileIndexedSource = (): Uint8Array<ArrayBuffer> =>
+  Uint8Array.from(
+    textPdfBytes({
+      pages: [
+        {
+          content: '/A cs 0.2 0.4 0.6 sc 0 0 1 1 re f /X cs 0 sc 0 0 1 1 re f /S cs 0.2 0.4 0.6 sc 0 0 1 1 re f /X cs 0 sc 0 0 1 1 re f',
+          resources: `/ColorSpace<</A 7 0 R/X[/Indexed[/ICCBased 103 0 R(${'A'.repeat(323_613)})]255 10 0 R]/S 11 0 R>>`,
+        },
+      ],
+      objects: [
+        { number: 7, body: '[/ICCBased 103 0 R]' },
+        { number: 10, body: streamBody('', 'A'.repeat(768)) },
+        { number: 11, body: '/DeviceRGB' },
+        { number: 103, body: streamBody('/N 3/Filter/ASCIIHexDecode', `${Array.from(displayP3Bytes, byte => byte.toString(16).padStart(2, '0')).join('')}>`) },
+      ],
+    }),
+  );
 
 // Two As 30 points apart in render mode 7: the mask over the union of their boxes spans the page between them, its pixels charged as cells, while the glyphs cover little of it; then a fill of a corner within the clip.
 const textClipMaskSource = (program: Uint8Array): Uint8Array<ArrayBuffer> =>
@@ -2003,6 +2023,7 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     parentFieldEditSource: parentFieldEditSource(),
     defaultSpaceNameFormsSource: defaultSpaceNameFormsSource(),
     cachedSpaceDepthSource: cachedSpaceDepthSource(),
+    keptProfileIndexedSource: keptProfileIndexedSource(),
     cffTextSource: cffTextSource(cffProgram()),
     providedFontSource: providedFontSource(),
     tintSource: tintSource(),
@@ -2463,6 +2484,7 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
       };
     }),
     'renderPage.cachedSpaceDepth': renderedUntil(inputs.cachedSpaceDepthSource, 'color-space-depth'),
+    'renderPage.keptProfileIndexed': drawn(inputs.keptProfileIndexedSource, { size: { kind: 'resolution', pixelsPerInch: 1 }, maxKeptBytes: 655_360 }),
   };
   charges['placePage.structureBytes'] = placed.structureBytes;
   charges['placePage.partsStructureBytes'] = placed.partsStructureBytes;
