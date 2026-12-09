@@ -27,6 +27,11 @@ const lookupOf = (mappings: ReadonlyArray<Tagged>): ((code: CMapCode, work?: { s
   };
 };
 
+// Ranges `[low, high]` named by index, in the order given, overlapping so that the lookup searches the tree over blocks of 8.
+const blocked = (bounds: ReadonlyArray<ReadonlyArray<number>>): Array<Tagged> => bounds.map(([low = 0, high = 0], index) => range(String(index), low, high));
+const steps = (from: number, to: number, end: (low: number) => number): Array<readonly [number, number]> =>
+  Array.from({ length: to - from + 1 }, (_, index) => [from + index, end(from + index)] as const);
+
 describe('mapping tables', () => {
   it.each([
     { label: 'a later range ends before the code', ranges: [range('wide', 0, 100), range('inner', 10, 20)], found: 'wide' },
@@ -77,6 +82,45 @@ describe('mapping tables', () => {
         ['top', highest - 3],
       ],
     ]);
+  });
+
+  it.each([
+    { label: 'one byte', below: 0xff, at: 0x1_00 },
+    { label: 'two bytes', below: 0xff_ff, at: 0x1_00_00 },
+    { label: 'four bytes', below: 0xff_ff_ff_ff, at: 0x1_00_00_00_00 },
+  ])('keeps a value one past what $label hold whole, as a single-code mapping and as range bounds', ({ below, at }) => {
+    const singles = lookupOf([range('below', below, below, 2), range('at', at, at, 2)]);
+    const ranges = lookupOf([range('low', 0, 1, 2), range('below', below - 1, below, 2), range('at', at, at + 1, 2)]);
+    expect([0, below, at].flatMap(value => [singles({ value, length: 2 })?.id, ranges({ value, length: 2 })?.id])).toStrictEqual([
+      undefined,
+      'low',
+      'below',
+      'below',
+      'at',
+      'at',
+    ]);
+  });
+
+  it.each([
+    {
+      label: 'the winner shares a block with ranges that end before the code',
+      bounds: [[0, 1], [1, 100], ...steps(2, 7, low => low + 1), [10, 11]],
+      found: '1',
+    },
+    { label: 'the winner opens the second block', bounds: [...steps(0, 7, low => low + 1), [10, 100], ...steps(11, 17, low => low + 1), [20, 21]], found: '8' },
+    {
+      label: 'the winner ends the first block, before the block of the last range starting at or before the code',
+      bounds: [...steps(0, 6, low => low + 1), [7, 100], [10, 11]],
+      found: '7',
+    },
+    { label: 'the winner ends exactly at the code', bounds: [...steps(0, 6, low => low + 1), [7, 50], [10, 11]], found: '7' },
+    {
+      label: 'an earlier block holds a range with a lower low bound that holds the code too',
+      bounds: [[0, 100], ...steps(1, 7, low => low + 1), [10, 100], ...steps(11, 17, low => low + 1), [20, 21]],
+      found: '8',
+    },
+  ])('finds code 50 in overlapping ranges over several blocks when $label', ({ bounds, found }) => {
+    expect(lookupOf(blocked(bounds))({ value: 50, length: 1 })?.id).toBe(found);
   });
 
   it.each([128, 1024, 8192])('bounds each lookup in %i sorted disjoint ranges', count => {

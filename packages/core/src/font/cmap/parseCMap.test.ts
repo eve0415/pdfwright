@@ -9,6 +9,7 @@ import { latin1Bytes } from '../../testing/pdfBuilder.ts';
 
 import { CMap } from './cmap.ts';
 import { utf16Text } from './codeMappings.ts';
+import { identityCMap } from './identityCMap.ts';
 import { parseCMap } from './parseCMap.ts';
 
 const parse = (text: string): ReturnType<typeof parseCMap> => parseCMap(latin1Bytes(text), 32);
@@ -127,6 +128,18 @@ const cidChars = (count: number): string => {
   return blocks.join('\n');
 };
 
+// `count` bfchar entries mapping codes 0000 onwards to B, in blocks of 100 (9.7.5.4).
+const bfchars = (count: number): string =>
+  Array.from({ length: Math.ceil(count / 100) }, (_, block) => {
+    const size = Math.min(100, count - block * 100);
+    const entries = Array.from({ length: size }, (_, index) => `<${(block * 100 + index).toString(16).padStart(4, '0')}> <0042>`).join(' ');
+    return `${String(size)} beginbfchar ${entries} endbfchar`;
+  }).join(' ');
+
+// A bfrange mapping the 8,000 codes from `start` × 8,000 to strings of A, one array string each.
+const arrayRange = (start: number): string =>
+  `<${(start * 8000).toString(16).padStart(4, '0')}> <${(start * 8000 + 7999).toString(16).padStart(4, '0')}> [${'<0041>'.repeat(8000)}]`;
+
 describe('embedded and ToUnicode CMaps', () => {
   it('reads the name, writing mode and character collection of the specification example', () => {
     const parsed = parse(SHIFT_JIS);
@@ -207,6 +220,48 @@ describe('embedded and ToUnicode CMaps', () => {
     };
     expect(chain).toThrow(ResourceLimitError);
     expect(chain).toThrow(expect.objectContaining({ reason: 'cmap-chain-entries' }));
+  });
+
+  // 65,536 entries pass and 65,537 throw, counting the parent's codespace range, each string of its four bfrange arrays and each of the child's bfchar entries.
+  it.each([
+    { child: 33_535, thrown: undefined },
+    { child: 33_536, thrown: 'cmap-chain-entries' },
+  ])('counts each bfrange array string and each bfchar entry of a usecmap chain, with $child entries in the child', ({ child, thrown }) => {
+    const parent = new CMap(
+      parse(`1 begincodespacerange <0000> <ffff> endcodespacerange ${[0, 1, 2, 3].map(start => `1 beginbfrange ${arrayRange(start)} endbfrange`).join(' ')}`),
+    );
+    const read = (): string => {
+      try {
+        new CMap(parse(`/Parent usecmap ${bfchars(child)}`), parent);
+        return 'read';
+      } catch (error) {
+        return error instanceof ResourceLimitError ? error.reason : String(error);
+      }
+    };
+    expect(read()).toBe(thrown ?? 'read');
+  });
+
+  it.each([
+    { child: 65_534, thrown: undefined },
+    { child: 65_535, thrown: 'cmap-chain-entries' },
+  ])('counts the codespace range and the cidrange of Identity-H in a chain over it, with $child entries in the child', ({ child, thrown }) => {
+    const read = (): string => {
+      try {
+        new CMap(parse(`/Identity-H usecmap ${bfchars(child)}`), identityCMap('Identity-H'));
+        return 'read';
+      } catch (error) {
+        return error instanceof ResourceLimitError ? error.reason : String(error);
+      }
+    };
+    expect(read()).toBe(thrown ?? 'read');
+  });
+
+  it('shows the destination of an unpaired surrogate and of a bfrange past byte 255 in their details', () => {
+    const parsed = parse('1 beginbfchar <01> <0041D800> endbfchar 1 beginbfrange <10> <12> <00FE> endbfrange');
+    expect([...parsed.problems]).toStrictEqual([
+      { kind: 'damaged', detail: 'the destination <0041d800> has an unpaired surrogate' },
+      { kind: 'range-overflow', detail: 'the bfrange <00fe> passes byte 255 over 3 codes' },
+    ]);
   });
 
   describe('the codespace check limit of 10,000,000', () => {

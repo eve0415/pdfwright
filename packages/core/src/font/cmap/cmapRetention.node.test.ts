@@ -71,6 +71,10 @@ describe('what a parsed CMap holds', () => {
     { label: 'overlapping cidrange entries', text: blocks(65_000, 'cidrange', index => `<${hex(index, 2)}><${hex(index + 300, 2)}>0`) },
     { label: 'bfchar entries', text: blocks(65_000, 'bfchar', index => `<${hex(index, 2)}><41>`) },
     { label: 'overlapping bfrange entries', text: blocks(65_000, 'bfrange', index => `<${hex(index, 2)}><${hex(index + 300, 2)}><41>`) },
+    {
+      label: 'bfrange arrays whose first item is not a string',
+      text: blocks(13_000, 'bfrange', index => `<${hex(index * 4, 2)}><${hex(index * 4 + 3, 2)}>[/x<42><43><44>]`),
+    },
     { label: 'bfrange array destinations', text: blocks(13_000, 'bfrange', index => `<${hex(index * 4, 2)}><${hex(index * 4 + 3, 2)}>[<41><42><43><44>]`) },
     { label: '3-byte codespace ranges', text: blocks(65_000, 'codespacerange', index => `<${hex(index, 3)}><${hex(index, 3)}>`) },
     { label: 'malformed cidchar entries', text: blocks(65_000, 'cidchar', index => `<${hex(index, 2)}>/a`) },

@@ -130,8 +130,16 @@ describe('resolved CMaps, at their limits', () => {
     expect([
       cmap.cid({ value: 0x41, length: 2 }),
       cmap.cid({ value: 0x44, length: 2 }),
-      result.kind === 'cmap' ? [...result.problems].map(problem => problem.kind) : [],
-    ]).toStrictEqual([7, 168, ['damaged', 'damaged']]);
+      result.kind === 'cmap' ? [...result.problems].map(problem => problem.detail) : [],
+    ]).toStrictEqual([7, 168, ['a CID mapping is incomplete', 'a CID mapping at <0042> is malformed']]);
+  });
+
+  it('keeps the problems of the CMap a usecmap names when the CMap that names it has none', () => {
+    const internals = fontDocument([{ number: 4, body: streamBody('/Type/CMap', '/Parent usecmap 1 begincidchar <0041> 7 endcidchar') }]);
+    const result = inOperation(() =>
+      new CMapResolver(internals, provider({ Parent: `${PARENT} 1 begincidchar <0042> -1 endcidchar` })).encoding(pdfReference(4, 0)),
+    );
+    expect(result.kind === 'cmap' ? [...result.problems].map(problem => problem.detail) : result.kind).toStrictEqual(['a CID mapping at <0042> is malformed']);
   });
 
   it('reads an embedded CMap stream whose UseCMap entry cannot be read as unreadable', () => {

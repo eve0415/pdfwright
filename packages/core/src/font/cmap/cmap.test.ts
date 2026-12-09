@@ -72,6 +72,35 @@ describe('CMaps', () => {
     expect([read, budget.checks]).toStrictEqual([{ code: { value: 0xa0, length: 1 }, valid: false }, 1 + 2 + 3]);
   });
 
+  it.each([0xff_ff, 0x1_00_00, 0xff_ff_ff_ff, 0x1_00_00_00_00])('maps a code to CID %i and the codes of a range from it upward', cid => {
+    const cmap = cmapOf(`1 begincidchar <01> ${String(cid)} endcidchar 1 begincidrange <10> <12> ${String(cid)} endcidrange`);
+    expect([1, 0x10, 0x12].map(value => cmap.cid({ value, length: 1 }))).toStrictEqual([cid, cid, cid + 2]);
+  });
+
+  it('keeps the text of each destination it cut apart from the others', () => {
+    const cmap = cmapOf(`1 begincodespacerange <00> <FF> endcodespacerange 2 beginbfchar <00> <${'0041'.repeat(600)}> <01> <${'0042'.repeat(600)}> endbfchar`);
+    expect([cmap.unicode({ value: 1, length: 1 }), cmap.unicode({ value: 0, length: 1 })]).toStrictEqual(['B'.repeat(512), 'A'.repeat(512)]);
+  });
+
+  it('gives no text for a code whose bfrange array has no string for it, rather than the text of the CMap its usecmap names', () => {
+    const parent = cmapOf('1 begincodespacerange <00> <FF> endcodespacerange 1 beginbfchar <01> <0062> endbfchar');
+    const child = cmapOf('/Parent usecmap 1 beginbfrange <00> <01> [<0041> /x] endbfrange', parent);
+    expect([0, 1, 2].map(value => child.unicode({ value, length: 1 }))).toStrictEqual(['A', undefined, undefined]);
+  });
+
+  it('keeps codespace ranges that share a lower bound and differ in their upper bound', () => {
+    const cmap = cmapOf('2 begincodespacerange <00> <7F> <00> <FF> endcodespacerange');
+    expect(cmap.read(Uint8Array.of(0x90), 0, { checks: 0 })).toStrictEqual({ code: { value: 0x90, length: 1 }, valid: true });
+  });
+
+  it('compares a code with the ranges a usecmap chain defines once each, whatever their length', () => {
+    const parent = cmapOf('2 begincodespacerange <0000> <1010> <2020> <3030> endcodespacerange');
+    const child = cmapOf('/Parent usecmap 1 begincodespacerange <1010> <2020> endcodespacerange', parent);
+    const budget = { checks: 0 };
+    // The child's own range is compared first and holds the code.
+    expect([child.read(Uint8Array.of(0x15, 0x15), 0, budget), budget.checks]).toStrictEqual([{ code: { value: 0x15_15, length: 2 }, valid: true }, 1]);
+  });
+
   it('gives U+FFFD where incrementing a bfrange destination passes U+FFFF', () => {
     // ISO 32000-1:2008, 9.10.3: a destination whose last byte passes 255 over the range gives a result that "is undefined"; a code unit past 0xFFFF is no UTF-16.
     const cmap = cmapOf('1 begincodespacerange <00> <FF> endcodespacerange 1 beginbfrange <00> <02> <FFFF> endbfrange');

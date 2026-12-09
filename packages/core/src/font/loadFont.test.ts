@@ -602,12 +602,31 @@ describe('simple font encodings and widths', () => {
   it('reports the damage a ToUnicode stream holds and keeps the stream', () => {
     const overflow = streamBody('', '1 begincodespacerange <00> <FF> endcodespacerange 1 beginbfrange <01> <04> <00FD> endbfrange');
     const damaged = streamBody('', '1 begincodespacerange <00> <FF> endcodespacerange 1 beginbfchar <41> 5 endbfchar');
-    const fonts = [overflow, damaged].map(stream =>
+    const cut = streamBody('', '1 begincodespacerange <00> <FF> endcodespacerange 1 beginbfchar <41> <0042> endbfchar <zz');
+    const fonts = [overflow, damaged, cut].map(stream =>
       fontOf(`<</Type/Font/Subtype/Type1/BaseFont/Test/ToUnicode 12 0 R${SIMPLE_WIDTHS}>>`, [descriptorObject(32), { number: 12, body: stream }]),
     );
     expect(fonts.map(font => [font.toUnicode, warningCodes(font)])).toStrictEqual([
       ['present', ['to-unicode-range-overflow']],
       ['present', ['to-unicode-unreadable']],
+      ['present', ['to-unicode-unreadable']],
+    ]);
+  });
+
+  it('gives the same warnings at each read, and the one list for a font whose CMaps report nothing', () => {
+    const clean = streamBody('', '1 begincodespacerange <00> <FF> endcodespacerange 1 beginbfchar <41> <0042> endbfchar');
+    const damaged = streamBody('', '1 begincodespacerange <00> <FF> endcodespacerange 1 beginbfchar <41> 5 endbfchar');
+    const [simple, broken] = [clean, damaged].map(stream =>
+      fontOf(`<</Type/Font/Subtype/Type1/BaseFont/Test/ToUnicode 12 0 R${SIMPLE_WIDTHS}>>`, [descriptorObject(32), { number: 12, body: stream }]),
+    );
+    const composite = fontOf(identityType0('/Encoding/Identity-H'), []);
+    const reads = [simple?.warnings, simple?.warnings, composite.warnings, composite.warnings];
+    expect([reads[0] === reads[1], reads[2] === reads[3], composite.warnings, broken?.warnings, broken?.warnings]).toStrictEqual([
+      true,
+      true,
+      [],
+      [{ code: 'to-unicode-unreadable', detail: 'a bfchar entry is not a code and a string' }],
+      [{ code: 'to-unicode-unreadable', detail: 'a bfchar entry is not a code and a string' }],
     ]);
   });
 
