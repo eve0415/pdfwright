@@ -2199,6 +2199,22 @@ describe('forms walked once for each state', () => {
     expect([streams, runs].map(bytes => walkPaints(loadDocument(bytes), 0, none, { forms: 'once-per-state' }).paints)).toStrictEqual([walks, walks]);
   });
 
+  it('keeps a form run’s long ColorSpace name distinct from the same name in the page read', () => {
+    const name = `C${'q'.repeat(64)}`;
+    const resources = `/ColorSpace<</${name} ${SPOT('Spot')}>>/XObject<</F 120 0 R/G 121 0 R>>`;
+    const content = `${spotDraw(name)} 0.1 g /G Do 0.2 g /G Do`;
+    const bytes = onceBytes({ content, resources }, [form(120, FILL), formWith(121, resources, spotDraw(name))]);
+    expect(walkPaints(loadDocument(bytes), 0, none, { forms: 'once-per-state' })).toStrictEqual({
+      page: 0,
+      complete: true,
+      stopped: false,
+      operations: 19,
+      paints: 3,
+      warnings: [],
+      formReuse: { skipped: 0, pastBounds: 0 },
+    });
+  });
+
   it('numbers a long name that ends one stream of the page with that stream, for the cs that begins the next', () => {
     const name = `C${'q'.repeat(64)}`;
     const names = Array.from({ length: 130 }, (_, index) => `/P${String(index)} MP`).join(' ');
