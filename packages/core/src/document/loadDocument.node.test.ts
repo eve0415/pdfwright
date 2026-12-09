@@ -1,4 +1,5 @@
 import type { TestObject } from '../testing/pdfBuilder.ts';
+import type { LoadedDocument } from './loadDocument.ts';
 
 import { expect, it } from 'vitest';
 
@@ -6,8 +7,6 @@ import charges from '../chargeRevisionCharges.json';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { pdfReference } from '../object/pdfObject.ts';
 import { buildPdf, latin1Bytes } from '../testing/pdfBuilder.ts';
-
-import type { LoadedDocument } from './loadDocument.ts';
 
 import { createBudget } from './budget.ts';
 import { loadDocument } from './loadDocument.ts';
