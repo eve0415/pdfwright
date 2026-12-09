@@ -1,5 +1,5 @@
 {
-  "revision": 12,
+  "revision": 13,
   "nodeCharges": {
     "searchEndstream.unkeptBlock": 1024,
     "decodeStream.unkeptEndstream": 1455,
@@ -41,6 +41,7 @@
     "walkPaints.wrongLength": 8880,
     "walkPaints.inlineFilter": 683,
     "walkPaints.glyphsRefused": 8189,
+    "walkPaints.stateOperandsRefused": 133607,
     "extractText.clips": 102398,
     "extractText.reloadedFont": 70220633,
     "extractText.reloadedProgram": 70239360,

@@ -128,8 +128,13 @@ const nested = (depth: number): Array<TestObject> =>
 const nestedSpace = (depth: number): RenderSpace | undefined =>
   paintsOf({ pages: [{ content: '/P cs 0 0 1 1 re f', resources: '/ColorSpace<</P 100 0 R>>' }], objects: nested(depth) }).paints[0]?.space;
 
-const converter = (content: string, resources = '', objects: ReadonlyArray<TestObject> = []): Extract<RenderSpace, { kind: 'colour' }> => {
-  const space = paintsOf({ pages: [{ content, resources }], objects }).paints[0]?.space;
+const converter = (
+  content: string,
+  resources = '',
+  objects: ReadonlyArray<TestObject> = [],
+  options?: RenderColoursOptions,
+): Extract<RenderSpace, { kind: 'colour' }> => {
+  const space = paintsOf({ pages: [{ content, resources }], objects }, options).paints[0]?.space;
   if (space?.kind !== 'colour') {
     throw new Error('the space converts no colours');
   }
@@ -175,7 +180,7 @@ const chargesOf = (space: Extract<RenderSpace, { kind: 'colour' }>, colours: Rea
     }),
   );
 // A DeviceN space of `count` colorants over DeviceGray, painted once, whose tint transform keeps the first tint, or for more colorants than a calculator's stack holds, is an exponential function of one input that fails for more.
-const deviceN = (count: number): Extract<RenderSpace, { kind: 'colour' }> =>
+const deviceN = (count: number, options?: RenderColoursOptions): Extract<RenderSpace, { kind: 'colour' }> =>
   converter(
     '/D cs 0 0 1 1 re f',
     `/ColorSpace<</D[/DeviceN[${Array.from({ length: count }, (_, index) => `/C${String(index)}`).join('')}]/DeviceGray 100 0 R]>>`,
@@ -188,21 +193,25 @@ const deviceN = (count: number): Extract<RenderSpace, { kind: 'colour' }> =>
             : '<</FunctionType 2/Domain[0 1]/C0[0]/C1[1]/N 1>>',
       },
     ],
+    options,
   );
 
 // A Separation space over DeviceGray whose type 2 tint transform gives the tint itself.
 const MAGENTA = '[/Separation/Magenta/DeviceGray<</FunctionType 2/Domain[0 1]/C0[0]/C1[1]/N 1>>]';
 
-// What converting A's first colour again charges, after 512 colours in A and `inB` in B, two spaces of one resolver painting MAGENTA.
-const firstColourCharge = (inB: number): number => {
-  const { paints } = paintsOf({
-    pages: [{ content: '/A cs 0 sc 0 0 1 1 re f /B cs 0 sc 0 0 1 1 re f', resources: `/ColorSpace<</A${MAGENTA}/B${MAGENTA}>>` }],
-  });
+// What converting A's first colour again charges, after `inA` colours in A, 512 by default, and `inB` in B, two spaces of one resolver painting MAGENTA.
+const firstColourCharge = (inB: number, inA = 512, options?: RenderColoursOptions): number => {
+  const { paints } = paintsOf(
+    {
+      pages: [{ content: '/A cs 0 sc 0 0 1 1 re f /B cs 0 sc 0 0 1 1 re f', resources: `/ColorSpace<</A${MAGENTA}/B${MAGENTA}>>` }],
+    },
+    options,
+  );
   const [a, b] = paints.map(paint => paint.space);
   if (a?.kind !== 'colour' || b?.kind !== 'colour') {
     throw new Error('the spaces convert no colours');
   }
-  for (let index = 0; index < 512; index++) {
+  for (let index = 0; index < inA; index++) {
     chargesOf(a, [[index / 10_000]]);
   }
   for (let index = 0; index < inB; index++) {
@@ -215,6 +224,8 @@ const firstColourCharge = (inB: number): number => {
 const spelledTints = (index: number): Array<number> => [10_000_000 + index, ...Array.from({ length: 7 }, () => 1_000_000)];
 // `count` tints, 10,000,000 and then 1,000,000s, whose key is 8 + 8 × (`count` − 1) characters.
 const longTints = (count: number): Array<number> => [10_000_000, ...Array.from({ length: count - 1 }, () => 1_000_000)];
+// The first seven of spelledTints(7) and `last`.
+const eighth = (last: number): Array<number> => [...spelledTints(7).slice(0, 7), last];
 
 describe('colour spaces', () => {
   it('converts device colours with no characterisation as sRGB, its grey axis and the built-in CMYK profile', () => {
@@ -539,16 +550,19 @@ const zeroStream = (number: number, dictionary: string, length: number): TestObj
 });
 
 // The space of each fill of a page painting `count` Lab spaces in turn and then the first again.
-const labTurns = (count: number): Array<RenderSpace> => {
+const labTurns = (count: number, options?: RenderColoursOptions): Array<RenderSpace> => {
   const names = Array.from({ length: count }, (_, index) => `L${String(index)}`);
-  return paintsOf({
-    pages: [
-      {
-        content: [...names, 'L0'].map(name => `/${name} cs 50 0 0 sc 0 0 1 1 re f`).join(' '),
-        resources: `/ColorSpace<<${names.map(name => `/${name}[/Lab<</WhitePoint[0.9642 1 0.8249]>>]`).join('')}>>`,
-      },
-    ],
-  }).paints.map(paint => paint.space);
+  return paintsOf(
+    {
+      pages: [
+        {
+          content: [...names, 'L0'].map(name => `/${name} cs 50 0 0 sc 0 0 1 1 re f`).join(' '),
+          resources: `/ColorSpace<<${names.map(name => `/${name}[/Lab<</WhitePoint[0.9642 1 0.8249]>>]`).join('')}>>`,
+        },
+      ],
+    },
+    options,
+  ).paints.map(paint => paint.space);
 };
 
 // What the resolver keeps counted after a P3 ICCBased space and then 256 unknown families, each a name of `length` bytes.
@@ -679,22 +693,26 @@ describe('edges of the rules', () => {
   });
 });
 
-// What the resolver keeps counted, resolving with no resources `count` CalGray spaces, then a space refused for what it counts, then one CalGray space more: after the spaces, after the refused one and after the last; and what one CalGray space alone counts.
-const keptAroundRefused = (count: number): { readonly kept: ReadonlyArray<number>; readonly one: number } =>
+// What the resolver keeps counted, resolving with no resources `count` CalGray spaces, then a space refused for what it counts, `blackSeparation(refusedLength)`, then one CalGray space more: after the spaces, after the refused one and after the last; and what one CalGray space alone counts.
+const keptAroundRefused = (
+  count: number,
+  refusedLength = 16 * 1024 * 1024,
+  options?: RenderColoursOptions,
+): { readonly kept: ReadonlyArray<number>; readonly one: number } =>
   inOperation(() => {
     const objects: Array<TestObject> = Array.from({ length: count + 1 }, (_, index) => ({
       number: 100 + index,
       body: `[/CalGray<</WhitePoint[0.9505 1 1.089]/Gamma ${(1 + index / 1000).toFixed(3)}>>]`,
     }));
-    objects.push({ number: 9000, body: blackSeparation(16 * 1024 * 1024) });
+    objects.push({ number: 9000, body: blackSeparation(refusedLength) });
     const internals = internalsOf(loadDocument(textPdfBytes({ pages: [{ content: '' }], objects })));
     if (internals === undefined) {
       throw new Error('the document has no internals');
     }
     const space = (number: number): PdfObject | undefined => internals.objects.deref(pdfReference(number, 0));
-    const alone = new RenderColours(internals);
+    const alone = new RenderColours(internals, options);
     alone.resolve(space(100), undefined);
-    const colours = new RenderColours(internals);
+    const colours = new RenderColours(internals, options);
     for (let index = 0; index < count; index++) {
       colours.resolve(space(100 + index), undefined);
     }
@@ -715,6 +733,23 @@ const labKept = (whitePoint: string): number =>
       { number: 22, body: '0.95' },
     ],
   }).colours.keptBytes;
+
+// The spaces of the fills of a page painting Separation spaces A, B and A again over DeviceGray, whose sampled tint transforms hold `first` and `second` samples, and what the resolver keeps counted.
+const separationTurns = (first: number, second: number, options?: RenderColoursOptions) => {
+  const { paints, colours } = paintsOf(
+    {
+      pages: [
+        {
+          content: '/A cs 0 sc 0 0 1 1 re f /B cs 0 sc 0 0 1 1 re f /A cs 0 sc 0 0 1 1 re f',
+          resources: '/ColorSpace<</A[/Separation/A/DeviceGray 100 0 R]/B[/Separation/B/DeviceGray 101 0 R]>>',
+        },
+      ],
+      objects: [sampled(100, first), sampled(101, second)],
+    },
+    options,
+  );
+  return { spaces: paints.map(paint => paint.space), bytes: colours.keptBytes };
+};
 
 describe('kept spaces', () => {
   it('counts an object a space reads twice once, and two objects it reads once each', () => {
@@ -1048,18 +1083,7 @@ describe('kept spaces', () => {
     // Separation spaces A and B over DeviceGray, which is kept by name and holds nothing, painted A, B, A; each sampled tint transform holds its function object, counted as 3,072 bytes, its dictionary, FUNCTION_DICTIONARY and 241 bytes for its Filter, and its decoded samples, so that A holds 8 MiB and B 8 MiB, or 8 MiB and one byte.
     const half = 8 * 1024 * 1024;
     const samples = half - 3072 - FUNCTION_DICTIONARY - 241;
-    const turns = (second: number) => {
-      const { paints, colours } = paintsOf({
-        pages: [
-          {
-            content: '/A cs 0 sc 0 0 1 1 re f /B cs 0 sc 0 0 1 1 re f /A cs 0 sc 0 0 1 1 re f',
-            resources: '/ColorSpace<</A[/Separation/A/DeviceGray 100 0 R]/B[/Separation/B/DeviceGray 101 0 R]>>',
-          },
-        ],
-        objects: [sampled(100, samples), sampled(101, second)],
-      });
-      return { spaces: paints.map(paint => paint.space), bytes: colours.keptBytes };
-    };
+    const turns = (second: number) => separationTurns(samples, second);
     const kept = turns(samples);
     expect(kept.spaces[2]).toBe(kept.spaces[0]);
     expect(kept.bytes).toBe(2 * half);
@@ -1102,11 +1126,14 @@ const sharedSampled = (number: number, size: number): TestObject => ({
   body: streamBody(`/FunctionType 0/Domain[0 1]/Range[0 1]/Size[${String(size)}]/BitsPerSample 8/Filter/FlateDecode`, zeros(size)),
 });
 // The colours of two fills in a Separation space over DeviceGray whose sampled tint transform holds `samples` zeros, the warnings and what the resolver keeps counted.
-const separationOf = (samples: number) => {
-  const { paints, warnings, colours } = paintsOf({
-    pages: [{ content: '/S cs 0 sc 0 0 1 1 re f /S cs 0 sc 0 0 1 1 re f', resources: '/ColorSpace<</S[/Separation/S/DeviceGray 100 0 R]>>' }],
-    objects: [sharedSampled(100, samples)],
-  });
+const separationOf = (samples: number, options?: RenderColoursOptions) => {
+  const { paints, warnings, colours } = paintsOf(
+    {
+      pages: [{ content: '/S cs 0 sc 0 0 1 1 re f /S cs 0 sc 0 0 1 1 re f', resources: '/ColorSpace<</S[/Separation/S/DeviceGray 100 0 R]>>' }],
+      objects: [sharedSampled(100, samples)],
+    },
+    options,
+  );
   return { shown: paints.map(shown), warnings, bytes: colours.keptBytes };
 };
 // The colour 0.5 g paints, and the kind and reason of each warning, when DefaultGray is a Separation space whose sampled tint transform holds `samples` zeros.
@@ -2004,7 +2031,7 @@ describe('chargedFunction', () => {
       internals.objects.deref(pdfReference(100, 0));
       internals.objects.deref(pdfReference(101, 0));
       const before = currentMeter().used;
-      const { fn, cost } = chargedFunction(internals, object);
+      const { fn, cost } = chargedFunction(internals, object, 4_194_304);
       return { charged: currentMeter().used - before, cost, outputs: [fn([0.2]), fn([0.6])] };
     });
 
@@ -2039,7 +2066,7 @@ describe('chargedFunction', () => {
         internals.objects.deref(pdfReference(number, 0));
       }
       const before = currentMeter().used;
-      const { fn } = chargedFunction(internals, pdfReference(100, 0));
+      const { fn } = chargedFunction(internals, pdfReference(100, 0), 4_194_304);
       return { charged: currentMeter().used - before, outputs: [fn([0.25]), fn([0.75])] };
     });
     // 100 counts 2,951; 101 and 102 1,975 each, 2,135 less the 160 of the array C1 names; and 103, an array and its number, 320 each of the 2 times it is read; and 5 for the walk of the evaluation cost, for 100, its 2 subfunctions, 101 and 102.
@@ -2510,5 +2537,176 @@ describe('luminosity groups in another mode', () => {
       ['default-space-unusable'],
       { group: { mode: 'page', colourSpace: 'usable', backdrop: [95, 154, 13], backdropReading: 'read' }, warnings: ['icc-profile-unusable'] },
     ]);
+  });
+});
+
+describe('bounds scaled by keptBytes', () => {
+  // At keptBytes 524,288, 2^25 / 64, the resolver keeps 262,144 bytes (16 MiB / 64) in at most 4 spaces (256 / 64), and 16 converted colours (1,024 / 64) whose keys hold at most 512 characters (32,768 / 64).
+  const small = { keptBytes: 524_288 } as const;
+  const cap = 262_144;
+  // A sampled tint transform counted as its function object, 3,072 bytes, its dictionary with a Filter, FUNCTION_DICTIONARY + 241 bytes, and its samples.
+  const tint = 3072 + FUNCTION_DICTIONARY + 241;
+
+  it('keeps a space that counts the scaled bound and refuses one that counts a byte more, naming the scaled bound', () => {
+    expect([separationOf(cap - tint, small), separationOf(cap - tint + 1, small)]).toStrictEqual([
+      {
+        shown: [
+          [0, 0, 0],
+          [0, 0, 0],
+        ],
+        warnings: [],
+        bytes: 262_144,
+      },
+      {
+        shown: ['unreadable', 'unreadable'],
+        warnings: [{ kind: 'colour-space-unreadable', detail: 'the colour space counts more than 262144 bytes', reason: 'color-space-bytes' }],
+        bytes: 0,
+      },
+    ]);
+  });
+
+  it('keeps spaces that hold the scaled bound in all and drops them all for one byte more', () => {
+    // A and B each hold half the bound, 131,072 bytes, or B one byte more, so that A, painted again, is still kept, or B's extra byte drops A and A, kept again, drops B.
+    const half = 131_072;
+    const outcome = (second: number) => {
+      const { spaces, bytes } = separationTurns(half - tint, second, small);
+      return [spaces[2] === spaces[0], bytes];
+    };
+    expect([outcome(half - tint), outcome(half - tint + 1)]).toStrictEqual([
+      [true, 262_144],
+      [false, 131_072],
+    ]);
+  });
+
+  it('drops the kept spaces as soon as they and the space being built count more than the scaled bound, though that space is then refused', () => {
+    // A counts half the bound and is kept; B, which counts a byte more than the bound, drops A while it is built, so that nothing is kept once B is refused, where B counting 4,096 bytes less than half keeps A beside it.
+    const keptAfter = (second: number): number =>
+      paintsOf(
+        {
+          pages: [
+            {
+              content: '/A cs 0 sc 0 0 1 1 re f /B cs 0 sc 0 0 1 1 re f',
+              resources: '/ColorSpace<</A[/Separation/A/DeviceGray 100 0 R]/B[/Separation/B/DeviceGray 101 0 R]>>',
+            },
+          ],
+          objects: [sharedSampled(100, 131_072 - tint), sharedSampled(101, second)],
+        },
+        small,
+      ).colours.keptBytes;
+    expect([keptAfter(cap - tint + 1), keptAfter(131_072 - tint - 4096)]).toStrictEqual([0, 131_072 + 131_072 - 4096]);
+  });
+
+  it('counts the profiles a space would keep when it compares the kept bytes with the scaled bound', () => {
+    // A holds half the bound and B the rest but for 2,018 or 2,019 bytes; P, an ICCBased space, counts 2,019 bytes with the profile it would keep, which passes the bound by one byte, dropping A and B, or meets it.
+    const half = 131_072;
+    const kept = (missing: number): number =>
+      paintsOf(
+        {
+          pages: [
+            {
+              content: '/A cs 0 sc 0 0 1 1 re f /B cs 0 sc 0 0 1 1 re f /P cs 0.3 0.6 0.1 sc 0 0 1 1 re f',
+              resources: '/ColorSpace<</A[/Separation/A/DeviceGray 100 0 R]/B[/Separation/B/DeviceGray 101 0 R]/P[/ICCBased 102 0 R]>>',
+            },
+          ],
+          objects: [sampled(100, half - tint), sampled(101, half - missing - tint), iccStream(102, 3, displayP3Bytes)],
+        },
+        small,
+      ).colours.keptBytes;
+    expect([kept(2019), kept(2018)]).toStrictEqual([262_144, 2019]);
+  });
+
+  it('keeps the scaled count of spaces and drops them all for one more', () => {
+    const kept = labTurns(4, small);
+    const dropped = labTurns(5, small);
+    expect([kept[4] === kept[0], dropped[5] === dropped[0]]).toStrictEqual([true, false]);
+  });
+
+  it('counts a refused space among the scaled count of spaces kept, dropping them all first when they are full', () => {
+    // A space of 3,052 + 262,144 bytes is refused; after 3 spaces it takes the 4th place, so the next space drops all of them, and after 4 it drops them all first.
+    const [under, full] = [keptAroundRefused(3, cap, small), keptAroundRefused(4, cap, small)];
+    expect([under.kept, full.kept]).toStrictEqual([
+      [3 * under.one, 3 * under.one, under.one],
+      [4 * full.one, 0, full.one],
+    ]);
+  });
+
+  it('keeps the scaled count of converted colours for all its spaces together and drops them all for one more', () => {
+    // 8 colours in A and 8 in B fill the 16, so A's first is still kept; a 9th in B drops every colour, and A's first is converted again for the 288 bytes its tint transform charges.
+    expect([firstColourCharge(8, 8, small), firstColourCharge(9, 8, small)]).toStrictEqual([0, 288]);
+  });
+
+  it('keeps colours whose keys hold the scaled count of characters in all and drops them all for one more', () => {
+    // 7 colours whose keys are 64 characters each and an 8th of 64 fill the 512, so the first is still kept; an 8th of 65, its last tint spelled in 8 digits, makes 513 and drops them all, so the first is converted again. Each conversion charges 426 bytes, recorded from the implementation.
+    expect([eighth(1_000_000), eighth(10_000_000)].map(key => key.join(' ').length)).toStrictEqual([64, 65]);
+    const after = (last: number): Array<number> =>
+      chargesOf(deviceN(8, small), [...Array.from({ length: 7 }, (_, index) => spelledTints(index)), eighth(last), spelledTints(0), eighth(last)]);
+    expect([after(1_000_000), after(10_000_000)]).toStrictEqual([
+      [...Array.from({ length: 8 }, () => 426), 0, 0],
+      [...Array.from({ length: 8 }, () => 426), 426, 0],
+    ]);
+  });
+
+  it('keeps a colour whose key holds the scaled count of characters and converts one whose key holds one more each time', () => {
+    // 64 tints, one spelled in 8 digits and 63 in 7, with 63 spaces, are 512 characters; with the first spelled in 9 digits they are 513. Each conversion charges 1,994 bytes, recorded from the implementation.
+    const longer = [100_000_000, ...longTints(64).slice(1)];
+    expect([longTints(64).join(' '), longer.join(' ')].map(key => key.length)).toStrictEqual([512, 513]);
+    const space = deviceN(64, small);
+    expect([chargesOf(space, [longTints(64), longTints(64)]), chargesOf(space, [longer, longer])]).toStrictEqual([
+      [1994, 0],
+      [1994, 1994],
+    ]);
+  });
+
+  // The colours of two fills in a Separation space whose alternate is a Display P3 ICCBased space, object 102, and whose tint transform, object 101, is a sampled function of 84,436 samples of three outputs, all zeros, with `entry` in its dictionary; the warnings; and what the resolver keeps counted.
+  const iccSeparationOf = (entry: string) => {
+    const { paints, warnings, colours } = paintsOf(
+      {
+        pages: [
+          {
+            content: '/S cs 0 sc 0 0 1 1 re f /S cs 0 sc 0 0 1 1 re f',
+            resources: '/ColorSpace<</S[/Separation/S[/ICCBased 102 0 R]101 0 R]>>',
+          },
+        ],
+        objects: [
+          zeroStream(101, `/FunctionType 0/Domain[0 1]/Range[0 1 0 1 0 1]/Size[84436]/BitsPerSample 8${entry}`, 3 * 84_436),
+          iccStream(102, 3, displayP3Bytes),
+        ],
+      },
+      small,
+    );
+    return { shown: paints.map(shown), warnings, bytes: colours.keptBytes };
+  };
+
+  it('counts the profile a space names when it compares the space alone with the scaled bound', () => {
+    // A string of one byte in the tint transform's dictionary makes the space and its profile count 262,144 bytes, the bound, and one of two bytes a byte more, which refuses it, though the space without its profile counts less than the bound.
+    expect([iccSeparationOf('/X(a)'), iccSeparationOf('/X(ab)')]).toStrictEqual([
+      {
+        shown: [
+          [0, 0, 0],
+          [0, 0, 0],
+        ],
+        warnings: [],
+        bytes: 262_144,
+      },
+      {
+        shown: ['unreadable', 'unreadable'],
+        warnings: [{ kind: 'colour-space-unreadable', detail: 'the colour space counts more than 262144 bytes', reason: 'color-space-bytes' }],
+        bytes: 0,
+      },
+    ]);
+  });
+});
+
+describe('counts of entries the resolver keeps that scale to 0, kept at 1', () => {
+  it('keeps one space at keptBytes 131,071, where 256 spaces scale to 0, and resolves it again once another is resolved after it', () => {
+    // 256 × 131,071 / 2^25 = 0.99, kept at 1; the kept bytes there, 65,535, hold a Lab space.
+    const once = labTurns(1, { keptBytes: 131_071 });
+    const twice = labTurns(2, { keptBytes: 131_071 });
+    expect([once.length, once[1] === once[0], twice.length, twice[2] === twice[0]]).toStrictEqual([2, true, 3, false]);
+  });
+
+  it('keeps one converted colour at keptBytes 32,767, where 1,024 colours scale to 0, and converts it again once another is converted after it', () => {
+    // 1,024 × 32,767 / 2^25 = 0.99, kept at 1. A's first colour converted again charges nothing while it is the one kept, and the 288 bytes its tint transform charges once B's colour has dropped it.
+    expect([firstColourCharge(0, 1, { keptBytes: 32_767 }), firstColourCharge(1, 1, { keptBytes: 32_767 })]).toStrictEqual([0, 288]);
   });
 });

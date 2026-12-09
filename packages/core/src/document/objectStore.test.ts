@@ -1323,15 +1323,25 @@ describe('object store', () => {
     expect([data(store.resolve(5, 0)), warnings.map(warning => warning.code)]).toStrictEqual(['2 0 \n11\n', ['stream-length-recovered']]);
   });
 
-  it('warns once per dangling reference, counting each generation separately', () => {
+  it('warns once per object number of a dangling reference, naming the generation it was first read with', () => {
     const { store, warnings } = storeOf([{ number: 1, body: '5' }]);
-    for (const generation of [0, 0, 1]) {
+    for (const generation of [3, 0, 3, 1]) {
       expect(store.resolve(7, generation)).toStrictEqual({ kind: 'null' });
     }
-    expect(warnings.map(warning => [warning.code, warning.objectNumber])).toStrictEqual([
-      ['dangling-reference', 7],
-      ['dangling-reference', 7],
-    ]);
+    expect(warnings).toStrictEqual([{ code: 'dangling-reference', detail: 'reference 7 3 R has no in-use object and reads as null', objectNumber: 7 }]);
+  });
+
+  // Objects 2 to 1,025 are the first 1,024 object numbers read dangling, so each warns once; 1,026 is past them and warns at every read.
+  it('warns once for each of the first 1,024 object numbers read dangling, and at every read for the object numbers after them', () => {
+    const { store, warnings } = storeOf([{ number: 1, body: '5' }]);
+    for (let objectNumber = 2; objectNumber <= 1026; objectNumber++) {
+      store.resolve(objectNumber, 0);
+    }
+    for (const objectNumber of [2, 1025, 1026, 1026]) {
+      store.resolve(objectNumber, 1);
+    }
+    const counts = Map.groupBy(warnings, warning => warning.objectNumber);
+    expect([warnings.length, counts.get(2)?.length, counts.get(1025)?.length, counts.get(1026)?.length]).toStrictEqual([1027, 1, 1, 3]);
   });
 
   it('reads a compressed object under another generation as null when asked to', () => {

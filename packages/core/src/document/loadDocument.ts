@@ -157,7 +157,7 @@ export type ObjectLocation =
 export interface LoadedDocument {
   /** A copy of the structure, so that changing it cannot change what a save writes. */
   readonly structure: DocumentStructure;
-  /** The warnings so far; objects read after loading can add more. */
+  /** The warnings so far, in the order they were reported; objects read after loading can add more. The first 1,024 are kept, and one final `warnings-truncated` warning counts the rest, repeats included. */
   readonly warnings: ReadonlyArray<LoadWarning>;
   readonly pageCount: number;
   /** The page at a 0-based index; InvalidArgumentError when out of range. */
@@ -267,23 +267,16 @@ const sessionOptions = (options: LoadOptions, sourceLength: number): LoadSession
   beforeRead: observer(options.beforeRead),
 });
 
-const recoverySaveWarnings = (warnings: ReadonlyArray<LoadWarning>): Array<SaveWarning> => {
-  const dropped: Array<SaveWarning> = [];
-  for (const warning of warnings) {
-    if (warning.code === 'recovery-unreadable-object' && warning.objectNumber !== undefined) {
-      dropped.push({
-        code: 'recovery-object-dropped',
-        detail: `unreadable object ${String(warning.objectNumber)} was left out after reconstruction`,
-        objectNumber: warning.objectNumber,
-      });
-    }
-  }
-  return dropped;
-};
+const recoverySaveWarnings = (log: LoadLog): Array<SaveWarning> =>
+  log.unreadableObjects.map(objectNumber => ({
+    code: 'recovery-object-dropped',
+    detail: `unreadable object ${String(objectNumber)} was left out after reconstruction`,
+    objectNumber,
+  }));
 
 interface LoadedParts {
   readonly read: ReadStructure;
-  readonly warnings: ReadonlyArray<LoadWarning>;
+  readonly log: LoadLog;
   readonly pages: ReadonlyArray<PageEntry>;
   readonly maxNesting: number;
   readonly maxDecodedBytes: number;
@@ -296,7 +289,7 @@ const VERSION = pdfName('Version').bytes;
 
 class LoadedPdf implements LoadedDocument {
   private readonly sourceStructure: DocumentStructure;
-  private readonly log: ReadonlyArray<LoadWarning>;
+  private readonly log: LoadLog;
   private readonly objects: EditedObjects;
   private readonly pages: ReadonlyArray<PageEntry>;
   private readonly handles: ReturnType<typeof createDocumentHandles>;
@@ -322,7 +315,7 @@ class LoadedPdf implements LoadedDocument {
     this.limits = parts.limits;
     this.sourceStructure = parts.read.structure;
     this.objects = new EditedObjects(parts.read.store);
-    this.log = parts.warnings;
+    this.log = parts.log;
     this.pages = parts.pages;
     registerFontHost(this, this.handles.fontHost);
     registerFormRecords(this, this.handles.records.forms);
@@ -360,7 +353,7 @@ class LoadedPdf implements LoadedDocument {
   }
 
   get warnings(): ReadonlyArray<LoadWarning> {
-    return [...this.log];
+    return this.log.warnings;
   }
 
   separation(options: SeparationOptions): Separation {
@@ -803,7 +796,7 @@ const load = (source: ByteSource, { options, limits }: { options: LoadOptions; l
   }
   return new LoadedPdf({
     read: { ...read, structure: { ...read.structure, status } },
-    warnings: log.warnings,
+    log,
     pages,
     maxNesting: session.options.maxNesting,
     maxDecodedBytes: session.options.maxDecodedBytes,
