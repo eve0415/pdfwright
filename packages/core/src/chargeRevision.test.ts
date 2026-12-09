@@ -146,6 +146,7 @@ const expectedInputs = {
   reloadedFontSource: '1c7228f4afdbddbaf5e0b1e49d1b52ec50b77c597af1ed18c9bcb2772422b9d4',
   reloadedProgramSource: '7d7aa95cf94e555dd7b27606e549272edb65ee459d5af7b3171ac108522733e9',
   droppedTextSource: '975497f84ab950be02acac9aaed965bdf22462e4308d54d773de02db2b34855c',
+  editedFontSource: 'a76415e9fcf74ab3b77525b572e4cd693b4e57b61f128be6e769d28ed30b1be1',
   keptFontEntriesSource: 'e63f7f225c9ef6ffed6bebec4291d346a337f0c23b94c47adc7f9488f39fcc8d',
   cidWidthsSource: 'f7826f7265678b6b7a469cc3b707e940dd2d2ba5abcee3c7008ec3f554bf743d',
   largeCidWidthsSource: '8b60daca41be0b15c385bec450dee388454954cd679a14734d6fa484593cb746',
@@ -289,6 +290,40 @@ const reloadedProgramSource = (): Uint8Array<ArrayBuffer> => {
     },
     ...pads.map(number => ({ number, body: `<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Pad[${'0 '.repeat(90_000)}]>>` })),
   ]);
+};
+
+// A page that selects font 10, fills a rectangle, at whose paint the walk sets font 10 to the Type 3 font 11, whose glyph A fills a box, draws a form that selects font 10 and shows A, selects three fonts of 90,000 values each, so that the content interpreter's font cache drops font 10, and draws the form again: font 10 is read again, charged its count, where its first selection after the edit is.
+const editedFontSource = (): Uint8Array<ArrayBuffer> =>
+  onePage(
+    '/Font<</A 10 0 R/P 20 0 R/U 21 0 R/V 22 0 R>> /XObject<</Fm 15 0 R>>',
+    'q BT /A 10 Tf ET Q 0 0 1 rg 0 0 5 5 re f 0 g /Fm Do q BT /P 10 Tf /U 10 Tf /V 10 Tf ET Q /Fm Do',
+    [
+      { number: 10, body: '<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>' },
+      {
+        number: 11,
+        body: '<</Type/Font/Subtype/Type3/FontBBox[0 0 500 500]/FontMatrix[0.001 0 0 0.001 0 0]/CharProcs<</A 13 0 R>>/Encoding<</Differences[65/A]>>/FirstChar 65/LastChar 65/Widths[500]>>',
+      },
+      { number: 13, body: streamBody('', '500 0 d0 1 0 0 rg 0 0 500 500 re f') },
+      { number: 15, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 60 30] /Resources<</Font<</A 10 0 R>>>>', 'BT /A 10 Tf 1 0 0 1 20 10 Tm (A) Tj ET') },
+      ...[20, 21, 22].map(number => ({ number, body: `<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Pad[${'0 '.repeat(90_000)}]>>` })),
+    ],
+  );
+
+// The charge of walking the first page of `document` with `forms`, whose visit sets font 10 to font 11 at the first paint.
+const editedFontWalk = (document: LoadedDocument, forms: 'every-draw' | 'once-per-state'): void => {
+  let paints = 0;
+  walkPaints(
+    document,
+    0,
+    () => {
+      paints++;
+      if (paints === 1) {
+        document.set(pdfReference(10, 0), document.get(pdfReference(11, 0)));
+      }
+      return undefined;
+    },
+    { forms },
+  );
 };
 
 // A page that selects font A, whose ToUnicode CMap maps A to "fi", then six fonts of 90,000 values each in a saved graphics state, so that the content interpreter's font cache drops A, and then shows three As in A, which the restored state still holds, so that the text of each glyph is built and charged again.
@@ -2048,6 +2083,7 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     reloadedFontSource: reloadedFontSource(),
     reloadedProgramSource: reloadedProgramSource(),
     droppedTextSource: droppedTextSource(),
+    editedFontSource: editedFontSource(),
   };
   assert.deepEqual(
     await hashBytes(inputs),
@@ -2153,6 +2189,12 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     'walkPaints.stitchingRange': charged(inputs.rangeSource, document => walkPaints(document, 0, () => undefined)),
     'walkPaints.wrongLength': charged(inputs.wrongLengthSource, document => walkPaints(document, 0, () => undefined)),
     'walkPaints.inlineFilter': charged(inputs.inlineSource, document => walkPaints(document, 0, () => undefined)),
+    'walkPaints.editedFontEveryDraw': charged(inputs.editedFontSource, document => {
+      editedFontWalk(document, 'every-draw');
+    }),
+    'walkPaints.editedFontOncePerState': charged(inputs.editedFontSource, document => {
+      editedFontWalk(document, 'once-per-state');
+    }),
     // At maxGlyphs 1 the walk is refused at the glyph the procedure shows, before it reads the form.
     'walkPaints.glyphsRefused': charged(inputs.glyphProcedureTextSource, document => {
       expect(

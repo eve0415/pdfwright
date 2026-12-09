@@ -8,4 +8,4 @@
  * They include a walk once per state that selects long ColorSpace resource names without drawing under them, then draws twice in each of 1,180 distinct DeviceN states.
  * They also cover rendering two adjacent large CIDs with different W or W2 metrics and extracting text whose collection map only maps the smaller CID.
  */
-export const CHARGE_REVISION: number = 16;
+export const CHARGE_REVISION: number = 17;
