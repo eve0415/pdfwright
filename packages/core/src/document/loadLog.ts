@@ -9,9 +9,30 @@ export const MAX_LOAD_WARNINGS = 1024;
 // The object a `recovery-unreadable-object` warning names, which a save reports as left out whether or not the warning is kept.
 const unreadableObject = (warning: LoadWarning): number | undefined => (warning.code === 'recovery-unreadable-object' ? warning.objectNumber : undefined);
 
+// The most UTF-16 code units of a detail the log keeps; a longer detail is cut before it, at a character boundary, and ends in `…`.
+const MAX_LOAD_WARNING_DETAIL = 512;
+
+// A character of one code unit that opens a surrogate pair, which a cut after it has split.
+const isLoneHighSurrogate = (character: string): boolean => character.length === 1 && character >= '\uD800' && character <= '\uDBFF';
+
+// A warning whose detail is at most MAX_LOAD_WARNING_DETAIL code units, rebuilt from its characters when cut, since a slice of a string can keep the whole string alive.
+const bounded = (warning: LoadWarning): LoadWarning => {
+  if (warning.detail.length <= MAX_LOAD_WARNING_DETAIL) {
+    return warning;
+  }
+  const characters = Array.from(warning.detail.slice(0, MAX_LOAD_WARNING_DETAIL - 1));
+  const last = characters.at(-1);
+  if (last !== undefined && isLoneHighSurrogate(last)) {
+    characters.pop();
+  }
+  characters.push('…');
+  return { ...warning, detail: characters.join('') };
+};
+
 /**
  * Collects load warnings and decides whether they make the structure tolerated.
- * It keeps the first MAX_LOAD_WARNINGS warnings and counts the rest, repeats included, so that what it holds does not grow with the warnings a document reports; a warning it does not keep still makes the structure tolerated and still names its unreadable object.
+ * It keeps the first MAX_LOAD_WARNINGS warnings and counts the rest, repeats included, and cuts each kept detail to MAX_LOAD_WARNING_DETAIL UTF-16 code units, so that what it holds does not grow with the warnings a document reports: at most MAX_LOAD_WARNINGS + 1 details of at most 1,024 bytes each, about 1 MiB, and the key each kept `duplicate-key` warning carries in full, at most `maxTokenBytes` bytes each, 64 MiB for 1,024 of them at the default.
+ * A warning it does not keep still makes the structure tolerated and still names its unreadable object.
  */
 export class LoadLog {
   tolerated = false;
@@ -19,7 +40,7 @@ export class LoadLog {
   #dropped = 0;
   readonly #unreadable: Array<number> = [];
 
-  /** The kept warnings in the order they were reported, then a `warnings-truncated` warning counting the rest when any were not kept. */
+  /** A copy of the kept warnings in the order they were reported, then a `warnings-truncated` warning counting the rest when any were not kept. */
   get warnings(): Array<LoadWarning> {
     return this.#dropped === 0
       ? [...this.#kept]
@@ -48,7 +69,7 @@ export class LoadLog {
       this.#unreadable.push(unreadable);
     }
     if (this.#kept.length < MAX_LOAD_WARNINGS) {
-      this.#kept.push(warning);
+      this.#kept.push(bounded(warning));
     } else {
       this.#dropped++;
     }

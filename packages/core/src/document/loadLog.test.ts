@@ -157,4 +157,22 @@ describe('load log', () => {
     ).toThrow(RangeError);
     expect([details(log), log.tolerated, log.unreadableObjects]).toStrictEqual([['0'], false, []]);
   });
+
+  // Details one code unit within and past the limit, and with an emoji, two code units, that ends at the cut or crosses it.
+  it.each([
+    { label: 'at the limit', detail: 'a'.repeat(512), kept: 'a'.repeat(512) },
+    { label: 'one past it', detail: `${'b'.repeat(511)}cd`, kept: `${'b'.repeat(511)}…` },
+    { label: 'with a character that ends at the cut', detail: `${'e'.repeat(509)}\u{1F600}fg`, kept: `${'e'.repeat(509)}\u{1F600}…` },
+    { label: 'with a character across the cut', detail: `${'h'.repeat(510)}\u{1F600}i`, kept: `${'h'.repeat(510)}…` },
+  ])('keeps a detail of at most 512 code units, cut at a character boundary and marked ($label)', ({ detail, kept }) => {
+    const log = new LoadLog();
+    log.warn({ code: 'invalid-token', detail, offset: 3 });
+    log.attempt(warn => {
+      warn({ code: 'invalid-token', detail, offset: 4 });
+    });
+    expect(log.warnings).toStrictEqual([
+      { code: 'invalid-token', detail: kept, offset: 3 },
+      { code: 'invalid-token', detail: kept, offset: 4 },
+    ]);
+  });
 });

@@ -1645,4 +1645,24 @@ describe('the warnings of a loaded document', () => {
       [['recovery-object-dropped', 5]],
     ]);
   });
+
+  // Object 3 repeats a key of 65,000 characters and keeps a token of 65,000 bytes, as long as the default maxTokenBytes allows.
+  it('quotes the first 256 characters of a long repeated key or kept token in its warning, and keeps the whole key', () => {
+    const long = 'K'.repeat(64_999);
+    const source = buildPdf([
+      {
+        xref: 'classic',
+        objects: [catalog, pages, { number: 3, body: `<</A${long} 1/A${long} 2/B k${long}>>` }],
+        trailer: '/Root 1 0 R',
+      },
+    ]);
+    const document = loadDocument(source.bytes);
+    document.get(pdfReference(3, 0));
+    expect(document.warnings.flatMap(warning => (warning.code === 'name-too-long' ? [] : [[warning.code, warning.detail, warning.key?.length]]))).toStrictEqual(
+      [
+        ['duplicate-key', `duplicate dictionary key /A${'K'.repeat(255)}…`, 65_000],
+        ['invalid-token', `kept the token k${'K'.repeat(255)}… as raw bytes (unknown-keyword)`, undefined],
+      ],
+    );
+  });
 });
