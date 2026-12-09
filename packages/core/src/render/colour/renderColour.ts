@@ -1162,10 +1162,12 @@ export class RenderColours {
     if (this.alone.spaces >= this.maxSpaces || this.alone.counted + resolved.bytes + this.aloneAdded(resolved) > this.maxBytes) {
       this.alone = NOTHING_KEPT;
     }
+    // The profiles' keys are shared with the kept spaces before it where the space adds none, as a space that names no profile does.
+    const { profiles } = this.alone;
     this.alone = {
       counted: this.alone.counted + resolved.bytes + this.aloneAdded(resolved),
       spaces: this.alone.spaces + 1,
-      profiles: new Set([...this.alone.profiles, ...resolved.profiles.map(profile => profile.key)]),
+      profiles: resolved.profiles.every(profile => profiles.has(profile.key)) ? profiles : new Set([...profiles, ...resolved.profiles.map(profile => profile.key)]),
     };
     let fresh = this.freshProfiles(resolved);
     if (this.keptSpaces >= this.maxSpaces || this.counted + keptBytesOf(resolved) + fresh.bytes > this.maxBytes) {
