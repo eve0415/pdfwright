@@ -247,7 +247,12 @@ interface Reselected {
   readonly pixels: ReadonlyArray<number | undefined>;
 }
 
-const reselectedAfterEdit = (edited: string, original: string = missingFont('Foo', 500), shown = '(A)'): Reselected => {
+const reselectedAfterEdit = (
+  edited: string,
+  original: string = missingFont('Foo', 500),
+  shown = '(A)',
+  change: (font: MissingFont) => void = () => undefined,
+): Reselected => {
   const document = loadDocument(
     textPdfBytes({
       pages: [
@@ -271,7 +276,8 @@ const reselectedAfterEdit = (edited: string, original: string = missingFont('Foo
   const bitmap = renderPage(document, 0, {
     size: PPI_72,
     fontProvider: font => {
-      asked.push(font);
+      asked.push({ ...font });
+      change(font);
       if (asked.length === 1) {
         document.set({ kind: 'reference', objectNumber: 10, generation: 0 }, document.get({ kind: 'reference', objectNumber: 12, generation: 0 }));
         return providedProgram(700);
@@ -296,6 +302,13 @@ describe('what fontProvider gave for a font whose objects an edit made during th
 
   it('is not asked for again when the font is read again with the same request, and the first answer draws it', () => {
     expect(reselectedAfterEdit(missingFont('Foo', 600))).toStrictEqual({ asked: [FOO], pixels: [0, 0] });
+  });
+
+  it('is not asked for again with the same request when it changed the request it was given', () => {
+    const change = (font: MissingFont): void => {
+      Reflect.set(font, 'name', 'Changed');
+    };
+    expect(reselectedAfterEdit(missingFont('Foo', 600), missingFont('Foo', 500), '(A)', change)).toStrictEqual({ asked: [FOO], pixels: [0, 0] });
   });
 
   it('is asked for again when the edit changed only the Subtype, the Flags, the reason or the Ordering it is asked with', () => {

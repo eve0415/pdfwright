@@ -216,6 +216,54 @@ describe('the fonts whose entries a TextDrawer keeps', () => {
   });
 });
 
+describe('what fontProvider gave', () => {
+  it('keeps the bytes of a program it draws from, and of a program it cannot draw only the note, which a font entry made again takes', () => {
+    const { source } = documentOf(1024, [PROVIDED, PROVIDED_DESCRIPTOR]);
+    const notes: Array<string> = [];
+    // The bytes the answers hold after the first entry, the shape of A then and once the 1,024 fillers made the entry again, and the details of the warnings.
+    const kept = (given: Uint8Array) =>
+      inOperation(() => {
+        const fonts = new FontCache(source, undefined, 'least-recently-used');
+        const shown = (number: number) => {
+          const font = fonts.font(pdfReference(number, 0), `${String(number)}.0`);
+          const split = font.glyphs(latin1Bytes('A'), Number.POSITIVE_INFINITY, { checks: 0 });
+          const [glyph] = split.kind === 'glyphs' ? split.glyphs : [];
+          if (glyph === undefined) {
+            throw new Error(`A does not split in font ${String(number)}`);
+          }
+          return { font, glyph, matrix: [1, 0, 0, 1, 0, 0] as const, positionKnown: true };
+        };
+        notes.length = 0;
+        const drawer = new TextDrawer(
+          source,
+          () => given,
+          (_kind, subject, detail) => {
+            if (subject === '20.0') {
+              notes.push(detail);
+            }
+          },
+        );
+        const first = drawer.shape(shown(20)).kind;
+        const bytes = drawer.providedBytes;
+        for (const index of range(0, 1024)) {
+          drawer.shape(shown(100 + index));
+        }
+        const again = drawer.keptFonts.includes('20.0') ? 'kept' : drawer.shape(shown(20)).kind;
+        return { bytes, first, again, notes: [...notes] };
+      });
+    const refused = latin1Bytes('not a font program');
+    expect([kept(Uint8Array.from(data)), kept(refused)]).toStrictEqual([
+      { bytes: data.length, first: 'outline', again: 'outline', notes: [] },
+      {
+        bytes: 0,
+        first: 'box',
+        again: 'box',
+        notes: [expect.stringContaining('fontProvider gave cannot be drawn'), expect.stringContaining('fontProvider gave cannot be drawn')],
+      },
+    ]);
+  });
+});
+
 describe('the font programs a TextDrawer keeps across a change of object revision', () => {
   it('drops the programs read from the document and keeps those fontProvider gave', () => {
     const { document, source } = documentOf(0, [...EMBEDDED, PROVIDED, PROVIDED_DESCRIPTOR]);

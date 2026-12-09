@@ -259,6 +259,17 @@ export class TextDrawer {
     return [...this.fonts.keys()];
   }
 
+  /** The bytes of the programs fontProvider gave that its kept answers hold: those of the programs drawn from, and none of a program not used. */
+  get providedBytes(): number {
+    let bytes = 0;
+    for (const answers of this.provided.values()) {
+      for (const { given } of answers) {
+        bytes += isUint8Array(given) ? given.length : 0;
+      }
+    }
+    return bytes;
+  }
+
   /** The bytes the kept font programs count for. */
   get programBytes(): number {
     return this.programs.size;
