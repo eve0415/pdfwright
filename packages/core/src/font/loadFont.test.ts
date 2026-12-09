@@ -2739,7 +2739,61 @@ const programEditedAfterReread = (subtype: 'TrueType' | 'Type0') => {
   return [newer.identity === older.identity, tables(read10(cache)), tables(read10(new FontCache(document, undefined, 'least-recently-used')))];
 };
 
+// A CIDFontType2 dictionary's entries with a descriptor written in it that embeds `program`, and a W array written in it whose item 15 gives CID 1 its width.
+const directCidFont = (program: number): string =>
+  `/Type/Font/Subtype/CIDFontType2/BaseFont/P/CIDSystemInfo<</Registry(Adobe)/Ordering(Identity)/Supplement 0>>/FontDescriptor<</Type/FontDescriptor/FontName/P/Flags 32/FontFile2 ${String(program)} 0 R>>/W[1 15 0 R]`;
+
+// Font 10, a Type 0 font whose CIDFontType2 descendant is written in it or is object 11, with the descriptor and W array of `directCidFont`, the descriptor embedding program 13 and item 15 giving CID 1 a width of 500: read, dropped before any edit and read again with the same identity, both models reading the program's tables; then `edit` sets one object: program 13 to the second program, the object holding the descriptor to one whose descriptor embeds program 14, which holds the second program, or item 15 to a width of 700; then font 10 is read: whether the model read again kept the identity, and the box of glyph 1, the glyph A maps to and the width of CID 1, each also from a cache that reads the edited document afresh.
+const directDictionariesEdited = (descendant: 'direct' | 'indirect', edit: 'program' | 'descriptor' | 'width') => {
+  const font = (program: number): string =>
+    descendant === 'direct'
+      ? `<</Type/Font/Subtype/Type0/BaseFont/P/Encoding/Identity-H/DescendantFonts[<<${directCidFont(program)}>>]>>`
+      : '<</Type/Font/Subtype/Type0/BaseFont/P/Encoding/Identity-H/DescendantFonts[11 0 R]>>';
+  const document = uncached([
+    { number: 10, body: font(13) },
+    { number: 11, body: `<<${directCidFont(13)}>>` },
+    { number: 15, body: '[500]' },
+    { number: 16, body: font(14) },
+    { number: 17, body: `<<${directCidFont(14)}>>` },
+    { number: 18, body: '[700]' },
+    { ...fontFile2(FIRST_PROGRAM), number: 13 },
+    { ...fontFile2(SECOND_PROGRAM), number: 14 },
+    counting(22, MAX_FONT_CACHE_BYTES),
+  ]);
+  const read10 = (cache: FontCache): FontModel => read(cache, 10);
+  const seen = (model: FontModel) => [...tables(model), widthOf(model)];
+  const cache = new FontCache(document, undefined, 'least-recently-used');
+  const older = read10(cache);
+  read(cache, 22);
+  const newer = read10(cache);
+  tables(older);
+  tables(newer);
+  const [target, from] = ({ program: [13, 14], descriptor: descendant === 'direct' ? [10, 16] : [11, 17], width: [15, 18] } as const)[edit];
+  document.objects.set(
+    pdfReference(target, 0),
+    inOperation(() => document.objects.get(pdfReference(from, 0))),
+  );
+  return [newer.identity === older.identity, seen(read10(cache)), seen(read10(new FontCache(document, undefined, 'least-recently-used')))];
+};
+
 describe('the objects a font reads after its load', () => {
+  it('reads a font dropped before the first edit again after an edit of its program, of the object holding its direct descriptor or of an item of its direct W array', () => {
+    const program = [[0, 0, 0.1, 0.2], 2, 0.5];
+    const width = [[0, 0, 0.5, 0.7], 1, 0.7];
+    expect(
+      (['direct', 'indirect'] as const).flatMap(descendant =>
+        (['program', 'descriptor', 'width'] as const).map(edit => directDictionariesEdited(descendant, edit)),
+      ),
+    ).toStrictEqual([
+      [true, program, program],
+      [true, program, program],
+      [true, width, width],
+      [true, program, program],
+      [true, program, program],
+      [true, width, width],
+    ]);
+  });
+
   it('reads a font dropped before the first edit again after an edit of the program a model of its identity decoded', () => {
     const edited = [[0, 0, 0.1, 0.2], 2];
     expect([programEditedAfterReread('TrueType'), programEditedAfterReread('Type0')]).toStrictEqual([
