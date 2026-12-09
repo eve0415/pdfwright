@@ -19,7 +19,7 @@ export type Token =
   | { kind: 'integer'; value: number; start: number; end: number }
   | { kind: 'real'; value: number; start: number; end: number }
   | { kind: 'invalid'; reason: InvalidTokenReason; start: number; end: number }
-  | { kind: 'name'; bytes: Uint8Array; start: number; end: number }
+  | { kind: 'name'; bytes: Uint8Array; start: number; end: number; spelling?: string }
   | { kind: 'string'; bytes: Uint8Array; encoding: 'literal' | 'hex'; start: number; end: number }
   | { kind: 'arrayOpen' | 'arrayClose' | 'dictionaryOpen' | 'dictionaryClose'; start: number; end: number }
   | { kind: 'keyword'; keyword: Keyword; start: number; end: number; spelling?: string }
@@ -478,7 +478,7 @@ export class Lexer {
         names.set(key, interned);
       }
     }
-    return { kind: 'name', bytes: interned, start, end };
+    return { kind: 'name', bytes: interned, start, end, spelling: key };
   }
 
   private unterminated(position: number, start: number, what: string): void {
