@@ -347,13 +347,6 @@ export const readIllustratorContainer = (
   if (new Set(references).size !== references.length) {
     throw new IllustratorContainerError('Illustrator private-data blocks name one stream object under two keys', 'block-reference');
   }
-  // A warning list cut short may have left out the warning for a repeated block key, so blocks that NumBlock counts are not joined then either; every check that needs no warnings has passed by now.
-  if (numBlock !== undefined && warnings.some(warning => warning.code === 'warnings-truncated')) {
-    throw new IllustratorContainerError(
-      `the PDF reports more than ${String(warnings.length - 1)} load warnings, so a repeated Illustrator ${spelling ?? 'private-data'} block key cannot be ruled out`,
-      'warnings-truncated',
-    );
-  }
   // The blocks are read in order against what remains of one total, so the first block to cross it stops the work and no later block is read.
   const blockLimit = Math.min(maxNativeBytes + BLOCK_ALLOWANCE_BYTES, Number.MAX_SAFE_INTEGER);
   let remaining = blockLimit;
@@ -362,6 +355,13 @@ export const readIllustratorContainer = (
     const { data, charged } = readPrivateStream(loaded, privateData.get(key(name)), name, remaining);
     blocks.push(data);
     remaining -= charged;
+  }
+  // A warning list cut short may have left out the warning for a repeated block key, so blocks that NumBlock counts are not joined then either; the key checks and the reads of the blocks, which need no warnings, have kept their own refusals by now.
+  if (numBlock !== undefined && warnings.some(warning => warning.code === 'warnings-truncated')) {
+    throw new IllustratorContainerError(
+      `the PDF reports more than ${String(warnings.length - 1)} load warnings, so a repeated Illustrator ${spelling ?? 'private-data'} block key cannot be ruled out`,
+      'warnings-truncated',
+    );
   }
   const blockLengths = blocks.map(block => block.byteLength);
   const joined = join(blocks);

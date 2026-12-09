@@ -448,6 +448,53 @@ describe('NumBlock', () => {
     },
   );
 
+  // Block 3 of a container that NumBlock counts, after 1,025 malformed names on the page: a block that cannot be read keeps its own refusal, and blocks read whole give way to the truncated warnings only once they would be joined, a wrapper the reader does not know included.
+  it.each([
+    {
+      name: 'a block that is not a stream',
+      streams: blockStreams(['1', '2']),
+      entries: '/AIPDFPrivateData3 20 0 R',
+      outcome: ['IllustratorContainerError', 'stream-type'],
+    },
+    {
+      name: 'a block with an unknown filter',
+      streams: [...blockStreams(['1', '2']), { key: 'AIPDFPrivateData3', stored: pieces[2] ?? new Uint8Array(), filter: 'Unknown' }],
+      entries: '',
+      outcome: ['UnsupportedFeatureError', 'stream-filter'],
+    },
+    {
+      name: 'a block with malformed decode parameters',
+      streams: [
+        ...blockStreams(['1', '2']),
+        { key: 'AIPDFPrivateData3', stored: deflateZlib(pieces[2] ?? new Uint8Array()), filter: 'FlateDecode', dictionary: '/DecodeParms<</Columns/bad>>' },
+      ],
+      entries: '',
+      outcome: ['ParseError', 'stream-filter'],
+    },
+    {
+      name: 'blocks past maxNativeBytes plus their allowance',
+      streams: [...blockStreams(['1', '2']), { key: 'AIPDFPrivateData3', stored: deflateZlib(new Uint8Array(1024 * 1024 + 1)), filter: 'FlateDecode' }],
+      entries: '',
+      outcome: ['ResourceLimitError', 'max-native-bytes'],
+    },
+    {
+      name: 'blocks whose wrapper is not known',
+      streams: [{ key: 'AIPDFPrivateData1', stored: new TextEncoder().encode('%unknown') }, ...blockStreams(['2', '3'])],
+      entries: '',
+      outcome: ['IllustratorContainerError', 'warnings-truncated'],
+    },
+  ])('keeps the refusal of $name after 1,025 warnings, or gives way to the truncated warnings', ({ streams, entries, outcome }) => {
+    const pdf = illustratorShapedPdf({
+      streams,
+      privateEntries: `${entries} /NumBlock 3`,
+      pieceInfo: `<< /Illustrator 5 0 R >>/Junk[${'/A#zz '.repeat(1025)}]`,
+      objects: [{ number: 20, body: '17' }],
+    });
+    const error = thrown(() => readIllustratorContainer(pdf, decompress, 0));
+    const field = error instanceof IllustratorContainerError ? error.containerReason : error !== undefined && 'reason' in error ? error.reason : undefined;
+    expect(error === undefined ? 'read' : [error.name, field]).toStrictEqual(outcome);
+  });
+
   // Block keys of 256 and 257 bytes and other keys of those lengths: a loaded document's duplicate-key warning carries the key only up to 256 bytes.
   it.each([
     {
