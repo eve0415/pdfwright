@@ -1,4 +1,4 @@
-import type { Budget, LoadOptions, LoadedDocument } from '@pdfwright/core';
+import type { Budget, LoadOptions, LoadedDocument, PagePaint } from '@pdfwright/core';
 import type { RenderPageOptions } from '@pdfwright/core/render';
 import type { TestObject } from '@pdfwright/core/testing';
 
@@ -160,6 +160,9 @@ const expectedInputs = {
   droppedTextSource: '975497f84ab950be02acac9aaed965bdf22462e4308d54d773de02db2b34855c',
   droppedRecordsSource: '1a099358f54377f00c53602bf7bc3bd22a59fea0f4eae9fb8b41a2f61a212584',
   forgottenRecordSource: '492f7e67247719f39c53fc3375a52aacb28b79cccf35202c2f34e9cdd5907617',
+  keptChainsSource: 'eede5760d947d915da0aa09d366690c8f7b04fc98ab58509a46e277c2dc6f8d7',
+  chargedChainSource: 'cfd245b66bff8472344e869ae929c64576dbee454bd3da149c42351d1a7e8284',
+  inheritedTintSource: '98083e5ed6cdeb441855531a3da89ef9b6b6f090b88193f58bfa40034af4cc4f',
   keptFontEntriesSource: 'e63f7f225c9ef6ffed6bebec4291d346a337f0c23b94c47adc7f9488f39fcc8d',
   cidWidthsSource: 'f7826f7265678b6b7a469cc3b707e940dd2d2ba5abcee3c7008ec3f554bf743d',
   largeCidWidthsSource: '8b60daca41be0b15c385bec450dee388454954cd679a14734d6fa484593cb746',
@@ -333,6 +336,56 @@ const droppedRecordsSource = (count: number): Uint8Array<ArrayBuffer> => {
   const names = Array.from({ length: count }, (_, index) => (index === 0 ? 'A'.repeat(6) : index.toString(36).padStart(4, '0')));
   return onePage(`/Font<<${names.map(name => `/${name}<<>>`).join('')}>>`, `BT ${names.map(name => `/${name} 1 Tf`).join(' ')} ET`, []);
 };
+
+// A page that draws `count` forms in turn, each with an empty Resources dictionary of its own and filling a square.
+// A walk once per state builds `count` chains of two dictionaries and charges each chain past 4,096.
+const keptChainsSource = (count: number): Uint8Array<ArrayBuffer> => {
+  const numbers = Array.from({ length: count }, (_, index) => 1000 + index);
+  return onePage(
+    `/XObject<<${numbers.map(number => `/X${String(number)} ${String(number)} 0 R`).join('')}>>`,
+    numbers.map(number => `/X${String(number)} Do`).join(' '),
+    numbers.map(number => ({ number, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 10 10]/Resources<<>>', '0 0 10 10 re f') })),
+  );
+};
+
+// Both draws of F use the colour the page selects once. The empty forms between or after them each build a distinct resource chain.
+const inheritedTintSource = (count: number, redraw: 'before' | 'after'): Uint8Array<ArrayBuffer> => {
+  const numbers = Array.from({ length: count }, (_, index) => 1000 + index);
+  const fillers = numbers.map(number => `/X${String(number)} Do`).join(' ');
+  const dictionary = '/Type/XObject/Subtype/Form/BBox[0 0 10 10]/Resources<<>>';
+  return onePage(
+    `/ColorSpace<</Spot 100 0 R>>/XObject<</F 102 0 R${numbers.map(number => `/X${String(number)} ${String(number)} 0 R`).join('')}>>`,
+    `/Spot cs .25 scn /F Do ${redraw === 'before' ? `/F Do ${fillers}` : `${fillers} /F Do`}`,
+    [
+      { number: 100, body: '[/Separation/Spot/DeviceGray 101 0 R]' },
+      { number: 101, body: streamBody('/FunctionType 4/Domain[0 1]/Range[0 1]', '{ 1 exch sub }') },
+      { number: 102, body: streamBody(dictionary, '0 0 10 10 re f') },
+      ...numbers.map(number => ({ number, body: streamBody(dictionary, '') })),
+    ],
+  );
+};
+
+const TINT_CHAIN_CACHE_BYTES = 64 * 1024 * 1024;
+
+const walkInheritedTint = (count: number, redraw: 'before' | 'after') => {
+  const document = loadDocument(inheritedTintSource(count, redraw), { parsedObjectCacheBytes: TINT_CHAIN_CACHE_BYTES });
+  const paints: Array<PagePaint> = [];
+  const budget = createBudget([document]);
+  const walk = budget.run(() =>
+    walkPaints(document, 0, paint => {
+      paints.push(paint);
+    }),
+  );
+  return { paints, walk, spent: budget.processedBytes.spent };
+};
+
+it('walks both draws in the inherited tint even after emptying its resource chains', () => {
+  expect(walkInheritedTint(4095, 'after')).toStrictEqual(walkInheritedTint(4095, 'before'));
+  const kept = walkInheritedTint(4096, 'before');
+  expect(kept.walk.paints).toBe(2);
+  expect(kept.spent).toBe(8_670_360);
+  expect(walkInheritedTint(4096, 'after')).toStrictEqual({ ...kept, spent: kept.spent + 1 });
+});
 
 const textSource = (): Uint8Array<ArrayBuffer> => {
   const resources =
@@ -2306,6 +2359,9 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     droppedTextSource: droppedTextSource(),
     droppedRecordsSource: droppedRecordsSource(19_135),
     forgottenRecordSource: droppedRecordsSource(19_136),
+    keptChainsSource: keptChainsSource(4096),
+    chargedChainSource: keptChainsSource(4097),
+    inheritedTintSource: inheritedTintSource(4096, 'after'),
   };
   assert.deepEqual(
     await hashBytes(inputs),
@@ -2432,6 +2488,12 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
       }
       expect(error).toBeInstanceOf(ResourceLimitError);
       expect(error).toMatchObject({ reason: 'graphics-state-operands' });
+    }),
+    'walkPaints.keptChains': charged(inputs.keptChainsSource, document => walkPaints(document, 0, () => undefined, { forms: 'once-per-state' })),
+    'walkPaints.chargedChain': charged(inputs.chargedChainSource, document => walkPaints(document, 0, () => undefined, { forms: 'once-per-state' })),
+    'walkPaints.redrawnTint': chargedOn(() => {
+      const document = loadDocument(inputs.inheritedTintSource, { parsedObjectCacheBytes: TINT_CHAIN_CACHE_BYTES });
+      return { documents: [document], call: () => walkPaints(document, 0, () => undefined) };
     }),
     'extractText.clips': charged(text, document => extractText(document, 0)),
     'extractText.reloadedFont': charged(inputs.reloadedFontSource, document => extractText(document, 0)),
