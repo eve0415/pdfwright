@@ -873,7 +873,7 @@ describe('kept spaces', () => {
   });
 
   it('counts a profile that several kept spaces share once', () => {
-    // Three spaces, each its own array, name one profile of 480 bytes. Each counts what it read, its array, the stream's dictionary and the profile's 480 decoded bytes, less the profile at twice its bytes, as a profile it names, whether it decoded the profile or found it kept; A keeps the profile, at twice its bytes, and B and C, which find it kept, add nothing for it.
+    // Three spaces, each its own array, name one profile of 480 bytes: A counts what it read, the profile at twice its bytes among it, and B and C, which find the profile kept, count their array and the stream's dictionary.
     const { paints, colours } = paintsOf({
       pages: [
         {
@@ -884,7 +884,7 @@ describe('kept spaces', () => {
       objects: [iccStream(100, 3, displayP3Bytes)],
     });
     expect(paints.map(shown)).toStrictEqual([P3_COLOUR, P3_COLOUR, P3_COLOUR]);
-    expect(colours.keptBytes).toBe(3 * (ICC_SPACE + ICC_STREAM + 480 - 2 * 480) + 2 * 480);
+    expect(colours.keptBytes).toBe(ICC_SPACE + ICC_STREAM + 480 + 2 * (ICC_SPACE + ICC_STREAM));
   });
 
   it('counts what the base of an Indexed space and the alternate of a Separation space hold in the space that uses them', () => {
@@ -911,7 +911,7 @@ describe('kept spaces', () => {
   });
 
   it('counts a profile it already held again when the space that names it starts the cache anew', () => {
-    // A names the 480-byte profile, 255 Lab spaces fill the 256 kept spaces, and B, naming the profile again, is the 257th: it finds the profile kept and counts what it would count decoding it, its array, the stream's dictionary and the profile's 480 bytes less twice them, and the cache is then cleared, so that B keeps the profile afresh, as twice its bytes.
+    // A names the 480-byte profile, 255 Lab spaces fill the 256 kept spaces, and B, naming the profile again, is the 257th: the cache is cleared, and B counts its array and the stream's dictionary and the profile it then keeps afresh, as twice its bytes.
     const labs = Array.from({ length: 255 }, (_, index) => `L${String(index)}`);
     const { paints, colours } = paintsOf({
       pages: [
@@ -922,7 +922,7 @@ describe('kept spaces', () => {
       ],
       objects: [iccStream(100, 3, displayP3Bytes)],
     });
-    expect([paints.map(shown)[256], colours.keptBytes]).toStrictEqual([P3_COLOUR, ICC_SPACE + ICC_STREAM + 480 - 2 * 480 + 2 * 480]);
+    expect([paints.map(shown)[256], colours.keptBytes]).toStrictEqual([P3_COLOUR, ICC_SPACE + ICC_STREAM + 2 * 480]);
   });
 
   it('keeps a colour converted by the components of its space alone', () => {

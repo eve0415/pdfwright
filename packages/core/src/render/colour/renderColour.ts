@@ -366,20 +366,25 @@ interface ProfilesToKeep {
   readonly bytes: number;
 }
 
-// The resolved form of a space: `bytes` counts against KEPT_BYTES what its conversion holds, as its parts name it and, for a kept space, at least what building it read, apart from the ICC conversions in `profiles`, which the resolver shares once the space is kept and counts once however many kept spaces hold them.
+// The resolved form of a space: `bytes` counts against KEPT_BYTES what its conversion holds, as its parts name it and, for a kept space, at least what building it read, apart from the ICC conversions in `profiles`, which the resolver shares once the space is kept and counts once however many kept spaces hold them. `bytes` is what a resolver that kept nothing would count, which every decision is made from; `kept`, where it differs, is what the resolver's own kept spaces count for it, which leaves out of what a kept space read the decoded bytes of a profile they already held, and is what the kept spaces' count and when they are dropped follow.
 interface Resolved {
   readonly space: RenderSpace;
   readonly converter: Converter | undefined;
   readonly bytes: number;
+  readonly kept?: number;
   readonly profiles: ReadonlyArray<SharedProfile>;
 }
 
-// What building one space has read: the objects counted, and the bytes they are counted as holding, with the decoded bytes of each stream read; and `chain`, what the kept space being built and every part of it has read so far, which each part adds to as it reads and which the kept space's own reading reaches once its parts are built.
+// What the resolver's kept spaces count for `resolved` (Resolved `kept`).
+const keptBytesOf = (resolved: Resolved): number => resolved.kept ?? resolved.bytes;
+
+// What building one space has read: the objects counted, and the bytes they are counted as holding, with the decoded bytes of each stream read, `held` of them the decoded bytes of ICC profiles the kept spaces already hold; and `chain`, what the kept space being built and every part of it has read so far, with its `held` bytes, which each part adds to as it reads and which the kept space's own reading reaches once its parts are built.
 interface Reading {
   // Each object counted, with its count, which a build that reads the object reuses rather than counting it again: an object read through a reference by that reference and the object revision, so that an object the document parses again while the space is built counts once, as it does when the document still holds it; any other by the object itself.
   readonly objects: Map<PdfObject | string, Counted>;
   bytes: number;
-  readonly chain: { bytes: number };
+  held: number;
+  readonly chain: { bytes: number; held: number };
 }
 
 // The kept spaces as a resolver that keeps nothing would hold them while it builds the space being built: the bytes they count, how many they are and the keys of the ICC profiles they share. Every decision building a space makes from the kept spaces is made from these, so that it is the decision a resolver that kept nothing before would make; what the resolver really keeps only saves it work.
@@ -512,7 +517,7 @@ export interface RenderColoursOptions {
  * Precedence (ISO 32000-1:2008, 8.6.5.6 and 14.11.5): an ICCBased, CalGray, CalRGB or Lab space converts through its own definition; DeviceCMYK through the DefaultCMYK space of the resources, else the document's output intent when its DestOutputProfile is a usable CMYK profile and the `outputIntent` option is not `ignore`, else the `defaultCmykProfile` option, else the built-in default CMYK profile (`defaultCmykProfile`); DeviceRGB through DefaultRGB, else an RGB output intent (unless ignored), else as sRGB; DeviceGray through DefaultGray, else a Gray output intent (unless ignored), else as sRGB's grey axis. That is the `page` mode; in the `device-luminosity` mode (`ColourMode`, set through `mode`) a device space no Default space replaces converts without calibration instead, and every other space as in `page`.
  * ICC conversions are relative colorimetric with black point compensation into the ICC's sRGB2014 profile. Compensation changes nothing where the source's black and sRGB's are both zero, as for the built-in profile, whose 400 % ink maps to L* 0, and for Lab.
  * The bounds named below, and the figures measured against them, are those at the default `keptBytes`, renderPage's `maxKeptBytes`, which scales each of them (`scaledBound`), counts kept at least 1.
- * The resolver keeps up to 256 resolved spaces (KEPT_SPACES), keyed by the mode, the space object or family name and the resources, and by NamedColorants for a space that names a colorant `omitColorants` names or has a part that does, the spaces of both modes counted together, whose conversions are counted as holding up to 16 MiB (KEPT_BYTES) in all, and drops them all when either bound would be passed. A space that alone counts more than KEPT_BYTES, with the profiles it names, is refused as unreadable, with a `colour-space-unreadable` warning whose reason is `color-space-bytes`, and remembered as refused, so that it is not read again while it stays kept, its object, unless it is a name, held weakly, so that the resolver keeps nothing alive for a space it counts nothing for; this holds for a space whose own object alone counts more, since a space is counted only once the key it is kept under is found. Its build stops as soon as what it has read, what its tint transform has read or what its Indexed lookup and palette would hold counts more than KEPT_BYTES, or a profile it parsed does at twice its buffer, and the innermost space being built is the one refused, so that a Default space or an ICCBased space's Alternate past the bound is ignored as one that cannot be read is, a Default space raising `default-space-unusable` beside the `colour-space-unreadable` warning; and the kept spaces are dropped as soon as they and what the space being built has counted would pass KEPT_BYTES together. Whether a space or a part of it is refused, ignored or drawn, and whether resolving it throws, does not depend on what is kept: each is decided as a resolver that kept nothing would decide it, so that what the resolver keeps changes only the work it does and what that work charges. A profile found kept is counted and checked as decoding and parsing it would count and check it; a family name given through a reference, which counts the name object it reads, is kept apart from the name given directly; a space found kept is checked against MAX_SPACE_DEPTH at the level it is met, as far below it as building it nested; and what a space counts beside the profiles it names is found as a resolver that kept nothing would find it. Its warnings are the exception: a space met again while kept raises nothing, so that one kept space's warnings carry the name it was first met by, and one dropped and read again under another name warns again under that name. A space is counted in one place, when it is kept: as what its parts name, and at least as what building it read. Its parts name each ICC profile at twice its buffer, shared by profile stream among kept spaces and counted once; each function object a tint transform builds at 3,072 bytes, 23 more for each byte of a calculator program, and each object the transform reads, the values in it counted as the content interpreter's tint transforms count them once for each function object that reads it, since each copies the arrays it names, with the decoded bytes of its streams, an unfiltered stream at its own length; the Indexed lookups, copied to the bytes their entries use, and palettes; and what its base or alternate holds, which is counted again for that space when it is kept too. What building it read is each object read, the space itself unless it is a name, counted in the same way, once for each nested part that reads it, and the decoded bytes of each stream, so that a buffer no part names is counted all the same, apart from the entries of a DeviceN space left out in part that `omitColorants` reads, which nothing kept holds; the output intent, which lives as long as the resolver, and the ColorSpace dictionary of the resources are not counted against a space, and the resources a space is kept under are held weakly. The resolver keeps up to 1,024 colours converted for paints, for all its spaces together, each keyed by its space and that space's own components, with keys of up to 32,768 characters in all, which no count includes. Measured on Node 26 as what the resolver alone keeps alive, with the resources it keeps spaces under held and no parsed object cached by the document, the kept spaces hold at most 1.12 × KEPT_BYTES + KEPT_SPACES × 2,960 bytes, about 18.6 MiB: 1.12 is the most heap any shape held per byte counted, DeviceN spaces whose attributes hold arrays nested 100 deep, and 2,960 bytes the most a kept space held beyond its count, among 34 FOGRA28L profiles and 221 CalRGB spaces, which held 15.8 MiB. The converted colours hold at most 563,184 bytes, measured as 1,024 colours of two components in as many spaces, with keys of 32,768 characters in all, and the warnings 1,024 × 640 bytes, about 0.63 MiB, measured with every detail at 256 characters, so one live resolver holds at most about 19.8 MiB. Besides that bound are the output intent's conversion and the device conversions, the caller's CMYK profile among them, and what the space being built holds beyond what it has counted: the stream it is decoding, of at most the document's maxDecodedBytes, before its data is counted, and the function objects of the tint transform it is building, which are counted only once the function reader has built them all. An array that several kept spaces read is counted for each of them, so such spaces may drop one another from the cache. An edit of the document's objects drops the kept spaces and the output intent read, and a conversion built for a space that is then not used, such as a Default space of another number of components, is not kept, though the space that read it counts what it read. It reads objects under the running operation, which decoding streams charges, and each evaluation of a tint transform charges the running operation what the content interpreter's tint transforms charge for it, so colours in a Separation or DeviceN space are converted inside an operation. A space resolved with TintBuilds `charged`, as an image paint resolves its image's and its soft mask's, also charges each tint transform built for it, whenever it is built, one byte for each value of each object the transform reads, so that a paint that evaluates none still pays for the build.
+ * The resolver keeps up to 256 resolved spaces (KEPT_SPACES), keyed by the mode, the space object or family name and the resources, and by NamedColorants for a space that names a colorant `omitColorants` names or has a part that does, the spaces of both modes counted together, whose conversions are counted as holding up to 16 MiB (KEPT_BYTES) in all, and drops them all when either bound would be passed. A space that alone counts more than KEPT_BYTES, with the profiles it names, is refused as unreadable, with a `colour-space-unreadable` warning whose reason is `color-space-bytes`, and remembered as refused, so that it is not read again while it stays kept, its object, unless it is a name, held weakly, so that the resolver keeps nothing alive for a space it counts nothing for; this holds for a space whose own object alone counts more, since a space is counted only once the key it is kept under is found. Its build stops as soon as what it has read, what its tint transform has read or what its Indexed lookup and palette would hold counts more than KEPT_BYTES, or a profile it parsed does at twice its buffer, and the innermost space being built is the one refused, so that a Default space or an ICCBased space's Alternate past the bound is ignored as one that cannot be read is, a Default space raising `default-space-unusable` beside the `colour-space-unreadable` warning; and the kept spaces are dropped as soon as they and what the space being built has counted would pass KEPT_BYTES together. Whether a space or a part of it is refused, ignored or drawn, and whether resolving it throws, does not depend on what is kept: each is decided as a resolver that kept nothing would decide it, so that what the resolver keeps changes only the work it does and what that work charges. A profile found kept is counted as decoding it would count it, while the kept spaces themselves are counted, and dropped, from what they hold, so that a space that finds a profile kept counts toward them what it read beside that profile and drops none of them for it; a family name given through a reference, which counts the name object it reads, is kept apart from the name given directly; a space found kept is checked against MAX_SPACE_DEPTH at the level it is met, as far below it as building it nested; and what a space counts beside the profiles it names is found as a resolver that kept nothing would find it. Its warnings are the exception: a space met again while kept raises nothing, so that one kept space's warnings carry the name it was first met by, and one dropped and read again under another name warns again under that name. A space is counted in one place, when it is kept: as what its parts name, and at least as what building it read. Its parts name each ICC profile at twice its buffer, shared by profile stream among kept spaces and counted once; each function object a tint transform builds at 3,072 bytes, 23 more for each byte of a calculator program, and each object the transform reads, the values in it counted as the content interpreter's tint transforms count them once for each function object that reads it, since each copies the arrays it names, with the decoded bytes of its streams, an unfiltered stream at its own length; the Indexed lookups, copied to the bytes their entries use, and palettes; and what its base or alternate holds, which is counted again for that space when it is kept too. What building it read is each object read, the space itself unless it is a name, counted in the same way, once for each nested part that reads it, and the decoded bytes of each stream, so that a buffer no part names is counted all the same, apart from the entries of a DeviceN space left out in part that `omitColorants` reads, which nothing kept holds; the output intent, which lives as long as the resolver, and the ColorSpace dictionary of the resources are not counted against a space, and the resources a space is kept under are held weakly. The resolver keeps up to 1,024 colours converted for paints, for all its spaces together, each keyed by its space and that space's own components, with keys of up to 32,768 characters in all, which no count includes. Measured on Node 26 as what the resolver alone keeps alive, with the resources it keeps spaces under held and no parsed object cached by the document, the kept spaces hold at most 1.12 × KEPT_BYTES + KEPT_SPACES × 2,960 bytes, about 18.6 MiB: 1.12 is the most heap any shape held per byte counted, DeviceN spaces whose attributes hold arrays nested 100 deep, and 2,960 bytes the most a kept space held beyond its count, among 34 FOGRA28L profiles and 221 CalRGB spaces, which held 15.8 MiB. The converted colours hold at most 563,184 bytes, measured as 1,024 colours of two components in as many spaces, with keys of 32,768 characters in all, and the warnings 1,024 × 640 bytes, about 0.63 MiB, measured with every detail at 256 characters, so one live resolver holds at most about 19.8 MiB. Besides that bound are the output intent's conversion and the device conversions, the caller's CMYK profile among them, and what the space being built holds beyond what it has counted: the stream it is decoding, of at most the document's maxDecodedBytes, before its data is counted, and the function objects of the tint transform it is building, which are counted only once the function reader has built them all. An array that several kept spaces read is counted for each of them, so such spaces may drop one another from the cache. An edit of the document's objects drops the kept spaces and the output intent read, and a conversion built for a space that is then not used, such as a Default space of another number of components, is not kept, though the space that read it counts what it read. It reads objects under the running operation, which decoding streams charges, and each evaluation of a tint transform charges the running operation what the content interpreter's tint transforms charge for it, so colours in a Separation or DeviceN space are converted inside an operation. A space resolved with TintBuilds `charged`, as an image paint resolves its image's and its soft mask's, also charges each tint transform built for it, whenever it is built, one byte for each value of each object the transform reads, so that a paint that evaluates none still pays for the build.
  */
 export class RenderColours {
   private readonly document: FontSource & Pick<DocumentInternals, 'structure'>;
@@ -730,12 +735,12 @@ export class RenderColours {
     this.counted = 0;
   }
 
-  // Refuses the space being built once `running`, a part of what it will count, passes KEPT_BYTES, and drops the kept spaces once they and `running` together would, so that the kept spaces and the space being built never count more than KEPT_BYTES together.
-  private check(running: number): void {
+  // Refuses the space being built once `running`, a part of what it will count, passes KEPT_BYTES, and drops the kept spaces once they and `running` together would, so that the kept spaces and the space being built never count more than KEPT_BYTES together; that drop compares `running` less `held`, what of it the kept spaces count otherwise (Resolved `kept`), the decoded bytes of a profile they already hold among them, so that a space reading what is kept does not drop it. The kept spaces of a resolver that kept nothing are dropped as theirs would be, for all of `running`.
+  private check(running: number, held = 0): void {
     if (running > this.maxBytes) {
       throw new PastKeptBytesError();
     }
-    if (this.counted > 0 && this.counted + running > this.maxBytes) {
+    if (this.counted > 0 && this.counted + running - held > this.maxBytes) {
       this.dropKept();
     }
     if (this.alone.counted > 0 && this.alone.counted + running > this.maxBytes) {
@@ -743,13 +748,15 @@ export class RenderColours {
     }
   }
 
-  // Adds `bytes` to what the space being built has read, if one is, and checks what its kept space has read so far.
-  private count(bytes: number): void {
+  // Adds `bytes` to what the space being built has read, if one is, `held` of them bytes the kept spaces already hold, and checks what its kept space has read so far.
+  private count(bytes: number, held = 0): void {
     const reading = this.reading;
     if (reading !== undefined) {
       reading.bytes += bytes;
+      reading.held += held;
       reading.chain.bytes += bytes;
-      this.check(reading.chain.bytes);
+      reading.chain.held += held;
+      this.check(reading.chain.bytes, reading.chain.held);
     }
   }
 
@@ -1049,7 +1056,7 @@ export class RenderColours {
   // A space where Default spaces apply, kept, or found kept, under its key.
   private keptResolved(space: PdfObject | undefined, resources: PdfDictionaryEntries | undefined, scope: Scope): Resolved {
     // Every object a kept space reads, the space itself among them unless it is a name, and every stream it decodes is counted in its reading.
-    const reading: Reading = { objects: new Map(), bytes: 0, chain: { bytes: 0 } };
+    const reading: Reading = { objects: new Map(), bytes: 0, held: 0, chain: { bytes: 0, held: 0 } };
     const keyed: KeyFound = { key: undefined };
     const outerDeepest = this.deepest;
     this.deepest = scope.depth;
@@ -1096,7 +1103,9 @@ export class RenderColours {
       const { built } = found;
       // The one accounting point: a kept space counts what its parts name, and at least what it read, so that a buffer no part names is counted all the same; what it read is counted without the profiles it would add to those a resolver that kept nothing would hold, each at what it counts.
       const added = this.aloneAdded(built);
-      return this.keep(keyed.key, resources, { ...built, bytes: Math.max(built.bytes, reading.bytes - added) }, this.deepest - scope.depth);
+      // The kept spaces count it in the same way from what they hold: what it read beside the profiles they already held, without the profiles it adds to them.
+      const kept = Math.max(keptBytesOf(built), reading.bytes - reading.held - this.freshProfiles(built).bytes);
+      return this.keep(keyed.key, resources, { ...built, bytes: Math.max(built.bytes, reading.bytes - added), kept }, this.deepest - scope.depth);
     } finally {
       this.deepest = Math.max(outerDeepest, this.deepest);
     }
@@ -1119,7 +1128,7 @@ export class RenderColours {
   // Reads and builds, through `work`, a part of the kept space being built, in a reading of its own, which counts each object the part reads once for itself, though another part read it too: parts nested in one another each build arrays of their own from what they read, such as the tints of each DeviceN space in a chain naming one array of colorants. What the part read is added to the reading around it once it is built; a part refused because what has been read or built passes KEPT_BYTES holds nothing, so what it read leaves the count of the space it belongs to, and it is unreadable. Undefined when `work` finds nothing to read.
   private part(work: () => Resolved | undefined): Resolved | undefined {
     const outer = this.reading;
-    const part: Reading = { objects: new Map(), bytes: 0, chain: outer?.chain ?? { bytes: 0 } };
+    const part: Reading = { objects: new Map(), bytes: 0, held: 0, chain: outer?.chain ?? { bytes: 0, held: 0 } };
     let built: Resolved | undefined;
     try {
       built = this.within(part, work);
@@ -1128,11 +1137,13 @@ export class RenderColours {
         throw error;
       }
       part.chain.bytes -= part.bytes;
+      part.chain.held -= part.held;
       this.refuse();
       return UNREADABLE;
     }
     if (outer !== undefined) {
       outer.bytes += part.bytes;
+      outer.held += part.held;
     }
     return built;
   }
@@ -1157,7 +1168,7 @@ export class RenderColours {
       profiles: new Set([...this.alone.profiles, ...resolved.profiles.map(profile => profile.key)]),
     };
     let fresh = this.freshProfiles(resolved);
-    if (this.keptSpaces >= this.maxSpaces || this.counted + resolved.bytes + fresh.bytes > this.maxBytes) {
+    if (this.keptSpaces >= this.maxSpaces || this.counted + keptBytesOf(resolved) + fresh.bytes > this.maxBytes) {
       this.dropKept();
       fresh = this.freshProfiles(resolved);
     }
@@ -1166,7 +1177,7 @@ export class RenderColours {
       this.iccKept.set(profile.key, profile);
     }
     this.keptSpaces++;
-    this.counted += resolved.bytes + fresh.bytes;
+    this.counted += keptBytesOf(resolved) + fresh.bytes;
     return resolved;
   }
 
@@ -1261,6 +1272,7 @@ export class RenderColours {
         },
         converter: undefined,
         bytes: underlying?.bytes ?? 0,
+        kept: underlying === undefined ? 0 : keptBytesOf(underlying),
         profiles: underlying?.profiles ?? [],
       };
     }
@@ -1296,9 +1308,8 @@ export class RenderColours {
     const referenceKey = value?.kind === 'reference' ? `${String(value.objectNumber)} ${String(value.generation)} ${given?.join(' ') ?? 'default'}` : undefined;
     const known = referenceKey === undefined ? undefined : this.iccKept.get(referenceKey);
     if (known !== undefined) {
-      // A profile found kept counts and is checked as decoding and parsing it would count and check it, so that a space sharing it with a kept space counts what it counts alone.
-      this.count(known.decoded);
-      this.check(known.bytes);
+      // A profile found kept counts the decoded bytes decoding it would count, so that a space sharing it with a kept space counts what it counts alone; they are bytes the kept spaces hold, so they drop none of them. Its parsed size needs no check: a space that kept it counted it within KEPT_BYTES, and no other kept space is counted in the build of a space that reads a profile.
+      this.count(known.decoded, known.decoded);
       return { space: colourSpace(known.converter, this.converted), converter: known.converter, bytes: 0, profiles: [known] };
     }
     try {
@@ -1444,7 +1455,8 @@ export class RenderColours {
     // Only the bytes the entries use, copied, so that the space does not hold the rest of the stream or file they lie in; a short lookup is padded with zeros, as Ghostscript 10.05.1 and MuPDF 1.25.1 read it, keeping the entries it has.
     // The lookup and the palette of 32-bit colours it is converted into, counted before they are made.
     const bytes = base.bytes + width * entries + entries * 4;
-    this.check(bytes);
+    const kept = keptBytesOf(base) + width * entries + entries * 4;
+    this.check(bytes, bytes - kept);
     const lookupBytes = new Uint8Array(width * entries);
     lookupBytes.set(table.subarray(0, lookupBytes.length));
     if (table.length < lookupBytes.length) {
@@ -1475,7 +1487,7 @@ export class RenderColours {
         return palette[Math.min(index, hival.value)] ?? 0;
       },
     };
-    return { space: colourSpace(converter, this.converted), converter, bytes, profiles: base.profiles };
+    return { space: colourSpace(converter, this.converted), converter, bytes, kept, profiles: base.profiles };
   }
 
   private special(
@@ -1540,7 +1552,7 @@ export class RenderColours {
     const functionBytes = { bytes: 0 };
     // What the space holds so far, checked as the function's objects are read, and again once its function objects are counted, which happens only once they are built.
     const held = (): void => {
-      this.check(alternate.bytes + functionBytes.bytes);
+      this.check(alternate.bytes + functionBytes.bytes, alternate.bytes - keptBytesOf(alternate));
     };
     let tint: PdfFunction | undefined;
     let cost = 0;
@@ -1611,7 +1623,13 @@ export class RenderColours {
         return alternateConverter.convert(outputs);
       },
     };
-    return { space: colourSpace(converter, this.converted), converter, bytes: alternate.bytes + functionBytes.bytes, profiles: alternate.profiles };
+    return {
+      space: colourSpace(converter, this.converted),
+      converter,
+      bytes: alternate.bytes + functionBytes.bytes,
+      kept: keptBytesOf(alternate) + functionBytes.bytes,
+      profiles: alternate.profiles,
+    };
   }
 
   // The components at `named` of a DeviceN space left out in part, whose tints are taken as 0, or undefined, with a `colorant-not-omitted` warning naming the space, where a tint of 0 cannot be relied on to leave a named colorant out, as `RenderColoursOptions.omitColorants` lists; `colorants` are the space's component names.
