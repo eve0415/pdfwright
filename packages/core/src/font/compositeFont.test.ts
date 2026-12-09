@@ -92,6 +92,19 @@ describe('CIDFont metrics', () => {
 });
 
 describe('CIDs past 65,535', () => {
+  it('looks up adjacent large CIDs independently in W and W2 ranges', () => {
+    const cid = 9_007_190_664_806_400;
+    const next = String(cid + 1);
+    const font = cidFont(`<</DW 1000/W[${next} ${next} 700]/DW2[880 -1000]/W2[${next} ${next} -600 300 700]>>`);
+    const widths = cidWidths(...font);
+    const vertical = cidVertical(...font);
+    expect([cid, cid + 1, cid + 2].map(code => [widths(code), vertical(code, widths(code))])).toStrictEqual([
+      [1000, { w1: -1000, vx: 500, vy: 880 }],
+      [700, { w1: -600, vx: 300, vy: 700 }],
+      [1000, { w1: -1000, vx: 500, vy: 880 }],
+    ]);
+  });
+
   it('builds a c [ … ] group up to CID 65,535 and none from past it, and reads on with the next group', () => {
     // ISO 32000-1:2008, Annex C, Table C.1: 65,535 is the "Maximum value of a CID".
     const widths = cidWidths(...cidFont('<</W[65534[2 3 4] 65536[7] 10[8]]/DW 1>>'));

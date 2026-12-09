@@ -47,6 +47,24 @@ const charged = (bytes: Uint8Array, entry: (document: ReturnType<typeof loadDocu
 };
 
 describe('the W entries of the fonts a page alternates', () => {
+  it('loads 130,000 W ranges and uses their widths as well as the default', () => {
+    const ranges = Array.from({ length: 130_000 }, (_, index) => `${String(3 * index + 1)} ${String(3 * index + 2)} 700`).join(' ');
+    const bytes = textPdfBytes({
+      pages: [{ content: 'BT /F 10 Tf <0000000100020003> Tj ET', resources: '/Font<</F 10 0 R>>' }],
+      objects: [
+        { number: 10, body: '<</Type/Font/Subtype/Type0/Encoding/Identity-H/DescendantFonts[11 0 R]>>' },
+        { number: 11, body: `<</Type/Font/Subtype/CIDFontType2/DW 1000/W[${ranges}]>>` },
+      ],
+    });
+    const glyphs = extractText(loadDocument(bytes, { maxObjectValues: 390_010 }), 0).glyphs;
+    expect(glyphs.map(glyph => [glyph.cid, glyph.advance])).toStrictEqual([
+      [0, [10, 0]],
+      [1, [7, 0]],
+      [2, [7, 0]],
+      [3, [10, 0]],
+    ]);
+  });
+
   it('builds the W entries of each of 12 fonts once for the call, though together they take more than the font cache counts', () => {
     const page = alternatingPage('direct', 12, 10);
     expect([

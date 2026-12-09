@@ -1,4 +1,6 @@
 import { CMap } from './cmap.ts';
+import { CidMappings, UnicodeColumns, UnicodeMappings } from './codeMappings.ts';
+import { NO_CMAP_PROBLEMS } from './parseCMap.ts';
 
 const ADOBE = Uint8Array.from('Adobe', character => character.codePointAt(0) ?? 0);
 const IDENTITY = Uint8Array.from('Identity', character => character.codePointAt(0) ?? 0);
@@ -14,10 +16,10 @@ export const identityCMap = (name: 'Identity-H' | 'Identity-V'): CMap =>
     writingMode: name === 'Identity-V' ? 1 : 0,
     cidSystemInfo: { registry: ADOBE, ordering: IDENTITY, supplement: 0 },
     useCMap: undefined,
-    codespaces: [{ low: Uint8Array.of(0x00, 0x00), high: Uint8Array.of(0xff, 0xff) }],
-    cids: [{ length: 2, low: 0, high: 0xff_ff, cid: 0 }],
-    notdefs: [],
-    unicode: [],
-    problems: [],
+    codespaces: { length: 1, records: Uint8Array.of(2, 0x00, 0x00, 0xff, 0xff) },
+    cids: CidMappings.build({ lengths: [2], lows: [0], highs: [0xff_ff], cids: [0] }),
+    notdefs: CidMappings.build({ lengths: [], lows: [], highs: [], cids: [] }),
+    unicode: UnicodeMappings.build(new UnicodeColumns()),
+    problems: NO_CMAP_PROBLEMS,
     truncated: 0,
   });
