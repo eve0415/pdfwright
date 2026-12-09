@@ -76,7 +76,13 @@ export class FontProviderError extends Error {
 
 /** What a glyph is drawn as: its outline in glyph space, a thousand units to the text space unit, with the coverage mode its winding allows, `glyph`, the font's key and the glyph's index in its program, which the outline cache keeps it under, and `program`, the key of the program its font's outlines are read from (FontOutlines `source`), so that an outline read again from the same program gives the same keys, and one read from a program an edit put in place does not; or a box in glyph space, as left, bottom, right and top. */
 export type GlyphShape =
-  | { readonly kind: 'outline'; readonly path: GlyphPath; readonly mode: CoverageMode; readonly glyph: string; readonly program: string | Uint8Array | undefined }
+  | {
+      readonly kind: 'outline';
+      readonly path: GlyphPath;
+      readonly mode: CoverageMode;
+      readonly glyph: string;
+      readonly program: string | Uint8Array | undefined;
+    }
   | { readonly kind: 'box'; readonly box: readonly [number, number, number, number] };
 
 // A font's outlines, from its own program or from the one fontProvider gave, and what to add to a font-not-drawn warning's detail.

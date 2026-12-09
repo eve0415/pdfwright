@@ -819,7 +819,8 @@ export class RenderColours {
     if (reading === undefined) {
       return;
     }
-    const key = reference === undefined ? object : `${String(this.document.objects.objectRevision)} ${String(reference.objectNumber)} ${String(reference.generation)}`;
+    const key =
+      reference === undefined ? object : `${String(this.document.objects.objectRevision)} ${String(reference.objectNumber)} ${String(reference.generation)}`;
     const known = reading.objects.get(key);
     if (known !== undefined) {
       reading.objects.set(object, known);
@@ -1167,7 +1168,9 @@ export class RenderColours {
     this.alone = {
       counted: this.alone.counted + resolved.bytes + this.aloneAdded(resolved),
       spaces: this.alone.spaces + 1,
-      profiles: resolved.profiles.every(profile => profiles.has(profile.key)) ? profiles : new Set([...profiles, ...resolved.profiles.map(profile => profile.key)]),
+      profiles: resolved.profiles.every(profile => profiles.has(profile.key))
+        ? profiles
+        : new Set([...profiles, ...resolved.profiles.map(profile => profile.key)]),
     };
     let fresh = this.freshProfiles(resolved);
     if (this.keptSpaces >= this.maxSpaces || this.counted + keptBytesOf(resolved) + fresh.bytes > this.maxBytes) {
