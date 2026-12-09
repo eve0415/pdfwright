@@ -1023,7 +1023,7 @@ interface IgnoredSelections {
   readonly stroke?: ColorSpaceUse;
 }
 
-// What the records of one stream decoded under its reference count against maxKeptContentBytes, apart from its kept content: its reference among the streams decoded once and, once its content is kept, its entry, measured on Node 26 as about 250 bytes together and 340 for an empty content decoded into a buffer of its own, so that 512 covers each.
+// What the records of one stream decoded under its reference count against maxKeptContentBytes, apart from its kept content: its reference among the streams decoded once and, once its content is kept, its entry, measured on Node 26 as about 112 bytes together for 8,192 empty unfiltered forms and 312 for empty forms decoded into buffers of their own, so that 512 covers each.
 const KEPT_CONTENT_RECORD_BYTES = 512;
 
 // A form's decoded content, and what decoding its data charged, which each later draw charges again.
