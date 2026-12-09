@@ -129,7 +129,7 @@ It is compared by value, except for the following, which are compared by identit
 
 A ColorSpace resource name of at most 64 bytes is compared by value. A longer one within the byte bound below is compared by its decoded bytes within the read of the stream that supplied it. The same name read again in another stream of the page's Contents array or in another walk of the same form is distinct.
 
-The font is compared by its key and by the document's revision when it was read, so a font the page's font cache dropped and read again, once the fonts the page selects count past 16 MiB ([Memory](rendering.md#memory)), is the same font unless the document was edited after the font was last loaded, or the cache forgot its record of the font, which it does to the oldest records once those of the fonts dropped and not read again count past 4 MiB, about 15,200 fonts whose keys have 20 characters; such a font is a new font, so the next draw in its state is walked rather than skipped.
+The font is compared by the identity its cache gives it. Once the fonts the page selects count past 16 MiB ([Memory](rendering.md#memory)), a dropped font read again keeps its identity if the document was not edited since it was last loaded and the cache still keeps its record. The cache forgets the oldest records to keep the count within 4 MiB, about 15,200 fonts whose keys have 20 characters. A font loaded again after an edit or after its record was forgotten gets a new identity, so the next draw in its state is walked.
 
 The transformation matrix and the clip are left out because a paint reports them only as its position: a paint the clip hides is reported all the same, and a soft mask or a pattern positioned by the matrix paints the same colours wherever it lies.
 
