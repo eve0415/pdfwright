@@ -2871,100 +2871,103 @@ describe('properties', () => {
     readonly first?: Observed;
   }
 
-  // Runs the rounds on each group's fonts in turn in one cache, comparing each read with a fresh cache's read of the same value, and each part read with what a model of the same key and generation first gave for it, up to the first read that differs. The document, shared by the runs so that each does not parse font 99 again, is first set back to its values, and the cache made after that.
+  // Runs the rounds on each group's fonts in turn, comparing each read with a fresh cache's read of the same value, and each part read with what a model of the same key and generation first gave for it, up to the first read that differs. The document, shared by the runs so that each does not parse font 99 again, is first set back to its values.
   const run = (document: ReturnType<typeof fontDocument>, rounds: ReadonlyArray<Round>): ReadonlyArray<Difference> => {
     const differences: Array<Difference> = [];
     for (const number of Object.keys(VALUES)) {
       setValue(document, Number(number), 0);
     }
-    const cache = new FontCache(document, undefined, 'least-recently-used');
-    const models = new Map<string, Array<FontModel>>();
-    const snapshots = new Map<string, Array<PdfDirectObject>>();
-    // What the models of each key and generation gave when one first read each part. A model reads a glyph procedure when it first shows the glyph, so two models of one generation, the second read again before an edit of a procedure neither had read, can give two boxes for one glyph, and nothing keeps a box by generation.
-    const generations = new Map<string, Observed>();
-    const step = (value: PdfDirectObject | undefined, name: string | number): PdfDirectObject | undefined => {
-      const found = inOperation(() => document.objects.deref(value));
-      if (typeof name === 'number') {
-        return found?.kind === 'array' ? found.items[name] : undefined;
-      }
-      return found?.kind === 'dictionary' ? found.entries.get(latin1Bytes(name)) : undefined;
-    };
-    const read = (id: string, { snapshot, glyphs, program }: Select): void => {
-      const target = TARGETS.get(id);
-      if (target === undefined) {
-        return;
-      }
-      const { selection } = target;
-      let value: PdfDirectObject | undefined;
-      let key: string;
-      if (selection.kind === 'indirect') {
-        value = pdfReference(selection.number, 0);
-        key = `${String(selection.number)}.0`;
-      } else if (selection.kind === 'held') {
-        const kept = snapshots.get(id) ?? [];
-        value = snapshot === null ? undefined : itemAt(kept, snapshot);
-        if (value === undefined) {
-          value = selection.path.reduce<PdfDirectObject | undefined>(step, pdfReference(selection.holder, 0));
-          kept.push(value ?? { kind: 'null' });
-          snapshots.set(id, kept);
+    for (const { targets, objects } of GROUPS) {
+      // Each group reads its fonts in a cache of its own, made before the group's first edit, so that each group's fonts are dropped and forgotten in a call with no edit too.
+      const cache = new FontCache(document, undefined, 'least-recently-used');
+      const models = new Map<string, Array<FontModel>>();
+      const snapshots = new Map<string, Array<PdfDirectObject>>();
+      // What the models of each key and generation gave when one first read each part. A model reads a glyph procedure when it first shows the glyph, so two models of one generation, the second read again before an edit of a procedure neither had read, can give two boxes for one glyph; what is kept by key and generation, a program's outlines and the program evidence of text extraction, is read from the program.
+      const generations = new Map<string, Observed>();
+      const step = (value: PdfDirectObject | undefined, name: string | number): PdfDirectObject | undefined => {
+        const found = inOperation(() => document.objects.deref(value));
+        if (typeof name === 'number') {
+          return found?.kind === 'array' ? found.items[name] : undefined;
         }
-        key = fontKey(value ?? { kind: 'null' }, selection.owner, latin1Bytes(selection.name));
-      } else {
-        if ((models.get(selection.parent) ?? []).length === 0) {
-          read(selection.parent, { target: 0, snapshot: null, glyphs: false, program: false });
-        }
-        const parents = models.get(selection.parent) ?? [];
-        const parent = snapshot === null ? parents.at(-1) : itemAt(parents, snapshot);
-        if (parent === undefined) {
+        return found?.kind === 'dictionary' ? found.entries.get(latin1Bytes(name)) : undefined;
+      };
+      const read = (id: string, { snapshot, glyphs, program }: Select): void => {
+        const target = TARGETS.get(id);
+        if (target === undefined) {
           return;
         }
-        value = step(step(parent.type3?.resources, 'Font'), selection.name);
-        key = fontKey(value ?? { kind: 'null' }, parent.key, latin1Bytes(selection.name));
-      }
-      const given = value ?? { kind: 'null' };
-      const model = cache.font(given, key);
-      models.set(id, [...(models.get(id) ?? []), model]);
-      const fresh = new FontCache(document, undefined, 'least-recently-used').font(given, key);
-      const observed = observedOf(model, target.shown, { glyphs, program });
-      const freshly = observedOf(fresh, target.shown, { glyphs, program });
-      if (JSON.stringify(observed) !== JSON.stringify(freshly)) {
-        differences.push({ key, generation: model.generation, read: observed, fresh: freshly });
-      }
-      const instance = `${key}@${String(model.generation)}`;
-      const first = { ...observed, ...generations.get(instance) };
-      const parts = (['fields', 'shared', 'program'] as const).filter(name => observed[name] !== undefined);
-      if (parts.some(name => observed[name] !== first[name])) {
-        differences.push({ key, generation: model.generation, read: observed, first });
-      }
-      generations.set(instance, first);
-    };
-    for (const [{ targets, objects }, { before, evict, again, edit, after }] of GROUPS.flatMap(group => rounds.map(each => [group, each] as const))) {
-      if (differences.length > 0) {
-        break;
-      }
-      for (const operation of before) {
-        if ('model' in operation) {
-          const id = itemAt(targets, operation.target) ?? '';
-          const model = itemAt(models.get(id) ?? [], operation.model);
-          if (model !== undefined) {
-            observedOf(model, TARGETS.get(id)?.shown ?? simple, { glyphs: true, program: true });
+        const { selection } = target;
+        let value: PdfDirectObject | undefined;
+        let key: string;
+        if (selection.kind === 'indirect') {
+          value = pdfReference(selection.number, 0);
+          key = `${String(selection.number)}.0`;
+        } else if (selection.kind === 'held') {
+          const kept = snapshots.get(id) ?? [];
+          value = snapshot === null ? undefined : itemAt(kept, snapshot);
+          if (value === undefined) {
+            value = selection.path.reduce<PdfDirectObject | undefined>(step, pdfReference(selection.holder, 0));
+            kept.push(value ?? { kind: 'null' });
+            snapshots.set(id, kept);
           }
+          key = fontKey(value ?? { kind: 'null' }, selection.owner, latin1Bytes(selection.name));
         } else {
-          read(itemAt(targets, operation.target) ?? '', operation);
+          if ((models.get(selection.parent) ?? []).length === 0) {
+            read(selection.parent, { target: 0, snapshot: null, glyphs: false, program: false });
+          }
+          const parents = models.get(selection.parent) ?? [];
+          const parent = snapshot === null ? parents.at(-1) : itemAt(parents, snapshot);
+          if (parent === undefined) {
+            return;
+          }
+          value = step(step(parent.type3?.resources, 'Font'), selection.name);
+          key = fontKey(value ?? { kind: 'null' }, parent.key, latin1Bytes(selection.name));
         }
+        const given = value ?? { kind: 'null' };
+        const model = cache.font(given, key);
+        models.set(id, [...(models.get(id) ?? []), model]);
+        const fresh = new FontCache(document, undefined, 'least-recently-used').font(given, key);
+        const observed = observedOf(model, target.shown, { glyphs, program });
+        const freshly = observedOf(fresh, target.shown, { glyphs, program });
+        if (JSON.stringify(observed) !== JSON.stringify(freshly)) {
+          differences.push({ key, generation: model.generation, read: observed, fresh: freshly });
+        }
+        const instance = `${key}@${String(model.generation)}`;
+        const first = { ...observed, ...generations.get(instance) };
+        const parts = (['fields', 'shared', 'program'] as const).filter(name => observed[name] !== undefined);
+        if (parts.some(name => observed[name] !== first[name])) {
+          differences.push({ key, generation: model.generation, read: observed, first });
+        }
+        generations.set(instance, first);
+      };
+      for (const { before, evict, again, edit, after } of rounds) {
+        if (differences.length > 0) {
+          break;
+        }
+        for (const operation of before) {
+          if ('model' in operation) {
+            const id = itemAt(targets, operation.target) ?? '';
+            const model = itemAt(models.get(id) ?? [], operation.model);
+            if (model !== undefined) {
+              observedOf(model, TARGETS.get(id)?.shown ?? simple, { glyphs: true, program: true });
+            }
+          } else {
+            read(itemAt(targets, operation.target) ?? '', operation);
+          }
+        }
+        if (evict === 'forget') {
+          cache.font(pdfReference(98, 0), FORGETTING_KEY);
+        }
+        if (evict !== 'none') {
+          cache.font(pdfReference(99, 0), '99.0');
+        }
+        if (again !== null) {
+          read(itemAt(targets, again.target) ?? '', again);
+        }
+        const number = itemAt(objects, edit.object) ?? 0;
+        setValue(document, number, edit.value % (VALUE_COUNTS.get(number) ?? 1));
+        read(itemAt(targets, after.target) ?? '', after);
       }
-      if (evict === 'forget') {
-        cache.font(pdfReference(98, 0), FORGETTING_KEY);
-      }
-      if (evict !== 'none') {
-        cache.font(pdfReference(99, 0), '99.0');
-      }
-      if (again !== null) {
-        read(itemAt(targets, again.target) ?? '', again);
-      }
-      const number = itemAt(objects, edit.object) ?? 0;
-      setValue(document, number, edit.value % (VALUE_COUNTS.get(number) ?? 1));
-      read(itemAt(targets, after.target) ?? '', after);
     }
     return differences;
   };
