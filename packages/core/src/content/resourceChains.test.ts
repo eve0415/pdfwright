@@ -48,6 +48,17 @@ const nestedBytes = (): Uint8Array =>
     ],
   });
 
+// A page that draws X0 to X4095, X0 filling a square, then form P, which fills a square, then form Q, which paints nothing, and then P again: P's chain is the 4,097th, kept in a memo emptied for it, and Q's the second kept after that.
+const refilledBytes = (): Uint8Array =>
+  textPdfBytes({
+    pages: [{ content: `${fillerDraws(4096)} /P Do /Q Do /P Do`, resources: `/XObject<<${fillerNames(4096)}/P 900 0 R/Q 901 0 R>>` }],
+    objects: [
+      ...fillers(4096, '0 0 1 1 re f'),
+      { number: 900, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 1 1]/Resources<<>>', '0 0 1 1 re f') },
+      { number: 901, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 1 1]/Resources<<>>', '') },
+    ],
+  });
+
 const internals = (bytes: Uint8Array): NonNullable<ReturnType<typeof internalsOf>> => {
   const document = internalsOf(loaded(bytes));
   if (document === undefined) {
@@ -153,6 +164,12 @@ describe('the resource chains a page interpretation keeps', () => {
     expect(again?.resourceChain[1]).toBe(first?.resourceChain[1]);
   });
 
+  it('counts the chains kept after emptying from none, so that a stream drawn again after one other shares the chain kept in the emptied memo', () => {
+    const [, first, again] = interpreted(refilledBytes()).paints;
+    expect(first?.resourceChain).toHaveLength(2);
+    expect(again?.resourceChain).toBe(first?.resourceChain);
+  });
+
   it('keeps every chain in all mode', () => {
     const [first, again] = redrawnPaints(4097, { resourceChains: 'all' });
     expect(again?.resourceChain).toBe(first?.resourceChain);
@@ -173,6 +190,10 @@ describe('the resource chains a page interpretation keeps', () => {
 
     it('charges a 4,097th chain of two dictionaries 544 processed bytes', () => {
       expect(charged(redrawnBytes(4097))).toBe(544);
+    });
+
+    it('charges a 4,097th and a 4,098th chain of two dictionaries 544 processed bytes each', () => {
+      expect(charged(redrawnBytes(4098))).toBe(1088);
     });
 
     it('charges a 4,097th chain of three dictionaries 560 processed bytes', () => {
