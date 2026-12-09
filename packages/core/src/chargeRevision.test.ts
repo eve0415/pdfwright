@@ -2630,8 +2630,10 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
 
 it('pins the processed bytes of a walk at and past the tracked form count', async () => {
   const input = Uint8Array.from(keptFormCountPage(true));
-  expect(await sha256(input), 'An input fixture changed. Record its new hash and any resulting charges at the same CHARGE_REVISION.').toBe(
+  assert.strictEqual(
+    await sha256(input),
     '0c7a31b33e3132f1bb1c4406cc228b16274cb26f7b7f7098de3b6d9ba2cad245',
+    'An input fixture changed. Record its new hash and any resulting charges at the same CHARGE_REVISION.',
   );
-  expect(chargedFormWalk(input, { maxObjectValues: 200_000 }), revisionMessage).toBe(expectedFormCountCharge);
+  assert.strictEqual(chargedFormWalk(input, { maxObjectValues: 200_000 }), expectedFormCountCharge, revisionMessage);
 });
