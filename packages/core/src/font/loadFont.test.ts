@@ -2404,7 +2404,32 @@ const mergesOfOneRead = (references: number): number => {
   return merges.mock.calls.length;
 };
 
+// In a call with no edit: reads font 21 under a key of 1,000,000 characters and CIDFontType2 font 20, whose W lookups the cache keeps with the objects it read, under one whose record, with 21's, counts the bound; drops both; reads the dropped font 20's program, which adds its stream to the objects the lookups keep; then reads font 21 again: what that charges beyond its load, and whether it keeps its identity.
+const readAfterDrop = (): [number, boolean] => {
+  const document = uncached([
+    padded(21, 10),
+    { number: 20, body: type0Font('/Identity-H', `${CID_FONT_TYPE2}/FontDescriptor 12 0 R`) },
+    { number: 12, body: '<</Type/FontDescriptor/FontName/Test/Flags 4/FontFile2 13 0 R>>' },
+    fontFile2(LARGE_PROGRAM),
+    counting(22, MAX_FONT_CACHE_BYTES),
+  ]);
+  const load = charged(() => read(new FontCache(document, undefined, 'least-recently-used'), 21));
+  const cache = new FontCache(document, undefined, 'least-recently-used');
+  const keys = [longKey(21, 1_000_000), longKey(20, RECORD_LIMIT - 2 * RECORD_BYTES - 1_000_000)];
+  const first = readAs(cache, 21, keys[0] ?? '');
+  const cid = readAs(cache, 20, keys[1] ?? '');
+  read(cache, 22);
+  boundsCharge(cid);
+  let again: FontModel | undefined;
+  const charge = charged(() => (again = readAs(cache, 21, keys[0] ?? ''))) - load;
+  return [charge, again?.identity === first.identity];
+};
+
 describe('the objects a font reads after its load', () => {
+  it('counts nothing more for a record made in a call with no edit when its dropped model reads more objects', () => {
+    expect(readAfterDrop()).toStrictEqual([PADDED_BYTES + 10 * ITEM_BYTES, true]);
+  });
+
   it('adds the objects one read of a glyph procedure reads at once, however many there are', () => {
     expect([mergesOfOneRead(1), mergesOfOneRead(1000)]).toStrictEqual([1, 1]);
   });
