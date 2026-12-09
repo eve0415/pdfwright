@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { pdfReference } from '../../object/pdfObject.ts';
 import { inOperation } from '../../testing/inOperation.ts';
@@ -48,41 +48,99 @@ const blocks = (count: number, operator: string, entry: (index: number) => strin
   return text;
 };
 
-const COPIES = 4;
-
-// The bytes held for each of COPIES CMaps parsed from `text`, with their problems, for each byte of the file.
-const heldPerByte = (text: string): number => {
-  const bytes = latin1Bytes(text);
-  // A first parse compiles code that later parses find, so it is left out of the count.
-  parseCMap(bytes, 32);
-  const before = heldBytes();
-  const kept = Array.from({ length: COPIES }, () => {
-    const parsed = parseCMap(bytes.slice(), 32);
-    return [new CMap(parsed), parsed.problems] as const;
-  });
-  const held = heldBytes() - before;
-  expect(kept).toHaveLength(COPIES);
-  return held / COPIES / bytes.length;
+// Walk own data properties and count each backing buffer once, including any bytes beyond a retained view.
+const retainedStorage = (roots: ReadonlyArray<object>): { readonly bytes: number; readonly objects: number; readonly slots: number } => {
+  const seen = new Set<object>();
+  const buffers = new Set<ArrayBufferLike>();
+  const pending = [...roots];
+  let slots = 0;
+  for (let value = pending.pop(); value !== undefined; value = pending.pop()) {
+    if (seen.has(value)) {
+      continue;
+    }
+    seen.add(value);
+    if (ArrayBuffer.isView(value)) {
+      buffers.add(value.buffer);
+      continue;
+    }
+    if (Array.isArray(value)) {
+      slots += value.length;
+    }
+    for (const descriptor of Object.values(Object.getOwnPropertyDescriptors(value))) {
+      const child: unknown = descriptor.value;
+      if (typeof child === 'object' && child !== null) {
+        pending.push(child);
+      }
+    }
+  }
+  return { bytes: Array.from(buffers).reduce((total, buffer) => total + buffer.byteLength, 0), objects: seen.size, slots };
 };
+
+const parsedAndReady = (text: string): readonly [CMap, ReturnType<typeof parseCMap>['problems']] => {
+  const parsed = parseCMap(latin1Bytes(text), 32);
+  return [new CMap(parsed), parsed.problems];
+};
+
+const MANY = 65_000;
+const ARRAYS = 13_000;
+const TREE_BYTES = 32_768;
 
 describe('what a parsed CMap holds', () => {
   it.each([
-    { label: 'cidchar entries', text: blocks(65_000, 'cidchar', index => `<${hex(index, 2)}>0`) },
-    { label: 'overlapping cidrange entries', text: blocks(65_000, 'cidrange', index => `<${hex(index, 2)}><${hex(index + 300, 2)}>0`) },
-    { label: 'bfchar entries', text: blocks(65_000, 'bfchar', index => `<${hex(index, 2)}><41>`) },
-    { label: 'overlapping bfrange entries', text: blocks(65_000, 'bfrange', index => `<${hex(index, 2)}><${hex(index + 300, 2)}><41>`) },
+    { label: 'cidchar entries', text: blocks(MANY, 'cidchar', index => `<${hex(index, 2)}>0`), limit: 4 * MANY },
+    { label: 'largest one-byte key', text: '1 begincidchar <ff> 0 endcidchar', limit: 3 },
+    { label: 'largest two-byte key and CID', text: '1 begincidchar <ffff> 65535 endcidchar', limit: 4 },
+    { label: 'largest four-byte key and CID', text: '1 begincidchar <ffffffff> 4294967295 endcidchar', limit: 8 },
+    {
+      label: 'overlapping cidrange entries',
+      text: blocks(MANY, 'cidrange', index => `<${hex(index, 2)}><${hex(index + 300, 2)}>0`),
+      limit: 6 * MANY + TREE_BYTES,
+    },
+    { label: 'bfchar entries', text: blocks(MANY, 'bfchar', index => `<${hex(index, 2)}><41>`), limit: 10 * MANY },
+    {
+      label: 'overlapping bfrange entries',
+      text: blocks(MANY, 'bfrange', index => `<${hex(index, 2)}><${hex(index + 100, 2)}><41>`),
+      limit: 12 * MANY + TREE_BYTES,
+    },
     {
       label: 'bfrange arrays whose first item is not a string',
-      text: blocks(13_000, 'bfrange', index => `<${hex(index * 4, 2)}><${hex(index * 4 + 3, 2)}>[/x<42><43><44>]`),
+      text: blocks(ARRAYS, 'bfrange', index => `<${hex(index * 4, 2)}><${hex(index * 4 + 3, 2)}>[/x<42><43><44>]`),
+      limit: 41 * ARRAYS,
     },
-    { label: 'bfrange array destinations', text: blocks(13_000, 'bfrange', index => `<${hex(index * 4, 2)}><${hex(index * 4 + 3, 2)}>[<41><42><43><44>]`) },
-    { label: '3-byte codespace ranges', text: blocks(65_000, 'codespacerange', index => `<${hex(index, 3)}><${hex(index, 3)}>`) },
-    { label: 'malformed cidchar entries', text: blocks(65_000, 'cidchar', index => `<${hex(index, 2)}>/a`) },
-    { label: 'destinations with an unpaired surrogate', text: blocks(65_000, 'bfchar', index => `<${hex(index, 2)}><d800>`) },
-    { label: 'usecmap operators without a name', text: 'usecmap\n'.repeat(200_000) },
-  ])('holds less than four times the bytes of a file of $label written as briefly as the syntax allows', ({ text }) => {
-    // Measured on Node 26: 0.3 to 1.7 bytes held for each byte of these files, where objects for each entry held 6.5 to 33; the bound leaves room for a loaded machine.
-    expect(heldPerByte(text)).toBeLessThan(4);
+    {
+      label: 'bfrange array destinations',
+      text: blocks(ARRAYS, 'bfrange', index => `<${hex(index * 4, 2)}><${hex(index * 4 + 3, 2)}>[<41><42><43><44>]`),
+      limit: 42 * ARRAYS,
+    },
+    { label: '3-byte codespace ranges', text: blocks(MANY, 'codespacerange', index => `<${hex(index, 3)}><${hex(index, 3)}>`), limit: 6 * MANY },
+    { label: 'malformed cidchar entries', text: blocks(MANY, 'cidchar', index => `<${hex(index, 2)}>/a`), limit: 5 * MANY },
+    { label: 'destinations with an unpaired surrogate', text: blocks(MANY, 'bfchar', index => `<${hex(index, 2)}><d800>`), limit: 17 * MANY },
+    { label: 'cut destinations', text: '1 beginbfchar <01> <d800'.concat('0041'.repeat(600), '> endbfchar'), limit: 2064 },
+    { label: 'usecmap operators without a name', text: 'usecmap\n'.repeat(200_000), limit: 200_000 },
+  ])('keeps $label in bounded backing storage without an array slot or object per entry', ({ text, limit }) => {
+    const { bytes, objects, slots } = retainedStorage(parsedAndReady(text));
+    expect(bytes).toBeLessThanOrEqual(limit);
+    expect(objects).toBeLessThan(60);
+    expect(slots).toBeLessThan(32);
+  });
+
+  it('shares empty mapping and problem storage across CMaps', () => {
+    const text = '1 begincidchar <01> 1 endcidchar';
+    const first = parsedAndReady(text);
+    const one = retainedStorage(first);
+    const pair = retainedStorage([...first, ...parsedAndReady(text)]);
+    expect({ objects: pair.objects - one.objects, slots: pair.slots - one.slots, bytes: pair.bytes - one.bytes }).toStrictEqual({
+      objects: 8,
+      slots: 4,
+      bytes: 3,
+    });
+  });
+
+  it('decodes a truncated range destination only once across different codes', () => {
+    const [cmap] = parsedAndReady(`1 beginbfrange <01> <03> <${'0041'.repeat(513)}> endbfrange`);
+    using fromCharCode = vi.spyOn(String, 'fromCharCode');
+    expect([1, 2, 3, 1].map(value => cmap.unicode({ length: 1, value }))).toStrictEqual(Array.from({ length: 4 }, () => 'A'.repeat(512)));
+    expect(fromCharCode.mock.calls.filter(call => call.length === 512)).toHaveLength(1);
   });
 
   it('holds the problems of a damaged ToUnicode CMap once, however many fonts use it', () => {

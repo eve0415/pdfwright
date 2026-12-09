@@ -300,9 +300,26 @@ describe('embedded and ToUnicode CMaps', () => {
   });
 
   it('counts bfrange destinations across arrays', () => {
-    const cmap = `5 beginbfrange ${Array.from({ length: 5 }, (_, index) => `<${index.toString(16).padStart(4, '0')}> <${(index + 15_999).toString(16).padStart(4, '0')}> [${'<0041> '.repeat(16_000)}]`).join(' ')} endbfrange`;
-    expect(() => parse(cmap)).toThrow(ResourceLimitError);
-    expect(() => parse(cmap)).toThrow(expect.objectContaining({ reason: 'cmap-entries' }));
+    const arrays = '<0000> <3ffe> ['.concat('<0041>'.repeat(16_383), '] ').repeat(4);
+    const atLimit = parse(`4 beginbfrange ${arrays} endbfrange`);
+    expect([atLimit.unicode.count, new CMap(atLimit).unicode(code('3ffe'))]).toStrictEqual([65_532, 'A']);
+    const pastLimit = `5 beginbfrange ${arrays}<4000> <4000> [] endbfrange`;
+    expect(() => parse(pastLimit)).toThrow(ResourceLimitError);
+    expect(() => parse(pastLimit)).toThrow(expect.objectContaining({ reason: 'cmap-entries' }));
+  });
+
+  it('ignores array destinations beyond the last code in the bfrange', () => {
+    const parsed = parse('1 beginbfrange <00> <00> [<41> <d800>] endbfrange');
+    const cmap = new CMap(parsed);
+    expect([parsed.unicode.count, [...parsed.problems], cmap.unicode(code('00')), cmap.unicode(code('01'))]).toStrictEqual([1, [], 'A', undefined]);
+  });
+
+  it('counts notdef mappings in a usecmap chain, including definitions a later one replaces', () => {
+    const parent = cmapOf(cidChars(40_000).replaceAll('cidchar', 'notdefchar'));
+    const child = (count: number): CMap => cmapOf(cidChars(count), parent);
+    expect([child(25_536).mapped(code('0063bf')), child(25_536).notdef(code('009c3f'))]).toStrictEqual([1, 1]);
+    expect(() => child(25_537)).toThrow(ResourceLimitError);
+    expect(() => child(25_537)).toThrow(expect.objectContaining({ reason: 'cmap-chain-entries' }));
   });
 
   it('accepts a bfrange whose last destination byte stays within 255 and reports one that passes it', () => {
