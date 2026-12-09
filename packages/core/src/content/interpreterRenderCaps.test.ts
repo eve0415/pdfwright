@@ -459,6 +459,39 @@ describe('form content kept for later draws', () => {
     expect(emptyFormDraws(1535, before)).toBe(emptyFormDraws(0, before));
   });
 
+  // What 97 more draws of empty form /C, which names its filter through object 21, charge after `forms` other empty forms drawn once each, with no maxKeptContentBytes, where the document keeps no parsed object but the one read last.
+  const drawsAfterForms = (forms: number): number => {
+    const charged = (draws: number): number => {
+      const names = Array.from({ length: forms }, (_, index) => index);
+      const bytes = textPdfBytes({
+        pages: [
+          {
+            content: `${names.map(index => `/F${String(index)} Do\n`).join('')}${'/C Do\n'.repeat(draws)}`,
+            resources: `/XObject<</C 20 0 R ${names.map(index => `/F${String(index)} ${String(100 + index)} 0 R`).join(' ')}>>`,
+          },
+        ],
+        objects: [
+          { number: 20, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 50 50]/Filter 21 0 R', '>') },
+          { number: 21, body: '/ASCIIHexDecode' },
+          ...names.map(index => ({ number: 100 + index, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 50 50]', '') })),
+        ],
+      });
+      const document = internalsOf(loadDocument(bytes, { parsedObjectCacheBytes: 0 }));
+      if (document === undefined) {
+        throw new Error('the document has no internals');
+      }
+      return withOperation([], { maxProcessedBytes: Number.MAX_SAFE_INTEGER, maxImageBytes: Number.MAX_SAFE_INTEGER }, () => {
+        interpretPage(document, 0, {});
+        return currentMeter().used;
+      });
+    };
+    return charged(100) - charged(3);
+  };
+
+  it('tracks every stream for keeping without maxKeptContentBytes, past the 8,192 its default in renderPage holds', () => {
+    expect(drawsAfterForms(8192)).toBe(drawsAfterForms(8191));
+  }, 120_000);
+
   it('charges the draws of content it does not keep what kept content charges, when the document keeps the objects its filter names', () => {
     expect(chargedForDraws({ maxKeptContentBytes: 0 })).toBe(chargedForDraws({}));
   });
