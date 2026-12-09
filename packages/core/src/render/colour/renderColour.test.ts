@@ -30,10 +30,11 @@ import { pdfArray, pdfInteger, pdfName, pdfReference, pdfString } from '../../ob
 import { writeGtsPdfxOutputIntent } from '../../pdfx/writeOutputIntent.ts';
 import { gammaCurveTag, iccProfileBytes, matrixLutTag, rawIccProfileBytes, sampledCurveTag, xyzTag } from '../../testing/iccProfileBytes.ts';
 import { inOperation } from '../../testing/inOperation.ts';
-import { latin1Text, streamBody } from '../../testing/pdfBuilder.ts';
+import { latin1Bytes, latin1Text, streamBody } from '../../testing/pdfBuilder.ts';
 import { textPdfBytes } from '../../testing/textPdf.ts';
 
 import { defaultCmykProfile } from './defaultCmykProfile.ts';
+import { OmittedColorants } from './omittedColorants.ts';
 import { chargedFunction, RenderColours, rowCacheSlots } from './renderColour.ts';
 
 // LittleCMS 2.16 values below come from `transicc -i <profile> -o tests/fixtures/icc/sRGB2014.icc -t 1 -b -n` (relative colorimetric with black point compensation), CMYK entered in percent and RGB and gray from 0 to 255, each rounded to the nearest level.
@@ -910,8 +911,8 @@ describe('kept spaces', () => {
     ]);
   });
 
-  it('counts a profile it already held again when the space that names it starts the cache anew', () => {
-    // A names the 480-byte profile, 255 Lab spaces fill the 256 kept spaces, and B, naming the profile again, is the 257th: the cache is cleared, and B counts its array and the stream's dictionary and the profile it then keeps afresh, as twice its bytes.
+  it('counts a space that found its profile kept as it counts alone when the space starts the cache anew', () => {
+    // A names the 480-byte profile, 255 Lab spaces fill the 256 kept spaces, and B, naming the profile again, is the 257th: B finds the profile kept, the cache is cleared, and B, keeping the profile afresh, counts what it counts alone, ICC_SPACE + ICC_STREAM + 480 bytes, as A did.
     const labs = Array.from({ length: 255 }, (_, index) => `L${String(index)}`);
     const { paints, colours } = paintsOf({
       pages: [
@@ -922,7 +923,7 @@ describe('kept spaces', () => {
       ],
       objects: [iccStream(100, 3, displayP3Bytes)],
     });
-    expect([paints.map(shown)[256], colours.keptBytes]).toStrictEqual([P3_COLOUR, ICC_SPACE + ICC_STREAM + 2 * 480]);
+    expect([paints.map(shown)[256], colours.keptBytes]).toStrictEqual([P3_COLOUR, ICC_SPACE + ICC_STREAM + 480]);
   });
 
   it('keeps a colour converted by the components of its space alone', () => {
@@ -2708,5 +2709,134 @@ describe('counts of entries the resolver keeps that scale to 0, kept at 1', () =
   it('keeps one converted colour at keptBytes 32,767, where 1,024 colours scale to 0, and converts it again once another is converted after it', () => {
     // 1,024 × 32,767 / 2^25 = 0.99, kept at 1. A's first colour converted again charges nothing while it is the one kept, and the 288 bytes its tint transform charges once B's colour has dropped it.
     expect([firstColourCharge(0, 1, { keptBytes: 32_767 }), firstColourCharge(1, 1, { keptBytes: 32_767 })]).toStrictEqual([0, 288]);
+  });
+});
+
+// A DeviceN space, object 5, whose six colorants alternate the names 7 0 R and 8 0 R, over DeviceGray with a calculator tint transform that keeps the first tint. Each name is 1,000 bytes long, past the 127 bytes up to which the parser shares one array among equal names, so that each parse gives bytes of its own, and counts 1,160 bytes, so that what reading the space counts, 7,635 bytes with each name once, passes the 7,093 bytes its parts name; and a document keeping at most 1,024 bytes of parsed objects, each name costing 40 bytes for each of its 1,001 source bytes and 128 more, keeps neither once another object is parsed, so that reading either name parses it again.
+const ALTERNATING_NAMES: ReadonlyArray<TestObject> = [
+  { number: 5, body: '[/DeviceN[7 0 R 8 0 R 7 0 R 8 0 R 7 0 R 8 0 R]/DeviceGray 9 0 R]' },
+  { number: 7, body: `/${'C'.repeat(1000)}` },
+  { number: 8, body: `/${'M'.repeat(1000)}` },
+  { number: 9, body: streamBody('/FunctionType 4/Domain[0 1 0 1 0 1 0 1 0 1 0 1]/Range[0 1]', '{pop pop pop pop pop}') },
+];
+
+// The fill of a page in ALTERNATING_NAMES's space at tints 0.2 to 0 and 1, resolved with the options `options` gives for the document, in a document keeping `parsedObjectCacheBytes` of parsed objects, with the warnings, what the resolver keeps counted and how often each object was parsed while the space was resolved, each parse first given to `parsing`.
+const alternatingNamesFill = (
+  parsedObjectCacheBytes: number,
+  options: (internals: DocumentInternals) => RenderColoursOptions = () => ({}),
+  parsing: (objectNumber: number, objects: DocumentInternals['objects']) => void = () => undefined,
+) =>
+  inOperation(() => {
+    const parses = new Map<number, number>();
+    let resolving = false;
+    let objects: DocumentInternals['objects'] | undefined;
+    const document = loadDocument(
+      textPdfBytes({ pages: [{ content: '/X cs 0.2 0.4 0.6 0.8 0 1 sc 0 0 1 1 re f', resources: '/ColorSpace<</X 5 0 R>>' }], objects: ALTERNATING_NAMES }),
+      {
+        parsedObjectCacheBytes,
+        beforeRead: read => {
+          if (resolving && read.kind === 'object' && objects !== undefined) {
+            parses.set(read.objectNumber, (parses.get(read.objectNumber) ?? 0) + 1);
+            parsing(read.objectNumber, objects);
+          }
+        },
+      },
+    );
+    const internals = internalsOf(document);
+    if (internals === undefined) {
+      throw new Error('the document has no internals');
+    }
+    objects = internals.objects;
+    const colours = new RenderColours(internals, options(internals));
+    const paints: Array<Painted> = [];
+    interpretPage(internals, 0, {
+      paint: event => {
+        const [use] = event.colorSpaces;
+        if (use !== undefined) {
+          resolving = true;
+          paints.push({ space: colours.resolve(use.space, event.resources), components: use.components });
+          resolving = false;
+        }
+        return undefined;
+      },
+    });
+    return { shown: paints.map(shown), warnings: colours.warnings, bytes: colours.keptBytes, parses: [parses.get(7), parses.get(8)] };
+  });
+
+// alternatingNamesFill at `keptBytes`, in a document keeping at most 1,024 bytes of parsed objects and in one keeping 8 MiB, which keeps every object parsed.
+const alternatingNamesAt = (keptBytes: number) => [
+  alternatingNamesFill(1024, () => ({ keptBytes })),
+  alternatingNamesFill(8 * 1024 * 1024, () => ({ keptBytes })),
+];
+
+// Options leaving out the colorant Y, whose OmittedColorants records each callback the resolver passes it, which gives the bytes of the colorant names the resolver holds.
+const listingNames =
+  (lists: Array<() => ReadonlyArray<Uint8Array>>) =>
+  (internals: DocumentInternals): RenderColoursOptions => {
+    const omitting = new OmittedColorants([latin1Bytes('Y')], internals);
+    const omission = omitting.omission.bind(omitting);
+    omitting.omission = (family, names, colorants) => {
+      lists.push(colorants);
+      return omission(family, names, colorants);
+    };
+    return { omitColorants: omitting };
+  };
+
+describe('objects a space reads through a reference', () => {
+  it('holds one object for each reference a space reads, however often the document parses it again', () => {
+    // A copy the document parsed again holds bytes of its own.
+    const lists: Array<() => ReadonlyArray<Uint8Array>> = [];
+    const result = alternatingNamesFill(1024, listingNames(lists));
+    const held = lists.map(list => {
+      const names = list();
+      const [first, second] = names;
+      return names.map(bytes => (bytes === first ? 'first' : bytes === second ? 'second' : 'another'));
+    });
+    expect({ ...result, held }).toStrictEqual({
+      shown: [[51, 51, 51]],
+      warnings: [],
+      bytes: 7635,
+      parses: [3, 3],
+      held: [['first', 'second', 'first', 'second', 'first', 'second']],
+    });
+  });
+
+  it('keeps such a space at the bytes it counts and refuses it a byte below, whether or not the document parses its objects again', () => {
+    // keptBytes 2n bounds what a space counts at n bytes (KEPT_BYTES, 16 MiB, scaled by keptBytes / 32 MiB); the space counts 7,635 bytes, each name once, though the first document parses each name three times and the second once.
+    const kept = { shown: [[51, 51, 51]], warnings: [], bytes: 7635 };
+    const refused = {
+      shown: ['unreadable'],
+      warnings: [{ kind: 'colour-space-unreadable', detail: 'the colour space counts more than 7634 bytes', reason: 'color-space-bytes' }],
+      bytes: 0,
+    };
+    expect([alternatingNamesAt(2 * 7635), alternatingNamesAt(2 * 7635 - 1)]).toStrictEqual([
+      [
+        { ...kept, parses: [3, 3] },
+        { ...kept, parses: [1, 1] },
+      ],
+      [
+        { ...refused, parses: [3, 3] },
+        { ...refused, parses: [1, 1] },
+      ],
+    ]);
+  });
+
+  it('reads a reference again once an edit made while the space is built changes the object revision', () => {
+    // As object 8 is first parsed, an edit sets object 7 to the name Y, so that the colorants read after it name Y where they name 7 0 R, and Y, 161 bytes, counts beside the two names read before it.
+    const lists: Array<() => ReadonlyArray<Uint8Array>> = [];
+    let edited = false;
+    const result = alternatingNamesFill(1024, listingNames(lists), (objectNumber, objects) => {
+      if (objectNumber === 8 && !edited) {
+        edited = true;
+        objects.set(pdfReference(7, 0), pdfName('Y'));
+      }
+    });
+    expect({ ...result, names: lists.map(list => list().map(bytes => latin1Text(bytes))) }).toStrictEqual({
+      shown: [[51, 51, 51]],
+      warnings: [],
+      bytes: 7796,
+      parses: [1, 1],
+      names: [['C'.repeat(1000), 'M'.repeat(1000), 'Y', 'M'.repeat(1000), 'Y', 'M'.repeat(1000)]],
+    });
   });
 });
