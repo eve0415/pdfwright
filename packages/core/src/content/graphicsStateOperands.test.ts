@@ -1,7 +1,7 @@
 import type { LoadedDocument } from '../document/loadDocument.ts';
 import type { TestObject } from '../testing/pdfBuilder.ts';
 
-import { expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { loadDocument } from '../document/loadDocument.ts';
 import { ParseError } from '../error/parseError.ts';
@@ -15,6 +15,7 @@ import { inOperation } from '../testing/inOperation.ts';
 import { streamBody } from '../testing/pdfBuilder.ts';
 import { textPdf, textPdfBytes } from '../testing/textPdf.ts';
 
+import { GraphicsStateOperands } from './graphicsStateOperands.ts';
 import { interpretPage } from './interpreter.ts';
 
 const tints = (count: number, operator = 'sc'): string => `${'1 '.repeat(count)}${operator} `;
@@ -41,6 +42,59 @@ const refused = (run: () => void): void => {
   expect(refusal).toBeInstanceOf(ResourceLimitError);
   expect(refusal).toMatchObject({ reason });
 };
+
+describe('GraphicsStateOperands', () => {
+  const counted = (): { readonly create: (length: number) => () => ReadonlyArray<number>; readonly created: () => number } => {
+    let created = 0;
+    return {
+      create: length => () => {
+        created++;
+        return Array.from({ length }, () => 1);
+      },
+      created: () => created,
+    };
+  };
+
+  it('keeps 65,536 values and refuses the 65,537th before creating its array', () => {
+    const operands = new GraphicsStateOperands();
+    const { create, created } = counted();
+    for (let index = 0; index < 4; index++) {
+      operands.replace(undefined, 16_384, create(16_384));
+    }
+    expect(created()).toBe(4);
+    refused(() => operands.replace(undefined, 1, create(1)));
+    expect(created()).toBe(4);
+  });
+
+  it('credits a replaced array only when no other state holds it', () => {
+    const operands = new GraphicsStateOperands();
+    const { create, created } = counted();
+    const held = [0, 1, 2].map(() => operands.replace(undefined, 16_384, create(16_384)));
+    const last = operands.replace(undefined, 16_384, create(16_384));
+    const replacement = operands.replace(last, 16_384, create(16_384));
+    operands.retain(replacement);
+    refused(() => operands.replace(replacement, 1, create(1)));
+    expect(created()).toBe(5);
+    operands.release(replacement);
+    operands.replace(replacement, 16_384, create(16_384));
+    for (const array of held) {
+      operands.release(array);
+    }
+    operands.replace(undefined, 49_152, create(49_152));
+    expect(created()).toBe(7);
+  });
+
+  it('counts an empty array as no values', () => {
+    const operands = new GraphicsStateOperands();
+    const { create } = counted();
+    for (let index = 0; index < 4; index++) {
+      operands.replace(undefined, 16_384, create(16_384));
+    }
+    const empty = operands.replace(undefined, 0, create(0));
+    expect(empty).toStrictEqual([]);
+    refused(() => operands.replace(empty, 1, create(1)));
+  });
+});
 
 const entries: ReadonlyArray<readonly [string, (document: LoadedDocument) => void]> = [
   ['renderPage', render],
