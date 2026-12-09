@@ -2425,7 +2425,34 @@ const readAfterDrop = (): [number, boolean] => {
   return [charge, again?.identity === first.identity];
 };
 
+// After an edit of object 30, so that records count the objects their fonts read, 112 bytes for one: reads font 21 under a key whose record, with font 22's, leaves the records 100 bytes short of their bound; drops 21 with 22 and 22 with font 20; then, after an edit of `edited`, reads font 20 again, and then font 21: what reading 21 charges beyond its load, and whether it keeps its identity.
+const staleNearBound = (edited: number): [number, boolean] => {
+  const document = uncached([padded(20, 0), padded(21, 10), counting(22, MAX_FONT_CACHE_BYTES), { number: 30, body: '1' }]);
+  const load = charged(() => read(new FontCache(document, undefined, 'least-recently-used'), 21));
+  const cache = new FontCache(document, undefined, 'least-recently-used');
+  document.objects.set(pdfReference(30, 0), pdfInteger(2));
+  const key = longKey(21, RECORD_LIMIT - 100 - 2 * (RECORD_BYTES + 112) - 4);
+  const first = readAs(cache, 21, key);
+  read(cache, 22);
+  read(cache, 20);
+  document.objects.set(
+    pdfReference(edited, 0),
+    inOperation(() => document.objects.get(pdfReference(edited, 0))),
+  );
+  read(cache, 20);
+  let again: FontModel | undefined;
+  const charge = charged(() => (again = readAs(cache, 21, key))) - load;
+  return [charge, again?.identity === first.identity];
+};
+
 describe('the objects a font reads after its load', () => {
+  it('reads a kept font whose objects an edit changed again without making a record of it, so that records near their bound forget nothing', () => {
+    expect([staleNearBound(20), staleNearBound(30)]).toStrictEqual([
+      [PADDED_BYTES + 10 * ITEM_BYTES, true],
+      [PADDED_BYTES + 10 * ITEM_BYTES, true],
+    ]);
+  });
+
   it('counts nothing more for a record made in a call with no edit when its dropped model reads more objects', () => {
     expect(readAfterDrop()).toStrictEqual([PADDED_BYTES + 10 * ITEM_BYTES, true]);
   });

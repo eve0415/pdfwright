@@ -1194,8 +1194,9 @@ export class FontCache {
         this.fonts.set(key, kept);
         return kept.model;
       }
-      // An edit changed an object the model read: the model is dropped and the font loaded again, charged its count as a dropped font read again is.
-      this.forget(key, kept);
+      // An edit changed an object the model read: the model is dropped without a record, which the load would take back at once, and the font loaded again, charged its count first as a dropped font read again is.
+      currentMeter().charge(kept.counted.bytes);
+      this.release(key, kept);
       changed = true;
     }
     // Taken before the load's first read, so that an edit made during the load, by a CMap provider, is seen by the next check.
@@ -1271,7 +1272,8 @@ export class FontCache {
 
   // Removes a kept model, keeping a record of it for the next read of its key, and empties what the model kept for reuse.
   // A record made in a call no edit was made in keeps none of the objects its model read: with no edit since, it is the same font whatever it read, and after a later edit it is checked against what the cache's lookups or tables of the font keep, or else read again as a new font.
-  private forget(key: string, { model, counted, retention, checked }: KeptFont): void {
+  private forget(key: string, kept: KeptFont): void {
+    const { model, counted, checked } = kept;
     this.recordDrop({
       key,
       bytes: counted.bytes,
@@ -1282,6 +1284,11 @@ export class FontCache {
       older: undefined,
       newer: undefined,
     });
+    this.release(key, kept);
+  }
+
+  // Removes a kept model and empties what it kept for reuse.
+  private release(key: string, { counted, retention }: KeptFont): void {
     this.fonts.delete(key);
     this.bytes -= counted.bytes;
     retention.kept = false;
