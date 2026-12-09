@@ -243,6 +243,9 @@ export interface LineStyle {
   readonly dashPhase: number;
 }
 
+type DashStyle = Pick<LineStyle, 'dash' | 'dashPhase'>;
+const EMPTY_DASH: ReadonlyArray<number> = Object.freeze([]);
+
 /**
  * A glyph a text paint draws or a text clip adds: its font, the glyph as the font model reads the code, and the matrix that maps its glyph space, scaled by the font matrix to text space units, to page space: the text rendering matrix Trm = [Tfs × Th, 0, 0, Tfs, 0, Trise] × Tm × CTM (ISO 32000-1:2008, 9.4.4).
  * In vertical writing the text position is the glyph's origin 1, and the matrix first moves origin 0 there by the position vector's negative (9.2.4), when the font gives one.
@@ -825,6 +828,28 @@ const isFunction = (value: PdfObject | undefined): boolean => {
   return type === 0 || type === 2 || type === 3 || type === 4;
 };
 const isNamed = (value: PdfObject | undefined, names: ReadonlyArray<string>): boolean => value?.kind === 'name' && names.includes(latin1(value.bytes));
+
+// ISO 32000-1:2008, 8.4.3.6, Tables 52 and 58. Read every value before judging the entry, even when an earlier value makes it invalid.
+const validDash = (value: Extract<PdfObject, { kind: 'array' }>, read: (value: PdfDirectObject | undefined) => PdfObject | undefined): boolean => {
+  const [array, offset] = value.items;
+  const lengths = read(array);
+  const phase = read(offset);
+  for (let index = 2; index < value.items.length; index++) {
+    read(value.items[index]);
+  }
+  if (lengths?.kind !== 'array') {
+    return false;
+  }
+  let valid = true;
+  let nonzero = false;
+  for (const item of lengths.items) {
+    const length = numberOf(read(item));
+    valid &&= length !== undefined && length >= 0;
+    nonzero ||= length !== 0;
+  }
+  return value.items.length === 2 && isNumber(phase) && valid && (lengths.items.length === 0 || nonzero);
+};
+
 const PARAMETER_CHECKS: ReadonlyMap<string, (value: PdfObject | undefined, read: (value: PdfDirectObject | undefined) => PdfObject | undefined) => boolean> =
   new Map<string, (value: PdfObject | undefined, read: (value: PdfDirectObject | undefined) => PdfObject | undefined) => boolean>([
     ['LW', isNumber],
@@ -840,20 +865,7 @@ const PARAMETER_CHECKS: ReadonlyMap<string, (value: PdfObject | undefined, read:
     ['op', value => value?.kind === 'boolean'],
     ['SA', value => value?.kind === 'boolean'],
     ['RI', value => value?.kind === 'name'],
-    [
-      'D',
-      (value, read) => {
-        const [dashes, phase, ...rest] = value?.kind === 'array' ? value.items.map(item => read(item)) : [];
-        const lengths = dashes?.kind === 'array' ? dashes.items.map(item => numberOf(read(item))) : undefined;
-        return (
-          rest.length === 0 &&
-          isNumber(phase) &&
-          lengths !== undefined &&
-          lengths.every(length => length !== undefined && length >= 0) &&
-          (lengths.length === 0 || lengths.some(length => length !== 0))
-        );
-      },
-    ],
+    ['D', (value, read) => value?.kind === 'array' && validDash(value, read)],
     [
       'Font',
       (value, read) => {
@@ -1128,6 +1140,8 @@ class Interpreter {
   // A membership's warnings are reported once a page, and a warning several memberships share, such as one about the configuration, once.
   private readonly reportedWarnings = new Set<InspectWarning>();
   private readonly refusedParameters = new WeakMap<PdfDictionaryEntries, boolean>();
+  private readonly dashes = new WeakMap<PdfDictionaryEntries, { readonly style: DashStyle; readonly direct: boolean }>();
+  private readonly referencedDashes = new Map<string, ReadonlyArray<number>>();
   private readonly repeatedReported = new WeakSet<PdfDictionaryEntries>();
   // One chain of resources for each chain and resources it is extended with, so that a stream drawn again, as a glyph procedure is for each glyph, shares the chain its paints are keyed by.
   private readonly chains = new WeakMap<
@@ -2310,7 +2324,7 @@ class Interpreter {
   }
 
   // Table 58: LW, LC, LJ, ML and D set the line parameters as w, J, j, M and d do; a value Table 58 or Table 52 does not allow is ignored.
-  private lineParameters(parameters: PdfDictionaryEntries): void {
+  private lineParameters(parameters: PdfDictionaryEntries, resource: PdfDirectObject | undefined): void {
     const read = (value: PdfDirectObject | undefined): PdfObject | undefined => this.deref(value);
     const accepted = (key: Uint8Array, check: (value: PdfObject | undefined) => boolean): PdfObject | undefined => {
       const value = read(parameters.get(key));
@@ -2320,19 +2334,54 @@ class Interpreter {
     const cap = style(accepted(LINE_CAP, value => style(value) !== undefined));
     const join = style(accepted(LINE_JOIN, value => style(value) !== undefined));
     const miterLimit = numberOf(accepted(MITER_LIMIT, value => PARAMETER_CHECKS.get('ML')?.(value, read) === true));
-    const dashEntry = accepted(DASH, value => PARAMETER_CHECKS.get('D')?.(value, read) === true);
+    const dash = this.dashParameters(parameters, resource);
     let { line } = this.state;
     if (width !== undefined || cap !== undefined || join !== undefined || miterLimit !== undefined) {
       line = { ...line, width: width ?? line.width, cap: cap ?? line.cap, join: join ?? line.join, miterLimit: miterLimit ?? line.miterLimit };
     }
-    if (dashEntry?.kind === 'array') {
-      const [lengths, phase] = dashEntry.items.map(item => read(item));
-      const dash = lengths?.kind === 'array' ? lengths.items.map(item => numberOf(read(item)) ?? 0) : [];
-      line = { ...line, dash, dashPhase: numberOf(phase) ?? 0 };
+    if (dash !== undefined) {
+      line = { ...line, ...dash };
     }
     if (line !== this.state.line) {
       this.state = { ...this.state, line };
     }
+  }
+
+  // A wholly direct pattern belongs to its parsed dictionary. Other patterns repeat their reads in order so that edits, warnings and charges stay visible.
+  private dashParameters(parameters: PdfDictionaryEntries, resource: PdfDirectObject | undefined): DashStyle | undefined {
+    const known = this.dashes.get(parameters);
+    if (known?.direct === true) {
+      return known.style;
+    }
+    let direct = true;
+    const read = (value: PdfDirectObject | undefined): PdfObject | undefined => {
+      direct &&= value?.kind !== 'reference';
+      return this.deref(value);
+    };
+    const entry = read(parameters.get(DASH));
+    if (entry?.kind !== 'array' || !validDash(entry, read)) {
+      return undefined;
+    }
+    const [lengths, phase] = entry.items.map(read);
+    const items = lengths?.kind === 'array' ? lengths.items : [];
+    const key = resource?.kind === 'reference' ? referenceKey(resource) : undefined;
+    // A reparse or an edit can change the parsed identity. Share the saved array only as long as every number still agrees.
+    const previous = (key === undefined ? known?.style.dash : this.referencedDashes.get(key)) ?? EMPTY_DASH;
+    let converted: Array<number> | undefined = previous.length === items.length ? undefined : [];
+    for (const [index, item] of items.entries()) {
+      const length = numberOf(read(item)) ?? 0;
+      if (!Object.is(previous[index], length)) {
+        converted ??= previous.slice(0, index);
+      }
+      converted?.push(length);
+    }
+    const dash = converted === undefined ? previous : Object.freeze(converted);
+    const style = { dash, dashPhase: numberOf(phase) ?? 0 };
+    this.dashes.set(parameters, { style, direct });
+    if (key !== undefined) {
+      this.referencedDashes.set(key, dash);
+    }
+    return style;
   }
 
   private textState(operator: string, values: ReadonlyArray<PdfDirectObject>, step: Step): boolean {
@@ -2440,7 +2489,7 @@ class Interpreter {
     if (parameters !== undefined) {
       this.transferFunction(parameters);
       if (this.draw !== undefined) {
-        this.lineParameters(parameters);
+        this.lineParameters(parameters, value);
       }
       this.transparency(parameters, step);
     }
