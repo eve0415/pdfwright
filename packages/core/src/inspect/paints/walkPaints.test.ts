@@ -1850,7 +1850,7 @@ const namedDraws = (name: string, before: number): string =>
   `${Array.from({ length: before }, (_, index) => `/P${String(index)} MP`).join(' ')} ${Array.from({ length: 20 }, () => `/${name} cs 0.7 sc /F Do`).join(' ')}`;
 
 describe('forms walked once for each state', () => {
-  it('skips a draw in the state of an earlier one after the font it selects was dropped and read again, also after an edit of an object the font did not read, which walks only the draw after it', () => {
+  it('skips a draw in the state of an earlier one after the font it selects was dropped and read again, and walks it after an edit to the document', () => {
     const pads = [11, 12, 13, 14, 15, 16];
     // Font A, then six fonts of 90,000 values each, which together count more than the page's font cache keeps, so that the cache drops A and reads it again when A is selected after them.
     const page: TestPage = {
@@ -1881,10 +1881,10 @@ describe('forms walked once for each state', () => {
       );
       return [walked.paints, walked.formReuse?.skipped];
     };
-    // After the edit, the draw that follows it is in a new state; font A, read again after it, keeps its identity, since the edit changed no object A read.
+    // After the edit, the draw that follows it and the first draw with the font read again are each in a new state.
     expect([walk(false), walk(true)]).toStrictEqual([
       [1, 3],
-      [2, 2],
+      [3, 1],
     ]);
   });
 
@@ -3114,4 +3114,170 @@ describe('names past the 128 a content stream shares arrays for', () => {
       fonts: [['Helvetica', [0]]],
     });
   });
+});
+
+// A Type 3 font whose glyph A runs procedure `procedure` and advances `width` units, with `resources` written after its other entries.
+const type3Font = (procedure: number, width: number, resources = ''): string =>
+  `<</Type/Font/Subtype/Type3/FontBBox[0 0 1000 1000]/FontMatrix[0.001 0 0 0.001 0 0]/CharProcs<</a ${String(procedure)} 0 R>>/Encoding<</Differences[65/a]>>/FirstChar 65/LastChar 65/Widths[${String(width)}]${resources}>>`;
+
+// Procedure 61 fills a green box and advances 500 units, procedure 62 a red one and 800.
+const NESTED_PROCEDURES: ReadonlyArray<TestObject> = [
+  { number: 61, body: streamBody('', '500 0 d0 0 1 0 rg 0 0 100 100 re f') },
+  { number: 62, body: streamBody('', '800 0 d0 1 0 0 rg 0 0 100 100 re f') },
+];
+
+// A blue fill that separates the segments of a walk.
+const MARKER = '0 0 1 rg 0 0 1 1 re f';
+
+// The paints of each segment between blue fills, each as its colour, the glyph procedures it is in and its x offset; `edit` is made at the first blue fill (`during`), before the call (`before`) or not at all (`none`).
+const segmentsOf = (bytes: Uint8Array, forms: Forms, edit: (document: LoadedDocument) => void, when: 'during' | 'before' | 'none'): Array<Array<string>> => {
+  const document = loadDocument(bytes);
+  if (when === 'before') {
+    edit(document);
+  }
+  let pending = when === 'during';
+  const segments: Array<Array<string>> = [[]];
+  walkPaints(
+    document,
+    0,
+    paint => {
+      const described = describePaint(paint);
+      if (described === 'fill DeviceRGB 0 0 1') {
+        segments.push([]);
+        if (pending) {
+          pending = false;
+          edit(document);
+        }
+      } else {
+        const procedures = paint.sources.flatMap(source => (source.kind === 'type3-glyph' ? [String(source.objectNumber)] : []));
+        segments.at(-1)?.push(`${described} ${procedures.join('>')} @${String(Math.round(paint.transform[4]))}`);
+      }
+      return undefined;
+    },
+    { forms },
+  );
+  return segments;
+};
+
+// The segments of a walk with the edit made during the call, and those a segment drawn with a font as read before the edit (`old`) or after it (`edited`) paints when the walk reads the unedited or the edited document.
+const editedSegments = (bytes: Uint8Array, forms: Forms, edit: (document: LoadedDocument) => void, drawnWith: ReadonlyArray<'old' | 'edited'>) => {
+  const original = segmentsOf(bytes, forms, edit, 'none');
+  const fresh = segmentsOf(bytes, forms, edit, 'before');
+  return { during: segmentsOf(bytes, forms, edit, 'during'), expected: drawnWith.map((font, index) => (font === 'old' ? original : fresh)[index] ?? []) };
+};
+
+describe('direct fonts of resources read before and after an edit made during the call', () => {
+  // Type 3 font 10 holds the direct Type 3 font B in its direct Resources, selected by its glyph procedure 42; visit sets 10 to 60, whose B runs procedure 62 where 10's runs 61.
+  const nested = (procedure: number, width: number): string => `/Resources<</Font<</B ${type3Font(procedure, width)}>>>>`;
+  const objects: ReadonlyArray<TestObject> = [
+    { number: 10, body: type3Font(42, 1000, nested(61, 500)) },
+    { number: 60, body: type3Font(42, 1000, nested(62, 800)) },
+    { number: 42, body: streamBody('', '1000 0 d0 BT /B 1000 Tf (AA) Tj ET') },
+    ...NESTED_PROCEDURES,
+  ];
+  const replace10 = (document: LoadedDocument): void => {
+    document.set(pdfReference(10, 0), document.get(pdfReference(60, 0)));
+  };
+  const show = 'BT 0 0 Td (A) Tj ET';
+  const pageOf = (content: string): Uint8Array => textPdfBytes({ pages: [{ content, resources: '/Font<</A 10 0 R>>', mediaBox: '0 0 1000 1000' }], objects });
+
+  it.each(['every-draw', 'once-per-state'] as const)(
+    'draws the font a Type 3 font holds as each instance of the Type 3 font holds it, whichever draws first after the edit, walking %s',
+    forms => {
+      // The model a saved graphics state holds draws before the font is selected again, then after it.
+      const restoredFirst = editedSegments(pageOf(`/A 10 Tf ${show} ${MARKER} ${show} ${MARKER} /A 10 Tf ${show}`), forms, replace10, ['old', 'old', 'edited']);
+      const reselectedFirst = editedSegments(pageOf(`/A 10 Tf ${show} ${MARKER} q /A 10 Tf ${show} Q ${MARKER} ${show}`), forms, replace10, [
+        'old',
+        'edited',
+        'old',
+      ]);
+      const green = ['fill DeviceRGB 0 1 0 42>61 @0', 'fill DeviceRGB 0 1 0 42>61 @5'];
+      const red = ['fill DeviceRGB 1 0 0 42>62 @0', 'fill DeviceRGB 1 0 0 42>62 @8'];
+      expect([restoredFirst.during, restoredFirst.expected, reselectedFirst.during, reselectedFirst.expected]).toStrictEqual([
+        [green, green, red],
+        [green, green, red],
+        [green, red, green],
+        [green, red, green],
+      ]);
+    },
+  );
+
+  it.each(['every-draw', 'once-per-state'] as const)(
+    'draws the font a Type 3 font from an indirect ExtGState Font array selects, by gs or Tf, as the edited array holds it after the array is edited, walking %s',
+    forms => {
+      // ExtGState 30's Font entry is array 33, holding a direct Type 3 font whose procedure 42 selects font B by `select`, from a Font array written directly (`gs-direct`) or held by object 34 (35 after the edit), or by Tf; visit sets 33 to 63, whose B runs 62 where 33's runs 61, and `drop` selects three fonts that drop every font before the edit is read.
+      const page = (select: 'gs-direct' | 'gs-indirect' | 'tf', drop: boolean): Uint8Array => {
+        const resources = (before: boolean): string => {
+          const font = before ? type3Font(61, 500) : type3Font(62, 800);
+          if (select === 'tf') {
+            return `/Resources<</Font<</B ${font}>>>>`;
+          }
+          return `/Resources<</ExtGState<</H<</Font ${select === 'gs-direct' ? `[${font} 1000]` : `${before ? '34' : '35'} 0 R`}>>>>>>`;
+        };
+        const procedure = select === 'tf' ? '1000 0 d0 BT /B 1000 Tf (AA) Tj ET' : '1000 0 d0 /H gs BT (AA) Tj ET';
+        const pads = drop ? 'q /P1 1 Tf /P2 1 Tf /P3 1 Tf Q ' : '';
+        return textPdfBytes({
+          pages: [
+            {
+              content: `/G gs BT 20 20 Td (A) Tj ET ${MARKER} ${pads}/G gs BT 20 150 Td (A) Tj ET`,
+              resources: '/ExtGState<</G 30 0 R>>/Font<</P1 91 0 R/P2 92 0 R/P3 93 0 R>>',
+              mediaBox: '0 0 300 300',
+            },
+          ],
+          objects: [
+            { number: 30, body: '<</Font 33 0 R>>' },
+            { number: 33, body: `[${type3Font(42, 1000, resources(true))} 100]` },
+            { number: 63, body: `[${type3Font(42, 1000, resources(false))} 100]` },
+            { number: 34, body: `[${type3Font(61, 500)} 1000]` },
+            { number: 35, body: `[${type3Font(62, 800)} 1000]` },
+            { number: 42, body: streamBody('', procedure) },
+            ...NESTED_PROCEDURES,
+            ...[91, 92, 93].map(number => ({ number, body: `<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Pad[${'0 '.repeat(90_000)}]>>` })),
+          ],
+        });
+      };
+      const replace33 = (document: LoadedDocument): void => {
+        document.set(pdfReference(33, 0), document.get(pdfReference(63, 0)));
+      };
+      const lastSegment = (select: 'gs-direct' | 'gs-indirect' | 'tf', drop: boolean): [Array<string> | undefined, Array<string> | undefined] => {
+        const { during, expected } = editedSegments(page(select, drop), forms, replace33, ['old', 'edited']);
+        return [during[1], expected[1]];
+      };
+      const red = ['fill DeviceRGB 1 0 0 42>62 @20', 'fill DeviceRGB 1 0 0 42>62 @100'];
+      expect([lastSegment('gs-direct', false), lastSegment('gs-indirect', false), lastSegment('tf', false), lastSegment('gs-direct', true)]).toStrictEqual([
+        [red, red],
+        [red, red],
+        [red, red],
+        [red, red],
+      ]);
+    },
+  );
+
+  it.each(['every-draw', 'once-per-state'] as const)(
+    'draws a direct font of a form from the resources each draw of the form resolved, after an edit of the form made while it draws, walking %s',
+    forms => {
+      // Form 30 holds the direct Type 3 font F in its direct Resources and selects it after a blue fill; visit sets 30 to 31, whose F runs 62 where 30's runs 61, during the first draw, which still selects F from the resources it resolved; the page then draws the form again.
+      const form = (procedure: number, width: number): string =>
+        streamBody(
+          `/Type/XObject/Subtype/Form/BBox[0 0 1000 1000]/Resources<</Font<</F ${type3Font(procedure, width)}>>>>`,
+          `${MARKER} BT /F 1 Tf 10 10 Td (AA) Tj ET`,
+        );
+      const bytes = textPdfBytes({
+        pages: [{ content: '/Fm Do /Fm Do', resources: '/XObject<</Fm 30 0 R>>', mediaBox: '0 0 1000 1000' }],
+        objects: [{ number: 30, body: form(61, 500) }, { number: 31, body: form(62, 800) }, ...NESTED_PROCEDURES],
+      });
+      const { during, expected } = editedSegments(
+        bytes,
+        forms,
+        document => {
+          document.set(pdfReference(30, 0), document.get(pdfReference(31, 0)));
+        },
+        ['old', 'old', 'edited'],
+      );
+      expect([during, expected]).toStrictEqual([
+        [[], ['fill DeviceRGB 0 1 0 61 @10', 'fill DeviceRGB 0 1 0 61 @11'], ['fill DeviceRGB 1 0 0 62 @10', 'fill DeviceRGB 1 0 0 62 @11']],
+        [[], ['fill DeviceRGB 0 1 0 61 @10', 'fill DeviceRGB 0 1 0 61 @11'], ['fill DeviceRGB 1 0 0 62 @10', 'fill DeviceRGB 1 0 0 62 @11']],
+      ]);
+    },
+  );
 });
