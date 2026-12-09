@@ -19,7 +19,10 @@
  * - `luminosityMask` draws through a luminosity soft mask with a backdrop colour, a transfer function and a group colour space, over a bounding box smaller than the page.
  * - `alphaMask` draws through an alpha soft mask whose group paints at three alphas.
  * - `maskedImages` draws a layer group at ca 0.6 under a luminosity mask holding a DeviceRGB and a DeviceGray image with SMasks, as Illustrator writes it.
+ * - `textClipOutlines` fills through the clip of 8,000 TrueType glyphs, each shown twice in render mode 7, inside six nested transparency groups.
+ * - `sharedProfile` fills in an ICCBased space and then in a Separation space whose alternate names the same profile, the second counting within 480 bytes of the colour resolver's bound.
+ * - `defaultSpaceForms` fills in an Indexed space over DeviceGray given through a reference and in DeviceGray given by name, under a DefaultGray that only the name counts within the colour resolver's bound for.
  *
  * Raise this revision whenever identical input and options produce different pixels or PNG bytes, including when correcting the output.
  */
-export const RENDER_REVISION: number = 5;
+export const RENDER_REVISION: number = 6;

@@ -5,6 +5,7 @@ import { RENDER_REVISION, encodePng, renderPage } from '@pdfwright/core/render';
 import { buildPdf, latin1Text, streamBody } from '@pdfwright/core/testing';
 import { assert, expect, it } from 'vitest';
 
+import displayP3Bytes from '../../../../tests/fixtures/icc/DisplayP3-v4.icc?icc-bytes';
 import { dcJpeg } from '../testing/jpegFixture.ts';
 import { syntheticCffTable } from '../testing/syntheticCff.ts';
 import { syntheticTrueType } from '../testing/syntheticTrueType.ts';
@@ -36,6 +37,9 @@ const expectedInputs = {
   luminosityMask: '21844219851e6dc8f79527d5edd699fe354aa9473bbd8252e28dc7ef70c4c29f',
   alphaMask: '9800823a2bcdd53e1befe7867fc5822a9d262f5a033b38d624aa39eaf2f5071b',
   maskedImages: '5931924cefe0ca29030465e15ec13879b979307b0a820d523cd95380d5dd3123',
+  textClipOutlines: '8a46824c706962ced1091cbd2a8310e5dcc23831c3513c3fe0075f9ebf586c70',
+  sharedProfile: '6a068fce562b0f1b823011b5750f3d8f5373132cd26566a69f5af4a987764516',
+  defaultSpaceForms: '15703739651325274e349238390afe4e49c7e461add8321a89cfb9fa6da86e1e',
 };
 
 // Drawn at 144 pixels per inch, each point is two pixels; curves, slanted edges and coordinates off the half point fall inside pixels and are anti-aliased.
@@ -408,6 +412,78 @@ const maskedImages = (): Uint8Array<ArrayBuffer> =>
     ],
   );
 
+const zeros = (count: number): string => Array.from({ length: count }, () => '0').join(' ');
+
+// 8,000 triangle glyphs, each shown twice in one text object as a clip, inside six nested transparency groups at alpha 0.9 over the page, then a red fill: the 4 MiB outline cache drops the first glyphs' outlines before the second show reads them again, and the clip keeps and reserves each outline once, so that it is drawn within the default maxRenderBytes beside the groups' buffers.
+const textClipOutlines = (): Uint8Array<ArrayBuffer> => {
+  const triangles = 8000;
+  const program = syntheticTrueType({
+    name: 'Tri',
+    glyphs: [
+      { advance: 500 },
+      ...Array.from({ length: triangles }, () => ({
+        advance: 500,
+        box: [0, 0, 500, 700] as const,
+        contours: [
+          [
+            [0, 0, true],
+            [500, 0, true],
+            [250, 700, true],
+          ] as const,
+        ],
+      })),
+    ],
+    characters: [[0x41, 1]],
+  });
+  const codes = `<${Array.from({ length: triangles }, (_, index) => (index + 1).toString(16).padStart(4, '0')).join('')}>`;
+  const groups = 6;
+  return pagePdf('/MediaBox[0 0 400 400]', '/ExtGState<</GS 14 0 R>>/XObject<</Fm0 100 0 R>>', '/GS gs /Fm0 Do', [
+    { number: 10, body: '<</Type/Font/Subtype/Type0/BaseFont/Tri/Encoding/Identity-H/DescendantFonts[13 0 R]>>' },
+    { number: 11, body: '<</Type/FontDescriptor/FontName/Tri/Flags 4/Ascent 800/Descent -200/FontFile2 12 0 R>>' },
+    { number: 12, body: streamBody('', latin1Text(program)) },
+    {
+      number: 13,
+      body: '<</Type/Font/Subtype/CIDFontType2/BaseFont/Tri/CIDSystemInfo<</Registry(Adobe)/Ordering(Identity)/Supplement 0>>/FontDescriptor 11 0 R/CIDToGIDMap/Identity/DW 500>>',
+    },
+    { number: 14, body: '<</ca 0.9/CA 0.9>>' },
+    ...Array.from({ length: groups }, (_, group) => ({
+      number: 100 + group,
+      body: streamBody(
+        `/Type/XObject/Subtype/Form/BBox[0 0 400 400]/Group<</S/Transparency>>/Resources<</Font<</F1 10 0 R>>/ExtGState<</GS 14 0 R>>/XObject<</Fm${String(group + 1)} ${String(101 + group)} 0 R>>>>`,
+        group === groups - 1 ? `BT 7 Tr /F1 40 Tf ${codes} Tj 0 0 Td ${codes} Tj ET 1 0 0 rg 0 0 400 400 re f` : `/GS gs /Fm${String(group + 1)} Do`,
+      ),
+    })),
+  ]);
+};
+
+const P3_PROFILE: TestObject = {
+  number: 102,
+  body: streamBody('/N 3/Filter/ASCIIHexDecode', `${Array.from(displayP3Bytes, byte => byte.toString(16).padStart(2, '0')).join('')}>`),
+};
+
+// A fill in an ICCBased space T over the Display P3 profile, then one in a Separation space S over the same profile, through an ICCBased array of its own holding 99,000 zeros, with a type 2 tint transform holding 5,806 zeros, so that S counts within 480 bytes of the colour resolver's 16 MiB: S is drawn as it is drawn alone, whether or not T's profile is kept.
+const sharedProfile = (): Uint8Array<ArrayBuffer> =>
+  pagePdf('/MediaBox[0 0 20 10]', '/ColorSpace<</S 5 0 R/T 7 0 R>>', '/T cs 0.2 0.4 0.6 sc 0 0 10 10 re f /S cs 1 sc 10 0 10 10 re f', [
+    { number: 5, body: '[/Separation/Spot 8 0 R 6 0 R]' },
+    { number: 6, body: `<</FunctionType 2/Domain[0 1]/C0[0 0 0]/C1[1 0.5 0]/N 1/Pad[${zeros(5806)}]>>` },
+    { number: 7, body: '[/ICCBased 102 0 R]' },
+    { number: 8, body: `[/ICCBased 102 0 R ${zeros(99_000)}]` },
+    P3_PROFILE,
+  ]);
+
+// A fill in an Indexed space over DeviceGray given through a reference, 5 0 R, then a fill in DeviceGray given by name, under a CalGray DefaultGray whose objects hold 104,846 zeros: read through the reference, the Default space counts the 170 bytes of the name object more and passes the colour resolver's 16 MiB, so the Indexed space's base falls back to DeviceGray with two warnings, while the name draws through the Default space, as it does alone.
+const defaultSpaceForms = (): Uint8Array<ArrayBuffer> =>
+  pagePdf('/MediaBox[0 0 20 10]', '/ColorSpace<</DefaultGray 6 0 R/CS0[/Indexed 5 0 R 1<00ff>]>>', '/CS0 cs 1 sc 0 0 10 10 re f 0.5 g 10 0 10 10 re f', [
+    { number: 5, body: '/DeviceGray' },
+    { number: 6, body: `[/CalGray 7 0 R ${zeros(20_000)}]` },
+    { number: 7, body: `<</WhitePoint[0.9505 1 1.089]/Pad[${zeros(84_846)}]>>` },
+  ]);
+
+// The warnings a pinned page raises: none but those of defaultSpaceForms, the fallback of the Default space it refuses, whose pixels are those of DeviceGray.
+const expectedWarnings: Readonly<Record<string, ReadonlyArray<string>>> = {
+  defaultSpaceForms: ['colour-space-unreadable', 'default-space-unusable'],
+};
+
 const sha256 = async (bytes: Uint8Array<ArrayBuffer> | Uint8ClampedArray<ArrayBuffer>): Promise<string> =>
   new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)).toHex();
 
@@ -437,6 +513,9 @@ it('pins the render revision and the pixels and PNG bytes of fixed pages', async
     luminosityMask: luminosityMask(),
     alphaMask: alphaMask(),
     maskedImages: maskedImages(),
+    textClipOutlines: textClipOutlines(),
+    sharedProfile: sharedProfile(),
+    defaultSpaceForms: defaultSpaceForms(),
   };
   const inputHashes = Object.fromEntries(await Promise.all(Object.entries(inputs).map(async ([name, bytes]) => [name, await sha256(bytes)] as const)));
   assert.deepEqual(inputHashes, expectedInputs, 'An input fixture changed. Record its new hash and the resulting hashes at the same RENDER_REVISION.');
@@ -445,7 +524,7 @@ it('pins the render revision and the pixels and PNG bytes of fixed pages', async
       Object.entries(inputs).map(async ([name, bytes]) => {
         const page = renderPage(loadDocument(bytes), 0, { size: PPI_144 });
         // Each page is one that is drawn without approximation, so every pinned pixel is one the renderer claims to draw correctly.
-        expect({ name, warnings: page.warnings }).toStrictEqual({ name, warnings: [] });
+        expect({ name, warnings: page.warnings.map(warning => warning.kind) }).toStrictEqual({ name, warnings: expectedWarnings[name] ?? [] });
         return [name, { rgba: await sha256(page.rgba), png: await sha256(encodePng(page)) }] as const;
       }),
     ),
