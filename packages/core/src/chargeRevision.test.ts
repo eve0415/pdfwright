@@ -2501,9 +2501,9 @@ const inputs = {
   readRangeGapSource: readRangeGapSource(),
   droppedRecordsSource: droppedRecordsSource(19_135),
   forgottenRecordSource: droppedRecordsSource(19_136),
-  keptChainsSource: keptChainsSource(4_096),
-  chargedChainSource: keptChainsSource(4_097),
-  inheritedTintSource: inheritedTintSource(4_096, 'after'),
+  keptChainsSource: keptChainsSource(4096),
+  chargedChainSource: keptChainsSource(4097),
+  inheritedTintSource: inheritedTintSource(4096, 'after'),
 };
 
 it('pins the charge revision and the inputs of the pinned charges', async () => {
