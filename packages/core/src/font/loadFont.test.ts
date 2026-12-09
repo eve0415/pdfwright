@@ -2673,7 +2673,109 @@ const readAfterDrop = (): [number, boolean] => {
   return [charge, again?.identity === first.identity];
 };
 
+// After an edit of object 30, so that records count the objects their fonts read, 112 bytes for one: reads font 21 under a key whose record, with font 22's, leaves the records 100 bytes short of their bound; drops 21 with 22 and 22 with font 20; then, after an edit of `edited`, reads font 20 again, and then font 21: what reading 21 charges beyond its load, and whether it keeps its identity.
+const staleNearBound = (edited: number): [number, boolean] => {
+  const document = uncached([padded(20, 0), padded(21, 10), counting(22, MAX_FONT_CACHE_BYTES), { number: 30, body: '1' }]);
+  const load = charged(() => read(new FontCache(document, undefined, 'least-recently-used'), 21));
+  const cache = new FontCache(document, undefined, 'least-recently-used');
+  document.objects.set(pdfReference(30, 0), pdfInteger(2));
+  const key = longKey(21, RECORD_LIMIT - 100 - 2 * (RECORD_BYTES + 112) - 4);
+  const first = readAs(cache, 21, key);
+  read(cache, 22);
+  read(cache, 20);
+  document.objects.set(
+    pdfReference(edited, 0),
+    inOperation(() => document.objects.get(pdfReference(edited, 0))),
+  );
+  read(cache, 20);
+  let again: FontModel | undefined;
+  const charge = charged(() => (again = readAs(cache, 21, key))) - load;
+  return [charge, again?.identity === first.identity];
+};
+
+// Programs whose glyph 1 is a box of 500 by 700 units mapped from A, and a box of 100 by 200 units beside glyph 2 mapped from A.
+const FIRST_PROGRAM = syntheticTrueType({ name: 'P', glyphs: [{ advance: 1000 }, { advance: 1000, box: [0, 0, 500, 700] }], characters: [[0x41, 1]] });
+const SECOND_PROGRAM = syntheticTrueType({
+  name: 'P',
+  glyphs: [{ advance: 1000 }, { advance: 1000, box: [0, 0, 100, 200] }, { advance: 1000, box: [0, 0, 300, 300] }],
+  characters: [[0x41, 2]],
+});
+
+// The box of glyph 1 of `model`'s embedded program and the glyph its cmap maps A to.
+const tables = (model: FontModel) =>
+  inOperation(() => {
+    const bounds = model.embeddedGlyphBounds();
+    const cmap = model.embeddedCmap();
+    return [bounds?.kind === 'bounds' ? bounds.bounds.bounds(1) : bounds?.kind, cmap?.kind === 'cmap' ? cmap.cmap.glyph(0x41) : cmap?.kind];
+  });
+
+// Font 10, a simple TrueType font or a Type 0 font with a CIDFontType2 descendant, whose descriptor, 12, embeds program 13: read, dropped before any edit and read again with the same identity; the model read first decodes the program, then the model read again; program 13 is set to the second program in place; then font 10 is read: the box of glyph 1 and the glyph A maps to, and the same from a cache that reads the edited document afresh.
+const programEditedAfterReread = (subtype: 'TrueType' | 'Type0') => {
+  const font =
+    subtype === 'TrueType'
+      ? '<</Type/Font/Subtype/TrueType/BaseFont/P/FontDescriptor 12 0 R/FirstChar 65/LastChar 65/Widths[500]>>'
+      : type0Font(
+          '/Identity-H',
+          '/Type/Font/Subtype/CIDFontType2/BaseFont/P/CIDSystemInfo<</Registry(Adobe)/Ordering(Identity)/Supplement 0>>/FontDescriptor 12 0 R',
+        );
+  const document = uncached([
+    { number: 10, body: font },
+    { number: 12, body: '<</Type/FontDescriptor/FontName/P/Flags 32/FontFile2 13 0 R>>' },
+    { ...fontFile2(FIRST_PROGRAM), number: 13 },
+    { ...fontFile2(SECOND_PROGRAM), number: 14 },
+    counting(22, MAX_FONT_CACHE_BYTES),
+  ]);
+  const read10 = (cache: FontCache): FontModel => read(cache, 10);
+  const cache = new FontCache(document, undefined, 'least-recently-used');
+  const older = read10(cache);
+  read(cache, 22);
+  const newer = read10(cache);
+  tables(older);
+  tables(newer);
+  document.objects.set(
+    pdfReference(13, 0),
+    inOperation(() => document.objects.get(pdfReference(14, 0))),
+  );
+  return [newer.identity === older.identity, tables(read10(cache)), tables(read10(new FontCache(document, undefined, 'least-recently-used')))];
+};
+
 describe('the objects a font reads after its load', () => {
+  it('reads a font dropped before the first edit again after an edit of the program a model of its identity decoded', () => {
+    const edited = [[0, 0, 0.1, 0.2], 2];
+    expect([programEditedAfterReread('TrueType'), programEditedAfterReread('Type0')]).toStrictEqual([
+      [true, edited, edited],
+      [true, edited, edited],
+    ]);
+  });
+
+  it('reads a Type 3 font dropped before the first edit again after an edit of a glyph procedure its model read again had read', () => {
+    const document = uncached([...LATE_PROCEDURE, counting(22, MAX_FONT_CACHE_BYTES)]);
+    const cache = new FontCache(document, undefined, 'least-recently-used');
+    const older = read(cache, 25);
+    read(cache, 22);
+    const newer = read(cache, 25);
+    const before = glyphsOf(newer, 'a')[0]?.type3Box;
+    document.objects.set(pdfReference(12, 0), {
+      kind: 'stream',
+      dictionary: new PdfDictionaryEntries(),
+      data: latin1Bytes('500 0 0 0 250 250 d1 0 0 250 250 re f'),
+    });
+    const after = read(cache, 25);
+    expect([newer.identity === older.identity, after === newer, before, glyphsOf(after, 'a')[0]?.type3Box]).toStrictEqual([
+      true,
+      false,
+      [0, 0, 750, 750],
+      [0, 0, 250, 250],
+    ]);
+  });
+
+  it('reads a kept font whose objects an edit changed again without making a record of it, so that records near their bound forget nothing', () => {
+    expect([staleNearBound(20), staleNearBound(30)]).toStrictEqual([
+      [PADDED_BYTES + 10 * ITEM_BYTES, true],
+      [PADDED_BYTES + 10 * ITEM_BYTES, true],
+    ]);
+  });
+
   it('counts nothing more for a record made in a call with no edit when its dropped model reads more objects', () => {
     expect(readAfterDrop()).toStrictEqual([PADDED_BYTES + 10 * ITEM_BYTES, true]);
   });
