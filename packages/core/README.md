@@ -413,6 +413,14 @@ The subpath `@pdfwright/core/render` exports `renderPage(document, pageIndex, op
 
 The content interpreter that `renderPage`, `walkPaints`, `extractText`, `listColorants` and `listFonts` (with `shownOn`, the default) run keeps in its graphics states the colour components that colour operators and colour space selections set, and under `renderPage` also the dash arrays `d` sets. A page holds at most 65,536 of these values at once in arrays of more than 4 values, across the current and saved graphics states of all open streams, an array that several states share counted once; a `Q`, a replacement or the end of a stream releases an array no state holds any longer. The operator whose array would pass the bound throws `ResourceLimitError` with reason `graphics-state-operands` before the array is built. Arrays of 4 values or fewer, such as device colours and short dash patterns, are not counted: the 65 content streams a page may nest, each with its current state and 64 saved ones and 2 ignored colour selections, hold at most 51,220 such values. Dash arrays from an ExtGState's `D` entry are kept with the ExtGState and not counted.
 
+`extractText` and `walkPaints` each inspect one page and keep up to 1,024 warnings, giving distinct warnings priority and filling any remaining places with repeats.
+`listColorants` keeps each distinct warning once per page and shares 1,024 places across the entire call.
+Each kept detail takes at most 512 UTF-16 code units, so one call returns at most 1 MiB of warning detail text plus one `warnings-truncated` entry for each page with omissions.
+Omitted warnings still affect completeness.
+`listFonts` keeps up to 1,024 distinct page and reason pairs with their full reasons in `unreadable`.
+AcroForm problems use `page: -1`, as does the final entry that appears when reports were omitted.
+Only the final entry has an `omitted` field with the count of omitted reports, excluding repeats of pairs already shown.
+
 ## Document parsing limits
 
 `loadDocument(input, options)` applies these limits when reading file objects, including objects read on demand, during reconstruction, or again during save or comparison.

@@ -557,6 +557,23 @@ describe('text extraction', () => {
     ]).toStrictEqual([undefined, undefined, false, 1, [['content-unreadable', true]]]);
   });
 
+  it('reports content warnings before unreadable page boxes', () => {
+    const boxDetail: unknown = expect.stringMatching(/^the page boxes cannot be read:.*CropBox/u);
+    expect(extract({ content: 'm', entries: '/CropBox (x)' })).toStrictEqual({
+      page: 0,
+      glyphs: [],
+      fonts: [],
+      actualText: [],
+      cropBox: undefined,
+      mediaBox: undefined,
+      complete: false,
+      warnings: [
+        { code: 'bad-operands', detail: 'm at offset 0 of content stream 0' },
+        { code: 'content-unreadable', detail: boxDetail },
+      ],
+    });
+  });
+
   it('refuses option values outside their types', () => {
     const document = loadDocument(textPdfBytes({ pages: [{}] }));
     for (const [key, value] of [

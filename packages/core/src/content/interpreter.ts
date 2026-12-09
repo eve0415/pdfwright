@@ -38,6 +38,7 @@ import { colorSpaceFamily, componentRanges } from './defaultColorSpace.ts';
 import { FormMemo } from './formMemo.ts';
 import { GraphicsStateOperands } from './graphicsStateOperands.ts';
 import { endsWhereRenderersEnd } from './inlineImageEnd.ts';
+import { InspectWarnings } from './inspectWarning.ts';
 import { IDENTITY, multiply, transformPoint } from './matrix.ts';
 import { checkOperands } from './operands.ts';
 import { pageContent } from './pageContent.ts';
@@ -503,7 +504,7 @@ export interface InterpretHandlers {
   readonly fontKey?: (key: string) => InterpretControl;
   /** Called with what a renderer draws; without it nothing it alone needs is read, kept or charged. */
   readonly draw?: (event: DrawEvent) => InterpretControl;
-  /** Called with each warning, in the order `InterpretResult.warnings` would list it, instead of adding it there, so that the interpretation keeps none; `complete` is unchanged by it. */
+  /** Receives every warning in report order with its full detail, so the interpretation keeps no warning list and determines `complete` the same way. */
   readonly warning?: (warning: InspectWarning) => void;
 }
 
@@ -612,6 +613,8 @@ export interface InterpretResult {
   /** False when some content could not be read or interpreted: undecodable streams, bad operands, missing resources. */
   readonly complete: boolean;
   readonly warnings: ReadonlyArray<InspectWarning>;
+  /** The count of warnings omitted from this list, when any. */
+  readonly droppedWarnings?: number;
   /** The operations executed, counting the one whose event a handler stopped at. */
   readonly operations: number;
   /** Whether a handler stopped the interpretation: the rest of the content and the annotations were not interpreted, and nothing was reported of what the stop left open. */
@@ -1087,7 +1090,7 @@ class Interpreter {
   private readonly document: DocumentInternals;
   private readonly handlers: InterpretHandlers;
   private readonly fonts: FontCache;
-  private readonly warnings: Array<InspectWarning> = [];
+  private readonly warnings = new InspectWarnings();
   private readonly reportedFonts = new Set<string>();
   private readonly maxOperations: number;
   private readonly maxContentBytes: number;
@@ -1156,7 +1159,7 @@ class Interpreter {
   private shadingTransfer: PdfDirectObject | undefined = undefined;
   private readonly optionalContent: OptionalContent | undefined;
   // A membership's warnings are reported once a page, and a warning several memberships share, such as one about the configuration, once.
-  private readonly reportedWarnings = new Set<InspectWarning>();
+  private readonly reportedWarnings = new WeakSet<InspectWarning>();
   private readonly refusedParameters = new WeakMap<PdfDictionaryEntries, boolean>();
   private readonly dashes = new WeakMap<PdfDictionaryEntries, { readonly style: DashStyle; readonly direct: boolean }>();
   private readonly referencedDashes = new Map<string, ReadonlyArray<number>>();
@@ -1327,22 +1330,30 @@ class Interpreter {
   }
 
   result(stopped: boolean): InterpretResult {
-    const result = { complete: this.complete, warnings: this.warnings, operations: this.operations, stopped };
+    let result: InterpretResult = {
+      complete: this.complete,
+      warnings: this.warnings.kept,
+      operations: this.operations,
+      stopped,
+    };
+    if (this.warnings.dropped > 0) {
+      result = { ...result, droppedWarnings: this.warnings.dropped };
+    }
     return this.memo === undefined ? result : { ...result, formReuse: { skipped: this.skippedDraws, pastBounds: this.drawsPastBounds } };
   }
 
-  // Gives a warning to the warning handler, or keeps it for the result.
-  private report(warning: InspectWarning): void {
+  // Sends every warning to the handler or keeps the first reports and counts the rest.
+  private report(code: InspectWarningCode, detail: string): void {
     const { warning: handler } = this.handlers;
-    if (handler === undefined) {
-      this.warnings.push(warning);
+    if (handler !== undefined) {
+      handler({ code, detail });
     } else {
-      handler(warning);
+      this.warnings.add(code, detail);
     }
   }
 
   warn(code: InspectWarningCode, detail: string, incomplete: boolean): void {
-    this.report({ code, detail });
+    this.report(code, detail);
     if (incomplete) {
       this.complete = false;
     }
@@ -1357,7 +1368,7 @@ class Interpreter {
     for (const warning of membership.warnings) {
       if (!this.reportedWarnings.has(warning)) {
         this.reportedWarnings.add(warning);
-        this.report(warning);
+        this.report(warning.code, warning.detail);
       }
     }
     this.complete &&= membership.complete;

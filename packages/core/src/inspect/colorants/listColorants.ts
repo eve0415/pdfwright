@@ -8,6 +8,7 @@ import type { PdfObject } from '../../object/pdfObject.ts';
 import type { AlternateSummary, ColorantKind, ColorantsBudget, SpaceColorant } from './colorSpaceColorants.ts';
 
 import { DefaultColorSpaces } from '../../content/defaultColorSpace.ts';
+import { MAX_INSPECT_WARNINGS, PageWarnings } from '../../content/inspectWarning.ts';
 import { interpretPage, interpreterLimits, paintAlpha, processedBytesCap } from '../../content/interpreter.ts';
 import { OptionalContent } from '../../content/optionalContent.ts';
 import { unreadable } from '../../content/unreadable.ts';
@@ -222,22 +223,19 @@ class PageScan {
   private readonly spaces = new Map<PdfObject, ReadonlyArray<SpaceColorant>>();
   private readonly budget: ColorantsBudget = { entries: 0, views: new WeakMap() };
   private readonly defaults = new DefaultColorSpaces(value => this.read(value));
-  readonly warnings: Array<InspectWarning> = [];
-  private readonly reported = new Set<string>();
+  readonly warnings: PageWarnings;
   // The marks of paints whose colour an uncoloured tiling cell or a d1 glyph procedure shapes, by the paint's sequence and its own space, until the cell or procedure has run.
   private readonly shaped = new Map<string, Array<{ readonly space: PdfObject | undefined; readonly paint: () => void }>>();
   complete = true;
+  warningPhase = 0;
 
-  constructor(document: DocumentInternals) {
+  constructor(document: DocumentInternals, warnings: PageWarnings) {
     this.document = document;
+    this.warnings = warnings;
   }
 
   warn(warning: InspectWarning, incomplete: boolean): void {
-    const key = `${warning.code} ${warning.detail}`;
-    if (!this.reported.has(key)) {
-      this.warnings.push(warning);
-    }
-    this.reported.add(key);
+    this.warnings.add(warning.code, warning.detail, this.warningPhase);
     if (incomplete) {
       this.complete = false;
     }
@@ -578,8 +576,8 @@ const scanResources = ({ document, cache }: Scan, index: number, scan: PageScan)
   }
 };
 
-const scanPage = (context: Scan, index: number): PageColorants => {
-  const scan = new PageScan(context.document);
+const scanPage = (context: Scan, index: number, warnings: PageWarnings): PageColorants => {
+  const scan = new PageScan(context.document, warnings);
   const result = interpretPage(context.document, index, {
     fonts: context.fonts,
     inheritance: context.cache,
@@ -598,15 +596,16 @@ const scanPage = (context: Scan, index: number): PageColorants => {
     drawn: event => {
       scan.drawn(event);
     },
+    warning: ({ code, detail }) => {
+      warnings.add(code, detail, 1);
+    },
   });
-  for (const warning of result.warnings) {
-    scan.warn(warning, false);
-  }
   if (!result.complete) {
     scan.complete = false;
   }
+  scan.warningPhase = 2;
   scanResources(context, index, scan);
-  return { page: index, colorants: scan.result(), complete: scan.complete, warnings: scan.warnings };
+  return { page: index, colorants: scan.result(), complete: scan.complete, warnings: warnings.result() };
 };
 
 const isList = (value: unknown): value is ReadonlyArray<unknown> => Array.isArray(value);
@@ -650,5 +649,11 @@ export const listColorants = (document: LoadedDocument, options: ListColorantsOp
     }
     const optionalContent = mode === 'ignore' ? 'ignore' : new OptionalContent(parts);
     const context: Scan = { document: parts, fonts: new FontCache(parts, undefined, 'whole-call'), cache: createInheritedCache(), limits, optionalContent };
-    return pages.map(index => scanPage(context, index));
+    let warningsLeft = MAX_INSPECT_WARNINGS;
+    return pages.map(index => {
+      const warnings = new PageWarnings('distinct', warningsLeft);
+      const page = scanPage(context, index, warnings);
+      warningsLeft -= warnings.size;
+      return page;
+    });
   });
