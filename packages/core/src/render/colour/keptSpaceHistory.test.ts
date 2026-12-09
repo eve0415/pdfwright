@@ -572,3 +572,27 @@ describe('properties', () => {
     );
   });
 });
+
+// A names the 480-byte Display P3 profile, kept at 960 bytes. X is an Indexed space of 256 entries over a base of its own naming the profile, padded by a string of `padding` bytes: the base finds the profile kept and is kept, X's lookup and palette drop the kept spaces, and X keeps the profile afresh. At 16,000 bytes of keptBytes the bound is 8,000 bytes in one space; X is drawn up to 3,933 bytes of padding, counting the bound exactly, and refused from 3,934.
+const indexedOverHeldProfilePage = (padding: number): TextPdf => ({
+  pages: [{ content: '0 0 1 1 re f' }],
+  objects: [
+    { number: 7, body: '[/ICCBased 103 0 R]' },
+    { number: 9, body: `[/Indexed[/ICCBased 103 0 R(${'A'.repeat(padding)})]255 10 0 R]` },
+    { number: 10, body: streamBody('', 'A'.repeat(768)) },
+    iccObject(103, displayP3Bytes),
+  ],
+});
+
+describe('an Indexed space over a base that found its ICC profile kept, past the kept spaces', () => {
+  const A: Lookup = { space: pdfReference(7, 0), components: RGB, name: '/A' };
+  const X: Lookup = { space: pdfReference(9, 0), components: [0], name: '/X' };
+  it('keeps no more than the bound at the last padding drawn and refuses one past it', () => {
+    expect(
+      [3933, 3934].map(padding => resolved(indexedOverHeldProfilePage(padding), [A, X], 16_000)).map(({ shown, kept }) => [shown.slice(1), kept]),
+    ).toStrictEqual([
+      [[0x41_41_41], [2019, 8000]],
+      [['unreadable'], [2019, 0]],
+    ]);
+  });
+});

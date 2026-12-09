@@ -1173,16 +1173,19 @@ export class RenderColours {
         : new Set([...profiles, ...resolved.profiles.map(profile => profile.key)]),
     };
     let fresh = this.freshProfiles(resolved);
-    if (this.keptSpaces >= this.maxSpaces || this.counted + keptBytesOf(resolved) + fresh.bytes > this.maxBytes) {
+    let counts = keptBytesOf(resolved);
+    if (this.keptSpaces >= this.maxSpaces || this.counted + counts + fresh.bytes > this.maxBytes) {
       this.dropKept();
       fresh = this.freshProfiles(resolved);
+      // With nothing kept, every profile it names is fresh and it counts what it counts alone, which is within KEPT_BYTES; its `kept` figure left out the decoded bytes of profiles the kept spaces held while it was built.
+      counts = resolved.bytes;
     }
     this.keptFor(key, resources).spaces.set(key, { resolved, height, alone: this.alone });
     for (const profile of fresh.profiles) {
       this.iccKept.set(profile.key, profile);
     }
     this.keptSpaces++;
-    this.counted += keptBytesOf(resolved) + fresh.bytes;
+    this.counted += counts + fresh.bytes;
     return resolved;
   }
 
