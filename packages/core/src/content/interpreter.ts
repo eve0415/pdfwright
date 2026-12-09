@@ -124,6 +124,12 @@ const MAX_CONTENT_DEPTH = 64;
 // Saved graphics states and marked-content snapshots otherwise grow without an operator or byte limit.
 const MAX_STATE_DEPTH = 64;
 
+// The resource dictionaries of the streams being drawn, outermost first, as a scope gives them to its events.
+type ResourceChain = ReadonlyArray<PdfDictionaryEntries | undefined>;
+
+// The key of a chain extended by a stream that has no resources, which a weak map cannot take as `undefined`.
+const NO_RESOURCES: Readonly<Record<string, never>> = Object.freeze({});
+
 /**
  * A content stream being interpreted: the page's content, a form XObject, a tiling pattern's cell, a Type 3 glyph procedure, an annotation's appearance stream, or the transparency group of a soft mask.
  * Streams are identified by reference, which a well-formed file always has because ISO 32000-1:2008, 7.3.8.1 says "All streams shall be indirect objects".
@@ -1164,11 +1170,8 @@ class Interpreter {
   private readonly dashes = new WeakMap<PdfDictionaryEntries, { readonly style: DashStyle; readonly direct: boolean }>();
   private readonly referencedDashes = new Map<string, ReadonlyArray<number>>();
   private readonly repeatedReported = new WeakSet<PdfDictionaryEntries>();
-  // One chain of resources for each chain and resources it is extended with, so that a stream drawn again, as a glyph procedure is for each glyph, shares the chain its paints are keyed by.
-  private readonly chains = new WeakMap<
-    ReadonlyArray<PdfDictionaryEntries | undefined>,
-    Map<PdfDictionaryEntries | undefined, ReadonlyArray<PdfDictionaryEntries | undefined>>
-  >();
+  // One chain of resources for each chain and resources it is extended with, so that a stream drawn again, as a glyph procedure is for each glyph, shares the chain its paints are keyed by. Each is keyed weakly by the resources it ends with, or by NO_RESOURCES: only resources still held elsewhere can extend a chain again, so a chain whose resources nothing else holds is dropped with them, and every lookup returns what keeping them all would.
+  private readonly chains = new WeakMap<ResourceChain, WeakMap<PdfDictionaryEntries | typeof NO_RESOURCES, ResourceChain>>();
   // The open text object, numbered in order of BT, and the count of those begun.
   private textObject: number | undefined = undefined;
   private textObjects = 0;
@@ -1598,19 +1601,17 @@ class Interpreter {
     stopAt(this.handlers.ambiguous?.(detail));
   }
 
-  private chained(
-    parent: ReadonlyArray<PdfDictionaryEntries | undefined>,
-    resources: PdfDictionaryEntries | undefined,
-  ): ReadonlyArray<PdfDictionaryEntries | undefined> {
+  private chained(parent: ResourceChain, resources: PdfDictionaryEntries | undefined): ResourceChain {
     let extended = this.chains.get(parent);
     if (extended === undefined) {
-      extended = new Map();
+      extended = new WeakMap();
       this.chains.set(parent, extended);
     }
-    let chain = extended.get(resources);
+    const key = resources ?? NO_RESOURCES;
+    let chain = extended.get(key);
     if (chain === undefined) {
       chain = [...parent, resources];
-      extended.set(resources, chain);
+      extended.set(key, chain);
     }
     return chain;
   }
