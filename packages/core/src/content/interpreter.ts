@@ -127,6 +127,9 @@ const MAX_STATE_DEPTH = 64;
 // The resource dictionaries of the streams being drawn, outermost first, as a scope gives them to its events.
 type ResourceChain = ReadonlyArray<PdfDictionaryEntries | undefined>;
 
+/** The resource chains a page interpretation keeps in `InterpretOptions.resourceChains` `bounded` mode, and beyond which it charges them in `all` mode. */
+const MAX_KEPT_RESOURCE_CHAINS = 4096;
+
 // The key of a chain extended by a stream that has no resources, which a weak map cannot take as `undefined`.
 const NO_RESOURCES: Readonly<Record<string, never>> = Object.freeze({});
 
@@ -555,6 +558,10 @@ export interface InterpretOptions extends InterpretHandlers {
    * A form without a reference, one an edit set or added, one whose run read another stream an edit set or added, and one whose run made a Type 3 glyph's text paint in a colour, which a consumer pairs with the events after it, are run each time, and a run in which the paint handler or a font load fails with an error read as unreadable content is not kept. Refused together with a `select`, `text`, `cover`, `fontKey` or `glyph` handler, whose events depend on more than the key holds.
    */
   readonly forms?: 'every-draw' | 'once-per-state';
+  /**
+   * `bounded`, the default, keeps the resource chain of each stream drawn, so that a stream drawn again with the same resources under the same chain shares it, up to MAX_KEPT_RESOURCE_CHAINS chains: the next chain empties what is kept first, and a stream drawn again after that is given a new array with equal contents. `all` keeps every chain for the whole page, so that such a stream always shares it, which a handler that keys by the identity of `resourceChain` needs, as `forms: 'once-per-state'` does to skip a draw.
+   */
+  readonly resourceChains?: 'bounded' | 'all';
 }
 
 // 'view' is left out: inspection entries pass their own mode through, and it is accepted only with a draw handler.
@@ -1170,8 +1177,10 @@ class Interpreter {
   private readonly dashes = new WeakMap<PdfDictionaryEntries, { readonly style: DashStyle; readonly direct: boolean }>();
   private readonly referencedDashes = new Map<string, ReadonlyArray<number>>();
   private readonly repeatedReported = new WeakSet<PdfDictionaryEntries>();
-  // One chain of resources for each chain and resources it is extended with, so that a stream drawn again, as a glyph procedure is for each glyph, shares the chain its paints are keyed by. Each is keyed weakly by the resources it ends with, or by NO_RESOURCES: only resources still held elsewhere can extend a chain again, so a chain whose resources nothing else holds is dropped with them, and every lookup returns what keeping them all would.
-  private readonly chains = new WeakMap<ResourceChain, WeakMap<PdfDictionaryEntries | typeof NO_RESOURCES, ResourceChain>>();
+  // One chain of resources for each chain and resources it is extended with, so that a stream drawn again, as a glyph procedure is for each glyph, shares the chain its paints are keyed by. Each is keyed weakly by the resources it ends with, or by NO_RESOURCES, so that a chain whose resources nothing else holds is dropped with them: only resources still held elsewhere can extend a chain again. In `bounded` mode the chains kept since the map was last emptied are counted, whether or not they have been dropped since, and the map is emptied in place of keeping one past MAX_KEPT_RESOURCE_CHAINS, so that it holds that many chains at most; in `all` mode it is never emptied, and every lookup returns what keeping every chain would.
+  private chains = new WeakMap<ResourceChain, WeakMap<PdfDictionaryEntries | typeof NO_RESOURCES, ResourceChain>>();
+  private keptChains = 0;
+  private readonly resourceChains: 'bounded' | 'all';
   // The open text object, numbered in order of BT, and the count of those begun.
   private textObject: number | undefined = undefined;
   private textObjects = 0;
@@ -1201,6 +1210,7 @@ class Interpreter {
     this.keptRevision = document.objects.objectRevision;
     this.optionalContent = options.optionalContent === 'ignore' ? undefined : options.optionalContent;
     this.memo = options.forms === 'once-per-state' ? new FormMemo() : undefined;
+    this.resourceChains = options.resourceChains ?? 'bounded';
     const limits = interpreterLimits('interpretPage', options);
     this.maxOperations = limits.maxOperations;
     this.maxContentBytes = limits.maxContentBytes;
@@ -1602,17 +1612,23 @@ class Interpreter {
   }
 
   private chained(parent: ResourceChain, resources: PdfDictionaryEntries | undefined): ResourceChain {
+    const key = resources ?? NO_RESOURCES;
+    const kept = this.chains.get(parent)?.get(key);
+    if (kept !== undefined) {
+      return kept;
+    }
+    if (this.resourceChains === 'bounded' && this.keptChains >= MAX_KEPT_RESOURCE_CHAINS) {
+      this.chains = new WeakMap();
+      this.keptChains = 0;
+    }
     let extended = this.chains.get(parent);
     if (extended === undefined) {
       extended = new WeakMap();
       this.chains.set(parent, extended);
     }
-    const key = resources ?? NO_RESOURCES;
-    let chain = extended.get(key);
-    if (chain === undefined) {
-      chain = [...parent, resources];
-      extended.set(key, chain);
-    }
+    const chain = [...parent, resources];
+    extended.set(key, chain);
+    this.keptChains++;
     return chain;
   }
 

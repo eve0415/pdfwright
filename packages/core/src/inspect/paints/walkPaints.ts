@@ -946,6 +946,8 @@ export const walkPaints = (
           annotations: options.annotations ?? 'none',
           optionalContent: mode === 'ignore' ? 'ignore' : new OptionalContent(parts),
           forms,
+          // Paints are resolved by their resource chain, and forms walked once for each state keyed by it, so a chain built again would resolve and walk again.
+          resourceChains: 'all',
           paint: event => walker.paint(event),
           drawn: event => walker.drawn(event),
           endsWait: shallowest => walker.endsWait(shallowest),
