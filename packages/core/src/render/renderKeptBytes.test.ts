@@ -445,26 +445,30 @@ const readAgain = textPdfBytes({
 });
 const PPI_720 = { kind: 'resolution', pixelsPerInch: 720 } as const;
 
-describe('an outline a text clip reads again while it is built', () => {
-  // The green channel at 0.1, 0.3, 0.5, 0.7 and 0.9 points up the column 0.2 points into the first A and the one 0.2 points into the second, 0 where the red fill shows through the clip; `edits` makes fontProvider replace object 12 with a program whose A is 200 units high.
-  const columns = (maxKeptBytes: number, edits: boolean): Array<string> => {
-    const document = loadDocument(readAgain);
-    const page = renderPage(document, 0, {
-      size: PPI_720,
-      maxKeptBytes,
-      fontProvider: () => {
-        if (edits) {
-          document.set(
-            { kind: 'reference', objectNumber: 12, generation: 0 },
-            { kind: 'stream', dictionary: new PdfDictionaryEntries(), data: latin1Bytes(program(200)) },
-          );
-        }
-        return undefined;
-      },
-    });
-    return [2, 12].map(x => [1, 3, 5, 7, 9].map(tenth => page.rgba[((page.height - 1 - tenth) * page.width + x) * 4 + 1]).join(','));
-  };
+// The green channel at 0.1, 0.3, 0.5, 0.7 and 0.9 points up the column 0.2 points into the first A and the one 0.2 points into the second, 0 where the red fill shows through the clip; `edits` makes fontProvider replace object 12 with a program whose A is 200 units high.
+const columns = (maxKeptBytes: number, edits: boolean): Array<string> => {
+  const document = loadDocument(readAgain);
+  const page = renderPage(document, 0, {
+    size: PPI_720,
+    maxKeptBytes,
+    fontProvider: () => {
+      if (edits) {
+        document.set(
+          { kind: 'reference', objectNumber: 12, generation: 0 },
+          { kind: 'stream', dictionary: new PdfDictionaryEntries(), data: latin1Bytes(program(200)) },
+        );
+      }
+      return undefined;
+    },
+  });
+  return [2, 12].map(x => [1, 3, 5, 7, 9].map(tenth => page.rgba[((page.height - 1 - tenth) * page.width + x) * 4 + 1]).join(','));
+};
 
+// Whether the clip of readAgain is drawn, with no paint-not-drawn warning, at `maxKeptBytes` and `maxRenderBytes`.
+const draws = (maxKeptBytes: number, maxRenderBytes: number): boolean =>
+  !renderPage(loadDocument(readAgain), 0, { size: PPI_720, maxKeptBytes, maxRenderBytes }).warnings.some(({ kind }) => kind === 'paint-not-drawn');
+
+describe('an outline a text clip reads again while it is built', () => {
   it('clips with the outline of the program it is read from', () => {
     expect([columns(DEFAULT.maxKeptBytes, false), columns(DEFAULT.maxKeptBytes, true), columns(4096, false), columns(4096, true)]).toStrictEqual([
       ['0,0,0,255,255', '0,0,0,255,255'],
@@ -477,8 +481,6 @@ describe('an outline a text clip reads again while it is built', () => {
 
   // The least maxRenderBytes that draws the clip, 4,433 at the default maxKeptBytes, recorded there.
   it('reserves an outline read again from the same program once', () => {
-    const draws = (maxKeptBytes: number, maxRenderBytes: number): boolean =>
-      !renderPage(loadDocument(readAgain), 0, { size: PPI_720, maxKeptBytes, maxRenderBytes }).warnings.some(({ kind }) => kind === 'paint-not-drawn');
     expect([draws(DEFAULT.maxKeptBytes, 4432), draws(DEFAULT.maxKeptBytes, 4433), draws(4096, 4432), draws(4096, 4433)]).toStrictEqual([
       false,
       true,

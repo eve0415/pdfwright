@@ -342,25 +342,26 @@ describe('a space over another kept on its own', () => {
   });
 });
 
+// T and S name the sRGB2014 profile, kept at 6,048 bytes, through arrays of their own, and L, an Indexed space whose array holds `padding` zeros, fills the kept spaces: at 655,360 bytes of keptBytes they hold at most 327,680 bytes in 5 spaces.
+const profileHeldPage = (padding: number): TextPdf => ({
+  pages: [{ content: '0 0 1 1 re f' }],
+  objects: [
+    { number: 7, body: '[/ICCBased 103 0 R]' },
+    { number: 8, body: '[/ICCBased 103 0 R]' },
+    { number: 9, body: `[/Indexed/DeviceRGB 0 10 0 R ${zeros(padding)}]` },
+    { number: 10, body: streamBody('/Filter/ASCIIHexDecode', '336699>') },
+    SRGB,
+  ],
+});
+
 describe('a colour space whose ICC profile the kept spaces hold', () => {
-  // T and S name the sRGB2014 profile, kept at 6,048 bytes, through arrays of their own, and L, an Indexed space whose array holds `padding` zeros, fills the kept spaces: at 655,360 bytes of keptBytes they hold at most 327,680 bytes in 5 spaces.
-  const page = (padding: number): TextPdf => ({
-    pages: [{ content: '0 0 1 1 re f' }],
-    objects: [
-      { number: 7, body: '[/ICCBased 103 0 R]' },
-      { number: 8, body: '[/ICCBased 103 0 R]' },
-      { number: 9, body: `[/Indexed/DeviceRGB 0 10 0 R ${zeros(padding)}]` },
-      { number: 10, body: streamBody('/Filter/ASCIIHexDecode', '336699>') },
-      SRGB,
-    ],
-  });
   const T: Lookup = { space: pdfReference(7, 0), components: RGB, name: '/T' };
   const S: Lookup = { space: pdfReference(8, 0), components: RGB, name: '/S' };
   const L: Lookup = { space: pdfReference(9, 0), components: [0], name: '/L' };
 
   // S, which finds the profile T kept, adds to the kept spaces only what it read beside the profile, 1,539 bytes, and drops them only once those bytes would take them past their bound, from 1,991 zeros, not for the profile's decoded bytes, which it counts for its own decisions alone.
   it('drops the kept spaces for what it read beside the profile, not for the profile they hold', () => {
-    expect([1990, 1991].map(padding => resolved(page(padding), [T, L, S, L], 655_360).kept)).toStrictEqual([
+    expect([1990, 1991].map(padding => resolved(profileHeldPage(padding), [T, L, S, L], 655_360).kept)).toStrictEqual([
       [6048, 326_093, 327_632, 327_632],
       [6048, 326_253, 6048, 326_253],
     ]);
@@ -428,12 +429,14 @@ describe('a space over a part found kept', () => {
   const A: Lookup = { space: pdfReference(7, 0), components: RGB, name: '/A' };
   const S: Lookup = { space: pdfReference(8, 0), components: [1], name: '/S' };
 
+  // What the last of `lookups` gives, with the bytes the kept spaces count after it.
+  const last = (lookups: ReadonlyArray<Lookup>, keptBytes?: number) => {
+    const { shown, kept } = resolved(page, lookups, keptBytes);
+    return [shown.at(-1), kept.at(-1)];
+  };
+
   // At the default keptBytes, and at 18,908, where one space is kept at a time, the kept spaces count as much after A and S as after S alone, which keeps A beneath it.
   it('leaves the kept spaces counting what resolving it alone leaves', () => {
-    const last = (lookups: ReadonlyArray<Lookup>, keptBytes?: number) => {
-      const { shown, kept } = resolved(page, lookups, keptBytes);
-      return [shown.at(-1), kept.at(-1)];
-    };
     expect([undefined, 18_908].map(keptBytes => last([A, S], keptBytes))).toStrictEqual([undefined, 18_908].map(keptBytes => last([S], keptBytes)));
   });
 
