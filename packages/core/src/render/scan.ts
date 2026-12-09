@@ -115,6 +115,15 @@ interface Crossing {
 const RADIX = 256;
 const RADIX_BYTES = (RADIX + 1) * Uint32Array.BYTES_PER_ELEMENT + Float64Array.BYTES_PER_ELEMENT;
 
+/**
+ * The coverage accumulate mode gives pixel (x, y) of a fill of the rectangle from the origin to (`right`, `bottom`), as scanCoverage takes it: the rectangle's height in row y in units of 1 / AREA_UNIT, less the part of that height right of the rectangle's right side where the side lies inside column x, rounded as an edge piece's area is.
+ */
+export const rectangleCoverage = (right: number, bottom: number, x: number, y: number): number => {
+  const cover = height(0, Math.min(y + 1, bottom) - y);
+  const outside = Math.floor(right) === x ? round(cover * (x + 1 - right)) : 0;
+  return round(255 * Math.min((cover - outside) / AREA_UNIT, 1));
+};
+
 /** The bytes the overlapping scan holds for each nonhorizontal edge that reaches the rows it scans: the edge's crossing record, about 88 bytes in V8, and its slots in the edge list, the active list and the sort's scratch. */
 export const CROSSING_BYTES = 128;
 

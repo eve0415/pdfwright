@@ -1,6 +1,7 @@
 import type { SoftMask } from '../../content/interpreter.ts';
 import type { TestObject } from '../../testing/pdfBuilder.ts';
 import type { CoverageMask } from '../composite.ts';
+import type { Bounds } from '../path.ts';
 import type { RenderedPage, RenderPageOptions } from '../renderPage.ts';
 
 import { describe, expect, it } from 'vitest';
@@ -35,12 +36,25 @@ const coverage = (bytes: ReadonlyArray<number>, outside: number): CoverageMask =
 const HALVING = Uint8Array.from({ length: 256 }, (_, k) => 100 + Math.floor(k / 2));
 const IDENTITY = Uint8Array.from({ length: 256 }, (_, k) => k);
 
-// Reduces `pixels` through `table`, one output byte a pixel.
+// Reduces `pixels`, one row on a page whose pixels are all whole, through `table`, one output byte a pixel; the backdrop byte 200 is taken out of no pixel.
 const reduced = (pixels: ReadonlyArray<Pixel>, table: Uint8Array, luminosity: boolean): Array<number> => {
   const bytes = new Uint8Array(pixels.length);
-  reduceMask(Uint8ClampedArray.from(pixels.flat()), bytes, table, luminosity);
+  const box = { left: 0, top: 0, right: pixels.length, bottom: 1 };
+  reduceMask({ rgba: Uint8ClampedArray.from(pixels.flat()), box }, bytes, table, luminosity, 200, box);
   return [...bytes];
 };
+
+// A page box 2.6 by 1.5 pixels: column 2 is 0.6 inside it, 153 of 255; row 1 is 0.5 inside it, 127.5 rounded half up to 128; and their corner 0.3, 76.5 rounded to 77.
+const EDGE_PAGE = { left: 0, top: 0, right: 2.6, bottom: 1.5 };
+
+// Reduces `pixels`, over `box` on EDGE_PAGE, through `table` with the backdrop byte `backdrop`.
+const reducedAtEdge = (box: Bounds, pixels: ReadonlyArray<Pixel>, table: Uint8Array, luminosity: boolean, backdrop: number): Array<number> => {
+  const bytes = new Uint8Array(pixels.length);
+  reduceMask({ rgba: Uint8ClampedArray.from(pixels.flat()), box }, bytes, table, luminosity, backdrop, EDGE_PAGE);
+  return [...bytes];
+};
+
+const grey = (value: number): Pixel => [value, value, value, 255];
 
 describe('reduceMask', () => {
   // Each pixel's luminosity differs from its alpha, and the second is transparent with a green colour.
@@ -74,6 +88,27 @@ describe('reduceMask', () => {
       [255, 255, 255, 255],
     ];
     expect(reduced(pixels, IDENTITY, true)).toStrictEqual([77, 150, 28, 0, 1, 128, 254, 255]);
+  });
+
+  // ISO 32000-1:2008, 11.6.4.3: a pixel the page box covers by c of 255 holds the group's content over that part and nothing over the rest, so its alpha v is the content's taken c times, and ⌊(255 v + ⌊c / 2⌋) / c⌋ gives it back once.
+  it('takes an alpha mask pixel the page box covers in part as the content over that part alone, rounded half up, the corner by both sides', () => {
+    // Whole pixels keep 30 and 0; column 2, c = 153: ⌊(23,460 + 76) / 153⌋ = 153; row 1, c = 128: ⌊(765 + 64) / 128⌋ = 6, where flooring 5.98 would give 5, and ⌊(25,500 + 64) / 128⌋ = 199, where c 127 would give 201; the corner, c = 77: ⌊(19,635 + 38) / 77⌋ = 255, where the smaller side's 128 would give 153.
+    const pixels = [
+      [0, 0, 0, 30],
+      [9, 9, 9, 0],
+      [0, 0, 0, 92],
+      [0, 0, 0, 3],
+      [0, 0, 0, 100],
+      [0, 0, 0, 77],
+    ] as const satisfies Array<Pixel>;
+    expect(reducedAtEdge({ left: 0, top: 0, right: 3, bottom: 2 }, pixels, IDENTITY, false, 0)).toStrictEqual([30, 0, 153, 6, 199, 255]);
+  });
+
+  // A luminosity mask's buffer starts opaque in the backdrop colour, so the part of the pixel off the page holds the backdrop's luminosity b: the content's byte is ⌊(255 v − (255 − c) b + ⌊c / 2⌋) / c⌋, clamped to a byte, before the transfer function.
+  it('takes the backdrop out of the part off the page of a luminosity mask pixel, clamps the result to a byte and maps it through the table after', () => {
+    // The box starts at column 1. Column 1 of row 0 is whole: 71 maps to 135. Column 2, c = 153, under b = 200: 2,550 − 20,400 is below 0, so 0, which maps to 100, where dividing the table's 105 instead would give 42. Row 1, c = 128: ⌊(58,650 − 25,400 + 64) / 128⌋ = 260, clamped to 255, which maps to 227. The corner, c = 77: ⌊(38,250 − 35,600 + 38) / 77⌋ = 34, which maps to 117; without the backdrop it would be 255.
+    const pixels = [grey(71), grey(10), grey(230), grey(150)];
+    expect(reducedAtEdge({ left: 1, top: 0, right: 3, bottom: 2 }, pixels, HALVING, true, 200)).toStrictEqual([135, 100, 227, 117]);
   });
 });
 

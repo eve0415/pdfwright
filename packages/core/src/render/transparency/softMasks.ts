@@ -1,8 +1,10 @@
 import type { SoftMask } from '../../content/interpreter.ts';
-import type { CoverageMask } from '../composite.ts';
+import type { CoverageMask, Raster } from '../composite.ts';
+import type { Bounds } from '../path.ts';
 import type { RenderMemory } from '../renderMemory.ts';
 
 import { luminosityByte } from '../composite.ts';
+import { rectangleCoverage } from '../scan.ts';
 
 /** The processed bytes charged for each soft mask kept: its entry in the registry, found again at each paint under it, and its release when it is dropped. */
 export const KEPT_MASK_CHARGE_BYTES = 256;
@@ -22,13 +24,24 @@ interface Kept {
   readonly reserved: number;
 }
 
+// The byte v of a mask's pixel that the page box covers by c of 255, c above 0, taken as the group's content over the part on the page alone: that part holds the content, clipped to the page box as every paint is, and the rest the backdrop byte b, so v is the content's byte weighted by c and b weighted by 255 - c, and the content's is ⌊(255 v - (255 - c) b + ⌊c / 2⌋) / c⌋, clamped to a byte.
+const onPage = (value: number, coverage: number, backdrop: number): number =>
+  Math.min(255, Math.max(0, Math.floor((255 * value - (255 - coverage) * backdrop + Math.floor(coverage / 2)) / coverage)));
+
 /**
- * Reduces a soft mask's group, drawn into `rgba` over a box of `bytes.length` pixels, to one byte a pixel in `bytes` (ISO 32000-1:2008, 11.6.5.2): the alpha for S Alpha, the luminosity for S Luminosity, ⌊(30 R + 59 G + 11 B + 50) / 100⌋ of its sRGB bytes (11.5.3, the weights of its NOTE 3), each then mapped through the transfer table `table`.
+ * Reduces a soft mask's group, drawn into `raster`, to one byte a pixel of its box in `bytes` (ISO 32000-1:2008, 11.6.5.2): the alpha for S Alpha, the luminosity for S Luminosity, ⌊(30 R + 59 G + 11 B + 50) / 100⌋ of its sRGB bytes (11.5.3, the weights of its NOTE 3), each then mapped through the transfer table `table`.
+ * A pixel of the page's last column or row that the page box `page` covers in part, by c of 255, as a fill of the page box covers it, is reduced before `table` to the byte of the content over the part on the page alone, with `backdrop`, the luminosity of the backdrop colour for S Luminosity and 0 for S Alpha, taken out of the part off it, so that the part covers the pixel once, at each paint the mask applies to (11.6.4.3), and not in the mask as well. A pixel the page box covers by 0 is left as it is.
  */
-export const reduceMask = (rgba: Uint8ClampedArray, bytes: Uint8Array, table: Uint8Array, luminosity: boolean): void => {
-  for (let index = 0, at = 0; index < bytes.length; index++, at += 4) {
-    const value = luminosity ? luminosityByte(rgba[at] ?? 0, rgba[at + 1] ?? 0, rgba[at + 2] ?? 0) : (rgba[at + 3] ?? 0);
-    bytes[index] = table[value] ?? 0;
+export const reduceMask = ({ rgba, box }: Raster, bytes: Uint8Array, table: Uint8Array, luminosity: boolean, backdrop: number, page: Bounds): void => {
+  let index = 0;
+  for (let y = box.top; y < box.bottom; y++) {
+    const edgeRow = y + 1 > page.bottom;
+    for (let x = box.left; x < box.right; x++, index++) {
+      const at = 4 * index;
+      const value = luminosity ? luminosityByte(rgba[at] ?? 0, rgba[at + 1] ?? 0, rgba[at + 2] ?? 0) : (rgba[at + 3] ?? 0);
+      const coverage = edgeRow || x + 1 > page.right ? rectangleCoverage(page.right, page.bottom, x, y) : 255;
+      bytes[index] = table[coverage === 255 || coverage === 0 ? value : onPage(value, coverage, backdrop)] ?? 0;
+    }
   }
 };
 

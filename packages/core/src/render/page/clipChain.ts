@@ -1,4 +1,4 @@
-import type { DrawClip, DrawEvent, DrawGlyph } from '../../content/interpreter.ts';
+import type { DrawClip, DrawGlyph } from '../../content/interpreter.ts';
 import type { Matrix } from '../../content/matrix.ts';
 import type { Clip, Mask } from '../clip.ts';
 import type { GlyphPath } from '../glyph/glyphPath.ts';
@@ -46,9 +46,6 @@ const NOTHING: Clip = { rect: { left: 0, top: 0, right: 0, bottom: 0 } };
 const roundByte = (value: number): number => Math.floor(value + 0.5);
 
 const GLYPH_SPACE: Matrix = [1 / 1000, 0, 0, 1 / 1000, 0, 0];
-
-// How far, in device pixels, a rectangle's side may lie inside the page's and still be taken as on it: a form's BBox equal to the page box maps through its matrices to within an ulp or so of the page's side, on either side of it.
-const PAGE_SIDE_SLACK = 1e-6;
 
 // The bytes a text clip holds for each glyph's shape while its mask is built: the shape object, its box array and its slot in the array of shapes, about 130 bytes in V8 for a box and 58 for an outline.
 const KEPT_SHAPE_BYTES = 136;
@@ -118,12 +115,6 @@ export class ClipChain {
 
   private readonly surface: FillSurface;
   private readonly root: Clip;
-  // The clip a soft mask's group starts under: the root's whole pixels.
-  private readonly maskRoot: Clip;
-  // The BBox clips the groups of soft masks start under, each with no parent.
-  private readonly maskGroups = new WeakSet<DrawClip>();
-  // How many groups of soft masks the content being drawn lies inside.
-  private maskDepth = 0;
   private readonly device: Matrix;
   private readonly text: TextDrawer;
   private readonly warn: (kind: RenderWarningKind, subject: string, detail: string, reason?: string) => void;
@@ -137,35 +128,16 @@ export class ClipChain {
   ) {
     this.surface = surface;
     this.root = root;
-    this.maskRoot = { rect: pixelBounds(root.rect) };
     this.device = device;
     this.text = text;
     this.warn = warn;
-  }
-
-  /**
-   * Draws `event` through `draw`, keeping count of the groups of soft masks the content lies inside (ISO 32000-1:2008, 11.6.5.2). A soft mask's group is drawn under the root's whole pixels rather than under the root, so that a pixel the root covers in part, at the page's edge, is covered in part once, by the paints the mask applies to (11.6.4.3), and not in the mask as well. The group's BBox clip, which has no parent, and each node with no parent, or no node, met inside the group start under those pixels, and a rectangular node among them or under them, such as a BBox equal to the page box, whose right or bottom side is on or past the page's leaves that side of its parent as it is; the clip in force at the gs, which `begin-soft-mask` looks up too, starts under the clip of the content around the group.
-   */
-  drawing(event: DrawEvent, draw: () => void): void {
-    if (event.kind === 'begin-soft-mask') {
-      if (event.state.drawClip !== undefined) {
-        this.maskGroups.add(event.state.drawClip);
-      }
-      draw();
-      this.maskDepth++;
-      return;
-    }
-    if (event.kind === 'end-soft-mask') {
-      this.maskDepth--;
-    }
-    draw();
   }
 
   /** The clip a paint under `node` is drawn with, `failed` when a node of its chain could not be built for an earlier paint; throws what building a node of a new chain throws. */
   clipFor(node: DrawClip | undefined): Clip | 'failed' {
     const record = this.recordOf(node);
     if (record === this.current && (node === undefined || record !== undefined)) {
-      return this.clipOf(record, node);
+      return this.clipOf(record);
     }
     const unbuilt: Array<DrawClip> = [];
     let common = node;
@@ -191,7 +163,7 @@ export class ClipChain {
       }
       let built: BuiltNode;
       try {
-        built = this.build(next, this.clipOf(this.current, next));
+        built = this.build(next, this.clipOf(this.current));
       } catch (error: unknown) {
         this.fail(unbuilt.slice(0, index + 1), reasonOf(error));
         throw error;
@@ -199,7 +171,7 @@ export class ClipChain {
       this.current = { built, parent: this.current };
       this.nodes.set(next, this.current);
     }
-    return this.clipOf(this.current, node);
+    return this.clipOf(this.current);
   }
 
   /** The reason of the limit or error that failed `node`, or the failed node above it, where that carries one; undefined for a node that has not failed. */
@@ -215,7 +187,6 @@ export class ClipChain {
     this.nodes = new WeakMap();
     this.broken = new WeakMap();
     this.current = undefined;
-    this.maskDepth = 0;
   }
 
   private retire(record: ChainRecord): void {
@@ -236,12 +207,9 @@ export class ClipChain {
     return record?.built === undefined ? undefined : record;
   }
 
-  // The clip of `record`, or where it is undefined the clip the chain of `top`, a node with no parent or no node, starts under.
-  private clipOf(record: ChainRecord | undefined, top: DrawClip | undefined): Clip {
-    if (record?.built !== undefined) {
-      return record.built.clip;
-    }
-    return this.maskDepth > 0 || (top !== undefined && this.maskGroups.has(top)) ? this.maskRoot : this.root;
+  // The clip of `record`, or the root clip where it is undefined.
+  private clipOf(record: ChainRecord | undefined): Clip {
+    return record?.built === undefined ? this.root : record.built.clip;
   }
 
   // The box a node's mask covers: its own pixel box within the parent's rectangle, the parent's mask and the buffer.
@@ -305,17 +273,6 @@ export class ClipChain {
     });
   }
 
-  // The rectangle a rectangular node clips its parent to: under the page's whole pixels, as inside a soft mask's group, a right or bottom side on or past the page's own, within PAGE_SIDE_SLACK, clips nothing of the page and is taken as the parent's, so that the pixel the page covers in part is covered in part once, by the paints the mask applies to (ISO 32000-1:2008, 11.6.4.3), and not in the mask as well. The page lies at the origin of device space, so its left and top sides are whole; under the root no side of the parent lies past the page's, and the rectangle is used as it is.
-  private pageSides(rect: Bounds, parent: Bounds): Bounds {
-    const page = this.root.rect;
-    return {
-      left: rect.left,
-      top: rect.top,
-      right: parent.right > page.right && rect.right >= page.right - PAGE_SIDE_SLACK ? parent.right : rect.right,
-      bottom: parent.bottom > page.bottom && rect.bottom >= page.bottom - PAGE_SIDE_SLACK ? parent.bottom : rect.bottom,
-    };
-  }
-
   // A path node's subpaths mapped to device space, taken at rawPathBytes and given back once they are unreachable: the node of a rectangle, or the flat part flatDevicePart makes.
   private mappedPart(node: Extract<DrawClip, { readonly kind: 'path' }>, matrix: Matrix, parent: Clip, held: HeldTally): BuiltNode | FlatPart {
     const mapped = new HeldTally(held);
@@ -329,7 +286,7 @@ export class ClipChain {
           subpaths: subpaths.map(({ start, segments, closed }) => ({ start, points: segments.map(segment => segment.end), closed })),
         });
         if (rect !== undefined) {
-          const narrowed = intersectBounds(parent.rect, this.pageSides(rect, parent.rect));
+          const narrowed = intersectBounds(parent.rect, rect);
           // A rectangle off the page leaves an empty box whose sides can lie past 2^53, so it clips to the box of no pixel at the origin.
           if (narrowed.right <= narrowed.left || narrowed.bottom <= narrowed.top) {
             return { clip: NOTHING, bytes: 0 };

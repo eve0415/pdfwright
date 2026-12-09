@@ -17,6 +17,7 @@ import {
   compositeKnockout,
   compositeKnockoutIn,
   compositeLayer,
+  luminosityByte,
 } from '../composite.ts';
 import { bandPixels, FLAT_SUBPATH_BYTES, HELD_SEGMENT_BYTES, SUBPATH_POINT_BYTES, SUBPATH_RECORD_BYTES } from '../path.ts';
 
@@ -110,6 +111,8 @@ export interface FrameParts {
   readonly colours: Pick<RenderColours, 'mode' | 'paintColorants'>;
   /** The call's soft masks, which each mask frame is kept in as it ends. */
   readonly masks: SoftMasks;
+  /** The page box in device space, whose right and bottom sides can lie inside the buffer's last column and row. */
+  readonly pageBox: Bounds;
 }
 
 const union = (a: Bounds | undefined, b: Bounds): Bounds =>
@@ -132,13 +135,15 @@ export class Frames {
   readonly masks: SoftMasks;
   paintMask: CoverageMask | undefined;
   private readonly page: BufferFrame;
+  private readonly pageBox: Bounds;
   private readonly levels: Array<Level> = [];
   private discards = 0;
   private readonly memory: RenderMemory;
   private readonly charges: RenderCharges;
   private readonly colours: Pick<RenderColours, 'mode' | 'paintColorants'>;
 
-  constructor({ rgba, width, height, memory, charges, colours, masks }: FrameParts) {
+  constructor({ rgba, width, height, memory, charges, colours, masks, pageBox }: FrameParts) {
+    this.pageBox = pageBox;
     this.memory = memory;
     this.charges = charges;
     this.colours = colours;
@@ -325,12 +330,14 @@ export class Frames {
     parent.dirty = union(parent.dirty, area);
   }
 
-  private keep({ rgba, box }: Raster, build: MaskBuild): void {
+  private keep(raster: Raster, build: MaskBuild): void {
+    const { box } = raster;
     const pixels = bandPixels(box);
     this.charges.cells(pixels);
     currentMeter().charge(KEPT_MASK_CHARGE_BYTES);
     const bytes = new Uint8Array(pixels);
-    reduceMask(rgba, bytes, build.table, build.luminosity);
+    const [red, green, blue] = build.backdrop;
+    reduceMask(raster, bytes, build.table, build.luminosity, build.luminosity ? luminosityByte(red, green, blue) : 0, this.pageBox);
     this.masks.keep(build.begin, { bytes, box, outside: build.outside });
   }
 
