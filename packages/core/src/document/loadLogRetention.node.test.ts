@@ -31,7 +31,7 @@ const fullLog = (): LoadLog => {
 };
 
 describe('the warnings a load log holds for an attempt', () => {
-  it.each(['returns', 'throws'] as const)('lets go of them once the attempt %s, while its callbacks stay reachable', async outcome => {
+  it.each(['returns', 'throws'] as const)('lets go of them, and of any given to its callbacks later, once the attempt %s, while its callbacks stay reachable', async outcome => {
     const log = fullLog();
     let retained: AttemptLog | undefined;
     // Only weak references to the warnings leave this function, as when the object store of a chain read keeps the attempt's callbacks for later reads.
@@ -39,6 +39,7 @@ describe('the warnings a load log holds for an attempt', () => {
       const warnings = [
         { code: 'duplicate-key', detail: 'warned' },
         { code: 'xref-entry-length', detail: 'noted' },
+        { code: 'duplicate-key', detail: 'given later' },
       ] as const;
       try {
         log.attempt(report => {
@@ -54,12 +55,13 @@ describe('the warnings a load log holds for an attempt', () => {
           throw error;
         }
       }
+      retained?.warn(warnings[2]);
       return warnings.map(warning => new WeakRef(warning));
     };
     const references = given();
     await collect();
     expect([references.map(reference => reference.deref()), typeof retained?.warn, log.warnings.length]).toStrictEqual([
-      [undefined, undefined],
+      [undefined, undefined, undefined],
       'function',
       outcome === 'returns' ? 1025 : 1024,
     ]);
