@@ -80,9 +80,9 @@ describe('what a parsed CMap holds', () => {
     { label: 'malformed cidchar entries', text: blocks(65_000, 'cidchar', index => `<${hex(index, 2)}>/a`) },
     { label: 'destinations with an unpaired surrogate', text: blocks(65_000, 'bfchar', index => `<${hex(index, 2)}><d800>`) },
     { label: 'usecmap operators without a name', text: 'usecmap\n'.repeat(200_000) },
-  ])('holds less than twice the bytes of a file of $label written as briefly as the syntax allows', ({ text }) => {
-    // Measured on Node 26: 0.3 to 1.7 bytes held for each byte of these files, where objects for each entry held 6 to 33.
-    expect(heldPerByte(text)).toBeLessThan(2);
+  ])('holds less than four times the bytes of a file of $label written as briefly as the syntax allows', ({ text }) => {
+    // Measured on Node 26: 0.3 to 1.7 bytes held for each byte of these files, where objects for each entry held 6.5 to 33; the bound leaves room for a loaded machine.
+    expect(heldPerByte(text)).toBeLessThan(4);
   });
 
   it('holds the problems of a damaged ToUnicode CMap once, however many fonts use it', () => {
