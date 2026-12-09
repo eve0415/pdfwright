@@ -32,6 +32,10 @@ const blocked = (bounds: ReadonlyArray<ReadonlyArray<number>>): Array<Tagged> =>
 const steps = (from: number, to: number, end: (low: number) => number): Array<readonly [number, number]> =>
   Array.from({ length: to - from + 1 }, (_, index) => [from + index, end(from + index)] as const);
 
+// A binary search of the singles, a binary search for the last low bound, two scans of at most eight ranges, and at most one sibling per level on the ascent and one child per level on the descent.
+const overlappingBound = (singles: number, ranges: number): number =>
+  Math.ceil(Math.log2(singles + 1)) + Math.ceil(Math.log2(ranges + 1)) + 2 * 8 + 2 * Math.ceil(Math.log2(Math.ceil(ranges / 8)));
+
 describe('mapping tables', () => {
   it('shares the table and order of builds with no entries', () => {
     expect(MappingTable.build({ lengths: [], lows: [], highs: [] })).toBe(MappingTable.build({ lengths: [], lows: [], highs: [] }));
@@ -147,8 +151,7 @@ describe('mapping tables', () => {
     const wide = range('wide', 0, 4 * count, 2);
     const narrow = Array.from({ length: count - 1 }, (_, index) => range(String(index), 3 * index + 1, 3 * index + 2, 2));
     const find = lookupOf([wide, ...narrow]);
-    // Binary search for the last low bound, two scans of at most eight ranges and at most one sibling per level on the ascent and one child per level on the descent.
-    const maxSteps = Math.ceil(Math.log2(count + 1)) + 2 * 8 + 2 * Math.ceil(Math.log2(Math.ceil(count / 8)));
+    const maxSteps = overlappingBound(0, count);
     let most = 0;
     let wrong = 0;
     for (let index = 0; index <= count; index++) {
@@ -160,6 +163,32 @@ describe('mapping tables', () => {
     }
     expect(wrong).toBe(0);
     expect(most).toBeGreaterThan(0);
+    expect(most).toBeLessThanOrEqual(maxSteps);
+  });
+
+  it.each([
+    { singles: 65_535, ranges: 65_535, singleSteps: 16, rangeSteps: 56 },
+    { singles: 65_536, ranges: 65_535, singleSteps: 17, rangeSteps: 56 },
+    { singles: 65_535, ranges: 65_536, singleSteps: 16, rangeSteps: 57 },
+    { singles: 65_535, ranges: 65_537, singleSteps: 16, rangeSteps: 57 },
+  ])('bounds a lookup among $singles singles and $ranges overlapping ranges', ({ singles, ranges, singleSteps, rangeSteps }) => {
+    const wide = range('wide', 0, 4 * ranges, 3);
+    const find = lookupOf([
+      wide,
+      ...Array.from({ length: ranges - 1 }, (_, index) => range(String(index), 3 * index + 1, 3 * index + 2, 3)),
+      ...Array.from({ length: singles }, (_, index) => range('single', 4 * ranges + 1 + index, 4 * ranges + 1 + index, 3)),
+    ]);
+    const maxSteps = overlappingBound(singles, ranges);
+    let most = 0;
+    let wrong = 0;
+    for (let index = 0; index <= ranges; index++) {
+      const work = { steps: 0 };
+      if (find({ length: 3, value: 3 * index }, work) !== wide) {
+        wrong++;
+      }
+      most = Math.max(most, work.steps);
+    }
+    expect([wrong, most]).toStrictEqual([0, singleSteps + rangeSteps]);
     expect(most).toBeLessThanOrEqual(maxSteps);
   });
 
