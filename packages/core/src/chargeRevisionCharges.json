@@ -192,6 +192,7 @@
     "renderPage.defaultSpaceNameForms": 20521,
     "renderPage.cachedSpaceDepth": 40078,
     "renderPage.keptProfileIndexed": 1320346,
-    "renderPage.keptAfterBuildDrop": 114050
+    "renderPage.keptAfterBuildDrop": 114050,
+    "renderPage.keptOverDroppedBase": 132317
   }
 }

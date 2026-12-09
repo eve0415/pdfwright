@@ -194,6 +194,7 @@ const expectedInputs = {
   cachedSpaceDepthSource: '8295e40288029e973cec2a25d896dc87bf0225abd2948809eaaccecf12fbf3a3',
   keptProfileIndexedSource: 'bc8feac59ba1cd2eec79ab2d6d2a5b76d3df4ceafccd7c066afe68ed2f31c47e',
   keptAfterBuildDropSource: 'd121d9c8f7a170a16105e05dbd13b43244d5dbf59f90ac0fdb1694d25fa19258',
+  keptOverDroppedBaseSource: 'c8c83ff8e142155cdcaf49678e97ae984d42034c2bc2fe26828520e6374171c3',
 };
 
 // A one-page PDF: catalog 1, page tree 2, page 3 with content stream 4, then `objects`.
@@ -951,6 +952,22 @@ const keptAfterBuildDropSource = (): Uint8Array<ArrayBuffer> =>
       { number: 8, body: `[/ICCBased 103 0 R ${Array.from({ length: 380 }, () => '0').join(' ')}]` },
       { number: 9, body: `[/Indexed 8 0 R 255<${'00'.repeat(768)}>]` },
       { number: 12, body: `[/CalRGB<</WhitePoint[0.9505 1 1.089]>> ${Array.from({ length: 380 }, () => '0').join(' ')}]` },
+      { number: 103, body: streamBody('/N 3/Filter/ASCIIHexDecode', `${srgbProfileBytes().toHex()}>`) },
+    ],
+  );
+
+// Fills in T, an ICCBased space over the sRGB profile, F and G, a CalRGB and a CalGray space, B, an ICCBased space on the same profile whose array holds 300 zeros, I, an Indexed space over B, Z, a CalRGB space whose array holds 580 zeros, and I again: at a maxKeptBytes of 393,216, where three colour spaces are kept, B finds the profile kept and keeping it drops the kept spaces, I finds B kept and Z is kept beside B and I, so the second I finds I kept unless I counts from B more than B counts alone.
+const keptOverDroppedBaseSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource(
+    '/ColorSpace<</T 7 0 R/F 13 0 R/G 14 0 R/B 8 0 R/I 9 0 R/Z 12 0 R>>',
+    '/T cs 0.2 0.4 0.6 sc 0 0 1 1 re f /F cs 0.2 0.4 0.6 sc 0 0 1 1 re f /G cs 0.5 sc 0 0 1 1 re f /B cs 0.2 0.4 0.6 sc 0 0 1 1 re f /I cs 0 sc 0 0 1 1 re f /Z cs 0.2 0.4 0.6 sc 0 0 1 1 re f /I cs 0 sc 0 0 1 1 re f',
+    [
+      { number: 7, body: '[/ICCBased 103 0 R]' },
+      { number: 8, body: `[/ICCBased 103 0 R ${Array.from({ length: 300 }, () => '0').join(' ')}]` },
+      { number: 9, body: `[/Indexed 8 0 R 255<${'00'.repeat(768)}>]` },
+      { number: 12, body: `[/CalRGB<</WhitePoint[0.9505 1 1.089]>> ${Array.from({ length: 580 }, () => '0').join(' ')}]` },
+      { number: 13, body: '[/CalRGB<</WhitePoint[0.9505 1 1.089]>>]' },
+      { number: 14, body: '[/CalGray<</WhitePoint[0.9505 1 1.089]>>]' },
       { number: 103, body: streamBody('/N 3/Filter/ASCIIHexDecode', `${srgbProfileBytes().toHex()}>`) },
     ],
   );
@@ -2102,6 +2119,7 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     cachedSpaceDepthSource: cachedSpaceDepthSource(),
     keptProfileIndexedSource: keptProfileIndexedSource(),
     keptAfterBuildDropSource: keptAfterBuildDropSource(),
+    keptOverDroppedBaseSource: keptOverDroppedBaseSource(),
     cffTextSource: cffTextSource(cffProgram()),
     providedFontSource: providedFontSource(),
     tintSource: tintSource(),
@@ -2572,6 +2590,7 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     'renderPage.cachedSpaceDepth': renderedUntil(inputs.cachedSpaceDepthSource, 'color-space-depth'),
     'renderPage.keptProfileIndexed': drawn(inputs.keptProfileIndexedSource, { size: { kind: 'resolution', pixelsPerInch: 1 }, maxKeptBytes: 655_360 }),
     'renderPage.keptAfterBuildDrop': drawn(inputs.keptAfterBuildDropSource, { size: { kind: 'resolution', pixelsPerInch: 1 }, maxKeptBytes: 262_144 }),
+    'renderPage.keptOverDroppedBase': drawn(inputs.keptOverDroppedBaseSource, { size: { kind: 'resolution', pixelsPerInch: 1 }, maxKeptBytes: 393_216 }),
   };
   charges['placePage.structureBytes'] = placed.structureBytes;
   charges['placePage.partsStructureBytes'] = placed.partsStructureBytes;
