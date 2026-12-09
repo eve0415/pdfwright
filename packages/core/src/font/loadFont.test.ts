@@ -2776,6 +2776,32 @@ const directDictionariesEdited = (descendant: 'direct' | 'indirect', edit: 'prog
   return [newer.identity === older.identity, seen(read10(cache)), seen(read10(new FontCache(document, undefined, 'least-recently-used')))];
 };
 
+// Font 10, a simple TrueType font whose descriptor, written in it, embeds program 13: read and its program's tables read, then dropped with font 21, read under a key whose record alone passes the bound, so that the cache forgets font 10's record; read again in the call, still unedited, taking the tables the first model read; then program 13 is set to the second program and font 10 read again: the generation and tables of each of the two later reads.
+const programEditedAfterForgotten = () => {
+  const document = uncached([
+    {
+      number: 10,
+      body: '<</Type/Font/Subtype/TrueType/BaseFont/P/FontDescriptor<</Type/FontDescriptor/FontName/P/Flags 32/FontFile2 13 0 R>>/FirstChar 65/LastChar 65/Widths[500]>>',
+    },
+    { ...fontFile2(FIRST_PROGRAM), number: 13 },
+    { ...fontFile2(SECOND_PROGRAM), number: 14 },
+    padded(21, 0),
+    counting(22, MAX_FONT_CACHE_BYTES),
+  ]);
+  const cache = new FontCache(document, undefined, 'least-recently-used');
+  tables(read(cache, 10));
+  readAs(cache, 21, longKey(21, RECORD_LIMIT));
+  read(cache, 22);
+  const again = read(cache, 10);
+  const before = tables(again);
+  document.objects.set(
+    pdfReference(13, 0),
+    inOperation(() => document.objects.get(pdfReference(14, 0))),
+  );
+  const edited = read(cache, 10);
+  return [again.generation, before, edited.generation, tables(edited)];
+};
+
 describe('the objects a font reads after its load', () => {
   it('reads a font dropped before the first edit again after an edit of its program, of the object holding its direct descriptor or of an item of its direct W array', () => {
     const program = [[0, 0, 0.1, 0.2], 2, 0.5];
@@ -2792,6 +2818,10 @@ describe('the objects a font reads after its load', () => {
       [true, program, program],
       [true, width, width],
     ]);
+  });
+
+  it('reads a font whose record was forgotten again after an edit of the program the tables it took were decoded from', () => {
+    expect(programEditedAfterForgotten()).toStrictEqual([0, [[0, 0, 0.5, 0.7], 1], 1, [[0, 0, 0.1, 0.2], 2]]);
   });
 
   it('reads a font dropped before the first edit again after an edit of the program a model of its identity decoded', () => {
