@@ -149,6 +149,8 @@ export interface FontModel {
   readonly generation: number;
   /** A superset of the indirect objects whose reads decided the model (see FontCache), which its cache checks against the edits made since the model's last check; undefined with `whole-call` retention, which records none. */
   readonly reads: ReadSet | undefined;
+  /** The object revision before the model's load read its first object, from which an edit that changed an object in `reads` changed what the model was read from. */
+  readonly loadRevision: number;
   /**
    * The Unicode `cmap` subtable of the font's embedded TrueType program (FontFile2, ISO 32000-1:2008, Table 122), read on the first call; undefined for a font that embeds no such program.
    * For a simple TrueType font the descriptor is the font's own, for a Type 0 font its CIDFontType2 descendant's. The program and its tables are kept by the font's cache, so the models of one identity generation (`generation`) decode the program once between them.

@@ -491,7 +491,7 @@ const noteProgram = (context: LoadContext, descriptor: PdfDictionaryEntries | un
 
 // The parts of a model its subtype decides, and the font descriptor its embedded tables keep.
 interface ModelParts {
-  readonly parts: Omit<FontModel, keyof Loaded | 'toUnicode' | 'toUnicodeText' | 'warnings' | 'identity' | 'generation' | 'reads'>;
+  readonly parts: Omit<FontModel, keyof Loaded | 'toUnicode' | 'toUnicodeText' | 'warnings' | 'identity' | 'generation' | 'reads' | 'loadRevision'>;
   readonly descriptor: PdfDictionaryEntries | undefined;
 }
 
@@ -851,7 +851,7 @@ const compositeModel = (context: LoadContext, loaded: Loaded): ModelParts => {
 const loadFont = (
   context: LoadContext,
   value: PdfDirectObject,
-  { key, identity, generation, reads }: Pick<FontModel, 'key' | 'identity' | 'generation' | 'reads'>,
+  { key, identity, generation, reads, loadRevision }: Pick<FontModel, 'key' | 'identity' | 'generation' | 'reads' | 'loadRevision'>,
 ): FontModel => {
   const { source } = context;
   const reference = value.kind === 'reference' ? value : undefined;
@@ -878,6 +878,7 @@ const loadFont = (
       identity,
       generation,
       reads,
+      loadRevision,
       toUnicodeText: () => undefined,
       glyphs: () => ({ kind: 'undecodable', reason }),
     };
@@ -913,6 +914,7 @@ const loadFont = (
     identity,
     generation,
     reads,
+    loadRevision,
     ...parts,
   };
   const own = context.warnings.filter(warning => typeof warning !== 'function');
@@ -1136,7 +1138,7 @@ export class FontCache {
       reads,
       recorder: this,
     };
-    const parts = { key, identity, generation, reads };
+    const parts = { key, identity, generation, reads, loadRevision: checked };
     let loaded = false;
     let model: FontModel;
     try {

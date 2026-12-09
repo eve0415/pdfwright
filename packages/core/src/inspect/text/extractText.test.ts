@@ -11,7 +11,7 @@ import { createBudget } from '../../document/budget.ts';
 import { loadDocument } from '../../document/loadDocument.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
-import { pdfReference } from '../../object/pdfObject.ts';
+import { pdfName, pdfReference } from '../../object/pdfObject.ts';
 import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../../testing/pdfBuilder.ts';
 import { syntheticTrueType } from '../../testing/syntheticTrueType.ts';
 import { textPdfBytes } from '../../testing/textPdf.ts';
@@ -1827,6 +1827,15 @@ const setOther = (document: LoadedDocument): void => {
   document.set(pdfReference(30, 0), { kind: 'integer', value: 2 });
 };
 
+// Sets program 13, font 10's, to program 14.
+const setProgram = (document: LoadedDocument): void => {
+  document.set(pdfReference(13, 0), document.get(pdfReference(14, 0)));
+};
+
+// A form that shows <0002> in its font F, written directly in its resources, which embeds program `program`.
+const directForm = (program: number): string =>
+  streamBody(`/Type/XObject/Subtype/Form/BBox[0 0 60 30]/Resources<</Font<</F${editedFont(program)}>>>>`, 'BT /F 10 Tf 1 0 0 1 10 10 Tm <0002> Tj ET');
+
 // How matchText judges after a first show of <0002> (see judgedAfterEditFrom).
 const judgedAfterEdit = (edit: (document: LoadedDocument) => void, between: string, last: string, intended: string): [string, number] =>
   judgedAfterEditFrom('<0002>', edit, between, last, intended);
@@ -1843,8 +1852,109 @@ describe('the program evidence of a font shown again', () => {
     expect(judgedAfterEditFrom('<>', setFontAgain, '', '<0002>', 'B')).toStrictEqual(['mismatch', 1]);
   });
 
-  it('withholds the evidence of a font read again after the font cache forgot its record once an edit was made in the call, even of an object the font did not read', () => {
-    expect(judgedAfterEdit(setOther, '16000', '<0002>', 'BB')).toStrictEqual(['match', 0]);
+  it('keeps the evidence of a font read again after the font cache dropped it or forgot its record when the edit made in the call changed no object the font was read from', () => {
+    // 4,000 fonts between drop font 10 and keep its record; 16,000 make the cache forget it.
+    expect([judgedAfterEdit(setOther, '4000', '<0002>', 'BB'), judgedAfterEdit(setOther, '16000', '<0002>', 'BB')]).toStrictEqual([
+      ['mismatch', 2],
+      ['mismatch', 2],
+    ]);
+  });
+
+  it('withholds the evidence of a font read again after the font cache dropped it or forgot its record when the edit made in the call changed its program', () => {
+    expect([judgedAfterEdit(setProgram, '4000', '<0002>', 'BB'), judgedAfterEdit(setProgram, '16000', '<0002>', 'BB')]).toStrictEqual([
+      ['match', 0],
+      ['match', 0],
+    ]);
+  });
+
+  it('withholds the evidence of a font written directly in a form whose edit gave the font another value', () => {
+    // Form 50 shows <0002> in its direct font F, which embeds program 13; the CMap provider sets form 50 to form 51, whose F embeds program 14, before form 50 is drawn again.
+    const document = loadDocument(
+      textPdfBytes({
+        pages: [{ resources: '/XObject<</Fm 50 0 R>>/Font<</M 11 0 R>>', content: '/Fm Do BT /M 10 Tf ET 1 0 0 1 20 0 cm /Fm Do', mediaBox: '0 0 60 30' }],
+        objects: [...EDITED_OBJECTS, { number: 50, body: directForm(13) }, { number: 51, body: directForm(14) }],
+      }),
+    );
+    const cmapProvider = {
+      cmap: (name: string): undefined => {
+        if (name === 'Custom-H') {
+          document.set(pdfReference(50, 0), document.get(pdfReference(51, 0)));
+        }
+        return undefined;
+      },
+    };
+    const judged = matchText(extractText(document, 0, { cmapProvider }), 'BB');
+    expect([judged.status, judged.differences]).toStrictEqual(['match', []]);
+  });
+});
+
+// Font 10, whose Encoding 40 maps only <0002>, to CID 2, under a parent CMap that is unavailable, so that <0003> shows a glyph with no CID and its show reads no program; its program, 13, maps B to glyph 2, and with `filtered` names object 60, null, as its Filter; program 14 maps B to glyph 1. The page shows <0003> in font 10, drops it with fonts 20 to 22, selects font 15, whose CMap provider sets object 30, which no font reads, shows <0002> in font 10 again, selects font 11, whose provider makes `edit`, and with `filtered` shows <0002> once more. What font 10 is listed with, and the glyphs matchText finds disagreeing with it.
+const lazilyRead = (filtered: boolean, edit: ((document: LoadedDocument) => void) | undefined): [boolean, boolean, number] => {
+  const program = editedProgram(2);
+  const document = loadDocument(
+    textPdfBytes({
+      pages: [
+        {
+          resources: '/Font<</A 10 0 R/M 11 0 R/N 15 0 R/P 20 0 R/U 21 0 R/V 22 0 R>>',
+          content: `BT /A 10 Tf 1 0 0 1 10 10 Tm <0003> Tj /P 10 Tf /U 10 Tf /V 10 Tf /N 10 Tf /A 10 Tf <0002> Tj /M 10 Tf ${filtered ? '/A 10 Tf <0002> Tj ' : ''}ET`,
+          mediaBox: '0 0 60 30',
+        },
+      ],
+      objects: [
+        ...EDITED_OBJECTS.filter(({ number }) => number !== 9 && number !== 10 && number !== 13 && number !== 14),
+        { number: 14, body: editedProgram(1) },
+        {
+          number: 9,
+          body: streamBody('', '1 begincodespacerange <0000> <FFFF> endcodespacerange 3 beginbfchar <0001> <0041> <0002> <0042> <0003> <0043> endbfchar'),
+        },
+        { number: 10, body: editedFont(13).replace('/Encoding/Identity-H', '/Encoding 40 0 R') },
+        { number: 13, body: filtered ? program.replace('<<', '<</Filter 60 0 R') : program },
+        {
+          number: 40,
+          body: streamBody(
+            '/Type/CMap/CMapName/Test-H/UseCMap/Parent-H',
+            '/Parent-H usecmap 1 begincodespacerange <0000> <FFFF> endcodespacerange 1 begincidchar <0002> 2 endcidchar',
+          ),
+        },
+        { number: 60, body: 'null' },
+      ],
+    }),
+  );
+  const text = extractText(document, 0, {
+    cmapProvider: {
+      cmap: name => {
+        if (name === 'Other-H') {
+          setOther(document);
+        } else if (name === 'Custom-H') {
+          edit?.(document);
+        }
+        return undefined;
+      },
+    },
+  });
+  const [font] = text.fonts.filter(({ key }) => key === '10.0');
+  const disagreeing = matchText(text, filtered ? 'CBB' : 'CB').differences.filter(({ kind }) => kind === 'glyph-disagrees').length;
+  return [font?.cmap !== undefined, font?.cmapMissing === true, disagreeing];
+};
+
+// Sets object 60, the Filter of font 10's program in lazilyRead, to ASCIIHexDecode.
+const setFilter = (document: LoadedDocument): void => {
+  document.set(pdfReference(60, 0), pdfName('ASCIIHexDecode'));
+};
+
+describe('the program evidence of a font whose first show read no program', () => {
+  it('reads the program of the font shown first when the font is first shown from another load, so that an edit of the program after that show does not change the evidence', () => {
+    expect([lazilyRead(false, undefined), lazilyRead(false, setProgram)]).toStrictEqual([
+      [true, false, 0],
+      [true, false, 0],
+    ]);
+  });
+
+  it('withholds the evidence once an edit changes an object reading that program read, such as its Filter', () => {
+    expect([lazilyRead(true, undefined), lazilyRead(true, setFilter)]).toStrictEqual([
+      [true, false, 0],
+      [false, false, 0],
+    ]);
   });
 });
 
