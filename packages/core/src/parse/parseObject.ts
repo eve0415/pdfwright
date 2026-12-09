@@ -354,7 +354,7 @@ export const chargeLexer = (meter: WorkBudget, lexer: Lexer): void => {
   meter.charge(VALUE_WEIGHT * lexer.values + lexer.scanned);
 };
 
-/** Parses one direct object at the lexer's position; names are interned by the lexer, so equal keys share one array. Containers deeper than `recursionDepth` are parsed without recursion, with the same result; tests lower it to reach that path with small inputs. */
+/** Parses one direct object at the lexer's position; the lexer shares one array among equal names up to the bound of its table, and repeated keys are found by their decoded bytes, shared or not. Containers deeper than `recursionDepth` are parsed without recursion, with the same result; tests lower it to reach that path with small inputs. */
 export const parseObject = (lexer: Lexer, maxNesting: number, values?: ValueLimit, recursionDepth: number = RECURSION_DEPTH): PdfDirectObject =>
   new DirectObjectParser(lexer, maxNesting, values, recursionDepth).value(lexer.next(), 0);
 
