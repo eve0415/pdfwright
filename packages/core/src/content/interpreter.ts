@@ -1310,8 +1310,6 @@ class Interpreter {
       this.warn('marked-content-unbalanced', `${String(this.markedContent.length)} marked-content sequences are not closed by EMC`, false);
     }
     this.releaseStreamOperands();
-    this.state = INITIAL_STATE;
-    this.stack = [];
   }
 
   result(stopped: boolean): InterpretResult {
