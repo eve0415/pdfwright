@@ -2,7 +2,7 @@ import type { PdfDictionaryEntries, PdfObject } from '../object/pdfObject.ts';
 import type { TestObject } from '../testing/pdfBuilder.ts';
 import type { FontGlyph, FontModel, VerticalMetrics } from './fontModel.ts';
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { interpretPage } from '../content/interpreter.ts';
 import { internalsOf } from '../document/documentInternals.ts';
@@ -607,25 +607,42 @@ describe('what a font model keeps of the dictionaries it was read from', () => {
     expect(cache).toBeInstanceOf(FontCache);
   });
 
-  it('holds no W array beside the fonts a page keeps while it is interpreted', () => {
-    let held: number | undefined;
+  it("lets each direct W array be collected while the interpreted page's font cache keeps the fonts", async () => {
     const loaded = loadDocument(paddedMetricsPage(), {
       parsedObjectCacheBytes: 0,
       maxObjectValues: 1_000_000,
-      beforeRead: read => {
-        if (read.kind === 'object' && read.objectNumber === SENTINEL) {
-          held ??= heldBytes();
-        }
-      },
     });
     const source = internalsOf(loaded);
     if (source === undefined) {
       throw new Error('the document has no internals');
     }
-    const before = heldBytes();
-    const complete = inOperation(() => interpretPage(source, 0, { fonts: new FontCache(source, undefined, 'least-recently-used') }).complete);
-    // The four W arrays of 20,001 values held about 21.9 MB while the page was interpreted when each model kept its descendant as written, and the models without them about 0.1 MB.
-    expect([complete, held === undefined ? undefined : held - before < 2_000_000]).toStrictEqual([true, true]);
+    const cache = new WatchedFontCache(source, undefined, 'least-recently-used');
+    const weak = new Map<number, WeakRef<object>>();
+    const store = source.objects.store;
+    const resolve = store.resolve.bind(store);
+    const read = vi.spyOn(store, 'resolve').mockImplementation((number, generation) => {
+      const value = resolve(number, generation);
+      if (number >= 200 && number < 200 + WIDE_FONTS && value.kind === 'dictionary') {
+        const array = firstEntries(value.entries.get(DESCENDANT_FONTS)).get(pdfName('W').bytes);
+        if (array?.kind === 'array') {
+          weak.set(number, new WeakRef(array.items));
+        }
+      }
+      return value;
+    });
+    try {
+      expect(inOperation(() => interpretPage(source, 0, { fonts: cache }).complete)).toBe(true);
+    } finally {
+      read.mockRestore();
+    }
+    await collect();
+    expect([...weak].map(([number, array]) => [number, array.deref() === undefined])).toStrictEqual([
+      [200, true],
+      [201, true],
+      [202, true],
+      [203, true],
+    ]);
+    expect(cache.models.map(font => font.deref()?.key)).toStrictEqual(['200.0', '201.0', '202.0', '203.0']);
   });
 
   it("lets a CIDFontType2 font's descriptor written in its descendant be collected while its embeddedCmap is kept, which still reads the program's cmap", async () => {
