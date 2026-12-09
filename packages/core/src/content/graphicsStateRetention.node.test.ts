@@ -36,9 +36,8 @@ const SENTINEL = 9999;
 const form = '/Type/XObject/Subtype/Form/BBox[0 0 1 1]';
 const dash = `[${'2.5 '.repeat(16_383)}] 0 d `;
 
-// The bytes held while renderPage draws image 9999 from an annotation appearance, after the page content ends with four dash arrays of 16,383 lengths in its current and saved graphics states (`kept`) or with each replaced by a solid line before the next save, against the bytes held before the call.
-const heldDuringAppearance = (kept: boolean): number => {
-  const content = (dash + (kept ? '' : '[] 0 d ') + 'q ').repeat(4);
+// The bytes held while renderPage draws image 9999 from an annotation appearance after the page content `content`, against the bytes held before the call.
+const heldDuringAppearance = (content: string): number => {
   let sampled: number | undefined;
   const document = loadDocument(
     textPdfBytes({
@@ -68,11 +67,24 @@ const heldDuringAppearance = (kept: boolean): number => {
 const KIBIBYTE = 1024;
 
 describe('what rendering holds of a page graphics state while annotations draw', () => {
+  // Four dash arrays of 16,383 lengths kept in the current and saved states, or each replaced by a solid line before the next save.
+  const saves = (kept: boolean) => (dash + (kept ? '' : '[] 0 d ') + 'q ').repeat(4);
+  // A dash, a fill and a stroke array of 16,383 values each in the current state, with nothing saved, or each replaced.
+  const values = '2.5 '.repeat(16_383);
+  const current = (kept: boolean) => `${dash}${values}sc ${values}SC ${kept ? '' : '[] 0 d 0 g 0 G '}`;
+
   it('holds none of the dash arrays the page content ended with', () => {
     // A first call compiles code and fills caches that later calls find, so it is left out of the comparison.
-    heldDuringAppearance(true);
+    heldDuringAppearance(saves(true));
     // The four arrays hold 65,532 lengths of 8 bytes, about 512 KiB, so half of that separates holding them from not.
-    const growth = heldDuringAppearance(true) - heldDuringAppearance(false);
+    const growth = heldDuringAppearance(saves(true)) - heldDuringAppearance(saves(false));
     expect(growth < 256 * KIBIBYTE).toBe(true);
+  });
+
+  it('holds none of the arrays the page content left in its current state', () => {
+    heldDuringAppearance(current(true));
+    // The three arrays hold 49,149 values of 8 bytes, about 384 KiB.
+    const growth = heldDuringAppearance(current(true)) - heldDuringAppearance(current(false));
+    expect(growth < 128 * KIBIBYTE).toBe(true);
   });
 });

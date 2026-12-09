@@ -317,6 +317,18 @@ describe('stroke state', () => {
     expect(entries.mock.calls.filter(([name]) => latin1Text(name) === 'D')).toHaveLength(4);
   });
 
+  it('applies a d dash pattern unless all of its lengths are 0', () => {
+    // ISO 32000-1:2008, 8.4.3.6: the lengths are not negative and not all 0, so a pattern whose first or last length is 0 is valid.
+    const stroke = '0 0 m 16 0 l S';
+    const { events } = drawRun({ content: `[2 2 0] 1 d ${stroke} [0 0] 0 d ${stroke} [0 2] 3 d ${stroke} [] 0 d ${stroke}` });
+    expect(paints(events).map(({ event }) => [event.state.line.dash, event.state.line.dashPhase])).toStrictEqual([
+      [[2, 2, 0], 1],
+      [[2, 2, 0], 1],
+      [[0, 2], 3],
+      [[], 0],
+    ]);
+  });
+
   it('shares the dash array when an indirect ExtGState is parsed again', () => {
     const bytes = textPdfBytes({
       pages: [{ content: '/A Do /B Do /A Do', resources: '/XObject<</A 110 0 R/B 111 0 R>>' }],
