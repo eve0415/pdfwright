@@ -417,10 +417,10 @@ const onceFrom = <T>(compute: (source: FontSource) => T): ((source: FontSource) 
   };
 };
 
-// Table 122, FontFile2: "(Optional; PDF 1.1) A stream containing a TrueType font program". The program is decoded once, on the first call that reads it, through the source of the model that calls, and each table is read once.
-const readEmbeddedTables = (descriptor: PdfDictionaryEntries): EmbeddedTables => {
+// Table 122, FontFile2: "(Optional; PDF 1.1) A stream containing a TrueType font program". The program is decoded once, on the first call that reads it, through the source of the model that calls, and each table is read once. `fontFile` is the descriptor's FontFile2 entry when it is a reference: a stream is always an indirect object (7.3.8.1), so a direct entry names no program.
+const readEmbeddedTables = (fontFile: PdfReference | undefined): EmbeddedTables => {
   const program = onceFrom((source): Uint8Array | string | undefined => {
-    const stream = source.objects.deref(descriptor.get(FONT_FILE_2));
+    const stream = source.objects.deref(fontFile);
     return stream?.kind === 'stream' ? decodedData(source, stream) : undefined;
   });
   return {
@@ -444,19 +444,23 @@ const readEmbeddedTables = (descriptor: PdfDictionaryEntries): EmbeddedTables =>
 const NO_TABLES: Pick<FontModel, 'embeddedCmap' | 'embeddedGlyphBounds'> = { embeddedCmap: () => undefined, embeddedGlyphBounds: () => undefined };
 
 // The tables of the program `descriptor` embeds, taken from the cache's store, where they are put on the first read of either, so that a model of the same identity read again after its cache dropped it decodes nothing again. The store is not counted: a program is charged its decode, once for each identity of a key.
+// The functions keep the descriptor's FontFile2 reference and what finding the tables in the store needs, not the descriptor or the load's context, so that what reads a model's tables after its cache dropped it, such as extractText's list of shown fonts, keeps no dictionary of the font; each reads through the source of its own model, so that the program is recorded among the objects that model read.
 const embeddedTablesOf = (context: LoadContext, descriptor?: PdfDictionaryEntries): Pick<FontModel, 'embeddedCmap' | 'embeddedGlyphBounds'> => {
   if (descriptor === undefined) {
     return NO_TABLES;
   }
+  const entry = descriptor.get(FONT_FILE_2);
+  const fontFile = entry?.kind === 'reference' ? entry : undefined;
+  const { source, tables: store, tablesKey, reads } = context;
   const tables = once((): EmbeddedTables => {
-    let stored = context.tables.get(context.tablesKey)?.tables;
+    let stored = store.get(tablesKey)?.tables;
     if (stored === undefined) {
-      stored = readEmbeddedTables(descriptor);
-      context.tables.set(context.tablesKey, { tables: stored, reads: context.reads });
+      stored = readEmbeddedTables(fontFile);
+      store.set(tablesKey, { tables: stored, reads });
     }
     return stored;
   });
-  return { embeddedCmap: () => tables().embeddedCmap(context.source), embeddedGlyphBounds: () => tables().embeddedGlyphBounds(context.source) };
+  return { embeddedCmap: () => tables().embeddedCmap(source), embeddedGlyphBounds: () => tables().embeddedGlyphBounds(source) };
 };
 
 // ISO 32000-1:2008, Table 111, Encoding: "a name or dictionary"; Table 114 gives the dictionary's BaseEncoding and Differences.
