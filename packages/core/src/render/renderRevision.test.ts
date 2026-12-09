@@ -39,10 +39,10 @@ const expectedInputs = {
   luminosityMask: '21844219851e6dc8f79527d5edd699fe354aa9473bbd8252e28dc7ef70c4c29f',
   alphaMask: '9800823a2bcdd53e1befe7867fc5822a9d262f5a033b38d624aa39eaf2f5071b',
   maskedImages: '5931924cefe0ca29030465e15ec13879b979307b0a820d523cd95380d5dd3123',
-  editedFontPlain: '9576131ef58ed2340277f10b17e9861b72638e30ef001cd1a2727de292aae725',
-  editedFontPlainDrawnAgain: '08b3547b7e9b2738003666f9a841cc3b03309265873e87c4e914b63d52e03f69',
-  editedFontSaved: 'ebd71e50ba026f88e4500a179755e2cc0c018fa5747304a46d9aa0ee731d7867',
-  editedFontSavedDrawnAgain: '85fc32ad1b6977c63c944c3f226dfee3a1cf2af2c03126fc477717cdb2b78726',
+  editedPlain: '9576131ef58ed2340277f10b17e9861b72638e30ef001cd1a2727de292aae725',
+  editedPlainAgain: '08b3547b7e9b2738003666f9a841cc3b03309265873e87c4e914b63d52e03f69',
+  editedSaved: 'ebd71e50ba026f88e4500a179755e2cc0c018fa5747304a46d9aa0ee731d7867',
+  editedSavedAgain: '85fc32ad1b6977c63c944c3f226dfee3a1cf2af2c03126fc477717cdb2b78726',
 };
 
 // Drawn at 144 pixels per inch, each point is two pixels; curves, slanted edges and coordinates off the half point fall inside pixels and are anti-aliased.
@@ -449,7 +449,7 @@ const editedFont = (variant: 'plain' | 'saved', drawnAgain: boolean): Uint8Array
     ],
   );
 };
-const EDITED_FONT_PAGES = new Set(['editedFontPlain', 'editedFontPlainDrawnAgain', 'editedFontSaved', 'editedFontSavedDrawnAgain']);
+const EDITED_FONT_PAGES = new Set(['editedPlain', 'editedPlainAgain', 'editedSaved', 'editedSavedAgain']);
 
 const sha256 = async (bytes: Uint8Array<ArrayBuffer> | Uint8ClampedArray<ArrayBuffer>): Promise<string> =>
   new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)).toHex();
@@ -482,10 +482,10 @@ it('pins the render revision and the pixels and PNG bytes of fixed pages', async
     luminosityMask: luminosityMask(),
     alphaMask: alphaMask(),
     maskedImages: maskedImages(),
-    editedFontPlain: editedFont('plain', false),
-    editedFontPlainDrawnAgain: editedFont('plain', true),
-    editedFontSaved: editedFont('saved', false),
-    editedFontSavedDrawnAgain: editedFont('saved', true),
+    editedPlain: editedFont('plain', false),
+    editedPlainAgain: editedFont('plain', true),
+    editedSaved: editedFont('saved', false),
+    editedSavedAgain: editedFont('saved', true),
   };
   const inputHashes = Object.fromEntries(await Promise.all(Object.entries(inputs).map(async ([name, bytes]) => [name, await sha256(bytes)] as const)));
   assert.deepEqual(inputHashes, expectedInputs, 'An input fixture changed. Record its new hash and the resulting hashes at the same RENDER_REVISION.');

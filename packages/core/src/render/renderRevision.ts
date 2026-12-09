@@ -20,7 +20,7 @@
  * - `luminosityMask` draws through a luminosity soft mask with a backdrop colour, a transfer function and a group colour space, over a bounding box smaller than the page.
  * - `alphaMask` draws through an alpha soft mask whose group paints at three alphas.
  * - `maskedImages` draws a layer group at ca 0.6 under a luminosity mask holding a DeviceRGB and a DeviceGray image with SMasks, as Illustrator writes it.
- * - `editedFontPlain`, `editedFontPlainDrawnAgain`, `editedFontSaved` and `editedFontSavedDrawnAgain` draw a glyph of a TrueType font that fontProvider edits during the call and the content interpreter's font cache reads again, after the font as read before the edit was drawn again through a selection or a restored graphics state, or not.
+ * - `editedPlain`, `editedPlainAgain`, `editedSaved` and `editedSavedAgain` draw a glyph of a TrueType font that fontProvider edits during the call and the content interpreter's font cache reads again, after the font as read before the edit was drawn again through a selection or a restored graphics state, or not.
  *
  * Raise this revision whenever identical input and options produce different pixels or PNG bytes, including when correcting the output.
  */
