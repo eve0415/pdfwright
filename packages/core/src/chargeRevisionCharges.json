@@ -1,5 +1,5 @@
 {
-  "revision": 18,
+  "revision": 19,
   "nodeCharges": {
     "searchEndstream.unkeptBlock": 1024,
     "decodeStream.unkeptEndstream": 1455,
@@ -88,7 +88,7 @@
     "renderPage.textClip": 9924,
     "renderPage.cffText": 6468,
     "renderPage.providedFont": 6539,
-    "renderPage.tintTransforms": 5588,
+    "renderPage.tintTransforms": 5619,
     "renderPage.shading": 1989,
     "renderPage.repeatedShading": 6821,
     "renderPage.clipPathsGlyphs": 29221,
@@ -187,14 +187,17 @@
     "renderPage.transferPastBytes": 7635495,
     "renderPage.textClipReadAgain": 87836,
     "renderPage.untrackedForms": 30541,
-    "renderPage.sharedProfile": 7966,
+    "renderPage.sharedProfile": 7980,
     "renderPage.profileGroups": 8287491,
-    "renderPage.reparsedColorant": 211703,
+    "renderPage.reparsedColorant": 211717,
     "renderPage.parentFieldEdit": 13451,
     "renderPage.defaultSpaceNameForms": 20521,
     "renderPage.cachedSpaceDepth": 40078,
     "renderPage.keptProfileIndexed": 1320346,
     "renderPage.keptAfterBuildDrop": 114050,
-    "renderPage.keptOverDroppedBase": 132317
+    "renderPage.keptOverDroppedBase": 132317,
+    "renderPage.tintBuildRoutes": 20009,
+    "renderPage.refusedReparsed": 221404,
+    "renderPage.refusedReparsedShading": 237267
   }
 }
