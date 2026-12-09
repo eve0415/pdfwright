@@ -37,6 +37,7 @@ import fograBytes from '../../../tests/fixtures/icc/fogra28l.icc?icc-bytes';
 import outputProfileBytes from '../../../tests/fixtures/icc/synthetic-cmyk.icc?icc-bytes';
 
 import expected from './chargeRevisionCharges.json';
+import { keptFormContentPage, keptFormCountPage } from './content/keptFormContentFixture.ts';
 import { imageJpeg } from './document/encodedImageFixture.ts';
 import { largeCidPage, largeCollectionCidPage, largeCollectionCidProvider } from './font/testing/largeCidPage.ts';
 import { AC_EOB, DC_CATEGORIES, dcBits, dcJpeg, entropyBytes, Q_EIGHT, sof, sos } from './testing/jpegFixture.ts';
@@ -44,8 +45,12 @@ import { syntheticCffTable } from './testing/syntheticCff.ts';
 import { syntheticTrueType } from './testing/syntheticTrueType.ts';
 import { textPdfBytes } from './testing/textPdf.ts';
 
+const revisionMessage = 'Raise CHARGE_REVISION and record the new charges when a change to charges is intended.';
+const { 'walkPaints.formContentPastCount': expectedFormCountCharge, ...expectedCharges } = expected.charges;
 const expectedInputs = {
   paintsSource: '6c91e1623913408840822babfb384a5b84937a29a0af1006d5a7d68ddc37d8bd',
+  keptFormContentSource: '256935c34cb9811d734269160281056da69e6cb221093f682e4366c3532e5d43',
+  formContentPastBoundSource: '2d38e6d5a76fd1aaa3d5986208c026dd91f79576f674e868a8f2bbbb3d5a22d5',
   textSource: 'e0f14616bf13cc67a923ada6e8193d79341b6af53f21c40b12d179583e70eeea',
   objectsSource: 'e05826ff53b352e2d6e708927aecb951407f58419712a409532ab4c8bfe511bc',
   filtersSource: 'f66274a1ecdf1f63c3e1b85cedf5522c113578d135cad859b07e75baac37375f',
@@ -202,6 +207,9 @@ const expectedInputs = {
   keptProfileIndexedSource: 'bc8feac59ba1cd2eec79ab2d6d2a5b76d3df4ceafccd7c066afe68ed2f31c47e',
   keptAfterBuildDropSource: 'd121d9c8f7a170a16105e05dbd13b43244d5dbf59f90ac0fdb1694d25fa19258',
   keptOverDroppedBaseSource: 'c8c83ff8e142155cdcaf49678e97ae984d42034c2bc2fe26828520e6374171c3',
+  tintBuildRoutesSource: '6fd70ca1ad965fe7fcd9bd7ff806bd0bea4d1ce2b2adf4a255c8dd84c4e5cb8e',
+  refusedReparsedSource: '887a19ffcb78fa4a0f85973524779a546d668a5a86b8f1e5ab15b27393195dc5',
+  refusedReparsedShadingSource: 'a0749d4fa9e16d09879277f398ae41a571ee6fb407f36f1f1a277289d7b10e2e',
 };
 
 // A one-page PDF: catalog 1, page tree 2, page 3 with content stream 4, then `objects`.
@@ -1102,6 +1110,46 @@ const keptAfterBuildDropSource = (): Uint8Array<ArrayBuffer> =>
       { number: 12, body: `[/CalRGB<</WhitePoint[0.9505 1 1.089]>> ${Array.from({ length: 380 }, () => '0').join(' ')}]` },
       { number: 103, body: streamBody('/N 3/Filter/ASCIIHexDecode', `${srgbProfileBytes().toHex()}>`) },
     ],
+  );
+
+// Three Separation spaces whose tint transforms are distinct Type 2 functions: a fill through an uncoloured tiling pattern over the first, a stroke in the second and an axial shading in the third painted with sh, each transform charged for its build, one byte for each value of its object, 14 for each, beside its evaluations.
+const tintBuildRoutesSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource(
+    '/ColorSpace<</P[/Pattern 10 0 R]/S 11 0 R>>/Pattern<</T 15 0 R>>/Shading<</Sh 16 0 R>>',
+    '/P cs 0.5 /T scn 2 2 10 10 re f /S CS 0.5 SCN 2 20 m 30 20 l S 20 2 10 10 re W n /Sh sh',
+    [
+      { number: 10, body: '[/Separation/SpotA/DeviceRGB 12 0 R]' },
+      { number: 11, body: '[/Separation/SpotB/DeviceRGB 13 0 R]' },
+      { number: 12, body: '<</FunctionType 2/Domain[0 1]/C0[1 1 1]/C1[0.2 0.4 0.6]/N 1>>' },
+      { number: 13, body: '<</FunctionType 2/Domain[0 1]/C0[1 1 1]/C1[0.6 0.2 0.4]/N 1>>' },
+      { number: 14, body: '<</FunctionType 2/Domain[0 1]/C0[1 1 1]/C1[0.4 0.6 0.2]/N 1>>' },
+      { number: 15, body: streamBody('/PatternType 1/PaintType 2/TilingType 1/BBox[0 0 1 1]/XStep 1/YStep 1/Resources<<>>', '0 0 1 1 re f') },
+      {
+        number: 16,
+        body: '<</ShadingType 2/ColorSpace[/Separation/SpotC/DeviceRGB 14 0 R]/Coords[20 0 30 0]/Function<</FunctionType 2/Domain[0 1]/C0[0]/C1[1]/N 1>>>>',
+      },
+    ],
+  );
+
+// R is a Separation space whose tint transform stitches 85 Type 2 functions, whose 86 function objects count more than the 262,144 bytes one space may count at a maxKeptBytes of 524,288.
+const REFUSED_SPACE: ReadonlyArray<TestObject> = [
+  { number: 10, body: '[/Separation/Spot/DeviceGray 11 0 R]' },
+  {
+    number: 11,
+    body: `<</FunctionType 3/Domain[0 1]/Functions[${'<</FunctionType 2/Domain[0 1]/C0[1]/C1[0]/N 1>>'.repeat(85)}]/Bounds[${Array.from({ length: 84 }, (_, bound) => String((bound + 1) / 85)).join(' ')}]/Encode[${'0 1 '.repeat(85)}]>>`,
+  },
+];
+const REFUSED_FILLS = '/R cs 0.5 scn 2 2 10 10 re f /R cs 0.5 scn 20 2 10 10 re f';
+
+// The second fill finds the refusal by reference after parsing the space again.
+const refusedReparsedSource = (): Uint8Array<ArrayBuffer> => renderSource('/ColorSpace<</R 10 0 R>>', REFUSED_FILLS, REFUSED_SPACE);
+
+// The shading uses the same parsed object as the second fill and finds the refusal by object.
+const refusedReparsedShadingSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource(
+    '/ColorSpace<</R 10 0 R>>/Shading<</Sh<</ShadingType 2/ColorSpace 10 0 R/Coords[0 0 40 0]/Function<</FunctionType 2/Domain[0 1]/C0[0]/C1[1]/N 1>>>>>>',
+    `${REFUSED_FILLS} /Sh sh`,
+    REFUSED_SPACE,
   );
 
 // Fills in T, an ICCBased space over the sRGB profile, F and G, a CalRGB and a CalGray space, B, an ICCBased space on the same profile whose array holds 300 zeros, I, an Indexed space over B, Z, a CalRGB space whose array holds 580 zeros, and I again: at a maxKeptBytes of 393,216, where three colour spaces are kept, B finds the profile kept and keeping it drops the kept spaces, I finds B kept and Z is kept beside B and I, so the second I finds I kept unless I counts from B more than B counts alone.
@@ -2137,6 +2185,17 @@ const charged = (input: Input, call: (document: LoadedDocument) => void): number
     };
   });
 
+const chargedFormWalk = (input: Input, limits: Pick<LoadOptions, 'maxObjectValues'> = {}): number =>
+  chargedOn(() => {
+    const document = loadDocument(input, { parsedObjectCacheBytes: 0, ...limits });
+    return {
+      documents: [document],
+      call: () => {
+        walkPaints(document, 0, () => undefined);
+      },
+    };
+  });
+
 // The processed bytes renderPage charges for the first page of `input` at 72 pixels per inch.
 const rendered = (input: Input, options: RenderPageOptions = {}): number =>
   charged(input, document => {
@@ -2219,6 +2278,8 @@ const conversionOptions = {
 
 const inputs = {
   paintsSource: paintsSource(),
+  keptFormContentSource: Uint8Array.from(keptFormContentPage(2_097_152, 2_097_152)),
+  formContentPastBoundSource: Uint8Array.from(keptFormContentPage(2_097_152, 2_097_153)),
   textSource: textSource(),
   objectsSource: objectsSource(),
   filtersSource: filtersSource(),
@@ -2267,6 +2328,9 @@ const inputs = {
   keptProfileIndexedSource: keptProfileIndexedSource(),
   keptAfterBuildDropSource: keptAfterBuildDropSource(),
   keptOverDroppedBaseSource: keptOverDroppedBaseSource(),
+  tintBuildRoutesSource: tintBuildRoutesSource(),
+  refusedReparsedSource: refusedReparsedSource(),
+  refusedReparsedShadingSource: refusedReparsedShadingSource(),
   cffTextSource: cffTextSource(cffProgram()),
   providedFontSource: providedFontSource(),
   tintSource: tintSource(),
@@ -2393,7 +2457,7 @@ it('pins the charge revision and the inputs of the pinned charges', async () => 
     expectedInputs,
     'An input fixture changed. Record its new hash and any resulting charges at the same CHARGE_REVISION.',
   );
-});
+}, 60_000);
 
 const paints = inputs.paintsSource;
 // The objects file cut inside its page's content stream and inside the dictionary and the data of stream 22, object stream 90 and its cross-reference stream, and the paints file cut inside its content stream.
@@ -2487,6 +2551,8 @@ const chargeMeasurements = () => {
       }),
     'walkPaints.everyDraw': () => charged(paints, document => walkPaints(document, 0, () => undefined)),
     'walkPaints.oncePerState': () => charged(paints, document => walkPaints(document, 0, () => undefined, { forms: 'once-per-state' })),
+    'walkPaints.keptFormContent': () => chargedFormWalk(inputs.keptFormContentSource),
+    'walkPaints.formContentPastBound': () => chargedFormWalk(inputs.formContentPastBoundSource),
     'walkPaints.longNames': () => charged(inputs.longNamesSource, document => walkPaints(document, 0, () => undefined, { forms: 'once-per-state' })),
     'walkPaints.namesPastShared': () =>
       charged(inputs.namesPastSharedSource, document => walkPaints(document, 0, () => undefined, { forms: 'once-per-state' })),
@@ -2822,6 +2888,24 @@ const chargeMeasurements = () => {
     'renderPage.keptProfileIndexed': () => drawn(inputs.keptProfileIndexedSource, { size: { kind: 'resolution', pixelsPerInch: 1 }, maxKeptBytes: 655_360 }),
     'renderPage.keptAfterBuildDrop': () => drawn(inputs.keptAfterBuildDropSource, { size: { kind: 'resolution', pixelsPerInch: 1 }, maxKeptBytes: 262_144 }),
     'renderPage.keptOverDroppedBase': () => drawn(inputs.keptOverDroppedBaseSource, { size: { kind: 'resolution', pixelsPerInch: 1 }, maxKeptBytes: 393_216 }),
+    'renderPage.tintBuildRoutes': () => rendered(inputs.tintBuildRoutesSource),
+    'renderPage.refusedReparsed': () =>
+      chargedOn(() => {
+        const document = loadDocument(inputs.refusedReparsedSource, { parsedObjectCacheBytes: 64 });
+        return {
+          documents: [document],
+          call: () => {
+            expect(renderPage(document, 0, { size: PPI_72, maxKeptBytes: 524_288 }).warnings.map(warning => warning.reason)).toStrictEqual([
+              'color-space-bytes',
+            ]);
+          },
+        };
+      }),
+    'renderPage.refusedReparsedShading': () =>
+      chargedOn(() => {
+        const document = loadDocument(inputs.refusedReparsedShadingSource, { parsedObjectCacheBytes: 0 });
+        return { documents: [document], call: () => renderPage(document, 0, { size: PPI_72, maxKeptBytes: 524_288 }) };
+      }),
   } satisfies Record<string, () => number>;
   return new Map(Object.entries(charges));
 };
@@ -2829,10 +2913,24 @@ const measurements = chargeMeasurements();
 
 it('measures each pinned charge', () => {
   expect([...measurements.keys()].toSorted(), 'Record the charge of each measurement and remove the charges no measurement makes.').toStrictEqual(
-    Object.keys(expected.charges).toSorted(),
+    Object.keys(expectedCharges).toSorted(),
   );
 });
 
-it.for(Object.entries(expected.charges).map(([key, charge]) => ({ key, charge })))('pins the processed bytes of $key', ({ key, charge }) => {
-  expect(measurements.get(key)?.(), 'Raise CHARGE_REVISION and record the new charges when a change to charges is intended.').toBe(charge);
-});
+it.for(Object.entries(expectedCharges).map(([key, charge]) => ({ key, charge })))(
+  'pins the processed bytes of $key',
+  { timeout: 60_000 },
+  ({ key, charge }) => {
+    expect(measurements.get(key)?.(), 'Raise CHARGE_REVISION and record the new charges when a change to charges is intended.').toBe(charge);
+  },
+);
+
+it('pins the processed bytes of a walk at and past the tracked form count', async () => {
+  const input = Uint8Array.from(keptFormCountPage(true));
+  assert.strictEqual(
+    await sha256(input),
+    '0c7a31b33e3132f1bb1c4406cc228b16274cb26f7b7f7098de3b6d9ba2cad245',
+    'An input fixture changed. Record its new hash and any resulting charges at the same CHARGE_REVISION.',
+  );
+  assert.strictEqual(chargedFormWalk(input, { maxObjectValues: 200_000 }), expectedFormCountCharge, revisionMessage);
+}, 180_000);
