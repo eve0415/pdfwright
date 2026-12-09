@@ -3285,8 +3285,8 @@ describe('direct fonts of resources read before and after an edit made during th
 const formStream = (resources: string, content: string): string => streamBody(`/Type/XObject/Subtype/Form/BBox[0 0 1000 1000]/Resources ${resources}`, content);
 // An ExtGState Font array holding `font` at size 1000.
 const fontArrayOf = (font: string): string => `[${font} 1000]`;
-// The blue fill before unit `index` of a page, whose blue is its own.
-const unitMarker = (index: number): string => `0 0 ${String((index + 1) / 100)} rg 0 0 1 1 re f`;
+// The blue fill before unit `index` of a page, whose blue is its own, in a graphics state of its own so that the units after it are drawn in the state of the units before it.
+const unitMarker = (index: number): string => `q 0 0 ${String((index + 1) / 100)} rg 0 0 1 1 re f Q`;
 
 describe('fonts edited while a page is walked', () => {
   describe('properties', () => {
@@ -3296,7 +3296,7 @@ describe('fonts edited while a page is walked', () => {
       63: [streamBody('', '600 0 d0 1 1 0 rg 0 0 100 100 re f'), streamBody('', '300 0 d0 0 1 1 rg 0 0 10 10 re f')],
     } as const satisfies Record<number, Array<string>>;
     // A fill whose colour no glyph uses, drawn inside form 36.
-    const INNER_MARKER = '1 0 1 rg 0 0 1 1 re f';
+    const INNER_MARKER = 'q 1 0 1 rg 0 0 1 1 re f Q';
     // The objects an edit can set, each with the values it can take, the first its value in the document; a value the same as the first is written again as a new object, which an edit copies as an equal value that is not the same.
     const VALUES = {
       ...procedureValues,
@@ -3456,10 +3456,18 @@ describe('fonts edited while a page is walked', () => {
       { before: ['hold'], drop: false, again: [], objects: [10], inner: false, after: ['restored', 'type3'] },
       { before: ['type3'], drop: false, again: ['hold'], objects: [10, 61], inner: false, after: ['type3', 'restored'] },
       { before: ['depthTwo'], drop: false, again: [], objects: [11, 61], inner: false, after: ['depthTwo'] },
-      { before: ['indirect', 'subdictionary'], drop: false, again: [], objects: [20, 34, 63], inner: false, after: ['formSharing', 'indirect'] },
-      { before: ['form', 'formResources'], drop: false, again: [], objects: [30, 32, 61], inner: false, after: ['formResources', 'form'] },
+      { before: ['indirect', 'subdictionary'], drop: false, again: [], objects: [20, 34, 63], inner: false, after: ['formSharing', 'indirect', 'formSharing'] },
+      // Each form drawn twice in one state before the edit and after it, so that walking each form once for each state skips the second draw.
+      {
+        before: ['form', 'formResources', 'form'],
+        drop: false,
+        again: [],
+        objects: [30, 32, 61],
+        inner: false,
+        after: ['formResources', 'form', 'form', 'formResources'],
+      },
       // A form edited while it draws, which selects its font from the resources it resolved before the edit, then drawn again.
-      { before: ['formEdited'], drop: false, again: [], objects: [36], inner: true, after: ['formEdited'] },
+      { before: ['formEdited'], drop: false, again: [], objects: [36], inner: true, after: ['formEdited', 'formEdited'] },
       // A Type 3 font from an indirect ExtGState Font array selects fonts by gs and Tf in its glyph procedure.
       { before: ['fontArray'], drop: false, again: [], objects: [41, 47], inner: false, after: ['fontArray'] },
       { before: ['directArray'], drop: false, again: [], objects: [45, 63], inner: false, after: ['directArray'] },
