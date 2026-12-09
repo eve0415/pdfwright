@@ -127,10 +127,13 @@ export const graphicsStateFontOwner = (
   return { owner: `${category?.kind === 'reference' ? referenceKey(category) : owner}:ExtGState`, name };
 };
 
+// The warnings of a CMap the font uses, read from the CMap's problems whenever the model's warnings are read, so that fonts sharing a CMap share what it keeps of its damage.
+type CMapWarnings = () => Iterable<FontWarning>;
+
 interface LoadContext {
   readonly source: FontSource;
   readonly cmaps: CMapResolver;
-  readonly warnings: Array<FontWarning>;
+  readonly warnings: Array<FontWarning | CMapWarnings>;
   // Reports bytes the model keeps, counted as FontCache describes: at load, and as the model grows.
   readonly held: (bytes: number) => void;
   readonly retention: Retention;
@@ -248,10 +251,15 @@ const readToUnicode = (context: LoadContext, dictionary: PdfDictionaryEntries): 
     context.warnings.push({ code: 'to-unicode-unreadable', detail: result.kind === 'unreadable' ? result.reason : `the CMap ${result.name} is not available` });
     return { toUnicode: undefined, toUnicodeState: 'unreadable' };
   }
-  for (const problem of result.problems) {
-    context.warnings.push({ code: problem.kind === 'range-overflow' ? 'to-unicode-range-overflow' : 'to-unicode-unreadable', detail: problem.detail });
+  const { cmap, problems } = result;
+  if (!problems.empty) {
+    context.warnings.push(function* (): Generator<FontWarning> {
+      for (const problem of problems) {
+        yield { code: problem.kind === 'range-overflow' ? 'to-unicode-range-overflow' : 'to-unicode-unreadable', detail: problem.detail };
+      }
+    });
   }
-  const { truncated } = result.cmap;
+  const { truncated } = cmap;
   if (truncated > 0) {
     context.warnings.push({
       code: 'to-unicode-unreadable',
@@ -522,10 +530,15 @@ const simpleModel = (context: LoadContext, loaded: Loaded): ModelParts => {
 
 const cmapProblems = (context: LoadContext, result: CMapResult): void => {
   if (result.kind === 'cmap') {
-    for (const problem of result.problems) {
-      context.warnings.push({ code: 'font-unreadable', detail: `the Encoding CMap: ${problem.detail}` });
+    const { cmap, problems } = result;
+    if (!problems.empty) {
+      context.warnings.push(function* (): Generator<FontWarning> {
+        for (const problem of problems) {
+          yield { code: 'font-unreadable', detail: `the Encoding CMap: ${problem.detail}` };
+        }
+      });
     }
-    const { unavailableParent } = result.cmap;
+    const { unavailableParent } = cmap;
     if (unavailableParent !== undefined) {
       context.warnings.push({ code: 'cmap-unavailable', detail: `the predefined CMap ${unavailableParent} that the Encoding CMap uses is not available` });
     }
@@ -804,7 +817,7 @@ const loadFont = (context: LoadContext, value: PdfDirectObject, { key, identity 
         keys: [WIDTH_ARRAY, VERTICAL_ARRAY],
       }),
   );
-  return {
+  const fields = {
     key,
     reference,
     dictionary,
@@ -812,9 +825,18 @@ const loadFont = (context: LoadContext, value: PdfDirectObject, { key, identity 
     baseFont: loaded.baseFont,
     toUnicode: loaded.toUnicodeState,
     toUnicodeText: toUnicodeTextOf(context, loaded.toUnicode),
-    warnings: context.warnings,
     identity,
     ...parts,
+  };
+  const own = context.warnings.filter(warning => typeof warning !== 'function');
+  if (own.length === context.warnings.length) {
+    return { ...fields, warnings: own };
+  }
+  return {
+    ...fields,
+    get warnings(): ReadonlyArray<FontWarning> {
+      return context.warnings.flatMap(warning => (typeof warning === 'function' ? [...warning()] : [warning]));
+    },
   };
 };
 
