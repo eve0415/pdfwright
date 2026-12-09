@@ -45,7 +45,7 @@ const readsOwn = (instance: PdfDictionaryEntries, name: 'get' | 'entries', own: 
 // Parsed dictionaries that repeated a key, of which the last value is kept.
 const repeated = new WeakSet<PdfDictionaryEntries>();
 
-// Set only while parsedDictionaryEntries runs: parsed keys are kept as read, and they are already private interned arrays.
+// Set only while parsedDictionaryEntries runs: parsed keys are kept as read, and they are already private arrays the lexer made.
 let parsedKeys = false;
 
 /** Stores PDF dictionary entries keyed by raw name bytes; null entries read as absent under ISO 32000-1:2008, 7.3.7. The constructor defaults to no entries; `set` copies keys, rejects null bytes and names over 127 bytes with InvalidArgumentError without a reason, and preserves caller values. */

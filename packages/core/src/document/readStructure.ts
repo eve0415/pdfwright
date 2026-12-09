@@ -74,7 +74,15 @@ const SIZE = pdfName('Size').bytes;
 const PAGES = pdfName('Pages').bytes;
 const LINEARIZED = pdfName('Linearized').bytes;
 
-const contextOf = (session: LoadSession, warn: (warning: LoadWarning) => void): StoreContext => ({ ...session.options, warn, names: session.names });
+// The most distinct names the document shares arrays for, each of at most 127 bytes, so that what it holds for them across its reads is bounded; the names past them are arrays of their own, equal by their bytes.
+const MAX_DOCUMENT_NAMES = 4096;
+
+const contextOf = (session: LoadSession, warn: (warning: LoadWarning) => void): StoreContext => ({
+  ...session.options,
+  warn,
+  names: session.names,
+  maxNames: MAX_DOCUMENT_NAMES,
+});
 
 const logged = (session: LoadSession): StoreContext =>
   contextOf(session, warning => {
