@@ -163,20 +163,24 @@ describe('optional content configuration', () => {
     expect(memberships(catalog, objects, [10, 13])).toStrictEqual(['visible', 'visible content-unreadable incomplete']);
   });
 
-  it('charges indirect print categories in the order the usage application names them', () => {
+  it.each([
+    ['View, then Export', '/View/Export', 400, 40, 53_896],
+    ['Export, then View', '/Export/View', 40, 400, 53_898],
+  ])('charges indirect print categories in the order the usage application names them: %s', (_order, categories, viewValues, exportValues, spent) => {
+    // Either usage dictionary alone passes the limit, so the bytes spent show which was read first: the one the application names first, whichever Table 102 lists first.
     const document = textPdf({
       pages: [{}],
-      catalog: properties(`/AS[<</Event/Print/Category[/View/Export]/OCGs[${A}]>>]`, A),
+      catalog: properties(`/AS[<</Event/Print/Category[${categories}]/OCGs[${A}]>>]`, A),
       objects: [
         { number: 10, body: '<</Type/OCG/Usage<</View 30 0 R/Export 31 0 R>>>>' },
-        { number: 30, body: `<</ViewState/ON/Data[${repeat('0', 400)}]>>` },
-        { number: 31, body: `<</ExportState/ON/Data[${repeat('0', 40)}]>>` },
+        { number: 30, body: `<</ViewState/ON/Data[${repeat('0', viewValues)}]>>` },
+        { number: 31, body: `<</ExportState/ON/Data[${repeat('0', exportValues)}]>>` },
       ],
     });
     const content = new OptionalContentOutsideOperation(document);
     const budgets = operationBudgets({ maxProcessedBytes: 4000, maxImageBytes: 0 });
     expectLimit(() => withBudgets(budgets, () => content.membership(pdfReference(10, 0))), 'max-processed-bytes');
-    expect(budgets.meter.used).toBe(53_896);
+    expect(budgets.meter.used).toBe(spent);
   });
 
   it('marks a membership naming an object that does not exist as incomplete', () => {
