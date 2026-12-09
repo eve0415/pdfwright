@@ -601,6 +601,18 @@ describe('an Indexed space over a base that found its ICC profile kept, past the
 const HOLDS_PROFILE: Lookup = { space: pdfReference(7, 0), components: RGB, name: '/T' };
 const DEVICE_RGB_NAME: Lookup = { space: pdfName('DeviceRGB'), components: RGB, name: '/D' };
 
+// DeviceRGB under a DefaultRGB, 6 0 R, an Indexed space of one component over 12 0 R, which names the profile, whose lookup, 13 0 R, is a string of `length` bytes.
+const indexedDefaultPage = (length: number): TextPdf => ({
+  pages: [{ content: '0 0 1 1 re f', resources: '/ColorSpace<</DefaultRGB 6 0 R>>' }],
+  objects: [
+    { number: 6, body: '[/Indexed 12 0 R 1 13 0 R]' },
+    { number: 7, body: '[/ICCBased 103 0 R]' },
+    { number: 12, body: '[/ICCBased 103 0 R]' },
+    { number: 13, body: `(${'x'.repeat(length)})` },
+    SRGB,
+  ],
+});
+
 describe('a space that reads, beside other objects, a profile the kept spaces hold', () => {
   // DeviceRGB, whose DefaultRGB, 6 0 R, names the profile: the Default space's part adds to the kept spaces only what it read beside the profile, 1,539 bytes, as the space alone counts.
   it('counts toward them what a Default space read beside the profile', () => {
@@ -654,6 +666,36 @@ describe('a space that reads, beside other objects, a profile the kept spaces ho
       [[6048, 100_563], [195_078]],
       [[6048, 201_126], [195_078]],
     ]);
+  });
+
+  // The Default space, with a lookup of 14,380 bytes, counts 20,006 bytes with the profile, which T holds: it is refused for the bound at 40,011 bytes of keptBytes and read whole from 40,012, after T as alone, and either way ignored as a space of one component, DeviceRGB drawn as sRGB.
+  it('refuses a Default space that passes the bound with the profile as it does alone', () => {
+    const unusable = 'default-space-unusable: colour space /DefaultRGB (6 0 R): the Default space for DeviceRGB is not a colour space of 3 components';
+    const refused = ['colour-space-unreadable:color-space-bytes colour space /DefaultRGB (6 0 R): the colour space counts more than 20005 bytes', unusable];
+    expect([40_011, 40_012].map(keptBytes => afterAndAlone(indexedDefaultPage(14_380), [HOLDS_PROFILE], DEVICE_RGB_NAME, keptBytes))).toStrictEqual([
+      { after: { shown: 0x33_66_99, warnings: refused }, alone: { shown: 0x33_66_99, warnings: refused } },
+      { after: { shown: 0x33_66_99, warnings: [unusable] }, alone: { shown: 0x33_66_99, warnings: [unusable] } },
+    ]);
+  });
+});
+
+describe('a space that reads its own object again after the document parsed it again', () => {
+  // X, 5 0 R, and the DefaultRGB, 6 0 R, are each an Indexed space whose lookup is its own reference, read again after their base, 20 0 R, whose 200,000 spaces push it out of the document's 65,536 bytes of parsed objects; each counts its own object once, 807 bytes, and is refused at 1,613 bytes of keptBytes and kept from 1,614.
+  const page: TextPdf = {
+    pages: [{ content: '0 0 1 1 re f', resources: '/ColorSpace<</DefaultRGB 6 0 R>>' }],
+    objects: [
+      { number: 5, body: '[/Indexed 20 0 R 0 5 0 R]' },
+      { number: 6, body: '[/Indexed 20 0 R 0 6 0 R]' },
+      { number: 20, body: `[/CalRGB 21 0 R${' '.repeat(200_000)}]` },
+      { number: 21, body: '<</WhitePoint[0.9505 1 1.089]>>' },
+    ],
+  };
+  const X: Lookup = { space: pdfReference(5, 0), components: [0], name: '/X' };
+
+  it('counts it once', () => {
+    expect(
+      [1613, 1614].flatMap(keptBytes => [resolved(page, [X], keptBytes, 65_536).kept[0], resolved(page, [DEVICE_RGB_NAME], keptBytes, 65_536).kept[0]]),
+    ).toStrictEqual([0, 0, 807, 807]);
   });
 });
 
