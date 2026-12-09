@@ -380,8 +380,10 @@ const keptBytesOf = (resolved: Resolved): number => resolved.kept ?? resolved.by
 
 // What building one space has read: the objects counted, and the bytes they are counted as holding, with the decoded bytes of each stream read, `held` of them the decoded bytes of ICC profiles the kept spaces already hold; and `chain`, what the kept space being built and every part of it has read so far, with its `held` bytes, which each part adds to as it reads and which the kept space's own reading reaches once its parts are built.
 interface Reading {
-  // Each object counted, with its count, which a build that reads the object reuses rather than counting it again: an object read through a reference by that reference and the object revision, so that an object the document parses again while the space is built counts once, as it does when the document still holds it; any other by the object itself.
-  readonly objects: Map<PdfObject | string, Counted>;
+  // Each object counted, with its count, which a build that reads the object reuses rather than counting it again.
+  readonly objects: Map<PdfObject, Counted>;
+  // The object first read through each reference, keyed by the object revision and that reference, which every later read of the reference gives in place of the copy the document parsed again, so that the build holds one object for the reference, which counts once, as it does when the document still holds it.
+  readonly first: Map<string, PdfObject>;
   bytes: number;
   held: number;
   readonly chain: { bytes: number; held: number };
@@ -791,13 +793,10 @@ export class RenderColours {
     this.warnings.push(reason === undefined ? { kind, detail } : { kind, detail, reason });
   }
 
-  // The object `value` names, counted in the reading of the kept space being built when it is read through a reference; undefined for a null or unreadable object.
+  // The object `value` names, counted in the reading of the kept space being built when it is read through a reference, and then the object that reading first read through the reference; undefined for a null or unreadable object.
   private read(value: PdfObject | undefined): PdfObject | undefined {
     const object = this.uncounted(value);
-    if (object !== undefined && value?.kind === 'reference') {
-      this.note(object, value);
-    }
-    return object;
+    return object !== undefined && value?.kind === 'reference' ? this.note(object, value) : object;
   }
 
   // The object `value` names, undefined for a null or unreadable object, without counting it.
@@ -816,23 +815,26 @@ export class RenderColours {
     }
   }
 
-  // Counts an object the kept space being built read, once, as the content interpreter's tint transforms count an object they read (`countedObject`), one read through `reference` once for that reference however often the document parses it again; the object is noted beside its reference, so that countOf finds it.
-  private note(object: PdfObject, reference: PdfReference | undefined): void {
+  // Counts an object the kept space being built read, once, as the content interpreter's tint transforms count an object they read (`countedObject`), one read through `reference` once for that reference however often the document parses it again, and gives the object to use: for a reference read before in the reading, the object first read through it (Reading `first`), else `object`.
+  private note(object: PdfObject, reference: PdfReference | undefined): PdfObject {
     const reading = this.reading;
     if (reading === undefined) {
-      return;
+      return object;
     }
-    const key =
-      reference === undefined ? object : `${String(this.document.objects.objectRevision)} ${String(reference.objectNumber)} ${String(reference.generation)}`;
-    const known = reading.objects.get(key);
-    if (known !== undefined) {
-      reading.objects.set(object, known);
-      return;
+    if (reference !== undefined) {
+      const key = `${String(this.document.objects.objectRevision)} ${String(reference.objectNumber)} ${String(reference.generation)}`;
+      const first = reading.first.get(key);
+      if (first !== undefined) {
+        return first;
+      }
+      reading.first.set(key, object);
+    } else if (reading.objects.has(object)) {
+      return object;
     }
     const counted = countedObject(object);
-    reading.objects.set(key, counted);
     reading.objects.set(object, counted);
     this.count(counted.bytes);
+    return object;
   }
 
   // What `object` is counted as holding (`countedObject`), as the reading of the kept space being built counted it if it did.
@@ -1060,7 +1062,7 @@ export class RenderColours {
   // A space where Default spaces apply, kept, or found kept, under its key.
   private keptResolved(space: PdfObject | undefined, resources: PdfDictionaryEntries | undefined, scope: Scope): Resolved {
     // Every object a kept space reads, the space itself among them unless it is a name, and every stream it decodes is counted in its reading.
-    const reading: Reading = { objects: new Map(), bytes: 0, held: 0, chain: { bytes: 0, held: 0 } };
+    const reading: Reading = { objects: new Map(), first: new Map(), bytes: 0, held: 0, chain: { bytes: 0, held: 0 } };
     const keyed: KeyFound = { key: undefined };
     const drops = this.drops;
     const outerDeepest = this.deepest;
@@ -1139,7 +1141,7 @@ export class RenderColours {
   // Reads and builds, through `work`, a part of the kept space being built, in a reading of its own, which counts each object the part reads once for itself, though another part read it too: parts nested in one another each build arrays of their own from what they read, such as the tints of each DeviceN space in a chain naming one array of colorants. What the part read is added to the reading around it once it is built; a part refused because what has been read or built passes KEPT_BYTES holds nothing, so what it read leaves the count of the space it belongs to, and it is unreadable. Undefined when `work` finds nothing to read.
   private part(work: () => Resolved | undefined): Resolved | undefined {
     const outer = this.reading;
-    const part: Reading = { objects: new Map(), bytes: 0, held: 0, chain: outer?.chain ?? { bytes: 0, held: 0 } };
+    const part: Reading = { objects: new Map(), first: new Map(), bytes: 0, held: 0, chain: outer?.chain ?? { bytes: 0, held: 0 } };
     let built: Resolved | undefined;
     try {
       built = this.within(part, work);
