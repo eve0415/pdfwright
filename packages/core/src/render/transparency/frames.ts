@@ -20,7 +20,7 @@ import {
 } from '../composite.ts';
 import { bandPixels, FLAT_SUBPATH_BYTES, HELD_SEGMENT_BYTES, SUBPATH_POINT_BYTES, SUBPATH_RECORD_BYTES } from '../path.ts';
 
-import { KEPT_MASK_CHARGE_BYTES, KEPT_MASK_RECORD_BYTES, reduceMask, restoreCoverage, stretchPageEdge } from './softMasks.ts';
+import { KEPT_MASK_CHARGE_BYTES, KEPT_MASK_RECORD_BYTES, reduceMask, restoreCoverage, stretchKnockoutEdge, stretchPageEdge } from './softMasks.ts';
 
 /** The bytes a buffered frame's record is reserved at beside its pixels: the frame, its raster, its box, the wrapper of its pixel array without the pixels, the entry and level that hold it, and for a soft mask's frame what it is reduced with. Measured at 430 to 500 bytes of heap on Node for a group's, and about 50 more for a soft mask's. */
 export const BUFFER_RECORD_BYTES = 1024;
@@ -91,6 +91,12 @@ export type FrameEntry =
 
 /** The entry of content that draws nothing. */
 export const DISCARD: FrameEntry = { kind: 'discard' };
+
+// The coverage of one paint, or of one part of a knockout, over its band.
+interface CoveragePart {
+  readonly band: Bounds;
+  readonly coverage: Uint8Array;
+}
 
 interface Level {
   readonly entry: FrameEntry;
@@ -395,13 +401,14 @@ export class Frames {
     };
   }
 
-  // Runs `composite` with the coverages of `parts` rescaled at the page's partial last pixels while a soft mask's group is drawn (stretchPageEdge), and puts them back afterwards, so that a caller's coverage is left as it was.
-  private onPageEdge(parts: ReadonlyArray<{ readonly band: Bounds; readonly coverage: Uint8Array }>, composite: () => void): void {
+  // Runs `composite` with the coverages of `parts` rescaled at the page's partial last pixels while a soft mask's group is drawn, a knockout's fill and stroke together (stretchPageEdge, stretchKnockoutEdge), and puts them back afterwards, so that a caller's coverage is left as it was.
+  private onPageEdge(parts: readonly [CoveragePart] | readonly [fill: CoveragePart, stroke: CoveragePart], composite: () => void): void {
     if (!(this.levels.at(-1)?.masking ?? false)) {
       composite();
       return;
     }
-    const replaced = parts.map(({ band, coverage }) => stretchPageEdge(band, coverage, this.pageBox));
+    const [first, second] = parts;
+    const replaced = second === undefined ? [stretchPageEdge(first.band, first.coverage, this.pageBox)] : stretchKnockoutEdge(first, second, this.pageBox);
     try {
       composite();
     } finally {

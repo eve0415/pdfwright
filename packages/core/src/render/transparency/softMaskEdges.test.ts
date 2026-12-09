@@ -483,6 +483,20 @@ describe('soft masks at the page edge', () => {
     expect(masked.warnings).toStrictEqual([]);
   });
 
+  // A fill and stroke painted as one knockout in a mask's group (ISO 32000-1:2008, 11.7.4.4) keep at the page edge the shares they have inside: the band does not vary along x, so the red in column 10, which the page covers by 204, draws ⌊(204 m + 127) / 255⌋ of the mask m in column 0 of the same row.
+  it.each([
+    { operator: 'B', content: '0.9 g 0.2 G 0.8 w -100 1.5 400 2.2 re B' },
+    { operator: 'b*', content: '0.9 g 0.2 G 1.3 w -100 1.5 400 2.2 re b*' },
+  ])('keeps the shares of a knockout of $operator in a mask group at the page edge', ({ content }) => {
+    const page = { ...MEDIA_BOX_PAGE, mediaBox: '0 0 10.8 6' };
+    const states = '/ExtGState<</Sm<</SMask<</S/Luminosity/G 101 0 R/BC[0.15]>>>>>>';
+    const masked = renderOf(page, 72, 'transparent', `/Sm gs ${RED_FILL}`, [maskGroup(FAR, content)], states);
+    const inside = Array.from({ length: 6 }, (_, y) => pixelAt(masked, 0, y)[3] ?? 0);
+    expect(new Set(inside).size).toBeGreaterThan(2);
+    expect(Array.from({ length: 6 }, (_, y) => pixelAt(masked, 10, y)[3])).toStrictEqual(inside.map(m => Math.floor((204 * m + 127) / 255)));
+    expect(masked.warnings).toStrictEqual([]);
+  });
+
   // A page 0.02 points wide at 72 ppi is one pixel the page covers by 5 of 255: a grey 0.7 mask over a backdrop of 0.2 through a transfer function that is 0 below 0.75 is 0 there, as inside a wider page, and masks the red out.
   it('masks the red out on a page narrower than half a pixel under a mask that is 0 on it', () => {
     const page = { ...MEDIA_BOX_PAGE, mediaBox: '0 0 0.02 5.88' };

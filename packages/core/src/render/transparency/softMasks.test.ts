@@ -15,7 +15,7 @@ import { textPdfBytes } from '../../testing/textPdf.ts';
 import { RenderMemory } from '../renderMemory.ts';
 import { renderPage, renderPageObserved } from '../renderPage.ts';
 
-import { KEPT_MASK_CHARGE_BYTES, KEPT_MASK_RECORD_BYTES, reduceMask, restoreCoverage, SoftMasks, stretchPageEdge } from './softMasks.ts';
+import { KEPT_MASK_CHARGE_BYTES, KEPT_MASK_RECORD_BYTES, reduceMask, restoreCoverage, SoftMasks, stretchKnockoutEdge, stretchPageEdge } from './softMasks.ts';
 
 const PPI_72 = { kind: 'resolution', pixelsPerInch: 72 } as const;
 
@@ -97,6 +97,26 @@ describe('stretchPageEdge', () => {
     const coverage = Uint8Array.from([200, 77]);
     stretchPageEdge({ left: 2, top: 0, right: 3, bottom: 2 }, coverage, EDGE_PAGE);
     expect([...coverage]).toStrictEqual([255, 255]);
+  });
+
+  // A knockout's stroke takes its share as a paint does, and its fill keeps beside it its share of the part on the page, ff (255 − fs) / c, as over a whole pixel (ISO 32000-1:2008, 11.7.4.4).
+  it('rescales the fill of a knockout to keep its share beside the stroke, where the stroke band does not reach the stroke counts 0, and puts both back', () => {
+    // Column 2, c = 153: the stroke 51 gives ⌊(13,005 + 76) / 153⌋ = 85, and the fill 100 ⌊(255 × 100 × 204 + 13,005) / (153 × 170)⌋ = 200, which beside 85 leaves 200 × 170 / 255 = 133.3, the fill's 80 of the part, 100 × 204 / 255, over 153 of 255; rescaling the fill alone would give 167. The corner, c = 77, has no stroke: the fill 40 gives ⌊(255 × 40 × 255 + 9,817) / 19,635⌋ = 132, as a paint does.
+    const fill = { band: { left: 2, top: 0, right: 3, bottom: 2 }, coverage: Uint8Array.from([100, 40]) };
+    const stroke = { band: { left: 2, top: 0, right: 3, bottom: 1 }, coverage: Uint8Array.from([51]) };
+    const [fillReplaced, strokeReplaced] = stretchKnockoutEdge(fill, stroke, EDGE_PAGE);
+    expect({ fill: [...fill.coverage], stroke: [...stroke.coverage] }).toStrictEqual({ fill: [200, 132], stroke: [85] });
+    restoreCoverage(fill.coverage, fillReplaced);
+    restoreCoverage(stroke.coverage, strokeReplaced);
+    expect({ fill: [...fill.coverage], stroke: [...stroke.coverage] }).toStrictEqual({ fill: [100, 40], stroke: [51] });
+  });
+
+  it('draws the fill of a knockout whole where its stroke covers the whole part on the page', () => {
+    // The stroke 153 of c = 153 gives 255, which hides the fill.
+    const fill = { band: { left: 2, top: 0, right: 3, bottom: 1 }, coverage: Uint8Array.from([60]) };
+    const stroke = { band: { left: 2, top: 0, right: 3, bottom: 1 }, coverage: Uint8Array.from([153]) };
+    stretchKnockoutEdge(fill, stroke, EDGE_PAGE);
+    expect({ fill: [...fill.coverage], stroke: [...stroke.coverage] }).toStrictEqual({ fill: [255], stroke: [255] });
   });
 
   // A page 0.001 of a pixel wide covers its one pixel by 0.255 of 255, rounded to 0: nothing can be divided by it, and the coverage stays.
