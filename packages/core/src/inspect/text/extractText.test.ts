@@ -1735,6 +1735,9 @@ describe('fonts whose objects an edit changed during the call', () => {
   });
 });
 
+// A simple TrueType font with no program.
+const TRUE_TYPE_FONT = '<</Type/Font/Subtype/TrueType/BaseFont/Boxes/Encoding/WinAnsiEncoding/FirstChar 65/LastChar 66/Widths[500 500]>>';
+
 // The fonts listed for a page that shows A in simple TrueType font 10, selects font 11, for which the CMap provider is asked, and shows B in font 10 again; the provider sets font 10 to itself when `edits` is set.
 const listedTrueType = (edits: boolean) => {
   const document = loadDocument(
@@ -1759,6 +1762,26 @@ const listedTrueType = (edits: boolean) => {
 };
 
 describe('simple TrueType fonts whose objects an edit changed during the call', () => {
+  it('lists a simple TrueType font shown again after its font cache forgot its record, with no edit, as a simple TrueType font', () => {
+    // Font 10 is shown, then 14,000 direct empty fonts are selected, which drop font 10 and make the cache forget its record, the oldest, and then font 10 is shown again.
+    const names = Array.from({ length: 14_000 }, (_, index) => index.toString(36).padStart(4, '0'));
+    const document = loadDocument(
+      textPdfBytes({
+        pages: [
+          {
+            resources: `/Font<</A 10 0 R${names.map(name => `/${name}<<>>`).join('')}>>`,
+            content: `BT /A 10 Tf 1 0 0 1 10 10 Tm (A) Tj ${names.map(name => `/${name} 1 Tf`).join(' ')} /A 10 Tf (B) Tj ET`,
+            mediaBox: '0 0 60 30',
+          },
+        ],
+        objects: [{ number: 10, body: TRUE_TYPE_FONT }],
+      }),
+    );
+    expect(extractText(document, 0).fonts.filter(font => font.key === '10.0')).toStrictEqual([
+      { key: '10.0', cmap: undefined, cmapMissing: false, simpleTrueType: true },
+    ]);
+  });
+
   it('lists a simple TrueType font shown before and after an edit of its own object as not a simple TrueType font', () => {
     expect([listedTrueType(false), listedTrueType(true)]).toStrictEqual([
       [{ key: '10.0', cmap: undefined, cmapMissing: false, simpleTrueType: true }],

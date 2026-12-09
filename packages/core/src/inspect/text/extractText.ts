@@ -331,10 +331,10 @@ const hiddenPart = (covers: CoverIndex, { core, inner, clip }: { core: Quad; inn
   return samples(inner).some(point => hidden(point)) ? 'partly' : 'none';
 };
 
-// What `fonts()` reports of a shown font, kept in place of its model: its key, whether it is a simple TrueType font, and for a CIDFontType2 font the function that reads its embedded cmap when the fonts are listed, which keeps the font's decoded program once read; with the identity of the first model shown for the key. A key shown from a model of another identity too, after an edit of the font's objects during the call, is mixed: its models may embed different programs, so it is listed with neither.
+// What `fonts()` reports of a shown font, kept in place of its model: its key, whether it is a simple TrueType font, and for a CIDFontType2 font the function that reads its embedded cmap when the fonts are listed, which keeps the font's decoded program once read; with the identity generation of the first model shown for the key. A key shown from a model of another generation too, after an edit of the font's objects during the call, is mixed: its models may embed different programs, so it is listed with neither. A model the font cache read again after it forgot the font's record, in a call with no edit, keeps generation 0 and reads what the first model read.
 interface ShownFont {
   readonly key: string;
-  readonly identity: object;
+  readonly generation: number;
   simpleTrueType: boolean;
   embeddedCmap: FontModel['embeddedCmap'] | undefined;
 }
@@ -403,11 +403,11 @@ class TextCollector {
     if (shown === undefined) {
       this.shownFonts.set(font.key, {
         key: font.key,
-        identity: font.identity,
+        generation: font.generation,
         simpleTrueType: font.subtype === 'TrueType',
         embeddedCmap: font.descendant?.subtype === 'CIDFontType2' ? font.embeddedCmap : undefined,
       });
-    } else if (shown.identity !== font.identity) {
+    } else if (shown.generation !== font.generation) {
       shown.simpleTrueType = false;
       shown.embeddedCmap = undefined;
     }
