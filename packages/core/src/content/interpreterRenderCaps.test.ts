@@ -392,6 +392,28 @@ const drawnAfterPrefix = (bound: number | undefined, edit: boolean): number => {
   return used(100, options, '/Fm2 Do\n', around) - used(3, options, '/Fm2 Do\n', around);
 };
 
+// What 97 more draws of empty form 120 charge, where it names its filter through object 121 and the document keeps no parsed object but the one read last, so that a draw that decodes the form again parses object 121 again.
+const emptyFormDraws = (bound: number | undefined): number => {
+  const charged = (draws: number): number => {
+    const bytes = textPdfBytes({
+      pages: [{ content: '/Fm Do\n'.repeat(draws).padEnd(16_000, ' '), resources: '/XObject<</Fm 120 0 R>>' }],
+      objects: [
+        { number: 120, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 50 50]/Filter 121 0 R', '>') },
+        { number: 121, body: '/ASCIIHexDecode' },
+      ],
+    });
+    const document = internalsOf(loadDocument(bytes, { parsedObjectCacheBytes: 0 }));
+    if (document === undefined) {
+      throw new Error('the document has no internals');
+    }
+    return withOperation([], { maxProcessedBytes: Number.MAX_SAFE_INTEGER, maxImageBytes: Number.MAX_SAFE_INTEGER }, () => {
+      interpretPage(document, 0, bound === undefined ? {} : { maxKeptContentBytes: bound });
+      return currentMeter().used;
+    });
+  };
+  return charged(100) - charged(3);
+};
+
 describe('form content kept for later draws', () => {
   it('keeps content up to maxKeptContentBytes, and decodes it at each draw past it, which charges the objects its filter names again', () => {
     const unbounded = used(100, {}) - used(3, {});
@@ -419,6 +441,12 @@ describe('form content kept for later draws', () => {
   it('counts no content kept before an edit of the document against maxKeptContentBytes', () => {
     expect(drawnAfterPrefix(16, true)).toBe(drawnAfterPrefix(undefined, true));
     expect(drawnAfterPrefix(16, false)).toBeGreaterThan(drawnAfterPrefix(undefined, false));
+  });
+
+  it('keeps nothing at a maxKeptContentBytes of 0, so that an empty form is decoded again at each draw, where 1 keeps it', () => {
+    const unbounded = emptyFormDraws(undefined);
+    expect(emptyFormDraws(1)).toBe(unbounded);
+    expect(emptyFormDraws(0)).toBeGreaterThan(unbounded);
   });
 
   it('charges the draws of content it does not keep what kept content charges, when the document keeps the objects its filter names', () => {
