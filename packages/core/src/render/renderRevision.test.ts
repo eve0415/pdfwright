@@ -43,7 +43,7 @@ const expectedInputs = {
   textClipOutlines: '8a46824c706962ced1091cbd2a8310e5dcc23831c3513c3fe0075f9ebf586c70',
   sharedProfile: '6a068fce562b0f1b823011b5750f3d8f5373132cd26566a69f5af4a987764516',
   defaultSpaceForms: 'f3fda43f94eaea21105d7b24c1f560572cda0d4a73bc18f724d107ecac1f6395',
-  maskPageEdge: 'e056dd3bf4ccbe970ad0ebec2c5c341e1d96517eb7261b9270b79e45c8a72e65',
+  maskPageEdge: '1b0827cbfbf5c441c946da3c010c83b2bf4d74ad6fd23b80a6df7b93c2ac3f89',
 };
 
 // Drawn at 144 pixels per inch, each point is two pixels; curves, slanted edges and coordinates off the half point fall inside pixels and are anti-aliased.
@@ -483,13 +483,13 @@ const defaultSpaceForms = (): Uint8Array<ArrayBuffer> =>
     { number: 7, body: `<</WhitePoint[0.9505 1 1.089]/Pad[${zeros(84_846)}]>>` },
   ]);
 
-// A page 80.6 by 56.6 pixels at 144 ppi, so that its last column and row lie partly on it, with a green stripe and a red fill through a luminosity mask whose group's BBox is the page box, grey on the left and white on the right: the page edge counts once, in the fill, where a white mask draws the edge as the fill unmasked does (ISO 32000-1:2008, 11.6.4.3).
+// A page 80.6 by 56.6 pixels at 144 ppi, so that its last column and row lie partly on it, with a green stripe and a red fill through a luminosity mask whose group's BBox is the page box and whose content fills the page box, grey on the left and white on the right: the page edge counts once, in the fill, where a white mask draws the edge as the fill unmasked does (ISO 32000-1:2008, 11.6.4.3).
 const maskPageEdge = (): Uint8Array<ArrayBuffer> =>
   pagePdf(
     '/MediaBox[0 0 40.3 28.3]',
     '/ExtGState<</Pm<</SMask<</S/Luminosity/G 10 0 R>>>>>>',
     '0.2 0.6 0.3 rg 0 8 40.3 8 re f /Pm gs 0.8 0.1 0.1 rg -5 -5 50 40 re f',
-    [groupForm(10, '0 0 40.3 28.3', '0.4 g -5 -5 25 40 re f 1 g 20 -5 30 40 re f', '/CS/DeviceGray')],
+    [groupForm(10, '0 0 40.3 28.3', '0.4 g 0 0 20 28.3 re f 1 g 20 0 20.3 28.3 re f', '/CS/DeviceGray')],
   );
 
 // The warnings a pinned page raises: none but those of the two large CID pages, which draw boxes for a font with no program, and of defaultSpaceForms, the fallback of the Default space it refuses for the Indexed space's base.
