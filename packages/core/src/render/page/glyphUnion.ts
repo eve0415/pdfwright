@@ -5,11 +5,16 @@ import type { RenderMemory } from '../renderMemory.ts';
 import type { Frames } from '../transparency/frames.ts';
 import type { CompositeTarget, FillSurface } from './pageRender.ts';
 import type { RenderCharges } from './renderCharges.ts';
+import type { RenderWarningKind } from './renderWarnings.ts';
 
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { bandPixels, intersectBounds } from '../path.ts';
 
 type Colour = readonly [red: number, green: number, blue: number, alpha: number];
+
+/** The detail of the `transparency-approximated` warning, under the subject `glyph-union`, that a page whose d1 glyph's union could not be widened raises once. */
+export const GLYPH_UNION_DETAIL =
+  'the paths of a Type 3 glyph described with d1 are composited through their soft mask in parts, since their union could not be widened, so the mask applies more than once where paths of different parts overlap';
 
 /** The procedure of the outermost Type 3 glyph described with d1 that a paint lies in, the same object for every paint of one showing of that glyph, the forms and glyphs it runs included, or undefined for a paint outside one. */
 export const d1GlyphOf = (event: PaintEvent): ContentSource | undefined =>
@@ -51,11 +56,13 @@ export class GlyphUnion {
   private readonly frames: Frames;
   private readonly memory: RenderMemory;
   private readonly charges: RenderCharges;
+  private readonly warn: (kind: RenderWarningKind, subject: string, detail: string, reason?: string) => void;
   private run: Run | undefined;
   private reserved = 0;
 
-  constructor(frames: Frames, surface: FillSurface) {
+  constructor(frames: Frames, surface: FillSurface, warn: (kind: RenderWarningKind, subject: string, detail: string, reason?: string) => void) {
     this.frames = frames;
+    this.warn = warn;
     this.memory = surface.memory;
     this.charges = surface.charges;
     const base = frames.target;
@@ -202,7 +209,7 @@ export class GlyphUnion {
     }
   }
 
-  // Widens the union to `area`; when the render memory refuses the wider union, the run so far is composited and the union starts again at `area`, which only then may be refused.
+  // Widens the union to `area`; when the render memory refuses the wider union, the run so far is composited and the union starts again at `area`, which only then may be refused, and the page is warned once, under one subject, with the reason of the limit, that the glyph's paths were masked in parts.
   private widen(run: Run, area: Bounds): void {
     try {
       this.grow(run, area);
@@ -213,6 +220,7 @@ export class GlyphUnion {
       const { colour } = run;
       this.composite(run);
       run.colour = colour;
+      this.warn('transparency-approximated', 'glyph-union', GLYPH_UNION_DETAIL, error.reason);
       this.grow(run, area);
     }
   }
