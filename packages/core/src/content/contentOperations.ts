@@ -74,6 +74,8 @@ export interface SpannedContentOperation<Data extends StreamBytes = Uint8Array> 
   /** First byte after the operator, including EI for an inline image; an offset in `endStream`. */
   readonly end: number;
   readonly imagePosition?: { readonly source: ByteView; readonly start: number };
+  /** For an operation other than BI that `readTransientContent` gives, the index of the stream whose reading parsed its last operand and shares name arrays with it: `stream`, or an earlier stream when the operands end before the operator's stream. */
+  readonly operandStream?: number;
 }
 
 /** Whether equal name operands read from one stream share one array, `bounded` for at most MAX_SHARED_NAMES names of at most 127 bytes, or each has its own so that no operation shares an array with another. */
@@ -176,6 +178,9 @@ class OperationReader<Data extends StreamBytes> {
   private operands: Array<ContentOperand> = [];
   private firstStream = -1;
   private firstOffset = 0;
+  // The stream being read, and the stream whose reading parsed the last operand.
+  private reading = 0;
+  private operandStream = 0;
   private image: PendingImage | undefined = undefined;
   private open: OpenOperand | undefined = undefined;
 
@@ -190,7 +195,7 @@ class OperationReader<Data extends StreamBytes> {
     this.outputImage = outputImage;
     this.maxNesting = maxNesting;
     this.meter = meter;
-    this.buffer = storage === 'reused' ? { operator: '', operands: this.operands, stream: 0, offset: 0, start: 0, endStream: 0, end: 0 } : undefined;
+    this.buffer = storage === 'reused' ? { operator: '', operands: this.operands, stream: 0, offset: 0, start: 0, endStream: 0, end: 0, operandStream: 0 } : undefined;
     this.names = names;
     this.irregularToken = irregularToken;
   }
@@ -210,6 +215,7 @@ class OperationReader<Data extends StreamBytes> {
       this.firstStream = stream;
       this.firstOffset = offset;
     }
+    this.operandStream = this.reading;
     this.operands.push(operand);
   }
 
@@ -249,6 +255,7 @@ class OperationReader<Data extends StreamBytes> {
     const bytes = byteView(data);
     const { buffer } = this;
     const context = quiet(this.names, this.irregularToken);
+    this.reading = stream;
     const imageEnds = new InlineImageEnds(bytes);
     let start = 0;
     if (this.open !== undefined) {
@@ -343,6 +350,7 @@ class OperationReader<Data extends StreamBytes> {
           buffer.start = start;
           buffer.endStream = stream;
           buffer.end = token.end;
+          buffer.operandStream = this.operandStream;
           yield buffer;
           checkCurrentBytes(bytes);
           this.operands.length = 0;
@@ -428,7 +436,7 @@ const spannedOperations = function* <Data extends StreamBytes>(
 
 /**
  * Reads operations for immediate execution. The operation and its operand array are valid only until the reader advances.
- * Equal names of one stream share one array, for every name with `per-stream` and for at most 128 names of at most 127 bytes with `bounded`.
+ * Equal names of one stream share one array, for every name with `per-stream` and for at most 128 names of at most 127 bytes with `bounded`; each operation says which stream's reading parsed its last operand.
  * `irregularToken`, where given, is called as `LexContext.irregularToken` is, with offsets in the token's stream, before the operation the token is an operand of is given.
  */
 export const readTransientContent = (

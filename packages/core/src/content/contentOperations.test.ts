@@ -543,6 +543,25 @@ describe('names shared within one stream', () => {
   });
 });
 
+describe('the stream an operation read for execution takes its last operand from', () => {
+  // Each operation as its operator, its stream and the stream its last operand was parsed in, read from the streams given.
+  const operandStreams = (streams: ReadonlyArray<string>): Array<[string, number, number | undefined]> =>
+    Array.from(readTransientContent(streams.map(stream => latin1Bytes(stream)), 32, 'bounded'), ({ operator, stream, operandStream }) => [operator, stream, operandStream]);
+
+  it("is the operator's stream for operands read there, and the earlier stream that holds the last operand of an operation the streams divide", () => {
+    expect(operandStreams(['/A cs /B', '', 'cs 1 /C', 'cs 0 0 m'])).toStrictEqual([
+      ['cs', 0, 0],
+      ['cs', 2, 0],
+      ['cs', 3, 2],
+      ['m', 3, 3],
+    ]);
+  });
+
+  it('is the stream an array operand that the streams divide is completed in', () => {
+    expect(operandStreams(['[/A', '/B] /N', 'cs'])).toStrictEqual([['cs', 2, 1]]);
+  });
+});
+
 describe('readContentOperations', () => {
   it('reads every kind of operand, compatibility sections and unknown operators, and skips comments', () => {
     const content = '/Tx BMC BX 1 2 foo EX % 0 0 m Do\n<</K [1 (a\\)b) <4142>]/K 2>> -0.5 true null 3 0 R 1..2 [m] ] gs EMC 7 /N#20x';

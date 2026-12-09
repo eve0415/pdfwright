@@ -120,9 +120,11 @@ It is compared by value, except for the following, which are compared by identit
 
 - a pattern
 - a colour of more than 32 components
-- a colour space or ColorSpace resource name that is not a name of at most 64 bytes
+- a colour space that is not a name of at most 64 bytes
 - the content streams a draw is in when one is a Type 3 glyph whose font and name together pass 1,024 characters
 - a colour or set of content streams whose description passes 1,024 characters or the bound below
+
+A ColorSpace resource name of at most 64 bytes is compared by value. A longer one is compared by its bytes within the content stream that names it, however it is spelled: equal names in one stream make one state, and the same name in another stream of the page's Contents array, or in another walk of the same form, makes a new state.
 
 The font is compared by its key and by the document's revision when it was read, so a font the page's font cache dropped and read again, once the fonts the page selects count past 16 MiB ([Memory](rendering.md#memory)), is the same font unless the document was edited after the font was last loaded.
 
@@ -150,6 +152,7 @@ A walk of a form in which `visit` throws a `ParseError` or `UnsupportedFeatureEr
 
 A page keeps up to 4,096 states, and up to 1,048,576 characters (UTF-16 code units) of their keys and of the descriptions of colours and content streams the keys share.
 Past either bound a draw in a new state is walked as in `every-draw` and not kept, and the states already kept still skip their draws.
+Beside them it keeps up to 1,048,576 bytes of the ColorSpace resource names longer than 64 bytes that the content streams being walked name, dropping a stream's names when its walk ends; a long name met past that bound is compared by identity, so its draws in the same stream can be walked again.
 
 ### What the result counts
 
