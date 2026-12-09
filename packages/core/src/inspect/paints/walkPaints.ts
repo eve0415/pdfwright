@@ -351,7 +351,8 @@ class PaintWalker {
   private readonly sourceSnapshots = new WeakMap<ReadonlyArray<ContentSource>, ReadonlyArray<PaintSource>>();
   private readonly markedSnapshots = new WeakMap<ReadonlyArray<MarkedContent>, ReadonlyArray<PaintMarkedContent>>();
   private readonly transforms = new WeakMap<PaintEvent['state']['ctm'], PaintCommon['transform']>();
-  private readonly resolutions = new WeakMap<ColorSpaceUse, Map<ResourceChain, Outcome | typeof CELLS>>();
+  // Keyed weakly by the chain as well, so that a chain no stream or paint holds any longer is dropped with its resolutions.
+  private readonly resolutions = new WeakMap<ColorSpaceUse, WeakMap<ResourceChain, Outcome | typeof CELLS>>();
   // Resolutions by the space, a family name by its spelling, then the resource chain, then the live reference and the components; see `resolveByValue`.
   private readonly kept = new KeptResolutions<PdfObject, ResourceChain, Outcome>(MAX_KEPT_RESOLUTIONS);
   // The object revision the kept resolutions were made at; an edit can change what a kept resolution read without a counted read, such as a tint transform's function, so an edit drops them.
@@ -567,7 +568,7 @@ class PaintWalker {
     }
     const resolution = this.resolveByValue(use, chain);
     if (byResources === undefined) {
-      byResources = new Map();
+      byResources = new WeakMap();
       this.resolutions.set(use, byResources);
     }
     byResources.set(chain, resolution);
