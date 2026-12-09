@@ -7,6 +7,7 @@ import type { ExtractTextOptions, PageGlyph, PageText } from './extractText.ts';
 import fc from 'fast-check';
 import { describe, expect, it, vi } from 'vitest';
 
+import { createBudget } from '../../document/budget.ts';
 import { loadDocument } from '../../document/loadDocument.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
@@ -1842,7 +1843,31 @@ describe('the program evidence of a font shown again', () => {
     expect(judgedAfterEditFrom('<>', setFontAgain, '', '<0002>', 'B')).toStrictEqual(['mismatch', 1]);
   });
 
-  it('keeps the evidence of a font read again after the font cache forgot its record, when an edit during the call changed no object the font read', () => {
-    expect(judgedAfterEdit(setOther, '16000', '<0002>', 'BB')).toStrictEqual(['mismatch', 2]);
+  it('withholds the evidence of a font read again after the font cache forgot its record once an edit was made in the call, even of an object the font did not read', () => {
+    expect(judgedAfterEdit(setOther, '16000', '<0002>', 'BB')).toStrictEqual(['match', 0]);
+  });
+});
+
+describe('fonts that read more than 16 objects, with no edit in the call', () => {
+  it('charges for the fonts the cache drops and reads again as it does for fonts that read fewer', () => {
+    // Fonts 100 to 119, each a Helvetica font whose Widths names objects 200 to 219 and whose Pad array of 14,000 zeros makes it count about 1 MB, each show A in two passes, so that the font cache drops them and reads them again.
+    const fonts = Array.from({ length: 20 }, (_, index) => 100 + index);
+    const widths = Array.from({ length: 20 }, (_, index) => `${String(200 + index)} 0 R`).join(' ');
+    const pass = fonts.map(number => `/F${String(number)} 10 Tf (A) Tj`).join(' ');
+    const document = loadDocument(
+      textPdfBytes({
+        pages: [{ content: `BT ${pass} ${pass} ET`, resources: `/Font<<${fonts.map(number => `/F${String(number)} ${String(number)} 0 R`).join('')}>>` }],
+        objects: [
+          ...fonts.map(number => ({
+            number,
+            body: `<</Type/Font/Subtype/Type1/BaseFont/Helvetica/FirstChar 65/LastChar 84/Widths[${widths}]/Pad[${'0 '.repeat(14_000)}]>>`,
+          })),
+          ...Array.from({ length: 20 }, (_, index) => ({ number: 200 + index, body: '500' })),
+        ],
+      }),
+    );
+    const budget = createBudget([document]);
+    const text = budget.run(() => extractText(document, 0));
+    expect([text.glyphs.length, budget.processedBytes.spent]).toStrictEqual([40, 93_332_427]);
   });
 });

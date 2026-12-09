@@ -143,17 +143,15 @@ export interface FontModel {
   readonly collectionMap: { readonly name: string; readonly available: boolean } | undefined;
   readonly type3: Type3Parts | undefined;
   readonly warnings: ReadonlyArray<FontWarning>;
-  /** An object the models of one key share while no object their loads read has changed and the cache keeps the record of a dropped one, so that a font its cache dropped and read again, with no edit of those objects in between, is known as the same font. */
+  /** An object the models of one key share while the cache keeps the record of a dropped one and no edit was made since that model's last check, and for a font written directly in a resource dictionary none in the call, so that a font its cache dropped and read again with nothing edited in between is known as the same font. */
   readonly identity: object;
   /** The identity generation the font's cache gave the model: 0 for the first identity of its key, and shared by the identities of a key the cache reads again after it forgot the key's record in a call with no edit, which read the same objects; any other new identity takes the next value of one count for the cache, from 1, so that a generation is never given to two identities that may differ, and what a caller keeps by key and generation is never served for another such identity. */
   readonly generation: number;
-  /** The indirect objects whose reads decided the model (see FontCache), which a later model of its key reads too while no edit since `loadRevision` changed one; empty with `whole-call` retention, which records none. */
-  readonly reads: ReadSet;
-  /** The document's object revision before the model's load read its first object. */
-  readonly loadRevision: number;
+  /** A superset of the indirect objects whose reads decided the model (see FontCache), which its cache checks against the edits made since the model's last check; undefined with `whole-call` retention, which records none. */
+  readonly reads: ReadSet | undefined;
   /**
    * The Unicode `cmap` subtable of the font's embedded TrueType program (FontFile2, ISO 32000-1:2008, Table 122), read on the first call; undefined for a font that embeds no such program.
-   * For a simple TrueType font the descriptor is the font's own, for a Type 0 font its CIDFontType2 descendant's. The program and its tables are kept by the font's cache, so the models of one identity decode the program once between them.
+   * For a simple TrueType font the descriptor is the font's own, for a Type 0 font its CIDFontType2 descendant's. The program and its tables are kept by the font's cache, so the models of one identity generation (`generation`) decode the program once between them.
    */
   readonly embeddedCmap: () => CmapReading | undefined;
   /** The glyph bounding boxes of the same embedded TrueType program, read on the first call; undefined for a font that embeds no such program. */

@@ -2587,8 +2587,7 @@ class Interpreter {
       }
       this.transparency(parameters, step);
     }
-    const fontEntry = parameters?.get(FONT);
-    const font = this.deref(fontEntry);
+    const font = this.deref(parameters?.get(FONT));
     if (font?.kind === 'array') {
       const [fontValue, size] = font.items;
       const fontSize = numberOf(this.deref(size));
@@ -2598,9 +2597,7 @@ class Interpreter {
         const holder = graphicsStateFontOwner({ category: scope.resources?.get(EXT_G_STATE), state: value }, scope.owner, name);
         const key = fontKey(fontValue, holder.owner, holder.name);
         stopAt(this.handlers.fontKey?.(key));
-        // An indirect Font array holds a direct font without the key naming it, so its edit is one the font's cache must see.
-        const array = fontEntry?.kind === 'reference' && fontValue.kind !== 'reference' ? fontEntry.objectNumber : undefined;
-        this.state = { ...this.state, font: this.font(key, () => this.fonts.font(fontValue, key, array)), fontSize };
+        this.state = { ...this.state, font: this.font(key, () => this.fonts.font(fontValue, key)), fontSize };
       }
     }
   }

@@ -1,75 +1,73 @@
-// Past this many numbers a set is kept in an Int32Array, below it in an array, whichever holds less.
-const SMALL_SET_NUMBERS = 16;
-const SMALL_SET_BYTES = 104;
-const SMALL_NUMBER_BYTES = 8;
-const LARGE_SET_BYTES = 320;
-const LARGE_NUMBER_BYTES = 4;
+import { MAX_OBJECT_NUMBER } from '../xref/xrefSection.ts';
+
+// The most ranges a set keeps.
+const MAX_RANGES = 16;
 
 /**
- * What a font model counts for a ReadSet of `size` numbers: nothing up to 16 numbers, whose bytes the fixed amount every model counts covers (see `FontCache`), and `readSetBytes` past them.
- * Measured on Node 26 with the document's cache of parsed objects off, a simple font with Type, Subtype and BaseFont, whose set holds its own number, held about 210 bytes more with the set and what records into it, about 4 percent of the 4,891 bytes it counts.
- */
-export const modelReadSetBytes = (size: number): number => (size <= SMALL_SET_NUMBERS ? 0 : readSetBytes(size));
-
-/** The bytes a ReadSet of `size` numbers holds, as counted (see `ReadSet`). */
-export const readSetBytes = (size: number): number =>
-  size <= SMALL_SET_NUMBERS ? SMALL_SET_BYTES + SMALL_NUMBER_BYTES * size : LARGE_SET_BYTES + LARGE_NUMBER_BYTES * size;
-
-/**
- * The numbers of the indirect objects whose reads decided a font, each from 0 to 2,147,483,647 (MAX_OBJECT_NUMBER), sorted and each once: in an array up to 16 numbers and in an Int32Array past them.
- * It counts 104 bytes and 8 a number up to 16 numbers, and 320 bytes and 4 a number past them (`readSetBytes`). Measured on Node 26, a set of 1, 3, 8 and 16 numbers held 108, 122, 162 and 223 bytes, and one of 17, 64, 1,000 and 40,003 numbers 316, 508, 4,245 and 160,601 bytes: at most 0.98 bytes held for each byte counted, and 1.002 for the largest.
+ * The numbers of the indirect objects whose reads decided a font, kept as a superset: at most 16 ranges of object numbers, sorted, apart and not adjacent, each from 0 to MAX_OBJECT_NUMBER.
+ * A number inside or next to a range extends it, and a number that would make a 17th range joins the two neighbouring ranges with the smallest gap between them, the lowest such pair first, so that the set may hold numbers no read named; a font that holds one is read again after an edit of it, which costs a load and never serves a stale font. `everything` makes the set hold every number. A number past MAX_OBJECT_NUMBER, which a dangling reference can name, is left out: no edit can change it, since set and delete need an object in use, the cross-reference data names none past MAX_OBJECT_NUMBER, and add would have to add more than two billion objects to reach one.
+ * Measured on Node 26, a set held 64 bytes empty, 96 with one range or with every number, 144 with 4 ranges and 336 with 16, however many numbers it was given.
  */
 export class ReadSet {
-  private numbers: ReadonlyArray<number> | Int32Array = [];
+  // The low and high ends of each range, in order, in an array as long as they are, which a change of the number of ranges replaces.
+  private bounds: ReadonlyArray<number> = [];
 
-  get size(): number {
-    return this.numbers.length;
+  /** The number of ranges the set keeps, at most 16. */
+  get ranges(): number {
+    return this.bounds.length / 2;
   }
 
-  get bytes(): number {
-    return readSetBytes(this.numbers.length);
-  }
-
-  /** What a font model counts for the set (`modelReadSetBytes`). */
-  get modelBytes(): number {
-    return modelReadSetBytes(this.numbers.length);
-  }
-
-  /** Whether the set holds `number`, found by bisection. */
+  /** Whether the set holds `number`. */
   has(number: number): boolean {
-    const { numbers } = this;
-    let low = 0;
-    let high = numbers.length;
-    while (low < high) {
-      const middle = Math.floor((low + high) / 2);
-      const found = numbers[middle] ?? 0;
-      if (found === number) {
-        return true;
+    const { bounds } = this;
+    for (let index = 0; index < bounds.length; index += 2) {
+      if (number < (bounds[index] ?? 0)) {
+        return false;
       }
-      if (found < number) {
-        low = middle + 1;
-      } else {
-        high = middle;
+      if (number <= (bounds[index + 1] ?? 0)) {
+        return true;
       }
     }
     return false;
   }
 
-  /** Adds the numbers the set does not hold yet, in any order. */
-  addAll(added: Iterable<number>): void {
-    const fresh = [...added].filter(number => !this.has(number));
-    if (fresh.length === 0) {
+  /** Adds `number`, extending a range it is inside or next to, else adding a range for it and joining the two closest ranges past 16. */
+  add(number: number): void {
+    if (number < 0 || number > MAX_OBJECT_NUMBER) {
       return;
     }
-    const merged = Int32Array.from([...this.numbers, ...fresh]).sort();
-    let length = 0;
-    for (const number of merged) {
-      if (length === 0 || merged[length - 1] !== number) {
-        merged[length] = number;
-        length++;
+    const { bounds } = this;
+    // The first range that ends at or after the number before `number`.
+    let index = 0;
+    while (index < bounds.length && (bounds[index + 1] ?? 0) < number - 1) {
+      index += 2;
+    }
+    const low = bounds[index];
+    if (low !== undefined && low <= number + 1) {
+      if (number < low) {
+        this.bounds = bounds.with(index, number);
+      } else if (number > (bounds[index + 1] ?? 0)) {
+        // A number that fills the gap of one between two ranges joins them.
+        this.bounds = bounds[index + 2] === number + 1 ? bounds.toSpliced(index + 1, 2) : bounds.with(index + 1, number);
+      }
+      return;
+    }
+    const added = bounds.toSpliced(index, 0, number, number);
+    if (added.length <= 2 * MAX_RANGES) {
+      this.bounds = added;
+      return;
+    }
+    let closest = 1;
+    for (let end = 3; end < added.length - 1; end += 2) {
+      if ((added[end + 1] ?? 0) - (added[end] ?? 0) < (added[closest + 1] ?? 0) - (added[closest] ?? 0)) {
+        closest = end;
       }
     }
-    const numbers = merged.subarray(0, length);
-    this.numbers = length > SMALL_SET_NUMBERS ? numbers.slice() : [...numbers];
+    this.bounds = added.toSpliced(closest, 2);
+  }
+
+  /** Makes the set hold every number from 0 to MAX_OBJECT_NUMBER. */
+  everything(): void {
+    this.bounds = [0, MAX_OBJECT_NUMBER];
   }
 }

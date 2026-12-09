@@ -1,3 +1,4 @@
+import type { PdfDirectObject } from '../object/pdfObject.ts';
 import type { TestObject } from '../testing/pdfBuilder.ts';
 import type { CMapProvider } from './cmap/cmapProvider.ts';
 import type { FontGlyph, FontModel, FontString } from './fontModel.ts';
@@ -10,7 +11,7 @@ import { currentMeter, operationBudgets, withBudgets } from '../document/operati
 import { RecencyMap } from '../document/recencyMap.ts';
 import { GenerationMismatchError } from '../error/generationMismatchError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
-import { PdfDictionaryEntries, pdfArray, pdfDictionary, pdfInteger, pdfReference } from '../object/pdfObject.ts';
+import { PdfDictionaryEntries, pdfArray, pdfDictionary, pdfInteger, pdfName, pdfReference } from '../object/pdfObject.ts';
 import { inOperation } from '../testing/inOperation.ts';
 import { latin1Bytes, streamBody } from '../testing/pdfBuilder.ts';
 import { syntheticTrueType } from '../testing/syntheticTrueType.ts';
@@ -1360,29 +1361,20 @@ describe('the bound on the font cache', () => {
     ]);
   });
 
-  it('decodes the TrueType program of a font read again after an edit of an object its load read, not after an edit of another, and of a font read by another cache', () => {
-    const document = uncached(PROGRAM_OBJECTS);
-    const cache = new FontCache(document, undefined, 'least-recently-used');
+  it('decodes the TrueType program of a font read again after an edit, and of a font read by another cache', () => {
+    const cache = new FontCache(PROGRAM_DOCUMENT, undefined, 'least-recently-used');
     const [, bounds] = boundsCharge(read(cache, 20));
     read(cache, 22);
-    document.objects.set(pdfReference(30, 0), { kind: 'integer', value: 2 });
-    const [unrelated, unrelatedBounds] = boundsCharge(read(cache, 20));
-    read(cache, 22);
-    document.objects.set(
-      pdfReference(12, 0),
-      inOperation(() => document.objects.get(pdfReference(12, 0))),
-    );
+    PROGRAM_DOCUMENT.objects.set(pdfReference(30, 0), { kind: 'integer', value: 2 });
     const [edited, editedBounds] = boundsCharge(read(cache, 20));
-    const [other, otherBounds] = boundsCharge(read(new FontCache(document, undefined, 'least-recently-used'), 20));
-    expect([
-      unrelated,
-      unrelatedBounds === bounds,
-      edited > LARGE_PROGRAM.length,
-      editedBounds === bounds,
-      boxOf(editedBounds),
-      other > LARGE_PROGRAM.length,
-      otherBounds === editedBounds,
-    ]).toStrictEqual([0, true, true, false, [0, 0, 0.5, 0.7], true, false]);
+    const [other, otherBounds] = boundsCharge(read(new FontCache(PROGRAM_DOCUMENT, undefined, 'least-recently-used'), 20));
+    expect([edited > LARGE_PROGRAM.length, editedBounds === bounds, boxOf(editedBounds), other > LARGE_PROGRAM.length, otherBounds === bounds]).toStrictEqual([
+      true,
+      false,
+      [0, 0, 0.5, 0.7],
+      true,
+      false,
+    ]);
   });
 
   it('keeps every font a whole-call cache reads, past MAX_FONT_CACHE_BYTES, and charges nothing to read one again', () => {
@@ -1413,36 +1405,22 @@ describe('the bound on the font cache', () => {
     expect([atLimit === cached, past === later, past]).toStrictEqual([true, false, later]);
   });
 
-  it('gives a font read again after it was dropped the identity of the model it replaces, also after an edit of an object it did not read when its record was made after an edit, and a new one after an edit of its own object', () => {
-    const document = uncached([padded(20, 0), counting(22, MAX_FONT_CACHE_BYTES), { number: 30, body: '1' }, { number: 31, body: '1' }]);
+  it('gives a font read again after it was dropped the identity of the model it replaces, and a new one after an edit', () => {
+    const document = uncached([padded(20, 0), counting(22, MAX_FONT_CACHE_BYTES), { number: 30, body: '1' }]);
     const cache = new FontCache(document, undefined, 'least-recently-used');
     const first = read(cache, 20);
     read(cache, 22);
     const again = read(cache, 20);
-    // Dropped in a call with no edit yet, its record keeps nothing of what it read, so an edit of any object gives it a new identity.
     read(cache, 22);
     document.objects.set(pdfReference(30, 0), { kind: 'integer', value: 2 });
-    const afterFirstEdit = read(cache, 20);
-    // Dropped after an edit, its record keeps what it read, so an edit of an object it did not read keeps its identity.
-    read(cache, 22);
-    document.objects.set(pdfReference(31, 0), { kind: 'integer', value: 2 });
-    const unrelated = read(cache, 20);
-    read(cache, 22);
-    document.objects.set(
-      pdfReference(20, 0),
-      inOperation(() => document.objects.get(pdfReference(20, 0))),
-    );
     const edited = read(cache, 20);
     const other = read(new FontCache(document, undefined, 'least-recently-used'), 20);
-    expect([
-      again === first,
-      again.identity === first.identity,
-      afterFirstEdit.identity === first.identity,
-      unrelated.identity === afterFirstEdit.identity,
-      edited.identity === unrelated.identity,
-      [first.generation, afterFirstEdit.generation, unrelated.generation, edited.generation],
-      other.identity === edited.identity,
-    ]).toStrictEqual([false, true, false, true, false, [0, 1, 1, 2], false]);
+    expect([again === first, again.identity === first.identity, edited.identity === first.identity, other.identity === edited.identity]).toStrictEqual([
+      false,
+      true,
+      false,
+      false,
+    ]);
   });
 
   it('gives a font value that is not a dictionary, read again after it was dropped, the identity of the model it replaces', () => {
@@ -1458,7 +1436,7 @@ describe('the bound on the font cache', () => {
   });
 });
 
-// A dropped font's record counts RECORD_BYTES beside the characters of its key, in a call no edit was made in.
+// A dropped font's record counts RECORD_BYTES beside the characters of its key.
 const RECORD_BYTES = 256;
 const RECORD_LIMIT = 4_194_304;
 // A key of `length` characters for font `number`.
@@ -1883,7 +1861,7 @@ describe('what the font cache counts', () => {
     ]);
   });
 
-  it('builds the W entries of a dropped font again only when an edit of an object its load read came after its load, from the edited objects', () => {
+  it('builds the W entries of a dropped font again only when an edit came after its load, from the edited objects', () => {
     const { document, reload } = reloadCharges([
       { number: 20, body: type0Font('/Identity-H', `${MINIMAL_CID_FONT}/W 30 0 R`) },
       { number: 30, body: '[1[600]]' },
@@ -1908,9 +1886,15 @@ describe('what the font cache counts', () => {
       document.objects.set(pdfReference(30, 0), pdfArray([pdfInteger(1), pdfArray([pdfInteger(700)])]));
     });
     const other = widthOf(read(new FontCache(document, undefined, 'least-recently-used'), 20));
-    // An edit of object 31, which the font does not read, leaves the W entry the cache kept in use; the edit of the W array, object 30, makes the load read it again and build its one entry from the edited array.
+    // An edit of any object gives the font a new object revision, whose load reads its W array, object 30, again, charged 536 bytes, and builds its one entry, 144 bytes; a later load with no edit in between takes that entry from the cache.
     expect([first, uneditedWidth, revisedWidth, editedWidth, other, revised - unedited, afterRevised - unedited]).toStrictEqual([
-      0.6, 0.6, 0.6, 0.7, 0.7, 0, 0,
+      0.6,
+      0.6,
+      0.6,
+      0.7,
+      0.7,
+      536 + 144,
+      0,
     ]);
   });
 
@@ -2171,14 +2155,12 @@ describe('edits made during the call', () => {
       { number: 20, body: type0Font('/Identity-H', `${MINIMAL_CID_FONT}/W 15 0 R`) },
       { number: 15, body: '[1[16 0 R]]' },
       { number: 16, body: '700' },
-      { number: 31, body: '1' },
       counting(22, MAX_FONT_CACHE_BYTES),
     ]);
     const cache = new FontCache(document, undefined, 'least-recently-used');
     const first = read(cache, 20);
     const firstWidth = widthOf(first);
     read(cache, 22);
-    document.objects.set(pdfReference(31, 0), pdfInteger(2));
     const reloaded = read(cache, 20);
     const reloadedWidth = widthOf(reloaded);
     document.objects.set(pdfReference(16, 0), pdfInteger(100));
@@ -2204,7 +2186,6 @@ describe('edits made during the call', () => {
         boundsCharge(first);
       }
       read(cache, 22);
-      document.objects.set(pdfReference(30, 0), pdfInteger(2));
       const reloaded = read(cache, 20);
       const [, before] = boundsCharge(reloaded);
       document.objects.set(pdfReference(13, 0), { kind: 'stream', dictionary: new PdfDictionaryEntries(), data: smaller });
@@ -2243,31 +2224,6 @@ describe('edits made during the call', () => {
     ]);
   });
 
-  it('keys a direct font by the indirect object holding it, through the keys of direct Type 3 fonts, and by the holder it is given', () => {
-    const document = uncached([
-      { number: 30, body: '1' },
-      { number: 31, body: '1' },
-      { number: 33, body: '1' },
-    ]);
-    const value = pdfDictionary(new PdfDictionaryEntries([[latin1Bytes('Subtype'), { kind: 'name', bytes: latin1Bytes('Type1') }]]));
-    // Whether the next read of the direct font under `key`, given `holder`, is a new model after an edit of `edited`.
-    const reread = (key: string, holder: number | undefined, edited: number): boolean => {
-      const cache = new FontCache(document, undefined, 'least-recently-used');
-      const first = cache.font(value, key, holder);
-      setAgain(document.objects, edited);
-      return cache.font(value, key, holder) !== first;
-    };
-    expect([
-      reread('direct:30.0:41', undefined, 30),
-      reread('direct:30.0:41', undefined, 31),
-      reread('direct:30.0:ExtGState:41', undefined, 30),
-      reread('direct:direct:30.0:41:42', undefined, 30),
-      reread('direct:direct:30.0:41:42', undefined, 31),
-      reread('direct:31.0:ExtGState:', 33, 33),
-      reread('direct:31.0:ExtGState:', undefined, 33),
-    ]).toStrictEqual([true, false, true, true, false, true, false]);
-  });
-
   it('asks the edit log once for each object edited since a font was last read, whatever the number of objects the font read', () => {
     expect([questions(1, 0), questions(1, 3), questions(40_000, 0), questions(40_000, 3), questions(40_000, 7)]).toStrictEqual([
       [0, true, 0],
@@ -2275,17 +2231,6 @@ describe('edits made during the call', () => {
       [0, true, 0],
       [3, true, 0],
       [3, true, 0],
-    ]);
-  });
-
-  it('counts nothing for the objects a font read up to 16 and their bytes past 16, at 320 bytes and 4 a number', () => {
-    // Font 20 and its W array, 30, are read beside the references; the font alone counts COMPOSITE_BARE, as it does without a read set.
-    const COMPOSITE_BARE = 4325;
-    expect([countedOf(readingShape(0)), countedOf(readingShape(14)), countedOf(readingShape(15)), countedOf(readingShape(40_001))]).toStrictEqual([
-      COMPOSITE_BARE,
-      COMPOSITE_BARE,
-      COMPOSITE_BARE + 320 + 4 * 17,
-      COMPOSITE_BARE + 320 + 4 * 40_003,
     ]);
   });
 
@@ -2307,17 +2252,6 @@ describe('edits made during the call', () => {
     const added = document.objects.add(pdfDictionary(new PdfDictionaryEntries([[latin1Bytes('Flags'), pdfInteger(4)]])));
     const again = read(cache, 20);
     expect([added.objectNumber, again === first, again.identity === first.identity]).toStrictEqual([40, false, false]);
-  });
-
-  it('counts the objects a font reads after its load once they pass 16, as its Type 3 procedures are read', () => {
-    // A Type 3 font whose 20 glyphs each have a procedure of its own, objects 100 to 119, read when a glyph is first shown.
-    const names = Array.from({ length: 20 }, (_, index) => `g${String(index)}`);
-    const font = `<</Type/Font/Subtype/Type3/FontBBox[0 0 750 750]/FontMatrix[0.001 0 0 0.001 0 0]/CharProcs<<${names.map((name, index) => `/${name} ${String(100 + index)} 0 R`).join('')}>>/Encoding<</Differences[65${names.map(name => `/${name}`).join('')}]>>/FirstChar 65/LastChar 84/Widths[${'500 '.repeat(20)}]>>`;
-    const objects = names.map((_, index) => ({ number: 100 + index, body: streamBody('', '500 0 d0 0 0 10 10 re f') }));
-    const counted = (shown: number): number => countedOf({ font, objects, use: model => glyphsOf(model, 'ABCDEFGHIJKLMNOPQRST'.slice(0, shown)) });
-    // Each glyph shown counts its procedure summary, 256 bytes, and its glyph, 448. The font's own object and 15 procedures are 16 objects; the 16th procedure takes the set past 16, which then counts 320 bytes and 4 for each of its 17 objects.
-    const [c14, c15, c16] = [counted(14), counted(15), counted(16)];
-    expect([c15 - c14, c16 - c15]).toStrictEqual([256 + 448, 256 + 448 + 320 + 4 * 17]);
   });
 
   it('gives a font read after a load that failed after an edit a generation no earlier model of its key has', () => {
@@ -2374,64 +2308,12 @@ class CountingObjects extends EditedObjects {
 // A Type 3 font, object 25, whose glyph a has its procedure in object 12, read when a is first shown.
 const LATE_PROCEDURE: ReadonlyArray<TestObject> = [{ number: 25, body: type3Font('') }, ...PROCEDURES];
 
-// After an edit of object 30, which no font reads, so that the records keep the objects their models read, 112 bytes for one: reads font 21 under a key of 1,000,000 characters and Type 3 font 25 under one whose record, with 21's, counts the bound less 8 bytes plus `extra`; drops both; shows a in the dropped Type 3 model, whose procedure read adds one object to the objects its record keeps, 8 bytes more; then reads font 21 again: what that charges beyond its load, and whether it keeps its identity.
-const growRecord = (extra: number): [number, boolean] => {
-  const document = uncached([padded(21, 10), ...LATE_PROCEDURE, counting(22, MAX_FONT_CACHE_BYTES), { number: 30, body: '1' }]);
-  const load = charged(() => read(new FontCache(document, undefined, 'least-recently-used'), 21));
-  const cache = new FontCache(document, undefined, 'least-recently-used');
-  document.objects.set(pdfReference(30, 0), pdfInteger(2));
-  const keys = [longKey(21, 1_000_000), longKey(25, RECORD_LIMIT - 2 * (RECORD_BYTES + 112) - 1_000_000 - 8 + extra)];
-  const first = readAs(cache, 21, keys[0] ?? '');
-  const type3 = readAs(cache, 25, keys[1] ?? '');
-  read(cache, 22);
-  glyphsOf(type3, 'a');
-  let again: FontModel | undefined;
-  const charge = charged(() => (again = readAs(cache, 21, keys[0] ?? ''))) - load;
-  return [charge, again?.identity === first.identity];
-};
-
-// The ReadSet merges a read of glyph a in a Type 3 font makes, whose procedure's DecodeParms names `references` objects the document lacks, read one by one as the procedure is decoded.
-const mergesOfOneRead = (references: number): number => {
-  const parameters = Array.from({ length: references }, (_, index) => `${String(1000 + index)} 0 R`).join(' ');
-  const document = uncached([
-    { number: 25, body: type3Font('') },
-    { number: 12, body: streamBody(`/Filter/ASCIIHexDecode/DecodeParms[null ${parameters}]`, '>') },
-    { number: 13, body: streamBody('', '100 0 d0 0 0 m') },
-  ]);
-  const font = read(new FontCache(document, undefined, 'least-recently-used'), 25);
-  using merges = vi.spyOn(ReadSet.prototype, 'addAll');
-  glyphsOf(font, 'a');
-  return merges.mock.calls.length;
-};
-
-// In a call with no edit: reads font 21 under a key of 1,000,000 characters and CIDFontType2 font 20, whose W lookups the cache keeps with the objects it read, under one whose record, with 21's, counts the bound; drops both; reads the dropped font 20's program, which adds its stream to the objects the lookups keep; then reads font 21 again: what that charges beyond its load, and whether it keeps its identity.
-const readAfterDrop = (): [number, boolean] => {
-  const document = uncached([
-    padded(21, 10),
-    { number: 20, body: type0Font('/Identity-H', `${CID_FONT_TYPE2}/FontDescriptor 12 0 R`) },
-    { number: 12, body: '<</Type/FontDescriptor/FontName/Test/Flags 4/FontFile2 13 0 R>>' },
-    fontFile2(LARGE_PROGRAM),
-    counting(22, MAX_FONT_CACHE_BYTES),
-  ]);
-  const load = charged(() => read(new FontCache(document, undefined, 'least-recently-used'), 21));
-  const cache = new FontCache(document, undefined, 'least-recently-used');
-  const keys = [longKey(21, 1_000_000), longKey(20, RECORD_LIMIT - 2 * RECORD_BYTES - 1_000_000)];
-  const first = readAs(cache, 21, keys[0] ?? '');
-  const cid = readAs(cache, 20, keys[1] ?? '');
-  read(cache, 22);
-  boundsCharge(cid);
-  let again: FontModel | undefined;
-  const charge = charged(() => (again = readAs(cache, 21, keys[0] ?? ''))) - load;
-  return [charge, again?.identity === first.identity];
-};
-
-// After an edit of object 30, so that records count the objects their fonts read, 112 bytes for one: reads font 21 under a key whose record, with font 22's, leaves the records 100 bytes short of their bound; drops 21 with 22 and 22 with font 20; then, after an edit of `edited`, reads font 20 again, and then font 21: what reading 21 charges beyond its load, and whether it keeps its identity.
+// Reads font 21 under a key whose record, with font 22's, leaves the records 100 bytes short of their bound; drops 21 with 22 and 22 with font 20; then, after an edit of `edited`, reads font 20 again, and then font 21: what reading 21 charges beyond its load, its count while its record is kept, and whether it keeps its identity, which the edit takes from it.
 const staleNearBound = (edited: number): [number, boolean] => {
   const document = uncached([padded(20, 0), padded(21, 10), counting(22, MAX_FONT_CACHE_BYTES), { number: 30, body: '1' }]);
   const load = charged(() => read(new FontCache(document, undefined, 'least-recently-used'), 21));
   const cache = new FontCache(document, undefined, 'least-recently-used');
-  document.objects.set(pdfReference(30, 0), pdfInteger(2));
-  const key = longKey(21, RECORD_LIMIT - 100 - 2 * (RECORD_BYTES + 112) - 4);
+  const key = longKey(21, RECORD_LIMIT - 100 - 2 * RECORD_BYTES - 4);
   const first = readAs(cache, 21, key);
   read(cache, 22);
   read(cache, 20);
@@ -2523,23 +2405,8 @@ describe('the objects a font reads after its load', () => {
 
   it('reads a kept font whose objects an edit changed again without making a record of it, so that records near their bound forget nothing', () => {
     expect([staleNearBound(20), staleNearBound(30)]).toStrictEqual([
-      [PADDED_BYTES + 10 * ITEM_BYTES, true],
-      [PADDED_BYTES + 10 * ITEM_BYTES, true],
-    ]);
-  });
-
-  it('counts nothing more for a record made in a call with no edit when its dropped model reads more objects', () => {
-    expect(readAfterDrop()).toStrictEqual([PADDED_BYTES + 10 * ITEM_BYTES, true]);
-  });
-
-  it('adds the objects one read of a glyph procedure reads at once, however many there are', () => {
-    expect([mergesOfOneRead(1), mergesOfOneRead(1000)]).toStrictEqual([1, 1]);
-  });
-
-  it('counts the objects a dropped model reads with its record, keeping records that count the bound and forgetting the oldest, charged its count, when they count a byte more', () => {
-    expect([growRecord(0), growRecord(1)]).toStrictEqual([
-      [PADDED_BYTES + 10 * ITEM_BYTES, true],
-      [0, false],
+      [PADDED_BYTES + 10 * ITEM_BYTES, false],
+      [PADDED_BYTES + 10 * ITEM_BYTES, false],
     ]);
   });
 
@@ -2553,5 +2420,131 @@ describe('the objects a font reads after its load', () => {
     const first = read(cache, 20);
     document.objects.set(pdfReference(30, 0), pdfInteger(2));
     expect(read(cache, 20) === first).toBe(true);
+  });
+});
+
+// A direct Helvetica font whose Widths gives A `width` units and whose FontDescriptor is object `descriptor`.
+const directFont = (width: number, descriptor = 12): PdfDirectObject =>
+  pdfDictionary(
+    new PdfDictionaryEntries([
+      [latin1Bytes('Type'), pdfName('Font')],
+      [latin1Bytes('Subtype'), pdfName('Type1')],
+      [latin1Bytes('BaseFont'), pdfName('Helvetica')],
+      [latin1Bytes('FirstChar'), pdfInteger(65)],
+      [latin1Bytes('LastChar'), pdfInteger(65)],
+      [latin1Bytes('Widths'), pdfArray([pdfInteger(width)])],
+      [latin1Bytes('FontDescriptor'), pdfReference(descriptor, 0)],
+    ]),
+  );
+
+describe('direct fonts', () => {
+  it('reads a direct font again, charged its count, when an edit was made in the call and the value it is selected with differs from the one it was read from, references compared by number, keeps it for an equal value, and gives it a new identity when its record is read after such an edit', () => {
+    const descriptor = '<</Type/FontDescriptor/FontName/Test/Flags 32/MissingWidth 250>>';
+    const document = uncached([
+      { number: 12, body: descriptor },
+      { number: 13, body: descriptor },
+      { number: 31, body: '1' },
+      counting(22, MAX_FONT_CACHE_BYTES),
+    ]);
+    const key = 'direct:5.0:4631';
+    const cache = new FontCache(document, undefined, 'least-recently-used');
+    const first = cache.font(directFont(500), key);
+    // What loading the font as it is selected after the edit charges, read under another key.
+    const load = charged(() => cache.font(directFont(800), 'direct:5.0:4632'));
+    // With no edit in the call, a selection with another value returns the kept model.
+    const beforeEdit = cache.font(directFont(800), key);
+    document.objects.set(pdfReference(31, 0), pdfInteger(2));
+    let equal: FontModel | undefined;
+    const equalCharge = charged(() => (equal = cache.font(directFont(500), key)));
+    let changed: FontModel | undefined;
+    const changedCharge = charged(() => (changed = cache.font(directFont(800), key)));
+    const otherDescriptor = cache.font(directFont(800, 13), key);
+    // Font 22 drops it, and its record, kept with no edit since, gives no identity to a value it keeps nothing of.
+    read(cache, 22);
+    const afterDrop = cache.font(directFont(500), key);
+    // The count of the font as read first, from the same dictionary written as object 20.
+    const count = countedOf({
+      font: '<</Type/Font/Subtype/Type1/BaseFont/Helvetica/FirstChar 65/LastChar 65/Widths[500]/FontDescriptor 12 0 R>>',
+      objects: [{ number: 12, body: descriptor }],
+    });
+    expect([
+      beforeEdit === first,
+      equal === first,
+      equalCharge,
+      changed === first,
+      changedCharge - load === count,
+      changed === undefined ? undefined : glyphsOf(changed, 'A')[0]?.width,
+      otherDescriptor === changed,
+      afterDrop.identity === otherDescriptor.identity,
+    ]).toStrictEqual([true, true, 0, false, true, 0.8, false, false]);
+  });
+});
+
+// The ReadSets a font cache holds beside the models it keeps: those a walk of its fields finds, but for its kept models, the document it reads, its recording source and its CMap resolver.
+const readSetsBesideKept = (cache: FontCache): number => {
+  const seen = new Set<object>();
+  let found = 0;
+  const visit = (value: unknown): void => {
+    if (typeof value !== 'object' || value === null || seen.has(value)) {
+      return;
+    }
+    seen.add(value);
+    if (value instanceof ReadSet) {
+      found++;
+    } else if (value instanceof Map) {
+      value.forEach((item: unknown, key: unknown) => {
+        visit(key);
+        visit(item);
+      });
+    } else {
+      const fields: ReadonlyArray<unknown> = Object.values(value);
+      fields.forEach(visit);
+    }
+  };
+  const fields: ReadonlyArray<[string, unknown]> = Object.entries(cache);
+  for (const [name, value] of fields) {
+    if (!['fonts', 'source', 'recordingSource', 'cmaps'].includes(name)) {
+      visit(value);
+    }
+  }
+  return found;
+};
+
+describe('fonts in a call with no edit', () => {
+  it('keeps no record of the objects a dropped font read, beside its records and its stores of W lookups and program tables', () => {
+    // Font 20, a CIDFontType2 font whose W lookups the cache keeps, and font 21, a simple TrueType font, both embed program 13, whose tables they read; font 22 drops both, and font 20 is read again.
+    const document = uncached([...PROGRAM_OBJECTS, { number: 21, body: '<</Type/Font/Subtype/TrueType/BaseFont/Test/FontDescriptor 12 0 R>>' }]);
+    const cache = new FontCache(document, undefined, 'least-recently-used');
+    const cid = read(cache, 20);
+    boundsCharge(cid);
+    boundsCharge(read(cache, 21));
+    read(cache, 22);
+    const afterDrop = readSetsBesideKept(cache);
+    const again = read(cache, 20);
+    boundsCharge(again);
+    expect([afterDrop, readSetsBesideKept(cache), again.identity === cid.identity]).toStrictEqual([0, 0, true]);
+  });
+
+  it('counts a font whose load read more than 16 objects as it counts one that read fewer, so that it is dropped only when the fonts count past the bound', () => {
+    // Font 20 reads its W array, 30, and the 40 integers it names, 42 objects, and counts 4,325 bytes; font 22 counts the bound less `room` bytes; font 20 is read, then 22, then 20 again: what the three reads charge, and whether the last read gives the first model.
+    const reading = (room: number): [number, boolean] => {
+      const { font, objects = [] } = readingShape(40);
+      const document = uncached([{ number: 20, body: font }, ...objects, counting(22, MAX_FONT_CACHE_BYTES - room)]);
+      const cache = new FontCache(document, undefined, 'least-recently-used');
+      let first: FontModel | undefined;
+      let again: FontModel | undefined;
+      const charge = inOperation(() => {
+        const before = currentMeter().used;
+        first = read(cache, 20);
+        read(cache, 22);
+        again = read(cache, 20);
+        return currentMeter().used - before;
+      });
+      return [charge, again === first];
+    };
+    expect([reading(4325), reading(4324)]).toStrictEqual([
+      [30_289_791, true],
+      [30_296_825, false],
+    ]);
   });
 });

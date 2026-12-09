@@ -2,7 +2,6 @@ import type { ClipClass, Quad } from '../../content/clip.ts';
 import type { InspectWarning } from '../../content/inspectWarning.ts';
 import type { ContentSource, CoverEvent, GlyphDrawnEvent, GraphicsState, MarkedContent, TextShowEvent } from '../../content/interpreter.ts';
 import type { DocumentInternals } from '../../document/documentInternals.ts';
-import type { EditedObjects } from '../../document/editedObjects.ts';
 import type { LoadedDocument } from '../../document/loadDocument.ts';
 import type { CMapProvider } from '../../font/cmap/cmapProvider.ts';
 import type { FontGlyph, FontModel } from '../../font/fontModel.ts';
@@ -133,11 +132,11 @@ export interface PageGlyph {
 export interface TextFont {
   /** The font's key, as `listFonts` reports it. */
   readonly key: string;
-  /** Whether this is a simple TrueType font with character names from its Encoding; false for a font the page shows again after an edit made during the call, such as one a `cmapProvider` makes, changed an object its load read, since the glyphs before and after the edit may come from different programs. */
+  /** Whether this is a simple TrueType font with character names from its Encoding; false for a font the page shows both before and after its font cache read it again with a new identity after an edit made during the call (see `cmap`), since the glyphs on either side may come from different programs. */
   readonly simpleTrueType: boolean;
   /**
    * The Unicode cmap of the font's embedded TrueType program (FontFile2, ISO 32000-1:2008, Table 122), for a Type 0 font with a CIDFontType2 descendant, whose glyph indexes are known from CIDToGIDMap (Table 117).
-   * Undefined for other fonts, when the program has no readable Unicode cmap, and for a font the page shows again after an edit made during the call changed an object its load read, whose glyphs `matchText` then judges by their text alone.
+   * Undefined for other fonts, when the program has no readable Unicode cmap, and for a font the page shows both before and after its font cache read it again with a new identity after an edit made during the call, such as one a `cmapProvider` makes, whose glyphs `matchText` then judges by their text alone. The cache does so after an edit of an object the font's load read or of the resources that hold a font written in them directly, and after any edit once it has dropped the font.
    */
   readonly cmap: EmbeddedCmap | undefined;
   /** Whether such a font embeds a TrueType program whose Unicode cmap is absent or cannot be read, so that nothing in the program confirms which glyph a code shows. */
@@ -332,40 +331,20 @@ const hiddenPart = (covers: CoverIndex, { core, inner, clip }: { core: Quad; inn
   return samples(inner).some(point => hidden(point)) ? 'partly' : 'none';
 };
 
-// What `fonts()` reports of a shown font, kept in place of its model: its key, whether it is a simple TrueType font, and for a CIDFontType2 font the function that reads its embedded cmap when the fonts are listed, which keeps the font's decoded program once read; taken from the first model whose show gave a glyph or text, with its generation and whether the objects it read (FontModel `reads`) are unchanged since its load, which keeps the set of those objects, once for each key shown. A key shown from a model of another generation after an edit changed an object the first model read is mixed: its models may embed different programs, so it is listed with neither. A model of another generation whose first model's objects are unchanged, read again after the font cache forgot its record, reads what the first model read.
+// What `fonts()` reports of a shown font, kept in place of its model: its key, whether it is a simple TrueType font, and for a CIDFontType2 font the function that reads its embedded cmap when the fonts are listed, which keeps the font's decoded program once read; taken from the first model whose show gave a glyph or text, with its identity generation. A key a later show that gives a glyph or text draws from a model of another generation is mixed: its models may embed different programs, so it is listed with neither. With no edit in the call every model of a key has one generation.
 interface ShownFont {
   readonly key: string;
   readonly generation: number;
-  unchanged: () => boolean;
   readonly contributed: boolean;
   mixed: boolean;
   simpleTrueType: boolean;
   embeddedCmap: FontModel['embeddedCmap'] | undefined;
 }
 
-// Whether no edit since `font` was loaded changed an object its reads decided it from, asking the document one question for each object edited since it last asked, and none once an edit has changed one.
-const unchangedSince = (objects: EditedObjects, { reads, loadRevision }: FontModel): (() => boolean) => {
-  let since: number | undefined = loadRevision;
-  return () => {
-    if (since === undefined) {
-      return false;
-    }
-    if (since !== objects.objectRevision) {
-      if (objects.changedSince(since, number => reads.has(number))) {
-        since = undefined;
-        return false;
-      }
-      since = objects.objectRevision;
-    }
-    return true;
-  };
-};
-
 // What a shown font reports, from `font`.
-const shownFont = (font: FontModel, contributed: boolean, objects: EditedObjects): ShownFont => ({
+const shownFont = (font: FontModel, contributed: boolean): ShownFont => ({
   key: font.key,
   generation: font.generation,
-  unchanged: unchangedSince(objects, font),
   contributed,
   mixed: false,
   simpleTrueType: font.subtype === 'TrueType',
@@ -436,12 +415,11 @@ class TextCollector {
     const contributes = event.glyphs.length > 0 || event.unsplit !== undefined;
     const shown = this.shownFonts.get(font.key);
     if (shown === undefined || (contributes && !shown.contributed)) {
-      this.shownFonts.set(font.key, shownFont(font, contributes, this.document.objects));
-    } else if (contributes && !shown.mixed && shown.generation !== font.generation && !shown.unchanged()) {
+      this.shownFonts.set(font.key, shownFont(font, contributes));
+    } else if (contributes && !shown.mixed && shown.generation !== font.generation) {
       shown.mixed = true;
       shown.simpleTrueType = false;
       shown.embeddedCmap = undefined;
-      shown.unchanged = () => false;
     }
     const source = sourceOf(event.context.sources);
     const markedContent = event.markedContent.map(({ tag, properties }) => ({ tag: this.tag(tag), mcid: mcidOf(this.document, properties) }));
