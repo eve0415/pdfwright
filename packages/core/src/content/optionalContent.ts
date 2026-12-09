@@ -91,7 +91,8 @@ interface ExpressionRead {
   readonly reached: number;
 }
 
-type Failed = (error: Error) => void;
+// Takes the message of the error an object raised, the only part of it any reading reports.
+type Failed = (message: string) => void;
 
 const NONE: Membership = { visibility: 'none', warnings: [], complete: true, contested: false };
 
@@ -138,8 +139,8 @@ export const checkOptionalContentEntries = (count: number): void => {
 class Reads {
   private readonly objects: OptionalContentObjects;
   private entries = 0;
-  // The object store keeps no record of an object that failed to parse, so the failure is kept here rather than parsing the object again at each reference.
-  private readonly failures = new Map<string, Error>();
+  // The object store keeps no record of an object that failed to parse, so the failure is kept here rather than parsing the object again at each reference: its message alone, since the error would keep its stack too.
+  private readonly failures = new Map<string, string>();
 
   constructor(objects: OptionalContentObjects) {
     this.objects = objects;
@@ -175,8 +176,8 @@ class Reads {
       if (!unreadable(error)) {
         throw error;
       }
-      this.failures.set(key, error);
-      failed(error);
+      this.failures.set(key, error.message);
+      failed(error.message);
       return undefined;
     }
   }
@@ -289,9 +290,9 @@ export const readOptionalContentConfiguration = (
 const readConfiguration = (reads: Reads, value: PdfDirectObject | undefined): OptionalContentConfiguration | undefined => {
   let failures = 0;
   let firstFailure = '';
-  const failed = (error: Error): void => {
+  const failed = (message: string): void => {
     failures += 1;
-    firstFailure ||= error.message;
+    firstFailure ||= message;
   };
   const warnings: Array<InspectWarning> = [];
   const unreadableWarnings = (): Array<InspectWarning> =>
@@ -440,8 +441,8 @@ export class OptionalContent {
   private defaultConfiguration(): OptionalContentConfiguration | undefined {
     if (this.configuration === null) {
       const warnings: Array<InspectWarning> = [];
-      const catalog = this.reads.read(this.document.structure.trailer.get(ROOT), error => {
-        warnings.push({ code: 'content-unreadable', detail: `the document catalog cannot be read: ${error.message}` });
+      const catalog = this.reads.read(this.document.structure.trailer.get(ROOT), message => {
+        warnings.push({ code: 'content-unreadable', detail: `the document catalog cannot be read: ${message}` });
       });
       if (warnings.length > 0) {
         this.configuration = unreadableConfiguration(warnings);
