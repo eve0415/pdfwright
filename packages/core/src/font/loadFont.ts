@@ -33,7 +33,7 @@ import { unreadable } from '../content/unreadable.ts';
 import { currentMeter } from '../document/operation.ts';
 import { RecencyMap } from '../document/recencyMap.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
-import { nullEntriesOf, PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
+import { forEachEntry, nullEntriesOf, parsedDictionaryEntries, PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfName } from '../object/pdfObject.ts';
 
 import { CMapResolver } from './cmap/cmapResolver.ts';
@@ -62,6 +62,7 @@ const BASE_ENCODING = pdfName('BaseEncoding').bytes;
 const CMAP_NAME = pdfName('CMapName').bytes;
 const WIDTH_ARRAY = pdfName('W').bytes;
 const VERTICAL_ARRAY = pdfName('W2').bytes;
+const DESCENDANT_FONTS = pdfName('DescendantFonts').bytes;
 
 // ISO 32000-1:2008, 9.2.4: glyph space units are 1/1000 of text space for every font type but Type 3, whose FontMatrix maps glyph space to text space.
 const THOUSANDTH = [0.001, 0, 0, 0.001, 0, 0] as const satisfies Matrix;
@@ -839,6 +840,43 @@ const loadFont = (
   const { source } = context;
   const reference = value.kind === 'reference' ? value : undefined;
   const dictionary = dictionaryOf(source.objects.deref(value));
+// A shallow copy of `entries` without the entries under `keys`, sharing its stored keys and its values, or undefined when no such entry holds a direct value. Null entries are left out, since no read sees them.
+const withoutDirect = (entries: PdfDictionaryEntries, keys: ReadonlyArray<Uint8Array>): PdfDictionaryEntries | undefined => {
+  if (keys.every(name => (entries.get(name)?.kind ?? 'reference') === 'reference')) {
+    return undefined;
+  }
+  const kept: Array<readonly [Uint8Array, PdfDirectObject]> = [];
+  forEachEntry(entries, (name, value) => {
+    if (!keys.some(skipped => sameBytes(skipped, name))) {
+      kept.push([name, value]);
+    }
+  });
+  return parsedDictionaryEntries(kept);
+};
+
+// The font dictionary and descendant a model keeps: when the descendant holds a direct W or W2 array, which no read uses once its lookups are built (`metricsOf`), a copy of it without them, and, when the font dictionary's DescendantFonts is a direct array whose first item is that descendant written directly, a copy of the font dictionary whose DescendantFonts holds the copy there. The model's count is taken from the dictionaries as written, where W and W2 are left out too.
+interface KeptDictionaries {
+  readonly dictionary: PdfDictionaryEntries;
+  readonly descendant: DescendantFont | undefined;
+}
+
+const withoutMetricArrays = (dictionary: PdfDictionaryEntries, descendant: DescendantFont | undefined): KeptDictionaries => {
+  const copy = descendant === undefined ? undefined : withoutDirect(descendant.dictionary, [WIDTH_ARRAY, VERTICAL_ARRAY]);
+  if (descendant === undefined || copy === undefined) {
+    return { dictionary, descendant };
+  }
+  const array = dictionary.get(DESCENDANT_FONTS);
+  const [first, ...rest] = array?.kind === 'array' ? array.items : [];
+  if (first?.kind !== 'dictionary' || first.entries !== descendant.dictionary) {
+    return { dictionary, descendant: { ...descendant, dictionary: copy } };
+  }
+  const entries: Array<readonly [Uint8Array, PdfDirectObject]> = [];
+  forEachEntry(dictionary, (name, value) => {
+    entries.push([name, sameBytes(name, DESCENDANT_FONTS) ? { kind: 'array', items: [{ kind: 'dictionary', entries: copy }, ...rest] } : value]);
+  });
+  return { dictionary: parsedDictionaryEntries(entries), descendant: { ...descendant, dictionary: copy } };
+};
+
   if (dictionary === undefined) {
     const reason = 'the font is not a dictionary';
     context.held(FONT_BYTES);
@@ -887,7 +925,6 @@ const loadFont = (
   const fields = {
     key,
     reference,
-    dictionary,
     subtype,
     baseFont: loaded.baseFont,
     toUnicode: loaded.toUnicodeState,
@@ -909,6 +946,7 @@ const loadFont = (
 };
 
 // The counted bytes of one model, reported at load and as it grows.
+    ...withoutMetricArrays(dictionary, parts.descendant),
 interface Counted {
   bytes: number;
 }
