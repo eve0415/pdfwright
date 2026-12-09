@@ -9,14 +9,17 @@
 Damaged content never makes these functions throw.
 What cannot be read becomes a warning or a problem, and the page results of `listColorants`, `walkPaints` and `extractText` say `complete: false`.
 
-For each page, `extractText`, `walkPaints` and `listColorants` keep the first 1,024 warnings in result order, counting repeats towards the limit.
-Each kept detail takes at most 512 UTF-16 code units, including a final `…` when cut at a character boundary.
-When further warnings were omitted, the warnings array ends with a `warnings-truncated` entry giving their count.
-Each list and its summary hold at most 1,049,600 bytes of detail text, plus the warning objects and array overhead.
-`walkPaints` and `listColorants` can hold two such lists while gathering interpreter and inspection warnings separately.
-`listColorants` lists equal kept warnings only once per page.
-Omitted warnings still affect `complete`.
-`listFonts` records all unreadable content problems that affect its inventory as it interprets each page, with their full details.
+`extractText` and `walkPaints` each inspect one page and keep up to 1,024 warnings.
+Distinct code and detail pairs take the available places first, in the order they are reported, and the earliest repeats fill any places left.
+`listColorants` keeps each distinct code and detail pair once per page and shares 1,024 places across the entire call, in the order of the requested pages.
+Each kept detail takes at most 512 UTF-16 code units, including a final `…` when cut at a character boundary, so one call returns at most 1 MiB of warning text plus the summaries and the warning objects and arrays.
+For each page with omissions, its warnings end with a `warnings-truncated` entry giving the number of reports omitted.
+For `listColorants`, repeats of a warning shown on that page are excluded from that count.
+Only the current page keeps full details for comparison, one per distinct warning it has room to keep.
+Completeness still accounts for omitted warnings.
+
+`listFonts` keeps the first 1,024 distinct page and reason pairs in `unreadable` across the entire call, with full reasons.
+If further reports are omitted, the final entry has `page: -1` and gives their count in `reason`, excluding repeats of pairs already shown.
 
 They throw `InvalidArgumentError` for:
 

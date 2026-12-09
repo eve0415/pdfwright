@@ -10,7 +10,7 @@ import type { EmbeddedCmap } from './glyphEvidence.ts';
 import type { ActualTextSpan } from './textUnits.ts';
 
 import { Clip } from '../../content/clip.ts';
-import { InspectWarnings } from '../../content/inspectWarning.ts';
+import { PageWarnings } from '../../content/inspectWarning.ts';
 import { FILLING_MODES, STROKING_MODES, interpretPage, interpreterLimits, processedBytesCap } from '../../content/interpreter.ts';
 import { OptionalContent } from '../../content/optionalContent.ts';
 import { unreadable } from '../../content/unreadable.ts';
@@ -527,7 +527,7 @@ class TextCollector {
 }
 
 // ISO 32000-1:2008, 14.11.2.1: "The crop box defines the region to which the contents of the page shall be clipped (cropped) when displayed or printed".
-const boxesOf = (document: DocumentInternals, pageIndex: number, warnings: InspectWarnings): Pick<PageText, 'cropBox' | 'mediaBox'> => {
+const boxesOf = (document: DocumentInternals, pageIndex: number, warnings: PageWarnings): Pick<PageText, 'cropBox' | 'mediaBox'> => {
   const page = document.pages[pageIndex];
   if (page === undefined) {
     return { cropBox: undefined, mediaBox: undefined };
@@ -569,6 +569,7 @@ export const extractText = (document: LoadedDocument, pageIndex: number, options
     }
     const collector = new TextCollector(parts, maxGlyphs);
     const covers: Array<CoverEvent> = [];
+    const warnings = new PageWarnings('with-repeats');
     const result = interpretPage(parts, pageIndex, {
       fonts: new FontCache(parts, options.cmapProvider, 'least-recently-used'),
       maxGlyphs,
@@ -584,9 +585,10 @@ export const extractText = (document: LoadedDocument, pageIndex: number, options
       cover: event => {
         covers.push(event);
       },
+      warning: ({ code, detail }) => {
+        warnings.add(code, detail);
+      },
     });
-    const warnings = new InspectWarnings();
-    warnings.append(result.warnings, result.droppedWarnings ?? 0);
     const { cropBox, mediaBox } = boxesOf(parts, pageIndex, warnings);
     return {
       page: pageIndex,

@@ -1,3 +1,5 @@
+import type { InspectWarning } from '../content/inspectWarning.ts';
+
 import { describe, expect, it } from 'vitest';
 
 import { loadDocument } from '../document/loadDocument.ts';
@@ -8,6 +10,11 @@ import { listColorants } from './colorants/listColorants.ts';
 import { listFonts } from './fonts/listFonts.ts';
 import { walkPaints } from './paints/walkPaints.ts';
 import { extractText } from './text/extractText.ts';
+
+const truncated = (count: number): InspectWarning => ({
+  code: 'warnings-truncated',
+  detail: `${String(count)} further warnings were not kept past the first 1024`,
+});
 
 describe('inspection warning lists', () => {
   it('keeps the effects of an omitted warning in every inspection', () => {
@@ -29,21 +36,90 @@ describe('inspection warning lists', () => {
     expect(fonts).toStrictEqual({ fonts: [], unreadable: [{ page: 0, reason: 'm at offset 4096 of content stream 0' }] });
   });
 
-  it('counts repeated reports before deduplicating the kept colorant warnings on each page', () => {
+  it.each([1023, 1024])('keeps the reason for incomplete results after %i identical form warnings', draws => {
     const resources = '/XObject<</Form 100 0 R>>';
     const bytes = textPdfBytes({
-      pages: [
-        { content: `${'/Form Do '.repeat(1024)}zz`, resources },
-        { content: '/Form Do /Form Do', resources },
-      ],
+      pages: [{ content: `${'/Form Do '.repeat(draws)}/Nope Do`, resources }],
       objects: [{ number: 100, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 10 10]/Resources<<>>', 'x') }],
     });
     const repeated = { code: 'unknown-operator', detail: 'x at offset 0 of form 100.0' };
-    const summary = { code: 'warnings-truncated', detail: '1 further warnings were not kept past the first 1024' };
-    expect(listColorants(loadDocument(bytes))).toStrictEqual([
-      { page: 0, colorants: [], complete: true, warnings: [repeated, summary] },
-      { page: 1, colorants: [], complete: true, warnings: [repeated] },
+    const missing = { code: 'resource-missing', detail: `Do at offset ${String(draws * 9 + 6)} of content stream 0: the XObject resource Nope is not defined` };
+    const text = extractText(loadDocument(bytes), 0);
+    expect([text.complete, text.glyphs, text.warnings]).toStrictEqual([
+      false,
+      [],
+      [...Array.from({ length: 1023 }, () => repeated), missing, ...(draws === 1024 ? [truncated(1)] : [])],
     ]);
+    expect(walkPaints(loadDocument(bytes), 0, () => undefined)).toStrictEqual({
+      page: 0,
+      complete: false,
+      stopped: false,
+      operations: draws * 2 + 1,
+      paints: 0,
+      warnings: [
+        ...Array.from({ length: 511 }, () => repeated),
+        missing,
+        ...Array.from({ length: 512 }, () => ({ code: 'renderers-differ', detail: `${repeated.detail}: an operator Annex A does not define` })),
+        truncated(draws * 2 - 1023),
+      ],
+    });
+    expect(listColorants(loadDocument(bytes))).toStrictEqual([{ page: 0, colorants: [], complete: false, warnings: [repeated, missing] }]);
+  });
+
+  it('shares the colorant warning limit in page order and counts only reports that page does not show', () => {
+    const bytes = textPdfBytes({
+      pages: [
+        { entries: '/Contents 100 0 R' },
+        { content: '/Form Do /Form Do z /Form Do /Nope Do', resources: '/XObject<</Form 101 0 R>>' },
+        { entries: '/Contents 100 0 R' },
+        {},
+      ],
+      objects: [
+        { number: 100, body: streamBody('', 'x '.repeat(1022)) },
+        { number: 101, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 10 10]/Resources<<>>', 'yy') },
+      ],
+    });
+    expect(listColorants(loadDocument(bytes), { pages: [2, 1, 0, 3] })).toStrictEqual([
+      {
+        page: 2,
+        colorants: [],
+        complete: true,
+        warnings: Array.from({ length: 1022 }, (_, index) => ({
+          code: 'unknown-operator',
+          detail: `x at offset ${String(index * 2)} of content stream 0`,
+        })),
+      },
+      {
+        page: 1,
+        colorants: [],
+        complete: false,
+        warnings: [
+          { code: 'unknown-operator', detail: 'yy at offset 0 of form 101.0' },
+          { code: 'unknown-operator', detail: 'z at offset 18 of content stream 0' },
+          truncated(1),
+        ],
+      },
+      { page: 0, colorants: [], complete: true, warnings: [truncated(1022)] },
+      { page: 3, colorants: [], complete: true, warnings: [] },
+    ]);
+  });
+
+  it.each([1024, 1025])('keeps distinct unreadable reasons by page with %i pairs', count => {
+    const resources = '/XObject<</Form 100 0 R>>';
+    const bytes = textPdfBytes({
+      pages: [{ content: 'm '.repeat(count - 2) }, { content: '/Form Do /Form Do', resources }, { content: '/Form Do /Form Do', resources }],
+      objects: [{ number: 100, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 10 10]/Resources<<>>', 'm') }],
+    });
+    expect(listFonts(loadDocument(bytes))).toStrictEqual({
+      fonts: [],
+      unreadable: [
+        ...Array.from({ length: count - 2 }, (_, index) => ({ page: 0, reason: `m at offset ${String(index * 2)} of content stream 0` })),
+        { page: 1, reason: 'm at offset 0 of form 100.0' },
+        ...(count === 1024
+          ? [{ page: 2, reason: 'm at offset 0 of form 100.0' }]
+          : [{ page: -1, reason: '2 further unreadable entries were not kept past the first 1024' }]),
+      ],
+    });
   });
 
   it('counts omitted box, paint walk and colour space warnings in the final entry', () => {

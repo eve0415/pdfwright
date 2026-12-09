@@ -16,7 +16,7 @@ import type { IrregularToken } from '../../parse/lexer.ts';
 import type { DecodedObjectStream } from '../../xref/objectStream.ts';
 
 import { colorSpaceFamily, componentRanges, DefaultColorSpaces, IndexedPalettes } from '../../content/defaultColorSpace.ts';
-import { InspectWarnings } from '../../content/inspectWarning.ts';
+import { PageWarnings } from '../../content/inspectWarning.ts';
 import { FILLING_MODES, interpretPage, interpreterLimits, paintAlpha, processedBytesCap, STROKING_MODES } from '../../content/interpreter.ts';
 import { OptionalContent } from '../../content/optionalContent.ts';
 import { TintTransforms } from '../../content/tintTransform.ts';
@@ -363,7 +363,7 @@ class PaintWalker {
   private readonly contested = new WeakMap<Outcome, Outcome>();
   // A Type 3 text paint in the fill colour, which a d1 glyph procedure's paints follow; when no procedure runs for it, it is reported once the walk is past it.
   private pending: PaintEvent | undefined = undefined;
-  readonly warnings = new InspectWarnings();
+  readonly warnings = new PageWarnings('with-repeats');
   private irregularContent: string | undefined = undefined;
   complete = true;
   count = 0;
@@ -380,7 +380,7 @@ class PaintWalker {
         if (!unreadable(error)) {
           throw error;
         }
-        this.warnings.add('content-unreadable', `an object cannot be read: ${error.message}`);
+        this.warnings.add('content-unreadable', `an object cannot be read: ${error.message}`, 1);
         this.complete = false;
         return undefined;
       }
@@ -859,7 +859,7 @@ class PaintWalker {
   }
 
   ambiguous(detail: string): InterpretControl {
-    this.warnings.add('renderers-differ', detail);
+    this.warnings.add('renderers-differ', detail, 1);
     this.complete = false;
     return undefined;
   }
@@ -951,6 +951,9 @@ export const walkPaints = (
           endsWait: shallowest => walker.endsWait(shallowest),
           missingAppearance: event => walker.missingAppearance(event),
           ambiguous: detail => walker.ambiguous(detail),
+          warning: ({ code, detail }) => {
+            walker.warnings.add(code, detail);
+          },
           irregularToken: (offset, kind) => {
             walker.irregularToken(offset, kind);
           },
@@ -966,16 +969,13 @@ export const walkPaints = (
         walker.ambiguous('the cross-reference data of the file was reconstructed, which renderers do each their own way');
       }
     }
-    const warnings = new InspectWarnings();
-    warnings.append(result.warnings, result.droppedWarnings ?? 0);
-    warnings.append(walker.warnings.kept, walker.warnings.dropped);
     const walked: PaintWalk = {
       page: pageIndex,
       complete: result.complete && walker.complete,
       stopped: walker.stopped,
       operations: result.operations,
       paints: walker.count,
-      warnings: warnings.result(),
+      warnings: walker.warnings.result(),
     };
     return result.formReuse === undefined ? walked : { ...walked, formReuse: result.formReuse };
   });

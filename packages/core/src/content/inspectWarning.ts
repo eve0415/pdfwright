@@ -28,27 +28,25 @@ export interface InspectWarning {
   readonly detail: string;
 }
 
-const MAX_WARNINGS = 1024;
+export const MAX_INSPECT_WARNINGS = 1024;
 const MAX_DETAIL = 512;
 
-// Copy the retained code units into one string so a detail cannot keep the text it quotes alive.
+// Copy a truncated detail into one string so it cannot keep the rest of the text alive.
 const keptDetail = (detail: string): string => {
-  const cut = detail.length > MAX_DETAIL;
-  let length = cut ? MAX_DETAIL - 1 : detail.length;
-  if (cut) {
-    const last = detail.charCodeAt(length - 1);
-    if (last >= 0xd8_00 && last <= 0xdb_ff) {
-      length--;
-    }
+  if (detail.length <= MAX_DETAIL) {
+    return detail;
+  }
+  let length = MAX_DETAIL - 1;
+  const last = detail.charCodeAt(length - 1);
+  if (last >= 0xd8_00 && last <= 0xdb_ff) {
+    length--;
   }
   const units = Array.from({ length }, (_, index) => detail.charCodeAt(index));
-  if (cut) {
-    units.push(0x20_26);
-  }
+  units.push(0x20_26);
   return String.fromCharCode(...units);
 };
 
-/** Keeps up to 1,024 warnings and one summary, for at most 1,049,600 bytes of detail text plus object and array overhead. */
+/** Keeps the interpreter's first 1,024 reports when no warning handler is installed. */
 export class InspectWarnings {
   readonly #kept: Array<InspectWarning> = [];
   #dropped = 0;
@@ -62,27 +60,83 @@ export class InspectWarnings {
   }
 
   add(code: InspectWarningCode, detail: string): void {
-    if (this.#kept.length < MAX_WARNINGS) {
+    if (this.#kept.length < MAX_INSPECT_WARNINGS) {
       this.#kept.push({ code, detail: keptDetail(detail) });
     } else {
       this.#dropped++;
     }
   }
+}
 
-  /** Adds another list's kept warnings and its omitted count in report order. */
-  append(kept: ReadonlyArray<InspectWarning>, dropped: number): void {
-    const added = Math.min(kept.length, MAX_WARNINGS - this.#kept.length);
-    this.#kept.push(...kept.slice(0, added));
-    this.#dropped += dropped + kept.length - added;
+interface Report {
+  readonly warning: InspectWarning;
+  phase: number;
+  sequence: number;
+}
+
+/** Holds one key per distinct warning kept and shares the kept warning with any repeats that fit. */
+export class PageWarnings {
+  readonly #limit: number;
+  readonly #mode: 'distinct' | 'with-repeats';
+  readonly #keys = new Map<InspectWarningCode, Map<string, Report>>();
+  readonly #distinct: Array<Report> = [];
+  readonly #repeats: Array<Report> = [];
+  #sequence = 0;
+  #omitted = 0;
+
+  constructor(mode: 'distinct' | 'with-repeats', limit: number = MAX_INSPECT_WARNINGS) {
+    this.#mode = mode;
+    this.#limit = limit;
   }
 
-  result(): ReadonlyArray<InspectWarning> {
-    if (this.#dropped === 0) {
-      return this.#kept;
+  get size(): number {
+    return this.#distinct.length + this.#repeats.length;
+  }
+
+  // Phases preserve the result order when inspection and interpretation report warnings in the same pass.
+  add(code: InspectWarningCode, detail: string, phase = 0): void {
+    const sequence = this.#sequence++;
+    const keys = this.#keys.get(code);
+    const known = keys?.get(detail);
+    if (known !== undefined && this.#mode === 'distinct') {
+      if (phase < known.phase) {
+        known.phase = phase;
+        known.sequence = sequence;
+      }
+      return;
     }
-    return [
-      ...this.#kept,
-      { code: 'warnings-truncated', detail: `${String(this.#dropped)} further warnings were not kept past the first ${String(MAX_WARNINGS)}` },
-    ];
+    if (known !== undefined && this.size < this.#limit) {
+      this.#repeats.push({ warning: known.warning, phase, sequence });
+      return;
+    }
+    if (known !== undefined || this.#distinct.length === this.#limit) {
+      this.#omitted++;
+      return;
+    }
+    if (this.size === this.#limit) {
+      this.#repeats.pop();
+      this.#omitted++;
+    }
+    const report: Report = { warning: { code, detail: keptDetail(detail) }, phase, sequence };
+    if (keys === undefined) {
+      this.#keys.set(code, new Map([[detail, report]]));
+    } else {
+      keys.set(detail, report);
+    }
+    this.#distinct.push(report);
+  }
+
+  /** At most 1 MiB of detail text before the summary when the full budget goes to one page. */
+  result(): ReadonlyArray<InspectWarning> {
+    const warnings = [...this.#distinct, ...this.#repeats]
+      .sort((left, right) => left.phase - right.phase || left.sequence - right.sequence)
+      .map(report => report.warning);
+    if (this.#omitted > 0) {
+      warnings.push({
+        code: 'warnings-truncated',
+        detail: `${String(this.#omitted)} further warnings were not kept past the first ${String(MAX_INSPECT_WARNINGS)}`,
+      });
+    }
+    return warnings;
   }
 }

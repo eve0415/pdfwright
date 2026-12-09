@@ -114,7 +114,7 @@ export interface FontEntry {
 export interface FontInventory {
   /** Ordered by the first page that reaches or shows each font, then by object number, with direct fonts after indirect ones. */
   readonly fonts: ReadonlyArray<FontEntry>;
-  /** Objects on the way to fonts that could not be read, by page. */
+  /** The first 1,024 distinct page and reason pairs for unreadable resources or content, then a final entry with page -1 and the count of further reports that were omitted. */
   readonly unreadable: ReadonlyArray<{ readonly page: number; readonly reason: string }>;
 }
 
@@ -390,6 +390,38 @@ const order = (left: FontEntry, right: FontEntry): number => {
   return left.key < right.key ? -1 : 1;
 };
 
+const MAX_UNREADABLE = 1024;
+
+class UnreadableEntries {
+  readonly #entries: Array<FontInventory['unreadable'][number]> = [];
+  readonly #reasons = new Map<number, Set<string>>();
+  #omitted = 0;
+
+  add(page: number, reason: string): void {
+    const reasons = this.#reasons.get(page);
+    if (reasons?.has(reason) === true) {
+      return;
+    }
+    if (this.#entries.length === MAX_UNREADABLE) {
+      this.#omitted++;
+      return;
+    }
+    this.#entries.push({ page, reason });
+    if (reasons === undefined) {
+      this.#reasons.set(page, new Set([reason]));
+    } else {
+      reasons.add(reason);
+    }
+  }
+
+  result(): FontInventory['unreadable'] {
+    if (this.#omitted > 0) {
+      this.#entries.push({ page: -1, reason: `${String(this.#omitted)} further unreadable entries were not kept past the first ${String(MAX_UNREADABLE)}` });
+    }
+    return this.#entries;
+  }
+}
+
 interface Listing {
   readonly document: DocumentInternals;
   readonly fonts: FontCache;
@@ -401,7 +433,7 @@ interface Listing {
   readonly pageResources: Array<PdfDictionaryEntries | undefined>;
   /** Why each page's Resources cannot be used, in the words content interpretation reports it with, by page index. */
   readonly resourcesProblems: Array<string | undefined>;
-  readonly problems: Array<{ page: number; reason: string }>;
+  readonly problems: UnreadableEntries;
 }
 
 // The interpretation warnings that leave pages whose text was not all seen.
@@ -433,7 +465,7 @@ const walkPage = (listing: Listing, index: number, page: PageEntry): void => {
   }
   const resourcesProblem = listing.resourcesProblems[index];
   if (resourcesProblem !== undefined) {
-    problems.push({ page: index, reason: resourcesProblem });
+    problems.add(index, resourcesProblem);
   }
   const unread = walkResources(document, page, {
     resources: resources?.value,
@@ -446,12 +478,12 @@ const walkPage = (listing: Listing, index: number, page: PageEntry): void => {
         if (!unreadable(error)) {
           throw error;
         }
-        problems.push({ page: index, reason: `font ${key} cannot be read: ${error.message}` });
+        problems.add(index, `font ${key} cannot be read: ${error.message}`);
       }
     },
   });
   for (const object of unread) {
-    problems.push({ page: index, reason: object.reason });
+    problems.add(index, object.reason);
   }
 };
 
@@ -466,12 +498,12 @@ const walkAcroForm = (listing: Listing): void => {
         if (!unreadable(error)) {
           throw error;
         }
-        listing.problems.push({ page: -1, reason: `font ${key} cannot be read: ${error.message}` });
+        listing.problems.add(-1, `font ${key} cannot be read: ${error.message}`);
       }
     },
   });
   for (const object of unread) {
-    listing.problems.push({ page: -1, reason: object.reason });
+    listing.problems.add(-1, object.reason);
   }
 };
 
@@ -500,7 +532,7 @@ const showPage = (listing: Listing, index: number): void => {
     warning: ({ code, detail }) => {
       // The resource walk has already reported the page's Resources.
       if (INCOMPLETE.has(code) && detail !== listing.resourcesProblems[index]) {
-        listing.problems.push({ page: index, reason: detail });
+        listing.problems.add(index, detail);
       }
     },
   });
@@ -527,7 +559,7 @@ export const listFonts = (document: LoadedDocument, options: ListFontsOptions = 
       found: new Map(),
       pageResources: [],
       resourcesProblems: [],
-      problems: [],
+      problems: new UnreadableEntries(),
     };
     for (const [index, page] of parts.pages.entries()) {
       walkPage(listing, index, page);
@@ -546,8 +578,8 @@ export const listFonts = (document: LoadedDocument, options: ListFontsOptions = 
         if (!unreadable(error)) {
           throw error;
         }
-        listing.problems.push({ page: Math.min(...font.pages, ...font.shownOn), reason: `font ${font.model.key} cannot be read: ${error.message}` });
+        listing.problems.add(Math.min(...font.pages, ...font.shownOn), `font ${font.model.key} cannot be read: ${error.message}`);
       }
     }
-    return { fonts: reusedTags(built).toSorted(order), unreadable: listing.problems };
+    return { fonts: reusedTags(built).toSorted(order), unreadable: listing.problems.result() };
   });
