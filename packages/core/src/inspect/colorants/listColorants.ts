@@ -9,7 +9,7 @@ import type { AlternateSummary, ColorantKind, ColorantsBudget, SpaceColorant } f
 
 import { DefaultColorSpaces } from '../../content/defaultColorSpace.ts';
 import { MAX_INSPECT_WARNINGS, PageWarnings } from '../../content/inspectWarning.ts';
-import { DEFAULT_KEPT_CONTENT_BYTES, interpretPage, interpreterLimits, paintAlpha, processedBytesCap } from '../../content/interpreter.ts';
+import { INSPECTION_KEPT_CONTENT_LIMITS, interpretPage, interpreterLimits, paintAlpha, processedBytesCap } from '../../content/interpreter.ts';
 import { OptionalContent } from '../../content/optionalContent.ts';
 import { unreadable } from '../../content/unreadable.ts';
 import { internalsOf, withCappedDocumentOperation } from '../../document/documentInternals.ts';
@@ -582,7 +582,7 @@ const scanPage = (context: Scan, index: number, warnings: PageWarnings): PageCol
     fonts: context.fonts,
     inheritance: context.cache,
     ...context.limits,
-    maxKeptContentBytes: DEFAULT_KEPT_CONTENT_BYTES,
+    ...INSPECTION_KEPT_CONTENT_LIMITS,
     annotations: 'all',
     optionalContent: context.optionalContent,
     paint: event => {

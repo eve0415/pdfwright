@@ -7,6 +7,7 @@
  * The figures also include a repeated endstream search in a block beyond the index's retention bound.
  * They include a walk once per state that selects long ColorSpace resource names without drawing under them, then draws twice in each of 1,180 distinct DeviceN states.
  * They include two walks of repeated forms whose total decoded content is 4 MiB and 4 MiB plus one byte, with no parsed-object cache.
+ * They include a walk with no parsed-object cache that repeatedly draws the 65,536th tracked form and the first form past the count.
  * They also cover rendering two adjacent large CIDs with different W or W2 metrics and extracting text whose collection map only maps the smaller CID.
  */
 export const CHARGE_REVISION: number = 19;

@@ -18,7 +18,7 @@ import type { DecodedObjectStream } from '../../xref/objectStream.ts';
 import { colorSpaceFamily, componentRanges, DefaultColorSpaces, IndexedPalettes } from '../../content/defaultColorSpace.ts';
 import { PageWarnings } from '../../content/inspectWarning.ts';
 import {
-  DEFAULT_KEPT_CONTENT_BYTES,
+  INSPECTION_KEPT_CONTENT_LIMITS,
   FILLING_MODES,
   interpretPage,
   interpreterLimits,
@@ -950,7 +950,7 @@ export const walkPaints = (
         const interpreted = interpretPage(parts, pageIndex, {
           fonts: new FontCache(parts, options.cmapProvider, 'least-recently-used'),
           ...limits,
-          maxKeptContentBytes: DEFAULT_KEPT_CONTENT_BYTES,
+          ...INSPECTION_KEPT_CONTENT_LIMITS,
           maxGlyphs: options.maxGlyphs ?? MAX_GLYPHS,
           annotations: options.annotations ?? 'none',
           optionalContent: mode === 'ignore' ? 'ignore' : new OptionalContent(parts),
