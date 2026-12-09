@@ -138,6 +138,31 @@ describe('a colour space refused for what it counts, remembered by its reference
     expect(found).toStrictEqual({ kinds: ['unreadable', 'unreadable'], transform: 1 });
   });
 
+  it('warns only under the name it was first met by when met again under another name through its reference after the document parses it again', () => {
+    const found = inOperation(() => {
+      const { internals, reads } = opened(SPOTS, 64);
+      const colours = new RenderColours(internals, { keptBytes: KEPT_BYTES });
+      const reference = pdfReference(20, 0);
+      const first = internals.objects.deref(reference);
+      const kinds = [colours.resolve(first, undefined, { name: () => '/CS1 (20 0 R)' }, 'left-out', reference).kind];
+      // The document's cache of 64 bytes keeps no parsed object, so the space is parsed again as a new object.
+      const again = internals.objects.deref(reference);
+      kinds.push(colours.resolve(again, undefined, { name: () => '/CS2 (20 0 R)' }, 'left-out', reference).kind);
+      return {
+        kinds,
+        parsedAgain: first !== again,
+        transform: reads(60),
+        warnings: colours.warnings.map(warning => `${warning.kind}:${warning.reason ?? ''} ${warning.detail}`),
+      };
+    });
+    expect(found).toStrictEqual({
+      kinds: ['unreadable', 'unreadable'],
+      parsedAgain: true,
+      transform: 1,
+      warnings: ['colour-space-unreadable:color-space-bytes colour space /CS1 (20 0 R): the colour space counts more than 262144 bytes'],
+    });
+  });
+
   it('is found refused by its reference while drawn when it names a colorant omitColorants names', () => {
     const found = inOperation(() => {
       const { internals, reads } = opened(NAMED, 64);
