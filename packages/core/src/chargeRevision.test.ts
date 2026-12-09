@@ -38,6 +38,7 @@ import outputProfileBytes from '../../../tests/fixtures/icc/synthetic-cmyk.icc?i
 
 import expected from './chargeRevisionCharges.json';
 import { imageJpeg } from './document/encodedImageFixture.ts';
+import { largeCidPage, largeCollectionCidPage, largeCollectionCidProvider } from './font/testing/largeCidPage.ts';
 import { AC_EOB, DC_CATEGORIES, dcBits, dcJpeg, entropyBytes, Q_EIGHT, sof, sos } from './testing/jpegFixture.ts';
 import { syntheticCffTable } from './testing/syntheticCff.ts';
 import { syntheticTrueType } from './testing/syntheticTrueType.ts';
@@ -152,6 +153,9 @@ const expectedInputs = {
   droppedTextSource: '975497f84ab950be02acac9aaed965bdf22462e4308d54d773de02db2b34855c',
   keptFontEntriesSource: 'e63f7f225c9ef6ffed6bebec4291d346a337f0c23b94c47adc7f9488f39fcc8d',
   cidWidthsSource: 'f7826f7265678b6b7a469cc3b707e940dd2d2ba5abcee3c7008ec3f554bf743d',
+  largeCidWidthsSource: '8b60daca41be0b15c385bec450dee388454954cd679a14734d6fa484593cb746',
+  largeCidVerticalMetricsSource: '9a0413da156a29e3bf60f663a9ed7c00defd683c4fee4fdbf31567d4042ad564',
+  largeCollectionCidSource: '66ebb6c3d9967b8fc6c38521eab4bf80f42d765e5db3fe0fe4d525e49a95b064',
   longFilterNameSource: 'b909b117a8dbdf2fd7688c94ae0a725fd26b4d79e632cadfc14251955085c21e',
   rowCacheMissesSource: 'b66fc483b4b60fde3d7a943ce0839e9ea67dd833a76fa2cc111583be1d00e78d',
   nonNumberDecodeSource: 'fb565e8b3e7cd5f52f1cd6145e13ba145fd7a84a9c950cccdd7fd897e47cabfd',
@@ -2006,6 +2010,9 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     repeatedShadingSource: repeatedShadingSource(),
     keptFontEntriesSource: keptFontEntriesSource(),
     cidWidthsSource: cidWidthsSource(),
+    largeCidWidthsSource: largeCidPage(0),
+    largeCidVerticalMetricsSource: largeCidPage(1),
+    largeCollectionCidSource: largeCollectionCidPage(),
     longFilterNameSource: longFilterNameSource(),
     rowCacheMissesSource: rowCacheMissesSource(),
     nonNumberDecodeSource: nonNumberDecodeSource(),
@@ -2231,6 +2238,13 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     'extractText.reloadedProgram': charged(inputs.reloadedProgramSource, document => extractText(document, 0)),
     'extractText.droppedFontText': charged(inputs.droppedTextSource, document => extractText(document, 0)),
     'extractText.cidWidths': charged(inputs.cidWidthsSource, document => extractText(document, 0)),
+    'extractText.largeCollectionCid': charged(inputs.largeCollectionCidSource, document => {
+      const { glyphs } = extractText(document, 0, { cmapProvider: largeCollectionCidProvider });
+      expect(glyphs.map(glyph => [glyph.cid, glyph.text])).toStrictEqual([
+        [5, 'B'],
+        [4_294_967_301, null],
+      ]);
+    }),
     'listColorants.paints': charged(paints, document => listColorants(document)),
     'listColorants.keptFonts': charged(inputs.reloadedFontSource, document => listColorants(document)),
     'listFonts.text': charged(text, document => listFonts(document)),
@@ -2287,6 +2301,8 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     'budget.bothEntries': twoEntries[1],
     'budget.refusedInside': refusedInside,
     'renderPage.rectangleFill': rendered(inputs.rectangleFillSource),
+    'renderPage.largeCidWidths': rendered(inputs.largeCidWidthsSource, { size: { kind: 'resolution', pixelsPerInch: 144 } }),
+    'renderPage.largeCidVerticalMetrics': rendered(inputs.largeCidVerticalMetricsSource, { size: { kind: 'resolution', pixelsPerInch: 144 } }),
     'renderPage.curveFill': rendered(inputs.curveFillSource),
     'renderPage.overlappingFill': rendered(inputs.overlappingFillSource),
     'renderPage.rectangleClips': rendered(inputs.rectangleClipsSource),

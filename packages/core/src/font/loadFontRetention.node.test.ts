@@ -360,7 +360,7 @@ describe('the fonts the content interpreter keeps', () => {
     const before = heldBytes();
     const complete = inOperation(() => interpretPage(source, 0, { fonts: new FontCache(source, undefined, 'least-recently-used') }).complete);
     const after = heldBytes() - before;
-    // The four fonts' 262,144 entries held about 27 MB while the page was interpreted.
-    expect([complete, during === undefined ? undefined : during - before > 20_000_000, after < 2_000_000]).toStrictEqual([true, true, true]);
+    // The four fonts' 262,144 entries held about 3.6 MB while the page was interpreted, and about 0.3 MB stayed held after.
+    expect([complete, during === undefined ? undefined : during - before > 2_000_000, after < 1_000_000]).toStrictEqual([true, true, true]);
   });
 });

@@ -1,5 +1,5 @@
 {
-  "revision": 6,
+  "revision": 7,
   "hashes": {
     "fillRules": {
       "rgba": "756b6b689ef7e12723e8c9378e5c440e97861002b81227f10de026c3c8397b9d",
@@ -24,6 +24,14 @@
     "pastCidWidths": {
       "rgba": "001f54862463961c517ce5e8220029cdf3fed946616cb3c60f18bc44dfda3d0e",
       "png": "8c2b64a2198c23a15573948f3fa886c23b4bf01b99ad3924e557dc99cab9a46d"
+    },
+    "largeCidWidths": {
+      "rgba": "b1bd2cd2972543476b4ce7c94b05b6d07f4f142951cd3f04c90b4f7a7cc05273",
+      "png": "7333588cd0485f54a8cae4ab5f5d23d6a3aa7b2cb80cd2e0fd02825161c90367"
+    },
+    "largeCidVerticalMetrics": {
+      "rgba": "9f4cc0557aca2305ff25b65761ce1187fd1a71865be3e75f291bef4276a68351",
+      "png": "15a4680442008e050d07c1d42ba89a09574c42f651e3116adb4562c51a9ec816"
     },
     "cffText": {
       "rgba": "51cfd878fee627a1aca2f2b1cd30b722d719ef54aec977949a10e46ca36b3787",

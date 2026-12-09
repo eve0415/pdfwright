@@ -6,6 +6,7 @@ import { buildPdf, latin1Text, streamBody } from '@pdfwright/core/testing';
 import { assert, expect, it } from 'vitest';
 
 import displayP3Bytes from '../../../../tests/fixtures/icc/DisplayP3-v4.icc?icc-bytes';
+import { largeCidPage } from '../font/testing/largeCidPage.ts';
 import { dcJpeg } from '../testing/jpegFixture.ts';
 import { syntheticCffTable } from '../testing/syntheticCff.ts';
 import { syntheticTrueType } from '../testing/syntheticTrueType.ts';
@@ -20,6 +21,8 @@ const expectedInputs = {
   clips: '8f77221744a48409aa659451091671efac6a9dceb13be05daa9b1c5115d3382a',
   trueTypeText: 'c1022f88cefc348dad4d3956acaf27c8a70c389eb24fba0b326ece7610150a7b',
   pastCidWidths: '235ec6942b6f3655d28c0bad62e4bdf7fd5caefb38b390ea6430970db35a09a5',
+  largeCidWidths: '8b60daca41be0b15c385bec450dee388454954cd679a14734d6fa484593cb746',
+  largeCidVerticalMetrics: '9a0413da156a29e3bf60f663a9ed7c00defd683c4fee4fdbf31567d4042ad564',
   cffText: '635351b58ac581e77e56febdb793106e8fbeb99bb43419d2ad67cd00f5789300',
   type3Text: 'b276a52b1574ffc0835d755b5dd03e4a8e2891fc50d54bccfa6d5e3a2636c9a8',
   colourSpaces: 'cd71ca689e59cd801005a8aa175c68a71f36f20831885f47a29cdaa7add2379c',
@@ -479,8 +482,11 @@ const defaultSpaceForms = (): Uint8Array<ArrayBuffer> =>
     { number: 7, body: `<</WhitePoint[0.9505 1 1.089]/Pad[${zeros(84_846)}]>>` },
   ]);
 
-// The warnings a pinned page raises: none but those of defaultSpaceForms, the fallback of the Default space it refuses for the Indexed space's base.
+// The warnings a pinned page raises: none but those of the two large CID pages, which draw boxes for a font with no program, and of defaultSpaceForms, the fallback of the Default space it refuses for the Indexed space's base.
+const largeCidWarnings = [{ kind: 'font-not-drawn', detail: 'X: not-embedded: the font embeds no program' }];
 const expectedWarnings = new Map([
+  ['largeCidWidths', largeCidWarnings],
+  ['largeCidVerticalMetrics', largeCidWarnings],
   [
     'defaultSpaceForms',
     [
@@ -506,6 +512,8 @@ it('pins the render revision and the pixels and PNG bytes of fixed pages', async
     clips: clips(),
     trueTypeText: trueTypeText(),
     pastCidWidths: pastCidWidths(),
+    largeCidWidths: largeCidPage(0),
+    largeCidVerticalMetrics: largeCidPage(1),
     cffText: cffText(),
     type3Text: type3Text(),
     colourSpaces: colourSpaces(),
@@ -533,7 +541,6 @@ it('pins the render revision and the pixels and PNG bytes of fixed pages', async
     await Promise.all(
       Object.entries(inputs).map(async ([name, bytes]) => {
         const page = renderPage(loadDocument(bytes), 0, { size: PPI_144 });
-        // Each page is one that is drawn without approximation, so every pinned pixel is one the renderer claims to draw correctly.
         expect({ name, warnings: page.warnings }).toStrictEqual({ name, warnings: expectedWarnings.get(name) ?? [] });
         return [name, { rgba: await sha256(page.rgba), png: await sha256(encodePng(page)) }] as const;
       }),
