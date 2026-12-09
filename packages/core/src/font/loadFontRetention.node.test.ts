@@ -6,12 +6,12 @@ import { interpretPage } from '../content/interpreter.ts';
 import { internalsOf } from '../document/documentInternals.ts';
 import { loadDocument } from '../document/loadDocument.ts';
 import { currentMeter } from '../document/operation.ts';
-import { pdfReference } from '../object/pdfObject.ts';
+import { pdfDictionary, pdfReference } from '../object/pdfObject.ts';
 import { inOperation } from '../testing/inOperation.ts';
 import { latin1Bytes, streamBody } from '../testing/pdfBuilder.ts';
 import { textPdfBytes } from '../testing/textPdf.ts';
 
-import { FontCache, MAX_CACHED_CODES, MAX_FONT_CACHE_BYTES } from './loadFont.ts';
+import { FontCache, fontKey, MAX_CACHED_CODES, MAX_DROPPED_RECORD_BYTES, MAX_FONT_CACHE_BYTES } from './loadFont.ts';
 
 const isCollector = (value: unknown): value is () => void => typeof value === 'function';
 
@@ -362,5 +362,32 @@ describe('the fonts the content interpreter keeps', () => {
     const after = heldBytes() - before;
     // The four fonts' 262,144 entries held about 3.6 MB while the page was interpreted, and about 0.3 MB stayed held after.
     expect([complete, during === undefined ? undefined : during - before > 2_000_000, after < 1_000_000]).toStrictEqual([true, true, true]);
+  });
+  it('holds the records of the fonts it dropped within the bytes it counts for them, however many fonts it drops', () => {
+    const source = internalsOf(
+      loadDocument(textPdfBytes({ pages: [{ content: '' }], objects: [{ number: 20, body: '<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>' }] }), {
+        parsedObjectCacheBytes: 0,
+      }),
+    );
+    if (source === undefined) {
+      throw new Error('the document has no internals');
+    }
+    const cache = new FontCache(source, undefined, 'least-recently-used');
+    let read = 0;
+    // Reads font 20 under the keys of direct fonts of 1 to 4 byte resource names until `count` keys have been read; each font counts 4,891 bytes, so the cache keeps the last 3,430 and records each font it drops.
+    const readUpTo = (count: number): void => {
+      inOperation(() => {
+        for (; read < count; read++) {
+          cache.font(pdfReference(20, 0), fontKey(pdfDictionary(), '1000.0', latin1Bytes(read.toString(36))));
+        }
+      });
+    };
+    readUpTo(3430);
+    const kept = heldBytes();
+    readUpTo(60_000);
+    const half = heldBytes() - kept;
+    readUpTo(120_000);
+    // 56,570 and 116,570 records of these keys would count more than MAX_DROPPED_RECORD_BYTES many times over, and hold about 11 MB and 22 MB; a record of a key of 20 characters counts 276 bytes, so the cache keeps about 15,200 of them while it adds and forgets others.
+    expect([half <= MAX_DROPPED_RECORD_BYTES, heldBytes() - kept <= MAX_DROPPED_RECORD_BYTES]).toStrictEqual([true, true]);
   });
 });
