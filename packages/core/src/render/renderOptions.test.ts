@@ -176,7 +176,7 @@ describe('renderPage option domains', () => {
   it.each(['maxPixels', 'maxRenderBytes', 'maxProcessedBytes', 'maxOperations', 'maxContentBytes', 'maxGlyphs', 'maxKeptBytes'])(
     'refuses a %s that is not a non-negative safe integer, naming it',
     name => {
-      const values = [-1, -MAX, 0.5, 1.5, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, 2 ** 53, Number.MAX_VALUE, '10', [10], true];
+      const values = [-1, -MAX, 0.5, 1.5, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, 2 ** 53, Number.MAX_VALUE, '10', [10], true, 10n];
       expect(refusals(values, option(name))).toStrictEqual(refusedWith(values.length, 'render-options', `options.${name}`));
     },
   );

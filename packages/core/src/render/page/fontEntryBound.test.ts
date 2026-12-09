@@ -295,4 +295,30 @@ describe('the bounds keptBytes scales', () => {
       [137, 137],
     ]);
   });
+
+  // The charges of drawing B and then A, after A is drawn, the catalog set to itself to change the object revision, and A drawn again, at `keptBytes`.
+  const drawnAfterEdit = (keptBytes: number): Array<number> => {
+    const { document, source } = documentOf(0, boxes);
+    return drawing(
+      source,
+      [10],
+      undefined,
+      (draw, drawer) => {
+        draw(10, 'A');
+        document.set(pdfReference(1, 0), document.get(pdfReference(1, 0)));
+        drawer.refresh();
+        draw(10, 'A');
+        return [chargeOf(() => draw(10, 'B')), chargeOf(() => draw(10, 'A'))];
+      },
+      { keptBytes, characters: ['A', 'B'] },
+    );
+  };
+
+  it('holds the outline cache made again after a change of object revision to the scaled bound', () => {
+    // As before the change, B evicts A at 11,016 and not at 11,024.
+    expect([drawnAfterEdit(11_024), drawnAfterEdit(11_016)]).toStrictEqual([
+      [137, 0],
+      [137, 137],
+    ]);
+  });
 });

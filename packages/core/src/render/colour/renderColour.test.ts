@@ -224,6 +224,8 @@ const firstColourCharge = (inB: number, inA = 512, options?: RenderColoursOption
 const spelledTints = (index: number): Array<number> => [10_000_000 + index, ...Array.from({ length: 7 }, () => 1_000_000)];
 // `count` tints, 10,000,000 and then 1,000,000s, whose key is 8 + 8 × (`count` − 1) characters.
 const longTints = (count: number): Array<number> => [10_000_000, ...Array.from({ length: count - 1 }, () => 1_000_000)];
+// The first seven of spelledTints(7) and `last`.
+const eighth = (last: number): Array<number> => [...spelledTints(7).slice(0, 7), last];
 
 describe('colour spaces', () => {
   it('converts device colours with no characterisation as sRGB, its grey axis and the built-in CMYK profile', () => {
@@ -2634,23 +2636,77 @@ describe('bounds scaled by keptBytes', () => {
   });
 
   it('keeps colours whose keys hold the scaled count of characters in all and drops them all for one more', () => {
-    // 8 colours whose keys are 64 characters each fill the 512, so the first is still kept; a 9th drops them all, so the first is converted again, and the two are then kept together.
-    const space = deviceN(8, small);
-    const [miss = 0, ...rest] = chargesOf(space, [
-      ...Array.from({ length: 8 }, (_, index) => spelledTints(index)),
-      spelledTints(0),
-      spelledTints(8),
-      spelledTints(0),
-      spelledTints(8),
+    // 7 colours whose keys are 64 characters each and an 8th of 64 fill the 512, so the first is still kept; an 8th of 65, its last tint spelled in 8 digits, makes 513 and drops them all, so the first is converted again. Each conversion charges 426 bytes, recorded from the implementation.
+    expect([eighth(1_000_000), eighth(10_000_000)].map(key => key.join(' ').length)).toStrictEqual([64, 65]);
+    const after = (last: number): Array<number> =>
+      chargesOf(deviceN(8, small), [...Array.from({ length: 7 }, (_, index) => spelledTints(index)), eighth(last), spelledTints(0), eighth(last)]);
+    expect([after(1_000_000), after(10_000_000)]).toStrictEqual([
+      [...Array.from({ length: 8 }, () => 426), 0, 0],
+      [...Array.from({ length: 8 }, () => 426), 426, 0],
     ]);
-    expect([miss > 0, rest]).toStrictEqual([true, [...Array.from({ length: 7 }, () => miss), 0, miss, miss, 0]]);
   });
 
-  it('keeps a colour whose key holds the scaled count of characters and converts one whose key holds more each time', () => {
-    // 64 tints, one spelled in 8 digits and 63 in 7, with 63 spaces, are 512 characters; 65 tints are 520.
-    expect([longTints(64).join(' '), longTints(65).join(' ')].map(key => key.length)).toStrictEqual([512, 520]);
-    const kept = chargesOf(deviceN(64, small), [longTints(64), longTints(64)]);
-    const converted = chargesOf(deviceN(65, small), [longTints(65), longTints(65)]);
-    expect([kept[0] ?? 0, kept[1] ?? 0, converted[0] ?? 0, converted[1] ?? 0].map(charge => charge > 0)).toStrictEqual([true, false, true, true]);
+  it('keeps a colour whose key holds the scaled count of characters and converts one whose key holds one more each time', () => {
+    // 64 tints, one spelled in 8 digits and 63 in 7, with 63 spaces, are 512 characters; with the first spelled in 9 digits they are 513. Each conversion charges 1,994 bytes, recorded from the implementation.
+    const longer = [100_000_000, ...longTints(64).slice(1)];
+    expect([longTints(64).join(' '), longer.join(' ')].map(key => key.length)).toStrictEqual([512, 513]);
+    const space = deviceN(64, small);
+    expect([chargesOf(space, [longTints(64), longTints(64)]), chargesOf(space, [longer, longer])]).toStrictEqual([
+      [1994, 0],
+      [1994, 1994],
+    ]);
+  });
+
+  // The colours of two fills in a Separation space whose alternate is a Display P3 ICCBased space, object 102, and whose tint transform, object 101, is a sampled function of 84,436 samples of three outputs, all zeros, with `entry` in its dictionary; the warnings; and what the resolver keeps counted.
+  const iccSeparationOf = (entry: string) => {
+    const { paints, warnings, colours } = paintsOf(
+      {
+        pages: [
+          {
+            content: '/S cs 0 sc 0 0 1 1 re f /S cs 0 sc 0 0 1 1 re f',
+            resources: '/ColorSpace<</S[/Separation/S[/ICCBased 102 0 R]101 0 R]>>',
+          },
+        ],
+        objects: [
+          zeroStream(101, `/FunctionType 0/Domain[0 1]/Range[0 1 0 1 0 1]/Size[84436]/BitsPerSample 8${entry}`, 3 * 84_436),
+          iccStream(102, 3, displayP3Bytes),
+        ],
+      },
+      small,
+    );
+    return { shown: paints.map(shown), warnings, bytes: colours.keptBytes };
+  };
+
+  it('counts the profile a space names when it compares the space alone with the scaled bound', () => {
+    // A string of one byte in the tint transform's dictionary makes the space and its profile count 262,144 bytes, the bound, and one of two bytes a byte more, which refuses it, though the space without its profile counts less than the bound.
+    expect([iccSeparationOf('/X(a)'), iccSeparationOf('/X(ab)')]).toStrictEqual([
+      {
+        shown: [
+          [0, 0, 0],
+          [0, 0, 0],
+        ],
+        warnings: [],
+        bytes: 262_144,
+      },
+      {
+        shown: ['unreadable', 'unreadable'],
+        warnings: [{ kind: 'colour-space-unreadable', detail: 'the colour space counts more than 262144 bytes', reason: 'color-space-bytes' }],
+        bytes: 0,
+      },
+    ]);
+  });
+});
+
+describe('counts of entries the resolver keeps that scale to 0, kept at 1', () => {
+  it('keeps one space at keptBytes 131,071, where 256 spaces scale to 0, and resolves it again once another is resolved after it', () => {
+    // 256 × 131,071 / 2^25 = 0.99, kept at 1; the kept bytes there, 65,535, hold a Lab space.
+    const once = labTurns(1, { keptBytes: 131_071 });
+    const twice = labTurns(2, { keptBytes: 131_071 });
+    expect([once.length, once[1] === once[0], twice.length, twice[2] === twice[0]]).toStrictEqual([2, true, 3, false]);
+  });
+
+  it('keeps one converted colour at keptBytes 32,767, where 1,024 colours scale to 0, and converts it again once another is converted after it', () => {
+    // 1,024 × 32,767 / 2^25 = 0.99, kept at 1. A's first colour converted again charges nothing while it is the one kept, and the 288 bytes its tint transform charges once B's colour has dropped it.
+    expect([firstColourCharge(0, 1, { keptBytes: 32_767 }), firstColourCharge(1, 1, { keptBytes: 32_767 })]).toStrictEqual([0, 288]);
   });
 });

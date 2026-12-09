@@ -884,6 +884,17 @@ describe('the bounds keptBytes scales', () => {
     expect(charged(tables, pdfReference(100, 0))).toStrictEqual({ reading: functionFailed('ResourceLimitError', 'shading-function-bytes'), bytes: 525_240 });
   });
 
+  it('keeps one table at keptBytes 131,071, where 256 tables scale to 0, and builds it again once another is kept after it', () => {
+    // 256 × 131,071 / 2^25 = 0.99, kept at 1; the bound on bytes there, 16,383, holds a table of 512 bytes, and a build may count 16,383 bytes, more than INVERT's.
+    const tables = new TransferTables(documentOver(functions), 131_071);
+    const [a, b] = [pdfReference(100, 0), pdfReference(101, 0)];
+    expect([a, a].map(value => charged(tables, value).bytes)).toStrictEqual([EXPONENTIAL_BUILD_BYTES, 0]);
+    expect([tables.size, tables.keptBytes]).toStrictEqual([1, 512]);
+    // B, QUADRATIC, drops A, which is built again.
+    charged(tables, b);
+    expect([charged(tables, a).bytes, tables.size]).toStrictEqual([EXPONENTIAL_BUILD_BYTES, 1]);
+  });
+
   it('keeps no entry that alone counts more than the scaled bound on bytes, so that it is read again at its next use', () => {
     // At keptBytes 2,048 the bound is 256 bytes and at 2,047 it is 255 (4 MiB × 2,047 / 2^25 is 255.875): the build of INVERT, which counts more than 3,072 bytes, is refused at both, and its refusal, counted at 256 bytes, is kept only at the first. Its read charges what INVERT's object counts.
     const pastBytes = functionFailed('ResourceLimitError', 'shading-function-bytes');

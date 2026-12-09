@@ -503,3 +503,100 @@ describe('pages rendered under falling maxKeptBytes', () => {
     });
   });
 });
+
+// What a page charges at `maxKeptBytes` beyond what it charges at the default.
+const chargedBeyond = (bytes: Uint8Array, maxKeptBytes: number, options: RenderPageOptions = {}): number =>
+  charged(bytes, { ...options, maxKeptBytes }).processed - charged(bytes, { ...options, ...DEFAULT }).processed;
+
+describe('counts of entries that scale to 0, kept at 1', () => {
+  // A page that keeps one clipping path of a lone move, 17 bytes, then fills.
+  const LONE_CLIP = one('0 0 m W n 0 g 0 0 2 1 re f');
+
+  it('keeps the one clipping path a page of a lone clip keeps at 4,095, where 8,192 paths scale to 0, drawing as the default does', () => {
+    // 8,192 × 4,095 / 2^25 = 0.99, kept at 1; the clip bytes, 4,718,592 × 4,095 / 2^25 = 575.86, rounded down to 575, hold the 17 bytes of the lone move.
+    const page = charged(LONE_CLIP, { maxKeptBytes: 4095 });
+    expect(viewOf(page)).toStrictEqual({ rgba: [255, 255, 255, 255, 255, 255, 255, 255], warnings: [] });
+    expect(viewOf(page)).toStrictEqual(viewOf(charged(LONE_CLIP, DEFAULT)));
+  });
+
+  it('makes the entry of one font at 32,767, where 1,024 fonts scale to 0, charging no Differences entry, as the default does', () => {
+    // 1,024 × 32,767 / 2^25 = 0.99, kept at 1: the one font is made beside no kept entry, so its 6 Differences entries charge nothing.
+    const once = pageOf({ ...fontParts(1), content: 'BT /F10 1 Tf (A) Tj ET' });
+    expect(chargedBeyond(once, 32_767)).toBe(0);
+  });
+
+  it('keeps the field type of one parent field at 32,767, where 1,024 field types scale to 0, so that a second widget sharing it walks no step', () => {
+    // fieldsPage(1) is two widgets sharing one parent field.
+    expect(chargedBeyond(fieldsPage(1), 32_767, { annotations: 'printable' })).toBe(0);
+  });
+
+  // Axial shadings in DeviceGray, each of an exponential function of its own, painted by name in turn.
+  const shadingsPainted = (painted: ReadonlyArray<string>): Uint8Array =>
+    one(
+      painted.map(name => `/${name} sh`).join(' '),
+      `/Shading<<${['A', 'B']
+        .map(
+          (name, index) =>
+            `/${name}<</ShadingType 2/ColorSpace/DeviceGray/Coords[0 0 2 0]/Function<</FunctionType 2/Domain[0 1]/C0[${String(index / 4)}]/C1[1]/N 1>>>>`,
+        )
+        .join('')}>>`,
+    );
+
+  it('keeps the colours of one shading at 524,287, where 64 shadings scale to 0, and builds it again once another is painted after it', () => {
+    // 64 × 524,287 / 2^25 = 0.99, kept at 1; the kept bytes there, 65,535, hold an entry of one output. A painted again is found kept; after B it is built again, which charges one byte for reading its function.
+    expect([chargedBeyond(shadingsPainted(['A', 'A']), 524_287), chargedBeyond(shadingsPainted(['A', 'B', 'A']), 524_287)]).toStrictEqual([0, 1]);
+  });
+});
+
+// `shading`, its Function a FlateDecode sampled function of `samples` zero samples, its data `length` zero bytes compressed, with the DecodeParms `parms`.
+const flatedShading = (samples: number, length: number, parms = ''): Uint8Array =>
+  textPdfBytes({
+    pages: [{ content: '1 0 0 rg 0 0 1 1 re f /Sh sh', resources: '/Shading<</Sh 100 0 R>>', entries: CROP }],
+    objects: [
+      { number: 100, body: '<</ShadingType 2/ColorSpace/DeviceGray/Coords[0 0 2 0]/Function 101 0 R>>' },
+      {
+        number: 101,
+        body: streamBody(
+          `/FunctionType 0/Domain[0 1]/Range[0 1]/Size[${String(samples)}]/BitsPerSample 8/Filter/FlateDecode${parms}`,
+          latin1Text(deflateZlib(new Uint8Array(length))),
+        ),
+      },
+    ],
+  });
+
+describe("a shading's filtered Functions past the scaled build bound", () => {
+  // 4,194,304 × 524,288 / 2^25 = 65,536 bytes.
+  const small = { maxKeptBytes: 524_288 };
+
+  it('skips the paint of Functions whose filter would write past the scaled bound, naming it', () => {
+    // FlateDecode writes 200,000 bytes, past what the build has left of 65,536.
+    expect(viewOf(charged(flatedShading(200_000, 200_000), small))).toStrictEqual(skipped(65_536));
+  });
+
+  it('skips the paint of Functions whose predictor would write past the scaled bound, naming it', () => {
+    // FlateDecode writes 400 rows of a tag byte and 100 columns, 40,400 bytes, which fit what the build has left; the predictor's 40,000 bytes do not.
+    expect(viewOf(charged(flatedShading(40_000, 40_400, '/DecodeParms<</Predictor 12/Columns 100>>'), small))).toStrictEqual(skipped(65_536));
+  });
+});
+
+// What renderPage draws, warns of and charges for the first page of `bytes` under options a caller without type checking may pass.
+const chargedUnchecked = (bytes: Uint8Array, options: unknown): Charged => {
+  const document = loadDocument(bytes);
+  const budget = createBudget([document]);
+  // @ts-expect-error -- a caller without type checking can pass any value.
+  const page = budget.run(() => renderPage(document, 0, options));
+  return { rgba: [...page.rgba], warnings: page.warnings, processed: budget.processedBytes.spent };
+};
+
+describe('the default maxKeptBytes on a page past a default bound', () => {
+  // 1,025 fonts, each showing A, then the first again: the 1,025th is made while the default's 1,024 entries are kept, dropping the first, which is made again.
+  const page = pageOf(fontParts(1025));
+
+  it('draws, warns of and charges a page past the 1,024 fonts kept alike with maxKeptBytes absent, undefined or 33,554,432, and charges one Differences more at 33,554,431', () => {
+    const absent = charged(page);
+    expect([charged(page, DEFAULT), chargedUnchecked(page, { size: PPI_72, maxKeptBytes: undefined })]).toStrictEqual([absent, absent]);
+    // 1,024 × 33,554,431 / 2^25 = 1,023.99, rounded down to 1,023: the 1,024th font is made while 1,023 are kept as well, charging its 6 Differences entries.
+    const below = charged(page, { maxKeptBytes: 33_554_431 });
+    expect([viewOf(below), below.processed - absent.processed]).toStrictEqual([viewOf(absent), 6]);
+  });
+});
