@@ -119,7 +119,7 @@ describe('object changes', () => {
     expect(known(fork)).toStrictEqual([false, false]);
   });
 
-  it('walks each shared container once when taking or releasing names from an owned object', () => {
+  it('walks each shared container once per edit and defers walking a fork until a name is queried', () => {
     let arrayWalks = 0;
     let dictionaryWalks = 0;
     class Items extends Array<PdfDirectObject> {
@@ -147,10 +147,20 @@ describe('object changes', () => {
     const holder = ref(5, 2);
     objects.setOwned(holder, value);
     const stored = [arrayWalks, dictionaryWalks, objects.sharesName(leaf.bytes)];
+    const fork = objects.fork();
+    const snapshot = [arrayWalks, dictionaryWalks];
+    const discarded = objects.fork();
+    discarded.delete(holder);
+    const afterDiscard = [discarded.sharesName(leaf.bytes), arrayWalks, dictionaryWalks];
     objects.delete(holder);
-    expect([stored, [arrayWalks, dictionaryWalks, objects.sharesName(leaf.bytes)]]).toStrictEqual([
+    const released = [arrayWalks, dictionaryWalks, objects.sharesName(leaf.bytes)];
+    const forkShares = fork.sharesName(leaf.bytes);
+    expect([stored, snapshot, afterDiscard, released, [forkShares, fork.sharesName(leaf.bytes), arrayWalks, dictionaryWalks]]).toStrictEqual([
       [1, 1, true],
+      [1, 1],
+      [false, 1, 1],
       [2, 2, false],
+      [true, true, 3, 3],
     ]);
   });
 

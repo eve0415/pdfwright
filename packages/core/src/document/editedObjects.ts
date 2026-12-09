@@ -87,7 +87,7 @@ export class EditedObjects implements ObjectResolver {
   readonly store: ObjectStore;
   readonly changes: Map<number, ObjectChange> = new Map<number, ObjectChange>();
   readonly producedStreams: Map<number, StreamProducer> = new Map<number, StreamProducer>();
-  private readonly nameOwners = new WeakMap<Uint8Array, number>();
+  private nameOwners: WeakMap<Uint8Array, number> | undefined = new WeakMap();
   private next: number;
   private revision = 0;
   private watched: { readonly numbers: ReadonlySet<number>; revision: number } | undefined;
@@ -253,21 +253,30 @@ export class EditedObjects implements ObjectResolver {
   }
 
   /** Whether the document keeps this name array in its edits or its table of shared names. */
-  readonly sharesName: (bytes: Uint8Array) => boolean = bytes => this.nameOwners.has(bytes) || this.store.sharesName(bytes);
+  readonly sharesName: (bytes: Uint8Array) => boolean = bytes => {
+    if (this.nameOwners === undefined) {
+      this.nameOwners = new WeakMap();
+      for (const change of this.changes.values()) {
+        this.countNames(change, 1);
+      }
+    }
+    return this.nameOwners.has(bytes) || this.store.sharesName(bytes);
+  };
 
   // Counts occurrences in one stored object, once per container, without following references.
   private countNames(change: ObjectChange | undefined, amount: 1 | -1): void {
-    if (change === undefined || 'deleted' in change) {
+    const { nameOwners } = this;
+    if (nameOwners === undefined || change === undefined || 'deleted' in change) {
       return;
     }
     const pending: Array<PdfObject> = [change.value];
     const seen = new WeakSet<object>();
     const count = (bytes: Uint8Array): void => {
-      const owners = (this.nameOwners.get(bytes) ?? 0) + amount;
+      const owners = (nameOwners.get(bytes) ?? 0) + amount;
       if (owners === 0) {
-        this.nameOwners.delete(bytes);
+        nameOwners.delete(bytes);
       } else {
-        this.nameOwners.set(bytes, owners);
+        nameOwners.set(bytes, owners);
       }
     };
     for (let value = pending.pop(); value !== undefined; value = pending.pop()) {
@@ -467,6 +476,8 @@ export class EditedObjects implements ObjectResolver {
   /** A copy of these edits that shares the source: edits made to it change nothing here until they are adopted. */
   fork(): EditedObjects {
     const fork = new EditedObjects(this.store);
+    // A rollback snapshot needs no name index unless it is queried itself.
+    fork.nameOwners = undefined;
     fork.adopt(this);
     return fork;
   }
