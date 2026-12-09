@@ -46,11 +46,11 @@ import { syntheticTrueType } from './testing/syntheticTrueType.ts';
 import { textPdfBytes } from './testing/textPdf.ts';
 
 const revisionMessage = 'Raise CHARGE_REVISION and record the new charges when a change to charges is intended.';
+const { 'walkPaints.formContentPastCount': expectedFormCountCharge, ...expectedCharges } = expected.charges;
 const expectedInputs = {
   paintsSource: '6c91e1623913408840822babfb384a5b84937a29a0af1006d5a7d68ddc37d8bd',
   keptFormContentSource: '256935c34cb9811d734269160281056da69e6cb221093f682e4366c3532e5d43',
   formContentPastBoundSource: '2d38e6d5a76fd1aaa3d5986208c026dd91f79576f674e868a8f2bbbb3d5a22d5',
-  formContentPastCountSource: '0c7a31b33e3132f1bb1c4406cc228b16274cb26f7b7f7098de3b6d9ba2cad245',
   textSource: 'e0f14616bf13cc67a923ada6e8193d79341b6af53f21c40b12d179583e70eeea',
   objectsSource: 'e05826ff53b352e2d6e708927aecb951407f58419712a409532ab4c8bfe511bc',
   filtersSource: 'f66274a1ecdf1f63c3e1b85cedf5522c113578d135cad859b07e75baac37375f',
@@ -2098,7 +2098,6 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     paintsSource: paintsSource(),
     keptFormContentSource: Uint8Array.from(keptFormContentPage(2_097_152, 2_097_152)),
     formContentPastBoundSource: Uint8Array.from(keptFormContentPage(2_097_152, 2_097_153)),
-    formContentPastCountSource: Uint8Array.from(keptFormCountPage(true)),
     textSource: textSource(),
     objectsSource: objectsSource(),
     filtersSource: filtersSource(),
@@ -2347,7 +2346,6 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     'walkPaints.oncePerState': charged(paints, document => walkPaints(document, 0, () => undefined, { forms: 'once-per-state' })),
     'walkPaints.keptFormContent': chargedFormWalk(inputs.keptFormContentSource),
     'walkPaints.formContentPastBound': chargedFormWalk(inputs.formContentPastBoundSource),
-    'walkPaints.formContentPastCount': chargedFormWalk(inputs.formContentPastCountSource, { maxObjectValues: 200_000 }),
     'walkPaints.longNames': charged(inputs.longNamesSource, document => walkPaints(document, 0, () => undefined, { forms: 'once-per-state' })),
     'walkPaints.namesPastShared': charged(inputs.namesPastSharedSource, document => walkPaints(document, 0, () => undefined, { forms: 'once-per-state' })),
     'walkPaints.longNamesPastBound': charged(inputs.longNamesPastBoundSource, document =>
@@ -2627,5 +2625,13 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
   };
   charges['placePage.structureBytes'] = placed.structureBytes;
   charges['placePage.partsStructureBytes'] = placed.partsStructureBytes;
-  assert.deepStrictEqual(charges, expected.charges, revisionMessage);
+  assert.deepStrictEqual(charges, expectedCharges, revisionMessage);
+});
+
+it('pins the processed bytes of a walk at and past the tracked form count', async () => {
+  const input = Uint8Array.from(keptFormCountPage(true));
+  expect(await sha256(input), 'An input fixture changed. Record its new hash and any resulting charges at the same CHARGE_REVISION.').toBe(
+    '0c7a31b33e3132f1bb1c4406cc228b16274cb26f7b7f7098de3b6d9ba2cad245',
+  );
+  expect(chargedFormWalk(input, { maxObjectValues: 200_000 }), revisionMessage).toBe(expectedFormCountCharge);
 });
