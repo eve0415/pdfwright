@@ -1438,15 +1438,15 @@ describe('the bound on the font cache', () => {
 });
 
 // A dropped font's record counts RECORD_BYTES beside the characters of its key.
-const RECORD_BYTES = 192;
+const RECORD_BYTES = 256;
 // A key of `length` characters for font `number`.
 const longKey = (number: number, length: number): string => `${String(number)}:`.padEnd(length, 'k');
 const readAs = (cache: FontCache, number: number, key: string): FontModel => cache.font(pdfReference(number, 0), key);
 
 describe('the bound on the records of dropped fonts', () => {
-  // Fonts 20, 21 and 23 count PADDED_BYTES and 720 and 1,440 bytes more; font 22 alone fills the cache, so reading it drops them in that order.
-  const document = uncached([padded(20, 0), padded(21, 10), padded(23, 20), counting(22, MAX_FONT_CACHE_BYTES)]);
-  const loads = new Map([20, 21, 22, 23].map(number => [number, charged(() => read(new FontCache(document, undefined, 'least-recently-used'), number))]));
+  // Fonts 20, 21, 23 and 24 count PADDED_BYTES and 720, 1,440 and 2,160 bytes more; font 22 alone fills the cache, so reading it drops the others in the order they were read.
+  const document = uncached([padded(20, 0), padded(21, 10), padded(23, 20), padded(24, 30), counting(22, MAX_FONT_CACHE_BYTES)]);
+  const loads = new Map([20, 21, 22, 23, 24].map(number => [number, charged(() => read(new FontCache(document, undefined, 'least-recently-used'), number))]));
   const beyondLoad = (number: number, run: () => FontModel): number => charged(run) - (loads.get(number) ?? 0);
 
   // Reads fonts 20, 21 and 23 under keys whose records count MAX_DROPPED_RECORD_BYTES together, plus `extra` characters, then font 22, which drops them, then 20 and 21 again.
@@ -1468,6 +1468,20 @@ describe('the bound on the records of dropped fonts', () => {
 
   it('forgets the oldest record when the records count one byte more, charging its count then, and reads that font again at its load alone as a new font', () => {
     expect(records(1)).toStrictEqual([PADDED_BYTES, 0, false, PADDED_BYTES + 10 * ITEM_BYTES, true]);
+  });
+
+  it('forgets only the records that take the others back within the bound', () => {
+    const cache = new FontCache(document, undefined, 'least-recently-used');
+    // Font 20's record, under its own key, counts what font 22's does, so recording 22 once 20, 21 and 23 fill the bound forgets 20 alone and leaves the records at the bound.
+    const keys = [longKey(21, 1_000_000), longKey(23, MAX_DROPPED_RECORD_BYTES - 3 * RECORD_BYTES - 4 - 1_000_000)];
+    read(cache, 20);
+    const b = readAs(cache, 21, keys[0] ?? '');
+    readAs(cache, 23, keys[1] ?? '');
+    read(cache, 22);
+    const forgetting = beyondLoad(24, () => read(cache, 24));
+    let again: FontModel | undefined;
+    const bCharge = beyondLoad(21, () => (again = readAs(cache, 21, keys[0] ?? '')));
+    expect([forgetting, bCharge, again?.identity === b.identity]).toStrictEqual([PADDED_BYTES, PADDED_BYTES + 10 * ITEM_BYTES, true]);
   });
 
   it('forgets at once, charging its count, the record of a font whose key alone counts past the bound', () => {

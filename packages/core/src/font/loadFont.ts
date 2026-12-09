@@ -177,9 +177,10 @@ interface DroppedRecord {
   readonly revision: number;
 }
 
-// What a record holds, in counted bytes: RECORD_ENTRY_BYTES for its entry in the cache's map, the record, its identity object and the key's header, and one byte for each character of the key. Measured on Node 26 just after the map grows, where each record holds the most, a record held at most 181 bytes beside the characters of keys of 8 to 254 characters.
-const RECORD_ENTRY_BYTES = 192;
-const droppedRecordBytes = (key: string): number => RECORD_ENTRY_BYTES + key.length;
+// What a record holds, in counted bytes: RECORD_OBJECT_BYTES for the record, its identity object and its key's header, RECORD_SLOT_BYTES for its place in the cache's map, whose table keeps two to four places of 28 bytes for each record as records are added and forgotten, and one byte for each character of the key. Measured on Node 26 while records were added and forgotten at the bound, a record held at most 242 bytes beside the characters of keys of 8 to 319 characters, 0.98 of what it counts.
+const RECORD_OBJECT_BYTES = 128;
+const RECORD_SLOT_BYTES = 128;
+const droppedRecordBytes = (key: string): number => RECORD_OBJECT_BYTES + RECORD_SLOT_BYTES + key.length;
 
 /**
  * What a FontCache keeps (see `FontCache`): `least-recently-used` keeps fonts up to MAX_FONT_CACHE_BYTES counted bytes and drops the least recently read first; `whole-call` keeps every font it reads, for a caller that reads the same fonts across the pages of a document, or keeps the models it reads to the end of the call.
@@ -877,7 +878,7 @@ interface Counted {
  * Measured on Node 26 with the document's cache of parsed objects off, the bytes a model holds for each byte counted were at most: 0.97 for a simple font with Type, Subtype and BaseFont, which counts 4,891 bytes, so 3,430 such fonts fit, 0.95 with one glyph kept and 0.90 with 256; 0.81 for one whose Encoding has 256 Differences beside 256 Widths, and 0.87 for 256 Differences names of 127 bytes; 0.89 for a Type 0 font, 0.85 with 16,384 codes kept and a ToUnicode CMap, and 0.84 with the text of each code read; 0.77 for a Type 3 font with 256 procedures summarised, 0.89 for one of 32,769 CharProcs entries; 0.83 for a simple TrueType font and 0.89 for a CIDFontType2 font, each with its program read, which the cache's store holds at about 1.07 bytes for each byte of the program; 0.93 for Widths entries; and 1.00 for a font dictionary holding unread entries: arrays of up to 99,000 values, 10,000 entries and strings up to 1,000,000 bytes. A cmap's index from glyph to characters, which only text matching builds, after the call, is not counted.
  * A model that grows past the bound drops other models, least recent first, and never itself, so the cache holds at most MAX_FONT_CACHE_BYTES plus its largest model, which the document's limits bound: at most MAX_CACHED_CODES glyphs, about 9 MiB; a CIDToGIDMap of at most `maxDecodedBytes`; the values of its dictionaries, each parsed object of at most `maxObjectValues` values; and in `extractText` the texts it reads, which are charged.
  * A model dropped while the content still draws with it, from a saved graphics state, an enclosing content stream or a text clip, empties the glyphs and texts it kept and from then on keeps a glyph for the string that shows it alone, making it again, at no charge, for each string, and builds and charges each text it reads again; it keeps the Type 3 procedure summaries it read, since reading a procedure again is charged, and grows uncounted only by a summary for each further glyph name it shows, at most one for each of its 256 codes.
- * A dropped font read again is loaded again, its counted bytes from when it was dropped charged to the running operation first; a first read charges only what loading charges. The cache keeps that record of each font it dropped, counted at RECORD_ENTRY_BYTES beside the characters of the font's key, up to MAX_DROPPED_RECORD_BYTES, about 19,800 records of keys of 20 characters; past it the oldest record is forgotten and its counted bytes charged as it is forgotten, and a font whose record was forgotten is read again as a first read is, charged only what loading charges, and takes a new identity. Its glyphs, widths and warnings are those of the first load unless the document's objects changed in between, in which case it reads the changed objects, as every read of an object does, while the CMaps it uses stay as first resolved. With no edit in between, it shares the W and W2 lookups the model it replaces built and the program it decoded, and, while its record is kept, that model's identity.
+ * A dropped font read again is loaded again, its counted bytes from when it was dropped charged to the running operation first; a first read charges only what loading charges. The cache keeps that record of each font it dropped, counted at 256 bytes beside the characters of the font's key, up to MAX_DROPPED_RECORD_BYTES, about 15,200 records of keys of 20 characters; past it the oldest record is forgotten and its counted bytes charged as it is forgotten, and a font whose record was forgotten is read again as a first read is, charged only what loading charges, and takes a new identity. Its glyphs, widths and warnings are those of the first load unless the document's objects changed in between, in which case it reads the changed objects, as every read of an object does, while the CMaps it uses stay as first resolved. With no edit in between, it shares the W and W2 lookups the model it replaces built and the program it decoded, and, while its record is kept, that model's identity.
  */
 export class FontCache {
   private readonly source: FontSource;
@@ -976,14 +977,17 @@ export class FontCache {
         }
       }
     }
-    // A forgotten record's count is charged as it is forgotten, so that the reload it stood for is paid for in advance; the font, read again, is charged only its load and takes a new identity.
+    // A forgotten record's count is charged as it is forgotten, so that the reload it stood for is paid for in advance; the font, read again, is charged only its load and takes a new identity. Within the bound the records are not walked, since reaching the oldest walks past the places of the records deleted before it.
+    if (this.droppedBytes <= MAX_DROPPED_RECORD_BYTES) {
+      return;
+    }
     for (const [oldest, { bytes }] of this.dropped) {
-      if (this.droppedBytes <= MAX_DROPPED_RECORD_BYTES) {
-        break;
-      }
       currentMeter().charge(bytes);
       this.dropped.delete(oldest);
       this.droppedBytes -= droppedRecordBytes(oldest);
+      if (this.droppedBytes <= MAX_DROPPED_RECORD_BYTES) {
+        return;
+      }
     }
   }
 }
