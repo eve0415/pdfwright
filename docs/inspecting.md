@@ -32,6 +32,7 @@ See [a cap on one call](../packages/core/README.md#a-cap-on-one-call).
 The inspection functions bound content interpretation as follows.
 
 - A form, tiling pattern cell, Type 3 glyph procedure, soft-mask group or annotation appearance counts against `maxOperations` and `maxContentBytes` each time it is drawn, except a draw of a form that `walkPaints` with `forms: 'once-per-state'` skips, which counts only its `Do` operation.
+- A page can hold at most 65,536 colour values in arrays created by content across the graphics states of all open streams, with shared arrays counted once. Replacing a colour or restoring a graphics state with `Q` makes room when it drops an array's last reference. Colour selections kept for inspection inside uncoloured pattern cells and Type 3 procedures count while their streams are open. Ending a stream drops its references too. Past the bound the interpreter throws `ResourceLimitError` with reason `graphics-state-operands`.
 - The glyphs a page shows count against `maxGlyphs` in the same way, those a Type 3 glyph procedure shows included, although `extractText` does not extract them.
 - A form, soft-mask group or annotation appearance also counts against `maxProcessedBytes` what decoding its data charges each time it is drawn, although a page usually decodes it for its first two draws only ([processed bytes](../packages/core/README.md#processed-bytes) lists the exceptions).
 - Each load of a composite font charges `maxProcessedBytes` 144 bytes for each `W` entry and 192 for each `W2` entry it builds, before it builds them: each `c [w1 … wn]` group builds one entry for each CID it lists and each `cfirst clast w` group one entry, so a `W` whose groups name one array many times is charged for every entry and can end a call with `max-processed-bytes`. A `c [w1 … wn]` group builds no entry for a CID past 65,535, the largest CID of ISO 32000-1:2008, Annex C, Table C.1, so a glyph whose CID an embedded CMap puts past it takes `DW`, or the `cfirst clast w` range that covers it.
@@ -42,6 +43,7 @@ The inspection functions bound content interpretation as follows.
 | Decoded content lexed per page                      |    256 MiB | `maxContentBytes` | `ResourceLimitError` |
 | Nested content streams                              |         64 | Fixed             | `ResourceLimitError` |
 | Graphics-state saves (`q`) within one stream        |         64 | Fixed             | `ResourceLimitError` |
+| Live graphics-state operand values per page         |     65,536 | Fixed             | `ResourceLimitError` |
 | Marked-content sequences across nested streams      |         64 | Fixed             | `ResourceLimitError` |
 | Pending content operands                            |     16,384 | Fixed             | `ResourceLimitError` |
 | Direct values in one operand, including the operand |     16,384 | Fixed             | `ResourceLimitError` |

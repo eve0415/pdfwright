@@ -36,6 +36,7 @@ import { Clip, rectanglePath } from './clip.ts';
 import { directValues, MAX_OPERATIONS, readContentByteSpans, readTransientContent } from './contentOperations.ts';
 import { colorSpaceFamily, componentRanges } from './defaultColorSpace.ts';
 import { FormMemo } from './formMemo.ts';
+import { GraphicsStateOperands } from './graphicsStateOperands.ts';
 import { endsWhereRenderersEnd } from './inlineImageEnd.ts';
 import { IDENTITY, multiply, transformPoint } from './matrix.ts';
 import { checkOperands } from './operands.ts';
@@ -961,10 +962,18 @@ const VALUE_RULES: ReadonlyMap<string, (values: ReadonlyArray<PdfDirectObject>) 
   [
     'd',
     ([array]) => {
-      const lengths = array?.kind === 'array' ? array.items.map(item => numberOf(item)) : undefined;
-      return (
-        lengths !== undefined && lengths.every(length => length !== undefined && length >= 0) && (lengths.length === 0 || lengths.some(length => length !== 0))
-      );
+      if (array?.kind !== 'array') {
+        return false;
+      }
+      let nonzero = false;
+      for (const item of array.items) {
+        const length = numberOf(item);
+        if (length === undefined || length < 0) {
+          return false;
+        }
+        nonzero ||= length !== 0;
+      }
+      return array.items.length === 0 || nonzero;
     },
   ],
 ]);
@@ -1084,6 +1093,7 @@ class Interpreter {
   private readonly active = new Set<string>();
   private depth = 0;
   private page: Pick<Scope, 'resources' | 'owner'> = { resources: undefined, owner: '' };
+  private readonly stateOperands = new GraphicsStateOperands();
   private stack: Array<GraphicsState> = [];
   private state: GraphicsState = INITIAL_STATE;
   private textMatrix: Matrix = IDENTITY;
@@ -1263,6 +1273,27 @@ class Interpreter {
     }
   }
 
+  private retainStateOperands({ line, fill, stroke }: GraphicsState): void {
+    this.stateOperands.retain(line.dash);
+    this.stateOperands.retain(fill.components);
+    this.stateOperands.retain(stroke.components);
+  }
+
+  private releaseStateOperands({ line, fill, stroke }: GraphicsState): void {
+    this.stateOperands.release(line.dash);
+    this.stateOperands.release(fill.components);
+    this.stateOperands.release(stroke.components);
+  }
+
+  private releaseStreamOperands(): void {
+    this.releaseStateOperands(this.state);
+    for (const saved of this.stack) {
+      this.releaseStateOperands(saved);
+    }
+    this.stateOperands.release(this.ignored.fill?.components);
+    this.stateOperands.release(this.ignored.stroke?.components);
+  }
+
   // Adds a clipping path to the state's drawClip and reports it.
   private addDrawClip(clip: DrawClip, context: PaintContext): void {
     this.keepClipNode(clip);
@@ -1278,6 +1309,9 @@ class Interpreter {
     if (this.markedContent.length > 0) {
       this.warn('marked-content-unbalanced', `${String(this.markedContent.length)} marked-content sequences are not closed by EMC`, false);
     }
+    this.releaseStreamOperands();
+    this.state = INITIAL_STATE;
+    this.stack = [];
   }
 
   result(stopped: boolean): InterpretResult {
@@ -2113,7 +2147,10 @@ class Interpreter {
     this.clipGlyphs = undefined;
     this.ignored = {};
     this.textObject = undefined;
+    // A stream's initial arrays come from its enclosing states or from the shared defaults.
+    // Its current state holds its own references as it replaces them or saves them with q.
     this.state = scope.initial;
+    this.retainStateOperands(this.state);
     this.stack = [];
     this.clipMarks = [];
     this.clipByteMarks = [];
@@ -2143,6 +2180,7 @@ class Interpreter {
         );
       }
     } finally {
+      this.releaseStreamOperands();
       ({
         state: this.state,
         stack: this.stack,
@@ -2262,6 +2300,7 @@ class Interpreter {
       if (this.stack.length >= MAX_STATE_DEPTH) {
         throw new ResourceLimitError('graphics-state-depth', `graphics states nest deeper than ${String(MAX_STATE_DEPTH)}`);
       }
+      this.retainStateOperands(this.state);
       this.stack.push(this.state);
       if (this.draw !== undefined) {
         this.clipMarks.push(this.clipNodes);
@@ -2279,9 +2318,17 @@ class Interpreter {
       }
       // 8.4.2: Q restores "the entire graphics state to its former value", the soft mask among it (Table 52), so a mask that only the state Q discards holds is dropped: a mask enters a state only from the state before it or by gs, so a saved state deeper than the restored one cannot hold it.
       if (this.draw !== undefined && saved !== undefined && this.state.softMask !== saved.softMask) {
-        this.dropMask(this.state.softMask);
+        try {
+          this.dropMask(this.state.softMask);
+        } catch (error: unknown) {
+          this.releaseStateOperands(saved);
+          throw error;
+        }
       }
-      this.state = saved ?? this.state;
+      if (saved !== undefined) {
+        this.releaseStateOperands(this.state);
+        this.state = saved;
+      }
       // A mark is pushed with each state q saves for a draw handler, so an unbalanced Q finds none and drops no node.
       this.clipNodes = this.clipMarks.pop() ?? this.clipNodes;
       this.clipPathBytes = this.clipByteMarks.pop() ?? this.clipPathBytes;
@@ -2318,8 +2365,10 @@ class Interpreter {
       this.state = { ...this.state, line: { ...line, miterLimit: value } };
     } else {
       const [array] = values;
-      const dash = array?.kind === 'array' ? array.items.map(item => numberOf(item) ?? 0) : [];
-      this.state = { ...this.state, line: { ...line, dash, dashPhase: number(values, 1) } };
+      if (array?.kind === 'array') {
+        const dash = this.stateOperands.replace(line.dash, array.items.length, () => array.items.map(item => numberOf(item) ?? 0));
+        this.state = { ...this.state, line: { ...line, dash, dashPhase: number(values, 1) } };
+      }
     }
   }
 
@@ -2340,6 +2389,7 @@ class Interpreter {
       line = { ...line, width: width ?? line.width, cap: cap ?? line.cap, join: join ?? line.join, miterLimit: miterLimit ?? line.miterLimit };
     }
     if (dash !== undefined) {
+      this.stateOperands.release(line.dash);
       line = { ...line, ...dash };
     }
     if (line !== this.state.line) {
@@ -2854,7 +2904,7 @@ class Interpreter {
   }
 
   // A colour space operand: a family name, or a ColorSpace resource (8.6.3).
-  private colorSpace(step: Step, name: Uint8Array): ColorSpaceUse {
+  private colorSpace(step: Step, name: Uint8Array, previous: ReadonlyArray<number> | undefined): ColorSpaceUse {
     const family = latin1(name);
     if (FAMILIES.has(family)) {
       // Table 74: a family name is the space itself; Poppler 25.03 looks it up in the ColorSpace resources of the content and of every stream drawing it first.
@@ -2865,41 +2915,54 @@ class Interpreter {
         }
       }
       const space = pdfName(family);
-      return { space, resourceName: undefined, components: this.initialComponents(space), pattern: undefined };
+      return { space, resourceName: undefined, components: this.initialComponents(space, previous), pattern: undefined };
     }
     const value = this.resource(step, COLOR_SPACE, name);
     const space = value === undefined ? undefined : this.deref(value);
-    const use: ColorSpaceUse = { space, resourceName: name, components: this.initialComponents(space), pattern: undefined };
+    const use: ColorSpaceUse = { space, resourceName: name, components: this.initialComponents(space, previous), pattern: undefined };
     return value?.kind === 'reference' ? { ...use, reference: value, revision: this.document.objects.objectRevision } : use;
   }
 
   // 8.6.8, Table 74: "In a Lab or ICCBased colour space, the initial colour shall have all components equal to 0.0 unless that falls outside the intervals specified by the space's Range entry, in which case the nearest valid value shall be substituted"; "In a Separation or DeviceN colour space, the initial tint value shall be 1.0 for all colorants". A space that cannot be read has none.
-  private initialComponents(space: PdfObject | undefined): ReadonlyArray<number> {
+  private initialComponents(space: PdfObject | undefined, previous: ReadonlyArray<number> | undefined): ReadonlyArray<number> {
     const family = space?.kind === 'array' ? this.deref(space.items[0]) : space;
     if (family?.kind !== 'name') {
+      this.stateOperands.release(previous);
       return [];
     }
     const name = latin1(family.bytes);
     const fixed = INITIAL_COMPONENTS.get(name);
     if (fixed !== undefined) {
+      this.stateOperands.release(previous);
       return fixed;
     }
     const parameter = space?.kind === 'array' ? this.deref(space.items[1]) : undefined;
     if (name === 'DeviceN') {
-      return parameter?.kind === 'array' ? parameter.items.map(() => 1) : [];
+      if (parameter?.kind === 'array') {
+        return this.stateOperands.replace(previous, parameter.items.length, () => parameter.items.map(() => 1));
+      }
+      this.stateOperands.release(previous);
+      return [];
     }
     const dictionary = dictionaryOf(parameter);
     const range = this.numbers(dictionary?.get(RANGE));
     if (name === 'Lab') {
       const [aMinimum = 0, aMaximum = 0, bMinimum = 0, bMaximum = 0] = range?.length === 4 ? range : LAB_RANGE;
-      return [0, clampedZero(aMinimum, aMaximum), clampedZero(bMinimum, bMaximum)];
+      return this.stateOperands.replace(previous, 3, () => [0, clampedZero(aMinimum, aMaximum), clampedZero(bMinimum, bMaximum)]);
     }
     const count = numberOf(this.deref(dictionary?.get(COMPONENT_COUNT)));
     if (name !== 'ICCBased' || count === undefined || !ICC_COMPONENTS.has(count)) {
+      this.stateOperands.release(previous);
       return [];
     }
     const bounds = range?.length === count * 2 ? range : undefined;
-    return Array.from({ length: count }, (_, index) => clampedZero(bounds?.[index * 2] ?? 0, bounds?.[index * 2 + 1] ?? 1));
+    return this.stateOperands.replace(previous, count, () =>
+      Array.from({ length: count }, (_, index) => clampedZero(bounds?.[index * 2] ?? 0, bounds?.[index * 2 + 1] ?? 1)),
+    );
+  }
+
+  private currentColour(target: 'fill' | 'stroke', { scope }: Step): ColorSpaceUse | undefined {
+    return scope.context.colour === 'used' ? this.state[target] : this.ignored[target];
   }
 
   private select(target: 'fill' | 'stroke', use: ColorSpaceUse, { scope }: Step): void {
@@ -2912,11 +2975,9 @@ class Interpreter {
   }
 
   private device(target: 'fill' | 'stroke', family: string, values: ReadonlyArray<PdfDirectObject>, step: Step): void {
-    this.select(
-      target,
-      { space: pdfName(family), resourceName: undefined, components: values.map((_, index) => number(values, index)), pattern: undefined },
-      step,
-    );
+    const previous = this.currentColour(target, step)?.components;
+    const components = this.stateOperands.replace(previous, values.length, () => values.map((_, index) => number(values, index)));
+    this.select(target, { space: pdfName(family), resourceName: undefined, components, pattern: undefined }, step);
   }
 
   // 8.6.8, Table 74: SC and sc take numbers; SCN and scn also take a final pattern name in a Pattern space.
@@ -2924,16 +2985,15 @@ class Interpreter {
     const { where } = step;
     const last = values.at(-1);
     const named = last?.kind === 'name';
-    const numbers = (named ? values.slice(0, -1) : values).map(value => numberOf(value));
-    const components = numbers.filter(value => value !== undefined);
-    if (components.length !== numbers.length) {
+    const count = values.length - (named ? 1 : 0);
+    if (!values.every((value, index) => index === count || numberOf(value) !== undefined)) {
       this.warn('bad-operands', where, true);
       return;
     }
     const used = step.scope.context.colour === 'used';
     // Where colour operators are ignored, a pattern chosen after an ignored selection is still reported, as that selection was.
-    const current = used ? this.state[target] : this.ignored[target];
-    if (current === undefined) {
+    const current = this.currentColour(target, step);
+    if (current === undefined || (!used && !named)) {
       return;
     }
     let { pattern } = current;
@@ -2947,17 +3007,22 @@ class Interpreter {
         parentColour: step.scope.context.colour,
       };
     }
+    const components = this.stateOperands.replace(current.components, count, () =>
+      (named ? values.slice(0, -1) : values).map((_, index) => number(values, index)),
+    );
     const use: ColorSpaceUse = { ...current, components, pattern };
     if (used) {
       this.state = target === 'fill' ? { ...this.state, fill: use } : { ...this.state, stroke: use };
-    } else if (named) {
+    } else {
       this.select(target, use, step);
     }
   }
 
   private color(operator: string, values: ReadonlyArray<PdfDirectObject>, step: Step): boolean {
     if (operator === 'CS' || operator === 'cs') {
-      this.select(operator === 'cs' ? 'fill' : 'stroke', this.colorSpace(step, nameBytes(values[0])), step);
+      const target = operator === 'cs' ? 'fill' : 'stroke';
+      const previous = this.currentColour(target, step)?.components;
+      this.select(target, this.colorSpace(step, nameBytes(values[0]), previous), step);
     } else if (operator === 'SC' || operator === 'SCN') {
       this.setColor('stroke', operator === 'SC' ? values.filter(value => value.kind !== 'name') : values, step);
     } else if (operator === 'sc' || operator === 'scn') {
@@ -3628,6 +3693,7 @@ const pageResources = (
 
 /**
  * Interprets a page's content: the graphics state, colour, text state and text positioning, calling the handlers with each paint, text-show and colour-space selection event in content order, until a handler returns `stop`.
+ * Each page can hold at most 65,536 dash and colour values in arrays created by content across its current and saved graphics states in all open streams, with shared arrays counted once. Past that it throws ResourceLimitError `graphics-state-operands`.
  * Damaged content never throws: it becomes warnings and `complete: false`. A page index that is not a page, an annotations mode outside the type, or a limit that is not a non-negative safe integer throws InvalidArgumentError, and a decoded size past the document's limits, content past the interpreter's limits or optional content past the reader's limits ResourceLimitError.
  */
 export const interpretPage = (document: DocumentInternals, pageIndex: number, options: InterpretOptions = {}): InterpretResult => {

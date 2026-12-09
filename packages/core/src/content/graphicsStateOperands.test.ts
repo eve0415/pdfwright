@@ -1,0 +1,268 @@
+import type { LoadedDocument } from '../document/loadDocument.ts';
+import type { TestObject } from '../testing/pdfBuilder.ts';
+
+import { expect, it, vi } from 'vitest';
+
+import { loadDocument } from '../document/loadDocument.ts';
+import { ParseError } from '../error/parseError.ts';
+import { ResourceLimitError } from '../error/resourceLimitError.ts';
+import { listColorants } from '../inspect/colorants/listColorants.ts';
+import { listFonts } from '../inspect/fonts/listFonts.ts';
+import { walkPaints } from '../inspect/paints/walkPaints.ts';
+import { extractText } from '../inspect/text/extractText.ts';
+import { renderPage } from '../render/renderPage.ts';
+import { inOperation } from '../testing/inOperation.ts';
+import { streamBody } from '../testing/pdfBuilder.ts';
+import { textPdf, textPdfBytes } from '../testing/textPdf.ts';
+
+import { interpretPage } from './interpreter.ts';
+
+const tints = (count: number, operator = 'sc'): string => `${'1 '.repeat(count)}${operator} `;
+const dash = (count: number): string => `[${'2 '.repeat(count)}] 0 d `;
+const four = [tints(16_383), tints(16_383, 'scn'), tints(16_383, 'SC'), tints(16_383, 'SCN')].join('q ');
+const saved = `q ${four}q `;
+const unsaved = 'Q Q Q Q Q ';
+const red = '1 0 0 rg 0 0 1 1 re f';
+const reason = 'graphics-state-operands';
+
+const page = (content: string, resources = '', objects: ReadonlyArray<TestObject> = []): LoadedDocument =>
+  loadDocument(textPdfBytes({ pages: [{ content, resources, mediaBox: '0 0 1 1' }], objects }));
+
+const render = (document: LoadedDocument) => renderPage(document, 0, { size: { kind: 'resolution', pixelsPerInch: 72 } });
+const pixel = { width: 1, height: 1, rgba: new Uint8ClampedArray([255, 0, 0, 255]), warnings: [] };
+
+const refused = (run: () => void): void => {
+  let refusal: unknown;
+  try {
+    run();
+  } catch (error: unknown) {
+    refusal = error;
+  }
+  expect(refusal).toBeInstanceOf(ResourceLimitError);
+  expect(refusal).toMatchObject({ reason });
+};
+
+const entries: ReadonlyArray<readonly [string, (document: LoadedDocument) => void]> = [
+  ['renderPage', render],
+  ['walkPaints', document => walkPaints(document, 0, () => undefined)],
+  ['extractText', document => extractText(document, 0)],
+  ['listColorants', document => listColorants(document)],
+  ['listFonts', document => listFonts(document)],
+];
+
+it.each(entries)('%s accepts 65,536 live colour operands and refuses 65,537', (_, run) => {
+  refused(() => {
+    run(page(saved + tints(5) + unsaved + red));
+  });
+  expect(() => {
+    run(page(saved + tints(4) + unsaved + red));
+  }).not.toThrow();
+});
+
+it('counts shared dash arrays once across saves and releases them on Q', () => {
+  const hold = `q ${dash(16_383)}q ${dash(16_383)}q ${dash(16_383)}q ${dash(16_383)} ${'q '.repeat(60)}`;
+  const drop = 'Q '.repeat(64);
+  refused(() => render(page(hold + tints(5) + drop + red)));
+  expect(render(page(hold + tints(4) + drop + hold + tints(4) + drop + red))).toStrictEqual(pixel);
+});
+
+it('replaces live dash and colour arrays on a long page without accumulating their values', () => {
+  const prefix = `q ${dash(16_383)}q ${tints(16_383)}q ${tints(16_383)}q `;
+  refused(() => render(page(prefix + dash(16_383) + tints(5) + 'Q Q Q Q ' + red)));
+  const replacements = `${dash(16_383)}${tints(4, 'SC')}`.repeat(8);
+  expect(render(page(prefix + replacements + 'Q Q Q Q ' + red))).toStrictEqual(pixel);
+});
+
+it('counts initial DeviceN components and releases them when the colour space changes', () => {
+  const resources = '/ColorSpace<</N[/DeviceN 109 0 R/DeviceGray null]>>';
+  const objects = [{ number: 109, body: `[${'/Spot '.repeat(16_382)}]` }];
+  const before = `q /N cs q /N CS q /N cs q /N CS q `;
+  refused(() => render(page(before + tints(9) + unsaved + red, resources, objects)));
+  const sequential = '/N cs /DeviceGray cs '.repeat(8);
+  expect(render(page(sequential + before + tints(8) + unsaved + red, resources, objects))).toStrictEqual(pixel);
+});
+
+it('refuses a dash before converting its lengths to a retained array', () => {
+  const input = { pages: [{ content: saved + dash(5) }] };
+  const document = textPdf(input);
+  let conversions = 0;
+  const map = Array.prototype.map;
+  function observed<Result>(this: Array<unknown>, mapper: (value: unknown, index: number, values: Array<unknown>) => Result, thisArg?: unknown): Array<Result> {
+    const convert = map<Result>;
+    const result = convert.call(this, mapper, thisArg);
+    if (result.length === 5 && result.every(value => value === 2)) {
+      conversions++;
+    }
+    return result;
+  }
+  {
+    using _spy = vi.spyOn(Array.prototype, 'map').mockImplementation(observed);
+    refused(() => inOperation(() => interpretPage(document, 0, { draw: () => undefined })));
+  }
+  expect(conversions).toBe(0);
+  {
+    using _spy = vi.spyOn(Array.prototype, 'map').mockImplementation(observed);
+    inOperation(() => interpretPage(textPdf({ pages: [{ content: dash(5) }] }), 0, { draw: () => undefined }));
+  }
+  expect(conversions).toBe(1);
+});
+
+const form = '/Type/XObject/Subtype/Form/BBox[0 0 1 1]/Resources<<>>';
+const pattern = '/Type/Pattern/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 1 1]/XStep 1/YStep 1/Resources<<>>';
+const font =
+  '<</Type/Font/Subtype/Type3/FontBBox[0 0 1 1]/FontMatrix[1 0 0 1 0 0]/CharProcs<</a 100 0 R>>/Encoding<</Differences[97/a]>>/FirstChar 97/LastChar 97/Widths[1]/Resources<<>>>>';
+const nested = [
+  { name: 'form', draw: '/F Do ', resources: '/XObject<</F 100 0 R>>', dictionary: form, before: '', extra: [], warnings: [] },
+  {
+    name: 'tiling cell',
+    draw: 'q /Pattern cs /P scn 0 0 1 1 re f Q ',
+    resources: '/Pattern<</P 100 0 R>>',
+    dictionary: pattern,
+    before: '',
+    extra: [],
+    warnings: [{ kind: 'pattern-approximated', detail: 'the tiling pattern /P (100 0 R) is drawn in one flat colour' }],
+  },
+  {
+    name: 'Type 3 procedure',
+    draw: 'BT /T 1 Tf (a) Tj ET ',
+    resources: '/Font<</T 101 0 R>>',
+    dictionary: '',
+    before: '1 0 d0 ',
+    extra: [{ number: 101, body: font }],
+    warnings: [],
+  },
+  {
+    name: 'soft-mask group',
+    draw: 'q /M gs Q ',
+    resources: '/ExtGState<</M<</SMask<</S/Alpha/G 100 0 R>>>>>>',
+    dictionary: form + '/Group<</S/Transparency/CS/DeviceGray>>',
+    before: '',
+    extra: [],
+    warnings: [],
+  },
+];
+
+it.each(nested)('releases current and saved arrays at the end of a $name', ({ draw, resources, dictionary, before, extra, warnings }) => {
+  const run = (content: string, child: string) => render(page(content, resources, [{ number: 100, body: streamBody(dictionary, before + child) }, ...extra]));
+  const outer = `q ${tints(16_383, 'SC')} q ${tints(16_383, 'SC')} q ${tints(16_383, 'SC')} q `;
+  // The first child array is saved and the next remains current when the child ends.
+  const child = `${tints(16_383)}q `;
+  refused(() => run(outer + draw + 'Q Q Q Q ' + red, child + tints(5)));
+  expect(run(outer + draw + tints(16_383) + 'q ' + tints(4) + unsaved + red, child + tints(4))).toStrictEqual({ ...pixel, warnings });
+});
+
+it('counts a device colour when it replaces a saved colour array', () => {
+  refused(() => render(page(saved + tints(2) + 'q 1 0 0 rg ' + unsaved + 'Q ' + red)));
+  expect(render(page(saved + tints(1) + 'q 1 0 0 rg ' + unsaved + 'Q ' + red))).toStrictEqual(pixel);
+});
+
+it('releases the array from d when gs installs an ExtGState dash', () => {
+  const resources = '/ExtGState<</D<</D[[3 1]0]>>>>';
+  const content = saved + dash(4);
+  refused(() => render(page(content + '0 0 0 rg 0 G ' + unsaved + red, resources)));
+  expect(render(page(content + '/D gs 0 0 0 rg 0 G ' + unsaved + red, resources))).toStrictEqual(pixel);
+});
+
+it('keeps an inherited array live after a form replaces it', () => {
+  const resources = '/XObject<</F 100 0 R>>';
+  const parent = 'q ' + tints(16_383);
+  const child = (count: number) => (tints(16_383) + 'q ').repeat(3) + tints(count);
+  const run = (count: number) => render(page(parent + '/F Do Q ' + red, resources, [{ number: 100, body: streamBody(form, child(count)) }]));
+  refused(() => run(5));
+  expect(run(4)).toStrictEqual(pixel);
+});
+
+const renderAppearance = (count: number) =>
+  render(
+    loadDocument(
+      textPdfBytes({
+        pages: [{ content: red + ' ' + saved + tints(1), mediaBox: '0 0 1 1', entries: '/Annots[101 0 R]' }],
+        objects: [
+          { number: 100, body: streamBody(form, saved + tints(count)) },
+          { number: 101, body: '<</Type/Annot/Subtype/Square/F 4/Rect[0 0 1 1]/AP<</N 100 0 R>>>>' },
+        ],
+      }),
+    ),
+  );
+
+it('releases page arrays before reading annotation appearances', () => {
+  refused(() => renderAppearance(5));
+  expect(renderAppearance(4)).toStrictEqual(pixel);
+});
+
+it('releases the colour selections reported from an uncoloured Type 3 procedure', () => {
+  const resources = '/Font<</T 101 0 R>>';
+  const draw = 'BT /T 1 Tf (a) Tj ET ';
+  const run = (count: number) =>
+    render(
+      page(`q ${tints(16_383, 'SC')} q ${tints(16_383, 'SC')} q ${tints(16_383, 'SC')} q ${draw} ${tints(16_383)} q ${tints(4)} ${unsaved}${red}`, resources, [
+        { number: 100, body: streamBody('', `1 0 0 0 1 1 d1 /Pattern cs ${'1 '.repeat(16_383)} /P scn /Pattern CS ${'1 '.repeat(count)} /P SCN`) },
+        { number: 101, body: font.replace('/Resources<<>>', '/Resources<</Pattern<</P 102 0 R>>>>') },
+        { number: 102, body: streamBody(pattern, 'n') },
+      ]),
+    );
+  refused(() => run(5));
+  expect(run(4)).toStrictEqual(pixel);
+});
+
+it('releases a dash for a solid line and keeps it when a new array is invalid', () => {
+  for (const invalid of ['[0 0] 0 d ', '[-1 2] 0 d ', '[/Invalid 2] 0 d ']) {
+    refused(() => render(page(saved + dash(4) + invalid + '0 G ' + unsaved + red)));
+  }
+  expect(render(page(saved + dash(4) + '[] 0 d 0 G ' + unsaved + red))).toStrictEqual(pixel);
+});
+
+it.each([
+  ['Lab', '[/Lab<<>>]'],
+  ['ICCBased', '[/ICCBased 109 0 R]'],
+])('counts the initial components of a %s colour', (_, space) => {
+  const resources = `/ColorSpace<</C ${space}>>`;
+  const objects = [{ number: 109, body: streamBody('/N 3', '') }];
+  refused(() => render(page(saved + tints(2, 'SC') + '/C cs ' + unsaved + red, resources, objects)));
+  expect(render(page(saved + tints(1, 'SC') + '/C cs ' + unsaved + red, resources, objects))).toStrictEqual(pixel);
+});
+
+it.each([
+  ['without a family name', '[0]'],
+  ['with a DeviceN colourant list that is unreadable', '[/DeviceN 0/DeviceGray null]'],
+  ['with an unrecognised family name', '/Unknown'],
+])('releases the previous components when selecting a colour space %s', (_, space) => {
+  const resources = `/ColorSpace<</C ${space}>>`;
+  refused(() => render(page(saved + tints(4) + 'q 0 G ' + unsaved + 'Q ' + red, resources)));
+  expect(render(page(saved + tints(4) + '/C cs ' + tints(4) + unsaved + red, resources))).toStrictEqual(pixel);
+});
+
+const drawAfterFailedRestore = (count: number) => {
+  const document = textPdf({
+    pages: [{ content: '/F Do ' + saved + tints(count) + unsaved + red, resources: '/XObject<</F 100 0 R>>' }],
+    objects: [
+      {
+        number: 100,
+        body: streamBody(
+          '/Type/XObject/Subtype/Form/BBox[0 0 1 1]/Resources<</ExtGState<</M<</SMask<</S/Alpha/G 101 0 R>>>>>>>>',
+          tints(16_383) + 'q 0 g /M gs Q',
+        ),
+      },
+      { number: 101, body: streamBody(form + '/Group<</S/Transparency/CS/DeviceGray>>', 'n') },
+    ],
+  });
+  return inOperation(() =>
+    interpretPage(document, 0, {
+      draw: event => {
+        if (event.kind === 'drop-soft-mask') {
+          throw new ParseError('the soft mask could not be dropped', 0);
+        }
+      },
+    }),
+  );
+};
+
+it('releases a saved array when a recoverable draw error interrupts its restore', () => {
+  expect(drawAfterFailedRestore(4)).toStrictEqual({
+    complete: false,
+    stopped: false,
+    operations: 25,
+    warnings: [{ code: 'content-unreadable', detail: 'the content cannot be read further: the soft mask could not be dropped' }],
+  });
+  refused(() => drawAfterFailedRestore(5));
+});

@@ -1,5 +1,5 @@
 {
-  "revision": 10,
+  "revision": 11,
   "charges": {
     "loadDocument.paints": 26238,
     "loadDocument.objectStreams": 12606,
@@ -36,6 +36,7 @@
     "walkPaints.wrongLength": 8880,
     "walkPaints.inlineFilter": 683,
     "walkPaints.glyphsRefused": 8189,
+    "walkPaints.stateOperandsRefused": 133575,
     "extractText.clips": 102398,
     "extractText.cidWidths": 10599,
     "listColorants.paints": 19469,

@@ -36,6 +36,7 @@ import { imageJpeg } from './document/encodedImageFixture.ts';
 import { AC_EOB, DC_CATEGORIES, dcBits, dcJpeg, entropyBytes, Q_EIGHT, sof, sos } from './testing/jpegFixture.ts';
 import { syntheticCffTable } from './testing/syntheticCff.ts';
 import { syntheticTrueType } from './testing/syntheticTrueType.ts';
+import { textPdfBytes } from './testing/textPdf.ts';
 
 const revisionMessage = 'Raise CHARGE_REVISION and record the new charges when a change to charges is intended.';
 const expectedInputs = {
@@ -54,6 +55,7 @@ const expectedInputs = {
   compareSourceA: '08f9f98126954536708b6f04fc8c6d8237e120ab49899c1e1545ba984bb3b59f',
   compareSourceB: 'f7ab18264584e49c3b6998061b91e2776f0ac43f21eb6f878532fd9c05ca4573',
   inlineSource: 'd4757a30f01bf14a6fbc5dc9fac85c3ec65a73733f91b651017bd75ccb33c958',
+  graphicsStateOperandsSource: 'bf6f17cd0b8034248e771d441dc3782d094a126af71946b4de7ee49a0e348a56',
   glyphProcedureTextSource: '496b2bee2da37f169d950dad88c9700f826af5110d86fbd1999204b01108c00a',
   jpeg: '4c060bc2a78897bd1f68a98ee5bbd683c73df80e34ec4453a8e3124bbdf763f1',
   placeSource: 'f19045baab1042fe2d9381779e101d700f93765142979e73e82f30fbc46e4ba9',
@@ -401,6 +403,22 @@ const recoveryOptions = { maxNesting: RECOVERY_DEPTH + 10 } as const satisfies L
 
 // A page that shows an inline image whose ASCIIHexDecode filter decides where its data ends (ISO 32000-1:2008, 8.9.7).
 const inlineSource = (): Uint8Array<ArrayBuffer> => onePage('', 'q 8 0 0 4 60 60 cm BI /W 2 /H 1 /CS /G /BPC 8 /F /AHx ID 10f0> EI Q', []);
+
+const graphicsStateOperandsSource = (): Uint8Array<ArrayBuffer> =>
+  Uint8Array.from(
+    textPdfBytes({
+      pages: [
+        {
+          content: ('1 '.repeat(16_383) + 'sc q ').repeat(4) + '1 1 1 1 sc /AtLimit Do 1 1 1 1 1 sc /PastLimit Do',
+          resources: '/XObject<</AtLimit 100 0 R/PastLimit 101 0 R>>',
+        },
+      ],
+      objects: [
+        { number: 100, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 1 1]/Resources<<>>', '0 0 m n') },
+        { number: 101, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 1 1]/Resources<<>>', '0 0 1 1 re f') },
+      ],
+    }),
+  );
 
 // A page that shows a in Type 3 font 10, whose glyph procedure shows A in Helvetica, then draws form 13 and shows A: three glyphs, the second of them the procedure's.
 const glyphProcedureTextSource = (): Uint8Array<ArrayBuffer> =>
@@ -1768,6 +1786,7 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     recoverySource: recoverySource(),
     inlineSource: inlineSource(),
     glyphProcedureTextSource: glyphProcedureTextSource(),
+    graphicsStateOperandsSource: graphicsStateOperandsSource(),
     imageSource: imageSource(),
     placeSource: placeSource(),
     indirectContentsSource: indirectContentsSource(),
@@ -1995,6 +2014,19 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
         refusedForGlyphs(() => walkPaints(document, 0, () => undefined, { maxGlyphs: 1 })),
         'The walk must be refused with max-glyphs.',
       ).toBe(true);
+    }),
+    'walkPaints.stateOperandsRefused': charged(inputs.graphicsStateOperandsSource, document => {
+      let error: unknown;
+      try {
+        walkPaints(document, 0, () => undefined);
+      } catch (error_: unknown) {
+        if (error_ instanceof ResourceLimitError && error_.reason === 'max-processed-bytes') {
+          throw error_;
+        }
+        error = error_;
+      }
+      expect(error).toBeInstanceOf(ResourceLimitError);
+      expect(error).toMatchObject({ reason: 'graphics-state-operands' });
     }),
     'extractText.clips': charged(text, document => extractText(document, 0)),
     'extractText.cidWidths': charged(inputs.cidWidthsSource, document => extractText(document, 0)),
