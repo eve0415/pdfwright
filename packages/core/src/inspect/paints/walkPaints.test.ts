@@ -1836,12 +1836,18 @@ const boundWalks = (atBound: Uint8Array, pastBound: Uint8Array) => ({
 
 const greyState = (index: number): string => `${grey(index)} g`;
 
+const spotDraw = (name: string): string => `/${name} cs 0.7 sc /F Do`;
+
 // Text state numbers of 21 characters and a colour of four components of 8 to 17 characters, which make a state's key and colour description long.
 const LONG_NUMBER = '-0.000001234567890123';
 const LONG_TEXT_STATE = `${LONG_NUMBER} Tc ${LONG_NUMBER} Tw ${LONG_NUMBER} Tz ${LONG_NUMBER} TL 9999999999999 Ts`;
 const cmykState = (index: number): string => `0.${String(index).padStart(6, '0')} 0.123456789012345 0.223456789012345 0.323456789012345 k`;
 
 const drawingPage = (draws: number): TestPage => ({ content: '/F Do '.repeat(draws), resources: '/XObject<</F 100 0 R>>' });
+
+// A Separation space named by a ColorSpace resource name `name`, selected and the form drawn 20 times after `before` distinct names, so that at 128 the name is past the 128 a stream shares arrays for.
+const namedDraws = (name: string, before: number): string =>
+  `${Array.from({ length: before }, (_, index) => `/P${String(index)} MP`).join(' ')} ${Array.from({ length: 20 }, () => `/${name} cs 0.7 sc /F Do`).join(' ')}`;
 
 describe('forms walked once for each state', () => {
   it('skips a draw in the state of an earlier one after the font it selects was dropped and read again, and walks it after an edit to the document', () => {
@@ -2157,6 +2163,137 @@ describe('forms walked once for each state', () => {
       { skipped: 4, pastBounds: 0 },
       { skipped: 2, pastBounds: 0 },
     ]);
+  });
+
+  it.each([
+    [65, 127],
+    [65, 128],
+    [128, 0],
+    [300, 128],
+  ])('walks a form drawn 20 times in a space named by %i bytes after %i distinct names once, as one state', (length, before) => {
+    const name = `CS_${'q'.repeat(length - 3)}`;
+    const bytes = onceBytes({ content: namedDraws(name, before), resources: `/ColorSpace<</${name} ${SPOT('Spot')}>>/XObject<</F 120 0 R>>` }, [
+      form(120, FILL),
+    ]);
+    const walked = walkPaints(loadDocument(bytes), 0, none, { forms: 'once-per-state' });
+    expect([walked.paints, walked.formReuse, walked.complete]).toStrictEqual([1, { skipped: 19, pastBounds: 0 }, length <= 127]);
+  });
+
+  it('tells a name written with an escape from the same bytes written plainly as one state, past the 128th distinct name', () => {
+    const name = `A${'q'.repeat(64)}`;
+    const content = `${namedDraws(`A#71${'q'.repeat(63)}`, 128)} ${namedDraws(name, 0)}`;
+    const bytes = onceBytes({ content, resources: `/ColorSpace<</${name} ${SPOT('Spot')}>>/XObject<</F 120 0 R>>` }, [form(120, FILL)]);
+    expect(walkPaints(loadDocument(bytes), 0, none, { forms: 'once-per-state' }).formReuse).toStrictEqual({ skipped: 39, pastBounds: 0 });
+  });
+
+  // A long name set in each of two streams of the page, or in each of two runs of form 121, is a state of its own in each, as each read of a stream numbers a long name apart; a name of 64 bytes is one state throughout.
+  it.each([
+    [64, 1],
+    [65, 2],
+  ])('walks the inner form under a name of %i bytes set in two reads of content %i times', (length, walks) => {
+    const name = `C${'q'.repeat(length - 1)}`;
+    const resources = `/ColorSpace<</${name} ${SPOT('Spot')}>>/XObject<</F 120 0 R/O 121 0 R>>`;
+    const objects = [form(120, FILL), formWith(121, resources, `/${name} cs 0.7 sc /F Do`)];
+    const streams = onceBytes({ content: ['0 g', `/${name} cs 0.7 sc /F Do`, `/${name} cs 0.7 sc /F Do`], resources }, objects);
+    const runs = onceBytes({ content: '0.1 g /O Do 0.2 g /O Do', resources }, objects);
+    expect([streams, runs].map(bytes => walkPaints(loadDocument(bytes), 0, none, { forms: 'once-per-state' }).paints)).toStrictEqual([walks, walks]);
+  });
+
+  it('keeps a form run’s long ColorSpace name distinct from the same name in the page read', () => {
+    const name = `C${'q'.repeat(64)}`;
+    const resources = `/ColorSpace<</${name} ${SPOT('Spot')}>>/XObject<</F 120 0 R/G 121 0 R>>`;
+    const content = `${spotDraw(name)} 0.1 g /G Do 0.2 g /G Do`;
+    const bytes = onceBytes({ content, resources }, [form(120, FILL), formWith(121, resources, spotDraw(name))]);
+    expect(walkPaints(loadDocument(bytes), 0, none, { forms: 'once-per-state' })).toStrictEqual({
+      page: 0,
+      complete: true,
+      stopped: false,
+      operations: 19,
+      paints: 3,
+      warnings: [],
+      formReuse: { skipped: 0, pastBounds: 0 },
+    });
+  });
+
+  it('numbers a long name that ends one stream of the page with that stream, for the cs that begins the next', () => {
+    const name = `C${'q'.repeat(64)}`;
+    const names = Array.from({ length: 130 }, (_, index) => `/P${String(index)} MP`).join(' ');
+    const content = [`${names} /${name} cs 0.7 sc /F Do /${name}`, 'cs 0.7 sc /F Do'];
+    const bytes = onceBytes({ content, resources: `/ColorSpace<</${name} ${SPOT('Spot')}>>/XObject<</F 120 0 R>>` }, [form(120, FILL)]);
+    const walked = walkPaints(loadDocument(bytes), 0, none, { forms: 'once-per-state' });
+    expect([walked.paints, walked.formReuse]).toStrictEqual([1, { skipped: 1, pastBounds: 0 }]);
+  });
+
+  it('keeps equal long names in saved graphics states equal after their stream ends', () => {
+    const name = `C${'q'.repeat(127)}`;
+    const content = [`/${name} cs 0.7 sc q /${name} cs 0.7 sc`, '/F Do Q /F Do'];
+    const resources = `/ColorSpace<</${name} ${SPOT('Spot')}>>/XObject<</F 120 0 R>>`;
+    const walked = walkPaints(loadDocument(onceBytes({ content, resources }, [form(120, FILL)])), 0, none, { forms: 'once-per-state' });
+    expect([walked.paints, walked.formReuse]).toStrictEqual([1, { skipped: 1, pastBounds: 0 }]);
+  });
+
+  it('frees an earlier stream’s name bytes before drawing forms in a later stream', () => {
+    const long = Array.from({ length: 16 }, (_, index) => `N${String(index).padStart(2, '0')}${'q'.repeat(65_532)}`);
+    const late = `C${'q'.repeat(64)}`;
+    const names = Array.from({ length: 128 }, (_, index) => `/P${String(index)} MP`).join(' ');
+    const content = [`${long.map(spotDraw).join(' ')} 0 g`, `${names} ${spotDraw(late)} ${spotDraw(late)}`];
+    const resources = `/ColorSpace<<${[...long, late].map(name => `/${name} ${SPOT('Spot')}`).join('')}>>/XObject<</F 120 0 R>>`;
+    const bytes = onceBytes({ content, resources }, [form(120, FILL)]);
+    const walk = (maxOperations: number): PaintWalk => walkPaints(loadDocument(bytes), 0, none, { forms: 'once-per-state', maxOperations });
+    const { paints, formReuse, operations } = walk(217);
+    expect({ paints, formReuse, operations }).toStrictEqual({
+      paints: 17,
+      formReuse: { skipped: 1, pastBounds: 0 },
+      operations: 217,
+    });
+    expect(() => walk(216)).toThrow(ResourceLimitError);
+    expect(() => walk(216)).toThrow(expect.objectContaining({ reason: 'max-operations' }));
+  });
+
+  it('gives a form’s read a number beyond every stream of the page', () => {
+    const name = `C${'q'.repeat(127)}`;
+    const content = ['0 g', `/${name} cs 0.7 sc /F Do /G Do /${name} cs 0.7 sc /F Do`];
+    const resources = `/ColorSpace<</${name} ${SPOT('Spot')}>>/XObject<</F 120 0 R/G 121 0 R>>`;
+    const walked = once({ content, resources }, [form(120, FILL), form(121, '0 0 5 5 re f')]);
+    expect([walked.paints.map(describePaint), walked.walk.formReuse]).toStrictEqual([
+      ['fill Separation(Spot) 0.7 -> DeviceGray 0.3', 'fill Separation(Spot) 0.7 -> DeviceGray 0.3'],
+      { skipped: 1, pastBounds: 0 },
+    ]);
+  });
+
+  it('keeps reusing a selected name array even when its bytes did not fit the memo', () => {
+    const long = Array.from({ length: 17 }, (_, index) => `N${String(index).padStart(2, '0')}${'q'.repeat(65_532)}`);
+    const content = `${long.map(spotDraw).join(' ')} 0.7 sc /F Do`;
+    const resources = `/ColorSpace<<${long.map(name => `/${name} ${SPOT('Spot')}`).join('')}>>/XObject<</F 120 0 R>>`;
+    const walked = walkPaints(loadDocument(onceBytes({ content, resources }, [form(120, FILL)])), 0, none, { forms: 'once-per-state' });
+    expect([walked.paints, walked.formReuse]).toStrictEqual([17, { skipped: 1, pastBounds: 0 }]);
+  });
+
+  it('drops the long names of each run of a form when it ends, so that 17 runs of a 65,535-byte name leave room for the names of later streams', () => {
+    const huge = `H${'q'.repeat(65_534)}`;
+    const name = `C${'q'.repeat(64)}`;
+    const names = Array.from({ length: 130 }, (_, index) => `/P${String(index)} MP`).join(' ');
+    const resources = `/ColorSpace<</${huge} ${SPOT('Spot')}/${name} ${SPOT('Spot')}>>/XObject<</F 120 0 R/O 121 0 R/G 122 0 R>>`;
+    const runs = Array.from({ length: 17 }, (_, index) => `${grey(index + 1)} g /O Do`).join(' ');
+    const objects = [
+      form(120, FILL),
+      formWith(121, resources, `/${huge} cs 0.7 sc /F Do`),
+      formWith(122, resources, `${names} /${name} cs 0.7 sc /F Do /${name} cs 0.7 sc /F Do`),
+    ];
+    const walked = walkPaints(loadDocument(onceBytes({ content: `${runs} /G Do`, resources }, objects)), 0, none, { forms: 'once-per-state' });
+    expect([walked.paints, walked.formReuse]).toStrictEqual([18, { skipped: 1, pastBounds: 0 }]);
+  });
+
+  it('frees a form’s name bytes after a parse error so later names can still be kept', () => {
+    const huge = `H${'q'.repeat(65_534)}`;
+    const name = `C${'q'.repeat(64)}`;
+    const names = Array.from({ length: 130 }, (_, index) => `/P${String(index)} MP`).join(' ');
+    const resources = `/ColorSpace<</${huge} ${SPOT('Spot')}/${name} ${SPOT('Spot')}>>/XObject<</F 120 0 R/U 121 0 R>>`;
+    const runs = Array.from({ length: 17 }, (_, index) => `${grey(index + 1)} g /U Do`).join(' ');
+    const content = `${runs} ${names} /${name} cs 0.7 sc /F Do /${name} cs 0.7 sc /F Do`;
+    const objects = [form(120, FILL), formWith(121, resources, `/${huge} cs 0.7 sc /F Do (unterminated`)];
+    const walked = walkPaints(loadDocument(onceBytes({ content, resources }, objects)), 0, none, { forms: 'once-per-state' });
+    expect([walked.paints, walked.formReuse, walked.complete]).toStrictEqual([18, { skipped: 1, pastBounds: 0 }, false]);
   });
 
   it('skips the forms inside a skipped draw, and walks an inner form once for each state the outer form gives it', () => {
@@ -2887,5 +3024,50 @@ describe('paint colorant names', () => {
     expect(spaces).toStrictEqual([
       { family: 'Separation', colorant: name, colorantBytes: Uint8Array.of(0xef, 0xbb, 0xbf, 0xe7, 0xae, 0x94, 0x23, 0xc3, 0xa9) },
     ]);
+  });
+});
+
+describe('names past the 128 a content stream shares arrays for', () => {
+  // `before` distinct names, then a 100-byte ColorSpace name and a 100-byte Font name each used twice: at 127 the names are the 128th and 129th distinct names of the stream, at 128 both are past the 128.
+  const COLOUR = `S${'c'.repeat(99)}`;
+  const FONT = `F${'f'.repeat(99)}`;
+  const page = (before: number): Uint8Array => {
+    const names = Array.from({ length: before }, (_, index) => `/P${String(index)} MP`).join(' ');
+    const shows = (text: string, tint: string): string => `/${COLOUR} cs ${tint} sc BT /${FONT} 10 Tf (${text}) Tj ET 0 0 5 5 re f`;
+    return textPdfBytes({
+      pages: [
+        { content: `${names} ${shows('A', '0.7')} ${shows('B', '0.4')}`, resources: `/ColorSpace<</${COLOUR} ${SPOT('Spot')}>>/Font<</${FONT} 100 0 R>>` },
+      ],
+      objects: [{ number: 100, body: '<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>' }],
+    });
+  };
+  const inspected = (before: number) => {
+    const bytes = page(before);
+    const paints: Array<string> = [];
+    walkPaints(loadDocument(bytes), 0, paint => {
+      paints.push(describePaint(paint));
+    });
+    return {
+      text: extractText(loadDocument(bytes), 0)
+        .glyphs.map(glyph => glyph.text)
+        .join(''),
+      paints,
+      colorants: listColorants(loadDocument(bytes)).map(({ colorants }) => colorants.map(({ name }) => latin1Text(name))),
+      fonts: listFonts(loadDocument(bytes)).fonts.map(({ name, shownOn }) => [name === undefined ? undefined : latin1Text(name), shownOn]),
+    };
+  };
+
+  it.each([127, 128])('reads the same text, paints, colorants and fonts after %i distinct names', before => {
+    expect(inspected(before)).toStrictEqual({
+      text: 'AB',
+      paints: [
+        'text-fill Separation(Spot) 0.7 -> DeviceGray 0.3',
+        'fill Separation(Spot) 0.7 -> DeviceGray 0.3',
+        'text-fill Separation(Spot) 0.4 -> DeviceGray 0.6',
+        'fill Separation(Spot) 0.4 -> DeviceGray 0.6',
+      ],
+      colorants: [['Spot']],
+      fonts: [['Helvetica', [0]]],
+    });
   });
 });

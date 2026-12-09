@@ -159,6 +159,94 @@ describe('colours', () => {
   });
 });
 
+// A use of a Separation space whose ColorSpace resource name is `name`, a new array of its bytes at each call, as a lexer that shares no array for it gives.
+const named = (name: string): ColorSpaceUse => ({ ...gray(1), resourceName: new TextEncoder().encode(name) });
+
+// A use of `name` whose array was parsed in the read numbered `read`.
+const noted = (memo: FormMemo, name: string, read: number): ColorSpaceUse => {
+  const use = named(name);
+  if (use.resourceName !== undefined) {
+    memo.noteName(use.resourceName, read);
+  }
+  return use;
+};
+
+describe('long resource names', () => {
+  const LONG = 'L'.repeat(65);
+
+  const describeCarried = (unused: number) => {
+    const memo = new FormMemo({ ...FORM_MEMO_LIMITS, nameBytes: 65 });
+    for (let index = 0; index < unused; index++) {
+      noted(memo, `${'U'.repeat(64)}${String(index)}`, 1);
+    }
+    const carried = new TextEncoder().encode(LONG);
+    memo.noteName(carried, 1);
+    memo.endReads(1, 1);
+    memo.noteName(carried, 2);
+    const first = memo.colour({ ...gray(1), resourceName: carried });
+    const second = memo.colour(noted(memo, LONG, 2));
+    return { distinct: first !== second, described: memo.described };
+  };
+
+  it('numbers equal names of more than 64 bytes alike within one read and apart across reads, and names of 64 bytes by value in any read', () => {
+    const memo = new FormMemo();
+    const short = 'S'.repeat(64);
+    const numbers = [
+      noted(memo, LONG, 1),
+      noted(memo, LONG, 1),
+      noted(memo, LONG, 2),
+      noted(memo, `${'L'.repeat(64)}M`, 1),
+      noted(memo, short, 1),
+      noted(memo, short, 2),
+    ].map(use => memo.colour(use));
+    expect(numbers.map(number => numbers.indexOf(number))).toStrictEqual([0, 0, 2, 3, 4, 4]);
+  });
+
+  it('numbers a long name whose read was not recorded by the identity of its array', () => {
+    const memo = new FormMemo();
+    const use = named(LONG);
+    expect([memo.colour(use) === memo.colour({ ...use }), memo.colour(use) === memo.colour(named(LONG))]).toStrictEqual([true, false]);
+  });
+
+  // Two distinct names of 65 bytes come to 130 bytes, even when the first is selected twice. The second is held at 130 and not held at 129, so a later array of it in the same read is numbered apart.
+  it.each([
+    [130, true],
+    [129, false],
+  ])('holds long names up to %i bytes, the second of two 65-byte names alike again: %s', (nameBytes, alike) => {
+    const memo = new FormMemo({ ...FORM_MEMO_LIMITS, nameBytes });
+    const second = `${'L'.repeat(64)}M`;
+    memo.colour(noted(memo, LONG, 1));
+    noted(memo, LONG, 1);
+    const [first, again] = [noted(memo, second, 1), noted(memo, second, 1)].map(use => memo.colour(use));
+    expect(first === again).toBe(alike);
+  });
+
+  it('leaves all the long-name bytes free when it numbers a 64-byte name', () => {
+    const memo = new FormMemo({ ...FORM_MEMO_LIMITS, nameBytes: 65 });
+    const short = 'S'.repeat(64);
+    const first = memo.colour(noted(memo, short, 1));
+    const numbers = [first, memo.colour(noted(memo, LONG, 1)), memo.colour(noted(memo, LONG, 1))];
+    expect(numbers.map(number => numbers.indexOf(number))).toStrictEqual([0, 1, 1]);
+  });
+
+  it('keeps an over-bound name distinct when carried to the next read, with the same description cost regardless of unused names', () => {
+    const one = describeCarried(1);
+    const ten = describeCarried(10);
+    expect([one.distinct, ten.distinct, ten.described]).toStrictEqual([true, true, one.described]);
+  });
+
+  it('frees the bytes of the names of reads that ended for the names of later reads, and only those', () => {
+    const memo = new FormMemo({ ...FORM_MEMO_LIMITS, nameBytes: 65 });
+    const other = `${'L'.repeat(64)}M`;
+    memo.colour(noted(memo, LONG, 1));
+    memo.endReads(2, 3);
+    const kept = [noted(memo, other, 3), noted(memo, other, 3)].map(use => memo.colour(use));
+    memo.endReads(0, 2);
+    const freed = [noted(memo, other, 4), noted(memo, other, 4)].map(use => memo.colour(use));
+    expect([kept[0] === kept[1], freed[0] === freed[1]]).toStrictEqual([false, true]);
+  });
+});
+
 describe('sources', () => {
   it('numbers a nested stream from the stream drawing it, alike for equal sources and apart for others', () => {
     const memo = new FormMemo();
@@ -188,7 +276,7 @@ describe('sources', () => {
 
 describe('bounds', () => {
   it('stores up to its entries and refuses one more as full, keeping what it stored and telling a key it holds from a full memo', () => {
-    const memo = new FormMemo({ entries: 2, characters: FORM_MEMO_LIMITS.characters });
+    const memo = new FormMemo({ ...FORM_MEMO_LIMITS, entries: 2 });
     const run = { paints: 1, visible: 1, seen: 1, shallowest: 2 };
     const other = { paints: 2, visible: 0, seen: 2, shallowest: undefined };
     expect([memo.store('a', run), memo.store('b', run), memo.store('c', run), memo.store('a', other), memo.get('a'), memo.get('c'), memo.size]).toStrictEqual([
@@ -204,7 +292,7 @@ describe('bounds', () => {
 
   it('stores keys up to its characters and refuses a key one character past them as full', () => {
     const run = { paints: 0, visible: 0, seen: 0, shallowest: undefined };
-    const memo = new FormMemo({ entries: 10, characters: 10 });
+    const memo = new FormMemo({ ...FORM_MEMO_LIMITS, entries: 10, characters: 10 });
     expect([memo.store('abcde', run), memo.store('fghij', run), memo.store('k', run), memo.store('abcde', run)]).toStrictEqual([
       'stored',
       'stored',
@@ -214,7 +302,7 @@ describe('bounds', () => {
   });
 
   it('numbers equal colours apart once descriptions would pass its characters, so that a later draw misses rather than matches wrongly', () => {
-    const memo = new FormMemo({ entries: 10, characters: 0 });
+    const memo = new FormMemo({ ...FORM_MEMO_LIMITS, entries: 10, characters: 0 });
     const [first, second] = [gray(0.5), gray(0.5)].map(use => memo.colour(use));
     expect([first === second, memo.store('k', { paints: 0, visible: 0, seen: 0, shallowest: undefined })]).toStrictEqual([false, 'full']);
   });
@@ -236,7 +324,7 @@ describe('bounds', () => {
     expect([extended, memo.described - before - extended]).toStrictEqual([characters, characters]);
   });
 
-  it('is 4,096 entries and 1,048,576 characters', () => {
-    expect(FORM_MEMO_LIMITS).toStrictEqual({ entries: 4096, characters: 1_048_576 });
+  it('is 4,096 entries, 1,048,576 characters and 1,048,576 bytes of long names', () => {
+    expect(FORM_MEMO_LIMITS).toStrictEqual({ entries: 4096, characters: 1_048_576, nameBytes: 1_048_576 });
   });
 });

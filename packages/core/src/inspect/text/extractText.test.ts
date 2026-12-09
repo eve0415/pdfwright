@@ -4,7 +4,7 @@ import type { TestPage } from '../../testing/textPdf.ts';
 import type { ExtractTextOptions, PageGlyph, PageText } from './extractText.ts';
 
 import fc from 'fast-check';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { loadDocument } from '../../document/loadDocument.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
@@ -371,6 +371,27 @@ describe('text extraction', () => {
       ['P', 3],
       ['Artifact', undefined],
     ]);
+  });
+
+  it('shares tag arrays with equal decoded bytes even past the stream’s shared names', () => {
+    const names = Array.from({ length: 130 }, (_, index) => `/P${String(index)} MP`).join(' ');
+    const suffix = 'q'.repeat(199);
+    const content = (first: string): string =>
+      `${names} BT /F1 10 Tf /T${suffix} BMC ${first} EMC /U${suffix} BMC (B) Tj EMC /#54${suffix} <</MCID 3>> BDC (A) Tj EMC ET`;
+    using spell = vi.spyOn(String, 'fromCharCode');
+    glyphs(content('(A) Tj'));
+    const spellings = spell.mock.calls.filter(bytes => bytes.length === 200).length;
+    spell.mockClear();
+    const shown = glyphs(content('(A) Tj (B) Tj'));
+    const tags = shown.flatMap(glyph => glyph.markedContent.map(({ tag }) => tag));
+    expect(shown.map(glyph => [glyph.text, glyph.markedContent.map(({ tag, mcid }) => [latin1Text(tag), mcid])])).toStrictEqual([
+      ['A', [[`T${suffix}`, undefined]]],
+      ['B', [[`T${suffix}`, undefined]]],
+      ['B', [[`U${suffix}`, undefined]]],
+      ['A', [[`T${suffix}`, 3]]],
+    ]);
+    expect(tags.map(tag => tags.indexOf(tag))).toStrictEqual([0, 0, 2, 0]);
+    expect(spell.mock.calls.filter(bytes => bytes.length === 200)).toHaveLength(spellings);
   });
 
   it('reports the code, CID, glyph index and text layers the font gives', () => {
