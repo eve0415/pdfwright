@@ -9,7 +9,8 @@ import { createBudget } from '../document/budget.ts';
 import { loadDocument } from '../document/loadDocument.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { deflateZlib } from '../flate/deflate.ts';
-import { latin1Text, streamBody } from '../testing/pdfBuilder.ts';
+import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
+import { latin1Bytes, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 import { syntheticTrueType } from '../testing/syntheticTrueType.ts';
 import { textPdfBytes } from '../testing/textPdf.ts';
 
@@ -421,6 +422,69 @@ const twoFonts = textPdfBytes({
 describe('the outlines a text clip keeps', () => {
   it('keeps one outline for each font and glyph index, not for each glyph index', () => {
     expect(viewOf(charged(twoFonts))).toStrictEqual({ rgba: [255, 166, 166, 255, 255, 230, 230, 255], warnings: [] });
+  });
+});
+
+// /F1 shows A, glyph 1 of a TrueType program, object 12, drawing a box 700 units high; /F2, a font with no program, asks fontProvider for one; /F1 shows A again 1 point to the right; all in one text clip, then a red fill of the page. At a maxKeptBytes of 4,096 the font entries and outlines kept hold one font, so /F2 drops /F1's entry and its outline, and /F1's second A reads them again.
+const program = (top: number): string =>
+  latin1Text(syntheticTrueType({ name: 'One', glyphs: [{ advance: 500 }, { advance: 500, box: [0, 0, 500, top] }], characters: [[0x41, 1]] }));
+const readAgain = textPdfBytes({
+  pages: [
+    {
+      content: 'BT 7 Tr /F1 1 Tf (A) Tj /F2 1 Tf 3 0 Td (A) Tj /F1 1 Tf -2 0 Td (A) Tj ET 1 0 0 rg 0 0 2 1 re f',
+      resources: '/Font<</F1 10 0 R/F2 20 0 R>>',
+      entries: CROP,
+    },
+  ],
+  objects: [
+    { number: 10, body: '<</Type/Font/Subtype/TrueType/BaseFont/One/Encoding/WinAnsiEncoding/FirstChar 65/LastChar 65/Widths[500]/FontDescriptor 11 0 R>>' },
+    { number: 11, body: '<</Type/FontDescriptor/FontName/One/Flags 32/Ascent 800/Descent -200/FontFile2 12 0 R>>' },
+    { number: 12, body: streamBody('', program(700)) },
+    { number: 20, body: '<</Type/Font/Subtype/TrueType/BaseFont/Missing/Encoding/WinAnsiEncoding/FirstChar 65/LastChar 65/Widths[500]>>' },
+  ],
+});
+const PPI_720 = { kind: 'resolution', pixelsPerInch: 720 } as const;
+
+describe('an outline a text clip reads again while it is built', () => {
+  // The green channel at 0.1, 0.3, 0.5, 0.7 and 0.9 points up the column 0.2 points into the first A and the one 0.2 points into the second, 0 where the red fill shows through the clip; `edits` makes fontProvider replace object 12 with a program whose A is 200 units high.
+  const columns = (maxKeptBytes: number, edits: boolean): Array<string> => {
+    const document = loadDocument(readAgain);
+    const page = renderPage(document, 0, {
+      size: PPI_720,
+      maxKeptBytes,
+      fontProvider: () => {
+        if (edits) {
+          document.set(
+            { kind: 'reference', objectNumber: 12, generation: 0 },
+            { kind: 'stream', dictionary: new PdfDictionaryEntries(), data: latin1Bytes(program(200)) },
+          );
+        }
+        return undefined;
+      },
+    });
+    return [2, 12].map(x => [1, 3, 5, 7, 9].map(tenth => page.rgba[((page.height - 1 - tenth) * page.width + x) * 4 + 1]).join(','));
+  };
+
+  it('clips with the outline of the program it is read from', () => {
+    expect([columns(DEFAULT.maxKeptBytes, false), columns(DEFAULT.maxKeptBytes, true), columns(4096, false), columns(4096, true)]).toStrictEqual([
+      ['0,0,0,255,255', '0,0,0,255,255'],
+      // The outline cache still holds /F1's A, read from the program before the edit.
+      ['0,0,0,255,255', '0,0,0,255,255'],
+      ['0,0,0,255,255', '0,0,0,255,255'],
+      ['0,0,0,255,255', '0,255,255,255,255'],
+    ]);
+  });
+
+  // The least maxRenderBytes that draws the clip, 4,433 at the default maxKeptBytes, recorded there.
+  it('reserves an outline read again from the same program once', () => {
+    const draws = (maxKeptBytes: number, maxRenderBytes: number): boolean =>
+      !renderPage(loadDocument(readAgain), 0, { size: PPI_720, maxKeptBytes, maxRenderBytes }).warnings.some(({ kind }) => kind === 'paint-not-drawn');
+    expect([draws(DEFAULT.maxKeptBytes, 4432), draws(DEFAULT.maxKeptBytes, 4433), draws(4096, 4432), draws(4096, 4433)]).toStrictEqual([
+      false,
+      true,
+      false,
+      true,
+    ]);
   });
 });
 
