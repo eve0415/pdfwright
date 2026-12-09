@@ -428,6 +428,8 @@ describe('NumBlock', () => {
     { names: 1025, blocks: ['1', '2', '3'], privateEntries: '/NumBlock 3', outcome: ['IllustratorContainerError', 'warnings-truncated'] },
     { names: 1025, blocks: ['1', '2', '3'], privateEntries: '', outcome: 'read' },
     { names: 1025, blocks: ['1', '2'], privateEntries: '/NumBlock 3', outcome: ['IllustratorContainerError', 'block-numbering'] },
+    { names: 1024, blocks: ['1', '2'], privateEntries: '/AIPDFPrivateData3 10 0 R /NumBlock 3', outcome: ['IllustratorContainerError', 'block-reference'] },
+    { names: 1025, blocks: ['1', '2'], privateEntries: '/AIPDFPrivateData3 10 0 R /NumBlock 3', outcome: ['IllustratorContainerError', 'block-reference'] },
   ])(
     'refuses counted blocks it cannot rule out repeats in after $names warnings on the page (blocks $blocks, "$privateEntries")',
     ({ names, blocks, privateEntries, outcome }) => {

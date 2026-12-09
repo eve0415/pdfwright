@@ -320,25 +320,13 @@ export const readIllustratorContainer = (
   const numBlock = optionalInteger(loaded, privateData, 'NumBlock');
   // The dictionary as read keeps only the last value of a repeated key, so a block key repeated in the object that holds Private leaves the blocks NumBlock counts unknown.
   const { warnings } = loaded;
-  const repeatedBlock = warnings.some(
-    warning =>
-      warning.code === 'duplicate-key' &&
-      warning.objectNumber === privateObject &&
-      warning.key !== undefined &&
-      BLOCK_KEY.test(blockKeyDecoder.decode(warning.key)),
-  );
+  const repeats = warnings.filter(warning => warning.code === 'duplicate-key' && warning.objectNumber === privateObject);
+  const repeatedBlock = repeats.some(warning => warning.key !== undefined && BLOCK_KEY.test(blockKeyDecoder.decode(warning.key)));
   // A NumBlock entry counts the blocks, which are numbered from 1, so a gap, an extra block, two keys for one number, such as 1 and 01, or a repeated block key is refused before a block is read or decoded.
   if (numBlock !== undefined && (repeatedBlock || indexed.length !== numBlock || indexed.some((block, position) => block.index !== position + 1))) {
     throw new IllustratorContainerError(
       `Illustrator ${spelling ?? 'private-data'} blocks are not numbered 1 to NumBlock ${String(numBlock)}`,
       'block-numbering',
-    );
-  }
-  // A warning list cut short may have left out the warning for a repeated block key, so blocks that NumBlock counts are not joined then either.
-  if (numBlock !== undefined && warnings.some(warning => warning.code === 'warnings-truncated')) {
-    throw new IllustratorContainerError(
-      `the PDF reports more than ${String(warnings.length - 1)} load warnings, so a repeated Illustrator ${spelling ?? 'private-data'} block key cannot be ruled out`,
-      'warnings-truncated',
     );
   }
   // Each block is its own stream object, so two keys that name one object would join that stream twice and multiply the work a small file asks for.
@@ -348,6 +336,13 @@ export const readIllustratorContainer = (
   });
   if (new Set(references).size !== references.length) {
     throw new IllustratorContainerError('Illustrator private-data blocks name one stream object under two keys', 'block-reference');
+  }
+  // A warning list cut short may have left out the warning for a repeated block key, so blocks that NumBlock counts are not joined then either; every check that needs no warnings has passed by now.
+  if (numBlock !== undefined && warnings.some(warning => warning.code === 'warnings-truncated')) {
+    throw new IllustratorContainerError(
+      `the PDF reports more than ${String(warnings.length - 1)} load warnings, so a repeated Illustrator ${spelling ?? 'private-data'} block key cannot be ruled out`,
+      'warnings-truncated',
+    );
   }
   // The blocks are read in order against what remains of one total, so the first block to cross it stops the work and no later block is read.
   const blockLimit = Math.min(maxNativeBytes + BLOCK_ALLOWANCE_BYTES, Number.MAX_SAFE_INTEGER);
