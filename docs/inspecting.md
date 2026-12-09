@@ -9,6 +9,21 @@
 Damaged content never makes these functions throw.
 What cannot be read becomes a warning or a problem, and the page results of `listColorants`, `walkPaints` and `extractText` say `complete: false`.
 
+`extractText` and `walkPaints` each inspect one page and keep up to 1,024 warnings.
+Distinct code and detail pairs take the available places first, in the order they are reported, and the earliest repeats fill any places left.
+`listColorants` keeps each distinct code and detail pair once per page and shares 1,024 places across the entire call, in the order of the requested pages.
+Each kept detail takes at most 512 UTF-16 code units, including a final `…` when cut at a character boundary, so one call returns at most 1 MiB of warning text plus the summaries and the warning objects and arrays.
+Shortened details share equal tails within the page.
+For each page with omissions, its warnings end with a `warnings-truncated` entry giving the number of reports omitted.
+For `listColorants`, repeats of a warning shown on that page are excluded from that count.
+Only the current page keeps full details for comparison, one per distinct warning it has room to keep.
+Completeness still accounts for omitted warnings.
+
+`listFonts` keeps the first 1,024 distinct page and reason pairs in `unreadable` across the entire call, with full reasons.
+AcroForm problems have `page: -1`.
+If further reports are omitted, only the final entry has an `omitted` field with their count, excluding repeats of pairs already shown.
+That entry also has `page: -1` and states the count in `reason`.
+
 They throw `InvalidArgumentError` for:
 
 - a page index that is not a page

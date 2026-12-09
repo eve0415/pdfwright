@@ -1,5 +1,5 @@
 {
-  "revision": 14,
+  "revision": 15,
   "nodeCharges": {
     "searchEndstream.unkeptBlock": 1024,
     "decodeStream.unkeptEndstream": 1455,
@@ -47,6 +47,7 @@
     "extractText.reloadedProgram": 70239360,
     "extractText.droppedFontText": 70215122,
     "extractText.cidWidths": 10599,
+    "extractText.largeCollectionCid": 5193,
     "listColorants.paints": 19469,
     "listColorants.keptFonts": 128721028,
     "listFonts.text": 14228,
@@ -71,6 +72,8 @@
     "budget.bothEntries": 66453,
     "budget.refusedInside": 2197,
     "renderPage.rectangleFill": 826,
+    "renderPage.largeCidWidths": 6012,
+    "renderPage.largeCidVerticalMetrics": 6941,
     "renderPage.curveFill": 1662,
     "renderPage.overlappingFill": 3145,
     "renderPage.rectangleClips": 2068,
