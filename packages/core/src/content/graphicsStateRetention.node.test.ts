@@ -64,6 +64,14 @@ const heldDuringAppearance = (content: string): number => {
   return sampled - before;
 };
 
+// What the page `kept` holds beyond the page `replaced`, from five samples of each taken in turn after one call of each, which compiles code and fills caches that later calls find. The least sample of each is taken, since collection and compilation only ever add to what a sample reads.
+const growthOver = (kept: string, replaced: string): number => {
+  heldDuringAppearance(kept);
+  heldDuringAppearance(replaced);
+  const samples = Array.from({ length: 5 }, () => [heldDuringAppearance(kept), heldDuringAppearance(replaced)] as const);
+  return Math.min(...samples.map(([held]) => held)) - Math.min(...samples.map(([, held]) => held));
+};
+
 const KIBIBYTE = 1024;
 
 // Four dash arrays of 16,383 lengths kept in the current and saved states, or each replaced by a solid line before the next save.
@@ -74,17 +82,14 @@ const current = (kept: boolean): string => `${dash}${values}sc ${values}SC ${kep
 
 describe('what rendering holds of a page graphics state while annotations draw', () => {
   it('holds none of the dash arrays the page content ended with', () => {
-    // A first call compiles code and fills caches that later calls find, so it is left out of the comparison.
-    heldDuringAppearance(saves(true));
     // The four arrays hold 65,532 lengths of 8 bytes, about 512 KiB, so half of that separates holding them from not.
-    const growth = heldDuringAppearance(saves(true)) - heldDuringAppearance(saves(false));
+    const growth = growthOver(saves(true), saves(false));
     expect(growth < 256 * KIBIBYTE).toBe(true);
   });
 
   it('holds none of the arrays the page content left in its current state', () => {
-    heldDuringAppearance(current(true));
     // The three arrays hold 49,149 values of 8 bytes, about 384 KiB.
-    const growth = heldDuringAppearance(current(true)) - heldDuringAppearance(current(false));
+    const growth = growthOver(current(true), current(false));
     expect(growth < 128 * KIBIBYTE).toBe(true);
   });
 });
