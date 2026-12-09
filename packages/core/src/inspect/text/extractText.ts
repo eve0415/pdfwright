@@ -18,7 +18,7 @@ import { createInheritedCache, effectiveBoxes } from '../../document/loadedPage.
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { shownValue } from '../../error/shownValue.ts';
-import { numberOf } from '../../font/fontValues.ts';
+import { latin1, numberOf } from '../../font/fontValues.ts';
 import { FontCache } from '../../font/loadFont.ts';
 import { pdfName } from '../../object/pdfObject.ts';
 
@@ -221,9 +221,6 @@ const mcidOf = (document: DocumentInternals, properties: MarkedContent['properti
   }
 };
 
-const markedContentOf = (document: DocumentInternals, sequences: ReadonlyArray<MarkedContent>): Array<GlyphMarkedContent> =>
-  sequences.map(({ tag, properties }) => ({ tag, mcid: mcidOf(document, properties) }));
-
 /**
  * A glyph's own text and why it has none, by the order of ISO 32000-1:2008, 9.10.2: the ToUnicode CMap; then, for a simple font, the Unicode value of the glyph name its encoding gives the code, and for a composite font the CID mapped through the registry–ordering–UCS2 map, both of which the font model reads as the encoding text.
  * 9.10.2: "If these methods fail to produce a Unicode value, there is no way to determine what the character code represents".
@@ -362,6 +359,8 @@ const embeddedCmapOf = (font: ShownFont): Pick<TextFont, 'cmap' | 'cmapMissing'>
 class TextCollector {
   readonly glyphs: Array<PageGlyph> = [];
   private readonly shownFonts = new Map<string, ShownFont>();
+  private readonly tags = new Map<string, Uint8Array>();
+  private readonly tagArrays = new WeakMap<Uint8Array, Uint8Array>();
   // The interpreter's event sequence of each glyph's text-show event, so that only fills after it can cover it.
   readonly sequences: Array<number> = [];
   // The clip each glyph was painted under, so that only the part of its box the clip shows needs covering.
@@ -380,6 +379,18 @@ class TextCollector {
     this.spans = new ActualTextSpans(document);
   }
 
+  private tag(bytes: Uint8Array): Uint8Array {
+    const known = this.tagArrays.get(bytes);
+    if (known !== undefined) {
+      return known;
+    }
+    const spelling = latin1(bytes);
+    const shared = this.tags.get(spelling) ?? bytes;
+    this.tags.set(spelling, shared);
+    this.tagArrays.set(bytes, shared);
+    return shared;
+  }
+
   add(event: TextShowEvent): void {
     const { font, state } = event;
     // One Tj is one operation however many glyphs it shows, so maxOperations does not bound the glyphs a page collects.
@@ -394,7 +405,7 @@ class TextCollector {
       });
     }
     const source = sourceOf(event.context.sources);
-    const markedContent = markedContentOf(this.document, event.markedContent);
+    const markedContent = event.markedContent.map(({ tag, properties }) => ({ tag: this.tag(tag), mcid: mcidOf(this.document, properties) }));
     const { unsplit } = event;
     // ISO 32000-1:2008, 8.7.3.1: "Painting with the pattern replicates the cell at fixed horizontal and vertical intervals to fill an area"; the area is not tracked, so where the cell's glyphs land is unknown.
     const inPattern = event.context.sources.some(({ kind }) => kind === 'tiling-pattern');

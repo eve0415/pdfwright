@@ -373,6 +373,19 @@ describe('text extraction', () => {
     ]);
   });
 
+  it('shares tag arrays with equal decoded bytes even past the stream’s shared names', () => {
+    const names = Array.from({ length: 130 }, (_, index) => `/P${String(index)} MP`).join(' ');
+    const suffix = 'q'.repeat(199);
+    const shown = glyphs(`${names} BT /F1 10 Tf /T${suffix} BMC (A) Tj EMC /U${suffix} BMC (B) Tj EMC /#54${suffix} <</MCID 3>> BDC (A) Tj EMC ET`);
+    const tags = shown.flatMap(glyph => glyph.markedContent.map(({ tag }) => tag));
+    expect(shown.map(glyph => [glyph.text, glyph.markedContent.map(({ tag, mcid }) => [latin1Text(tag), mcid])])).toStrictEqual([
+      ['A', [[`T${suffix}`, undefined]]],
+      ['B', [[`U${suffix}`, undefined]]],
+      ['A', [[`T${suffix}`, 3]]],
+    ]);
+    expect(tags.map(tag => tags.indexOf(tag))).toStrictEqual([0, 1, 0]);
+  });
+
   it('reports the code, CID, glyph index and text layers the font gives', () => {
     // 9.7.4.2, Table 117: a CIDToGIDMap stream gives the glyph index of CID n in bytes 2n and 2n + 1, here glyph 7 for CID 65 at bytes 130 and 131.
     const mapped: ReadonlyArray<TestObject> = [
