@@ -4,6 +4,7 @@ import type { Membership } from './optionalContent.ts';
 
 import { describe, expect, it } from 'vitest';
 
+import { withOperation } from '../document/operation.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { parsedDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfName, pdfReference } from '../object/pdfObject.ts';
@@ -671,5 +672,28 @@ describe('what a reader keeps of each reading', () => {
     ];
     const catalog = properties(`/OFF[14 0 R]/AS[${applications.join('')}]`, '13 0 R 14 0 R 15 0 R');
     expect(memberships(catalog, objects, [13, 14, 15])).toStrictEqual(['visible', 'hidden', 'visible optional-content']);
+  });
+
+  it('reports the message of a configuration object that cannot be read when a reader reads the configuration again after a limit ended its first reading', () => {
+    // OCGs, object 30, fails first; D, object 31, is too large for the first operation's 100,000 processed bytes, so that reading throws and the next reads the configuration again, meeting object 30 first once more.
+    const objects = [
+      { number: 30, body: '<</Damaged' },
+      { number: 31, body: `<</ON[${repeat(A, 5000)}]>>` },
+    ];
+    const document = textPdf({ pages: [{}], objects: [...GROUPS, ...objects], catalog: '/OCProperties<</OCGs 30 0 R/D 31 0 R>>' });
+    let message = '';
+    try {
+      inOperation(() => document.objects.resolve(30, 0));
+    } catch (error: unknown) {
+      message = error instanceof Error ? error.message : '';
+    }
+    const content = new OptionalContentOutsideOperation(document);
+    expect(() => withOperation([], { maxProcessedBytes: 100_000, maxImageBytes: 0 }, () => content.membership(pdfReference(10, 0)))).toThrow(
+      expect.objectContaining({ reason: 'max-processed-bytes' }),
+    );
+    expect([message === '', inOperation(() => content.membership(pdfReference(10, 0))).warnings.map(warning => warning.detail)]).toStrictEqual([
+      false,
+      [`the optional content configuration reads 1 objects that cannot be read, the first: ${message}`, unlistedWarning('the optional content group 10 0 R')],
+    ]);
   });
 });
