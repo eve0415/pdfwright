@@ -7,6 +7,7 @@ import { renderPage } from '@pdfwright/core/render';
 import { describe, expect, it } from 'vitest';
 
 import { internalsOf } from '../document/documentInternals.ts';
+import { currentMeter, withOperation } from '../document/operation.ts';
 import { inOperationOf } from '../testing/inOperation.ts';
 import { streamBody } from '../testing/pdfBuilder.ts';
 import { textPdfBytes } from '../testing/textPdf.ts';
@@ -29,28 +30,48 @@ const fillerDraws = (count: number): string => Array.from({ length: count }, (_,
 
 const loaded = (bytes: Uint8Array): LoadedDocument => loadDocument(bytes, { parsedObjectCacheBytes: CACHE_BYTES });
 
-// The paints of a page that draws X0 to X`count - 1` and then X0 again. The page's own chain is not made by extending one, so each draw but the last makes the interpretation keep one chain more, `count` in all before X0 is drawn again.
-const redrawnPaints = (count: number, options: InterpretOptions = {}): Array<PaintEvent> => {
-  const document = internalsOf(
-    loaded(
-      textPdfBytes({
-        pages: [{ content: `${fillerDraws(count)} /X0 Do`, resources: `/XObject<<${fillerNames(count)}>>` }],
-        objects: fillers(count, '0 0 1 1 re f'),
-      }),
-    ),
-  );
+// A page that draws X0 to X`count - 1`, X0 filling a square, and then X0 again. The page's own chain is not made by extending one, so each draw but the last makes the interpretation keep one chain more, `count` in all before X0 is drawn again.
+const redrawnBytes = (count: number): Uint8Array =>
+  textPdfBytes({
+    pages: [{ content: `${fillerDraws(count)} /X0 Do`, resources: `/XObject<<${fillerNames(count)}>>` }],
+    objects: fillers(count, '0 0 1 1 re f'),
+  });
+
+// A page that draws X0 to X4094, X0 filling a square, and then form G, whose Resources name form H, which fills a square: 4,095 chains of two dictionaries, G's chain the 4,096th and H's, of three dictionaries, the 4,097th.
+const nestedBytes = (): Uint8Array =>
+  textPdfBytes({
+    pages: [{ content: `${fillerDraws(4095)} /G Do`, resources: `/XObject<<${fillerNames(4095)}/G 900 0 R>>` }],
+    objects: [
+      ...fillers(4095, '0 0 1 1 re f'),
+      { number: 900, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 1 1]/Resources<</XObject<</H 901 0 R>>>>', '/H Do') },
+      { number: 901, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 1 1]/Resources<<>>', '0 0 1 1 re f') },
+    ],
+  });
+
+const internals = (bytes: Uint8Array): NonNullable<ReturnType<typeof internalsOf>> => {
+  const document = internalsOf(loaded(bytes));
   if (document === undefined) {
     throw new Error('the document has no internals');
   }
-  const paints: Array<PaintEvent> = [];
-  interpretPage(document, 0, {
-    ...options,
-    paint: event => {
-      paints.push(event);
-    },
-  });
-  return paints;
+  return document;
 };
+
+// The paints of the page `bytes`, freshly loaded, and the processed bytes interpreting it spends.
+const interpreted = (bytes: Uint8Array, options: InterpretOptions = {}): { readonly paints: Array<PaintEvent>; readonly used: number } => {
+  const document = internals(bytes);
+  return withOperation([], { maxProcessedBytes: Number.MAX_SAFE_INTEGER, maxImageBytes: Number.MAX_SAFE_INTEGER }, () => {
+    const paints: Array<PaintEvent> = [];
+    interpretPageRaw(document, 0, {
+      ...options,
+      paint: event => {
+        paints.push(event);
+      },
+    });
+    return { paints, used: currentMeter().used };
+  });
+};
+
+const redrawnPaints = (count: number, options: InterpretOptions = {}): Array<PaintEvent> => interpreted(redrawnBytes(count), options).paints;
 
 type Order = 'past' | 'kept';
 
@@ -135,6 +156,28 @@ describe('the resource chains a page interpretation keeps', () => {
   it('keeps every chain in all mode', () => {
     const [first, again] = redrawnPaints(4097, { resourceChains: 'all' });
     expect(again?.resourceChain).toBe(first?.resourceChain);
+  });
+
+  // In all mode, past 4,096 chains, each chain is charged 512 processed bytes and 16 for each of its dictionaries before it is built; bounded mode charges none, so the difference between the two on the same page is what all mode charges.
+  describe.each(['every-draw', 'once-per-state'] as const)('in all mode, with forms %s', forms => {
+    const charged = (bytes: Uint8Array): number => {
+      const all = interpreted(bytes, { forms, resourceChains: 'all' });
+      const bounded = interpreted(bytes, { forms, resourceChains: 'bounded' });
+      expect(all.paints).toEqual(bounded.paints);
+      return all.used - bounded.used;
+    };
+
+    it('charges nothing for 4,096 chains', () => {
+      expect(charged(redrawnBytes(4096))).toBe(0);
+    });
+
+    it('charges a 4,097th chain of two dictionaries 544 processed bytes', () => {
+      expect(charged(redrawnBytes(4097))).toBe(544);
+    });
+
+    it('charges a 4,097th chain of three dictionaries 560 processed bytes', () => {
+      expect(charged(nestedBytes())).toBe(560);
+    });
   });
 
   describe('a chain given anew', () => {

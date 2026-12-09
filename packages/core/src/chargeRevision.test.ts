@@ -148,6 +148,8 @@ const expectedInputs = {
   droppedTextSource: '975497f84ab950be02acac9aaed965bdf22462e4308d54d773de02db2b34855c',
   droppedRecordsSource: '1a099358f54377f00c53602bf7bc3bd22a59fea0f4eae9fb8b41a2f61a212584',
   forgottenRecordSource: '492f7e67247719f39c53fc3375a52aacb28b79cccf35202c2f34e9cdd5907617',
+  keptChainsSource: 'eede5760d947d915da0aa09d366690c8f7b04fc98ab58509a46e277c2dc6f8d7',
+  chargedChainSource: 'cfd245b66bff8472344e869ae929c64576dbee454bd3da149c42351d1a7e8284',
   keptFontEntriesSource: 'e63f7f225c9ef6ffed6bebec4291d346a337f0c23b94c47adc7f9488f39fcc8d',
   cidWidthsSource: 'f7826f7265678b6b7a469cc3b707e940dd2d2ba5abcee3c7008ec3f554bf743d',
   largeCidWidthsSource: '8b60daca41be0b15c385bec450dee388454954cd679a14734d6fa484593cb746',
@@ -309,6 +311,16 @@ const droppedTextSource = (): Uint8Array<ArrayBuffer> => {
 const droppedRecordsSource = (count: number): Uint8Array<ArrayBuffer> => {
   const names = Array.from({ length: count }, (_, index) => (index === 0 ? 'A'.repeat(6) : index.toString(36).padStart(4, '0')));
   return onePage(`/Font<<${names.map(name => `/${name}<<>>`).join('')}>>`, `BT ${names.map(name => `/${name} 1 Tf`).join(' ')} ET`, []);
+};
+
+// A page that draws `count` forms in turn, each with an empty Resources dictionary of its own and filling a square, so that interpreting it keeps `count` chains of resources of two dictionaries: a walk keeps 4,096 of them uncharged and charges each one past them.
+const keptChainsSource = (count: number): Uint8Array<ArrayBuffer> => {
+  const numbers = Array.from({ length: count }, (_, index) => 1000 + index);
+  return onePage(
+    `/XObject<<${numbers.map(number => `/X${String(number)} ${String(number)} 0 R`).join('')}>>`,
+    numbers.map(number => `/X${String(number)} Do`).join(' '),
+    numbers.map(number => ({ number, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 10 10]/Resources<<>>', '0 0 10 10 re f') })),
+  );
 };
 
 const textSource = (): Uint8Array<ArrayBuffer> => {
@@ -2058,6 +2070,8 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     droppedTextSource: droppedTextSource(),
     droppedRecordsSource: droppedRecordsSource(19_135),
     forgottenRecordSource: droppedRecordsSource(19_136),
+    keptChainsSource: keptChainsSource(4096),
+    chargedChainSource: keptChainsSource(4097),
   };
   assert.deepEqual(
     await hashBytes(inputs),
@@ -2183,6 +2197,8 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
       expect(error).toBeInstanceOf(ResourceLimitError);
       expect(error).toMatchObject({ reason: 'graphics-state-operands' });
     }),
+    'walkPaints.keptChains': charged(inputs.keptChainsSource, document => walkPaints(document, 0, () => undefined)),
+    'walkPaints.chargedChain': charged(inputs.chargedChainSource, document => walkPaints(document, 0, () => undefined)),
     'extractText.clips': charged(text, document => extractText(document, 0)),
     'extractText.reloadedFont': charged(inputs.reloadedFontSource, document => extractText(document, 0)),
     'extractText.reloadedProgram': charged(inputs.reloadedProgramSource, document => extractText(document, 0)),
