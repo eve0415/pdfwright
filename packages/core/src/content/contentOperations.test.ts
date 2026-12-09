@@ -514,7 +514,7 @@ describe('names shared within one stream', () => {
   const names = [...Array.from({ length: 129 }, (_, index) => `/N${String(index)} gs`), `/${long} gs`].join(' ');
 
   // Whether each name read through readContentByteSpans shares its array with its second reading.
-  const spanNames = (sharingMode: Exclude<NameSharing, 'none'>): Array<boolean> =>
+  const spanNames = (sharingMode?: Exclude<NameSharing, 'none'>): Array<boolean> =>
     sharing(
       Array.from(readContentByteSpans(latin1Bytes(`${names} ${names}`), 32, sharingMode), operation => {
         const operand = operation.operands[0];
@@ -535,6 +535,10 @@ describe('names shared within one stream', () => {
       false,
       true,
     ]);
+  });
+
+  it('bounds name sharing by default when reading byte spans', () => {
+    expect(spanNames()).toStrictEqual([...Array<boolean>(128).fill(true), false, false]);
   });
 });
 

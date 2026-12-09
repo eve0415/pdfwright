@@ -404,11 +404,11 @@ export const readContentSpans = (
 
 const borrowedImage = (data: StreamBytes): StreamBytes => data;
 
-/** Reads operations with offsets and inline image views in their original spans, equal names of one stream sharing one array as `names` says. */
+/** Reads operations with offsets and inline image views in their original spans, with bounded sharing of name arrays by default. */
 export const readContentByteSpans = (
   content: StreamBytes | ReadonlyArray<StreamBytes>,
   maxNesting: number,
-  names: Exclude<NameSharing, 'none'> = 'per-stream',
+  names: Exclude<NameSharing, 'none'> = 'bounded',
 ): Generator<SpannedContentOperation<StreamBytes>, ReadonlyArray<ContentOperand>> =>
   spannedOperations(content, maxNesting, undefined, names, 'fresh', borrowedImage);
 
