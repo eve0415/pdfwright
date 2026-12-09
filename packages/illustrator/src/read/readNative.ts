@@ -22,9 +22,9 @@ import type {
 import type { NativeOrigin } from '../native/nativeOrigin.ts';
 import type { NativeRecord } from './nativeTokenizer.ts';
 import type { RefusedNativeKind, SkipLog, SkippedNativeContent, UnsupportedNativeContent } from './skippedNativeContent.ts';
-import type { PdfDate } from '@pdfwright/core';
+import type { Length, PdfDate } from '@pdfwright/core';
 
-import { ParseError, ResourceLimitError, UnsupportedFeatureError, pt, subtract } from '@pdfwright/core';
+import { InvalidArgumentError, ParseError, ResourceLimitError, UnsupportedFeatureError, pt, subtract } from '@pdfwright/core';
 
 import { sameAlternate } from '../model/spotAlternate.ts';
 import { decodeSpotName, spotNameBytes, spotNameKey } from '../model/spotName.ts';
@@ -1555,9 +1555,19 @@ const checkKeptSpots = (items: ReadonlyArray<Item>, offsets: ReadonlyMap<SpotCol
       const earlier = spots.get(key);
       if (earlier === undefined) {
         spots.set(key, spot.alternate);
-      } else if (!sameAlternate(earlier, spot.alternate)) {
-        throw new ParseError('native spot colorant bytes have conflicting definitions', offset, 'native-spot-identity');
+        continue;
       }
+      try {
+        if (sameAlternate(earlier, spot.alternate)) {
+          continue;
+        }
+      } catch (error: unknown) {
+        // Only unequal components are formatted, and one outside the PDF real range cannot round to the other.
+        if (!(error instanceof InvalidArgumentError)) {
+          throw error;
+        }
+      }
+      throw new ParseError('native spot colorant bytes have conflicting definitions', offset, 'native-spot-identity');
     }
   }
 };
@@ -1647,30 +1657,34 @@ const parseHeader = (records: ReadonlyArray<NativeRecord>): Map<string, LineReco
   return header;
 };
 
-// Native numbers keep at most 15 significant digits; see formatNativeNumber.
-const NATIVE_LIMIT = 1e15;
-
-// Rounds a value below NATIVE_LIMIT as formatNativeNumber writes it. A value whose shortest decimal form already has no more fractional digits than native precision allows is that form, so it is returned without the exact decimal formatting, which most coordinates would otherwise pay for.
-const nativePrecision = (value: number): number => {
-  if (value === 0) {
-    return 0;
+// A number already at native precision can keep its shortest decimal form without exact decimal formatting.
+const nativePrecision = (value: number | Length, offset: number): number => {
+  try {
+    if (typeof value === 'number') {
+      if (value === 0) {
+        return 0;
+      }
+      const text = String(value);
+      const point = text.indexOf('.');
+      const fraction = point === -1 ? 0 : text.length - point - 1;
+      if (!text.includes('e') && fraction <= nativeFractionDigits(value)) {
+        return value;
+      }
+    }
+    return Number(formatNativeNumber(value));
+  } catch (error: unknown) {
+    if (error instanceof InvalidArgumentError) {
+      throw new ParseError('native coordinate is out of range', offset);
+    }
+    throw error;
   }
-  const text = String(value);
-  const point = text.indexOf('.');
-  const fraction = point === -1 ? 0 : text.length - point - 1;
-  return !text.includes('e') && fraction <= nativeFractionDigits(value) ? value : Number(formatNativeNumber(value));
 };
 
 // A native coordinate becomes a model one by subtracting the first artboard's corner. The writer's top-left origin moves every y down by the artboard height and rounds the result to native precision, so the read rounds the restored value the same way, and rounds on every axis, because Illustrator writes more fractional digits than the writer keeps and a value read must write back as itself.
 const shiftedAxis =
   (corner: number): Cursor['modelX'] =>
-  (value, offset) => {
-    const shifted = value - corner;
-    if (Math.abs(shifted) >= NATIVE_LIMIT) {
-      throw new ParseError('native coordinate is out of range', offset);
-    }
-    return nativePrecision(shifted);
-  };
+  (value, offset) =>
+    nativePrecision(value - corner, offset);
 
 /** An artboard's edges in native coordinates, y up, as its position points or the cropmarks give them. */
 interface NativeBox {
@@ -1837,7 +1851,7 @@ const artboardEntries = (lines: ReadonlyArray<LineRecord>, { open, close }: { re
 
 // Edges are compared at native precision, as the reader keeps every coordinate.
 const sameEdges = (one: NativeBox, other: NativeBox): boolean =>
-  (['left', 'bottom', 'right', 'top'] as const).every(edge => nativePrecision(one[edge]) === nativePrecision(other[edge]));
+  (['left', 'bottom', 'right', 'top'] as const).every(edge => nativePrecision(one[edge], one.offset) === nativePrecision(other[edge], other.offset));
 
 /** The artboards and the bleed the native data defines, with the axes that measure from the first artboard's lower-left corner. */
 interface ArtboardsRead extends ModelAxes {
@@ -1866,13 +1880,7 @@ const bleedOf = (lines: ReadonlyArray<LineRecord>, side: string): number => {
 };
 
 // The difference of two native numbers from their exact decimals, rounded to native precision, so that an artboard far from the origin keeps its size to native precision.
-const exactDifference = (high: number, low: number, offset: number): number => {
-  const value = Number(formatNativeNumber(subtract(pt(high), pt(low))));
-  if (Math.abs(value) >= NATIVE_LIMIT) {
-    throw new ParseError('native coordinate is out of range', offset);
-  }
-  return value;
-};
+const exactDifference = (high: number, low: number, offset: number): number => nativePrecision(subtract(pt(high), pt(low)), offset);
 
 const parseArtboards = (records: ReadonlyArray<NativeRecord>, header: ReadonlyMap<string, LineRecord>): ArtboardsRead => {
   const crop = cropmarksOf(header);
