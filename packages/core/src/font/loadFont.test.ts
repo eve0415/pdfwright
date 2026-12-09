@@ -2198,6 +2198,20 @@ describe('edits made during the call', () => {
     ]);
   });
 
+  it('sees an edit of the program that a font read again with the identity of its dropped model takes from the dropped model only after the edit', () => {
+    const smaller = syntheticTrueType({ name: 'Test', glyphs: [{ advance: 1000 }, { advance: 1000, box: [0, 0, 500, 300] }], characters: [[0x41, 1]] });
+    // The dropped model decodes program 13; the model read again with its identity reads no table before 13 is edited, and the next read of font 20 reads a table.
+    const document = uncached(PROGRAM_OBJECTS);
+    const cache = new FontCache(document, undefined, 'least-recently-used');
+    const first = read(cache, 20);
+    boundsCharge(first);
+    read(cache, 22);
+    const reloaded = read(cache, 20);
+    document.objects.set(pdfReference(13, 0), { kind: 'stream', dictionary: new PdfDictionaryEntries(), data: smaller });
+    const edited = read(cache, 20);
+    expect([reloaded.identity === first.identity, edited === reloaded, boxOf(boundsCharge(edited)[1])]).toStrictEqual([true, false, [0, 0, 0.5, 0.3]]);
+  });
+
   it('sees its ToUnicode stream set to null and its Encoding CMap stream set to the name Identity-V at its next read, while an edit of the CMap a usecmap names is not read', () => {
     const cmap = (name: string, extra = ''): string =>
       streamBody(`/Type/CMap/CMapName/${name}${extra}`, `/CMapName /${name} def ${CODESPACE_2} 1 begincidrange <0000> <FFFF> 0 endcidrange`);
