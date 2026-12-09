@@ -2720,18 +2720,24 @@ const ALTERNATING_NAMES: ReadonlyArray<TestObject> = [
   { number: 9, body: streamBody('/FunctionType 4/Domain[0 1 0 1 0 1 0 1 0 1 0 1]/Range[0 1]', '{pop pop pop pop pop}') },
 ];
 
-// The fill of a page in ALTERNATING_NAMES's space at tints 0.2 to 0 and 1, resolved with the options `options` gives for the document, in a document keeping `parsedObjectCacheBytes` of parsed objects, with the warnings, what the resolver keeps counted and how often each object was parsed while the space was resolved.
-const alternatingNamesFill = (parsedObjectCacheBytes: number, options: (internals: DocumentInternals) => RenderColoursOptions = () => ({})) =>
+// The fill of a page in ALTERNATING_NAMES's space at tints 0.2 to 0 and 1, resolved with the options `options` gives for the document, in a document keeping `parsedObjectCacheBytes` of parsed objects, with the warnings, what the resolver keeps counted and how often each object was parsed while the space was resolved, each parse first given to `parsing`.
+const alternatingNamesFill = (
+  parsedObjectCacheBytes: number,
+  options: (internals: DocumentInternals) => RenderColoursOptions = () => ({}),
+  parsing: (objectNumber: number, objects: DocumentInternals['objects']) => void = () => undefined,
+) =>
   inOperation(() => {
     const parses = new Map<number, number>();
     let resolving = false;
+    let objects: DocumentInternals['objects'] | undefined;
     const document = loadDocument(
       textPdfBytes({ pages: [{ content: '/X cs 0.2 0.4 0.6 0.8 0 1 sc 0 0 1 1 re f', resources: '/ColorSpace<</X 5 0 R>>' }], objects: ALTERNATING_NAMES }),
       {
         parsedObjectCacheBytes,
         beforeRead: read => {
-          if (resolving && read.kind === 'object') {
+          if (resolving && read.kind === 'object' && objects !== undefined) {
             parses.set(read.objectNumber, (parses.get(read.objectNumber) ?? 0) + 1);
+            parsing(read.objectNumber, objects);
           }
         },
       },
@@ -2740,6 +2746,7 @@ const alternatingNamesFill = (parsedObjectCacheBytes: number, options: (internal
     if (internals === undefined) {
       throw new Error('the document has no internals');
     }
+    objects = internals.objects;
     const colours = new RenderColours(internals, options(internals));
     const paints: Array<Painted> = [];
     interpretPage(internals, 0, {
@@ -2762,19 +2769,24 @@ const alternatingNamesAt = (keptBytes: number) => [
   alternatingNamesFill(8 * 1024 * 1024, () => ({ keptBytes })),
 ];
 
+// Options leaving out the colorant Y, whose OmittedColorants records each callback the resolver passes it, which gives the bytes of the colorant names the resolver holds.
+const listingNames =
+  (lists: Array<() => ReadonlyArray<Uint8Array>>) =>
+  (internals: DocumentInternals): RenderColoursOptions => {
+    const omitting = new OmittedColorants([latin1Bytes('Y')], internals);
+    const omission = omitting.omission.bind(omitting);
+    omitting.omission = (family, names, colorants) => {
+      lists.push(colorants);
+      return omission(family, names, colorants);
+    };
+    return { omitColorants: omitting };
+  };
+
 describe('objects a space reads through a reference', () => {
   it('holds one object for each reference a space reads, however often the document parses it again', () => {
-    // The resolver hands OmittedColorants the bytes of the colorant names it holds, through the callback it passes; a copy the document parsed again holds bytes of its own.
+    // A copy the document parsed again holds bytes of its own.
     const lists: Array<() => ReadonlyArray<Uint8Array>> = [];
-    const result = alternatingNamesFill(1024, internals => {
-      const omitting = new OmittedColorants([latin1Bytes('Y')], internals);
-      const omission = omitting.omission.bind(omitting);
-      omitting.omission = (family, names, colorants) => {
-        lists.push(colorants);
-        return omission(family, names, colorants);
-      };
-      return { omitColorants: omitting };
-    });
+    const result = alternatingNamesFill(1024, listingNames(lists));
     const held = lists.map(list => {
       const names = list();
       const [first, second] = names;
@@ -2807,5 +2819,24 @@ describe('objects a space reads through a reference', () => {
         { ...refused, parses: [1, 1] },
       ],
     ]);
+  });
+
+  it('reads a reference again once an edit made while the space is built changes the object revision', () => {
+    // As object 8 is first parsed, an edit sets object 7 to the name Y, so that the colorants read after it name Y where they name 7 0 R, and Y, 161 bytes, counts beside the two names read before it.
+    const lists: Array<() => ReadonlyArray<Uint8Array>> = [];
+    let edited = false;
+    const result = alternatingNamesFill(1024, listingNames(lists), (objectNumber, objects) => {
+      if (objectNumber === 8 && !edited) {
+        edited = true;
+        objects.set(pdfReference(7, 0), pdfName('Y'));
+      }
+    });
+    expect({ ...result, names: lists.map(list => list().map(bytes => latin1Text(bytes))) }).toStrictEqual({
+      shown: [[51, 51, 51]],
+      warnings: [],
+      bytes: 7796,
+      parses: [1, 1],
+      names: [['C'.repeat(1000), 'M'.repeat(1000), 'Y', 'M'.repeat(1000), 'Y', 'M'.repeat(1000)]],
+    });
   });
 });
