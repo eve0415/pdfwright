@@ -15,7 +15,7 @@ import { currentMeter } from '../../document/operation.ts';
 import { dictionaryOf, latin1, nameOf, numberOf } from '../../font/fontValues.ts';
 import { pdfName } from '../../object/pdfObject.ts';
 import { coverageModeOf } from '../coverageMode.ts';
-import { OUTLINE_POINT_BYTES, fontOutlines } from '../glyph/fontOutlines.ts';
+import { OUTLINE_POINT_BYTES, fontOutlines, outlineFont } from '../glyph/fontOutlines.ts';
 import { DEFAULT_FONT_PROGRAM_BYTES, FontPrograms } from '../glyph/fontPrograms.ts';
 import { DEFAULT_GLYPH_OUTLINE_CACHE_BYTES, GlyphOutlineCache } from '../glyph/glyphOutlineCache.ts';
 import { CLOSE, CUBIC, LINE, MOVE, QUADRATIC } from '../glyph/glyphPath.ts';
@@ -271,7 +271,9 @@ export class TextDrawer {
         this.fonts.delete(oldest.value);
       }
     }
-    const own = fontOutlines(this.document, font, this.cache, this.work, undefined, this.programs);
+    // The outlines keep a copy of what they read of the font, not its model, which the content interpreter's font cache may drop.
+    const outline = outlineFont(font);
+    const own = fontOutlines(this.document, outline, this.cache, this.work, undefined, this.programs);
     let entry: FontEntry = { outlines: own, note: '' };
     const status = own.program();
     if (status.kind === 'cannot-draw' && this.provider !== undefined) {
@@ -297,7 +299,7 @@ export class TextDrawer {
       } else if (typeof given === 'string') {
         entry = { outlines: own, note: given };
       } else {
-        const replacement = fontOutlines(this.document, font, this.cache, this.work, given, this.programs);
+        const replacement = fontOutlines(this.document, outline, this.cache, this.work, given, this.programs);
         const replaced = replacement.program();
         if (replaced.kind === 'drawable') {
           entry = { outlines: replacement, note: '; drawn from the program fontProvider gave' };

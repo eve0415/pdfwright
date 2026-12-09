@@ -255,6 +255,7 @@ export class ByteSource {
       const warnings: Array<LoadWarning> = [];
       const buffered: LexContext = {
         names: context.names,
+        maxNames: context.maxNames,
         maxTokenBytes: context.maxTokenBytes,
         warn: warning => {
           warnings.push(warning);

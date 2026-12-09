@@ -133,14 +133,20 @@ export const cidWidths = (source: FontSource, descendant: PdfDictionaryEntries):
   return cid => table.find({ value: cid, length: 2 })?.metric ?? fallback;
 };
 
+/** A CIDFontType2 font's glyph indexes, and the decoded bytes of the stream they are read from. */
+export interface CidToGid {
+  readonly gid: (cid: number) => number;
+  readonly bytes: number;
+}
+
 /**
  * A CIDFontType2 font's glyph index for a CID (Table 117, CIDToGIDMap): the identity when the entry is absent or the name Identity; from a stream, "the glyph index for a particular CID value c shall be a 2-byte value stored in bytes 2 × c and 2 × c + 1, where the first byte shall be the high-order byte".
  * A CID past the end of the stream selects glyph 0. A map that cannot be read is returned as the reason.
  */
-export const cidToGid = (source: FontSource, descendant: PdfDictionaryEntries): ((cid: number) => number) | string => {
+export const cidToGid = (source: FontSource, descendant: PdfDictionaryEntries): CidToGid | string => {
   const value = source.objects.deref(descendant.get(CID_TO_GID_MAP));
   if (value === undefined || nameOf(value) === 'Identity') {
-    return cid => cid;
+    return { gid: cid => cid, bytes: 0 };
   }
   if (value.kind !== 'stream') {
     return 'the CIDToGIDMap entry is not the name Identity or a stream';
@@ -149,7 +155,7 @@ export const cidToGid = (source: FontSource, descendant: PdfDictionaryEntries): 
   if (typeof data === 'string') {
     return `the CIDToGIDMap stream cannot be decoded: ${data}`;
   }
-  return cid => (data[2 * cid] ?? 0) * 256 + (data[2 * cid + 1] ?? 0);
+  return { gid: cid => (data[2 * cid] ?? 0) * 256 + (data[2 * cid + 1] ?? 0), bytes: data.byteLength };
 };
 
 /**

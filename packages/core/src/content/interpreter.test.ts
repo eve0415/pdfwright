@@ -1,4 +1,5 @@
 import type { DocumentInternals } from '../document/documentInternals.ts';
+import type { FontGlyph } from '../font/fontModel.ts';
 import type { PdfDirectObject } from '../object/pdfObject.ts';
 import type { TestObject } from '../testing/pdfBuilder.ts';
 import type { TestPage } from '../testing/textPdf.ts';
@@ -90,6 +91,9 @@ const textRun = (content: string, objects: ReadonlyArray<TestObject> = [], resou
   run({ content, resources: `${FONT_RESOURCES}${resources}` }, objects);
 
 const round = (value: number): number => Math.round(value * 1e6) / 1e6;
+
+// The glyphs a text-show event shows, without their positions.
+const shownGlyphs = (text: TextShowEvent | undefined): Array<FontGlyph> | undefined => text?.glyphs.map(({ glyph }) => glyph);
 
 // Text as ASCIIHexDecode data, without its end marker.
 const hex = (text: string): string => [...latin1Bytes(text)].map(byte => byte.toString(16).padStart(2, '0')).join('');
@@ -537,7 +541,7 @@ describe('codespace checks', () => {
     // Each page shows 1500 misses, 6,000,000 checks: the two pages together pass the limit of 10,000,000 and each alone does not.
     const page = { content: `BT /W1 1 Tf <${'FFFF'.repeat(750)}> Tj /W2 1 Tf <${'FFFF'.repeat(750)}> Tj ET`, resources: SHARING_RESOURCES };
     const document = textPdf({ pages: [page, page], objects: sharing(WIDE_CMAP) });
-    const fonts = new FontCache(document, undefined);
+    const fonts = new FontCache(document, undefined, 'least-recently-used');
     const shown = [0, 1].map(index => {
       const glyphs: Array<number> = [];
       interpretPage(document, index, {
@@ -1830,6 +1834,29 @@ describe('damaged content', () => {
   it("reports a font's own warnings once however often it is shown", () => {
     const { texts, result } = textRun('BT /U 10 Tf (A) Tj (A) Tj ET', [{ number: 105, body: '<</Type/Font/Subtype/Type1/BaseFont/Unknown>>' }]);
     expect([texts.length, result.complete, result.warnings.map(warning => warning.code)]).toStrictEqual([2, true, ['widths-unknown']]);
+  });
+
+  it("reports a font's own warnings once when the font cache drops the font and reads it again", () => {
+    // Six fonts of 90,000 values each, which together count more than MAX_FONT_CACHE_BYTES, so that the cache drops U before it is selected again.
+    const pads = [110, 111, 112, 113, 114, 115];
+    const { texts, result } = run(
+      {
+        content: `BT /U 10 Tf (A) Tj ${pads.map(number => `/P${String(number)} 10 Tf (A) Tj`).join(' ')} /U 10 Tf (A) Tj ET`,
+        resources: `/Font<</U 105 0 R${pads.map(number => `/P${String(number)} ${String(number)} 0 R`).join('')}>>`,
+      },
+      [
+        { number: 105, body: '<</Type/Font/Subtype/Type1/BaseFont/Unknown>>' },
+        ...pads.map(number => ({ number, body: `<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Pad[${'0 '.repeat(90_000)}]>>` })),
+      ],
+    );
+    const [first, last] = [texts.at(0), texts.at(-1)];
+    expect([first?.font === last?.font, first?.font.key, last?.font.key, shownGlyphs(last), result.warnings.map(warning => warning.code)]).toStrictEqual([
+      false,
+      '105.0',
+      '105.0',
+      shownGlyphs(first),
+      ['widths-unknown'],
+    ]);
   });
 
   it('names a stream by its index in the Contents array, counting items it skips', () => {

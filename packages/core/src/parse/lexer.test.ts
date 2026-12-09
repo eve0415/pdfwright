@@ -51,7 +51,7 @@ describe('token byte limit', () => {
   });
 
   it.each([
-    { syntax: 'name', source: '/#41', extra: 'B', token: { kind: 'name', bytes: Uint8Array.of(65), start: 0, end: 4 } },
+    { syntax: 'name', source: '/#41', extra: 'B', token: { kind: 'name', bytes: Uint8Array.of(65), start: 0, end: 4, spelling: 'A' } },
     { syntax: 'number', source: '+.25', extra: '0', token: { kind: 'real', value: 0.25, start: 0, end: 4 } },
     { syntax: 'keyword', source: 'true', extra: 'x', token: { kind: 'keyword', keyword: 'true', start: 0, end: 4 } },
   ])('counts the source bytes of a $syntax', ({ source, extra, token }) => {
@@ -63,7 +63,7 @@ describe('token byte limit', () => {
   });
 
   it.each([
-    { prefix: '/', body: 'a', token: { kind: 'name', bytes: new Uint8Array(65_535).fill(97) } },
+    { prefix: '/', body: 'a', token: { kind: 'name', bytes: new Uint8Array(65_535).fill(97), spelling: 'a'.repeat(65_535) } },
     { prefix: '+', body: '0', token: { kind: 'integer', value: 0 } },
     { prefix: '', body: 'a', token: { kind: 'keyword', keyword: 'other' } },
   ])('enforces the default for a token starting with "$prefix" and accepts long strings', ({ prefix, body, token }) => {

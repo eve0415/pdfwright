@@ -1844,6 +1844,44 @@ const cmykState = (index: number): string => `0.${String(index).padStart(6, '0')
 const drawingPage = (draws: number): TestPage => ({ content: '/F Do '.repeat(draws), resources: '/XObject<</F 100 0 R>>' });
 
 describe('forms walked once for each state', () => {
+  it('skips a draw in the state of an earlier one after the font it selects was dropped and read again, and walks it after an edit to the document', () => {
+    const pads = [11, 12, 13, 14, 15, 16];
+    // Font A, then six fonts of 90,000 values each, which together count more than the page's font cache keeps, so that the cache drops A and reads it again when A is selected after them.
+    const page: TestPage = {
+      resources: `/Font<</A 10 0 R${pads.map(number => `/P${String(number)} ${String(number)} 0 R`).join('')}>>/XObject<</Fm 20 0 R>>`,
+      content: `BT /A 10 Tf ET /Fm Do /Fm Do BT ${pads.map(number => `/P${String(number)} 10 Tf`).join(' ')} /A 10 Tf ET /Fm Do /Fm Do`,
+    };
+    const objects: ReadonlyArray<TestObject> = [
+      { number: 10, body: '<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>' },
+      ...pads.map(number => ({ number, body: `<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Pad[${'0 '.repeat(90_000)}]>>` })),
+      { number: 20, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 10 10]', '0 0 1 rg 0 0 10 10 re f') },
+      { number: 30, body: '1' },
+    ];
+    const walk = (edit: boolean): [number, number | undefined] => {
+      const document = loadDocument(textPdfBytes({ pages: [page], objects }));
+      let paints = 0;
+      // An edit made at the first paint, before font A is read again, changes no object the page reads.
+      const walked = walkPaints(
+        document,
+        0,
+        () => {
+          paints += 1;
+          if (edit && paints === 1) {
+            document.set(pdfReference(30, 0), pdfDictionary());
+          }
+          return undefined;
+        },
+        { forms: 'once-per-state' },
+      );
+      return [walked.paints, walked.formReuse?.skipped];
+    };
+    // After the edit, the draw that follows it and the first draw with the font read again are each in a new state.
+    expect([walk(false), walk(true)]).toStrictEqual([
+      [1, 3],
+      [3, 1],
+    ]);
+  });
+
   const PLACED = form(100, `0 0 1 rg ${FILL}`);
 
   it.each([

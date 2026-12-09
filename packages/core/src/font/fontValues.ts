@@ -15,10 +15,13 @@ export type PdfStream = Extract<PdfObject, { kind: 'stream' }>;
 /** What font reading needs from a document: its objects and its limits. */
 export type FontSource = Pick<DocumentInternals, 'objects' | 'maxDecodedBytes' | 'maxNesting'>;
 
+const LATIN1_CHUNK = 4096;
+
 export const latin1 = (bytes: Uint8Array): string => {
+  // Built from chunks rather than a character at a time, so that a short text is one flat string rather than a chain of one-character concatenations, which a runtime can keep at several times the text's size.
   let text = '';
-  for (const byte of bytes) {
-    text += String.fromCodePoint(byte);
+  for (let start = 0; start < bytes.length; start += LATIN1_CHUNK) {
+    text += String.fromCharCode(...bytes.subarray(start, start + LATIN1_CHUNK));
   }
   return text;
 };

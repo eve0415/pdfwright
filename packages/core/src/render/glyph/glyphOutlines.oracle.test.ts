@@ -32,7 +32,7 @@ import { pt } from '../../length/length.ts';
 import { pdfName } from '../../object/pdfObject.ts';
 
 import { readCffOutlines } from './cffOutlines.ts';
-import { fontOutlines } from './fontOutlines.ts';
+import { fontOutlines, outlineFont } from './fontOutlines.ts';
 import { GlyphOutlineCache } from './glyphOutlineCache.ts';
 import { CLOSE, LINE, MOVE, VERB_POINTS, transformPath } from './glyphPath.ts';
 import { readTrueTypeOutlines } from './trueTypeOutlines.ts';
@@ -732,7 +732,7 @@ const readPage = (bytes: Uint8Array): ReadPage => {
       throw new Error('the page shows no text');
     }
     const cache = new GlyphOutlineCache();
-    const outlines = fontOutlines(internals, font, cache);
+    const outlines = fontOutlines(internals, outlineFont(font), cache);
     const descriptor = readDescriptor(internals, font.descendant?.dictionary ?? font.dictionary);
     const stream = internals.objects.deref(descriptor.dictionary?.get(FONT_FILE_3) ?? descriptor.dictionary?.get(FONT_FILE_2));
     const program = stream?.kind === 'stream' ? decodedData(internals, stream) : 'the font embeds no program';

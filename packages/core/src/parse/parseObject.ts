@@ -88,6 +88,9 @@ const RECURSION_DEPTH = 256;
 
 type NameToken = Extract<Token, { kind: 'name' }>;
 
+// The latin1 spelling of a key's decoded bytes, by which repeated keys are found, since a name the lexer does not share is an array of its own: the lexer's own, when it spelled the name to look it up in its table, so that the key is spelled once.
+const spellingOf = (key: NameToken): string => key.spelling ?? latin1(key.bytes);
+
 /** A container left open by the explicit-stack parse, with the key it will be stored under in its parent dictionary. */
 type OpenContainer =
   | { readonly kind: 'array'; readonly start: number; readonly key: NameToken | undefined; readonly items: Array<SourceNode> }
@@ -96,7 +99,7 @@ type OpenContainer =
       readonly start: number;
       readonly key: NameToken | undefined;
       readonly entries: Array<SourceEntry>;
-      readonly seen: Set<Uint8Array>;
+      readonly seen: Set<string>;
     };
 
 const openContainer = (kind: 'array' | 'dictionary', start: number, key: NameToken | undefined): OpenContainer =>
@@ -237,7 +240,7 @@ class DirectObjectParser {
 
   private entries(read: (key: Extract<Token, { kind: 'name' }>, token: Token) => void): void {
     const { lexer } = this;
-    const seen = new Set<Uint8Array>();
+    const seen = new Set<string>();
     for (let key = lexer.next(); key.kind !== 'dictionaryClose'; key = lexer.next()) {
       if (key.kind === 'eof') {
         fail(lexer, 'unexpected end of data', key);
@@ -254,10 +257,11 @@ class DirectObjectParser {
       if (token.kind === 'dictionaryClose') {
         fail(lexer, 'a dictionary key has no value', token);
       }
-      if (seen.has(key.bytes)) {
-        lexer.warn({ code: 'duplicate-key', detail: `duplicate dictionary key /${latin1(key.bytes)}`, key: key.bytes.slice() }, key.start);
+      const spelling = spellingOf(key);
+      if (seen.has(spelling)) {
+        lexer.warn({ code: 'duplicate-key', detail: `duplicate dictionary key /${spelling}`, key: key.bytes.slice() }, key.start);
       }
-      seen.add(key.bytes);
+      seen.add(spelling);
       read(key, token);
     }
   }
@@ -323,10 +327,11 @@ class DirectObjectParser {
         if (token.kind === 'dictionaryClose') {
           fail(lexer, 'a dictionary key has no value', token);
         }
-        if (open.seen.has(key.bytes)) {
-          lexer.warn({ code: 'duplicate-key', detail: `duplicate dictionary key /${latin1(key.bytes)}`, key: key.bytes.slice() }, key.start);
+        const spelling = spellingOf(key);
+        if (open.seen.has(spelling)) {
+          lexer.warn({ code: 'duplicate-key', detail: `duplicate dictionary key /${spelling}`, key: key.bytes.slice() }, key.start);
         }
-        open.seen.add(key.bytes);
+        open.seen.add(spelling);
       }
       const childDepth = depth + parents.length + 1;
       if (token.kind === 'arrayOpen' || token.kind === 'dictionaryOpen') {
@@ -349,7 +354,7 @@ export const chargeLexer = (meter: WorkBudget, lexer: Lexer): void => {
   meter.charge(VALUE_WEIGHT * lexer.values + lexer.scanned);
 };
 
-/** Parses one direct object at the lexer's position; names are interned by the lexer, so equal keys share one array. Containers deeper than `recursionDepth` are parsed without recursion, with the same result; tests lower it to reach that path with small inputs. */
+/** Parses one direct object at the lexer's position; the lexer shares one array among equal names up to the bound of its table, and repeated keys are found by their decoded bytes, shared or not. Containers deeper than `recursionDepth` are parsed without recursion, with the same result; tests lower it to reach that path with small inputs. */
 export const parseObject = (lexer: Lexer, maxNesting: number, values?: ValueLimit, recursionDepth: number = RECURSION_DEPTH): PdfDirectObject =>
   new DirectObjectParser(lexer, maxNesting, values, recursionDepth).value(lexer.next(), 0);
 

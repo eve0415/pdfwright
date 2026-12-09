@@ -539,7 +539,7 @@ const render = (
   const pending = new PendingWarnings();
   try {
     interpretPage(parts, pageIndex, {
-      fonts: new FontCache(parts, options.cmapProvider),
+      fonts: new FontCache(parts, options.cmapProvider, 'least-recently-used'),
       optionalContent: settings.optionalContent === 'ignore' ? 'ignore' : new OptionalContent(parts),
       annotations: settings.annotations,
       forms: 'every-draw',

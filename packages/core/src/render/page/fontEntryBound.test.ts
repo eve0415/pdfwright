@@ -93,7 +93,7 @@ const drawing = <T>(
   { keptBytes, characters = ['A'] }: { readonly keptBytes?: number; readonly characters?: ReadonlyArray<string> } = {},
 ): T =>
   inOperation(() => {
-    const fonts = new FontCache(source, undefined);
+    const fonts = new FontCache(source, undefined, 'least-recently-used');
     const glyphs = new Map(
       numbers.flatMap(number => {
         const font: FontModel = fonts.font(pdfReference(number, 0), `${String(number)}.0`);
