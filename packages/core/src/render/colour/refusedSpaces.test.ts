@@ -227,21 +227,30 @@ describe('a colour space refused for what it counts, remembered by its reference
     });
   });
 
-  it.each(['object', 'reference'] as const)('keeps a refusal that names an omitted colorant separate when found by the newly linked %s', key => {
+  it.each([
+    { key: 'object', colorant: 'omitted', objects: NAMED, number: 30, transform: 70, drawnReads: 2 },
+    { key: 'reference', colorant: 'omitted', objects: NAMED, number: 30, transform: 70, drawnReads: 2 },
+    { key: 'object', colorant: 'kept', objects: SPOTS, number: 20, transform: 60, drawnReads: 1 },
+    { key: 'reference', colorant: 'kept', objects: SPOTS, number: 20, transform: 60, drawnReads: 1 },
+  ])('preserves the $colorant colorant status when linking a refusal by $key', ({ key, objects, number, transform, drawnReads }) => {
     const found = inOperation(() => {
-      const { internals, reads } = opened(NAMED, 0);
+      const { internals, reads } = opened(objects, 0);
       const colours = new RenderColours(internals, { keptBytes: KEPT_BYTES, omitColorants: omitting(internals) });
-      const reference = pdfReference(30, 0);
+      const reference = pdfReference(number, 0);
       const first = internals.objects.deref(reference);
       const byObject = colours.resolve(first, undefined, undefined, 'left-out').kind;
       colours.resolve(first, undefined, undefined, 'left-out', reference);
       const again = internals.objects.deref(reference);
       const byReference = colours.resolve(again, undefined, undefined, 'left-out', reference).kind;
-      const leftOut = reads(70);
+      const leftOut = reads(transform);
+      if (key === 'reference') {
+        // Evict the parsed space so the draw can find the omission status only by its reference.
+        internals.objects.deref(pdfReference(number + 1, 0));
+      }
       const drawn = colours.resolve(key === 'object' ? again : reference, undefined, undefined, 'drawn').kind;
-      return { kinds: [byObject, byReference, drawn], reads: [leftOut, reads(70)] };
+      return { kinds: [byObject, byReference, drawn], reads: [leftOut, reads(transform)] };
     });
-    expect(found).toStrictEqual({ kinds: ['unreadable', 'unreadable', 'unreadable'], reads: [1, 2] });
+    expect(found).toStrictEqual({ kinds: ['unreadable', 'unreadable', 'unreadable'], reads: [1, drawnReads] });
   });
 
   it('warns only under the name it was first met by when met again under another name through its reference after the document parses it again', () => {
