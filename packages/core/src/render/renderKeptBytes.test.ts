@@ -401,6 +401,29 @@ describe('the glyph outline cache, under maxKeptBytes', () => {
   });
 });
 
+// Glyph 1 of two TrueType fonts, a box 700 units high in /One and 200 in /Two, each shown once in one text clip, then a red fill of the page.
+const clipFont = (number: number, name: string, box: readonly [number, number, number, number]): Array<TestObject> => [
+  {
+    number,
+    body: `<</Type/Font/Subtype/TrueType/BaseFont/${name}/Encoding/WinAnsiEncoding/FirstChar 65/LastChar 65/Widths[500]/FontDescriptor ${String(number + 1)} 0 R>>`,
+  },
+  { number: number + 1, body: `<</Type/FontDescriptor/FontName/${name}/Flags 32/Ascent 800/Descent -200/FontFile2 ${String(number + 2)} 0 R>>` },
+  {
+    number: number + 2,
+    body: streamBody('', latin1Text(syntheticTrueType({ name, glyphs: [{ advance: 500 }, { advance: 500, box }], characters: [[0x41, 1]] }))),
+  },
+];
+const twoFonts = textPdfBytes({
+  pages: [{ content: 'BT 7 Tr /F1 1 Tf (A) Tj /F2 1 Tf 1 0 Td (A) Tj ET 1 0 0 rg 0 0 2 1 re f', resources: '/Font<</F1 10 0 R/F2 20 0 R>>', entries: CROP }],
+  objects: [...clipFont(10, 'One', [0, 0, 500, 700]), ...clipFont(20, 'Two', [0, 0, 500, 200])],
+});
+
+describe('the outlines a text clip keeps', () => {
+  it('keeps one outline for each font and glyph index, not for each glyph index', () => {
+    expect(viewOf(charged(twoFonts))).toStrictEqual({ rgba: [255, 166, 166, 255, 255, 230, 230, 255], warnings: [] });
+  });
+});
+
 describe('the default maxKeptBytes', () => {
   // 20 fonts, 20 images and 20 widgets, each past the 16 kept at 524,288, and one clip.
   const fonts = fontParts(20);

@@ -12,6 +12,7 @@ import { loadDocument } from '../../document/loadDocument.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { pdfName, pdfReference } from '../../object/pdfObject.ts';
 import { inOperation } from '../../testing/inOperation.ts';
+import { streamBody } from '../../testing/pdfBuilder.ts';
 import { textPdfBytes } from '../../testing/textPdf.ts';
 
 import { RenderColours } from './renderColour.ts';
@@ -246,6 +247,85 @@ describe('a colour space nested deeper than 32 levels', () => {
       'color-space-depth',
       'color-space-depth',
     ]);
+  });
+});
+
+// ICCBased profile streams `first` to `first + levels − 1`, each of no data, so that it cannot be used, and with an Alternate naming the next, the last over DeviceRGB, so that the first nests `levels` levels below an ICCBased space naming it.
+const alternateChain = (first: number, levels: number): Array<TestObject> =>
+  Array.from({ length: levels }, (_, index) => ({
+    number: first + index,
+    body: streamBody(`/N 3/Alternate ${index === levels - 1 ? '/DeviceRGB' : `[/ICCBased ${String(first + index + 1)} 0 R]`}`, ''),
+  }));
+
+// What `lookups` give in turn, the last one's result or the reason of the ResourceLimitError it throws.
+const lastOrThrown = (input: TextPdf, lookups: ReadonlyArray<Lookup>, keptBytes?: number): Shown => {
+  try {
+    return resolved(input, lookups, keptBytes).shown.at(-1) ?? 'none';
+  } catch (error: unknown) {
+    if (error instanceof ResourceLimitError) {
+      return error.reason;
+    }
+    throw error;
+  }
+};
+
+describe('a space found kept, met deeper than it was built', () => {
+  const inner: Lookup = { space: pdfReference(10, 0), components: [0.5], name: '/K' };
+  const outer: Lookup = { space: pdfReference(12, 0), components: [], name: '/P' };
+
+  it('throws for nesting past 32 levels below a Pattern space over a Pattern space, as alone, when the space was kept at the top', () => {
+    // K is an ICCBased space whose unusable profiles nest 31 levels of Alternates below it, and P a Pattern space over a Pattern space over K, 33 levels deep.
+    const page: TextPdf = {
+      pages: [{ content: '0 0 1 1 re f' }],
+      objects: [
+        { number: 10, body: '[/ICCBased 200 0 R]' },
+        ...alternateChain(200, 31),
+        { number: 11, body: '[/Pattern 10 0 R]' },
+        { number: 12, body: '[/Pattern 11 0 R]' },
+      ],
+    };
+    expect([lastOrThrown(page, [outer]), lastOrThrown(page, [inner, outer])]).toStrictEqual(['color-space-depth', 'color-space-depth']);
+  });
+
+  it('throws for nesting past 32 levels as alone when the space was refused at the top', () => {
+    // K is a Separation space over an ICCBased space whose unusable profiles nest 30 levels of Alternates, with a tint transform that 100,000 bytes of maxKeptBytes refuse, and P a Pattern space over a Pattern space over K.
+    const page: TextPdf = {
+      pages: [{ content: '0 0 1 1 re f' }],
+      objects: [
+        { number: 10, body: '[/Separation/Spot[/ICCBased 200 0 R]13 0 R]' },
+        { number: 13, body: `<</FunctionType 2/Domain[0 1]/C0[0 0 0]/C1[1 0.5 0]/N 1/Pad[${zeros(1500)}]>>` },
+        ...alternateChain(200, 30),
+        { number: 11, body: '[/Pattern 10 0 R]' },
+        { number: 12, body: '[/Pattern 11 0 R]' },
+      ],
+    };
+    expect([lastOrThrown(page, [inner], 100_000), lastOrThrown(page, [outer], 100_000), lastOrThrown(page, [inner, outer], 100_000)]).toStrictEqual([
+      'unreadable',
+      'color-space-depth',
+      'color-space-depth',
+    ]);
+  });
+});
+
+describe('a space over another kept on its own', () => {
+  // A, an ICCBased space over the Display P3 profile, kept on its own beneath S, a Separation space over it, and beneath I, an Indexed space over it, which P, a Pattern space, reads; S and P each hold 25 zeros of their own.
+  const page: TextPdf = {
+    pages: [{ content: '0 0 1 1 re f' }],
+    objects: [
+      { number: 7, body: '[/ICCBased 102 0 R]' },
+      { number: 8, body: `[/Separation/Spot 7 0 R<</FunctionType 2/Domain[0 1]/C0[0 0 0]/C1[1 0.5 0]/N 1>> ${zeros(25)}]` },
+      { number: 11, body: '[/Indexed 7 0 R 1<ff000000ff00>]' },
+      { number: 13, body: `[/Pattern 11 0 R ${zeros(25)}]` },
+      P3,
+    ],
+  };
+  const S: Lookup = { space: pdfReference(8, 0), components: [1], name: '/S' };
+  const P: Lookup = { space: pdfReference(13, 0), components: [], name: '/P' };
+
+  // Each counts the profile once while the space beneath it is kept, and does not count it beside what it read once that space's profile is dropped as it reads on: S is drawn from 15,732 and P from 10,894, recorded from a resolver that kept nothing before.
+  it('counts the profile it reaches as a resolver that kept nothing would', () => {
+    expect([15_731, 15_732].map(keptBytes => lastOrThrown(page, [S], keptBytes))).toStrictEqual(['unreadable', 0xff_76_00]);
+    expect([10_893, 10_894].map(keptBytes => lastOrThrown(page, [P], keptBytes))).toStrictEqual(['unreadable', 'pattern']);
   });
 });
 
