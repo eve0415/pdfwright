@@ -241,23 +241,30 @@ const providedProgram = (height: number): Uint8Array =>
   syntheticTrueType({ name: 'Provided', glyphs: [{ advance: 500 }, { advance: 500, box: [0, 0, 500, height] }], characters: [[0x41, 1]] });
 
 // The requests fontProvider is asked with, and the red values of pixels (52, 12) and (52, 16) in the blue A shown at x = 50 after a selection of font 10 that follows its edit, 0 where the glyph covers them: 1 and 5 points above the baseline, inside a 700-unit box and outside a 300-unit one.
-// The page shows A in font 10, Foo, with no program, then selects font 10 again and shows A. fontProvider gives a program drawing A 700 units tall the first time and 300 units tall after, and at its first call replaces font 10 by object 12, `edited`.
+// The page shows A, or `shown`, in font 10, `original`, by default Foo with no program, then selects font 10 again and shows it again. fontProvider gives a program drawing A 700 units tall the first time and 300 units tall after, and at its first call replaces font 10 by object 12, `edited`. Object 13 is a descriptor of Flags 4, and object 14 one of Flags 32 that embeds stream 15 as a Type 1 program (FontFile).
 interface Reselected {
   readonly asked: ReadonlyArray<MissingFont>;
   readonly pixels: ReadonlyArray<number | undefined>;
 }
 
-const reselectedAfterEdit = (edited: string): Reselected => {
+const reselectedAfterEdit = (edited: string, original: string = missingFont('Foo', 500), shown = '(A)'): Reselected => {
   const document = loadDocument(
     textPdfBytes({
       pages: [
         {
           resources: '/Font<</F 10 0 R>>',
-          content: '0 0 1 rg BT /F 10 Tf 1 0 0 1 10 11 Tm (A) Tj /F 10 Tf 1 0 0 1 50 11 Tm (A) Tj ET',
+          content: `0 0 1 rg BT /F 10 Tf 1 0 0 1 10 11 Tm ${shown} Tj /F 10 Tf 1 0 0 1 50 11 Tm ${shown} Tj ET`,
           mediaBox: '0 0 60 30',
         },
       ],
-      objects: [{ number: 10, body: missingFont('Foo', 500) }, MISSING_DESCRIPTOR, { number: 12, body: edited }],
+      objects: [
+        { number: 10, body: original },
+        MISSING_DESCRIPTOR,
+        { number: 12, body: edited },
+        { number: 13, body: '<</Type/FontDescriptor/FontName/Foo/Flags 4/Ascent 800/Descent -200>>' },
+        { number: 14, body: '<</Type/FontDescriptor/FontName/Foo/Flags 32/Ascent 800/Descent -200/FontFile 15 0 R>>' },
+        { number: 15, body: streamBody('/Length1 4/Length2 0/Length3 0', 'abcd') },
+      ],
     }),
   );
   const asked: Array<MissingFont> = [];
@@ -276,6 +283,10 @@ const reselectedAfterEdit = (edited: string): Reselected => {
   return { asked, pixels: [red(52, 12), red(52, 16)] };
 };
 
+// A Type 0 font, Bar, with no program, whose descendant's CIDSystemInfo gives `ordering`.
+const type0 = (ordering: string): string =>
+  `<</Type/Font/Subtype/Type0/BaseFont/Bar/Encoding/Identity-H/DescendantFonts[<</Type/Font/Subtype/CIDFontType2/BaseFont/Bar/CIDSystemInfo<</Registry(Adobe)/Ordering(${ordering})/Supplement 0>>/DW 500>>]>>`;
+
 const FOO: MissingFont = { name: 'Foo', subtype: 'TrueType', reason: 'not-embedded', flags: 32, ordering: undefined };
 
 describe('what fontProvider gave for a font whose objects an edit made during the call changed', () => {
@@ -285,6 +296,22 @@ describe('what fontProvider gave for a font whose objects an edit made during th
 
   it('is not asked for again when the font is read again with the same request, and the first answer draws it', () => {
     expect(reselectedAfterEdit(missingFont('Foo', 600))).toStrictEqual({ asked: [FOO], pixels: [0, 0] });
+  });
+
+  it('is asked for again when the edit changed only the Subtype, the Flags, the reason or the Ordering it is asked with', () => {
+    const foo = missingFont('Foo', 500);
+    const bar: MissingFont = { name: 'Bar', subtype: 'Type0', reason: 'not-embedded', flags: undefined, ordering: 'Identity' };
+    expect([
+      reselectedAfterEdit(foo.replace('/TrueType', '/Type1')).asked,
+      reselectedAfterEdit(foo.replace('11 0 R', '13 0 R')).asked,
+      reselectedAfterEdit(foo.replace('11 0 R', '14 0 R')).asked,
+      reselectedAfterEdit(type0('Japan1'), type0('Identity'), '<0041>').asked,
+    ]).toStrictEqual([
+      [FOO, { ...FOO, subtype: 'Type1' }],
+      [FOO, { ...FOO, flags: 4 }],
+      [FOO, { ...FOO, reason: 'type1' }],
+      [bar, { ...bar, ordering: 'Japan1' }],
+    ]);
   });
 
   it('draws a simple font restored by Q from the program it was given, after the key was selected as a Type 0 font that cannot draw that program', () => {
