@@ -2058,7 +2058,7 @@ const fontReading = (references: number): ReadonlyArray<TestObject> => [
   { number: 32, body: '1' },
 ];
 
-// A Type 0 font whose descendant's W array holds `references` references to integers, read and counted, which build no W entry since the array's first item is not a number.
+// A Type 0 font whose descendant's W array holds `references` references to integers, which its load reads and which build no W entry since the array's first item is not a number.
 const readingShape = (references: number): CountedShape => ({
   font: '<</Type/Font/Subtype/Type0/BaseFont/X/Encoding/Identity-H/DescendantFonts[<</Type/Font/Subtype/CIDFontType0/BaseFont/X/W 30 0 R>>]>>',
   objects: [
@@ -2248,7 +2248,7 @@ describe('edits made during the call', () => {
     ]);
   });
 
-  it('reads a font whose record was forgotten with the W lookups and the objects of its earlier model, generation 0 with no edit in the call and a generation of its own after one', () => {
+  it('reads a font whose record was forgotten with the W lookups of its earlier model, generation 0 with no edit in the call and a generation of its own after one', () => {
     expect([rereadForgotten(undefined), rereadForgotten(31)]).toStrictEqual([
       [0, 0.7, 1, 0.1],
       [1, 0.7, 2, 0.1],
