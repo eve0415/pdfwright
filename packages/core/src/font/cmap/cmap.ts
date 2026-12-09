@@ -1,10 +1,10 @@
+import type { CidMappings, UnicodeMappings, UnicodeText } from './codeMappings.ts';
 import type { CMapCode } from './mappingTable.ts';
-import type { CidMapping, CidSystemInfo, CodespaceRange, ParsedCMap, UnicodeMapping } from './parseCMap.ts';
+import type { CidSystemInfo, ParsedCMap } from './parseCMap.ts';
 
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 
-import { MappingTable } from './mappingTable.ts';
-import { MAX_CMAP_ENTRIES, utf16Text } from './parseCMap.ts';
+import { MAX_CMAP_ENTRIES } from './parseCMap.ts';
 
 // One operation can show many strings, and one code can be compared with every codespace range, so neither the operation limit nor the glyph limit bounds this work.
 const MAX_CODESPACE_CHECKS = 10_000_000;
@@ -20,11 +20,17 @@ export interface CodeRead {
   readonly valid: boolean;
 }
 
-const matchesPrefix = (range: CodespaceRange, bytes: Uint8Array, offset: number): number => {
+// The codespace ranges of one length a CMap defines, in the order read: range i has its lower bound at bytes 2 × length × i onwards and its upper bound right after it.
+type CodespaceGroup = Uint8Array;
+
+const NO_RANGES: CodespaceGroup = new Uint8Array();
+
+// How many leading bytes of the code at `offset` lie within the range starting at byte `at` of `group`, whose codes have `length` bytes.
+const matchesPrefix = (group: CodespaceGroup, at: number, length: number, bytes: Uint8Array, offset: number): number => {
   let matched = 0;
-  while (matched < range.low.length && offset + matched < bytes.length) {
+  while (matched < length && offset + matched < bytes.length) {
     const byte = bytes[offset + matched] ?? 0;
-    if (byte < (range.low[matched] ?? 0) || byte > (range.high[matched] ?? 0)) {
+    if (byte < (group[at + matched] ?? 0) || byte > (group[at + length + matched] ?? 0)) {
       break;
     }
     matched++;
@@ -32,7 +38,8 @@ const matchesPrefix = (range: CodespaceRange, bytes: Uint8Array, offset: number)
   return matched;
 };
 
-const rangeKey = ({ low, high }: CodespaceRange): string => `${[...low].join(',')}/${[...high].join(',')}`;
+// A key for a range's length and bounds that tells two ranges apart exactly.
+const rangeKey = (group: CodespaceGroup, at: number, length: number): string => String.fromCharCode(length, ...group.subarray(at, at + 2 * length));
 
 const readValue = (bytes: Uint8Array, offset: number, length: number): number => {
   let value = 0;
@@ -42,35 +49,53 @@ const readValue = (bytes: Uint8Array, offset: number, length: number): number =>
   return value;
 };
 
-/** A code's text, built when it is read from a string destination and decoded with the CMap from an array destination, and its length in UTF-16 code units, known before it is read. */
-export interface UnicodeText {
-  readonly units: number;
-  readonly text: () => string;
-}
+/** A code's text and its length in UTF-16 code units (see UnicodeMappings). */
+export type { UnicodeText } from './codeMappings.ts';
+
+// The ranges `parsed` defines that neither an earlier range of the file nor a CMap of the usecmap chain defines, grouped by code length.
+const localRanges = (parsed: ParsedCMap, chain: ReadonlyArray<ReadonlyArray<CodespaceGroup>>): ReadonlyArray<CodespaceGroup> => {
+  const keys = new Set<string>();
+  for (const groups of chain) {
+    for (const [index, group] of groups.entries()) {
+      for (let at = 0; at < group.length; at += 2 * (index + 1)) {
+        keys.add(rangeKey(group, at, index + 1));
+      }
+    }
+  }
+  const kept: Array<Array<number>> = [[], [], [], []];
+  const { records } = parsed.codespaces;
+  for (let at = 0; at < records.length;) {
+    const length = records[at] ?? 1;
+    const key = rangeKey(records, at + 1, length);
+    if (!keys.has(key)) {
+      keys.add(key);
+      kept[length - 1]?.push(...records.subarray(at + 1, at + 1 + 2 * length));
+    }
+    at += 1 + 2 * length;
+  }
+  return kept.map(bounds => (bounds.length === 0 ? NO_RANGES : Uint8Array.from(bounds)));
+};
 
 /**
  * A CMap ready for lookups: code splitting by codespace ranges, character codes to CIDs and to Unicode text, with the CMap a usecmap names as `parent`.
  * ISO 32000-1:2008, Table 120, UseCMap: "the referencing CMap shall specify only the character mappings that differ from the referenced CMap", so codespace ranges and the writing mode come from the parent unless this CMap defines its own, and a code this CMap does not map is looked up in the parent.
+ * What it keeps of the file is the parse's: each code, bound and CID in as few bytes as it needs and each destination's code units in 2 bytes a unit, so a CMap holds about as many bytes as the entries of its file take there.
  */
 export class CMap {
   readonly name: string | undefined;
   readonly writingMode: 0 | 1;
   readonly cidSystemInfo: CidSystemInfo | undefined;
-  private readonly codespaceChain: ReadonlyArray<ReadonlyArray<CodespaceRange>>;
-  // The chain with each CMap's ranges grouped by code length, 1 to 4 bytes, so a child shares its parent's groups.
-  private readonly codespaceChainByLength: ReadonlyArray<ReadonlyArray<ReadonlyArray<CodespaceRange>>>;
-  private readonly codespaceKeys: ReadonlySet<string>;
+  // The chain's codespace ranges, this CMap's first, each CMap's grouped by code length, 1 to 4 bytes, so a child shares its parent's groups.
+  private readonly codespaceChain: ReadonlyArray<ReadonlyArray<CodespaceGroup>>;
   private readonly codespaceCount: number;
   private readonly entryCount: number;
   /** The name a usecmap gave for a CMap that could not be had; codes this CMap does not map are then of unknown meaning. */
   readonly unavailableParent: string | undefined;
   private readonly parent: CMap | undefined;
-  private readonly cids: MappingTable<CidMapping>;
-  private readonly notdefs: MappingTable<CidMapping>;
-  private readonly unicodes: MappingTable<UnicodeMapping>;
+  private readonly cids: CidMappings;
+  private readonly notdefs: CidMappings;
+  private readonly unicodes: UnicodeMappings;
   private readonly shortest: number;
-  // The text of each mapping read whose destination was truncated, which every code of the mapping maps to, so that they share one string.
-  private readonly truncatedTexts = new Map<UnicodeMapping, string>();
   /** How many destinations this CMap and the CMaps its usecmap chain names cut to MAX_TO_UNICODE_UNITS. */
   readonly truncated: number;
 
@@ -78,44 +103,30 @@ export class CMap {
     this.name = parsed.name;
     this.writingMode = parsed.writingMode ?? parent?.writingMode ?? 0;
     this.cidSystemInfo = parsed.cidSystemInfo ?? parent?.cidSystemInfo;
-    const keys = new Set(parent?.codespaceKeys);
-    const local = parsed.codespaces.filter(range => {
-      const key = rangeKey(range);
-      if (keys.has(key)) {
-        return false;
-      }
-      keys.add(key);
-      return true;
-    });
-    this.codespaceKeys = keys;
-    this.codespaceChain = [local, ...(parent?.codespaceChain ?? [])];
-    const inherited = parent?.codespaceChainByLength ?? [];
-    this.codespaceChainByLength =
-      local.length === 0 ? inherited : [[1, 2, 3, 4].map(length => local.filter(range => range.low.length === length)), ...inherited];
-    this.codespaceCount = local.length + (parent?.codespaceCount ?? 0);
-    this.entryCount =
-      parsed.codespaces.length +
-      parsed.cids.length +
-      parsed.notdefs.length +
-      parsed.unicode.reduce((count, mapping) => count + ('strings' in mapping ? mapping.strings.length : 1), 0) +
-      (parent?.entryCount ?? 0);
+    this.entryCount = parsed.codespaces.length + parsed.cids.length + parsed.notdefs.length + parsed.unicode.count + (parent?.entryCount ?? 0);
     if (this.entryCount > MAX_CMAP_ENTRIES) {
       throw new ResourceLimitError('cmap-chain-entries', `a usecmap chain defines more than ${String(MAX_CMAP_ENTRIES)} entries`);
     }
+    const inherited = parent?.codespaceChain ?? [];
+    const local = localRanges(parsed, inherited);
+    const localCount = local.reduce((count, group, index) => count + group.length / (2 * (index + 1)), 0);
+    this.codespaceChain = localCount === 0 ? inherited : [local, ...inherited];
+    this.codespaceCount = localCount + (parent?.codespaceCount ?? 0);
     this.unavailableParent = unavailable ?? parent?.unavailableParent;
     this.parent = parent;
+    this.cids = parsed.cids;
+    this.notdefs = parsed.notdefs;
+    this.unicodes = parsed.unicode;
     this.truncated = parsed.truncated + (parent?.truncated ?? 0);
-    this.cids = new MappingTable(parsed.cids);
-    this.notdefs = new MappingTable(parsed.notdefs);
-    this.unicodes = new MappingTable(parsed.unicode);
-    this.shortest = local.reduce((shortest, range) => Math.min(shortest, range.low.length), parent?.shortest ?? 4);
+    const localShortest = local.findIndex(group => group.length > 0) + 1;
+    this.shortest = localShortest === 0 ? (parent?.shortest ?? 4) : Math.min(localShortest, parent?.shortest ?? 4);
   }
 
-  private match(range: CodespaceRange, bytes: Uint8Array, offset: number, budget: CodespaceBudget): number {
+  private match(group: CodespaceGroup, at: number, length: number, bytes: Uint8Array, offset: number, budget: CodespaceBudget): number {
     if (++budget.checks > MAX_CODESPACE_CHECKS) {
       throw new ResourceLimitError('codespace-checks', `the page's shown strings take more than ${String(MAX_CODESPACE_CHECKS)} codespace checks to split`);
     }
-    return matchesPrefix(range, bytes, offset);
+    return matchesPrefix(group, at, length, bytes, offset);
   }
 
   // 9.7.6.3: "a) If the first byte extracted from the string to be shown does not match the first byte of any codespace range, the range having the shortest codes shall be chosen."
@@ -123,13 +134,15 @@ export class CMap {
   private invalidLength(bytes: Uint8Array, offset: number, budget: CodespaceBudget): number {
     let best = 0;
     let length = this.codespaceCount === 0 ? 1 : this.shortest;
-    for (const ranges of this.codespaceChain) {
-      for (const range of ranges) {
-        const matched = this.match(range, bytes, offset, budget);
-        const { length: rangeLength } = range.low;
-        if (matched > best || (matched === best && matched > 0 && rangeLength < length)) {
-          best = matched;
-          length = rangeLength;
+    for (const groups of this.codespaceChain) {
+      for (const [index, group] of groups.entries()) {
+        const rangeLength = index + 1;
+        for (let at = 0; at < group.length; at += 2 * rangeLength) {
+          const matched = this.match(group, at, rangeLength, bytes, offset, budget);
+          if (matched > best || (matched === best && matched > 0 && rangeLength < length)) {
+            best = matched;
+            length = rangeLength;
+          }
         }
       }
     }
@@ -144,9 +157,10 @@ export class CMap {
   read(bytes: Uint8Array, offset: number, budget: CodespaceBudget): CodeRead {
     const remaining = bytes.length - offset;
     for (let length = 1; length <= 4 && length <= remaining; length++) {
-      for (const byLength of this.codespaceChainByLength) {
-        for (const range of byLength[length - 1] ?? []) {
-          if (this.match(range, bytes, offset, budget) === length) {
+      for (const groups of this.codespaceChain) {
+        const group = groups[length - 1] ?? NO_RANGES;
+        for (let at = 0; at < group.length; at += 2 * length) {
+          if (this.match(group, at, length, bytes, offset, budget) === length) {
             return { code: { value: readValue(bytes, offset, length), length }, valid: true };
           }
         }
@@ -158,11 +172,7 @@ export class CMap {
 
   /** The CID a character mapping gives the code, here or in the CMap usecmap names, or undefined when none does. */
   mapped(code: CMapCode): number | undefined {
-    const mapping = this.cids.find(code);
-    if (mapping !== undefined) {
-      return mapping.cid + (code.value - mapping.low);
-    }
-    return this.parent?.mapped(code);
+    return this.cids.find(code, true) ?? this.parent?.mapped(code);
   }
 
   /**
@@ -170,11 +180,7 @@ export class CMap {
    * A notdef range maps every code in it to its one CID, a substitute glyph (9.7.6.3): the 9.7.5.4 EXAMPLE maps codes <00> to <1F> to CID 231, the CID its cidrange gives the space code <20>.
    */
   notdef(code: CMapCode): number | undefined {
-    const mapping = this.notdefs.find(code);
-    if (mapping !== undefined) {
-      return mapping.cid;
-    }
-    return this.parent?.notdef(code);
+    return this.notdefs.find(code, false) ?? this.parent?.notdef(code);
   }
 
   /**
@@ -185,46 +191,10 @@ export class CMap {
     return this.mapped(code) ?? this.notdef(code) ?? 0;
   }
 
-  private truncatedText(mapping: Extract<UnicodeMapping, { units: unknown }>): string {
-    let text = this.truncatedTexts.get(mapping);
-    if (text === undefined) {
-      text = utf16Text(mapping.units).text;
-      this.truncatedTexts.set(mapping, text);
-    }
-    return text;
-  }
-
-  /**
-   * The text a ToUnicode CMap maps the code to (ISO 32000-1:2008, 9.10.3), with its length, here or in the CMap usecmap names; undefined when neither maps it.
-   * ISO 32000-1:2008, 9.10.3: "the last byte of the string shall be incremented for each consecutive code in the source code range"; the last UTF-16 code unit is incremented as an integer, which gives the same result wherever the clause defines one, and a unit past U+FFFF reads as U+FFFD.
-   * Each unit of a destination gives one code unit of the text, so the length is the destination's.
-   */
+  /** The text a ToUnicode CMap maps the code to (ISO 32000-1:2008, 9.10.3), with its length, here or in the CMap usecmap names; undefined when neither maps it, or when the mapping that holds it is an array with no string for it (see UnicodeMappings). */
   unicodeText(code: CMapCode): UnicodeText | undefined {
-    const mapping = this.unicodes.find(code);
-    if (mapping === undefined) {
-      return this.parent?.unicodeText(code);
-    }
-    if ('strings' in mapping) {
-      const text = mapping.strings[code.value - mapping.low];
-      return text === undefined ? undefined : { units: text.length, text: () => text };
-    }
-    const { units } = mapping;
-    return {
-      units: units.length,
-      // Each code's text is decoded flat in one pass rather than from a prefix the codes share, which a flattened text would copy, so that it holds no more than its own code units.
-      text: () => {
-        const offset = code.value - mapping.low;
-        if (mapping.truncated) {
-          return this.truncatedText(mapping);
-        }
-        if (offset === 0) {
-          return utf16Text(units).text;
-        }
-        const incremented = [...units];
-        incremented[incremented.length - 1] = (incremented.at(-1) ?? 0) + offset;
-        return utf16Text(incremented).text;
-      },
-    };
+    const found = this.unicodes.text(code);
+    return found === undefined ? this.parent?.unicodeText(code) : (found ?? undefined);
   }
 
   /** The text a ToUnicode CMap maps the code to, as `unicodeText` gives it, or undefined when it has no mapping for it. */

@@ -1,6 +1,5 @@
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfDirectObject } from '../object/pdfObject.ts';
-import type { CodeRange } from './cmap/parseCMap.ts';
 import type { CidFontSubtype, DescendantFont, VerticalMetrics } from './fontModel.ts';
 import type { FontSource } from './fontValues.ts';
 
@@ -49,9 +48,6 @@ export const collectionOf = (
   return { registry: latin1(registry.bytes), ordering: latin1(ordering.bytes) };
 };
 
-/** CID metrics of the W or W2 form, looked up as ranges of 2-byte codes whose value is the CID. */
-export type CidMetric<T> = CodeRange & { readonly metric: T };
-
 /** How a W or W2 array is read: `size` numbers per metric, made into a value by `make`, each entry built charged `entryBytes`. */
 export interface MetricFormat<T> {
   readonly size: number;
@@ -81,6 +77,14 @@ const groupNumbers = (source: FontSource, items: ReadonlyArray<PdfDirectObject>,
   return numbers;
 };
 
+// The metric of a CID, from a table and the metrics of its positions; made apart from the reading of W, so that the closure keeps nothing that reading builds.
+const metricLookup =
+  <T>(table: MappingTable, metrics: ReadonlyArray<T>) =>
+  (cid: number): T | undefined => {
+    const position = table.find({ value: cid, length: 2 });
+    return position < 0 ? undefined : metrics[position];
+  };
+
 /**
  * Reads the groups of a W or W2 array (ISO 32000-1:2008, 9.7.4.3): `c [m1 m2 …]`, consecutive CIDs from c each taking `size` numbers, or `cfirst clast m`, one metric of `size` numbers for a range.
  * The clause says nothing of malformed groups, which are read as follows. CIDs are checked by their numeric value, so a real such as `2.0` is read as the CID 2, although for the first W format the clause says c "shall be an integer" and 7.3.3 makes `2.0` a real object.
@@ -92,11 +96,21 @@ export const cidMetrics = <T>(
   source: FontSource,
   value: PdfDirectObject | undefined,
   { size, make, entryBytes }: MetricFormat<T>,
-): MappingTable<CidMetric<T>> => {
+): ((cid: number) => T | undefined) => {
   const meter = currentMeter();
   const array = source.objects.deref(value);
   const items = array?.kind === 'array' ? array.items.map(item => source.objects.deref(item)) : [];
-  const metrics: Array<CidMetric<T>> = [];
+  // The entries as ranges of 2-byte codes whose value is the CID, for MappingTable, and the metric of each.
+  const lengths: Array<number> = [];
+  const lows: Array<number> = [];
+  const highs: Array<number> = [];
+  const metrics: Array<T> = [];
+  const entry = (low: number, high: number, metric: T): void => {
+    lengths.push(2);
+    lows.push(low);
+    highs.push(high);
+    metrics.push(metric);
+  };
   let index = 0;
   while (index < items.length) {
     const first = numberOf(items[index]);
@@ -109,7 +123,7 @@ export const cidMetrics = <T>(
       meter.charge((numbers.length / size) * entryBytes);
       for (let group = 0; group < numbers.length; group += size) {
         const cid = first + group / size;
-        metrics.push({ length: 2, low: cid, high: cid, metric: make(numbers.slice(group, group + size)) });
+        entry(cid, cid, make(numbers.slice(group, group + size)));
       }
       index += 2;
       continue;
@@ -120,17 +134,21 @@ export const cidMetrics = <T>(
       break;
     }
     meter.charge(entryBytes);
-    metrics.push({ length: 2, low: first, high: last, metric: make(numbers.map(number => number ?? 0)) });
+    entry(first, last, make(numbers.map(number => number ?? 0)));
     index += 2 + size;
   }
-  return new MappingTable(metrics);
+  const { table, order } = MappingTable.build({ lengths, lows, highs });
+  return metricLookup(
+    table,
+    Array.from(order, position => metrics[position]),
+  );
 };
 
 /** A CIDFont's width for a CID in glyph space: from W, else DW, whose "Default value: 1000" (Table 117). */
 export const cidWidths = (source: FontSource, descendant: PdfDictionaryEntries): ((cid: number) => number) => {
   const table = cidMetrics(source, descendant.get(WIDTH_ARRAY), { size: 1, make: ([width = 0]) => width, entryBytes: W_ENTRY_BYTES });
   const fallback = numberOf(source.objects.deref(descendant.get(DEFAULT_WIDTH))) ?? 1000;
-  return cid => table.find({ value: cid, length: 2 })?.metric ?? fallback;
+  return cid => table(cid) ?? fallback;
 };
 
 /** A CIDFontType2 font's glyph indexes, and the decoded bytes of the stream they are read from. */
@@ -169,5 +187,5 @@ export const cidVertical = (source: FontSource, descendant: PdfDictionaryEntries
   });
   const defaults = numbersOf(source, descendant.get(DEFAULT_VERTICAL));
   const [vy, w1] = defaults?.length === 2 ? defaults : [880, -1000];
-  return (cid, w0) => table.find({ value: cid, length: 2 })?.metric ?? { w1: w1 ?? -1000, vx: w0 / 2, vy: vy ?? 880 };
+  return (cid, w0) => table(cid) ?? { w1: w1 ?? -1000, vx: w0 / 2, vy: vy ?? 880 };
 };

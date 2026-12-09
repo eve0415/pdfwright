@@ -1,7 +1,7 @@
 import type { PdfDirectObject } from '../../object/pdfObject.ts';
 import type { FontSource, PdfStream } from '../fontValues.ts';
 import type { CMapProvider } from './cmapProvider.ts';
-import type { CMapProblem, ParsedCMap } from './parseCMap.ts';
+import type { CMapProblems, ParsedCMap } from './parseCMap.ts';
 
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { pdfName } from '../../object/pdfObject.ts';
@@ -9,11 +9,11 @@ import { decodedData, latin1 } from '../fontValues.ts';
 
 import { CMap } from './cmap.ts';
 import { identityCMap } from './identityCMap.ts';
-import { parseCMap } from './parseCMap.ts';
+import { NO_CMAP_PROBLEMS, parseCMap } from './parseCMap.ts';
 
 /** A CMap ready for lookups with the problems its parse and the parses of the CMaps it uses found; a name no provider supplied; or a CMap that cannot be read. */
 export type CMapResult =
-  | { readonly kind: 'cmap'; readonly cmap: CMap; readonly problems: ReadonlyArray<CMapProblem> }
+  | { readonly kind: 'cmap'; readonly cmap: CMap; readonly problems: CMapProblems }
   | { readonly kind: 'unavailable'; readonly name: string }
   | { readonly kind: 'unreadable'; readonly reason: string };
 
@@ -29,7 +29,7 @@ const build = (parsed: ParsedCMap, used: CMapResult | undefined): CMapResult => 
   if (used.kind === 'unavailable') {
     return { kind: 'cmap', cmap: new CMap(parsed, undefined, used.name), problems: parsed.problems };
   }
-  return { kind: 'cmap', cmap: new CMap(parsed, used.cmap), problems: [...parsed.problems, ...used.problems] };
+  return { kind: 'cmap', cmap: new CMap(parsed, used.cmap), problems: parsed.problems.followedBy(used.problems) };
 };
 
 // A provider's file with no codespace range, mapping or usecmap, such as empty or unparsable bytes, supplies nothing, so the CMap is still not available.
@@ -78,7 +78,7 @@ export class CMapResolver {
   named(name: string): CMapResult {
     return this.cached(`name:${name}`, () => {
       if (name === 'Identity-H' || name === 'Identity-V') {
-        return { kind: 'cmap', cmap: identityCMap(name), problems: [] };
+        return { kind: 'cmap', cmap: identityCMap(name), problems: NO_CMAP_PROBLEMS };
       }
       const bytes = this.provider?.cmap(name);
       if (bytes === undefined) {

@@ -130,7 +130,7 @@ describe('resolved CMaps, at their limits', () => {
     expect([
       cmap.cid({ value: 0x41, length: 2 }),
       cmap.cid({ value: 0x44, length: 2 }),
-      result.kind === 'cmap' ? result.problems.map(problem => problem.kind) : [],
+      result.kind === 'cmap' ? [...result.problems].map(problem => problem.kind) : [],
     ]).toStrictEqual([7, 168, ['damaged', 'damaged']]);
   });
 
