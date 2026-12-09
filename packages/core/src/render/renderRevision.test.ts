@@ -494,17 +494,12 @@ it('pins the render revision and the pixels and PNG bytes of fixed pages', async
       Object.entries(inputs).map(async ([name, bytes]) => {
         const document = loadDocument(bytes);
         const edited = EDITED_FONT_PAGES.has(name);
-        const page = renderPage(document, 0, {
-          size: PPI_144,
-          ...(edited
-            ? {
-                fontProvider: () => {
-                  document.set({ kind: 'reference', objectNumber: 10, generation: 0 }, document.get({ kind: 'reference', objectNumber: 12, generation: 0 }));
-                  return undefined;
-                },
-              }
-            : {}),
-        });
+        // On the edited font pages, fontProvider sets font 10 to font 12.
+        const fontProvider = (): undefined => {
+          document.set({ kind: 'reference', objectNumber: 10, generation: 0 }, document.get({ kind: 'reference', objectNumber: 12, generation: 0 }));
+          return undefined;
+        };
+        const page = renderPage(document, 0, edited ? { size: PPI_144, fontProvider } : { size: PPI_144 });
         const warnings =
           name === 'largeCidWidths' || name === 'largeCidVerticalMetrics'
             ? [{ kind: 'font-not-drawn', detail: 'X: not-embedded: the font embeds no program' }]
