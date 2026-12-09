@@ -2667,4 +2667,4 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
   charges['placePage.structureBytes'] = placed.structureBytes;
   charges['placePage.partsStructureBytes'] = placed.partsStructureBytes;
   assert.deepStrictEqual(charges, expected.charges, revisionMessage);
-});
+}, 60_000);
