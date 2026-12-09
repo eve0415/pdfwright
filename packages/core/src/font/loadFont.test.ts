@@ -6,6 +6,7 @@ import type { TrueTypeGlyphBounds } from './trueType/glyphBounds.ts';
 import { describe, expect, it, vi } from 'vitest';
 
 import { currentMeter, operationBudgets, withBudgets } from '../document/operation.ts';
+import { RecencyMap } from '../document/recencyMap.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { pdfArray, pdfDictionary, pdfInteger, pdfReference } from '../object/pdfObject.ts';
 import { inOperation } from '../testing/inOperation.ts';
@@ -1426,6 +1427,204 @@ describe('the bound on the font cache', () => {
       false,
       true,
       { kind: 'unreadable', reason: 'the font is not a dictionary' },
+    ]);
+  });
+});
+
+// A dropped font's record counts RECORD_BYTES beside the characters of its key.
+const RECORD_BYTES = 256;
+const RECORD_LIMIT = 4_194_304;
+// A key of `length` characters for font `number`.
+const longKey = (number: number, length: number): string => `${String(number)}:`.padEnd(length, 'k');
+const readAs = (cache: FontCache, number: number, key: string): FontModel => cache.font(pdfReference(number, 0), key);
+
+describe('the bound on the records of dropped fonts', () => {
+  // Fonts 20, 21, 23 and 24 count PADDED_BYTES and 720, 1,440 and 2,160 bytes more; font 22 alone fills the cache, so reading it drops the others in the order they were read.
+  const document = uncached([padded(20, 0), padded(21, 10), padded(23, 20), padded(24, 30), counting(22, MAX_FONT_CACHE_BYTES)]);
+  const loads = new Map([20, 21, 22, 23, 24].map(number => [number, charged(() => read(new FontCache(document, undefined, 'least-recently-used'), number))]));
+  const beyondLoad = (number: number, run: () => FontModel): number => charged(run) - (loads.get(number) ?? 0);
+
+  // Reads font 20 and drops it and font 22 once each, reading both again, so that their records are deleted; then reads fonts 21 and 23 under keys whose records, with font 20's, count 4,194,304 bytes together, plus `extra` characters, then font 22 again, which drops the three, then 20 and 21 again.
+  const records = (extra: number): ReadonlyArray<number | boolean> => {
+    const keys = [longKey(20, 1_000_000), longKey(21, 1_000_000), longKey(23, RECORD_LIMIT - 3 * RECORD_BYTES - 2_000_000 + extra)];
+    const cache = new FontCache(document, undefined, 'least-recently-used');
+    readAs(cache, 20, keys[0] ?? '');
+    read(cache, 22);
+    const [a, b] = [20, 21, 23].map((number, index) => readAs(cache, number, keys[index] ?? ''));
+    const filling = beyondLoad(22, () => read(cache, 22));
+    let again: FontModel | undefined;
+    const aCharge = beyondLoad(20, () => (again = readAs(cache, 20, keys[0] ?? '')));
+    let bAgain: FontModel | undefined;
+    const bCharge = beyondLoad(21, () => (bAgain = readAs(cache, 21, keys[1] ?? '')));
+    return [filling, aCharge, again?.identity === a?.identity, bCharge, bAgain?.identity === b?.identity];
+  };
+
+  it('keeps records that count exactly 4,194,304 bytes together, so that each font read again is charged its count and keeps its identity', () => {
+    expect(records(0)).toStrictEqual([MAX_FONT_CACHE_BYTES, PADDED_BYTES, true, PADDED_BYTES + 10 * ITEM_BYTES, true]);
+  });
+
+  it('forgets the oldest record when the records count one byte more, charging its count then, and reads that font again at its load alone as a new font', () => {
+    expect(records(1)).toStrictEqual([MAX_FONT_CACHE_BYTES + PADDED_BYTES, 0, false, PADDED_BYTES + 10 * ITEM_BYTES, true]);
+  });
+
+  it('forgets both older records when forgetting just the oldest would leave the records one byte past the bound', () => {
+    expect(records(1_000_257)).toStrictEqual([16_789_364, 0, false, 0, false]);
+  });
+
+  it('charges the older records as well when a new record alone counts one byte past the bound', () => {
+    expect(records(2_000_513)).toStrictEqual([16_796_518, 0, false, 0, false]);
+  });
+
+  it('keeps counted record bytes within the bound at every insertion of a batch', () => {
+    const cache = new FontCache(document, undefined, 'least-recently-used');
+    const firstKey = longKey(20, RECORD_LIMIT - RECORD_BYTES);
+    readAs(cache, 20, firstKey);
+    read(cache, 21);
+    read(cache, 23);
+    using inserted = vi.spyOn(Map.prototype, 'set');
+    using removed = vi.spyOn(Map.prototype, 'delete');
+    read(cache, 22);
+    const store: unknown = inserted.mock.contexts[inserted.mock.calls.findIndex(([key]) => key === firstKey)];
+    const changes = [
+      ...inserted.mock.calls.flatMap(([key], index) =>
+        inserted.mock.contexts[index] === store && typeof key === 'string'
+          ? [{ bytes: RECORD_BYTES + key.length, order: inserted.mock.invocationCallOrder[index] ?? 0 }]
+          : [],
+      ),
+      ...removed.mock.calls.flatMap(([key], index) =>
+        removed.mock.contexts[index] === store && typeof key === 'string'
+          ? [{ bytes: -(RECORD_BYTES + key.length), order: removed.mock.invocationCallOrder[index] ?? 0 }]
+          : [],
+      ),
+    ].sort((a, b) => a.order - b.order);
+    let bytes = 0;
+    const insertions: Array<number> = [];
+    for (const change of changes) {
+      bytes += change.bytes;
+      if (change.bytes > 0) {
+        insertions.push(bytes);
+      }
+    }
+    expect(insertions).toStrictEqual([4_194_304, 260, 520]);
+  });
+
+  it('looks up each oldest record once and never scans records when several are forgotten', () => {
+    const firstKey = longKey(20, 1_000_000);
+    const setRecord: unknown = Object.getOwnPropertyDescriptor(RecencyMap.prototype, 'set')?.value;
+    if (typeof setRecord !== 'function') {
+      throw new TypeError('RecencyMap.set must be a function');
+    }
+    let linkReads = 0;
+    using put = vi.spyOn(RecencyMap.prototype, 'set').mockImplementation(function (this: unknown, value: unknown): void {
+      if (typeof value === 'object' && value !== null && 'identity' in value && 'older' in value && 'newer' in value) {
+        for (const side of ['older', 'newer'] as const) {
+          let link = value[side];
+          Object.defineProperty(value, side, {
+            configurable: true,
+            enumerable: true,
+            get: () => {
+              linkReads++;
+              return link;
+            },
+            set: (next: unknown) => {
+              link = next;
+            },
+          });
+        }
+      }
+      setRecord.call(this, value);
+    });
+    using lookup = vi.spyOn(RecencyMap.prototype, 'oldest');
+    using list = vi.spyOn(RecencyMap.prototype, 'keys');
+    using iterated = vi.spyOn(Map.prototype, Symbol.iterator);
+    using entries = vi.spyOn(Map.prototype, 'entries');
+    using keys = vi.spyOn(Map.prototype, 'keys');
+    using values = vi.spyOn(Map.prototype, 'values');
+    using forEach = vi.spyOn(Map.prototype, 'forEach');
+    using set = vi.spyOn(Map.prototype, 'set');
+    records(1_000_257);
+    const order: unknown =
+      put.mock.contexts[
+        put.mock.calls.findIndex(([value]: [unknown]) => typeof value === 'object' && value !== null && 'key' in value && value.key === firstKey)
+      ];
+    const store: unknown =
+      set.mock.contexts[set.mock.calls.findIndex(([key, value]) => key === firstKey && typeof value === 'object' && value !== null && 'identity' in value)];
+    expect([
+      store !== undefined,
+      lookup.mock.contexts.filter(map => map === order).length,
+      list.mock.contexts.filter(map => map === order).length,
+      [iterated, entries, keys, values, forEach].map(scan => scan.mock.contexts.filter(map => map === store).length),
+      linkReads,
+    ]).toStrictEqual([true, 2, 0, [0, 0, 0, 0, 0], 8]);
+  });
+
+  it('charges forgotten records oldest first and keeps the record whose charge fails', () => {
+    const [firstKey, secondKey, thirdKey] = [
+      longKey(20, 1_000_000),
+      longKey(21, 1_000_000),
+      longKey(23, RECORD_LIMIT - 3 * RECORD_BYTES - 2_000_000 + 1_000_257),
+    ];
+    const cache = new FontCache(document, undefined, 'least-recently-used');
+    readAs(cache, 20, firstKey);
+    read(cache, 22);
+    readAs(cache, 20, firstKey);
+    const second = readAs(cache, 21, secondKey);
+    readAs(cache, 23, thirdKey);
+    const beforeForgetting = (loads.get(22) ?? 0) + MAX_FONT_CACHE_BYTES;
+    const limited = operationBudgets({ maxProcessedBytes: beforeForgetting + PADDED_BYTES, maxImageBytes: Number.MAX_SAFE_INTEGER });
+    let refusal: unknown;
+    try {
+      withBudgets(limited, () => read(cache, 22));
+    } catch (error) {
+      refusal = error;
+    }
+    let again: FontModel | undefined;
+    const charge = beyondLoad(21, () => (again = readAs(cache, 21, secondKey)));
+    expect(refusal).toBeInstanceOf(ResourceLimitError);
+    expect(refusal).toMatchObject({ reason: 'max-processed-bytes' });
+    expect([limited.meter.used - beforeForgetting, charge, again?.identity === second.identity]).toStrictEqual([12_148, 6434, true]);
+  });
+
+  it('forgets only the records that take the others back within the bound', () => {
+    const cache = new FontCache(document, undefined, 'least-recently-used');
+    // Font 20's record, under its own key, counts what font 22's does, so recording 22 once 20, 21 and 23 fill the bound forgets 20 alone and leaves the records at the bound.
+    const keys = [longKey(21, 1_000_000), longKey(23, RECORD_LIMIT - 3 * RECORD_BYTES - 4 - 1_000_000)];
+    read(cache, 20);
+    const b = readAs(cache, 21, keys[0] ?? '');
+    readAs(cache, 23, keys[1] ?? '');
+    read(cache, 22);
+    const forgetting = beyondLoad(24, () => read(cache, 24));
+    let again: FontModel | undefined;
+    const bCharge = beyondLoad(21, () => (again = readAs(cache, 21, keys[0] ?? '')));
+    expect([forgetting, bCharge, again?.identity === b.identity]).toStrictEqual([PADDED_BYTES, PADDED_BYTES + 10 * ITEM_BYTES, true]);
+  });
+
+  it('forgets at once, charging its count, the record of a font whose key alone counts past the bound', () => {
+    const cache = new FontCache(document, undefined, 'least-recently-used');
+    const key = longKey(21, RECORD_LIMIT - RECORD_BYTES + 1);
+    const first = readAs(cache, 21, key);
+    const filling = beyondLoad(22, () => read(cache, 22));
+    let again: FontModel | undefined;
+    const charge = beyondLoad(21, () => (again = readAs(cache, 21, key)));
+    expect([filling, charge, again?.identity === first.identity]).toStrictEqual([PADDED_BYTES + 10 * ITEM_BYTES, 0, false]);
+  });
+
+  it('counts a record no longer once its font is read again, so that dropping and reading one font again forgets nothing however often it repeats', () => {
+    // The record of font 20 counts more than half the bound, so two such records kept at once would forget one.
+    const key = longKey(20, RECORD_LIMIT / 2);
+    const cache = new FontCache(document, undefined, 'least-recently-used');
+    const first = readAs(cache, 20, key);
+    const charges: Array<number> = [];
+    let last: FontModel | undefined;
+    for (let round = 0; round < 4; round++) {
+      charges.push(
+        beyondLoad(22, () => read(cache, 22)),
+        beyondLoad(20, () => (last = readAs(cache, 20, key))),
+      );
+    }
+    expect([charges, last?.identity === first.identity]).toStrictEqual([
+      [0, PADDED_BYTES, MAX_FONT_CACHE_BYTES, PADDED_BYTES, MAX_FONT_CACHE_BYTES, PADDED_BYTES, MAX_FONT_CACHE_BYTES, PADDED_BYTES],
+      true,
     ]);
   });
 });
