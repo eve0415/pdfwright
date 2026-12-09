@@ -70,7 +70,12 @@ const lengthTable = (columns: CodeColumns, entries: ReadonlyArray<number>, order
     return !repeated;
   });
   const keptRanges = distinct.toSorted(byLow(columns));
-  order.push(...keptSingles, ...keptRanges);
+  for (const entry of keptSingles) {
+    order.push(entry);
+  }
+  for (const entry of keptRanges) {
+    order.push(entry);
+  }
   const lows = keysOf(keptRanges.map(entry => columns.lows[entry] ?? 0));
   const highs = keysOf(keptRanges.map(entry => columns.highs[entry] ?? 0));
   const overlapping = lows.some((low, index) => index > 0 && low <= (highs[index - 1] ?? 0));
@@ -94,11 +99,14 @@ const lengthTable = (columns: CodeColumns, entries: ReadonlyArray<number>, order
 };
 
 // The index of `key` in sorted `keys`, or -1.
-const indexOf = (keys: Keys, key: number): number => {
+const indexOf = (keys: Keys, key: number, work: { steps: number } | undefined): number => {
   let low = 0;
   let high = keys.length;
   while (low < high) {
     const middle = Math.floor((low + high) / 2);
+    if (work !== undefined) {
+      work.steps++;
+    }
     const found = keys[middle] ?? 0;
     if (found === key) {
       return middle;
@@ -161,13 +169,13 @@ export class MappingTable {
     return 0;
   }
 
-  /** The position of the mapping that holds `code`, or -1. If supplied, work counts each range, block or subtree checked by the lookup. */
+  /** The position of the mapping that holds `code`, or -1. If supplied, work counts each single-code mapping, range or subtree checked by the lookup. */
   find(code: CMapCode, work?: { steps: number }): number {
     const table = this.tables[code.length - 1];
     if (table === undefined) {
       return -1;
     }
-    const single = indexOf(table.singles, code.value);
+    const single = indexOf(table.singles, code.value, work);
     if (single >= 0) {
       return table.base + single;
     }
@@ -218,7 +226,7 @@ export class MappingTable {
     if (inBlock >= 0) {
       return inBlock;
     }
-    const earlier = this.lastBlock(tree, { node: 1, start: 0, end: table.leaves }, block, key, work);
+    const earlier = this.lastBlock(tree, table.leaves, block, key, work);
     return earlier < 0 ? -1 : this.scan(table, earlier * BLOCK, earlier * BLOCK + BLOCK - 1, key, work);
   }
 
@@ -235,26 +243,28 @@ export class MappingTable {
     return -1;
   }
 
-  // The last block before `limit` under `node`, which covers blocks `start` to `end` − 1, holding a range that ends at or after the key, or -1.
-  private lastBlock(
-    tree: Keys,
-    at: { readonly node: number; readonly start: number; readonly end: number },
-    limit: number,
-    key: number,
-    work: { steps: number } | undefined,
-  ): number {
-    const { node, start, end } = at;
-    if (work !== undefined) {
-      work.steps++;
+  // The left siblings on the way from `limit` to the root cover all earlier blocks, nearest first.
+  private lastBlock(tree: Keys, leaves: number, limit: number, key: number, work: { steps: number } | undefined): number {
+    for (let node = leaves + limit; node > 1; node = Math.floor(node / 2)) {
+      if (node % 2 === 0) {
+        continue;
+      }
+      if (work !== undefined) {
+        work.steps++;
+      }
+      if ((tree[node - 1] ?? 0) >= key) {
+        // This subtree holds a match, so the left child holds one whenever the right child does not.
+        let match = node - 1;
+        while (match < leaves) {
+          const right = match * 2 + 1;
+          if (work !== undefined) {
+            work.steps++;
+          }
+          match = (tree[right] ?? 0) >= key ? right : right - 1;
+        }
+        return match - leaves;
+      }
     }
-    if (start >= limit || (tree[node] ?? 0) < key) {
-      return -1;
-    }
-    if (end - start === 1) {
-      return start;
-    }
-    const middle = (start + end) / 2;
-    const right = this.lastBlock(tree, { node: node * 2 + 1, start: middle, end }, limit, key, work);
-    return right >= 0 ? right : this.lastBlock(tree, { node: node * 2, start, end: middle }, limit, key, work);
+    return -1;
   }
 }

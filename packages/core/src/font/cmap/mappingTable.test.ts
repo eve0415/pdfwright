@@ -139,18 +139,42 @@ describe('mapping tables', () => {
     }
   });
 
-  it.each([128, 1024, 8192])('bounds each lookup with a covering range and %i narrow ranges', count => {
+  it.each([128, 1024, 8192, 65_535, 65_536, 65_537])('bounds each lookup across %i overlapping ranges', count => {
     const wide = range('wide', 0, 4 * count, 2);
-    const narrow = Array.from({ length: count }, (_, index) => range(String(index), 3 * index + 1, 3 * index + 2, 2));
+    const narrow = Array.from({ length: count - 1 }, (_, index) => range(String(index), 3 * index + 1, 3 * index + 2, 2));
     const find = lookupOf([wide, ...narrow]);
-    // The binary search for the last range starting at or before the code, the ranges of its block of 8, the tree's two paths to the start cutoff and to the winner, and the 8 ranges of the winner's block.
-    const maxSteps = 2 * 8 + 4 * Math.ceil(Math.log2(count + 1)) + 1;
-    for (let index = 0; index <= count; index += count / 16) {
+    // Binary search for the last low bound, two scans of at most eight ranges and at most one sibling per level on the ascent and one child per level on the descent.
+    const maxSteps = Math.ceil(Math.log2(count + 1)) + 2 * 8 + 2 * Math.ceil(Math.log2(Math.ceil(count / 8)));
+    let most = 0;
+    let wrong = 0;
+    for (let index = 0; index <= count; index++) {
       const work = { steps: 0 };
-      expect(find({ length: 2, value: 3 * index }, work)).toBe(wide);
-      expect(work.steps).toBeGreaterThan(0);
-      expect(work.steps).toBeLessThanOrEqual(maxSteps);
+      if (find({ length: 2, value: 3 * index }, work) !== wide) {
+        wrong++;
+      }
+      most = Math.max(most, work.steps);
     }
+    expect(wrong).toBe(0);
+    expect(most).toBeGreaterThan(0);
+    expect(most).toBeLessThanOrEqual(maxSteps);
+  });
+
+  it('counts the comparisons of successful and unsuccessful single-code lookups', () => {
+    const find = lookupOf([range('first', 1, 1), range('second', 2, 2), range('third', 3, 3)]);
+    const hit = { steps: 0 };
+    const miss = { steps: 0 };
+    expect([find({ length: 1, value: 1 }, hit)?.id, hit.steps, find({ length: 1, value: 4 }, miss), miss.steps]).toStrictEqual(['first', 2, undefined, 2]);
+  });
+
+  it('does not alias a length-two lookup outside 32 bits to a three-byte code', () => {
+    const find = lookupOf([range('two', 5, 5, 2), range('three', 5, 5, 3)]);
+    expect(
+      [
+        { length: 2, value: 5 },
+        { length: 3, value: 5 },
+        { length: 2, value: 0x1_00_00_00_05 },
+      ].map(code => find(code)?.id),
+    ).toStrictEqual(['two', 'three', undefined]);
   });
 });
 
