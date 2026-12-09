@@ -36,7 +36,7 @@ export interface ParsedIndirectObject {
 export interface IndirectObjectContext extends LexContext, FileParseLimits {
   /** Resolves an indirect stream Length (ISO 32000-1:2008, 7.3.10, EXAMPLE 3); undefined when it cannot be resolved. */
   readonly resolveLength?: (objectNumber: number, generation: number) => number | undefined;
-  /** An index of the whole source's endstream keywords and runs of white space, for finding where a stream whose Length does not hold ends without reading bytes that other streams' searches read; without it, the parse searches its window. */
+  /** An index of the whole source's endstream keywords and runs of white space, for finding where a stream whose Length does not hold ends and reusing what earlier searches kept; without it, the parse searches its window. */
   readonly endstreams?: EndstreamIndex;
   /**
    * The source the window was taken from. Stream data is then taken from it rather than from the window, as a view of the segment that holds it or as one copy when it spans segments.
@@ -218,7 +218,7 @@ const streamExtent = (
     if (endstream.found) {
       return { dataStart, dataEnd: dataStart + length, endstreamEnd: endstream.position + ENDSTREAM.length };
     }
-    // The white space read where the Length points, which does not end the data there, is charged; an index charges it as it reads it, only what no earlier read had read, so that many Lengths pointing into one run of it read and charge it once.
+    // The white space read where the Length points, which does not end the data there, is charged; an index charges for blocks it reads and skips the blocks it kept.
     meter.charge(endstream.read);
   }
   const found = searchEndstream(lexer, dataStart, context, meter);
@@ -340,7 +340,7 @@ const endingInSource = (
 
 /**
  * Reads from the source what follows the endstream keyword that ends at `endstreamEnd`.
- * With `endstreams`, for a keyword a search found, which many streams can share, the white space and comments before each token are read once for the document and charged when first read.
+ * With `endstreams`, the white space and comments before each token can be shared by streams that search their way to the same keyword.
  */
 const endingAfter = (
   source: ByteSource,
