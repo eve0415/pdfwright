@@ -15,8 +15,8 @@ const MAX_KEPT_BYTES = 16 * 1024 * 1024;
 const COMMENT_ENTRY_BYTES = 128;
 // Includes the typed array, its buffer object and the map entry; the array's data is counted separately.
 const ARRAY_ENTRY_BYTES = 320;
-const LINK_PAGE_BLOCKS = 32;
-const LINK_PAGE_BYTES = ARRAY_ENTRY_BYTES + LINK_PAGE_BLOCKS * Float64Array.BYTES_PER_ELEMENT;
+const LINK_PAGE_BLOCKS = 1024;
+const LINK_PAGE_BYTES = ARRAY_ENTRY_BYTES + LINK_PAGE_BLOCKS * Int32Array.BYTES_PER_ELEMENT;
 
 // White space read directly, without the blocks, before a read of white space turns to them; ordinary files rarely have more before endstream.
 const PLAIN = 64;
@@ -25,15 +25,33 @@ const PLAIN = 64;
 const UNREAD = 0;
 const NO_ENDOBJ = 1;
 const ENDOBJ_FOLLOWS = 2;
+const EMPTY_KEYWORDS = new Uint16Array();
+
+interface KeywordBlock {
+  readonly start: number;
+  readonly entries: Uint16Array;
+}
 
 // A keyword as the entry at `index` of the entries of its block.
-interface Keyword {
-  readonly start: number;
-  readonly entries: Uint16Array | Array<number>;
+interface Keyword extends KeywordBlock {
   readonly index: number;
 }
 
 const offsetOf = ({ start, entries, index }: Keyword): number => start + Math.floor((entries[index] ?? 0) / 3);
+
+interface BlockScan {
+  block?: number | undefined;
+}
+
+interface Search extends BlockScan {
+  readonly from: number;
+  first?: Keyword | undefined;
+  second?: Keyword | undefined;
+}
+
+interface BlankScan extends BlockScan {
+  readonly from: number;
+}
 
 /** Where a read of white space ends, and how many bytes it charges. */
 export interface BlankReach {
@@ -49,9 +67,9 @@ interface BlockLinks {
   set(block: number, next: number): void;
 }
 
-// A missing entry is unread, and a positive entry links to the next block to look at.
+// A missing entry is unread, and a positive entry is the distance to the next block to look at.
 class BlockPages implements BlockLinks {
-  private readonly pages = new Map<number, Float64Array>();
+  private readonly pages = new Map<number, Int32Array>();
   private readonly reserve: (bytes: number) => boolean;
 
   constructor(reserve: (bytes: number) => boolean) {
@@ -59,7 +77,8 @@ class BlockPages implements BlockLinks {
   }
 
   get(block: number): number {
-    return this.pages.get(Math.floor(block / LINK_PAGE_BLOCKS))?.[block % LINK_PAGE_BLOCKS] ?? 0;
+    const link = this.pages.get(Math.floor(block / LINK_PAGE_BLOCKS))?.[block % LINK_PAGE_BLOCKS] ?? 0;
+    return link > 0 ? block + link : link;
   }
 
   set(block: number, next: number): void {
@@ -69,10 +88,11 @@ class BlockPages implements BlockLinks {
       if (!this.reserve(LINK_PAGE_BYTES)) {
         return;
       }
-      page = new Float64Array(LINK_PAGE_BLOCKS);
+      page = new Int32Array(LINK_PAGE_BLOCKS);
       this.pages.set(pageNumber, page);
     }
-    page[block % LINK_PAGE_BLOCKS] = next;
+    // A shortcut longer than a signed 32-bit distance can still skip that many known blocks.
+    page[block % LINK_PAGE_BLOCKS] = next > 0 ? Math.min(next - block, 2_147_483_647) : next;
   }
 }
 
@@ -94,9 +114,10 @@ export const follow = (blocks: BlockLinks, start: number): number => {
  * The endstream keywords and the runs of white space of one source, for every stream of a document whose Length does not hold.
  * A search reads the source forward in blocks from the stream's data to the keyword that decides it, including white space after the first keyword unless it is the last one, and after the second only when endobj does not follow the first.
  * The first search also reads backward from the end of the source to the last keyword, once and without a charge, so that a stream that starts after it fails without a forward read.
- * A keyword block is charged before it is read, and each read of white space or comments is limited by the meter, apart from the direct reads at the ends of a block-based white space run.
+ * A keyword block is charged before it is read, and each read of white space or comments is limited by the meter, apart from up to 64 bytes read directly and direct reads at the ends of a block-based white space run.
  * Within the 16 MiB bound on accounted entries, later reads reuse blocks and comment runs, including progress from a refused comment read.
- * Reads that cannot be kept are charged again when another search needs them.
+ * Outside that bound, one unkept keyword block can be reused between searches and one refused search and one direct white-space scan can be resumed.
+ * Other reads that cannot be kept are charged again when another search needs them.
  * Reconstruction uses a temporary uncharged index and keeps its entries until it finishes.
  */
 export class EndstreamIndex {
@@ -117,6 +138,9 @@ export class EndstreamIndex {
   private readonly emptyKeywordBlocks = new BlockPages(this.reserve);
   // Three times the offset within the block plus the state of the search for endobj, in increasing offset order.
   private readonly keywords = new Map<number, Uint16Array>();
+  private lastUnkept: KeywordBlock | undefined;
+  private pendingSearch: Search | undefined;
+  private pendingBlank: BlankScan | undefined;
   // A block that contains a non-white byte has a link of -1.
   private readonly blankBlocks = new BlockPages(this.reserve);
   // Each offset holds a completed end or the progress of a refused read.
@@ -151,53 +175,69 @@ export class EndstreamIndex {
    */
   search(dataStart: number, meter: WorkMeter): number | undefined {
     const charged = this.meterOf(meter);
+    const search = this.pendingSearch?.from === dataStart ? this.pendingSearch : { from: dataStart };
+    this.pendingSearch = search;
+    const found = this.searchFrom(search, charged);
+    this.pendingSearch = undefined;
+    return found;
+  }
+
+  private searchFrom(search: Search, meter: WorkMeter): number | undefined {
     const last = this.lastKeyword();
     // A stream that starts after the last keyword fails without a forward read.
-    if (dataStart > last) {
+    if (search.from > last) {
       return undefined;
     }
-    const first = this.keywordFrom(dataStart, charged);
+    const first = (search.first ??= this.keywordFrom(search.from, meter, search));
     if (first === undefined) {
       return undefined;
     }
     const offset = offsetOf(first);
     // What follows a keyword is read only when the search needs it: not after the last keyword, which no second follows, and after the second only when endobj does not follow the first.
-    if (offset >= last || this.endobjAfter(first, charged)) {
+    if (offset >= last || this.endobjAfter(first, meter, search)) {
       return offset;
     }
-    const second = this.keywordFrom(offset + 1, charged, first);
-    return second !== undefined && this.endobjAfter(second, charged) ? offsetOf(second) : offset;
+    const second = (search.second ??= this.keywordFrom(offset + 1, meter, search));
+    return second !== undefined && this.endobjAfter(second, meter, search) ? offsetOf(second) : offset;
   }
 
   /** The first byte from `offset` on that is not white space, or the length of the source (ISO 32000-1:2008, 7.2.3), with the bytes this scan charges to `meter`. */
   blankEnd(offset: number, meter: WorkMeter): BlankReach {
-    return this.blankFrom(offset, this.meterOf(meter));
+    const scan = this.pendingBlank?.from === offset ? this.pendingBlank : { from: offset };
+    this.pendingBlank = scan;
+    const reach = this.blankFrom(offset, this.meterOf(meter), scan);
+    this.pendingBlank = undefined;
+    return reach;
   }
 
-  private blankFrom(offset: number, meter: WorkMeter): BlankReach {
+  private blankFrom(offset: number, meter: WorkMeter, scan: BlockScan): BlankReach {
     const { source } = this;
-    const plain = source.blankEnd(offset, false, offset + PLAIN);
-    if (plain < offset + PLAIN || plain >= source.length) {
-      return this.reach(plain, 0);
-    }
-    const blocks = this.blankBlocks;
-    let block = Math.floor(plain / BLOCK);
-    const first = this.readBlank(block, meter);
-    let read = first.read;
-    if (!first.allBlank) {
-      const end = source.blankEnd(plain, false, (block + 1) * BLOCK);
-      if (end < Math.min((block + 1) * BLOCK, source.length)) {
-        return this.reach(end, read);
+    const plain = offset + PLAIN;
+    if (scan.block === undefined) {
+      const end = source.blankEnd(offset, false, plain);
+      if (end < plain || end >= source.length) {
+        return this.reach(end, 0);
       }
     }
-    for (block = follow(blocks, block + 1); block < this.blocks; block = follow(blocks, block + 1)) {
+    const blocks = this.blankBlocks;
+    const first = Math.floor(plain / BLOCK);
+    let read = 0;
+    let end = source.length;
+    for (let block = scan.block ?? first; block < this.blocks; block = follow(blocks, block + 1)) {
+      scan.block = block;
       const next = this.readBlank(block, meter);
       read += next.read;
       if (!next.allBlank) {
-        return this.reach(source.blankEnd(block * BLOCK, false, (block + 1) * BLOCK), read);
+        const limit = (block + 1) * BLOCK;
+        const found = source.blankEnd(block === first ? plain : block * BLOCK, false, limit);
+        if (block !== first || found < Math.min(limit, source.length)) {
+          end = found;
+          break;
+        }
       }
     }
-    return this.reach(source.length, read);
+    scan.block = undefined;
+    return this.reach(end, read);
   }
 
   /** The first byte from `offset` on that is neither white space nor part of a comment (ISO 32000-1:2008, 7.2.3), with the bytes this scan charges to `meter`. */
@@ -230,34 +270,38 @@ export class EndstreamIndex {
   }
 
   // Whether endobj follows a keyword after white space, memoized in the keyword's entry.
-  private endobjAfter(keyword: Keyword, meter: WorkMeter): boolean {
+  private endobjAfter(keyword: Keyword, meter: WorkMeter, scan: BlockScan): boolean {
     const { entries, index } = keyword;
     const entry = entries[index] ?? 0;
     if (entry % 3 !== UNREAD) {
       return entry % 3 === ENDOBJ_FOLLOWS;
     }
-    const after = this.blankFrom(offsetOf(keyword) + ENDSTREAM.length, meter);
+    const after = this.blankFrom(offsetOf(keyword) + ENDSTREAM.length, meter, scan);
     const endobj = ENDOBJ.every((byte, offset) => this.source.byteAt(after.end + offset) === byte);
     entries[index] = entry + (endobj ? ENDOBJ_FOLLOWS : NO_ENDOBJ);
     return endobj;
   }
 
   // The first keyword at or after `from`, reading the blocks from the one that holds `from` as far as it needs.
-  private keywordFrom(from: number, meter: WorkMeter, previous?: Keyword): Keyword | undefined {
+  private keywordFrom(from: number, meter: WorkMeter, scan: BlockScan): Keyword | undefined {
     const blocks = this.emptyKeywordBlocks;
-    for (let block = follow(blocks, Math.floor(from / BLOCK)); block < this.blocks; block = follow(blocks, block + 1)) {
+    for (let block = follow(blocks, scan.block ?? Math.floor(from / BLOCK)); block < this.blocks; block = follow(blocks, block + 1)) {
+      scan.block = block;
       const start = block * BLOCK;
-      const entries = previous?.start === start ? previous.entries : (this.keywords.get(block) ?? this.readKeywords(block, start, meter));
+      const recent = this.lastUnkept;
+      const entries = recent?.start === start ? recent.entries : (this.keywords.get(block) ?? this.readKeywords(block, start, meter));
       const index = entries.findIndex(entry => entry >= 3 * (from - start));
       if (index !== -1) {
+        scan.block = undefined;
         return { start, entries, index };
       }
     }
+    scan.block = undefined;
     return undefined;
   }
 
   // Reads one block for the keywords that start in it, charged before it is read.
-  private readKeywords(block: number, start: number, meter: WorkMeter): Uint16Array | Array<number> {
+  private readKeywords(block: number, start: number, meter: WorkMeter): Uint16Array {
     const end = Math.min(start + BLOCK, this.source.length);
     meter.charge(end - start);
     const entries: Array<number> = [];
@@ -266,12 +310,15 @@ export class EndstreamIndex {
     }
     if (entries.length === 0) {
       this.emptyKeywordBlocks.set(block, block + 1);
-    } else if (this.reserve(ARRAY_ENTRY_BYTES + entries.length * Uint16Array.BYTES_PER_ELEMENT)) {
-      const kept = Uint16Array.from(entries);
-      this.keywords.set(block, kept);
-      return kept;
+      return EMPTY_KEYWORDS;
     }
-    return entries;
+    const offsets = Uint16Array.from(entries);
+    if (this.reserve(ARRAY_ENTRY_BYTES + offsets.byteLength)) {
+      this.keywords.set(block, offsets);
+    } else {
+      this.lastUnkept = { start, entries: offsets };
+    }
+    return offsets;
   }
 
   // Reads one block for white space unless it was read, charging the bytes read: up to its first byte that is not white space, or all of it. It reads no further than `meter` can charge, so that a read it refuses scans at most the bytes the budget had left.
