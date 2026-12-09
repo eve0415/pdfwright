@@ -636,7 +636,7 @@ const namesPastSharedSource = (): Uint8Array<ArrayBuffer> => {
   ]);
 };
 
-// A page that draws one form in Separation spaces named by 17 distinct ColorSpace resource names of 65,535 bytes each, then once more in the 17th: the 16 before it fill the 1,048,560 of the 1,048,576 bytes of long names a walk with forms once per state keeps until this stream ends, so the 17th is numbered by identity and its second draw runs the form again.
+// A page that draws one form in Separation spaces named by 17 distinct ColorSpace resource names of 65,535 bytes each, then once more in the 17th: the 16 before it occupy 1,048,560 of the 1,048,576 bytes of long names a walk with forms once per state keeps until this stream ends, so the 17th is numbered by identity and its second draw runs the form again.
 const longNamesPastBoundSource = (): Uint8Array<ArrayBuffer> => {
   const names = Array.from({ length: 17 }, (_, index) => `N${String(index).padStart(2, '0')}${'q'.repeat(65_532)}`);
   const draws = [...names, names[16] ?? ''].map(name => `/${name} cs 0.7 sc /Fm Do`).join(' ');

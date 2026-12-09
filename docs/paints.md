@@ -153,7 +153,8 @@ A walk of a form in which `visit` throws a `ParseError` or `UnsupportedFeatureEr
 A page keeps up to 4,096 states, and up to 1,048,576 characters (UTF-16 code units) of their keys and of the descriptions of colours and content streams the keys share.
 Past either bound a draw in a new state is walked as in `every-draw` and not kept, and the states already kept still skip their draws.
 Beside them it keeps up to 1,048,576 bytes of the ColorSpace resource names longer than 64 bytes selected in the content streams being walked.
-When a stream ends, the walk numbers a name left as its last pending operand before releasing the stream's name table, and keeps the numbers of any names still held as operands or in graphics states.
+When a stream ends, the walk numbers any long name it leaves as the last pending operand before releasing the stream's name table.
+The numbers of names still held in operands or graphics states remain valid.
 A long name met past the byte bound is compared by identity, so its draws in the same stream can be walked again.
 
 ### What the result counts
