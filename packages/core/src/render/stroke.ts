@@ -2,6 +2,8 @@ import type { StrokeLine, StrokeRun } from './dash.ts';
 import type { FlatPath, FlatSubpath, GeometryWork, Point } from './path.ts';
 import type { CoverageMode } from './scan.ts';
 
+import { PATH_POINT_BYTES } from '../content/rawPath.ts';
+import { optionalCurrentMeter } from '../document/operation.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 
 import { DASH_RUN_BYTES, DashPattern } from './dash.ts';
@@ -69,7 +71,8 @@ const linesOf = (start: Point, points: ReadonlyArray<Point>, closed: boolean): R
   return lines;
 };
 
-type Emit = (p: Point) => void;
+// Adds a point to the outline being made and returns whether it was kept, which it is unless it equals the point emitted before it.
+type Emit = (p: Point) => boolean;
 
 // A round edge can cross a pixel diagonally, so use a tighter chord tolerance to bound the coverage error.
 const ROUND_TOLERANCE = PATH_TOLERANCE * 0.18;
@@ -87,7 +90,10 @@ const arc = (emit: Emit, centre: Point, radius: number, a: Point, b: Point, dept
   // The unit chord squared is four times sin² of the half-angle.
   const sagitta = radius * ((dx * dx + dy * dy) / (4 * (1 + cosineHalf)));
   if (sagitta <= ROUND_TOLERANCE) {
-    emit(offset(centre, b, radius));
+    // A point the outline drops counts no segment against its limit, and far from the origin most points of a large arc round to the one before them, so each dropped point of a bisected arc is charged before the arc goes on; an arc of one chord, such as the join of two segments that turn by a few units in the last place, is left uncharged, as the join's other points are.
+    if (!emit(offset(centre, b, radius)) && depth < MAX_ARC_DEPTH) {
+      optionalCurrentMeter()?.charge(PATH_POINT_BYTES);
+    }
     return;
   }
   if (depth === 0) {
@@ -385,6 +391,7 @@ interface StrokeOutline extends FlatPath {
  * The forward and reverse line lists hold one record per noncoincident segment.
  * Dash runs hold up to two points per dash step, and all output contours together hold at most 65,536 points.
  * Each output point and each dash step is added to `work` as it is made.
+ * A point the outline drops as equal to the point before it adds nothing to `work`; when an arc of a round join or cap that bisected its chord at least once computed it, it is charged PATH_POINT_BYTES to the running operation's meter, when there is one, before the arc goes on, so that the meter stops an arc whose points round to one another, which the segment limit cannot.
  * Through `work.held` it takes HELD_SEGMENT_BYTES for each output point and FLAT_SUBPATH_BYTES for each output contour before keeping them, which it keeps; and while it strokes one subpath, STROKE_LINE_BYTES for each of the subpath's segments, its closing segment included, before making its lines, the dash runs it cuts as DashPattern.runs takes them, and each run `runMap` maps at DASH_RUN_BYTES and HELD_SEGMENT_BYTES a point, all given back once the subpath is stroked.
  */
 export const strokePath = (
@@ -416,14 +423,17 @@ export const strokePath = (
     const points: Array<Point> = [];
     draw(point => {
       checkPoint(point);
-      if (start === undefined) {
+      const kept = previous === undefined || !samePoint(previous, point);
+      if (kept) {
         output.add();
-        start = keep(point);
-      } else if (previous === undefined || !samePoint(previous, point)) {
-        output.add();
-        points.push(keep(point));
+        if (start === undefined) {
+          start = keep(point);
+        } else {
+          points.push(keep(point));
+        }
       }
       previous = point;
+      return kept;
     });
     if (start !== undefined) {
       work?.held?.reserve(FLAT_SUBPATH_BYTES);
