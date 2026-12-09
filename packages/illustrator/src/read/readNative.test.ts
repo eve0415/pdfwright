@@ -710,6 +710,8 @@ const clipped = (inside: string, after: ReadonlyArray<string>): Array<string> =>
 ];
 // A path filled and stroked with the given paint lines, after every other value they use, and the item it reads as.
 const fillAndStroke = (fill: string, stroke: string): Array<string> => [...blackFill, '0 R', defaultStyle, fill, stroke, ...savedPath(first, ['b'])];
+const cutFillAndStroke = (cyanFill: number, cyanStroke: number): Array<string> =>
+  fillAndStroke(`${String(cyanFill)} 0.2 0.3 0.4 (Cut) 0.25 x`, `${String(cyanStroke)} 0.2 0.3 0.4 (Cut) 0.75 X`);
 const painted = (fill: Paint, stroke: Paint): PathItem => ({ ...filled([first], fill), stroke: { paint: stroke, width: 1, overprint: false, ...solidStyle } });
 const stroked = (style: ReadonlyArray<string>, operator = 's'): Array<string> => [
   '0 R',
@@ -1305,6 +1307,20 @@ describe('grammar of files saved by Illustrator', () => {
       const read = () => readNative(bytes, date);
       expect(read).toThrow(ParseError);
       expect(read).toThrow(expect.objectContaining({ reason: 'native-spot-identity', offset: lineStart(bytes, stroke) }));
+    });
+
+    it.each([
+      { limit: 3.403e38, fill: 3.403000000000001e38, stroke: 3.403e38 },
+      { limit: -3.403e38, fill: -3.403e38, stroke: -3.403000000000001e38 },
+    ])('reads matching CMYK alternates at $limit and refuses unequal ones beyond it', ({ limit, fill, stroke }) => {
+      for (const cyan of new Set([limit, fill, stroke])) {
+        const spot = { name: 'Cut', alternate: { space: 'cmyk', components: [cyan, 0.2, 0.3, 0.4] } } as const;
+        expect(read(cutFillAndStroke(cyan, cyan))).toStrictEqual([[painted({ kind: 'spot', spot, tint: 0.75 }, { kind: 'spot', spot, tint: 0.25 })]]);
+      }
+      const bytes = savedNative([cutFillAndStroke(fill, stroke)], date);
+      const error = thrown(() => readNative(bytes, date));
+      expect(error).toBeInstanceOf(ParseError);
+      expect(error).toMatchObject({ reason: 'native-spot-identity', offset: lineStart(bytes, '(Cut) 0.75 X') });
     });
 
     const teal = '0.71 0.33 0.29 0.14 (Tidal Ink) 0.1875 x';

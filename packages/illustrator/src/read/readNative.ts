@@ -1555,9 +1555,19 @@ const checkKeptSpots = (items: ReadonlyArray<Item>, offsets: ReadonlyMap<SpotCol
       const earlier = spots.get(key);
       if (earlier === undefined) {
         spots.set(key, spot.alternate);
-      } else if (!sameAlternate(earlier, spot.alternate)) {
-        throw new ParseError('native spot colorant bytes have conflicting definitions', offset, 'native-spot-identity');
+        continue;
       }
+      try {
+        if (sameAlternate(earlier, spot.alternate)) {
+          continue;
+        }
+      } catch (error: unknown) {
+        // Only unequal components are formatted, and one outside the PDF real range cannot round to the other.
+        if (!(error instanceof InvalidArgumentError)) {
+          throw error;
+        }
+      }
+      throw new ParseError('native spot colorant bytes have conflicting definitions', offset, 'native-spot-identity');
     }
   }
 };
