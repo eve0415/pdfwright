@@ -176,6 +176,7 @@
     "renderPage.directTransferPastBytes": 4214250,
     "renderPage.transferPastBytes": 7635495,
     "renderPage.textClipReadAgain": 87836,
-    "renderPage.untrackedForms": 30541
+    "renderPage.untrackedForms": 30541,
+    "renderPage.sharedProfile": 7966
   }
 }

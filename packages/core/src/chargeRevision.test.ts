@@ -29,6 +29,7 @@ import { renderPage } from '@pdfwright/core/render';
 import { buildPdf, latin1Bytes, latin1Text, streamBody } from '@pdfwright/core/testing';
 import { assert, expect, it } from 'vitest';
 
+import displayP3Bytes from '../../../tests/fixtures/icc/DisplayP3-v4.icc?icc-bytes';
 import outputProfileBytes from '../../../tests/fixtures/icc/synthetic-cmyk.icc?icc-bytes';
 
 import expected from './chargeRevisionCharges.json';
@@ -76,6 +77,7 @@ const expectedInputs = {
   textClipSource: '49e15856c938fa8b266ac925c709beb175c5168450dfb08969e220cee123e83b',
   textClipReadAgainSource: 'f9b1c24fe168d8bb8e940f4bff325a987960306693e9ccf512eb7b5453c46b3d',
   untrackedFormsSource: 'f839008c925ecf0a69cd99f7955b2290572ffda4ea979bff87654bc6866b95f3',
+  sharedProfileSource: 'dc5a232b9c1b9780873d436471a50c6f41031ac19cd5fa2251fc8d75b23f047b',
   cffTextSource: 'fb432cdf53fc263d9852b3c6a918b6cd4bd5678caba6bfcc2348a1f0079772b4',
   providedFontSource: 'fae13bae3c4dbc39c03064181331309d9ab2faad6cab140f7c3a2b8f66c90294',
   tintSource: '09bacf40d6684c1a8d5912d1a1e00378d5529fd1b3829fab965e1fc60015a0ff',
@@ -767,6 +769,14 @@ const textClipReadAgainSource = (): Uint8Array<ArrayBuffer> => {
     },
   ]);
 };
+
+// A fill in T, an ICCBased space over the Display P3 profile, then one in S, a Separation space over the same profile with a direct type 2 tint transform: at a maxKeptBytes of 16,000, S, which counts within the profile's length of the bound, is drawn after T as it is drawn alone, counting and checking the profile T kept as decoding it would.
+const sharedProfileSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource('/ColorSpace<</S 5 0 R/T 7 0 R>>', '/T cs 0.2 0.4 0.6 sc 0 0 20 30 re f /S cs 1 sc 20 0 20 30 re f', [
+    { number: 5, body: '[/Separation/Spot[/ICCBased 102 0 R]<</FunctionType 2/Domain[0 1]/C0[0 0 0]/C1[1 0.5 0]/N 1>>]' },
+    { number: 7, body: '[/ICCBased 102 0 R]' },
+    { number: 102, body: streamBody('/N 3/Filter/ASCIIHexDecode', `${Array.from(displayP3Bytes, byte => byte.toString(16).padStart(2, '0')).join('')}>`) },
+  ]);
 
 // Empty forms /A and /B drawn once and /C three times, each naming its filter through an object of its own.
 const untrackedFormsSource = (): Uint8Array<ArrayBuffer> =>
@@ -1905,6 +1915,7 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     textClipSource: textClipSource(trueTypeProgram()),
     textClipReadAgainSource: textClipReadAgainSource(),
     untrackedFormsSource: untrackedFormsSource(),
+    sharedProfileSource: sharedProfileSource(),
     cffTextSource: cffTextSource(cffProgram()),
     providedFontSource: providedFontSource(),
     tintSource: tintSource(),
@@ -2299,6 +2310,7 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     'renderPage.defaultGrayMask': drawn(inputs.defaultGrayMaskSource),
     'renderPage.d1MaskUnion': drawn(inputs.d1MaskUnionSource),
     'renderPage.textClipReadAgain': drawn(inputs.textClipReadAgainSource, { maxKeptBytes: 262_144, maxRenderBytes: 211_396 }),
+    'renderPage.sharedProfile': drawn(inputs.sharedProfileSource, { maxKeptBytes: 16_000 }),
     'renderPage.untrackedForms': chargedOn(() => {
       const document = loadDocument(inputs.untrackedFormsSource, { parsedObjectCacheBytes: 0 });
       return {
