@@ -2089,6 +2089,30 @@ const questions = (references: number, edits: number): [number, boolean] => {
   return [objects.questions, again === first];
 };
 
+// Font 20, whose W item 16 gives CID 1 its width, is dropped with font 21, read under a key whose record alone passes the bound, so that the cache forgets font 20's record; `edited` is set before font 20 is read again.
+const rereadForgotten = (edited: number | undefined): [number, number | undefined, number, number | undefined] => {
+  const document = uncached([
+    { number: 20, body: type0Font('/Identity-H', `${MINIMAL_CID_FONT}/W 15 0 R`) },
+    { number: 15, body: '[1[16 0 R]]' },
+    { number: 16, body: '700' },
+    padded(21, 0),
+    counting(22, MAX_FONT_CACHE_BYTES),
+    { number: 31, body: '1' },
+  ]);
+  const cache = new FontCache(document, undefined, 'least-recently-used');
+  read(cache, 20);
+  readAs(cache, 21, longKey(21, RECORD_LIMIT));
+  read(cache, 22);
+  if (edited !== undefined) {
+    document.objects.set(pdfReference(edited, 0), pdfInteger(2));
+  }
+  const again = read(cache, 20);
+  const width = widthOf(again);
+  document.objects.set(pdfReference(16, 0), pdfInteger(100));
+  const edited16 = read(cache, 20);
+  return [again.generation, width, edited16.generation, widthOf(edited16)];
+};
+
 describe('edits made during the call', () => {
   // Font 20 reads its descriptor, 12, and its W array, 30; nothing reads object 31.
   const EDITED_FONT = type0Font('/Identity-H', `${MINIMAL_CID_FONT}/FontDescriptor 12 0 R/W 30 0 R`);
@@ -2245,6 +2269,13 @@ describe('edits made during the call', () => {
       COMPOSITE_BARE,
       COMPOSITE_BARE + 320 + 4 * 17,
       COMPOSITE_BARE + 320 + 4 * 40_003,
+    ]);
+  });
+
+  it('reads a font whose record was forgotten with the W lookups and the objects of its earlier model, generation 0 with no edit in the call and a generation of its own after one', () => {
+    expect([rereadForgotten(undefined), rereadForgotten(31)]).toStrictEqual([
+      [0, 0.7, 1, 0.1],
+      [1, 0.7, 2, 0.1],
     ]);
   });
 
