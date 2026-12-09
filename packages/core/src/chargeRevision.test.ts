@@ -155,6 +155,10 @@ const expectedInputs = {
   reloadedProgramSource: '7d7aa95cf94e555dd7b27606e549272edb65ee459d5af7b3171ac108522733e9',
   droppedTextSource: '975497f84ab950be02acac9aaed965bdf22462e4308d54d773de02db2b34855c',
   editedFontSource: 'a76415e9fcf74ab3b77525b572e4cd693b4e57b61f128be6e769d28ed30b1be1',
+  recordAfterEditSource: '0be23c7a50f09d0d467727693740e2418651920dbc518b1bc6a1bc9e72d3b8e7',
+  reusedRecordEditedSource: '6937602126f4c36f7f4558aedcac27de3e6b288ae77acfcb8acb1ba8eb1b7a29',
+  directFontValuesSource: '6880a35988849ec11f8a6b93fc69061fcfec7d376788c89db775ce3d1dc12972',
+  readRangeGapSource: 'c2adcb34ef03d06ca440337f27549a375aedfd4d22beb1cea288ed0a66cba357',
   droppedRecordsSource: '1a099358f54377f00c53602bf7bc3bd22a59fea0f4eae9fb8b41a2f61a212584',
   forgottenRecordSource: '492f7e67247719f39c53fc3375a52aacb28b79cccf35202c2f34e9cdd5907617',
   keptFontEntriesSource: 'e63f7f225c9ef6ffed6bebec4291d346a337f0c23b94c47adc7f9488f39fcc8d',
@@ -344,6 +348,95 @@ const editedFontWalk = (document: LoadedDocument, forms: 'every-draw' | 'once-pe
     { forms },
   );
 };
+
+// Three fonts of 90,000 values each, objects 20 to 22, which together count more than the content interpreter's font cache keeps, and the content that selects them as P, U and V.
+const PAD_FONTS: ReadonlyArray<TestObject> = [20, 21, 22].map(number => ({
+  number,
+  body: `<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Pad[${'0 '.repeat(90_000)}]>>`,
+}));
+const PAD_RESOURCES = '/P 20 0 R/U 21 0 R/V 22 0 R';
+const PAD_SELECTIONS = '/P 10 Tf /U 10 Tf /V 10 Tf';
+// Object 30, which no font reads, and object 31, whose value an edit sets it to.
+const UNREAD_OBJECTS: ReadonlyArray<TestObject> = [
+  { number: 30, body: '<</N 1>>' },
+  { number: 31, body: '<</N 2>>' },
+];
+
+// Walks the first page of `document` drawing every form at each draw, calling the nth of `edits` at the nth fill and checking that the page has one fill for each edit.
+const walkEditingAtFills = (document: LoadedDocument, edits: ReadonlyArray<() => void>): void => {
+  let fills = 0;
+  walkPaints(
+    document,
+    0,
+    paint => {
+      if (paint.operation === 'fill') {
+        edits[fills]?.();
+        fills++;
+      }
+      return undefined;
+    },
+    { forms: 'every-draw' },
+  );
+  expect(fills, 'The page must fill once for each edit.').toBe(edits.length);
+};
+
+// Sets object `number` of `document` to the value of object `from`.
+const setTo = (document: LoadedDocument, number: number, from: number) => (): void => {
+  document.set(pdfReference(number, 0), document.get(pdfReference(from, 0)));
+};
+
+// A fill, at which the walk sets object 30, then shows a glyph in the Type 0 font A, object 10, and in D, the same font written directly in the page's resources, both with W entries for CID 1, selects the three pad fonts, so that the font cache drops A and D, shows the glyph in D again, then a fill, at which the walk sets object 30 again, and the glyph in A again: each font read again takes a new identity, so its W entries are built and charged again.
+const recordAfterEditSource = (): Uint8Array<ArrayBuffer> => {
+  const font = '/Type/Font/Subtype/Type0/BaseFont/Boxes/Encoding/Identity-H/DescendantFonts[11 0 R]';
+  return onePage(
+    `/Font<</A 10 0 R/D<<${font}>>${PAD_RESOURCES}>>`,
+    `0 0 1 1 re f BT /A 10 Tf <0001> Tj /D 10 Tf <0001> Tj ${PAD_SELECTIONS} /D 10 Tf <0001> Tj ET 0 0 1 1 re f BT /A 10 Tf <0001> Tj ET`,
+    [
+      { number: 10, body: `<<${font}>>` },
+      {
+        number: 11,
+        body: '<</Type/Font/Subtype/CIDFontType2/BaseFont/Boxes/CIDSystemInfo<</Registry(Adobe)/Ordering(Identity)/Supplement 0>>/DW 500/W[1[600 650] 3 9 700]/FontDescriptor 12 0 R>>',
+      },
+      { number: 12, body: '<</Type/FontDescriptor/FontName/Boxes/Flags 4/Ascent 800/Descent -200>>' },
+      ...PAD_FONTS,
+      ...UNREAD_OBJECTS,
+    ],
+  );
+};
+
+// Font A, object 10, selected, dropped by the three pad fonts and selected again with no edit made, so that it takes back its identity, then a fill, at which the walk sets object 30, which A does not read, and A selected again: a font that took back its identity is read again after any edit, charged its count.
+const reusedRecordEditedSource = (): Uint8Array<ArrayBuffer> =>
+  onePage(`/Font<</A 10 0 R${PAD_RESOURCES}>>`, `BT /A 10 Tf ${PAD_SELECTIONS} /A 10 Tf ET 0 0 1 1 re f BT /A 10 Tf 1 1 Td (a) Tj ET`, [
+    { number: 10, body: '<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>' },
+    ...PAD_FONTS,
+    ...UNREAD_OBJECTS,
+  ]);
+
+// A form whose resources hold font F, of `baseFont`, directly, and which shows a glyph in F.
+const directFontForm = (baseFont: string): string =>
+  streamBody(
+    `/Type/XObject/Subtype/Form/BBox[0 0 20 20]/Resources<</Font<</F<</Type/Font/Subtype/Type1/BaseFont/${baseFont}>>>>>>`,
+    'BT /F 10 Tf 1 1 Td (a) Tj ET',
+  );
+
+// Form 15, whose resources hold font F, Helvetica, directly, drawn, then a fill, at which the walk sets object 30, the form drawn again, then a fill, at which the walk sets form 15 to form 16, the same with F in Courier, and the form drawn again, on a document that keeps no parsed object: the second draw reads an equal value of F, which reads nothing again, and the third a different one, read again and charged its count.
+const directFontValuesSource = (): Uint8Array<ArrayBuffer> =>
+  onePage('/XObject<</Fm 15 0 R>>', '/Fm Do 0 0 1 1 re f /Fm Do 0 0 1 1 re f /Fm Do', [
+    { number: 15, body: directFontForm('Helvetica') },
+    { number: 16, body: directFontForm('Courier') },
+    ...UNREAD_OBJECTS,
+  ]);
+
+// Font A, object 10, a Type 0 font whose descendant's W array, object 40, holds references to the 17 even objects from 100 to 132, which its load reads and which build no W entry, selected, then a fill, at which the walk sets object 101, which A does not read, and A selected again: A keeps the objects it read as at most 16 ranges, so the first ranges join over 101 and A is read again, charged its count.
+const readRangeGapSource = (): Uint8Array<ArrayBuffer> =>
+  onePage('/Font<</A 10 0 R>>', 'BT /A 10 Tf ET 0 0 1 1 re f BT /A 10 Tf ET', [
+    {
+      number: 10,
+      body: '<</Type/Font/Subtype/Type0/BaseFont/X/Encoding/Identity-H/DescendantFonts[<</Type/Font/Subtype/CIDFontType0/BaseFont/X/W 40 0 R>>]>>',
+    },
+    { number: 40, body: `[/X ${Array.from({ length: 17 }, (_, index) => `${String(100 + 2 * index)} 0 R`).join(' ')}]` },
+    ...Array.from({ length: 34 }, (_, index) => ({ number: 100 + index, body: '0' })),
+  ]);
 
 // A page that selects font A, whose ToUnicode CMap maps A to "fi", then six fonts of 90,000 values each in a saved graphics state, so that the content interpreter's font cache drops A, and then shows three As in A, which the restored state still holds, so that the text of each glyph is built and charged again.
 const droppedTextSource = (): Uint8Array<ArrayBuffer> => {
@@ -2291,6 +2384,10 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     reloadedProgramSource: reloadedProgramSource(),
     droppedTextSource: droppedTextSource(),
     editedFontSource: editedFontSource(),
+    recordAfterEditSource: recordAfterEditSource(),
+    reusedRecordEditedSource: reusedRecordEditedSource(),
+    directFontValuesSource: directFontValuesSource(),
+    readRangeGapSource: readRangeGapSource(),
     droppedRecordsSource: droppedRecordsSource(19_135),
     forgottenRecordSource: droppedRecordsSource(19_136),
   };
@@ -2403,6 +2500,24 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     }),
     'walkPaints.editedFontOncePerState': charged(inputs.editedFontSource, document => {
       editedFontWalk(document, 'once-per-state');
+    }),
+    'walkPaints.recordAfterEdit': charged(inputs.recordAfterEditSource, document => {
+      walkEditingAtFills(document, [setTo(document, 30, 31), setTo(document, 30, 31)]);
+    }),
+    'walkPaints.reusedRecordEdited': charged(inputs.reusedRecordEditedSource, document => {
+      walkEditingAtFills(document, [setTo(document, 30, 31)]);
+    }),
+    'walkPaints.directFontValues': chargedOn(() => {
+      const document = loadDocument(inputs.directFontValuesSource, { parsedObjectCacheBytes: 0 });
+      return {
+        documents: [document],
+        call: () => {
+          walkEditingAtFills(document, [setTo(document, 30, 31), setTo(document, 15, 16)]);
+        },
+      };
+    }),
+    'walkPaints.readRangeGap': charged(inputs.readRangeGapSource, document => {
+      walkEditingAtFills(document, [setTo(document, 101, 133)]);
     }),
     // At maxGlyphs 1 the walk is refused at the glyph the procedure shows, before it reads the form.
     'walkPaints.glyphsRefused': charged(inputs.glyphProcedureTextSource, document => {
