@@ -279,6 +279,17 @@ describe('soft masks at the page edge', () => {
   });
 
   // The page is 10.8 points wide, so its last pixel column, x 10 to 11, lies partly outside it. A clip from x 10.85 to 10.95 leaves no pixel of the page, as one from x 20.85 to 20.95 does, so the mask set under either is built over no pixel and the fill under it draws nothing: the two pages charge the same processed bytes. Looked up under the page's whole pixels, as the mask's own group is, the first clip would hold part of column 10 and build the mask there.
+  // Outside a mask's group a clip lies under the page box, so its side is kept as written however near the page's: at one pixel a point a page 10.5 wide covers half its last column, 127.5 rounded to 128, and a clip half a millionth of a pixel short of that side 127.49987, rounded to 127.
+  it('keeps the side of a clip outside a mask within a millionth of a pixel inside the page side', () => {
+    const page = { ...MEDIA_BOX_PAGE, mediaBox: '0 0 10.5 5' };
+    const column = (content: string): ReadonlyArray<Pixel> => {
+      const drawn = renderOf(page, 72, 'paper', content, [], STATES);
+      return Array.from({ length: drawn.height }, (_, y) => pixelAt(drawn, drawn.width - 1, y));
+    };
+    expect(column(RED_FILL)).toStrictEqual(Array.from({ length: 5 }, () => over(RED, 128, 'paper')));
+    expect(column(`0 0 ${String(10.5 - 0.5e-6)} 5 re W n ${RED_FILL}`)).toStrictEqual(Array.from({ length: 5 }, () => over(RED, 127, 'paper')));
+  });
+
   it('looks the clip in force at a gs up under the page edge, not under its whole pixels', () => {
     const drawn = (left: string) => {
       const document = loadDocument(
