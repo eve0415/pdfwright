@@ -55,7 +55,7 @@ const expectedInputs = {
   compareSourceA: '08f9f98126954536708b6f04fc8c6d8237e120ab49899c1e1545ba984bb3b59f',
   compareSourceB: 'f7ab18264584e49c3b6998061b91e2776f0ac43f21eb6f878532fd9c05ca4573',
   inlineSource: 'd4757a30f01bf14a6fbc5dc9fac85c3ec65a73733f91b651017bd75ccb33c958',
-  graphicsStateOperandsSource: 'bf6f17cd0b8034248e771d441dc3782d094a126af71946b4de7ee49a0e348a56',
+  graphicsStateOperandsSource: '73ee59024984bb9c6ee410b9ecda9440ec774d70ec27fd89e1da3ec9994db53a',
   glyphProcedureTextSource: '496b2bee2da37f169d950dad88c9700f826af5110d86fbd1999204b01108c00a',
   jpeg: '4c060bc2a78897bd1f68a98ee5bbd683c73df80e34ec4453a8e3124bbdf763f1',
   placeSource: 'f19045baab1042fe2d9381779e101d700f93765142979e73e82f30fbc46e4ba9',
@@ -454,12 +454,13 @@ const recoveryOptions = { maxNesting: RECOVERY_DEPTH + 10 } as const satisfies L
 // A page that shows an inline image whose ASCIIHexDecode filter decides where its data ends (ISO 32000-1:2008, 8.9.7).
 const inlineSource = (): Uint8Array<ArrayBuffer> => onePage('', 'q 8 0 0 4 60 60 cm BI /W 2 /H 1 /CS /G /BPC 8 /F /AHx ID 10f0> EI Q', []);
 
+// A page whose saved states hold four colour arrays of 16,379 values, 65,516 in all, which sets an array of 20 and draws form 100 at the bound of 65,536, then sets one of 21, refused with graphics-state-operands before form 101 is read.
 const graphicsStateOperandsSource = (): Uint8Array<ArrayBuffer> =>
   Uint8Array.from(
     textPdfBytes({
       pages: [
         {
-          content: ('1 '.repeat(16_383) + 'sc q ').repeat(4) + '1 1 1 1 sc /AtLimit Do 1 1 1 1 1 sc /PastLimit Do',
+          content: ('1 '.repeat(16_379) + 'sc q ').repeat(4) + '1 '.repeat(20) + 'sc /AtLimit Do ' + '1 '.repeat(21) + 'sc /PastLimit Do',
           resources: '/XObject<</AtLimit 100 0 R/PastLimit 101 0 R>>',
         },
       ],

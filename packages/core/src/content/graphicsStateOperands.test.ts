@@ -20,7 +20,10 @@ import { interpretPage } from './interpreter.ts';
 
 const tints = (count: number, operator = 'sc'): string => `${'1 '.repeat(count)}${operator} `;
 const dash = (count: number): string => `[${'2 '.repeat(count)}] 0 d `;
-const four = [tints(16_383), tints(16_383, 'scn'), tints(16_383, 'SC'), tints(16_383, 'SCN')].join('q ');
+// Four arrays of 16,379 values hold 65,516, which leaves room for one array of 20 values below the bound and none of 21.
+const LONG = 16_379;
+const ROOM = 20;
+const four = [tints(LONG), tints(LONG, 'scn'), tints(LONG, 'SC'), tints(LONG, 'SCN')].join('q ');
 const saved = `q ${four}q `;
 const unsaved = 'Q Q Q Q Q ';
 const red = '1 0 0 rg 0 0 1 1 re f';
@@ -57,14 +60,20 @@ const counted = () => {
 
 describe('GraphicsStateOperands', () => {
   it('keeps 65,536 values and refuses the 65,537th before creating its array', () => {
-    const operands = new GraphicsStateOperands();
-    const { create, created } = counted();
-    for (let index = 0; index < 4; index++) {
-      operands.replace(undefined, 16_384, create(16_384));
-    }
-    expect(created()).toBe(4);
-    refused(() => operands.replace(undefined, 1, create(1)));
-    expect(created()).toBe(4);
+    const fill = (last: number) => {
+      const operands = new GraphicsStateOperands();
+      const { create, created } = counted();
+      for (const length of [16_384, 16_384, 16_384, last]) {
+        operands.replace(undefined, length, create(length));
+      }
+      return { operands, create, created };
+    };
+    const atBound = fill(16_379);
+    atBound.operands.replace(undefined, 5, atBound.create(5));
+    expect(atBound.created()).toBe(5);
+    const pastBound = fill(16_380);
+    refused(() => pastBound.operands.replace(undefined, 5, pastBound.create(5)));
+    expect(pastBound.created()).toBe(4);
   });
 
   it('credits a replaced array only when no other state holds it', () => {
@@ -74,7 +83,7 @@ describe('GraphicsStateOperands', () => {
     const last = operands.replace(undefined, 16_384, create(16_384));
     const replacement = operands.replace(last, 16_384, create(16_384));
     operands.retain(replacement);
-    refused(() => operands.replace(replacement, 1, create(1)));
+    refused(() => operands.replace(replacement, 5, create(5)));
     expect(created()).toBe(5);
     operands.release(replacement);
     operands.replace(replacement, 16_384, create(16_384));
@@ -85,15 +94,24 @@ describe('GraphicsStateOperands', () => {
     expect(created()).toBe(7);
   });
 
-  it('counts an empty array as no values', () => {
+  it('neither counts nor credits an array of 4 values or fewer, and counts one of 5', () => {
     const operands = new GraphicsStateOperands();
     const { create } = counted();
-    for (let index = 0; index < 4; index++) {
-      operands.replace(undefined, 16_384, create(16_384));
+    for (const length of [16_384, 16_384, 16_384, 16_374]) {
+      operands.replace(undefined, length, create(length));
     }
-    const empty = operands.replace(undefined, 0, create(0));
-    expect(empty).toStrictEqual([]);
-    refused(() => operands.replace(empty, 1, create(1)));
+    const short = [0, 4].map(length => operands.replace(undefined, length, create(length)));
+    for (const array of short) {
+      operands.retain(array);
+      operands.release(array);
+      operands.release(array);
+    }
+    const five = operands.replace(short[1], 5, create(5));
+    operands.replace(short[0], 5, create(5));
+    refused(() => operands.replace(undefined, 5, create(5)));
+    operands.replace(five, 4, create(4));
+    operands.replace(undefined, 5, create(5));
+    refused(() => operands.replace(undefined, 5, create(5)));
   });
 });
 
@@ -107,24 +125,24 @@ const entries: ReadonlyArray<readonly [string, (document: LoadedDocument) => voi
 
 it.each(entries)('%s accepts 65,536 live colour operands and refuses 65,537', (_, run) => {
   refused(() => {
-    run(page(saved + tints(5) + unsaved + red));
+    run(page(saved + tints(ROOM + 1) + unsaved + red));
   });
   expect(() => {
-    run(page(saved + tints(4) + unsaved + red));
+    run(page(saved + tints(ROOM) + unsaved + red));
   }).not.toThrow();
 });
 
 it('counts shared dash arrays once across saves and releases them on Q', () => {
-  const hold = `q ${dash(16_383)}q ${dash(16_383)}q ${dash(16_383)}q ${dash(16_383)} ${'q '.repeat(60)}`;
+  const hold = `q ${dash(LONG)}q ${dash(LONG)}q ${dash(LONG)}q ${dash(LONG)} ${'q '.repeat(60)}`;
   const drop = 'Q '.repeat(64);
-  refused(() => render(page(hold + tints(5) + drop + red)));
-  expect(render(page(hold + tints(4) + drop + hold + tints(4) + drop + red))).toStrictEqual(pixel);
+  refused(() => render(page(hold + tints(ROOM + 1) + drop + red)));
+  expect(render(page(hold + tints(ROOM) + drop + hold + tints(ROOM) + drop + red))).toStrictEqual(pixel);
 });
 
 it('replaces live dash and colour arrays on a long page without accumulating their values', () => {
-  const prefix = `q ${dash(16_383)}q ${tints(16_383)}q ${tints(16_383)}q `;
-  refused(() => render(page(prefix + dash(16_383) + tints(5) + 'Q Q Q Q ' + red)));
-  const replacements = `${dash(16_383)}${tints(4, 'SC')}`.repeat(8);
+  const prefix = `q ${dash(LONG)}q ${tints(LONG)}q ${tints(LONG)}q `;
+  refused(() => render(page(prefix + dash(LONG) + tints(ROOM + 1) + 'Q Q Q Q ' + red)));
+  const replacements = `${dash(LONG)}${tints(ROOM, 'SC')}`.repeat(8);
   expect(render(page(prefix + replacements + 'Q Q Q Q ' + red))).toStrictEqual(pixel);
 });
 
@@ -138,16 +156,16 @@ it('counts initial DeviceN components and releases them when the colour space ch
 });
 
 it.each([
-  ['the lengths of a dash', dash(5), '', 2],
-  ['the components of scn', tints(5, 'scn'), '', 1],
-  ['the initial components of a DeviceN space', '/N cs ', '/ColorSpace<</N[/DeviceN[/A/B/C/D/E]/DeviceGray null]>>', 1],
+  ['the lengths of a dash', dash(ROOM + 1), '', 2],
+  ['the components of scn', tints(ROOM + 1, 'scn'), '', 1],
+  ['the initial components of a DeviceN space', '/N cs ', `/ColorSpace<</N[/DeviceN[${'/A '.repeat(ROOM + 1)}]/DeviceGray null]>>`, 1],
 ])('refuses %s before building their array', (_, content, resources, value) => {
   let conversions = 0;
   const map = Array.prototype.map;
   function observed<Result>(this: Array<unknown>, mapper: (value: unknown, index: number, values: Array<unknown>) => Result, thisArg?: unknown): Array<Result> {
     const convert = map<Result>;
     const result = convert.call(this, mapper, thisArg);
-    if (result.length === 5 && result.every(item => item === value)) {
+    if (result.length === ROOM + 1 && result.every(item => item === value)) {
       conversions++;
     }
     return result;
@@ -200,39 +218,70 @@ const nested = [
 
 it.each(nested)('releases current and saved arrays at the end of a $name', ({ draw, resources, dictionary, before, extra, warnings }) => {
   const run = (content: string, child: string) => render(page(content, resources, [{ number: 100, body: streamBody(dictionary, before + child) }, ...extra]));
-  const outer = `q ${tints(16_383, 'SC')} q ${tints(16_383, 'SC')} q ${tints(16_383, 'SC')} q `;
+  const outer = `q ${tints(LONG, 'SC')} q ${tints(LONG, 'SC')} q ${tints(LONG, 'SC')} q `;
   // The first child array is saved and the next remains current when the child ends.
-  const child = `${tints(16_383)}q `;
-  refused(() => run(outer + draw + 'Q Q Q Q ' + red, child + tints(5)));
-  expect(run(outer + draw + tints(16_383) + 'q ' + tints(4) + unsaved + red, child + tints(4))).toStrictEqual({ ...pixel, warnings });
+  const child = `${tints(LONG)}q `;
+  refused(() => run(outer + draw + 'Q Q Q Q ' + red, child + tints(ROOM + 1)));
+  expect(run(outer + draw + tints(LONG) + 'q ' + tints(ROOM) + unsaved + red, child + tints(ROOM))).toStrictEqual({ ...pixel, warnings });
 });
 
-it('counts a device colour when it replaces a saved colour array', () => {
-  refused(() => render(page(saved + tints(2) + 'q 1 0 0 rg ' + unsaved + 'Q ' + red)));
-  expect(render(page(saved + tints(1) + 'q 1 0 0 rg ' + unsaved + 'Q ' + red))).toStrictEqual(pixel);
+it('counts no device colour and credits a replaced array only when no saved state holds it', () => {
+  // At the bound a device colour is accepted; the array it replaces still counts while a saved state holds it.
+  refused(() => render(page(saved + tints(ROOM) + 'q 1 0 0 rg 1 0 0 0 k ' + tints(5) + unsaved + 'Q ' + red)));
+  expect(render(page(saved + tints(ROOM) + '1 0 0 rg 1 0 0 0 k ' + tints(5) + unsaved + red))).toStrictEqual(pixel);
+});
+
+it('holds any number of arrays of 4 values or fewer beside 65,536 counted ones', () => {
+  // Each save keeps a distinct fill, stroke and dash of at most 4 values.
+  const short = (count: number) =>
+    Array.from({ length: count }, (_, index) => `q ${String(index / 100)} 0 0 1 k 0 ${String(index / 100)} 0 0 K [1 2 3 ${String(index + 1)}] 0 d `).join('');
+  const resources = '/XObject<</F 100 0 R>>';
+  const run = (last: string) =>
+    render(page(saved + tints(ROOM) + short(59) + '/F Do ' + last + 'Q '.repeat(64) + red, resources, [{ number: 100, body: streamBody(form, short(64)) }]));
+  expect(run('[1 2 3 4] 0 d ')).toStrictEqual(pixel);
+  refused(() => run('[1 2 3 4 5] 0 d '));
+});
+
+it('reports no selection for unnamed colour operands where colour operators are ignored', () => {
+  const document = textPdf({
+    pages: [{ content: 'BT /T 1 Tf (a) Tj ET', resources: '/Font<</T 101 0 R>>' }],
+    objects: [
+      { number: 100, body: streamBody('', '1 0 0 0 1 1 d1 /DeviceRGB cs 0.5 0.5 0.5 sc 0 0 1 1 re f') },
+      { number: 101, body: font },
+    ],
+  });
+  const selections: Array<{ readonly target: string; readonly components: ReadonlyArray<number> }> = [];
+  inOperation(() =>
+    interpretPage(document, 0, {
+      select: ({ target, use }) => {
+        selections.push({ target, components: use.components });
+      },
+    }),
+  );
+  expect(selections).toStrictEqual([{ target: 'fill', components: [0, 0, 0] }]);
 });
 
 it('releases the array from d when gs installs an ExtGState dash', () => {
   const resources = '/ExtGState<</D<</D[[3 1]0]>>>>';
-  const content = saved + dash(4);
-  refused(() => render(page(content + '0 0 0 rg 0 G ' + unsaved + red, resources)));
-  expect(render(page(content + '/D gs 0 0 0 rg 0 G ' + unsaved + red, resources))).toStrictEqual(pixel);
+  const content = saved + dash(ROOM);
+  refused(() => render(page(content + tints(5) + unsaved + red, resources)));
+  expect(render(page(content + '/D gs ' + tints(5) + unsaved + red, resources))).toStrictEqual(pixel);
 });
 
 it('keeps an inherited array live after a form replaces it', () => {
   const resources = '/XObject<</F 100 0 R>>';
-  const parent = 'q ' + tints(16_383);
-  const child = (count: number) => (tints(16_383) + 'q ').repeat(3) + tints(count);
+  const parent = 'q ' + tints(LONG);
+  const child = (count: number) => (tints(LONG) + 'q ').repeat(3) + tints(count);
   const run = (count: number) => render(page(parent + '/F Do Q ' + red, resources, [{ number: 100, body: streamBody(form, child(count)) }]));
-  refused(() => run(5));
-  expect(run(4)).toStrictEqual(pixel);
+  refused(() => run(ROOM + 1));
+  expect(run(ROOM)).toStrictEqual(pixel);
 });
 
 const renderAppearance = (count: number) =>
   render(
     loadDocument(
       textPdfBytes({
-        pages: [{ content: red + ' ' + saved + tints(1), mediaBox: '0 0 1 1', entries: '/Annots[101 0 R]' }],
+        pages: [{ content: red + ' ' + saved + tints(ROOM), mediaBox: '0 0 1 1', entries: '/Annots[101 0 R]' }],
         objects: [
           { number: 100, body: streamBody(form, saved + tints(count)) },
           { number: 101, body: '<</Type/Annot/Subtype/Square/F 4/Rect[0 0 1 1]/AP<</N 100 0 R>>>>' },
@@ -242,8 +291,8 @@ const renderAppearance = (count: number) =>
   );
 
 it('releases page arrays before reading annotation appearances', () => {
-  refused(() => renderAppearance(5));
-  expect(renderAppearance(4)).toStrictEqual(pixel);
+  refused(() => renderAppearance(ROOM + 1));
+  expect(renderAppearance(ROOM)).toStrictEqual(pixel);
 });
 
 it('releases the colour selections reported from an uncoloured Type 3 procedure', () => {
@@ -251,31 +300,33 @@ it('releases the colour selections reported from an uncoloured Type 3 procedure'
   const draw = 'BT /T 1 Tf (a) Tj ET ';
   const run = (count: number) =>
     render(
-      page(`q ${tints(16_383, 'SC')} q ${tints(16_383, 'SC')} q ${tints(16_383, 'SC')} q ${draw} ${tints(16_383)} q ${tints(4)} ${unsaved}${red}`, resources, [
-        { number: 100, body: streamBody('', `1 0 0 0 1 1 d1 /Pattern cs ${'1 '.repeat(16_383)} /P scn /Pattern CS ${'1 '.repeat(count)} /P SCN`) },
+      page(`q ${tints(LONG, 'SC')} q ${tints(LONG, 'SC')} q ${tints(LONG, 'SC')} q ${draw} ${tints(LONG)} q ${tints(ROOM)} ${unsaved}${red}`, resources, [
+        { number: 100, body: streamBody('', `1 0 0 0 1 1 d1 /Pattern cs ${'1 '.repeat(LONG)} /P scn /Pattern CS ${'1 '.repeat(count)} /P SCN`) },
         { number: 101, body: font.replace('/Resources<<>>', '/Resources<</Pattern<</P 102 0 R>>>>') },
         { number: 102, body: streamBody(pattern, 'n') },
       ]),
     );
-  refused(() => run(5));
-  expect(run(4)).toStrictEqual(pixel);
+  refused(() => run(ROOM + 1));
+  expect(run(ROOM)).toStrictEqual(pixel);
 });
 
 it('releases a dash for a solid line and keeps it when a new array is invalid', () => {
   for (const invalid of ['[0 0] 0 d ', '[-1 2] 0 d ', '[/Invalid 2] 0 d ']) {
-    refused(() => render(page(saved + dash(4) + invalid + '0 G ' + unsaved + red)));
+    refused(() => render(page(saved + dash(ROOM) + invalid + tints(5) + unsaved + red)));
   }
-  expect(render(page(saved + dash(4) + '[] 0 d 0 G ' + unsaved + red))).toStrictEqual(pixel);
+  for (const replacement of ['[] 0 d ', '[2 2 0] 0 d ']) {
+    expect(render(page(saved + dash(ROOM) + replacement + tints(5) + unsaved + red))).toStrictEqual(pixel);
+  }
 });
 
 it.each([
   ['Lab', '[/Lab<<>>]'],
   ['ICCBased', '[/ICCBased 109 0 R]'],
-])('counts the initial components of a %s colour', (_, space) => {
+])('does not count the 3 initial components of a %s colour and releases the array they replace', (_, space) => {
   const resources = `/ColorSpace<</C ${space}>>`;
   const objects = [{ number: 109, body: streamBody('/N 3', '') }];
-  refused(() => render(page(saved + tints(2, 'SC') + '/C cs ' + unsaved + red, resources, objects)));
-  expect(render(page(saved + tints(1, 'SC') + '/C cs ' + unsaved + red, resources, objects))).toStrictEqual(pixel);
+  refused(() => render(page(saved + tints(ROOM) + 'q /C cs ' + tints(5) + unsaved + 'Q ' + red, resources, objects)));
+  expect(render(page(saved + tints(ROOM) + '/C cs ' + tints(5) + unsaved + red, resources, objects))).toStrictEqual(pixel);
 });
 
 it.each([
@@ -284,8 +335,8 @@ it.each([
   ['with an unrecognised family name', '/Unknown'],
 ])('releases the previous components when selecting a colour space %s', (_, space) => {
   const resources = `/ColorSpace<</C ${space}>>`;
-  refused(() => render(page(saved + tints(4) + 'q 0 G ' + unsaved + 'Q ' + red, resources)));
-  expect(render(page(saved + tints(4) + '/C cs ' + tints(4) + unsaved + red, resources))).toStrictEqual(pixel);
+  refused(() => render(page(saved + tints(ROOM) + tints(ROOM, 'SC') + unsaved + red, resources)));
+  expect(render(page(saved + tints(ROOM) + '/C cs ' + tints(ROOM, 'SC') + unsaved + red, resources))).toStrictEqual(pixel);
 });
 
 const drawAfterFailedRestore = (count: number) => {
@@ -296,7 +347,7 @@ const drawAfterFailedRestore = (count: number) => {
         number: 100,
         body: streamBody(
           '/Type/XObject/Subtype/Form/BBox[0 0 1 1]/Resources<</ExtGState<</M<</SMask<</S/Alpha/G 101 0 R>>>>>>>>',
-          tints(16_383) + 'q 0 g /M gs Q',
+          tints(LONG) + 'q 0 g /M gs Q',
         ),
       },
       { number: 101, body: streamBody(form + '/Group<</S/Transparency/CS/DeviceGray>>', 'n') },
@@ -314,11 +365,11 @@ const drawAfterFailedRestore = (count: number) => {
 };
 
 it('releases a saved array when a recoverable draw error interrupts its restore', () => {
-  expect(drawAfterFailedRestore(4)).toStrictEqual({
+  expect(drawAfterFailedRestore(ROOM)).toStrictEqual({
     complete: false,
     stopped: false,
     operations: 25,
     warnings: [{ code: 'content-unreadable', detail: 'the content cannot be read further: the soft mask could not be dropped' }],
   });
-  refused(() => drawAfterFailedRestore(5));
+  refused(() => drawAfterFailedRestore(ROOM + 1));
 });
