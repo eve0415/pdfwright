@@ -2197,6 +2197,30 @@ describe('forms walked once for each state', () => {
     expect([streams, runs].map(bytes => walkPaints(loadDocument(bytes), 0, none, { forms: 'once-per-state' }).paints)).toStrictEqual([walks, walks]);
   });
 
+  it('numbers a long name that ends one stream of the page with that stream, for the cs that begins the next', () => {
+    const name = `C${'q'.repeat(64)}`;
+    const names = Array.from({ length: 130 }, (_, index) => `/P${String(index)} MP`).join(' ');
+    const content = [`${names} /${name} cs 0.7 sc /F Do /${name}`, 'cs 0.7 sc /F Do'];
+    const bytes = onceBytes({ content, resources: `/ColorSpace<</${name} ${SPOT('Spot')}>>/XObject<</F 120 0 R>>` }, [form(120, FILL)]);
+    const walked = walkPaints(loadDocument(bytes), 0, none, { forms: 'once-per-state' });
+    expect([walked.paints, walked.formReuse]).toStrictEqual([1, { skipped: 1, pastBounds: 0 }]);
+  });
+
+  it('drops the long names of each run of a form when it ends, so that 17 runs of a 65,535-byte name leave room for the names of later streams', () => {
+    const huge = `H${'q'.repeat(65_534)}`;
+    const name = `C${'q'.repeat(64)}`;
+    const names = Array.from({ length: 130 }, (_, index) => `/P${String(index)} MP`).join(' ');
+    const resources = `/ColorSpace<</${huge} ${SPOT('Spot')}/${name} ${SPOT('Spot')}>>/XObject<</F 120 0 R/O 121 0 R/G 122 0 R>>`;
+    const runs = Array.from({ length: 17 }, (_, index) => `${grey(index + 1)} g /O Do`).join(' ');
+    const objects = [
+      form(120, FILL),
+      formWith(121, resources, `/${huge} cs 0.7 sc /F Do`),
+      formWith(122, resources, `${names} /${name} cs 0.7 sc /F Do /${name} cs 0.7 sc /F Do`),
+    ];
+    const walked = walkPaints(loadDocument(onceBytes({ content: `${runs} /G Do`, resources }, objects)), 0, none, { forms: 'once-per-state' });
+    expect([walked.paints, walked.formReuse]).toStrictEqual([18, { skipped: 1, pastBounds: 0 }]);
+  });
+
   it('skips the forms inside a skipped draw, and walks an inner form once for each state the outer form gives it', () => {
     const page = { content: '1 0 0 rg /O Do /O Do 0 0 1 rg /O Do', resources: '/XObject<</O 101 0 R>>' };
     const objects = [form(100, FILL), formWith(101, '/XObject<</I 100 0 R>>', '/I Do 0 1 0 rg /I Do')];
