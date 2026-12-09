@@ -21,7 +21,7 @@
  * - `maskedImages` draws a layer group at ca 0.6 under a luminosity mask holding a DeviceRGB and a DeviceGray image with SMasks, as Illustrator writes it.
  * - `textClipOutlines` fills through the clip of 8,000 TrueType glyphs, each shown twice in render mode 7, inside six nested transparency groups.
  * - `sharedProfile` fills in an ICCBased space and then in a Separation space whose alternate names the same profile, the second counting within 480 bytes of the colour resolver's bound.
- * - `defaultSpaceForms` fills in an Indexed space over DeviceGray given through a reference and in DeviceGray given by name, under a DefaultGray that only the name counts within the colour resolver's bound for.
+ * - `defaultSpaceForms` fills in an Indexed space over DeviceGray given through a reference and in DeviceGray given by name, under a DefaultGray that only the name counts within the colour resolver's bound for, so that the first fill is drawn in DeviceGray and the second, in a lighter grey, through the DefaultGray.
  *
  * Raise this revision whenever identical input and options produce different pixels or PNG bytes, including when correcting the output.
  */

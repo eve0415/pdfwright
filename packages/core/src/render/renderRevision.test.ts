@@ -39,7 +39,7 @@ const expectedInputs = {
   maskedImages: '5931924cefe0ca29030465e15ec13879b979307b0a820d523cd95380d5dd3123',
   textClipOutlines: '8a46824c706962ced1091cbd2a8310e5dcc23831c3513c3fe0075f9ebf586c70',
   sharedProfile: '6a068fce562b0f1b823011b5750f3d8f5373132cd26566a69f5af4a987764516',
-  defaultSpaceForms: '15703739651325274e349238390afe4e49c7e461add8321a89cfb9fa6da86e1e',
+  defaultSpaceForms: 'f3fda43f94eaea21105d7b24c1f560572cda0d4a73bc18f724d107ecac1f6395',
 };
 
 // Drawn at 144 pixels per inch, each point is two pixels; curves, slanted edges and coordinates off the half point fall inside pixels and are anti-aliased.
@@ -471,16 +471,28 @@ const sharedProfile = (): Uint8Array<ArrayBuffer> =>
     P3_PROFILE,
   ]);
 
-// A fill in an Indexed space over DeviceGray given through a reference, 5 0 R, then a fill in DeviceGray given by name, under a CalGray DefaultGray whose objects hold 104,846 zeros: read through the reference, the Default space counts the 170 bytes of the name object more and passes the colour resolver's 16 MiB, so the Indexed space's base falls back to DeviceGray with two warnings, while the name draws through the Default space, as it does alone.
+// A fill in an Indexed space over DeviceGray given through a reference, 5 0 R, at index 1, grey 0x80, then a fill at 0.5 in DeviceGray given by name, under a CalGray DefaultGray whose objects hold 104,846 zeros: read through the reference, the Default space counts the 170 bytes of the name object more and passes the colour resolver's 16 MiB, so the Indexed space's base falls back to DeviceGray with two warnings and the left half is grey 128, while the name draws through the Default space, as it does alone, and the right half is the lighter grey CalGray gives 0.5.
 const defaultSpaceForms = (): Uint8Array<ArrayBuffer> =>
-  pagePdf('/MediaBox[0 0 20 10]', '/ColorSpace<</DefaultGray 6 0 R/CS0[/Indexed 5 0 R 1<00ff>]>>', '/CS0 cs 1 sc 0 0 10 10 re f 0.5 g 10 0 10 10 re f', [
+  pagePdf('/MediaBox[0 0 20 10]', '/ColorSpace<</DefaultGray 6 0 R/CS0[/Indexed 5 0 R 1<0080>]>>', '/CS0 cs 1 sc 0 0 10 10 re f 0.5 g 10 0 10 10 re f', [
     { number: 5, body: '/DeviceGray' },
     { number: 6, body: `[/CalGray 7 0 R ${zeros(20_000)}]` },
     { number: 7, body: `<</WhitePoint[0.9505 1 1.089]/Pad[${zeros(84_846)}]>>` },
   ]);
 
-// The warnings a pinned page raises: none but those of defaultSpaceForms, the fallback of the Default space it refuses, whose pixels are those of DeviceGray.
-const expectedWarnings = new Map([['defaultSpaceForms', ['colour-space-unreadable', 'default-space-unusable']]]);
+// The warnings a pinned page raises: none but those of defaultSpaceForms, the fallback of the Default space it refuses for the Indexed space's base.
+const expectedWarnings = new Map([
+  [
+    'defaultSpaceForms',
+    [
+      {
+        kind: 'colour-space-unreadable',
+        detail: 'colour space /DefaultGray (6 0 R): the colour space counts more than 16777216 bytes',
+        reason: 'color-space-bytes',
+      },
+      { kind: 'default-space-unusable', detail: 'colour space /DefaultGray (6 0 R): the Default space for DeviceGray is not a colour space of 1 components' },
+    ],
+  ],
+]);
 
 const sha256 = async (bytes: Uint8Array<ArrayBuffer> | Uint8ClampedArray<ArrayBuffer>): Promise<string> =>
   new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)).toHex();
@@ -522,7 +534,7 @@ it('pins the render revision and the pixels and PNG bytes of fixed pages', async
       Object.entries(inputs).map(async ([name, bytes]) => {
         const page = renderPage(loadDocument(bytes), 0, { size: PPI_144 });
         // Each page is one that is drawn without approximation, so every pinned pixel is one the renderer claims to draw correctly.
-        expect({ name, warnings: page.warnings.map(warning => warning.kind) }).toStrictEqual({ name, warnings: expectedWarnings.get(name) ?? [] });
+        expect({ name, warnings: page.warnings }).toStrictEqual({ name, warnings: expectedWarnings.get(name) ?? [] });
         return [name, { rgba: await sha256(page.rgba), png: await sha256(encodePng(page)) }] as const;
       }),
     ),
