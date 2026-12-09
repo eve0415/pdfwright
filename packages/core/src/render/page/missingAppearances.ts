@@ -62,8 +62,9 @@ export class MissingAppearances {
   private annotations: ReadonlyArray<PdfObject> | undefined;
   private readonly tallies = new Map<Reason, Tally>();
   private parentReads = 0;
-  // Whether the field type of each parent field read, by its reference, is Sig, false for one with none.
+  // Whether the field type of each parent field read, by its reference, is Sig, false for one with none, as the document's objects were at `revision`; an edit of them, which a fontProvider drawing an appearance may make, drops them.
   private readonly fieldTypes = new Map<string, boolean>();
+  private revision: number;
 
   // MAX_KEPT_FIELD_TYPES scaled by `keptBytes`.
   private readonly maxFieldTypes: number;
@@ -73,6 +74,7 @@ export class MissingAppearances {
     this.document = document;
     this.pageIndex = pageIndex;
     this.maxFieldTypes = scaledCount(MAX_KEPT_FIELD_TYPES, keptBytes);
+    this.revision = document.objects.objectRevision;
   }
 
   /** The parent fields read to find the field types of widgets: each of the first 1,024 at the default maxKeptBytes read through a reference once in a render however many widgets share it, and every other parent each time a widget's Parent chain reaches it. */
@@ -204,6 +206,10 @@ export class MissingAppearances {
   // Whether the type found is Sig, compared by its bytes, is kept for each parent field read through a reference on the way, so that widgets sharing ancestors read each of them once in a render, until MAX_KEPT_FIELD_TYPES parents are kept; a parent past them, and every parent that is a direct dictionary, is read again by each widget whose chain reaches it.
   // Each step to a parent is charged PARENT_STEP_BYTES as it is taken, so that a chain of direct dictionaries, which the document parses once however many widgets walk it, costs each widget its length.
   private signatureField(widget: PdfDictionaryEntries): boolean {
+    if (this.document.objects.objectRevision !== this.revision) {
+      this.revision = this.document.objects.objectRevision;
+      this.fieldTypes.clear();
+    }
     const walked: Array<string> = [];
     const seen = new Set<number>();
     let signature = false;
