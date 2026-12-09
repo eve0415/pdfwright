@@ -299,6 +299,85 @@ const NESTED = EDGE_PAGES.flatMap(page =>
   ),
 );
 
+const FULL_PAGES = [
+  { page: 'A4 at 144 ppi', width: 595.276, height: 841.89, pixelsPerInch: 144 },
+  { page: 'a page 10 by 3.52 points at 72 ppi', width: 10, height: 3.52, pixelsPerInch: 72 },
+  { page: 'a page 3.8 by 10 points at 72 ppi', width: 3.8, height: 10, pixelsPerInch: 72 },
+] as const;
+const FULL_WHITE_ONLY: TestObject = { number: 103, body: streamBody('/FunctionType 4/Domain[0 1]/Range[0 1]', '{ 0.999 ge { 1 } { 0 } ifelse }') };
+const type3Font = (glyph: string): ReadonlyArray<TestObject> => [
+  {
+    number: 105,
+    body: '<</Type/Font/Subtype/Type3/FontBBox[-10000 -10000 2000000 2000000]/FontMatrix[0.001 0 0 0.001 0 0]/CharProcs<</g 106 0 R>>/Encoding<</Type/Encoding/Differences[65/g]>>/FirstChar 65/LastChar 65/Widths[1000]/Resources<<>>>>',
+  },
+  { number: 106, body: streamBody('', glyph) },
+];
+const GLYPH = '-10000 -10000 2000000 2000000 re f';
+const FULL_PAINTS = [
+  { kind: 'a fill', warnings: [], of: (w: number, h: number): MaskContent => ({ content: `1 g 0 0 ${String(w)} ${String(h)} re f` }) },
+  {
+    kind: 'a fill drawn in overlapping mode',
+    warnings: [],
+    of: (w: number, h: number): MaskContent => ({ content: `1 g 0 0 ${String(w)} ${String(h)} re 0 0 ${String(w)} ${String(h)} re f` }),
+  },
+  {
+    kind: 'a stroke',
+    warnings: [],
+    of: (w: number, h: number): MaskContent => ({ content: `1 G ${String(w)} w ${String(w / 2)} 0 m ${String(w / 2)} ${String(h)} l S` }),
+  },
+  {
+    kind: 'a stroke drawn in overlapping mode',
+    warnings: [],
+    of: (w: number, h: number): MaskContent => ({
+      content: `1 G ${String(w)} w ${String(w / 2)} 0 m ${String(w / 2)} ${String(h)} l ${String(w / 2)} 0 l S`,
+    }),
+  },
+  {
+    kind: 'a fill and stroke',
+    warnings: [],
+    of: (w: number, h: number): MaskContent => ({ content: `1 g 1 G 1 w -0.5 -0.5 ${String(w + 1)} ${String(h + 1)} re B` }),
+  },
+  {
+    kind: 'an image',
+    warnings: [],
+    of: (w: number, h: number): MaskContent => ({
+      content: `q ${String(w)} 0 0 ${String(h)} 0 0 cm /Im Do Q`,
+      resources: '/Resources<</XObject<</Im 102 0 R>>>>',
+      objects: [{ number: 102, body: streamBody('/Type/XObject/Subtype/Image/Width 1/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8', '\u00ff') }],
+    }),
+  },
+  {
+    kind: 'a shading',
+    warnings: ['shading-approximated'],
+    of: (): MaskContent => ({
+      content: '/Sh sh',
+      resources:
+        '/Resources<</Shading<</Sh<</ShadingType 2/ColorSpace/DeviceGray/Coords[0 0 1 0]/Function<</FunctionType 2/Domain[0 1]/C0[1]/C1[1]/N 1>>/Extend[true true]>>>>>>',
+    }),
+  },
+  {
+    kind: 'text',
+    warnings: [],
+    of: (): MaskContent => ({
+      content: '1 g BT /F 1 Tf 0 0 Td (A) Tj ET',
+      resources: '/Resources<</Font<</F 105 0 R>>>>',
+      objects: type3Font(`1000 0 d0 ${GLYPH}`),
+    }),
+  },
+  {
+    kind: 'a d1 glyph under a soft mask',
+    warnings: [],
+    of: (): MaskContent => ({
+      content: '/B gs 1 g BT /F 1 Tf 0 0 Td (A) Tj ET',
+      resources: '/Resources<</Font<</F 105 0 R>>/ExtGState<</B<</SMask<</S/Luminosity/G 104 0 R>>>>>>>>',
+      objects: [
+        ...type3Font(`1000 0 -10000 -10000 2000000 2000000 d1 ${GLYPH} ${GLYPH}`),
+        { number: 104, body: streamBody(`/Type/XObject/Subtype/Form/BBox[${FAR}]/Group<</S/Transparency/CS/DeviceGray>>`, '1 g -1000 -1000 4000 4000 re f') },
+      ],
+    }),
+  },
+] as const;
+
 describe('soft masks at the page edge', () => {
   // ISO 32000-1:2008, 11.6.4.3: a paint drawn through a soft mask has its shape multiplied by the mask, so a mask of 255 everywhere draws the paint exactly as no mask does; the page edge's partial coverage counts once, in the paint, not again in the mask.
   it.each(MATRIX)(
@@ -574,5 +653,58 @@ describe('soft masks at the page edge', () => {
     const near = drawn('10.85');
     expect(near.rgba).toStrictEqual(render('', MEDIA_BOX.mediaBox, '', 72, 'paper').rgba);
     expect(near).toStrictEqual(drawn('20.85'));
+  });
+
+  // A paint of a mask's group that covers the part of a partial last pixel on the page covers it by 255, whatever it is and whichever scan mode draws it, so that a transfer function that keeps only full white keeps the page's edge as it keeps the inside, and the red under the mask draws as unmasked. Overlapping mode counts 64 sample midpoints a row, 33 of them in the 3.52-point page's last row, 0.52 of a pixel; the knockout's stroke has its inner side on the page's right and bottom sides, where it leaves part of the pixel off the page; the d1 glyph is drawn under a soft mask of its own, which unites its two paths.
+  it.each(FULL_PAGES.flatMap(page => FULL_PAINTS.map(paint => ({ ...page, ...paint }))))(
+    'gives 255 on the partial last pixels where $kind in a mask group covers the part on the page, on $page',
+    ({ width, height, pixelsPerInch, of, warnings }) => {
+      const resources = '/ExtGState<</Sm<</SMask<</S/Luminosity/G 101 0 R/TR 103 0 R>>>>>>';
+      // The buffers of A4 at 144 ppi, the page's, the mask's and the d1 glyph's own mask's and union, take more than the default 32 MiB.
+      const drawn = (content: string, objects: ReadonlyArray<TestObject>): RenderedPage =>
+        renderPage(loadDocument(textPdfBytes({ pages: [{ content, mediaBox: `0 0 ${String(width)} ${String(height)}`, resources }], objects })), 0, {
+          size: { kind: 'resolution', pixelsPerInch },
+          background: 'transparent',
+          maxRenderBytes: 67_108_864,
+        });
+      const masked = drawn(`/Sm gs ${RED_FILL}`, [...maskOf(FAR, of(width, height)), FULL_WHITE_ONLY]);
+      const plain = drawn(RED_FILL, []);
+      expect(masked.rgba).toStrictEqual(plain.rgba);
+      expect(masked.warnings.map(({ kind }) => kind)).toStrictEqual(warnings);
+    },
+  );
+
+  // The two paths of one showing of a d1 glyph drawn under a soft mask of its own are united once (ISO 32000-1:2008, 9.6.5, 11.3.7.3), each taking its share of the part of the page's last column on the page before the union: both end at x 3.4, 0.4 of that column, which the page covers by 0.96, so each covers 106 of it and their union 168, as the two paths drawn without that mask cover it, one over the other. Through a transfer function that keeps 0.66 and above, 168 is dropped in either case; uniting the paths' coverages of the whole pixel first, 163, and taking the union's share would keep the column at 170.
+  it('takes each path of a d1 glyph under a soft mask to its share of the page edge before uniting them', () => {
+    const glyph = '1000 0 -5000 -5000 3400 15000 d1 -5000 -5000 8400 20000 re f -5000 -5000 8400 20000 re f';
+    const resources = '/ExtGState<</Sm<</SMask<</S/Luminosity/G 101 0 R/TR 103 0 R>>>>>>';
+    const threshold: TestObject = { number: 103, body: streamBody('/FunctionType 4/Domain[0 1]/Range[0 1]', '{ 0.66 ge { 1 } { 0 } ifelse }') };
+    const nestedMask: TestObject = {
+      number: 104,
+      body: streamBody(`/Type/XObject/Subtype/Form/BBox[${FAR}]/Group<</S/Transparency/CS/DeviceGray>>`, '1 g -1000 -1000 4000 4000 re f'),
+    };
+    const drawn = (state: string): RenderedPage =>
+      renderPage(
+        loadDocument(
+          textPdfBytes({
+            pages: [{ content: `/Sm gs ${RED_FILL}`, mediaBox: '0 0 3.96 3', resources }],
+            objects: [
+              ...maskOf(FAR, {
+                content: `${state}1 g BT /F 1 Tf 0 0 Td (A) Tj ET`,
+                resources: '/Resources<</Font<</F 105 0 R>>/ExtGState<</B<</SMask<</S/Luminosity/G 104 0 R>>>>>>>>',
+                objects: [...type3Font(glyph), nestedMask],
+              }),
+              threshold,
+            ],
+          }),
+        ),
+        0,
+        { size: { kind: 'resolution', pixelsPerInch: 72 }, background: 'transparent' },
+      );
+    const united = drawn('/B gs ');
+    expect({ width: united.width, height: united.height }).toStrictEqual({ width: 4, height: 3 });
+    expect(Array.from({ length: 3 }, (_, y) => pixelAt(united, 3, y)[3])).toStrictEqual([0, 0, 0]);
+    expect(united.rgba).toStrictEqual(drawn('').rgba);
+    expect(united.warnings).toStrictEqual([]);
   });
 });
