@@ -3722,7 +3722,7 @@ export const interpretPage = (document: DocumentInternals, pageIndex: number, op
   ) {
     throw new InvalidArgumentError('forms once-per-state is refused with a select, text, cover, fontKey, glyph or draw handler');
   }
-  const interpreter = new Interpreter(document, options, options.fonts ?? new FontCache(document, undefined));
+  const interpreter = new Interpreter(document, options, options.fonts ?? new FontCache(document, undefined, 'least-recently-used'));
   const { resources, owner } = pageResources(interpreter, page, { document, cache: options.inheritance ?? createInheritedCache() });
   interpreter.setPage({ resources, owner });
   const content = pageContent(document, page);
