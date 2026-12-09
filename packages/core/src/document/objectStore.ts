@@ -27,6 +27,7 @@ import { ABSENT, COMPRESSED, IN_FILE } from '../xref/objectIndex.ts';
 import { decodeObjectStream, parseMember } from '../xref/objectStream.ts';
 
 import { absorbRejection, deferred } from './deferredResult.ts';
+import { MAX_LOAD_WARNINGS } from './loadLog.ts';
 import { currentMeter } from './operation.ts';
 import { RecencyMap } from './recencyMap.ts';
 
@@ -185,7 +186,8 @@ export class ObjectStore {
   private readonly containers = new Map<number, boolean>();
   private readonly lengthHolders = new Map<number, LengthHolder>();
   private watcher: ((objectNumber: number) => void) | undefined = undefined;
-  private readonly dangling = new Set<string>();
+  // The object numbers of the first MAX_LOAD_WARNINGS dangling references, each warned once; a dangling reference to any other object number warns at every read, and the log counts what it does not keep.
+  private readonly dangling = new Set<number>();
   // Where each stream whose Length does not hold ends: the load's index of the source when it has one, else one of the store's own.
   private readonly endstreams: EndstreamIndex;
   private readonly beforeRead: ((read: SourceRead) => CallbackResult) | undefined;
@@ -923,10 +925,15 @@ export class ObjectStore {
     const entry = this.index.get(objectNumber);
     if (entry.type !== IN_FILE && entry.type !== COMPRESSED) {
       this.watcher?.(objectNumber);
-      const label = `${String(objectNumber)} ${String(generation)} R`;
-      if (!this.dangling.has(label)) {
-        this.dangling.add(label);
-        this.context.warn({ code: 'dangling-reference', detail: `reference ${label} has no in-use object and reads as null`, objectNumber });
+      if (!this.dangling.has(objectNumber)) {
+        if (this.dangling.size < MAX_LOAD_WARNINGS) {
+          this.dangling.add(objectNumber);
+        }
+        this.context.warn({
+          code: 'dangling-reference',
+          detail: `reference ${String(objectNumber)} ${String(generation)} R has no in-use object and reads as null`,
+          objectNumber,
+        });
       }
       return { kind: 'null' };
     }

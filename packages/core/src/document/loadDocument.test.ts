@@ -1548,3 +1548,144 @@ describe('object locations', () => {
     expect(document.objectLocation(pdfReference(3, 0))).toStrictEqual({ kind: 'object-stream', stream: 4, index });
   });
 });
+
+// A page with Resources, so that loading it reports nothing.
+const quiet = (): LoadedDocument =>
+  loadDocument(
+    buildPdf([
+      {
+        xref: 'classic',
+        objects: [
+          { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+          { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+          { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 10 10]/Resources<<>>>>' },
+        ],
+        trailer: '/Root 1 0 R',
+      },
+    ]).bytes,
+  );
+
+// Objects 10 to 1,109, each with the value given.
+const copies = (value: number): Array<TestObject> => Array.from({ length: 1100 }, (_, index) => ({ number: 10 + index, body: String(value) }));
+
+describe('the warnings of a loaded document', () => {
+  it('keeps one warning for each object number read dangling, whatever its generation, in the order first read', () => {
+    const document = quiet();
+    for (const [objectNumber, generation] of [
+      [9, 2],
+      [8, 0],
+      [9, 0],
+      [8, 5],
+    ] as const) {
+      document.get({ kind: 'reference', objectNumber, generation });
+    }
+    expect(document.warnings.map(warning => warning.detail)).toStrictEqual([
+      'reference 9 2 R has no in-use object and reads as null',
+      'reference 8 0 R has no in-use object and reads as null',
+    ]);
+  });
+
+  it.each([
+    { count: 1024, truncated: [] },
+    { count: 1025, truncated: ['1 further warnings were not kept past the first 1024'] },
+  ])('keeps the first 1,024 of $count object numbers read dangling, then counts each read past them', ({ count, truncated }) => {
+    const document = quiet();
+    for (let index = 0; index < count; index++) {
+      document.get({ kind: 'reference', objectNumber: 100 + index, generation: 0 });
+    }
+    const { warnings } = document;
+    expect([warnings.slice(0, 1024).map(warning => warning.objectNumber), warnings.slice(1024)]).toStrictEqual([
+      Array.from({ length: 1024 }, (_, index) => 100 + index),
+      truncated.map(detail => ({ code: 'warnings-truncated', detail })),
+    ]);
+  });
+
+  it('holds one warning for 400,000 dangling references to one object with distinct generations, and 1,025 for 400,000 distinct object numbers', () => {
+    const generations = quiet();
+    const numbers = quiet();
+    for (let index = 0; index < 400_000; index++) {
+      generations.get({ kind: 'reference', objectNumber: 7, generation: index });
+      numbers.get({ kind: 'reference', objectNumber: 100 + index, generation: 0 });
+    }
+    expect([generations.warnings.length, numbers.warnings.length, numbers.warnings.at(-1)]).toStrictEqual([
+      1,
+      1025,
+      { code: 'warnings-truncated', detail: '398976 further warnings were not kept past the first 1024' },
+    ]);
+  });
+
+  // The 1,100 objects written twice with different values are each reported ambiguous, which fills the warnings before object 5 is reported unreadable; the save still reports it, and writes the bytes it wrote when every warning was kept.
+  it('saves a reconstructed document whose warnings were cut short as it did with all of them, reporting every unreadable object', async () => {
+    const structure = [
+      { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+      { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+      { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 10 10]>>' },
+      { number: 5, body: '<zz>' },
+    ];
+    const source = buildPdf([
+      { xref: 'classic', objects: [...structure, ...copies(1)], trailer: '/Root 1 0 R' },
+      { xref: 'classic', objects: copies(2), trailer: '/Root 1 0 R' },
+    ]);
+    const document = loadDocument(latin1Bytes(source.text.replace(/startxref\n\d+\n%%EOF\n$/u, 'startxref\n3\n%%EOF\n')), { recovery: 'latest' });
+    const saved = document.save();
+    const bytes = saved.toBytes();
+    expect([
+      document.structure.status,
+      document.warnings.length,
+      document.warnings.at(-1),
+      saved.mode,
+      new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)).toHex(),
+      saved.warnings.map(warning => [warning.code, warning.objectNumber]),
+    ]).toStrictEqual([
+      'reconstructed',
+      1025,
+      { code: 'warnings-truncated', detail: '79 further warnings were not kept past the first 1024' },
+      'full',
+      '73a71e3d708fe3ba670f8adabaef1215eea27d65f68f04790831c7d564f0ae2b',
+      [['recovery-object-dropped', 5]],
+    ]);
+  });
+
+  // A trailer that repeats 1,024 keys gives 1,024 warnings while the chain is read; its 19-byte entries then give a note, the first warning past them.
+  it('keeps the warnings of the chain read before a note it gives later, and counts the note', () => {
+    const repeats = Array.from({ length: 1024 }, (_, index) => `/K${String(index)} 1/K${String(index)} 2`).join('');
+    const source = buildPdf([{ xref: 'classic', objects: [catalog, pages], trailer: `/Root 1 0 R${repeats}` }]);
+    const document = loadDocument(latin1Bytes(source.text.replaceAll(' \n', '\n')));
+    const { warnings } = document;
+    expect([document.structure.status, warnings.slice(0, 1024).map(warning => warning.detail), warnings.slice(1024)]).toStrictEqual([
+      'tolerated',
+      Array.from({ length: 1024 }, (_, index) => `duplicate dictionary key /K${String(index)}`),
+      [{ code: 'warnings-truncated', detail: '1 further warnings were not kept past the first 1024' }],
+    ]);
+  });
+
+  // Offsets written from the start of the file after leading bytes: the reading relative to the header finds the section and its 19-byte entries, then fails, and the reading of absolute offsets succeeds.
+  it('keeps no note of a reading of the chain that was abandoned', () => {
+    const absolute = buildPdf([{ xref: 'classic', objects: [catalog, pages], trailer: '/Root 1 0 R' }], { prefix: 'JUNKJUNKJUNKJUN' });
+    const document = loadDocument(latin1Bytes(absolute.text.replaceAll(' \n', '\n')));
+    expect([document.structure.status, document.warnings.map(warning => warning.code)]).toStrictEqual([
+      'tolerated',
+      ['junk-before-header', 'xref-entry-length'],
+    ]);
+  });
+
+  // Object 3 repeats a key of 65,000 characters and keeps a token of 65,000 bytes, as long as the default maxTokenBytes allows.
+  it('quotes the first 256 characters of a long repeated key or kept token in its warning, and keeps no key that long', () => {
+    const long = 'K'.repeat(64_999);
+    const source = buildPdf([
+      {
+        xref: 'classic',
+        objects: [catalog, pages, { number: 3, body: `<</A${long} 1/A${long} 2/B k${long}>>` }],
+        trailer: '/Root 1 0 R',
+      },
+    ]);
+    const document = loadDocument(source.bytes);
+    document.get(pdfReference(3, 0));
+    expect(document.warnings.flatMap(warning => (warning.code === 'name-too-long' ? [] : [[warning.code, warning.detail, warning.key?.length]]))).toStrictEqual(
+      [
+        ['duplicate-key', `duplicate dictionary key /A${'K'.repeat(255)}…`, undefined],
+        ['invalid-token', `kept the token k${'K'.repeat(255)}… as raw bytes (unknown-keyword)`, undefined],
+      ],
+    );
+  });
+});
