@@ -8,7 +8,9 @@ import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { latin1Bytes } from '../../testing/pdfBuilder.ts';
 
 import { CMap } from './cmap.ts';
-import { parseCMap, utf16Text } from './parseCMap.ts';
+import { utf16Text } from './codeMappings.ts';
+import { identityCMap } from './identityCMap.ts';
+import { parseCMap } from './parseCMap.ts';
 
 const parse = (text: string): ReturnType<typeof parseCMap> => parseCMap(latin1Bytes(text), 32);
 
@@ -126,13 +128,25 @@ const cidChars = (count: number): string => {
   return blocks.join('\n');
 };
 
+// `count` bfchar entries mapping codes 0000 onwards to B, in blocks of 100 (9.7.5.4).
+const bfchars = (count: number): string =>
+  Array.from({ length: Math.ceil(count / 100) }, (_, block) => {
+    const size = Math.min(100, count - block * 100);
+    const entries = Array.from({ length: size }, (_, index) => `<${(block * 100 + index).toString(16).padStart(4, '0')}> <0042>`).join(' ');
+    return `${String(size)} beginbfchar ${entries} endbfchar`;
+  }).join(' ');
+
+// A bfrange mapping the 8,000 codes from `start` × 8,000 to strings of A, one array string each.
+const arrayRange = (start: number): string =>
+  `<${(start * 8000).toString(16).padStart(4, '0')}> <${(start * 8000 + 7999).toString(16).padStart(4, '0')}> [${'<0041>'.repeat(8000)}]`;
+
 describe('embedded and ToUnicode CMaps', () => {
   it('reads the name, writing mode and character collection of the specification example', () => {
     const parsed = parse(SHIFT_JIS);
     expect(parsed.name).toBe('90ms-RKSJ-H');
     expect(parsed.writingMode).toBe(0);
     expect(parsed.cidSystemInfo).toStrictEqual({ registry: latin1Bytes(' Adobe '), ordering: latin1Bytes(' Japan1 '), supplement: 2 });
-    expect(parsed.problems).toStrictEqual([]);
+    expect([...parsed.problems]).toStrictEqual([]);
   });
 
   it('reads a CIDSystemInfo dictionary and a vertical writing mode', () => {
@@ -184,7 +198,7 @@ describe('embedded and ToUnicode CMaps', () => {
 
   it('maps ToUnicode codes to text by bfrange strings, bfrange arrays and bfchar surrogate pairs', () => {
     const parsed = parse(TO_UNICODE);
-    expect(parsed.problems).toStrictEqual([]);
+    expect([...parsed.problems]).toStrictEqual([]);
     const cmap = new CMap(parsed);
     const codes = ['0000', '005e', '005f', '0060', '0061', '3a51', '3a52', '41'];
     expect(codes.map(hex => cmap.unicode(code(hex)))).toStrictEqual([' ', '~', 'ff', 'fi', 'ffl', '\u{2003E}', undefined, undefined]);
@@ -206,6 +220,48 @@ describe('embedded and ToUnicode CMaps', () => {
     };
     expect(chain).toThrow(ResourceLimitError);
     expect(chain).toThrow(expect.objectContaining({ reason: 'cmap-chain-entries' }));
+  });
+
+  // 65,536 entries pass and 65,537 throw, counting the parent's codespace range, each string of its four bfrange arrays and each of the child's bfchar entries.
+  it.each([
+    { child: 33_535, thrown: undefined },
+    { child: 33_536, thrown: 'cmap-chain-entries' },
+  ])('counts each bfrange array string and each bfchar entry of a usecmap chain, with $child entries in the child', ({ child, thrown }) => {
+    const parent = new CMap(
+      parse(`1 begincodespacerange <0000> <ffff> endcodespacerange ${[0, 1, 2, 3].map(start => `1 beginbfrange ${arrayRange(start)} endbfrange`).join(' ')}`),
+    );
+    const read = (): string => {
+      try {
+        new CMap(parse(`/Parent usecmap ${bfchars(child)}`), parent);
+        return 'read';
+      } catch (error) {
+        return error instanceof ResourceLimitError ? error.reason : String(error);
+      }
+    };
+    expect(read()).toBe(thrown ?? 'read');
+  });
+
+  it.each([
+    { child: 65_534, thrown: undefined },
+    { child: 65_535, thrown: 'cmap-chain-entries' },
+  ])('counts the codespace range and the cidrange of Identity-H in a chain over it, with $child entries in the child', ({ child, thrown }) => {
+    const read = (): string => {
+      try {
+        new CMap(parse(`/Identity-H usecmap ${bfchars(child)}`), identityCMap('Identity-H'));
+        return 'read';
+      } catch (error) {
+        return error instanceof ResourceLimitError ? error.reason : String(error);
+      }
+    };
+    expect(read()).toBe(thrown ?? 'read');
+  });
+
+  it('shows the destination of an unpaired surrogate and of a bfrange past byte 255 in their details', () => {
+    const parsed = parse('1 beginbfchar <01> <0041D800> endbfchar 1 beginbfrange <10> <12> <00FE> endbfrange');
+    expect([...parsed.problems]).toStrictEqual([
+      { kind: 'damaged', detail: 'the destination <0041d800> has an unpaired surrogate' },
+      { kind: 'range-overflow', detail: 'the bfrange <00fe> passes byte 255 over 3 codes' },
+    ]);
   });
 
   describe('the codespace check limit of 10,000,000', () => {
@@ -244,31 +300,55 @@ describe('embedded and ToUnicode CMaps', () => {
   });
 
   it('counts bfrange destinations across arrays', () => {
-    const cmap = `5 beginbfrange ${Array.from({ length: 5 }, (_, index) => `<${index.toString(16).padStart(4, '0')}> <${(index + 15_999).toString(16).padStart(4, '0')}> [${'<0041> '.repeat(16_000)}]`).join(' ')} endbfrange`;
-    expect(() => parse(cmap)).toThrow(ResourceLimitError);
-    expect(() => parse(cmap)).toThrow(expect.objectContaining({ reason: 'cmap-entries' }));
+    const arrays = '<0000> <3ffe> ['.concat('<0041>'.repeat(16_383), '] ').repeat(4);
+    const atLimit = parse(`4 beginbfrange ${arrays} endbfrange`);
+    expect([atLimit.unicode.count, new CMap(atLimit).unicode(code('3ffe'))]).toStrictEqual([65_532, 'A']);
+    const pastLimit = `5 beginbfrange ${arrays}<4000> <4000> [] endbfrange`;
+    expect(() => parse(pastLimit)).toThrow(ResourceLimitError);
+    expect(() => parse(pastLimit)).toThrow(expect.objectContaining({ reason: 'cmap-entries' }));
+  });
+
+  it('ignores array destinations beyond the last code in the bfrange', () => {
+    const parsed = parse('1 beginbfrange <00> <00> [<41> <d800>] endbfrange');
+    const cmap = new CMap(parsed);
+    expect([parsed.unicode.count, [...parsed.problems], cmap.unicode(code('00')), cmap.unicode(code('01'))]).toStrictEqual([1, [], 'A', undefined]);
+  });
+
+  it('counts notdef mappings alongside character mappings in a usecmap chain', () => {
+    const parent = cmapOf(cidChars(40_000).replaceAll('cidchar', 'notdefchar'));
+    const child = (count: number): CMap => cmapOf(cidChars(count), parent);
+    const atLimit = child(25_536);
+    expect([atLimit.mapped(code('0063bf')), atLimit.notdef(code('009c3f'))]).toStrictEqual([1, 1]);
+    expect(() => child(25_537)).toThrow(ResourceLimitError);
+    expect(() => child(25_537)).toThrow(expect.objectContaining({ reason: 'cmap-chain-entries' }));
   });
 
   it('accepts a bfrange whose last destination byte stays within 255 and reports one that passes it', () => {
     const atBound = parse(toUnicode('1 beginbfrange <01> <03> <00FD> endbfrange'));
-    expect(atBound.problems).toStrictEqual([]);
+    expect([...atBound.problems]).toStrictEqual([]);
     expect(new CMap(atBound).unicode(code('03'))).toBe('ÿ');
     const beyond = parse(toUnicode('1 beginbfrange <01> <04> <00FD> endbfrange'));
-    expect(beyond.problems.map(problem => problem.kind)).toStrictEqual(['range-overflow']);
+    expect([...beyond.problems].map(problem => problem.kind)).toStrictEqual(['range-overflow']);
     // The last UTF-16 code unit is incremented as an integer.
     expect(new CMap(beyond).unicode(code('04'))).toBe('Ā');
   });
 
   it('leaves the codes of a short bfrange array unmapped and reports it', () => {
     const parsed = parse(toUnicode('1 beginbfrange <10> <12> [<0041> <0042>] endbfrange'));
-    expect(parsed.problems.map(problem => problem.kind)).toStrictEqual(['damaged']);
+    expect([...parsed.problems].map(problem => problem.kind)).toStrictEqual(['damaged']);
     const cmap = new CMap(parsed);
     expect([cmap.unicode(code('10')), cmap.unicode(code('11')), cmap.unicode(code('12'))]).toStrictEqual(['A', 'B', undefined]);
   });
 
+  it('uses the parent outside a child bfrange but preserves empty and missing destinations inside it', () => {
+    const parent = cmapOf('1 beginbfrange <00> <04> <0041> endbfrange');
+    const child = cmapOf('1 beginbfrange <01> <03> [<> /missing] endbfrange', parent);
+    expect(['00', '01', '02', '03', '04'].map(hex => child.unicode(code(hex)))).toStrictEqual(['A', '', undefined, undefined, 'E']);
+  });
+
   it('decodes an unpaired surrogate as U+FFFD and reports it', () => {
     const parsed = parse(toUnicode('2 beginbfchar <01> <D83DDE00> <02> <0041D800> endbfchar'));
-    expect(parsed.problems.map(problem => problem.kind)).toStrictEqual(['damaged']);
+    expect([...parsed.problems].map(problem => problem.kind)).toStrictEqual(['damaged']);
     const cmap = new CMap(parsed);
     expect(cmap.unicode(code('01'))).toBe('\u{1F600}');
     expect(cmap.unicode(code('02'))).toBe('A\uFFFD');
@@ -281,7 +361,7 @@ describe('embedded and ToUnicode CMaps', () => {
 
   it('keeps the entries read before a token it cannot lex, and reports the damage', () => {
     const parsed = parse(toUnicode('2 beginbfchar <01> <0041> endbfchar 1 beginbfchar <02> <00zz> endbfchar'));
-    expect(parsed.problems.map(problem => problem.kind)).toStrictEqual(['damaged']);
+    expect([...parsed.problems].map(problem => problem.kind)).toStrictEqual(['damaged']);
     const cmap = new CMap(parsed);
     expect(cmap.unicode(code('01'))).toBe('A');
     expect(cmap.unicode(code('02'))).toBeUndefined();
@@ -290,7 +370,7 @@ describe('embedded and ToUnicode CMaps', () => {
   it('skips malformed entries and reports them', () => {
     const parsed = parse('2 begincodespacerange <00> <FFFF> <0000> <FFFF> endcodespacerange 1 begincidrange <0010> <0001> 5 endcidrange');
     expect(parsed.codespaces).toHaveLength(1);
-    expect(parsed.problems.map(problem => problem.kind)).toStrictEqual(['damaged', 'damaged']);
+    expect([...parsed.problems].map(problem => problem.kind)).toStrictEqual(['damaged', 'damaged']);
   });
 
   it('looks mappings up in the CMap a usecmap names after its own, and uses the codespace ranges of both', () => {
@@ -318,7 +398,7 @@ describe('embedded and ToUnicode CMaps', () => {
 // The parts of a parse that tell which entries were kept: how many codespace ranges, CID mappings and Unicode mappings, and the kinds of the problems.
 const kept = (text: string): [number, number, number, Array<string>] => {
   const parsed = parse(text);
-  return [parsed.codespaces.length, parsed.cids.length, parsed.unicode.length, parsed.problems.map(problem => problem.kind)];
+  return [parsed.codespaces.length, parsed.cids.length, parsed.unicode.length, [...parsed.problems].map(problem => problem.kind)];
 };
 
 // Distinct code units U+4E00 onwards, so that a text cut one unit early or late differs.
@@ -379,7 +459,7 @@ describe('destinations past MAX_TO_UNICODE_UNITS (512 code units)', () => {
 
   it('shows the first 512 code units of an odd-length destination, its leading byte one of them, in the detail of its unpaired surrogate', () => {
     const parsed = parse(toUnicode(`1 beginbfchar <01> <41${unitsHex([...ideographs(610), 0xd8_00])}> endbfchar`));
-    expect(parsed.problems).toStrictEqual([
+    expect([...parsed.problems]).toStrictEqual([
       { kind: 'damaged', detail: `the destination <41${unitsHex(ideographs(511))}> (the first 512 of 612 code units) has an unpaired surrogate` },
     ]);
   });
@@ -403,7 +483,7 @@ describe('destinations past MAX_TO_UNICODE_UNITS (512 code units)', () => {
   it('checks the whole of a long destination for unpaired surrogates and shows its first 512 code units and its length in the detail', () => {
     const units = [...ideographs(600), 0xd8_00];
     const parsed = parse(toUnicode(`1 beginbfchar <01> <${unitsHex(units)}> endbfchar`));
-    expect(parsed.problems).toStrictEqual([
+    expect([...parsed.problems]).toStrictEqual([
       { kind: 'damaged', detail: `the destination <${unitsHex(ideographs(512))}> (the first 512 of 601 code units) has an unpaired surrogate` },
     ]);
   });
@@ -412,7 +492,7 @@ describe('destinations past MAX_TO_UNICODE_UNITS (512 code units)', () => {
     const atCap = [...ideographs(511), 0x00_ff];
     const pastCap = [...ideographs(512), 0x00_ff];
     const parsed = parse(toUnicode(`2 beginbfrange <01> <02> <${unitsHex(atCap)}> <03> <04> <${unitsHex(pastCap)}> endbfrange`));
-    expect(parsed.problems).toStrictEqual([
+    expect([...parsed.problems]).toStrictEqual([
       { kind: 'range-overflow', detail: `the bfrange <${unitsHex(atCap)}> passes byte 255 over 2 codes` },
       { kind: 'range-overflow', detail: `the bfrange <${unitsHex(ideographs(512))}> (the first 512 of 513 code units) passes byte 255 over 2 codes` },
     ]);
@@ -444,15 +524,55 @@ describe('damaged CMap entries', () => {
     expect(kept(text)).toStrictEqual(expected);
   });
 
+  it('gives each damaged entry its own detail, in the order read', () => {
+    const parsed = parse(
+      [
+        '2 begincodespacerange <00> <0000> <00> endcodespacerange',
+        '6 begincidchar /x 1 <41> /y <4142> -1 <414243> 1.5 <41424344> (z) <41> endcidchar',
+        '1 begincidrange <4142> <4141> 3 endcidrange',
+        '2 beginbfchar <00> 5 <01> endbfchar',
+        '4 beginbfrange <02> <01> <41> <03> <04> 7 <00> <03> [<0041> /x] <10> <11> [] endbfrange',
+        'usecmap <05> endbfrange (unterminated',
+      ].join(' '),
+    );
+    expect([...parsed.problems]).toStrictEqual(
+      [
+        'a codespace range is not two codes of one length',
+        'a codespace range has no upper bound',
+        'a CID mapping at <> is malformed',
+        'a CID mapping at <41> is malformed',
+        'a CID mapping at <4142> is malformed',
+        'a CID mapping at <414243> is malformed',
+        'a CID mapping at <41424344> is malformed',
+        'a CID mapping is incomplete',
+        'a CID mapping at <4142> is malformed',
+        'a bfchar entry is not a code and a string',
+        'a bfchar entry is incomplete',
+        'a bfrange has malformed bounds',
+        'a bfrange destination is not a string or an array',
+        'a bfrange array holds a value that is not a string',
+        'a bfrange array has 2 strings for 4 codes',
+        'a bfrange array has 0 strings for 2 codes',
+        'usecmap is not preceded by a name',
+        'a bfrange entry is incomplete',
+        'the CMap cannot be read past byte 331: unterminated literal string',
+      ].map(detail => ({ kind: 'damaged', detail })),
+    );
+  });
+
   it('reports a usecmap that follows no name and names no CMap', () => {
     const parsed = parse('5 usecmap');
-    expect([parsed.useCMap, parsed.problems.map(problem => problem.kind)]).toStrictEqual([undefined, ['damaged']]);
+    expect([parsed.useCMap, [...parsed.problems].map(problem => problem.kind)]).toStrictEqual([undefined, ['damaged']]);
   });
 
   it('reads a bfrange array item that is not a string as unmapped', () => {
     const parsed = parse(toUnicode('1 beginbfrange <01> <02> [<0041> 7] endbfrange'));
     const cmap = new CMap(parsed);
-    expect([parsed.problems.map(problem => problem.kind), cmap.unicode(code('01')), cmap.unicode(code('02'))]).toStrictEqual([['damaged'], 'A', undefined]);
+    expect([[...parsed.problems].map(problem => problem.kind), cmap.unicode(code('01')), cmap.unicode(code('02'))]).toStrictEqual([
+      ['damaged'],
+      'A',
+      undefined,
+    ]);
   });
 
   it('ignores a WMode other than 0 or 1', () => {
@@ -468,11 +588,11 @@ describe('damaged CMap entries', () => {
   ])('decodes $label', ({ destination, text, problems }) => {
     // 9.10.3: the destination is "a string of UTF-16BE-encoded Unicode characters".
     const parsed = parse(toUnicode(`1 beginbfchar <01> ${destination} endbfchar`));
-    expect([new CMap(parsed).unicode(code('01')), parsed.problems.map(problem => problem.kind)]).toStrictEqual([text, problems]);
+    expect([new CMap(parsed).unicode(code('01')), [...parsed.problems].map(problem => problem.kind)]).toStrictEqual([text, problems]);
   });
 
   it('throws ResourceLimitError for arrays nested deeper than maxNesting, and reads them at it', () => {
-    expect(parseCMap(latin1Bytes('[[1]] pop'), 2).problems).toStrictEqual([]);
+    expect([...parseCMap(latin1Bytes('[[1]] pop'), 2).problems]).toStrictEqual([]);
     expect(() => parseCMap(latin1Bytes('[[[1]]] pop'), 2)).toThrow(ResourceLimitError);
     expect(() => parseCMap(latin1Bytes('[[[1]]] pop'), 2)).toThrow(expect.objectContaining({ reason: 'max-nesting' }));
   });

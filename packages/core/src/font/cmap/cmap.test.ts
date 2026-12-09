@@ -1,5 +1,4 @@
 import type { CMapCode } from './mappingTable.ts';
-import type { CidMapping, CodespaceRange } from './parseCMap.ts';
 
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
@@ -10,6 +9,12 @@ import { CMap } from './cmap.ts';
 import { parseCMap } from './parseCMap.ts';
 
 const cmapOf = (text: string, parent?: CMap): CMap => new CMap(parseCMap(latin1Bytes(text), 32), parent);
+
+const readWithChecks = (cmap: CMap, ...bytes: Array<number>) => {
+  const budget = { checks: 0 };
+  const result = cmap.read(Uint8Array.of(...bytes), 0, budget);
+  return [result, budget.checks];
+};
 
 describe('CMaps', () => {
   it('reads each byte as an invalid 1-byte code when no codespace range is defined', () => {
@@ -41,51 +46,104 @@ describe('CMaps', () => {
 
   it('compares a valid code only with the codespace ranges of the lengths it tries, each counted as a check', () => {
     const wide = Array.from({ length: 100 }, (_, index) => `<${index.toString(16).padStart(8, '0')}> <${index.toString(16).padStart(8, '0')}>`);
-    const parsed = parseCMap(latin1Bytes(`101 begincodespacerange ${wide.join(' ')} <00> <7F> endcodespacerange`), 32);
-    // A range is compared with a code by reading its lower bound, so the ranges whose bound is read are the ranges compared.
-    const compared = new Set<number>();
-    const codespaces = parsed.codespaces.map(({ low, high }, index): CodespaceRange => ({
-      get low(): Uint8Array {
-        compared.add(index);
-        return low;
-      },
-      high,
-    }));
-    const cmap = new CMap({ ...parsed, codespaces });
-    compared.clear();
+    const cmap = cmapOf(`101 begincodespacerange ${wide.join(' ')} <00> <7F> endcodespacerange`);
     const budget = { checks: 0 };
     const read = cmap.read(Uint8Array.of(0x41, 0x00, 0x00, 0x00), 0, budget);
-    expect([read, [...compared], budget.checks]).toStrictEqual([{ code: { value: 0x41, length: 1 }, valid: true }, [100], 1]);
+    // The 1-byte range is read last, so a read that compared any 4-byte range first would count more than one check.
+    expect([read, budget.checks]).toStrictEqual([{ code: { value: 0x41, length: 1 }, valid: true }, 1]);
   });
 
-  it('shares the codespace ranges a usecmap inherits instead of indexing them again, and still counts each comparison with them', () => {
+  it('compares a code with the codespace ranges a usecmap inherits, and counts each comparison with them', () => {
     const wide = Array.from({ length: 100 }, (_, index) => `<${index.toString(16).padStart(8, '0')}> <${index.toString(16).padStart(8, '0')}>`);
-    const parsed = parseCMap(latin1Bytes(`101 begincodespacerange ${wide.join(' ')} <00> <7F> endcodespacerange`), 32);
-    // A range is compared or indexed by reading its lower bound, so the ranges whose bound is read are the ranges touched.
-    const touched = new Set<number>();
-    const codespaces = parsed.codespaces.map(({ low, high }, index): CodespaceRange => ({
-      get low(): Uint8Array {
-        touched.add(index);
-        return low;
-      },
-      high,
-    }));
-    const parent = new CMap({ ...parsed, codespaces });
-    touched.clear();
+    const parent = cmapOf(`101 begincodespacerange ${wide.join(' ')} <00> <7F> endcodespacerange`);
     const child = cmapOf('/Parent usecmap 1 begincodespacerange <8000> <80FF> endcodespacerange', parent);
-    const built = [...touched];
     const budget = { checks: 0 };
     const reads = [child.read(Uint8Array.of(0x41, 0x00, 0x00, 0x00), 0, budget), child.read(Uint8Array.of(0x80, 0x01, 0x00, 0x00), 0, budget)];
     // The 1-byte code is compared with the inherited 1-byte range; the 2-byte code fails that range and then matches the child's own.
-    expect([built, reads, [...touched], budget.checks]).toStrictEqual([
-      [],
+    expect([reads, budget.checks]).toStrictEqual([
       [
         { code: { value: 0x41, length: 1 }, valid: true },
         { code: { value: 0x80_01, length: 2 }, valid: true },
       ],
-      [100],
       3,
     ]);
+  });
+
+  it('compares a range a usecmap chain defines twice once, and a range a file repeats once', () => {
+    const parent = cmapOf('2 begincodespacerange <00> <7F> <8000> <80FF> endcodespacerange');
+    const child = cmapOf('/Parent usecmap 3 begincodespacerange <8000> <80FF> <9000> <90FF> <9000> <90FF> endcodespacerange', parent);
+    const budget = { checks: 0 };
+    // A code that matches no range is compared with each range of its length, the one 1-byte and the two 2-byte ranges, and then with every range of the chain for its length as an invalid code, each once.
+    const read = child.read(Uint8Array.of(0xa0, 0x00), 0, budget);
+    expect([read, budget.checks]).toStrictEqual([{ code: { value: 0xa0, length: 1 }, valid: false }, 1 + 2 + 3]);
+  });
+
+  it('keeps codespace order and removes repeated ranges across three levels without sharing a sibling’s ranges', () => {
+    const grandparent = cmapOf('2 begincodespacerange <00> <7F> <8000> <80FF> endcodespacerange');
+    const parent = cmapOf('3 begincodespacerange <40> <5F> <8000> <80FF> <9000> <90FF> endcodespacerange', grandparent);
+    const child = cmapOf('5 begincodespacerange <00> <7F> <9000> <90FF> <40> <5F> <20> <3F> <20> <3F> endcodespacerange', parent);
+    const sibling = cmapOf('2 begincodespacerange <60> <6F> <20> <3F> endcodespacerange', parent);
+    expect([
+      readWithChecks(child, 0x30),
+      readWithChecks(child, 0x41),
+      readWithChecks(child, 0x70),
+      readWithChecks(child, 0x90, 0x12),
+      readWithChecks(child, 0x80, 0x12),
+      readWithChecks(child, 0xff, 0xff),
+      readWithChecks(sibling, 0x30),
+      readWithChecks(sibling, 0x68),
+      readWithChecks(parent, 0x30),
+    ]).toStrictEqual([
+      [{ code: { value: 0x30, length: 1 }, valid: true }, 1],
+      [{ code: { value: 0x41, length: 1 }, valid: true }, 2],
+      [{ code: { value: 0x70, length: 1 }, valid: true }, 3],
+      [{ code: { value: 0x90_12, length: 2 }, valid: true }, 4],
+      [{ code: { value: 0x80_12, length: 2 }, valid: true }, 5],
+      [{ code: { value: 0xff, length: 1 }, valid: false }, 10],
+      [{ code: { value: 0x30, length: 1 }, valid: true }, 2],
+      [{ code: { value: 0x68, length: 1 }, valid: true }, 1],
+      [{ code: { value: 0x30, length: 1 }, valid: true }, 2],
+    ]);
+  });
+
+  it('still finds an inherited code range after inserting a range that splits one branch of the index', () => {
+    const grandparent = cmapOf('1 begincodespacerange <20> <20> endcodespacerange');
+    const parent = cmapOf('1 begincodespacerange <40> <40> endcodespacerange', grandparent);
+    const child = cmapOf('2 begincodespacerange <60> <60> <20> <20> endcodespacerange', parent);
+    expect([0x60, 0x40, 0x20].map(byte => readWithChecks(child, byte))).toStrictEqual([
+      [{ code: { value: 0x60, length: 1 }, valid: true }, 1],
+      [{ code: { value: 0x40, length: 1 }, valid: true }, 2],
+      [{ code: { value: 0x20, length: 1 }, valid: true }, 3],
+    ]);
+  });
+
+  it.each([0xff_ff, 0x1_00_00, 0xff_ff_ff_ff, 0x1_00_00_00_00])('maps a code to CID %i and the codes of a range from it upward', cid => {
+    const cmap = cmapOf(`1 begincidchar <01> ${String(cid)} endcidchar 1 begincidrange <10> <12> ${String(cid)} endcidrange`);
+    expect([1, 0x10, 0x12].map(value => cmap.cid({ value, length: 1 }))).toStrictEqual([cid, cid, cid + 2]);
+  });
+
+  it('keeps the text of each destination it cut apart from the others', () => {
+    const cmap = cmapOf(`1 begincodespacerange <00> <FF> endcodespacerange 2 beginbfchar <00> <${'0041'.repeat(600)}> <01> <${'0042'.repeat(600)}> endbfchar`);
+    expect([cmap.unicode({ value: 1, length: 1 }), cmap.unicode({ value: 0, length: 1 })]).toStrictEqual(['B'.repeat(512), 'A'.repeat(512)]);
+  });
+
+  it('gives no text for a code whose bfrange array has no string for it, rather than the text of the CMap its usecmap names', () => {
+    const parent = cmapOf('1 begincodespacerange <00> <FF> endcodespacerange 1 beginbfchar <01> <0062> endbfchar');
+    const child = cmapOf('/Parent usecmap 1 beginbfrange <00> <01> [<0041> /x] endbfrange', parent);
+    expect([0, 1, 2].map(value => child.unicode({ value, length: 1 }))).toStrictEqual(['A', undefined, undefined]);
+  });
+
+  it('keeps codespace ranges that share a lower bound and differ in their upper bound', () => {
+    const cmap = cmapOf('2 begincodespacerange <00> <7F> <00> <FF> endcodespacerange');
+    expect(cmap.read(Uint8Array.of(0x90), 0, { checks: 0 })).toStrictEqual({ code: { value: 0x90, length: 1 }, valid: true });
+  });
+
+  it('compares a code with the ranges a usecmap chain defines once each, whatever their length', () => {
+    const parent = cmapOf('2 begincodespacerange <0000> <1010> <2020> <3030> endcodespacerange');
+    const child = cmapOf('/Parent usecmap 1 begincodespacerange <1010> <2020> endcodespacerange', parent);
+    const budget = { checks: 0 };
+    // The child's own range is compared first and holds the code.
+    expect([child.read(Uint8Array.of(0x15, 0x15), 0, budget), budget.checks]).toStrictEqual([{ code: { value: 0x15_15, length: 2 }, valid: true }, 1]);
   });
 
   it('gives U+FFFD where incrementing a bfrange destination passes U+FFFF', () => {
@@ -114,6 +172,18 @@ describe('CMaps', () => {
     expect([0, 1].map(value => cmap.unicode({ value, length: 1 }))).toStrictEqual(['A\uFFFF', 'A\uFFFD']);
   });
 });
+
+interface CodespaceRange {
+  readonly low: Uint8Array;
+  readonly high: Uint8Array;
+}
+
+interface CidMapping {
+  readonly length: number;
+  readonly low: number;
+  readonly high: number;
+  readonly cid: number;
+}
 
 const hexOf = (bytes: ReadonlyArray<number>): string => `<${bytes.map(byte => byte.toString(16).padStart(2, '0')).join('')}>`;
 
