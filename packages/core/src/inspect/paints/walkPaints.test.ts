@@ -1836,6 +1836,8 @@ const boundWalks = (atBound: Uint8Array, pastBound: Uint8Array) => ({
 
 const greyState = (index: number): string => `${grey(index)} g`;
 
+const spotDraw = (name: string): string => `/${name} cs 0.7 sc /F Do`;
+
 // Text state numbers of 21 characters and a colour of four components of 8 to 17 characters, which make a state's key and colour description long.
 const LONG_NUMBER = '-0.000001234567890123';
 const LONG_TEXT_STATE = `${LONG_NUMBER} Tc ${LONG_NUMBER} Tw ${LONG_NUMBER} Tz ${LONG_NUMBER} TL 9999999999999 Ts`;
@@ -2217,9 +2219,8 @@ describe('forms walked once for each state', () => {
   it('frees an earlier stream’s name bytes before drawing forms in a later stream', () => {
     const long = Array.from({ length: 16 }, (_, index) => `N${String(index).padStart(2, '0')}${'q'.repeat(65_532)}`);
     const late = `C${'q'.repeat(64)}`;
-    const draw = (name: string): string => `/${name} cs 0.7 sc /F Do`;
     const names = Array.from({ length: 128 }, (_, index) => `/P${String(index)} MP`).join(' ');
-    const content = [`${long.map(draw).join(' ')} 0 g`, `${names} ${draw(late)} ${draw(late)}`];
+    const content = [`${long.map(spotDraw).join(' ')} 0 g`, `${names} ${spotDraw(late)} ${spotDraw(late)}`];
     const resources = `/ColorSpace<<${[...long, late].map(name => `/${name} ${SPOT('Spot')}`).join('')}>>/XObject<</F 120 0 R>>`;
     const bytes = onceBytes({ content, resources }, [form(120, FILL)]);
     const walk = (maxOperations: number): PaintWalk => walkPaints(loadDocument(bytes), 0, none, { forms: 'once-per-state', maxOperations });
@@ -2246,7 +2247,7 @@ describe('forms walked once for each state', () => {
 
   it('keeps reusing a selected name array even when its bytes did not fit the memo', () => {
     const long = Array.from({ length: 17 }, (_, index) => `N${String(index).padStart(2, '0')}${'q'.repeat(65_532)}`);
-    const content = `${long.map(name => `/${name} cs 0.7 sc /F Do`).join(' ')} 0.7 sc /F Do`;
+    const content = `${long.map(spotDraw).join(' ')} 0.7 sc /F Do`;
     const resources = `/ColorSpace<<${long.map(name => `/${name} ${SPOT('Spot')}`).join('')}>>/XObject<</F 120 0 R>>`;
     const walked = walkPaints(loadDocument(onceBytes({ content, resources }, [form(120, FILL)])), 0, none, { forms: 'once-per-state' });
     expect([walked.paints, walked.formReuse]).toStrictEqual([17, { skipped: 1, pastBounds: 0 }]);
