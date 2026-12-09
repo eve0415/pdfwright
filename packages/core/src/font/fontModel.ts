@@ -145,7 +145,7 @@ export interface FontModel {
   readonly warnings: ReadonlyArray<FontWarning>;
   /** An object the models of one key share while no object their loads read has changed and the cache keeps the record of a dropped one, so that a font its cache dropped and read again, with no edit of those objects in between, is known as the same font. */
   readonly identity: object;
-  /** 0 for the first identity the font's cache gives the key, raised by one for each later identity it gives the key, so that what a caller keeps by key and generation is never served for another identity of the key. */
+  /** The identity generation the font's cache gave the model: 0 for the first identity of its key, and shared by the identities of a key the cache reads again after it forgot the key's record in a call with no edit, which read the same objects; any other new identity takes the next value of one count for the cache, from 1, so that a generation is never given to two identities that may differ, and what a caller keeps by key and generation is never served for another such identity. */
   readonly generation: number;
   /** The indirect objects whose reads decided the model (see FontCache), which a later model of its key reads too while no edit since `loadRevision` changed one; empty with `whole-call` retention, which records none. */
   readonly reads: ReadSet;
