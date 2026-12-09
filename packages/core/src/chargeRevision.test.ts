@@ -193,6 +193,7 @@ const expectedInputs = {
   profileGroupsSource: 'e412202c5ae91507e0d3ca60c9673ea62ed0016593f07a6ffc8061aa22d29f6d',
   reparsedColorantSource: '560a68a9d2a7cbc42fc8eb0ead28845812f0f7afbfe962ccaa91f2c9f8dd93a7',
   parentFieldEditSource: '6a96ea2ebf8e584c562904dec60c32e2fde358156b2da8c2c0b8e2e69d78ad3b',
+  providerAskedAgainSource: '4082f1570bcc4837db23c33bab92d729b91413680e5059d8152a72ecb7fcb007',
   defaultSpaceNameFormsSource: 'deb8ab8942c71dd5f627ccb521dbcf19f572f0be032bb650b88b5ae7ec1d8a71',
   cachedSpaceDepthSource: '8295e40288029e973cec2a25d896dc87bf0225abd2948809eaaccecf12fbf3a3',
   keptProfileIndexedSource: 'bc8feac59ba1cd2eec79ab2d6d2a5b76d3df4ceafccd7c066afe68ed2f31c47e',
@@ -943,6 +944,18 @@ const parentFieldEditSource = (): Uint8Array<ArrayBuffer> =>
         { number: 102, body: '<</Type/Annot/Subtype/Widget/Rect[0 0 10 10]/F 36/Parent 50 0 R>>' },
         { number: 103, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 10 10]/Resources<</Font<</F2 20 0 R>>>>', 'BT /F2 10 Tf 1 1 Td (A) Tj ET') },
         { number: 20, body: '<</Type/Font/Subtype/TrueType/BaseFont/Missing/Encoding/WinAnsiEncoding/FirstChar 65/LastChar 65/Widths[500]>>' },
+      ],
+    }),
+  );
+
+// A in font 10, Foo, a TrueType font with no program, then font 10 selected again and A shown again; object 12 is the same font with BaseFont Baz, which a provider that sets font 10 to it changes the request of.
+const providerAskedAgainSource = (): Uint8Array<ArrayBuffer> =>
+  Uint8Array.from(
+    textPdfBytes({
+      pages: [{ content: 'BT /F 10 Tf 1 1 Td (A) Tj /F 10 Tf (A) Tj ET', resources: '/Font<</F 10 0 R>>', entries: '/CropBox[0 0 20 12]' }],
+      objects: [
+        { number: 10, body: '<</Type/Font/Subtype/TrueType/BaseFont/Foo/Encoding/WinAnsiEncoding/FirstChar 65/LastChar 65/Widths[500]>>' },
+        { number: 12, body: '<</Type/Font/Subtype/TrueType/BaseFont/Baz/Encoding/WinAnsiEncoding/FirstChar 65/LastChar 65/Widths[500]>>' },
       ],
     }),
   );
@@ -2158,6 +2171,7 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     profileGroupsSource: profileGroupsSource(),
     reparsedColorantSource: reparsedColorantSource(),
     parentFieldEditSource: parentFieldEditSource(),
+    providerAskedAgainSource: providerAskedAgainSource(),
     defaultSpaceNameFormsSource: defaultSpaceNameFormsSource(),
     cachedSpaceDepthSource: cachedSpaceDepthSource(),
     keptProfileIndexedSource: keptProfileIndexedSource(),
@@ -2629,6 +2643,25 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
               return undefined;
             },
           });
+        },
+      };
+    }),
+    // The provider sets font 10 to font 12 at its first call, so that font 10 selected again asks it again, for Baz, and its program is charged again.
+    'renderPage.providerAskedAgain': chargedOn(() => {
+      const document = loadDocument(inputs.providerAskedAgainSource);
+      return {
+        documents: [document],
+        call: () => {
+          const asked: Array<string | undefined> = [];
+          renderPage(document, 0, {
+            size: PPI_72,
+            fontProvider: ({ name }) => {
+              asked.push(name);
+              document.set(pdfReference(10, 0), document.get(pdfReference(12, 0)));
+              return inputs.trueTypeProgram;
+            },
+          });
+          expect(asked, 'The provider must be asked for Foo and then for Baz.').toStrictEqual(['Foo', 'Baz']);
         },
       };
     }),
