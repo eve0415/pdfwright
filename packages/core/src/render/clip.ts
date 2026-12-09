@@ -105,7 +105,7 @@ export type RectangleCoverage = 'clipped' | 'unclipped';
 
 /**
  * Applies a clip to a tightly packed band in place: clears every pixel outside the pixel box of the clip's rectangle and its mask, multiplies each pixel inside by the mask's byte there, and by the rectangle's area in it when `rectangle` is `unclipped`.
- * With `page`, a box holding the clip's rectangle, the rectangle's area in a pixel is taken as a share of the page box's own area there, so that a rectangle whose side is the page's side multiplies the pixels that side crosses by 1 (relativePage).
+ * With `page`, the page box, which holds the clip's rectangle, the rectangle's area in a pixel is taken as a share of the page box's own area there, so that a rectangle whose side is the page's side multiplies the pixels that side crosses by 1 (CompositeTarget.partialPage).
  * A mask's coverage is always multiplied, an approximation where an edge of the fill and an edge of the mask cross one pixel.
  */
 export const clipCoverage = (clip: Clip, band: Bounds, coverage: Uint8Array, rectangle: RectangleCoverage, page?: Bounds): void => {
