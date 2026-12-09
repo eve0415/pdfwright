@@ -10,6 +10,12 @@ import { parseCMap } from './parseCMap.ts';
 
 const cmapOf = (text: string, parent?: CMap): CMap => new CMap(parseCMap(latin1Bytes(text), 32), parent);
 
+const readWithChecks = (cmap: CMap, ...bytes: Array<number>) => {
+  const budget = { checks: 0 };
+  const result = cmap.read(Uint8Array.of(...bytes), 0, budget);
+  return [result, budget.checks];
+};
+
 describe('CMaps', () => {
   it('reads each byte as an invalid 1-byte code when no codespace range is defined', () => {
     expect(cmapOf('').read(Uint8Array.of(0x41, 0x42), 0, { checks: 0 })).toStrictEqual({ code: { value: 0x41, length: 1 }, valid: false });
@@ -70,6 +76,34 @@ describe('CMaps', () => {
     // A code that matches no range is compared with each range of its length, the one 1-byte and the two 2-byte ranges, and then with every range of the chain for its length as an invalid code, each once.
     const read = child.read(Uint8Array.of(0xa0, 0x00), 0, budget);
     expect([read, budget.checks]).toStrictEqual([{ code: { value: 0xa0, length: 1 }, valid: false }, 1 + 2 + 3]);
+  });
+
+  it('keeps codespace order and removes repeated ranges across three levels without sharing a sibling’s ranges', () => {
+    const grandparent = cmapOf('2 begincodespacerange <00> <7F> <8000> <80FF> endcodespacerange');
+    const parent = cmapOf('3 begincodespacerange <40> <5F> <8000> <80FF> <9000> <90FF> endcodespacerange', grandparent);
+    const child = cmapOf('5 begincodespacerange <00> <7F> <9000> <90FF> <40> <5F> <20> <3F> <20> <3F> endcodespacerange', parent);
+    const sibling = cmapOf('2 begincodespacerange <60> <6F> <20> <3F> endcodespacerange', parent);
+    expect([
+      readWithChecks(child, 0x30),
+      readWithChecks(child, 0x41),
+      readWithChecks(child, 0x70),
+      readWithChecks(child, 0x90, 0x12),
+      readWithChecks(child, 0x80, 0x12),
+      readWithChecks(child, 0xff, 0xff),
+      readWithChecks(sibling, 0x30),
+      readWithChecks(sibling, 0x68),
+      readWithChecks(parent, 0x30),
+    ]).toStrictEqual([
+      [{ code: { value: 0x30, length: 1 }, valid: true }, 1],
+      [{ code: { value: 0x41, length: 1 }, valid: true }, 2],
+      [{ code: { value: 0x70, length: 1 }, valid: true }, 3],
+      [{ code: { value: 0x90_12, length: 2 }, valid: true }, 4],
+      [{ code: { value: 0x80_12, length: 2 }, valid: true }, 5],
+      [{ code: { value: 0xff, length: 1 }, valid: false }, 10],
+      [{ code: { value: 0x30, length: 1 }, valid: true }, 2],
+      [{ code: { value: 0x68, length: 1 }, valid: true }, 1],
+      [{ code: { value: 0x30, length: 1 }, valid: true }, 2],
+    ]);
   });
 
   it.each([0xff_ff, 0x1_00_00, 0xff_ff_ff_ff, 0x1_00_00_00_00])('maps a code to CID %i and the codes of a range from it upward', cid => {

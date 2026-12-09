@@ -24,7 +24,46 @@ export interface CodeRead {
 type CodespaceGroup = Uint8Array;
 
 const NO_RANGES: CodespaceGroup = new Uint8Array();
-const NO_GROUPS: ReadonlyArray<CodespaceGroup> = [];
+
+interface CodespaceLink {
+  readonly groups: ReadonlyArray<CodespaceGroup>;
+  readonly parent: CodespaceLink | undefined;
+  readonly shortest: number;
+  readonly baseKeys: ReadonlySet<string> | undefined;
+  readonly extraKeys: RangeKeys | undefined;
+}
+
+// The first file's set is shared unchanged. Later keys form a binary radix tree that copies only the path to an insertion, so siblings can share inherited keys without seeing each other's additions.
+type RangeKeys = string | { readonly bit: number; readonly zero: RangeKeys; readonly one: RangeKeys };
+
+const keyBit = (key: string, bit: number): number => key.charCodeAt(bit >>> 3) & (0x80 >>> (bit & 7));
+
+const insertKey = (tree: RangeKeys, key: string, bit: number): RangeKeys => {
+  if (typeof tree === 'string' || bit < tree.bit) {
+    return keyBit(key, bit) === 0 ? { bit, zero: key, one: tree } : { bit, zero: tree, one: key };
+  }
+  return keyBit(key, tree.bit) === 0 ? { ...tree, zero: insertKey(tree.zero, key, bit) } : { ...tree, one: insertKey(tree.one, key, bit) };
+};
+
+// Branches skip bits common to all their keys, so lookup and insertion each take at most 72 bit tests for a key of at most nine bytes.
+const addKey = (tree: RangeKeys | undefined, key: string): RangeKeys => {
+  if (tree === undefined) {
+    return key;
+  }
+  let found = tree;
+  while (typeof found !== 'string') {
+    found = keyBit(key, found.bit) === 0 ? found.zero : found.one;
+  }
+  if (found === key) {
+    return tree;
+  }
+  let byte = 0;
+  while (key.charCodeAt(byte) === found.charCodeAt(byte)) {
+    byte++;
+  }
+  const bit = 8 * byte + Math.clz32(key.charCodeAt(byte) ^ found.charCodeAt(byte)) - 24;
+  return insertKey(tree, key, bit);
+};
 
 // How many leading bytes of the code at `offset` lie within the range starting at byte `at` of `group`, whose codes have `length` bytes.
 const matchesPrefix = (group: CodespaceGroup, at: number, length: number, bytes: Uint8Array, offset: number): number => {
@@ -53,31 +92,36 @@ const readValue = (bytes: Uint8Array, offset: number, length: number): number =>
 /** A code's text and its length in UTF-16 code units (see UnicodeMappings). */
 export type { UnicodeText } from './codeMappings.ts';
 
-// The ranges `parsed` defines that neither an earlier range of the file nor a CMap of the usecmap chain defines, grouped by code length.
-const localRanges = (parsed: ParsedCMap, chain: ReadonlyArray<ReadonlyArray<CodespaceGroup>>): ReadonlyArray<CodespaceGroup> => {
-  const { records } = parsed.codespaces;
+// Add only ranges that neither an earlier range of the file nor a CMap of the usecmap chain defines, keeping this CMap's groups before the inherited groups.
+const appendCodespaces = ({ records, length: count }: ParsedCMap['codespaces'], parent: CodespaceLink | undefined): CodespaceLink | undefined => {
   if (records.length === 0) {
-    return NO_GROUPS;
+    return parent;
   }
-  const keys = new Set<string>();
-  for (const groups of chain) {
-    for (const [index, group] of groups.entries()) {
-      for (let at = 0; at < group.length; at += 2 * (index + 1)) {
-        keys.add(rangeKey(group, at, index + 1));
-      }
-    }
-  }
+  const base = parent === undefined && count > 1 ? new Set<string>() : undefined;
+  const baseKeys = base ?? parent?.baseKeys;
+  let extraKeys = parent?.extraKeys;
   const kept: Array<Array<number>> = [[], [], [], []];
   for (let at = 0; at < records.length;) {
     const length = records[at] ?? 1;
+    const end = at + 1 + 2 * length;
     const key = rangeKey(records, at + 1, length);
-    if (!keys.has(key)) {
-      keys.add(key);
-      kept[length - 1]?.push(...records.subarray(at + 1, at + 1 + 2 * length));
+    const added = baseKeys?.has(key) ? extraKeys : addKey(extraKeys, key);
+    if (added !== extraKeys) {
+      if (base === undefined) {
+        extraKeys = added;
+      } else {
+        base.add(key);
+      }
+      kept[length - 1]?.push(...records.subarray(at + 1, end));
     }
-    at += 1 + 2 * length;
+    at = end;
   }
-  return kept.map(bounds => (bounds.length === 0 ? NO_RANGES : Uint8Array.from(bounds)));
+  const shortest = kept.findIndex(bounds => bounds.length !== 0) + 1;
+  if (shortest === 0) {
+    return parent;
+  }
+  const groups = kept.map(bounds => (bounds.length === 0 ? NO_RANGES : Uint8Array.from(bounds)));
+  return { groups, parent, shortest: Math.min(shortest, parent?.shortest ?? 4), baseKeys, extraKeys };
 };
 
 /**
@@ -89,9 +133,7 @@ export class CMap {
   readonly name: string | undefined;
   readonly writingMode: 0 | 1;
   readonly cidSystemInfo: CidSystemInfo | undefined;
-  // The chain's codespace ranges, this CMap's first, each CMap's grouped by code length, 1 to 4 bytes, so a child shares its parent's groups.
-  private readonly codespaceChain: ReadonlyArray<ReadonlyArray<CodespaceGroup>>;
-  private readonly codespaceCount: number;
+  private readonly codespaces: CodespaceLink | undefined;
   private readonly entryCount: number;
   /** The name a usecmap gave for a CMap that could not be had; codes this CMap does not map are then of unknown meaning. */
   readonly unavailableParent: string | undefined;
@@ -99,7 +141,6 @@ export class CMap {
   private readonly cids: CidMappings;
   private readonly notdefs: CidMappings;
   private readonly unicodes: UnicodeMappings;
-  private readonly shortest: number;
   /** How many destinations this CMap and the CMaps its usecmap chain names cut to MAX_TO_UNICODE_UNITS. */
   readonly truncated: number;
 
@@ -111,19 +152,13 @@ export class CMap {
     if (this.entryCount > MAX_CMAP_ENTRIES) {
       throw new ResourceLimitError('cmap-chain-entries', `a usecmap chain defines more than ${String(MAX_CMAP_ENTRIES)} entries`);
     }
-    const inherited = parent?.codespaceChain ?? [];
-    const local = localRanges(parsed, inherited);
-    const localCount = local.reduce((count, group, index) => count + group.length / (2 * (index + 1)), 0);
-    this.codespaceChain = localCount === 0 ? inherited : [local, ...inherited];
-    this.codespaceCount = localCount + (parent?.codespaceCount ?? 0);
+    this.codespaces = appendCodespaces(parsed.codespaces, parent?.codespaces);
     this.unavailableParent = unavailable ?? parent?.unavailableParent;
     this.parent = parent;
     this.cids = parsed.cids;
     this.notdefs = parsed.notdefs;
     this.unicodes = parsed.unicode;
     this.truncated = parsed.truncated + (parent?.truncated ?? 0);
-    const localShortest = local.findIndex(group => group.length > 0) + 1;
-    this.shortest = localShortest === 0 ? (parent?.shortest ?? 4) : Math.min(localShortest, parent?.shortest ?? 4);
   }
 
   private match(group: CodespaceGroup, at: number, length: number, bytes: Uint8Array, offset: number, budget: CodespaceBudget): number {
@@ -137,9 +172,9 @@ export class CMap {
   // "b) Otherwise …, for each additional byte extracted, the code accumulated so far shall be matched against the beginnings of all longer codespace ranges until the longest such partial match has been found. If multiple codespace ranges have partial matches of the same length, the one having the shortest codes shall be chosen."
   private invalidLength(bytes: Uint8Array, offset: number, budget: CodespaceBudget): number {
     let best = 0;
-    let length = this.codespaceCount === 0 ? 1 : this.shortest;
-    for (const groups of this.codespaceChain) {
-      for (const [index, group] of groups.entries()) {
+    let length = this.codespaces?.shortest ?? 1;
+    for (let link = this.codespaces; link !== undefined; link = link.parent) {
+      for (const [index, group] of link.groups.entries()) {
         const rangeLength = index + 1;
         for (let at = 0; at < group.length; at += 2 * rangeLength) {
           const matched = this.match(group, at, rangeLength, bytes, offset, budget);
@@ -161,8 +196,8 @@ export class CMap {
   read(bytes: Uint8Array, offset: number, budget: CodespaceBudget): CodeRead {
     const remaining = bytes.length - offset;
     for (let length = 1; length <= 4 && length <= remaining; length++) {
-      for (const groups of this.codespaceChain) {
-        const group = groups[length - 1] ?? NO_RANGES;
+      for (let link = this.codespaces; link !== undefined; link = link.parent) {
+        const group = link.groups[length - 1] ?? NO_RANGES;
         for (let at = 0; at < group.length; at += 2 * length) {
           if (this.match(group, at, length, bytes, offset, budget) === length) {
             return { code: { value: readValue(bytes, offset, length), length }, valid: true };

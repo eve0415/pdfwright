@@ -65,6 +65,25 @@ describe('resolved CMaps', () => {
     expect(files.cmap).toHaveBeenCalledTimes(2);
   });
 
+  it.each([128, 256])('builds one key for each range in a cached chain of %i CMaps', count => {
+    const resolver = new CMapResolver(fontDocument([], { maxNesting: 2 }), {
+      cmap: name => {
+        const index = Number(name.slice(1));
+        const use = index === 0 ? '' : `/C${String(index - 1)} usecmap `;
+        const hex = index.toString(16).padStart(4, '0');
+        return latin1Bytes(`${use}1 begincodespacerange <${hex}> <${hex}> endcodespacerange`);
+      },
+    });
+    using fromCharCode = vi.spyOn(String, 'fromCharCode');
+    let last = resolver.named('C0');
+    for (let index = 1; index < count; index++) {
+      last = resolver.named(`C${String(index)}`);
+    }
+    expect(fromCharCode.mock.calls.filter(call => call.length === 5 && call[0] === 2)).toHaveLength(count);
+    const budget = { checks: 0 };
+    expect([cmapOf(last).read(Uint8Array.of(0, 0), 0, budget), budget.checks]).toStrictEqual([{ code: { value: 0, length: 2 }, valid: true }, count]);
+  });
+
   it('reports a usecmap cycle as unreadable', () => {
     const resolver = new CMapResolver(fontDocument(), provider({ A: '/B usecmap', B: '/A usecmap' }));
     expect(resolver.named('A').kind).toBe('unreadable');

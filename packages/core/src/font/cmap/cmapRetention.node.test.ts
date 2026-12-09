@@ -131,21 +131,37 @@ describe('what a parsed CMap holds', () => {
     const one = retainedStorage(first);
     const pair = retainedStorage([...first, ...parsedAndReady(text)]);
     expect({ objects: pair.objects - one.objects, slots: pair.slots - one.slots, bytes: pair.bytes - one.bytes }).toStrictEqual({
-      objects: 8,
+      objects: 7,
       slots: 4,
       bytes: 3,
     });
   });
 
-  it('shares the inherited codespace groups when a child adds no ranges', () => {
+  it.each(['', '1 begincodespacerange <0000> <ffff> endcodespacerange'])('shares the inherited codespace groups when a child adds no ranges (%s)', ranges => {
     const [parent] = parsedAndReady('1 begincodespacerange <0000> <ffff> endcodespacerange');
-    const parsed = parseCMap(latin1Bytes('/Parent usecmap /WMode 1 def'), 2);
+    const parsed = parseCMap(latin1Bytes(`/Parent usecmap /WMode 1 def ${ranges}`), 2);
     const child = new CMap(parsed, parent);
     const parentStorage = retainedStorage([parent]);
     const childStorage = retainedStorage([child]);
     expect([childStorage.bytes - parentStorage.bytes, childStorage.objects - parentStorage.objects, childStorage.slots - parentStorage.slots]).toStrictEqual([
       0, 1, 0,
     ]);
+  });
+
+  it('keeps one group of bounds per code length for each CMap in a chain', () => {
+    const count = 128;
+    let cmap: CMap | undefined;
+    for (let index = 0; index < count; index++) {
+      const code = hex(index, 2);
+      const parsed = parseCMap(latin1Bytes(`1 begincodespacerange <${code}> <${code}> endcodespacerange`), 2);
+      cmap = new CMap(parsed, cmap);
+    }
+    if (cmap === undefined) {
+      throw new Error('the chain has no CMap');
+    }
+    const baseline = retainedStorage(parsedAndReady(''));
+    const storage = retainedStorage([cmap]);
+    expect([storage.bytes - baseline.bytes, storage.slots - baseline.slots]).toStrictEqual([4 * count, 4 * count]);
   });
 
   it('decodes a truncated range destination only once across different codes', () => {
