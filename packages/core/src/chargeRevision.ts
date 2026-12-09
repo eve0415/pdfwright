@@ -9,4 +9,4 @@
  * They also cover rendering two adjacent large CIDs with different W or W2 metrics and extracting text whose collection map only maps the smaller CID.
  * They include walks of pages that draw 4,096 and 4,097 forms with Resources of their own, the 4,097th chain of resources charged as one kept past the bound on those a walk keeps uncharged.
  */
-export const CHARGE_REVISION: number = 18;
+export const CHARGE_REVISION: number = 19;
