@@ -344,6 +344,44 @@ const countedPrivate = `/LastModified(${SHAPED_DATE})/Private << /AIPDFPrivateDa
 // A key for block 1 of `bytes` bytes, its number written with leading zeros.
 const blockKeyOf = (bytes: number): string => `${'0'.repeat(bytes - 'AIPDFPrivateData'.length - 1)}1`;
 
+describe('private-data block key length', () => {
+  // Escaping the zeros makes the written name longer than the decoded PDF name.
+  const limitKey = `AIPDFPrivateData${blockKeyOf(127).replaceAll('0', '#30')}`;
+  const longKey = `AIPDFPrivateData${blockKeyOf(128)}`;
+
+  it.each(['', '/NumBlock 1'])('reads a 127-byte block key and refuses a 128-byte block key with entries "%s"', privateEntries => {
+    const atLimit = illustratorShapedPdf({ streams: [{ ...block, key: limitKey }], privateEntries: `${privateEntries} / 7 /AIPDFPrivateData1#00 8` });
+    const facts = readIllustratorContainer(atLimit, decompress);
+    const keys = [`AIPDFPrivateData${blockKeyOf(127)}`, ...(privateEntries === '' ? [] : ['NumBlock']), '', 'AIPDFPrivateData1\0'];
+    expect([facts.privateKeys, facts.blockLengths, facts.native]).toStrictEqual([keys, [wrapped.length], native]);
+
+    const mixed = illustratorShapedPdf({
+      streams: [
+        { ...block, key: longKey },
+        { ...block, key: 'AIPrivateData2' },
+      ],
+      privateEntries,
+    });
+    expect(() => readIllustratorContainer(mixed, decompress)).toThrow(IllustratorContainerError);
+    expect(() => readIllustratorContainer(mixed, decompress)).toThrow(expect.objectContaining({ containerReason: 'block-spelling' }));
+
+    const pastLimit = illustratorShapedPdf({ streams: [{ ...block, key: longKey }], privateEntries });
+    const read = () => readIllustratorContainer(pastLimit, decompress);
+    expect(read).toThrow(IllustratorContainerError);
+    expect(read).toThrow(expect.objectContaining({ containerReason: 'block-numbering' }));
+  });
+
+  it.each([
+    { name: 'two block keys name one stream', otherEntries: `/AIPDFPrivateData2 10 0 R /${longKey} 10 0 R /NumBlock 2` },
+    { name: 'a block is not a stream', otherEntries: `/${longKey} 17 /NumBlock 1` },
+  ])('refuses a 128-byte block key before checking whether $name', ({ otherEntries }) => {
+    const pdf = illustratorShapedPdf({ streams: [{ key: 'AIMetaData', stored: wrapped }], privateEntries: otherEntries });
+    const read = () => readIllustratorContainer(pdf, decompress);
+    expect(read).toThrow(IllustratorContainerError);
+    expect(read).toThrow(expect.objectContaining({ containerReason: 'block-numbering' }));
+  });
+});
+
 describe('NumBlock', () => {
   // A Zstandard payload in three blocks, so the decoder would be called for any set of blocks the reader joined.
   const content = Uint8Array.from({ length: 300 }, (_, index) => index % 251);
@@ -495,7 +533,7 @@ describe('NumBlock', () => {
     expect(error === undefined ? 'read' : [error.name, field]).toStrictEqual(outcome);
   });
 
-  // Block keys of 256 and 257 bytes and other keys of those lengths: a loaded document's duplicate-key warning carries the key only up to 256 bytes.
+  // Duplicate-key warnings carry keys up to 256 bytes. Keys beyond that warning limit are still subject to the block-key length check.
   it.each([
     {
       name: 'a repeated 256-byte block key',
@@ -517,7 +555,7 @@ describe('NumBlock', () => {
       extra: `/${'X'.repeat(257)} 1 /${'X'.repeat(257)} 2`,
       outcome: ['IllustratorContainerError', 'block-numbering'],
     },
-  ])('refuses counted blocks only where a repeated key could be a block key: $name', ({ blocks, extra, outcome }) => {
+  ])('checks counted block keys beside $name', ({ blocks, extra, outcome }) => {
     const pdf = illustratorShapedPdf({ streams: blockStreams(blocks), privateEntries: `/NumBlock 3 ${extra}` });
     const error = thrown(() => readIllustratorContainer(pdf, decompress));
     expect(error === undefined ? 'read' : [error.name, error instanceof IllustratorContainerError ? error.containerReason : undefined]).toStrictEqual(outcome);
