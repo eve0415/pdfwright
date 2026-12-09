@@ -115,14 +115,14 @@ describe('direct object parser', () => {
     ]);
   });
 
-  // With maxNames 1 the lexer shares only /A, so each later /B, the 127-byte key and the 128-byte key is an array of its own; with no table at all, every name is.
+  // With maxNames 1 the lexer shares only /A, so each later /B, the 127-byte key and the 128-byte key is an array of its own; with no table at all, every name is. The repeated /B is spelled /#42, so that keys are equal by their decoded bytes rather than by their spelling in the source.
   describe.each([
     { sharing: 'one shared name', names: (): Map<string, Uint8Array> => new Map(), maxNames: 1 },
     { sharing: 'no shared names', names: (): undefined => undefined, maxNames: undefined },
   ])('a repeated key the lexer does not share ($sharing)', ({ names, maxNames }) => {
     // Inside an array, so that the dictionary lies past a recursion depth of 0 and is read without recursion on that path.
-    const source = `[<</A 1/B 2/${long(127)} 3/${long(128)} 4/B 5/${long(127)} 6/${long(128)} 7>>]`;
-    const repeats = [source.indexOf('/B 5'), source.indexOf(`/${long(127)} 6`), source.indexOf(`/${long(128)} 7`)];
+    const source = `[<</A 1/B 2/${long(127)} 3/${long(128)} 4/#42 5/${long(127)} 6/${long(128)} 7>>]`;
+    const repeats = [source.indexOf('/#42 5'), source.indexOf(`/${long(127)} 6`), source.indexOf(`/${long(128)} 7`)];
 
     it.each([
       { path: 'direct', read: (lexer: Lexer): PdfDirectObject => parseObject(lexer, 256) },
