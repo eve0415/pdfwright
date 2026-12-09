@@ -137,28 +137,29 @@ it('counts initial DeviceN components and releases them when the colour space ch
   expect(render(page(sequential + before + tints(8) + unsaved + red, resources, objects))).toStrictEqual(pixel);
 });
 
-it('refuses a dash before converting its lengths to a retained array', () => {
-  const input = { pages: [{ content: saved + dash(5) }] };
-  const document = textPdf(input);
+it.each([
+  ['the lengths of a dash', dash(5), '', 2],
+  ['the components of scn', tints(5, 'scn'), '', 1],
+  ['the initial components of a DeviceN space', '/N cs ', '/ColorSpace<</N[/DeviceN[/A/B/C/D/E]/DeviceGray null]>>', 1],
+])('refuses %s before building their array', (_, content, resources, value) => {
   let conversions = 0;
   const map = Array.prototype.map;
   function observed<Result>(this: Array<unknown>, mapper: (value: unknown, index: number, values: Array<unknown>) => Result, thisArg?: unknown): Array<Result> {
     const convert = map<Result>;
     const result = convert.call(this, mapper, thisArg);
-    if (result.length === 5 && result.every(value => value === 2)) {
+    if (result.length === 5 && result.every(item => item === value)) {
       conversions++;
     }
     return result;
   }
-  {
+  const interpret = (page: string) => {
+    const document = textPdf({ pages: [{ content: page, resources }] });
     using _spy = vi.spyOn(Array.prototype, 'map').mockImplementation(observed);
-    refused(() => inOperation(() => interpretPage(document, 0, { draw: () => undefined })));
-  }
+    return inOperation(() => interpretPage(document, 0, { draw: () => undefined }));
+  };
+  refused(() => interpret(saved + content));
   expect(conversions).toBe(0);
-  {
-    using _spy = vi.spyOn(Array.prototype, 'map').mockImplementation(observed);
-    inOperation(() => interpretPage(textPdf({ pages: [{ content: dash(5) }] }), 0, { draw: () => undefined }));
-  }
+  interpret(content);
   expect(conversions).toBe(1);
 });
 
