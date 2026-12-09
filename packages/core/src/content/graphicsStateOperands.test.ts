@@ -94,6 +94,18 @@ describe('GraphicsStateOperands', () => {
     expect(created()).toBe(7);
   });
 
+  it('looks up no array of 4 values or fewer', () => {
+    const operands = new GraphicsStateOperands();
+    using get = vi.spyOn(WeakMap.prototype, 'get');
+    using set = vi.spyOn(WeakMap.prototype, 'set');
+    using remove = vi.spyOn(WeakMap.prototype, 'delete');
+    const short = operands.replace(undefined, 4, () => [1, 2, 3, 4]);
+    operands.retain(short);
+    operands.release(short);
+    operands.replace(short, 5, () => [1, 2, 3, 4, 5]);
+    expect([get.mock.calls.length, set.mock.calls.length, remove.mock.calls.length]).toStrictEqual([0, 1, 0]);
+  });
+
   it('neither counts nor credits an array of 4 values or fewer, and counts one of 5', () => {
     const operands = new GraphicsStateOperands();
     const { create } = counted();
