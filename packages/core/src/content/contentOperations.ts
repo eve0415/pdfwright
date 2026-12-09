@@ -82,6 +82,8 @@ export type NameSharing = 'per-stream' | 'bounded' | 'none';
 /** Whether each operation is a new object with its own operand array, or one object and array that the reader refills, valid only until it advances. */
 type OperationStorage = 'fresh' | 'reused';
 
+type EndStream = (stream: number, carriedName: Uint8Array | undefined) => void;
+
 // The most distinct names one content stream read with `bounded` sharing shares arrays for, each of at most 127 bytes, so that what a stream being read holds for them is bounded however many distinct names it spells, nested streams included; the names past them are arrays of their own, dropped with their operations.
 const MAX_SHARED_NAMES = 128;
 
@@ -176,6 +178,7 @@ class OperationReader<Data extends StreamBytes> {
   private operands: Array<ContentOperand> = [];
   private firstStream = -1;
   private firstOffset = 0;
+  private appendedInStream = false;
   private image: PendingImage | undefined = undefined;
   private open: OpenOperand | undefined = undefined;
 
@@ -195,6 +198,12 @@ class OperationReader<Data extends StreamBytes> {
     this.irregularToken = irregularToken;
   }
 
+  // Only the last operand can be the name that a following CS or cs takes.
+  carriedName(): Uint8Array | undefined {
+    const operand = this.operands.at(-1);
+    return this.appendedInStream && operand?.kind === 'name' ? operand.bytes : undefined;
+  }
+
   private take(): Array<ContentOperand> {
     const { operands } = this;
     this.operands = [];
@@ -210,6 +219,7 @@ class OperationReader<Data extends StreamBytes> {
       this.firstStream = stream;
       this.firstOffset = offset;
     }
+    this.appendedInStream = true;
     this.operands.push(operand);
   }
 
@@ -249,6 +259,7 @@ class OperationReader<Data extends StreamBytes> {
     const bytes = byteView(data);
     const { buffer } = this;
     const context = quiet(this.names, this.irregularToken);
+    this.appendedInStream = false;
     const imageEnds = new InlineImageEnds(bytes);
     let start = 0;
     if (this.open !== undefined) {
@@ -395,11 +406,11 @@ export const readContentSpans = (
 
 const borrowedImage = (data: StreamBytes): StreamBytes => data;
 
-/** Reads operations with offsets and inline image views in their original spans, equal names of one stream sharing one array as `names` says. */
+/** Reads operations with offsets and inline image views in their original spans, with bounded sharing of name arrays by default. */
 export const readContentByteSpans = (
   content: StreamBytes | ReadonlyArray<StreamBytes>,
   maxNesting: number,
-  names: Exclude<NameSharing, 'none'> = 'per-stream',
+  names: Exclude<NameSharing, 'none'> = 'bounded',
 ): Generator<SpannedContentOperation<StreamBytes>, ReadonlyArray<ContentOperand>> =>
   spannedOperations(content, maxNesting, undefined, names, 'fresh', borrowedImage);
 
@@ -416,32 +427,38 @@ const spannedOperations = function* <Data extends StreamBytes>(
   storage: OperationStorage,
   outputImage: (data: StreamBytes) => Data,
   irregularToken?: LexContext['irregularToken'],
+  endStream?: EndStream,
 ): Generator<SpannedContentOperation<Data>, ReadonlyArray<ContentOperand>> {
   const reader = new OperationReader(maxNesting, meter, names, storage, outputImage, irregularToken);
   const streams = streamList(content);
   let rest: ReadonlyArray<ContentOperand> = [];
   for (const [index, bytes] of streams.entries()) {
-    rest = yield* reader.read(bytes, index, index === streams.length - 1);
+    const last = index === streams.length - 1;
+    rest = yield* reader.read(bytes, index, last);
+    if (!last) {
+      endStream?.(index, reader.carriedName());
+    }
   }
   return rest;
 };
 
 /**
  * Reads operations for immediate execution. The operation and its operand array are valid only until the reader advances.
- * Equal names of one stream share one array, for every name with `per-stream` and for at most 128 names of at most 127 bytes with `bounded`.
+ * Equal names of one stream share one array for at most 128 names of at most 127 bytes, as with `bounded`.
  * `irregularToken`, where given, is called as `LexContext.irregularToken` is, with offsets in the token's stream, before the operation the token is an operand of is given.
+ * Between streams, `endStream` receives the index of the completed stream and the bytes of any name from that stream still pending as the last operand.
  */
 export const readTransientContent = (
   content: ReadonlyArray<StreamBytes>,
   maxNesting: number,
-  names: Exclude<NameSharing, 'none'>,
   irregularToken?: LexContext['irregularToken'],
+  endStream?: EndStream,
 ): Generator<SpannedContentOperation<StreamBytes>, ReadonlyArray<ContentOperand>> => {
   const first = content[0];
   if (content.length === 1 && first !== undefined) {
-    return new OperationReader(maxNesting, undefined, names, 'reused', borrowedImage, irregularToken).read(first, 0, true);
+    return new OperationReader(maxNesting, undefined, 'bounded', 'reused', borrowedImage, irregularToken).read(first, 0, true);
   }
-  return spannedOperations(content, maxNesting, undefined, names, 'reused', borrowedImage, irregularToken);
+  return spannedOperations(content, maxNesting, undefined, 'bounded', 'reused', borrowedImage, irregularToken, endStream);
 };
 
 // Each operation past maxOperations is refused before it is yielded.

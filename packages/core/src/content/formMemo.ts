@@ -4,20 +4,27 @@ import type { ColorSpaceUse, ColourUse, ContentSource, GraphicsState, MarkedCont
 
 import { latin1 } from '../font/fontValues.ts';
 
-/** The bounds of a form memo: the entries it holds, and the characters of its keys and of the descriptions keys share, counted together. */
+/** The bounds of a form memo: the entries it holds, the characters of its keys and of the descriptions keys share, counted together, and the bytes of the long resource names it holds for the reads of content still running. */
 export interface FormMemoLimits {
   readonly entries: number;
   readonly characters: number;
+  readonly nameBytes: number;
 }
 
-/** The bounds of the memo of one page interpretation: 4,096 entries and 1,048,576 characters (UTF-16 code units). */
-export const FORM_MEMO_LIMITS: FormMemoLimits = Object.freeze({ entries: 4096, characters: 1_048_576 });
+/** The bounds of the memo of one page interpretation: 4,096 entries, 1,048,576 characters (UTF-16 code units) and 1,048,576 bytes of long names. */
+export const FORM_MEMO_LIMITS: FormMemoLimits = Object.freeze({ entries: 4096, characters: 1_048_576, nameBytes: 1_048_576 });
 
 // A description longer than this is not kept, and what it describes is known by identity instead, which misses where the value is equal.
 const MAX_DESCRIPTION = 1024;
-// Colours of more components, and names of more bytes, are known by identity; describing them could cost more than the operation that made them.
+// Colours of more components are known by identity, and names of more bytes by a number for their bytes within one read of content; describing them could cost more than the operation that made them.
 const MAX_COMPONENTS = 32;
 const MAX_NAME = 64;
+
+/** The long names met in one read of content, by their bytes as Latin-1 text, and the bytes they hold. */
+interface ReadNames {
+  readonly representatives: Map<string, Uint8Array>;
+  bytes: number;
+}
 
 /** What the first run of a form counted for the tiling cells and glyph procedures it is drawn in, which a skipped draw counts again, and the fewest sources of a paint event it made, undefined where it made none. */
 export interface FormRun {
@@ -119,6 +126,7 @@ const STATE_FIELDS: ReadonlyArray<(state: GraphicsState, memo: FormMemo) => stri
  * The draws of forms a page interpretation has run, by the inputs that decide what a form paints, so that a later draw with equal inputs can be skipped.
  * A key compares colours, the streams a draw is in and the streams being drawn by value, resource dictionaries by identity, which an object parsed again makes a miss rather than a wrong hit, and fonts by the identity of their key and the object revision they were read at.
  * It holds at most `limits.entries` entries and `limits.characters` characters of keys and of the descriptions they share; past either, a draw is not stored, and a description is not kept but replaced by the identity of what it describes.
+ * Beside them it shares resource names of more than 64 bytes within each read of content, keeping up to `limits.nameBytes` bytes of distinct names in reads still running.
  */
 export class FormMemo {
   private readonly limits: FormMemoLimits;
@@ -129,6 +137,10 @@ export class FormMemo {
   private readonly interned = new Map<string, number>();
   private readonly identities = new WeakMap<WeakKey, number>();
   private readonly values = new WeakMap<WeakKey, number>();
+  // A name's representative stays available through its array after the read's table is dropped.
+  private readonly nameRepresentatives = new WeakMap<Uint8Array, Uint8Array>();
+  private readonly readNames = new Map<number, ReadNames>();
+  private nameBytes = 0;
 
   constructor(limits: FormMemoLimits = FORM_MEMO_LIMITS) {
     this.limits = limits;
@@ -157,6 +169,37 @@ export class FormMemo {
     return id;
   }
 
+  /** Records the first array of a long ColorSpace resource name in its read, or the name's own array if keeping its bytes would pass the bound. */
+  noteName(name: Uint8Array, read: number): void {
+    if (name.length <= MAX_NAME || this.nameRepresentatives.has(name)) {
+      return;
+    }
+    let names = this.readNames.get(read);
+    const spelling = latin1(name);
+    const representative = names?.representatives.get(spelling);
+    if (representative === undefined && this.nameBytes + name.length <= this.limits.nameBytes) {
+      if (names === undefined) {
+        names = { representatives: new Map(), bytes: 0 };
+        this.readNames.set(read, names);
+      }
+      names.representatives.set(spelling, name);
+      names.bytes += name.length;
+      this.nameBytes += name.length;
+    }
+    this.nameRepresentatives.set(name, representative ?? name);
+  }
+
+  /** Drops the long-name tables of the `count` reads numbered from `first`. */
+  endReads(first: number, count: number): void {
+    for (let read = first; read < first + count; read++) {
+      const names = this.readNames.get(read);
+      if (names !== undefined) {
+        this.nameBytes -= names.bytes;
+        this.readNames.delete(read);
+      }
+    }
+  }
+
   // The number of a description, the same for equal descriptions while they fit the bounds; past them, `otherwise`.
   private intern(description: string, otherwise: () => number): number {
     this.built += description.length;
@@ -173,7 +216,7 @@ export class FormMemo {
     return id;
   }
 
-  /** A number for a colour use, equal for uses whose space, resource name, components, pattern and indirect object are equal: a space or a long name by identity, a pattern by identity. */
+  /** A number for a colour use, equal for uses whose space, resource name, components, pattern and indirect object are equal: a space and a pattern by identity, and a resource name of more than 64 bytes by its bytes within the read of content that parsed it. */
   colour(use: ColorSpaceUse): number {
     const known = this.values.get(use);
     if (known !== undefined) {
@@ -187,7 +230,10 @@ export class FormMemo {
       const spaceText = space?.kind === 'name' && space.bytes.length <= MAX_NAME ? `n${text(latin1(space.bytes))}` : `o${String(this.identity(space))}`;
       let nameText = 'u';
       if (resourceName !== undefined) {
-        nameText = resourceName.length <= MAX_NAME ? `n${text(latin1(resourceName))}` : `o${String(this.identity(resourceName))}`;
+        nameText =
+          resourceName.length <= MAX_NAME
+            ? `n${text(latin1(resourceName))}`
+            : `o${String(this.identity(this.nameRepresentatives.get(resourceName) ?? resourceName))}`;
       }
       const components = use.components.map(value => num(value)).join(',');
       const indirect = use.reference === undefined ? 'u' : `${reference(use.reference)}@${use.revision === undefined ? 'u' : num(use.revision)}`;
