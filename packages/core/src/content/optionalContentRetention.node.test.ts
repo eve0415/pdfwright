@@ -120,4 +120,18 @@ describe('what an optional content reader keeps for the call', () => {
     );
     expect(held < 100).toBe(true);
   });
+
+  it('keeps the print categories of each group as one integer', () => {
+    // A set of categories for each group held about 235 bytes a group with the configuration's state; one integer holds about 75.
+    const groups = references(COUNT);
+    const held = heldPerEntry(
+      {
+        catalog: listed(groups, `/AS[<</Event/Print/Category[/Print/View]/OCGs[${groups}]>>]`),
+        objects: numberedFrom(() => '<</Type/OCG/Usage<</Print<</PrintState/ON>>>>>>', COUNT),
+        values: [pdfReference(FIRST, 0)],
+      },
+      COUNT,
+    );
+    expect(held < 130).toBe(true);
+  });
 });

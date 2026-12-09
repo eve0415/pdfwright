@@ -56,8 +56,8 @@ export interface OptionalContentConfiguration {
   readonly states: ReadonlyMap<string, 'on' | 'off'>;
   /** The intents whose groups are used, or `all`. */
   readonly intents: ReadonlySet<string> | 'all';
-  /** For each listed group that a usage application dictionary with Event Print names, the categories of every such dictionary that names it; a group's usage dictionary is read only when the group is. */
-  readonly printCategories: ReadonlyMap<string, ReadonlySet<string>>;
+  /** For each listed group that a usage application dictionary with Event Print names, the categories of Table 102 of every such dictionary that names it, as `packCategory` keeps them; a group's usage dictionary is read only when the group is. */
+  readonly printCategories: ReadonlyMap<string, number>;
   /** At most one warning of each kind, so that copying them into each membership costs a constant. */
   readonly warnings: ReadonlyArray<InspectWarning>;
   readonly complete: boolean;
@@ -137,11 +137,36 @@ const NONE: Membership = { visibility: 'none', warnings: [], complete: true, con
 const POLICIES = new Set(['AllOn', 'AnyOn', 'AnyOff', 'AllOff']);
 
 // The categories of Table 102 a usage application dictionary can name.
-const CATEGORY_KEYS: ReadonlyMap<string, Uint8Array> = new Map(
-  ['Print', 'View', 'Export', 'Zoom', 'User', 'Language'].map(name => [name, pdfName(name).bytes]),
-);
+const CATEGORY_NAMES = ['Print', 'View', 'Export', 'Zoom', 'User', 'Language'] as const;
 
-const PRINT_CATEGORY: ReadonlySet<string> = new Set(['Print']);
+const CATEGORY_KEYS: ReadonlyMap<string, Uint8Array> = new Map(CATEGORY_NAMES.map(name => [name, pdfName(name).bytes]));
+
+const CATEGORY_CODES: ReadonlyMap<string, number> = new Map(CATEGORY_NAMES.map((name, index) => [name, index + 1]));
+
+const PRINT_CATEGORY: ReadonlyArray<string> = ['Print'];
+
+// A group's print categories are kept as one integer: the position in CATEGORY_NAMES plus one of each category in the order first named, three bits each. A name the table does not define is left out, since a usage dictionary is never read for it.
+const packCategory = (packed: number, category: string): number => {
+  const code = CATEGORY_CODES.get(category) ?? 0;
+  let shift = 0;
+  for (let rest = packed; rest !== 0; rest >>= 3, shift += 3) {
+    if ((rest & 7) === code) {
+      return packed;
+    }
+  }
+  return code === 0 ? packed : packed | (code << shift);
+};
+
+const categoriesOf = (packed: number): Array<string> => {
+  const names: Array<string> = [];
+  for (let rest = packed; rest !== 0; rest >>= 3) {
+    const name = CATEGORY_NAMES[(rest & 7) - 1];
+    if (name !== undefined) {
+      names.push(name);
+    }
+  }
+  return names;
+};
 
 const STATE_ENTRIES: ReadonlyMap<string, string> = new Map([
   ['Print', 'PrintState'],
@@ -275,8 +300,8 @@ const recommendation = (reads: Reads, usage: PdfDictionaryEntries | undefined, c
 };
 
 // The categories of the usage application dictionaries with Event Print that name each listed group. Table 103 and the paragraph after it: a group is ON only when every category of every such dictionary recommends ON, so the categories of all of them are taken together.
-const printCategories = (reads: Reads, entries: PdfDictionaryEntries, states: ReadonlyMap<string, 'on' | 'off'>, failed: Failed): Map<string, Set<string>> => {
-  const categoriesOf = new Map<string, Set<string>>();
+const printCategories = (reads: Reads, entries: PdfDictionaryEntries, states: ReadonlyMap<string, 'on' | 'off'>, failed: Failed): Map<string, number> => {
+  const packedOf = new Map<string, number>();
   for (const item of reads.items(entries.get(AUTO_STATE), failed)) {
     const application = reads.dictionary(item, failed);
     if (application === undefined || nameOf(reads.read(application.get(EVENT), failed)) !== 'Print') {
@@ -289,20 +314,20 @@ const printCategories = (reads: Reads, entries: PdfDictionaryEntries, states: Re
         continue;
       }
       reads.charge(categories.size);
-      const known = categoriesOf.get(key) ?? new Set();
+      let known = packedOf.get(key) ?? 0;
       for (const category of categories) {
-        known.add(category);
+        known = packCategory(known, category);
       }
-      categoriesOf.set(key, known);
+      packedOf.set(key, known);
     }
   }
-  return categoriesOf;
+  return packedOf;
 };
 
 // Whether printing could give a group another state than the default configuration does: any OFF recommendation makes it OFF, whatever the categories that depend on the surroundings give.
 const printChanges = (
   reads: Reads,
-  { usage, categories, state }: { usage: PdfDictionaryEntries | undefined; categories: ReadonlySet<string>; state: 'on' | 'off' },
+  { usage, categories, state }: { usage: PdfDictionaryEntries | undefined; categories: ReadonlyArray<string>; state: 'on' | 'off' },
   failed: Failed,
 ): boolean => {
   const found = new Set<'on' | 'off' | 'maybe'>();
@@ -409,7 +434,7 @@ const readConfiguration = (reads: Reads, value: PdfDirectObject | undefined): Op
     const autoState = reads.read(entries.get(AUTO_STATE), failed);
     shape.malformed ||= autoState !== undefined && autoState.kind !== 'array';
   }
-  const printCategoriesOf = entries === undefined ? new Map<string, Set<string>>() : printCategories(reads, entries, states, failed);
+  const printCategoriesOf = entries === undefined ? new Map<string, number>() : printCategories(reads, entries, states, failed);
   return {
     readable: true,
     entryCount: reads.entryCount,
@@ -582,8 +607,8 @@ export class OptionalContent {
           own.add('unreadable');
         };
         const usage = this.reads.dictionary(entries.get(USAGE), failed);
-        const changes = (categories: ReadonlySet<string>): boolean => printChanges(this.reads, { usage, categories, state: listed }, failed);
-        if ((named !== undefined && changes(named)) || changes(PRINT_CATEGORY)) {
+        const changes = (categories: ReadonlyArray<string>): boolean => printChanges(this.reads, { usage, categories, state: listed }, failed);
+        if ((named !== undefined && changes(categoriesOf(named))) || changes(PRINT_CATEGORY)) {
           own.add('print-changed');
         }
       }

@@ -589,4 +589,18 @@ describe('what a reader keeps of each reading', () => {
     ];
     expect([read(), read()]).toStrictEqual([expected, expected]);
   });
+
+  it('reads the print categories of every usage application that names a group, in any order, past the categories Table 102 does not define', () => {
+    // Each group prints on unless Language, which none of the usage dictionaries holds, is among its categories.
+    const usage = '/Usage<</Print<</PrintState/ON>>/View<</ViewState/ON>>/Export<</ExportState/ON>>>>';
+    const objects = [13, 14, 15, 16].map(number => ({ number, body: `<</Type/OCG${usage}>>` }));
+    const applications = [
+      '<</Event/Print/Category[/Foo/Print/View/Export/Zoom]/OCGs[13 0 R 14 0 R 15 0 R 16 0 R]>>',
+      '<</Event/Print/Category[/Bar/Language]/OCGs[14 0 R]>>',
+      '<</Event/Print/Category[/Zoom/Export/View/Print/Baz/Language]/OCGs[15 0 R]>>',
+      '<</Event/View/Category[/Language]/OCGs[16 0 R]>>',
+    ];
+    const catalog = properties(`/AS[${applications.join('')}]`, '13 0 R 14 0 R 15 0 R 16 0 R');
+    expect(memberships(catalog, objects, [13, 14, 15, 16])).toStrictEqual(['visible', 'visible optional-content', 'visible optional-content', 'visible']);
+  });
 });
