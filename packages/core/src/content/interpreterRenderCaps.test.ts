@@ -1,7 +1,7 @@
 import type { TestObject } from '../testing/pdfBuilder.ts';
 import type { TestPage } from '../testing/textPdf.ts';
 import type { InspectWarning } from './inspectWarning.ts';
-import type { DrawClip, InterpretOptions } from './interpreter.ts';
+import type { DrawClip, InterpretOptions, PaintEvent } from './interpreter.ts';
 
 import { describe, expect, it } from 'vitest';
 
@@ -486,6 +486,58 @@ describe('form content kept for later draws', () => {
     expect(emptyFormDraws(1536, before)).toBe(unbounded);
     expect(emptyFormDraws(1535, before)).toBeGreaterThan(unbounded);
     expect(emptyFormDraws(1535, before)).toBe(emptyFormDraws(0, before));
+  });
+
+  it('keeps the fourth tracked form and decodes the fifth at every draw with a count of four', () => {
+    const filterObjects = [124, 125];
+    const bytes = textPdfBytes({
+      pages: [
+        {
+          content: '/A Do /B Do /C Do /D Do /E Do /D Do /E Do /D Do /E Do',
+          resources: '/XObject<</A 110 0 R/B 111 0 R/C 112 0 R/D 120 0 R/E 121 0 R>>',
+        },
+      ],
+      objects: [
+        ...[110, 111, 112].map(number => form(number, '/BBox[0 0 50 50]', '')),
+        ...filterObjects.flatMap((number, index) => [
+          form(120 + index, `/BBox[0 0 50 50]/Filter ${String(number)} 0 R`, `${hex(`0 0 ${String(1 + index)} 1 re f`)}>`),
+          { number, body: '/ASCIIHexDecode' },
+        ]),
+      ],
+    });
+    const interpreted = (options: InterpretOptions) => {
+      const filterReads = new Map<number, number>();
+      const document = internalsOf(
+        loadDocument(bytes, {
+          parsedObjectCacheBytes: 0,
+          beforeRead: read => {
+            if (read.kind === 'object' && filterObjects.includes(read.objectNumber)) {
+              filterReads.set(read.objectNumber, (filterReads.get(read.objectNumber) ?? 0) + 1);
+            }
+          },
+        }),
+      );
+      if (document === undefined) {
+        throw new Error('the document has no internals');
+      }
+      const paints: Array<PaintEvent> = [];
+      const result = inOperation(() =>
+        interpretPage(document, 0, {
+          ...options,
+          paint: event => {
+            paints.push(event);
+          },
+        }),
+      );
+      return { output: { result, paints }, filterReads: filterObjects.map(number => filterReads.get(number)) };
+    };
+    const unbounded = interpreted({});
+    const bounded = interpreted({ maxKeptContentRecords: 4 });
+    expect(bounded.output).toStrictEqual(unbounded.output);
+    expect([unbounded.filterReads, bounded.filterReads]).toStrictEqual([
+      [2, 2],
+      [2, 3],
+    ]);
   });
 
   it('tracks every stream for keeping without maxKeptContentBytes, past the 8,192 its default in renderPage holds', () => {

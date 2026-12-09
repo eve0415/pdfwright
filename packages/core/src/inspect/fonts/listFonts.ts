@@ -10,7 +10,7 @@ import type { PdfDictionaryEntries } from '../../object/pdfDictionaryEntries.ts'
 import type { PdfDirectObject, PdfObject, PdfReference } from '../../object/pdfObject.ts';
 import type { Type3Reading, Type3Summary } from './type3Glyphs.ts';
 
-import { interpretPage, interpreterLimits, processedBytesCap } from '../../content/interpreter.ts';
+import { INSPECTION_KEPT_CONTENT_LIMITS, interpretPage, interpreterLimits, processedBytesCap } from '../../content/interpreter.ts';
 import { unreadable } from '../../content/unreadable.ts';
 import { internalsOf, withCappedDocumentOperation } from '../../document/documentInternals.ts';
 import { createInheritedCache, inherited } from '../../document/loadedPage.ts';
@@ -524,6 +524,7 @@ const showPage = (listing: Listing, index: number): void => {
     fonts: listing.fonts,
     inheritance: listing.cache,
     ...listing.limits,
+    ...INSPECTION_KEPT_CONTENT_LIMITS,
     annotations: 'printable',
     text: event => {
       if (event.string.length > 0) {
