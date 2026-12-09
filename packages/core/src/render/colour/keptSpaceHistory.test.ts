@@ -6,6 +6,7 @@ import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import displayP3Bytes from '../../../../../tests/fixtures/icc/DisplayP3-v4.icc?icc-bytes';
+import srgbBytes from '../../../../../tests/fixtures/icc/sRGB2014.icc?icc-bytes';
 import { interpretPage } from '../../content/interpreter.ts';
 import { internalsOf } from '../../document/documentInternals.ts';
 import { loadDocument } from '../../document/loadDocument.ts';
@@ -27,24 +28,31 @@ interface Lookup {
   readonly name: string;
 }
 
-// What resolving `lookups` in turn with one resolver gives for each, and the warnings the resolver raised, as kind, reason and detail, under the ColorSpace resources of the page of `input`.
-const resolved = (input: TextPdf, lookups: ReadonlyArray<Lookup>, keptBytes?: number): { readonly shown: Array<Shown>; readonly warnings: Array<string> } =>
+// What resolving `lookups` in turn with one resolver gives for each, with the bytes the resolver's kept spaces count after each, and the warnings the resolver raised, as kind, reason and detail, under the ColorSpace resources of the page of `input`, loaded with `parsedObjectCacheBytes` when given.
+const resolved = (
+  input: TextPdf,
+  lookups: ReadonlyArray<Lookup>,
+  keptBytes?: number,
+  parsedObjectCacheBytes?: number,
+): { readonly shown: Array<Shown>; readonly kept: Array<number>; readonly warnings: Array<string> } =>
   inOperation(() => {
-    const internals = internalsOf(loadDocument(textPdfBytes(input)));
+    const internals = internalsOf(loadDocument(textPdfBytes(input), parsedObjectCacheBytes === undefined ? {} : { parsedObjectCacheBytes }));
     if (internals === undefined) {
       throw new Error('the document has no internals');
     }
     const colours = new RenderColours(internals, keptBytes === undefined ? {} : { keptBytes });
     const shown: Array<Shown> = [];
+    const kept: Array<number> = [];
     interpretPage(internals, 0, {
       paint: event => {
         for (const lookup of lookups) {
           const space = colours.resolve(lookup.space, event.resources, { name: () => lookup.name });
           shown.push(space.kind === 'colour' ? space.toSrgb(lookup.components) : space.kind);
+          kept.push(colours.keptBytes);
         }
       },
     });
-    return { shown, warnings: colours.warnings.map(warning => `${warning.kind}:${warning.reason ?? ''} ${warning.detail}`) };
+    return { shown, kept, warnings: colours.warnings.map(warning => `${warning.kind}:${warning.reason ?? ''} ${warning.detail}`) };
   });
 
 // What `later` gives after `earlier`, beside what it gives alone, with the warnings of each run.
@@ -59,6 +67,11 @@ const afterAndAlone = (input: TextPdf, earlier: ReadonlyArray<Lookup>, later: Lo
 };
 
 const hex = (bytes: Uint8Array): string => Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
+// An ICC profile stream of three components, object `number`, holding `bytes` under ASCIIHexDecode.
+const iccObject = (number: number, bytes: Uint8Array): TestObject => ({ number, body: streamBody('/N 3/Filter/ASCIIHexDecode', `${hex(bytes)}>`) });
+// The 3,024-byte sRGB2014 profile, object 103.
+const SRGB = iccObject(103, srgbBytes);
+const RGB = [0.2, 0.4, 0.6];
 const zeros = (count: number): string => Array.from({ length: count }, () => '0').join(' ');
 // A Display P3 profile of 480 bytes, three components.
 const P3: TestObject = {
@@ -329,8 +342,189 @@ describe('a space over another kept on its own', () => {
   });
 });
 
+describe('a colour space whose ICC profile the kept spaces hold', () => {
+  // T and S name the sRGB2014 profile, kept at 6,048 bytes, through arrays of their own, and L, an Indexed space whose array holds `padding` zeros, fills the kept spaces: at 655,360 bytes of keptBytes they hold at most 327,680 bytes in 5 spaces.
+  const page = (padding: number): TextPdf => ({
+    pages: [{ content: '0 0 1 1 re f' }],
+    objects: [
+      { number: 7, body: '[/ICCBased 103 0 R]' },
+      { number: 8, body: '[/ICCBased 103 0 R]' },
+      { number: 9, body: `[/Indexed/DeviceRGB 0 10 0 R ${zeros(padding)}]` },
+      { number: 10, body: streamBody('/Filter/ASCIIHexDecode', '336699>') },
+      SRGB,
+    ],
+  });
+  const T: Lookup = { space: pdfReference(7, 0), components: RGB, name: '/T' };
+  const S: Lookup = { space: pdfReference(8, 0), components: RGB, name: '/S' };
+  const L: Lookup = { space: pdfReference(9, 0), components: [0], name: '/L' };
+
+  // S, which finds the profile T kept, adds to the kept spaces only what it read beside the profile, 1,539 bytes, and drops them only once those bytes would take them past their bound, from 1,991 zeros, not for the profile's decoded bytes, which it counts for its own decisions alone.
+  it('drops the kept spaces for what it read beside the profile, not for the profile they hold', () => {
+    expect([1990, 1991].map(padding => resolved(page(padding), [T, L, S, L], 655_360).kept)).toStrictEqual([
+      [6048, 326_093, 327_632, 327_632],
+      [6048, 326_253, 6048, 326_253],
+    ]);
+  });
+});
+
+describe('an object a colour space reads again after the document parsed it again', () => {
+  // X is a Separation space over DeviceRGB whose colorant is object 9, the name ASCIIHexDecode, which the Filter of its tint transform names too; the DefaultRGB space's array holds 200,000 spaces, and parsing it while X is built pushes object 9 out of the document's 65,536 bytes of parsed objects before the transform reads it again. After DeviceRGB, which keeps the Default space, nothing is parsed between the two reads.
+  const page: TextPdf = {
+    pages: [{ content: '0 0 1 1 re f', resources: '/ColorSpace<</DefaultRGB 20 0 R>>' }],
+    objects: [
+      { number: 5, body: `[/Separation 9 0 R/DeviceRGB 10 0 R ${zeros(23)} (${'x'.repeat(104)})]` },
+      { number: 9, body: '/ASCIIHexDecode' },
+      // The calculator program {dup dup}.
+      { number: 10, body: streamBody('/FunctionType 4/Domain[0 1]/Range[0 1 0 1 0 1]/Filter 9 0 R', '7b647570206475707d>') },
+      { number: 20, body: `[/CalRGB 21 0 R${' '.repeat(200_000)}]` },
+      { number: 21, body: '<</WhitePoint[0.9505 1 1.089]>>' },
+    ],
+  };
+  const X: Lookup = { space: pdfReference(5, 0), components: [1], name: '/X' };
+  const DEVICE_RGB: Lookup = { space: pdfName('DeviceRGB'), components: RGB, name: '/D' };
+
+  // X counts object 9 once either way, and is drawn from 15,658 bytes of keptBytes and refused at 15,657, recorded from a resolver that kept nothing before.
+  it('draws or refuses it as alone', () => {
+    const results = [15_657, 15_658].map(keptBytes => [
+      resolved(page, [X], keptBytes, 65_536).shown[0],
+      resolved(page, [DEVICE_RGB, X], keptBytes, 65_536).shown.at(-1),
+    ]);
+    expect(results).toStrictEqual([
+      ['unreadable', 'unreadable'],
+      [0xff_f9_f4, 0xff_f9_f4],
+    ]);
+  });
+});
+
+describe('a space kept after a deeper one was resolved', () => {
+  // Pattern spaces 10 0 R to 42 0 R, each over the next, over DeviceGray, nest 32 levels below the first; X, a CalRGB space, is kept at the top after them, and Y, a Pattern space over X, meets it one level down.
+  const page: TextPdf = {
+    pages: [{ content: '0 0 1 1 re f' }],
+    objects: [
+      ...Array.from({ length: 33 }, (_, index) => ({ number: 10 + index, body: index === 32 ? '/DeviceGray' : `[/Pattern ${String(11 + index)} 0 R]` })),
+      { number: 50, body: '[/CalRGB<</WhitePoint[0.9505 1 1.089]>>]' },
+      { number: 51, body: '[/Pattern 50 0 R]' },
+    ],
+  };
+  const top: Lookup = { space: pdfReference(10, 0), components: [], name: '/P' };
+  const X: Lookup = { space: pdfReference(50, 0), components: RGB, name: '/X' };
+  const Y: Lookup = { space: pdfReference(51, 0), components: [], name: '/Y' };
+
+  it('gives a space over it what it gives alone', () => {
+    expect([lastOrThrown(page, [Y]), lastOrThrown(page, [X, Y]), lastOrThrown(page, [top, X, Y])]).toStrictEqual(['pattern', 'pattern', 'pattern']);
+  });
+});
+
+describe('a space over a part found kept', () => {
+  // A, an ICCBased space over the Display P3 profile, and S, a Separation space over A holding 25 zeros of its own: S met after A finds A kept.
+  const page: TextPdf = {
+    pages: [{ content: '0 0 1 1 re f' }],
+    objects: [
+      { number: 7, body: '[/ICCBased 102 0 R]' },
+      { number: 8, body: `[/Separation/Spot 7 0 R<</FunctionType 2/Domain[0 1]/C0[0 0 0]/C1[1 0.5 0]/N 1>> ${zeros(25)}]` },
+      P3,
+    ],
+  };
+  const A: Lookup = { space: pdfReference(7, 0), components: RGB, name: '/A' };
+  const S: Lookup = { space: pdfReference(8, 0), components: [1], name: '/S' };
+
+  // At the default keptBytes, and at 18,908, where one space is kept at a time, the kept spaces count as much after A and S as after S alone, which keeps A beneath it.
+  it('leaves the kept spaces counting what resolving it alone leaves', () => {
+    const last = (lookups: ReadonlyArray<Lookup>, keptBytes?: number) => {
+      const { shown, kept } = resolved(page, lookups, keptBytes);
+      return [shown.at(-1), kept.at(-1)];
+    };
+    expect([undefined, 18_908].map(keptBytes => last([A, S], keptBytes))).toStrictEqual([undefined, 18_908].map(keptBytes => last([S], keptBytes)));
+  });
+
+  // X, an Indexed space over a Separation space over A2, the sRGB2014 profile's ICCBased space, each array holding 40 zeros: X alone is drawn from 31,774 bytes of keptBytes and refused at 31,773, and so after A2.
+  it('draws or refuses an Indexed space over a Separation space over it as alone', () => {
+    const indexed: TextPdf = {
+      pages: [{ content: '0 0 1 1 re f' }],
+      objects: [
+        { number: 7, body: '[/ICCBased 103 0 R]' },
+        { number: 8, body: `[/Indexed 9 0 R 1<ff000000ff00> ${zeros(40)}]` },
+        { number: 9, body: `[/Separation/Spot 7 0 R<</FunctionType 2/Domain[0 1]/C0[0 0 0]/C1[1 0.5 0]/N 1>> ${zeros(40)}]` },
+        SRGB,
+      ],
+    };
+    const A2: Lookup = { space: pdfReference(7, 0), components: RGB, name: '/A' };
+    const X: Lookup = { space: pdfReference(8, 0), components: [1], name: '/X' };
+    expect([31_773, 31_774].map(keptBytes => [lastOrThrown(indexed, [X], keptBytes), lastOrThrown(indexed, [A2, X], keptBytes)])).toStrictEqual([
+      ['unreadable', 'unreadable'],
+      [0, 0],
+    ]);
+  });
+});
+
+describe('a space refused for what it keeps, met again deeper', () => {
+  // K, a Separation space over an ICCBased array naming the Display P3 profile, is refused at 15,731 bytes of keptBytes for what it keeps, its alternate one level below it; Pattern spaces 60 0 R to 91 0 R, each over the next, the last over K, meet K 32 levels down, so that its alternate is 33.
+  const page: TextPdf = {
+    pages: [{ content: '0 0 1 1 re f' }],
+    objects: [
+      { number: 5, body: '[/Separation/Spot[/ICCBased 102 0 R]<</FunctionType 2/Domain[0 1]/C0[0 0 0]/C1[1 0.5 0]/N 1>>]' },
+      ...Array.from({ length: 32 }, (_, index) => ({ number: 60 + index, body: `[/Pattern ${index === 31 ? '5' : String(61 + index)} 0 R]` })),
+      P3,
+    ],
+  };
+  const K: Lookup = { space: pdfReference(5, 0), components: [1], name: '/K' };
+  const top: Lookup = { space: pdfReference(60, 0), components: [], name: '/P' };
+
+  it('throws for the chain over it as alone', () => {
+    expect([lastOrThrown(page, [K], 15_731), lastOrThrown(page, [top], 15_731), lastOrThrown(page, [K, top], 15_731)]).toStrictEqual([
+      'unreadable',
+      'color-space-depth',
+      'color-space-depth',
+    ]);
+  });
+});
+
+describe('a device space refused by name, met again deeper', () => {
+  // DeviceRGB under a DefaultRGB that is a DeviceN space over the Display P3 profile, which 13,000 bytes of keptBytes refuse with it for what it keeps, the Default space one level below the name and its alternate two; Pattern spaces 60 0 R to 91 0 R, each over the next, the last over the name DeviceRGB, meet the name 32 levels down.
+  const page: TextPdf = {
+    pages: [{ content: '0 0 1 1 re f', resources: '/ColorSpace<</DefaultRGB 7 0 R>>' }],
+    objects: [
+      { number: 7, body: '[/DeviceN[/a/b/c][/ICCBased 102 0 R]8 0 R]' },
+      { number: 8, body: streamBody('/FunctionType 4/Domain[0 1 0 1 0 1]/Range[0 1 0 1 0 1]', '{}') },
+      ...Array.from({ length: 32 }, (_, index) => ({ number: 60 + index, body: `[/Pattern ${index === 31 ? '/DeviceRGB' : `${String(61 + index)} 0 R`}]` })),
+      P3,
+    ],
+  };
+  const name: Lookup = { space: pdfName('DeviceRGB'), components: RGB, name: '/N' };
+  const top: Lookup = { space: pdfReference(60, 0), components: [], name: '/P' };
+
+  it('throws for the chain over it as alone', () => {
+    expect([lastOrThrown(page, [name], 13_000), lastOrThrown(page, [top], 13_000), lastOrThrown(page, [name, top], 13_000)]).toStrictEqual([
+      'unreadable',
+      'color-space-depth',
+      'color-space-depth',
+    ]);
+  });
+});
+
+describe('an Indexed space over DeviceRGB under a DefaultRGB naming a profile', () => {
+  // X, an Indexed space over the name DeviceRGB holding 10 zeros, under a DefaultRGB over the Display P3 profile: drawn from 5,036 bytes of keptBytes, refused at 5,035, and kept at 2,518 bytes.
+  const page: TextPdf = {
+    pages: [{ content: '0 0 1 1 re f', resources: '/ColorSpace<</DefaultRGB 7 0 R>>' }],
+    objects: [{ number: 7, body: '[/ICCBased 102 0 R]' }, { number: 8, body: `[/Indexed/DeviceRGB 1<ff000000ff00> ${zeros(10)}]` }, P3],
+  };
+  const X: Lookup = { space: pdfReference(8, 0), components: [1], name: '/X' };
+
+  it('draws it from 5,036 bytes of keptBytes', () => {
+    expect(
+      [5035, 5036].map(keptBytes => {
+        const { shown, kept } = resolved(page, [X], keptBytes);
+        return [shown[0], kept[0]];
+      }),
+    ).toStrictEqual([
+      ['unreadable', 0],
+      [0x00_ff_00, 2518],
+    ]);
+  });
+});
+
 describe('properties', () => {
-  // Spaces that share profiles, kept parts and names: an ICCBased space, a Separation space over it and one over its own array naming the profile, an Indexed space over the ICCBased space, DeviceGray by name and through a reference with a CalGray Default space, a CalRGB space and a Pattern space over the Indexed space.
+  // Spaces that share profiles, kept parts and names: an ICCBased space, a Separation space over it and one over its own array naming the profile, an Indexed space over the ICCBased space, DeviceGray by name and through a reference with a CalGray Default space, a CalRGB space, a Pattern space over the Indexed space, and an Indexed space over a Separation space over an ICCBased space naming the sRGB2014 profile, each array of the last two holding 40 zeros, with that ICCBased space.
   const pool: TextPdf = {
     pages: [{ content: '0 0 1 1 re f', resources: '/ColorSpace<</DefaultGray[/CalGray<</WhitePoint[0.9505 1 1.089]>>(padding)]>>' }],
     objects: [
@@ -341,7 +535,11 @@ describe('properties', () => {
       { number: 11, body: '[/Indexed 7 0 R 1<ff000000ff00>]' },
       { number: 12, body: '[/CalRGB<</WhitePoint[0.9505 1 1.089]>>]' },
       { number: 13, body: '[/Pattern 11 0 R]' },
+      { number: 14, body: `[/Indexed 15 0 R 1<ff000000ff00> ${zeros(40)}]` },
+      { number: 15, body: `[/Separation/Spot 16 0 R<</FunctionType 2/Domain[0 1]/C0[0 0 0]/C1[1 0.5 0]/N 1>> ${zeros(40)}]` },
+      { number: 16, body: '[/ICCBased 103 0 R]' },
       P3,
+      SRGB,
     ],
   };
   const lookups: ReadonlyArray<Lookup> = [
@@ -353,6 +551,8 @@ describe('properties', () => {
     REFERENCED_GREY,
     { space: pdfReference(12, 0), components: [0.2, 0.4, 0.6], name: '/E' },
     { space: pdfReference(13, 0), components: [], name: '/F' },
+    { space: pdfReference(14, 0), components: [1], name: '/G' },
+    { space: pdfReference(16, 0), components: RGB, name: '/H' },
   ];
 
   it('gives each lookup what it gives alone, whatever was resolved before it, at any maxKeptBytes', () => {
