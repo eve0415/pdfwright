@@ -85,6 +85,9 @@ const NOTE_BITS = {
   'renderers-differ': 128,
 } as const satisfies Record<Note, number>;
 
+// The notes that give a membership a warning of its own: every note but renderers-differ.
+const WARNED_NOTES = 127;
+
 // The notes a reading met, as bits of NOTE_BITS.
 class Trace {
   bits = 0;
@@ -440,6 +443,8 @@ export class OptionalContent {
   private configuration: OptionalContentConfiguration | undefined | null = null;
   private readonly byReference = new Map<string, Membership>();
   private readonly byIdentity = new WeakMap<PdfDictionaryEntries, Membership>();
+  // The membership of each visibility and contested value whose reading met no note with a warning, shared by every value that gives it.
+  private readonly plain: Array<Membership | undefined> = [];
   // Each group read, by reference, as packGroup gives it.
   private readonly groups = new Map<string, number>();
   // Each expression read that is kept, by reference, as packExpression gives it.
@@ -519,6 +524,13 @@ export class OptionalContent {
   private verdict(configuration: OptionalContentConfiguration, state: State, notes: number, label: string): Membership {
     const visibility = state === 'none' ? 'none' : state === 'on' ? 'visible' : 'hidden';
     const contested = hasNote(notes, 'renderers-differ') || configuration.repeated;
+    // Without a warning of its own, a membership is the configuration's warnings and completeness with this visibility, so one object serves every value that gives it; one with warnings of its own keeps them, since a page reports each warning object once.
+    if ((notes & WARNED_NOTES) === 0) {
+      const index = (state === 'none' ? 0 : state === 'on' ? 2 : 4) + (contested ? 1 : 0);
+      const shared = this.plain[index] ?? { visibility, warnings: configuration.warnings, complete: configuration.complete, contested };
+      this.plain[index] = shared;
+      return shared;
+    }
     const warnings = [...configuration.warnings];
     const details: ReadonlyArray<readonly [Note, string]> = [
       ['unlisted', `${label} reads an optional content group that OCProperties OCGs does not list, which has no effect`],

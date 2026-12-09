@@ -107,4 +107,17 @@ describe('what an optional content reader keeps for the call', () => {
     );
     expect(held < 100).toBe(true);
   });
+
+  it('keeps each membership dictionary that raises no warning as a reference to a membership it shares', () => {
+    // A membership object of its own with a copy of the configuration's warnings held about 150 bytes a dictionary; a shared one leaves the key and the map entry, about 60.
+    const held = heldPerEntry(
+      {
+        catalog: listed(GROUP),
+        objects: numberedFrom(() => `<</Type/OCMD/OCGs ${GROUP}>>`, COUNT),
+        values: Array.from({ length: COUNT }, (_, index) => pdfReference(FIRST + index, 0)),
+      },
+      COUNT,
+    );
+    expect(held < 100).toBe(true);
+  });
 });

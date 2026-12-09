@@ -561,4 +561,32 @@ describe('what a reader keeps of each reading', () => {
     // Read again one array deeper, expression 33 would reach depth 33.
     expect(() => content.membership(pdfReference(28, 0))).toThrow(expect.objectContaining({ reason: 'visibility-expression-depth' }));
   });
+
+  it('gives memberships without warnings of their own the configuration warnings, completeness and their own visibility and contest', () => {
+    // An ON that is not an array makes the configuration warn and incomplete; group B is off.
+    const catalog = `/OCProperties<</OCGs[${A} ${B}]/D<</OFF[${B}]/ON 5>>>>`;
+    const objects = numbered([
+      `<</Type/OCMD/OCGs[${A}]>>`,
+      `<</Type/OCMD/VE[/And ${A}]>>`,
+      `<</Type/OCMD/OCGs[${B}]>>`,
+      `<</Type/OCMD/VE[/And ${B}]>>`,
+      '<</Type/OCMD>>',
+      '<</Type/OCMD/OCGs[]/P/AllOn>>',
+    ]);
+    const content = reader(catalog, objects);
+    const configuration = 'the optional content configuration has an OCGs, ON, OFF or AS entry that is not an array, so which groups are off is not known';
+    const read = (): ReadonlyArray<ReadonlyArray<unknown>> =>
+      [20, 21, 22, 23, 24, 25, 20, 23].map(number => whole(content.membership(pdfReference(number, 0))));
+    const expected = [
+      ['visible', [configuration], false, false],
+      ['visible', [configuration], false, true],
+      ['hidden', [configuration], false, false],
+      ['hidden', [configuration], false, true],
+      ['none', [configuration], false, false],
+      ['none', [configuration], false, true],
+      ['visible', [configuration], false, false],
+      ['hidden', [configuration], false, true],
+    ];
+    expect([read(), read()]).toStrictEqual([expected, expected]);
+  });
 });
