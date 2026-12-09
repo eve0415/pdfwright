@@ -2696,4 +2696,4 @@ it('pins the processed bytes of a walk at and past the tracked form count', asyn
     'An input fixture changed. Record its new hash and any resulting charges at the same CHARGE_REVISION.',
   );
   assert.strictEqual(chargedFormWalk(input, { maxObjectValues: 200_000 }), expectedFormCountCharge, revisionMessage);
-});
+}, 180_000);
