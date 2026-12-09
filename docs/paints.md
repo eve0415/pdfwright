@@ -228,6 +228,13 @@ A page whose tables all fit within the bound builds each transform once.
 A page that draws in turn from more table bytes than the bound builds a transform again at nearly every draw, and can reach `max-processed-bytes` at the default limits.
 For example, four spaces whose tables each decode to the 16 MiB that `maxDecodedBytes` allows by default count more than 64 MiB together, since each transform also counts its dictionaries and functions, so drawn in turn each draw from the fifth on decodes and charges at least 16 MiB again, and the default `maxProcessedBytes` of 1 GiB runs out after 64 such builds, at about the 64th draw.
 
+### Kept chains of resources
+
+A walk keeps, for the whole page, the chain of resource dictionaries that each form, tiling pattern cell, Type 3 glyph procedure, annotation appearance and soft-mask group is drawn under, one for each chain and Resources dictionary it is extended with, so that a stream drawn again under the same chain with the same Resources resolves the colours it selects once and, with `forms: 'once-per-state'`, finds the state of its earlier draws.
+A chain is kept only while the Resources dictionary it ends with is held elsewhere, as the parsed-object cache holds it.
+The first 4,096 chains a page keeps count nothing, and each chain past them counts 512 bytes against the processed bytes of the call, and 16 more for each dictionary in it, before it is kept, so that a page whose forms draw one another in many distinct ways reaches `max-processed-bytes` rather than holding memory without bound.
+Measured on Node 26, a chain held about 480 bytes at 19 dictionaries and 1,040 at 65, and with a fill in each form walked once for each state, with what the walk keeps for the chain, 715 and 1,294, which the 816 and 1,552 bytes they count cover.
+
 ## What the example reads as white
 
 [The README example](../README.md#paints) accepts a page only when the walk reads every paint, those of printable annotations included, as leaving no mark or depositing white, and reads the whole page as regular content.
