@@ -451,19 +451,22 @@ export class ClipChain {
     let recorded = 0;
     for (const glyph of node.glyphs) {
       const looked = this.text.shape(glyph);
-      const fromProgram = looked.kind === 'outline' ? outlines.get(looked.program) : undefined;
-      const known = looked.kind === 'outline' ? fromProgram?.get(looked.glyph) : undefined;
+      // The program is the one the glyph was just read from, and the font and glyph index are the outline cache's key.
+      const program = looked.kind === 'outline' ? looked.source() : undefined;
+      const key = looked.kind === 'outline' ? `${glyph.font.key}#${String(looked.glyph)}` : undefined;
+      const fromProgram = key === undefined ? undefined : outlines.get(program);
+      const known = key === undefined ? undefined : fromProgram?.get(key);
       const shape = known ?? looked;
       keep(shape);
-      if (shape.kind === 'outline' && known === undefined) {
+      if (shape.kind === 'outline' && known === undefined && key !== undefined) {
         if (!reserved.has(shape.path)) {
           held.reserve(pathBytes(shape.path) + KEPT_OUTLINE_BYTES);
           reserved.add(shape.path);
         }
         if (fromProgram === undefined) {
-          outlines.set(shape.program, new Map([[shape.glyph, shape]]));
+          outlines.set(program, new Map([[key, shape]]));
         } else {
-          fromProgram.set(shape.glyph, shape);
+          fromProgram.set(key, shape);
         }
       }
       const glyphHeld = new HeldTally(decidedHeld);
