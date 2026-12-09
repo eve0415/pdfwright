@@ -10,5 +10,6 @@
  * They include two walks of repeated forms whose total decoded content is 4 MiB and 4 MiB plus one byte, with no parsed-object cache.
  * They include a walk with no parsed-object cache that repeatedly draws the 65,536th tracked form and the first form past the count.
  * They also cover rendering two adjacent large CIDs with different W or W2 metrics and extracting text whose collection map only maps the smaller CID.
+ * They include walks once per state that build 4,096 and 4,097 resource chains, charging the 4,097th, and an every-draw walk that charges another tint lookup when a form's chain is rebuilt.
  */
-export const CHARGE_REVISION: number = 21;
+export const CHARGE_REVISION: number = 22;

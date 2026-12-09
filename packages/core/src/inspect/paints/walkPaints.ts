@@ -73,7 +73,7 @@ export interface WalkPaintsOptions {
   /** The glyphs the page's text may show, counting a form's glyphs each time it is drawn and walked (see `forms`) and a Type 3 glyph procedure's each time it runs; past it ResourceLimitError is thrown. Default 1,000,000. */
   readonly maxGlyphs?: number;
   /**
-   * The bytes the whole call may process, the objects and streams it parses and decodes and the tint transforms it evaluates, counted as `LoadOptions.maxProcessedBytes` counts them for one operation; past it ResourceLimitError with reason `max-processed-bytes` is thrown.
+   * The bytes the whole call may process, including the objects and streams it parses and decodes, the tint transforms it evaluates and, in `once-per-state` mode, the resource chains it builds past 4,096. Past it ResourceLimitError with reason `max-processed-bytes` is thrown.
    * The call runs under the smaller of this and the document's own limit, and inside an entry of a budget (`createBudget`), or a call on the same document, it also stops where that has no bytes left. Building the fonts appended content shows is inside the cap, and so is every call on the document, or synchronous read of a streamed save of it, made while the call runs, such as from a callback: a paint callback's own reads of the document count against the walk's cap. Such a read from a call on another document, or of a streamed save, runs under budgets of its own without the option, so any cap, even one above the document's limit, counts it with the call. Only processed bytes are capped: image limits are as without the option. Default: no cap, also when `null`.
    */
   readonly maxProcessedBytes?: number;
@@ -359,7 +359,8 @@ class PaintWalker {
   private readonly sourceSnapshots = new WeakMap<ReadonlyArray<ContentSource>, ReadonlyArray<PaintSource>>();
   private readonly markedSnapshots = new WeakMap<ReadonlyArray<MarkedContent>, ReadonlyArray<PaintMarkedContent>>();
   private readonly transforms = new WeakMap<PaintEvent['state']['ctm'], PaintCommon['transform']>();
-  private readonly resolutions = new WeakMap<ColorSpaceUse, Map<ResourceChain, Outcome | typeof CELLS>>();
+  // Keyed weakly by the chain as well, so that a chain no stream or paint holds any longer is dropped with its resolutions.
+  private readonly resolutions = new WeakMap<ColorSpaceUse, WeakMap<ResourceChain, Outcome | typeof CELLS>>();
   // Resolutions by the space, a family name by its spelling, then the resource chain, then the live reference and the components; see `resolveByValue`.
   private readonly kept = new KeptResolutions<PdfObject, ResourceChain, Outcome>(MAX_KEPT_RESOLUTIONS);
   // The object revision the kept resolutions were made at; an edit can change what a kept resolution read without a counted read, such as a tint transform's function, so an edit drops them.
@@ -575,7 +576,7 @@ class PaintWalker {
     }
     const resolution = this.resolveByValue(use, chain);
     if (byResources === undefined) {
-      byResources = new Map();
+      byResources = new WeakMap();
       this.resolutions.set(use, byResources);
     }
     byResources.set(chain, resolution);
@@ -955,6 +956,8 @@ export const walkPaints = (
           annotations: options.annotations ?? 'none',
           optionalContent: mode === 'ignore' ? 'ignore' : new OptionalContent(parts),
           forms,
+          // A form walked once for each state keys its state by the resource chain's identity.
+          resourceChains: forms === 'once-per-state' ? 'all' : 'bounded',
           paint: event => walker.paint(event),
           drawn: event => walker.drawn(event),
           endsWait: shallowest => walker.endsWait(shallowest),
