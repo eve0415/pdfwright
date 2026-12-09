@@ -147,23 +147,29 @@ const areaInPixel = (points: ReadonlyArray<Point>, x: number, y: number): number
 };
 
 describe('properties', () => {
-  // rectangleCoverage gives the byte the accumulate scan gives a pixel of a fill of the rectangle from the origin, without scanning it; 10 + 0.5 / 255 puts the right side where rounding the part of the height right of it decides the byte, 1 rather than 0.
-  it('gives each pixel a rectangle from the origin reaches the coverage the accumulate scan gives it', () => {
+  // rectangleCoverage gives the byte the scan gives a pixel of a fill of the rectangle from the origin in each mode, without scanning it; 10 + 0.5 / 255 puts the right side where rounding the part of the height right of it decides the byte, 1 rather than 0; a bottom of 3.52 puts 33 of a row's 64 sample midpoints above it, which overlapping mode counts as 131 where the row's height gives 133; 1.0078125 puts the bottom on the row's first midpoint, which lies outside it.
+  it.each(['accumulate', 'overlapping'] as const)('gives each pixel a rectangle from the origin reaches the coverage the %s scan gives it', mode => {
     fc.assert(
       fc.property(fc.double({ min: 0.001, max: 40, noNaN: true }), fc.double({ min: 0.001, max: 40, noNaN: true }), (right, bottom) => {
         const columns = Math.ceil(right);
         const rows = Math.ceil(bottom);
-        const each = Array.from({ length: columns * rows }, (_, index) => rectangleCoverage(right, bottom, index % columns, Math.floor(index / columns)));
-        expect(each).toStrictEqual(draw([rectangle(0, 0, right, bottom)], { left: 0, top: 0, right: columns, bottom: rows }));
+        const each = Array.from({ length: columns * rows }, (_, index) => rectangleCoverage(right, bottom, index % columns, Math.floor(index / columns), mode));
+        expect(each).toStrictEqual(draw([rectangle(0, 0, right, bottom)], { left: 0, top: 0, right: columns, bottom: rows }, 'nonzero', mode));
       }),
       {
         examples: [
           [10.001960784313725, 5],
           [10.71, 11.899999999999999],
           [2.6, 1.5],
+          [10, 3.52],
+          [2.6, 1.0078125],
         ],
       },
     );
+  });
+
+  it('gives the last row of a rectangle from the origin the coverage of the mode it is scanned in', () => {
+    expect([rectangleCoverage(10, 3.52, 4, 3, 'accumulate'), rectangleCoverage(10, 3.52, 4, 3, 'overlapping')]).toStrictEqual([133, 131]);
   });
 
   const band = { left: -2, top: -2, right: 5, bottom: 5 };

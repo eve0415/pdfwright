@@ -19,6 +19,7 @@ import { flattenPath } from '../flatten.ts';
 import { clipToBox, guardBandPath } from '../guardBand.ts';
 import { HeldTally, bandPixels, geometryWork, intersectBounds, pathBounds, pixelBounds, subpathBytes } from '../path.ts';
 import { scanCoverage } from '../scan.ts';
+import { stretchPageEdge } from '../transparency/softMasks.ts';
 
 import { chargeModeSteps } from './renderCharges.ts';
 
@@ -28,6 +29,8 @@ export interface CompositeTarget {
   readonly height: number;
   /** The pixels a paint can change: nothing outside it is written, so a band need not reach past it. */
   readonly box: Bounds;
+  /** The page box while a soft mask's group is drawn into the target, whose right and bottom sides can lie inside the last column and row: a paint's coverage of such a pixel is then taken as its share of the part on the page (relativePage); undefined otherwise. */
+  readonly partialPage: Bounds | undefined;
   /** Composites `colour`, sRGB bytes and an alpha from 0 to 255, through `coverage`, one byte per pixel of `band`, which lies inside the target, rows top to bottom. */
   composite(band: Bounds, coverage: Uint8Array, colour: readonly [red: number, green: number, blue: number, alpha: number]): void;
   /** Composites the fill and the stroke of one painting operator as one object, a knockout of the two over the backdrop (compositeKnockout), each band lying inside the target. */
@@ -41,6 +44,7 @@ export const pageTarget = (rgba: Uint8ClampedArray, width: number, height: numbe
   width,
   height,
   box: { left: 0, top: 0, right: width, bottom: height },
+  partialPage: undefined,
   composite: (band, coverage, colour) => {
     compositeBand(rgba, width, band, coverage, colour);
   },
@@ -221,6 +225,14 @@ export const flatDevicePart = (surface: FillSurface, path: DevicePath, mode: Cov
   return { flat, mode: chosen };
 };
 
+/**
+ * The page box a coverage under the clip rectangle `rect` is taken relative to at the page's partial last column and row: the target's partialPage, while a soft mask's group is drawn, when `rect` lies within it, so that a path clipped geometrically to `rect` is cut at or inside the page's sides; undefined otherwise.
+ */
+export const relativePage = (target: CompositeTarget, rect: Bounds): Bounds | undefined => {
+  const page = target.partialPage;
+  return page !== undefined && rect.right <= page.right && rect.bottom <= page.bottom ? page : undefined;
+};
+
 // Scans what `source` builds into a coverage buffer it reserves, and gives back what `source` and clipping took once the coverage is scanned, so that only the buffer outlives the call; undefined when the part draws nothing or covers no pixel.
 const scanPart = (surface: FillSurface, clip: Clip, source: FlatSource): PartCoverage | undefined => {
   const held = new HeldTally(surface.memory);
@@ -246,7 +258,11 @@ const scanPart = (surface: FillSurface, clip: Clip, source: FlatSource): PartCov
     try {
       const coverage = new Uint8Array(pixels);
       chargedScan(surface, flat, band, coverage, part.mode);
-      clipCoverage(clip, band, coverage, clipped === undefined ? 'unclipped' : 'clipped');
+      const page = relativePage(surface.target, clip.rect);
+      if (page !== undefined && clipped !== undefined) {
+        stretchPageEdge(band, coverage, page, part.mode);
+      }
+      clipCoverage(clip, band, coverage, clipped === undefined ? 'unclipped' : 'clipped', page);
       return { band, coverage };
     } catch (error: unknown) {
       surface.memory.release(pixels);
@@ -259,7 +275,7 @@ const scanPart = (surface: FillSurface, clip: Clip, source: FlatSource): PartCov
 
 /**
  * Computes the coverage of the part `source` builds under `clip`, by its fill rule (ISO 32000-1:2008, 8.5.3.3), and calls `use` with it while its buffer is held, or with undefined when the part draws nothing or covers no pixel of the clip and the buffer.
- * The flat path is clipped geometrically to the clip's rectangle (clipToBox), whose segments are charged at 16 bytes each when clipping changes the path or gives up past 65,536 of them, and scanned over its pixel box within the clip's mask and the target's box; only the mask is then multiplied in, unless clipping would pass 65,536 segments, when the path is scanned unclipped and the rectangle's area in each pixel is multiplied in too.
+ * The flat path is clipped geometrically to the clip's rectangle (clipToBox), whose segments are charged at 16 bytes each when clipping changes the path or gives up past 65,536 of them, and scanned over its pixel box within the clip's mask and the target's box; only the mask is then multiplied in, unless clipping would pass 65,536 segments, when the path is scanned unclipped and the rectangle's area in each pixel is multiplied in too. While a soft mask's group is drawn, the coverage of the page's partial last column and row is taken as a share of the part on the page (relativePage): a clipped path's by stretchPageEdge in the mode it was scanned in, an unclipped one's by the rectangle's area as a share of the page box's.
  * It charges what `source` charges, then the clipping, then before scanning the band's cells, the overlapping mode's sample-edge visits and the pixels composited, and while scanning sortBytes before each full sort of a sample's crossings.
  * What `source` and clipping make is taken from the memory through one tally as they make it and given back once the coverage is scanned, before `use` is called, a throw included, so that a part whose paths pass the memory's limit is refused with `max-render-bytes` before more of them is made.
  * The coverage buffer, one byte per band pixel, is reserved with the memory before it is allocated and released when `use` returns, a throw included; the scan's own scratch is reserved on top of it and released before `use` is called.

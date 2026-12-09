@@ -2,6 +2,7 @@ import type { SoftMask } from '../../content/interpreter.ts';
 import type { CoverageMask } from '../composite.ts';
 import type { Bounds } from '../path.ts';
 import type { RenderMemory } from '../renderMemory.ts';
+import type { CoverageMode } from '../scan.ts';
 
 import { luminosityByte } from '../composite.ts';
 import { rectangleCoverage } from '../scan.ts';
@@ -34,10 +35,10 @@ export const reduceMask = (rgba: Uint8ClampedArray, bytes: Uint8Array, table: Ui
   }
 };
 
-// Visits each pixel of `band` in the page's last column or row that the page box `page` covers in part, with that part c of 255 as a fill of the page box covers it, the corner once.
-const visitPageEdge = (band: Bounds, page: Bounds, visit: (x: number, y: number, share: number) => void): void => {
+// Visits each pixel of `band` in the page's last column or row that the page box `page` covers in part, with that part c of 255 as a fill of the page box scanned in `mode` covers it, the corner once.
+const visitPageEdge = (band: Bounds, page: Bounds, mode: CoverageMode, visit: (x: number, y: number, share: number) => void): void => {
   const visitIfPartial = (x: number, y: number): void => {
-    const share = rectangleCoverage(page.right, page.bottom, x, y);
+    const share = rectangleCoverage(page.right, page.bottom, x, y, mode);
     if (share > 0 && share < 255) {
       visit(x, y, share);
     }
@@ -61,67 +62,14 @@ const visitPageEdge = (band: Bounds, page: Bounds, visit: (x: number, y: number,
 // ⌊(numerator + ⌊denominator / 2⌋) / denominator⌋, clamped to 255.
 const shareByte = (numerator: number, denominator: number): number => Math.min(255, Math.floor((numerator + Math.floor(denominator / 2)) / denominator));
 
-// The index of pixel (x, y) in the coverage of `band`, or -1 outside it.
-const indexIn = (band: Bounds, x: number, y: number): number =>
-  x < band.left || x >= band.right || y < band.top || y >= band.bottom ? -1 : (y - band.top) * (band.right - band.left) + x - band.left;
-
 /**
- * Rescales in place the coverage, one byte a pixel of `band`, of a paint drawn into a soft mask's group, at each pixel of the page's last column or row that the page box `page` covers in part, by c of 255 as a fill of the page box covers it: to the share of that part the paint covers, ⌊(255 × coverage + ⌊c / 2⌋) / c⌋ clamped to 255. Every paint is clipped to the page box, so its coverage there counts the part on the page only, and the mask built from the group holds at that pixel the mask over that part, which each paint the mask applies to then takes at its own coverage of the pixel (ISO 32000-1:2008, 11.6.4.3, 11.6.5.2): the page's partial coverage counts once, at that paint, and two paints of the group overlapping there composite as over a whole pixel. A pixel the page box covers by 0 is left as it is.
- * Returns the bytes it replaced, as pairs of an index into `coverage` and the byte, for restoreCoverage to put back.
+ * Rescales in place the coverage, one byte a pixel of `band`, of a paint drawn into a soft mask's group and scanned in `mode` from a path clipped geometrically to a rectangle within the page box `page`, at each pixel of the page's last column or row that the page box covers in part, by c of 255 as a fill of the page box scanned in that mode covers it: to the share of that part the paint covers, ⌊(255 × coverage + ⌊c / 2⌋) / c⌋ clamped to 255, so that a paint covering the whole part gives 255. The paint's coverage there counts the part on the page only, and the mask built from the group holds at that pixel the mask over that part, which each paint the mask applies to then takes at its own coverage of the pixel (ISO 32000-1:2008, 11.6.4.3, 11.6.5.2): the page's partial coverage counts once, at that paint, and two paints of the group overlapping there composite as over a whole pixel. A pixel c is 0 at is left as it is.
  */
-export const stretchPageEdge = (band: Bounds, coverage: Uint8Array, page: Bounds): Array<number> => {
-  const replaced: Array<number> = [];
-  visitPageEdge(band, page, (x, y, share) => {
-    const index = indexIn(band, x, y);
-    const value = coverage[index] ?? 0;
-    if (value > 0) {
-      replaced.push(index, value);
-      coverage[index] = shareByte(255 * value, share);
-    }
+export const stretchPageEdge = (band: Bounds, coverage: Uint8Array, page: Bounds, mode: CoverageMode): void => {
+  visitPageEdge(band, page, mode, (x, y, share) => {
+    const index = (y - band.top) * (band.right - band.left) + x - band.left;
+    coverage[index] = shareByte(255 * (coverage[index] ?? 0), share);
   });
-  return replaced;
-};
-
-/**
- * Rescales in place, as stretchPageEdge does, the coverages of a fill and a stroke composited as one knockout (ISO 32000-1:2008, 11.7.4.4), whose fill was cut by the stroke and the clip together: the stroke's coverage fs to its share fs′ of the part on the page, and the fill's ff to ⌊(255 ff (255 − fs) + ⌊d / 2⌋) / d⌋, d = c (255 − fs′), clamped to 255, so that the fill keeps beside the stroke its share of the part, ff (255 − fs) / c of 255, as it does over a whole pixel.
- * Returns the bytes it replaced in the fill's coverage and in the stroke's, for restoreCoverage to put back.
- */
-export const stretchKnockoutEdge = (
-  fill: { readonly band: Bounds; readonly coverage: Uint8Array },
-  stroke: { readonly band: Bounds; readonly coverage: Uint8Array },
-  page: Bounds,
-): readonly [fill: Array<number>, stroke: Array<number>] => {
-  const fillReplaced: Array<number> = [];
-  const strokeReplaced: Array<number> = [];
-  const union = {
-    left: Math.min(fill.band.left, stroke.band.left),
-    top: Math.min(fill.band.top, stroke.band.top),
-    right: Math.max(fill.band.right, stroke.band.right),
-    bottom: Math.max(fill.band.bottom, stroke.band.bottom),
-  };
-  visitPageEdge(union, page, (x, y, share) => {
-    const at = indexIn(stroke.band, x, y);
-    const fs = at < 0 ? 0 : (stroke.coverage[at] ?? 0);
-    const stretched = shareByte(255 * fs, share);
-    if (fs > 0) {
-      strokeReplaced.push(at, fs);
-      stroke.coverage[at] = stretched;
-    }
-    const index = indexIn(fill.band, x, y);
-    const ff = index < 0 ? 0 : (fill.coverage[index] ?? 0);
-    if (ff > 0) {
-      fillReplaced.push(index, ff);
-      fill.coverage[index] = stretched === 255 ? 255 : shareByte(255 * ff * (255 - fs), share * (255 - stretched));
-    }
-  });
-  return [fillReplaced, strokeReplaced];
-};
-
-/** Puts back the bytes stretchPageEdge or stretchKnockoutEdge replaced in `coverage`. */
-export const restoreCoverage = (coverage: Uint8Array, replaced: ReadonlyArray<number>): void => {
-  for (let at = 0; at < replaced.length; at += 2) {
-    coverage[replaced[at] ?? 0] = replaced[at + 1] ?? 0;
-  }
 };
 
 /**

@@ -3,7 +3,7 @@ import type { CompositeTarget, PageRender, PartCoverage } from '../page/pageRend
 import type { Bounds, Point } from '../path.ts';
 
 import { clipCoverage } from '../clip.ts';
-import { GeometryError } from '../page/pageRender.ts';
+import { GeometryError, relativePage } from '../page/pageRender.ts';
 import { bandPixels, intersectBounds, pixelBounds } from '../path.ts';
 
 /** The pixels of one device row whose centres an image covers: columns `first` up to, not including, `end`. */
@@ -250,7 +250,7 @@ export const coverHairline = (
 };
 
 /**
- * Calls `use` with the coverage of an image whose unit square `toDevice` maps, under the clip of the paint being drawn, or with undefined when it covers no pixel: 255 for each pixel of its band (imageBand) whose centre the square covers (coveredColumns) and 0 for every other, with no averaging over the pixel's area (ISO 32000-1:2008, 10.6.4), or for a square less than one device pixel across, which that rule would leave broken or undrawn, 255 for each pixel its centre line covers one pixel wide (hairlineOf, coverHairline), a deliberate departure from 10.6.4 that draws a hairline image as a line; then multiplied by the clip's rectangle's area in each pixel and by its mask, so the clip's edges stay anti-aliased while images that abut leave no seam between them.
+ * Calls `use` with the coverage of an image whose unit square `toDevice` maps, under the clip of the paint being drawn, or with undefined when it covers no pixel: 255 for each pixel of its band (imageBand) whose centre the square covers (coveredColumns) and 0 for every other, with no averaging over the pixel's area (ISO 32000-1:2008, 10.6.4), or for a square less than one device pixel across, which that rule would leave broken or undrawn, 255 for each pixel its centre line covers one pixel wide (hairlineOf, coverHairline), a deliberate departure from 10.6.4 that draws a hairline image as a line; then multiplied by the clip's rectangle's area in each pixel, as a share of the page box's while a soft mask's group is drawn (relativePage), and by its mask, so the clip's edges stay anti-aliased while images that abut leave no seam between them.
  * It charges the band's cells twice before computing it, once for the centres tested and once for the clip multiplied in, and reserves its buffer, one byte a band pixel, with the memory until `use` returns, a throw included. A corner of the square that is not finite throws GeometryError.
  */
 export const withImageCoverage = <T>(page: PageRender, toDevice: Matrix, use: (part: PartCoverage | undefined) => T): T => {
@@ -268,7 +268,7 @@ export const withImageCoverage = <T>(page: PageRender, toDevice: Matrix, use: (p
     if (!covered) {
       return use(undefined);
     }
-    clipCoverage(page.clip, band, coverage, 'unclipped');
+    clipCoverage(page.clip, band, coverage, 'unclipped', relativePage(page.target, page.clip.rect));
     return use({ band, coverage });
   });
 };

@@ -116,9 +116,19 @@ const RADIX = 256;
 const RADIX_BYTES = (RADIX + 1) * Uint32Array.BYTES_PER_ELEMENT + Float64Array.BYTES_PER_ELEMENT;
 
 /**
- * The coverage accumulate mode gives pixel (x, y) of a fill of the rectangle from the origin to (`right`, `bottom`), as scanCoverage takes it: the rectangle's height in row y in units of 1 / AREA_UNIT, less the part of that height right of the rectangle's right side where the side lies inside column x, rounded as an edge piece's area is.
+ * The coverage scanCoverage gives pixel (x, y) of a fill of the rectangle from the origin to (`right`, `bottom`) in `mode`, for a pixel the rectangle reaches. Accumulate mode takes the rectangle's height in row y in units of 1 / AREA_UNIT, less the part of that height right of the rectangle's right side where the side lies inside column x, rounded as an edge piece's area is; overlapping mode takes the span of column x inside the rectangle, rounded as a filled span's end is, once for each of the row's 64 sample midpoints above the rectangle's bottom.
  */
-export const rectangleCoverage = (right: number, bottom: number, x: number, y: number): number => {
+export const rectangleCoverage = (right: number, bottom: number, x: number, y: number, mode: CoverageMode): number => {
+  if (mode === 'overlapping') {
+    let samples = 0;
+    for (let sample = 0; sample < SUBROWS; sample++) {
+      if (y + (sample + 0.5) / SUBROWS < bottom) {
+        samples++;
+      }
+    }
+    const span = Math.floor(right) === x ? AREA_UNIT - round(AREA_UNIT * (x + 1 - right)) : AREA_UNIT;
+    return round((255 * (samples * span)) / (AREA_UNIT * SUBROWS));
+  }
   const cover = height(0, Math.min(y + 1, bottom) - y);
   const outside = Math.floor(right) === x ? round(cover * (x + 1 - right)) : 0;
   return round(255 * Math.min((cover - outside) / AREA_UNIT, 1));

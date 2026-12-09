@@ -92,6 +92,10 @@ export const withClip = <T>(parent: Clip, path: FlatPath, band: Bounds, memory: 
 
 const overlap = (from: number, to: number, pixel: number): number => Math.min(to, pixel + 1) - Math.max(from, pixel);
 
+// The overlap of [from, to] with a pixel, as a share of the overlap of [pageFrom, pageTo] with it where those are given.
+const share = (from: number, to: number, pageFrom: number | undefined, pageTo: number | undefined, pixel: number): number =>
+  pageFrom === undefined || pageTo === undefined ? overlap(from, to, pixel) : overlap(from, to, pixel) / overlap(pageFrom, pageTo, pixel);
+
 /**
  * How a fill met the clip's rectangle before its coverage was scanned:
  * - `clipped`: the fill was clipped to the rectangle geometrically (clipToBox), so its coverage on the rectangle's fractional sides is already exact;
@@ -101,9 +105,10 @@ export type RectangleCoverage = 'clipped' | 'unclipped';
 
 /**
  * Applies a clip to a tightly packed band in place: clears every pixel outside the pixel box of the clip's rectangle and its mask, multiplies each pixel inside by the mask's byte there, and by the rectangle's area in it when `rectangle` is `unclipped`.
+ * With `page`, a box holding the clip's rectangle, the rectangle's area in a pixel is taken as a share of the page box's own area there, so that a rectangle whose side is the page's side multiplies the pixels that side crosses by 1 (relativePage).
  * A mask's coverage is always multiplied, an approximation where an edge of the fill and an edge of the mask cross one pixel.
  */
-export const clipCoverage = (clip: Clip, band: Bounds, coverage: Uint8Array, rectangle: RectangleCoverage): void => {
+export const clipCoverage = (clip: Clip, band: Bounds, coverage: Uint8Array, rectangle: RectangleCoverage, page?: Bounds): void => {
   if (coverage.length !== bandPixels(band)) {
     throw new RangeError('The coverage buffer must match the band.');
   }
@@ -134,12 +139,12 @@ export const clipCoverage = (clip: Clip, band: Bounds, coverage: Uint8Array, rec
     if (rectangle === 'clipped' && mask === undefined) {
       continue;
     }
-    const dy = rectangle === 'clipped' ? 1 : overlap(rect.top, rect.bottom, y);
+    const dy = rectangle === 'clipped' ? 1 : share(rect.top, rect.bottom, page?.top, page?.bottom, y);
     let source = mask === undefined ? 0 : (y - mask.bounds.top) * maskStride + box.left - mask.bounds.left;
     for (let x = box.left; x < box.right; x++) {
       const index = row + x - band.left;
       const masked = mask === undefined ? (coverage[index] ?? 0) : multiply(coverage[index] ?? 0, mask.coverage[source] ?? 0);
-      coverage[index] = rectangle === 'clipped' ? masked : Math.floor(masked * (dy * overlap(rect.left, rect.right, x)) + 0.5);
+      coverage[index] = rectangle === 'clipped' ? masked : Math.floor(masked * (dy * share(rect.left, rect.right, page?.left, page?.right, x)) + 0.5);
       source++;
     }
   }
