@@ -1,10 +1,12 @@
+import type { ResourceLimitReason } from '../error/resourceLimitError.ts';
 import type { PdfDirectObject } from '../object/pdfObject.ts';
 import type { TestObject } from '../testing/pdfBuilder.ts';
+import type { InspectWarning } from './inspectWarning.ts';
 import type { Membership } from './optionalContent.ts';
 
 import { describe, expect, it } from 'vitest';
 
-import { withOperation } from '../document/operation.ts';
+import { operationBudgets, withBudgets, withOperation } from '../document/operation.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { parsedDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfName, pdfReference } from '../object/pdfObject.ts';
@@ -56,6 +58,17 @@ const nestedExpression = (levels: number, inner: string): string => '[/And '.rep
 
 // The text given the number of times, separated by spaces.
 const repeat = (text: string, count: number): string => Array.from({ length: count }, () => text).join(' ');
+
+const expectLimit = (read: () => Membership, reason: ResourceLimitReason): void => {
+  let refusal: unknown;
+  try {
+    read();
+  } catch (error: unknown) {
+    refusal = error;
+  }
+  expect(refusal).toBeInstanceOf(ResourceLimitError);
+  expect(refusal).toMatchObject({ reason });
+};
 
 describe('optional content configuration', () => {
   it('gives no optional content any effect without OCProperties', () => {
@@ -148,6 +161,22 @@ describe('optional content configuration', () => {
     ];
     const catalog = properties(`/AS[<</Event/Print/Category[/Print]/OCGs[${A} 13 0 R]>>]`, `${A} 13 0 R`);
     expect(memberships(catalog, objects, [10, 13])).toStrictEqual(['visible', 'visible content-unreadable incomplete']);
+  });
+
+  it('charges indirect print categories in the order the usage application names them', () => {
+    const document = textPdf({
+      pages: [{}],
+      catalog: properties(`/AS[<</Event/Print/Category[/View/Export]/OCGs[${A}]>>]`, A),
+      objects: [
+        { number: 10, body: '<</Type/OCG/Usage<</View 30 0 R/Export 31 0 R>>>>' },
+        { number: 30, body: `<</ViewState/ON/Data[${repeat('0', 400)}]>>` },
+        { number: 31, body: `<</ExportState/ON/Data[${repeat('0', 40)}]>>` },
+      ],
+    });
+    const content = new OptionalContentOutsideOperation(document);
+    const budgets = operationBudgets({ maxProcessedBytes: 4_000, maxImageBytes: 0 });
+    expectLimit(() => withBudgets(budgets, () => content.membership(pdfReference(10, 0))), 'max-processed-bytes');
+    expect(budgets.meter.used).toBe(53_896);
   });
 
   it('marks a membership naming an object that does not exist as incomplete', () => {
@@ -477,24 +506,28 @@ describe('optional content limits', () => {
   });
 });
 
-// A full summary: visibility, warning details, completeness and whether renderers differ.
-const whole = ({ visibility, warnings, complete, contested }: Membership): ReadonlyArray<unknown> => [
-  visibility,
-  warnings.map(warning => warning.detail),
-  complete,
-  contested,
-];
+// A full summary: visibility, warnings, completeness and whether renderers differ.
+const whole = ({ visibility, warnings, complete, contested }: Membership): ReadonlyArray<unknown> => [visibility, warnings, complete, contested];
 
 const dictionary = (number: number): string => `the membership dictionary ${String(number)} 0 R`;
 
-const printedWarnings = (label: string): ReadonlyArray<string> => [
-  `${label} reads an optional content group whose state printing could change, through its own PrintState or a usage application dictionary with Event Print; the default configuration's state is used`,
-  `${label} reads an object that cannot be read, which is ignored`,
+const printedWarnings = (label: string): ReadonlyArray<InspectWarning> => [
+  {
+    code: 'optional-content',
+    detail: `${label} reads an optional content group whose state printing could change, through its own PrintState or a usage application dictionary with Event Print; the default configuration's state is used`,
+  },
+  { code: 'content-unreadable', detail: `${label} reads an object that cannot be read, which is ignored` },
 ];
 
-const unlistedWarning = (label: string): string => `${label} reads an optional content group that OCProperties OCGs does not list, which has no effect`;
+const unlistedWarning = (label: string): InspectWarning => ({
+  code: 'optional-content',
+  detail: `${label} reads an optional content group that OCProperties OCGs does not list, which has no effect`,
+});
 
-const malformedWarning = (label: string): string => `${label} has a malformed visibility expression VE, so OCGs and P are used`;
+const malformedWarning = (label: string): InspectWarning => ({
+  code: 'optional-content',
+  detail: `${label} has a malformed visibility expression VE, so OCGs and P are used`,
+});
 
 describe('what a reader keeps of each reading', () => {
   it('gives every membership that reads a group read before the notes and state that group raised', () => {
@@ -560,7 +593,7 @@ describe('what a reader keeps of each reading', () => {
       ['hidden', [], true, true],
     ]);
     // Read again one array deeper, expression 33 would reach depth 33.
-    expect(() => content.membership(pdfReference(28, 0))).toThrow(expect.objectContaining({ reason: 'visibility-expression-depth' }));
+    expectLimit(() => content.membership(pdfReference(28, 0)), 'visibility-expression-depth');
   });
 
   it('gives memberships without warnings of their own the configuration warnings, completeness and their own visibility and contest', () => {
@@ -575,7 +608,10 @@ describe('what a reader keeps of each reading', () => {
       '<</Type/OCMD/OCGs[]/P/AllOn>>',
     ]);
     const content = reader(catalog, objects);
-    const configuration = 'the optional content configuration has an OCGs, ON, OFF or AS entry that is not an array, so which groups are off is not known';
+    const configuration: InspectWarning = {
+      code: 'optional-content',
+      detail: 'the optional content configuration has an OCGs, ON, OFF or AS entry that is not an array, so which groups are off is not known',
+    };
     const read = (): ReadonlyArray<ReadonlyArray<unknown>> =>
       [20, 21, 22, 23, 24, 25, 20, 23].map(number => whole(content.membership(pdfReference(number, 0))));
     const expected = [
@@ -688,12 +724,16 @@ describe('what a reader keeps of each reading', () => {
       message = error instanceof Error ? error.message : '';
     }
     const content = new OptionalContentOutsideOperation(document);
-    expect(() => withOperation([], { maxProcessedBytes: 100_000, maxImageBytes: 0 }, () => content.membership(pdfReference(10, 0)))).toThrow(
-      expect.objectContaining({ reason: 'max-processed-bytes' }),
+    expectLimit(
+      () => withOperation([], { maxProcessedBytes: 100_000, maxImageBytes: 0 }, () => content.membership(pdfReference(10, 0))),
+      'max-processed-bytes',
     );
-    expect([message === '', inOperation(() => content.membership(pdfReference(10, 0))).warnings.map(warning => warning.detail)]).toStrictEqual([
+    expect([message === '', inOperation(() => content.membership(pdfReference(10, 0))).warnings]).toStrictEqual([
       false,
-      [`the optional content configuration reads 1 objects that cannot be read, the first: ${message}`, unlistedWarning('the optional content group 10 0 R')],
+      [
+        { code: 'content-unreadable', detail: `the optional content configuration reads 1 objects that cannot be read, the first: ${message}` },
+        unlistedWarning('the optional content group 10 0 R'),
+      ],
     ]);
   });
 });
