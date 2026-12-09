@@ -596,3 +596,106 @@ describe('an Indexed space over a base that found its ICC profile kept, past the
     ]);
   });
 });
+
+// T, an ICCBased space over the sRGB2014 profile, which the kept spaces count at 6,048 bytes once T is kept.
+const HOLDS_PROFILE: Lookup = { space: pdfReference(7, 0), components: RGB, name: '/T' };
+const DEVICE_RGB_NAME: Lookup = { space: pdfName('DeviceRGB'), components: RGB, name: '/D' };
+
+describe('a space that reads, beside other objects, a profile the kept spaces hold', () => {
+  // DeviceRGB, whose DefaultRGB, 6 0 R, names the profile: the Default space's part adds to the kept spaces only what it read beside the profile, 1,539 bytes, as the space alone counts.
+  it('counts toward them what a Default space read beside the profile', () => {
+    const page: TextPdf = {
+      pages: [{ content: '0 0 1 1 re f', resources: '/ColorSpace<</DefaultRGB 6 0 R>>' }],
+      objects: [{ number: 6, body: '[/ICCBased 103 0 R]' }, { number: 7, body: '[/ICCBased 103 0 R]' }, SRGB],
+    };
+    expect([resolved(page, [HOLDS_PROFILE, DEVICE_RGB_NAME]).kept, resolved(page, [DEVICE_RGB_NAME]).kept]).toStrictEqual([[6048, 7587], [6048]]);
+  });
+
+  // B, 8 0 R, names the profile through an array of its own, kept beneath P, a Pattern space, I, an Indexed space, and S, a Separation space: each counts toward the kept spaces what B counts there, 1,539 bytes, not what B counts alone, nothing.
+  it('counts toward them what a space over a base that finds it kept holds', () => {
+    const page: TextPdf = {
+      pages: [{ content: '0 0 1 1 re f' }],
+      objects: [
+        { number: 7, body: '[/ICCBased 103 0 R]' },
+        { number: 8, body: '[/ICCBased 103 0 R]' },
+        { number: 9, body: '[/Indexed 8 0 R 1<ff000000ff00>]' },
+        { number: 10, body: '[/Pattern 8 0 R]' },
+        { number: 11, body: '[/Separation/Spot 8 0 R<</FunctionType 2/Domain[0 1]/C0[0 0 0]/C1[1 0.5 0]/N 1>>]' },
+        SRGB,
+      ],
+    };
+    const P: Lookup = { space: pdfReference(10, 0), components: [], name: '/P' };
+    const I: Lookup = { space: pdfReference(9, 0), components: [1], name: '/I' };
+    const S: Lookup = { space: pdfReference(11, 0), components: [1], name: '/S' };
+    expect([resolved(page, [HOLDS_PROFILE, P]).kept, resolved(page, [HOLDS_PROFILE, I]).kept, resolved(page, [HOLDS_PROFILE, S]).kept]).toStrictEqual([
+      [6048, 9126],
+      [6048, 9140],
+      [6048, 14_973],
+    ]);
+  });
+
+  // P, a Pattern space over B, whose array holds 600 zeros: alone, the kept spaces hold P without B below 390,156 bytes of keptBytes, 100,563 bytes, and both from there, 195,078; after T, up to 402,251, P with what B holds there passes the bound beside T and B and drops them, leaving P's 100,563 bytes, and from 402,252 T stays kept beside B and P, 201,126.
+  it('drops them for what a Pattern space over a base that finds it kept holds', () => {
+    const page: TextPdf = {
+      pages: [{ content: '0 0 1 1 re f' }],
+      objects: [
+        { number: 7, body: '[/ICCBased 103 0 R]' },
+        { number: 8, body: `[/ICCBased 103 0 R ${zeros(600)}]` },
+        { number: 10, body: '[/Pattern 8 0 R]' },
+        SRGB,
+      ],
+    };
+    const P: Lookup = { space: pdfReference(10, 0), components: [], name: '/P' };
+    expect(
+      [390_155, 390_156, 402_251, 402_252].map(keptBytes => [resolved(page, [HOLDS_PROFILE, P], keptBytes).kept, resolved(page, [P], keptBytes).kept]),
+    ).toStrictEqual([
+      [[6048, 100_563], [100_563]],
+      [[6048, 100_563], [195_078]],
+      [[6048, 100_563], [195_078]],
+      [[6048, 201_126], [195_078]],
+    ]);
+  });
+});
+
+describe('a DeviceN space over a base that finds kept the profile the kept spaces hold', () => {
+  // N, 11 0 R, a DeviceN space of one colorant over B, which names the profile through an array of its own.
+  const page: TextPdf = {
+    pages: [{ content: '0 0 1 1 re f' }],
+    objects: [
+      { number: 7, body: '[/ICCBased 103 0 R]' },
+      { number: 8, body: '[/ICCBased 103 0 R]' },
+      { number: 11, body: '[/DeviceN[/Spot] 8 0 R<</FunctionType 2/Domain[0 1]/C0[0 0 0]/C1[1 0.5 0]/N 1>>]' },
+      SRGB,
+    ],
+  };
+  const N: Lookup = { space: pdfReference(11, 0), components: [1], name: '/N' };
+
+  // N counts toward the kept spaces what B counts there beside T, not what B counts alone.
+  it('counts toward them what its alternate holds there', () => {
+    expect([resolved(page, [HOLDS_PROFILE, N]).kept, resolved(page, [N]).kept]).toStrictEqual([[6048, 14_973], [11_895]]);
+  });
+});
+
+describe('a part refused after its base found kept a profile the kept spaces hold', () => {
+  // DeviceRGB under a DefaultRGB, 6 0 R, an Indexed space over 8 0 R, an Indexed space over the profile, whose lookup, 10 0 R, is refused for the bound after its base found the profile kept; 6 0 R then reads 12 0 R and is refused for 13 0 R. The profile's decoded bytes the refused part counted leave the count with it, so that 12 0 R drops T below a bound of 136,615 bytes: T stays kept from 273,230 bytes of keptBytes, whose bound that is.
+  it('drops the kept spaces for what the part counted beside the profile as for anything else it counted', () => {
+    const page: TextPdf = {
+      pages: [{ content: '0 0 1 1 re f', resources: '/ColorSpace<</DefaultRGB 6 0 R>>' }],
+      objects: [
+        { number: 6, body: `[/Indexed 8 0 R 12 0 R 13 0 R ${zeros(10)}]` },
+        { number: 7, body: '[/ICCBased 103 0 R]' },
+        { number: 8, body: '[/Indexed[/ICCBased 103 0 R]1 10 0 R]' },
+        { number: 10, body: `[${zeros(3000)}]` },
+        { number: 12, body: `[${zeros(800)}]` },
+        { number: 13, body: `[${zeros(3000)}]` },
+        SRGB,
+      ],
+    };
+    expect([267_180, 267_182, 273_228, 273_230].map(keptBytes => resolved(page, [HOLDS_PROFILE, DEVICE_RGB_NAME], keptBytes).kept)).toStrictEqual([
+      [6048, 0],
+      [6048, 0],
+      [6048, 0],
+      [6048, 6048],
+    ]);
+  });
+});
