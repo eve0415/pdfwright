@@ -66,13 +66,13 @@ const heldDuringAppearance = (content: string): number => {
 
 const KIBIBYTE = 1024;
 
-describe('what rendering holds of a page graphics state while annotations draw', () => {
-  // Four dash arrays of 16,383 lengths kept in the current and saved states, or each replaced by a solid line before the next save.
-  const saves = (kept: boolean) => (dash + (kept ? '' : '[] 0 d ') + 'q ').repeat(4);
-  // A dash, a fill and a stroke array of 16,383 values each in the current state, with nothing saved, or each replaced.
-  const values = '2.5 '.repeat(16_383);
-  const current = (kept: boolean) => `${dash}${values}sc ${values}SC ${kept ? '' : '[] 0 d 0 g 0 G '}`;
+// Four dash arrays of 16,383 lengths kept in the current and saved states, or each replaced by a solid line before the next save.
+const saves = (kept: boolean): string => (dash + (kept ? '' : '[] 0 d ') + 'q ').repeat(4);
+// A dash, a fill and a stroke array of 16,383 values each in the current state, with nothing saved, or each replaced.
+const values = '2.5 '.repeat(16_383);
+const current = (kept: boolean): string => `${dash}${values}sc ${values}SC ${kept ? '' : '[] 0 d 0 g 0 G '}`;
 
+describe('what rendering holds of a page graphics state while annotations draw', () => {
   it('holds none of the dash arrays the page content ended with', () => {
     // A first call compiles code and fills caches that later calls find, so it is left out of the comparison.
     heldDuringAppearance(saves(true));

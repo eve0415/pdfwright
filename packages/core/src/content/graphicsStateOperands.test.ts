@@ -58,20 +58,22 @@ const counted = () => {
   };
 };
 
+// A counter holding three arrays of 16,384 values and one of `last`.
+const filled = (last: number) => {
+  const operands = new GraphicsStateOperands();
+  const { create, created } = counted();
+  for (const length of [16_384, 16_384, 16_384, last]) {
+    operands.replace(undefined, length, create(length));
+  }
+  return { operands, create, created };
+};
+
 describe('GraphicsStateOperands', () => {
   it('keeps 65,536 values and refuses the 65,537th before creating its array', () => {
-    const fill = (last: number) => {
-      const operands = new GraphicsStateOperands();
-      const { create, created } = counted();
-      for (const length of [16_384, 16_384, 16_384, last]) {
-        operands.replace(undefined, length, create(length));
-      }
-      return { operands, create, created };
-    };
-    const atBound = fill(16_379);
+    const atBound = filled(16_379);
     atBound.operands.replace(undefined, 5, atBound.create(5));
     expect(atBound.created()).toBe(5);
-    const pastBound = fill(16_380);
+    const pastBound = filled(16_380);
     refused(() => pastBound.operands.replace(undefined, 5, pastBound.create(5)));
     expect(pastBound.created()).toBe(4);
   });
@@ -113,6 +115,7 @@ describe('GraphicsStateOperands', () => {
       operands.replace(undefined, length, create(length));
     }
     const short = [0, 4].map(length => operands.replace(undefined, length, create(length)));
+    expect(short).toStrictEqual([[], [1, 1, 1, 1]]);
     for (const array of short) {
       operands.retain(array);
       operands.release(array);
@@ -243,13 +246,18 @@ it('counts no device colour and credits a replaced array only when no saved stat
   expect(render(page(saved + tints(ROOM) + '1 0 0 rg 1 0 0 0 k ' + tints(5) + unsaved + red))).toStrictEqual(pixel);
 });
 
+// `count` saves, each keeping a distinct fill, stroke and dash of at most 4 values.
+const shortSaves = (count: number): string =>
+  Array.from({ length: count }, (_, index) => `q ${String(index / 100)} 0 0 1 k 0 ${String(index / 100)} 0 0 K [1 2 3 ${String(index + 1)}] 0 d `).join('');
+
 it('holds any number of arrays of 4 values or fewer beside 65,536 counted ones', () => {
-  // Each save keeps a distinct fill, stroke and dash of at most 4 values.
-  const short = (count: number) =>
-    Array.from({ length: count }, (_, index) => `q ${String(index / 100)} 0 0 1 k 0 ${String(index / 100)} 0 0 K [1 2 3 ${String(index + 1)}] 0 d `).join('');
   const resources = '/XObject<</F 100 0 R>>';
   const run = (last: string) =>
-    render(page(saved + tints(ROOM) + short(59) + '/F Do ' + last + 'Q '.repeat(64) + red, resources, [{ number: 100, body: streamBody(form, short(64)) }]));
+    render(
+      page(saved + tints(ROOM) + shortSaves(59) + '/F Do ' + last + 'Q '.repeat(64) + red, resources, [
+        { number: 100, body: streamBody(form, shortSaves(64)) },
+      ]),
+    );
   expect(run('[1 2 3 4] 0 d ')).toStrictEqual(pixel);
   refused(() => run('[1 2 3 4 5] 0 d '));
 });
