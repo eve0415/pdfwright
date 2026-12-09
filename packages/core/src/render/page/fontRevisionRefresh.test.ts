@@ -180,3 +180,43 @@ describe('a font held by a direct Type 3 font in an indirect ExtGState Font arra
     expect([nestedBoxPixel(33), nestedBoxPixel(35)]).toStrictEqual([255, 204]);
   });
 });
+
+// The red value of pixels (12, 14) and (42, 14), 0 where the blue fill shows through the clip and 255 where it does not, on a page that clips, in render mode 7, to the glyph A of font 10 at x = 10, whose program draws it 700 units tall, then shows A in font 11 in render mode 0, for which fontProvider is asked and sets font 10 to font 12, whose program draws A 300 units tall, selects three large fonts that drop font 10, clips to A of font 10 again at x = 40 in the same text object, and fills the page in blue through the clip: (42, 14), 6 points above the baseline, is inside the 700-unit box only.
+const clippedAfterEdit = (): [number | undefined, number | undefined] => {
+  const document = loadDocument(
+    textPdfBytes({
+      pages: [
+        {
+          resources: '/Font<</A 10 0 R/M 11 0 R/P 20 0 R/U 21 0 R/V 22 0 R>>',
+          content:
+            'BT 7 Tr /A 10 Tf 1 0 0 1 10 10 Tm (A) Tj 0 Tr /M 10 Tf 1 0 0 1 20 20 Tm (A) Tj 7 Tr /P 10 Tf /U 10 Tf /V 10 Tf /A 10 Tf 1 0 0 1 40 10 Tm (A) Tj ET 0 0 1 rg 0 0 60 30 re f',
+          mediaBox: '0 0 60 30',
+        },
+      ],
+      objects: [
+        { number: 10, body: boxFont(13) },
+        { number: 11, body: '<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>' },
+        { number: 12, body: boxFont(14) },
+        { number: 13, body: boxProgram(700) },
+        { number: 14, body: boxProgram(300) },
+        padFont(20),
+        padFont(21),
+        padFont(22),
+      ],
+    }),
+  );
+  const bitmap = renderPage(document, 0, {
+    size: PPI_72,
+    fontProvider: () => {
+      document.set({ kind: 'reference', objectNumber: 10, generation: 0 }, document.get({ kind: 'reference', objectNumber: 12, generation: 0 }));
+      return undefined;
+    },
+  });
+  return [bitmap.rgba[(14 * bitmap.width + 12) * 4], bitmap.rgba[(14 * bitmap.width + 42) * 4]];
+};
+
+describe('a text clip whose glyphs come from a font before and after an edit of its objects', () => {
+  it('clips to each glyph with the outline of the program its font read', () => {
+    expect(clippedAfterEdit()).toStrictEqual([0, 255]);
+  });
+});
