@@ -60,7 +60,7 @@ export interface MissingFont {
   readonly ordering: string | undefined;
 }
 
-/** Called once per font and page with each font whose program cannot be drawn, returning a font program to draw it from, or undefined for none. */
+/** Called with each font whose program cannot be drawn, once per font key and request in a page, and so again for a font only when an edit made during the call changed what it is asked with, returning a font program to draw it from, or undefined for none. */
 export type FontProvider = (font: MissingFont) => Uint8Array | undefined;
 
 /** Carries what a fontProvider threw out of the interpretation, so that no reader on the way treats it as damaged content or a skipped object; renderPage throws the error it carries. */
@@ -90,6 +90,15 @@ interface FontEntry {
   readonly outlines: FontOutlines;
   readonly note: string;
 }
+
+// What fontProvider gave for one request: a program kept in the store, the note of a program not used, whose bytes are not kept, or nothing; an entry that finds the program cannot be used replaces it with the note.
+interface ProvidedAnswer {
+  readonly request: MissingFont;
+  given: Uint8Array | string | undefined;
+}
+
+const sameRequest = (one: MissingFont, other: MissingFont): boolean =>
+  one.name === other.name && one.subtype === other.subtype && one.reason === other.reason && one.flags === other.flags && one.ordering === other.ordering;
 
 const mapPoint = ([a, b, c, d, e, f]: Matrix, x: number, y: number): Point => ({ x: a * x + c * y + e, y: b * x + d * y + f });
 
@@ -165,14 +174,15 @@ export const shapePath = (shape: GlyphShape, matrix: Matrix): DevicePath => {
  * A program that alone counts more than the bound is not drawn and not held, whether the document embeds it or fontProvider gives it: the glyphs of its font are drawn as boxes with one `font-not-drawn` warning per font whose detail says what the program counts and the bound it passes. An embedded program is decoded under the smaller of the document's `maxDecodedBytes` and the bound, and one whose decoded data passes the bound is not held either, the detail saying so; one passing `maxDecodedBytes` is a decode limit, which ends the page. fontProvider is not asked for a font whose own program does not fit, and a provider's program that does not fit leaves its font drawn as its own program allows. The same holds for a program, or a part parsed from it, that fits alone but not beside the provider's programs already held; a component glyph that does not fit is not kept for reuse, and is read again, charged again, where it is placed again.
  * While a program is decoded and parsed, the programs already held stay until it is counted, unless its stream states its decoded length (Length1 of a FontFile2 stream, else DL), for which room is made first. A stated length is a claim the decode does not check, and a CFF program in FontFile3 rarely states one, so the call holds at most the bound plus one program being read, of at most the smaller of `maxDecodedBytes` and the bound (or the provider's program), with its parse, and as much again while the decode grows and copies its output.
  * Other bounds and lifetimes, each figure at the default `keptBytes`, renderPage's `maxKeptBytes`, which scales the outline cache's bytes and the count of fonts (`scaledBound`, the count kept at least 1): the outline cache holds at most its default 4 MiB of outlines; the per-font map holds what each font needs to find its glyphs, but no program or part of one, for at most 1,024 fonts: about 1.1 to 1.6 KiB a font, and about 6.5 KiB for a font whose Differences array names all 256 codes, so at most about 6.5 MiB, since an entry keeps only the Flags and program references of the font's descriptor, not the descriptor itself.
- * Past 1,024 fonts the entry of the font used least recently is dropped, and made again when a glyph of its font is next drawn: its descriptor, Encoding and program location are read again from the document, its program is taken from the store, or read again, charged again, when the store has dropped it, a program that could not be drawn or kept included; its outlines are taken from the outline cache, and what fontProvider gave from what is kept for the call, so the provider is not asked again and its program is not charged again. An entry made while 1,024 are kept is charged 1 for each entry of the font's Differences array, which finding its glyphs walks again. A `font-not-drawn` warning is raised for each glyph drawn as a box and kept once per font key by the page's warnings, so an entry made again adds none.
- * The map and the cache are replaced, and the store's programs from the document dropped, when the document's object revision changes during the call, since font keys and stream references name objects of one revision. Both keep a font by instance (`instanceKey`): by its key for the first identity the content interpreter's font cache gave the key, and by its key and identity generation for a later one, so that what a model read before an edit of the font's objects makes after the change, drawn from a graphics state saved before it, is never used for the model read again after the edit, while a font whose cache keeps its identity across an edit keeps its key. What fontProvider gave for each font key, a program kept in the store, the note of a program not used, whose bytes are not kept, or nothing, is kept for the whole call, a revision change included, so that the provider is called once per font: about 31 bytes a font beside a note's characters, which the count of fonts does not bound. Everything is dropped when the call returns.
+ * Past 1,024 fonts the entry of the font used least recently is dropped, and made again when a glyph of its font is next drawn: its descriptor, Encoding and program location are read again from the document, its program is taken from the store, or read again, charged again, when the store has dropped it, a program that could not be drawn or kept included; its outlines are taken from the outline cache, and what fontProvider gave from what is kept for the call for the font's key and request, so the provider is not asked again and its program is not charged again unless an edit made during the call changed the request. An entry made while 1,024 are kept is charged 1 for each entry of the font's Differences array, which finding its glyphs walks again. A `font-not-drawn` warning is raised for each glyph drawn as a box and kept once per font key by the page's warnings, so an entry made again adds none.
+ * The map and the cache are replaced, and the store's programs from the document dropped, when the document's object revision changes during the call, since font keys and stream references name objects of one revision. Both keep a font by instance (`instanceKey`): by its key for the first identity the content interpreter's font cache gave the key, and by its key and identity generation for a later one, so that what a model read before an edit of the font's objects makes after the change, drawn from a graphics state saved before it, is never used for the model read again after the edit, while a font whose cache keeps its identity across an edit keeps its key. What fontProvider gave is kept for the whole call, a revision change included, for each font key and the request it was asked with (`MissingFont`, compared field by field): a program kept in the store when it can be drawn for that request, else the note of a program not used, whose bytes are not kept, or nothing. So the provider is called once per font key and request, and asked again only when an edit made during the call changed what it is asked with: while no edit has been made, a key's answer is taken without reading its request again, and after one, an entry made reads the request again and takes the answer of an equal one. A program a simple font was given stays kept for its request when an edit makes the key a Type 0 font that cannot draw it, whose own request keeps the note. Each answer holds about 220 bytes beside the characters of the font's BaseFont and of a note, for as many fonts and requests as the call asks for, which the count of fonts does not bound. Everything is dropped when the call returns.
  */
 export class TextDrawer {
   private readonly document: DocumentInternals;
   private readonly provider: FontProvider | undefined;
   private readonly warn: (kind: RenderWarningKind, subject: string, detail: string, reason?: string) => void;
-  private readonly provided = new Map<string, Uint8Array | string | undefined>();
+  // What fontProvider gave, for each font key, with the request it was asked with.
+  private readonly provided = new Map<string, Array<ProvidedAnswer>>();
   private readonly programs: FontPrograms<KeptProgram>;
   // The coverage mode of each outline read, held only as long as the outline itself.
   private readonly modes = new WeakMap<GlyphPath, CoverageMode>();
@@ -185,6 +195,8 @@ export class TextDrawer {
   // The key of the entry last in the map's order, so that using it again moves nothing.
   private lastFont: string | undefined;
   private revision: number;
+  // The object revision when the call began, so that while no edit has been made a font key's answer is taken without reading its request again.
+  private readonly firstRevision: number;
 
   constructor(
     document: DocumentInternals,
@@ -198,6 +210,7 @@ export class TextDrawer {
     this.warn = warn;
     this.programs = new FontPrograms(maxProgramBytes);
     this.revision = document.objects.objectRevision;
+    this.firstRevision = this.revision;
     this.outlineBytes = scaledBound(DEFAULT_GLYPH_OUTLINE_CACHE_BYTES, keptBytes);
     this.maxFonts = scaledCount(MAX_KEPT_FONTS, keptBytes);
     this.cache = new GlyphOutlineCache(this.outlineBytes);
@@ -285,21 +298,33 @@ export class TextDrawer {
     let entry: FontEntry = { outlines: own, note: '' };
     const status = own.program();
     if (status.kind === 'cannot-draw' && this.provider !== undefined) {
+      const answers = this.provided.get(font.key) ?? [];
+      // With no edit in the call, a font key is asked with one request, so its answer is taken without reading the request again, as each later entry of the key would read the same; after an edit, the request is read again and an equal one takes its answer.
+      let answer = this.document.objects.objectRevision === this.firstRevision ? answers[0] : undefined;
       let given: Uint8Array | string | undefined;
-      if (this.provided.has(font.key)) {
-        given = this.provided.get(font.key);
+      if (answer !== undefined) {
+        given = answer.given;
       } else {
-        const missing = this.missing(font, status.reason);
-        let returned: unknown;
-        try {
-          returned = this.provider(missing);
-        } catch (error: unknown) {
-          throw new FontProviderError(error);
-        }
-        given = isUint8Array(returned) ? returned : undefined;
-        // The program is read as if the descriptor embedded it, so its bytes are charged once in the call, as a decoded stream is charged, however often a change of object revision makes it read again.
-        if (given !== undefined) {
-          currentMeter().charge(given.length);
+        const request = this.missing(font, status.reason);
+        answer = answers.find(kept => sameRequest(kept.request, request));
+        if (answer !== undefined) {
+          given = answer.given;
+        } else {
+          let returned: unknown;
+          try {
+            // A copy, so that what the provider does to its argument does not change the request its answer is kept under.
+            returned = this.provider({ ...request });
+          } catch (error: unknown) {
+            throw new FontProviderError(error);
+          }
+          given = isUint8Array(returned) ? returned : undefined;
+          // The program is read as if the descriptor embedded it, so its bytes are charged once for the request, as a decoded stream is charged, however often a change of object revision makes it read again.
+          if (given !== undefined) {
+            currentMeter().charge(given.length);
+          }
+          answer = { request, given };
+          answers.push(answer);
+          this.provided.set(font.key, answers);
         }
       }
       if (given === undefined) {
@@ -320,7 +345,7 @@ export class TextDrawer {
           entry = { outlines: own, note: given };
         }
       }
-      this.provided.set(font.key, given);
+      answer.given = given;
     }
     this.fonts.set(instance, entry);
     this.lastFont = instance;

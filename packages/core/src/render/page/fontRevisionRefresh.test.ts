@@ -1,5 +1,6 @@
 import type { LoadedDocument } from '../../document/loadDocument.ts';
 import type { TestObject } from '../../testing/pdfBuilder.ts';
+import type { MissingFont } from './drawText.ts';
 
 import { describe, expect, it } from 'vitest';
 
@@ -228,5 +229,145 @@ const clippedAfterEdit = (): [number | undefined, number | undefined] => {
 describe('a text clip whose glyphs come from a font before and after an edit of its objects', () => {
   it('clips to each glyph with the outline of the program its font read', () => {
     expect(clippedAfterEdit()).toStrictEqual([0, 255]);
+  });
+});
+
+// A simple TrueType font with no program, object 10, whose descriptor 11 gives Flags 32, with BaseFont `name` and its one width `width`.
+const missingFont = (name: string, width: number): string =>
+  `<</Type/Font/Subtype/TrueType/BaseFont/${name}/Encoding/WinAnsiEncoding/FirstChar 65/LastChar 65/Widths[${String(width)}]/FontDescriptor 11 0 R>>`;
+const MISSING_DESCRIPTOR: TestObject = { number: 11, body: '<</Type/FontDescriptor/FontName/Foo/Flags 32/Ascent 800/Descent -200>>' };
+// A program whose glyph for A is a box 500 units wide and `height` units tall.
+const providedProgram = (height: number): Uint8Array =>
+  syntheticTrueType({ name: 'Provided', glyphs: [{ advance: 500 }, { advance: 500, box: [0, 0, 500, height] }], characters: [[0x41, 1]] });
+
+// The requests fontProvider is asked with, and the red values of pixels (52, 12) and (52, 16) in the blue A shown at x = 50 after a selection of font 10 that follows its edit, 0 where the glyph covers them: 1 and 5 points above the baseline, inside a 700-unit box and outside a 300-unit one.
+// The page shows A in font 10, Foo, with no program, then selects font 10 again and shows A. fontProvider gives a program drawing A 700 units tall the first time and 300 units tall after, and at its first call replaces font 10 by object 12, `edited`.
+interface Reselected {
+  readonly asked: ReadonlyArray<MissingFont>;
+  readonly pixels: ReadonlyArray<number | undefined>;
+}
+
+const reselectedAfterEdit = (edited: string): Reselected => {
+  const document = loadDocument(
+    textPdfBytes({
+      pages: [
+        {
+          resources: '/Font<</F 10 0 R>>',
+          content: '0 0 1 rg BT /F 10 Tf 1 0 0 1 10 11 Tm (A) Tj /F 10 Tf 1 0 0 1 50 11 Tm (A) Tj ET',
+          mediaBox: '0 0 60 30',
+        },
+      ],
+      objects: [{ number: 10, body: missingFont('Foo', 500) }, MISSING_DESCRIPTOR, { number: 12, body: edited }],
+    }),
+  );
+  const asked: Array<MissingFont> = [];
+  const bitmap = renderPage(document, 0, {
+    size: PPI_72,
+    fontProvider: font => {
+      asked.push(font);
+      if (asked.length === 1) {
+        document.set({ kind: 'reference', objectNumber: 10, generation: 0 }, document.get({ kind: 'reference', objectNumber: 12, generation: 0 }));
+        return providedProgram(700);
+      }
+      return providedProgram(300);
+    },
+  });
+  const red = (x: number, y: number): number | undefined => bitmap.rgba[((bitmap.height - 1 - y) * bitmap.width + x) * 4];
+  return { asked, pixels: [red(52, 12), red(52, 16)] };
+};
+
+const FOO: MissingFont = { name: 'Foo', subtype: 'TrueType', reason: 'not-embedded', flags: 32, ordering: undefined };
+
+describe('what fontProvider gave for a font whose objects an edit made during the call changed', () => {
+  it('is asked for again when the edit changed what the provider is asked with, and the second answer draws the font', () => {
+    expect(reselectedAfterEdit(missingFont('Baz', 500))).toStrictEqual({ asked: [FOO, { ...FOO, name: 'Baz' }], pixels: [0, 255] });
+  });
+
+  it('is not asked for again when the font is read again with the same request, and the first answer draws it', () => {
+    expect(reselectedAfterEdit(missingFont('Foo', 600))).toStrictEqual({ asked: [FOO], pixels: [0, 0] });
+  });
+
+  it('draws a simple font restored by Q from the program it was given, after the key was selected as a Type 0 font that cannot draw that program', () => {
+    // Font 10, Foo, has no program; fontProvider gives a TrueType program and, at its first call, replaces font 10 by object 12, a Type 0 font, Bar, with no program, which a saved state selects to show <0041> before Q restores Foo.
+    const bar =
+      '<</Type/Font/Subtype/Type0/BaseFont/Bar/Encoding/Identity-H/DescendantFonts[<</Type/Font/Subtype/CIDFontType2/BaseFont/Bar/CIDSystemInfo<</Registry(Adobe)/Ordering(Identity)/Supplement 0>>/DW 500>>]>>';
+    const document = loadDocument(
+      textPdfBytes({
+        pages: [
+          {
+            resources: '/Font<</F 10 0 R>>',
+            content: '0 0 1 rg /F 10 Tf BT 1 0 0 1 10 11 Tm (A) Tj ET q /F 10 Tf BT 1 0 0 1 30 11 Tm <0041> Tj ET Q BT 1 0 0 1 50 11 Tm (A) Tj ET',
+            mediaBox: '0 0 70 30',
+          },
+        ],
+        objects: [{ number: 10, body: missingFont('Foo', 500) }, MISSING_DESCRIPTOR, { number: 12, body: bar }],
+      }),
+    );
+    const asked: Array<MissingFont> = [];
+    const bitmap = renderPage(document, 0, {
+      size: PPI_72,
+      fontProvider: font => {
+        asked.push(font);
+        if (asked.length === 1) {
+          document.set({ kind: 'reference', objectNumber: 10, generation: 0 }, document.get({ kind: 'reference', objectNumber: 12, generation: 0 }));
+        }
+        return providedProgram(700);
+      },
+    });
+    const pixel = (x: number, y: number): Array<number> => {
+      const at = ((bitmap.height - 1 - y) * bitmap.width + x) * 4;
+      return Array.from(bitmap.rgba.subarray(at, at + 3));
+    };
+    // Inside each glyph, 5 points above the baseline: Foo's glyphs drawn blue from the program, Bar's as a grey box.
+    expect([pixel(12, 16), pixel(32, 16), pixel(52, 16)]).toStrictEqual([
+      [0, 0, 255],
+      [204, 204, 204],
+      [0, 0, 255],
+    ]);
+    expect(asked).toStrictEqual([FOO, { name: 'Bar', subtype: 'Type0', reason: 'not-embedded', flags: undefined, ordering: 'Identity' }]);
+    // The one font-not-drawn warning names Bar, whose glyph is the box.
+    expect(bitmap.warnings.map(({ kind, detail }) => [kind, detail.split(':')[0]])).toStrictEqual([['font-not-drawn', 'Bar']]);
+  });
+});
+
+// A simple TrueType font with no program, object `number`, whose indirect descriptor gives its Flags, 32, as an indirect object.
+const indirectFlagsFont = (number: number, name: string): Array<TestObject> => [
+  {
+    number,
+    body: `<</Type/Font/Subtype/TrueType/BaseFont/${name}/Encoding/WinAnsiEncoding/FirstChar 65/LastChar 65/Widths[500]/FontDescriptor ${String(number + 1)} 0 R>>`,
+  },
+  { number: number + 1, body: `<</Type/FontDescriptor/FontName/${name}/Flags ${String(number + 2)} 0 R/Ascent 800/Descent -200>>` },
+  { number: number + 2, body: '32' },
+];
+
+describe('what fontProvider gave, in a call with no edit', () => {
+  it('is taken for a font entry made again without reading what the provider was asked with again', () => {
+    // Two fonts with no program, Foo and Bar, alternate with room for one font entry, so each entry is made twice; with no parsed object kept, each read of a descriptor and its Flags is parsed and charged again.
+    const document = loadDocument(
+      textPdfBytes({
+        pages: [
+          {
+            content: '0 0 1 rg BT /A 10 Tf 1 1 Td (A) Tj /B 10 Tf (A) Tj /A 10 Tf (A) Tj /B 10 Tf (A) Tj ET',
+            resources: '/Font<</A 10 0 R/B 20 0 R>>',
+            mediaBox: '0 0 40 12',
+          },
+        ],
+        objects: [...indirectFlagsFont(10, 'Foo'), ...indirectFlagsFont(20, 'Bar')],
+      }),
+      { parsedObjectCacheBytes: 1 },
+    );
+    const asked: Array<string | undefined> = [];
+    const budget = createBudget([document]);
+    budget.run(() =>
+      renderPage(document, 0, {
+        size: PPI_72,
+        maxKeptBytes: 32_768,
+        fontProvider: ({ name }) => {
+          asked.push(name);
+          return providedProgram(700);
+        },
+      }),
+    );
+    expect({ asked, charged: budget.processedBytes.spent }).toStrictEqual({ asked: ['Foo', 'Bar'], charged: 48_899 });
   });
 });
