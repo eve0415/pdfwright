@@ -7,6 +7,6 @@
  * The figures also include a repeated endstream search in a block beyond the index's retention bound.
  * They include a walk once per state that selects long ColorSpace resource names without drawing under them, then draws twice in each of 1,180 distinct DeviceN states.
  * They also cover rendering two adjacent large CIDs with different W or W2 metrics and extracting text whose collection map only maps the smaller CID.
- * They include walks of pages that draw 4,096 and 4,097 forms with Resources of their own, the 4,097th chain of resources charged as one kept past the bound on those a walk keeps uncharged.
+ * They include walks once per state that build 4,096 and 4,097 resource chains, charging the 4,097th, and an every-draw walk that charges another tint lookup when a form's chain is rebuilt.
  */
 export const CHARGE_REVISION: number = 19;

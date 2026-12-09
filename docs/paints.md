@@ -230,10 +230,14 @@ For example, four spaces whose tables each decode to the 16 MiB that `maxDecoded
 
 ### Kept chains of resources
 
-A walk keeps, for the whole page, the chain of resource dictionaries that each form, tiling pattern cell, Type 3 glyph procedure, annotation appearance and soft-mask group is drawn under, one for each chain and Resources dictionary it is extended with, so that a stream drawn again under the same chain with the same Resources shares its chain, by which the walk keys the colour space resolutions of its paints and, with `forms: 'once-per-state'`, the states of the forms it draws.
-A chain is kept only while the Resources dictionary it ends with is held elsewhere, as the parsed-object cache holds it.
-The first 4,096 chains a page keeps count nothing, and each chain past them counts 512 bytes against the processed bytes of the call, and 16 more for each dictionary in it, before it is kept, so that a page whose forms draw one another in many distinct ways reaches `max-processed-bytes` rather than holding memory without bound.
-Measured on Node 26, a chain held about 480 bytes at 19 dictionaries and 1,040 at 65, and with a fill in each form walked once for each state, with what the walk keeps for the chain, 715 and 1,294, which the 816 and 1,552 bytes they count cover.
+A form, tiling pattern cell, Type 3 glyph procedure, annotation appearance or soft-mask group extends its parent stream's chain of resource dictionaries.
+The memo keys an extension weakly by the parent chain and the Resources dictionary it adds. A stream drawn again with both keys still held can share its chain, and the walk uses the chain to key colour resolutions.
+
+With `forms: 'every-draw'`, the walk empties its memo before building a 4,097th chain and begins counting from zero again. A paint whose chain was dropped can resolve its colour again and incur the usual charges, including the charge for looking up a tint transform's cached result.
+
+With `forms: 'once-per-state'`, the chain also keys the state of a form, so the walk preserves chain identity as long as the keys are reachable. It charges 512 processed bytes plus 16 per dictionary before building each chain past the first 4,096, even if earlier chains have been collected. A small `parsedObjectCacheBytes` can drop the Resources dictionary between draws. At 0, a stream that is parsed anew on each draw can build a chain and incur this charge on every draw past 4,096 builds, even if its earlier chains are already collectible.
+
+The processed-bytes meter is the only retention bound on chains built past 4,096 in a once-per-state walk. On pages measured in Node 26, chains and their walk records held about 0.74 to 0.95 bytes for each byte charged in the higher-retention cases. At ratios of 0.86 to 0.95, spending the full meter on chains corresponds to about 0.86 to 0.95 GiB at a 1 GiB meter or 55 to 61 MiB at 64 MiB, plus the first 4,096 chains. The default meter is the greater of 1 GiB and 64 times the source length, so the same ratios correspond to about 5.5 to 6.1 GB for a 100 MB source.
 
 ## What the example reads as white
 

@@ -127,16 +127,16 @@ const MAX_STATE_DEPTH = 64;
 // The resource dictionaries of the streams being drawn, outermost first, as a scope gives them to its events.
 type ResourceChain = ReadonlyArray<PdfDictionaryEntries | undefined>;
 
-/** The resource chains a page interpretation keeps in `InterpretOptions.resourceChains` `bounded` mode, and beyond which it charges them in `all` mode. */
+/** The number of resource chains a page interpretation can build before it empties the memo in `bounded` mode or starts charging new chains in `all` mode. */
 const MAX_KEPT_RESOURCE_CHAINS = 4096;
 
 /**
- * The processed bytes a resource chain kept past MAX_KEPT_RESOURCE_CHAINS in `all` mode is charged, beside RESOURCE_CHAIN_ENTRY_BYTES for each of its dictionaries: the heap the chain and its place among the chains kept hold, with what a walk of paints keeps for it.
+ * The processed bytes charged before a resource chain is built past MAX_KEPT_RESOURCE_CHAINS in `all` mode, beside RESOURCE_CHAIN_ENTRY_BYTES for each dictionary, to account for the chain and the records a paint walk can keep for it.
  * Measured under V8 in Node 26 as heap and ArrayBuffer bytes after a forced collection, on pages whose forms each draw two forms with Resources of their own, against the same page one level shallower: 476 to 484 bytes a chain of 18 or 19 dictionaries, 916 of 55 and 1,037 of 65, about 256 beside 12 for each dictionary; with a fill in each form and forms walked once for each state, 715, 1,175 and 1,294, about 470 beside 13 for each dictionary, which this and RESOURCE_CHAIN_ENTRY_BYTES charge 816, 1,392 and 1,552.
  */
 const RESOURCE_CHAIN_BYTES = 512;
 
-/** The processed bytes each dictionary of a resource chain kept past MAX_KEPT_RESOURCE_CHAINS in `all` mode is charged, beside RESOURCE_CHAIN_BYTES. */
+/** The processed bytes charged per dictionary when a resource chain is built past MAX_KEPT_RESOURCE_CHAINS in `all` mode, beside RESOURCE_CHAIN_BYTES. */
 const RESOURCE_CHAIN_ENTRY_BYTES = 16;
 
 // The key of a chain extended by a stream that has no resources, which a weak map cannot take as `undefined`.
@@ -568,7 +568,9 @@ export interface InterpretOptions extends InterpretHandlers {
    */
   readonly forms?: 'every-draw' | 'once-per-state';
   /**
-   * `bounded`, the default, keeps the resource chain of each stream drawn, so that a stream drawn again with the same resources under the same chain shares it, up to MAX_KEPT_RESOURCE_CHAINS chains: the next chain empties what is kept first, and a stream drawn again after that is given a new array with equal contents. `all` keeps every chain for the whole page, so that such a stream always shares it, which a handler that keys by the identity of `resourceChain` needs, as `forms: 'once-per-state'` does to skip a draw, and charges the processed bytes of each chain past the first MAX_KEPT_RESOURCE_CHAINS before it is built, RESOURCE_CHAIN_BYTES and RESOURCE_CHAIN_ENTRY_BYTES for each of its dictionaries.
+   * `bounded`, the default, shares resource chains until MAX_KEPT_RESOURCE_CHAINS have been built, then empties the memo before building the next chain.
+   * `all` preserves chain identity while the parent chain and Resources remain reachable, so `forms: 'once-per-state'` can use it to skip a draw.
+   * In `all` mode, every chain built past the first MAX_KEPT_RESOURCE_CHAINS is charged before it is built, whether earlier chains remain reachable or have been collected.
    */
   readonly resourceChains?: 'bounded' | 'all';
 }
@@ -1189,9 +1191,10 @@ class Interpreter {
   private readonly dashes = new WeakMap<PdfDictionaryEntries, { readonly style: DashStyle; readonly direct: boolean }>();
   private readonly referencedDashes = new Map<string, ReadonlyArray<number>>();
   private readonly repeatedReported = new WeakSet<PdfDictionaryEntries>();
-  // One chain of resources for each chain and resources it is extended with, so that a stream drawn again, as a glyph procedure is for each glyph, shares the chain its paints are keyed by. Each is keyed weakly by the resources it ends with, or by NO_RESOURCES, so that a chain whose resources nothing else holds is dropped with them: only resources still held elsewhere can extend a chain again. In `bounded` mode the chains kept since the map was last emptied are counted, whether or not they have been dropped since, and the map is emptied in place of keeping one past MAX_KEPT_RESOURCE_CHAINS, so that it holds that many chains at most; in `all` mode it is never emptied, and every lookup returns what keeping every chain would, while each chain kept past that bound is charged.
+  // An extension can be reused while its parent chain and its Resources dictionary are both reachable. NO_RESOURCES is the key when there is no Resources dictionary.
   private chains = new WeakMap<ResourceChain, WeakMap<PdfDictionaryEntries | typeof NO_RESOURCES, ResourceChain>>();
-  private keptChains = 0;
+  // Counts builds since the memo was last emptied, including entries whose keys have since been collected.
+  private builtChains = 0;
   private readonly resourceChains: 'bounded' | 'all';
   // The open text object, numbered in order of BT, and the count of those begun.
   private textObject: number | undefined = undefined;
@@ -1633,10 +1636,10 @@ class Interpreter {
     if (kept !== undefined) {
       return kept;
     }
-    if (this.keptChains >= MAX_KEPT_RESOURCE_CHAINS) {
+    if (this.builtChains >= MAX_KEPT_RESOURCE_CHAINS) {
       if (this.resourceChains === 'bounded') {
         this.chains = new WeakMap();
-        this.keptChains = 0;
+        this.builtChains = 0;
       } else {
         currentMeter().charge(RESOURCE_CHAIN_BYTES + (parent.length + 1) * RESOURCE_CHAIN_ENTRY_BYTES);
       }
@@ -1648,7 +1651,7 @@ class Interpreter {
     }
     const chain = [...parent, resources];
     extended.set(key, chain);
-    this.keptChains++;
+    this.builtChains++;
     return chain;
   }
 
