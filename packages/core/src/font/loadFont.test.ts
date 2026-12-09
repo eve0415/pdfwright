@@ -13,7 +13,14 @@ import { latin1Bytes, streamBody } from '../testing/pdfBuilder.ts';
 import { syntheticTrueType } from '../testing/syntheticTrueType.ts';
 
 import { CMap } from './cmap/cmap.ts';
-import { FontCache as FontCacheOutsideOperation, fontKey, fontResourceOwner, MAX_CACHED_CODES, MAX_FONT_CACHE_BYTES } from './loadFont.ts';
+import {
+  FontCache as FontCacheOutsideOperation,
+  fontKey,
+  fontResourceOwner,
+  MAX_CACHED_CODES,
+  MAX_DROPPED_RECORD_BYTES,
+  MAX_FONT_CACHE_BYTES,
+} from './loadFont.ts';
 import { fontDocument } from './testing/fontDocument.ts';
 
 // A FontCache whose reads run inside an operation, as they do when a page's fonts are loaded.
@@ -1426,6 +1433,69 @@ describe('the bound on the font cache', () => {
       false,
       true,
       { kind: 'unreadable', reason: 'the font is not a dictionary' },
+    ]);
+  });
+});
+
+// A dropped font's record counts RECORD_BYTES beside the characters of its key.
+const RECORD_BYTES = 192;
+// A key of `length` characters for font `number`.
+const longKey = (number: number, length: number): string => `${String(number)}:`.padEnd(length, 'k');
+const readAs = (cache: FontCache, number: number, key: string): FontModel => cache.font(pdfReference(number, 0), key);
+
+describe('the bound on the records of dropped fonts', () => {
+  // Fonts 20, 21 and 23 count PADDED_BYTES and 720 and 1,440 bytes more; font 22 alone fills the cache, so reading it drops them in that order.
+  const document = uncached([padded(20, 0), padded(21, 10), padded(23, 20), counting(22, MAX_FONT_CACHE_BYTES)]);
+  const loads = new Map([20, 21, 22, 23].map(number => [number, charged(() => read(new FontCache(document, undefined, 'least-recently-used'), number))]));
+  const beyondLoad = (number: number, run: () => FontModel): number => charged(run) - (loads.get(number) ?? 0);
+
+  // Reads fonts 20, 21 and 23 under keys whose records count MAX_DROPPED_RECORD_BYTES together, plus `extra` characters, then font 22, which drops them, then 20 and 21 again.
+  const records = (extra: number): ReadonlyArray<number | boolean> => {
+    const keys = [longKey(20, 1_000_000), longKey(21, 1_000_000), longKey(23, MAX_DROPPED_RECORD_BYTES - 3 * RECORD_BYTES - 2_000_000 + extra)];
+    const cache = new FontCache(document, undefined, 'least-recently-used');
+    const [a, b] = [20, 21, 23].map((number, index) => readAs(cache, number, keys[index] ?? ''));
+    const filling = beyondLoad(22, () => read(cache, 22));
+    let again: FontModel | undefined;
+    const aCharge = beyondLoad(20, () => (again = readAs(cache, 20, keys[0] ?? '')));
+    let bAgain: FontModel | undefined;
+    const bCharge = beyondLoad(21, () => (bAgain = readAs(cache, 21, keys[1] ?? '')));
+    return [filling, aCharge, again?.identity === a?.identity, bCharge, bAgain?.identity === b?.identity];
+  };
+
+  it('keeps records that count MAX_DROPPED_RECORD_BYTES together, so that each font read again is charged its count and keeps its identity', () => {
+    expect(records(0)).toStrictEqual([0, PADDED_BYTES, true, PADDED_BYTES + 10 * ITEM_BYTES, true]);
+  });
+
+  it('forgets the oldest record when the records count one byte more, charging its count then, and reads that font again at its load alone as a new font', () => {
+    expect(records(1)).toStrictEqual([PADDED_BYTES, 0, false, PADDED_BYTES + 10 * ITEM_BYTES, true]);
+  });
+
+  it('forgets at once, charging its count, the record of a font whose key alone counts past the bound', () => {
+    const cache = new FontCache(document, undefined, 'least-recently-used');
+    const key = longKey(21, MAX_DROPPED_RECORD_BYTES - RECORD_BYTES + 1);
+    const first = readAs(cache, 21, key);
+    const filling = beyondLoad(22, () => read(cache, 22));
+    let again: FontModel | undefined;
+    const charge = beyondLoad(21, () => (again = readAs(cache, 21, key)));
+    expect([filling, charge, again?.identity === first.identity]).toStrictEqual([PADDED_BYTES + 10 * ITEM_BYTES, 0, false]);
+  });
+
+  it('counts a record no longer once its font is read again, so that dropping and reading one font again forgets nothing however often it repeats', () => {
+    // The record of font 20 counts more than half the bound, so two such records kept at once would forget one.
+    const key = longKey(20, MAX_DROPPED_RECORD_BYTES / 2);
+    const cache = new FontCache(document, undefined, 'least-recently-used');
+    const first = readAs(cache, 20, key);
+    const charges: Array<number> = [];
+    let last: FontModel | undefined;
+    for (let round = 0; round < 4; round++) {
+      charges.push(
+        beyondLoad(22, () => read(cache, 22)),
+        beyondLoad(20, () => (last = readAs(cache, 20, key))),
+      );
+    }
+    expect([charges, last?.identity === first.identity]).toStrictEqual([
+      [0, PADDED_BYTES, MAX_FONT_CACHE_BYTES, PADDED_BYTES, MAX_FONT_CACHE_BYTES, PADDED_BYTES, MAX_FONT_CACHE_BYTES, PADDED_BYTES],
+      true,
     ]);
   });
 });
