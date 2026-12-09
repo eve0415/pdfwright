@@ -1,7 +1,11 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { createBudget } from '../document/budget.ts';
 import { loadDocument } from '../document/loadDocument.ts';
+import { FontCache } from '../font/loadFont.ts';
+import { listFonts } from '../inspect/fonts/listFonts.ts';
+import { inOperation } from '../testing/inOperation.ts';
+import { streamBody } from '../testing/pdfBuilder.ts';
 import { textPdfBytes } from '../testing/textPdf.ts';
 
 import { renderPage } from './renderPage.ts';
@@ -38,6 +42,68 @@ const reselectionCharge = (last: 'A' | 'B'): number => {
 };
 
 describe('the fonts renderPage keeps', () => {
+  it.each([
+    {
+      label: 'truncated destination',
+      body: streamBody('', `1 beginbfchar <0041> <${'0058'.repeat(513)}> endbfchar`),
+      state: 'present',
+      text: 'X'.repeat(512),
+      problem: { code: 'to-unicode-unreadable', detail: '1 destination is longer than 512 code units and cut to its first 512' },
+    },
+    {
+      label: 'overflowing range',
+      body: streamBody('', '1 beginbfchar <0041> <0059> endbfchar 1 beginbfrange <0042> <0045> <00FD> endbfrange'),
+      state: 'present',
+      text: 'Y',
+      problem: { code: 'to-unicode-range-overflow', detail: 'the bfrange <00fd> passes byte 255 over 4 codes' },
+    },
+    {
+      label: 'unreadable stream',
+      body: streamBody('/Filter/FlateDecode', 'not deflate data'),
+      state: 'unreadable',
+      text: undefined,
+      problem: { code: 'to-unicode-unreadable', detail: 'invalid zlib header' },
+    },
+  ])('keeps ToUnicode state and text when the font has $label', ({ body, state, text, problem }) => {
+    const document = loadDocument(
+      textPdfBytes({
+        pages: [{ content: 'BT /F 10 Tf 0 0 Td <0041> Tj ET', resources: '/Font<</F 100 0 R>>', mediaBox: '0 0 12 12' }],
+        objects: [
+          { number: 100, body: '<</Type/Font/Subtype/Type0/BaseFont/Test/Encoding/Identity-H/DescendantFonts[101 0 R]/ToUnicode 102 0 R>>' },
+          {
+            number: 101,
+            body: '<</Type/Font/Subtype/CIDFontType2/BaseFont/Test/CIDSystemInfo<</Registry(Adobe)/Ordering(Identity)/Supplement 0>>/DW 500>>',
+          },
+          { number: 102, body },
+        ],
+      }),
+    );
+    const size = { kind: 'resolution', pixelsPerInch: 72 } as const;
+    using fonts = vi.spyOn(FontCache.prototype, 'font');
+    const rendered = renderPage(document, 0, { size });
+    const result = fonts.mock.results[0];
+    fonts.mockRestore();
+    if (result?.type !== 'return') {
+      throw new Error('the font was not loaded');
+    }
+    const font = result.value;
+    const shown = font.glyphs(Uint8Array.of(0x00, 0x41), 1, { checks: 0 });
+    if (shown.kind !== 'glyphs') {
+      throw new Error(`the string does not split: ${shown.kind}`);
+    }
+    expect([font.subtype, font.toUnicode, shown.glyphs.map(glyph => inOperation(() => font.toUnicodeText(glyph))), font.warnings]).toStrictEqual([
+      'Type0',
+      state,
+      [text],
+      [],
+    ]);
+    const inspected = listFonts(document);
+    expect(inspected.fonts.map(font => [font.toUnicode, font.problems.filter(({ code }) => code.startsWith('to-unicode-'))])).toStrictEqual([
+      [state, [problem]],
+    ]);
+    expect(rendered.warnings).toStrictEqual([{ kind: 'font-not-drawn', detail: 'Test: not-embedded: the font embeds no program' }]);
+  });
+
   it('drops the font selected least recently once the fonts count past the bound, and charges it its count when it is selected again', () => {
     // 4,891 bytes for the font, 256 for its store of glyphs and 448 for the glyph of a it kept, beside loading it again, which loading B charges alike.
     expect(reselectionCharge('A') - reselectionCharge('B')).toBe(4891 + 256 + 448);
