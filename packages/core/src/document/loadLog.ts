@@ -29,6 +29,18 @@ const bounded = (warning: LoadWarning): LoadWarning => {
   return { ...warning, detail: characters.join('') };
 };
 
+/** What an attempt reports to: `warn` applies the tolerated rule, as LoadLog.warn does, and `note` does not, as LoadLog.note does. */
+export interface AttemptLog {
+  readonly warn: (warning: LoadWarning) => void;
+  readonly note: (warning: LoadWarning) => void;
+}
+
+// A warning an attempt holds back, and whether it was given to warn, so that it makes the structure tolerated, or to note.
+interface Held {
+  readonly warning: LoadWarning;
+  readonly warned: boolean;
+}
+
 /**
  * Collects load warnings and decides whether they make the structure tolerated.
  * It keeps the first MAX_LOAD_WARNINGS warnings and counts the rest, repeats included, and cuts each kept detail to MAX_LOAD_WARNING_DETAIL UTF-16 code units, so that what it holds does not grow with the warnings a document reports: at most MAX_LOAD_WARNINGS + 1 details of at most 1,024 bytes each, about 1 MiB, and the key each kept `duplicate-key` warning carries in full, at most `maxTokenBytes` bytes each, 64 MiB for 1,024 of them at the default.
@@ -75,34 +87,64 @@ export class LoadLog {
     }
   }
 
-  /** Runs `attempt` with its warnings held back; they are kept only if it returns, and warnings given to its callback later go straight to the log. It holds at most MAX_LOAD_WARNINGS of them, which are all the log could keep, and counts the rest. */
-  attempt<T>(attempt: (warn: (warning: LoadWarning) => void) => T): T {
-    const held: Array<LoadWarning> = [];
-    const unreadable: Array<number> = [];
+  /**
+   * Runs `attempt` with the warnings and notes it reports held back in the order reported; they are kept only if it returns, and those given to its callbacks later go straight to the log, or nowhere if it threw.
+   * It holds at most MAX_LOAD_WARNINGS of them, which are all the log could keep, counts the rest, and lets go of what it held once the attempt returns or throws.
+   */
+  attempt<T>(attempt: (log: AttemptLog) => T): T {
+    let state: 'holding' | 'committed' | 'discarded' = 'holding';
+    let held: Array<Held> = [];
+    let unreadable: Array<number> = [];
     let dropped = 0;
     let tolerates = false;
-    let settled = false;
-    const result = attempt(warning => {
-      if (settled) {
-        this.warn(warning);
+    const report = (warning: LoadWarning, warned: boolean): void => {
+      if (state === 'discarded') {
+        return;
+      }
+      if (state === 'committed') {
+        if (warned) {
+          this.warn(warning);
+        } else {
+          this.note(warning);
+        }
       } else if (held.length < MAX_LOAD_WARNINGS) {
-        held.push(warning);
+        held.push({ warning, warned });
       } else {
         dropped++;
-        tolerates ||= !INTACT_CODES.has(warning.code);
+        tolerates ||= warned && !INTACT_CODES.has(warning.code);
         const object = unreadableObject(warning);
         if (object !== undefined) {
           unreadable.push(object);
         }
       }
-    });
-    settled = true;
-    for (const warning of held) {
-      this.warn(warning);
+    };
+    let result: T;
+    try {
+      result = attempt({
+        warn: warning => {
+          report(warning, true);
+        },
+        note: warning => {
+          report(warning, false);
+        },
+      });
+    } catch (error: unknown) {
+      state = 'discarded';
+      held = [];
+      unreadable = [];
+      throw error;
+    }
+    state = 'committed';
+    const committed = held;
+    const counted = unreadable;
+    held = [];
+    unreadable = [];
+    for (const { warning, warned } of committed) {
+      report(warning, warned);
     }
     this.#dropped += dropped;
     this.tolerated ||= tolerates;
-    this.#unreadable.push(...unreadable);
+    this.#unreadable.push(...counted);
     return result;
   }
 }

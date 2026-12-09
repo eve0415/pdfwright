@@ -1646,6 +1646,29 @@ describe('the warnings of a loaded document', () => {
     ]);
   });
 
+  // A trailer that repeats 1,024 keys gives 1,024 warnings while the chain is read; its 19-byte entries then give a note, the first warning past them.
+  it('keeps the warnings of the chain read before a note it gives later, and counts the note', () => {
+    const repeats = Array.from({ length: 1024 }, (_, index) => `/K${String(index)} 1/K${String(index)} 2`).join('');
+    const source = buildPdf([{ xref: 'classic', objects: [catalog, pages], trailer: `/Root 1 0 R${repeats}` }]);
+    const document = loadDocument(latin1Bytes(source.text.replaceAll(' \n', '\n')));
+    const { warnings } = document;
+    expect([document.structure.status, warnings.slice(0, 1024).map(warning => warning.detail), warnings.slice(1024)]).toStrictEqual([
+      'tolerated',
+      Array.from({ length: 1024 }, (_, index) => `duplicate dictionary key /K${String(index)}`),
+      [{ code: 'warnings-truncated', detail: '1 further warnings were not kept past the first 1024' }],
+    ]);
+  });
+
+  // Offsets written from the start of the file after leading bytes: the reading relative to the header finds the section and its 19-byte entries, then fails, and the reading of absolute offsets succeeds.
+  it('keeps no note of a reading of the chain that was abandoned', () => {
+    const absolute = buildPdf([{ xref: 'classic', objects: [catalog, pages], trailer: '/Root 1 0 R' }], { prefix: 'JUNKJUNKJUNKJUN' });
+    const document = loadDocument(latin1Bytes(absolute.text.replaceAll(' \n', '\n')));
+    expect([document.structure.status, document.warnings.map(warning => warning.code)]).toStrictEqual([
+      'tolerated',
+      ['junk-before-header', 'xref-entry-length'],
+    ]);
+  });
+
   // Object 3 repeats a key of 65,000 characters and keeps a token of 65,000 bytes, as long as the default maxTokenBytes allows.
   it('quotes the first 256 characters of a long repeated key or kept token in its warning, and keeps the whole key', () => {
     const long = 'K'.repeat(64_999);

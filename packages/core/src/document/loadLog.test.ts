@@ -1,4 +1,5 @@
 import type { LoadWarning, LoadWarningCode } from '../parse/loadWarning.ts';
+import type { AttemptLog } from './loadLog.ts';
 
 import { describe, expect, it } from 'vitest';
 
@@ -45,7 +46,7 @@ describe('load log', () => {
     const log = new LoadLog();
     log.warn(warning('dangling-reference', 'before'));
     expect(() =>
-      log.attempt(warn => {
+      log.attempt(({ warn }) => {
         warn(warning('startxref-corrected', 'held'));
         throw new RangeError('failed attempt');
       }),
@@ -57,7 +58,7 @@ describe('load log', () => {
     const log = new LoadLog();
     log.warn(warning('dangling-reference', 'before'));
     let retained: ((entry: LoadWarning) => void) | undefined;
-    const result = log.attempt(warn => {
+    const result = log.attempt(({ warn }) => {
       retained = warn;
       warn(warning('dangling-reference', 'first'));
       warn(warning('startxref-corrected', 'second'));
@@ -71,7 +72,7 @@ describe('load log', () => {
   it('applies the tolerated rule to a warning logged after an attempt returns', () => {
     const log = new LoadLog();
     let retained: ((entry: LoadWarning) => void) | undefined;
-    log.attempt(warn => {
+    log.attempt(({ warn }) => {
       retained = warn;
     });
     const before = log.tolerated;
@@ -131,7 +132,7 @@ describe('load log', () => {
     { before: 1, held: 1025, truncated: ['2 further warnings were not kept past the first 1024'] },
   ])('keeps the first 1,024 of $before earlier warnings and $held an attempt holds, and counts the rest with their effects', ({ before, held, truncated }) => {
     const log = logged(before);
-    log.attempt(warn => {
+    log.attempt(({ warn }) => {
       for (let index = before; index < before + held - 1; index++) {
         warn(warning('dangling-reference', String(index)));
       }
@@ -148,7 +149,7 @@ describe('load log', () => {
   it('discards every warning of an attempt that throws, counted ones included', () => {
     const log = logged(1);
     expect(() =>
-      log.attempt(warn => {
+      log.attempt(({ warn }) => {
         for (let index = 0; index < 1100; index++) {
           warn({ code: 'recovery-unreadable-object', detail: 'held', objectNumber: index });
         }
@@ -156,6 +157,80 @@ describe('load log', () => {
       }),
     ).toThrow(RangeError);
     expect([details(log), log.tolerated, log.unreadableObjects]).toStrictEqual([['0'], false, []]);
+  });
+
+  it.each([
+    { given: 'warn', held: 1024 },
+    { given: 'warn', held: 1025 },
+    { given: 'note', held: 1024 },
+    { given: 'note', held: 1025 },
+  ] as const)('leaves the structure intact for $held warnings an attempt gives to $given that tolerate nothing', ({ given, held }) => {
+    const log = new LoadLog();
+    log.attempt(report => {
+      for (let index = 0; index < held; index++) {
+        report[given](warning(given === 'warn' ? 'dangling-reference' : 'startxref-corrected', String(index)));
+      }
+    });
+    expect([log.warnings.length, log.tolerated]).toStrictEqual([held === 1024 ? 1024 : 1025, false]);
+  });
+
+  it('keeps the notes and warnings of an attempt in the order reported, the notes leaving the structure intact', () => {
+    const log = new LoadLog();
+    log.warn(warning('dangling-reference', 'before'));
+    log.attempt(({ warn, note }) => {
+      warn(warning('dangling-reference', 'first'));
+      note(warning('xref-entry-length', 'second'));
+      warn(warning('generation-mismatch', 'third'));
+      expect(details(log)).toStrictEqual(['before']);
+    });
+    expect([details(log), log.tolerated]).toStrictEqual([['before', 'first', 'second', 'third'], false]);
+  });
+
+  it('counts a note an attempt gives after 1,024 warnings rather than letting it displace one', () => {
+    const log = new LoadLog();
+    log.attempt(({ warn, note }) => {
+      for (let index = 0; index < 1024; index++) {
+        warn(warning('duplicate-key', String(index)));
+      }
+      note(warning('xref-entry-length', 'note'));
+    });
+    expect([details(log).slice(0, 1024), log.warnings.slice(1024)]).toStrictEqual([
+      numbered(1024),
+      [{ code: 'warnings-truncated', detail: '1 further warnings were not kept past the first 1024' }],
+    ]);
+  });
+
+  it('discards the notes of an attempt that throws, and whatever its callbacks are given afterwards', () => {
+    const log = logged(1);
+    let retained: AttemptLog | undefined;
+    expect(() =>
+      log.attempt(report => {
+        retained = report;
+        report.note(warning('xref-entry-length', 'held note'));
+        throw new RangeError('failed attempt');
+      }),
+    ).toThrow(RangeError);
+    retained?.note(warning('xref-entry-length', 'late note'));
+    retained?.warn(warning('startxref-corrected', 'late warning'));
+    expect([details(log), log.tolerated]).toStrictEqual([['0'], false]);
+  });
+
+  it('logs a note given to the callback of an attempt that returned without making the structure tolerated', () => {
+    const log = new LoadLog();
+    let retained: AttemptLog | undefined;
+    log.attempt(report => {
+      retained = report;
+    });
+    retained?.note(warning('startxref-corrected', 'late'));
+    expect([details(log), log.tolerated]).toStrictEqual([['late'], false]);
+  });
+
+  it('hands out a copy of its warnings, so that changing it leaves the log as it was', () => {
+    const log = logged(1);
+    const first = log.warnings;
+    first.length = 0;
+    first.push(warning('startxref-corrected', 'pushed'));
+    expect(details(log)).toStrictEqual(['0']);
   });
 
   // Details one code unit within and past the limit, and with an emoji, two code units, that ends at the cut or crosses it.
@@ -167,8 +242,8 @@ describe('load log', () => {
   ])('keeps a detail of at most 512 code units, cut at a character boundary and marked ($label)', ({ detail, kept }) => {
     const log = new LoadLog();
     log.warn({ code: 'invalid-token', detail, offset: 3 });
-    log.attempt(warn => {
-      warn({ code: 'invalid-token', detail, offset: 4 });
+    log.attempt(({ note }) => {
+      note({ code: 'invalid-token', detail, offset: 4 });
     });
     expect(log.warnings).toStrictEqual([
       { code: 'invalid-token', detail: kept, offset: 3 },
