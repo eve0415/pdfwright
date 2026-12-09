@@ -11,4 +11,4 @@
  * They include a walk with no parsed-object cache that repeatedly draws the 65,536th tracked form and the first form past the count.
  * They also cover rendering two adjacent large CIDs with different W or W2 metrics and extracting text whose collection map only maps the smaller CID.
  */
-export const CHARGE_REVISION: number = 20;
+export const CHARGE_REVISION: number = 21;
