@@ -359,9 +359,9 @@ The built-in CMYK profile is an assumption made for rendering only. It is a corr
 | `textClipOutlines`        | A fill through the clip of 8,000 TrueType triangles, each shown twice in render mode 7, inside six nested groups at `ca 0.9`.                |
 | `sharedProfile`           | A fill in an ICCBased space, then one in a Separation space whose alternate names its profile and counts near 16 MiB.                        |
 | `defaultSpaceForms`       | Fills in an Indexed space over `5 0 R`, the name `/DeviceGray`, and in `/DeviceGray` itself, under a DefaultGray near 16 MiB.                |
-| `editedPlain`             | A glyph of a TrueType font that `fontProvider` sets to another program, shown after the font cache dropped and read the font again.          |
+| `editedPlain`             | A control: a glyph of a TrueType font that `fontProvider` sets to another program, shown after the font cache read it again.                 |
 | `editedPlainAgain`        | The same, after a glyph of the font as read before the edit was shown again by selecting the font.                                           |
-| `editedSaved`             | The same as `editedPlain`, with the font `fontProvider` is asked for selected in a saved graphics state.                                     |
+| `editedSaved`             | A control: the same as `editedPlain`, with the font `fontProvider` is asked for selected in a saved graphics state.                          |
 | `editedSavedAgain`        | The same, after a glyph of the font as read before the edit was shown again from a state that `Q` restores.                                  |
 
 | Revision | What changed                                                                                                                                                                                                                                                                                                                                                                                                             |
