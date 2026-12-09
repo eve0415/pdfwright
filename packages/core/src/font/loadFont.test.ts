@@ -1,3 +1,4 @@
+import type { PdfDirectObject, PdfReference } from '../object/pdfObject.ts';
 import type { TestObject } from '../testing/pdfBuilder.ts';
 import type { CMapProvider } from './cmap/cmapProvider.ts';
 import type { FontGlyph, FontModel, FontString } from './fontModel.ts';
@@ -6,14 +7,17 @@ import type { TrueTypeGlyphBounds } from './trueType/glyphBounds.ts';
 import { describe, expect, it, vi } from 'vitest';
 
 import { EditedObjects } from '../document/editedObjects.ts';
+import { loadDocument } from '../document/loadDocument.ts';
 import { currentMeter, operationBudgets, withBudgets } from '../document/operation.ts';
 import { RecencyMap } from '../document/recencyMap.ts';
 import { GenerationMismatchError } from '../error/generationMismatchError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
-import { PdfDictionaryEntries, pdfArray, pdfDictionary, pdfInteger, pdfReference } from '../object/pdfObject.ts';
+import { listFonts } from '../inspect/fonts/listFonts.ts';
+import { PdfDictionaryEntries, pdfArray, pdfDictionary, pdfInteger, pdfName, pdfReference } from '../object/pdfObject.ts';
 import { inOperation } from '../testing/inOperation.ts';
-import { latin1Bytes, streamBody } from '../testing/pdfBuilder.ts';
+import { latin1Bytes, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 import { syntheticTrueType } from '../testing/syntheticTrueType.ts';
+import { textPdfBytes } from '../testing/textPdf.ts';
 
 import { CMap } from './cmap/cmap.ts';
 import { FontCache as FontCacheOutsideOperation, fontKey, fontResourceOwner, MAX_CACHED_CODES, MAX_FONT_CACHE_BYTES } from './loadFont.ts';
@@ -2363,3 +2367,247 @@ class CountingObjects extends EditedObjects {
     });
   }
 }
+
+const METRICS_CID_FONT = '/Type/Font/Subtype/CIDFontType0/BaseFont/X/CIDSystemInfo<</Registry(Adobe)/Ordering(Identity)/Supplement 0>>';
+// A key of 128 bytes, longer than Annex C allows, which a parse keeps as read.
+const LONG_KEY = 'k'.repeat(128);
+// A descendant's entries with a W and a W2 array, a null entry and a key of 128 bytes.
+const METRICS_DESCENDANT = `<<${METRICS_CID_FONT}/DW 500/W[1[600 700]3 4 800]/W2[1[-900 300 880]2 3 -800 400 900]/Nul null/${LONG_KEY} 7>>`;
+const W_KEY = pdfName('W').bytes;
+const W2_KEY = pdfName('W2').bytes;
+const DESCENDANT_FONTS_KEY = pdfName('DescendantFonts').bytes;
+
+// How the model's dictionaries stand against the dictionaries as written: each entry of its descendant by key, `written` where the value is the written descendant's own; W and W2 in its descendant; each entry of its font dictionary, `written` where the value is the written font dictionary's own and, for DescendantFonts, each item, `kept descendant` where it is the model's descendant dictionary; and the widths and vertical metrics of CIDs 1 to 5.
+const keptAgainstWritten = (model: FontModel, font: PdfDictionaryEntries, descendant: PdfDictionaryEntries) => {
+  const kept = model.descendant?.dictionary;
+  if (kept === undefined) {
+    throw new Error('the model has no descendant');
+  }
+  const writtenItems = font.get(DESCENDANT_FONTS_KEY);
+  const item = (value: PdfDirectObject, index: number): string =>
+    value.kind === 'dictionary' && value.entries === kept
+      ? 'kept descendant'
+      : writtenItems?.kind === 'array' && writtenItems.items[index] === value
+        ? 'written'
+        : value.kind;
+  const glyphs = glyphsOf(model, codes(1, 2, 3, 4, 5));
+  return {
+    descendant: [...kept.entries()].map(([key, value]) => [latin1Text(key), value === descendant.get(key) ? 'written' : value.kind]),
+    metrics: [kept.get(W_KEY), kept.get(W2_KEY)],
+    font: [...model.dictionary.entries()].map(([key, value]) => [
+      latin1Text(key),
+      value === font.get(key) ? 'written' : value.kind === 'array' ? value.items.map(item) : value.kind,
+    ]),
+    widths: pick(glyphs, 'width'),
+    vertical: pick(glyphs, 'vertical'),
+  };
+};
+
+const KEPT_DESCENDANT_ENTRIES = [
+  ['Type', 'written'],
+  ['Subtype', 'written'],
+  ['BaseFont', 'written'],
+  ['CIDSystemInfo', 'written'],
+  ['DW', 'written'],
+  [LONG_KEY, 'written'],
+];
+const KEPT_METRICS = {
+  metrics: [undefined, undefined],
+  widths: [0.6, 0.7, 0.8, 0.8, 0.5],
+  vertical: [
+    { w1: -0.9, vx: 0.3, vy: 0.88 },
+    { w1: -0.8, vx: 0.4, vy: 0.9 },
+    { w1: -0.8, vx: 0.4, vy: 0.9 },
+    { w1: -1, vx: 0.4, vy: 0.88 },
+    { w1: -1, vx: 0.25, vy: 0.88 },
+  ],
+};
+
+// The entry listFonts gives a Type 0 font of METRICS_DESCENDANT shown on page 0.
+const listedType0 = ({
+  key,
+  reference,
+  name,
+  descendant,
+  encoding,
+}: {
+  readonly key: string;
+  readonly reference: PdfReference | undefined;
+  readonly name: string;
+  readonly descendant: PdfReference | undefined;
+  readonly encoding: 'Identity-H' | 'Identity-V';
+}) => ({
+  key,
+  reference,
+  subtype: 'Type0',
+  subtypeBytes: latin1Bytes('Type0'),
+  name: latin1Bytes(name),
+  descendant: { subtype: 'CIDFontType0', reference: descendant, registry: latin1Bytes('Adobe'), ordering: latin1Bytes('Identity'), supplement: 0 },
+  descriptor: undefined,
+  embedding: { state: 'not-embedded', standard14: false },
+  subset: { state: 'not-subset' },
+  encoding: { kind: 'cmap', name: latin1Bytes(encoding), predefined: true, embedded: false, writingMode: encoding === 'Identity-V' ? 1 : 0, available: true },
+  toUnicode: 'absent',
+  type3: undefined,
+  pages: [0],
+  shownOn: [0],
+  problems: [{ code: 'descriptor-missing', detail: 'the font has no font descriptor' }],
+});
+
+describe("what a model keeps of its descendant's W and W2 arrays", () => {
+  it('keeps a descendant written in a direct font dictionary with every value as written but W and W2, under a font dictionary whose DescendantFonts holds it first', () => {
+    const document = fontDocument([
+      { number: 10, body: `<</Type/Font/Subtype/Type0/BaseFont/X/Encoding/Identity-V/DescendantFonts[${METRICS_DESCENDANT} 5]>>` },
+    ]);
+    const font = inOperation(() => document.objects.deref(pdfReference(10, 0)));
+    if (font?.kind !== 'dictionary') {
+      throw new Error('object 10 is not a dictionary');
+    }
+    const descendant = font.entries.get(DESCENDANT_FONTS_KEY);
+    const written = descendant?.kind === 'array' ? descendant.items[0] : undefined;
+    if (written?.kind !== 'dictionary') {
+      throw new Error('the descendant is not written in the font dictionary');
+    }
+    const model = new FontCache(document, undefined, 'least-recently-used').font(font, 'direct font');
+    expect(keptAgainstWritten(model, font.entries, written.entries)).toStrictEqual({
+      descendant: KEPT_DESCENDANT_ENTRIES,
+      font: [
+        ['Type', 'written'],
+        ['Subtype', 'written'],
+        ['BaseFont', 'written'],
+        ['Encoding', 'written'],
+        ['DescendantFonts', ['kept descendant', 'written']],
+      ],
+      ...KEPT_METRICS,
+    });
+  });
+
+  it('keeps a descendant written as an object of its own with every value as written but W and W2, under the font dictionary as written', () => {
+    const document = fontDocument([
+      { number: 10, body: '<</Type/Font/Subtype/Type0/BaseFont/X/Encoding/Identity-V/DescendantFonts[101 0 R]>>' },
+      { number: 101, body: METRICS_DESCENDANT },
+    ]);
+    const model = new FontCache(document, undefined, 'least-recently-used').font(pdfReference(10, 0), '10.0');
+    const [font, descendant] = inOperation(() => [document.objects.deref(pdfReference(10, 0)), document.objects.deref(pdfReference(101, 0))]);
+    if (font?.kind !== 'dictionary' || descendant?.kind !== 'dictionary') {
+      throw new Error('objects 10 and 101 are not dictionaries');
+    }
+    expect(keptAgainstWritten(model, font.entries, descendant.entries)).toStrictEqual({
+      descendant: KEPT_DESCENDANT_ENTRIES,
+      font: [
+        ['Type', 'written'],
+        ['Subtype', 'written'],
+        ['BaseFont', 'written'],
+        ['Encoding', 'written'],
+        ['DescendantFonts', 'written'],
+      ],
+      ...KEPT_METRICS,
+    });
+  });
+
+  it('lists the fonts of a page whose Type 0 fonts have descendants holding W and W2, written in the font or as objects of their own', () => {
+    const loaded = loadDocument(
+      textPdfBytes({
+        pages: [
+          {
+            content: 'BT /F1 1 Tf <00010002> Tj /F2 1 Tf <0003> Tj /F3 1 Tf <0004> Tj ET',
+            resources:
+              '/Font<</F1 100 0 R/F2 102 0 R/F3<</Type/Font/Subtype/Type0/BaseFont/Z/Encoding/Identity-H/DescendantFonts[' + METRICS_DESCENDANT + ']>>>>',
+          },
+        ],
+        objects: [
+          { number: 100, body: `<</Type/Font/Subtype/Type0/BaseFont/X/Encoding/Identity-V/DescendantFonts[${METRICS_DESCENDANT}]>>` },
+          { number: 102, body: '<</Type/Font/Subtype/Type0/BaseFont/Y/Encoding/Identity-H/DescendantFonts[101 0 R]>>' },
+          { number: 101, body: METRICS_DESCENDANT },
+        ],
+      }),
+    );
+    expect(listFonts(loaded)).toStrictEqual({
+      fonts: [
+        listedType0({ key: '100.0', reference: pdfReference(100, 0), name: 'X', descendant: undefined, encoding: 'Identity-V' }),
+        listedType0({ key: '102.0', reference: pdfReference(102, 0), name: 'Y', descendant: pdfReference(101, 0), encoding: 'Identity-H' }),
+        listedType0({ key: 'direct:3.0:4633', reference: undefined, name: 'Z', descendant: undefined, encoding: 'Identity-H' }),
+      ],
+      unreadable: [],
+    });
+  });
+});
+
+// The count of font 20, `<<HELVETICA/N/Wq7z>>`; when `filler` is given, object 30, an array of the font's names but Wq7z followed by `filler` more distinct names, is read before the font, so that the document shares those names first, up to the 4,096 it shares.
+const countedAfterNames = (filler: number | undefined): number => {
+  const names = [
+    'Type',
+    'Font',
+    'Subtype',
+    'Type1',
+    'BaseFont',
+    'Helvetica',
+    'N',
+    ...Array.from({ length: filler ?? 0 }, (_, index) => `f${index.toString(36)}`),
+  ];
+  const { document, reload } = reloadCharges([
+    { number: 20, body: `<<${HELVETICA}/N/Wq7z>>` },
+    { number: 30, body: `[${names.map(name => `/${name}`).join('')}]` },
+    counting(22, MAX_FONT_CACHE_BYTES),
+  ]);
+  if (filler !== undefined) {
+    inOperation(() => document.objects.deref(pdfReference(30, 0)));
+  }
+  const cache = new FontCache(document, undefined, 'least-recently-used');
+  read(cache, 20);
+  read(cache, 22);
+  return reload(cache)[1];
+};
+
+describe('what the font cache counts for a name the document does not share', () => {
+  it('counts a name value of 128 bytes, and a key of 128 bytes, as bytes of their own, and those of 127 bytes, which the document shares, as one value and an entry of their length', () => {
+    // Bare Helvetica counts 4,891. An entry N whose value the document shares counts an entry, 112, the key's byte and a value, 72; a value of 128 bytes counts 224 and its length more. An entry of a shared key of 127 bytes counts 112, 127 and a value; a key of 128 bytes counts 224 and its length more.
+    expect(
+      [`/N/${'v'.repeat(127)}`, `/N/${'v'.repeat(128)}`, `/${'k'.repeat(127)} 0`, `/${'k'.repeat(128)} 0`].map(entry =>
+        countedOf({ font: `<<${HELVETICA}${entry}>>` }),
+      ),
+    ).toStrictEqual([5076, 5428, 5202, 5555]);
+  });
+
+  it('counts a name first read once the document shares 4,096 names as bytes of its own, and one read as the 4,096th as shared', () => {
+    const shared = countedAfterNames(undefined);
+    // The document shares 7 names once loaded, and the array adds the font's names but Type, which it shares already, so that 4,082 more make Wq7z the 4,096th and 4,083 more leave it out.
+    expect([countedAfterNames(4082) - shared, countedAfterNames(4083) - shared]).toStrictEqual([0, 228]);
+  });
+});
+
+// Font dictionary entries that count each time `entries()` starts walking them.
+class WalkedEntries extends PdfDictionaryEntries {
+  walks = 0;
+
+  override *entries(): IterableIterator<[Uint8Array<ArrayBuffer>, PdfDirectObject]> {
+    this.walks += 1;
+    yield* super.entries();
+  }
+}
+
+// A direct Helvetica font with WinAnsiEncoding and widths for A and B, read by a cache of `retention`: the walks of its dictionary, the names and widths of the glyphs of AB, and its encoding summary.
+const walkedRead = (retention: 'whole-call' | 'least-recently-used') => {
+  const entries = new WalkedEntries([
+    [pdfName('Type').bytes, pdfName('Font')],
+    [pdfName('Subtype').bytes, pdfName('Type1')],
+    [pdfName('BaseFont').bytes, pdfName('Helvetica')],
+    [pdfName('Encoding').bytes, pdfName('WinAnsiEncoding')],
+    [pdfName('FirstChar').bytes, pdfInteger(65)],
+    [pdfName('LastChar').bytes, pdfInteger(66)],
+    [pdfName('Widths').bytes, pdfArray([pdfInteger(500), pdfInteger(600)])],
+  ]);
+  const model = new FontCache(fontDocument(), undefined, retention).font({ kind: 'dictionary', entries }, 'direct font');
+  const glyphs = glyphsOf(model, 'AB');
+  return [entries.walks, pick(glyphs, 'glyphName'), pick(glyphs, 'width'), model.encoding];
+};
+
+describe('the font dictionaries a cache sizes', () => {
+  it('walks a font dictionary to count it in a least-recently-used cache and not in a whole-call cache, which give the same reads', () => {
+    const reads = [['A', 'B'], [0.5, 0.6], { kind: 'named', name: 'WinAnsiEncoding', bytes: latin1Bytes('WinAnsiEncoding') }];
+    expect([walkedRead('whole-call'), walkedRead('least-recently-used')]).toStrictEqual([
+      [0, ...reads],
+      [1, ...reads],
+    ]);
+  });
+});
