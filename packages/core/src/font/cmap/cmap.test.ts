@@ -106,6 +106,17 @@ describe('CMaps', () => {
     ]);
   });
 
+  it('still finds an inherited code range after inserting a range that splits one branch of the index', () => {
+    const grandparent = cmapOf('1 begincodespacerange <20> <20> endcodespacerange');
+    const parent = cmapOf('1 begincodespacerange <40> <40> endcodespacerange', grandparent);
+    const child = cmapOf('2 begincodespacerange <60> <60> <20> <20> endcodespacerange', parent);
+    expect([0x60, 0x40, 0x20].map(byte => readWithChecks(child, byte))).toStrictEqual([
+      [{ code: { value: 0x60, length: 1 }, valid: true }, 1],
+      [{ code: { value: 0x40, length: 1 }, valid: true }, 2],
+      [{ code: { value: 0x20, length: 1 }, valid: true }, 3],
+    ]);
+  });
+
   it.each([0xff_ff, 0x1_00_00, 0xff_ff_ff_ff, 0x1_00_00_00_00])('maps a code to CID %i and the codes of a range from it upward', cid => {
     const cmap = cmapOf(`1 begincidchar <01> ${String(cid)} endcidchar 1 begincidrange <10> <12> ${String(cid)} endcidrange`);
     expect([1, 0x10, 0x12].map(value => cmap.cid({ value, length: 1 }))).toStrictEqual([cid, cid, cid + 2]);
