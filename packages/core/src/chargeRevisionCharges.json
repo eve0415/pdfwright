@@ -1,5 +1,5 @@
 {
-  "revision": 12,
+  "revision": 13,
   "nodeCharges": {
     "searchEndstream.unkeptBlock": 1024,
     "decodeStream.unkeptEndstream": 1455,
@@ -173,6 +173,8 @@
     "renderPage.refusedDirectTransfer": 7525,
     "renderPage.keptFailedTransfer": 71972,
     "renderPage.directTransferPastBytes": 4214250,
-    "renderPage.transferPastBytes": 7635495
+    "renderPage.transferPastBytes": 7635495,
+    "renderPage.textClipReadAgain": 87836,
+    "renderPage.untrackedForms": 30541
   }
 }

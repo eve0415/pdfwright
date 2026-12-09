@@ -72,6 +72,8 @@ const expectedInputs = {
   trueTypeTextSource: '7fd9997f2b80e13eb62affeb125ce93cc229b2e5bfae6ba8fd6385f63847361b',
   compositeGlyphSource: '063df079c1e6f3f703d209d94756c4d5de76aa3621f8447d10c31fa5420ff685',
   textClipSource: '49e15856c938fa8b266ac925c709beb175c5168450dfb08969e220cee123e83b',
+  textClipReadAgainSource: 'f9b1c24fe168d8bb8e940f4bff325a987960306693e9ccf512eb7b5453c46b3d',
+  untrackedFormsSource: 'f839008c925ecf0a69cd99f7955b2290572ffda4ea979bff87654bc6866b95f3',
   cffTextSource: 'fb432cdf53fc263d9852b3c6a918b6cd4bd5678caba6bfcc2348a1f0079772b4',
   providedFontSource: 'fae13bae3c4dbc39c03064181331309d9ab2faad6cab140f7c3a2b8f66c90294',
   tintSource: '09bacf40d6684c1a8d5912d1a1e00378d5529fd1b3829fab965e1fc60015a0ff',
@@ -713,6 +715,50 @@ const repeatedGlyphSource = (program: Uint8Array): Uint8Array<ArrayBuffer> =>
 // C, the composite of 7 points, shown six times on itself in render mode 7: each copy's points are charged as the union of the boxes is measured and again as it is flattened, and the copies are scanned together as one nonzero path into the mask, which is small; then a fill of a corner within the clip.
 const textClipGlyphsSource = (program: Uint8Array): Uint8Array<ArrayBuffer> =>
   renderSource('/Font<</F1 10 0 R>>', 'BT /F1 8 Tf 7 Tr -4.8 Tc 3 5 Td (CCCCCC) Tj ET 0 0 1 rg 0 0 5 5 re f', trueTypeFontObjects(program));
+
+// 100 triangle glyphs, GIDs 1 to 100, of a TrueType program under Identity-H, each shown twice in one text object as a clip, then a fill within it.
+const textClipReadAgainSource = (): Uint8Array<ArrayBuffer> => {
+  const triangles = 100;
+  const program = syntheticTrueType({
+    name: 'Tri',
+    glyphs: [
+      { advance: 500 },
+      ...Array.from({ length: triangles }, () => ({
+        advance: 500,
+        box: [0, 0, 500, 700] as const,
+        contours: [
+          [
+            [0, 0, true],
+            [500, 0, true],
+            [250, 700, true],
+          ] as const,
+        ],
+      })),
+    ],
+    characters: [[0x41, 1]],
+  });
+  const codes = `<${Array.from({ length: triangles }, (_, index) => (index + 1).toString(16).padStart(4, '0')).join('')}>`;
+  return renderSource('/Font<</F1 10 0 R>>', `BT 7 Tr /F1 1 Tf ${codes} Tj 0 0 Td ${codes} Tj ET 0 0 1 rg 0 0 40 30 re f`, [
+    { number: 10, body: '<</Type/Font/Subtype/Type0/BaseFont/Tri/Encoding/Identity-H/DescendantFonts[13 0 R]>>' },
+    { number: 11, body: '<</Type/FontDescriptor/FontName/Tri/Flags 4/Ascent 800/Descent -200/FontFile2 12 0 R>>' },
+    { number: 12, body: streamBody('', latin1Text(program)) },
+    {
+      number: 13,
+      body: '<</Type/Font/Subtype/CIDFontType2/BaseFont/Tri/CIDSystemInfo<</Registry(Adobe)/Ordering(Identity)/Supplement 0>>/FontDescriptor 11 0 R/CIDToGIDMap/Identity/DW 500>>',
+    },
+  ]);
+};
+
+// Empty forms /A and /B drawn once and /C three times, each naming its filter through an object of its own.
+const untrackedFormsSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource(
+    '/XObject<</A 10 0 R/B 12 0 R/C 14 0 R>>',
+    '/A Do /B Do /C Do /C Do /C Do',
+    [10, 12, 14].flatMap(number => [
+      { number, body: streamBody(`/Type/XObject/Subtype/Form/BBox[0 0 1 1]/Filter ${String(number + 1)} 0 R`, '>') },
+      { number: number + 1, body: '/ASCIIHexDecode' },
+    ]),
+  );
 
 // Two As 30 points apart in render mode 7: the mask over the union of their boxes spans the page between them, its pixels charged as cells, while the glyphs cover little of it; then a fill of a corner within the clip.
 const textClipMaskSource = (program: Uint8Array): Uint8Array<ArrayBuffer> =>
@@ -1837,6 +1883,8 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     trueTypeTextSource: trueTypeTextSource(trueTypeProgram()),
     compositeGlyphSource: compositeGlyphSource(trueTypeProgram()),
     textClipSource: textClipSource(trueTypeProgram()),
+    textClipReadAgainSource: textClipReadAgainSource(),
+    untrackedFormsSource: untrackedFormsSource(),
     cffTextSource: cffTextSource(cffProgram()),
     providedFontSource: providedFontSource(),
     tintSource: tintSource(),
@@ -2217,6 +2265,16 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     'renderPage.refusedDirectTransfer': rendered(inputs.refusedDirectTransferSource),
     'renderPage.defaultGrayMask': drawn(inputs.defaultGrayMaskSource),
     'renderPage.d1MaskUnion': drawn(inputs.d1MaskUnionSource),
+    'renderPage.textClipReadAgain': drawn(inputs.textClipReadAgainSource, { maxKeptBytes: 262_144, maxRenderBytes: 211_396 }),
+    'renderPage.untrackedForms': chargedOn(() => {
+      const document = loadDocument(inputs.untrackedFormsSource, { parsedObjectCacheBytes: 0 });
+      return {
+        documents: [document],
+        call: () => {
+          renderPage(document, 0, { size: PPI_72, maxKeptBytes: 8192 });
+        },
+      };
+    }),
   };
   charges['placePage.structureBytes'] = placed.structureBytes;
   charges['placePage.partsStructureBytes'] = placed.partsStructureBytes;
