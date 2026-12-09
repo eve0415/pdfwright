@@ -2532,6 +2532,28 @@ const equalSelections = (items: number, selections: number): [number, number, nu
   return [reads, cache.compared.comparisons, cache.compared.steps];
 };
 
+describe('the program a font embeds', () => {
+  it.each([['FontFile'], ['FontFile2'], ['FontFile3']])(
+    'reads a kept font again after an edit of the %s stream its descriptor names, which its load neither read nor decoded',
+    entry => {
+      // Font 20's descriptor names stream 13 as its program, which no read of the font decodes here; nothing reads object 31.
+      const document = uncached([
+        { number: 20, body: '<</Type/Font/Subtype/TrueType/BaseFont/Test/FontDescriptor 12 0 R>>' },
+        { number: 12, body: `<</Type/FontDescriptor/FontName/Test/Flags 32/${entry} 13 0 R>>` },
+        { number: 13, body: streamBody('', 'not a program') },
+        { number: 31, body: '1' },
+      ]);
+      const cache = new FontCache(document, undefined, 'least-recently-used');
+      const first = read(cache, 20);
+      document.objects.set(pdfReference(31, 0), pdfInteger(2));
+      const afterOther = read(cache, 20);
+      document.objects.set(pdfReference(13, 0), pdfInteger(2));
+      const afterProgram = read(cache, 20);
+      expect([afterOther === first, afterProgram === first]).toStrictEqual([true, false]);
+    },
+  );
+});
+
 describe('comparing direct font values', () => {
   it('keeps nothing of a value found equal, so that a second selection with the same value object compares it again', () => {
     const document = uncached([
