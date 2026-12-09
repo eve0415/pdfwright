@@ -198,6 +198,9 @@ const expectedInputs = {
   keptProfileIndexedSource: 'bc8feac59ba1cd2eec79ab2d6d2a5b76d3df4ceafccd7c066afe68ed2f31c47e',
   keptAfterBuildDropSource: 'd121d9c8f7a170a16105e05dbd13b43244d5dbf59f90ac0fdb1694d25fa19258',
   keptOverDroppedBaseSource: 'c8c83ff8e142155cdcaf49678e97ae984d42034c2bc2fe26828520e6374171c3',
+  tintBuildRoutesSource: '6fd70ca1ad965fe7fcd9bd7ff806bd0bea4d1ce2b2adf4a255c8dd84c4e5cb8e',
+  refusedReparsedSource: '887a19ffcb78fa4a0f85973524779a546d668a5a86b8f1e5ab15b27393195dc5',
+  refusedReparsedShadingSource: 'a0749d4fa9e16d09879277f398ae41a571ee6fb407f36f1f1a277289d7b10e2e',
 };
 
 // A one-page PDF: catalog 1, page tree 2, page 3 with content stream 4, then `objects`.
@@ -963,6 +966,46 @@ const keptAfterBuildDropSource = (): Uint8Array<ArrayBuffer> =>
       { number: 12, body: `[/CalRGB<</WhitePoint[0.9505 1 1.089]>> ${Array.from({ length: 380 }, () => '0').join(' ')}]` },
       { number: 103, body: streamBody('/N 3/Filter/ASCIIHexDecode', `${srgbProfileBytes().toHex()}>`) },
     ],
+  );
+
+// Three Separation spaces whose tint transforms are distinct Type 2 functions: a fill through an uncoloured tiling pattern over the first, a stroke in the second and an axial shading in the third painted with sh, each transform charged for its build, one byte for each value of its object, 14 for each, beside its evaluations.
+const tintBuildRoutesSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource(
+    '/ColorSpace<</P[/Pattern 10 0 R]/S 11 0 R>>/Pattern<</T 15 0 R>>/Shading<</Sh 16 0 R>>',
+    '/P cs 0.5 /T scn 2 2 10 10 re f /S CS 0.5 SCN 2 20 m 30 20 l S 20 2 10 10 re W n /Sh sh',
+    [
+      { number: 10, body: '[/Separation/SpotA/DeviceRGB 12 0 R]' },
+      { number: 11, body: '[/Separation/SpotB/DeviceRGB 13 0 R]' },
+      { number: 12, body: '<</FunctionType 2/Domain[0 1]/C0[1 1 1]/C1[0.2 0.4 0.6]/N 1>>' },
+      { number: 13, body: '<</FunctionType 2/Domain[0 1]/C0[1 1 1]/C1[0.6 0.2 0.4]/N 1>>' },
+      { number: 14, body: '<</FunctionType 2/Domain[0 1]/C0[1 1 1]/C1[0.4 0.6 0.2]/N 1>>' },
+      { number: 15, body: streamBody('/PatternType 1/PaintType 2/TilingType 1/BBox[0 0 1 1]/XStep 1/YStep 1/Resources<<>>', '0 0 1 1 re f') },
+      {
+        number: 16,
+        body: '<</ShadingType 2/ColorSpace[/Separation/SpotC/DeviceRGB 14 0 R]/Coords[20 0 30 0]/Function<</FunctionType 2/Domain[0 1]/C0[0]/C1[1]/N 1>>>>',
+      },
+    ],
+  );
+
+// R is a Separation space whose tint transform stitches 85 Type 2 functions, whose 86 function objects count more than the 262,144 bytes one space may count at a maxKeptBytes of 524,288.
+const REFUSED_SPACE: ReadonlyArray<TestObject> = [
+  { number: 10, body: '[/Separation/Spot/DeviceGray 11 0 R]' },
+  {
+    number: 11,
+    body: `<</FunctionType 3/Domain[0 1]/Functions[${'<</FunctionType 2/Domain[0 1]/C0[1]/C1[0]/N 1>>'.repeat(85)}]/Bounds[${Array.from({ length: 84 }, (_, bound) => String((bound + 1) / 85)).join(' ')}]/Encode[${'0 1 '.repeat(85)}]>>`,
+  },
+];
+const REFUSED_FILLS = '/R cs 0.5 scn 2 2 10 10 re f /R cs 0.5 scn 20 2 10 10 re f';
+
+// The second fill finds the refusal by reference after parsing the space again.
+const refusedReparsedSource = (): Uint8Array<ArrayBuffer> => renderSource('/ColorSpace<</R 10 0 R>>', REFUSED_FILLS, REFUSED_SPACE);
+
+// The shading uses the same parsed object as the second fill and finds the refusal by object.
+const refusedReparsedShadingSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource(
+    '/ColorSpace<</R 10 0 R>>/Shading<</Sh<</ShadingType 2/ColorSpace 10 0 R/Coords[0 0 40 0]/Function<</FunctionType 2/Domain[0 1]/C0[0]/C1[1]/N 1>>>>>>',
+    `${REFUSED_FILLS} /Sh sh`,
+    REFUSED_SPACE,
   );
 
 // Fills in T, an ICCBased space over the sRGB profile, F and G, a CalRGB and a CalGray space, B, an ICCBased space on the same profile whose array holds 300 zeros, I, an Indexed space over B, Z, a CalRGB space whose array holds 580 zeros, and I again: at a maxKeptBytes of 393,216, where three colour spaces are kept, B finds the profile kept and keeping it drops the kept spaces, I finds B kept and Z is kept beside B and I, so the second I finds I kept unless I counts from B more than B counts alone.
@@ -2138,6 +2181,9 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     keptProfileIndexedSource: keptProfileIndexedSource(),
     keptAfterBuildDropSource: keptAfterBuildDropSource(),
     keptOverDroppedBaseSource: keptOverDroppedBaseSource(),
+    tintBuildRoutesSource: tintBuildRoutesSource(),
+    refusedReparsedSource: refusedReparsedSource(),
+    refusedReparsedShadingSource: refusedReparsedShadingSource(),
     cffTextSource: cffTextSource(cffProgram()),
     providedFontSource: providedFontSource(),
     tintSource: tintSource(),
@@ -2615,8 +2661,22 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     'renderPage.keptProfileIndexed': drawn(inputs.keptProfileIndexedSource, { size: { kind: 'resolution', pixelsPerInch: 1 }, maxKeptBytes: 655_360 }),
     'renderPage.keptAfterBuildDrop': drawn(inputs.keptAfterBuildDropSource, { size: { kind: 'resolution', pixelsPerInch: 1 }, maxKeptBytes: 262_144 }),
     'renderPage.keptOverDroppedBase': drawn(inputs.keptOverDroppedBaseSource, { size: { kind: 'resolution', pixelsPerInch: 1 }, maxKeptBytes: 393_216 }),
+    'renderPage.tintBuildRoutes': rendered(inputs.tintBuildRoutesSource),
+    'renderPage.refusedReparsed': chargedOn(() => {
+      const document = loadDocument(inputs.refusedReparsedSource, { parsedObjectCacheBytes: 64 });
+      return {
+        documents: [document],
+        call: () => {
+          expect(renderPage(document, 0, { size: PPI_72, maxKeptBytes: 524_288 }).warnings.map(warning => warning.reason)).toStrictEqual(['color-space-bytes']);
+        },
+      };
+    }),
+    'renderPage.refusedReparsedShading': chargedOn(() => {
+      const document = loadDocument(inputs.refusedReparsedShadingSource, { parsedObjectCacheBytes: 0 });
+      return { documents: [document], call: () => renderPage(document, 0, { size: PPI_72, maxKeptBytes: 524_288 }) };
+    }),
   };
   charges['placePage.structureBytes'] = placed.structureBytes;
   charges['placePage.partsStructureBytes'] = placed.partsStructureBytes;
   assert.deepStrictEqual(charges, expected.charges, revisionMessage);
-});
+}, 60_000);
