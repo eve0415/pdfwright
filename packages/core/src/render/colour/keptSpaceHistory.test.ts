@@ -869,3 +869,70 @@ describe('a space whose build drops the kept spaces after its part found the pro
     ]);
   });
 });
+
+// P, 10 0 R, a Pattern space over I, 9 0 R, an Indexed space over B, 8 0 R, which names the profile T holds through an array holding `basePadding` zeros.
+const patternOverIndexed = (basePadding: number): TextPdf => ({
+  pages: [{ content: '0 0 1 1 re f' }],
+  objects: [
+    { number: 7, body: '[/ICCBased 103 0 R]' },
+    { number: 8, body: `[/ICCBased 103 0 R ${zeros(basePadding)}]` },
+    { number: 9, body: `[/Indexed 8 0 R 255<${'00'.repeat(768)}>]` },
+    { number: 10, body: '[/Pattern 9 0 R]' },
+    SRGB,
+  ],
+});
+
+describe('a space over one kept after the kept spaces were dropped as it was built or kept', () => {
+  const B: Lookup = { space: pdfReference(8, 0), components: RGB, name: '/B' };
+  const I: Lookup = { space: pdfReference(9, 0), components: [1], name: '/I' };
+  const P: Lookup = { space: pdfReference(10, 0), components: [], name: '/P' };
+
+  // From 262,144 bytes of keptBytes two spaces are kept: after T and B, keeping I drops them when B holds 300 zeros, and I's lookup and palette drop them as they are counted when B holds 380, so that I counts what it counts alone; P, built over I, which it finds kept, then counts from it what I counts alone, and the kept spaces end where they end after T and P, whose build reads I, up to 393,214. Below 262,144 one space is kept, and from 393,216 three are and keeping P drops T, B and I.
+  it('counts from it what it counts alone', () => {
+    expect(
+      [300, 380].map(basePadding =>
+        [262_142, 262_144, 393_214, 393_216].map(keptBytes => [
+          resolved(patternOverIndexed(basePadding), [HOLDS_PROFILE, B, I, P], keptBytes).kept,
+          resolved(patternOverIndexed(basePadding), [HOLDS_PROFILE, P], keptBytes).kept,
+        ]),
+      ),
+    ).toStrictEqual([
+      [
+        [
+          [6048, 52_563, 54_355, 54_355],
+          [6048, 54_355],
+        ],
+        [
+          [6048, 55_587, 54_355, 102_662],
+          [6048, 102_662],
+        ],
+        [
+          [6048, 55_587, 54_355, 102_662],
+          [6048, 102_662],
+        ],
+        [
+          [6048, 55_587, 106_918, 54_355],
+          [6048, 54_355],
+        ],
+      ],
+      [
+        [
+          [6048, 65_363, 67_155, 67_155],
+          [6048, 67_155],
+        ],
+        [
+          [6048, 68_387, 67_155, 128_262],
+          [6048, 128_262],
+        ],
+        [
+          [6048, 68_387, 67_155, 128_262],
+          [6048, 128_262],
+        ],
+        [
+          [6048, 68_387, 132_518, 67_155],
+          [6048, 67_155],
+        ],
+      ],
+    ]);
+  });
+});

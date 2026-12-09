@@ -1197,13 +1197,15 @@ export class RenderColours {
       fresh = this.freshProfiles(resolved);
       counts = resolved.bytes;
     }
-    this.keptFor(key, resources).spaces.set(key, { resolved, height, alone: this.alone });
+    // It is kept with what the kept spaces count for it as its `kept` figure, so that a space built over it later, which finds it kept, counts that figure, which is what it counts alone where the kept spaces were dropped since its build began.
+    const held = counts === keptBytesOf(resolved) ? resolved : { ...resolved, kept: counts };
+    this.keptFor(key, resources).spaces.set(key, { resolved: held, height, alone: this.alone });
     for (const profile of fresh.profiles) {
       this.iccKept.set(profile.key, profile);
     }
     this.keptSpaces++;
     this.counted += counts + fresh.bytes;
-    return resolved;
+    return held;
   }
 
   // Remembers the space under `key`, unless there is none, as refused, dropping every kept space first when KEPT_SPACES would be passed, so that it is not read again while it stays kept: a name in the kept spaces, holding nothing, and a space object among the refused, held weakly, so that the resolver does not keep alive what the space was refused for; `height` is the levels its build nested below it. A resolver that kept nothing would remember it in the same way.
