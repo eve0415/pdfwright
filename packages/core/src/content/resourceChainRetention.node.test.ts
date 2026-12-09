@@ -36,6 +36,7 @@ const heldBytes = (): number => {
 };
 
 const SENTINEL = 9999;
+const INNER = 9998;
 const FORMS = 8;
 const ENTRIES = 2000;
 const entries = Array.from({ length: ENTRIES }, (_, index) => `/P${index.toString(36)}<<>>`).join('');
@@ -46,17 +47,18 @@ const render: Call = document => {
   renderPage(document, 0, { size: { kind: 'resolution', pixelsPerInch: 72 } });
 };
 const walk: Call = document => {
-  walkPaints(document, 0, () => undefined);
+  walkPaints(document, 0, () => undefined, { forms: 'once-per-state' });
 };
 
-// The bytes held while `call` reads image 9999, after the page has drawn eight forms, each with its own Resources and filling a square, against the bytes held before the call. The parsed-object cache keeps nothing, so a form's dictionaries are dropped once its draw ends unless the call keeps them. With `kept`, each Resources holds 2,000 empty property lists; otherwise the same lists sit beside an empty Resources, under a key nothing reads.
+// The bytes held while `call` reads image 9999, after the page has drawn eight forms, against the bytes held before the call. Each form has its own Resources and draws an inner form that extends its resource chain and fills a square. The parsed-object cache keeps nothing, so a form's dictionaries are dropped once its draw ends unless the call keeps them. With `kept`, each Resources holds 2,000 empty property lists; otherwise the same lists sit beside Resources, under a key nothing reads.
 const heldAfterForms = (kept: boolean, call: Call): number => {
   let sampled: number | undefined;
+  const xobjects = `/XObject<</Inner ${String(INNER)} 0 R>>`;
   const objects = Array.from({ length: FORMS }, (_, index) => ({
     number: 100 + index,
     body: streamBody(
-      `/Type/XObject/Subtype/Form/BBox[0 0 1 1]${kept ? `/Resources<</Properties<<${entries}>>>>` : `/Resources<<>>/Unread<<${entries}>>`}`,
-      '0 0 1 1 re f',
+      `/Type/XObject/Subtype/Form/BBox[0 0 1 1]/Resources<<${xobjects}${kept ? `/Properties<<${entries}>>` : ''}>>${kept ? '' : `/Unread<<${entries}>>`}`,
+      '/Inner Do',
     ),
   }));
   const names = objects.map(({ number }) => `/X${String(number)} ${String(number)} 0 R`).join('');
@@ -71,6 +73,7 @@ const heldAfterForms = (kept: boolean, call: Call): number => {
       ],
       objects: [
         ...objects,
+        { number: INNER, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 1 1]/Resources<<>>', '0 0 1 1 re f') },
         { number: SENTINEL, body: streamBody('/Type/XObject/Subtype/Image/Width 1/Height 1/BitsPerComponent 8/ColorSpace/DeviceGray', '\u0080') },
       ],
     }),
