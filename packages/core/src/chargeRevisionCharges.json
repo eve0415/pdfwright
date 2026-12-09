@@ -1,5 +1,10 @@
 {
-  "revision": 11,
+  "revision": 12,
+  "nodeCharges": {
+    "searchEndstream.unkeptBlock": 1024,
+    "decodeStream.unkeptEndstream": 1455,
+    "decodeStream.lastUnkeptEndstream": 431
+  },
   "charges": {
     "loadDocument.paints": 26238,
     "loadDocument.objectStreams": 12606,
