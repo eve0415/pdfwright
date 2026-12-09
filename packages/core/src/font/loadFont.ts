@@ -208,6 +208,26 @@ export type FontRetention = 'least-recently-used' | 'whole-call';
  */
 export const MAX_COMPARED_FONT_STEPS: number = 4096;
 
+/** Whether two font values compared equal, and the steps the comparison took, the bound when it stopped there. */
+export interface FontValueComparison {
+  readonly equal: boolean;
+  readonly steps: number;
+}
+
+/** Compares two font values, references by object number and generation without following them, within MAX_COMPARED_FONT_STEPS steps, past which they are treated as unequal. */
+export const compareFontValues = (left: PdfObject, right: PdfObject): FontValueComparison => {
+  const steps = new WorkBudget(MAX_COMPARED_FONT_STEPS, 'max-processed-bytes', 'the compared font values take more steps than the comparison allows');
+  try {
+    return { equal: deepEqual(left, right, 'strict', steps), steps: steps.used };
+  } catch (error: unknown) {
+    // The meter throws before the step that passes the bound, so the steps taken are the bound.
+    if (steps.exhausted() === steps) {
+      return { equal: false, steps: MAX_COMPARED_FONT_STEPS };
+    }
+    throw error;
+  }
+};
+
 /** The codes whose glyphs a composite font keeps for reuse; a code shown past them is split again at each string that shows it. */
 export const MAX_CACHED_CODES: number = 16_384;
 
@@ -1054,20 +1074,10 @@ export class FontCache {
     if (value === entry.value || value.kind === 'reference' || this.source.objects.objectRevision === this.firstRevision) {
       return true;
     }
-    const steps = new WorkBudget(MAX_COMPARED_FONT_STEPS, 'max-processed-bytes', 'the compared font values take more steps than the comparison allows');
+    const { equal, steps } = compareFontValues(entry.value, value);
     this.compared.comparisons++;
-    try {
-      const equal = deepEqual(entry.value, value, 'strict', steps);
-      this.compared.steps += steps.used;
-      return equal;
-    } catch (error: unknown) {
-      // The meter throws before the step that passes the bound, so the steps taken are the bound.
-      if (steps.exhausted() === steps) {
-        this.compared.steps += MAX_COMPARED_FONT_STEPS;
-        return false;
-      }
-      throw error;
-    }
+    this.compared.steps += steps;
+    return equal;
   }
 
   // The generation of a font loaded with a new identity: 0 for a key's first identity, known while the cache has forgotten nothing, and for a font read again with no edit in the call; otherwise the next of the cache's count.
