@@ -191,6 +191,7 @@
     "renderPage.parentFieldEdit": 13451,
     "renderPage.defaultSpaceNameForms": 20521,
     "renderPage.cachedSpaceDepth": 40078,
-    "renderPage.keptProfileIndexed": 1320346
+    "renderPage.keptProfileIndexed": 1320346,
+    "renderPage.keptAfterBuildDrop": 114050
   }
 }

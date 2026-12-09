@@ -193,6 +193,7 @@ const expectedInputs = {
   defaultSpaceNameFormsSource: 'deb8ab8942c71dd5f627ccb521dbcf19f572f0be032bb650b88b5ae7ec1d8a71',
   cachedSpaceDepthSource: '8295e40288029e973cec2a25d896dc87bf0225abd2948809eaaccecf12fbf3a3',
   keptProfileIndexedSource: 'bc8feac59ba1cd2eec79ab2d6d2a5b76d3df4ceafccd7c066afe68ed2f31c47e',
+  keptAfterBuildDropSource: 'd121d9c8f7a170a16105e05dbd13b43244d5dbf59f90ac0fdb1694d25fa19258',
 };
 
 // A one-page PDF: catalog 1, page tree 2, page 3 with content stream 4, then `objects`.
@@ -938,6 +939,20 @@ const keptProfileIndexedSource = (): Uint8Array<ArrayBuffer> =>
         { number: 103, body: streamBody('/N 3/Filter/ASCIIHexDecode', `${Array.from(displayP3Bytes, byte => byte.toString(16).padStart(2, '0')).join('')}>`) },
       ],
     }),
+  );
+
+// A fill in T, an ICCBased space over the sRGB profile, then one in X, an Indexed space over a base on the same profile whose array holds 380 zeros, then one in Z, a CalRGB space whose array holds 380 zeros, and then X again: at a maxKeptBytes of 262,144, where two colour spaces are kept, X finds the profile kept, its lookup and palette drop the kept spaces as they are counted, and Z is kept beside X, so the second X finds X kept unless X counts more than it counts alone.
+const keptAfterBuildDropSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource(
+    '/ColorSpace<</T 7 0 R/X 9 0 R/Z 12 0 R>>',
+    '/T cs 0.2 0.4 0.6 sc 0 0 1 1 re f /X cs 0 sc 0 0 1 1 re f /Z cs 0.2 0.4 0.6 sc 0 0 1 1 re f /X cs 0 sc 0 0 1 1 re f',
+    [
+      { number: 7, body: '[/ICCBased 103 0 R]' },
+      { number: 8, body: `[/ICCBased 103 0 R ${Array.from({ length: 380 }, () => '0').join(' ')}]` },
+      { number: 9, body: `[/Indexed 8 0 R 255<${'00'.repeat(768)}>]` },
+      { number: 12, body: `[/CalRGB<</WhitePoint[0.9505 1 1.089]>> ${Array.from({ length: 380 }, () => '0').join(' ')}]` },
+      { number: 103, body: streamBody('/N 3/Filter/ASCIIHexDecode', `${srgbProfileBytes().toHex()}>`) },
+    ],
   );
 
 // Two As 30 points apart in render mode 7: the mask over the union of their boxes spans the page between them, its pixels charged as cells, while the glyphs cover little of it; then a fill of a corner within the clip.
@@ -2086,6 +2101,7 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     defaultSpaceNameFormsSource: defaultSpaceNameFormsSource(),
     cachedSpaceDepthSource: cachedSpaceDepthSource(),
     keptProfileIndexedSource: keptProfileIndexedSource(),
+    keptAfterBuildDropSource: keptAfterBuildDropSource(),
     cffTextSource: cffTextSource(cffProgram()),
     providedFontSource: providedFontSource(),
     tintSource: tintSource(),
@@ -2555,6 +2571,7 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     }),
     'renderPage.cachedSpaceDepth': renderedUntil(inputs.cachedSpaceDepthSource, 'color-space-depth'),
     'renderPage.keptProfileIndexed': drawn(inputs.keptProfileIndexedSource, { size: { kind: 'resolution', pixelsPerInch: 1 }, maxKeptBytes: 655_360 }),
+    'renderPage.keptAfterBuildDrop': drawn(inputs.keptAfterBuildDropSource, { size: { kind: 'resolution', pixelsPerInch: 1 }, maxKeptBytes: 262_144 }),
   };
   charges['placePage.structureBytes'] = placed.structureBytes;
   charges['placePage.partsStructureBytes'] = placed.partsStructureBytes;
