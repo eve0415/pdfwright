@@ -151,7 +151,8 @@ export class MappingTable {
 
   /** The low bound of the mapping at `position`. */
   low(position: number): number {
-    for (const table of this.tables.toReversed()) {
+    for (let length = this.tables.length - 1; length >= 0; length--) {
+      const table = this.tables[length];
       if (table !== undefined && position >= table.base) {
         const index = position - table.base;
         return index < table.singles.length ? (table.singles[index] ?? 0) : (table.lows[index - table.singles.length] ?? 0);
