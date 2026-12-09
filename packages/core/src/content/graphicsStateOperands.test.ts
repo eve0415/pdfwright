@@ -43,18 +43,19 @@ const refused = (run: () => void): void => {
   expect(refusal).toMatchObject({ reason });
 };
 
-describe('GraphicsStateOperands', () => {
-  const counted = (): { readonly create: (length: number) => () => ReadonlyArray<number>; readonly created: () => number } => {
-    let created = 0;
-    return {
-      create: length => () => {
-        created++;
-        return Array.from({ length }, () => 1);
-      },
-      created: () => created,
-    };
+// Builds arrays through a counter, so a test can tell an array refused before it is built from one built and then refused.
+const counted = () => {
+  let created = 0;
+  return {
+    create: (length: number) => (): ReadonlyArray<number> => {
+      created++;
+      return Array.from({ length }, () => 1);
+    },
+    created: () => created,
   };
+};
 
+describe('GraphicsStateOperands', () => {
   it('keeps 65,536 values and refuses the 65,537th before creating its array', () => {
     const operands = new GraphicsStateOperands();
     const { create, created } = counted();
