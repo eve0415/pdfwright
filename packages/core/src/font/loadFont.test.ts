@@ -1449,10 +1449,12 @@ describe('the bound on the records of dropped fonts', () => {
   const loads = new Map([20, 21, 22, 23, 24].map(number => [number, charged(() => read(new FontCache(document, undefined, 'least-recently-used'), number))]));
   const beyondLoad = (number: number, run: () => FontModel): number => charged(run) - (loads.get(number) ?? 0);
 
-  // Reads fonts 20, 21 and 23 under keys whose records count MAX_DROPPED_RECORD_BYTES together, plus `extra` characters, then font 22, which drops them, then 20 and 21 again.
+  // Reads font 20 and drops it and font 22 once each, reading both again, so that their records are deleted; then reads fonts 21 and 23 under keys whose records, with font 20's, count MAX_DROPPED_RECORD_BYTES together, plus `extra` characters, then font 22 again, which drops the three, then 20 and 21 again.
   const records = (extra: number): ReadonlyArray<number | boolean> => {
     const keys = [longKey(20, 1_000_000), longKey(21, 1_000_000), longKey(23, MAX_DROPPED_RECORD_BYTES - 3 * RECORD_BYTES - 2_000_000 + extra)];
     const cache = new FontCache(document, undefined, 'least-recently-used');
+    readAs(cache, 20, keys[0] ?? '');
+    read(cache, 22);
     const [a, b] = [20, 21, 23].map((number, index) => readAs(cache, number, keys[index] ?? ''));
     const filling = beyondLoad(22, () => read(cache, 22));
     let again: FontModel | undefined;
@@ -1463,11 +1465,11 @@ describe('the bound on the records of dropped fonts', () => {
   };
 
   it('keeps records that count MAX_DROPPED_RECORD_BYTES together, so that each font read again is charged its count and keeps its identity', () => {
-    expect(records(0)).toStrictEqual([0, PADDED_BYTES, true, PADDED_BYTES + 10 * ITEM_BYTES, true]);
+    expect(records(0)).toStrictEqual([MAX_FONT_CACHE_BYTES, PADDED_BYTES, true, PADDED_BYTES + 10 * ITEM_BYTES, true]);
   });
 
   it('forgets the oldest record when the records count one byte more, charging its count then, and reads that font again at its load alone as a new font', () => {
-    expect(records(1)).toStrictEqual([PADDED_BYTES, 0, false, PADDED_BYTES + 10 * ITEM_BYTES, true]);
+    expect(records(1)).toStrictEqual([MAX_FONT_CACHE_BYTES + PADDED_BYTES, 0, false, PADDED_BYTES + 10 * ITEM_BYTES, true]);
   });
 
   it('forgets only the records that take the others back within the bound', () => {
