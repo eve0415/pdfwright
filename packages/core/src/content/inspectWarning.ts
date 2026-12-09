@@ -32,7 +32,7 @@ export const MAX_INSPECT_WARNINGS = 1024;
 const MAX_DETAIL = 512;
 
 // Copy a truncated detail into one string so it cannot keep the rest of the text alive.
-const keptDetail = (detail: string): string => {
+const keptDetail = (detail: string, tails?: Map<string, string>): string => {
   if (detail.length <= MAX_DETAIL) {
     return detail;
   }
@@ -43,7 +43,18 @@ const keptDetail = (detail: string): string => {
   }
   const units = Array.from({ length }, (_, index) => detail.charCodeAt(index));
   units.push(0x20_26);
-  return String.fromCharCode(...units);
+  if (tails === undefined) {
+    return String.fromCharCode(...units);
+  }
+  // The start often names an operator and its offset, while the rest repeats the same error.
+  const prefix = String.fromCharCode(...units.slice(0, 128));
+  const tail = String.fromCharCode(...units.slice(128));
+  const known = tails.get(tail);
+  if (known !== undefined) {
+    return prefix + known;
+  }
+  tails.set(tail, tail);
+  return prefix + tail;
 };
 
 /** Keeps the interpreter's first 1,024 reports when no warning handler is installed. */
@@ -79,6 +90,7 @@ export class PageWarnings {
   readonly #limit: number;
   readonly #mode: 'distinct' | 'with-repeats';
   readonly #keys = new Map<InspectWarningCode, Map<string, Report>>();
+  readonly #tails = new Map<string, string>();
   readonly #distinct: Array<Report> = [];
   readonly #repeats: Array<Report> = [];
   #sequence = 0;
@@ -117,7 +129,7 @@ export class PageWarnings {
       this.#repeats.pop();
       this.#omitted++;
     }
-    const report: Report = { warning: { code, detail: keptDetail(detail) }, phase, sequence };
+    const report: Report = { warning: { code, detail: keptDetail(detail, this.#tails) }, phase, sequence };
     if (keys === undefined) {
       this.#keys.set(code, new Map([[detail, report]]));
     } else {

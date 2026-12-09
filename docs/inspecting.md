@@ -13,6 +13,7 @@ What cannot be read becomes a warning or a problem, and the page results of `lis
 Distinct code and detail pairs take the available places first, in the order they are reported, and the earliest repeats fill any places left.
 `listColorants` keeps each distinct code and detail pair once per page and shares 1,024 places across the entire call, in the order of the requested pages.
 Each kept detail takes at most 512 UTF-16 code units, including a final `…` when cut at a character boundary, so one call returns at most 1 MiB of warning text plus the summaries and the warning objects and arrays.
+Shortened details share equal tails within the page.
 For each page with omissions, its warnings end with a `warnings-truncated` entry giving the number of reports omitted.
 For `listColorants`, repeats of a warning shown on that page are excluded from that count.
 Only the current page keeps full details for comparison, one per distinct warning it has room to keep.
