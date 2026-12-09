@@ -74,7 +74,7 @@ export class FontProviderError extends Error {
   }
 }
 
-/** What a glyph is drawn as: its outline in glyph space, a thousand units to the text space unit, with the coverage mode its winding allows, `glyph`, the font's key and the glyph's index in its program, which the outline cache keeps it under, and `program`, the key of the program its font's outlines are read from (FontOutlines `source`), so that an outline read again from the same program gives the same keys, and one read from a program an edit put in place does not; or a box in glyph space, as left, bottom, right and top. */
+/** What a glyph is drawn as: its outline in glyph space, a thousand units to the text space unit, with the coverage mode its winding allows, `glyph`, the font's key and the glyph's index in its program, which the outline cache keeps it under, and `program`, the key of the program its font's outlines are read from when it is looked up (FontOutlines `source`), so that an outline read again from the same program gives the same keys and one read from a program an edit put in place does not, though a path the outline cache still held from before that edit comes under the new program's key; or a box in glyph space, as left, bottom, right and top. */
 export type GlyphShape =
   | {
       readonly kind: 'outline';

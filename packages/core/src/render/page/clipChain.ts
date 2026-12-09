@@ -445,7 +445,7 @@ export class ClipChain {
     // The subpaths whose coverage mode is decided, kept while they hold at most MAX_PATH_SEGMENTS segments with a closing line each: coverageModeOf decides any path of more than 1,024 overlapping without reading it, and overlapping is right for any path.
     let decided: Array<PathSubpath> | undefined = [];
     const decidedHeld = new HeldTally(held);
-    // The outlines kept, by the program they were read from and by font and glyph index, so that an outline the outline cache dropped and read again from the same program while the clip is built is kept and reserved once, as one the cache still held is, whatever the cache's size, while one read from a program an edit put in place is kept apart; and the paths reserved, so that a path the cache still gives for a font whose program changed is reserved once too.
+    // The outlines kept, by the program they were read from and by font and glyph index, so that an outline the outline cache dropped and read again from the same program while the clip is built is kept and reserved once, as one the cache still held is, whatever the cache's size, while one read from a program an edit put in place is kept apart from those read before it, though a path the cache still held from before the edit comes under the new program's key and so stands for the outline read before the edit, as a call may reuse what it read before an edit made during it; and the paths reserved, so that a path the cache still gives for a font whose program changed is reserved once too.
     const outlines = new Map<string | Uint8Array | undefined, Map<string, GlyphShape>>();
     const reserved = new Set<GlyphPath>();
     let recorded = 0;
