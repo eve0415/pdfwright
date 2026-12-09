@@ -1355,13 +1355,17 @@ const writtenInFont = (encoding: string, descriptor = '/Flags 32/FontFile3 12 0 
 
 const ALL_CODES = Uint8Array.from({ length: 256 }, (_, code) => code);
 
-// The result for each code from 0 to 255 and the processed bytes making the outlines and reading them charge, for the font `font` of a document of its own whose cache of parsed objects keeps only the object parsed last, so that each object the outlines read is parsed and charged again, read through outlineFont or, `asWritten`, through the same OutlineFont with the FontDescriptor and Encoding entries as written.
+// The program of `writtenInFont`.
+const NAMED_PROGRAM = cffTable({ glyphs: NAMED_GLYPHS, keying: { kind: 'name', encoding: ROTATED } });
+
+// The result for each code from 0 to 255 and the processed bytes making the outlines and reading them charge, for the font `font` of a document of its own whose cache of parsed objects keeps only the object parsed last, so that each object the outlines read is parsed and charged again, read through outlineFont or, `asWritten`, through the same OutlineFont with the FontDescriptor and Encoding entries as written; with `provided`, the outlines are read from the program in place of the descriptor's, as for a program fontProvider gives.
 const everyCode = (
   font: string,
   objects: ReadonlyArray<TestObject>,
   asWritten: boolean,
+  provided?: Uint8Array,
 ): { readonly results: Array<GlyphOutlineResult>; readonly charged: number } => {
-  const loaded = load(font, [...objects, program('/Subtype/Type1C', cffTable({ glyphs: NAMED_GLYPHS, keying: { kind: 'name', encoding: ROTATED } }))], {
+  const loaded = load(font, [...objects, program('/Subtype/Type1C', NAMED_PROGRAM)], {
     parsedObjectCacheBytes: 0,
   });
   const glyphs = glyphsOf(loaded.font, ALL_CODES);
@@ -1371,7 +1375,7 @@ const everyCode = (
     : read;
   return inOperation(() => {
     const before = currentMeter().used;
-    const outlines = fontOutlines(loaded.source, given, new GlyphOutlineCache());
+    const outlines = fontOutlines(loaded.source, given, new GlyphOutlineCache(), undefined, provided);
     const results = glyphs.map(glyph => outlines.outline(glyph));
     return { results, charged: currentMeter().used - before };
   });
@@ -1507,10 +1511,54 @@ const WRITTEN_IN_FONT: ReadonlyArray<readonly [string, string, ReadonlyArray<Tes
   ],
 ];
 
+// A simple TrueType font with its descriptor, Flags `flags`, written in the font dictionary, whose program, stream 12, maps U+F041 to glyph 1 through its (3,0) cmap subtable and U+0041 to glyph 2 through its (3,1) subtable: the glyph code 0x41 selects through outlineFont and through the same OutlineFont with the descriptor as written.
+const symbolicSelection = (flags: number): Array<number | string> => {
+  const bytes = syntheticTrueType({
+    name: 'T',
+    glyphs: [{ advance: 500 }, { advance: 500, box: [0, 0, 500, 700] }, { advance: 500, box: [0, 0, 500, 300] }],
+    characters: [],
+    cmapSubtables: [
+      { platform: 3, encoding: 0, format: 4, mappings: [[0xf0_41, 1]] },
+      { platform: 3, encoding: 1, format: 4, mappings: [[0x41, 2]] },
+    ],
+  });
+  const loaded = load(
+    `<</Type/Font/Subtype/TrueType/BaseFont/T/Encoding/WinAnsiEncoding/FontDescriptor<</Type/FontDescriptor/FontName/T/Flags ${String(flags)}/FontFile2 12 0 R>>>>`,
+    [program('', bytes)],
+  );
+  const [glyph] = glyphsOf(loaded.font, Uint8Array.of(0x41));
+  const read = outlineFont(loaded.font);
+  return [read, { ...read, descriptor: loaded.font.dictionary.get(pdfName('FontDescriptor').bytes) }].map(font =>
+    inOperation(() => {
+      const result = glyph === undefined ? undefined : fontOutlines(loaded.source, font, new GlyphOutlineCache()).outline(glyph);
+      return result?.kind === 'outline' ? result.glyph : String(result?.kind);
+    }),
+  );
+};
+
+describe('what outlineFont keeps of a TrueType descriptor written in the font dictionary', () => {
+  it('keeps its Flags, which choose the cmap subtable a code selects its glyph through', () => {
+    expect([symbolicSelection(4), symbolicSelection(32)]).toStrictEqual([
+      [1, 1],
+      [2, 2],
+    ]);
+  });
+});
+
 describe('what outlineFont keeps of a descriptor and an Encoding written in the font dictionary', () => {
   it.each(WRITTEN_IN_FONT)('draws every code as the entries as written draw it, charged alike, under %s', (_, font, objects, drawn) => {
     const kept = everyCode(font, objects, false);
     const written = everyCode(font, objects, true);
     expect([drawnCodes(kept.results), kept.results, kept.charged]).toStrictEqual([drawn, written.results, written.charged]);
+  });
+});
+
+describe("what outlineFont keeps of a descriptor and an Encoding written in the font dictionary, for a program given in place of the descriptor's", () => {
+  it.each(WRITTEN_IN_FONT)('draws every code as the entries as written draw it, charged alike, under %s', (_, font, objects, drawn) => {
+    // The descriptor names no program, so the outlines are read from the one given, as renderPage reads a program fontProvider gives for a font that embeds none.
+    const unembedded = font.replace('/FontFile3 12 0 R', '');
+    const kept = everyCode(unembedded, objects, false, NAMED_PROGRAM);
+    const written = everyCode(unembedded, objects, true, NAMED_PROGRAM);
+    expect([unembedded === font, drawnCodes(kept.results), kept.results, kept.charged]).toStrictEqual([false, drawn, written.results, written.charged]);
   });
 });
