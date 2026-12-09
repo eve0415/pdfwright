@@ -2231,6 +2231,21 @@ describe('forms walked once for each state', () => {
     expect(walkPaints(loadDocument(bytes), 0, none, { forms: 'once-per-state' }).formReuse).toStrictEqual({ skipped: 39, pastBounds: 0 });
   });
 
+  // Form G draws form Y, which fills a square; then 4,095 forms that paint nothing are drawn, each with an empty Resources dictionary of its own, and G again in another colour. The chains of G, Y and the 4,095 forms are 4,097 chains of resources, and the walk keeps them all, so G's second draw, a new state, is given the chain of the first, and Y's draw in it is in the state of Y's first draw. The parsed-object cache keeps every form, so G's draws read the same dictionaries.
+  it('skips a form drawn again inside a form whose chain of resources is one of 4,097 the walk keeps', () => {
+    const fillers = Array.from({ length: 4095 }, (_, index) => form(2002 + index, ''));
+    const names = fillers.map(({ number }) => `/X${String(number)} ${String(number)} 0 R`).join('');
+    const content = `/G Do ${fillers.map(({ number }) => `/X${String(number)} Do`).join(' ')} 0.5 g /G Do`;
+    const objects = [
+      { number: 2000, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 100 100]/Resources<</XObject<</Y 2001 0 R>>>>', '0 g /Y Do') },
+      form(2001, FILL),
+      ...fillers,
+    ];
+    const document = loadDocument(onceBytes({ content, resources: `/XObject<</G 2000 0 R${names}>>` }, objects), { parsedObjectCacheBytes: 64 * 1024 * 1024 });
+    const walked = walkPaints(document, 0, none, { forms: 'once-per-state' });
+    expect([walked.paints, walked.formReuse]).toStrictEqual([1, { skipped: 1, pastBounds: 2 }]);
+  });
+
   // A long name set in each of two streams of the page, or in each of two runs of form 121, is a state of its own in each, as each read of a stream numbers a long name apart; a name of 64 bytes is one state throughout.
   it.each([
     [64, 1],

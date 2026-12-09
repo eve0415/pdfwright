@@ -133,6 +133,24 @@ const MAX_CONTENT_DEPTH = 64;
 // Saved graphics states and marked-content snapshots otherwise grow without an operator or byte limit.
 const MAX_STATE_DEPTH = 64;
 
+// The resource dictionaries of the streams being drawn, outermost first, as a scope gives them to its events.
+type ResourceChain = ReadonlyArray<PdfDictionaryEntries | undefined>;
+
+/** The number of resource chains a page interpretation can build before it empties the memo in `bounded` mode or starts charging new chains in `all` mode. */
+const MAX_KEPT_RESOURCE_CHAINS = 4096;
+
+/**
+ * The processed bytes charged before a resource chain is built past MAX_KEPT_RESOURCE_CHAINS in `all` mode, beside RESOURCE_CHAIN_ENTRY_BYTES for each dictionary, to account for the chain and the records a paint walk can keep for it.
+ * Measured under V8 in Node 26 as heap and ArrayBuffer bytes after a forced collection, on pages whose forms each draw two forms with Resources of their own, against the same page one level shallower: 476 to 484 bytes a chain of 18 or 19 dictionaries, 916 of 55 and 1,037 of 65, about 256 beside 12 for each dictionary; with a fill in each form and forms walked once for each state, 715, 1,175 and 1,294, about 470 beside 13 for each dictionary, which this and RESOURCE_CHAIN_ENTRY_BYTES charge 816, 1,392 and 1,552.
+ */
+const RESOURCE_CHAIN_BYTES = 512;
+
+/** The processed bytes charged per dictionary when a resource chain is built past MAX_KEPT_RESOURCE_CHAINS in `all` mode, beside RESOURCE_CHAIN_BYTES. */
+const RESOURCE_CHAIN_ENTRY_BYTES = 16;
+
+// The key of a chain extended by a stream that has no resources, which a weak map cannot take as `undefined`.
+const NO_RESOURCES: Readonly<Record<string, never>> = Object.freeze({});
+
 /**
  * A content stream being interpreted: the page's content, a form XObject, a tiling pattern's cell, a Type 3 glyph procedure, an annotation's appearance stream, or the transparency group of a soft mask.
  * Streams are identified by reference, which a well-formed file always has because ISO 32000-1:2008, 7.3.8.1 says "All streams shall be indirect objects".
@@ -560,6 +578,12 @@ export interface InterpretOptions extends InterpretHandlers {
    * A form without a reference, one an edit set or added, one whose run read another stream an edit set or added, and one whose run made a Type 3 glyph's text paint in a colour, which a consumer pairs with the events after it, are run each time, and a run in which the paint handler or a font load fails with an error read as unreadable content is not kept. Refused together with a `select`, `text`, `cover`, `fontKey` or `glyph` handler, whose events depend on more than the key holds.
    */
   readonly forms?: 'every-draw' | 'once-per-state';
+  /**
+   * `bounded`, the default, shares resource chains until MAX_KEPT_RESOURCE_CHAINS have been built, then empties the memo before building the next chain.
+   * `all` preserves chain identity while the parent chain and Resources remain reachable, so `forms: 'once-per-state'` can use it to skip a draw.
+   * In `all` mode, every chain built past the first MAX_KEPT_RESOURCE_CHAINS is charged before it is built, whether earlier chains remain reachable or have been collected.
+   */
+  readonly resourceChains?: 'bounded' | 'all';
 }
 
 // 'view' is left out: inspection entries pass their own mode through, and it is accepted only with a draw handler.
@@ -1178,11 +1202,11 @@ class Interpreter {
   private readonly dashes = new WeakMap<PdfDictionaryEntries, { readonly style: DashStyle; readonly direct: boolean }>();
   private readonly referencedDashes = new Map<string, ReadonlyArray<number>>();
   private readonly repeatedReported = new WeakSet<PdfDictionaryEntries>();
-  // One chain of resources for each chain and resources it is extended with, so that a stream drawn again, as a glyph procedure is for each glyph, shares the chain its paints are keyed by.
-  private readonly chains = new WeakMap<
-    ReadonlyArray<PdfDictionaryEntries | undefined>,
-    Map<PdfDictionaryEntries | undefined, ReadonlyArray<PdfDictionaryEntries | undefined>>
-  >();
+  // An extension can be reused while its parent chain and its Resources dictionary are both reachable. NO_RESOURCES is the key when there is no Resources dictionary.
+  private chains = new WeakMap<ResourceChain, WeakMap<PdfDictionaryEntries | typeof NO_RESOURCES, ResourceChain>>();
+  // Counts builds since the memo was last emptied, including entries whose keys have since been collected.
+  private builtChains = 0;
+  private readonly resourceChains: 'bounded' | 'all';
   // The open text object, numbered in order of BT, and the count of those begun.
   private textObject: number | undefined = undefined;
   private textObjects = 0;
@@ -1213,6 +1237,7 @@ class Interpreter {
     this.keptRevision = document.objects.objectRevision;
     this.optionalContent = options.optionalContent === 'ignore' ? undefined : options.optionalContent;
     this.memo = options.forms === 'once-per-state' ? new FormMemo() : undefined;
+    this.resourceChains = options.resourceChains ?? 'bounded';
     const limits = interpreterLimits('interpretPage', options);
     this.maxOperations = limits.maxOperations;
     this.maxContentBytes = limits.maxContentBytes;
@@ -1616,20 +1641,28 @@ class Interpreter {
     stopAt(this.handlers.ambiguous?.(detail));
   }
 
-  private chained(
-    parent: ReadonlyArray<PdfDictionaryEntries | undefined>,
-    resources: PdfDictionaryEntries | undefined,
-  ): ReadonlyArray<PdfDictionaryEntries | undefined> {
+  private chained(parent: ResourceChain, resources: PdfDictionaryEntries | undefined): ResourceChain {
+    const key = resources ?? NO_RESOURCES;
+    const kept = this.chains.get(parent)?.get(key);
+    if (kept !== undefined) {
+      return kept;
+    }
+    if (this.builtChains >= MAX_KEPT_RESOURCE_CHAINS) {
+      if (this.resourceChains === 'bounded') {
+        this.chains = new WeakMap();
+        this.builtChains = 0;
+      } else {
+        currentMeter().charge(RESOURCE_CHAIN_BYTES + (parent.length + 1) * RESOURCE_CHAIN_ENTRY_BYTES);
+      }
+    }
     let extended = this.chains.get(parent);
     if (extended === undefined) {
-      extended = new Map();
+      extended = new WeakMap();
       this.chains.set(parent, extended);
     }
-    let chain = extended.get(resources);
-    if (chain === undefined) {
-      chain = [...parent, resources];
-      extended.set(resources, chain);
-    }
+    const chain = [...parent, resources];
+    extended.set(key, chain);
+    this.builtChains++;
     return chain;
   }
 
