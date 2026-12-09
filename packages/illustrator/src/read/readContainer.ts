@@ -72,8 +72,8 @@ const BLOCK_ALLOWANCE_BYTES = 1024 * 1024;
 const BLOCK_KEY = /^(AIPDFPrivateData|AIPrivateData)(\d+)$/u;
 // ISO 32000-1:2008, 7.3.5: a name is its sequence of bytes, so a block key is matched on every byte written, and a leading UTF-8 byte order mark is kept rather than dropped.
 const blockKeyDecoder = new TextDecoder('utf-8', { fatal: false, ignoreBOM: true });
-// The longest key a duplicate-key warning of a loaded document carries; a longer repeated key is warned without its bytes.
-const MAX_KEPT_KEY_BYTES = 256;
+// ISO 32000-1:2008, Annex C, Table C.1: a name has at most 127 bytes.
+const MAX_BLOCK_KEY_BYTES = 127;
 
 const resolve = (loaded: LoadedDocument, value: PdfObject | undefined, what: string): PdfObject => {
   if (value === undefined) {
@@ -303,14 +303,17 @@ export const readIllustratorContainer = (
   const pageDate = stringBytes(loaded, page.lastModified(), 'page LastModified');
   const applicationDate = stringBytes(loaded, illustrator.get(key('LastModified')), 'application LastModified');
   const privateData = dictionary(loaded, privateEntry, 'Private dictionary');
-  const privateKeys = [...privateData.entries()].map(([name]) => blockKeyDecoder.decode(name));
-  const indexed = [...privateData.entries()]
-    .flatMap(([bytes]) => {
-      const name = blockKeyDecoder.decode(bytes);
-      const match = BLOCK_KEY.exec(name);
-      return match === null ? [] : [{ name, spelling: match[1], index: Number(match[2]) }];
-    })
-    .toSorted((left, right) => left.index - right.index);
+  const privateKeys: Array<string> = [];
+  const indexed: Array<{ name: string; spelling: string | undefined; index: number; value: PdfObject }> = [];
+  for (const [bytes, value] of privateData.entries()) {
+    const name = blockKeyDecoder.decode(bytes);
+    privateKeys.push(name);
+    const match = BLOCK_KEY.exec(name);
+    if (match !== null) {
+      indexed.push({ name, spelling: match[1], index: Number(match[2]), value });
+    }
+  }
+  indexed.sort((left, right) => left.index - right.index);
   if (indexed.length === 0) {
     throw new ValidationError('the Illustrator page-piece data has no native private-data blocks');
   }
@@ -331,19 +334,15 @@ export const readIllustratorContainer = (
       'block-numbering',
     );
   }
-  // A loaded document keeps no key longer than MAX_KEPT_KEY_BYTES on its duplicate-key warnings. The dictionary as read holds every key it repeats, so such a warning can only be a repeated block key when a block key that long is among its keys.
-  const longBlockKey = [...privateData.entries()].some(([name]) => name.length > MAX_KEPT_KEY_BYTES && BLOCK_KEY.test(blockKeyDecoder.decode(name)));
-  if (numBlock !== undefined && longBlockKey && repeats.some(warning => warning.key === undefined)) {
+  // Every byte of a matching name is ASCII, so the decoded name's length counts its bytes.
+  if (indexed.some(({ name }) => name.length > MAX_BLOCK_KEY_BYTES)) {
     throw new IllustratorContainerError(
-      `a key longer than ${String(MAX_KEPT_KEY_BYTES)} bytes is repeated beside an Illustrator ${spelling ?? 'private-data'} block key that long, so the blocks NumBlock ${String(numBlock)} counts cannot be told`,
+      `an Illustrator ${spelling ?? 'private-data'} block key exceeds ${String(MAX_BLOCK_KEY_BYTES)} bytes`,
       'block-numbering',
     );
   }
   // Each block is its own stream object, so two keys that name one object would join that stream twice and multiply the work a small file asks for.
-  const references = indexed.flatMap(({ name }) => {
-    const value = privateData.get(key(name));
-    return value?.kind === 'reference' ? [value.objectNumber] : [];
-  });
+  const references = indexed.flatMap(({ value }) => (value.kind === 'reference' ? [value.objectNumber] : []));
   if (new Set(references).size !== references.length) {
     throw new IllustratorContainerError('Illustrator private-data blocks name one stream object under two keys', 'block-reference');
   }
@@ -351,8 +350,8 @@ export const readIllustratorContainer = (
   const blockLimit = Math.min(maxNativeBytes + BLOCK_ALLOWANCE_BYTES, Number.MAX_SAFE_INTEGER);
   let remaining = blockLimit;
   const blocks: Array<StreamBytes> = [];
-  for (const { name } of indexed) {
-    const { data, charged } = readPrivateStream(loaded, privateData.get(key(name)), name, remaining);
+  for (const { name, value } of indexed) {
+    const { data, charged } = readPrivateStream(loaded, value, name, remaining);
     blocks.push(data);
     remaining -= charged;
   }

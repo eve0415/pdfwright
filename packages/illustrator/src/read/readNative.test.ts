@@ -710,6 +710,8 @@ const clipped = (inside: string, after: ReadonlyArray<string>): Array<string> =>
 ];
 // A path filled and stroked with the given paint lines, after every other value they use, and the item it reads as.
 const fillAndStroke = (fill: string, stroke: string): Array<string> => [...blackFill, '0 R', defaultStyle, fill, stroke, ...savedPath(first, ['b'])];
+const cutFillAndStroke = (cyanFill: number, cyanStroke: number): Array<string> =>
+  fillAndStroke(`${String(cyanFill)} 0.2 0.3 0.4 (Cut) 0.25 x`, `${String(cyanStroke)} 0.2 0.3 0.4 (Cut) 0.75 X`);
 const painted = (fill: Paint, stroke: Paint): PathItem => ({ ...filled([first], fill), stroke: { paint: stroke, width: 1, overprint: false, ...solidStyle } });
 const stroked = (style: ReadonlyArray<string>, operator = 's'): Array<string> => [
   '0 R',
@@ -1305,6 +1307,20 @@ describe('grammar of files saved by Illustrator', () => {
       const read = () => readNative(bytes, date);
       expect(read).toThrow(ParseError);
       expect(read).toThrow(expect.objectContaining({ reason: 'native-spot-identity', offset: lineStart(bytes, stroke) }));
+    });
+
+    it.each([
+      { limit: 3.403e38, fill: 3.403000000000001e38, stroke: 3.403e38 },
+      { limit: -3.403e38, fill: -3.403e38, stroke: -3.403000000000001e38 },
+    ])('reads matching CMYK alternates at $limit and refuses unequal ones beyond it', ({ limit, fill, stroke }) => {
+      for (const cyan of new Set([limit, fill, stroke])) {
+        const spot = { name: 'Cut', alternate: { space: 'cmyk', components: [cyan, 0.2, 0.3, 0.4] } } as const;
+        expect(read(cutFillAndStroke(cyan, cyan))).toStrictEqual([[painted({ kind: 'spot', spot, tint: 0.75 }, { kind: 'spot', spot, tint: 0.25 })]]);
+      }
+      const bytes = savedNative([cutFillAndStroke(fill, stroke)], date);
+      const error = thrown(() => readNative(bytes, date));
+      expect(error).toBeInstanceOf(ParseError);
+      expect(error).toMatchObject({ reason: 'native-spot-identity', offset: lineStart(bytes, '(Cut) 0.75 X') });
     });
 
     const teal = '0.71 0.33 0.29 0.14 (Tidal Ink) 0.1875 x';
@@ -3158,6 +3174,51 @@ describe('several artboards', () => {
       [0, 0, 100, 70],
     );
     expect(thrown(() => readNative(bytes, date))).toBeInstanceOf(UnsupportedFeatureError);
+  });
+
+  it.each([1e15, 999_999_999_999_999.9])('refuses a cropmark outside native precision at its offset (%s)', left => {
+    const bytes = withArtboards(savedNative([[]], date), [artboardEntry(front), artboardEntry(back)], [left, 0, left + 100, 70]);
+    const error = thrown(() => readNative(bytes, date));
+    expect(error).toBeInstanceOf(ParseError);
+    expect(error).toMatchObject({ offset: offsetOf(bytes, '%AI3_Cropmarks:') });
+  });
+
+  it('refuses an artboard edge outside native precision at the artboard offset', () => {
+    const outside = { left: -1e15, bottom: 0, right: -1e15 + 100, top: 70 };
+    const bytes = withArtboards(savedNative([[]], date), [artboardEntry(outside), artboardEntry(back)], [200.75, -150.5, 260.75, -110.5]);
+    const error = thrown(() => readNative(bytes, date));
+    expect(error).toBeInstanceOf(ParseError);
+    expect(error).toMatchObject({ offset: offsetOf(bytes, '%_/Dictionary :\r%_0 /Bool (IsArtboardSelected) ,\r%_-1000000000000000 70') });
+  });
+
+  it('reads a 15-digit artboard width and refuses a 16-digit width at the artboard offset', () => {
+    // The second artboard's x is half a unit at native precision, so it rounds to zero. The binary difference rounds up at the same precision.
+    const page = (right: number): Uint8Array =>
+      withArtboards(
+        savedNative([[]], date),
+        [artboardEntry({ left: 0.3, bottom: 0, right: 100.3, top: 70 }), artboardEntry({ left: 0.30000000005, bottom: 0, right, top: 70 })],
+        [0.3, 0, 100.3, 70],
+      );
+    expect(readNative(page(999_999_999_999_999), date).document.artboards).toStrictEqual([
+      { x: 0, y: 0, width: 100, height: 70 },
+      { x: 0, y: 0, width: 999_999_999_999_999, height: 70 },
+    ]);
+    const bytes = page(1_000_000_000_000_000);
+    const error = thrown(() => readNative(bytes, date));
+    expect(error).toBeInstanceOf(ParseError);
+    expect(error).toMatchObject({ offset: offsetOf(bytes, '%_/Dictionary :\r%_0 /Bool (IsArtboardSelected) ,\r%_0.30000000005 70') });
+  });
+
+  it('refuses a path coordinate that rounds outside native precision at the path offset', () => {
+    const path = '999999999999999.9 0 m';
+    const bytes = withArtboards(
+      savedNative([[...blackFill, path, '20 0 L', '20 20 L', 'f']], date),
+      [artboardEntry({ left: 0, bottom: 0, right: 100, top: 70 }), artboardEntry(back)],
+      [0, 0, 100, 70],
+    );
+    const error = thrown(() => readNative(bytes, date));
+    expect(error).toBeInstanceOf(ParseError);
+    expect(error).toMatchObject({ offset: offsetOf(bytes, path) });
   });
 
   it.each([
