@@ -1,5 +1,6 @@
 import type { TestObject } from '../testing/pdfBuilder.ts';
 import type { TestPage } from '../testing/textPdf.ts';
+import type { InspectWarning } from './inspectWarning.ts';
 import type { ColorSelectEvent, CoverEvent, GlyphDrawnEvent, InterpretOptions, InterpretResult, PaintEvent, TextShowEvent } from './interpreter.ts';
 
 import { describe, expect, it, vi } from 'vitest';
@@ -239,13 +240,25 @@ describe('what reading optional content reports', () => {
 
   it('tracks shared membership warnings weakly even when a handler receives every report', () => {
     const catalog = '/OCProperties<</OCGs[10 0 R 11 0 R]/D<</BaseState/Unchanged/OFF[11 0 R]>>>>';
+    const reports: Array<InspectWarning> = [];
     const [result, tracked] = (() => {
       using add = vi.spyOn(WeakSet.prototype, 'add');
-      const result = run(page('/OC /On BDC EMC /OC /Off BDC EMC'), [], { warning: () => undefined }, true, catalog);
-      const tracked = add.mock.calls.filter(([value]) => typeof value === 'object' && value !== null && 'code' in value).map(([value]) => value);
+      const result = run(
+        page('/OC /On BDC EMC /OC /Off BDC EMC'),
+        [],
+        {
+          warning: warning => {
+            reports.push(warning);
+          },
+        },
+        true,
+        catalog,
+      );
+      const tracked = add.mock.calls.filter(([value]) => typeof value === 'object' && 'code' in value).map(([value]) => value);
       return [result, tracked] as const;
     })();
-    expect([result.result.warnings, tracked]).toStrictEqual([[], [{ code: 'optional-content', detail: expect.any(String) }]]);
+    expect(reports.map(({ code }) => code)).toStrictEqual(['optional-content']);
+    expect([result.result.warnings, tracked]).toStrictEqual([[], reports]);
   });
 
   it('marks the page incomplete when a membership reads an object that cannot be read', () => {

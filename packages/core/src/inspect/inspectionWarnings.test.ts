@@ -73,13 +73,14 @@ describe('inspection warning lists', () => {
         { content: '/Form Do /Form Do z /Form Do /Nope Do', resources: '/XObject<</Form 101 0 R>>' },
         { entries: '/Contents 100 0 R' },
         {},
+        { content: 'm' },
       ],
       objects: [
         { number: 100, body: streamBody('', 'x '.repeat(1022)) },
         { number: 101, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 10 10]/Resources<<>>', 'yy') },
       ],
     });
-    expect(listColorants(loadDocument(bytes), { pages: [2, 1, 0, 3] })).toStrictEqual([
+    expect(listColorants(loadDocument(bytes), { pages: [2, 1, 0, 3, 4] })).toStrictEqual([
       {
         page: 2,
         colorants: [],
@@ -101,6 +102,27 @@ describe('inspection warning lists', () => {
       },
       { page: 0, colorants: [], complete: true, warnings: [truncated(1022)] },
       { page: 3, colorants: [], complete: true, warnings: [] },
+      { page: 4, colorants: [], complete: false, warnings: [truncated(1)] },
+    ]);
+  });
+
+  it('lists colorant warnings from content scanning, interpretation and resource scanning in that order', () => {
+    const bytes = textPdfBytes({
+      pages: [{ content: 'x /Broken cs m', resources: '/ColorSpace<</Broken[/Separation 0/DeviceRGB null]>>', entries: '/SeparationInfo 100 0 R' }],
+      objects: [{ number: 100, body: '<<0>>' }],
+    });
+    expect(listColorants(loadDocument(bytes))).toStrictEqual([
+      {
+        page: 0,
+        colorants: [],
+        complete: false,
+        warnings: [
+          { code: 'colorspace-unreadable', detail: 'the colorant of a Separation space is not a name' },
+          { code: 'unknown-operator', detail: 'x at offset 0 of content stream 0' },
+          { code: 'bad-operands', detail: 'm at offset 13 of content stream 0' },
+          { code: 'content-unreadable', detail: 'the page cannot be read: a dictionary key must be a name' },
+        ],
+      },
     ]);
   });
 
@@ -167,6 +189,27 @@ describe('inspection warning lists', () => {
           detail: `x at offset ${String(7 + index * 2)} of content stream 0: an operator Annex A does not define`,
         })),
         { code: 'warnings-truncated', detail: '2 further warnings were not kept past the first 1024' },
+      ],
+    });
+  });
+
+  it('lists interpretation warnings before unreadable paint resources', () => {
+    const bytes = textPdfBytes({
+      pages: [{ content: 'EMC /I cs 0 sc 0 0 1 1 re f m', resources: '/ColorSpace<</I[/Indexed/DeviceRGB 1 102 0 R]>>' }],
+      objects: [{ number: 102, body: '<<0>>' }],
+    });
+    const irregularObject: unknown = expect.stringMatching(/^object 102 is not regularly written:/u);
+    expect(walkPaints(loadDocument(bytes), 0, () => undefined)).toStrictEqual({
+      page: 0,
+      complete: false,
+      stopped: false,
+      operations: 6,
+      paints: 1,
+      warnings: [
+        { code: 'marked-content-unbalanced', detail: 'EMC at offset 0 of content stream 0: no marked-content sequence is open in this stream' },
+        { code: 'bad-operands', detail: 'm at offset 28 of content stream 0' },
+        { code: 'content-unreadable', detail: 'an object cannot be read: a dictionary key must be a name' },
+        { code: 'renderers-differ', detail: irregularObject },
       ],
     });
   });

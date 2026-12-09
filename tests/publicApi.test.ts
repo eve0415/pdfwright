@@ -89,7 +89,7 @@ describe('public API', () => {
     const inventory: FontInventory = listFonts(loadDocument(bytes));
     expect(inventory.unreadable).toStrictEqual([
       ...Array.from({ length: 1024 }, (_, index) => ({ page: 0, reason: `m at offset ${String(index * 2)} of content stream 0` })),
-      { page: -1, reason: expect.any(String), omitted: 1 },
+      { page: -1, reason: '1 further unreadable entries were not kept past the first 1024', omitted: 1 },
     ]);
   });
 

@@ -82,7 +82,7 @@ describe('font inventory', () => {
     expect(result).toStrictEqual({
       fonts: [],
       unreadable: [
-        { page: -1, reason: expect.stringMatching(/a dictionary key must be a name/u) },
+        { page: -1, reason: 'a dictionary key must be a name' },
         ...Array.from({ length: 1023 }, (_, index) => ({ page: 0, reason: `m at offset ${String(index * 2)} of content stream 0` })),
         { page: -1, reason: '7 further unreadable entries were not kept past the first 1024', omitted: 7 },
       ],
