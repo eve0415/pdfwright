@@ -159,6 +159,21 @@ describe('a colour space refused for what it counts, remembered by its reference
     expect(found).toStrictEqual({ kinds: ['unreadable', 'unreadable'], transform: 2 });
   });
 
+  it('is built again while drawn when refused through its reference while left out and met again by its object, since it names a colorant omitColorants names', () => {
+    const found = inOperation(() => {
+      const { internals, reads } = opened(NAMED, 64);
+      const colours = new RenderColours(internals, { keptBytes: KEPT_BYTES, omitColorants: omitting(internals) });
+      const reference = pdfReference(30, 0);
+      const space = internals.objects.deref(reference);
+      const first = colours.resolve(space, undefined, undefined, 'left-out', reference).kind;
+      // Parsing object 31 takes the tint transform out of the document's cache of 64 bytes, so that a build after it reads object 70 again.
+      internals.objects.deref(pdfReference(31, 0));
+      const kinds = [first, colours.resolve(space, undefined, undefined, 'drawn').kind];
+      return { kinds, transform: reads(70) };
+    });
+    expect(found).toStrictEqual({ kinds: ['unreadable', 'unreadable'], transform: 2 });
+  });
+
   it('leaves a kept space that names a colorant omitColorants names to be found by its object, which converts it drawn as a resolver that kept nothing', () => {
     const found = inOperation(() => {
       const { internals } = opened(NAMED, undefined);

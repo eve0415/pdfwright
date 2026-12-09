@@ -110,6 +110,22 @@ describe('a colour space refused for what it counts', () => {
     });
   });
 
+  it('is found refused by its object where a later paint gives no reference, as a shading painted with sh does', () => {
+    const shading: TestObject = {
+      number: 14,
+      body: `<</ShadingType 2/ColorSpace 20 0 R/Coords[0 0 4 0]/Function<</FunctionType 2/Domain[0 1]/C0[0]/C1[1]/N 1>>>>`,
+    };
+    const document = loadDocument(
+      textPdfBytes({
+        pages: [{ content: '/R cs 0.5 scn 0 0 1 1 re f /Sh sh', resources: '/ColorSpace<</R 20 0 R>>/Shading<</Sh 14 0 R>>', entries: CROP }],
+        objects: [...spaces(1), shading],
+      }),
+    );
+    expect(renderPage(document, 0, OPTIONS).warnings.map(warning => `${warning.kind}:${warning.reason ?? ''} ${warning.detail}`)).toStrictEqual([
+      'colour-space-unreadable:color-space-bytes colour space /R (20 0 R): the colour space counts more than 262144 bytes',
+    ]);
+  });
+
   it.each([
     ['an Indexed space', '/ColorSpace<</I 12 0 R>>', '/I cs 0 sc 0 0 1 1 re f /I cs 0 sc 2 0 1 1 re f', [{ number: 12, body: '[/Indexed 20 0 R 0 <00>]' }]],
     [
