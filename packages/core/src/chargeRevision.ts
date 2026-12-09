@@ -9,4 +9,4 @@
  * They also cover a soft mask whose group's content crosses a page side that ends inside a pixel, clipped to the page box.
  * They also cover rendering two adjacent large CIDs with different W or W2 metrics and extracting text whose collection map only maps the smaller CID.
  */
-export const CHARGE_REVISION: number = 19;
+export const CHARGE_REVISION: number = 20;

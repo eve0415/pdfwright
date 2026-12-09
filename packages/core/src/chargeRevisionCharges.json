@@ -1,5 +1,5 @@
 {
-  "revision": 19,
+  "revision": 20,
   "nodeCharges": {
     "searchEndstream.unkeptBlock": 1024,
     "decodeStream.unkeptEndstream": 1455,
