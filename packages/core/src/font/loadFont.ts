@@ -200,6 +200,8 @@ interface DroppedRecord extends RecencyLinks<DroppedRecord> {
   // The objects the dropped model read, which a record made after an edit in the call keeps and counts, and the object revision at which no edit had changed them yet.
   readonly reads: ReadSet | undefined;
   checked: number;
+  // The same objects, kept uncounted by a record made in a call with no edit yet for a font whose models share the tables of its embedded program, which a model of the same identity may decode after the font is read again, recording what it reads there.
+  readonly shared: ReadSet | undefined;
 }
 
 // What a record holds, in counted bytes: RECORD_OBJECT_BYTES for the record with its links, its identity object, its key's header and its other fields, RECORD_SLOT_BYTES for its place in the cache's map, whose table keeps two to four places of 28 bytes for each record as records are added and forgotten, one byte for each character of the key, and the objects its model read (`readSetBytes`), which a record made after an edit in the call keeps once the model is gone.
@@ -1034,7 +1036,7 @@ const holdersOf = (key: string): Holders => {
  * A model dropped while the content still draws with it, from a saved graphics state, an enclosing content stream or a text clip, empties the glyphs and texts it kept and from then on keeps a glyph for the string that shows it alone, making it again, at no charge, for each string, and builds and charges each text it reads again; it keeps the Type 3 procedure summaries it read, since reading a procedure again is charged, and grows uncounted only by a summary for each further glyph name it shows, at most one for each of its 256 codes.
  * With `least-recently-used` retention a model records the indirect objects whose reads decided it, in a ReadSet: each object its load and its later reads of Type 3 procedures and of its program dereference, one that resolves to null included, since an object added later can make the reference resolve; the objects its ToUnicode and Encoding entries name, whose CMaps the cache's CMapResolver reads; and for a direct font the indirect object holding it, which its key names (`fontKey`), through the keys of the direct Type 3 fonts whose glyph procedures hold it, and an indirect ExtGState Font array, which the caller gives, also for the direct fonts the resources of a direct Type 3 font from such an array hold. The objects one later read dereferences are added at once when it ends, one merge however many there are, and an object number past MAX_OBJECT_NUMBER, which no edit can change, is left out. What a dropped model's later reads add is counted with its record, the oldest records forgotten, each charged its count, until the records count no more than MAX_DROPPED_RECORD_BYTES. A model that keeps the identity of the model it replaces, or takes the W and W2 lookups or the program an earlier model built, takes that model's objects too, since what it shares was built from reads it does not make again.
  * A read of a kept font after an edit made during the call asks the document whether an edit since the font's last check changed one of those objects (EditedObjects `changedSince`), one question for each object edited since then and none when nothing was edited, a trailer edit or an adoption changing them all. When one changed, the model is dropped and the font loaded again, charged its count first as a dropped font read again is, with a new identity; otherwise the read returns the kept model. An edit that changes no object a font read, such as an edit from `walkPaints`' `visit` of another object, reads no indirect font again, while a direct font is read again after an edit of the object holding it, such as a form whose Resources hold it directly. The check starts from the object revision before the load's first read, so that an edit a CMap provider makes during the load is seen at the next read.
- * A dropped font read again is loaded again, its counted bytes from when it was dropped charged to the running operation first while the cache keeps its record; a first read charges only what loading charges. The cache counts each record at 256 bytes beside the characters of the font's key, about 15,200 records of keys of 20 characters within MAX_DROPPED_RECORD_BYTES, and a record made after an edit in the call also at what the objects its model read count (`readSetBytes`, 112 bytes for one object); before it adds a record it forgets the oldest records until the new one fits. If the new record does not fit even alone, the cache charges its count without keeping it. A forgotten record's count is charged as it is forgotten, and a font whose record was forgotten is read again as a first read is, charged only what loading charges, and takes a new identity.
+ * A dropped font read again is loaded again, its counted bytes from when it was dropped charged to the running operation first while the cache keeps its record; a first read charges only what loading charges. The cache counts each record at 256 bytes beside the characters of the font's key, about 15,200 records of keys of 20 characters within MAX_DROPPED_RECORD_BYTES, and a record made after an edit in the call also at what the objects its model read count (`readSetBytes`, 112 bytes for one object); before it adds a record it forgets the oldest records until the new one fits. A record made before the first edit of a font whose models share the tables of an embedded TrueType program keeps those objects uncounted, about 110 bytes for one object beside what it counts, bounded by the charge for loading the font, so that a model of its identity read again shares them and an edit of the program, which the model read first may decode later, is seen. If the new record does not fit even alone, the cache charges its count without keeping it. A forgotten record's count is charged as it is forgotten, and a font whose record was forgotten is read again as a first read is, charged only what loading charges, and takes a new identity.
  * When its record is kept and no edit since its model's last check changed an object that model read, it shares the identity of the model it replaces, the W and W2 lookups that model built and the program it decoded, and its glyphs, widths and warnings are those of the first load; otherwise it reads the changed objects, as every read of an object does, while the CMaps it uses stay as first resolved, and takes a new identity. A font whose record was forgotten shares the lookups and the program of the models of its key while no edit was made in the call.
  * Each new identity of a key after its first takes a generation (FontModel `generation`) the cache gives no other identity: the next of one count for the cache, from 1; a font whose record was forgotten, read again in a call in which no edit was made, keeps generation 0, since it reads what its first load read.
  */
@@ -1208,7 +1210,7 @@ export class FontCache {
       this.droppedBytes -= droppedRecordBytes(dropped);
     }
     // A record that keeps none of the objects its model read is checked against those the cache's W and W2 lookups or tables built by its identity keep, if any.
-    const same = dropped !== undefined && !changed && !this.stale(dropped, dropped.reads ?? this.lineage(key, dropped.generation));
+    const same = dropped !== undefined && !changed && !this.stale(dropped, dropped.reads ?? dropped.shared ?? this.lineage(key, dropped.generation));
     const identity = same ? dropped.identity : {};
     const generation = same ? dropped.generation : this.generationFor(dropped !== undefined || changed);
     const counted: Counted = { bytes: 0 };
@@ -1225,7 +1227,7 @@ export class FontCache {
     const tablesKey = `${key}@${String(generation)}`;
     // A model takes the objects the models whose identity, lookups or tables it shares read, since what it shares was built from reads it does not repeat.
     const whole = this.retention === 'whole-call';
-    const shared = (same ? dropped.reads : undefined) ?? (metrics.kept === undefined ? this.tables.get(tablesKey)?.reads : earlier?.reads);
+    const shared = (same ? (dropped.reads ?? dropped.shared) : undefined) ?? (metrics.kept === undefined ? this.tables.get(tablesKey)?.reads : earlier?.reads);
     const reads = shared ?? (whole ? NO_READS : new ReadSet());
     const recorder = whole ? undefined : new ReadRecorder(this, key, reads);
     if (recorder !== undefined) {
@@ -1271,16 +1273,18 @@ export class FontCache {
   }
 
   // Removes a kept model, keeping a record of it for the next read of its key, and empties what the model kept for reuse.
-  // A record made in a call no edit was made in keeps none of the objects its model read: with no edit since, it is the same font whatever it read, and after a later edit it is checked against what the cache's lookups or tables of the font keep, or else read again as a new font.
+  // A record made in a call no edit was made in counts none of the objects its model read: with no edit since, it is the same font whatever it read, and after a later edit it is checked against those objects, which it keeps uncounted for a font whose models share decoded tables, or against what the cache's W and W2 lookups of the font keep, or else read again as a new font.
   private forget(key: string, kept: KeptFont): void {
     const { model, counted, checked } = kept;
+    const edited = this.source.objects.objectRevision !== this.firstRevision;
     this.recordDrop({
       key,
       bytes: counted.bytes,
       identity: model.identity,
       generation: model.generation,
-      reads: this.source.objects.objectRevision === this.firstRevision ? undefined : model.reads,
+      reads: edited ? model.reads : undefined,
       checked,
+      shared: edited || model.embeddedCmap === NO_TABLES.embeddedCmap ? undefined : model.reads,
       older: undefined,
       newer: undefined,
     });
