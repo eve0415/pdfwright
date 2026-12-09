@@ -326,33 +326,35 @@ The built-in CMYK profile is an assumption made for rendering only. It is a corr
 
 ## Render revisions
 
-`@pdfwright/core/render` exports a positive integer `RENDER_REVISION`, starting at 1. For the pages its render revision test pins, identical input and options produce identical RGBA samples from `renderPage` and identical PNG bytes from `encodePng` in Node, Chromium, Cloudflare Workers, Bun and Deno while the revision stays the same. Each page is drawn at 144 pixels per inch without a warning.
+`@pdfwright/core/render` exports a positive integer `RENDER_REVISION`, starting at 1. For the pages its render revision test pins, identical input and options produce identical RGBA samples from `renderPage` and identical PNG bytes from `encodePng` in Node, Chromium, Cloudflare Workers, Bun and Deno while the revision stays the same. Each page is drawn at 144 pixels per inch. The two large CID pages report `font-not-drawn` and use boxes for the glyphs.
 
-| Pinned page      | What it draws                                                                                                                                |
-| ---------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| `fillRules`      | A star and two nested squares wound the same way, filled under the nonzero rule and under the even-odd rule.                                 |
-| `strokes`        | Open polylines with each cap style and join style, a dashed curve with round caps, and a rectangle filled and stroked.                       |
-| `thinStrokes`    | Strokes thinner than a pixel: a line of 0.001 point, a rectangle of width 0, a dashed round-capped circle, and lines under an uneven matrix. |
-| `clips`          | Fills inside a rectangular clip, a curved clip and the clip of two TrueType glyphs in render mode 7.                                         |
-| `trueTypeText`   | Simple and composite glyphs of an embedded TrueType font under a skewing text matrix, filled, stroked, and filled and stroked.               |
-| `pastCidWidths`  | Glyphs selected by CID through an embedded CMap, one past 65,535 that a `c [w1 … wn]` group of `W` lists, advanced by `DW`.                  |
-| `cffText`        | Glyphs of an embedded CFF font with horizontal scaling and character spacing.                                                                |
-| `type3Text`      | A Type 3 glyph set with `d0` that paints in its own colour and one set with `d1` that paints in the fill colour with an even-odd hole.       |
-| `colourSpaces`   | Fills in DeviceCMYK, an Indexed space, a Separation space with a Type 2 tint transform, DeviceGray and DeviceRGB.                            |
-| `constantAlpha`  | A fill and a stroke at constant alpha 0.3 over opaque fills.                                                                                 |
-| `rotatedPage`    | A page rotated 90 degrees clockwise with a CropBox inside its MediaBox and a UserUnit of 2.                                                  |
-| `rgbSoftMask`    | A Flate DeviceRGB image of 6 by 4 samples with an SMask of its size, over a fill that its alpha lets through.                                |
-| `cmykImage`      | A Flate DeviceCMYK image of 5 by 3 samples, converted through the built-in default CMYK profile.                                             |
-| `indexedImage`   | An image of 7 by 3 two-bit indices into an Indexed space of four DeviceRGB colours.                                                          |
-| `spotSoftMask`   | A Separation image of 5 by 4 samples with a Type 2 tint transform and an SMask of 3 by 2 samples, over a fill.                               |
-| `stencilMask`    | A stencil mask of 9 by 5 samples painting the fill colour.                                                                                   |
-| `sixteenBit`     | A Flate DeviceRGB image of 4 by 3 samples of 16 bits.                                                                                        |
-| `jpegImage`      | A baseline grey JPEG of 24 by 16 samples in six data units.                                                                                  |
-| `groupAlpha`     | A red and a blue fill that overlap, in a transparency group at `ca 0.3` composited as a unit over a green stripe.                            |
-| `nestedGroups`   | A group at `ca 0.6` holding a fill, a group at `ca 0.5` of two overlapping fills and a group at alpha 1, over two stripes.                   |
-| `luminosityMask` | A fill and a stroke through a luminosity soft mask whose DeviceRGB group, smaller than the page, has a BC and a Type 2 TR.                   |
-| `alphaMask`      | A fill and a stroke through an alpha soft mask whose group fills at three alphas and strokes a curve, over two stripes.                      |
-| `maskedImages`   | A layer group at `ca 0.6` under a luminosity mask of a grey image, holding an RGB and a grey image with SMasks.                              |
+| Pinned page               | What it draws                                                                                                                                |
+| ------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| `fillRules`               | A star and two nested squares wound the same way, filled under the nonzero rule and under the even-odd rule.                                 |
+| `strokes`                 | Open polylines with each cap style and join style, a dashed curve with round caps, and a rectangle filled and stroked.                       |
+| `thinStrokes`             | Strokes thinner than a pixel: a line of 0.001 point, a rectangle of width 0, a dashed round-capped circle, and lines under an uneven matrix. |
+| `clips`                   | Fills inside a rectangular clip, a curved clip and the clip of two TrueType glyphs in render mode 7.                                         |
+| `trueTypeText`            | Simple and composite glyphs of an embedded TrueType font under a skewing text matrix, filled, stroked, and filled and stroked.               |
+| `pastCidWidths`           | Glyphs selected by CID through an embedded CMap, one past 65,535 that a `c [w1 … wn]` group of `W` lists, advanced by `DW`.                  |
+| `largeCidWidths`          | Boxes at two adjacent large CIDs whose horizontal advances differ.                                                                           |
+| `largeCidVerticalMetrics` | Boxes at two adjacent large CIDs whose vertical positions and advances differ.                                                               |
+| `cffText`                 | Glyphs of an embedded CFF font with horizontal scaling and character spacing.                                                                |
+| `type3Text`               | A Type 3 glyph set with `d0` that paints in its own colour and one set with `d1` that paints in the fill colour with an even-odd hole.       |
+| `colourSpaces`            | Fills in DeviceCMYK, an Indexed space, a Separation space with a Type 2 tint transform, DeviceGray and DeviceRGB.                            |
+| `constantAlpha`           | A fill and a stroke at constant alpha 0.3 over opaque fills.                                                                                 |
+| `rotatedPage`             | A page rotated 90 degrees clockwise with a CropBox inside its MediaBox and a UserUnit of 2.                                                  |
+| `rgbSoftMask`             | A Flate DeviceRGB image of 6 by 4 samples with an SMask of its size, over a fill that its alpha lets through.                                |
+| `cmykImage`               | A Flate DeviceCMYK image of 5 by 3 samples, converted through the built-in default CMYK profile.                                             |
+| `indexedImage`            | An image of 7 by 3 two-bit indices into an Indexed space of four DeviceRGB colours.                                                          |
+| `spotSoftMask`            | A Separation image of 5 by 4 samples with a Type 2 tint transform and an SMask of 3 by 2 samples, over a fill.                               |
+| `stencilMask`             | A stencil mask of 9 by 5 samples painting the fill colour.                                                                                   |
+| `sixteenBit`              | A Flate DeviceRGB image of 4 by 3 samples of 16 bits.                                                                                        |
+| `jpegImage`               | A baseline grey JPEG of 24 by 16 samples in six data units.                                                                                  |
+| `groupAlpha`              | A red and a blue fill that overlap, in a transparency group at `ca 0.3` composited as a unit over a green stripe.                            |
+| `nestedGroups`            | A group at `ca 0.6` holding a fill, a group at `ca 0.5` of two overlapping fills and a group at alpha 1, over two stripes.                   |
+| `luminosityMask`          | A fill and a stroke through a luminosity soft mask whose DeviceRGB group, smaller than the page, has a BC and a Type 2 TR.                   |
+| `alphaMask`               | A fill and a stroke through an alpha soft mask whose group fills at three alphas and strokes a curve, over two stripes.                      |
+| `maskedImages`            | A layer group at `ca 0.6` under a luminosity mask of a grey image, holding an RGB and a grey image with SMasks.                              |
 
 | Revision | What changed                                                                                                                                                                                                                                     |
 | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -361,5 +363,6 @@ The built-in CMYK profile is an assumption made for rendering only. It is a corr
 | `3`      | Transparency groups below alpha 1 composited as a unit, soft masks applied, and alpha constants clamped to 0 to 1, instead of drawn directly, unmasked and as written.                                                                           |
 | `4`      | Strokes whose pen is less than a device pixel across drawn with it widened to a pixel across, and a stroke's cull reach counting its widened pen, instead of drawn at their true width and culled at their true reach, half a pixel for width 0. |
 | `5`      | A glyph whose CID is past 65,535 and that a `c [w1 … wn]` group of `W` or `W2` lists advanced by `DW`, `DW2` or a range that covers it, instead of by the metrics that group gives.                                                              |
+| `6`      | A `W` or `W2` range at large CIDs applies to its exact bounds. Adjacent CIDs outside the range use their own metrics or the defaults.                                                                                                            |
 
 The revision is raised whenever identical input and options produce different pixels or PNG bytes, including when a fix corrects the output.

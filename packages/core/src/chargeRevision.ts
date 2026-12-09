@@ -5,5 +5,6 @@
  *
  * The revision is raised whenever identical input and options are charged differently, including to correct an undercount or an overcharge; a change to a charge that no pinned figure reaches adds a figure with it.
  * The figures also include a repeated endstream search in a block beyond the index's retention bound.
+ * They also cover rendering two adjacent large CIDs with different W or W2 metrics and extracting text whose collection map only maps the smaller CID.
  */
-export const CHARGE_REVISION: number = 13;
+export const CHARGE_REVISION: number = 14;
