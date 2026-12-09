@@ -1883,7 +1883,12 @@ describe('damaged content', () => {
     const content = 'z x '.repeat(512);
     for (const extra of [0, 1, 16_384]) {
       const result = interpretPage(textPdf({ pages: [{ content: content + 'zz '.repeat(extra) }] }), 0);
-      expect([result.complete, result.operations, result.warnings, result.droppedWarnings ?? 0]).toStrictEqual([true, 1024 + extra, kept, extra]);
+      expect([result.complete, result.operations, result.warnings, result.droppedWarnings]).toStrictEqual([
+        true,
+        1024 + extra,
+        kept,
+        extra === 0 ? undefined : extra,
+      ]);
     }
   });
 
