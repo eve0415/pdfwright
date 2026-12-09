@@ -27,8 +27,11 @@ export interface Descriptor {
 
 const flagSet = (flags: number, bit: number): boolean => Math.floor(flags / 2 ** (bit - 1)) % 2 === 1;
 
-export const readDescriptor = (source: FontSource, font: PdfDictionaryEntries): Descriptor => {
-  const dictionary = dictionaryOf(source.objects.deref(font.get(FONT_DESCRIPTOR)));
+export const readDescriptor = (source: FontSource, font: PdfDictionaryEntries): Descriptor => readDescriptorEntry(source, font.get(FONT_DESCRIPTOR));
+
+/** The font descriptor a font's FontDescriptor entry, as written, refers to. */
+export const readDescriptorEntry = (source: FontSource, entry: PdfDirectObject | undefined): Descriptor => {
+  const dictionary = dictionaryOf(source.objects.deref(entry));
   const flags = numberOf(source.objects.deref(dictionary?.get(FLAGS))) ?? 0;
   return {
     dictionary,

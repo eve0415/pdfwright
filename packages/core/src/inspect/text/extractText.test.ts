@@ -215,11 +215,11 @@ const usingUnavailable = (codespace: string): ReadonlyArray<TestObject> => [
   },
 ];
 
-// Each glyph's CID, text, reason and position, and whether the cmap-unavailable warnings name 90ms-RKSJ-H, for <0001> <8E52> <0001> shown in that font.
+// Each glyph's CID, text, reason, position and ToUnicode text, and whether the cmap-unavailable warnings name 90ms-RKSJ-H, for <0001> <8E52> <0001> shown in that font.
 const readUsingUnavailable = (codespace: string): Array<unknown> => {
   const text = extract({ content: 'BT /T 10 Tf <0001> Tj <8E52> Tj <0001> Tj ET', resources: '/Font<</T 105 0 R>>' }, usingUnavailable(codespace));
   return [
-    text.glyphs.map(glyph => [glyph.cid, glyph.text, glyph.reason, glyph.positionKnown]),
+    text.glyphs.map(glyph => [glyph.cid, glyph.text, glyph.reason, glyph.positionKnown, glyph.toUnicode]),
     text.warnings.filter(warning => warning.code === 'cmap-unavailable').map(warning => warning.detail.includes('90ms-RKSJ-H')),
   ];
 };
@@ -414,6 +414,16 @@ describe('text extraction', () => {
       ['101.0', false, undefined, false],
       ['105.0', true, undefined, false],
     ]);
+  });
+
+  it('reports no cmap for a simple TrueType font, though it embeds a program with a (3,1) cmap', () => {
+    const program = syntheticTrueType({ name: 'Test', glyphs: [{ advance: 1000 }, { advance: 1000, box: [100, 0, 900, 700] }], characters: [[0x41, 1]] });
+    const text = extract({ content: 'BT /T 10 Tf (A) Tj ET', resources: '/Font<</T 205 0 R>>' }, [
+      { number: 205, body: '<</Type/Font/Subtype/TrueType/BaseFont/Test/FirstChar 65/LastChar 65/Widths[600]/FontDescriptor 210 0 R>>' },
+      { number: 210, body: '<</Type/FontDescriptor/FontName/Test/Flags 32/FontFile2 211 0 R>>' },
+      { number: 211, body: streamBody('', latin1Text(program)) },
+    ]);
+    expect(text.fonts).toStrictEqual([{ key: '205.0', cmap: undefined, cmapMissing: false, simpleTrueType: true }]);
   });
 
   it('reports a CIDFontType2 font whose embedded program has no readable cmap', () => {
@@ -714,9 +724,9 @@ describe('text extraction', () => {
       // The embedded CMap maps codes 0–255 itself; other codes depend on 90ms-RKSJ-H, which its usecmap names and no provider supplies.
       const expected = [
         [
-          [1, '山', undefined, true],
-          [undefined, null, 'predefined-cmap-unavailable', true],
-          [1, '山', undefined, false],
+          [1, '山', undefined, true, '山'],
+          [undefined, null, 'predefined-cmap-unavailable', true, 'X'],
+          [1, '山', undefined, false, '山'],
         ],
         [true],
       ];

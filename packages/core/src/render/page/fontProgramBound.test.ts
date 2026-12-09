@@ -44,7 +44,7 @@ const draw = (source: DocumentInternals, maxProgramBytes: number, provider?: Fon
   inOperation(() => {
     const warnings: Array<readonly [string, string, string, string | undefined]> = [];
     const drawer = new TextDrawer(source, provider, (kind, subject, detail, reason) => warnings.push([kind, subject, detail, reason]), maxProgramBytes);
-    const font = new FontCache(source, undefined).font(pdfReference(10, 0), '10.0');
+    const font = new FontCache(source, undefined, 'least-recently-used').font(pdfReference(10, 0), '10.0');
     const split = font.glyphs(latin1Bytes('A'), Number.POSITIVE_INFINITY, { checks: 0 });
     const [glyph] = split.kind === 'glyphs' ? split.glyphs : [];
     if (glyph === undefined) {

@@ -30,7 +30,7 @@ import type { ProcedureSummary } from './type3Procedures.ts';
 import { unreadable } from '../content/unreadable.ts';
 import { currentMeter } from '../document/operation.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
-import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
+import { nullEntriesOf, PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfName } from '../object/pdfObject.ts';
 
 import { CMapResolver } from './cmap/cmapResolver.ts';
@@ -56,6 +56,8 @@ const RESOURCES = pdfName('Resources').bytes;
 const FONT_FILE_2 = pdfName('FontFile2').bytes;
 const BASE_ENCODING = pdfName('BaseEncoding').bytes;
 const CMAP_NAME = pdfName('CMapName').bytes;
+const WIDTH_ARRAY = pdfName('W').bytes;
+const VERTICAL_ARRAY = pdfName('W2').bytes;
 
 // ISO 32000-1:2008, 9.2.4: glyph space units are 1/1000 of text space for every font type but Type 3, whose FontMatrix maps glyph space to text space.
 const THOUSANDTH = [0.001, 0, 0, 0.001, 0, 0] as const satisfies Matrix;
@@ -129,7 +131,101 @@ interface LoadContext {
   readonly source: FontSource;
   readonly cmaps: CMapResolver;
   readonly warnings: Array<FontWarning>;
+  // Reports bytes the model keeps, counted as FontCache describes: at load, and as the model grows.
+  readonly held: (bytes: number) => void;
+  readonly retention: Retention;
+  // The embedded tables of the fonts the cache has read, by font key and object revision, and this model's key there.
+  readonly tables: Map<string, EmbeddedTables>;
+  readonly tablesKey: string;
+  readonly metrics: MetricsSlot;
 }
+
+type EmbeddedTables = Pick<FontModel, 'embeddedCmap' | 'embeddedGlyphBounds'>;
+
+// A CIDFont's widths from W and DW, and its writing mode 1 metrics from W2 and DW2.
+interface CidMetrics {
+  readonly widths: (cid: number) => number;
+  readonly vertical: (cid: number, w0: number) => VerticalMetrics;
+}
+
+// The W and W2 lookups the cache kept for the font from an earlier load at the same object revision, if any, and those this load built, which the cache keeps once the load succeeds.
+interface MetricsSlot {
+  readonly kept: CidMetrics | undefined;
+  built: CidMetrics | undefined;
+}
+
+// Whether the model's FontCache keeps it. When the cache drops the model it sets `kept` to false and calls each function in `onDrop`, which empties a store of glyphs the model keeps for reuse; the model then keeps no glyph beyond the string that shows it.
+interface Retention {
+  kept: boolean;
+  readonly onDrop: Array<() => void>;
+}
+
+/** The counted bytes of fonts a FontCache keeps (see `FontCache`). */
+export const MAX_FONT_CACHE_BYTES: number = 16 * 1024 * 1024;
+
+/**
+ * What a FontCache keeps (see `FontCache`): `least-recently-used` keeps fonts up to MAX_FONT_CACHE_BYTES counted bytes and drops the least recently read first; `whole-call` keeps every font it reads, for a caller that reads the same fonts across the pages of a document, or keeps the models it reads to the end of the call.
+ */
+export type FontRetention = 'least-recently-used' | 'whole-call';
+
+/** The codes whose glyphs a composite font keeps for reuse; a code shown past them is split again at each string that shows it. */
+export const MAX_CACHED_CODES: number = 16_384;
+
+// What a model keeps, in counted bytes, measured on Node 26 with the document's cache of parsed objects off, where a model holds its dictionaries alone; FontCache states the ratio of bytes held to bytes counted.
+const FONT_BYTES = 4096;
+const COMPOSITE_FONT_BYTES = 2048;
+const VALUE_BYTES = 72;
+const CONTAINER_BYTES = 224;
+const BYTES_OBJECT_BYTES = 224;
+const ENTRY_BYTES = 112;
+const WIDTH_BYTES = 12;
+const NAME_BYTES = 32;
+const SIMPLE_GLYPH_BYTES = 448;
+const GLYPH_STORE_BYTES = 256;
+const COMPOSITE_GLYPH_BYTES = 576;
+const PROCEDURE_BYTES = 256;
+
+const sameBytes = (left: Uint8Array, right: Uint8Array): boolean => left.length === right.length && left.every((byte, index) => byte === right[index]);
+
+// The counted bytes of the direct values under `roots`, each dictionary walked once and no reference followed, leaving out the entries of `skipped` with the given keys: what a model keeps of the dictionaries it holds when the document's cache of parsed objects has dropped them. A name counts as a value alone, since the document keeps one copy of the bytes of each name it parses; a null entry is stored, and counted, though no read sees it.
+const directBytes = (
+  roots: ReadonlyArray<PdfDictionaryEntries | undefined>,
+  skipped: { readonly entries: PdfDictionaryEntries | undefined; readonly keys: ReadonlyArray<Uint8Array> },
+): number => {
+  const seen = new Set<PdfDictionaryEntries>();
+  const pending: Array<PdfDirectObject> = [];
+  let bytes = 0;
+  const enter = (entries: PdfDictionaryEntries | undefined): void => {
+    if (entries === undefined || seen.has(entries)) {
+      return;
+    }
+    seen.add(entries);
+    bytes += CONTAINER_BYTES + nullEntriesOf(entries) * (ENTRY_BYTES + VALUE_BYTES);
+    for (const [key, value] of entries.entries()) {
+      if (entries !== skipped.entries || !skipped.keys.some(name => sameBytes(name, key))) {
+        bytes += ENTRY_BYTES + key.length;
+        pending.push(value);
+      }
+    }
+  };
+  for (const root of roots) {
+    enter(root);
+  }
+  for (let value = pending.pop(); value !== undefined; value = pending.pop()) {
+    bytes += VALUE_BYTES;
+    if (value.kind === 'string' || value.kind === 'invalid') {
+      bytes += BYTES_OBJECT_BYTES + value.bytes.length;
+    } else if (value.kind === 'array') {
+      bytes += CONTAINER_BYTES;
+      for (const item of value.items) {
+        pending.push(item);
+      }
+    } else if (value.kind === 'dictionary') {
+      enter(value.entries);
+    }
+  }
+  return bytes;
+};
 
 interface Loaded {
   readonly key: string;
@@ -187,9 +283,12 @@ const standardWidths = (metrics: Standard14Metrics | undefined, names: EncodingT
   if (metrics === undefined) {
     return undefined;
   }
-  return code => {
-    const name = names[code];
-    return name === undefined ? undefined : metrics.width(name);
+  return {
+    width: code => {
+      const name = names[code];
+      return name === undefined ? undefined : metrics.width(name);
+    },
+    entries: 0,
   };
 };
 
@@ -201,11 +300,14 @@ const extentWithMetrics = (extent: VerticalExtent, metrics: Standard14Metrics | 
 // Measured in Node 26 over 8,192 to 65,536 distinct codes of one bfrange, and over 16,384 codes mapped one bfchar each or by bfranges of two codes, a text of one two-byte code unit held at most 84 bytes with its entry and a text of 512, flattened or not, at most 1,113 bytes: at most 0.86 and 0.99 bytes held for each byte charged.
 const TEXT_UNIT_BYTES = 2;
 const TEXT_ENTRY_BYTES = 96;
+const MISS_BYTES = 80;
 
-// Each distinct code's ToUnicode text, charged when first asked for, built then from a string destination, and kept for the model's life.
-// A code the CMap does not map is looked up once and kept as null, uncharged: measured in Node 26 over 1,000 to 1,000,000 distinct codes of one to four bytes, an entry held at most 73 bytes, and there is one for each distinct code read, as there is a glyph.
-const toUnicodeTextOf = (cmap: CMap | undefined): FontModel['toUnicodeText'] => {
+// Each distinct code's ToUnicode text, charged when first asked for and built then from a string destination. While the model is kept, the text is kept with it and reported to `held` at the bytes it was charged; a code the CMap does not map is kept as null, uncharged, and reported at MISS_BYTES: measured in Node 26 over 1,000 to 1,000,000 distinct codes of one to four bytes, such an entry held at most 73 bytes. Once the model is dropped, the texts are emptied and each read builds and charges its text again.
+const toUnicodeTextOf = (context: LoadContext, cmap: CMap | undefined): FontModel['toUnicodeText'] => {
   const kept = new Map<number, string | null>();
+  context.retention.onDrop.push(() => {
+    kept.clear();
+  });
   return glyph => {
     if (cmap === undefined) {
       return undefined;
@@ -218,12 +320,19 @@ const toUnicodeTextOf = (cmap: CMap | undefined): FontModel['toUnicodeText'] => 
     }
     const mapped = cmap.unicodeText({ value: glyph.code, length: glyph.bytes.length });
     if (mapped === undefined) {
-      kept.set(key, null);
+      if (context.retention.kept) {
+        kept.set(key, null);
+        context.held(MISS_BYTES);
+      }
       return undefined;
     }
-    currentMeter().charge(TEXT_UNIT_BYTES * mapped.units + TEXT_ENTRY_BYTES);
+    const charge = TEXT_UNIT_BYTES * mapped.units + TEXT_ENTRY_BYTES;
+    currentMeter().charge(charge);
     const text = mapped.text();
-    kept.set(key, text);
+    if (context.retention.kept) {
+      kept.set(key, text);
+      context.held(charge);
+    }
     return text;
   };
 };
@@ -238,9 +347,9 @@ const once = <T>(compute: () => T): (() => T) => {
 };
 
 // Table 122, FontFile2: "(Optional; PDF 1.1) A stream containing a TrueType font program". The program is decoded once, on the first call that reads it, and each table is read once.
-const embeddedTablesOf = (source: FontSource, descriptor?: PdfDictionaryEntries): Pick<FontModel, 'embeddedCmap' | 'embeddedGlyphBounds'> => {
+const readEmbeddedTables = (source: FontSource, descriptor: PdfDictionaryEntries): EmbeddedTables => {
   const program = once((): Uint8Array | string | undefined => {
-    const stream = source.objects.deref(descriptor?.get(FONT_FILE_2));
+    const stream = source.objects.deref(descriptor.get(FONT_FILE_2));
     return stream?.kind === 'stream' ? decodedData(source, stream) : undefined;
   });
   return {
@@ -259,6 +368,24 @@ const embeddedTablesOf = (source: FontSource, descriptor?: PdfDictionaryEntries)
       return typeof data === 'string' ? { kind: 'unreadable', reason: data } : readTrueTypeGlyphBounds(data);
     }),
   };
+};
+
+const NO_TABLES: EmbeddedTables = { embeddedCmap: () => undefined, embeddedGlyphBounds: () => undefined };
+
+// The tables of the program `descriptor` embeds, taken from the cache's store, where they are put on the first read of either, so that a model read again after its cache dropped it decodes nothing again. The store is not counted: a program is charged its decode, once for each key and object revision.
+const embeddedTablesOf = (context: LoadContext, descriptor?: PdfDictionaryEntries): EmbeddedTables => {
+  if (descriptor === undefined) {
+    return NO_TABLES;
+  }
+  const tables = once((): EmbeddedTables => {
+    let stored = context.tables.get(context.tablesKey);
+    if (stored === undefined) {
+      stored = readEmbeddedTables(context.source, descriptor);
+      context.tables.set(context.tablesKey, stored);
+    }
+    return stored;
+  });
+  return { embeddedCmap: () => tables().embeddedCmap(), embeddedGlyphBounds: () => tables().embeddedGlyphBounds() };
 };
 
 // ISO 32000-1:2008, Table 111, Encoding: "a name or dictionary"; Table 114 gives the dictionary's BaseEncoding and Differences.
@@ -280,12 +407,19 @@ const simpleEncoding = (source: FontSource, value: PdfDirectObject | undefined, 
   return { kind: 'differences', base: base?.kind === 'name' ? base.bytes : undefined, differences };
 };
 
-const simpleModel = (context: LoadContext, loaded: Loaded): Omit<FontModel, keyof Loaded | 'toUnicode' | 'toUnicodeText' | 'warnings'> => {
+// The parts of a model its subtype decides, and the font descriptor its embedded tables keep.
+interface ModelParts {
+  readonly parts: Omit<FontModel, keyof Loaded | 'toUnicode' | 'toUnicodeText' | 'warnings' | 'identity'>;
+  readonly descriptor: PdfDictionaryEntries | undefined;
+}
+
+const simpleModel = (context: LoadContext, loaded: Loaded): ModelParts => {
   const { source } = context;
   const { dictionary, subtype } = loaded;
   const descriptor = readDescriptor(source, dictionary);
   const input = { source, font: dictionary, subtype, descriptor };
-  const { names, differences, glyphIndexNames, problems } = simpleGlyphNames(input);
+  const { names, differences, glyphIndexNames, kept: keptNames, problems } = simpleGlyphNames(input);
+  context.held(keptNames.names * NAME_BYTES + keptNames.characters);
   for (const detail of problems) {
     context.warnings.push({ code: 'font-unreadable', detail });
   }
@@ -295,6 +429,7 @@ const simpleModel = (context: LoadContext, loaded: Loaded): Omit<FontModel, keyo
   if (widths === undefined) {
     context.warnings.push({ code: 'widths-unknown', detail: 'the font has no Widths array with a FirstChar' });
   }
+  context.held((widths?.entries ?? 0) * WIDTH_BYTES);
   const glyphMatrix = subtype === 'Type3' ? fontMatrixOf(context, dictionary) : THOUSANDTH;
   const charProcs = dictionaryOf(source.objects.deref(dictionary.get(CHAR_PROCS)));
   const type3: Type3Parts | undefined =
@@ -314,6 +449,7 @@ const simpleModel = (context: LoadContext, loaded: Loaded): Omit<FontModel, keyo
     if (!procedures.has(name)) {
       const procedure = source.objects.deref(charProcs?.get(latin1Bytes(name)));
       procedures.set(name, procedure?.kind === 'stream' ? readProcedure(source, procedure) : undefined);
+      context.held(PROCEDURE_BYTES);
     }
     return procedures.get(name);
   };
@@ -321,7 +457,7 @@ const simpleModel = (context: LoadContext, loaded: Loaded): Omit<FontModel, keyo
     const name = names[code];
     const summary = type3 === undefined || name === undefined ? undefined : procedureOf(name);
     const missing = type3 !== undefined && (summary === undefined || (type3.chromium && name === 'g0'));
-    const width = widths?.(code);
+    const width = widths?.width(code);
     return {
       bytes: Uint8Array.of(code),
       code,
@@ -340,27 +476,46 @@ const simpleModel = (context: LoadContext, loaded: Loaded): Omit<FontModel, keyo
       cmapUnavailable: undefined,
     };
   };
-  const glyphs: Array<FontGlyph | undefined> = [];
-  return {
-    descendant: undefined,
-    encoding: simpleEncoding(source, dictionary.get(ENCODING), differences),
-    writingMode: 0,
-    glyphMatrix,
-    verticalExtent: extentWithMetrics(verticalExtent(source, descriptor.dictionary, subtype === 'Type3' ? dictionary.get(FONT_BBOX) : undefined), standard),
-    collectionMap: undefined,
-    type3,
-    ...embeddedTablesOf(source, subtype === 'TrueType' ? descriptor.dictionary : undefined),
-    glyphs: (string, maxGlyphs): FontString => {
-      if (string.length > maxGlyphs) {
-        throw new ResourceLimitError('max-glyphs', `the shown string exceeds its remaining glyph budget (${String(maxGlyphs)})`);
+  // A map rather than an array indexed by code, whose storage would follow the highest code shown rather than the glyphs kept, made when the first glyph is kept.
+  let glyphs: Map<number, FontGlyph> | undefined;
+  context.retention.onDrop.push(() => {
+    glyphs = undefined;
+  });
+  const glyphFor = (store: Map<number, FontGlyph>, code: number): FontGlyph => {
+    let glyph = store.get(code);
+    if (glyph === undefined) {
+      glyph = glyphOf(code);
+      store.set(code, glyph);
+      if (store === glyphs) {
+        context.held(SIMPLE_GLYPH_BYTES);
       }
-      return {
-        kind: 'glyphs',
-        glyphs: [...string].map(code => {
-          glyphs[code] ??= glyphOf(code);
-          return glyphs[code];
-        }),
-      };
+    }
+    return glyph;
+  };
+  const kept = subtype === 'TrueType' ? descriptor.dictionary : undefined;
+  return {
+    descriptor: kept,
+    parts: {
+      descendant: undefined,
+      encoding: simpleEncoding(source, dictionary.get(ENCODING), differences),
+      writingMode: 0,
+      glyphMatrix,
+      verticalExtent: extentWithMetrics(verticalExtent(source, descriptor.dictionary, subtype === 'Type3' ? dictionary.get(FONT_BBOX) : undefined), standard),
+      collectionMap: undefined,
+      type3,
+      ...embeddedTablesOf(context, kept),
+      glyphs: (string, maxGlyphs): FontString => {
+        if (string.length > maxGlyphs) {
+          throw new ResourceLimitError('max-glyphs', `the shown string exceeds its remaining glyph budget (${String(maxGlyphs)})`);
+        }
+        let store = context.retention.kept ? glyphs : new Map<number, FontGlyph>();
+        if (store === undefined) {
+          store = new Map();
+          glyphs = store;
+          context.held(GLYPH_STORE_BYTES);
+        }
+        return { kind: 'glyphs', glyphs: [...string].map(code => glyphFor(store, code)) };
+      },
     },
   };
 };
@@ -454,28 +609,46 @@ const compositeGlyph = (parts: CompositeParts, code: CMapCode, valid: boolean): 
   };
 };
 
+// A glyph is kept in `cache` for reuse while the model is kept and the cache holds fewer than MAX_CACHED_CODES codes, each reported to `held`; otherwise a glyph is kept for the string alone.
 const splitComposite = (
   parts: CompositeParts,
-  cache: Map<string, FontGlyph>,
+  { cache, held, retention }: { readonly cache: Map<string, FontGlyph>; readonly held: (bytes: number) => void; readonly retention: Retention },
   input: { readonly string: Uint8Array; readonly codespace: CodespaceBudget; readonly maxGlyphs: number },
 ): Array<FontGlyph> => {
   const { string, codespace, maxGlyphs } = input;
   const shown: Array<FontGlyph> = [];
+  let uncached: Map<string, FontGlyph> | undefined;
   for (let offset = 0; offset < string.length;) {
     if (shown.length >= maxGlyphs) {
       throw new ResourceLimitError('max-glyphs', `the shown string exceeds its remaining glyph budget (${String(maxGlyphs)})`);
     }
     const { code, valid } = parts.cmap.read(string, offset, codespace);
     const key = `${valid ? '' : '!'}${String(code.length)}:${String(code.value)}`;
-    let glyph = cache.get(key);
+    let glyph = cache.get(key) ?? uncached?.get(key);
     if (glyph === undefined) {
       glyph = compositeGlyph(parts, code, valid);
-      cache.set(key, glyph);
+      if (retention.kept && cache.size < MAX_CACHED_CODES) {
+        cache.set(key, glyph);
+        held(COMPOSITE_GLYPH_BYTES);
+      } else {
+        uncached ??= new Map();
+        uncached.set(key, glyph);
+      }
     }
     shown.push(glyph);
     offset += code.length;
   }
   return shown;
+};
+
+// The W and W2 lookups of `descendant`: those the cache kept from an earlier load of the font at the same object revision, so that a model read again after its cache dropped it builds and charges neither again, else built, each entry charged as it is built.
+const metricsOf = (context: LoadContext, descendant: PdfDictionaryEntries): CidMetrics => {
+  if (context.metrics.kept !== undefined) {
+    return context.metrics.kept;
+  }
+  const built = { widths: cidWidths(context.source, descendant), vertical: cidVertical(context.source, descendant) };
+  context.metrics.built = built;
+  return built;
 };
 
 const gidsOf = (context: LoadContext, descendant: DescendantFont | undefined): ((cid: number) => number) | undefined => {
@@ -484,7 +657,8 @@ const gidsOf = (context: LoadContext, descendant: DescendantFont | undefined): (
   }
   const gids = cidToGid(context.source, descendant.dictionary);
   if (typeof gids !== 'string') {
-    return gids;
+    context.held(gids.bytes);
+    return gids.gid;
   }
   context.warnings.push({ code: 'font-unreadable', detail: gids });
   return undefined;
@@ -529,7 +703,7 @@ const compositeEncoding = (
   return { kind: 'cmap', name, predefined: false, embedded: true, writingMode, available };
 };
 
-const compositeModel = (context: LoadContext, loaded: Loaded): Omit<FontModel, keyof Loaded | 'toUnicode' | 'toUnicodeText' | 'warnings'> => {
+const compositeModel = (context: LoadContext, loaded: Loaded): ModelParts => {
   const { source } = context;
   const encodingValue = loaded.dictionary.get(ENCODING);
   const encodingName = nameOf(source.objects.deref(encodingValue));
@@ -543,49 +717,52 @@ const compositeModel = (context: LoadContext, loaded: Loaded): Omit<FontModel, k
   const gids = gidsOf(context, descendant);
   const mapName = collectionMapName(source, { result, encodingName, descendant });
   const ucs2 = mapName === undefined ? undefined : unicodeMapOf(context, mapName, loaded.toUnicodeState);
-  const parts: CompositeParts | undefined =
-    result.kind === 'cmap'
-      ? {
-          cmap: result.cmap,
-          widths: descendant === undefined ? undefined : cidWidths(source, descendant.dictionary),
-          vertical: descendant === undefined ? undefined : cidVertical(source, descendant.dictionary),
-          gids,
-          ucs2,
-        }
-      : undefined;
-  const cache = new Map<string, FontGlyph>();
+  let parts: CompositeParts | undefined;
+  if (result.kind === 'cmap') {
+    const metrics = descendant === undefined ? undefined : metricsOf(context, descendant.dictionary);
+    parts = { cmap: result.cmap, widths: metrics?.widths, vertical: metrics?.vertical, gids, ucs2 };
+  }
+  const cache = { cache: new Map<string, FontGlyph>(), held: context.held, retention: context.retention };
+  context.retention.onDrop.push(() => {
+    cache.cache.clear();
+  });
   const descriptorDictionary = descendant === undefined ? undefined : readDescriptor(source, descendant.dictionary).dictionary;
+  const kept = descendant?.subtype === 'CIDFontType2' ? descriptorDictionary : undefined;
   const writingMode = writingModeOf(result, encodingName);
   return {
-    descendant,
-    encoding: compositeEncoding(source, { value: encodingValue, result, writingMode }),
-    writingMode,
-    glyphMatrix: THOUSANDTH,
-    verticalExtent: verticalExtent(source, descriptorDictionary),
-    collectionMap: mapName === undefined ? undefined : { name: mapName, available: ucs2 !== undefined },
-    type3: undefined,
-    ...embeddedTablesOf(source, descendant?.subtype === 'CIDFontType2' ? descriptorDictionary : undefined),
-    glyphs: (string, maxGlyphs, codespace): FontString => {
-      if (result.kind === 'unavailable') {
-        return { kind: 'cmap-unavailable', cmap: result.name };
-      }
-      if (result.kind === 'unreadable') {
-        return { kind: 'undecodable', reason: result.reason };
-      }
-      if (parts === undefined) {
-        return { kind: 'undecodable', reason: 'the CMap cannot be read' };
-      }
-      return { kind: 'glyphs', glyphs: splitComposite(parts, cache, { string, codespace, maxGlyphs }) };
+    descriptor: kept,
+    parts: {
+      descendant,
+      encoding: compositeEncoding(source, { value: encodingValue, result, writingMode }),
+      writingMode,
+      glyphMatrix: THOUSANDTH,
+      verticalExtent: verticalExtent(source, descriptorDictionary),
+      collectionMap: mapName === undefined ? undefined : { name: mapName, available: ucs2 !== undefined },
+      type3: undefined,
+      ...embeddedTablesOf(context, kept),
+      glyphs: (string, maxGlyphs, codespace): FontString => {
+        if (result.kind === 'unavailable') {
+          return { kind: 'cmap-unavailable', cmap: result.name };
+        }
+        if (result.kind === 'unreadable') {
+          return { kind: 'undecodable', reason: result.reason };
+        }
+        if (parts === undefined) {
+          return { kind: 'undecodable', reason: 'the CMap cannot be read' };
+        }
+        return { kind: 'glyphs', glyphs: splitComposite(parts, cache, { string, codespace, maxGlyphs }) };
+      },
     },
   };
 };
 
-const loadFont = (context: LoadContext, value: PdfDirectObject, key: string): FontModel => {
+const loadFont = (context: LoadContext, value: PdfDirectObject, { key, identity }: { readonly key: string; readonly identity: object }): FontModel => {
   const { source } = context;
   const reference = value.kind === 'reference' ? value : undefined;
   const dictionary = dictionaryOf(source.objects.deref(value));
   if (dictionary === undefined) {
     const reason = 'the font is not a dictionary';
+    context.held(FONT_BYTES);
     return {
       key,
       reference,
@@ -600,8 +777,9 @@ const loadFont = (context: LoadContext, value: PdfDirectObject, key: string): Fo
       encoding: { kind: 'unreadable', reason },
       collectionMap: undefined,
       type3: undefined,
-      ...embeddedTablesOf(source),
+      ...embeddedTablesOf(context),
       warnings: [{ code: 'font-unreadable', detail: reason }],
+      identity,
       toUnicodeText: () => undefined,
       glyphs: () => ({ kind: 'undecodable', reason }),
     };
@@ -617,7 +795,15 @@ const loadFont = (context: LoadContext, value: PdfDirectObject, key: string): Fo
     baseFont: baseFont?.kind === 'name' ? baseFont.bytes : undefined,
     ...readToUnicode(context, dictionary),
   };
-  const model = subtype === 'Type0' ? compositeModel(context, loaded) : simpleModel(context, loaded);
+  const { parts, descriptor } = subtype === 'Type0' ? compositeModel(context, loaded) : simpleModel(context, loaded);
+  context.held(
+    (subtype === 'Type0' ? COMPOSITE_FONT_BYTES : FONT_BYTES) +
+      // The descendant's W and W2 arrays are left out, as the lookups built from them are (see FontCache).
+      directBytes([dictionary, parts.descendant?.dictionary, parts.type3?.charProcs, descriptor], {
+        entries: parts.descendant?.dictionary,
+        keys: [WIDTH_ARRAY, VERTICAL_ARRAY],
+      }),
+  );
   return {
     key,
     reference,
@@ -625,32 +811,119 @@ const loadFont = (context: LoadContext, value: PdfDirectObject, key: string): Fo
     subtype,
     baseFont: loaded.baseFont,
     toUnicode: loaded.toUnicodeState,
-    toUnicodeText: toUnicodeTextOf(loaded.toUnicode),
+    toUnicodeText: toUnicodeTextOf(context, loaded.toUnicode),
     warnings: context.warnings,
-    ...model,
+    identity,
+    ...parts,
   };
 };
 
+// The counted bytes of one model, reported at load and as it grows.
+interface Counted {
+  bytes: number;
+}
+
 /**
- * The fonts of one document, each read once per key (see `fontKey`), with the CMaps they use resolved through one CMapResolver and the caller's provider.
+ * The fonts of one document, read by key (see `fontKey`), with the CMaps they use resolved through one CMapResolver and the caller's provider.
  * Damage in a font becomes a warning on its model, never an exception; decoded streams past the document's `maxDecodedBytes` and CMaps past their entry limit throw ResourceLimitError.
+ *
+ * With `least-recently-used` retention the cache keeps models up to MAX_FONT_CACHE_BYTES counted bytes, dropping the least recently read first; a read of a kept font makes it the most recent. With `whole-call` retention it counts the same way and drops nothing.
+ * A model's counted bytes are a fixed amount for its kind, 4,096 for a simple font and 2,048 for a Type 0 font, plus what the model keeps of the dictionaries it holds (the font dictionary, the descendant CIDFont but its W and W2 arrays, the CharProcs dictionary and a TrueType descriptor, walked once without following references), the glyph names its Differences give, its Widths, a CIDToGIDMap's decoded bytes, and as it grows the glyphs it keeps, each Type 3 procedure it summarises and the ToUnicode text of each code read. A composite font's W and W2 lookups are built once for its key and object revision, each entry charged as it is built, and a TrueType program a model reads is decoded once for its key and object revision, its decoding charged; the cache keeps for the call, outside the count, the lookups each font last built and every program it decoded, so that only those charges bound them; the W and W2 arrays a descendant holds directly, each of at most the document's `maxObjectValues` values, are held with the model and left out of the count too, bounded by the charge for parsing them, as it keeps the CMaps the resolver parses, which are charged as they are parsed.
+ * Measured on Node 26 with the document's cache of parsed objects off, the bytes a model holds for each byte counted were at most: 0.97 for a simple font with Type, Subtype and BaseFont, which counts 4,891 bytes, so 3,430 such fonts fit, 0.95 with one glyph kept and 0.90 with 256; 0.81 for one whose Encoding has 256 Differences beside 256 Widths, and 0.87 for 256 Differences names of 127 bytes; 0.89 for a Type 0 font, 0.85 with 16,384 codes kept and a ToUnicode CMap, and 0.84 with the text of each code read; 0.77 for a Type 3 font with 256 procedures summarised, 0.89 for one of 32,769 CharProcs entries; 0.83 for a simple TrueType font and 0.89 for a CIDFontType2 font, each with its program read, which the cache's store holds at about 1.07 bytes for each byte of the program; 0.93 for Widths entries; and 1.00 for a font dictionary holding unread entries: arrays of up to 99,000 values, 10,000 entries and strings up to 1,000,000 bytes. A cmap's index from glyph to characters, which only text matching builds, after the call, is not counted.
+ * A model that grows past the bound drops other models, least recent first, and never itself, so the cache holds at most MAX_FONT_CACHE_BYTES plus its largest model, which the document's limits bound: at most MAX_CACHED_CODES glyphs, about 9 MiB; a CIDToGIDMap of at most `maxDecodedBytes`; the values of its dictionaries, each parsed object of at most `maxObjectValues` values; and in `extractText` the texts it reads, which are charged.
+ * A model dropped while the content still draws with it, from a saved graphics state, an enclosing content stream or a text clip, empties the glyphs and texts it kept and from then on keeps a glyph for the string that shows it alone, making it again, at no charge, for each string, and builds and charges each text it reads again; it keeps the Type 3 procedure summaries it read, since reading a procedure again is charged, and grows uncounted only by a summary for each further glyph name it shows, at most one for each of its 256 codes.
+ * A dropped font read again is loaded again, its counted bytes from when it was dropped charged to the running operation first; a first read charges only what loading charges. Its glyphs, widths and warnings are those of the first load unless the document's objects changed in between, in which case it reads the changed objects, as every read of an object does, while the CMaps it uses stay as first resolved. With no edit in between, it shares the identity of the model it replaces, the W and W2 lookups that model built and the program it decoded.
  */
 export class FontCache {
   private readonly source: FontSource;
   private readonly cmaps: CMapResolver;
-  private readonly fonts = new Map<string, FontModel>();
+  private readonly retention: FontRetention;
+  // In order of use, least recent first.
+  private readonly fonts = new Map<
+    string,
+    { readonly model: FontModel; readonly counted: Counted; readonly retention: Retention; readonly revision: number }
+  >();
+  // Each dropped font's counted bytes when it was dropped, charged if it is read again, with the identity and object revision of its model.
+  private readonly dropped = new Map<string, { readonly bytes: number; readonly identity: object; readonly revision: number }>();
+  private readonly tables = new Map<string, EmbeddedTables>();
+  // The W and W2 lookups of each composite font the cache has loaded, built at its last successful load, with the object revision of that load.
+  private readonly metrics = new Map<string, { readonly revision: number; readonly metrics: CidMetrics }>();
+  private bytes = 0;
 
-  constructor(source: FontSource, provider: CMapProvider | undefined) {
+  constructor(source: FontSource, provider: CMapProvider | undefined, retention: FontRetention) {
     this.source = source;
     this.cmaps = new CMapResolver(source, provider);
+    this.retention = retention;
   }
 
   font(value: PdfDirectObject, key: string): FontModel {
-    let font = this.fonts.get(key);
-    if (font === undefined) {
-      font = loadFont({ source: this.source, cmaps: this.cmaps, warnings: [] }, value, key);
-      this.fonts.set(key, font);
+    const kept = this.fonts.get(key);
+    if (kept !== undefined) {
+      if (this.retention === 'least-recently-used') {
+        this.fonts.delete(key);
+        this.fonts.set(key, kept);
+      }
+      return kept.model;
     }
-    return font;
+    const revision = this.source.objects.objectRevision;
+    const dropped = this.dropped.get(key);
+    if (dropped !== undefined) {
+      currentMeter().charge(dropped.bytes);
+      this.dropped.delete(key);
+    }
+    const counted: Counted = { bytes: 0 };
+    const held = (bytes: number): void => {
+      counted.bytes += bytes;
+      if (this.fonts.get(key)?.counted === counted) {
+        this.bytes += bytes;
+        this.drop(key);
+      }
+    };
+    const retention: Retention = { kept: true, onDrop: [] };
+    const identity = dropped?.revision === revision ? dropped.identity : {};
+    const earlier = this.metrics.get(key);
+    const metrics: MetricsSlot = { kept: earlier?.revision === revision ? earlier.metrics : undefined, built: undefined };
+    const model = loadFont(
+      {
+        source: this.source,
+        cmaps: this.cmaps,
+        warnings: [],
+        held,
+        retention,
+        tables: this.tables,
+        tablesKey: `${key}@${String(revision)}`,
+        metrics,
+      },
+      value,
+      { key, identity },
+    );
+    if (metrics.built !== undefined) {
+      this.metrics.set(key, { revision, metrics: metrics.built });
+    }
+    this.fonts.set(key, { model, counted, retention, revision });
+    this.bytes += counted.bytes;
+    this.drop(key);
+    return model;
+  }
+
+  // Drops the least recently read models other than `key` until the counted bytes are within the bound.
+  private drop(key: string): void {
+    if (this.retention === 'whole-call') {
+      return;
+    }
+    for (const [oldest, { model, counted, retention, revision }] of this.fonts) {
+      if (this.bytes <= MAX_FONT_CACHE_BYTES) {
+        return;
+      }
+      if (oldest !== key) {
+        this.fonts.delete(oldest);
+        this.bytes -= counted.bytes;
+        this.dropped.set(oldest, { bytes: counted.bytes, identity: model.identity, revision });
+        retention.kept = false;
+        for (const empty of retention.onDrop) {
+          empty();
+        }
+      }
+    }
   }
 }
