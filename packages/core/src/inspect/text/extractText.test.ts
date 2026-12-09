@@ -1734,3 +1734,35 @@ describe('fonts whose objects an edit changed during the call', () => {
     ]);
   });
 });
+
+// The fonts listed for a page that shows A in simple TrueType font 10, selects font 11, for which the CMap provider is asked, and shows B in font 10 again; the provider sets font 10 to itself when `edits` is set.
+const listedTrueType = (edits: boolean) => {
+  const document = loadDocument(
+    textPdfBytes({
+      pages: [{ resources: '/Font<</A 10 0 R/M 11 0 R>>', content: 'BT /A 10 Tf 1 0 0 1 10 10 Tm (A) Tj /M 10 Tf /A 10 Tf (B) Tj ET', mediaBox: '0 0 60 30' }],
+      objects: [
+        { number: 10, body: '<</Type/Font/Subtype/TrueType/BaseFont/Boxes/Encoding/WinAnsiEncoding/FirstChar 65/LastChar 66/Widths[500 500]>>' },
+        { number: 11, body: '<</Type/Font/Subtype/Type0/BaseFont/Change/Encoding/Custom-H>>' },
+      ],
+    }),
+  );
+  return extractText(document, 0, {
+    cmapProvider: {
+      cmap: () => {
+        if (edits) {
+          document.set(pdfReference(10, 0), document.get(pdfReference(10, 0)));
+        }
+        return undefined;
+      },
+    },
+  }).fonts.filter(font => font.key === '10.0');
+};
+
+describe('simple TrueType fonts whose objects an edit changed during the call', () => {
+  it('lists a simple TrueType font shown before and after an edit of its own object as not a simple TrueType font', () => {
+    expect([listedTrueType(false), listedTrueType(true)]).toStrictEqual([
+      [{ key: '10.0', cmap: undefined, cmapMissing: false, simpleTrueType: true }],
+      [{ key: '10.0', cmap: undefined, cmapMissing: false, simpleTrueType: false }],
+    ]);
+  });
+});

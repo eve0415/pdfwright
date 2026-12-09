@@ -2076,7 +2076,7 @@ const readingShape = (references: number): CountedShape => ({
 });
 
 // The questions the cache asks the edit log at a read of font 20 after `edits` edits of objects it did not read, and whether the read gives the same model.
-const questions = (references: number, edits: number): [number, boolean] => {
+const questions = (references: number, edits: number): [number, boolean, number] => {
   const loaded = fontDocument(fontReading(references), { maxObjectValues: 1_000_000 });
   const objects = new CountingObjects(loaded.objects.store);
   const cache = new FontCache({ objects, maxDecodedBytes: loaded.maxDecodedBytes, maxNesting: loaded.maxNesting }, undefined, 'least-recently-used');
@@ -2086,7 +2086,10 @@ const questions = (references: number, edits: number): [number, boolean] => {
   }
   objects.questions = 0;
   const again = read(cache, 20);
-  return [objects.questions, again === first];
+  const asked = objects.questions;
+  objects.questions = 0;
+  read(cache, 20);
+  return [asked, again === first, objects.questions];
 };
 
 // Font 20, whose W item 16 gives CID 1 its width, is dropped with font 21, read under a key whose record alone passes the bound, so that the cache forgets font 20's record; `edited` is set before font 20 is read again.
@@ -2221,9 +2224,15 @@ describe('edits made during the call', () => {
     setAgain(document.objects, 21);
     const parentEdited = read(cache, 20);
     document.objects.set(pdfReference(18, 0), { kind: 'null' });
+    const toUnicodeEdited = read(cache, 20);
     document.objects.set(pdfReference(19, 0), { kind: 'name', bytes: latin1Bytes('Identity-V') });
     const edited = read(cache, 20);
-    expect([cmapState(first), parentEdited === first, cmapState(edited)]).toStrictEqual([['present', 0], true, ['unreadable', 1]]);
+    expect([cmapState(first), parentEdited === first, cmapState(toUnicodeEdited), cmapState(edited)]).toStrictEqual([
+      ['present', 0],
+      true,
+      ['unreadable', 0],
+      ['unreadable', 1],
+    ]);
   });
 
   it('keys a direct font by the indirect object holding it, through the keys of direct Type 3 fonts, and by the holder it is given', () => {
@@ -2253,11 +2262,11 @@ describe('edits made during the call', () => {
 
   it('asks the edit log once for each object edited since a font was last read, whatever the number of objects the font read', () => {
     expect([questions(1, 0), questions(1, 3), questions(40_000, 0), questions(40_000, 3), questions(40_000, 7)]).toStrictEqual([
-      [0, true],
-      [3, true],
-      [0, true],
-      [3, true],
-      [3, true],
+      [0, true, 0],
+      [3, true, 0],
+      [0, true, 0],
+      [3, true, 0],
+      [3, true, 0],
     ]);
   });
 
@@ -2277,6 +2286,30 @@ describe('edits made during the call', () => {
       [0, 0.7, 1, 0.1],
       [1, 0.7, 2, 0.1],
     ]);
+  });
+
+  it('reads a font again after an object it found missing is added', () => {
+    // Object 39 makes the next object added take number 40, which font 20's FontDescriptor names.
+    const document = uncached([
+      { number: 20, body: '<</Type/Font/Subtype/TrueType/BaseFont/Test/FontDescriptor 40 0 R>>' },
+      { number: 39, body: '1' },
+    ]);
+    const cache = new FontCache(document, undefined, 'least-recently-used');
+    const first = read(cache, 20);
+    const added = document.objects.add(pdfDictionary(new PdfDictionaryEntries([[latin1Bytes('Flags'), pdfInteger(4)]])));
+    const again = read(cache, 20);
+    expect([added.objectNumber, again === first, again.identity === first.identity]).toStrictEqual([40, false, false]);
+  });
+
+  it('counts the objects a font reads after its load once they pass 16, as its Type 3 procedures are read', () => {
+    // A Type 3 font whose 20 glyphs each have a procedure of its own, objects 100 to 119, read when a glyph is first shown.
+    const names = Array.from({ length: 20 }, (_, index) => `g${String(index)}`);
+    const font = `<</Type/Font/Subtype/Type3/FontBBox[0 0 750 750]/FontMatrix[0.001 0 0 0.001 0 0]/CharProcs<<${names.map((name, index) => `/${name} ${String(100 + index)} 0 R`).join('')}>>/Encoding<</Differences[65${names.map(name => `/${name}`).join('')}]>>/FirstChar 65/LastChar 84/Widths[${'500 '.repeat(20)}]>>`;
+    const objects = names.map((_, index) => ({ number: 100 + index, body: streamBody('', '500 0 d0 0 0 10 10 re f') }));
+    const counted = (shown: number): number => countedOf({ font, objects, use: model => glyphsOf(model, 'ABCDEFGHIJKLMNOPQRST'.slice(0, shown)) });
+    // Each glyph shown counts its procedure summary, 256 bytes, and its glyph, 448. The font's own object and 15 procedures are 16 objects; the 16th procedure takes the set past 16, which then counts 320 bytes and 4 for each of its 17 objects.
+    const [c14, c15, c16] = [counted(14), counted(15), counted(16)];
+    expect([c15 - c14, c16 - c15]).toStrictEqual([256 + 448, 256 + 448 + 320 + 4 * 17]);
   });
 
   it('reads no font again in a whole-call cache, whatever the edit', () => {
