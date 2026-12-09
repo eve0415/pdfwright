@@ -99,7 +99,7 @@ const STATE = {
   clip: undefined,
   fill: (state, memo) => String(memo.colour(state.fill)),
   stroke: (state, memo) => String(memo.colour(state.stroke)),
-  // A font by the identity its cache gives the models of one key read at one object revision, so that a font dropped and read again with no edit in between is the same font.
+  // A font by the identity its cache gives the models of one key read at one object revision, so that a font dropped and read again with no edit in between is the same font while its cache keeps its record, and a new font, never a wrong hit, once the cache has forgotten it.
   font: (state, memo) => String(memo.identity(state.font?.identity)),
   fontSize: state => num(state.fontSize),
   characterSpacing: state => num(state.characterSpacing),
