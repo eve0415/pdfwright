@@ -448,7 +448,7 @@ describe('soft masks at the page edge', () => {
     },
   );
 
-  // Paints of a mask's group that overlap at a pixel the page covers in part composite there as over a whole pixel, each at the share of the part on the page it covers, so the mask there is the mask inside, m, and the red draws ⌊(c m + 127) / 255⌋ where the page covers c: white then black over the whole page is 0 and masks the red out everywhere, grey 0.6 drawn twice over a backdrop of 0.2 is grey 0.6, and two white fills at alpha 0.5 are 192.
+  // Paints of a mask's group that overlap at a pixel the page covers in part composite there as over a whole pixel, each at the share of the part on the page it covers, so the mask there is the mask inside, m, and the red draws ⌊(c m + 127) / 255⌋ where the page covers c: white then black over the whole page is 0 and masks the red out everywhere, grey 0.6 drawn twice over a backdrop of 0.2 is grey 0.6, two white fills at alpha 0.5 are 192, and a group at alpha 0.5 holding 0.9 then 0.1 over a backdrop of 0.3 is 51, its paints inside the group composited as over whole pixels too.
   it.each([
     { name: 'white then black', subtype: 'Luminosity', bc: '', content: '1 g -100 -100 300 300 re f 0 g -100 -100 300 300 re f', resources: '', inside: 0 },
     {
@@ -467,10 +467,22 @@ describe('soft masks at the page edge', () => {
       resources: '/Resources<</ExtGState<</A<</ca 0.5>>>>>>',
       inside: 192,
     },
+    {
+      name: 'a group at alpha 0.5 holding 0.9 then 0.1 over 0.3',
+      subtype: 'Luminosity',
+      bc: '/BC[0.3]',
+      content: '/H gs /Gr Do',
+      resources: '/Resources<</ExtGState<</H<</ca 0.5>>>>/XObject<</Gr 104 0 R>>>>',
+      inside: 51,
+    },
   ] as const)('composites overlapping paints of a mask group at the page edge as on whole pixels: $name', ({ subtype, bc, content, resources, inside }) => {
     const states = `/ExtGState<</Sm<</SMask<</S/${subtype}/G 101 0 R${bc}>>>>>>`;
     const plain = renderOf(MEDIA_BOX_PAGE, 72, 'transparent', RED_FILL, [], states);
-    const masked = renderOf(MEDIA_BOX_PAGE, 72, 'transparent', `/Sm gs ${RED_FILL}`, [maskGroup(FAR, content, resources)], states);
+    const innerGroup: TestObject = {
+      number: 104,
+      body: streamBody(`/Type/XObject/Subtype/Form/BBox[${FAR}]/Group<</S/Transparency>>`, '0.9 g -100 -100 300 300 re f 0.1 g -100 -100 300 300 re f'),
+    };
+    const masked = renderOf(MEDIA_BOX_PAGE, 72, 'transparent', `/Sm gs ${RED_FILL}`, [maskGroup(FAR, content, resources), innerGroup], states);
     expect(pixelAt(masked, 0, 0)[3]).toBe(inside);
     const expected = Uint8ClampedArray.from(plain.rgba);
     for (let at = 3; at < expected.length; at += 4) {

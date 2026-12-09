@@ -112,11 +112,11 @@ describe('stretchPageEdge', () => {
   });
 
   it('draws the fill of a knockout whole where its stroke covers the whole part on the page', () => {
-    // The stroke 153 of c = 153 gives 255, which hides the fill.
-    const fill = { band: { left: 2, top: 0, right: 3, bottom: 1 }, coverage: Uint8Array.from([60]) };
-    const stroke = { band: { left: 2, top: 0, right: 3, bottom: 1 }, coverage: Uint8Array.from([153]) };
+    // The stroke 153 of c = 153 gives 255, and 255 of the corner's 77 gives 255 too, either of which hides the fill.
+    const fill = { band: { left: 2, top: 0, right: 3, bottom: 2 }, coverage: Uint8Array.from([60, 60]) };
+    const stroke = { band: { left: 2, top: 0, right: 3, bottom: 2 }, coverage: Uint8Array.from([153, 255]) };
     stretchKnockoutEdge(fill, stroke, EDGE_PAGE);
-    expect({ fill: [...fill.coverage], stroke: [...stroke.coverage] }).toStrictEqual({ fill: [255], stroke: [255] });
+    expect({ fill: [...fill.coverage], stroke: [...stroke.coverage] }).toStrictEqual({ fill: [255, 255], stroke: [255, 255] });
   });
 
   // A page 0.001 of a pixel wide covers its one pixel by 0.255 of 255, rounded to 0: nothing can be divided by it, and the coverage stays.
