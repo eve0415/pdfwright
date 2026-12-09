@@ -1850,7 +1850,7 @@ const namedDraws = (name: string, before: number): string =>
   `${Array.from({ length: before }, (_, index) => `/P${String(index)} MP`).join(' ')} ${Array.from({ length: 20 }, () => `/${name} cs 0.7 sc /F Do`).join(' ')}`;
 
 describe('forms walked once for each state', () => {
-  it('skips a draw in the state of an earlier one after the font it selects was dropped and read again, and walks it after an edit to the document', () => {
+  it('skips a draw in the state of an earlier one after the font it selects was dropped and read again, also after an edit of an object the font did not read, which walks only the draw after it', () => {
     const pads = [11, 12, 13, 14, 15, 16];
     // Font A, then six fonts of 90,000 values each, which together count more than the page's font cache keeps, so that the cache drops A and reads it again when A is selected after them.
     const page: TestPage = {
@@ -1881,10 +1881,54 @@ describe('forms walked once for each state', () => {
       );
       return [walked.paints, walked.formReuse?.skipped];
     };
-    // After the edit, the draw that follows it and the first draw with the font read again are each in a new state.
+    // After the edit, the draw that follows it is in a new state; font A, read again after it, keeps its identity, since the edit changed no object A read.
     expect([walk(false), walk(true)]).toStrictEqual([
       [1, 3],
-      [3, 1],
+      [2, 2],
+    ]);
+  });
+
+  it('reads a font that visit edits at its next selection in both modes, so that the paints of a form drawn after the edit agree', () => {
+    // Font 10 is selected, then a fill whose visit sets font 10 to the Type 3 font 11, whose glyph A fills a red box; the form selects font 10 and shows A, three large fonts drop font 10, and the form is drawn again.
+    const page: TestPage = {
+      resources: '/Font<</A 10 0 R/P 20 0 R/U 21 0 R/V 22 0 R>> /XObject<</Fm 15 0 R>>',
+      content: 'q BT /A 10 Tf ET Q 0 0 1 rg 0 0 5 5 re f 0 g /Fm Do q BT /P 10 Tf /U 10 Tf /V 10 Tf ET Q /Fm Do',
+      mediaBox: '0 0 60 30',
+    };
+    const objects: ReadonlyArray<TestObject> = [
+      { number: 10, body: '<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>' },
+      {
+        number: 11,
+        body: '<</Type/Font/Subtype/Type3/FontBBox[0 0 500 500]/FontMatrix[0.001 0 0 0.001 0 0]/CharProcs<</A 13 0 R>>/Encoding<</Differences[65/A]>>/FirstChar 65/LastChar 65/Widths[500]>>',
+      },
+      { number: 13, body: streamBody('', '500 0 d0 1 0 0 rg 0 0 500 500 re f') },
+      { number: 15, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 60 30] /Resources<</Font<</A 10 0 R>>>>', 'BT /A 10 Tf 1 0 0 1 20 10 Tm (A) Tj ET') },
+      ...[20, 21, 22].map(number => ({ number, body: `<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Pad[${'0 '.repeat(90_000)}]>>` })),
+    ];
+    const walk = (forms: Forms): [Array<string>, boolean, number | undefined] => {
+      const document = loadDocument(textPdfBytes({ pages: [page], objects }));
+      const paints: Array<string> = [];
+      const walked = walkPaints(
+        document,
+        0,
+        paint => {
+          paints.push(`${describePaint(paint)} ${paint.sources.map(({ kind }) => kind).join('/')}`);
+          if (paints.length === 1) {
+            document.set(pdfReference(10, 0), document.get(pdfReference(11, 0)));
+          }
+          return undefined;
+        },
+        { forms },
+      );
+      return [paints, walked.complete, walked.formReuse?.skipped];
+    };
+    const every = walk('every-draw');
+    const once = walk('once-per-state');
+    expect([every, new Set(once[0]).symmetricDifference(new Set(every[0])).size, once[1], once[2]]).toStrictEqual([
+      [['fill DeviceRGB 0 0 1 page', 'fill DeviceRGB 1 0 0 page/form/type3-glyph', 'fill DeviceRGB 1 0 0 page/form/type3-glyph'], true, undefined],
+      0,
+      true,
+      1,
     ]);
   });
 
