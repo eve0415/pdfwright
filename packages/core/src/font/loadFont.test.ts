@@ -1451,8 +1451,8 @@ const countedOf = ({ font, objects = [], use }: CountedShape): number => {
 
 const MINIMAL_CID_FONT = '/Type/Font/Subtype/CIDFontType2/BaseFont/Test/CIDSystemInfo<</Registry(Adobe)/Ordering(Identity)/Supplement 0>>';
 const HELVETICA = '/Type/Font/Subtype/Type1/BaseFont/Helvetica';
-// What the font cache counts for a Type 0 font with a W of 50 single CIDs and a W2 of 50 groups, none of whose entries it counts.
-const WIDE_COUNTED = 57_804;
+// What the font cache counts for a Type 0 font with a W of 50 single CIDs and a W2 of 50 groups, which it leaves out of the count, arrays and entries alike, so that it counts what the font without them counts.
+const WIDE_COUNTED = 5785;
 const range = (count: number): Array<number> => Array.from({ length: count }, (_, index) => index);
 
 // Whether reading font 20, a Type 0 font with Encoding `encoding` whose descendant's W is object 30, reads object 30.
@@ -1531,7 +1531,7 @@ describe('what the font cache counts', () => {
     expect([run(PADDED_BYTES - 1), [...reads]]).toStrictEqual(['max-processed-bytes', []]);
   });
 
-  it('counts no W or W2 entry in the bound, and builds none again when it reads a dropped font again', () => {
+  it('counts neither the W and W2 arrays of a font nor their entries in the bound, and builds no entry again when it reads a dropped font again', () => {
     const singles = range(50)
       .map(cid => `${String(2 * cid)} [500]`)
       .join(' ');
@@ -1758,9 +1758,9 @@ describe('what the font cache counts', () => {
       ['not a dictionary', 4096],
       ['minimal CIDFontType2, direct descendant', 5785],
       ['minimal CIDFontType2, indirect descendant', 5785],
-      ['W of 50 single CIDs', 28_194],
-      ['W of 50 ranges', 16_994],
-      ['W2 of 50 groups', 35_395],
+      ['W of 50 single CIDs', 5785],
+      ['W of 50 ranges', 5785],
+      ['W2 of 50 groups', 5785],
       ['100 distinct codes kept', 63_385],
       ['CIDToGIDMap of 1,000 bytes', 6980],
       ['Type 3, nothing shown', 9507],

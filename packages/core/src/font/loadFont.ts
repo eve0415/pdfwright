@@ -56,6 +56,8 @@ const RESOURCES = pdfName('Resources').bytes;
 const FONT_FILE_2 = pdfName('FontFile2').bytes;
 const BASE_ENCODING = pdfName('BaseEncoding').bytes;
 const CMAP_NAME = pdfName('CMapName').bytes;
+const WIDTH_ARRAY = pdfName('W').bytes;
+const VERTICAL_ARRAY = pdfName('W2').bytes;
 
 // ISO 32000-1:2008, 9.2.4: glyph space units are 1/1000 of text space for every font type but Type 3, whose FontMatrix maps glyph space to text space.
 const THOUSANDTH = [0.001, 0, 0, 0.001, 0, 0] as const satisfies Matrix;
@@ -183,8 +185,13 @@ const GLYPH_STORE_BYTES = 256;
 const COMPOSITE_GLYPH_BYTES = 576;
 const PROCEDURE_BYTES = 256;
 
-// The counted bytes of the direct values under `roots`, each dictionary walked once and no reference followed: what a model keeps of the dictionaries it holds when the document's cache of parsed objects has dropped them. A name counts as a value alone, since the document keeps one copy of the bytes of each name it parses; a null entry is stored, and counted, though no read sees it.
-const directBytes = (roots: ReadonlyArray<PdfDictionaryEntries | undefined>): number => {
+const sameBytes = (left: Uint8Array, right: Uint8Array): boolean => left.length === right.length && left.every((byte, index) => byte === right[index]);
+
+// The counted bytes of the direct values under `roots`, each dictionary walked once and no reference followed, leaving out the entries of `skipped` with the given keys: what a model keeps of the dictionaries it holds when the document's cache of parsed objects has dropped them. A name counts as a value alone, since the document keeps one copy of the bytes of each name it parses; a null entry is stored, and counted, though no read sees it.
+const directBytes = (
+  roots: ReadonlyArray<PdfDictionaryEntries | undefined>,
+  skipped: { readonly entries: PdfDictionaryEntries | undefined; readonly keys: ReadonlyArray<Uint8Array> },
+): number => {
   const seen = new Set<PdfDictionaryEntries>();
   const pending: Array<PdfDirectObject> = [];
   let bytes = 0;
@@ -195,8 +202,10 @@ const directBytes = (roots: ReadonlyArray<PdfDictionaryEntries | undefined>): nu
     seen.add(entries);
     bytes += CONTAINER_BYTES + nullEntriesOf(entries) * (ENTRY_BYTES + VALUE_BYTES);
     for (const [key, value] of entries.entries()) {
-      bytes += ENTRY_BYTES + key.length;
-      pending.push(value);
+      if (entries !== skipped.entries || !skipped.keys.some(name => sameBytes(name, key))) {
+        bytes += ENTRY_BYTES + key.length;
+        pending.push(value);
+      }
     }
   };
   for (const root of roots) {
@@ -788,7 +797,12 @@ const loadFont = (context: LoadContext, value: PdfDirectObject, { key, identity 
   };
   const { parts, descriptor } = subtype === 'Type0' ? compositeModel(context, loaded) : simpleModel(context, loaded);
   context.held(
-    (subtype === 'Type0' ? COMPOSITE_FONT_BYTES : FONT_BYTES) + directBytes([dictionary, parts.descendant?.dictionary, parts.type3?.charProcs, descriptor]),
+    (subtype === 'Type0' ? COMPOSITE_FONT_BYTES : FONT_BYTES) +
+      // The descendant's W and W2 arrays are left out, as the lookups built from them are (see FontCache).
+      directBytes([dictionary, parts.descendant?.dictionary, parts.type3?.charProcs, descriptor], {
+        entries: parts.descendant?.dictionary,
+        keys: [WIDTH_ARRAY, VERTICAL_ARRAY],
+      }),
   );
   return {
     key,
@@ -814,7 +828,7 @@ interface Counted {
  * Damage in a font becomes a warning on its model, never an exception; decoded streams past the document's `maxDecodedBytes` and CMaps past their entry limit throw ResourceLimitError.
  *
  * With `least-recently-used` retention the cache keeps models up to MAX_FONT_CACHE_BYTES counted bytes, dropping the least recently read first; a read of a kept font makes it the most recent. With `whole-call` retention it counts the same way and drops nothing.
- * A model's counted bytes are a fixed amount for its kind, 4,096 for a simple font and 2,048 for a Type 0 font, plus what the model keeps of the dictionaries it holds (the font dictionary, the descendant CIDFont, the CharProcs dictionary and a TrueType descriptor, walked once without following references), the glyph names its Differences give, its Widths, a CIDToGIDMap's decoded bytes, and as it grows the glyphs it keeps, each Type 3 procedure it summarises and the ToUnicode text of each code read. A composite font's W and W2 lookups are built once for its key and object revision, each entry charged as it is built, and a TrueType program a model reads is decoded once for its key and object revision, its decoding charged; the cache keeps for the call, outside the count, the lookups each font last built and every program it decoded, so that only those charges bound them, as it keeps the CMaps the resolver parses, which are charged as they are parsed.
+ * A model's counted bytes are a fixed amount for its kind, 4,096 for a simple font and 2,048 for a Type 0 font, plus what the model keeps of the dictionaries it holds (the font dictionary, the descendant CIDFont but its W and W2 arrays, the CharProcs dictionary and a TrueType descriptor, walked once without following references), the glyph names its Differences give, its Widths, a CIDToGIDMap's decoded bytes, and as it grows the glyphs it keeps, each Type 3 procedure it summarises and the ToUnicode text of each code read. A composite font's W and W2 lookups are built once for its key and object revision, each entry charged as it is built, and a TrueType program a model reads is decoded once for its key and object revision, its decoding charged; the cache keeps for the call, outside the count, the lookups each font last built and every program it decoded, so that only those charges bound them; the W and W2 arrays a descendant holds directly, each of at most the document's `maxObjectValues` values, are held with the model and left out of the count too, bounded by the charge for parsing them, as it keeps the CMaps the resolver parses, which are charged as they are parsed.
  * Measured on Node 26 with the document's cache of parsed objects off, the bytes a model holds for each byte counted were at most: 0.97 for a simple font with Type, Subtype and BaseFont, which counts 4,891 bytes, so 3,430 such fonts fit, 0.95 with one glyph kept and 0.90 with 256; 0.81 for one whose Encoding has 256 Differences beside 256 Widths, and 0.87 for 256 Differences names of 127 bytes; 0.89 for a Type 0 font, 0.85 with 16,384 codes kept and a ToUnicode CMap, and 0.84 with the text of each code read; 0.77 for a Type 3 font with 256 procedures summarised, 0.89 for one of 32,769 CharProcs entries; 0.83 for a simple TrueType font and 0.89 for a CIDFontType2 font, each with its program read, which the cache's store holds at about 1.07 bytes for each byte of the program; 0.93 for Widths entries; and 1.00 for a font dictionary holding unread entries: arrays of up to 99,000 values, 10,000 entries and strings up to 1,000,000 bytes. A cmap's index from glyph to characters, which only text matching builds, after the call, is not counted.
  * A model that grows past the bound drops other models, least recent first, and never itself, so the cache holds at most MAX_FONT_CACHE_BYTES plus its largest model, which the document's limits bound: at most MAX_CACHED_CODES glyphs, about 9 MiB; a CIDToGIDMap of at most `maxDecodedBytes`; the values of its dictionaries, each parsed object of at most `maxObjectValues` values; and in `extractText` the texts it reads, which are charged.
  * A model dropped while the content still draws with it, from a saved graphics state, an enclosing content stream or a text clip, empties the glyphs and texts it kept and from then on keeps a glyph for the string that shows it alone, making it again, at no charge, for each string, and builds and charges each text it reads again; it keeps the Type 3 procedure summaries it read, since reading a procedure again is charged, and grows uncounted only by a summary for each further glyph name it shows, at most one for each of its 256 codes.
