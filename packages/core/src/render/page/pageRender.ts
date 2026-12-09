@@ -251,10 +251,10 @@ const scanPart = (surface: FillSurface, clip: Clip, source: FlatSource): PartCov
       const coverage = new Uint8Array(pixels);
       chargedScan(surface, flat, band, coverage, part.mode);
       const page = surface.target.partialPage;
+      clipCoverage(clip, band, coverage, clipped === undefined ? 'unclipped' : 'clipped', page);
       if (page !== undefined && clipped !== undefined) {
         stretchPageEdge(band, coverage, page, part.mode);
       }
-      clipCoverage(clip, band, coverage, clipped === undefined ? 'unclipped' : 'clipped', page);
       return { band, coverage };
     } catch (error: unknown) {
       surface.memory.release(pixels);
@@ -267,7 +267,7 @@ const scanPart = (surface: FillSurface, clip: Clip, source: FlatSource): PartCov
 
 /**
  * Computes the coverage of the part `source` builds under `clip`, by its fill rule (ISO 32000-1:2008, 8.5.3.3), and calls `use` with it while its buffer is held, or with undefined when the part draws nothing or covers no pixel of the clip and the buffer.
- * The flat path is clipped geometrically to the clip's rectangle (clipToBox), whose segments are charged at 16 bytes each when clipping changes the path or gives up past 65,536 of them, and scanned over its pixel box within the clip's mask and the target's box; only the mask is then multiplied in, unless clipping would pass 65,536 segments, when the path is scanned unclipped and the rectangle's area in each pixel is multiplied in too. While a soft mask's group is drawn, the coverage of the page's partial last column and row is taken as a share of the part on the page (CompositeTarget.partialPage): a clipped path's by stretchPageEdge in the mode it was scanned in, an unclipped one's by the rectangle's area as a share of the page box's.
+ * The flat path is clipped geometrically to the clip's rectangle (clipToBox), whose segments are charged at 16 bytes each when clipping changes the path or gives up past 65,536 of them, and scanned over its pixel box within the clip's mask and the target's box; only the mask is then multiplied in, unless clipping would pass 65,536 segments, when the path is scanned unclipped and the rectangle's area in each pixel is multiplied in too. While a soft mask's group is drawn, the coverage of the page's partial last column and row is taken as a share of the part on the page (CompositeTarget.partialPage): a clipped path's, once the mask is multiplied in, by stretchPageEdge in the mode it was scanned in, an unclipped one's by the rectangle's area as a share of the page box's.
  * It charges what `source` charges, then the clipping, then before scanning the band's cells, the overlapping mode's sample-edge visits and the pixels composited, and while scanning sortBytes before each full sort of a sample's crossings.
  * What `source` and clipping make is taken from the memory through one tally as they make it and given back once the coverage is scanned, before `use` is called, a throw included, so that a part whose paths pass the memory's limit is refused with `max-render-bytes` before more of them is made.
  * The coverage buffer, one byte per band pixel, is reserved with the memory before it is allocated and released when `use` returns, a throw included; the scan's own scratch is reserved on top of it and released before `use` is called.
