@@ -551,7 +551,10 @@ describe('what a reader keeps of each reading', () => {
       ]),
     ];
     const content = reader(properties('/OFF[15 0 R]', `${A} 13 0 R 15 0 R`), objects);
-    expect([20, 21, 22, 23, 24, 25, 13, 14, 15].map(number => whole(content.membership(pdfReference(number, 0))))).toStrictEqual([
+    // The second pass returns the memberships the reader kept from the first.
+    const read = (): ReadonlyArray<ReadonlyArray<unknown>> =>
+      [20, 21, 22, 23, 24, 25, 13, 14, 15].map(number => whole(content.membership(pdfReference(number, 0))));
+    const expected = [
       ['visible', printedWarnings(dictionary(20)), false, true],
       ['visible', printedWarnings(dictionary(21)), false, true],
       ['none', [unlistedWarning(dictionary(22))], true, true],
@@ -561,7 +564,8 @@ describe('what a reader keeps of each reading', () => {
       ['visible', printedWarnings('the optional content group 13 0 R'), false, true],
       ['none', [unlistedWarning('the optional content group 14 0 R')], true, true],
       ['hidden', [], true, false],
-    ]);
+    ];
+    expect([read(), read()]).toStrictEqual([expected, expected]);
   });
 
   it('gives every membership that reads an expression read before the value, notes and height it had', () => {
