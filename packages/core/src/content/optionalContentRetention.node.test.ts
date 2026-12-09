@@ -79,7 +79,7 @@ describe('what an optional content reader keeps for the call', () => {
       },
       COUNT,
     );
-    expect(held < 150).toBe(true);
+    expect(held).toBeLessThan(150);
   });
 
   it('keeps each group read as one integer beside its listed state', () => {
@@ -92,7 +92,7 @@ describe('what an optional content reader keeps for the call', () => {
       },
       COUNT,
     );
-    expect(held < 140).toBe(true);
+    expect(held).toBeLessThan(140);
   });
 
   it('keeps each visibility expression read as one integer', () => {
@@ -105,7 +105,7 @@ describe('what an optional content reader keeps for the call', () => {
       },
       COUNT,
     );
-    expect(held < 100).toBe(true);
+    expect(held).toBeLessThan(100);
   });
 
   it('keeps each membership dictionary that raises no warning as a reference to a membership it shares', () => {
@@ -118,7 +118,7 @@ describe('what an optional content reader keeps for the call', () => {
       },
       COUNT,
     );
-    expect(held < 100).toBe(true);
+    expect(held).toBeLessThan(100);
   });
 
   it('keeps the print categories of each group as one integer', () => {
@@ -132,6 +132,6 @@ describe('what an optional content reader keeps for the call', () => {
       },
       COUNT,
     );
-    expect(held < 130).toBe(true);
+    expect(held).toBeLessThan(130);
   });
 });
