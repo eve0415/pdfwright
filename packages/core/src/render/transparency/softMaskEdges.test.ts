@@ -599,6 +599,16 @@ describe('soft masks at the page edge', () => {
     expect(masked.rgba).toStrictEqual(renderOf(page, 72, 'transparent', RED_FILL, [], STATES).rgba);
   });
 
+  // A knockout whose fill lies wholly off the page, from x 10.9, leaves its stroke to draw alone, and the stroke takes its share of the page's last column as a stroke painted with S does: widened to one pixel, from x 10.4 to 11.4, it covers half the part of the column on the page, so the black stroke over the white fill leaves the mask 128 there and the red 102.
+  it('draws the stroke of a knockout whose fill is off the page as a stroke alone at the page edge', () => {
+    const page = { ...MEDIA_BOX_PAGE, mediaBox: '0 0 10.8 5' };
+    const drawn = (paint: string): RenderedPage =>
+      renderOf(page, 72, 'transparent', `/Sm gs ${RED_FILL}`, [maskGroup(FAR, `1 g -5 -5 30 20 re f 0 G 1 g 0.4 w 10.9 -5 20 20 re ${paint}`)], STATES);
+    const alone = drawn('B');
+    expect(Array.from({ length: 5 }, (_, y) => pixelAt(alone, 10, y)[3])).toStrictEqual([102, 102, 102, 102, 102]);
+    expect(alone.rgba).toStrictEqual(drawn('S').rgba);
+  });
+
   it('masks the red out on a page narrower than half a pixel under a mask that is 0 on it', () => {
     const page = { ...MEDIA_BOX_PAGE, mediaBox: '0 0 0.02 5.88' };
     const states = '/ExtGState<</Sm<</SMask<</S/Luminosity/G 101 0 R/BC[0.2]/TR 102 0 R>>>>>>';
