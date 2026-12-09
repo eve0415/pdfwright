@@ -1628,12 +1628,21 @@ describe('what the font cache counts', () => {
     const [revised, revisedWidth] = again(() => {
       document.objects.set(pdfReference(31, 0), pdfInteger(2));
     });
+    const [afterRevised] = again(() => undefined);
     const [, editedWidth] = again(() => {
       document.objects.set(pdfReference(30, 0), pdfArray([pdfInteger(1), pdfArray([pdfInteger(700)])]));
     });
     const other = widthOf(read(new FontCache(document, undefined, 'least-recently-used'), 20));
-    // An edit of any object gives the font a new object revision, whose load reads its W array, object 30, again, charged 536 bytes, and builds its one entry, 144 bytes.
-    expect([first, uneditedWidth, revisedWidth, editedWidth, other, revised - unedited]).toStrictEqual([0.6, 0.6, 0.6, 0.7, 0.7, 536 + 144]);
+    // An edit of any object gives the font a new object revision, whose load reads its W array, object 30, again, charged 536 bytes, and builds its one entry, 144 bytes; a later load with no edit in between takes that entry from the cache.
+    expect([first, uneditedWidth, revisedWidth, editedWidth, other, revised - unedited, afterRevised - unedited]).toStrictEqual([
+      0.6,
+      0.6,
+      0.6,
+      0.7,
+      0.7,
+      536 + 144,
+      0,
+    ]);
   });
 
   it('keeps no W entries of a font whose load fails after building them, and builds and charges them again at each read', () => {
