@@ -1,5 +1,5 @@
 {
-  "revision": 7,
+  "revision": 8,
   "hashes": {
     "fillRules": {
       "rgba": "756b6b689ef7e12723e8c9378e5c440e97861002b81227f10de026c3c8397b9d",
@@ -112,6 +112,10 @@
     "defaultSpaceForms": {
       "rgba": "eb109809e0186747abace86495bcbe18c5d4adeb2e7e92347b7d8e35a43770a6",
       "png": "8ad2796038554885c9346330eee357a77a7f7c0d9b88649e5e811f89e7e49970"
+    },
+    "maskPageEdge": {
+      "rgba": "3aba152a5082454c46a121bc855963c1388a67bdcd8e58c86246b621a2a42957",
+      "png": "43642a3a159190fa24bddbb977e20cdcee34a6605b2761669402883f9a7dcd02"
     }
   }
 }

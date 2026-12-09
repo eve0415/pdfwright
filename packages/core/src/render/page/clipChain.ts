@@ -47,6 +47,9 @@ const roundByte = (value: number): number => Math.floor(value + 0.5);
 
 const GLYPH_SPACE: Matrix = [1 / 1000, 0, 0, 1 / 1000, 0, 0];
 
+// How far, in device pixels, a rectangle's side may lie inside the page's and still be taken as on it: a form's BBox equal to the page box maps through its matrices to within an ulp or so of the page's side, on either side of it.
+const PAGE_SIDE_SLACK = 1e-6;
+
 // The bytes a text clip holds for each glyph's shape while its mask is built: the shape object, its box array and its slot in the array of shapes, about 130 bytes in V8 for a box and 58 for an outline.
 const KEPT_SHAPE_BYTES = 136;
 
@@ -141,7 +144,7 @@ export class ClipChain {
   }
 
   /**
-   * Draws `event` through `draw`, keeping count of the groups of soft masks the content lies inside (ISO 32000-1:2008, 11.6.5.2). A soft mask's group is drawn under the root's whole pixels rather than under the root, so that a pixel the root covers in part, at the page's edge, is covered in part once, by the paints the mask applies to (11.6.4.3), and not in the mask as well. The group's BBox clip, which has no parent, and each node with no parent, or no node, met inside the group start under those pixels; the clip in force at the gs, which `begin-soft-mask` looks up too, starts under the clip of the content around the group.
+   * Draws `event` through `draw`, keeping count of the groups of soft masks the content lies inside (ISO 32000-1:2008, 11.6.5.2). A soft mask's group is drawn under the root's whole pixels rather than under the root, so that a pixel the root covers in part, at the page's edge, is covered in part once, by the paints the mask applies to (11.6.4.3), and not in the mask as well. The group's BBox clip, which has no parent, and each node with no parent, or no node, met inside the group start under those pixels, and a rectangular node among them or under them, such as a BBox equal to the page box, whose right or bottom side is on or past the page's leaves that side of its parent as it is; the clip in force at the gs, which `begin-soft-mask` looks up too, starts under the clip of the content around the group.
    */
   drawing(event: DrawEvent, draw: () => void): void {
     if (event.kind === 'begin-soft-mask') {
@@ -302,6 +305,17 @@ export class ClipChain {
     });
   }
 
+  // The rectangle a rectangular node clips its parent to: under the page's whole pixels, as inside a soft mask's group, a right or bottom side on or past the page's own, within PAGE_SIDE_SLACK, clips nothing of the page and is taken as the parent's, so that the pixel the page covers in part is covered in part once, by the paints the mask applies to (ISO 32000-1:2008, 11.6.4.3), and not in the mask as well. The page lies at the origin of device space, so its left and top sides are whole; under the root no side of the parent lies past the page's, and the rectangle is used as it is.
+  private pageSides(rect: Bounds, parent: Bounds): Bounds {
+    const page = this.root.rect;
+    return {
+      left: rect.left,
+      top: rect.top,
+      right: parent.right > page.right && rect.right >= page.right - PAGE_SIDE_SLACK ? parent.right : rect.right,
+      bottom: parent.bottom > page.bottom && rect.bottom >= page.bottom - PAGE_SIDE_SLACK ? parent.bottom : rect.bottom,
+    };
+  }
+
   // A path node's subpaths mapped to device space, taken at rawPathBytes and given back once they are unreachable: the node of a rectangle, or the flat part flatDevicePart makes.
   private mappedPart(node: Extract<DrawClip, { readonly kind: 'path' }>, matrix: Matrix, parent: Clip, held: HeldTally): BuiltNode | FlatPart {
     const mapped = new HeldTally(held);
@@ -315,7 +329,7 @@ export class ClipChain {
           subpaths: subpaths.map(({ start, segments, closed }) => ({ start, points: segments.map(segment => segment.end), closed })),
         });
         if (rect !== undefined) {
-          const narrowed = intersectBounds(parent.rect, rect);
+          const narrowed = intersectBounds(parent.rect, this.pageSides(rect, parent.rect));
           // A rectangle off the page leaves an empty box whose sides can lie past 2^53, so it clips to the box of no pixel at the origin.
           if (narrowed.right <= narrowed.left || narrowed.bottom <= narrowed.top) {
             return { clip: NOTHING, bytes: 0 };

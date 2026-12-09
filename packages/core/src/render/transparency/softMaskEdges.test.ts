@@ -106,6 +106,73 @@ const MATRIX = BOXES.flatMap(box =>
   RESOLUTIONS.flatMap(pixelsPerInch => BACKGROUNDS.map(background => ({ ...box, pixelsPerInch, background, edges: box.at[pixelsPerInch] }))),
 );
 
+// A page whose right and bottom sides end inside a pixel at 72 and 144 ppi, its box as a BBox, that BBox moved 0.1 point past the page's right and bottom sides in device space, inside the last pixel, and its box as the operands of `re`.
+interface EdgePage {
+  readonly name: string;
+  readonly mediaBox: string;
+  readonly entries: string;
+  readonly pageBBox: string;
+  readonly pastBBox: string;
+  readonly rect: string;
+}
+
+const MEDIA_BOX_PAGE = { ...MEDIA_BOX, pageBBox: '0 0 10.8 5.88', pastBBox: '0 -0.1 10.9 5.88', rect: '0 0 10.8 5.88' } as const satisfies EdgePage;
+// Its BBox sides map an ulp inside the page's at some resolutions, the right side at 13 ppi among them.
+const CROP_BOX_PAGE = {
+  ...CROP_BOX,
+  pageBBox: '3.25 2.5 14.05 10.32',
+  pastBBox: '3.25 2.4 14.15 10.32',
+  rect: '3.25 2.5 10.8 7.82',
+} as const satisfies EdgePage;
+// Turned 90 degrees clockwise, the page's top side is the buffer's right and its right side the buffer's bottom.
+const ROTATED_PAGE = {
+  name: 'a MediaBox of 10.8 by 5.88 points turned 90 degrees',
+  mediaBox: '0 0 10.8 5.88',
+  entries: '/Rotate 90',
+  pageBBox: '0 0 10.8 5.88',
+  pastBBox: '0 0 10.9 5.98',
+  rect: '0 0 10.8 5.88',
+} as const satisfies EdgePage;
+const EDGE_PAGES = [MEDIA_BOX_PAGE, CROP_BOX_PAGE, ROTATED_PAGE] as const satisfies Array<EdgePage>;
+
+const FAR = '-1000 -1000 3000 3000';
+const GREY_FILL = '0.5 g -1000 -1000 4000 4000 re f';
+const WHITE_BACKDROP_STATES = '/ExtGState<</Sm<</SMask<</S/Luminosity/G 101 0 R/BC[1]>>>>/None<</SMask/None>>>>';
+
+// A luminosity mask's DeviceGray group with BBox `bbox` drawing `content`.
+const maskGroup = (bbox: string, content: string, resources = ''): TestObject => ({
+  number: 101,
+  body: streamBody(`/Type/XObject/Subtype/Form/BBox[${bbox}]/Group<</S/Transparency/CS/DeviceGray>>${resources}`, content),
+});
+
+const renderOf = (
+  page: EdgePage,
+  pixelsPerInch: number,
+  background: Background,
+  content: string,
+  objects: ReadonlyArray<TestObject>,
+  states: string,
+): RenderedPage =>
+  renderPage(loadDocument(textPdfBytes({ pages: [{ content, mediaBox: page.mediaBox, entries: page.entries, resources: states }], objects })), 0, {
+    size: { kind: 'resolution', pixelsPerInch },
+    background,
+  });
+
+const BOXED = EDGE_PAGES.flatMap(page =>
+  [
+    { bbox: 'the page box', box: page.pageBBox },
+    { bbox: 'past the page box inside its last pixel', box: page.pastBBox },
+  ].flatMap(boxed =>
+    [13, ...RESOLUTIONS].flatMap(pixelsPerInch => BACKGROUNDS.map(background => ({ ...boxed, name: page.name, page, pixelsPerInch, background }))),
+  ),
+);
+
+const NESTED = EDGE_PAGES.flatMap(page =>
+  (['a form whose BBox is the page box', 'a rectangle clip of the page box'] as const).flatMap(label =>
+    RESOLUTIONS.flatMap(pixelsPerInch => BACKGROUNDS.map(background => ({ inner: label, name: page.name, page, pixelsPerInch, background }))),
+  ),
+);
+
 describe('soft masks at the page edge', () => {
   // ISO 32000-1:2008, 11.6.4.3: a paint drawn through a soft mask has its shape multiplied by the mask, so a mask of 255 everywhere draws the paint exactly as no mask does; the page edge's partial coverage counts once, in the paint, not again in the mask.
   it.each(MATRIX)(
@@ -157,6 +224,59 @@ describe('soft masks at the page edge', () => {
       expect(masked.warnings).toStrictEqual([]);
     },
   );
+
+  // A mask's group whose BBox is the page box, or ends past it inside the last pixel, clips nothing of the page on its right and bottom sides, so the page edge counts once there; mid grey shows the mask applied, and black over a white BC, which on the page's partial edge pixels would let the backdrop through in the part the BBox leaves out, shows nothing drawn.
+  it.each(BOXED)(
+    'draws the page edge once under a mask whose BBox is $bbox, on $name at $pixelsPerInch ppi on a $background background',
+    ({ box, pixelsPerInch, background, page }) => {
+      const draw = (mask: ReadonlyArray<TestObject>, states: string): RenderedPage =>
+        renderOf(page, pixelsPerInch, background, `/Sm gs ${RED_FILL}`, mask, states);
+      const masked = draw([maskGroup(box, GREY_FILL)], STATES);
+      expect(masked.rgba).toStrictEqual(draw([maskGroup(FAR, GREY_FILL)], STATES).rgba);
+      expect(masked.rgba).not.toStrictEqual(renderOf(page, pixelsPerInch, background, RED_FILL, [], STATES).rgba);
+      expect(masked.warnings).toStrictEqual([]);
+      const hidden = draw([maskGroup(box, '0 g -1000 -1000 4000 4000 re f')], WHITE_BACKDROP_STATES);
+      expect(hidden.rgba).toStrictEqual(renderOf(page, pixelsPerInch, background, '', [], STATES).rgba);
+      expect(hidden.warnings).toStrictEqual([]);
+    },
+  );
+
+  // Inside a group whose BBox runs past the page, a form whose BBox is the page box and a rectangular clip of the page box clip nothing of the page either.
+  it.each(NESTED)(
+    'draws the page edge once under a mask whose group holds $inner, on $name at $pixelsPerInch ppi on a $background background',
+    ({ inner, pixelsPerInch, background, page }) => {
+      const draw = (mask: ReadonlyArray<TestObject>): RenderedPage => renderOf(page, pixelsPerInch, background, `/Sm gs ${RED_FILL}`, mask, STATES);
+      const masked = draw(
+        inner === 'a form whose BBox is the page box'
+          ? [
+              maskGroup(FAR, '/Fm Do', '/Resources<</XObject<</Fm 102 0 R>>>>'),
+              { number: 102, body: streamBody(`/Type/XObject/Subtype/Form/BBox[${page.pageBBox}]`, GREY_FILL) },
+            ]
+          : [maskGroup(FAR, `${page.rect} re W n ${GREY_FILL}`)],
+      );
+      expect(masked.rgba).toStrictEqual(draw([maskGroup(FAR, GREY_FILL)]).rgba);
+      expect(masked.warnings).toStrictEqual([]);
+    },
+  );
+
+  // At one pixel a point the page is 10.8 pixels wide; a BBox whose right side lies within a millionth of a pixel inside the page's is taken as on it, and one further inside keeps its own edge: column 10 is 0.8 inside the page and about 0.8 inside the BBox, so the mask there is 204 and the red 204 × 204 / 255 = 163.2, rounded to 163, and the corner, 0.704 inside the page, is 180 × 204 / 255 = 144, since the BBox's bottom side is the page's own and leaves the mask whole there.
+  it.each([
+    { inside: 0.9e-6, column: undefined },
+    { inside: 1.1e-6, column: { side: 163, corner: 144 } },
+  ])('takes a BBox side $inside of a pixel inside the page side as on it only within a millionth of a pixel', ({ inside, column }) => {
+    const page = MEDIA_BOX_PAGE;
+    const bbox = `0 0 ${String(10.8 - inside)} 5.88`;
+    const masked = renderOf(page, 72, 'paper', `/Sm gs ${RED_FILL}`, [maskGroup(bbox, '1 g -1000 -1000 4000 4000 re f')], STATES);
+    const plain = renderOf(page, 72, 'paper', RED_FILL, [], STATES);
+    const expected = Uint8ClampedArray.from(plain.rgba);
+    if (column !== undefined) {
+      for (let y = 0; y < 6; y++) {
+        expected.set(over(RED, y === 5 ? column.corner : column.side, 'paper'), (y * 11 + 10) * 4);
+      }
+    }
+    expect(Uint8ClampedArray.from(masked.rgba)).toStrictEqual(expected);
+    expect(masked.warnings).toStrictEqual([]);
+  });
 
   // The page is 10.8 points wide, so its last pixel column, x 10 to 11, lies partly outside it. A clip from x 10.85 to 10.95 leaves no pixel of the page, as one from x 20.85 to 20.95 does, so the mask set under either is built over no pixel and the fill under it draws nothing: the two pages charge the same processed bytes. Looked up under the page's whole pixels, as the mask's own group is, the first clip would hold part of column 10 and build the mask there.
   it('looks the clip in force at a gs up under the page edge, not under its whole pixels', () => {
