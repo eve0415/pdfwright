@@ -189,6 +189,7 @@ const expectedInputs = {
   refusedDirectTransferSource: 'fa852a1afa181d268a6454187b314fbabae1886599bd568483dd84ef8f3fbecf',
   defaultGrayMaskSource: 'ae403072921321738c04c3483975b845b41f29a09cdec32c1b2b2d652d3d9aa4',
   d1MaskUnionSource: 'f5bf0d2d890e83e446dea9badeb477d360e35b38b38079a91c7ab15720be3d50',
+  maskPageSideSource: '6c1b582c311f570948d5978d5dc553584a214e0584d72841271b4fd3408969cd',
   profileGroupsSource: 'e412202c5ae91507e0d3ca60c9673ea62ed0016593f07a6ffc8061aa22d29f6d',
   reparsedColorantSource: '560a68a9d2a7cbc42fc8eb0ead28845812f0f7afbfe962ccaa91f2c9f8dd93a7',
   parentFieldEditSource: '6a96ea2ebf8e584c562904dec60c32e2fde358156b2da8c2c0b8e2e69d78ad3b',
@@ -724,7 +725,7 @@ const rangeSource = (): Uint8Array<ArrayBuffer> =>
 const PPI_72 = { kind: 'resolution', pixelsPerInch: 72 } as const;
 
 // A one-page PDF 40 by 30 points: catalog 1, page tree 2, page 3 with content stream 4, then `objects`.
-const renderSource = (resources: string, content: string, objects: ReadonlyArray<TestObject> = []): Uint8Array<ArrayBuffer> =>
+const renderSource = (resources: string, content: string, objects: ReadonlyArray<TestObject> = [], mediaBox = '0 0 40 30'): Uint8Array<ArrayBuffer> =>
   buildPdf([
     {
       xref: 'classic',
@@ -732,7 +733,7 @@ const renderSource = (resources: string, content: string, objects: ReadonlyArray
       objects: [
         { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
         { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
-        { number: 3, body: `<</Type/Page/Parent 2 0 R/MediaBox[0 0 40 30]/Resources<<${resources}>>/Contents 4 0 R>>` },
+        { number: 3, body: `<</Type/Page/Parent 2 0 R/MediaBox[${mediaBox}]/Resources<<${resources}>>/Contents 4 0 R>>` },
         { number: 4, body: streamBody('', content) },
         ...objects,
       ],
@@ -1550,6 +1551,15 @@ const emptyGroupSource = (): Uint8Array<ArrayBuffer> =>
     { number: 10, body: streamBody('/Type/XObject/Subtype/Form/BBox[100 100 130 120]/Group<</S/Transparency>>', '0 0 1 rg 105 106 10 7 re f') },
   ]);
 
+// A luminosity soft mask on a page 40.5 points wide, its last pixel column half on it, whose group's fill to x 40.7 crosses the page's right side inside that column: the fill is clipped to the page box, as every paint is, and charged as such a clip is.
+const maskPageSideSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource(
+    '/ExtGState<</Pm<</SMask<</S/Luminosity/G 30 0 R>>>>>>',
+    '/Pm gs 1 0 0 rg -5 -5 60 60 re f',
+    [{ number: 30, body: streamBody('/Type/XObject/Subtype/Form/BBox[-5 -5 60 60]/Group<</S/Transparency/CS/DeviceGray>>', '1 g 0 0 40.7 30 re f') }],
+    '0 0 40.5 30',
+  );
+
 // A Type 3 glyph described with d1, shown at 10 points from (2, 3) under the alpha mask, whose four rectangles cover 15, 24, 14 and 6 pixels and widen the union of its paths to 15, 54, 108 and 156 pixels: each band charged as it is united and the union each time it grows, beside drawing each rectangle and compositing the union through the mask once.
 const d1MaskUnionSource = (): Uint8Array<ArrayBuffer> =>
   renderSource(`/ExtGState<<${ALPHA_MASK}>>/Font<</T 10 0 R>>`, '/Sm gs 0.2 0.6 0.4 rg BT /T 10 Tf 2 3 Td (a) Tj ET', [
@@ -2166,6 +2176,7 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     refusedDirectTransferSource: refusedDirectTransferSource(),
     defaultGrayMaskSource: defaultGrayMaskSource(),
     d1MaskUnionSource: d1MaskUnionSource(),
+    maskPageSideSource: maskPageSideSource(),
     clipPathsGlyphsSource: clipPathsSource(28_772),
     clipPathsNodeSource: clipPathsSource(
       28_771,
@@ -2549,6 +2560,7 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     'renderPage.refusedDirectTransfer': rendered(inputs.refusedDirectTransferSource),
     'renderPage.defaultGrayMask': drawn(inputs.defaultGrayMaskSource),
     'renderPage.d1MaskUnion': drawn(inputs.d1MaskUnionSource),
+    'renderPage.maskPageSide': drawn(inputs.maskPageSideSource),
     'renderPage.textClipReadAgain': drawn(inputs.textClipReadAgainSource, { maxKeptBytes: 262_144, maxRenderBytes: 211_396 }),
     'renderPage.sharedProfile': drawn(inputs.sharedProfileSource, { maxKeptBytes: 16_000 }),
     'renderPage.untrackedForms': chargedOn(() => {
