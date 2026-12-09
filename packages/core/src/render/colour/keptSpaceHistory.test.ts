@@ -741,3 +741,131 @@ describe('a part refused after its base found kept a profile the kept spaces hol
     ]);
   });
 });
+
+// B, 8 0 R, names the profile T holds through an array of its own holding `basePadding` zeros, and X, 9 0 R, a space `space` over B, holds `padding`.
+const spaceOverPaddedBase = (space: string, basePadding: number, padding: number): TextPdf => ({
+  pages: [{ content: '0 0 1 1 re f' }],
+  objects: [
+    { number: 7, body: '[/ICCBased 103 0 R]' },
+    { number: 8, body: `[/ICCBased 103 0 R ${zeros(basePadding)}]` },
+    { number: 9, body: `[${space} ${zeros(padding)}]` },
+    SRGB,
+  ],
+});
+
+describe('a space whose build drops the kept spaces after its part found the profile they hold', () => {
+  // Below 262,144 bytes of keptBytes one space is kept: after T, building or keeping B drops T, and X's build or its keep drops B, so that X, kept on its own, counts what it counts alone wherever the kept spaces are dropped. At the default, T and B stay kept beside X, which counts what it read beside the profile T holds.
+  const X: Lookup = { space: pdfReference(9, 0), components: [1], name: '/X' };
+  // The bytes the kept spaces count after T and X, and after X alone, at each keptBytes, undefined for the default.
+  const afterAndAloneKept = (input: TextPdf, keptBytes: ReadonlyArray<number | undefined>) =>
+    keptBytes.map(bytes => [resolved(input, [HOLDS_PROFILE, X], bytes).kept, resolved(input, [X], bytes).kept]);
+
+  // With 20 zeros in B and 40 in X, the kept spaces count X alone at 14,119 bytes with the profile: it is refused at 28,236 bytes of keptBytes and drawn from 28,238, its lookup and palette dropping B as they are counted up to 28,586 and keeping it dropping B from 28,588. With 60 zeros in B and none in X, they count it at 15,955 bytes, and it is refused at 31,908 and drawn from 31,910, and its lookup and palette drop B up to 54,186 and keeping it from 54,188.
+  it('counts an Indexed space whose lookup and palette drop them as it counts alone', () => {
+    const indexed = `/Indexed 8 0 R 255<${'00'.repeat(768)}>`;
+    expect([
+      afterAndAloneKept(spaceOverPaddedBase(indexed, 20, 40), [28_236, 28_238, 28_586, 28_588, undefined]),
+      afterAndAloneKept(spaceOverPaddedBase(indexed, 60, 0), [31_908, 31_910, 54_186, 54_188, undefined]),
+    ]).toStrictEqual([
+      [
+        [[6048, 0], [0]],
+        [[6048, 14_119], [14_119]],
+        [[6048, 14_119], [14_119]],
+        [[6048, 14_119], [14_119]],
+        [[6048, 18_858], [15_834]],
+      ],
+      [
+        [[6048, 0], [0]],
+        [[6048, 15_955], [15_955]],
+        [[6048, 15_955], [15_955]],
+        [[6048, 15_955], [15_955]],
+        [[6048, 30_118], [24_070]],
+      ],
+    ]);
+  });
+
+  // With 30 zeros in B and 60 in X, the kept spaces count X alone at 19,077 bytes with the profile: it is refused at 38,152 bytes of keptBytes and drawn from 38,154, its tint transform dropping B as it is counted up to 43,096 and keeping it dropping B from 43,098. With 100 zeros in B and none in X, they count it at 26,410 bytes, and it is refused at 52,818 and drawn from 52,820, and its tint transform drops B up to 87,896 and keeping it from 87,898.
+  it('counts a Separation space whose tint transform drops them as it counts alone', () => {
+    const separation = '/Separation/Spot 8 0 R<</FunctionType 2/Domain[0 1]/C0[0 0 0]/C1[1 0.5 0]/N 1>>';
+    expect([
+      afterAndAloneKept(spaceOverPaddedBase(separation, 30, 60), [38_152, 38_154, 43_096, 43_098, undefined]),
+      afterAndAloneKept(spaceOverPaddedBase(separation, 100, 0), [52_818, 52_820, 87_896, 87_898, undefined]),
+    ]).toStrictEqual([
+      [
+        [[6048, 0], [0]],
+        [[6048, 19_077], [19_077]],
+        [[6048, 19_077], [19_077]],
+        [[6048, 19_077], [19_077]],
+        [[6048, 25_416], [22_392]],
+      ],
+      [
+        [[6048, 0], [0]],
+        [[6048, 26_410], [26_410]],
+        [[6048, 26_410], [26_410]],
+        [[6048, 26_410], [26_410]],
+        [[6048, 46_973], [40_925]],
+      ],
+    ]);
+  });
+
+  // With 30 zeros in B and 60 in X, the kept spaces count X alone at 19,234 bytes with the profile: it is refused at 38,466 bytes of keptBytes and drawn from 38,468, its tint transform dropping B as it is counted up to 43,096 and keeping it dropping B from 43,098. With 100 zeros in B and none in X, they count it at 26,410 bytes, and it is refused at 52,818 and drawn from 52,820, and its tint transform drops B up to 87,896 and keeping it from 87,898.
+  it('counts a DeviceN space whose tint transform drops them as it counts alone', () => {
+    const deviceN = '/DeviceN[/Spot] 8 0 R<</FunctionType 2/Domain[0 1]/C0[0 0 0]/C1[1 0.5 0]/N 1>>';
+    expect([
+      afterAndAloneKept(spaceOverPaddedBase(deviceN, 30, 60), [38_466, 38_468, 43_096, 43_098, undefined]),
+      afterAndAloneKept(spaceOverPaddedBase(deviceN, 100, 0), [52_818, 52_820, 87_896, 87_898, undefined]),
+    ]).toStrictEqual([
+      [
+        [[6048, 0], [0]],
+        [[6048, 19_234], [19_234]],
+        [[6048, 19_234], [19_234]],
+        [[6048, 19_234], [19_234]],
+        [[6048, 25_573], [22_549]],
+      ],
+      [
+        [[6048, 0], [0]],
+        [[6048, 26_410], [26_410]],
+        [[6048, 26_410], [26_410]],
+        [[6048, 26_410], [26_410]],
+        [[6048, 46_973], [40_925]],
+      ],
+    ]);
+  });
+
+  // P, 10 0 R, a Pattern space over I, 9 0 R, an Indexed space over B, whose array holds 300 zeros. From 262,144 bytes of keptBytes two spaces are kept: after T, B is kept beside T and keeping I drops them, so that I counts what it counts alone, 48,307 bytes beside its base (100,870 less 52,563), and P, whose build began before that drop, counts what it counts alone, 54,355 bytes with the profile, beside I: 102,662 in all, up to 393,214. Below 262,144 one space is kept, and from 393,216 three are and keeping P drops T, B and I; either way P is left on its own.
+  it('counts a Pattern space over a space whose keep drops them as it counts alone', () => {
+    const pattern: TextPdf = {
+      pages: [{ content: '0 0 1 1 re f' }],
+      objects: [
+        { number: 7, body: '[/ICCBased 103 0 R]' },
+        { number: 8, body: `[/ICCBased 103 0 R ${zeros(300)}]` },
+        { number: 9, body: `[/Indexed 8 0 R 255<${'00'.repeat(768)}>]` },
+        { number: 10, body: '[/Pattern 9 0 R]' },
+        SRGB,
+      ],
+    };
+    const B: Lookup = { space: pdfReference(8, 0), components: RGB, name: '/B' };
+    const I: Lookup = { space: pdfReference(9, 0), components: [1], name: '/I' };
+    const P: Lookup = { space: pdfReference(10, 0), components: [], name: '/P' };
+    expect(
+      [262_142, 262_144, 393_214, 393_216].map(bytes => [resolved(pattern, [HOLDS_PROFILE, P], bytes).kept, resolved(pattern, [B, I, P], bytes).kept]),
+    ).toStrictEqual([
+      [
+        [6048, 54_355],
+        [52_563, 54_355, 54_355],
+      ],
+      [
+        [6048, 102_662],
+        [52_563, 100_870, 54_355],
+      ],
+      [
+        [6048, 102_662],
+        [52_563, 100_870, 54_355],
+      ],
+      [
+        [6048, 54_355],
+        [52_563, 100_870, 149_177],
+      ],
+    ]);
+  });
+});
