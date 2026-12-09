@@ -49,6 +49,8 @@ const expectedInputs = {
   paddedLengthSource: '33133b581574a712bc3e9648191c48c3ded24fcd9a4ae1fcf784d21b7ae2f787',
   tintsSource: '6d384fbdf5fbf7b1d207bf44acd57ef79cbc4a733f8cf3ab80f0628145ad7f47',
   longNamesSource: 'dffadf002ce19ebf684fc35c42758bd255b22ab9e62e28ae75a062eb38064512',
+  namesPastSharedSource: '7b0a91715f12b6f0e37293e7b2fc428c8ff07146f12862f8f87472baf19dc3b4',
+  longNamesPastBoundSource: '1b45c32dcb9fa0ac6d0c9501a24c50bf17f6e1971f4a13bb04d654c8c77c6103',
   rangeSource: 'f72f08e5801884aee414f0906e74530941491718d54d33aaf67d4b23241b6f7a',
   sourceRgbProfile: '384b832de3412066743b52a75ee906b6fb9fb8d9e09e936fc2c43223815c6e0a',
   outputProfile: 'a54aeafff02b2673fecc2aa1d17e17f7dcd91fadf94b5be966a7b116da318f4d',
@@ -600,10 +602,12 @@ const tintsSource = (): Uint8Array<ArrayBuffer> =>
 const longNameDraws = (name: string): string => Array.from({ length: 20 }, () => `/${name} cs 0.7 sc /Fm Do`).join(' ');
 
 // A page of two content streams that draw one form 20 times each in a Separation space named by a long ColorSpace resource name: the first stream names 130 other names before its 65-byte name, the second uses a 128-byte name; a walk with forms once per state runs the form once for each.
+const LONG_NAME_SPACE = '[/Separation/Spot/DeviceCMYK<</FunctionType 2/Domain[0 1]/C0[0 0 0 0]/C1[0 0.5 1 0]/N 1>>]';
+
 const longNamesSource = (): Uint8Array<ArrayBuffer> => {
   const medium = `CS_${'q'.repeat(62)}`;
   const long = `CS_${'r'.repeat(125)}`;
-  const space = '[/Separation/Spot/DeviceCMYK<</FunctionType 2/Domain[0 1]/C0[0 0 0 0]/C1[0 0.5 1 0]/N 1>>]';
+  const space = LONG_NAME_SPACE;
   return buildPdf([
     {
       xref: 'classic',
@@ -621,6 +625,24 @@ const longNamesSource = (): Uint8Array<ArrayBuffer> => {
       ],
     },
   ]).bytes;
+};
+
+// A page of one content stream that names 130 other names, then draws one form 20 times in a Separation space named by a 65-byte ColorSpace resource name, past the 128 names a stream shares arrays for; a walk with forms once per state runs the form once.
+const namesPastSharedSource = (): Uint8Array<ArrayBuffer> => {
+  const name = `CS_${'q'.repeat(62)}`;
+  const names = Array.from({ length: 130 }, (_, index) => `/P${String(index)} zz`).join(' ');
+  return onePage(`/ColorSpace<</${name} ${LONG_NAME_SPACE}>>/XObject<</Fm 6 0 R>>`, `${names} ${longNameDraws(name)}`, [
+    { number: 6, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 10 10]', FILL) },
+  ]);
+};
+
+// A page that draws one form in Separation spaces named by 17 distinct ColorSpace resource names of 65,535 bytes each, then once more in the 17th: the 16 before it fill the 1,048,560 of the 1,048,576 bytes of long names a walk with forms once per state keeps for a stream, so the 17th is not kept and its second draw runs the form again.
+const longNamesPastBoundSource = (): Uint8Array<ArrayBuffer> => {
+  const names = Array.from({ length: 17 }, (_, index) => `N${String(index).padStart(2, '0')}${'q'.repeat(65_532)}`);
+  const draws = [...names, names[16] ?? ''].map(name => `/${name} cs 0.7 sc /Fm Do`).join(' ');
+  return onePage(`/ColorSpace<<${names.map(name => `/${name} ${LONG_NAME_SPACE}`).join('')}>>/XObject<</Fm 6 0 R>>`, draws, [
+    { number: 6, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 10 10]', FILL) },
+  ]);
 };
 
 // A page that fills in three tints of a Separation space whose tint transform is a stitching function with a Range of four outputs, over another such function, over a type 2 function.
@@ -1832,6 +1854,8 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     paddedLengthSource: paddedLengthSource(),
     tintsSource: tintsSource(),
     longNamesSource: longNamesSource(),
+    namesPastSharedSource: namesPastSharedSource(),
+    longNamesPastBoundSource: longNamesPastBoundSource(),
     rangeSource: rangeSource(),
     xrefLengthSource: xrefLengthSource(),
     recoverySource: recoverySource(),
@@ -2050,6 +2074,10 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     'walkPaints.everyDraw': charged(paints, document => walkPaints(document, 0, () => undefined)),
     'walkPaints.oncePerState': charged(paints, document => walkPaints(document, 0, () => undefined, { forms: 'once-per-state' })),
     'walkPaints.longNames': charged(inputs.longNamesSource, document => walkPaints(document, 0, () => undefined, { forms: 'once-per-state' })),
+    'walkPaints.namesPastShared': charged(inputs.namesPastSharedSource, document => walkPaints(document, 0, () => undefined, { forms: 'once-per-state' })),
+    'walkPaints.longNamesPastBound': charged(inputs.longNamesPastBoundSource, document =>
+      walkPaints(document, 0, () => undefined, { forms: 'once-per-state' }),
+    ),
     'walkPaints.tintsRebuilt': chargedOn(() => {
       const document = loadDocument(inputs.tintsSource, { maxDecodedBytes: 4096 });
       return {

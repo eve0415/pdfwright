@@ -1,5 +1,5 @@
 {
-  "revision": 13,
+  "revision": 14,
   "nodeCharges": {
     "searchEndstream.unkeptBlock": 1024,
     "decodeStream.unkeptEndstream": 1455,
@@ -36,6 +36,8 @@
     "walkPaints.everyDraw": 36008,
     "walkPaints.oncePerState": 35796,
     "walkPaints.longNames": 10150,
+    "walkPaints.namesPastShared": 5942,
+    "walkPaints.longNamesPastBound": 3544730,
     "walkPaints.tintsRebuilt": 16770,
     "walkPaints.stitchingRange": 22286,
     "walkPaints.wrongLength": 8880,
