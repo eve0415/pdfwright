@@ -3,6 +3,9 @@ import type { FlatPath } from '../path.ts';
 import { describe, expect, it } from 'vitest';
 
 import { loadDocument } from '../../document/loadDocument.ts';
+import { withBudgets } from '../../document/operation.ts';
+import { ResourceLimitError } from '../../error/resourceLimitError.ts';
+import { imageBytesBudget, processedBytesBudget, structureBytesBudget } from '../../error/workBudget.ts';
 import { textPdfBytes } from '../../testing/textPdf.ts';
 import { compositeBand } from '../composite.ts';
 import { DashPattern } from '../dash.ts';
@@ -11,7 +14,8 @@ import { RenderMemory } from '../renderMemory.ts';
 import { renderPage } from '../renderPage.ts';
 import { strokePath } from '../stroke.ts';
 
-import { GeometryError, geometry } from './pageRender.ts';
+import { GeometryError, geometry, withWork } from './pageRender.ts';
+import { RenderCharges } from './renderCharges.ts';
 
 // Recurses until the call stack overflows.
 const deeper = (depth: number): number => deeper(depth + 1) + 1;
@@ -87,5 +91,27 @@ describe('a stroke whose matrix is not finite', () => {
     expect(page.warnings).toStrictEqual([{ kind: 'paint-not-drawn', detail: `paint 0 is not drawn: ${message}` }]);
     const ink = Array.from({ length: 16 }, (_, pixel) => (page.rgba[pixel * 4] === 0 ? '#' : '.')).join('');
     expect(ink).toBe('.....##..##.....');
+  });
+});
+
+describe('withWork', () => {
+  it('charges the segments counted before a budget stopped the work and reports the budget that stopped it', () => {
+    // A round dot of radius 1 at 2^60 keeps its first point, a segment, and drops its 32 arc points, each charged as it is dropped.
+    const centre = { x: 2 ** 60, y: 2 ** 60 };
+    const dot: FlatPath = { subpaths: [{ start: centre, points: [centre], closed: false }], fillRule: 'nonzero' };
+    // The meter lies inside a budget with 8 bytes less room, which the 32nd arc point passes; the segment charged afterwards passes the meter's own limit too.
+    const outer = structureBytesBudget(31 * 16);
+    const meter = processedBytesBudget(31 * 16 + 8, [outer]);
+    let thrown: unknown;
+    try {
+      withBudgets({ meter, images: imageBytesBudget(0), charged: new WeakSet() }, () =>
+        withWork(new RenderCharges(), work => strokePath(dot, { width: 2, cap: 'round' }, work)),
+      );
+    } catch (error: unknown) {
+      thrown = error;
+    }
+    expect(thrown).toBeInstanceOf(ResourceLimitError);
+    expect(thrown).toMatchObject({ reason: 'max-structure-bytes' });
+    expect([meter.used, outer.used]).toStrictEqual([33 * 16, 33 * 16]);
   });
 });

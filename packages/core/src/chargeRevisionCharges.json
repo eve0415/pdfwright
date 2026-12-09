@@ -1,5 +1,5 @@
 {
-  "revision": 14,
+  "revision": 15,
   "nodeCharges": {
     "searchEndstream.unkeptBlock": 1024,
     "decodeStream.unkeptEndstream": 1455,
@@ -88,6 +88,8 @@
     "renderPage.clipPathsGlyphs": 29221,
     "renderPage.clipPathsNode": 1410973,
     "renderPage.stroke": 1106,
+    "renderPage.roundJoinedStroke": 1366,
+    "renderPage.farRoundJoin": 263719,
     "renderPage.dashedStroke": 4347,
     "renderPage.thinStroke": 1440,
     "renderPage.unevenThinStroke": 20469,
