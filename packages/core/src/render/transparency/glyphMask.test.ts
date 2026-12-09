@@ -8,6 +8,7 @@ import { loadDocument } from '../../document/loadDocument.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { streamBody } from '../../testing/pdfBuilder.ts';
 import { textPdfBytes } from '../../testing/textPdf.ts';
+import { GLYPH_UNION_DETAIL } from '../page/glyphUnion.ts';
 import { renderPage, renderPageObserved } from '../renderPage.ts';
 
 type Pixel = ReadonlyArray<number>;
@@ -132,9 +133,9 @@ const STATES =
 const RESOURCES = `/Font<</F 110 0 R>>${STATES}`;
 const FILL = '0.2 0.6 0.4 rg';
 
-const pageBytes = (content: string, width = 12, objects: ReadonlyArray<TestObject> = []): Uint8Array =>
+const pageBytes = (content: string, width = 12, objects: ReadonlyArray<TestObject> = [], height = 4): Uint8Array =>
   textPdfBytes({
-    pages: [{ content, resources: `${RESOURCES}/XObject<</G 120 0 R>>`, entries: `/CropBox[0 0 ${String(width)} 4]` }],
+    pages: [{ content, resources: `${RESOURCES}/XObject<</G 120 0 R>>`, entries: `/CropBox[0 0 ${String(width)} ${String(height)}]` }],
     objects: [MASK_GROUP, EMPTY_GROUP, WHITE_GROUP, ...FONT, ...objects],
   });
 
@@ -272,7 +273,7 @@ const farRows = (overlap: string, third: boolean): Array<string> => [
 ];
 
 describe('the render memory of a d1 glyph under a soft mask', () => {
-  // When the second rectangle is drawn the memory holds the alpha mask kept, 1 byte and its record of 1,024, the union of the first, 4 bytes, and the second's coverage, 1 byte, so widening the union to 2,392 bytes needs 3,422 (rendering.md, Limits). At 3,421 the union so far is composited and starts again at the second, which the third then joins, so the first and the third are two objects and their overlap is masked twice (T). At 3,422 the union widens, and the third, whose records reserve 1,288 bytes beside the 2,392 the union holds, is skipped until 4,705, as the guide says a path of such a glyph can be.
+  // When the second rectangle is drawn the memory holds the alpha mask kept, 1 byte and its record of 1,024, the union of the first, 4 bytes, and the second's coverage, 1 byte, so widening the union to 2,392 bytes needs 3,422 (rendering.md, Limits). At 3,421 the union so far is composited and starts again at the second, which the third then joins, so the first and the third are two objects and their overlap is masked twice (T), which the page is warned of. At 3,422 the union widens, and the third, whose records reserve 1,288 bytes beside the 2,392 the union holds, is skipped until 4,705, as the guide says a path of such a glyph can be.
   it('starts the union again at a path it cannot be widened to, and widens it at one byte more', () => {
     const bytes = pageBytes(`/C gs ${shown('G')}`, 600);
     const drawn = (maxRenderBytes: number) => {
@@ -280,11 +281,30 @@ describe('the render memory of a d1 glyph under a soft mask', () => {
       return { pixels: pixelsOf(page), warnings: page.warnings.map(({ kind, reason }) => ({ kind, reason })) };
     };
     expect([drawn(3421), drawn(3422), drawn(4704), drawn(4705)]).toStrictEqual([
-      { pixels: grid(PIXELS, ...farRows('T', true)), warnings: [] },
+      { pixels: grid(PIXELS, ...farRows('T', true)), warnings: [{ kind: 'transparency-approximated', reason: 'max-render-bytes' }] },
       { pixels: grid(PIXELS, ...farRows('F', false)), warnings: [{ kind: 'paint-not-drawn', reason: 'max-render-bytes' }] },
       { pixels: grid(PIXELS, ...farRows('F', false)), warnings: [{ kind: 'paint-not-drawn', reason: 'max-render-bytes' }] },
       { pixels: grid(PIXELS, ...farRows('F', true)), warnings: [] },
     ]);
+  });
+
+  // Two showings of `far`, the second 4 points above the first on a page 8 points high, each find the memory as the one showing above does, so at 3,421 each composites its union in parts and masks its overlap twice (T), and the page is warned once; at 3,422 neither union is refused, and each showing's third rectangle is skipped instead.
+  it('warns once for a page whose d1 glyphs are united in parts, at the most maxRenderBytes that refuses a union and not one byte above it', () => {
+    const bytes = pageBytes(`/C gs ${FILL} BT /F 10 Tf 1 0 Td (G) Tj 0 4 Td (G) Tj ET`, 600, [], 8);
+    const drawn = (maxRenderBytes: number) => renderPage(loadDocument(bytes), 0, { size: PPI_72, maxRenderBytes });
+    const parts = drawn(3421);
+    expect({ pixels: pixelsOf(parts), warnings: parts.warnings }).toStrictEqual({
+      pixels: grid(PIXELS, ...farRows('T', true), ...farRows('T', true)),
+      warnings: [{ kind: 'transparency-approximated', detail: GLYPH_UNION_DETAIL, reason: 'max-render-bytes' }],
+    });
+    const whole = drawn(3422);
+    expect({ pixels: pixelsOf(whole), warnings: whole.warnings.map(({ kind, reason }) => ({ kind, reason })) }).toStrictEqual({
+      pixels: grid(PIXELS, ...farRows('F', false), ...farRows('F', false)),
+      warnings: [
+        { kind: 'paint-not-drawn', reason: 'max-render-bytes' },
+        { kind: 'paint-not-drawn', reason: 'max-render-bytes' },
+      ],
+    });
   });
 
   // The page of the first glyph test runs 20 operations: 12 in its content, 5 in the glyph's procedure and 3 in the mask's group. Every limit below 20 ends the call at the operation past it, one of them at the procedure's second re, between the glyph's first and second paint, and none leaves bytes reserved.
