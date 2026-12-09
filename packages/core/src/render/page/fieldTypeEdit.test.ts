@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
+import { createBudget } from '../../document/budget.ts';
 import { loadDocument } from '../../document/loadDocument.ts';
 import { PdfDictionaryEntries } from '../../object/pdfDictionaryEntries.ts';
 import { pdfDictionary, pdfName, pdfString } from '../../object/pdfObject.ts';
@@ -54,5 +55,45 @@ describe('the field types kept for parent fields', () => {
       ['1 annotation (Widget) has no normal appearance that can be drawn, and is not drawn'],
       ['1 annotation (Widget) has no normal appearance that can be drawn, and is not drawn'],
     ]);
+  });
+
+  // A Square, 101, whose text in a font with no program asks fontProvider for one, then `widgets` NoView widgets with no appearance sharing parent field 50, of FT /Tx; with `edits`, fontProvider sets object 60, which nothing reads. Gives the processed bytes the render charges.
+  const charged = (widgets: number, edits: boolean): number => {
+    const numbers = Array.from({ length: widgets }, (_, index) => 200 + index);
+    const document = loadDocument(
+      textPdfBytes({
+        pages: [{ content: '', resources: '', entries: `/CropBox[0 0 20 20]/Annots[101 0 R ${numbers.map(number => `${String(number)} 0 R`).join(' ')}]` }],
+        objects: [
+          { number: 50, body: `<</FT/Tx/T(p)/Kids[${numbers.map(number => `${String(number)} 0 R`).join(' ')}]>>` },
+          { number: 60, body: '<<>>' },
+          { number: 101, body: '<</Type/Annot/Subtype/Square/F 4/Rect[0 0 10 10]/AP<</N 103 0 R>>>>' },
+          { number: 103, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 10 10]/Resources<</Font<</F2 20 0 R>>>>', 'BT /F2 10 Tf 1 1 Td (A) Tj ET') },
+          { number: 20, body: '<</Type/Font/Subtype/TrueType/BaseFont/Missing/Encoding/WinAnsiEncoding/FirstChar 65/LastChar 65/Widths[500]>>' },
+          ...numbers.map(number => widget(number)),
+        ],
+      }),
+    );
+    const budget = createBudget([document]);
+    budget.run(() =>
+      renderPage(document, 0, {
+        size: { kind: 'resolution', pixelsPerInch: 72 },
+        annotations: 'printable',
+        fontProvider: () => {
+          if (edits) {
+            document.set(
+              { kind: 'reference', objectNumber: 60, generation: 0 },
+              pdfDictionary(new PdfDictionaryEntries([[pdfName('T').bytes, pdfString(Uint8Array.of(0x70))]])),
+            );
+          }
+          return undefined;
+        },
+      }),
+    );
+    return budget.processedBytes.spent;
+  };
+
+  // The widgets after the first find the parent read once after the edit, so that 3 more widgets charge what they charge with no edit.
+  it('reads a shared parent field once after an edit, as without one', () => {
+    expect(charged(5, true) - charged(2, true)).toBe(charged(5, false) - charged(2, false));
   });
 });
