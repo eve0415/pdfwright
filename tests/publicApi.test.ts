@@ -1,5 +1,5 @@
 import type { CreatedSaveOptions, EncodedStream, ObjectStreamMode, PdfObject, SaveOptions, SegmentedStreamBytes, StreamBytes } from '@pdfwright/core';
-import type { DecodedPng, PdfName, PdfString, PngIccProfile } from '@pdfwright/core';
+import type { DecodedPng, FontInventory, PdfName, PdfString, PngIccProfile } from '@pdfwright/core';
 import type { ReadonlyPdfDictionary, ReadonlyPdfDirectObject, ReadonlyPdfObject } from '@pdfwright/core';
 import type { ColorantName, FontProvider, MissingFont, MissingFontReason, RenderPageOptions } from '@pdfwright/core/render';
 import type { SpotColor } from '@pdfwright/illustrator';
@@ -23,6 +23,7 @@ import {
   inflateZlib,
   listColorants,
   listFontFaces,
+  listFonts,
   loadDocument,
   parseOpenTypeFont,
   pdfDate,
@@ -63,6 +64,33 @@ const manifests = Object.entries(import.meta.glob('../packages/*/package.json', 
 describe('public API', () => {
   it('imports every entry of every workspace package by its specifier', () => {
     expect(manifests.flatMap(({ entries: list }) => list.map(({ specifier }) => specifier)).toSorted()).toStrictEqual(Object.keys(entries));
+  });
+
+  it('exposes the omission count only on the font inventory summary', () => {
+    type Entry = FontInventory['unreadable'][number];
+    expectTypeOf<Extract<Entry, { readonly omitted: number }>>().toEqualTypeOf<{
+      readonly page: -1;
+      readonly reason: string;
+      readonly omitted: number;
+    }>();
+    expectTypeOf<Exclude<Entry, { readonly omitted: number }>['omitted']>().toEqualTypeOf<undefined>();
+    const bytes = buildPdf([
+      {
+        xref: 'classic',
+        trailer: '/Root 1 0 R',
+        objects: [
+          { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+          { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+          { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 10 10]/Contents 4 0 R>>' },
+          { number: 4, body: streamBody('', 'm '.repeat(1025)) },
+        ],
+      },
+    ]).bytes;
+    const inventory: FontInventory = listFonts(loadDocument(bytes));
+    expect(inventory.unreadable).toStrictEqual([
+      ...Array.from({ length: 1024 }, (_, index) => ({ page: 0, reason: `m at offset ${String(index * 2)} of content stream 0` })),
+      { page: -1, reason: '1 further unreadable entries were not kept past the first 1024', omitted: 1 },
+    ]);
   });
 
   it('exports exactly these values from each package entry', () => {
