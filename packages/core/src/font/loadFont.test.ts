@@ -1,18 +1,19 @@
 import type { TestObject } from '../testing/pdfBuilder.ts';
 import type { CMapProvider } from './cmap/cmapProvider.ts';
 import type { FontGlyph, FontModel, FontString } from './fontModel.ts';
+import type { TrueTypeGlyphBounds } from './trueType/glyphBounds.ts';
 
 import { describe, expect, it, vi } from 'vitest';
 
-import { currentMeter } from '../document/operation.ts';
+import { currentMeter, operationBudgets, withBudgets } from '../document/operation.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
-import { pdfDictionary, pdfReference } from '../object/pdfObject.ts';
+import { pdfArray, pdfDictionary, pdfInteger, pdfReference } from '../object/pdfObject.ts';
 import { inOperation } from '../testing/inOperation.ts';
 import { latin1Bytes, streamBody } from '../testing/pdfBuilder.ts';
 import { syntheticTrueType } from '../testing/syntheticTrueType.ts';
 
 import { CMap } from './cmap/cmap.ts';
-import { FontCache as FontCacheOutsideOperation, fontKey, fontResourceOwner } from './loadFont.ts';
+import { FontCache as FontCacheOutsideOperation, fontKey, fontResourceOwner, MAX_CACHED_CODES, MAX_FONT_CACHE_BYTES } from './loadFont.ts';
 import { fontDocument } from './testing/fontDocument.ts';
 
 // A FontCache whose reads run inside an operation, as they do when a page's fonts are loaded.
@@ -24,7 +25,7 @@ class FontCache extends FontCacheOutsideOperation {
 
 // Object 10 is the font; the other objects are what it refers to.
 const fontOf = (font: string, objects: ReadonlyArray<TestObject> = [], provider?: CMapProvider): FontModel =>
-  new FontCache(fontDocument([{ number: 10, body: font }, ...objects]), provider).font(pdfReference(10, 0), '10.0');
+  new FontCache(fontDocument([{ number: 10, body: font }, ...objects]), provider, 'least-recently-used').font(pdfReference(10, 0), '10.0');
 
 // A string shown with no glyph limit and a codespace check count of its own.
 const shownBy = (font: FontModel, string: Uint8Array): FontString => inOperation(() => font.glyphs(string, Number.POSITIVE_INFINITY, { checks: 0 }));
@@ -161,7 +162,7 @@ describe('simple fonts', () => {
   });
 
   it('reads a font value that is not a dictionary as an unreadable font', () => {
-    const font = new FontCache(fontDocument([]), undefined).font({ kind: 'integer', value: 3 }, 'direct:1.0:4631');
+    const font = new FontCache(fontDocument([]), undefined, 'least-recently-used').font({ kind: 'integer', value: 3 }, 'direct:1.0:4631');
     expect([font.subtype, shownBy(font, latin1Bytes('A')).kind, ...font.warnings.map(warning => warning.code)]).toStrictEqual([
       'other',
       'undecodable',
@@ -200,6 +201,7 @@ describe('composite fonts', () => {
         { number: 11, body: type0Font('/Wide', CID_FONT_TYPE2) },
       ]),
       providerOf({ Wide: wide }),
+      'least-recently-used',
     );
     const [first, second] = [cache.font(pdfReference(10, 0), '10.0'), cache.font(pdfReference(11, 0), '11.0')];
     const codespace = { checks: 9_992_000 };
@@ -430,7 +432,7 @@ describe('embedded TrueType programs', () => {
 
 describe('the font cache', () => {
   it('loads each font once per key', () => {
-    const cache = new FontCache(fontDocument([{ number: 10, body: type0Font('/Identity-H', CID_FONT_TYPE2) }]), undefined);
+    const cache = new FontCache(fontDocument([{ number: 10, body: type0Font('/Identity-H', CID_FONT_TYPE2) }]), undefined, 'least-recently-used');
     expect(cache.font(pdfReference(10, 0), '10.0')).toBe(cache.font(pdfReference(10, 0), '10.0'));
   });
 
@@ -986,6 +988,7 @@ describe('embedded TrueType programs, by font type', () => {
           maxDecodedBytes,
         }),
         undefined,
+        'least-recently-used',
       ).font(pdfReference(10, 0), '10.0');
     expect(inOperation(() => load(program.length).embeddedCmap())?.kind).toBe('cmap');
     expect(() => inOperation(() => load(program.length - 1).embeddedCmap())).toThrow(ResourceLimitError);
@@ -1004,6 +1007,777 @@ describe('font resource owners', () => {
       { owner: '7.0', name },
       { owner: '3.0', name },
       { owner: '3.0', name },
+    ]);
+  });
+});
+
+// A Helvetica font, object `number`, whose dictionary also holds an array of `items` zeros and a string of `length` bytes, which the font keeps: the cache counts PADDED_BYTES for the font with neither, ITEM_BYTES for each item and one byte for each byte of the string.
+const PADDED_BYTES = 5714;
+const ITEM_BYTES = 72;
+const padded = (number: number, items: number, length = 0): TestObject => ({
+  number,
+  body: `<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Pad[${'0 '.repeat(items)}]/Rest(${'x'.repeat(length)})>>`,
+});
+// A padded font that counts `bytes`.
+const counting = (number: number, bytes: number): TestObject =>
+  padded(number, Math.floor((bytes - PADDED_BYTES) / ITEM_BYTES), (bytes - PADDED_BYTES) % ITEM_BYTES);
+const read = (cache: FontCache, number: number): FontModel => cache.font(pdfReference(number, 0), `${String(number)}.0`);
+// The processed bytes `run` charges.
+const charged = (run: () => FontModel): number =>
+  inOperation(() => {
+    const before = currentMeter().used;
+    run();
+    return currentMeter().used - before;
+  });
+// Documents whose cache of parsed objects keeps nothing, so that every read of a font parses it again and charges the same, and that read a font of up to 1,000,000 values.
+const uncached = (objects: ReadonlyArray<TestObject>): ReturnType<typeof fontDocument> =>
+  fontDocument(objects, { parsedObjectCacheBytes: 0, maxObjectValues: 1_000_000 });
+
+// The bytes of 2-byte codes, high byte first.
+const codes = (...values: ReadonlyArray<number>): Uint8Array => Uint8Array.from(values.flatMap(value => [Math.floor(value / 256), value % 256]));
+
+// The width of CID 1 in `font`.
+const widthOf = (font: FontModel): number | undefined => glyphsOf(font, codes(1))[0]?.width;
+
+// The glyphs of the string a reload test shows in `font`.
+const shown = (font: FontModel): ReadonlyArray<FontGlyph> => (font.subtype === 'Type0' ? glyphsOf(font, codes(1, 65, 2)) : glyphsOf(font, 'ABC'));
+
+// The processed bytes showing `string` in `font` charges.
+// A font's shown glyphs with the ToUnicode text of each, and its warnings.
+const observed = (font: FontModel) => {
+  const glyphs = shown(font);
+  return { glyphs, texts: glyphs.map(glyph => inOperation(() => font.toUnicodeText(glyph))), warnings: font.warnings };
+};
+
+const glyphCharge = (font: FontModel, string: Uint8Array | string): number =>
+  inOperation(() => {
+    const before = currentMeter().used;
+    font.glyphs(typeof string === 'string' ? latin1Bytes(string) : string, Number.POSITIVE_INFINITY, { checks: 0 });
+    return currentMeter().used - before;
+  });
+
+// A Type 3 font (20), a composite font (21) and a simple font (23), which a read of font 22 drops; the strings shown in each, the composite one ending in an invalid code, and strings that show one code twice.
+const DROPPED = [20, 21, 23];
+const DROPPED_STRINGS: ReadonlyArray<Uint8Array | string> = ['abce', Uint8Array.of(0, 65, 0, 100, 7), 'A B'];
+const REPEATED: ReadonlyArray<Uint8Array | string> = ['aa', codes(65, 65), 'BB'];
+const droppingDocument = uncached([
+  { number: 20, body: type3Font('') },
+  ...PROCEDURES,
+  { number: 21, body: type0Font('/Identity-H', CID_FONT_TYPE2) },
+  { number: 23, body: '<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding<</Differences[66/a1]>>>>' },
+  counting(22, MAX_FONT_CACHE_BYTES),
+]);
+
+// Font 20 maps A to "fi" through its ToUnicode CMap, 31, and leaves B unmapped; font 22 drops it.
+const TEXT_DOCUMENT = uncached([
+  { number: 20, body: '<</Type/Font/Subtype/Type1/BaseFont/Helvetica/ToUnicode 31 0 R>>' },
+  { number: 31, body: streamBody('', '1 begincodespacerange <00> <FF> endcodespacerange 1 beginbfchar <41> <00660069> endbfchar') },
+  counting(22, MAX_FONT_CACHE_BYTES),
+]);
+
+// The processed bytes reading the ToUnicode text of each glyph of `string` in `font` charges.
+const textCharge = (font: FontModel, string: string): number => {
+  const glyphs = glyphsOf(font, string);
+  return inOperation(() => {
+    const before = currentMeter().used;
+    for (const glyph of glyphs) {
+      font.toUnicodeText(glyph);
+    }
+    return currentMeter().used - before;
+  });
+};
+
+// A TrueType program of 20,000 bytes and more, whose glyph for A is a rectangle.
+const LARGE_PROGRAM = syntheticTrueType({
+  name: 'Test',
+  glyphs: [{ advance: 1000 }, { advance: 1000, box: [0, 0, 500, 700] }],
+  characters: [[0x41, 1]],
+  extraTables: [['zzzz', Array.from({ length: 20_000 }, () => 0)]],
+});
+
+// Font 20, a CIDFontType2 font whose descriptor, 12, embeds that program as FontFile2 stream 13; font 22 drops it; object 30 is an integer an edit can change.
+const PROGRAM_DOCUMENT = uncached([
+  { number: 20, body: type0Font('/Identity-H', `${CID_FONT_TYPE2}/FontDescriptor 12 0 R`) },
+  { number: 12, body: '<</Type/FontDescriptor/FontName/Test/Flags 4/FontFile2 13 0 R>>' },
+  fontFile2(LARGE_PROGRAM),
+  counting(22, MAX_FONT_CACHE_BYTES),
+  { number: 30, body: '1' },
+]);
+
+// The processed bytes reading `font`'s glyph boxes charges, and the boxes.
+const boundsCharge = (font: FontModel): [number, ReturnType<FontModel['embeddedGlyphBounds']>] =>
+  inOperation(() => {
+    const before = currentMeter().used;
+    const bounds = font.embeddedGlyphBounds();
+    return [currentMeter().used - before, bounds];
+  });
+
+// The counted bytes of font 20 once it has shown `string`, with the text of each glyph read or not.
+const countedAfterText = (string: string, readText: boolean): number => {
+  const cache = new FontCache(TEXT_DOCUMENT, undefined, 'least-recently-used');
+  const font = read(cache, 20);
+  if (readText) {
+    textCharge(font, string);
+  } else {
+    glyphsOf(font, string);
+  }
+  read(cache, 22);
+  return charged(() => read(cache, 20));
+};
+
+// The box of the glyph for A in boxes read from LARGE_PROGRAM.
+const boxOf = (bounds: ReturnType<FontModel['embeddedGlyphBounds']>): ReturnType<TrueTypeGlyphBounds['bounds']> =>
+  bounds?.kind === 'bounds' ? bounds.bounds.bounds(1) : undefined;
+
+describe('the bound on the font cache', () => {
+  it('charges a font read again after it was dropped its counted bytes beside what loading it charges', () => {
+    const document = uncached([padded(20, 0), padded(21, 1000, 7), counting(22, MAX_FONT_CACHE_BYTES)]);
+    const cache = new FontCache(document, undefined, 'least-recently-used');
+    const loads = [20, 21].map(number => charged(() => read(new FontCache(document, undefined, 'least-recently-used'), number)));
+    const first = [20, 21].map(number => read(cache, number));
+    read(cache, 22);
+    const again = [20, 21].map(number => charged(() => read(cache, number)));
+    expect([first.map((font, index) => read(cache, [20, 21][index] ?? 0) === font), again.map((charge, index) => charge - (loads[index] ?? 0))]).toStrictEqual([
+      [false, false],
+      [PADDED_BYTES, PADDED_BYTES + 1000 * ITEM_BYTES + 7],
+    ]);
+  });
+
+  it('keeps fonts that count MAX_FONT_CACHE_BYTES together and drops the least recent when they count one byte more', () => {
+    const document = uncached([padded(20, 0), counting(21, MAX_FONT_CACHE_BYTES - PADDED_BYTES), counting(22, MAX_FONT_CACHE_BYTES - PADDED_BYTES + 1)]);
+    const kept = (other: number): boolean => {
+      const cache = new FontCache(document, undefined, 'least-recently-used');
+      const font = read(cache, 20);
+      read(cache, other);
+      return read(cache, 20) === font;
+    };
+    expect([kept(21), kept(22)]).toStrictEqual([true, false]);
+  });
+
+  it('drops the font read least recently, a read of a kept font making it the most recent', () => {
+    const quarter = Math.floor(MAX_FONT_CACHE_BYTES / 3) - 1;
+    const cache = new FontCache(uncached([20, 21, 22, 23].map(number => counting(number, quarter))), undefined, 'least-recently-used');
+    const [a, b, c] = [20, 21, 22].map(number => read(cache, number));
+    read(cache, 20);
+    read(cache, 23);
+    expect([read(cache, 20) === a, read(cache, 22) === c, read(cache, 21) === b]).toStrictEqual([true, true, false]);
+  });
+
+  it('drops other fonts, never the font itself, when the glyphs a font keeps take the cache past its bound', () => {
+    const cache = new FontCache(uncached([padded(20, 0), counting(21, MAX_FONT_CACHE_BYTES - PADDED_BYTES - 100)]), undefined, 'least-recently-used');
+    const other = read(cache, 20);
+    const growing = read(cache, 21);
+    // 26 glyphs count 11,648 bytes, more than dropping the other font frees.
+    glyphsOf(growing, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ');
+    expect([read(cache, 21) === growing, read(cache, 20) === other]).toStrictEqual([true, false]);
+  });
+
+  it('counts nothing for a dropped model that grows after its font was read again', () => {
+    const document = uncached([padded(20, 0), counting(21, MAX_FONT_CACHE_BYTES - PADDED_BYTES + 1), counting(22, MAX_FONT_CACHE_BYTES - PADDED_BYTES - 100)]);
+    const cache = new FontCache(document, undefined, 'least-recently-used');
+    const dropped = read(cache, 20);
+    read(cache, 21);
+    // Reading font 20 again drops font 21, so the cache holds the new model of font 20 and font 22, 100 bytes short of its bound.
+    read(cache, 20);
+    const kept = read(cache, 22);
+    glyphsOf(dropped, 'A');
+    expect(read(cache, 22)).toBe(kept);
+  });
+
+  it('keeps the glyphs of MAX_CACHED_CODES codes of a composite font for reuse, and makes a glyph past them again for each string that shows it', () => {
+    const font = fontOf(type0Font('/Identity-H', CID_FONT_TYPE2));
+    const cached = glyphsOf(font, codes(...Array.from({ length: MAX_CACHED_CODES }, (_, index) => index))).at(-1);
+    const [atLimit] = glyphsOf(font, codes(MAX_CACHED_CODES - 1));
+    const pair = glyphsOf(font, codes(MAX_CACHED_CODES, MAX_CACHED_CODES));
+    const [past] = glyphsOf(font, codes(MAX_CACHED_CODES));
+    expect([atLimit === cached, pair[0] === pair[1], past === pair[0], past]).toStrictEqual([true, true, false, pair[0]]);
+  });
+
+  it('makes the glyphs of a dropped model again, equal to those it kept and charged alike', () => {
+    const cache = new FontCache(droppingDocument, undefined, 'least-recently-used');
+    const fonts = DROPPED.map(number => read(cache, number));
+    const before = fonts.map((font, index) => glyphsOf(font, DROPPED_STRINGS[index] ?? ''));
+    const keptCharges = fonts.map((font, index) => glyphCharge(font, DROPPED_STRINGS[index] ?? ''));
+    read(cache, 22);
+    const after = fonts.map((font, index) => glyphsOf(font, DROPPED_STRINGS[index] ?? ''));
+    const droppedCharges = fonts.map((font, index) => glyphCharge(font, DROPPED_STRINGS[index] ?? ''));
+    expect([after.map((glyphs, index) => glyphs.map((glyph, position) => glyph === before[index]?.[position])), after, droppedCharges]).toStrictEqual([
+      [
+        [false, false, false, false],
+        [false, false, false],
+        [false, false, false],
+      ],
+      before,
+      keptCharges,
+    ]);
+    expect([pick(before[0] ?? [], 'empty'), pick(before[1] ?? [], 'valid'), pick(before[2] ?? [], 'glyphName')]).toStrictEqual([
+      [false, false, true, false],
+      [true, true, false],
+      ['A', 'space', 'a1'],
+    ]);
+  });
+
+  it('keeps no glyph of a dropped model beyond the string that shows it', () => {
+    const cache = new FontCache(droppingDocument, undefined, 'least-recently-used');
+    const fonts = DROPPED.map(number => read(cache, number));
+    const reuse = (): Array<[boolean, boolean]> =>
+      fonts.map((font, index) => {
+        const string = REPEATED[index] ?? '';
+        const [first, second] = glyphsOf(font, string);
+        const [later] = glyphsOf(font, string);
+        return [first === second, first === later];
+      });
+    const kept = reuse();
+    read(cache, 22);
+    expect([kept, reuse()]).toStrictEqual([
+      [
+        [true, true],
+        [true, true],
+        [true, true],
+      ],
+      [
+        [true, false],
+        [true, false],
+        [true, false],
+      ],
+    ]);
+  });
+
+  it('reads no glyph procedure of a dropped Type 3 font again, and charges a procedure it has not read as a kept font does', () => {
+    const font = read(new FontCache(droppingDocument, undefined, 'least-recently-used'), 20);
+    const keptFirst = glyphCharge(font, 'c');
+    const cache = new FontCache(droppingDocument, undefined, 'least-recently-used');
+    const dropped = read(cache, 20);
+    glyphsOf(dropped, 'a');
+    read(cache, 22);
+    expect([glyphCharge(dropped, 'a'), glyphCharge(dropped, 'c') === keptFirst, keptFirst > 0]).toStrictEqual([0, true, true]);
+  });
+
+  it('reads a dropped font again to the same glyphs, widths, text and warnings', () => {
+    const simple =
+      '<</Type/Font/Subtype/Type1/BaseFont/Test/Encoding<</Differences[65/B/C 66/x (bad)]>>/FirstChar 65/LastChar 67/Widths[400 500 600]/ToUnicode 30 0 R>>';
+    const toUnicode = streamBody(
+      '',
+      '/CIDInit /ProcSet findresource begin 12 dict begin begincmap 1 begincodespacerange <00> <FF> endcodespacerange 2 beginbfchar <41> <0062> <43> <0063> endbfchar endcmap CMapName currentdict /CMap defineresource pop end end',
+    );
+    const map = streamBody('', '\u0000\u0007\u0000\u0005\u0000\u0003');
+    const document = uncached([
+      { number: 20, body: simple },
+      { number: 30, body: toUnicode },
+      { number: 21, body: type0Font('/Identity-H', `${CID_FONT_TYPE2}/CIDToGIDMap 31 0 R`) },
+      { number: 31, body: map },
+      counting(22, MAX_FONT_CACHE_BYTES),
+    ]);
+    const cache = new FontCache(document, undefined, 'least-recently-used');
+    const first = [20, 21].map(number => read(cache, number));
+    const before = first.map(observed);
+    read(cache, 22);
+    const again = [20, 21].map(number => read(cache, number));
+    expect([again.map((font, index) => font === first[index]), again.map(observed)]).toStrictEqual([[false, false], before]);
+    expect(before.map(({ glyphs, texts, warnings }) => [pick(glyphs, 'gid'), pick(glyphs, 'width'), texts, warnings.length])).toStrictEqual([
+      [[undefined, undefined, undefined], [0.4, 0.5, 0.6], ['b', undefined, 'c'], 1],
+      [[5, 0, 3], [0.9, 0.5, 0.9], [undefined, undefined, undefined], 0],
+    ]);
+  });
+
+  it('counts the ToUnicode text a kept font keeps at the bytes reading it charges, and a code its CMap leaves unmapped at 80 bytes', () => {
+    // "fi" is two code units: 2 bytes each and 96 for its entry.
+    expect(['A', 'AA', 'B', 'BB', 'AB'].map(string => countedAfterText(string, true) - countedAfterText(string, false))).toStrictEqual([100, 100, 80, 80, 180]);
+  });
+
+  it('empties the ToUnicode texts of a dropped font and charges each later read of a text again', () => {
+    const cache = new FontCache(TEXT_DOCUMENT, undefined, 'least-recently-used');
+    const font = read(cache, 20);
+    const kept = [textCharge(font, 'A'), textCharge(font, 'A')];
+    read(cache, 22);
+    const dropped = [textCharge(font, 'A'), textCharge(font, 'A'), textCharge(font, 'B')];
+    const texts = glyphsOf(font, 'AB').map(glyph => inOperation(() => font.toUnicodeText(glyph)));
+    expect([kept, dropped, texts]).toStrictEqual([
+      [100, 0],
+      [100, 100, 0],
+      ['fi', undefined],
+    ]);
+  });
+
+  it('decodes the TrueType program of a font once for its key and object revision, however often the cache drops the font, and counts none of it', () => {
+    const counted = (readProgram: boolean): number => {
+      const cache = new FontCache(PROGRAM_DOCUMENT, undefined, 'least-recently-used');
+      const font = read(cache, 20);
+      if (readProgram) {
+        inOperation(() => font.embeddedGlyphBounds());
+      }
+      read(cache, 22);
+      return charged(() => read(cache, 20));
+    };
+    const cache = new FontCache(PROGRAM_DOCUMENT, undefined, 'least-recently-used');
+    const first = read(cache, 20);
+    const [decoded, bounds] = boundsCharge(first);
+    read(cache, 22);
+    const again = read(cache, 20);
+    const [reread, sameBounds] = boundsCharge(again);
+    expect([counted(true) - counted(false), decoded > LARGE_PROGRAM.length, again === first, reread, sameBounds === bounds]).toStrictEqual([
+      0,
+      true,
+      false,
+      0,
+      true,
+    ]);
+  });
+
+  it('decodes the TrueType program of a font read again after an edit, and of a font read by another cache', () => {
+    const cache = new FontCache(PROGRAM_DOCUMENT, undefined, 'least-recently-used');
+    const [, bounds] = boundsCharge(read(cache, 20));
+    read(cache, 22);
+    PROGRAM_DOCUMENT.objects.set(pdfReference(30, 0), { kind: 'integer', value: 2 });
+    const [edited, editedBounds] = boundsCharge(read(cache, 20));
+    const [other, otherBounds] = boundsCharge(read(new FontCache(PROGRAM_DOCUMENT, undefined, 'least-recently-used'), 20));
+    expect([edited > LARGE_PROGRAM.length, editedBounds === bounds, boxOf(editedBounds), other > LARGE_PROGRAM.length, otherBounds === bounds]).toStrictEqual([
+      true,
+      false,
+      [0, 0, 0.5, 0.7],
+      true,
+      false,
+    ]);
+  });
+
+  it('keeps every font a whole-call cache reads, past MAX_FONT_CACHE_BYTES, and charges nothing to read one again', () => {
+    const document = uncached([padded(20, 0), counting(21, MAX_FONT_CACHE_BYTES - PADDED_BYTES + 1)]);
+    const reread = (retention: 'least-recently-used' | 'whole-call'): [number, boolean] => {
+      const cache = new FontCache(document, undefined, retention);
+      const font = read(cache, 20);
+      read(cache, 21);
+      const charge = charged(() => read(cache, 20));
+      return [charge, read(cache, 20) === font];
+    };
+    // What loading font 20 charges after font 21 was read, as a reload in the least-recently-used cache loads it.
+    const fresh = new FontCache(document, undefined, 'whole-call');
+    read(fresh, 21);
+    const load = charged(() => read(fresh, 20));
+    expect([reread('whole-call'), reread('least-recently-used')]).toStrictEqual([
+      [0, true],
+      [PADDED_BYTES + load, false],
+    ]);
+  });
+
+  it('keeps the glyphs of MAX_CACHED_CODES codes of a composite font in a whole-call cache, and makes a glyph past them again for each string', () => {
+    const font = read(new FontCache(fontDocument([{ number: 20, body: type0Font('/Identity-H', CID_FONT_TYPE2) }]), undefined, 'whole-call'), 20);
+    const cached = glyphsOf(font, codes(...Array.from({ length: MAX_CACHED_CODES }, (_, index) => index))).at(-1);
+    const [atLimit] = glyphsOf(font, codes(MAX_CACHED_CODES - 1));
+    const [past] = glyphsOf(font, codes(MAX_CACHED_CODES));
+    const [later] = glyphsOf(font, codes(MAX_CACHED_CODES));
+    expect([atLimit === cached, past === later, past]).toStrictEqual([true, false, later]);
+  });
+
+  it('gives a font read again after it was dropped the identity of the model it replaces, and a new one after an edit', () => {
+    const document = uncached([padded(20, 0), counting(22, MAX_FONT_CACHE_BYTES), { number: 30, body: '1' }]);
+    const cache = new FontCache(document, undefined, 'least-recently-used');
+    const first = read(cache, 20);
+    read(cache, 22);
+    const again = read(cache, 20);
+    read(cache, 22);
+    document.objects.set(pdfReference(30, 0), { kind: 'integer', value: 2 });
+    const edited = read(cache, 20);
+    const other = read(new FontCache(document, undefined, 'least-recently-used'), 20);
+    expect([again === first, again.identity === first.identity, edited.identity === first.identity, other.identity === edited.identity]).toStrictEqual([
+      false,
+      true,
+      false,
+      false,
+    ]);
+  });
+
+  it('gives a font value that is not a dictionary, read again after it was dropped, the identity of the model it replaces', () => {
+    const cache = new FontCache(uncached([{ number: 20, body: '5' }, counting(22, MAX_FONT_CACHE_BYTES)]), undefined, 'least-recently-used');
+    const first = read(cache, 20);
+    read(cache, 22);
+    const again = read(cache, 20);
+    expect([again === first, again.identity === first.identity, again.encoding]).toStrictEqual([
+      false,
+      true,
+      { kind: 'unreadable', reason: 'the font is not a dictionary' },
+    ]);
+  });
+});
+
+// A font, object 20, with the objects it refers to, and what is done with it before its count is read.
+interface CountedShape {
+  readonly font: string;
+  readonly objects?: ReadonlyArray<TestObject>;
+  readonly use?: (font: FontModel) => void;
+}
+
+// A document whose cache of parsed objects keeps nothing, as `uncached` makes, and what reading font 20 again in a cache of it charges: in all, and before it reads the first object of the font.
+interface ReloadCharges {
+  readonly document: ReturnType<typeof fontDocument>;
+  readonly reload: (cache: FontCache) => readonly [number, number];
+}
+
+const reloadCharges = (objects: ReadonlyArray<TestObject>): ReloadCharges => {
+  let first: number | undefined;
+  let watching = false;
+  const document = fontDocument(objects, {
+    parsedObjectCacheBytes: 0,
+    maxObjectValues: 1_000_000,
+    beforeRead: () => {
+      if (watching) {
+        first ??= currentMeter().used;
+      }
+    },
+  });
+  const firstRead = (): number => first ?? Number.NaN;
+  return {
+    document,
+    reload: cache =>
+      inOperation(() => {
+        first = undefined;
+        const before = currentMeter().used;
+        watching = true;
+        read(cache, 20);
+        watching = false;
+        return [currentMeter().used - before, firstRead() - before] as const;
+      }),
+  };
+};
+
+// What reading font 20 of `shape` again, after its use and after font 22 dropped it, charges before it reads any object of the font: its counted bytes.
+const countedOf = ({ font, objects = [], use }: CountedShape): number => {
+  const { document, reload } = reloadCharges([{ number: 20, body: font }, ...objects, counting(22, MAX_FONT_CACHE_BYTES)]);
+  const cache = new FontCache(document, undefined, 'least-recently-used');
+  const model = read(cache, 20);
+  use?.(model);
+  read(cache, 22);
+  return reload(cache)[1];
+};
+
+const MINIMAL_CID_FONT = '/Type/Font/Subtype/CIDFontType2/BaseFont/Test/CIDSystemInfo<</Registry(Adobe)/Ordering(Identity)/Supplement 0>>';
+const HELVETICA = '/Type/Font/Subtype/Type1/BaseFont/Helvetica';
+// What the font cache counts for a Type 0 font with a W of 50 single CIDs and a W2 of 50 groups, which it leaves out of the count, arrays and entries alike, so that it counts what the font without them counts.
+const WIDE_COUNTED = 5785;
+const range = (count: number): Array<number> => Array.from({ length: count }, (_, index) => index);
+
+// Whether reading font 20, a Type 0 font with Encoding `encoding` whose descendant's W is object 30, reads object 30.
+const readsW = (encoding: string): boolean => {
+  const reads: Array<number> = [];
+  const document = fontDocument(
+    [
+      { number: 20, body: type0Font(encoding, `${MINIMAL_CID_FONT}/W 30 0 R`) },
+      { number: 30, body: '[1[600]]' },
+    ],
+    {
+      beforeRead: object => {
+        if (object.kind === 'object') {
+          reads.push(object.objectNumber);
+        }
+      },
+    },
+  );
+  read(new FontCache(document, undefined, 'least-recently-used'), 20);
+  return reads.includes(30);
+};
+
+describe('what the font cache counts', () => {
+  it('reuses within one string the glyph of a code a dropped composite font shows twice, apart', () => {
+    const cache = new FontCache(droppingDocument, undefined, 'least-recently-used');
+    const font = read(cache, 21);
+    read(cache, 22);
+    const glyphs = glyphsOf(font, codes(65, 66, 65));
+    expect([glyphs[0] === glyphs[2], glyphs[0] === glyphs[1], pick(glyphs, 'cid')]).toStrictEqual([true, false, [65, 66, 65]]);
+  });
+
+  it('gives a font a new identity when its CMap provider edits the document while the font loads', () => {
+    const document = uncached([{ number: 20, body: type0Font('/Test-H', CID_FONT_TYPE2) }, counting(22, MAX_FONT_CACHE_BYTES), { number: 30, body: '1' }]);
+    let edits = 0;
+    const provider: CMapProvider = {
+      cmap: name => {
+        edits += 1;
+        document.objects.set(pdfReference(30, 0), { kind: 'integer', value: 1 + edits });
+        return name === 'Test-H' ? latin1Bytes(`${CODESPACE_2} 1 begincidrange <0000> <FFFF> 0 endcidrange`) : undefined;
+      },
+    };
+    const cache = new FontCache(document, provider, 'least-recently-used');
+    const first = read(cache, 20);
+    read(cache, 22);
+    const again = read(cache, 20);
+    expect([edits > 0, again.identity === first.identity]).toStrictEqual([true, false]);
+  });
+
+  it('charges a dropped font its count before it reads the font again, so that a budget too small for the count reads nothing', () => {
+    const reads: Array<number> = [];
+    const document = fontDocument([padded(20, 0), counting(22, MAX_FONT_CACHE_BYTES)], {
+      parsedObjectCacheBytes: 0,
+      maxObjectValues: 1_000_000,
+      beforeRead: read => {
+        if (read.kind === 'object') {
+          reads.push(read.objectNumber);
+        }
+      },
+    });
+    const run = (room: number): string => {
+      const budgets = operationBudgets({ maxProcessedBytes: Number.MAX_SAFE_INTEGER, maxImageBytes: Number.MAX_SAFE_INTEGER });
+      return withBudgets(budgets, () => {
+        const cache = new FontCacheOutsideOperation(document, undefined, 'least-recently-used');
+        cache.font(pdfReference(20, 0), '20.0');
+        cache.font(pdfReference(22, 0), '22.0');
+        reads.length = 0;
+        const limited = operationBudgets({ maxProcessedBytes: room, maxImageBytes: Number.MAX_SAFE_INTEGER });
+        try {
+          withBudgets(limited, () => cache.font(pdfReference(20, 0), '20.0'));
+          return 'read';
+        } catch (error: unknown) {
+          return error instanceof ResourceLimitError ? error.reason : String(error);
+        }
+      });
+    };
+    expect([run(PADDED_BYTES - 1), [...reads]]).toStrictEqual(['max-processed-bytes', []]);
+  });
+
+  it('counts neither the W and W2 arrays of a font nor their entries in the bound, and builds no entry again when it reads a dropped font again', () => {
+    const singles = range(50)
+      .map(cid => `${String(2 * cid)} [500]`)
+      .join(' ');
+    const groups = range(50)
+      .map(cid => `${String(2 * cid)} [-1000 500 880]`)
+      .join(' ');
+    const font = type0Font('/Identity-V', `${MINIMAL_CID_FONT}/W[${singles}]/W2[${groups}]`);
+    const kept = (pad: number): boolean => {
+      const cache = new FontCache(uncached([{ number: 20, body: font }, counting(21, pad)]), undefined, 'least-recently-used');
+      const first = read(cache, 20);
+      read(cache, 21);
+      return read(cache, 20) === first;
+    };
+    const { document, reload } = reloadCharges([{ number: 20, body: font }, counting(22, MAX_FONT_CACHE_BYTES)]);
+    const cache = new FontCache(document, undefined, 'least-recently-used');
+    read(cache, 20);
+    read(cache, 22);
+    const [reread, counted] = reload(cache);
+    const fresh = new FontCache(document, undefined, 'whole-call');
+    read(fresh, 22);
+    const load = charged(() => read(fresh, 20));
+    // A first load builds 50 W entries of 144 bytes and 50 W2 entries of 192, which a load after the font was dropped takes from the cache.
+    expect([kept(MAX_FONT_CACHE_BYTES - WIDE_COUNTED), kept(MAX_FONT_CACHE_BYTES - WIDE_COUNTED + 1), counted, load - (reread - counted)]).toStrictEqual([
+      true,
+      false,
+      WIDE_COUNTED,
+      50 * 144 + 50 * 192,
+    ]);
+  });
+
+  it('charges a dropped composite font its count alone before it reads the font again, and reads it again at exactly the charge of that count and its load', () => {
+    const singles = range(50)
+      .map(cid => `${String(2 * cid)} [500]`)
+      .join(' ');
+    const font = type0Font('/Identity-V', `${MINIMAL_CID_FONT}/W[${singles}]/W2[${singles.replaceAll('[500]', '[-1000 500 880]')}]`);
+    const objects = [{ number: 20, body: font }, counting(22, MAX_FONT_CACHE_BYTES)];
+    const { document: measured, reload } = reloadCharges(objects);
+    const measuring = new FontCache(measured, undefined, 'least-recently-used');
+    read(measuring, 20);
+    read(measuring, 22);
+    const [total, counted] = reload(measuring);
+    const reads: Array<number> = [];
+    const document = fontDocument(objects, {
+      parsedObjectCacheBytes: 0,
+      maxObjectValues: 1_000_000,
+      beforeRead: object => {
+        if (object.kind === 'object') {
+          reads.push(object.objectNumber);
+        }
+      },
+    });
+    const run = (room: number): [string, boolean] => {
+      const budgets = operationBudgets({ maxProcessedBytes: Number.MAX_SAFE_INTEGER, maxImageBytes: Number.MAX_SAFE_INTEGER });
+      return withBudgets(budgets, () => {
+        const cache = new FontCacheOutsideOperation(document, undefined, 'least-recently-used');
+        cache.font(pdfReference(20, 0), '20.0');
+        cache.font(pdfReference(22, 0), '22.0');
+        reads.length = 0;
+        const limited = operationBudgets({ maxProcessedBytes: room, maxImageBytes: Number.MAX_SAFE_INTEGER });
+        try {
+          withBudgets(limited, () => cache.font(pdfReference(20, 0), '20.0'));
+          return ['read', reads.length > 0];
+        } catch (error: unknown) {
+          return [error instanceof ResourceLimitError ? error.reason : String(error), reads.length > 0];
+        }
+      });
+    };
+    expect([counted, run(counted - 1), run(counted), run(total - 1), run(total)]).toStrictEqual([
+      WIDE_COUNTED,
+      ['max-processed-bytes', false],
+      ['max-processed-bytes', true],
+      ['max-processed-bytes', true],
+      ['read', true],
+    ]);
+  });
+
+  it('builds the W entries of a dropped font again only when an edit came after its load, from the edited objects', () => {
+    const { document, reload } = reloadCharges([
+      { number: 20, body: type0Font('/Identity-H', `${MINIMAL_CID_FONT}/W 30 0 R`) },
+      { number: 30, body: '[1[600]]' },
+      { number: 31, body: '1' },
+      counting(22, MAX_FONT_CACHE_BYTES),
+    ]);
+    const cache = new FontCache(document, undefined, 'least-recently-used');
+    const first = widthOf(read(cache, 20));
+    // What reading font 20 again after `edit` charges beyond its count, and the width of CID 1 in the font read again.
+    const again = (edit: () => void): [number, number | undefined] => {
+      read(cache, 22);
+      edit();
+      const [total, counted] = reload(cache);
+      return [total - counted, widthOf(read(cache, 20))];
+    };
+    const [unedited, uneditedWidth] = again(() => undefined);
+    const [revised, revisedWidth] = again(() => {
+      document.objects.set(pdfReference(31, 0), pdfInteger(2));
+    });
+    const [afterRevised] = again(() => undefined);
+    const [, editedWidth] = again(() => {
+      document.objects.set(pdfReference(30, 0), pdfArray([pdfInteger(1), pdfArray([pdfInteger(700)])]));
+    });
+    const other = widthOf(read(new FontCache(document, undefined, 'least-recently-used'), 20));
+    // An edit of any object gives the font a new object revision, whose load reads its W array, object 30, again, charged 536 bytes, and builds its one entry, 144 bytes; a later load with no edit in between takes that entry from the cache.
+    expect([first, uneditedWidth, revisedWidth, editedWidth, other, revised - unedited, afterRevised - unedited]).toStrictEqual([
+      0.6,
+      0.6,
+      0.6,
+      0.7,
+      0.7,
+      536 + 144,
+      0,
+    ]);
+  });
+
+  it('keeps no W entries of a font whose load fails after building them, and builds and charges them again at each read', () => {
+    // The descendant's FontDescriptor names generation 1 of object 40, whose generation is 0, so reading it, after W is built, throws.
+    const font = type0Font('/Identity-H', `${MINIMAL_CID_FONT}/W[1[600 700]]/FontDescriptor 40 1 R`);
+    const cache = new FontCache(
+      uncached([
+        { number: 20, body: font },
+        { number: 40, body: '<</Type/FontDescriptor/FontName/Test/Flags 4>>' },
+      ]),
+      undefined,
+      'least-recently-used',
+    );
+    const attempt = (): [number, string] =>
+      inOperation(() => {
+        const before = currentMeter().used;
+        try {
+          read(cache, 20);
+          return [currentMeter().used - before, 'read'];
+        } catch (error: unknown) {
+          return [currentMeter().used - before, error instanceof Error ? error.name : String(error)];
+        }
+      });
+    // The second read is charged the two W entries again, 144 bytes each; the first also resolves Identity-H and parses the font.
+    expect([attempt(), attempt()]).toStrictEqual([
+      [4888, 'GenerationMismatchError'],
+      [2 * 144, 'GenerationMismatchError'],
+    ]);
+  });
+
+  it('builds no W entries of a Type 0 font whose Encoding CMap is not available', () => {
+    expect([readsW('/Identity-H'), readsW('/Missing-H')]).toStrictEqual([true, false]);
+  });
+
+  it('counts each part of a font at its own literal', () => {
+    const shapes: ReadonlyArray<readonly [string, CountedShape]> = [
+      ['bare Helvetica', { font: `<<${HELVETICA}>>` }],
+      ['200 Widths', { font: `<<${HELVETICA}/FirstChar 0/LastChar 199/Widths[${'500 '.repeat(200)}]>>` }],
+      ['two null entries', { font: `<<${HELVETICA}/X null/Y null>>` }],
+      ['two invalid values', { font: `<<${HELVETICA}/X 1.2.3/Y foo>>` }],
+      ['nested dictionaries', { font: `<<${HELVETICA}/X<</A<</B 1>>>>>>` }],
+      ['a string and nested arrays', { font: `<<${HELVETICA}/X(abcdefghij)/Y[1[2 3]]>>` }],
+      ['not a dictionary', { font: '5' }],
+      ['minimal CIDFontType2, direct descendant', { font: type0Font('/Identity-H', MINIMAL_CID_FONT) }],
+      [
+        'minimal CIDFontType2, indirect descendant',
+        {
+          font: '<</Type/Font/Subtype/Type0/BaseFont/Test/Encoding/Identity-H/DescendantFonts[30 0 R]>>',
+          objects: [{ number: 30, body: `<<${MINIMAL_CID_FONT}>>` }],
+        },
+      ],
+      [
+        'W of 50 single CIDs',
+        {
+          font: type0Font(
+            '/Identity-H',
+            `${MINIMAL_CID_FONT}/W[${range(50)
+              .map(cid => `${String(2 * cid)} [500]`)
+              .join(' ')}]`,
+          ),
+        },
+      ],
+      [
+        'W of 50 ranges',
+        {
+          font: type0Font(
+            '/Identity-H',
+            `${MINIMAL_CID_FONT}/W[${range(50)
+              .map(cid => `${String(2 * cid)} ${String(2 * cid + 1)} 500`)
+              .join(' ')}]`,
+          ),
+        },
+      ],
+      [
+        'W2 of 50 groups',
+        {
+          font: type0Font(
+            '/Identity-V',
+            `${MINIMAL_CID_FONT}/W2[${range(50)
+              .map(cid => `${String(2 * cid)} [-1000 500 880]`)
+              .join(' ')}]`,
+          ),
+        },
+      ],
+      ['100 distinct codes kept', { font: type0Font('/Identity-H', MINIMAL_CID_FONT), use: font => glyphsOf(font, codes(...range(100))) }],
+      [
+        'CIDToGIDMap of 1,000 bytes',
+        { font: type0Font('/Identity-H', `${MINIMAL_CID_FONT}/CIDToGIDMap 30 0 R`), objects: [{ number: 30, body: streamBody('', '\u0000'.repeat(1000)) }] },
+      ],
+      ['Type 3, nothing shown', { font: type3Font(''), objects: PROCEDURES }],
+      ['Type 3, one glyph shown', { font: type3Font(''), objects: PROCEDURES, use: font => glyphsOf(font, 'a') }],
+      [
+        'Type 3, CharProcs indirect',
+        {
+          font: type3Font('').replace('/CharProcs<</a 12 0 R/g0 12 0 R/blank 13 0 R>>', '/CharProcs 30 0 R'),
+          objects: [...PROCEDURES, { number: 30, body: '<</a 12 0 R/g0 12 0 R/blank 13 0 R>>' }],
+        },
+      ],
+      ['TrueType, descriptor direct', { font: '<</Type/Font/Subtype/TrueType/BaseFont/Test/FontDescriptor<</Type/FontDescriptor/FontName/Test/Flags 4>>>>' }],
+      [
+        'TrueType, descriptor indirect',
+        {
+          font: '<</Type/Font/Subtype/TrueType/BaseFont/Test/FontDescriptor 30 0 R>>',
+          objects: [{ number: 30, body: '<</Type/FontDescriptor/FontName/Test/Flags 4>>' }],
+        },
+      ],
+      [
+        'Type 1, descriptor indirect',
+        {
+          font: '<</Type/Font/Subtype/Type1/BaseFont/Test/FontDescriptor 30 0 R>>',
+          objects: [{ number: 30, body: '<</Type/FontDescriptor/FontName/Test/Flags 4>>' }],
+        },
+      ],
+    ];
+    expect(shapes.map(([label, shape]) => [label, countedOf(shape)])).toStrictEqual([
+      ['bare Helvetica', 4891],
+      ['200 Widths', 22_490],
+      ['two null entries', 5259],
+      ['two invalid values', 5717],
+      ['nested dictionaries', 5894],
+      ['a string and nested arrays', 6231],
+      ['not a dictionary', 4096],
+      ['minimal CIDFontType2, direct descendant', 5785],
+      ['minimal CIDFontType2, indirect descendant', 5785],
+      ['W of 50 single CIDs', 5785],
+      ['W of 50 ranges', 5785],
+      ['W2 of 50 groups', 5785],
+      ['100 distinct codes kept', 63_385],
+      ['CIDToGIDMap of 1,000 bytes', 6980],
+      ['Type 3, nothing shown', 9507],
+      ['Type 3, one glyph shown', 10_467],
+      ['Type 3, CharProcs indirect', 9507],
+      ['TrueType, descriptor direct', 5882],
+      ['TrueType, descriptor indirect', 5882],
+      ['Type 1, descriptor indirect', 5089],
     ]);
   });
 });

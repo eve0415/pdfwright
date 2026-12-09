@@ -71,7 +71,7 @@ interface Caches {
 }
 
 const caches = (source: DocumentInternals): Caches => ({
-  fonts: new FontCache(source, undefined),
+  fonts: new FontCache(source, undefined, 'least-recently-used'),
   inheritance: createInheritedCache(),
   optionalContent: new OptionalContent(source),
 });

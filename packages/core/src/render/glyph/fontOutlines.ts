@@ -1,6 +1,6 @@
 import type { Matrix } from '../../content/matrix.ts';
 import type { ResourceLimitReason } from '../../error/resourceLimitError.ts';
-import type { FontGlyph, FontModel } from '../../font/fontModel.ts';
+import type { CidFontSubtype, FontGlyph, FontModel, FontSubtype } from '../../font/fontModel.ts';
 import type { FontSource, PdfStream } from '../../font/fontValues.ts';
 import type { PdfDirectObject, PdfObject, PdfReference } from '../../object/pdfObject.ts';
 import type { CffOutlines } from './cffOutlines.ts';
@@ -16,7 +16,7 @@ import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts';
 import { readDecodeInputs } from '../../filter/decodeStream.ts';
 import { CharstringRefusalError } from '../../font/cff/charstring.ts';
-import { readDescriptor } from '../../font/fontDescriptor.ts';
+import { readDescriptorEntry } from '../../font/fontDescriptor.ts';
 import { decodedData, latin1, nameOf } from '../../font/fontValues.ts';
 import { readPostNames } from '../../font/trueType/postNames.ts';
 import { findTable, sfntReader } from '../../font/trueType/sfnt.ts';
@@ -34,6 +34,7 @@ const FONT_FILE_2 = pdfName('FontFile2').bytes;
 const FONT_FILE_3 = pdfName('FontFile3').bytes;
 const SUBTYPE = pdfName('Subtype').bytes;
 const ENCODING = pdfName('Encoding').bytes;
+const FONT_DESCRIPTOR = pdfName('FontDescriptor').bytes;
 const BASE_ENCODING = pdfName('BaseEncoding').bytes;
 const DIFFERENCES = pdfName('Differences').bytes;
 const LENGTH_1 = pdfName('Length1').bytes;
@@ -285,8 +286,29 @@ interface DescriptorEntries {
 
 const referenceOf = (value: PdfDirectObject | undefined): PdfReference | undefined => (value?.kind === 'reference' ? value : undefined);
 
-const descriptorEntries = (source: FontSource, font: FontModel): DescriptorEntries => {
-  const { dictionary, symbolic, nonsymbolic } = readDescriptor(source, font.descendant?.dictionary ?? font.dictionary);
+/**
+ * What fontOutlines reads of a font: its key, its subtype and its descendant CIDFont's, and its FontDescriptor entry (the descendant's for a Type 0 font) and Encoding entry as written, neither followed.
+ * `outlineFont` builds one from a model, so that the outlines keep none of the model; a model is not one, since its `descendant` and `encoding` differ.
+ */
+export interface OutlineFont {
+  readonly key: string;
+  readonly subtype: FontSubtype;
+  readonly descendant: CidFontSubtype | undefined;
+  readonly descriptor: PdfDirectObject | undefined;
+  readonly encoding: PdfDirectObject | undefined;
+}
+
+/** What fontOutlines reads of `font`, copied out of the model. */
+export const outlineFont = (font: FontModel): OutlineFont => ({
+  key: font.key,
+  subtype: font.subtype,
+  descendant: font.descendant?.subtype,
+  descriptor: (font.descendant?.dictionary ?? font.dictionary).get(FONT_DESCRIPTOR),
+  encoding: font.dictionary.get(ENCODING),
+});
+
+const descriptorEntries = (source: FontSource, font: OutlineFont): DescriptorEntries => {
+  const { dictionary, symbolic, nonsymbolic } = readDescriptorEntry(source, font.descriptor);
   return {
     symbolic,
     nonsymbolic,
@@ -391,8 +413,8 @@ const decodeProgram = (source: FontSource, location: Extract<ProgramLocation, { 
 type CffCodes = { readonly kind: 'names' } | { readonly kind: 'built-in'; readonly differences: ReadonlySet<number> };
 
 // ISO 32000-1:2008, 9.6.6.1 and Table 114: an embedded program's built-in encoding applies when the font has no Encoding, an Encoding name that is not predefined, or an encoding dictionary without a predefined BaseEncoding, the last with the codes its Differences array lists taking their names from it.
-const cffCodes = (source: FontSource, font: FontModel): CffCodes => {
-  const encoding = source.objects.deref(font.dictionary.get(ENCODING));
+const cffCodes = (source: FontSource, font: OutlineFont): CffCodes => {
+  const encoding = source.objects.deref(font.encoding);
   if (encoding?.kind === 'name') {
     return PREDEFINED_ENCODINGS.has(latin1(encoding.bytes)) ? { kind: 'names' } : { kind: 'built-in', differences: new Set() };
   }
@@ -421,8 +443,8 @@ const cffCodes = (source: FontSource, font: FontModel): CffCodes => {
   return { kind: 'built-in', differences };
 };
 
-const trueTypeEncoding = (source: FontSource, font: FontModel): SimpleTrueTypeInput['encoding'] => {
-  const encoding = source.objects.deref(font.dictionary.get(ENCODING));
+const trueTypeEncoding = (source: FontSource, font: OutlineFont): SimpleTrueTypeInput['encoding'] => {
+  const encoding = source.objects.deref(font.encoding);
   if (encoding?.kind === 'dictionary') {
     return 'dictionary';
   }
@@ -503,7 +525,7 @@ const toGlyphSpace = ([a, b, c, d, e, f]: Matrix): Matrix => [a * 1000, b * 1000
  */
 export const fontOutlines = (
   source: FontSource,
-  font: FontModel,
+  font: OutlineFont,
   cache: GlyphOutlineCache,
   work: OutlineWork = { points: 0, components: 0 },
   replacement?: Uint8Array,
@@ -685,7 +707,7 @@ export const fontOutlines = (
     glyph: FontGlyph,
   ): number | Refusal => {
     if (font.subtype === 'Type0') {
-      const index = font.descendant?.subtype === 'CIDFontType2' ? glyph.gid : glyph.cid;
+      const index = font.descendant === 'CIDFontType2' ? glyph.gid : glyph.cid;
       return index ?? { reason: 'damaged', detail: 'the CIDToGIDMap cannot be read', offset: undefined };
     }
     const lookups = lookupsOf(kept, tables);

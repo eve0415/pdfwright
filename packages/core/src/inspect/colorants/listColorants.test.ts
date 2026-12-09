@@ -5,6 +5,7 @@ import type { ColorantUse, ListColorantsOptions, PageColorants } from './listCol
 import fc from 'fast-check';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
+import { createBudget } from '../../document/budget.ts';
 import { internalsOf } from '../../document/documentInternals.ts';
 import { loadDocument } from '../../document/loadDocument.ts';
 import { ObjectStore } from '../../document/objectStore.ts';
@@ -1270,5 +1271,61 @@ describe('properties', () => {
         expect(listColorants(document, { pages: indexes })).toStrictEqual(indexes.map(index => whole[index]));
       }),
     );
+  });
+});
+
+// Two pages, each showing text in a Helvetica font and then in six fonts whose dictionaries hold 90,000 values each, which together count more than the content interpreter's font cache keeps for one page.
+const PAD_FONTS = [11, 12, 13, 14, 15, 16];
+const MANY_VALUES_PAGE: TestPage = {
+  resources: `/Font<</A 10 0 R${PAD_FONTS.map(number => `/P${String(number)} ${String(number)} 0 R`).join('')}>>`,
+  content: `BT /A 10 Tf 10 10 Td (a) Tj ${PAD_FONTS.map(number => `/P${String(number)} 10 Tf (a) Tj`).join(' ')} ET`,
+};
+const MANY_VALUES_OBJECTS: ReadonlyArray<TestObject> = [
+  { number: 10, body: '<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>' },
+  ...PAD_FONTS.map(number => ({ number, body: `<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Pad[${'0 '.repeat(90_000)}]>>` })),
+];
+
+// The processed bytes listColorants charges on a document of `pages` such pages.
+const manyValuesCharge = (pages: number): number => {
+  const document = loadDocument(textPdfBytes({ pages: Array.from({ length: pages }, () => MANY_VALUES_PAGE), objects: MANY_VALUES_OBJECTS }));
+  const budget = createBudget([document]);
+  budget.run(() => {
+    listColorants(document);
+    return undefined;
+  });
+  return budget.processedBytes.spent;
+};
+
+// Thirty pages, each showing one glyph in each of the same twelve Type 0 fonts, whose descendants each carry a W array of 7,000 widths, so that the fonts together count more than the content interpreter's font cache keeps for a page.
+const wideWidthsCharge = (): number => {
+  const fonts = Array.from({ length: 12 }, (_, index) => 1000 + 2 * index);
+  const widths = Array.from({ length: 7000 }, (_, index) => String(500 + (index % 400))).join(' ');
+  const objects = fonts.flatMap(number => [
+    { number, body: `<</Type/Font/Subtype/Type0/BaseFont/X${String(number)}/Encoding/Identity-H/DescendantFonts[${String(number + 1)} 0 R]>>` },
+    {
+      number: number + 1,
+      body: `<</Type/Font/Subtype/CIDFontType0/BaseFont/X${String(number)}/CIDSystemInfo<</Registry(Adobe)/Ordering(Identity)/Supplement 0>>/DW 1000/W[0[${widths}]]>>`,
+    },
+  ]);
+  const page: TestPage = {
+    resources: `/Font<<${fonts.map(number => `/F${String(number)} ${String(number)} 0 R`).join('')}>>`,
+    content: `BT ${fonts.map(number => `/F${String(number)} 12 Tf <0001> Tj`).join(' ')} ET`,
+  };
+  const document = loadDocument(textPdfBytes({ pages: Array.from({ length: 30 }, () => page), objects }));
+  const budget = createBudget([document]);
+  budget.run(() => {
+    listColorants(document);
+    return undefined;
+  });
+  return budget.processedBytes.spent;
+};
+
+describe('the fonts a document selects', () => {
+  it('keeps every font it reads for the whole call, however much the fonts count, so that a font a later page selects again is not loaded again', () => {
+    expect([manyValuesCharge(1), manyValuesCharge(2)]).toStrictEqual([128_720_182, 245_744_350]);
+  });
+
+  it('reads the twelve fonts that thirty pages select once each, though they count more than the cache keeps for a page', () => {
+    expect(wideWidthsCharge()).toBe(23_442_544);
   });
 });

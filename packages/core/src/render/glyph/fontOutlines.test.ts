@@ -19,7 +19,7 @@ import { latin1Bytes, streamBody } from '../../testing/pdfBuilder.ts';
 import { dictNumber, syntheticCff, syntheticCffTable } from '../../testing/syntheticCff.ts';
 import { i16, syntheticFontTables, syntheticSfnt, syntheticTrueType, u16, u32 } from '../../testing/syntheticTrueType.ts';
 
-import { fontOutlines } from './fontOutlines.ts';
+import { fontOutlines, outlineFont } from './fontOutlines.ts';
 import { GlyphOutlineCache } from './glyphOutlineCache.ts';
 import { CLOSE, LINE, MOVE, QUADRATIC } from './glyphPath.ts';
 
@@ -53,7 +53,7 @@ interface Loaded {
 
 const load = (font: string, objects: ReadonlyArray<TestObject>, options: LoadOptions = {}): Loaded => {
   const source = fontDocument([{ number: 10, body: font }, ...objects], options);
-  return { source, font: inOperation(() => new FontCache(source, undefined).font(pdfReference(10, 0), '10.0')) };
+  return { source, font: inOperation(() => new FontCache(source, undefined, 'least-recently-used').font(pdfReference(10, 0), '10.0')) };
 };
 
 const glyphsOf = (font: FontModel, shown: Uint8Array): ReadonlyArray<FontGlyph> => {
@@ -83,7 +83,7 @@ const outlinesOf = (
   cache = new GlyphOutlineCache(),
 ): Array<GlyphOutlineResult> => {
   const loaded = load(font, objects);
-  const outlines = inOperation(() => fontOutlines(loaded.source, loaded.font, cache));
+  const outlines = inOperation(() => fontOutlines(loaded.source, outlineFont(loaded.font), cache));
   return glyphsOf(loaded.font, bytesOf(shown)).map(glyph => inOperation(() => outlines.outline(glyph)));
 };
 
@@ -499,7 +499,7 @@ describe('the cache', () => {
     const loaded = load(simpleFont('Type1', `/Encoding/WinAnsiEncoding${WIDTHS}`), type1C(bytes));
     const cache = new GlyphOutlineCache();
     const work = { points: 0, components: 0 };
-    const outlines = inOperation(() => fontOutlines(loaded.source, loaded.font, cache, work));
+    const outlines = inOperation(() => fontOutlines(loaded.source, outlineFont(loaded.font), cache, work));
     const [a, b] = pairOf(glyphsOf(loaded.font, latin1Bytes('AB')));
     const first = inOperation(() => outlines.outline(a));
     const size = cache.size;
@@ -529,7 +529,7 @@ describe('the cache', () => {
     });
     const loaded = load(simpleFont('Type1', WIDTHS), type1C(damaged.bytes));
     const cache = new GlyphOutlineCache();
-    const outlines = inOperation(() => fontOutlines(loaded.source, loaded.font, cache));
+    const outlines = inOperation(() => fontOutlines(loaded.source, outlineFont(loaded.font), cache));
     const [a, b] = pairOf(glyphsOf(loaded.font, latin1Bytes('AB')));
     const first = inOperation(() => outlines.outline(a));
     const size = cache.size;
@@ -668,8 +668,8 @@ describe('the program the descriptor embeds', () => {
     if (a === undefined || b === undefined) {
       throw new Error('the string has one code');
     }
-    expect(inOperation(() => fontOutlines(at.source, at.font, new GlyphOutlineCache()).outline(a))).toStrictEqual(CFF_OUTLINES[1]);
-    const outlines = inOperation(() => fontOutlines(past.source, past.font, new GlyphOutlineCache()));
+    expect(inOperation(() => fontOutlines(at.source, outlineFont(at.font), new GlyphOutlineCache()).outline(a))).toStrictEqual(CFF_OUTLINES[1]);
+    const outlines = inOperation(() => fontOutlines(past.source, outlineFont(past.font), new GlyphOutlineCache()));
     expect(() => inOperation(() => outlines.outline(b))).toThrow(ResourceLimitError);
     expect(() => inOperation(() => outlines.outline(b))).toThrow(expect.objectContaining({ reason: 'max-decoded-bytes' }));
   });
@@ -701,7 +701,7 @@ describe('widths', () => {
     const bytes = cffTable({ glyphs: [CFF_GLYPHS[0], { ...CFF_GLYPHS[1], sid: 34 }], keying: { kind: 'name', encoding: [0x41], supplements: [[0x42, 34]] } });
     const loaded = load(simpleFont('Type1', '/FirstChar 65/LastChar 66/Widths[750 250]'), type1C(bytes));
     const work = { points: 0, components: 0 };
-    const outlines = inOperation(() => fontOutlines(loaded.source, loaded.font, new GlyphOutlineCache(), work));
+    const outlines = inOperation(() => fontOutlines(loaded.source, outlineFont(loaded.font), new GlyphOutlineCache(), work));
     const [a, b] = pairOf(glyphsOf(loaded.font, latin1Bytes('AB')));
     const first = inOperation(() => outlines.outline(a));
     const second = inOperation(() => outlines.outline(b));
@@ -718,7 +718,7 @@ describe('widths', () => {
 const readWithWork = (font: string, objects: ReadonlyArray<TestObject>, shown: Uint8Array): Array<readonly [GlyphOutlineResult, OutlineWork]> => {
   const loaded = load(font, objects);
   const work = { points: 0, components: 0 };
-  const outlines = inOperation(() => fontOutlines(loaded.source, loaded.font, new GlyphOutlineCache(), work));
+  const outlines = inOperation(() => fontOutlines(loaded.source, outlineFont(loaded.font), new GlyphOutlineCache(), work));
   return glyphsOf(loaded.font, shown).map(glyph => [inOperation(() => outlines.outline(glyph)), { ...work }]);
 };
 
@@ -798,7 +798,7 @@ const readingOf = (
   const loaded = load(font, objects);
   const glyphs = glyphsOf(loaded.font, bytesOf(shown));
   return inOperation(() => {
-    const outlines = fontOutlines(loaded.source, loaded.font, new GlyphOutlineCache(), undefined, replacement);
+    const outlines = fontOutlines(loaded.source, outlineFont(loaded.font), new GlyphOutlineCache(), undefined, replacement);
     const before = statusSummary(outlines.program());
     const results = glyphs.map(glyph => summary(outlines.outline(glyph)));
     return { program: [before, statusSummary(outlines.program())], results };
@@ -1023,7 +1023,7 @@ const chargesOf = (font: string, objects: ReadonlyArray<TestObject>, warm: Uint8
   }
   return inOperation(() => {
     const work = { points: 0, components: 0 };
-    const outlines = fontOutlines(loaded.source, loaded.font, new GlyphOutlineCache(), work);
+    const outlines = fontOutlines(loaded.source, outlineFont(loaded.font), new GlyphOutlineCache(), work);
     outlines.outline(first);
     return glyphs.map(glyph => {
       const before = currentMeter().used;
@@ -1085,7 +1085,7 @@ describe('an outline past a glyph-outline limit', () => {
     const loaded = load(type0Font('/Identity-H', cidFont('/CIDToGIDMap 13 0 R/W[1[400]]')), [...fontFile2(4, bytes), map]);
     const reads = inOperation(() => {
       const work = { points: 0, components: 0 };
-      const outlines = fontOutlines(loaded.source, loaded.font, new GlyphOutlineCache(), work);
+      const outlines = fontOutlines(loaded.source, outlineFont(loaded.font), new GlyphOutlineCache(), work);
       // Reading glyph 0 first decodes the program, so that what follows charges outline work alone.
       const [warm] = glyphsOf(loaded.font, codes(0));
       if (warm === undefined) {
@@ -1120,7 +1120,7 @@ describe('an outline past a glyph-outline limit', () => {
     const twoDeep: TestObject = { number: 13, body: streamBody('/Filter/ASCIIHexDecode', '000000130014>') };
     const loaded = load(type0Font('/Identity-H', cidFont('/CIDToGIDMap 13 0 R')), [...fontFile2(4, deeper), twoDeep]);
     const errors = inOperation(() => {
-      const outlines = fontOutlines(loaded.source, loaded.font, new GlyphOutlineCache());
+      const outlines = fontOutlines(loaded.source, outlineFont(loaded.font), new GlyphOutlineCache());
       return glyphsOf(loaded.font, codes(1, 2, 2)).map(glyph => {
         const result = outlines.outline(glyph);
         return result.kind === 'refused' ? result.error : undefined;
@@ -1262,7 +1262,7 @@ describe('damaged programs', () => {
   it.each(shapes)('throw nothing but ResourceLimitError for every truncation and changed byte of the program of %s', (_, font, bytes, objects, shown) => {
     const kinds = (program: Uint8Array): Array<GlyphOutlineResult['kind']> => {
       const loaded = load(font, objects(program));
-      const outlines = inOperation(() => fontOutlines(loaded.source, loaded.font, new GlyphOutlineCache()));
+      const outlines = inOperation(() => fontOutlines(loaded.source, outlineFont(loaded.font), new GlyphOutlineCache()));
       return glyphsOf(loaded.font, shown).map(glyph => inOperation(() => outlines.outline(glyph)).kind);
     };
     expect(kinds(bytes).every(kind => kind === 'outline')).toBe(true);
@@ -1279,7 +1279,7 @@ describe('damaged programs', () => {
       inOperation(() => {
         let outlines: FontOutlines | undefined;
         try {
-          outlines = fontOutlines(loaded.source, loaded.font, new GlyphOutlineCache());
+          outlines = fontOutlines(loaded.source, outlineFont(loaded.font), new GlyphOutlineCache());
         } catch (error) {
           record('fontOutlines', error);
         }
@@ -1306,7 +1306,8 @@ describe('damaged programs', () => {
     (_, font, bytes, shown) => {
       const loaded = load(font, [descriptor(32, '')]);
       const glyphs = glyphsOf(loaded.font, shown);
-      const outlinesOf = (replacement: Uint8Array): FontOutlines => fontOutlines(loaded.source, loaded.font, new GlyphOutlineCache(), undefined, replacement);
+      const outlinesOf = (replacement: Uint8Array): FontOutlines =>
+        fontOutlines(loaded.source, outlineFont(loaded.font), new GlyphOutlineCache(), undefined, replacement);
       expect(
         inOperation(() => {
           const outlines = outlinesOf(bytes);

@@ -29,20 +29,20 @@ describe('Widths', () => {
   it('takes the width of code 255 from a Widths array longer than the codes it can reach', () => {
     // Table 111, Widths: "The first element in the array shall be the width of the glyph for the character code that equals FirstChar".
     const read = widthsOf(`<</FirstChar 0/LastChar 299/Widths[${widths300.join(' ')}]/FontDescriptor<</MissingWidth 7>>>>`, 'TrueType');
-    expect([0, 1, 254, 255].map(code => read?.(code))).toStrictEqual([1000, 1001, 1254, 1255]);
+    expect([[0, 1, 254, 255].map(code => read?.width(code)), read?.entries]).toStrictEqual([[1000, 1001, 1254, 1255], 256]);
   });
 
   it('takes codes 0 to 255 from the entries after those of codes below 0', () => {
     const read = widthsOf(`<</FirstChar -3/Widths[${widths300.join(' ')}]/FontDescriptor<</MissingWidth 7>>>>`, 'Type1');
-    expect([0, 1, 255].map(code => read?.(code))).toStrictEqual([1003, 1004, 1258]);
+    expect([[0, 1, 255].map(code => read?.width(code)), read?.entries]).toStrictEqual([[1003, 1004, 1258], 256]);
   });
 
   it('gives every code MissingWidth when FirstChar is not an integer', () => {
     // Table 111, Widths: the first element is "the width of the glyph for the character code that equals FirstChar", which no code equals.
     const reads = ['-0.5', '0.5'].map(first => widthsOf(`<</FirstChar ${first}/Widths[${widths300.join(' ')}]/FontDescriptor<</MissingWidth 7>>>>`, 'Type1'));
-    expect(reads.map(read => [0, 1, 255].map(code => read?.(code)))).toStrictEqual([
-      [7, 7, 7],
-      [7, 7, 7],
+    expect(reads.map(read => [...[0, 1, 255].map(code => read?.width(code)), read?.entries])).toStrictEqual([
+      [7, 7, 7, 0],
+      [7, 7, 7, 0],
     ]);
   });
 
@@ -69,7 +69,7 @@ describe('properties', () => {
         const read = widthsOf(`<<${entries}>>`, subtype);
         const outside = subtype === 'Type3' ? 0 : 250;
         const codes = Array.from({ length: 256 }, (_, code) => code);
-        expect(codes.map(code => read?.(code))).toStrictEqual(codes.map(code => (code >= first && code <= last ? widths[code - first] : outside)));
+        expect(codes.map(code => read?.width(code))).toStrictEqual(codes.map(code => (code >= first && code <= last ? widths[code - first] : outside)));
       }),
     );
   });
@@ -104,6 +104,11 @@ describe('Differences', () => {
     // ISO 32000-1:2008, 9.6.6.1: "Subsequent names replace consecutive code indices until the next code appears in the array or the array ends."
     const read = inOperation(() => simpleGlyphNames(symbolicFont('[-2/m/n/o 253/x/y/z/w/v 2/q]')));
     expect([read.names, read.differences, read.problems]).toStrictEqual([namesAt({ 0: 'o', 2: 'q', 253: 'x', 254: 'y', 255: 'z' }), 9, []]);
+  });
+
+  it('reports the names it keeps for codes 0 to 255 and their characters, a name a later one replaces left out', () => {
+    const read = inOperation(() => simpleGlyphNames(symbolicFont('[65/Bee/C 65/Dd 300/Ignored]')));
+    expect([read.names, read.kept]).toStrictEqual([namesAt({ 65: 'Dd', 66: 'C' }), { names: 2, characters: 3 }]);
   });
 
   it('reads a Differences array of 500,000 entries into one problem and the names of codes 0 to 255', () => {
