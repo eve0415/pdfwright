@@ -11,7 +11,7 @@ import { internalsOf } from '../../document/documentInternals.ts';
 import { loadDocument } from '../../document/loadDocument.ts';
 import { withOperation } from '../../document/operation.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
-import { streamBody } from '../../testing/pdfBuilder.ts';
+import { latin1Text, streamBody } from '../../testing/pdfBuilder.ts';
 import { syntheticTrueType } from '../../testing/syntheticTrueType.ts';
 import { textPdfBytes } from '../../testing/textPdf.ts';
 import { RenderMemory } from '../renderMemory.ts';
@@ -560,6 +560,60 @@ describe('text clips over font programs that do not fit together', () => {
     expect([ample, tight].map(bound => providedBeside(clip, bound)).map(page => ({ warnings: page.warnings, rows: pixelRows(page) }))).toStrictEqual([
       expected,
       expected,
+    ]);
+  });
+});
+
+// A TrueType program named One whose A is a box 500 units wide and `top` units high.
+const boxProgram = (top: number): string =>
+  latin1Text(syntheticTrueType({ name: 'One', glyphs: [{ advance: 500 }, { advance: 500, box: [0, 0, 500, top] }], characters: [[0x41, 1]] }));
+
+// A 3 by 1 point page at 720 pixels an inch under `maxKeptBytes`, holding one text clip at 1 point: F1's A, embedded through descriptor 11 as a box 700 units high, F2's A, whose font has no program, so that fontProvider is asked for one and sets descriptor 11 to descriptor 15, whose program draws A 200 units high, and F1's A again 1.5 points further on; then a red fill of the page.
+const editedMidClip = (maxKeptBytes: number): RenderedPage => {
+  const document = loadDocument(
+    textPdfBytes({
+      pages: [
+        {
+          content: 'BT 7 Tr /F1 1 Tf (A) Tj /F2 1 Tf (A) Tj /F1 1 Tf 1.5 0 Td (A) Tj ET 1 0 0 rg 0 0 3 1 re f',
+          resources: '/Font<</F1 10 0 R/F2 20 0 R>>',
+          entries: '/CropBox[0 0 3 1]',
+        },
+      ],
+      objects: [
+        {
+          number: 10,
+          body: '<</Type/Font/Subtype/TrueType/BaseFont/One/Encoding/WinAnsiEncoding/FirstChar 65/LastChar 65/Widths[500]/FontDescriptor 11 0 R>>',
+        },
+        { number: 11, body: '<</Type/FontDescriptor/FontName/One/Flags 32/Ascent 800/Descent -200/FontFile2 12 0 R>>' },
+        { number: 12, body: streamBody('', boxProgram(700)) },
+        { number: 15, body: '<</Type/FontDescriptor/FontName/One/Flags 32/Ascent 800/Descent -200/FontFile2 16 0 R>>' },
+        { number: 16, body: streamBody('', boxProgram(200)) },
+        { number: 20, body: '<</Type/Font/Subtype/TrueType/BaseFont/Missing/Encoding/WinAnsiEncoding/FirstChar 65/LastChar 65/Widths[500]>>' },
+      ],
+    }),
+  );
+  return renderPage(document, 0, {
+    size: { kind: 'resolution', pixelsPerInch: 720 },
+    maxKeptBytes,
+    fontProvider: () => {
+      document.set({ kind: 'reference', objectNumber: 11, generation: 0 }, document.get({ kind: 'reference', objectNumber: 15, generation: 0 }));
+      return undefined;
+    },
+  });
+};
+
+describe('text clips over a font program an edit replaces while the clip is built', () => {
+  // Ten pixels a point: F1's first A covers columns 0 to 4 and rows 3 to 9, and F2's A, drawn as a box up to its ascent of 800, columns 5 to 9 and rows 2 to 9. The third A, columns 15 to 19, is the 700-unit box while the outline cache still holds the A read before the edit, as at the default maxKeptBytes, and the 200-unit box, rows 8 and 9, at maxKeptBytes 4,096, under which the cache has dropped it and it is read again from program 16.
+  it("clips a glyph read again from the program put in place with that program's outline, and one the outline cache still holds with the outline read before", () => {
+    const first = 'RRRRRRRRRR';
+    const warnings = [{ kind: 'font-not-drawn', detail: 'Missing: not-embedded: the font embeds no program; fontProvider gave no program' }];
+    const top = ['..............................', '..............................', '.....RRRRR....................'];
+    expect([drawn(editedMidClip(33_554_432)), drawn(editedMidClip(4096))]).toStrictEqual([
+      { warnings, rows: [...top, ...Array.from({ length: 7 }, () => `${first}.....RRRRR..........`)] },
+      {
+        warnings,
+        rows: [...top, ...Array.from({ length: 5 }, () => `${first}....................`), ...Array.from({ length: 2 }, () => `${first}.....RRRRR..........`)],
+      },
     ]);
   });
 });
