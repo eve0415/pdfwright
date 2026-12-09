@@ -33,6 +33,10 @@ const steps = (from: number, to: number, end: (low: number) => number): Array<re
   Array.from({ length: to - from + 1 }, (_, index) => [from + index, end(from + index)] as const);
 
 describe('mapping tables', () => {
+  it('shares the table and order of builds with no entries', () => {
+    expect(MappingTable.build({ lengths: [], lows: [], highs: [] })).toBe(MappingTable.build({ lengths: [], lows: [], highs: [] }));
+  });
+
   it.each([
     { label: 'a later range ends before the code', ranges: [range('wide', 0, 100), range('inner', 10, 20)], found: 'wide' },
     { label: 'a later range holds the code', ranges: [range('wide', 0, 100), range('inner', 40, 60)], found: 'inner' },
@@ -164,6 +168,24 @@ describe('mapping tables', () => {
     const hit = { steps: 0 };
     const miss = { steps: 0 };
     expect([find({ length: 1, value: 1 }, hit)?.id, hit.steps, find({ length: 1, value: 4 }, miss), miss.steps]).toStrictEqual(['first', 2, undefined, 2]);
+  });
+
+  it('counts the probes of earlier subtrees and takes the nearest range whose end equals the code', () => {
+    const ranges = Array.from({ length: 40 }, (_, index) => {
+      const low = index === 0 ? 0 : 3 * (index - 1) + 1;
+      return range(String(index), low, index === 0 || index === 16 ? 117 : low + 1, 2);
+    });
+    const find = lookupOf(ranges);
+    expect(
+      [0, 117, 120].map(value => {
+        const work = { steps: 0 };
+        return [find({ length: 2, value }, work)?.id, work.steps];
+      }),
+    ).toStrictEqual([
+      ['0', 7],
+      ['16', 24],
+      [undefined, 14],
+    ]);
   });
 
   it('does not alias a length-two lookup outside 32 bits to a three-byte code', () => {

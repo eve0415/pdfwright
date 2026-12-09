@@ -49,7 +49,7 @@ const blocks = (count: number, operator: string, entry: (index: number) => strin
 };
 
 // Walk own data properties and count each backing buffer once, including any bytes beyond a retained view.
-const retainedStorage = (roots: ReadonlyArray<object>): { readonly bytes: number; readonly objects: number; readonly slots: number } => {
+const retainedStorage = (roots: ReadonlyArray<object>) => {
   const seen = new Set<object>();
   const buffers = new Set<ArrayBufferLike>();
   const pending = [...roots];
@@ -91,6 +91,7 @@ describe('what a parsed CMap holds', () => {
     { label: 'largest one-byte key', text: '1 begincidchar <ff> 0 endcidchar', limit: 3 },
     { label: 'largest two-byte key and CID', text: '1 begincidchar <ffff> 65535 endcidchar', limit: 4 },
     { label: 'largest four-byte key and CID', text: '1 begincidchar <ffffffff> 4294967295 endcidchar', limit: 8 },
+    { label: 'eight full blocks of overlapping ranges', text: blocks(64, 'cidrange', index => `<${hex(index, 1)}><${hex(index + 2, 1)}>0`), limit: 272 },
     {
       label: 'overlapping cidrange entries',
       text: blocks(MANY, 'cidrange', index => `<${hex(index, 2)}><${hex(index + 300, 2)}>0`),
@@ -134,6 +135,17 @@ describe('what a parsed CMap holds', () => {
       slots: 4,
       bytes: 3,
     });
+  });
+
+  it('shares the inherited codespace groups when a child adds no ranges', () => {
+    const [parent] = parsedAndReady('1 begincodespacerange <0000> <ffff> endcodespacerange');
+    const parsed = parseCMap(latin1Bytes('/Parent usecmap /WMode 1 def'), 2);
+    const child = new CMap(parsed, parent);
+    const parentStorage = retainedStorage([parent]);
+    const childStorage = retainedStorage([child]);
+    expect([childStorage.bytes - parentStorage.bytes, childStorage.objects - parentStorage.objects, childStorage.slots - parentStorage.slots]).toStrictEqual([
+      0, 1, 0,
+    ]);
   });
 
   it('decodes a truncated range destination only once across different codes', () => {

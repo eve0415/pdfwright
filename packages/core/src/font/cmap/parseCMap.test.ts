@@ -314,10 +314,11 @@ describe('embedded and ToUnicode CMaps', () => {
     expect([parsed.unicode.count, [...parsed.problems], cmap.unicode(code('00')), cmap.unicode(code('01'))]).toStrictEqual([1, [], 'A', undefined]);
   });
 
-  it('counts notdef mappings in a usecmap chain, including definitions a later one replaces', () => {
+  it('counts notdef mappings alongside character mappings in a usecmap chain', () => {
     const parent = cmapOf(cidChars(40_000).replaceAll('cidchar', 'notdefchar'));
     const child = (count: number): CMap => cmapOf(cidChars(count), parent);
-    expect([child(25_536).mapped(code('0063bf')), child(25_536).notdef(code('009c3f'))]).toStrictEqual([1, 1]);
+    const atLimit = child(25_536);
+    expect([atLimit.mapped(code('0063bf')), atLimit.notdef(code('009c3f'))]).toStrictEqual([1, 1]);
     expect(() => child(25_537)).toThrow(ResourceLimitError);
     expect(() => child(25_537)).toThrow(expect.objectContaining({ reason: 'cmap-chain-entries' }));
   });
@@ -337,6 +338,12 @@ describe('embedded and ToUnicode CMaps', () => {
     expect([...parsed.problems].map(problem => problem.kind)).toStrictEqual(['damaged']);
     const cmap = new CMap(parsed);
     expect([cmap.unicode(code('10')), cmap.unicode(code('11')), cmap.unicode(code('12'))]).toStrictEqual(['A', 'B', undefined]);
+  });
+
+  it('uses the parent outside a child bfrange but preserves empty and missing destinations inside it', () => {
+    const parent = cmapOf('1 beginbfrange <00> <04> <0041> endbfrange');
+    const child = cmapOf('1 beginbfrange <01> <03> [<> /missing] endbfrange', parent);
+    expect(['00', '01', '02', '03', '04'].map(hex => child.unicode(code(hex)))).toStrictEqual(['A', '', undefined, undefined, 'E']);
   });
 
   it('decodes an unpaired surrogate as U+FFFD and reports it', () => {

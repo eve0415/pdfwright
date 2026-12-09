@@ -11,6 +11,7 @@ import { latin1Bytes, streamBody } from '../../testing/pdfBuilder.ts';
 import { fontDocument } from '../testing/fontDocument.ts';
 
 import { CMapResolver } from './cmapResolver.ts';
+import { parseCMap } from './parseCMap.ts';
 
 const provider = (files: Readonly<Record<string, string>>): CMapProvider => ({
   cmap: vi.fn<(name: string) => Uint8Array | undefined>((name: string) => (name in files ? latin1Bytes(files[name] ?? '') : undefined)),
@@ -26,6 +27,14 @@ const cmapOf = (result: CMapResult): CMap => {
 const PARENT = '/CMapName /Parent def 1 begincodespacerange <0000> <FFFF> endcodespacerange 1 begincidrange <0000> <00FF> 100 endcidrange';
 
 describe('resolved CMaps', () => {
+  it('shares one set of problems when the CMap or its parent has no problems', () => {
+    const clean = parseCMap(latin1Bytes(''), 2).problems;
+    const damaged = parseCMap(latin1Bytes('usecmap'), 2).problems;
+    expect(clean.followedBy(damaged)).toBe(damaged);
+    expect(damaged.followedBy(clean)).toBe(damaged);
+    expect(clean.followedBy(clean).empty).toBe(true);
+  });
+
   it('builds in Identity-H and Identity-V without a provider', () => {
     const resolver = new CMapResolver(fontDocument(), undefined);
     const horizontal = cmapOf(resolver.named('Identity-H'));
@@ -170,7 +179,7 @@ describe('resolved CMaps, at their limits', () => {
       Array.from({ length }, (_, index) => `a CID mapping at <${(length - index).toString(16).padStart(4, '0')}> is malformed`),
     );
     const a = { value: 0x41, length: 2 };
-    expect([cmap.mapped(a), cmap.notdef({ value: 0x141, length: 2 }), cmap.unicode(a)]).toStrictEqual([165, 19, 'X']);
+    expect([cmap.mapped(a), cmap.notdef({ value: 0x01_41, length: 2 }), cmap.unicode(a)]).toStrictEqual([165, 19, 'X']);
   });
 
   it('does not rebuild the keys of inherited codespace ranges for children with only a writing mode', () => {
