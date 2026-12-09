@@ -1789,3 +1789,60 @@ describe('simple TrueType fonts whose objects an edit changed during the call', 
     ]);
   });
 });
+
+// How matchText judges `intended` on a page that shows `firstShown` in font 10, whose program maps B to glyph 1 where the glyph <0002> draws is 2, then selects font 11, whose CMap provider edits the document as `edit` says, then `between` direct fonts, then selects font 10 again and shows `last`.
+const judgedAfterEditFrom = (
+  firstShown: string,
+  edit: (document: LoadedDocument) => void,
+  between: string,
+  last: string,
+  intended: string,
+): [string, number] => {
+  const names = between === '' ? [] : Array.from({ length: Number(between) }, (_, index) => index.toString(36).padStart(4, '0'));
+  const document = loadDocument(
+    textPdfBytes({
+      pages: [
+        {
+          resources: `/Font<</A 10 0 R/M 11 0 R${names.map(name => `/${name}<<>>`).join('')}>>`,
+          content: `BT /A 10 Tf 1 0 0 1 10 10 Tm ${firstShown} Tj /M 10 Tf ${names.map(name => `/${name} 1 Tf`).join(' ')} /A 10 Tf ${last} Tj ET`,
+          mediaBox: '0 0 60 30',
+        },
+      ],
+      objects: EDITED_OBJECTS,
+    }),
+  );
+  const text = extractText(document, 0, { cmapProvider: { cmap: name => (name === 'Custom-H' ? (edit(document), undefined) : undefined) } });
+  const judged = matchText(text, intended);
+  return [judged.status, judged.differences.filter(difference => difference.kind === 'glyph-disagrees').length];
+};
+
+// Sets font 10 to itself.
+const setFontAgain = (document: LoadedDocument): void => {
+  document.set(pdfReference(10, 0), document.get(pdfReference(10, 0)));
+};
+
+// Sets object 30, which no font reads.
+const setOther = (document: LoadedDocument): void => {
+  document.set(pdfReference(30, 0), { kind: 'integer', value: 2 });
+};
+
+// How matchText judges after a first show of <0002> (see judgedAfterEditFrom).
+const judgedAfterEdit = (edit: (document: LoadedDocument) => void, between: string, last: string, intended: string): [string, number] =>
+  judgedAfterEditFrom('<0002>', edit, between, last, intended);
+
+describe('the program evidence of a font shown again', () => {
+  it('keeps the evidence of a font whose glyphs came before an edit of its object when the font shows no glyph after it', () => {
+    expect([judgedAfterEdit(setFontAgain, '', '<>', 'B'), judgedAfterEdit(setFontAgain, '', '<0002>', 'BB')]).toStrictEqual([
+      ['mismatch', 1],
+      ['match', 0],
+    ]);
+  });
+
+  it('takes the evidence of a font first shown with no glyph from its first show that gives one', () => {
+    expect(judgedAfterEditFrom('<>', setFontAgain, '', '<0002>', 'B')).toStrictEqual(['mismatch', 1]);
+  });
+
+  it('keeps the evidence of a font read again after the font cache forgot its record, when an edit during the call changed no object the font read', () => {
+    expect(judgedAfterEdit(setOther, '16000', '<0002>', 'BB')).toStrictEqual(['mismatch', 2]);
+  });
+});

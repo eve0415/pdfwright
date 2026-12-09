@@ -1,5 +1,5 @@
 {
-  "revision": 19,
+  "revision": 20,
   "nodeCharges": {
     "searchEndstream.unkeptBlock": 1024,
     "decodeStream.unkeptEndstream": 1455,
@@ -51,9 +51,9 @@
     "extractText.reloadedFont": 70220633,
     "extractText.reloadedProgram": 70239360,
     "extractText.droppedFontText": 70215122,
-    "extractText.droppedFontRecords": 153309,
+    "extractText.droppedFontRecords": 210916,
     "extractText.unsharedFontNames": 36446045,
-    "extractText.forgottenFontRecord": 157640,
+    "extractText.forgottenFontRecord": 215247,
     "extractText.cidWidths": 10599,
     "extractText.largeCollectionCid": 5193,
     "listColorants.paints": 19469,
@@ -187,6 +187,17 @@
     "renderPage.refusedDirectTransfer": 7525,
     "renderPage.keptFailedTransfer": 71972,
     "renderPage.directTransferPastBytes": 4214250,
-    "renderPage.transferPastBytes": 7635495
+    "renderPage.transferPastBytes": 7635495,
+    "renderPage.textClipReadAgain": 87836,
+    "renderPage.untrackedForms": 30541,
+    "renderPage.sharedProfile": 7966,
+    "renderPage.profileGroups": 8287491,
+    "renderPage.reparsedColorant": 211703,
+    "renderPage.parentFieldEdit": 13451,
+    "renderPage.defaultSpaceNameForms": 20521,
+    "renderPage.cachedSpaceDepth": 40078,
+    "renderPage.keptProfileIndexed": 1320346,
+    "renderPage.keptAfterBuildDrop": 114050,
+    "renderPage.keptOverDroppedBase": 132317
   }
 }

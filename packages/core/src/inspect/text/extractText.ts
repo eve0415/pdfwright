@@ -2,6 +2,7 @@ import type { ClipClass, Quad } from '../../content/clip.ts';
 import type { InspectWarning } from '../../content/inspectWarning.ts';
 import type { ContentSource, CoverEvent, GlyphDrawnEvent, GraphicsState, MarkedContent, TextShowEvent } from '../../content/interpreter.ts';
 import type { DocumentInternals } from '../../document/documentInternals.ts';
+import type { EditedObjects } from '../../document/editedObjects.ts';
 import type { LoadedDocument } from '../../document/loadDocument.ts';
 import type { CMapProvider } from '../../font/cmap/cmapProvider.ts';
 import type { FontGlyph, FontModel } from '../../font/fontModel.ts';
@@ -331,13 +332,45 @@ const hiddenPart = (covers: CoverIndex, { core, inner, clip }: { core: Quad; inn
   return samples(inner).some(point => hidden(point)) ? 'partly' : 'none';
 };
 
-// What `fonts()` reports of a shown font, kept in place of its model: its key, whether it is a simple TrueType font, and for a CIDFontType2 font the function that reads its embedded cmap when the fonts are listed, which keeps the font's decoded program once read; with the identity generation of the first model shown for the key. A key shown from a model of another generation too, after an edit of the font's objects during the call, is mixed: its models may embed different programs, so it is listed with neither. A model the font cache read again after it forgot the font's record, in a call with no edit, keeps generation 0 and reads what the first model read.
+// What `fonts()` reports of a shown font, kept in place of its model: its key, whether it is a simple TrueType font, and for a CIDFontType2 font the function that reads its embedded cmap when the fonts are listed, which keeps the font's decoded program once read; taken from the first model whose show gave a glyph or text, with its generation and whether the objects it read (FontModel `reads`) are unchanged since its load, which keeps the set of those objects, once for each key shown. A key shown from a model of another generation after an edit changed an object the first model read is mixed: its models may embed different programs, so it is listed with neither. A model of another generation whose first model's objects are unchanged, read again after the font cache forgot its record, reads what the first model read.
 interface ShownFont {
   readonly key: string;
   readonly generation: number;
+  unchanged: () => boolean;
+  readonly contributed: boolean;
+  mixed: boolean;
   simpleTrueType: boolean;
   embeddedCmap: FontModel['embeddedCmap'] | undefined;
 }
+
+// Whether no edit since `font` was loaded changed an object its reads decided it from, asking the document one question for each object edited since it last asked, and none once an edit has changed one.
+const unchangedSince = (objects: EditedObjects, { reads, loadRevision }: FontModel): (() => boolean) => {
+  let since: number | undefined = loadRevision;
+  return () => {
+    if (since === undefined) {
+      return false;
+    }
+    if (since !== objects.objectRevision) {
+      if (objects.changedSince(since, number => reads.has(number))) {
+        since = undefined;
+        return false;
+      }
+      since = objects.objectRevision;
+    }
+    return true;
+  };
+};
+
+// What a shown font reports, from `font`.
+const shownFont = (font: FontModel, contributed: boolean, objects: EditedObjects): ShownFont => ({
+  key: font.key,
+  generation: font.generation,
+  unchanged: unchangedSince(objects, font),
+  contributed,
+  mixed: false,
+  simpleTrueType: font.subtype === 'TrueType',
+  embeddedCmap: font.descendant?.subtype === 'CIDFontType2' ? font.embeddedCmap : undefined,
+});
 
 // The embedded cmap of a CIDFontType2 font, and whether it embeds a TrueType program without a usable one; a program that cannot be read has none.
 const embeddedCmapOf = (font: ShownFont): Pick<TextFont, 'cmap' | 'cmapMissing'> => {
@@ -399,17 +432,16 @@ class TextCollector {
     if (this.glyphs.length + event.glyphs.length + (event.unsplit === undefined ? 0 : 1) > this.maxGlyphs) {
       throw new ResourceLimitError('max-glyphs', `the page shows more than maxGlyphs (${String(this.maxGlyphs)}) glyphs`);
     }
+    // A show of no glyph and no text gives no evidence, so it changes what the font reports only when it is the font's first show.
+    const contributes = event.glyphs.length > 0 || event.unsplit !== undefined;
     const shown = this.shownFonts.get(font.key);
-    if (shown === undefined) {
-      this.shownFonts.set(font.key, {
-        key: font.key,
-        generation: font.generation,
-        simpleTrueType: font.subtype === 'TrueType',
-        embeddedCmap: font.descendant?.subtype === 'CIDFontType2' ? font.embeddedCmap : undefined,
-      });
-    } else if (shown.generation !== font.generation) {
+    if (shown === undefined || (contributes && !shown.contributed)) {
+      this.shownFonts.set(font.key, shownFont(font, contributes, this.document.objects));
+    } else if (contributes && !shown.mixed && shown.generation !== font.generation && !shown.unchanged()) {
+      shown.mixed = true;
       shown.simpleTrueType = false;
       shown.embeddedCmap = undefined;
+      shown.unchanged = () => false;
     }
     const source = sourceOf(event.context.sources);
     const markedContent = event.markedContent.map(({ tag, properties }) => ({ tag: this.tag(tag), mcid: mcidOf(this.document, properties) }));

@@ -201,6 +201,29 @@ const twice = (scaling: string, maxRenderBytes: number): Call => {
   return call(content, maxRenderBytes, outlineDocument(content));
 };
 
+// An A in F1 at 100 points from (0, 1) and an A in F2 at the same place, with −30 of character spacing, at a horizontal scaling of `scaling` percent, clipped to and then filled with one pixel; F2, font 103, is F1, font 100, under another object, with the same BaseFont and program.
+const twoFonts = (scaling: string, maxRenderBytes: number): Call => {
+  const content = `BT /F1 100 Tf ${scaling} Tz 7 Tr 0 1 Td -30 Tc (A) Tj /F2 100 Tf (A) Tj ET 0 0 1 rg 1 1 1 1 re f`;
+  const loaded = loadDocument(
+    textPdfBytes({
+      pages: [{ content, resources: '/Font<</F1 100 0 R/F2 103 0 R>>', entries: '/CropBox[0 0 40 40]' }],
+      objects: [
+        {
+          number: 100,
+          body: '<</Type/Font/Subtype/TrueType/BaseFont/Box/Encoding/WinAnsiEncoding/FirstChar 65/LastChar 65/Widths[300]/FontDescriptor 101 0 R>>',
+        },
+        { number: 101, body: '<</Type/FontDescriptor/FontName/Box/Flags 32/Ascent 800/Descent -200/FontFile2 102 0 R>>' },
+        { number: 102, body: streamBody('', latin1Text(BOX_OUTLINE)) },
+        {
+          number: 103,
+          body: '<</Type/Font/Subtype/TrueType/BaseFont/Box/Encoding/WinAnsiEncoding/FirstChar 65/LastChar 65/Widths[300]/FontDescriptor 101 0 R>>',
+        },
+      ],
+    }),
+  );
+  return call(content, maxRenderBytes, loaded);
+};
+
 describe('the bytes a text clip holds for the outlines it keeps', () => {
   // While the union of the glyphs' boxes is measured the clip holds the A's shape, its outline and its device path, 136 + 581 + 608 = 1,325 bytes.
   // A mask of 36 by 20 pixels at a scaling of 120 and of 39 by 20 at 130 does not fit beside the shape and the outline, so at 1,325 bytes the cells of each mask are charged before its reservation fails, and the second page is charged (780 − 720) / 4 = 15 bytes more; one byte under, the clip is refused as it is measured, and the two pages are charged the same.
@@ -217,6 +240,16 @@ describe('the bytes a text clip holds for the outlines it keeps', () => {
   it('holds an outline that several glyphs share once', () => {
     const measured = 2 * KEPT_SHAPE + KEPT_OUTLINE + 2 * GLYPH_PATH;
     const pages = [measured, measured - 1].flatMap(bound => [twice('130', bound), twice('133', bound)]);
+    expect(pages.map(warned)).toStrictEqual([[SKIPPED], [SKIPPED], [SKIPPED], [SKIPPED]]);
+    const [narrowAt, wideAt, narrowUnder, wideUnder] = pages.map(({ spent }) => spent);
+    expect([(wideAt ?? 0) - (narrowAt ?? 0), (wideUnder ?? 0) - (narrowUnder ?? 0)]).toStrictEqual([5, 0]);
+  });
+
+  // An A in F1 and an A in F2, two fonts of one BaseFont reading one program, at one place keep an outline each, since the outline cache keeps each font's outline apart: while the second is measured the clip holds both shapes, both outlines and both device paths, 2 × 136 + 2 × 581 + 2 × 608 = 2,650 bytes, where one outline shared by both would make it 2,069.
+  // As above, both pages fit the mask after the measure but not the next glyph path beside it, so at 2,650 bytes the second page is charged 5 bytes more for the cells; one byte under, the clip is refused as it is measured.
+  it('holds an outline for each font of glyphs read from one program', () => {
+    const measured = 2 * KEPT_SHAPE + 2 * KEPT_OUTLINE + 2 * GLYPH_PATH;
+    const pages = [measured, measured - 1].flatMap(bound => [twoFonts('130', bound), twoFonts('133', bound)]);
     expect(pages.map(warned)).toStrictEqual([[SKIPPED], [SKIPPED], [SKIPPED], [SKIPPED]]);
     const [narrowAt, wideAt, narrowUnder, wideUnder] = pages.map(({ spent }) => spent);
     expect([(wideAt ?? 0) - (narrowAt ?? 0), (wideUnder ?? 0) - (narrowUnder ?? 0)]).toStrictEqual([5, 0]);

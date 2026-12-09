@@ -138,3 +138,85 @@ describe('a font whose objects an edit changed during the call', () => {
     expect([lastGlyph('plain', false), lastGlyph('plain', true), lastGlyph('saved', false), lastGlyph('saved', true)]).toStrictEqual([255, 255, 255, 255]);
   });
 });
+
+// A direct Type 3 font whose glyph a draws in font C, which its resources hold directly, a Type 0 font whose CID 1 advances `width` units.
+const nestingType3 = (width: number): string =>
+  `<</Type/Font/Subtype/Type3/FontBBox[0 0 1000 1000]/FontMatrix[0.001 0 0 0.001 0 0]/CharProcs<</a 40 0 R>>/Encoding<</Differences[97/a]>>/FirstChar 97/LastChar 97/Widths[1000]/Resources<</Font<</C<</Type/Font/Subtype/Type0/BaseFont/C/Encoding/Identity-H/DescendantFonts[<</Type/Font/Subtype/CIDFontType0/BaseFont/C/CIDSystemInfo<</Registry(Adobe)/Ordering(Identity)/Supplement 0>>/W[1[${String(width)}]]>>]>>>>>>>>`;
+
+// The green value of pixel (47, 10), which the first of the two grey boxes the Type 3 glyph a draws at x = 40 covers, at 204, when its Type 0 font C advances 900 units, and leaves white when it advances 200. Font C, with no program, is held directly by the resources of the direct Type 3 font that the indirect ExtGState Font array 33 holds; the page shows a at x = 10, selects three fonts that drop both fonts from the font cache, and shows a at x = 40. fontProvider, asked for C at its first glyph, sets object `edited` to object 34, an array whose Type 3 font holds C with a width of 200.
+const nestedBoxPixel = (edited: number): number | undefined => {
+  const pads = [20, 21, 22];
+  const document = loadDocument(
+    textPdfBytes({
+      pages: [
+        {
+          resources: `/ExtGState<</G 30 0 R>>/Font<<${pads.map(number => `/P${String(number)} ${String(number)} 0 R`).join('')}>>`,
+          content: `1 0 0 rg BT /G gs 1 0 0 1 10 5 Tm (a) Tj ET BT ${pads.map(number => `/P${String(number)} 1 Tf`).join(' ')} ET BT /G gs 1 0 0 1 40 5 Tm (a) Tj ET`,
+          mediaBox: '0 0 80 20',
+        },
+      ],
+      objects: [
+        { number: 30, body: '<</Font 33 0 R>>' },
+        { number: 33, body: `[${nestingType3(900)} 12]` },
+        { number: 34, body: `[${nestingType3(200)} 12]` },
+        { number: 35, body: '1' },
+        { number: 40, body: streamBody('', '1000 0 d0 BT /C 1000 Tf <00010001> Tj ET') },
+        ...pads.map(number => ({ number, body: `<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Pad[${'0 '.repeat(90_000)}]>>` })),
+      ],
+    }),
+  );
+  const bitmap = renderPage(document, 0, {
+    size: PPI_72,
+    fontProvider: () => {
+      document.set({ kind: 'reference', objectNumber: edited, generation: 0 }, document.get({ kind: 'reference', objectNumber: 34, generation: 0 }));
+      return undefined;
+    },
+  });
+  return bitmap.rgba[(10 * bitmap.width + 47) * 4 + 1];
+};
+
+describe('a font held by a direct Type 3 font in an indirect ExtGState Font array', () => {
+  it('is read again with its edited widths after an edit of the array, and not after an edit of another object', () => {
+    expect([nestedBoxPixel(33), nestedBoxPixel(35)]).toStrictEqual([255, 204]);
+  });
+});
+
+// The red value of pixels (12, 14) and (42, 14), 0 where the blue fill shows through the clip and 255 where it does not, on a page that clips, in render mode 7, to the glyph A of font 10 at x = 10, whose program draws it 700 units tall, then shows A in font 11 in render mode 0, for which fontProvider is asked and sets font 10 to font 12, whose program draws A 300 units tall, selects three large fonts that drop font 10, clips to A of font 10 again at x = 40 in the same text object, and fills the page in blue through the clip: (42, 14), 6 points above the baseline, is inside the 700-unit box only.
+const clippedAfterEdit = (): [number | undefined, number | undefined] => {
+  const document = loadDocument(
+    textPdfBytes({
+      pages: [
+        {
+          resources: '/Font<</A 10 0 R/M 11 0 R/P 20 0 R/U 21 0 R/V 22 0 R>>',
+          content:
+            'BT 7 Tr /A 10 Tf 1 0 0 1 10 10 Tm (A) Tj 0 Tr /M 10 Tf 1 0 0 1 20 20 Tm (A) Tj 7 Tr /P 10 Tf /U 10 Tf /V 10 Tf /A 10 Tf 1 0 0 1 40 10 Tm (A) Tj ET 0 0 1 rg 0 0 60 30 re f',
+          mediaBox: '0 0 60 30',
+        },
+      ],
+      objects: [
+        { number: 10, body: boxFont(13) },
+        { number: 11, body: '<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>' },
+        { number: 12, body: boxFont(14) },
+        { number: 13, body: boxProgram(700) },
+        { number: 14, body: boxProgram(300) },
+        padFont(20),
+        padFont(21),
+        padFont(22),
+      ],
+    }),
+  );
+  const bitmap = renderPage(document, 0, {
+    size: PPI_72,
+    fontProvider: () => {
+      document.set({ kind: 'reference', objectNumber: 10, generation: 0 }, document.get({ kind: 'reference', objectNumber: 12, generation: 0 }));
+      return undefined;
+    },
+  });
+  return [bitmap.rgba[(14 * bitmap.width + 12) * 4], bitmap.rgba[(14 * bitmap.width + 42) * 4]];
+};
+
+describe('a text clip whose glyphs come from a font before and after an edit of its objects', () => {
+  it('clips to each glyph with the outline of the program its font read', () => {
+    expect(clippedAfterEdit()).toStrictEqual([0, 255]);
+  });
+});

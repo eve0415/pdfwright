@@ -1,5 +1,5 @@
 {
-  "revision": 7,
+  "revision": 8,
   "hashes": {
     "fillRules": {
       "rgba": "756b6b689ef7e12723e8c9378e5c440e97861002b81227f10de026c3c8397b9d",
@@ -100,6 +100,18 @@
     "maskedImages": {
       "rgba": "33e1436bf15cbf23f2480a426870c622500de73fcb389db45093e895b3c4fbb8",
       "png": "09c69886bd6e1712922d64b25f290004744592731e5745f32ad4c1f0cfd96855"
+    },
+    "textClipOutlines": {
+      "rgba": "ff34be9bb2fcdc8cf936b3344df2c69fb537251c2a1ce07c7b64855c801c0acc",
+      "png": "6f5dba2e0969637c868dee4a4341ebd88c7fdffb2c69927bd277536a2bb41c8f"
+    },
+    "sharedProfile": {
+      "rgba": "24fc5229c82b53a2f0725bc8dc0f453db22340a33555f00f05d3882abaefec3e",
+      "png": "122ec6a3ad1d589068d49045e3131001de2ddea6c682ce6a84701d9a13a8b7c0"
+    },
+    "defaultSpaceForms": {
+      "rgba": "eb109809e0186747abace86495bcbe18c5d4adeb2e7e92347b7d8e35a43770a6",
+      "png": "8ad2796038554885c9346330eee357a77a7f7c0d9b88649e5e811f89e7e49970"
     },
     "editedPlain": {
       "rgba": "b34dc26a88c391049b4d8b5768d3dafa4434f96eb5c6d9adcd8cf8680e6cc46b",
