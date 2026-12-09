@@ -230,7 +230,7 @@ For example, four spaces whose tables each decode to the 16 MiB that `maxDecoded
 
 ### Kept chains of resources
 
-A walk keeps, for the whole page, the chain of resource dictionaries that each form, tiling pattern cell, Type 3 glyph procedure, annotation appearance and soft-mask group is drawn under, one for each chain and Resources dictionary it is extended with, so that a stream drawn again under the same chain with the same Resources resolves the colours it selects once and, with `forms: 'once-per-state'`, finds the state of its earlier draws.
+A walk keeps, for the whole page, the chain of resource dictionaries that each form, tiling pattern cell, Type 3 glyph procedure, annotation appearance and soft-mask group is drawn under, one for each chain and Resources dictionary it is extended with, so that a stream drawn again under the same chain with the same Resources shares its chain, by which the walk keys the colour space resolutions of its paints and, with `forms: 'once-per-state'`, the states of the forms it draws.
 A chain is kept only while the Resources dictionary it ends with is held elsewhere, as the parsed-object cache holds it.
 The first 4,096 chains a page keeps count nothing, and each chain past them counts 512 bytes against the processed bytes of the call, and 16 more for each dictionary in it, before it is kept, so that a page whose forms draw one another in many distinct ways reaches `max-processed-bytes` rather than holding memory without bound.
 Measured on Node 26, a chain held about 480 bytes at 19 dictionaries and 1,040 at 65, and with a fill in each form walked once for each state, with what the walk keeps for the chain, 715 and 1,294, which the 816 and 1,552 bytes they count cover.
