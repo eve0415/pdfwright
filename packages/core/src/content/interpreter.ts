@@ -118,6 +118,9 @@ const DASH = pdfName('D').bytes;
 /** The default for `InterpretOptions.maxContentBytes`: 256 MiB. */
 export const MAX_CONTENT_BYTES = 268_435_456;
 
+/** The decoded content kept for later draws by inspection and by rendering at its default maxKeptBytes: 4 MiB. */
+export const DEFAULT_KEPT_CONTENT_BYTES = 4_194_304;
+
 // Content execution uses JavaScript call frames for nested forms, patterns, glyphs and masks.
 const MAX_CONTENT_DEPTH = 64;
 
@@ -537,7 +540,7 @@ export interface InterpretOptions extends InterpretHandlers {
    */
   readonly maxContentBytes?: number;
   /**
-   * The decoded bytes of form, pattern cell and annotation content the page keeps at once for later draws of the same stream, from its second decode until the call ends or an edit of the document's objects drops it; content that would take the kept bytes past it is decoded again at each draw instead. Such a draw charges what a draw of kept content charges, and beside it what parsing the objects its Filter and DecodeParms name costs when the document's cache has dropped them. It bounds the streams tracked for keeping too, apart from their content: each stream decoded under its reference is tracked from its first decode at 512 bytes of records, so that at most `maxKeptContentBytes / 512`, rounded down, are tracked at once, and a stream first decoded once that many are is decoded again at each draw, as content past the bound is; at 0 nothing is tracked or kept, an empty content included. Absent, kept content is bounded by `maxContentBytes` alone, and the streams tracked by the draws the operations allow.
+   * The decoded bytes of form, soft-mask group and annotation appearance content the page keeps at once for later draws of the same stream, from its second decode until the call ends or an edit of the document's objects drops it; content that would take the kept bytes past it is decoded again at each draw instead. Such a draw charges what a draw of kept content charges, and beside it what parsing the objects its Filter and DecodeParms name costs when the document's cache has dropped them. It bounds the streams tracked for keeping too, apart from their content: each stream decoded under its reference is tracked from its first decode at 512 bytes of records, so that at most `maxKeptContentBytes / 512`, rounded down, are tracked at once, and a stream first decoded once that many are is decoded again at each draw, as content past the bound is; at 0 nothing is tracked or kept, an empty content included. Absent, kept content is bounded by `maxContentBytes` alone, and the streams tracked by the draws the operations allow.
    */
   readonly maxKeptContentBytes?: number;
   /** The glyphs the page may show, counting the text of a form, tiling pattern cell, Type 3 glyph procedure, soft-mask group or annotation appearance each time it runs, although text-show events do not deliver the text of a glyph procedure; past it ResourceLimitError `max-glyphs` is thrown. Default 1,000,000. */

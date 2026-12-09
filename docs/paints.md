@@ -180,6 +180,9 @@ The bounds are not the only reason a draw is walked rather than skipped, and the
 ## Limits and costs
 
 The walk takes `maxOperations`, `maxContentBytes`, `maxGlyphs`, `maxProcessedBytes` and `cmapProvider` as `extractText` does.
+Each page can keep up to 4 MiB (4,194,304 bytes) of decoded form, soft-mask group and annotation appearance content for reuse and track up to 8,192 streams for keeping, including streams drawn only once.
+A draw that is walked decodes and charges the stream again if its content would take the total past 4 MiB or the stream could not be tracked.
+A new decode can also parse and charge the objects named by `Filter` and `DecodeParms` again if the document's cache has dropped them.
 
 ### Tint transform charges
 

@@ -6,6 +6,7 @@
  * The revision is raised whenever identical input and options are charged differently, including to correct an undercount or an overcharge; a change to a charge that no pinned figure reaches adds a figure with it.
  * The figures also include a repeated endstream search in a block beyond the index's retention bound.
  * They include a walk once per state that selects long ColorSpace resource names without drawing under them, then draws twice in each of 1,180 distinct DeviceN states.
+ * They include two walks of repeated forms whose total decoded content is 4 MiB and 4 MiB plus one byte, with no parsed-object cache.
  * They also cover rendering two adjacent large CIDs with different W or W2 metrics and extracting text whose collection map only maps the smaller CID.
  */
-export const CHARGE_REVISION: number = 18;
+export const CHARGE_REVISION: number = 19;

@@ -11,7 +11,7 @@ import type { ActualTextSpan } from './textUnits.ts';
 
 import { Clip } from '../../content/clip.ts';
 import { PageWarnings } from '../../content/inspectWarning.ts';
-import { FILLING_MODES, STROKING_MODES, interpretPage, interpreterLimits, processedBytesCap } from '../../content/interpreter.ts';
+import { DEFAULT_KEPT_CONTENT_BYTES, FILLING_MODES, STROKING_MODES, interpretPage, interpreterLimits, processedBytesCap } from '../../content/interpreter.ts';
 import { OptionalContent } from '../../content/optionalContent.ts';
 import { unreadable } from '../../content/unreadable.ts';
 import { internalsOf, withCappedDocumentOperation } from '../../document/documentInternals.ts';
@@ -585,6 +585,7 @@ export const extractText = (document: LoadedDocument, pageIndex: number, options
       fonts: new FontCache(parts, options.cmapProvider, 'least-recently-used'),
       maxGlyphs,
       ...limits,
+      maxKeptContentBytes: DEFAULT_KEPT_CONTENT_BYTES,
       annotations: options.annotations ?? 'none',
       optionalContent: optionalContent === 'ignore' ? 'ignore' : new OptionalContent(parts),
       text: event => {
