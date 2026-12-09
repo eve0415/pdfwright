@@ -248,17 +248,17 @@ const readToUnicode = (context: LoadContext, dictionary: PdfDictionaryEntries): 
     return { toUnicode: undefined, toUnicodeState: 'absent' };
   }
   const result = context.cmaps.stream(value);
-  if (result.kind !== 'cmap') {
-    if (context.includeToUnicodeWarnings) {
-      context.warnings.push({
-        code: 'to-unicode-unreadable',
-        detail: result.kind === 'unreadable' ? result.reason : `the CMap ${result.name} is not available`,
-      });
-    }
-    return { toUnicode: undefined, toUnicodeState: 'unreadable' };
-  }
+  const loaded: Pick<Loaded, 'toUnicode' | 'toUnicodeState'> =
+    result.kind === 'cmap' ? { toUnicode: result.cmap, toUnicodeState: 'present' } : { toUnicode: undefined, toUnicodeState: 'unreadable' };
   if (!context.includeToUnicodeWarnings) {
-    return { toUnicode: result.cmap, toUnicodeState: 'present' };
+    return loaded;
+  }
+  if (result.kind !== 'cmap') {
+    context.warnings.push({
+      code: 'to-unicode-unreadable',
+      detail: result.kind === 'unreadable' ? result.reason : `the CMap ${result.name} is not available`,
+    });
+    return loaded;
   }
   const { cmap, problems } = result;
   if (!problems.empty) {
@@ -275,7 +275,7 @@ const readToUnicode = (context: LoadContext, dictionary: PdfDictionaryEntries): 
       detail: `${String(truncated)} ${truncated === 1 ? 'destination is' : 'destinations are'} longer than ${String(MAX_TO_UNICODE_UNITS)} code units and cut to ${truncated === 1 ? 'its' : 'their'} first ${String(MAX_TO_UNICODE_UNITS)}`,
     });
   }
-  return { toUnicode: result.cmap, toUnicodeState: 'present' };
+  return loaded;
 };
 
 const fontMatrixOf = (context: LoadContext, dictionary: PdfDictionaryEntries): Matrix => {
