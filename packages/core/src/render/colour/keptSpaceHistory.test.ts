@@ -936,3 +936,79 @@ describe('a space over one kept after the kept spaces were dropped as it was bui
     ]);
   });
 });
+
+// A Separation space over the space `base` whose array holds `padding` zeros after its tint transform.
+const separationOver = (base: number, padding: number): string =>
+  `[/Separation/Spot ${String(base)} 0 R<</FunctionType 2/Domain[0 1]/C0[0 0 0]/C1[1 0.5 0]/N 1>> ${zeros(padding)}]`;
+
+describe('a space built over kept spaces that a resolver keeping nothing would hold or drop', () => {
+  const W: Lookup = { space: pdfReference(8, 0), components: [1], name: '/W' };
+  // What W gives alone at each keptBytes, with the bytes the kept spaces count after it and the warnings.
+  const alone = (page: TextPdf, keptBytes: ReadonlyArray<number>) => keptBytes.map(bytes => resolved(page, [W], bytes));
+
+  // Y, 7 0 R, an ICCBased space whose array holds 100 zeros, is kept at 20,563 bytes with the profile; W, an Indexed space over Y whose array holds 150 zeros, reads 24,909 bytes, and its lookup and palette, with what Y holds, count 14,529. At 70,184 bytes of keptBytes, a bound of 35,092, Y and the lookup and palette reach the bound exactly and Y stays, so that W counts what it read beside the profile Y holds and is kept on its own with the profile at 30,957 bytes; at 70,182 they pass the bound and Y is dropped, so that W counts what it read without the profile it adds, 24,909 bytes with it. W is drawn at both.
+  it('counts an Indexed space whose lookup and palette reach the bound beside its base as a resolver that keeps nothing would', () => {
+    const page: TextPdf = {
+      pages: [{ content: '0 0 1 1 re f' }],
+      objects: [{ number: 7, body: `[/ICCBased 103 0 R ${zeros(100)}]` }, { number: 8, body: `[/Indexed 7 0 R 1<ff000000ff00> ${zeros(150)}]` }, SRGB],
+    };
+    expect(alone(page, [70_182, 70_184])).toStrictEqual([
+      { shown: [0x00_ff_00], kept: [24_909], warnings: [] },
+      { shown: [0x00_ff_00], kept: [30_957], warnings: [] },
+    ]);
+  });
+
+  // Y, 7 0 R, an ICCBased space whose array holds 360 zeros, is kept at 62,163 bytes with the profile, X, a Separation space over Y, at 61,962 beside it, and W, an Indexed space over X whose array holds 600 zeros, reads 96,905 bytes, its lookup and palette counting 61,972 with what X holds. Below 262,144 bytes of keptBytes one space is kept: keeping X drops Y, leaving X at 68,010 bytes with the profile, which with W's lookup and palette stays within the bound of 131,071 at 262,142, so that W counts what it read beside the profile X holds, 102,953 bytes with it. From 262,144 two are kept: Y stays beside X, 124,125 bytes, and W's lookup and palette pass the bound of 131,072 beside them and drop them, so that W counts what it read without the profile it adds, 96,905 bytes with it. W is drawn at both.
+  it('counts an Indexed space over two kept levels as a resolver that keeps one space and one that keeps two would', () => {
+    const page: TextPdf = {
+      pages: [{ content: '0 0 1 1 re f' }],
+      objects: [
+        { number: 7, body: `[/ICCBased 103 0 R ${zeros(360)}]` },
+        { number: 9, body: separationOver(7, 0) },
+        { number: 8, body: `[/Indexed 9 0 R 1<00ff> ${zeros(600)}]` },
+        SRGB,
+      ],
+    };
+    expect(alone(page, [262_142, 262_144])).toStrictEqual([
+      { shown: [0xff_80_00], kept: [102_953], warnings: [] },
+      { shown: [0xff_80_00], kept: [96_905], warnings: [] },
+    ]);
+  });
+
+  // Y, 7 0 R, an ICCBased space whose array holds 420 zeros, is kept at 71,763 bytes with the profile, X, a Separation space over Y, at 71,562 beside it, V, an Indexed space over X whose array holds 447 zeros, at 72,425, and W, an Indexed space over V whose array holds 1,290 zeros, reads 207,305 bytes, its lookup and palette counting 72,435 with what V holds; three spaces are kept. V's base being Indexed is outside ISO 32000-1:2008, 8.6.6.3, which the resolver reads all the same: no space the clause allows nests three kept levels below a space that counts its lookup or tint transform after its base, which a bound reached by keeping the third level needs. At 431,500 bytes of keptBytes, a bound of 215,750, keeping V beside Y and X reaches the bound exactly and they stay, and W's lookup and palette pass it beside them and drop them, so that W counts what it read without the profile it adds, 207,305 bytes with it; at 431,498 keeping V passes the bound and drops Y and X, leaving V at 78,473 bytes, beside which W's lookup and palette stay within the bound, so that W counts what it read beside the profile V holds, 213,353 bytes with it. W is drawn at both.
+  it('counts an Indexed space over three kept levels whose third reaches the bound as a resolver that keeps nothing would', () => {
+    const page: TextPdf = {
+      pages: [{ content: '0 0 1 1 re f' }],
+      objects: [
+        { number: 7, body: `[/ICCBased 103 0 R ${zeros(420)}]` },
+        { number: 9, body: separationOver(7, 0) },
+        { number: 10, body: `[/Indexed 9 0 R 1<00ff> ${zeros(447)}]` },
+        { number: 8, body: `[/Indexed 10 0 R 1<0001> ${zeros(1290)}]` },
+        SRGB,
+      ],
+    };
+    expect(alone(page, [431_498, 431_500])).toStrictEqual([
+      { shown: [0], kept: [213_353], warnings: [] },
+      { shown: [0], kept: [207_305], warnings: [] },
+    ]);
+  });
+});
+
+describe('a space over a base that finds kept the profile the kept spaces hold, at the bound where a resolver keeping nothing drops that base', () => {
+  // I, 10 0 R, an Indexed space of 256 entries over X, a Separation space whose array holds 766 zeros, over B, which names the profile through an array of its own holding 385 zeros. A resolver that keeps nothing keeps B at 66,163 bytes with the profile, and X's tint transform with what B holds counts 65,962: together they reach the bound at 264,250 bytes of keptBytes, where B stays and X counts what it read, 125,989 bytes, beside the profile, and pass it at 264,248, where B is dropped as X is built and X counts what it read without the profile it adds. After T, B finds the profile kept, which the kept spaces count from what they hold, and I is drawn or refused, with its warnings, as alone at both.
+  it('draws or refuses it as alone', () => {
+    const page: TextPdf = {
+      pages: [{ content: '0 0 1 1 re f' }],
+      objects: [
+        { number: 7, body: '[/ICCBased 103 0 R]' },
+        { number: 8, body: `[/ICCBased 103 0 R ${zeros(385)}]` },
+        { number: 9, body: separationOver(8, 766) },
+        { number: 10, body: `[/Indexed 9 0 R 255<${'00'.repeat(256)}>]` },
+        SRGB,
+      ],
+    };
+    const I: Lookup = { space: pdfReference(10, 0), components: [0], name: '/I' };
+    const results = [264_248, 264_250].map(keptBytes => afterAndAlone(page, [HOLDS_PROFILE], I, keptBytes));
+    expect(results.map(result => result.after)).toStrictEqual(results.map(result => result.alone));
+  });
+});
