@@ -174,7 +174,7 @@ describe('optional content configuration', () => {
       ],
     });
     const content = new OptionalContentOutsideOperation(document);
-    const budgets = operationBudgets({ maxProcessedBytes: 4_000, maxImageBytes: 0 });
+    const budgets = operationBudgets({ maxProcessedBytes: 4000, maxImageBytes: 0 });
     expectLimit(() => withBudgets(budgets, () => content.membership(pdfReference(10, 0))), 'max-processed-bytes');
     expect(budgets.meter.used).toBe(53_896);
   });
