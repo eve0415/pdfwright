@@ -99,7 +99,7 @@ const STATE = {
   clip: undefined,
   fill: (state, memo) => String(memo.colour(state.fill)),
   stroke: (state, memo) => String(memo.colour(state.stroke)),
-  // A font by the identity its cache gives it. A dropped font read again shares it while the cache keeps its record and no object its load read has changed.
+  // A font by the identity its cache gives it. A dropped font read again shares it while the cache keeps its record and the object revision is the same.
   font: (state, memo) => String(memo.identity(state.font?.identity)),
   fontSize: state => num(state.fontSize),
   characterSpacing: state => num(state.characterSpacing),
@@ -124,7 +124,7 @@ const STATE_FIELDS: ReadonlyArray<(state: GraphicsState, memo: FormMemo) => stri
 
 /**
  * The draws of forms a page interpretation has run, by the inputs that decide what a form paints, so that a later draw with equal inputs can be skipped.
- * A key compares colours, the streams a draw is in and the streams being drawn by value, resource dictionaries by identity, which an object parsed again makes a miss rather than a wrong hit, and fonts by the identity their cache gives them. A new identity after an edit of an object a font's load read or a forgotten record makes a miss.
+ * A key compares colours, the streams a draw is in and the streams being drawn by value, resource dictionaries by identity, which an object parsed again makes a miss rather than a wrong hit, and fonts by the identity their cache gives them. A new identity after an edit or a forgotten record makes a miss.
  * It holds at most `limits.entries` entries and `limits.characters` characters of keys and of the descriptions they share; past either, a draw is not stored, and a description is not kept but replaced by the identity of what it describes.
  * Beside them it shares resource names of more than 64 bytes within each read of content, keeping up to `limits.nameBytes` bytes of distinct names in reads still running.
  */
