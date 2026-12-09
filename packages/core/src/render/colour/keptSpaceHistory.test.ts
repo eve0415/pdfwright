@@ -13,6 +13,7 @@ import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { pdfName, pdfReference } from '../../object/pdfObject.ts';
 import { inOperation } from '../../testing/inOperation.ts';
 import { textPdfBytes } from '../../testing/textPdf.ts';
+
 import { RenderColours } from './renderColour.ts';
 
 // What a lookup gives: the sRGB colour its components convert to, packed as 0xRRGGBB, or the kind of a space that converts none.
@@ -50,13 +51,19 @@ const afterAndAlone = (input: TextPdf, earlier: ReadonlyArray<Lookup>, later: Lo
   const after = resolved(input, [...earlier, later], keptBytes);
   const alone = resolved(input, [later], keptBytes);
   const before = resolved(input, earlier, keptBytes);
-  return { after: { shown: after.shown.at(-1), warnings: after.warnings }, alone: { shown: alone.shown[0], warnings: [...new Set([...before.warnings, ...alone.warnings])] } };
+  return {
+    after: { shown: after.shown.at(-1), warnings: after.warnings },
+    alone: { shown: alone.shown[0], warnings: [...new Set([...before.warnings, ...alone.warnings])] },
+  };
 };
 
 const hex = (bytes: Uint8Array): string => Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
 const zeros = (count: number): string => Array.from({ length: count }, () => '0').join(' ');
 // A Display P3 profile of 480 bytes, three components.
-const P3: TestObject = { number: 102, body: `<</N 3/Filter/ASCIIHexDecode/Length ${String(displayP3Bytes.length * 2 + 1)}>>\nstream\n${hex(displayP3Bytes)}>\nendstream` };
+const P3: TestObject = {
+  number: 102,
+  body: `<</N 3/Filter/ASCIIHexDecode/Length ${String(displayP3Bytes.length * 2 + 1)}>>\nstream\n${hex(displayP3Bytes)}>\nendstream`,
+};
 
 const GREY = 0x80_80_80;
 // 0.5 in the CalGray space of white point D65 and gamma 1 below, through sRGB.
@@ -87,7 +94,6 @@ const stringDefault = (length: number): TextPdf => ({
     { number: 6, body: `[/CalGray<</WhitePoint[0.9505 1 1.089]>>(${'x'.repeat(length)})]` },
   ],
 });
-
 
 describe('a device colour space given by name and through a reference', () => {
   // At the default, the Default space counts 170 bytes more read through the reference, the name object /DeviceGray beside it; the name alone uses it up to 84,846 zeros in its dictionary and the reference up to 84,845.
@@ -140,7 +146,10 @@ describe('a device colour space given by name and through a reference', () => {
   // Below 340 the bound holds less than the 170 bytes of the name object /DeviceGray, so the reference is refused whole, while the name, which counts nothing, draws.
   it('draws the name after the reference is refused whole, as it draws alone', () => {
     const page: TextPdf = { pages: [{ content: '0 0 1 1 re f' }], objects: [{ number: 5, body: '/DeviceGray' }] };
-    const shown = (keptBytes: number) => [resolved(page, [REFERENCED_GREY, DEVICE_GREY], keptBytes).shown, resolved(page, [DEVICE_GREY, REFERENCED_GREY], keptBytes).shown];
+    const shown = (keptBytes: number) => [
+      resolved(page, [REFERENCED_GREY, DEVICE_GREY], keptBytes).shown,
+      resolved(page, [DEVICE_GREY, REFERENCED_GREY], keptBytes).shown,
+    ];
     expect([shown(339), shown(340)]).toStrictEqual([
       [
         ['unreadable', GREY],
@@ -213,7 +222,10 @@ describe('a colour space nested deeper than 32 levels', () => {
   // Pattern spaces 10 0 R to 10 + levels − 1 0 R, each over the next, over DeviceGray, so that the first is levels deep.
   const chain = (levels: number): TextPdf => ({
     pages: [{ content: '0 0 1 1 re f' }],
-    objects: Array.from({ length: levels }, (_, index) => ({ number: 10 + index, body: index === levels - 1 ? '/DeviceGray' : `[/Pattern ${String(11 + index)} 0 R]` })),
+    objects: Array.from({ length: levels }, (_, index) => ({
+      number: 10 + index,
+      body: index === levels - 1 ? '/DeviceGray' : `[/Pattern ${String(11 + index)} 0 R]`,
+    })),
   });
   const top: Lookup = { space: pdfReference(10, 0), components: [], name: '/P' };
   const inner: Lookup = { space: pdfReference(20, 0), components: [], name: '/Q' };
@@ -264,11 +276,15 @@ describe('properties', () => {
 
   it('gives each lookup what it gives alone, whatever was resolved before it, at any maxKeptBytes', () => {
     fc.assert(
-      fc.property(fc.array(fc.integer({ min: 0, max: lookups.length - 1 }), { minLength: 1, maxLength: 8 }), fc.integer({ min: 0, max: 40_000 }), (order, keptBytes) => {
-        const sequence = order.map(index => lookups[index]).filter(lookup => lookup !== undefined);
-        const alone = sequence.map(lookup => resolved(pool, [lookup], keptBytes).shown[0]);
-        expect(resolved(pool, sequence, keptBytes).shown).toStrictEqual(alone);
-      }),
+      fc.property(
+        fc.array(fc.integer({ min: 0, max: lookups.length - 1 }), { minLength: 1, maxLength: 8 }),
+        fc.integer({ min: 0, max: 40_000 }),
+        (order, keptBytes) => {
+          const sequence = order.map(index => lookups[index]).filter(lookup => lookup !== undefined);
+          const alone = sequence.map(lookup => resolved(pool, [lookup], keptBytes).shown[0]);
+          expect(resolved(pool, sequence, keptBytes).shown).toStrictEqual(alone);
+        },
+      ),
     );
   });
 });
