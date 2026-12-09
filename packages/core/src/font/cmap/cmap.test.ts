@@ -31,6 +31,16 @@ describe('CMaps', () => {
     ]);
   });
 
+  it('consumes an invalid code by the shortest codespace range of a usecmap chain, its own range shorter than the one it inherits', () => {
+    const parent = cmapOf('1 begincodespacerange <8000> <80FF> endcodespacerange');
+    const child = cmapOf('/Parent usecmap 1 begincodespacerange <00> <7F> endcodespacerange', parent);
+    // 9.7.6.3 a): the first byte FF matches the first byte of no range, so the range with the shortest codes, the child's 1-byte range, decides, not the parent's 2-byte one.
+    expect([child.read(Uint8Array.of(0xff, 0xff), 0, { checks: 0 }), child.read(Uint8Array.of(0x80, 0x01), 0, { checks: 0 })]).toStrictEqual([
+      { code: { value: 0xff, length: 1 }, valid: false },
+      { code: { value: 0x80_01, length: 2 }, valid: true },
+    ]);
+  });
+
   it('takes the character collection, notdef mappings and text of the CMap its usecmap names', () => {
     const parent = cmapOf(
       '/CIDSystemInfo << /Registry (Adobe) /Ordering (Japan1) /Supplement 6 >> def 1 begincodespacerange <00> <FF> endcodespacerange 1 beginnotdefrange <00> <1F> 1 endnotdefrange 1 beginbfchar <41> <0042> endbfchar',
