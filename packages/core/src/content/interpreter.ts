@@ -1310,6 +1310,10 @@ class Interpreter {
       this.warn('marked-content-unbalanced', `${String(this.markedContent.length)} marked-content sequences are not closed by EMC`, false);
     }
     this.releaseStreamOperands();
+    // Annotation appearances start from the initial state and read only the soft mask of the state the page content ended in, so the page's arrays are dropped with their count.
+    this.state = { ...INITIAL_STATE, softMask: this.state.softMask };
+    this.stack = [];
+    this.ignored = {};
   }
 
   result(stopped: boolean): InterpretResult {
