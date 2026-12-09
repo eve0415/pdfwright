@@ -341,6 +341,9 @@ describe('Illustrator container refusals', () => {
 // Every block 1 to 3 is present once, so a key repeated beside them, in the same dictionary or the same object, leaves them counted.
 const countedPrivate = `/LastModified(${SHAPED_DATE})/Private << /AIPDFPrivateData1 10 0 R /AIPDFPrivateData2 11 0 R /AIPDFPrivateData3 12 0 R /NumBlock 3 >>`;
 
+// A key for block 1 of `bytes` bytes, its number written with leading zeros.
+const blockKeyOf = (bytes: number): string => `${'0'.repeat(bytes - 'AIPDFPrivateData'.length - 1)}1`;
+
 describe('NumBlock', () => {
   // A Zstandard payload in three blocks, so the decoder would be called for any set of blocks the reader joined.
   const content = Uint8Array.from({ length: 300 }, (_, index) => index % 251);
@@ -420,6 +423,104 @@ describe('NumBlock', () => {
   ])('reads counted blocks when a key other than a block key is repeated in $name', ({ input }) => {
     const pdf = illustratorShapedPdf({ streams: blockStreams(['1', '2', '3']), ...input });
     expect(readIllustratorContainer(pdf, decompress).native).toStrictEqual(content);
+  });
+
+  // Each malformed name in the page, which the load reads, is a warning: 1,024 leave the document's warnings whole, and 1,025 cut them short at 1,024, after which a repeated block key could have gone unreported.
+  it.each([
+    { names: 1024, blocks: ['1', '2', '3'], privateEntries: '/NumBlock 3', outcome: 'read' },
+    { names: 1025, blocks: ['1', '2', '3'], privateEntries: '/NumBlock 3', outcome: ['IllustratorContainerError', 'warnings-truncated'] },
+    { names: 1025, blocks: ['1', '2', '3'], privateEntries: '', outcome: 'read' },
+    { names: 1025, blocks: ['1', '2'], privateEntries: '/NumBlock 3', outcome: ['IllustratorContainerError', 'block-numbering'] },
+    { names: 1024, blocks: ['1', '2'], privateEntries: '/AIPDFPrivateData3 10 0 R /NumBlock 3', outcome: ['IllustratorContainerError', 'block-reference'] },
+    { names: 1025, blocks: ['1', '2'], privateEntries: '/AIPDFPrivateData3 10 0 R /NumBlock 3', outcome: ['IllustratorContainerError', 'block-reference'] },
+  ])(
+    'refuses counted blocks it cannot rule out repeats in after $names warnings on the page (blocks $blocks, "$privateEntries")',
+    ({ names, blocks, privateEntries, outcome }) => {
+      const pdf = illustratorShapedPdf({
+        streams: blockStreams(blocks),
+        privateEntries,
+        pieceInfo: `<< /Illustrator 5 0 R >>/Junk[${'/A#zz '.repeat(names)}]`,
+      });
+      const error = thrown(() => readIllustratorContainer(pdf, decompress));
+      expect(error === undefined ? 'read' : [error.name, error instanceof IllustratorContainerError ? error.containerReason : undefined]).toStrictEqual(
+        outcome,
+      );
+    },
+  );
+
+  // Block 3 of a container that NumBlock counts, after 1,025 malformed names on the page: a block that cannot be read keeps its own refusal, and blocks read whole give way to the truncated warnings only once they would be joined, a wrapper the reader does not know included.
+  it.each([
+    {
+      name: 'a block that is not a stream',
+      streams: blockStreams(['1', '2']),
+      entries: '/AIPDFPrivateData3 20 0 R',
+      outcome: ['IllustratorContainerError', 'stream-type'],
+    },
+    {
+      name: 'a block with an unknown filter',
+      streams: [...blockStreams(['1', '2']), { key: 'AIPDFPrivateData3', stored: pieces[2] ?? new Uint8Array(), filter: 'Unknown' }],
+      entries: '',
+      outcome: ['UnsupportedFeatureError', 'stream-filter'],
+    },
+    {
+      name: 'a block with malformed decode parameters',
+      streams: [
+        ...blockStreams(['1', '2']),
+        { key: 'AIPDFPrivateData3', stored: deflateZlib(pieces[2] ?? new Uint8Array()), filter: 'FlateDecode', dictionary: '/DecodeParms<</Columns/bad>>' },
+      ],
+      entries: '',
+      outcome: ['ParseError', 'stream-filter'],
+    },
+    {
+      name: 'blocks past maxNativeBytes plus their allowance',
+      streams: [...blockStreams(['1', '2']), { key: 'AIPDFPrivateData3', stored: deflateZlib(new Uint8Array(1024 * 1024 + 1)), filter: 'FlateDecode' }],
+      entries: '',
+      outcome: ['ResourceLimitError', 'max-native-bytes'],
+    },
+    {
+      name: 'blocks whose wrapper is not known',
+      streams: [{ key: 'AIPDFPrivateData1', stored: new TextEncoder().encode('%unknown') }, ...blockStreams(['2', '3'])],
+      entries: '',
+      outcome: ['IllustratorContainerError', 'warnings-truncated'],
+    },
+  ])('keeps the refusal of $name after 1,025 warnings, or gives way to the truncated warnings', ({ streams, entries, outcome }) => {
+    const pdf = illustratorShapedPdf({
+      streams,
+      privateEntries: `${entries} /NumBlock 3`,
+      pieceInfo: `<< /Illustrator 5 0 R >>/Junk[${'/A#zz '.repeat(1025)}]`,
+      objects: [{ number: 20, body: '17' }],
+    });
+    const error = thrown(() => readIllustratorContainer(pdf, decompress, 0));
+    const field = error instanceof IllustratorContainerError ? error.containerReason : error !== undefined && 'reason' in error ? error.reason : undefined;
+    expect(error === undefined ? 'read' : [error.name, field]).toStrictEqual(outcome);
+  });
+
+  // Block keys of 256 and 257 bytes and other keys of those lengths: a loaded document's duplicate-key warning carries the key only up to 256 bytes.
+  it.each([
+    {
+      name: 'a repeated 256-byte block key',
+      blocks: [blockKeyOf(256), blockKeyOf(256), '2', '3'],
+      extra: '',
+      outcome: ['IllustratorContainerError', 'block-numbering'],
+    },
+    {
+      name: 'a repeated 257-byte block key',
+      blocks: [blockKeyOf(257), blockKeyOf(257), '2', '3'],
+      extra: '',
+      outcome: ['IllustratorContainerError', 'block-numbering'],
+    },
+    { name: 'a repeated 256-byte other key', blocks: ['1', '2', '3'], extra: `/${'X'.repeat(256)} 1 /${'X'.repeat(256)} 2`, outcome: 'read' },
+    { name: 'a repeated 257-byte other key', blocks: ['1', '2', '3'], extra: `/${'X'.repeat(257)} 1 /${'X'.repeat(257)} 2`, outcome: 'read' },
+    {
+      name: 'a repeated 257-byte other key beside a 257-byte block key',
+      blocks: [blockKeyOf(257), '2', '3'],
+      extra: `/${'X'.repeat(257)} 1 /${'X'.repeat(257)} 2`,
+      outcome: ['IllustratorContainerError', 'block-numbering'],
+    },
+  ])('refuses counted blocks only where a repeated key could be a block key: $name', ({ blocks, extra, outcome }) => {
+    const pdf = illustratorShapedPdf({ streams: blockStreams(blocks), privateEntries: `/NumBlock 3 ${extra}` });
+    const error = thrown(() => readIllustratorContainer(pdf, decompress));
+    expect(error === undefined ? 'read' : [error.name, error instanceof IllustratorContainerError ? error.containerReason : undefined]).toStrictEqual(outcome);
   });
 
   it('refuses a block key repeated in a Private dictionary held directly by an indirect PieceInfo dictionary', () => {

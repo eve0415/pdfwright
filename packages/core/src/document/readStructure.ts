@@ -3,7 +3,7 @@ import type { ByteSource } from '../parse/byteSource.ts';
 import type { LoadWarning } from '../parse/loadWarning.ts';
 import type { HeaderLocation } from '../xref/locate.ts';
 import type { SectionChain } from '../xref/sectionChain.ts';
-import type { LoadLog } from './loadLog.ts';
+import type { AttemptLog, LoadLog } from './loadLog.ts';
 import type { StoreContext } from './objectStore.ts';
 
 import { GenerationMismatchError } from '../error/generationMismatchError.ts';
@@ -20,8 +20,8 @@ import { readSectionChain, searchOrder } from '../xref/sectionChain.ts';
 import { ObjectStore } from './objectStore.ts';
 
 /**
- * How the file's structure was read. `intact`: as written, with no load warnings other than `dangling-reference`, `resources-missing`, `generation-mismatch`, `page-count-mismatch` and `xref-entry-length` for 19-byte entries.
- * `tolerated`: as written, with at least one other load warning. `reconstructed`: the cross-reference data was rebuilt by scanning the file.
+ * How the file's structure was read. `intact`: as written, with no load warnings other than `dangling-reference`, `resources-missing`, `generation-mismatch`, `page-count-mismatch` and `xref-entry-length` for 19-byte entries, and `warnings-truncated` when there are more than 1,024 of them.
+ * `tolerated`: as written, with at least one other load warning, whether or not it is among the 1,024 kept. `reconstructed`: the cross-reference data was rebuilt by scanning the file.
  * It describes the cross-reference data and the objects read while loading, the catalog and the page tree; a deviation found in an object read later is added to the warnings without changing it.
  */
 export type StructureStatus = 'intact' | 'tolerated' | 'reconstructed';
@@ -89,7 +89,7 @@ const logged = (session: LoadSession): StoreContext =>
     session.log.warn(warning);
   });
 
-const checkEntryLengths = (chain: SectionChain, log: Pick<LoadLog, 'note' | 'warn'>): void => {
+const checkEntryLengths = (chain: SectionChain, log: AttemptLog): void => {
   for (const { section } of chain.sections) {
     if (section.kind !== 'classic') {
       continue;
@@ -154,17 +154,13 @@ interface ShiftAttempt {
 }
 
 // One reading of the section chain, with every offset the file gives moved by `shift`; a ParseError means this reading does not describe the file.
-const readWithShift = (session: LoadSession, attempt: ShiftAttempt, warn: (warning: LoadWarning) => void): ReadStructure => {
+const readWithShift = (session: LoadSession, attempt: ShiftAttempt, log: AttemptLog): ReadStructure => {
   const { header, shift } = attempt;
+  const { warn } = log;
   const chain = readSectionChain(session.source, { startxref: attempt.startxref, shift }, contextOf(session, warn));
   const sections = searchOrder(chain);
   refuseEncryption(sections.map(section => section.trailer));
-  checkEntryLengths(chain, {
-    warn,
-    note: warning => {
-      session.log.note(warning);
-    },
-  });
+  checkEntryLengths(chain, log);
   const index = ObjectIndex.fromSections(sections, shift);
   for (const number of index.inUse()) {
     const entry = index.get(number);
@@ -235,7 +231,7 @@ export const readFromChain = (session: LoadSession, header: HeaderLocation): Rea
   const shifts = header.offset > 0 ? [header.offset, 0] : [0];
   for (const [position, shift] of shifts.entries()) {
     try {
-      const read = session.log.attempt(warn => readWithShift(session, { header, startxref: startxref.offset, shift }, warn));
+      const read = session.log.attempt(log => readWithShift(session, { header, startxref: startxref.offset, shift }, log));
       if (eofEnd === undefined) {
         session.log.warn({ code: 'missing-eof', detail: 'the located startxref has no %%EOF marker', offset: startxref.keyword });
       } else if (session.source.views(eofEnd, session.source.length).some(view => view.some(byte => !isWhitespace(byte)))) {
