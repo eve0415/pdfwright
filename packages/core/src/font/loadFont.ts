@@ -236,10 +236,11 @@ const PROCEDURE_BYTES = 256;
 
 const sameBytes = (left: Uint8Array, right: Uint8Array): boolean => left.length === right.length && left.every((byte, index) => byte === right[index]);
 
-// The counted bytes of the direct values under `roots`, each dictionary walked once and no reference followed, leaving out the entries of `skipped` with the given keys: what a model keeps of the dictionaries it holds when the document's cache of parsed objects has dropped them. A name counts as a value alone, since the document keeps one copy of the bytes of each name it parses; a null entry is stored, and counted, though no read sees it.
+// The counted bytes of the direct values under `roots`, each dictionary walked once and no reference followed, leaving out the entries of `skipped` with the given keys: what a model keeps of the dictionaries it holds when the document's cache of parsed objects has dropped them. A name value counts as a value alone, and a key as an entry and its length, when its bytes are the array the document shares for every name so spelled (`shared`, ObjectStore `sharesName`); a name or key with bytes of its own, one longer than 127 bytes or read once the document shared all the names it keeps, counts BYTES_OBJECT_BYTES and its length more. A null entry is stored, and counted, though no read sees it.
 const directBytes = (
   roots: ReadonlyArray<PdfDictionaryEntries | undefined>,
   skipped: { readonly entries: PdfDictionaryEntries | undefined; readonly keys: ReadonlyArray<Uint8Array> },
+  shared: (bytes: Uint8Array) => boolean,
 ): number => {
   const seen = new Set<PdfDictionaryEntries>();
   const pending: Array<PdfDirectObject> = [];
@@ -250,19 +251,20 @@ const directBytes = (
     }
     seen.add(entries);
     bytes += CONTAINER_BYTES + nullEntriesOf(entries) * (ENTRY_BYTES + VALUE_BYTES);
-    for (const [key, value] of entries.entries()) {
+    // The stored keys, not copies, so that a key the document shares is seen to be shared.
+    forEachEntry(entries, (key, value) => {
       if (entries !== skipped.entries || !skipped.keys.some(name => sameBytes(name, key))) {
-        bytes += ENTRY_BYTES + key.length;
+        bytes += ENTRY_BYTES + key.length + (shared(key) ? 0 : BYTES_OBJECT_BYTES + key.length);
         pending.push(value);
       }
-    }
+    });
   };
   for (const root of roots) {
     enter(root);
   }
   for (let value = pending.pop(); value !== undefined; value = pending.pop()) {
     bytes += VALUE_BYTES;
-    if (value.kind === 'string' || value.kind === 'invalid') {
+    if (value.kind === 'string' || value.kind === 'invalid' || (value.kind === 'name' && !shared(value.bytes))) {
       bytes += BYTES_OBJECT_BYTES + value.bytes.length;
     } else if (value.kind === 'array') {
       bytes += CONTAINER_BYTES;
@@ -838,14 +840,6 @@ const compositeModel = (context: LoadContext, loaded: Loaded): ModelParts => {
   };
 };
 
-const loadFont = (
-  context: LoadContext,
-  value: PdfDirectObject,
-  { key, identity, generation }: { readonly key: string; readonly identity: object; readonly generation: number },
-): FontModel => {
-  const { source } = context;
-  const reference = value.kind === 'reference' ? value : undefined;
-  const dictionary = dictionaryOf(source.objects.deref(value));
 // A shallow copy of `entries` without the entries under `keys`, sharing its stored keys and its values, or undefined when no such entry holds a direct value. Null entries are left out, since no read sees them.
 const withoutDirect = (entries: PdfDictionaryEntries, keys: ReadonlyArray<Uint8Array>): PdfDictionaryEntries | undefined => {
   if (keys.every(name => (entries.get(name)?.kind ?? 'reference') === 'reference')) {
@@ -883,6 +877,14 @@ const withoutMetricArrays = (dictionary: PdfDictionaryEntries, descendant: Desce
   return { dictionary: parsedDictionaryEntries(entries), descendant: { ...descendant, dictionary: copy } };
 };
 
+const loadFont = (
+  context: LoadContext,
+  value: PdfDirectObject,
+  { key, identity, generation }: { readonly key: string; readonly identity: object; readonly generation: number },
+): FontModel => {
+  const { source } = context;
+  const reference = value.kind === 'reference' ? value : undefined;
+  const dictionary = dictionaryOf(source.objects.deref(value));
   if (dictionary === undefined) {
     const reason = 'the font is not a dictionary';
     context.held(FONT_BYTES);
@@ -924,10 +926,14 @@ const withoutMetricArrays = (dictionary: PdfDictionaryEntries, descendant: Desce
     context.held(
       (subtype === 'Type0' ? COMPOSITE_FONT_BYTES : FONT_BYTES) +
         // The descendant's W and W2 arrays are left out, as the lookups built from them are (see FontCache).
-        directBytes([dictionary, parts.descendant?.dictionary, parts.type3?.charProcs, descriptor], {
-          entries: parts.descendant?.dictionary,
-          keys: [WIDTH_ARRAY, VERTICAL_ARRAY],
-        }),
+        directBytes(
+          [dictionary, parts.descendant?.dictionary, parts.type3?.charProcs, descriptor],
+          {
+            entries: parts.descendant?.dictionary,
+            keys: [WIDTH_ARRAY, VERTICAL_ARRAY],
+          },
+          bytes => source.objects.store.sharesName(bytes),
+        ),
     );
   }
   const fields = {
@@ -940,6 +946,7 @@ const withoutMetricArrays = (dictionary: PdfDictionaryEntries, descendant: Desce
     identity,
     generation,
     ...parts,
+    ...withoutMetricArrays(dictionary, parts.descendant),
   };
   const own = context.warnings.filter(warning => typeof warning !== 'function');
   if (own.length === context.warnings.length) {
@@ -954,7 +961,6 @@ const withoutMetricArrays = (dictionary: PdfDictionaryEntries, descendant: Desce
 };
 
 // The counted bytes of one model, reported at load and as it grows.
-    ...withoutMetricArrays(dictionary, parts.descendant),
 interface Counted {
   bytes: number;
 }

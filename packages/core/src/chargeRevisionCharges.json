@@ -1,5 +1,5 @@
 {
-  "revision": 18,
+  "revision": 19,
   "nodeCharges": {
     "searchEndstream.unkeptBlock": 1024,
     "decodeStream.unkeptEndstream": 1455,
@@ -33,7 +33,7 @@
     "decodeStream.paddedLength": 3435,
     "decodeStream.segments": 2383,
     "decodeStream.converted": 835,
-    "walkPaints.editedFontEveryDraw": 58727481,
+    "walkPaints.editedFontEveryDraw": 58730708,
     "walkPaints.editedFontOncePerState": 58716455,
     "walkPaints.everyDraw": 36008,
     "walkPaints.oncePerState": 35796,
@@ -52,6 +52,7 @@
     "extractText.reloadedProgram": 70239360,
     "extractText.droppedFontText": 70215122,
     "extractText.droppedFontRecords": 153309,
+    "extractText.unsharedFontNames": 36446045,
     "extractText.forgottenFontRecord": 157640,
     "extractText.cidWidths": 10599,
     "extractText.largeCollectionCid": 5193,

@@ -149,6 +149,7 @@ const expectedInputs = {
   editedFontSource: 'a76415e9fcf74ab3b77525b572e4cd693b4e57b61f128be6e769d28ed30b1be1',
   droppedRecordsSource: '3bc6ead51eed0d8f009c9ed88ac00e5a51690831f6b82a86c7d94624892778c5',
   forgottenRecordSource: 'f0d31e6d9354e2e3bd4fbc6cbdadb123d6fcf747335129c2e93db12340e2b272',
+  unsharedNamesSource: 'b935ba6bceb37cb4d2d54c83247833512803255813755d7376daf57d2b556643',
   keptFontEntriesSource: 'e63f7f225c9ef6ffed6bebec4291d346a337f0c23b94c47adc7f9488f39fcc8d',
   cidWidthsSource: 'f7826f7265678b6b7a469cc3b707e940dd2d2ba5abcee3c7008ec3f554bf743d',
   largeCidWidthsSource: '8b60daca41be0b15c385bec450dee388454954cd679a14734d6fa484593cb746',
@@ -336,6 +337,20 @@ const droppedTextSource = (): Uint8Array<ArrayBuffer> => {
   return onePage(resources, content, [
     { number: 10, body: '<</Type/Font/Subtype/Type1/BaseFont/Helvetica/ToUnicode 11 0 R>>' },
     { number: 11, body: streamBody('', '1 begincodespacerange <00> <FF> endcodespacerange 1 beginbfchar <41> <00660069> endbfchar') },
+    ...pads.map(number => ({ number, body: `<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Pad[${'0 '.repeat(90_000)}]>>` })),
+  ]);
+};
+
+// A page that selects font A, whose dictionary holds 1,000 names of 200 bytes and a dictionary of 100 keys of 200 bytes, then three fonts of 90,000 values each, so that the content interpreter's font cache drops A, and then selects A again, which charges the count A had when it was dropped. A name or key longer than 127 bytes has bytes of its own, never the array the document shares for its spelling, and the count takes them in.
+const unsharedNamesSource = (): Uint8Array<ArrayBuffer> => {
+  const pads = [21, 22, 23];
+  const resources = `/Font<</A 10 0 R${pads.map(number => `/P${String(number)} ${String(number)} 0 R`).join('')}>>`;
+  const content = `BT /A 10 Tf ${pads.map(number => `/P${String(number)} 10 Tf`).join(' ')} /A 10 Tf ET`;
+  const long = (index: number): string => `${String(index).padStart(4, '0')}${'n'.repeat(196)}`;
+  const names = Array.from({ length: 1000 }, (_, index) => `/${long(index)}`).join(' ');
+  const keys = Array.from({ length: 100 }, (_, index) => `/${long(index)} 0`).join(' ');
+  return onePage(resources, content, [
+    { number: 10, body: `<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Names[${names}]/Keys<<${keys}>>>>` },
     ...pads.map(number => ({ number, body: `<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Pad[${'0 '.repeat(90_000)}]>>` })),
   ]);
 };
@@ -2094,6 +2109,7 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     editedFontSource: editedFontSource(),
     droppedRecordsSource: droppedRecordsSource(13_893),
     forgottenRecordSource: droppedRecordsSource(13_894),
+    unsharedNamesSource: unsharedNamesSource(),
   };
   assert.deepEqual(
     await hashBytes(inputs),
@@ -2231,6 +2247,7 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     'extractText.droppedFontText': charged(inputs.droppedTextSource, document => extractText(document, 0)),
     'extractText.droppedFontRecords': charged(inputs.droppedRecordsSource, document => extractText(document, 0)),
     'extractText.forgottenFontRecord': charged(inputs.forgottenRecordSource, document => extractText(document, 0)),
+    'extractText.unsharedFontNames': charged(inputs.unsharedNamesSource, document => extractText(document, 0)),
     'extractText.cidWidths': charged(inputs.cidWidthsSource, document => extractText(document, 0)),
     'extractText.largeCollectionCid': charged(inputs.largeCollectionCidSource, document => {
       const { glyphs } = extractText(document, 0, { cmapProvider: largeCollectionCidProvider });
