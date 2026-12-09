@@ -2795,8 +2795,8 @@ describe('properties', () => {
     { targets: ['type3Holder', 'type3Nested', 'depthOne', 'depthTwo', 'depthThree'], objects: [72, 77, 42, 43, 25, 26, 46, 49, 61, 62] },
   ];
 
-  // What a caller of a model reads: its fields, the glyphs of the target's string with the ToUnicode text of each when `glyphs`, apart and without what each model reads from a glyph procedure when it first shows the glyph (`shared`), and its program's cmap and glyph boxes when `program`; a read that throws gives the error's name.
-  type Observed = Partial<Record<'fields' | 'glyphs' | 'shared' | 'program', string>>;
+  // What a caller of a model reads: its fields, the glyphs of the target's string with the ToUnicode text of each when `glyphs`, and its program's cmap and glyph boxes when `program`; a read that throws gives the error's name.
+  type Observed = Partial<Record<'fields' | 'glyphs' | 'program', string>>;
   const observedOf = (model: FontModel, shown: Uint8Array, { glyphs, program }: { readonly glyphs: boolean; readonly program: boolean }): Observed =>
     inOperation(() => {
       const observed: Observed = {};
@@ -2824,10 +2824,6 @@ describe('properties', () => {
         part('glyphs', () => {
           const string = model.glyphs(shown, Number.POSITIVE_INFINITY, { checks: 0 });
           return string.kind === 'glyphs' ? string.glyphs.map(glyph => ({ ...glyph, text: model.toUnicodeText(glyph) })) : string;
-        });
-        part('shared', () => {
-          const string = model.glyphs(shown, Number.POSITIVE_INFINITY, { checks: 0 });
-          return string.kind === 'glyphs' ? string.glyphs.map(glyph => ({ ...glyph, type3Box: undefined, empty: undefined })) : string;
         });
       }
       if (program) {
@@ -2882,7 +2878,7 @@ describe('properties', () => {
       const cache = new FontCache(document, undefined, 'least-recently-used');
       const models = new Map<string, Array<FontModel>>();
       const snapshots = new Map<string, Array<PdfDirectObject>>();
-      // What the models of each key and generation gave when one first read each part. A model reads a glyph procedure when it first shows the glyph, so two models of one generation, the second read again before an edit of a procedure neither had read, can give two boxes for one glyph; what is kept by key and generation, a program's outlines and the program evidence of text extraction, is read from the program.
+      // What the models of each key and generation gave when one first read each part.
       const generations = new Map<string, Observed>();
       const step = (value: PdfDirectObject | undefined, name: string | number): PdfDirectObject | undefined => {
         const found = inOperation(() => document.objects.deref(value));
@@ -2934,7 +2930,7 @@ describe('properties', () => {
         }
         const instance = `${key}@${String(model.generation)}`;
         const first = { ...observed, ...generations.get(instance) };
-        const parts = (['fields', 'shared', 'program'] as const).filter(name => observed[name] !== undefined);
+        const parts = (['fields', 'glyphs', 'program'] as const).filter(name => observed[name] !== undefined);
         if (parts.some(name => observed[name] !== first[name])) {
           differences.push({ key, generation: model.generation, read: observed, first });
         }
@@ -2972,12 +2968,20 @@ describe('properties', () => {
     return differences;
   };
 
-  it('reads each font as a fresh cache reads it from the same value through drops, forgotten records and edits of any object, and gives no two models of one key and generation different fields, glyphs or programs, glyph procedure boxes aside', () => {
+  it('reads each font as a fresh cache reads it from the same value through drops, forgotten records and edits of any object, and gives no two models of one key and generation different fields, glyphs or programs', () => {
     const document = fontDocument(DOCUMENT_OBJECTS, { maxObjectValues: 1_000_000 });
+    // A Type 3 font shown, dropped or its record forgotten, read again without showing a glyph, and shown after an edit of the procedure its first model read.
+    const reread = {
+      before: [{ target: 0, snapshot: null, glyphs: true, program: false }],
+      again: { target: 0, snapshot: null, glyphs: false, program: false },
+      edit: { object: 11, value: 1 },
+      after: { target: 0, snapshot: null, glyphs: true, program: false },
+    };
     fc.assert(
       fc.property(fc.array(round, { minLength: 1, maxLength: 3 }), rounds => {
         expect(run(document, rounds)).toStrictEqual([]);
       }),
+      { examples: [[[{ ...reread, evict: 'drop' }]], [[{ ...reread, evict: 'forget' }]]] },
     );
   });
 });
