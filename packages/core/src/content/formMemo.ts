@@ -22,7 +22,7 @@ const MAX_NAME = 64;
 
 /** The long names met in one read of content, by their bytes as Latin-1 text, and the bytes they hold. */
 interface ReadNames {
-  readonly numbers: Map<string, number>;
+  readonly representatives: Map<string, Uint8Array>;
   bytes: number;
 }
 
@@ -126,7 +126,7 @@ const STATE_FIELDS: ReadonlyArray<(state: GraphicsState, memo: FormMemo) => stri
  * The draws of forms a page interpretation has run, by the inputs that decide what a form paints, so that a later draw with equal inputs can be skipped.
  * A key compares colours, the streams a draw is in and the streams being drawn by value, resource dictionaries by identity, which an object parsed again makes a miss rather than a wrong hit, and fonts by the identity of their key and the object revision they were read at.
  * It holds at most `limits.entries` entries and `limits.characters` characters of keys and of the descriptions they share; past either, a draw is not stored, and a description is not kept but replaced by the identity of what it describes.
- * Beside them it holds the resource names of more than 64 bytes that colours met in reads of content still running, at most `limits.nameBytes` bytes of them; a name met past that is numbered by identity.
+ * Beside them it shares resource names of more than 64 bytes within each read of content, keeping up to `limits.nameBytes` bytes of distinct names in reads still running.
  */
 export class FormMemo {
   private readonly limits: FormMemoLimits;
@@ -137,7 +137,8 @@ export class FormMemo {
   private readonly interned = new Map<string, number>();
   private readonly identities = new WeakMap<WeakKey, number>();
   private readonly values = new WeakMap<WeakKey, number>();
-  // The long names numbered for each read still running.
+  // A name's representative stays available through its array after the read's table is dropped.
+  private readonly nameRepresentatives = new WeakMap<Uint8Array, Uint8Array>();
   private readonly readNames = new Map<number, ReadNames>();
   private nameBytes = 0;
 
@@ -168,14 +169,27 @@ export class FormMemo {
     return id;
   }
 
-  /** Numbers a long ColorSpace resource name by its bytes within its read, while that read can still see an equal name. */
+  /** Records the first array of a long ColorSpace resource name in its read, or the name's own array if keeping its bytes would pass the bound. */
   noteName(name: Uint8Array, read: number): void {
-    if (name.length > MAX_NAME) {
-      this.longName(name, read);
+    if (name.length <= MAX_NAME || this.nameRepresentatives.has(name)) {
+      return;
     }
+    let names = this.readNames.get(read);
+    const spelling = latin1(name);
+    const representative = names?.representatives.get(spelling);
+    if (representative === undefined && this.nameBytes + name.length <= this.limits.nameBytes) {
+      if (names === undefined) {
+        names = { representatives: new Map(), bytes: 0 };
+        this.readNames.set(read, names);
+      }
+      names.representatives.set(spelling, name);
+      names.bytes += name.length;
+      this.nameBytes += name.length;
+    }
+    this.nameRepresentatives.set(name, representative ?? name);
   }
 
-  /** Drops the long names of the `count` reads numbered from `first`, which have ended, together with every stream they made. */
+  /** Drops the long-name tables of the `count` reads numbered from `first`. */
   endReads(first: number, count: number): void {
     for (let read = first; read < first + count; read++) {
       const names = this.readNames.get(read);
@@ -184,29 +198,6 @@ export class FormMemo {
         this.readNames.delete(read);
       }
     }
-  }
-
-  // Keep the number on the array after dropping the read's table of spellings.
-  private longName(name: Uint8Array, read: number): void {
-    if (this.identities.has(name)) {
-      return;
-    }
-    let names = this.readNames.get(read);
-    const spelling = latin1(name);
-    let id = names?.numbers.get(spelling);
-    if (id === undefined) {
-      id = this.next++;
-      if (this.nameBytes + name.length <= this.limits.nameBytes) {
-        if (names === undefined) {
-          names = { numbers: new Map(), bytes: 0 };
-          this.readNames.set(read, names);
-        }
-        names.numbers.set(spelling, id);
-        names.bytes += name.length;
-        this.nameBytes += name.length;
-      }
-    }
-    this.identities.set(name, id);
   }
 
   // The number of a description, the same for equal descriptions while they fit the bounds; past them, `otherwise`.
@@ -239,7 +230,10 @@ export class FormMemo {
       const spaceText = space?.kind === 'name' && space.bytes.length <= MAX_NAME ? `n${text(latin1(space.bytes))}` : `o${String(this.identity(space))}`;
       let nameText = 'u';
       if (resourceName !== undefined) {
-        nameText = resourceName.length <= MAX_NAME ? `n${text(latin1(resourceName))}` : `o${String(this.identity(resourceName))}`;
+        nameText =
+          resourceName.length <= MAX_NAME
+            ? `n${text(latin1(resourceName))}`
+            : `o${String(this.identity(this.nameRepresentatives.get(resourceName) ?? resourceName))}`;
       }
       const components = use.components.map(value => num(value)).join(',');
       const indirect = use.reference === undefined ? 'u' : `${reference(use.reference)}@${use.revision === undefined ? 'u' : num(use.revision)}`;

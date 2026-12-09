@@ -52,6 +52,7 @@ const expectedInputs = {
   longNamesSource: 'dffadf002ce19ebf684fc35c42758bd255b22ab9e62e28ae75a062eb38064512',
   namesPastSharedSource: '7b0a91715f12b6f0e37293e7b2fc428c8ff07146f12862f8f87472baf19dc3b4',
   longNamesPastBoundSource: '1b45c32dcb9fa0ac6d0c9501a24c50bf17f6e1971f4a13bb04d654c8c77c6103',
+  unusedLongNamesSource: 'f55798c4f271f3f43f7197db1eba46fc7492657b4b63be4bfa52bc83209c6513',
   rangeSource: 'f72f08e5801884aee414f0906e74530941491718d54d33aaf67d4b23241b6f7a',
   sourceRgbProfile: '384b832de3412066743b52a75ee906b6fb9fb8d9e09e936fc2c43223815c6e0a',
   outputProfile: 'a54aeafff02b2673fecc2aa1d17e17f7dcd91fadf94b5be966a7b116da318f4d',
@@ -649,6 +650,39 @@ const longNamesPastBoundSource = (): Uint8Array<ArrayBuffer> => {
   return onePage(`/ColorSpace<<${names.map(name => `/${name} ${LONG_NAME_SPACE}`).join('')}>>/XObject<</Fm 6 0 R>>`, draws, [
     { number: 6, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 10 10]', FILL) },
   ]);
+};
+
+// A page that selects 1,000 long names without drawing under them, resets the fill, then twice draws a form under 1,180 distinct 32-component fill and stroke colours.
+const unusedLongNamesSource = (): Uint8Array<ArrayBuffer> => {
+  const names = Array.from({ length: 1_000 }, (_, index) => `L${String(index).padStart(6, '0')}${'q'.repeat(58)}`);
+  const selections = names.map(name => `/${name} cs`).join(' ');
+  const spaces = names.map(name => `/${name} 30 0 R`).join('') + '/DN 31 0 R';
+  const components = (state: number, offset: number): string =>
+    Array.from({ length: 32 }, (_, index) => `0.${String(1_000_000_000_000_000 + state * 997 + offset + index).slice(1)}`).join(' ');
+  const draws = Array.from({ length: 1_180 }, (_, state) => `/DN cs ${components(state, 0)} sc /DN CS ${components(state, 40)} SC /F Do`).join(' ');
+  const colorants = Array.from({ length: 32 }, (_, index) => `/C${String(index)}`).join('');
+  return buildPdf([
+    {
+      xref: 'classic',
+      trailer: '/Root 1 0 R',
+      objects: [
+        { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+        { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+        {
+          number: 3,
+          body: `<</Type/Page/Parent 2 0 R/MediaBox[0 0 40 30]/Resources<</ColorSpace<<${spaces}>>/XObject<</F 20 0 R>>>>/Contents 5 0 R>>`,
+        },
+        { number: 20, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 10 10]', '0 0 5 5 re f') },
+        { number: 30, body: LONG_NAME_SPACE },
+        { number: 31, body: `[/DeviceN[${colorants}]/DeviceCMYK 32 0 R]` },
+        {
+          number: 32,
+          body: streamBody(`/FunctionType 4/Domain[${'0 1 '.repeat(32)}]/Range[0 1 0 1 0 1 0 1]`, `{${' pop'.repeat(32)} 0 0 0 0}`),
+        },
+        { number: 5, body: streamBody('', `${selections} 0 g ${draws} ${draws}`) },
+      ],
+    },
+  ]).bytes;
 };
 
 // A page that fills in three tints of a Separation space whose tint transform is a stitching function with a Range of four outputs, over another such function, over a type 2 function.
@@ -1872,6 +1906,7 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     longNamesSource: longNamesSource(),
     namesPastSharedSource: namesPastSharedSource(),
     longNamesPastBoundSource: longNamesPastBoundSource(),
+    unusedLongNamesSource: unusedLongNamesSource(),
     rangeSource: rangeSource(),
     xrefLengthSource: xrefLengthSource(),
     recoverySource: recoverySource(),
@@ -2099,6 +2134,10 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     'walkPaints.longNamesPastBound': charged(inputs.longNamesPastBoundSource, document =>
       walkPaints(document, 0, () => undefined, { forms: 'once-per-state' }),
     ),
+    'walkPaints.unusedLongNames': charged(inputs.unusedLongNamesSource, document => {
+      const { paints, formReuse } = walkPaints(document, 0, () => undefined, { forms: 'once-per-state' });
+      expect([paints, formReuse]).toStrictEqual([1_180, { skipped: 1_180, pastBounds: 0 }]);
+    }),
     'walkPaints.tintsRebuilt': chargedOn(() => {
       const document = loadDocument(inputs.tintsSource, { maxDecodedBytes: 4096 });
       return {

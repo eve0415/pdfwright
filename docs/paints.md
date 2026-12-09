@@ -124,7 +124,7 @@ It is compared by value, except for the following, which are compared by identit
 - the content streams a draw is in when one is a Type 3 glyph whose font and name together pass 1,024 characters
 - a colour or set of content streams whose description passes 1,024 characters or the bound below
 
-A ColorSpace resource name of at most 64 bytes is compared by value. A longer one is compared by its bytes within the content stream that names it, however it is spelled: equal names in one stream make one state, and the same name in another stream of the page's Contents array, or in another walk of the same form, makes a new state.
+A ColorSpace resource name of at most 64 bytes is compared by value. A longer one within the byte bound below is compared by its decoded bytes within the read of the stream that supplied it. The same name read again in another stream of the page's Contents array or in another walk of the same form is distinct.
 
 The font is compared by its key and by the document's revision when it was read, so a font the page's font cache dropped and read again, once the fonts the page selects count past 16 MiB ([Memory](rendering.md#memory)), is the same font unless the document was edited after the font was last loaded.
 
@@ -152,10 +152,10 @@ A walk of a form in which `visit` throws a `ParseError` or `UnsupportedFeatureEr
 
 A page keeps up to 4,096 states, and up to 1,048,576 characters (UTF-16 code units) of their keys and of the descriptions of colours and content streams the keys share.
 Past either bound a draw in a new state is walked as in `every-draw` and not kept, and the states already kept still skip their draws.
-Beside them it keeps up to 1,048,576 bytes of the ColorSpace resource names longer than 64 bytes selected in the content streams being walked.
-When a stream ends, the walk numbers any long name it leaves as the last pending operand before releasing the stream's name table.
-The numbers of names still held in operands or graphics states remain valid.
-A long name met past the byte bound is compared by identity, so its draws in the same stream can be walked again.
+Beside them it keeps tables for up to 1,048,576 bytes of distinct long ColorSpace resource names across the content reads in progress.
+When a stream ends, the walk records any long name it supplied as the last pending operand before dropping that stream's table.
+Names still held in operands or graphics states keep their equality, and a long name takes a number only when the walk describes a colour for a form draw.
+A long name whose bytes would pass the bound is compared by the identity of its byte array, so selecting it again in the same stream can make a new state.
 
 ### What the result counts
 
@@ -163,7 +163,7 @@ With `forms: 'once-per-state'` the walk's result carries `formReuse`, which `eve
 It counts the draws of that one call:
 
 - `skipped`, the draws skipped because the form was walked before in an equal state
-- `pastBounds`, the draws walked in a state the page could not keep because it had reached one of the bounds above, each draw in that state, the first among them
+- `pastBounds`, the draws walked in a state the page could not keep within the entry or character bounds, each draw in that state, the first among them
 
 A walk whose `pastBounds` is above 0 met more states than a page keeps, and its repeated draws in the states past the bounds are walked as in `every-draw`.
 The bounds are not the only reason a draw is walked rather than skipped, and the others count in neither field:
