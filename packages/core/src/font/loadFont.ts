@@ -950,6 +950,9 @@ class ReadRecorder {
   }
 }
 
+// The objects a model of a whole-call cache read, which the cache does not record, since it reads no font again.
+const NO_READS = new ReadSet();
+
 // The number of the indirect object a direct font's key names as its nearest indirect holder (see `fontKey`), through the keys of the direct Type 3 fonts whose glyph procedures hold it; undefined for an indirect font, whose own object its load reads.
 const holderOf = (key: string): number | undefined => {
   let owner = key;
@@ -1006,6 +1009,9 @@ export class FontCache {
   // Whether an edit since the entry's last check changed an object its model read; one that did not moves the check to the current object revision. It reads one number of the read set for each object edited since the last check, and nothing when no edit was made.
   private stale(entry: Checked): boolean {
     const { objects } = this.source;
+    if (entry.checked === objects.objectRevision) {
+      return false;
+    }
     const changed = objects.changedSince(entry.checked, number => entry.reads.has(number));
     if (!changed) {
       entry.checked = objects.objectRevision;
@@ -1054,8 +1060,9 @@ export class FontCache {
     const earlier = this.metrics.get(key);
     const metrics: MetricsSlot = { kept: earlier?.generation === generation ? earlier.metrics : undefined, built: undefined };
     // A model of the same identity takes the objects the model it replaces read, since the lookups and tables it shares were built from reads it does not repeat.
-    const reads = same ? dropped.reads : new ReadSet();
-    const recorder = this.retention === 'whole-call' ? undefined : new ReadRecorder(reads, held);
+    const whole = this.retention === 'whole-call';
+    const reads = same ? dropped.reads : whole ? NO_READS : new ReadSet();
+    const recorder = whole ? undefined : new ReadRecorder(reads, held);
     const owner = holderOf(key);
     if (owner !== undefined) {
       recorder?.note(owner);

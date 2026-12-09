@@ -7,7 +7,7 @@ const LARGE_NUMBER_BYTES = 4;
 
 /**
  * What a font model counts for a ReadSet of `size` numbers: nothing up to 16 numbers, whose bytes the fixed amount every model counts covers (see `FontCache`), and `readSetBytes` past them.
- * Measured on Node 26 with the document's cache of parsed objects off, a simple font with Type, Subtype and BaseFont, whose set holds its own number, held 0.99 bytes for each byte counted with the set, against 0.97 without it.
+ * Measured on Node 26 with the document's cache of parsed objects off, a simple font with Type, Subtype and BaseFont, whose set holds its own number, and a minimal Type 0 font each held about 160 bytes more with the set and what records into it, about 3 percent of the 4,891 and 5,785 bytes they count.
  */
 export const modelReadSetBytes = (size: number): number => (size <= SMALL_SET_NUMBERS ? 0 : readSetBytes(size));
 
