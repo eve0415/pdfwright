@@ -10,7 +10,7 @@ import displayP3Bytes from '../../../../../tests/fixtures/icc/DisplayP3-v4.icc?i
 import { interpretPage } from '../../content/interpreter.ts';
 import { internalsOf } from '../../document/documentInternals.ts';
 import { loadDocument } from '../../document/loadDocument.ts';
-import { pdfReference } from '../../object/pdfObject.ts';
+import { PdfDictionaryEntries, pdfReference } from '../../object/pdfObject.ts';
 import { inOperation } from '../../testing/inOperation.ts';
 import { streamBody } from '../../testing/pdfBuilder.ts';
 import { textPdfBytes } from '../../testing/textPdf.ts';
@@ -161,6 +161,26 @@ describe('a colour space refused for what it counts, remembered by its reference
       transform: 1,
       warnings: ['colour-space-unreadable:color-space-bytes colour space /CS1 (20 0 R): the colour space counts more than 262144 bytes'],
     });
+  });
+
+  it.each(['resources', 'colour mode'] as const)('rebuilds a refused reference after changing %s', change => {
+    const found = inOperation(() => {
+      const { internals, reads } = opened(SPOTS, 0);
+      const colours = new RenderColours(internals, { keptBytes: KEPT_BYTES });
+      const reference = pdfReference(20, 0);
+      const resources = new PdfDictionaryEntries();
+      const resolve = (inResources: PdfDictionaryEntries | undefined) => [colours.resolve(reference, inResources).kind, reads(60)];
+      const first = [resolve(resources), resolve(resources)];
+      colours.mode = change === 'colour mode' ? 'device-luminosity' : 'page';
+      const nextResources = change === 'resources' ? undefined : resources;
+      return [...first, resolve(nextResources), resolve(nextResources)];
+    });
+    expect(found).toStrictEqual([
+      ['unreadable', 1],
+      ['unreadable', 1],
+      ['unreadable', 2],
+      ['unreadable', 2],
+    ]);
   });
 
   it('is found refused by its reference while drawn when it names a colorant omitColorants names', () => {
