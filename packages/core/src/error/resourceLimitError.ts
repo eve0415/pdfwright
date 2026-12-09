@@ -37,7 +37,7 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `glyph-outline-depth` — Levels of composite glyphs nested below one TrueType glyph outline, at most 16.
  * - `glyph-outline-points` — End and control points of one glyph outline read from an embedded font program, a TrueType glyph's components included, at most 65,536.
  * - `graphics-state-depth` — Graphics-state saves within one content stream.
- * - `graphics-state-operands` — Values in dash and colour arrays created by content and held across the current and saved graphics states of all open streams on a page, at most 65,536, counting shared arrays once.
+ * - `graphics-state-operands` — Values in dash and colour arrays of more than 4 values created by content and held across the current and saved graphics states of all open streams on a page, at most 65,536, counting shared arrays once.
  * - `icc-clut-entries` — Entries in an ICC lookup table’s CLUT.
  * - `icc-tags` — Tags in an ICC profile.
  * - `image-working-bytes` — Bytes in an RGB image’s ICC profile under the conversion working limit.
