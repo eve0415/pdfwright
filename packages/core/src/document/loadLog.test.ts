@@ -250,4 +250,27 @@ describe('load log', () => {
       { code: 'invalid-token', detail: kept, offset: 4 },
     ]);
   });
+
+  it.each([
+    { length: 256, kept: true },
+    { length: 257, kept: false },
+  ])('keeps the key of a duplicate-key warning only up to 256 bytes ($length bytes)', ({ length, kept }) => {
+    const key = Uint8Array.from({ length }, (_, index) => index % 251);
+    const log = new LoadLog();
+    log.warn({ code: 'duplicate-key', detail: 'repeated', offset: 5, objectNumber: 9, key });
+    log.attempt(({ warn }) => {
+      warn({ code: 'duplicate-key', detail: 'held', key });
+    });
+    expect(log.warnings).toStrictEqual(
+      kept
+        ? [
+            { code: 'duplicate-key', detail: 'repeated', offset: 5, objectNumber: 9, key },
+            { code: 'duplicate-key', detail: 'held', key },
+          ]
+        : [
+            { code: 'duplicate-key', detail: 'repeated', offset: 5, objectNumber: 9 },
+            { code: 'duplicate-key', detail: 'held' },
+          ],
+    );
+  });
 });

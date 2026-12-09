@@ -1,5 +1,7 @@
 import type { LoadWarning } from '../parse/loadWarning.ts';
 
+import { MAX_QUOTED_BYTES } from '../parse/loadWarning.ts';
+
 // Warnings that no common reader reports, or that describe values rather than structure, leave the status intact.
 const INTACT_CODES = new Set<LoadWarning['code']>(['dangling-reference', 'resources-missing', 'generation-mismatch', 'page-count-mismatch']);
 
@@ -15,18 +17,27 @@ const MAX_LOAD_WARNING_DETAIL = 512;
 // A character of one code unit that opens a surrogate pair, which a cut after it has split.
 const isLoneHighSurrogate = (character: string): boolean => character.length === 1 && character >= '\uD800' && character <= '\uDBFF';
 
-// A warning whose detail is at most MAX_LOAD_WARNING_DETAIL code units, rebuilt from its characters when cut, since a slice of a string can keep the whole string alive.
-const bounded = (warning: LoadWarning): LoadWarning => {
-  if (warning.detail.length <= MAX_LOAD_WARNING_DETAIL) {
-    return warning;
+// A warning without its key.
+const withoutKey = ({ code, detail, offset, objectNumber }: LoadWarning): LoadWarning => {
+  if (offset === undefined) {
+    return objectNumber === undefined ? { code, detail } : { code, detail, objectNumber };
   }
-  const characters = Array.from(warning.detail.slice(0, MAX_LOAD_WARNING_DETAIL - 1));
+  return objectNumber === undefined ? { code, detail, offset } : { code, detail, offset, objectNumber };
+};
+
+// A warning as the log keeps it: its detail at most MAX_LOAD_WARNING_DETAIL code units, rebuilt from its characters when cut, since a slice of a string can keep the whole string alive, and its key only when it is at most MAX_QUOTED_BYTES bytes.
+const bounded = (warning: LoadWarning): LoadWarning => {
+  const kept = warning.key !== undefined && warning.key.length > MAX_QUOTED_BYTES ? withoutKey(warning) : warning;
+  if (kept.detail.length <= MAX_LOAD_WARNING_DETAIL) {
+    return kept;
+  }
+  const characters = Array.from(kept.detail.slice(0, MAX_LOAD_WARNING_DETAIL - 1));
   const last = characters.at(-1);
   if (last !== undefined && isLoneHighSurrogate(last)) {
     characters.pop();
   }
   characters.push('…');
-  return { ...warning, detail: characters.join('') };
+  return { ...kept, detail: characters.join('') };
 };
 
 /** What an attempt reports to: `warn` applies the tolerated rule, as LoadLog.warn does, and `note` does not, as LoadLog.note does. */
@@ -43,7 +54,7 @@ interface Held {
 
 /**
  * Collects load warnings and decides whether they make the structure tolerated.
- * It keeps the first MAX_LOAD_WARNINGS warnings and counts the rest, repeats included, and cuts each kept detail to MAX_LOAD_WARNING_DETAIL UTF-16 code units, so that what it holds does not grow with the warnings a document reports: at most MAX_LOAD_WARNINGS + 1 details of at most 1,024 bytes each, about 1 MiB, and the key each kept `duplicate-key` warning carries in full, at most `maxTokenBytes` bytes each, 64 MiB for 1,024 of them at the default.
+ * It keeps the first MAX_LOAD_WARNINGS warnings and counts the rest, repeats included, cuts each kept detail to MAX_LOAD_WARNING_DETAIL UTF-16 code units and keeps a `duplicate-key` warning's key only when it is at most MAX_QUOTED_BYTES bytes, so that what it holds does not grow with the warnings a document reports: at most MAX_LOAD_WARNINGS + 1 details of at most 1,024 bytes each and MAX_LOAD_WARNINGS keys of at most 256 bytes each, about 1.25 MiB in all.
  * A warning it does not keep still makes the structure tolerated and still names its unreadable object.
  */
 export class LoadLog {

@@ -72,6 +72,8 @@ const BLOCK_ALLOWANCE_BYTES = 1024 * 1024;
 const BLOCK_KEY = /^(AIPDFPrivateData|AIPrivateData)(\d+)$/u;
 // ISO 32000-1:2008, 7.3.5: a name is its sequence of bytes, so a block key is matched on every byte written, and a leading UTF-8 byte order mark is kept rather than dropped.
 const blockKeyDecoder = new TextDecoder('utf-8', { fatal: false, ignoreBOM: true });
+// The longest key a duplicate-key warning of a loaded document carries; a longer repeated key is warned without its bytes.
+const MAX_KEPT_KEY_BYTES = 256;
 
 const resolve = (loaded: LoadedDocument, value: PdfObject | undefined, what: string): PdfObject => {
   if (value === undefined) {
@@ -326,6 +328,14 @@ export const readIllustratorContainer = (
   if (numBlock !== undefined && (repeatedBlock || indexed.length !== numBlock || indexed.some((block, position) => block.index !== position + 1))) {
     throw new IllustratorContainerError(
       `Illustrator ${spelling ?? 'private-data'} blocks are not numbered 1 to NumBlock ${String(numBlock)}`,
+      'block-numbering',
+    );
+  }
+  // A loaded document keeps no key longer than MAX_KEPT_KEY_BYTES on its duplicate-key warnings. The dictionary as read holds every key it repeats, so such a warning can only be a repeated block key when a block key that long is among its keys.
+  const longBlockKey = [...privateData.entries()].some(([name]) => name.length > MAX_KEPT_KEY_BYTES && BLOCK_KEY.test(blockKeyDecoder.decode(name)));
+  if (numBlock !== undefined && longBlockKey && repeats.some(warning => warning.key === undefined)) {
+    throw new IllustratorContainerError(
+      `a key longer than ${String(MAX_KEPT_KEY_BYTES)} bytes is repeated beside an Illustrator ${spelling ?? 'private-data'} block key that long, so the blocks NumBlock ${String(numBlock)} counts cannot be told`,
       'block-numbering',
     );
   }

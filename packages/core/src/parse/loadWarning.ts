@@ -41,7 +41,7 @@ export interface LoadWarning {
   readonly detail: string;
   readonly offset?: number;
   readonly objectNumber?: number;
-  /** For `duplicate-key`, the bytes of the key the dictionary repeats, as decoded from the name; the dictionary as read keeps its last value. */
+  /** For `duplicate-key`, the bytes of the key the dictionary repeats, as decoded from the name; the dictionary as read keeps its last value. A loaded document's warnings carry it only for a key of at most 256 bytes, and leave it out for a longer one, whose detail still quotes its first 256 bytes. */
   readonly key?: Uint8Array;
 }
 

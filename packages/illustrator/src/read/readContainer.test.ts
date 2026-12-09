@@ -341,6 +341,9 @@ describe('Illustrator container refusals', () => {
 // Every block 1 to 3 is present once, so a key repeated beside them, in the same dictionary or the same object, leaves them counted.
 const countedPrivate = `/LastModified(${SHAPED_DATE})/Private << /AIPDFPrivateData1 10 0 R /AIPDFPrivateData2 11 0 R /AIPDFPrivateData3 12 0 R /NumBlock 3 >>`;
 
+// A key for block 1 of `bytes` bytes, its number written with leading zeros.
+const blockKeyOf = (bytes: number): string => `${'0'.repeat(bytes - 'AIPDFPrivateData'.length - 1)}1`;
+
 describe('NumBlock', () => {
   // A Zstandard payload in three blocks, so the decoder would be called for any set of blocks the reader joined.
   const content = Uint8Array.from({ length: 300 }, (_, index) => index % 251);
@@ -444,6 +447,34 @@ describe('NumBlock', () => {
       );
     },
   );
+
+  // Block keys of 256 and 257 bytes and other keys of those lengths: a loaded document's duplicate-key warning carries the key only up to 256 bytes.
+  it.each([
+    {
+      name: 'a repeated 256-byte block key',
+      blocks: [blockKeyOf(256), blockKeyOf(256), '2', '3'],
+      extra: '',
+      outcome: ['IllustratorContainerError', 'block-numbering'],
+    },
+    {
+      name: 'a repeated 257-byte block key',
+      blocks: [blockKeyOf(257), blockKeyOf(257), '2', '3'],
+      extra: '',
+      outcome: ['IllustratorContainerError', 'block-numbering'],
+    },
+    { name: 'a repeated 256-byte other key', blocks: ['1', '2', '3'], extra: `/${'X'.repeat(256)} 1 /${'X'.repeat(256)} 2`, outcome: 'read' },
+    { name: 'a repeated 257-byte other key', blocks: ['1', '2', '3'], extra: `/${'X'.repeat(257)} 1 /${'X'.repeat(257)} 2`, outcome: 'read' },
+    {
+      name: 'a repeated 257-byte other key beside a 257-byte block key',
+      blocks: [blockKeyOf(257), '2', '3'],
+      extra: `/${'X'.repeat(257)} 1 /${'X'.repeat(257)} 2`,
+      outcome: ['IllustratorContainerError', 'block-numbering'],
+    },
+  ])('refuses counted blocks only where a repeated key could be a block key: $name', ({ blocks, extra, outcome }) => {
+    const pdf = illustratorShapedPdf({ streams: blockStreams(blocks), privateEntries: `/NumBlock 3 ${extra}` });
+    const error = thrown(() => readIllustratorContainer(pdf, decompress));
+    expect(error === undefined ? 'read' : [error.name, error instanceof IllustratorContainerError ? error.containerReason : undefined]).toStrictEqual(outcome);
+  });
 
   it('refuses a block key repeated in a Private dictionary held directly by an indirect PieceInfo dictionary', () => {
     const pdf = illustratorShapedPdf({
