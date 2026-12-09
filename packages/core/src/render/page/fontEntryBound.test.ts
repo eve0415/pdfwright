@@ -14,6 +14,8 @@ import { pdfReference } from '../../object/pdfObject.ts';
 import { inOperation } from '../../testing/inOperation.ts';
 import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../../testing/pdfBuilder.ts';
 import { syntheticTrueType } from '../../testing/syntheticTrueType.ts';
+import { fontOutlines, outlineFont } from '../glyph/fontOutlines.ts';
+import { GlyphOutlineCache } from '../glyph/glyphOutlineCache.ts';
 
 import { TextDrawer } from './drawText.ts';
 
@@ -320,5 +322,47 @@ describe('the bounds keptBytes scales', () => {
       [137, 0],
       [137, 137],
     ]);
+  });
+});
+
+describe('the instances of a font a TextDrawer keeps entries and outlines for', () => {
+  it('keeps them under the font key for the first identity, also after an edit of an object the font did not read, and under the key and generation for a later identity, apart from the first', () => {
+    const { source } = documentOf(0, [...EMBEDDED, { number: 40, body: '1' }]);
+    const result = inOperation(() => {
+      const fonts = new FontCache(source, undefined, 'least-recently-used');
+      const drawer = new TextDrawer(source, undefined, () => undefined);
+      const glyphOf = (font: FontModel): GlyphShape => {
+        const split = font.glyphs(latin1Bytes('A'), 1, { checks: 0 });
+        const [glyph] = split.kind === 'glyphs' ? split.glyphs : [];
+        if (glyph === undefined) {
+          throw new Error('A does not split');
+        }
+        return drawer.shape({ font, glyph, matrix: [1, 0, 0, 1, 0, 0], positionKnown: true });
+      };
+      // The bytes an outline cache of its own counts once it holds the outline of A in `font`, which count 2 for each character of its key.
+      const outlineBytes = (font: FontModel): number => {
+        const split = font.glyphs(latin1Bytes('A'), 1, { checks: 0 });
+        const cache = new GlyphOutlineCache();
+        if (split.kind === 'glyphs' && split.glyphs[0] !== undefined) {
+          fontOutlines(source, outlineFont(font), cache).outline(split.glyphs[0]);
+        }
+        return cache.size;
+      };
+      const first = fonts.font(pdfReference(10, 0), '10.0');
+      glyphOf(first);
+      const afterFirst = drawer.keptFonts;
+      source.objects.set(pdfReference(40, 0), { kind: 'integer', value: 2 });
+      drawer.refresh();
+      const unrelated = fonts.font(pdfReference(10, 0), '10.0');
+      glyphOf(unrelated);
+      const afterUnrelated = drawer.keptFonts;
+      source.objects.set(pdfReference(10, 0), source.objects.get(pdfReference(10, 0)));
+      drawer.refresh();
+      glyphOf(first);
+      const edited = fonts.font(pdfReference(10, 0), '10.0');
+      const shape = glyphOf(edited);
+      return [afterFirst, unrelated === first, afterUnrelated, drawer.keptFonts, shape.kind, outlineBytes(edited) - outlineBytes(first)];
+    });
+    expect(result).toStrictEqual([['10.0'], true, ['10.0'], ['10.0', '10.0@1'], 'outline', 2 * '@1'.length]);
   });
 });

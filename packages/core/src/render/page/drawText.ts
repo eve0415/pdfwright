@@ -15,7 +15,7 @@ import { currentMeter } from '../../document/operation.ts';
 import { dictionaryOf, latin1, nameOf, numberOf } from '../../font/fontValues.ts';
 import { pdfName } from '../../object/pdfObject.ts';
 import { coverageModeOf } from '../coverageMode.ts';
-import { OUTLINE_POINT_BYTES, fontOutlines, outlineFont } from '../glyph/fontOutlines.ts';
+import { OUTLINE_POINT_BYTES, fontOutlines, instanceKey, outlineFont } from '../glyph/fontOutlines.ts';
 import { DEFAULT_FONT_PROGRAM_BYTES, FontPrograms } from '../glyph/fontPrograms.ts';
 import { DEFAULT_GLYPH_OUTLINE_CACHE_BYTES, GlyphOutlineCache } from '../glyph/glyphOutlineCache.ts';
 import { CLOSE, CUBIC, LINE, MOVE, QUADRATIC } from '../glyph/glyphPath.ts';
@@ -160,7 +160,7 @@ export const shapePath = (shape: GlyphShape, matrix: Matrix): DevicePath => {
  * While a program is decoded and parsed, the programs already held stay until it is counted, unless its stream states its decoded length (Length1 of a FontFile2 stream, else DL), for which room is made first. A stated length is a claim the decode does not check, and a CFF program in FontFile3 rarely states one, so the call holds at most the bound plus one program being read, of at most the smaller of `maxDecodedBytes` and the bound (or the provider's program), with its parse, and as much again while the decode grows and copies its output.
  * Other bounds and lifetimes, each figure at the default `keptBytes`, renderPage's `maxKeptBytes`, which scales the outline cache's bytes and the count of fonts (`scaledBound`, the count kept at least 1): the outline cache holds at most its default 4 MiB of outlines; the per-font map holds what each font needs to find its glyphs, but no program or part of one, for at most 1,024 fonts: about 1.1 to 1.6 KiB a font, and about 6.5 KiB for a font whose Differences array names all 256 codes, so at most about 6.5 MiB, since an entry keeps only the Flags and program references of the font's descriptor, not the descriptor itself.
  * Past 1,024 fonts the entry of the font used least recently is dropped, and made again when a glyph of its font is next drawn: its descriptor, Encoding and program location are read again from the document, its program is taken from the store, or read again, charged again, when the store has dropped it, a program that could not be drawn or kept included; its outlines are taken from the outline cache, and what fontProvider gave from what is kept for the call, so the provider is not asked again and its program is not charged again. An entry made while 1,024 are kept is charged 1 for each entry of the font's Differences array, which finding its glyphs walks again. A `font-not-drawn` warning is raised for each glyph drawn as a box and kept once per font key by the page's warnings, so an entry made again adds none.
- * The map and the cache are replaced, and the store's programs from the document dropped, when the document's object revision changes during the call, since font keys and stream references name objects of one revision. What fontProvider gave for each font key, a program kept in the store, the note of a program not used, whose bytes are not kept, or nothing, is kept for the whole call, a revision change included, so that the provider is called once per font: about 31 bytes a font beside a note's characters, which the count of fonts does not bound. Everything is dropped when the call returns.
+ * The map and the cache are replaced, and the store's programs from the document dropped, when the document's object revision changes during the call, since font keys and stream references name objects of one revision. Both keep a font by instance (`instanceKey`): by its key for the first identity the content interpreter's font cache gave the key, and by its key and identity generation for a later one, so that what a model read before an edit of the font's objects makes after the change, drawn from a graphics state saved before it, is never used for the model read again after the edit, while an edit of objects no font read keeps every key as it was. What fontProvider gave for each font key, a program kept in the store, the note of a program not used, whose bytes are not kept, or nothing, is kept for the whole call, a revision change included, so that the provider is called once per font: about 31 bytes a font beside a note's characters, which the count of fonts does not bound. Everything is dropped when the call returns.
  */
 export class TextDrawer {
   private readonly document: DocumentInternals;
@@ -235,7 +235,7 @@ export class TextDrawer {
     };
   }
 
-  /** The keys of the fonts whose entries are kept, least recently used first: at most 1,024 at the default maxKeptBytes. */
+  /** The keys of the fonts whose entries are kept (`instanceKey`), least recently used first: at most 1,024 at the default maxKeptBytes. */
   get keptFonts(): ReadonlyArray<string> {
     return [...this.fonts.keys()];
   }
@@ -253,13 +253,15 @@ export class TextDrawer {
   }
 
   private entry(font: FontModel): FontEntry {
-    const known = this.fonts.get(font.key);
+    // Entries are kept by instance, so that one made from a model of an earlier identity of the key is not used for a later one.
+    const instance = instanceKey(font);
+    const known = this.fonts.get(instance);
     if (known !== undefined) {
       // A hit moves the entry to the end of the map's order, which is the order of use, unless it is already there.
-      if (this.lastFont !== font.key) {
-        this.fonts.delete(font.key);
-        this.fonts.set(font.key, known);
-        this.lastFont = font.key;
+      if (this.lastFont !== instance) {
+        this.fonts.delete(instance);
+        this.fonts.set(instance, known);
+        this.lastFont = instance;
       }
       return known;
     }
@@ -314,8 +316,8 @@ export class TextDrawer {
       }
       this.provided.set(font.key, given);
     }
-    this.fonts.set(font.key, entry);
-    this.lastFont = font.key;
+    this.fonts.set(instance, entry);
+    this.lastFont = instance;
     return entry;
   }
 

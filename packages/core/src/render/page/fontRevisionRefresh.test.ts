@@ -81,3 +81,60 @@ describe('a font read before the object revision changed', () => {
     expect(spent(long, true) - spent(data, true)).toBe(spent(long, false) - spent(data, false) + (long.length - data.length));
   });
 });
+
+// A simple TrueType font whose descriptor embeds stream `stream` as FontFile2.
+const boxFont = (stream: number): string =>
+  `<</Type/Font/Subtype/TrueType/BaseFont/Boxes/Encoding/WinAnsiEncoding/FirstChar 65/LastChar 65/Widths[500]/FontDescriptor<</Flags 32/FontFile2 ${String(stream)} 0 R>>>>`;
+// A program whose glyph for A is a box 500 units wide and `height` units tall.
+const boxProgram = (height: number): string =>
+  streamBody(
+    '',
+    latin1Text(syntheticTrueType({ name: 'Boxes', glyphs: [{ advance: 500 }, { advance: 500, box: [0, 0, 500, height] }], characters: [[0x41, 1]] })),
+  );
+// A Helvetica font that counts more than a third of the content interpreter's font cache, so that three of them drop every other font.
+const padFont = (number: number): TestObject => ({ number, body: `<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Pad[${'0 '.repeat(90_000)}]>>` });
+
+// The value of the pixel at (42, 14), inside the glyph of A shown last at x = 40 when it is drawn from the 700-unit box only, on a page that shows A in font 10, whose program draws a box 700 units tall, then A in font 11, for which fontProvider is asked and sets font 10 to font 12, whose program draws it 300 units tall, then drops font 10 with three large fonts and shows A in font 10 again.
+// `variant` says how the model read before the edit draws once more after the edit and before the last A: through a selection of font 10 (plain), or through the graphics state that a Q restores (saved); `drawnAgain` whether it does.
+const lastGlyph = (variant: 'plain' | 'saved', drawnAgain: boolean): number | undefined => {
+  const middle =
+    variant === 'plain'
+      ? ` /M 10 Tf 1 0 0 1 20 10 Tm (A) Tj ${drawnAgain ? '/A 10 Tf 1 0 0 1 30 10 Tm (A) Tj' : ''}`
+      : ` ET q BT /M 10 Tf 1 0 0 1 20 10 Tm (A) Tj ET Q BT ${drawnAgain ? '1 0 0 1 30 10 Tm (A) Tj' : ''}`;
+  const document = loadDocument(
+    textPdfBytes({
+      pages: [
+        {
+          resources: '/Font<</A 10 0 R/M 11 0 R/P 20 0 R/U 21 0 R/V 22 0 R>>',
+          content: `BT /A 10 Tf 1 0 0 1 10 10 Tm (A) Tj${middle} /P 10 Tf /U 10 Tf /V 10 Tf /A 10 Tf 1 0 0 1 40 10 Tm (A) Tj ET`,
+          mediaBox: '0 0 60 30',
+        },
+      ],
+      objects: [
+        { number: 10, body: boxFont(13) },
+        { number: 11, body: '<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>' },
+        { number: 12, body: boxFont(14) },
+        { number: 13, body: boxProgram(700) },
+        { number: 14, body: boxProgram(300) },
+        padFont(20),
+        padFont(21),
+        padFont(22),
+      ],
+    }),
+  );
+  const font = { kind: 'reference', objectNumber: 10, generation: 0 } as const;
+  const bitmap = renderPage(document, 0, {
+    size: PPI_72,
+    fontProvider: () => {
+      document.set(font, document.get({ kind: 'reference', objectNumber: 12, generation: 0 }));
+      return undefined;
+    },
+  });
+  return bitmap.rgba[(14 * bitmap.width + 42) * 4];
+};
+
+describe('a font whose objects an edit changed during the call', () => {
+  it('is drawn from its edited program after it is read again, whether or not the model read before the edit was drawn after the edit', () => {
+    expect([lastGlyph('plain', false), lastGlyph('plain', true), lastGlyph('saved', false), lastGlyph('saved', true)]).toStrictEqual([255, 255, 255, 255]);
+  });
+});
