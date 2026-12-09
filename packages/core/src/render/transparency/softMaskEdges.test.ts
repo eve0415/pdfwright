@@ -259,37 +259,43 @@ describe('soft masks at the page edge', () => {
     },
   );
 
-  // At one pixel a point the page is 10.8 pixels wide; a BBox whose right side lies within a millionth of a pixel inside the page's is taken as on it, and one further inside keeps its own edge: column 10 is 0.8 inside the page and about 0.8 inside the BBox, so the mask there is 204 and the red 204 × 204 / 255 = 163.2, rounded to 163, and the corner, 0.704 inside the page, is 180 × 204 / 255 = 144, since the BBox's bottom side is the page's own and leaves the mask whole there.
+  // At one pixel a point the page is 10.8 by 5.88 pixels; a BBox whose right or bottom side lies a millionth of a pixel inside the page's is taken as on it, and one further inside keeps its own edge, the mask there multiplying the page's coverage once more: column 10 is 0.8 inside the page and the mask 204 there, so the red is (204 × 204 + 127) / 255 = 163.7, rounded down to 163, and the corner, 0.704 inside the page, (180 × 204 + 127) / 255 = 144.5, to 144, the BBox's bottom side being the page's own and the mask whole there; row 5 is 0.88 inside the page and the mask 224 there, (224 × 224 + 127) / 255 = 197.3, to 197, and the corner (180 × 224 + 127) / 255 = 158.6, to 158.
   it.each([
-    { inside: 0.9e-6, column: undefined },
-    { inside: 1.1e-6, column: { side: 163, corner: 144 } },
-  ])('takes a BBox side $inside of a pixel inside the page side as on it only within a millionth of a pixel', ({ inside, column }) => {
+    { side: 'right', inside: 1e-6, edge: undefined },
+    { side: 'right', inside: 1.1e-6, edge: { pixels: 163, corner: 144 } },
+    { side: 'bottom', inside: 1e-6, edge: undefined },
+    { side: 'bottom', inside: 1.1e-6, edge: { pixels: 197, corner: 158 } },
+  ] as const)('takes a BBox $side side $inside of a pixel inside the page side as on it only within a millionth of a pixel', ({ side, inside, edge }) => {
     const page = MEDIA_BOX_PAGE;
-    const bbox = `0 0 ${String(10.8 - inside)} 5.88`;
+    const bbox = side === 'right' ? `0 0 ${String(10.8 - inside)} 5.88` : `0 ${inside.toFixed(7)} 10.8 5.88`;
     const masked = renderOf(page, 72, 'paper', `/Sm gs ${RED_FILL}`, [maskGroup(bbox, '1 g -1000 -1000 4000 4000 re f')], STATES);
     const plain = renderOf(page, 72, 'paper', RED_FILL, [], STATES);
     const expected = Uint8ClampedArray.from(plain.rgba);
-    if (column !== undefined) {
-      for (let y = 0; y < 6; y++) {
-        expected.set(over(RED, y === 5 ? column.corner : column.side, 'paper'), (y * 11 + 10) * 4);
+    if (edge !== undefined) {
+      const along = side === 'right' ? Array.from({ length: 6 }, (_, y) => ({ x: 10, y })) : Array.from({ length: 11 }, (_, x) => ({ x, y: 5 }));
+      for (const { x, y } of along) {
+        expected.set(over(RED, x === 10 && y === 5 ? edge.corner : edge.pixels, 'paper'), (y * 11 + x) * 4);
       }
     }
     expect(Uint8ClampedArray.from(masked.rgba)).toStrictEqual(expected);
     expect(masked.warnings).toStrictEqual([]);
   });
 
-  // The page is 10.8 points wide, so its last pixel column, x 10 to 11, lies partly outside it. A clip from x 10.85 to 10.95 leaves no pixel of the page, as one from x 20.85 to 20.95 does, so the mask set under either is built over no pixel and the fill under it draws nothing: the two pages charge the same processed bytes. Looked up under the page's whole pixels, as the mask's own group is, the first clip would hold part of column 10 and build the mask there.
-  // Outside a mask's group a clip lies under the page box, so its side is kept as written however near the page's: at one pixel a point a page 10.5 wide covers half its last column, 127.5 rounded to 128, and a clip half a millionth of a pixel short of that side 127.49987, rounded to 127.
-  it('keeps the side of a clip outside a mask within a millionth of a pixel inside the page side', () => {
-    const page = { ...MEDIA_BOX_PAGE, mediaBox: '0 0 10.5 5' };
-    const column = (content: string): ReadonlyArray<Pixel> => {
+  // Outside a mask's group a clip lies under the page box, so its side is kept as written however near the page's: at one pixel a point a page side 10.5 from the origin covers half its last pixels, 127.5 rounded to 128, and a clip half a millionth of a pixel short of that side 127.49987, rounded to 127.
+  it.each([
+    { side: 'right', mediaBox: '0 0 10.5 5', clip: `0 0 ${String(10.5 - 0.5e-6)} 5` },
+    { side: 'bottom', mediaBox: '0 0 5 10.5', clip: `0 ${(0.5e-6).toFixed(7)} 5 10.5` },
+  ] as const)('keeps the $side side of a clip outside a mask within a millionth of a pixel inside the page side', ({ side, mediaBox, clip }) => {
+    const page = { ...MEDIA_BOX_PAGE, mediaBox };
+    const last = (content: string): ReadonlyArray<Pixel> => {
       const drawn = renderOf(page, 72, 'paper', content, [], STATES);
-      return Array.from({ length: drawn.height }, (_, y) => pixelAt(drawn, drawn.width - 1, y));
+      return Array.from({ length: 5 }, (_, at) => (side === 'right' ? pixelAt(drawn, drawn.width - 1, at) : pixelAt(drawn, at, drawn.height - 1)));
     };
-    expect(column(RED_FILL)).toStrictEqual(Array.from({ length: 5 }, () => over(RED, 128, 'paper')));
-    expect(column(`0 0 ${String(10.5 - 0.5e-6)} 5 re W n ${RED_FILL}`)).toStrictEqual(Array.from({ length: 5 }, () => over(RED, 127, 'paper')));
+    expect(last(RED_FILL)).toStrictEqual(Array.from({ length: 5 }, () => over(RED, 128, 'paper')));
+    expect(last(`${clip} re W n ${RED_FILL}`)).toStrictEqual(Array.from({ length: 5 }, () => over(RED, 127, 'paper')));
   });
 
+  // The page is 10.8 points wide, so its last pixel column, x 10 to 11, lies partly outside it. A clip from x 10.85 to 10.95 leaves no pixel of the page, as one from x 20.85 to 20.95 does, so the mask set under either is built over no pixel and the fill under it draws nothing: the two pages charge the same processed bytes. Looked up under the page's whole pixels, as the mask's own group is, the first clip would hold part of column 10 and build the mask there.
   it('looks the clip in force at a gs up under the page edge, not under its whole pixels', () => {
     const drawn = (left: string) => {
       const document = loadDocument(
