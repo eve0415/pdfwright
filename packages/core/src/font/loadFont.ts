@@ -177,7 +177,7 @@ interface DroppedRecord {
   readonly revision: number;
 }
 
-// What a record holds, in counted bytes: RECORD_OBJECT_BYTES for the record, its identity object and its key's header, RECORD_SLOT_BYTES for its place in the cache's map, whose table keeps two to four places of 28 bytes for each record as records are added and forgotten, and one byte for each character of the key. Measured on Node 26 while records were added and forgotten at the bound, a record held at most 242 bytes beside the characters of keys of 8 to 319 characters, 0.98 of what it counts.
+// What a record holds, in counted bytes: RECORD_OBJECT_BYTES for the record, its identity object and its key's header, RECORD_SLOT_BYTES for its place in the cache's map, whose table keeps two to four places of 28 bytes for each record as records are added and forgotten, and one byte for each character of the key. Measured on Node 26 while records were added and forgotten at the bound, a record held at most 245 bytes beside the characters of keys of 8 to 319 characters, at keys of about 250 characters, whose records the map keeps four places for, 0.98 of what it counts.
 const RECORD_OBJECT_BYTES = 128;
 const RECORD_SLOT_BYTES = 128;
 const droppedRecordBytes = (key: string): number => RECORD_OBJECT_BYTES + RECORD_SLOT_BYTES + key.length;
