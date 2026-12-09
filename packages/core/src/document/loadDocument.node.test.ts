@@ -7,8 +7,17 @@ import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { pdfReference } from '../object/pdfObject.ts';
 import { buildPdf, latin1Bytes } from '../testing/pdfBuilder.ts';
 
+import type { LoadedDocument } from './loadDocument.ts';
+
 import { createBudget } from './budget.ts';
 import { loadDocument } from './loadDocument.ts';
+
+// Every warning a document has reported: those it keeps, and the count of the rest that its final warnings-truncated warning carries.
+const reported = (document: LoadedDocument): number => {
+  const { warnings } = document;
+  const truncated = warnings.at(-1);
+  return truncated?.code === 'warnings-truncated' ? warnings.length - 1 + Number(/^\d+/u.exec(truncated.detail)?.[0]) : warnings.length;
+};
 
 it('recovers streams and resumes refused searches beyond the endstream index bound', () => {
   const streams = 28_000;
@@ -29,15 +38,19 @@ it('recovers streams and resumes refused searches beyond the endstream index bou
   const payload = 'x'.repeat(3072);
   objects.push({ number: long, body: `<</Length 0>>\nstream\n${payload}\nendstream` });
   const pdf = buildPdf([{ objects, xref: 'classic', trailer: '/Root 1 0 R' }]);
+  // The warning a read of the last stream reports, from a document whose warnings are not yet cut short.
+  const fresh = loadDocument(pdf.bytes, { parsedObjectCacheBytes: 0 });
+  fresh.decodeStream(pdfReference(last, 0));
   const document = loadDocument(pdf.bytes, { parsedObjectCacheBytes: 0 });
   for (let number = first; number < last; number++) {
     document.read(pdfReference(number, 0));
   }
   const read = () => {
     const budget = createBudget([document]);
-    const before = document.warnings.length;
+    // The reads before have filled the warnings the document keeps, so the read's warning shows only in the count of the rest.
+    const before = reported(document);
     const decoded = budget.run(() => document.decodeStream(pdfReference(last, 0)));
-    return { decoded, warnings: document.warnings.slice(before), charge: budget.processedBytes.spent };
+    return { decoded, warnings: reported(document) - before, charge: budget.processedBytes.spent };
   };
   const original = read();
   document.read(pdfReference(first, 0));
@@ -59,6 +72,17 @@ it('recovers streams and resumes refused searches beyond the endstream index bou
   const retry = attempt();
   expect(retry.kind === 'stream' ? retry.data : undefined).toStrictEqual(new TextEncoder().encode(payload));
 
+  expect([fresh.warnings, document.warnings.length]).toStrictEqual([
+    [
+      {
+        code: 'stream-length-recovered',
+        detail: 'stream Length 0, found 4 bytes before endstream',
+        objectNumber: last,
+        offset: (pdf.offsets.get(last) ?? 0) + `${String(last)} 0 obj\n<</Length 0>>\nstream\n`.length,
+      },
+    ],
+    1025,
+  ]);
   expect([original, again, afterAnotherBlock]).toStrictEqual(
     [
       charges.nodeCharges['decodeStream.unkeptEndstream'],
@@ -66,14 +90,7 @@ it('recovers streams and resumes refused searches beyond the endstream index bou
       charges.nodeCharges['decodeStream.unkeptEndstream'],
     ].map(charge => ({
       decoded: { data: new TextEncoder().encode('last'), filterOutputBytes: 0, remainingFilters: [], warnings: [] },
-      warnings: [
-        {
-          code: 'stream-length-recovered',
-          detail: 'stream Length 0, found 4 bytes before endstream',
-          objectNumber: last,
-          offset: (pdf.offsets.get(last) ?? 0) + `${String(last)} 0 obj\n<</Length 0>>\nstream\n`.length,
-        },
-      ],
+      warnings: 1,
       charge,
     })),
   );
