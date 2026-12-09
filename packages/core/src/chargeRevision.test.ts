@@ -652,14 +652,17 @@ const longNamesPastBoundSource = (): Uint8Array<ArrayBuffer> => {
   ]);
 };
 
+const deviceNComponents = (state: number, offset: number): string =>
+  Array.from({ length: 32 }, (_, index) => `0.${String(1e15 + state * 997 + offset + index).slice(1)}`).join(' ');
+
 // A page that selects 1,000 long names without drawing under them, resets the fill, then twice draws a form under 1,180 distinct 32-component fill and stroke colours.
 const unusedLongNamesSource = (): Uint8Array<ArrayBuffer> => {
-  const names = Array.from({ length: 1_000 }, (_, index) => `L${String(index).padStart(6, '0')}${'q'.repeat(58)}`);
+  const names = Array.from({ length: 1000 }, (_, index) => `L${String(index).padStart(6, '0')}${'q'.repeat(58)}`);
   const selections = names.map(name => `/${name} cs`).join(' ');
   const spaces = names.map(name => `/${name} 30 0 R`).join('') + '/DN 31 0 R';
-  const components = (state: number, offset: number): string =>
-    Array.from({ length: 32 }, (_, index) => `0.${String(1_000_000_000_000_000 + state * 997 + offset + index).slice(1)}`).join(' ');
-  const draws = Array.from({ length: 1_180 }, (_, state) => `/DN cs ${components(state, 0)} sc /DN CS ${components(state, 40)} SC /F Do`).join(' ');
+  const draws = Array.from({ length: 1180 }, (_, state) => `/DN cs ${deviceNComponents(state, 0)} sc /DN CS ${deviceNComponents(state, 40)} SC /F Do`).join(
+    ' ',
+  );
   const colorants = Array.from({ length: 32 }, (_, index) => `/C${String(index)}`).join('');
   return buildPdf([
     {
@@ -2136,7 +2139,7 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     ),
     'walkPaints.unusedLongNames': charged(inputs.unusedLongNamesSource, document => {
       const { paints, formReuse } = walkPaints(document, 0, () => undefined, { forms: 'once-per-state' });
-      expect([paints, formReuse]).toStrictEqual([1_180, { skipped: 1_180, pastBounds: 0 }]);
+      expect([paints, formReuse]).toStrictEqual([1180, { skipped: 1180, pastBounds: 0 }]);
     }),
     'walkPaints.tintsRebuilt': chargedOn(() => {
       const document = loadDocument(inputs.tintsSource, { maxDecodedBytes: 4096 });

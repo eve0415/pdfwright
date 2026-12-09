@@ -174,6 +174,20 @@ const noted = (memo: FormMemo, name: string, read: number): ColorSpaceUse => {
 describe('long resource names', () => {
   const LONG = 'L'.repeat(65);
 
+  const describeCarried = (unused: number) => {
+    const memo = new FormMemo({ ...FORM_MEMO_LIMITS, nameBytes: 65 });
+    for (let index = 0; index < unused; index++) {
+      noted(memo, `${'U'.repeat(64)}${String(index)}`, 1);
+    }
+    const carried = new TextEncoder().encode(LONG);
+    memo.noteName(carried, 1);
+    memo.endReads(1, 1);
+    memo.noteName(carried, 2);
+    const first = memo.colour({ ...gray(1), resourceName: carried });
+    const second = memo.colour(noted(memo, LONG, 2));
+    return { distinct: first !== second, described: memo.described };
+  };
+
   it('numbers equal names of more than 64 bytes alike within one read and apart across reads, and names of 64 bytes by value in any read', () => {
     const memo = new FormMemo();
     const short = 'S'.repeat(64);
@@ -216,20 +230,6 @@ describe('long resource names', () => {
   });
 
   it('keeps an over-bound name distinct when carried to the next read, with the same description cost regardless of unused names', () => {
-    const describeCarried = (unused: number) => {
-      const memo = new FormMemo({ ...FORM_MEMO_LIMITS, nameBytes: 65 });
-      for (let index = 0; index < unused; index++) {
-        noted(memo, `${'U'.repeat(64)}${String(index)}`, 1);
-      }
-      const carried = new TextEncoder().encode(LONG);
-      memo.noteName(carried, 1);
-      memo.endReads(1, 1);
-      memo.noteName(carried, 2);
-      const first = memo.colour({ ...gray(1), resourceName: carried });
-      const second = memo.colour(noted(memo, LONG, 2));
-      return { distinct: first !== second, described: memo.described };
-    };
-
     const one = describeCarried(1);
     const ten = describeCarried(10);
     expect([one.distinct, ten.distinct, ten.described]).toStrictEqual([true, true, one.described]);
