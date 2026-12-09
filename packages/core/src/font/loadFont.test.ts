@@ -1455,6 +1455,26 @@ const HELVETICA = '/Type/Font/Subtype/Type1/BaseFont/Helvetica';
 const WIDE_COUNTED = 57_804;
 const range = (count: number): Array<number> => Array.from({ length: count }, (_, index) => index);
 
+// Whether reading font 20, a Type 0 font with Encoding `encoding` whose descendant's W is object 30, reads object 30.
+const readsW = (encoding: string): boolean => {
+  const reads: Array<number> = [];
+  const document = fontDocument(
+    [
+      { number: 20, body: type0Font(encoding, `${MINIMAL_CID_FONT}/W 30 0 R`) },
+      { number: 30, body: '[1[600]]' },
+    ],
+    {
+      beforeRead: object => {
+        if (object.kind === 'object') {
+          reads.push(object.objectNumber);
+        }
+      },
+    },
+  );
+  read(new FontCache(document, undefined, 'least-recently-used'), 20);
+  return reads.includes(30);
+};
+
 describe('what the font cache counts', () => {
   it('reuses within one string the glyph of a code a dropped composite font shows twice, apart', () => {
     const cache = new FontCache(droppingDocument, undefined, 'least-recently-used');
@@ -1645,25 +1665,6 @@ describe('what the font cache counts', () => {
   });
 
   it('builds no W entries of a Type 0 font whose Encoding CMap is not available', () => {
-    // Reads the font with Encoding `encoding` and returns whether its W array, object 30, was read.
-    const readsW = (encoding: string): boolean => {
-      const reads: Array<number> = [];
-      const document = fontDocument(
-        [
-          { number: 20, body: type0Font(encoding, `${MINIMAL_CID_FONT}/W 30 0 R`) },
-          { number: 30, body: '[1[600]]' },
-        ],
-        {
-          beforeRead: object => {
-            if (object.kind === 'object') {
-              reads.push(object.objectNumber);
-            }
-          },
-        },
-      );
-      read(new FontCache(document, undefined, 'least-recently-used'), 20);
-      return reads.includes(30);
-    };
     expect([readsW('/Identity-H'), readsW('/Missing-H')]).toStrictEqual([true, false]);
   });
 
