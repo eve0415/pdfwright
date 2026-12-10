@@ -252,11 +252,13 @@ const scanPart = (surface: FillSurface, clip: Clip, source: FlatSource): PartCov
     try {
       const coverage = new Uint8Array(pixels);
       const page = target.partialPage;
-      const thinSample = page !== undefined && clipped !== undefined && part.mode === 'overlapping' ? thinRowMidpoint(page.bottom) : undefined;
+      // While a soft mask's group is drawn, a clipped path's coverage of the page's partial last column and row is stretched to the part on the page, both scanned with the same sample of a thin last row.
+      const stretched = clipped === undefined ? undefined : page;
+      const thinSample = stretched !== undefined && part.mode === 'overlapping' ? thinRowMidpoint(stretched.bottom) : undefined;
       chargedScan(surface, flat, band, coverage, part.mode, thinSample);
       clipCoverage(clip, band, coverage, clipped === undefined ? 'unclipped' : 'clipped', page);
-      if (page !== undefined && clipped !== undefined) {
-        stretchPageEdge(band, coverage, page, part.mode);
+      if (stretched !== undefined) {
+        stretchPageEdge(band, coverage, stretched, part.mode, thinSample);
       }
       return { band, coverage };
     } catch (error: unknown) {

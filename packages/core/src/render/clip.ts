@@ -3,7 +3,7 @@ import type { RenderMemory } from './renderMemory.ts';
 import type { CoverageMode } from './scan.ts';
 
 import { bandPixels, intersectBounds, pathBounds, pixelBounds, samePoint } from './path.ts';
-import { rectangleCoverage, scanCoverage, thinRowMidpoint } from './scan.ts';
+import { rectangleCoverage, scanCoverage } from './scan.ts';
 
 /** An 8-bit coverage mask over integer device bounds, one byte per pixel, rows top to bottom. */
 export interface Mask {
@@ -168,13 +168,13 @@ const shareByte = (numerator: number, denominator: number): number => Math.min(2
 
 /**
  * Rescales in place the coverage, one byte a pixel of `band`, of a paint drawn into a soft mask's group and scanned in `mode` from a path clipped geometrically to a rectangle within the page box `page`, at each pixel of the page's last column or row that the page box covers in part, by c of 255 as a fill of the page box scanned in that mode covers it: to the share of that part the paint covers, ⌊(255 × coverage + ⌊c / 2⌋) / c⌋ clamped to 255, so that a paint covering the whole part gives 255. The paint's coverage there counts the part on the page only, and the mask built from the group holds at that pixel the mask over that part, which each paint the mask applies to then takes at its own coverage of the pixel (ISO 32000-1:2008, 11.6.4.3, 11.6.5.2): the page's partial coverage counts once, at that paint, and two paints of the group overlapping there composite as over a whole pixel. A pixel c is 0 at is left as it is.
+ * `thinSample` is the midpoint the paint's scan sampled the page's last row at in overlapping mode (thinRowMidpoint), undefined where it sampled the row's regular midpoints, and the fill of the page box is taken as sampled there too.
  */
-export const stretchPageEdge = (band: Bounds, coverage: Uint8Array, page: Bounds, mode: CoverageMode): void => {
+export const stretchPageEdge = (band: Bounds, coverage: Uint8Array, page: Bounds, mode: CoverageMode, thinSample: number | undefined): void => {
   const column = Math.floor(page.right);
   const row = Math.floor(page.bottom);
   const right = column < page.right && column >= band.left && column < band.right;
   const bottom = row < page.bottom && row >= band.top && row < band.bottom;
-  const thinSample = bottom && mode === 'overlapping' ? thinRowMidpoint(page.bottom) : undefined;
   const stride = band.right - band.left;
   const stretch = (index: number, share: number): void => {
     coverage[index] = shareByte(255 * (coverage[index] ?? 0), share);

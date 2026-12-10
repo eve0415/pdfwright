@@ -7,6 +7,7 @@ import { ResourceLimitError } from '../error/resourceLimitError.ts';
 
 import { clipCoverage, rectangleClip, stretchPageEdge, withClip } from './clip.ts';
 import { RenderMemory } from './renderMemory.ts';
+import { thinRowMidpoint } from './scan.ts';
 
 const band = { left: 0, top: 0, right: 3, bottom: 2 };
 const rect = ({ left, top, right, bottom }: Bounds): FlatPath => ({
@@ -246,14 +247,14 @@ describe('stretchPageEdge', () => {
   it('rescales the coverage of the last column, row and corner to the share of the part on the page, rounding half of c down, and leaves whole pixels and 0', () => {
     // Whole pixels keep 200 and 10; column 2, c = 153: ⌊(25,500 + 76) / 153⌋ = 167; row 1, c = 128: ⌊(765 + 64) / 128⌋ = 6, where flooring 5.98 would give 5, and 0 stays 0; the corner, c = 77: ⌊(2,040 + 38) / 77⌋ = 26, where rounding half of 77 up would give 27 and the smaller side's 128 would give 16.
     const coverage = Uint8Array.from([200, 10, 100, 3, 0, 8]);
-    stretchPageEdge({ left: 0, top: 0, right: 3, bottom: 2 }, coverage, EDGE_PAGE, 'accumulate');
+    stretchPageEdge({ left: 0, top: 0, right: 3, bottom: 2 }, coverage, EDGE_PAGE, 'accumulate', undefined);
     expect([...coverage]).toStrictEqual([200, 10, 167, 6, 0, 26]);
   });
 
   it('clamps a coverage past the part on the page to 255 and finds the edge by its coordinates within a band that does not start at the origin', () => {
     // The band is column 2 of rows 0 and 1: 200 of c = 153 gives 333, clamped to 255, and 77 of the corner's 77 gives 255.
     const coverage = Uint8Array.from([200, 77]);
-    stretchPageEdge({ left: 2, top: 0, right: 3, bottom: 2 }, coverage, EDGE_PAGE, 'accumulate');
+    stretchPageEdge({ left: 2, top: 0, right: 3, bottom: 2 }, coverage, EDGE_PAGE, 'accumulate', undefined);
     expect([...coverage]).toStrictEqual([255, 255]);
   });
 
@@ -261,9 +262,9 @@ describe('stretchPageEdge', () => {
   it('divides by the coverage the mode the paint was scanned in gives the part on the page', () => {
     const page = { left: 0, top: 0, right: 1, bottom: 1.52 };
     const overlapping = Uint8Array.from([255, 131]);
-    stretchPageEdge({ left: 0, top: 0, right: 1, bottom: 2 }, overlapping, page, 'overlapping');
+    stretchPageEdge({ left: 0, top: 0, right: 1, bottom: 2 }, overlapping, page, 'overlapping', thinRowMidpoint(page.bottom));
     const accumulate = Uint8Array.from([255, 131]);
-    stretchPageEdge({ left: 0, top: 0, right: 1, bottom: 2 }, accumulate, page, 'accumulate');
+    stretchPageEdge({ left: 0, top: 0, right: 1, bottom: 2 }, accumulate, page, 'accumulate', undefined);
     expect({ overlapping: [...overlapping], accumulate: [...accumulate] }).toStrictEqual({ overlapping: [255, 255], accumulate: [255, 251] });
   });
 
@@ -272,14 +273,14 @@ describe('stretchPageEdge', () => {
     const page = { left: 0, top: 0, right: 4.6, bottom: 3.52 };
     const band = { left: 1, top: 1, right: 5, bottom: 4 };
     const coverage = Uint8Array.from([11, 22, 33, 30, 44, 55, 66, 90, 20, 30, 40, 70]);
-    stretchPageEdge(band, coverage, page, 'overlapping');
+    stretchPageEdge(band, coverage, page, 'overlapping', thinRowMidpoint(page.bottom));
     expect([...coverage]).toStrictEqual([11, 22, 33, 50, 44, 55, 66, 150, 39, 58, 78, 226]);
   });
 
   // A page 0.001 of a pixel wide covers its one pixel by 0.255 of 255, rounded to 0, in either mode: nothing can be divided by it, and the coverage stays.
   it.each(['accumulate', 'overlapping'] as const)('leaves a pixel the page box covers by 0 as it is in %s mode', mode => {
     const coverage = Uint8Array.from([77]);
-    stretchPageEdge({ left: 0, top: 0, right: 1, bottom: 1 }, coverage, { left: 0, top: 0, right: 0.001, bottom: 1 }, mode);
+    stretchPageEdge({ left: 0, top: 0, right: 1, bottom: 1 }, coverage, { left: 0, top: 0, right: 0.001, bottom: 1 }, mode, undefined);
     expect([...coverage]).toStrictEqual([77]);
   });
 });
