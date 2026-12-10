@@ -1,0 +1,266 @@
+import type { LoadedDocument } from '../document/loadDocument.ts';
+import type { PagePaint } from '../inspect/paints/walkPaints.ts';
+import type { TestObject } from '../testing/pdfBuilder.ts';
+
+import { describe, expect, it } from 'vitest';
+
+import { createBudget } from '../document/budget.ts';
+import { loadDocument } from '../document/loadDocument.ts';
+import { MAX_FONT_CACHE_BYTES } from '../font/loadFont.ts';
+import { walkPaints } from '../inspect/paints/walkPaints.ts';
+import { pdfReference } from '../object/pdfObject.ts';
+import { streamBody } from '../testing/pdfBuilder.ts';
+import { textPdfBytes } from '../testing/textPdf.ts';
+
+// The bytes the font cache counts for each empty array a font dictionary holds unread.
+const PAD_ARRAY_BYTES = 296;
+// Empty arrays that make a font count 0.55 of what the cache keeps, so that two such fonts cannot be kept together and one is kept alone; the reserve of dropped fonts that states hold keeps as much as the cache.
+const BIG = Math.ceil((0.55 * MAX_FONT_CACHE_BYTES) / PAD_ARRAY_BYTES);
+const HALF = Math.ceil((0.5 * MAX_FONT_CACHE_BYTES) / PAD_ARRAY_BYTES);
+
+// A Type 3 font showing A by procedure `procedure`, advancing `width` thousandths, with `pad` empty arrays no reader looks at.
+const type3Font = (procedure: number, width: number, pad: number, extra = ''): string =>
+  `<</Type/Font/Subtype/Type3/FontBBox[0 0 1000 1000]/FontMatrix[0.001 0 0 0.001 0 0]/CharProcs<</a ${String(procedure)} 0 R>>/Encoding<</Differences[65/a]>>/FirstChar 65/LastChar 65/Widths[${String(width)}]${extra}${pad === 0 ? '' : `/Pad[${'[]'.repeat(pad)}]`}>>`;
+
+// Fonts A to E are objects 10 to 14, each drawing its glyph by its own procedure, 50 to 54, in a colour and with an advance of its own; font T, object 16, draws its glyph by procedure 56, which selects B, C and D, each in a saved state of its own, before it fills. Procedure 59 is a colour no font uses until an edit.
+const NAMES = ['A', 'B', 'C', 'D', 'E', 'T'] as const;
+type Name = (typeof NAMES)[number];
+const NUMBERS = { A: 10, B: 11, C: 12, D: 13, E: 14, T: 16 } as const satisfies Record<Name, number>;
+const procedure = (index: number): string => streamBody('', `${String(500 + 50 * index)} 0 d0 0.${String(index + 1)} 0 0 rg 0 0 100 100 re f`);
+const SELECTING_PROCEDURE = '700 0 d0 q BT /B 1 Tf ET q BT /C 1 Tf ET q BT /D 1 Tf ET Q Q Q 0 0.5 0 rg 0 0 100 100 re f';
+const FIXED_OBJECTS: ReadonlyArray<TestObject> = [
+  ...[0, 1, 2, 3, 4].map(index => ({ number: 50 + index, body: procedure(index) })),
+  { number: 56, body: streamBody('', SELECTING_PROCEDURE) },
+  { number: 59, body: streamBody('', '900 0 d0 0 0 1 rg 0 0 100 100 re f') },
+  // Form F shows A in the font of the state that draws it; form Fp fills with pattern P, whose cell does the same.
+  { number: 25, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 1000 1000]', 'BT 0 0 Td (A) Tj ET') },
+  { number: 31, body: streamBody('/Type/Pattern/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 1000 1000]/XStep 1000/YStep 1000', 'BT 0 0 Td (A) Tj ET') },
+  { number: 32, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 1000 1000]', '/Pattern cs /P scn 0 0 10 10 re f') },
+];
+const FONT_RESOURCES = NAMES.map(name => `/${name} ${String(NUMBERS[name])} 0 R`).join('');
+const OTHER_RESOURCES = '/XObject<</F 25 0 R/Fp 32 0 R>>/Pattern<</P 31 0 R>>';
+
+// The font dictionaries of A to E and T with the pads given, 0 where none is given.
+const fontObjects = (pads: Partial<Record<Name, number>>): ReadonlyArray<TestObject> =>
+  NAMES.map((name, index) => ({
+    number: NUMBERS[name],
+    body: name === 'T' ? type3Font(56, 700, pads.T ?? 0) : type3Font(50 + index, 500 + 50 * index, pads[name] ?? 0),
+  }));
+
+interface Extra {
+  // Further entries of the page's Font subdictionary, and whether that subdictionary is object 20 rather than written in the page.
+  readonly fonts?: string;
+  readonly indirectFonts?: boolean;
+  readonly resources?: string;
+  readonly objects?: ReadonlyArray<TestObject>;
+}
+
+// A document of one page whose fonts carry the pads given.
+const documentOf = (
+  content: string,
+  pads: Partial<Record<Name, number>>,
+  { fonts = '', indirectFonts = false, resources = '', objects = [] }: Extra = {},
+): LoadedDocument =>
+  loadDocument(
+    textPdfBytes({
+      pages: [{ content, resources: `/Font ${indirectFonts ? '20 0 R' : `<<${FONT_RESOURCES}${fonts}>>`}${OTHER_RESOURCES}${resources}` }],
+      objects: [...fontObjects(pads), ...FIXED_OBJECTS, ...(indirectFonts ? [{ number: 20, body: `<<${FONT_RESOURCES}${fonts}>>` }] : []), ...objects],
+    }),
+  );
+
+// A paint as text, without its sequence, which a skipped draw moves.
+const described = (paint: PagePaint): string => {
+  const { sequence: _, ...rest } = paint;
+  return JSON.stringify(rest);
+};
+
+interface Walk {
+  readonly paints: ReadonlyArray<string>;
+  readonly spent: number;
+  readonly complete: boolean;
+  readonly warnings: ReadonlyArray<string>;
+}
+
+// Walks the page, calling `visit` with each paint first, and gives the paints, the processed bytes charged, completeness and the warnings.
+const walk = (document: LoadedDocument, forms: 'every-draw' | 'once-per-state' = 'every-draw', visit: (paint: PagePaint) => void = () => undefined): Walk => {
+  const budget = createBudget([document]);
+  const paints: Array<string> = [];
+  const result = budget.run(() =>
+    walkPaints(
+      document,
+      0,
+      paint => {
+        visit(paint);
+        paints.push(described(paint));
+        return undefined;
+      },
+      { forms },
+    ),
+  );
+  return {
+    paints,
+    spent: budget.processedBytes.spent,
+    complete: result.complete,
+    warnings: result.warnings.map(warning => `${warning.code}: ${warning.detail}`),
+  };
+};
+
+// Selects A outside, then B, C and D each in a saved state of its own, so that the cache drops A, B and C while states hold them.
+const NESTED = 'BT /A 1 Tf ET q BT /B 1 Tf ET q BT /C 1 Tf ET q BT /D 1 Tf 0 0 Td (A) Tj ET Q Q Q';
+
+// Sets font A, object 10, to null, or to a font drawing its glyph by procedure 59, at the first paint.
+const editAtFirstPaint = (document: LoadedDocument, value: 'null' | 'edited'): ((paint: PagePaint) => void) => {
+  let edited = false;
+  return () => {
+    if (!edited) {
+      edited = true;
+      document.set(pdfReference(10, 0), value === 'null' ? { kind: 'null' } : document.get(pdfReference(30, 0)));
+    }
+  };
+};
+const EDITED_A: TestObject = { number: 30, body: type3Font(59, 900, 0) };
+const GREEN_FILL = '0 1 0 rg 0 0 1 1 re f';
+
+describe('fonts that saved graphics states select', () => {
+  it('draws a font the cache dropped from the reserve with no read, however often states alternate with another font', () => {
+    const content = `BT /A 1 Tf ET ${'q BT /B 1 Tf 0 0 Td (A) Tj ET Q BT 0 0 Td (A) Tj ET '.repeat(20)}`;
+    const padded = walk(documentOf(content, { A: BIG, B: BIG }));
+    expect([padded.spent, padded.paints, padded.warnings]).toStrictEqual([8_246_991, walk(documentOf(content, {})).paints, []]);
+  });
+
+  it('lets the font of the state it leaves go before Tf loads the next, so that the load cannot push a font still held out of the reserve', () => {
+    const content = `BT /A 1 Tf ET ${'q BT /B 1 Tf 0 0 Td (A) Tj /C 1 Tf (A) Tj ET Q BT 0 0 Td (A) Tj ET '.repeat(5)}`;
+    const padded = walk(documentOf(content, { A: HALF, B: BIG, C: BIG }));
+    expect([padded.spent, padded.paints, padded.warnings]).toStrictEqual([85_903_998, walk(documentOf(content, {})).paints, []]);
+  });
+
+  it('reads a font the reserve released again at its next use, charged as Tf charges it, and draws it as a fresh load does', () => {
+    const pads = { A: BIG, B: BIG, C: BIG, D: BIG };
+    // Padded to the length of the content that selects A again, since the content's bytes are charged.
+    const restored = walk(documentOf(`${NESTED} BT ${' '.repeat(8)}0 0 Td (A) Tj ET`, pads));
+    const selected = walk(documentOf(`${NESTED} BT /A 1 Tf 0 0 Td (A) Tj ET`, pads));
+    expect([restored.spent, restored.paints, restored.warnings]).toStrictEqual([selected.spent, selected.paints, []]);
+    expect(restored.paints).toStrictEqual(walk(documentOf(`${NESTED} BT 0 0 Td (A) Tj ET`, {})).paints);
+  });
+
+  // The font X written directly, as an entry of the page's Font subdictionary written in the page or in object 20, or in the Font array of ExtGState G, object 21; each is selected, then pushed out of the reserve, then shown by the restored state or selected again.
+  const directCases = [
+    { name: 'in a Font subdictionary written in the page', select: '/X 1 Tf', extra: (pad: number): Extra => ({ fonts: `/X ${type3Font(50, 500, pad)}` }) },
+    {
+      name: 'in a Font subdictionary that is an object',
+      select: '/X 1 Tf',
+      extra: (pad: number): Extra => ({ fonts: `/X ${type3Font(50, 500, pad)}`, indirectFonts: true }),
+    },
+    {
+      name: 'in the Font array of an ExtGState that is an object',
+      select: '/G gs',
+      extra: (pad: number): Extra => ({ resources: '/ExtGState<</G 21 0 R>>', objects: [{ number: 21, body: `<</Font[${type3Font(50, 500, pad)} 1]>>` }] }),
+    },
+  ] as const;
+
+  it.each(directCases)('reads a font written directly $name again where it was found, once the reserve released it', ({ select, extra }) => {
+    const nested = NESTED.replace('/A 1 Tf', select);
+    const pads = { B: BIG, C: BIG, D: BIG };
+    const restored = walk(documentOf(`${nested} BT ${' '.repeat(select.length + 1)}0 0 Td (A) Tj ET`, pads, extra(BIG)));
+    const selected = walk(documentOf(`${nested} BT ${select} 0 0 Td (A) Tj ET`, pads, extra(BIG)));
+    const unpadded = walk(documentOf(`${nested} BT 0 0 Td (A) Tj ET`, {}, extra(0)));
+    expect([restored.spent, restored.paints, restored.warnings]).toStrictEqual([selected.spent, unpadded.paints, []]);
+  });
+
+  it('reads a released font whose record the cache forgot again, charged its load alone, as Tf reads it', () => {
+    // 19,136 fonts of empty dictionaries, each selected once, so that the cache forgets the records of the fonts dropped first.
+    const names = Array.from({ length: 19_136 }, (_, index) => `z${index.toString(36).padStart(4, '0')}`);
+    const extra = { fonts: names.map(name => `/${name}<<>>`).join('') };
+    const forgetting = NESTED.replace('Q Q Q', `BT ${names.map(name => `/${name} 1 Tf`).join(' ')} ET Q Q Q`);
+    const pads = { A: BIG, B: BIG, C: BIG, D: BIG };
+    const restored = walk(documentOf(`${forgetting} BT ${' '.repeat(8)}0 0 Td (A) Tj ET`, pads, extra));
+    const selected = walk(documentOf(`${forgetting} BT /A 1 Tf 0 0 Td (A) Tj ET`, pads, extra));
+    expect([restored.spent, restored.paints, restored.warnings]).toStrictEqual([
+      selected.spent,
+      walk(documentOf(`${forgetting} BT 0 0 Td (A) Tj ET`, {}, extra)).paints,
+      [],
+    ]);
+  });
+
+  it('reads a released Type 3 font again for the next glyph after a procedure of its own pushed it out', () => {
+    const content = 'BT /T 1 Tf 0 0 Td (AA) Tj ET';
+    const padded = walk(documentOf(content, { T: BIG, B: BIG, C: BIG, D: BIG }));
+    expect([padded.paints, padded.warnings]).toStrictEqual([walk(documentOf(content, {})).paints, []]);
+  });
+
+  it('reads the font a tiling cell inherits from a form again after the reserve released it', () => {
+    const content = `${NESTED} /Fp Do`;
+    const padded = walk(documentOf(content, { A: BIG, B: BIG, C: BIG, D: BIG }));
+    expect([padded.paints, padded.warnings]).toStrictEqual([walk(documentOf(content, {})).paints, []]);
+  });
+
+  it('warns that a released font cannot be read when an edit made it unreadable, and shows nothing of each string in it', () => {
+    const content = `${NESTED} BT 0 0 Td (A) Tj (A) Tj ET ${GREEN_FILL}`;
+    const document = documentOf(content, { A: BIG, B: BIG, C: BIG, D: BIG });
+    const edited = walk(document, 'every-draw', editAtFirstPaint(document, 'null'));
+    expect([edited.paints, edited.complete, edited.warnings]).toStrictEqual([
+      walk(documentOf(`${NESTED} ${GREEN_FILL}`, {})).paints,
+      false,
+      ['font-unreadable: font 10.0: the font is not defined', 'font-unreadable: font 10.0: the font is not defined'],
+    ]);
+  });
+
+  it('warns that a released font written directly is no longer named where it was found when an edit names another font there', () => {
+    const extra = {
+      resources: '/ExtGState<</G 21 0 R>>',
+      objects: [
+        { number: 21, body: `<</Font[${type3Font(50, 500, BIG)} 1]>>` },
+        { number: 33, body: '<</Font[11 0 R 1]>>' },
+      ],
+    };
+    const content = `${NESTED.replace('/A 1 Tf', '/G gs')} BT 0 0 Td (A) Tj ET`;
+    const document = documentOf(content, { B: BIG, C: BIG, D: BIG }, extra);
+    let edited = false;
+    const result = walk(document, 'every-draw', () => {
+      if (!edited) {
+        edited = true;
+        document.set(pdfReference(21, 0), document.get(pdfReference(33, 0)));
+      }
+    });
+    expect([result.complete, result.warnings.map(warning => warning.replace(/font \S+: /u, 'font …: '))]).toStrictEqual([
+      false,
+      ['font-unreadable: font …: the ExtGState resource G no longer names the font'],
+    ]);
+  });
+
+  it('draws a released font as an edit made before or after its release left it, and a held one as it was selected', () => {
+    const pads = { A: BIG, B: BIG, C: BIG, D: BIG };
+    const afterRelease = `${NESTED} BT 0 0 Td (A) Tj ET`;
+    const beforeRelease = `BT /A 1 Tf ET ${GREEN_FILL} q BT /B 1 Tf ET q BT /C 1 Tf ET q BT /D 1 Tf 0 0 Td (A) Tj ET Q Q Q BT 0 0 Td (A) Tj ET`;
+    const walkEdited = (content: string, padsOf: Partial<Record<Name, number>>): ReadonlyArray<string> => {
+      const document = documentOf(content, padsOf, { objects: [EDITED_A] });
+      return walk(document, 'every-draw', editAtFirstPaint(document, 'edited')).paints;
+    };
+    // The page walked with font A as the edit leaves it from the start.
+    const fresh = (content: string): ReadonlyArray<string> => {
+      const document = loadDocument(
+        textPdfBytes({
+          pages: [{ content, resources: `/Font<<${FONT_RESOURCES}>>${OTHER_RESOURCES}` }],
+          objects: [...fontObjects({}).filter(object => object.number !== 10), { number: 10, body: type3Font(59, 900, 0) }, ...FIXED_OBJECTS],
+        }),
+      );
+      return walk(document).paints;
+    };
+    expect([walkEdited(afterRelease, pads), walkEdited(beforeRelease, pads), walkEdited(beforeRelease, {})]).toStrictEqual([
+      fresh(afterRelease),
+      fresh(beforeRelease),
+      walk(documentOf(beforeRelease, {})).paints,
+    ]);
+  });
+
+  it('draws a form again once per state when the font of its state was released and edited since its last draw', () => {
+    const content = `BT /A 1 Tf ET q ${GREEN_FILL} /F Do q BT /B 1 Tf ET q BT /C 1 Tf ET q BT /D 1 Tf ET Q Q Q /F Do Q`;
+    const walkOnce = (forms: 'every-draw' | 'once-per-state'): ReadonlyArray<string> => {
+      const document = documentOf(content, { A: BIG, B: BIG, C: BIG, D: BIG }, { objects: [EDITED_A] });
+      return [...new Set(walk(document, forms, editAtFirstPaint(document, 'edited')).paints)].toSorted();
+    };
+    const everyDraw = walkOnce('every-draw');
+    const unedited = walk(documentOf(content, {})).paints;
+    expect([walkOnce('once-per-state'), everyDraw.some(paint => !unedited.includes(paint))]).toStrictEqual([everyDraw, true]);
+  });
+});
