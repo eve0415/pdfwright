@@ -2600,6 +2600,47 @@ describe('the font dictionaries a cache sizes', () => {
       [1, ...reads],
     ]);
   });
+
+  it('walks an extra dictionary in a direct composite font only when it counts the font and builds its form', () => {
+    const document = uncached([{ number: 31, body: type0Font('/Identity-H', `${MINIMAL_CID_FONT}/W[1[600]]`) }]);
+    const parsed = parsedValue(document, 31);
+    if (parsed.kind !== 'dictionary') {
+      throw new Error('font 31 is not a dictionary');
+    }
+    const readWith = (retention: 'whole-call' | 'least-recently-used') => {
+      const extra = new WalkedEntries([[pdfName('Entry').bytes, pdfInteger(5)]]);
+      const entries = new PdfDictionaryEntries([...parsed.entries.entries(), [pdfName('Extra').bytes, pdfDictionary(extra)]]);
+      const model = new FontCache(document, undefined, retention).font(pdfDictionary(entries), 'direct font');
+      return [extra.walks, widthOf(model)];
+    };
+    expect([readWith('whole-call'), readWith('least-recently-used')]).toStrictEqual([
+      [0, 0.6],
+      [2, 0.6],
+    ]);
+  });
+
+  it('counts the form of a copied direct font in the eviction bound and charges it on reload', () => {
+    const font = type0Font('/Identity-V', MINIMAL_CID_FONT + '/W[1[600]]');
+    // In addition to the 5,785 bytes of the composite model, the direct font has a 207-byte canonical form.
+    const counted = 5_992;
+    const readWithPad = (pad: number) => {
+      const document = uncached([{ number: 20, body: font }, counting(22, pad)]);
+      const value = parsedValue(document, 20);
+      const cache = new FontCache(document, undefined, 'least-recently-used');
+      const key = 'direct font';
+      const first = cache.font(value, key);
+      read(cache, 22);
+      return inOperation(() => {
+        const before = currentMeter().used;
+        const model = cache.font(value, key);
+        return [model === first, currentMeter().used - before];
+      });
+    };
+    expect([readWithPad(MAX_FONT_CACHE_BYTES - counted), readWithPad(MAX_FONT_CACHE_BYTES - counted + 1)]).toStrictEqual([
+      [true, 0],
+      [false, counted],
+    ]);
+  });
 });
 
 // A Type 3 font, object 25, whose glyph a has its procedure in object 12, read when a is first shown.
