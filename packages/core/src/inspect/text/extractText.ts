@@ -347,18 +347,18 @@ interface ComparedInterval extends ComparedReads {
   readonly later: number;
 }
 
-// A font dictionary a shown font compares later loads with: the mark it gave the dictionary (`shownMarks`), and the dictionary's canonical form (`fontDictionaryForm`), for a model that keeps a copy the form of the dictionary as written, at most about 36 KiB and kept for the call.
+// A font dictionary a shown font compares later loads with: the mark it gave the dictionary in its call's `ShownMarks`, and the dictionary's canonical form (`fontDictionaryForm`), for a model that keeps a copy the form of the dictionary as written, at most about 36 KiB and kept for the call.
 interface KeptDictionary {
   readonly mark: object;
   readonly form: WrittenForm;
 }
 
-// The mark of each font dictionary a shown font compares later loads with, so that it tells the dictionary when a later load holds it again: a weak map keeps nothing alive once the dictionary is unreachable, where a weak reference keeps its target to the end of the job, which the call is. A later shown font marking the same dictionary replaces the mark, which costs a comparison and nothing else.
-const shownMarks = new WeakMap<object, object>();
+// The mark of each font dictionary a call's shown fonts compare later loads with, so that a shown font tells the dictionary when a later load holds it again: a weak map keeps nothing alive once the dictionary is unreachable, where a weak reference keeps its target to the end of the job, which the call is. Each call has its own, so that a call made during it, such as from a `cmapProvider`, marks the dictionaries it shows in its own map. A later font of the same call marking the same dictionary replaces the mark, so that the earlier font compares the dictionary's form instead, which counts as unequal past MAX_COMPARED_FONT_STEPS.
+type ShownMarks = WeakMap<object, object>;
 
-const keptDictionary = ({ dictionary, written }: FontModel): KeptDictionary => {
+const keptDictionary = (marks: ShownMarks, { dictionary, written }: FontModel): KeptDictionary => {
   const mark = {};
-  shownMarks.set(written, mark);
+  marks.set(written, mark);
   return { mark, form: fontDictionaryForm(dictionary) };
 };
 
@@ -379,7 +379,7 @@ interface ShownFont {
 }
 
 // What a shown font reports, from `font`.
-const shownFont = (font: FontModel, contributed: boolean): ShownFont => {
+const shownFont = (marks: ShownMarks, font: FontModel, contributed: boolean): ShownFont => {
   const direct = font.reference === undefined;
   const simpleTrueType = font.subtype === 'TrueType';
   const embeddedCmap = font.descendant?.subtype === 'CIDFontType2' ? font.embeddedCmap : undefined;
@@ -387,7 +387,7 @@ const shownFont = (font: FontModel, contributed: boolean): ShownFont => {
     key: font.key,
     generation: font.generation,
     direct,
-    dictionary: direct && (simpleTrueType || embeddedCmap !== undefined) ? keptDictionary(font) : undefined,
+    dictionary: direct && (simpleTrueType || embeddedCmap !== undefined) ? keptDictionary(marks, font) : undefined,
     equalGeneration: font.generation,
     reads: font.reads,
     loadRevision: font.loadRevision,
@@ -413,8 +413,8 @@ const readingOf = (read: NonNullable<ShownFont['embeddedCmap']>): ReturnType<typ
 };
 
 // Whether a font dictionary is the kept one or equal to it as FontCache compares direct values, the kept one on the left.
-const sameDictionary = (kept: KeptDictionary, shown: FontModel): boolean =>
-  shownMarks.get(shown.written) === kept.mark || sameWrittenForms(kept.form, fontDictionaryForm(shown.dictionary));
+const sameDictionary = (marks: ShownMarks, kept: KeptDictionary, shown: FontModel): boolean =>
+  marks.get(shown.written) === kept.mark || sameWrittenForms(kept.form, fontDictionaryForm(shown.dictionary));
 
 // Each interval shares the first show's load revision as an endpoint. Extend a known interval only where it has not yet been checked for these dependencies.
 const editedFontObjects = (changedBetween: ObjectEditHistory, shown: ShownFont, reads: ReadSet, otherReads: ReadSet, revision: number): boolean => {
@@ -443,13 +443,13 @@ const editedFontObjects = (changedBetween: ObjectEditHistory, shown: ShownFont, 
 
 // Check the dependencies already known to either load before decoding a lazy program that an edit may have made irrelevant.
 // If the program still matters, keep its cmap as read now and include any dependencies its decoding added.
-const otherFont = (changedBetween: ObjectEditHistory, shown: ShownFont, font: FontModel): boolean => {
+const otherFont = (changedBetween: ObjectEditHistory, marks: ShownMarks, shown: ShownFont, font: FontModel): boolean => {
   const { reads, embeddedCmap, dictionary } = shown;
   if (reads === undefined || font.reads === undefined || (shown.direct && dictionary === undefined)) {
     return true;
   }
   if (dictionary !== undefined && font.generation !== shown.equalGeneration) {
-    if (!sameDictionary(dictionary, font)) {
+    if (!sameDictionary(marks, dictionary, font)) {
       return true;
     }
     shown.equalGeneration = font.generation;
@@ -490,6 +490,7 @@ const embeddedCmapOf = (font: ShownFont): Pick<TextFont, 'cmap' | 'cmapMissing'>
 class TextCollector {
   readonly glyphs: Array<PageGlyph> = [];
   private readonly shownFonts = new Map<string, ShownFont>();
+  private readonly shownMarks: ShownMarks = new WeakMap();
   private comparedReads: WeakMap<ReadSet, ComparedReads> | undefined;
   private readonly tags = new Map<string, Uint8Array>();
   private readonly tagArrays = new WeakMap<Uint8Array, Uint8Array>();
@@ -532,7 +533,7 @@ class TextCollector {
     if (compared !== undefined && compared.first === first?.membership && compared.other === other?.membership) {
       return;
     }
-    if (otherFont(this.changedBetween, shown, font)) {
+    if (otherFont(this.changedBetween, this.shownMarks, shown, font)) {
       shown.mixed = true;
       shown.simpleTrueType = false;
       shown.embeddedCmap = undefined;
@@ -552,7 +553,7 @@ class TextCollector {
     const contributes = event.glyphs.length > 0 || event.unsplit !== undefined;
     const shown = this.shownFonts.get(font.key);
     if (shown === undefined || (contributes && !shown.contributed)) {
-      this.shownFonts.set(font.key, shownFont(font, contributes));
+      this.shownFonts.set(font.key, shownFont(this.shownMarks, font, contributes));
     }
     const source = sourceOf(event.context.sources);
     const markedContent = event.markedContent.map(({ tag, properties }) => ({ tag: this.tag(tag), mcid: mcidOf(this.document, properties) }));

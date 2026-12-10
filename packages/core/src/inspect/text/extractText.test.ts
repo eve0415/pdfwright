@@ -2049,6 +2049,43 @@ const judgedAcrossDrops = (
 // Font 10 is shown, the edit is made, and font 10 is selected with no glyph between two drops before it is shown again.
 const SELECTED_BETWEEN_DROPS = ['/A 10 Tf <0002> Tj', '/M 10 Tf', 'drop', '/A 10 Tf', 'drop', '/A 10 Tf <0002> Tj'];
 
+// How matchText judges BB on a page that draws form 50, a directForm of program 13 with a Pad of 5,000 zeros, which takes a comparison of its font dictionary past MAX_COMPARED_FONT_STEPS, selects font 11, whose CMap provider sets object 30, which no font reads, and with `nested` also extracts the page's text once, then 4,000 direct fonts, which drop the form's font, and draws form 50 again; and whether the form's font is listed with its program's cmap.
+const judgedWithNestedCall = (nested: boolean): [string, number, boolean] => {
+  const names = fontNames(4000);
+  const document = loadDocument(
+    textPdfBytes({
+      pages: [
+        {
+          resources: `/XObject<</Fm 50 0 R>>/Font<</M 11 0 R${names.map(name => `/${name}<<>>`).join('')}>>`,
+          content: `/Fm Do BT /M 10 Tf ${names.map(name => `/${name} 1 Tf`).join(' ')} ET 1 0 0 1 20 0 cm /Fm Do`,
+          mediaBox: '0 0 60 30',
+        },
+      ],
+      objects: [...EDITED_OBJECTS, { number: 50, body: directForm(13, 5000) }],
+    }),
+  );
+  let calls = nested ? 1 : 0;
+  const cmapProvider = {
+    cmap: (name: string): undefined => {
+      if (name === 'Custom-H') {
+        setOther(document);
+        if (calls > 0) {
+          calls--;
+          extractText(document, 0);
+        }
+      }
+      return undefined;
+    },
+  };
+  const text = extractText(document, 0, { cmapProvider });
+  const judged = matchText(text, 'BB');
+  return [
+    judged.status,
+    judged.differences.filter(difference => difference.kind === 'glyph-disagrees').length,
+    text.fonts.some(({ key, cmap }) => key === 'direct:50.0:46' && cmap !== undefined),
+  ];
+};
+
 // How matchText judges after a first show of <0002> (see judgedAfterEditFrom).
 const judgedAfterEdit = (edit: (document: LoadedDocument) => void, between: string, last: string, intended: string): [string, number] =>
   judgedAfterEditFrom('<0002>', edit, between, last, intended);
@@ -2137,6 +2174,13 @@ describe('the program evidence of a font shown again', () => {
     ]).toStrictEqual([
       ['match', 0, false],
       ['match', 0, true],
+    ]);
+  });
+
+  it('keeps the evidence of a direct font whose dictionary takes past MAX_COMPARED_FONT_STEPS to compare, shown again from the dictionary it was read from, when a call made from the CMap provider extracts the same page', () => {
+    expect([judgedWithNestedCall(false), judgedWithNestedCall(true)]).toStrictEqual([
+      ['mismatch', 2, true],
+      ['mismatch', 2, true],
     ]);
   });
 
