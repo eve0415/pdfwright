@@ -2870,6 +2870,20 @@ describe('the objects a font reads after its load', () => {
     document.objects.set(pdfReference(30, 0), pdfInteger(2));
     expect(read(cache, 20) === first).toBe(true);
   });
+
+  it('records only its own reads for a font first loaded after the cache forgot a record and an edit was made, so that it is not read again, nor charged, after an edit of an object it did not read', () => {
+    // Font 21's key alone passes the bound on records, so dropping it forgets its record; nothing reads objects 31 and 32.
+    const document = uncached([padded(20, 0), padded(21, 0), counting(22, MAX_FONT_CACHE_BYTES), { number: 31, body: '1' }, { number: 32, body: '1' }]);
+    const cache = new FontCache(document, undefined, 'least-recently-used');
+    readAs(cache, 21, longKey(21, RECORD_LIMIT));
+    read(cache, 22);
+    document.objects.set(pdfReference(31, 0), pdfInteger(2));
+    const first = read(cache, 20);
+    document.objects.set(pdfReference(32, 0), pdfInteger(2));
+    let again: FontModel | undefined;
+    const charge = charged(() => (again = read(cache, 20)));
+    expect([first.generation, first.reads?.has(32), again === first, charge]).toStrictEqual([1, false, true, 0]);
+  });
 });
 
 // The body of a Helvetica font whose Widths gives A `width` units and whose FontDescriptor is object `descriptor`.
