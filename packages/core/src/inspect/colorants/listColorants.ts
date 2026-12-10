@@ -9,10 +9,10 @@ import type { AlternateSummary, ColorantKind, ColorantsBudget, SpaceColorant } f
 
 import { DefaultColorSpaces } from '../../content/defaultColorSpace.ts';
 import { MAX_INSPECT_WARNINGS, PageWarnings } from '../../content/inspectWarning.ts';
-import { INSPECTION_KEPT_CONTENT_LIMITS, interpretPage, interpreterLimits, paintAlpha, processedBytesCap } from '../../content/interpreter.ts';
+import { INSPECTION_KEPT_CONTENT_LIMITS, interpretPage, interpreterLimits, paintAlpha } from '../../content/interpreter.ts';
 import { OptionalContent } from '../../content/optionalContent.ts';
 import { unreadable } from '../../content/unreadable.ts';
-import { internalsOf, withCappedDocumentOperation } from '../../document/documentInternals.ts';
+import { internalsOf, processedBytesCap, withCappedDocumentOperation } from '../../document/documentInternals.ts';
 import { createInheritedCache, inherited } from '../../document/loadedPage.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { shownValue } from '../../error/shownValue.ts';
