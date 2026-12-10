@@ -138,6 +138,20 @@ describe('fonts that saved graphics states select', () => {
     expect([padded.spent, padded.paints, padded.warnings]).toStrictEqual([85_904_008, walk(documentOf(content, {})).paints, []]);
   });
 
+  it('lets the font of the state it leaves go before gs loads the next', () => {
+    const extra = { resources: '/ExtGState<</GB<</Font[11 0 R 1]>>/GC<</Font[12 0 R 1]>>>>' };
+    // Each gs written as long as the Tf it stands for, since the content's bytes are charged.
+    const content = (b: string, c: string): string => `BT /A 1 Tf ET ${`q BT ${b} 0 0 Td (A) Tj ${c} (A) Tj ET Q BT 0 0 Td (A) Tj ET `.repeat(5)}`;
+    const pads = { A: HALF, B: BIG, C: BIG };
+    const padded = walk(documentOf(content('/GB  gs', '/GC  gs'), pads, extra));
+    const selectedByTf = walk(documentOf(content('/B 1 Tf', '/C 1 Tf'), pads, extra));
+    expect([padded.spent, padded.paints, padded.warnings]).toStrictEqual([
+      selectedByTf.spent,
+      walk(documentOf(content('/GB  gs', '/GC  gs'), {}, extra)).paints,
+      [],
+    ]);
+  });
+
   it('reads a font the reserve released again at its next use, charged as Tf charges it, and draws it as a fresh load does', () => {
     const pads = { A: BIG, B: BIG, C: BIG, D: BIG };
     // Padded to the length of the content that selects A again, since the content's bytes are charged.
@@ -145,6 +159,15 @@ describe('fonts that saved graphics states select', () => {
     const selected = walk(documentOf(`${NESTED} BT /A 1 Tf 0 0 Td (A) Tj ET`, pads));
     expect([restored.spent, restored.paints, restored.warnings]).toStrictEqual([selected.spent, selected.paints, []]);
     expect(restored.paints).toStrictEqual(walk(documentOf(`${NESTED} BT 0 0 Td (A) Tj ET`, {})).paints);
+  });
+
+  it('keeps a released font read again for the state that selected it, so that it is read again only once the reserve releases it again', () => {
+    const pads = { A: BIG, B: BIG, C: BIG, D: BIG };
+    // After A is read again, B pushes it out of the cache in a saved state, and the reserve keeps it for the state that selected it, as it keeps a font selected again by Tf.
+    const after = 'q BT /B 1 Tf ET Q BT 0 0 Td (A) Tj ET';
+    const restored = walk(documentOf(`${NESTED} BT ${' '.repeat(8)}0 0 Td (A) Tj ET ${after}`, pads));
+    const selected = walk(documentOf(`${NESTED} BT /A 1 Tf 0 0 Td (A) Tj ET ${after}`, pads));
+    expect([restored.spent, restored.paints]).toStrictEqual([selected.spent, selected.paints]);
   });
 
   // The font X written directly, as an entry of the page's Font subdictionary written in the page or in object 20, or in the Font array of ExtGState G, object 21; each is selected, then pushed out of the reserve, then shown by the restored state or selected again.
@@ -246,12 +269,15 @@ describe('fonts that saved graphics states select', () => {
     ]);
   });
 
-  it('warns that a released font written directly is no longer named where it was found when an edit names another font there', () => {
+  it.each([
+    { edit: 'another font', value: '<</Font[11 0 R 1]>>' },
+    { edit: 'the same font with a size that is not a number', value: `<</Font[${type3Font(50, 500, 0)} /Size]>>` },
+  ])('warns that a released font written directly is no longer named where it was found when an edit gives $edit there', ({ value }) => {
     const extra = {
       resources: '/ExtGState<</G 21 0 R>>',
       objects: [
         { number: 21, body: `<</Font[${type3Font(50, 500, BIG)} 1]>>` },
-        { number: 33, body: '<</Font[11 0 R 1]>>' },
+        { number: 33, body: value },
       ],
     };
     const content = `${NESTED.replace('/A 1 Tf', '/G gs')} BT 0 0 Td (A) Tj ET`;
