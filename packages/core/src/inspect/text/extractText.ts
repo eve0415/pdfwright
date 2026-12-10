@@ -7,6 +7,7 @@ import type { LoadedDocument } from '../../document/loadDocument.ts';
 import type { CMapProvider } from '../../font/cmap/cmapProvider.ts';
 import type { FontGlyph, FontModel } from '../../font/fontModel.ts';
 import type { ReadSet } from '../../font/readSet.ts';
+import type { WrittenForm } from '../../font/writtenForm.ts';
 import type { PdfDictionaryEntries } from '../../object/pdfDictionaryEntries.ts';
 import type { PdfReference } from '../../object/pdfObject.ts';
 import type { EmbeddedCmap } from './glyphEvidence.ts';
@@ -30,8 +31,8 @@ import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { shownValue } from '../../error/shownValue.ts';
 import { latin1, numberOf } from '../../font/fontValues.ts';
-import { compareFontValues, FontCache } from '../../font/loadFont.ts';
-import { pdfDictionary, pdfName } from '../../object/pdfObject.ts';
+import { FontCache, fontDictionaryForm, sameWrittenForms } from '../../font/loadFont.ts';
+import { pdfName } from '../../object/pdfObject.ts';
 
 import { CoverIndex, quadBounds } from './coverIndex.ts';
 import { glyphGeometry } from './glyphGeometry.ts';
@@ -345,7 +346,7 @@ const hiddenPart = (covers: CoverIndex, { core, inner, clip }: { core: Quad; inn
 };
 
 // The first contributing show's font supplies the evidence for its key.
-// Keep its read set, which gains objects on lazy reads, and the dictionary of a direct font with program evidence so later loads can be compared to it.
+// Keep its read set, which gains objects on lazy reads, and for a direct font with program evidence a weak reference to its font dictionary and the dictionary's canonical form, so later loads can be compared to it without the dictionary being kept.
 interface ComparedReads {
   readonly first: ReadonlyArray<number>;
   readonly other: ReadonlyArray<number>;
@@ -356,11 +357,17 @@ interface ComparedInterval extends ComparedReads {
   readonly later: number;
 }
 
+// A font dictionary a shown font compares later loads with: a weak reference, which tells the same dictionary when it is given again and keeps nothing of it, and its canonical form (`fontDictionaryForm`), undefined past MAX_COMPARED_FONT_STEPS steps.
+interface KeptDictionary {
+  readonly reference: WeakRef<PdfDictionaryEntries>;
+  readonly form: WrittenForm;
+}
+
 interface ShownFont {
   readonly key: string;
   readonly generation: number;
   readonly direct: boolean;
-  readonly dictionary: PdfDictionaryEntries | undefined;
+  readonly dictionary: KeptDictionary | undefined;
   equalGeneration: number;
   readonly reads: ReadSet | undefined;
   readonly loadRevision: number;
@@ -381,7 +388,10 @@ const shownFont = (font: FontModel, contributed: boolean): ShownFont => {
     key: font.key,
     generation: font.generation,
     direct,
-    dictionary: direct && (simpleTrueType || embeddedCmap !== undefined) ? font.dictionary : undefined,
+    dictionary:
+      direct && (simpleTrueType || embeddedCmap !== undefined)
+        ? { reference: new WeakRef(font.dictionary), form: fontDictionaryForm(font.dictionary) }
+        : undefined,
     equalGeneration: font.generation,
     reads: font.reads,
     loadRevision: font.loadRevision,
@@ -406,9 +416,9 @@ const readingOf = (read: NonNullable<ShownFont['embeddedCmap']>): ReturnType<typ
   }
 };
 
-// Whether two font dictionaries are the same object or equal as FontCache compares direct values.
-const sameDictionary = (kept: PdfDictionaryEntries, shown: PdfDictionaryEntries): boolean =>
-  kept === shown || compareFontValues(pdfDictionary(kept), pdfDictionary(shown)).equal;
+// Whether a font dictionary is the kept one or equal to it as FontCache compares direct values, the kept one on the left.
+const sameDictionary = (kept: KeptDictionary, shown: PdfDictionaryEntries): boolean =>
+  kept.reference.deref() === shown || sameWrittenForms(kept.form, fontDictionaryForm(shown));
 
 // Each interval shares the first show's load revision as an endpoint. Extend a known interval only where it has not yet been checked for these dependencies.
 const editedFontObjects = (changedBetween: ObjectEditHistory, shown: ShownFont, reads: ReadSet, otherReads: ReadSet, revision: number): boolean => {
