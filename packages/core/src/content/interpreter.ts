@@ -1456,7 +1456,6 @@ class Interpreter {
     const resolved = reference === undefined ? undefined : this.quietly(reference);
     const value = reference === undefined ? this.foundAgain(found, key) : resolved === undefined || resolved.kind === 'null' ? undefined : reference;
     if (value === undefined) {
-      this.failedCallouts++;
       const missing =
         found === undefined
           ? 'the font is not defined'
