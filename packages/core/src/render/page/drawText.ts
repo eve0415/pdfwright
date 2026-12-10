@@ -22,6 +22,7 @@ import { CLOSE, CUBIC, LINE, MOVE, QUADRATIC } from '../glyph/glyphPath.ts';
 import { DEFAULT_KEPT_BYTES, scaledBound, scaledCount } from '../keptBytes.ts';
 
 import { chargeModeSteps } from './renderCharges.ts';
+import { cutWarningText } from './renderWarnings.ts';
 
 const FLAGS = pdfName('Flags').bytes;
 const ORDERING = pdfName('Ordering').bytes;
@@ -408,9 +409,10 @@ export class TextDrawer {
     const result = entry.outlines.outline(glyph.glyph);
     if (result.kind === 'refused') {
       const { error } = result;
+      // The key is cut as a kept subject is before the subject is built, which the page's warnings cut to the same text as with the whole key, so that a glyph refused again, which is not charged, copies at most that much of a long key.
       this.warn(
         'paint-not-drawn',
-        `glyph:${font.key}#${String(result.glyph)}`,
+        `glyph:${cutWarningText(font.key)}#${String(result.glyph)}`,
         `glyph ${String(result.glyph)} is drawn as a box: ${error.message}`,
         error.reason,
       );
