@@ -2804,6 +2804,31 @@ describe('the objects a font reads after its load', () => {
     ]);
   });
 
+  it('records the Filter of the program in a dropped model that takes the tables a later model of its identity decoded', () => {
+    // Program 13 names its Filter through object 60, which only decoding the program reads.
+    const document = uncached([
+      { number: 10, body: '<</Type/Font/Subtype/TrueType/BaseFont/P/FontDescriptor 12 0 R/FirstChar 65/LastChar 65/Widths[500]>>' },
+      { number: 12, body: '<</Type/FontDescriptor/FontName/P/Flags 32/FontFile2 13 0 R>>' },
+      { number: 13, body: fontFile2(FIRST_PROGRAM).body.replace('/Filter/ASCIIHexDecode', '/Filter 60 0 R') },
+      { number: 60, body: '/ASCIIHexDecode' },
+      counting(22, MAX_FONT_CACHE_BYTES),
+    ]);
+    const cache = new FontCache(document, undefined, 'least-recently-used');
+    const older = read(cache, 10);
+    read(cache, 22);
+    const newer = read(cache, 10);
+    const newerTables = tables(newer);
+    const before = older.reads?.has(60);
+    const olderTables = tables(older);
+    expect([newer.identity === older.identity, newerTables, olderTables, before, older.reads?.has(60)]).toStrictEqual([
+      true,
+      [[0, 0, 0.5, 0.7], 1],
+      [[0, 0, 0.5, 0.7], 1],
+      false,
+      true,
+    ]);
+  });
+
   it('reads a font whose record was forgotten again after an edit of the program the tables it took were decoded from', () => {
     expect(programEditedAfterForgotten()).toStrictEqual([0, [[0, 0, 0.5, 0.7], 1], 1, [[0, 0, 0.1, 0.2], 2]]);
   });
@@ -2854,6 +2879,20 @@ describe('the objects a font reads after its load', () => {
     const first = read(cache, 20);
     document.objects.set(pdfReference(30, 0), pdfInteger(2));
     expect(read(cache, 20) === first).toBe(true);
+  });
+
+  it('records only its own reads for a font first loaded after the cache forgot a record and an edit was made, so that it is not read again, nor charged, after an edit of an object it did not read', () => {
+    // Font 21's key alone passes the bound on records, so dropping it forgets its record; nothing reads objects 31 and 32.
+    const document = uncached([padded(20, 0), padded(21, 0), counting(22, MAX_FONT_CACHE_BYTES), { number: 31, body: '1' }, { number: 32, body: '1' }]);
+    const cache = new FontCache(document, undefined, 'least-recently-used');
+    readAs(cache, 21, longKey(21, RECORD_LIMIT));
+    read(cache, 22);
+    document.objects.set(pdfReference(31, 0), pdfInteger(2));
+    const first = read(cache, 20);
+    document.objects.set(pdfReference(32, 0), pdfInteger(2));
+    let again: FontModel | undefined;
+    const charge = charged(() => (again = read(cache, 20)));
+    expect([first.generation, first.reads?.has(32), again === first, charge]).toStrictEqual([1, false, true, 0]);
   });
 });
 
@@ -2923,6 +2962,26 @@ describe('direct fonts', () => {
       afterDrop.identity === otherDescriptor.identity,
     ]).toStrictEqual([true, true, 0, false, true, 0.8, false, false]);
   });
+
+  it('reads a direct font again after an edit when its Encoding Differences code changes from the integer 65 to the real 65.0, which names no code', () => {
+    // A font takes a Differences code only from an integer, so 65.0 names no code and A keeps its standard name; the values compare equal by number but not by kind.
+    const document = uncached([
+      { number: 31, body: '1' },
+      { number: 40, body: '<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding<</Differences[65/B]>>>>' },
+      { number: 41, body: '<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding<</Differences[65.0/B]>>>>' },
+    ]);
+    const cache = new FontCache(document, undefined, 'least-recently-used');
+    const key = 'direct:5.0:1';
+    const first = cache.font(parsedValue(document, 40), key);
+    document.objects.set(pdfReference(31, 0), pdfInteger(2));
+    const again = cache.font(parsedValue(document, 41), key);
+    const fresh = new FontCache(document, undefined, 'least-recently-used').font(parsedValue(document, 41), key);
+    expect([again === first, [first, again, fresh].map(font => glyphsOf(font, 'A')[0]?.glyphName), cache.compared.comparisons]).toStrictEqual([
+      false,
+      ['B', 'A', 'A'],
+      1,
+    ]);
+  });
 });
 
 // A direct Helvetica font whose dictionary also holds an array of `items` zeros: comparing it with an equal value takes 45 steps beside one for each item.
@@ -2955,25 +3014,38 @@ const equalSelections = (items: number, selections: number): [number, number, nu
 };
 
 describe('the program a font embeds', () => {
-  it.each([['FontFile'], ['FontFile2'], ['FontFile3']])(
-    'reads a kept font again after an edit of the %s stream its descriptor names, which its load neither read nor decoded',
-    entry => {
-      // Font 20's descriptor names stream 13 as its program, which no read of the font decodes here; nothing reads object 31.
-      const document = uncached([
-        { number: 20, body: '<</Type/Font/Subtype/TrueType/BaseFont/Test/FontDescriptor 12 0 R>>' },
-        { number: 12, body: `<</Type/FontDescriptor/FontName/Test/Flags 32/${entry} 13 0 R>>` },
-        { number: 13, body: streamBody('', 'not a program') },
-        { number: 31, body: '1' },
-      ]);
-      const cache = new FontCache(document, undefined, 'least-recently-used');
-      const first = read(cache, 20);
-      document.objects.set(pdfReference(31, 0), pdfInteger(2));
-      const afterOther = read(cache, 20);
-      document.objects.set(pdfReference(13, 0), pdfInteger(2));
-      const afterProgram = read(cache, 20);
-      expect([afterOther === first, afterProgram === first]).toStrictEqual([true, false]);
+  const trueType = '<</Type/Font/Subtype/TrueType/BaseFont/Test/FontDescriptor 12 0 R>>';
+  const cidSystemInfo = '/CIDSystemInfo<</Registry(Adobe)/Ordering(Identity)/Supplement 0>>';
+  it.each([
+    { kind: 'TrueType', entry: 'FontFile', font: trueType },
+    { kind: 'TrueType', entry: 'FontFile2', font: trueType },
+    { kind: 'TrueType', entry: 'FontFile3', font: trueType },
+    {
+      kind: 'Type 0 with a CIDFontType2 descendant',
+      entry: 'FontFile2',
+      font: type0Font('/Identity-H', `/Type/Font/Subtype/CIDFontType2/BaseFont/Test${cidSystemInfo}/FontDescriptor 12 0 R`),
     },
-  );
+    {
+      kind: 'Type 0 with a CIDFontType0 descendant',
+      entry: 'FontFile3',
+      font: type0Font('/Identity-H', `/Type/Font/Subtype/CIDFontType0/BaseFont/Test${cidSystemInfo}/FontDescriptor 12 0 R`),
+    },
+  ])('reads a kept $kind font again after an edit of the $entry stream its descriptor names, which its load neither read nor decoded', ({ entry, font }) => {
+    // Font 20's descriptor, the descendant's for a Type 0 font, names stream 13 as its program, which no read of the font decodes here; nothing reads object 31.
+    const document = uncached([
+      { number: 20, body: font },
+      { number: 12, body: `<</Type/FontDescriptor/FontName/Test/Flags 32/${entry} 13 0 R>>` },
+      { number: 13, body: streamBody('', 'not a program') },
+      { number: 31, body: '1' },
+    ]);
+    const cache = new FontCache(document, undefined, 'least-recently-used');
+    const first = read(cache, 20);
+    document.objects.set(pdfReference(31, 0), pdfInteger(2));
+    const afterOther = read(cache, 20);
+    document.objects.set(pdfReference(13, 0), pdfInteger(2));
+    const afterProgram = read(cache, 20);
+    expect([afterOther === first, afterProgram === first]).toStrictEqual([true, false]);
+  });
 });
 
 describe('comparing direct font values', () => {
@@ -3044,6 +3116,25 @@ describe('comparing direct font values', () => {
       [0, 50, 50 * 4096],
       [50, 50, 50 * 4096],
     ]);
+  });
+
+  it('keeps a direct font selected again after an edit with the very value it was read from without comparing it, even when a comparison would pass MAX_COMPARED_FONT_STEPS', () => {
+    // 4,052 items take a comparison one step past the bound, which counts the values as unequal.
+    const document = uncached([{ number: 31, body: '1' }]);
+    const cache = new FontCache(document, undefined, 'least-recently-used');
+    const key = 'direct:5.0:4631';
+    const value = paddedDirectFont(4052);
+    const first = cache.font(value, key);
+    document.objects.set(pdfReference(31, 0), pdfInteger(2));
+    expect([cache.font(value, key) === first, cache.compared]).toStrictEqual([true, { comparisons: 0, steps: 0 }]);
+  });
+
+  it('compares no value for a font selected by reference after an edit of an object it did not read', () => {
+    const document = uncached([padded(20, 0), { number: 31, body: '1' }]);
+    const cache = new FontCache(document, undefined, 'least-recently-used');
+    const first = read(cache, 20);
+    document.objects.set(pdfReference(31, 0), pdfInteger(2));
+    expect([read(cache, 20) === first, cache.compared]).toStrictEqual([true, { comparisons: 0, steps: 0 }]);
   });
 });
 

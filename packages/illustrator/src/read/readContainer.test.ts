@@ -533,19 +533,21 @@ describe('NumBlock', () => {
     expect(error === undefined ? 'read' : [error.name, field]).toStrictEqual(outcome);
   });
 
-  // Duplicate-key warnings carry keys up to 256 bytes. Keys beyond that warning limit are still subject to the block-key length check.
+  // Duplicate-key warnings carry keys up to 256 bytes, so the repeat check refuses a repeated 256-byte block key, and the length check, which refuses any block key over 127 bytes with the same reason, refuses a 257-byte one. The message names the check that refused.
+  const refusedAsRepeated = ['IllustratorContainerError', 'block-numbering', expect.stringContaining('are not numbered 1 to NumBlock 3')];
+  const refusedAsOverlong = ['IllustratorContainerError', 'block-numbering', expect.stringContaining('block key exceeds 127 bytes')];
   it.each([
     {
       name: 'a repeated 256-byte block key',
       blocks: [blockKeyOf(256), blockKeyOf(256), '2', '3'],
       extra: '',
-      outcome: ['IllustratorContainerError', 'block-numbering'],
+      outcome: refusedAsRepeated,
     },
     {
       name: 'a repeated 257-byte block key',
       blocks: [blockKeyOf(257), blockKeyOf(257), '2', '3'],
       extra: '',
-      outcome: ['IllustratorContainerError', 'block-numbering'],
+      outcome: refusedAsOverlong,
     },
     { name: 'a repeated 256-byte other key', blocks: ['1', '2', '3'], extra: `/${'X'.repeat(256)} 1 /${'X'.repeat(256)} 2`, outcome: 'read' },
     { name: 'a repeated 257-byte other key', blocks: ['1', '2', '3'], extra: `/${'X'.repeat(257)} 1 /${'X'.repeat(257)} 2`, outcome: 'read' },
@@ -553,12 +555,14 @@ describe('NumBlock', () => {
       name: 'a repeated 257-byte other key beside a 257-byte block key',
       blocks: [blockKeyOf(257), '2', '3'],
       extra: `/${'X'.repeat(257)} 1 /${'X'.repeat(257)} 2`,
-      outcome: ['IllustratorContainerError', 'block-numbering'],
+      outcome: refusedAsOverlong,
     },
   ])('checks counted block keys beside $name', ({ blocks, extra, outcome }) => {
     const pdf = illustratorShapedPdf({ streams: blockStreams(blocks), privateEntries: `/NumBlock 3 ${extra}` });
     const error = thrown(() => readIllustratorContainer(pdf, decompress));
-    expect(error === undefined ? 'read' : [error.name, error instanceof IllustratorContainerError ? error.containerReason : undefined]).toStrictEqual(outcome);
+    expect(
+      error === undefined ? 'read' : [error.name, error instanceof IllustratorContainerError ? error.containerReason : undefined, error.message],
+    ).toStrictEqual(outcome);
   });
 
   it('refuses a block key repeated in a Private dictionary held directly by an indirect PieceInfo dictionary', () => {
