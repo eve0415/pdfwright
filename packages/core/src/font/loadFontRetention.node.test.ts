@@ -331,11 +331,12 @@ describe('the fonts the content interpreter keeps', () => {
     expect(grown).toBeLessThan(1_000_000);
   });
 
-  it('holds no more for a simple font that keeps the glyph of code 255 alone than for one that keeps the glyph of code 0 alone', async () => {
+  it('holds less than 1.1 times its count, and less than 1,024 bytes more than one that keeps the glyph of code 0 alone, for a simple font that keeps the glyph of code 255 alone', async () => {
     const [first, firstCounted] = await heldAndCounted('<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>', 4000, showing(0));
     const [last, lastCounted] = await heldAndCounted('<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>', 4000, showing(255));
     expect([firstCounted, lastCounted]).toStrictEqual([5595, 5595]);
-    // Each font held about 5,480 bytes, 0.98 of its count, the two within 70 bytes of each other; a store indexed by code, whose storage follows the highest code shown, held about 2,730 bytes more for code 255.
+    // Each font held 0.98 to 1.00 of its count, the two within 80 bytes of each other; a store indexed by code, whose storage follows the highest code shown, held 1.50 of the count, about 2,700 bytes more for code 255.
+    expect(last).toBeLessThan(1.1 * lastCounted);
     expect(last - first).toBeLessThan(1024);
   });
 
