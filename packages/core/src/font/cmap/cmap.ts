@@ -89,9 +89,6 @@ const readValue = (bytes: Uint8Array, offset: number, length: number): number =>
   return value;
 };
 
-/** A code's text and its length in UTF-16 code units (see UnicodeMappings). */
-export type { UnicodeText } from './codeMappings.ts';
-
 // Add only ranges that neither an earlier range of the file nor a CMap of the usecmap chain defines, keeping this CMap's groups before the inherited groups.
 const appendCodespaces = ({ records, length: count }: ParsedCMap['codespaces'], parent: CodespaceLink | undefined): CodespaceLink | undefined => {
   if (records.length === 0) {
