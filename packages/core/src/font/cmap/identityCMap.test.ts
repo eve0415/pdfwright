@@ -13,7 +13,7 @@ describe('the Identity CMaps', () => {
     const cmap = identityCMap(name);
     expect([
       cmap.read(Uint8Array.of(0xff, 0xff, 0x41), 0, { checks: 0 }),
-      cmap.cid({ value: 0xff_ff, length: 2 }),
+      cmap.mapped({ value: 0xff_ff, length: 2 }),
       cmap.mapped({ value: 0, length: 2 }),
       cmap.writingMode,
       cmap.cidSystemInfo,

@@ -249,7 +249,10 @@ describe('what a font read for its outlines keeps of a descriptor and Encoding w
     });
     const before = heldBytes();
     renderPage(loaded, 0);
+    if (held === undefined) {
+      throw new Error('the page did not draw image SENTINEL');
+    }
     // Each descriptor counts about 1.5 MB, so the font cache keeps about 11 of the fonts; the page held about 21.1 MB while it was drawn, and about 60.9 MB when the outlines of each shown font kept its descriptor as written.
-    expect(held === undefined ? undefined : held - before < 40_000_000).toBe(true);
+    expect(held - before).toBeLessThan(40_000_000);
   });
 });
