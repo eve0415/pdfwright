@@ -36,6 +36,12 @@ const parsed = (source: ByteSource, offset: number, warnings: Array<LoadWarning>
   );
 };
 
+const collect =
+  (warnings: Array<LoadWarning>) =>
+  (warning: LoadWarning): void => {
+    warnings.push(warning);
+  };
+
 const ignore = (): void => {
   // Warnings are not under test here.
 };
@@ -207,6 +213,65 @@ describe('segmented byte source', () => {
     expect(token).toStrictEqual(
       keywordSpelling ? { kind: 'keyword', keyword: 'true', start: 0, end: 4, spelling: 'true' } : { kind: 'keyword', keyword: 'true', start: 0, end: 4 },
     );
+  });
+
+  // Escape warnings numbered by their detail, with a duplicate key and two more escapes after the first 1,024 warnings when there are more.
+  const given = (count: number): Array<LoadWarning> => {
+    const escapes = Array.from({ length: Math.min(count, 1024) }, (_, index): LoadWarning => ({
+      code: 'malformed-name-escape',
+      detail: String(index),
+      offset: index,
+    }));
+    return count <= 1024
+      ? escapes
+      : [
+          ...escapes,
+          { code: 'malformed-name-escape', detail: 'first further', offset: 1024 },
+          { code: 'duplicate-key', detail: 'repeated', offset: 1025, key: Uint8Array.of(65) },
+          { code: 'malformed-name-escape', detail: 'second further', offset: 1026 },
+        ];
+  };
+
+  it.each([
+    { count: 1024, further: [] },
+    {
+      count: 1027,
+      further: [
+        { code: 'malformed-name-escape', detail: 'first further', offset: 1024 },
+        { code: 'malformed-name-escape', detail: 'first further', offset: 1024 },
+        { code: 'duplicate-key', detail: 'repeated', offset: 1025, key: Uint8Array.of(65) },
+      ],
+    },
+  ])(
+    'passes on the first 1,024 warnings of a parse in order, then for each further code its first warning once for each of that code ($count warnings)',
+    ({ count, further }) => {
+      const warnings: Array<LoadWarning> = [];
+      const source = new ByteSource(chunked(bytes, 10));
+      const pending = given(count);
+      // The first attempt runs out of bytes after giving every warning, so that only the second attempt's are passed on.
+      let attempts = 0;
+      source.parseAt(0, { warn: collect(warnings), maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES }, (_window, _local, context) => {
+        attempts++;
+        for (const warning of pending) {
+          context.warn(warning);
+        }
+        if (attempts === 1) {
+          throw new WindowEndError();
+        }
+      });
+      expect([attempts, warnings]).toStrictEqual([2, [...given(1024), ...further]]);
+    },
+  );
+
+  it('passes on a warning past the first 1,024 with its detail and key as a loaded document keeps them', () => {
+    const warnings: Array<LoadWarning> = [];
+    const long = { code: 'duplicate-key', detail: 'k'.repeat(600), key: new Uint8Array(257) } as const;
+    new ByteSource(bytes).parseAt(0, { warn: collect(warnings), maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES }, (_window, _local, context) => {
+      for (const warning of [...given(1024), long]) {
+        context.warn(warning);
+      }
+    });
+    expect(warnings.at(-1)).toStrictEqual({ code: 'duplicate-key', detail: `${'k'.repeat(511)}…` });
   });
 
   it('passes on an error other than running out of bytes without retrying', () => {

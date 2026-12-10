@@ -73,3 +73,37 @@ export const keptWarning = (warning: LoadWarning): LoadWarning => {
   const detail = cutDetail(kept.detail);
   return detail === kept.detail ? kept : { ...kept, detail };
 };
+
+/**
+ * The warnings of a parse held until it is known whether to report them, bounded as a loaded document's warnings are: the first MAX_LOAD_WARNINGS as keptWarning keeps them, and past those, for each code, the first warning of that code as keptWarning keeps it and how many came.
+ * Whatever reads the replay sees every code reported and as many warnings as were added, so that a log counts the same total and a reader that looks only at codes misses none.
+ */
+export class HeldWarnings {
+  readonly #held: Array<LoadWarning> = [];
+  readonly #further = new Map<LoadWarningCode, { readonly warning: LoadWarning; count: number }>();
+
+  add(warning: LoadWarning): void {
+    if (this.#held.length < MAX_LOAD_WARNINGS) {
+      this.#held.push(keptWarning(warning));
+      return;
+    }
+    const further = this.#further.get(warning.code);
+    if (further === undefined) {
+      this.#further.set(warning.code, { warning: keptWarning(warning), count: 1 });
+    } else {
+      further.count++;
+    }
+  }
+
+  /** Gives `warn` the warnings held in order, then for each further code, in the order the codes first came, its first warning once for each warning of that code. */
+  replay(warn: (warning: LoadWarning) => void): void {
+    for (const warning of this.#held) {
+      warn(warning);
+    }
+    for (const { warning, count } of this.#further.values()) {
+      for (let repeat = 0; repeat < count; repeat++) {
+        warn(warning);
+      }
+    }
+  }
+}
