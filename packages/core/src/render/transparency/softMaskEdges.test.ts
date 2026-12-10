@@ -443,6 +443,30 @@ describe('soft masks at the page edge', () => {
     expect(firstRegularSample.warnings).toStrictEqual([]);
   });
 
+  it('takes the clip rectangle’s page share when clipping a mask fill would exceed the segment limit', () => {
+    const box = '0 0 10.6 5.7';
+    const draw = (extra: string): RenderedPage => {
+      // Each retraced line contributes four segments after clipping and no area. The rectangle and the horizontal lines bring that count to 65,536 or 65,537.
+      const fill = `1 g 0 -0.2 10.96 6.2 re 0 3 m 1 3 l 2 3 l 3 3 l ${extra}${'10.59 0.001 m 11.1 0.006 l '.repeat(16_382)}f`;
+      return renderEdgeMask(box, `/Sm gs ${RED_FILL}`, [maskGroup(box, fill)]);
+    };
+    const plain = renderEdgeMask(box, RED_FILL, []);
+    const atLimit = draw('');
+    const pastLimit = draw('4 3 l ');
+    const expected = Uint8ClampedArray.from(plain.rgba);
+    // The unclipped rectangle covers 0.96 of the last column and 58 of the last row's 64 samples.
+    for (let y = 0; y < 6; y++) {
+      for (let x = 0; x < 11; x++) {
+        if (x === 10 || y === 5) {
+          expected[(y * 11 + x) * 4 + 3] = x === 10 ? (y === 5 ? 93 : 147) : 161;
+        }
+      }
+    }
+    expect([atLimit.rgba, pastLimit.rgba]).toStrictEqual([plain.rgba, expected]);
+    expect([atLimit.width, atLimit.height, pastLimit.width, pastLimit.height]).toStrictEqual([11, 6, 11, 6]);
+    expect([atLimit.warnings, pastLimit.warnings]).toStrictEqual([[], []]);
+  });
+
   // ISO 32000-1:2008, 11.6.4.3: a paint drawn through a soft mask has its shape multiplied by the mask, so a mask of 255 everywhere draws the paint exactly as no mask does; the page edge's partial coverage counts once, in the paint, not again in the mask.
   it.each(MATRIX)(
     'draws the page edge once under a white mask whose BBox runs past the page, on $name at $pixelsPerInch ppi on a $background background',
