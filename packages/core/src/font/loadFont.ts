@@ -1061,17 +1061,17 @@ interface Counted {
   bytes: number;
 }
 
-// What a kept font keeps of the value it was read from: the value, when the model holds it (a reference, or a font dictionary written directly that the model keeps); otherwise, for a font dictionary written directly whose descendant holds a direct W or W2 array, which the model keeps a copy of in its place, and for a direct value that is not a dictionary, a weak reference to the value, which tells it when it is given again and keeps nothing of it, and its canonical form (`writtenForm`), which stands for it in comparisons.
-type KeptValue = { readonly written: PdfDirectObject } | { readonly reference: WeakRef<PdfDirectObject>; readonly form: WrittenForm };
+// What a kept font keeps of the value it was read from: the value, when the model holds it (a reference, or a font dictionary written directly that the model keeps); otherwise, for a font dictionary written directly whose descendant holds a direct W or W2 array, which the model keeps a copy of in its place, and for a direct value that is not a dictionary, the mark the cache gave the value (`marks`) and its canonical form (`writtenForm`), which stands for it in comparisons.
+type KeptValue = { readonly written: PdfDirectObject } | { readonly mark: object; readonly form: WrittenForm };
 
-// A kept font with the object revision of its last check, what it keeps of the value it was read from, and the last other direct value that compared equal, by a weak reference, which tells that value when it is given again and keeps nothing of it.
+// A kept font with the object revision of its last check, what it keeps of the value it was read from, and the mark the cache gave the last other direct value that compared equal.
 interface KeptFont {
   readonly model: FontModel;
   readonly counted: Counted;
   readonly retention: Retention;
   checked: number;
   readonly value: KeptValue;
-  equalValue: WeakRef<PdfDirectObject> | undefined;
+  equalMark: object | undefined;
 }
 
 // Runs a read a model makes after its load with the objects it dereferences recorded into the model's ReadSet.
@@ -1125,6 +1125,8 @@ export class FontCache {
   private readonly metrics = new Map<string, { readonly generation: number; readonly metrics: CidMetrics }>();
   // The copies models keep in place of font dictionaries whose descendants hold direct W or W2 arrays, by the dictionary as written.
   private readonly copies = new WeakMap<PdfDictionaryEntries, MetricFreeCopies>();
+  // A mark for each direct value a kept font was read from without keeping it, and for each kept font's last equal value, so that the font tells the value when it is given again: a weak map, whose entries keep neither the value nor anything else alive once the value is unreachable. A weak reference would not serve: its target is kept alive to the end of the job that made or read it, which an inspection's synchronous call is.
+  private readonly marks = new WeakMap<PdfDirectObject, object>();
   private bytes = 0;
   /** The comparisons of direct font values the cache has made, uncharged work counted so that it can be observed. */
   readonly compared: DirectFontComparisons = { comparisons: 0, steps: 0 };
@@ -1191,8 +1193,8 @@ export class FontCache {
     if (
       value.kind === 'reference' ||
       this.source.objects.objectRevision === this.firstRevision ||
-      ('written' in kept ? value === kept.written : kept.reference.deref() === value) ||
-      entry.equalValue?.deref() === value
+      ('written' in kept && value === kept.written) ||
+      this.marked(value, entry)
     ) {
       return true;
     }
@@ -1200,9 +1202,16 @@ export class FontCache {
     this.compared.comparisons++;
     this.compared.steps += steps;
     if (equal) {
-      entry.equalValue = new WeakRef(value);
+      entry.equalMark = {};
+      this.marks.set(value, entry.equalMark);
     }
     return equal;
+  }
+
+  // Whether the cache's last mark for `value` is the one the entry gave the value it keeps no reference to or its last equal value. A mark a later entry gave the same value replaces it, which costs a comparison and nothing else.
+  private marked(value: PdfDirectObject, entry: KeptFont): boolean {
+    const mark = this.marks.get(value);
+    return mark !== undefined && (mark === entry.equalMark || ('mark' in entry.value && mark === entry.value.mark));
   }
 
   // The generation of a font loaded with a new identity: 0 for a key's first identity, known while the cache has forgotten nothing, and for a font read again with no edit in the call; otherwise the next of the cache's count.
@@ -1296,10 +1305,13 @@ export class FontCache {
       value.kind === 'reference' || (value.kind === 'dictionary' && model.dictionary === value.entries)
         ? { written: value }
         : {
-            reference: new WeakRef(value),
+            mark: {},
             form: value.kind === 'dictionary' ? fontDictionaryForm(model.dictionary) : writtenForm(value, MAX_COMPARED_FONT_STEPS),
           };
-    this.fonts.set(key, { model, counted, retention, checked, value: keptValue, equalValue: undefined });
+    if ('mark' in keptValue) {
+      this.marks.set(value, keptValue.mark);
+    }
+    this.fonts.set(key, { model, counted, retention, checked, value: keptValue, equalMark: undefined });
     this.bytes += counted.bytes;
     this.drop(key);
     return model;

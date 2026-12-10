@@ -2967,8 +2967,11 @@ describe('comparing direct font values', () => {
       const entry: unknown = Map.prototype.get.call(fonts, key);
       const fields: ReadonlyArray<unknown> = typeof entry === 'object' && entry !== null ? Object.values(entry) : [];
       // The entry's own fields and the fields of the objects it holds directly, such as what it keeps of the value it was read from.
-      const held = [...fields, ...fields.flatMap(field => (typeof field === 'object' && field !== null ? Object.values(field) : []))];
-      return values.map(value => held.includes(value));
+      const held = new Set<unknown>([
+        ...fields,
+        ...fields.flatMap((field): ReadonlyArray<unknown> => (typeof field === 'object' && field !== null ? Object.values(field) : [])),
+      ]);
+      return values.map(value => held.has(value));
     };
     const values = [original, equal, latest];
     expect(retained(values)).toStrictEqual([true, false, false]);

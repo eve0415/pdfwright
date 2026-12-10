@@ -357,11 +357,20 @@ interface ComparedInterval extends ComparedReads {
   readonly later: number;
 }
 
-// A font dictionary a shown font compares later loads with: a weak reference, which tells the same dictionary when it is given again and keeps nothing of it, and its canonical form (`fontDictionaryForm`), undefined past MAX_COMPARED_FONT_STEPS steps.
+// A font dictionary a shown font compares later loads with: the mark it gave the dictionary (`shownMarks`), and the dictionary's canonical form (`fontDictionaryForm`).
 interface KeptDictionary {
-  readonly reference: WeakRef<PdfDictionaryEntries>;
+  readonly mark: object;
   readonly form: WrittenForm;
 }
+
+// The mark of each font dictionary a shown font compares later loads with, so that it tells the dictionary when a later load holds it again: a weak map keeps nothing alive once the dictionary is unreachable, where a weak reference keeps its target to the end of the job, which the call is. A later shown font marking the same dictionary replaces the mark, which costs a comparison and nothing else.
+const shownMarks = new WeakMap<PdfDictionaryEntries, object>();
+
+const keptDictionary = (dictionary: PdfDictionaryEntries): KeptDictionary => {
+  const mark = {};
+  shownMarks.set(dictionary, mark);
+  return { mark, form: fontDictionaryForm(dictionary) };
+};
 
 interface ShownFont {
   readonly key: string;
@@ -388,10 +397,7 @@ const shownFont = (font: FontModel, contributed: boolean): ShownFont => {
     key: font.key,
     generation: font.generation,
     direct,
-    dictionary:
-      direct && (simpleTrueType || embeddedCmap !== undefined)
-        ? { reference: new WeakRef(font.dictionary), form: fontDictionaryForm(font.dictionary) }
-        : undefined,
+    dictionary: direct && (simpleTrueType || embeddedCmap !== undefined) ? keptDictionary(font.dictionary) : undefined,
     equalGeneration: font.generation,
     reads: font.reads,
     loadRevision: font.loadRevision,
@@ -418,7 +424,7 @@ const readingOf = (read: NonNullable<ShownFont['embeddedCmap']>): ReturnType<typ
 
 // Whether a font dictionary is the kept one or equal to it as FontCache compares direct values, the kept one on the left.
 const sameDictionary = (kept: KeptDictionary, shown: PdfDictionaryEntries): boolean =>
-  kept.reference.deref() === shown || sameWrittenForms(kept.form, fontDictionaryForm(shown));
+  shownMarks.get(shown) === kept.mark || sameWrittenForms(kept.form, fontDictionaryForm(shown));
 
 // Each interval shares the first show's load revision as an endpoint. Extend a known interval only where it has not yet been checked for these dependencies.
 const editedFontObjects = (changedBetween: ObjectEditHistory, shown: ShownFont, reads: ReadSet, otherReads: ReadSet, revision: number): boolean => {
