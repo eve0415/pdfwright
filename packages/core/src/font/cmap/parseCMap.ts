@@ -354,8 +354,8 @@ class CMapReader {
   truncated = 0;
   private entries = 0;
 
-  private count(): void {
-    this.entries++;
+  private count(entries = 1): void {
+    this.entries += entries;
     if (this.entries > MAX_CMAP_ENTRIES) {
       throw new ResourceLimitError('cmap-entries', `a CMap defines more than ${String(MAX_CMAP_ENTRIES)} entries`);
     }
@@ -490,10 +490,7 @@ class CMapReader {
   // "Consecutive codes starting with srcCode1 and ending with srcCode2 shall be mapped to the destination strings in the array starting with dstString1 and ending with dstStringm."
   private arrayRange(range: CodeRange, items: ReadonlyArray<PdfDirectObject>): void {
     const span = range.high - range.low;
-    this.entries += items.length;
-    if (this.entries > MAX_CMAP_ENTRIES) {
-      throw new ResourceLimitError('cmap-entries', `a CMap defines more than ${String(MAX_CMAP_ENTRIES)} entries`);
-    }
+    this.count(items.length);
     const strings: Array<ReadonlyArray<number> | undefined> = [];
     for (let index = 0; index < Math.min(items.length, span + 1); index++) {
       const item = items[index];
