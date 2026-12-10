@@ -3103,7 +3103,7 @@ describe('direct font values a model keeps a copy of', () => {
     ]).toStrictEqual([{ equal: false, steps: MAX_COMPARED_FONT_STEPS }, false, { comparisons: 1, steps: 0 }, [0.5, 0.5, 1]]);
   });
 
-  it('keeps a direct font value that is not a dictionary for the same value with no comparison and for an equal value with one, and reads it again for another value', () => {
+  it('keeps a direct font value that is not a dictionary for the same value with no comparison, and reads it again for another value, equal or not, since it keeps nothing of the value to compare', () => {
     const document = uncached([
       { number: 30, body: '1' },
       { number: 51, body: '[1 2 3]' },
@@ -3122,15 +3122,15 @@ describe('direct font values a model keeps a copy of', () => {
     const equalAgain = cache.font(equal, key);
     const afterEqual = { ...cache.compared };
     const changed = cache.font(parsedValue(document, 53), key);
-    expect([same === first, afterSame, equalModel === first, equalAgain === first, afterEqual, changed === first, cache.compared.comparisons]).toStrictEqual([
-      true,
-      { comparisons: 0, steps: 0 },
-      true,
-      true,
-      { comparisons: 1, steps: 4 },
-      false,
-      2,
-    ]);
+    expect([
+      same === first,
+      afterSame,
+      equalModel === first,
+      equalAgain === equalModel,
+      afterEqual,
+      changed === equalModel,
+      cache.compared.comparisons,
+    ]).toStrictEqual([true, { comparisons: 0, steps: 0 }, false, true, { comparisons: 1, steps: 0 }, false, 2]);
   });
 });
 

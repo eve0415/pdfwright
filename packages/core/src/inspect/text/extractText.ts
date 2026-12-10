@@ -8,7 +8,6 @@ import type { CMapProvider } from '../../font/cmap/cmapProvider.ts';
 import type { FontGlyph, FontModel } from '../../font/fontModel.ts';
 import type { ReadSet } from '../../font/readSet.ts';
 import type { WrittenForm } from '../../font/writtenForm.ts';
-import type { PdfDictionaryEntries } from '../../object/pdfDictionaryEntries.ts';
 import type { PdfReference } from '../../object/pdfObject.ts';
 import type { EmbeddedCmap } from './glyphEvidence.ts';
 import type { ActualTextSpan } from './textUnits.ts';
@@ -364,11 +363,11 @@ interface KeptDictionary {
 }
 
 // The mark of each font dictionary a shown font compares later loads with, so that it tells the dictionary when a later load holds it again: a weak map keeps nothing alive once the dictionary is unreachable, where a weak reference keeps its target to the end of the job, which the call is. A later shown font marking the same dictionary replaces the mark, which costs a comparison and nothing else.
-const shownMarks = new WeakMap<PdfDictionaryEntries, object>();
+const shownMarks = new WeakMap<object, object>();
 
-const keptDictionary = (dictionary: PdfDictionaryEntries): KeptDictionary => {
+const keptDictionary = ({ dictionary, written }: FontModel): KeptDictionary => {
   const mark = {};
-  shownMarks.set(dictionary, mark);
+  shownMarks.set(written, mark);
   return { mark, form: fontDictionaryForm(dictionary) };
 };
 
@@ -397,7 +396,7 @@ const shownFont = (font: FontModel, contributed: boolean): ShownFont => {
     key: font.key,
     generation: font.generation,
     direct,
-    dictionary: direct && (simpleTrueType || embeddedCmap !== undefined) ? keptDictionary(font.dictionary) : undefined,
+    dictionary: direct && (simpleTrueType || embeddedCmap !== undefined) ? keptDictionary(font) : undefined,
     equalGeneration: font.generation,
     reads: font.reads,
     loadRevision: font.loadRevision,
@@ -423,8 +422,8 @@ const readingOf = (read: NonNullable<ShownFont['embeddedCmap']>): ReturnType<typ
 };
 
 // Whether a font dictionary is the kept one or equal to it as FontCache compares direct values, the kept one on the left.
-const sameDictionary = (kept: KeptDictionary, shown: PdfDictionaryEntries): boolean =>
-  shownMarks.get(shown) === kept.mark || sameWrittenForms(kept.form, fontDictionaryForm(shown));
+const sameDictionary = (kept: KeptDictionary, shown: FontModel): boolean =>
+  shownMarks.get(shown.written) === kept.mark || sameWrittenForms(kept.form, fontDictionaryForm(shown.dictionary));
 
 // Each interval shares the first show's load revision as an endpoint. Extend a known interval only where it has not yet been checked for these dependencies.
 const editedFontObjects = (changedBetween: ObjectEditHistory, shown: ShownFont, reads: ReadSet, otherReads: ReadSet, revision: number): boolean => {
@@ -459,7 +458,7 @@ const otherFont = (changedBetween: ObjectEditHistory, shown: ShownFont, font: Fo
     return true;
   }
   if (dictionary !== undefined && font.generation !== shown.equalGeneration) {
-    if (!sameDictionary(dictionary, font.dictionary)) {
+    if (!sameDictionary(dictionary, font)) {
       return true;
     }
     shown.equalGeneration = font.generation;
