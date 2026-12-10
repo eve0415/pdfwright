@@ -383,12 +383,13 @@ describe('cross-reference reconstruction', () => {
     const { warnings } = reconstruct(paddedObjectStream(2, '11 0 12 0 ', `<</X [${'/# '.repeat(1100)}] /A 1 /A 2>>`));
     const counts = (objectNumber: number): Partial<Record<string, number>> =>
       Object.fromEntries(
-        Map.groupBy(
-          warnings.filter(warning => warning.objectNumber === objectNumber),
-          warning => warning.code,
-        )
-          .entries()
-          .map(([code, list]) => [code, list.length]),
+        Array.from(
+          Map.groupBy(
+            warnings.filter(warning => warning.objectNumber === objectNumber),
+            warning => warning.code,
+          ),
+          ([code, list]) => [code, list.length],
+        ),
       );
     expect([counts(11), counts(12)]).toStrictEqual([
       { 'malformed-name-escape': 1100, 'duplicate-key': 1 },
