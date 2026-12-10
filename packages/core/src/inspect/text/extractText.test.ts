@@ -2028,6 +2028,33 @@ describe('the program evidence of a font shown again', () => {
     ]);
   });
 
+  it('keeps the evidence of a font selected by reference, read again after the font cache dropped it, without comparing its dictionary, even one whose comparison would pass MAX_COMPARED_FONT_STEPS', () => {
+    // Font 10 also holds a Pad of 4,000 zeros, which takes a comparison of its dictionary past the bound; the document keeps no parsed object, so each load of the font parses its dictionary again, and 4,000 fonts between drop it.
+    const names = fontNames(4000);
+    const document = loadDocument(
+      textPdfBytes({
+        pages: [
+          {
+            resources: `/Font<</A 10 0 R/M 11 0 R${names.map(name => `/${name}<<>>`).join('')}>>`,
+            content: `BT /A 10 Tf 1 0 0 1 10 10 Tm <0002> Tj /M 10 Tf ${names.map(name => `/${name} 1 Tf`).join(' ')} /A 10 Tf <0002> Tj ET`,
+            mediaBox: '0 0 60 30',
+          },
+        ],
+        objects: EDITED_OBJECTS.map(object =>
+          object.number === 10 ? { ...object, body: editedFont(13).replace(/>>$/u, `/Pad[${'0 '.repeat(4000)}]>>`) } : object,
+        ),
+      }),
+      { parsedObjectCacheBytes: 0 },
+    );
+    const text = extractText(document, 0, { cmapProvider: { cmap: name => (name === 'Custom-H' ? (setOther(document), undefined) : undefined) } });
+    const { status, differences } = matchText(text, 'BB');
+    expect([
+      text.fonts.filter(({ key }) => key === '10.0').map(({ cmap }) => cmap !== undefined),
+      status,
+      differences.filter(({ kind }) => kind === 'glyph-disagrees').length,
+    ]).toStrictEqual([[true], 'mismatch', 2]);
+  });
+
   it('withholds the evidence of a font read again after the font cache dropped it or forgot its record when the edit made in the call changed its program', () => {
     expect([judgedAfterEdit(setProgram, '4000', '<0002>', 'BB'), judgedAfterEdit(setProgram, '16000', '<0002>', 'BB')]).toStrictEqual([
       ['match', 0],
