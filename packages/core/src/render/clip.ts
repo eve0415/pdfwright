@@ -90,11 +90,23 @@ export const withClip = <T>(parent: Clip, path: FlatPath, band: Bounds, memory: 
   });
 };
 
-const overlap = (from: number, to: number, pixel: number): number => Math.min(to, pixel + 1) - Math.max(from, pixel);
+export const pixelOverlap = (from: number, to: number, pixel: number): number => Math.min(to, pixel + 1) - Math.max(from, pixel);
 
-// The overlap of [from, to] with a pixel, as a share of the overlap of [pageFrom, pageTo] with it where those are given.
-const share = (from: number, to: number, pageFrom: number | undefined, pageTo: number | undefined, pixel: number): number =>
-  pageFrom === undefined || pageTo === undefined ? overlap(from, to, pixel) : overlap(from, to, pixel) / overlap(pageFrom, pageTo, pixel);
+// The overlap in a boundary pixel, normalized only where the page cuts the pixel.
+const edgeShare = (
+  from: number,
+  to: number,
+  pageFrom: number | undefined,
+  pageTo: number | undefined,
+  pixel: number,
+  pageOverlap: typeof pixelOverlap,
+): number => {
+  if (from <= pixel && to >= pixel + 1) {
+    return 1;
+  }
+  const overlap = pixelOverlap(from, to, pixel);
+  return pageFrom !== undefined && pageTo !== undefined && (pageFrom > pixel || pageTo < pixel + 1) ? overlap / pageOverlap(pageFrom, pageTo, pixel) : overlap;
+};
 
 /**
  * How a fill met the clip's rectangle before its coverage was scanned:
@@ -108,7 +120,14 @@ export type RectangleCoverage = 'clipped' | 'unclipped';
  * With `page`, the page box, which holds the clip's rectangle, the rectangle's area in a pixel is taken as a share of the page box's own area there, so that a rectangle whose side is the page's side multiplies the pixels that side crosses by 1 (CompositeTarget.partialPage).
  * A mask's coverage is always multiplied, an approximation where an edge of the fill and an edge of the mask cross one pixel.
  */
-export const clipCoverage = (clip: Clip, band: Bounds, coverage: Uint8Array, rectangle: RectangleCoverage, page?: Bounds): void => {
+export const clipCoverage = (
+  clip: Clip,
+  band: Bounds,
+  coverage: Uint8Array,
+  rectangle: RectangleCoverage,
+  page?: Bounds,
+  pageOverlap: typeof pixelOverlap = pixelOverlap,
+): void => {
   if (coverage.length !== bandPixels(band)) {
     throw new RangeError('The coverage buffer must match the band.');
   }
@@ -126,8 +145,15 @@ export const clipCoverage = (clip: Clip, band: Bounds, coverage: Uint8Array, rec
   coverage.fill(0, 0, (box.top - band.top) * stride);
   coverage.fill(0, (box.bottom - band.top) * stride);
   const sides = box.left > band.left || box.right < band.right;
+  const lastX = box.right - 1;
+  const lastY = box.bottom - 1;
+  const leftShare = rectangle === 'clipped' ? 1 : edgeShare(rect.left, rect.right, page?.left, page?.right, box.left, pageOverlap);
+  const rightShare = rectangle === 'clipped' || box.left === lastX ? 1 : edgeShare(rect.left, rect.right, page?.left, page?.right, lastX, pageOverlap);
+  const topShare = rectangle === 'clipped' ? 1 : edgeShare(rect.top, rect.bottom, page?.top, page?.bottom, box.top, pageOverlap);
+  const bottomShare = rectangle === 'clipped' || box.top === lastY ? 1 : edgeShare(rect.top, rect.bottom, page?.top, page?.bottom, lastY, pageOverlap);
+  const unscaled = leftShare === 1 && rightShare === 1 && topShare === 1 && bottomShare === 1;
   // Rows whose columns all lie inside the box are left as they are when nothing is multiplied in.
-  if (!sides && rectangle === 'clipped' && mask === undefined) {
+  if (!sides && unscaled && mask === undefined) {
     return;
   }
   for (let y = box.top; y < box.bottom; y++) {
@@ -136,15 +162,16 @@ export const clipCoverage = (clip: Clip, band: Bounds, coverage: Uint8Array, rec
       coverage.fill(0, row, row + box.left - band.left);
       coverage.fill(0, row + box.right - band.left, row + stride);
     }
-    if (rectangle === 'clipped' && mask === undefined) {
+    if (unscaled && mask === undefined) {
       continue;
     }
-    const dy = rectangle === 'clipped' ? 1 : share(rect.top, rect.bottom, page?.top, page?.bottom, y);
+    const dy = y === box.top ? topShare : y === lastY ? bottomShare : 1;
     let source = mask === undefined ? 0 : (y - mask.bounds.top) * maskStride + box.left - mask.bounds.left;
     for (let x = box.left; x < box.right; x++) {
       const index = row + x - band.left;
       const masked = mask === undefined ? (coverage[index] ?? 0) : multiply(coverage[index] ?? 0, mask.coverage[source] ?? 0);
-      coverage[index] = rectangle === 'clipped' ? masked : Math.floor(masked * (dy * share(rect.left, rect.right, page?.left, page?.right, x)) + 0.5);
+      const dx = x === box.left ? leftShare : x === lastX ? rightShare : 1;
+      coverage[index] = dx === 1 && dy === 1 ? masked : Math.floor(masked * (dy * dx) + 0.5);
       source++;
     }
   }
