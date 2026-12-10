@@ -248,3 +248,48 @@ export const parseNativeLiteralBytes = (literal: string, offset: number): Uint8A
 
 /** Decodes a UTF-8 name from a PostScript literal string. */
 export const parseNativeLiteral = (literal: string, offset: number): string => nameDecoder.decode(parseNativeLiteralBytes(literal, offset));
+
+const LINE_TERMINATORS: ReadonlySet<string> = new Set(['\n', '\r', '\u2028', '\u2029']);
+
+// The index just past the PostScript literal string that starts at `start`, or undefined when none starts there. Its unescaped parentheses balance (PostScript Language Reference, 3.2.2), nested at most one level deep, and a backslash escapes the character after it unless that is a line terminator. The first parenthesis that closes the string ends it, so one pass finds the end with no backtracking, whatever the string's length.
+const literalEnd = (text: string, start: number): number | undefined => {
+  if (text.charAt(start) !== '(') {
+    return undefined;
+  }
+  let depth = 1;
+  for (let index = start + 1; index < text.length; index++) {
+    const char = text.charAt(index);
+    if (char === '\\') {
+      index++;
+      if (LINE_TERMINATORS.has(text.charAt(index))) {
+        return undefined;
+      }
+    } else if (char === '(') {
+      if (depth === 2) {
+        return undefined;
+      }
+      depth++;
+    } else if (char === ')') {
+      depth--;
+      if (depth === 0) {
+        return index + 1;
+      }
+    }
+  }
+  return undefined;
+};
+
+/** Splits a line made of what `before` matches from its start, one PostScript literal string, then what `after` matches to its end, into the line, the groups of `before`, the string and the groups of `after`; undefined for any other line. `before` is anchored with `^`, and `after` with `^` and `$`. */
+export const matchLiteralLine = (text: string, before: RegExp, after: RegExp): ReadonlyArray<string> | undefined => {
+  const head = before.exec(text);
+  if (head === null) {
+    return undefined;
+  }
+  const start = head[0].length;
+  const end = literalEnd(text, start);
+  if (end === undefined) {
+    return undefined;
+  }
+  const tail = after.exec(text.slice(end));
+  return tail === null ? undefined : [text, ...head.slice(1), text.slice(start, end), ...tail.slice(1)];
+};

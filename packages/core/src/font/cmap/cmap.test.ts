@@ -1,20 +1,39 @@
 import type { CMapCode } from './mappingTable.ts';
 
 import fc from 'fast-check';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
+import { currentMeter } from '../../document/operation.ts';
+import { inOperation } from '../../testing/inOperation.ts';
 import { latin1Bytes } from '../../testing/pdfBuilder.ts';
 
 import { CMap } from './cmap.ts';
 import { parseCMap } from './parseCMap.ts';
 
-const cmapOf = (text: string, parent?: CMap): CMap => new CMap(parseCMap(latin1Bytes(text), 32), parent);
+// A CMap built inside an operation, which charges the search of a parent's codespace ranges.
+const cmapOf = (text: string, parent?: CMap): CMap => inOperation(() => new CMap(parseCMap(latin1Bytes(text), 32), parent));
 
 const readWithChecks = (cmap: CMap, ...bytes: Array<number>) => {
   const budget = { checks: 0 };
   const result = cmap.read(Uint8Array.of(...bytes), 0, budget);
   return [result, budget.checks];
 };
+
+// What `run` returns and the processed bytes it charges, run inside an operation.
+const charged = <T>(run: () => T): readonly [T, number] =>
+  inOperation(() => {
+    const meter = currentMeter();
+    const before = meter.used;
+    const result = run();
+    return [result, meter.used - before];
+  });
+
+// A CMap built inside an operation, with the processed bytes building it charged.
+const built = (text: string, parent?: CMap): readonly [CMap, number] => charged(() => new CMap(parseCMap(latin1Bytes(text), 32), parent));
+
+// A CMap file defining the one-byte codespace range of `code` alone.
+const range = (code: number): string =>
+  `1 begincodespacerange <${code.toString(16).padStart(2, '0')}> <${code.toString(16).padStart(2, '0')}> endcodespacerange`;
 
 describe('CMaps', () => {
   it('reads each byte as an invalid 1-byte code when no codespace range is defined', () => {
@@ -46,12 +65,53 @@ describe('CMaps', () => {
       '/CIDSystemInfo << /Registry (Adobe) /Ordering (Japan1) /Supplement 6 >> def 1 begincodespacerange <00> <FF> endcodespacerange 1 beginnotdefrange <00> <1F> 1 endnotdefrange 1 beginbfchar <41> <0042> endbfchar',
     );
     const child = cmapOf('/Parent usecmap 1 begincidchar <41> 7 endcidchar', parent);
-    expect([
-      child.cidSystemInfo,
-      child.cid({ value: 0x05, length: 1 }),
-      child.cid({ value: 0x41, length: 1 }),
-      child.unicode({ value: 0x41, length: 1 }),
-    ]).toStrictEqual([{ registry: latin1Bytes('Adobe'), ordering: latin1Bytes('Japan1'), supplement: 6 }, 1, 7, 'B']);
+    expect(
+      inOperation(() => [
+        child.cidSystemInfo,
+        child.notdef({ value: 0x05, length: 1 }),
+        child.mapped({ value: 0x41, length: 1 }),
+        child.unicode({ value: 0x41, length: 1 }),
+      ]),
+    ).toStrictEqual([{ registry: latin1Bytes('Adobe'), ordering: latin1Bytes('Japan1'), supplement: 6 }, 1, 7, 'B']);
+  });
+
+  it('charges 16 processed bytes for each CMap of the usecmap chain a lookup searches past the one it is asked', () => {
+    // Codes 1 to 4 are mapped by the root, the first and second child and the CMap asked, three CMaps of the chain apart; code 5 by none.
+    const root = cmapOf('1 begincidchar <01> 1 endcidchar 1 beginnotdefchar <01> 11 endnotdefchar 1 beginbfchar <01> <0031> endbfchar');
+    const first = cmapOf('/Root usecmap 1 begincidchar <02> 2 endcidchar 1 beginnotdefchar <02> 12 endnotdefchar 1 beginbfchar <02> <0032> endbfchar', root);
+    const second = cmapOf('/First usecmap 1 begincidchar <03> 3 endcidchar 1 beginnotdefchar <03> 13 endnotdefchar 1 beginbfchar <03> <0033> endbfchar', first);
+    const asked = cmapOf(
+      '/Second usecmap 1 begincidchar <04> 4 endcidchar 1 beginnotdefchar <04> 14 endnotdefchar 1 beginbfchar <04> <0034> endbfchar',
+      second,
+    );
+    const codes = [4, 3, 2, 1, 5].map(value => ({ value, length: 1 }));
+    expect(codes.map(code => [charged(() => asked.mapped(code)), charged(() => asked.notdef(code)), charged(() => asked.unicode(code))])).toStrictEqual([
+      [
+        [4, 0],
+        [14, 0],
+        ['4', 0],
+      ],
+      [
+        [3, 16],
+        [13, 16],
+        ['3', 16],
+      ],
+      [
+        [2, 32],
+        [12, 32],
+        ['2', 32],
+      ],
+      [
+        [1, 48],
+        [11, 48],
+        ['1', 48],
+      ],
+      [
+        [undefined, 48],
+        [undefined, 48],
+        [undefined, 48],
+      ],
+    ]);
   });
 
   it('compares a valid code only with the codespace ranges of the lengths it tries, each counted as a check', () => {
@@ -116,7 +176,45 @@ describe('CMaps', () => {
     ]);
   });
 
-  it('still finds an inherited code range after inserting a range that splits one branch of the index', () => {
+  it('charges 16 processed bytes for each inherited key it copies, copying the sets of keys no more than twice the size of the keys it adds', () => {
+    const [three] = built('3 begincodespacerange <00> <00> <01> <01> <02> <02> endcodespacerange');
+    // Over 3 inherited keys, 1 added key copies none, 2 copy all 3, and 2 ranges of which 1 is inherited add 1 and copy none.
+    const over = [
+      built(range(0x10), three)[1],
+      built('2 begincodespacerange <10> <10> <11> <11> endcodespacerange', three)[1],
+      built('2 begincodespacerange <10> <10> <00> <00> endcodespacerange', three)[1],
+    ];
+    // A chain of CMaps each adding one key holds sets of 1, 2, 3, then 3 and 1, then 5.
+    let cmap = built(range(0x20))[0];
+    const chain: Array<number> = [];
+    for (const code of [0x21, 0x22, 0x23, 0x24]) {
+      const [next, charge] = built(range(code), cmap);
+      chain.push(charge);
+      cmap = next;
+    }
+    expect([over, chain]).toStrictEqual([
+      [0, 48, 0],
+      [16, 32, 0, 64],
+    ]);
+  });
+
+  it('looks a range up in its own keys and in fewer sets of inherited keys than log2 of their count, however the chain grew', () => {
+    // CMaps adding 60, 59, …, 1 ranges, 1,830 keys.
+    let cmap: CMap | undefined;
+    let next = 0;
+    for (let count = 60; count >= 1; count--) {
+      const codes = Array.from({ length: count }, (_, index) => (next + index).toString(16).padStart(4, '0'));
+      next += count;
+      cmap = cmapOf(`${String(count)} begincodespacerange ${codes.map(code => `<${code}> <${code}>`).join(' ')} endcodespacerange`, cmap);
+    }
+    const parent = cmap;
+    using has = vi.spyOn(Set.prototype, 'has');
+    cmapOf('1 begincodespacerange <ffff> <ffff> endcodespacerange', parent);
+    // One probe of the CMap's own keys and one of each of the 5 inherited sets; copying only sets no larger than the keys added left 60.
+    expect(has.mock.calls.length).toBe(6);
+  });
+
+  it("still finds a range a grandparent defines once its parent has copied the grandparent's keys", () => {
     const grandparent = cmapOf('1 begincodespacerange <20> <20> endcodespacerange');
     const parent = cmapOf('1 begincodespacerange <40> <40> endcodespacerange', grandparent);
     const child = cmapOf('2 begincodespacerange <60> <60> <20> <20> endcodespacerange', parent);
@@ -129,7 +227,7 @@ describe('CMaps', () => {
 
   it.each([0xff_ff, 0x1_00_00, 0xff_ff_ff_ff, 0x1_00_00_00_00])('maps a code to CID %i and the codes of a range from it upward', cid => {
     const cmap = cmapOf(`1 begincidchar <01> ${String(cid)} endcidchar 1 begincidrange <10> <12> ${String(cid)} endcidrange`);
-    expect([1, 0x10, 0x12].map(value => cmap.cid({ value, length: 1 }))).toStrictEqual([cid, cid, cid + 2]);
+    expect([1, 0x10, 0x12].map(value => cmap.mapped({ value, length: 1 }))).toStrictEqual([cid, cid, cid + 2]);
   });
 
   it('keeps the text of each destination it cut apart from the others', () => {
@@ -140,7 +238,7 @@ describe('CMaps', () => {
   it('gives no text for a code whose bfrange array has no string for it, rather than the text of the CMap its usecmap names', () => {
     const parent = cmapOf('1 begincodespacerange <00> <FF> endcodespacerange 1 beginbfchar <01> <0062> endbfchar');
     const child = cmapOf('/Parent usecmap 1 beginbfrange <00> <01> [<0041> /x] endbfrange', parent);
-    expect([0, 1, 2].map(value => child.unicode({ value, length: 1 }))).toStrictEqual(['A', undefined, undefined]);
+    expect(inOperation(() => [0, 1, 2].map(value => child.unicode({ value, length: 1 })))).toStrictEqual(['A', undefined, undefined]);
   });
 
   it('keeps codespace ranges that share a lower bound and differ in their upper bound', () => {

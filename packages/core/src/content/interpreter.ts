@@ -27,8 +27,9 @@ import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { shownValue } from '../error/shownValue.ts';
 import { drawFont } from '../font/drawFont.ts';
+import { FontCache } from '../font/fontCache.ts';
 import { decodedBytes, dictionaryOf, latin1, numberOf, numbersOf } from '../font/fontValues.ts';
-import { FontCache, fontKey, fontResourceOwner, graphicsStateFontOwner, pageResourcesOwner } from '../font/loadFont.ts';
+import { fontKey, fontResourceOwner, graphicsStateFontOwner, pageResourcesOwner } from '../font/loadFont.ts';
 import { nameIs } from '../object/nameBytes.ts';
 import { nullEntriesOf, parsedDictionaryEntries, repeatsKeys, storesNull } from '../object/pdfDictionaryEntries.ts';
 import { pdfName } from '../object/pdfObject.ts';
@@ -122,7 +123,7 @@ const DASH = pdfName('D').bytes;
 /** The default for `InterpretOptions.maxContentBytes`: 256 MiB. */
 export const MAX_CONTENT_BYTES = 268_435_456;
 
-/** The decoded content kept for later draws by inspection and by rendering at its default maxKeptBytes: 4 MiB. */
+/** The decoded content kept for later draws by inspection and by rendering at its default keptStateScaleBytes: 4 MiB. */
 export const DEFAULT_KEPT_CONTENT_BYTES = 4_194_304;
 
 /** Page inspections bound kept content and tracked streams independently. */
@@ -221,7 +222,7 @@ export interface SoftMask {
   readonly ctm: Matrix;
 }
 
-/** A font a graphics state selected by Tf or gs: its selection, and for a font written directly where it was found, so that it can be found again once the selection's model is let go. */
+/** A font a graphics state selected by Tf or gs: its selection, and for a font written directly where it was found, so that it can be found again once the reserve releases the selection's model. */
 export interface FontUse {
   readonly selection: FontSelection;
   readonly found: FoundFont | undefined;
@@ -527,7 +528,11 @@ export type DrawEvent =
 export type InterpretControl = 'stop' | undefined;
 
 export interface InterpretHandlers {
-  readonly paint?: (event: PaintEvent) => InterpretControl;
+  /**
+   * Called with each paint, and for a text paint with the font it shows, as the interpreter read it for the paint, which the state's selection no longer gives once the reserve released its model; undefined for a paint of any other kind.
+   * The font is passed beside the event rather than in it, so that a handler that keeps an event, such as one waiting for a Type 3 glyph's procedure to run, keeps no model while the procedure runs.
+   */
+  readonly paint?: (event: PaintEvent, font: FontModel | undefined) => InterpretControl;
   /** Called after the procedure of each glyph of page text in a Type 3 font runs. */
   readonly glyph?: (event: GlyphDrawnEvent) => InterpretControl;
   /** Called after each tiling pattern cell and Type 3 glyph procedure runs. */
@@ -640,26 +645,6 @@ export const interpreterLimits = (caller: string, options: Pick<InterpretOptions
     throw refusedLimit(caller, 'maxContentBytes', maxContentBytes);
   }
   return { maxOperations, maxContentBytes };
-};
-
-/**
- * The cap an inspection call's `maxProcessedBytes` option sets on the bytes the call processes, or undefined when the option is absent or `null`.
- * A value that is not a non-negative safe integer throws InvalidArgumentError naming `caller`, as `interpreterLimits` does for the content limits; it is read before the call starts, since the cap bounds the whole call.
- */
-export const processedBytesCap = (caller: string, options: { readonly maxProcessedBytes?: number }): number | undefined => {
-  // A caller without type checking can pass anything: options that are neither an object nor a function, whose properties the call reads as it reads an object's, are left to the checks the call makes once it starts, and null reads as absent, as it does for the content limits.
-  const given: unknown = options;
-  if ((typeof given !== 'object' && typeof given !== 'function') || given === null || !('maxProcessedBytes' in given)) {
-    return undefined;
-  }
-  const { maxProcessedBytes } = given;
-  if (maxProcessedBytes === undefined || maxProcessedBytes === null) {
-    return undefined;
-  }
-  if (typeof maxProcessedBytes !== 'number' || !Number.isSafeInteger(maxProcessedBytes) || maxProcessedBytes < 0) {
-    throw refusedLimit(caller, 'maxProcessedBytes', maxProcessedBytes);
-  }
-  return maxProcessedBytes;
 };
 
 export interface InterpretResult {
@@ -1151,6 +1136,16 @@ interface ProcedureFont {
   readonly resources: PdfDirectObject | undefined;
 }
 
+// A Type 3 glyph as `paintGlyph` painted it: what its procedure reads of the font, the CharProcs value its name gives, that value resolved, its decoded data, how it describes the glyph, and the sequence of the paint.
+interface GlyphPaint {
+  readonly font: ProcedureFont;
+  readonly value: PdfDirectObject | undefined;
+  readonly stream: PdfObject | undefined;
+  readonly data: StreamBytes | undefined;
+  readonly described: 'd0' | 'd1' | undefined;
+  readonly paint: number;
+}
+
 // Reads an object without reporting what cannot be read.
 interface QuietReader {
   quietly(value: PdfDirectObject | undefined): PdfObject | undefined;
@@ -1412,26 +1407,28 @@ class Interpreter {
     }
   }
 
-  private retainStateOperands({ line, fill, stroke, font }: GraphicsState): void {
+  // Counts a state slot as one more holder of the state's dash and colour arrays and of its font selection.
+  private addStateHolds({ line, fill, stroke, font }: GraphicsState): void {
     this.stateOperands.retain(line.dash);
     this.stateOperands.retain(fill.components);
     this.stateOperands.retain(stroke.components);
-    this.selections.retain(font?.selection);
+    this.selections.addHolder(font?.selection);
   }
 
-  private releaseStateOperands({ line, fill, stroke, font }: GraphicsState): void {
+  // Counts a state slot as no longer holding the state's dash and colour arrays and its font selection.
+  private removeStateHolds({ line, fill, stroke, font }: GraphicsState): void {
     this.stateOperands.release(line.dash);
     this.stateOperands.release(fill.components);
     this.stateOperands.release(stroke.components);
-    this.selections.release(font?.selection);
+    this.selections.removeHolder(font?.selection);
   }
 
-  // Lets the current state's font go before Tf or gs selects another, so that a font the new load drops is not kept for a state that no longer selects it; the state holds no font until the selection is made, so that a throw in between cannot release it twice.
+  // Stops the current state holding its font before Tf or gs selects another, so that a font the new load drops is not kept for a state that no longer selects it; the state holds no font until the selection is made, so that a throw in between cannot remove its hold twice.
   private leaveFont(): void {
     const { font } = this.state;
     if (font !== undefined) {
       this.state = { ...this.state, font: undefined };
-      this.selections.release(font.selection);
+      this.selections.removeHolder(font.selection);
     }
   }
 
@@ -1441,7 +1438,7 @@ class Interpreter {
       return undefined;
     }
     const selection = this.selections.of(model);
-    this.selections.retain(selection);
+    this.selections.addHolder(selection);
     return { selection, found };
   }
 
@@ -1452,7 +1449,7 @@ class Interpreter {
     });
   }
 
-  // The model of a font a state selected: the selection's own, or once the reserve let it go, the font read again as the selection found it, through the cache, which charges a dropped font's count as at Tf. A read that fails warns and gives undefined.
+  // The model of a font a state selected: the selection's own, or once the reserve released it, the font read again as the selection found it, through the cache, which charges a dropped font's count as at Tf. A read that fails warns and gives undefined.
   private fontModel({ selection, found }: FontUse): FontModel | undefined {
     if (selection.model !== undefined) {
       return selection.model;
@@ -1489,10 +1486,11 @@ class Interpreter {
     return font?.key === key ? font.value : undefined;
   }
 
-  private releaseStreamOperands(): void {
-    this.releaseStateOperands(this.state);
+  // Removes the holds of a stream's current and saved states, and of the colour selections it kept where colour operators are ignored.
+  private removeStreamHolds(): void {
+    this.removeStateHolds(this.state);
     for (const saved of this.stack) {
-      this.releaseStateOperands(saved);
+      this.removeStateHolds(saved);
     }
     this.stateOperands.release(this.ignored.fill?.components);
     this.stateOperands.release(this.ignored.stroke?.components);
@@ -1513,8 +1511,8 @@ class Interpreter {
     if (this.markedContent.length > 0) {
       this.warn('marked-content-unbalanced', `${String(this.markedContent.length)} marked-content sequences are not closed by EMC`, false);
     }
-    this.releaseStreamOperands();
-    // Annotation appearances start from the initial state and read only the soft mask of the state the page content ended in, so the page's arrays are dropped with their count.
+    this.removeStreamHolds();
+    // Annotation appearances start from the initial state and read only the soft mask of the state the page content ended in, so the holds of the page's states on their arrays and font selections are removed.
     this.state = { ...INITIAL_STATE, softMask: this.state.softMask };
     this.stack = [];
     this.ignored = {};
@@ -1966,6 +1964,7 @@ class Interpreter {
     state: GraphicsState = this.state,
     marking: ReadonlyArray<number> = spaceOf,
     shape?: DrawShape,
+    font?: FontModel,
   ): void {
     if (this.counters.length > 0 && kind !== 'clip' && colorSpaces.length > 0 && marking.length > 0) {
       const seen = hidden === false && marking.some(owner => alphaOf(kind, state, owner) > 0);
@@ -1999,7 +1998,7 @@ class Interpreter {
     };
     let control: InterpretControl;
     try {
-      control = this.handlers.paint?.(event);
+      control = this.handlers.paint?.(event, font);
     } catch (error: unknown) {
       if (unreadable(error)) {
         this.failedCallouts++;
@@ -2019,9 +2018,10 @@ class Interpreter {
     step: Step,
     hidden: Hiding = this.hiddenIn(step.scope),
     shape?: DrawShape,
+    font?: FontModel,
   ): void {
     if (first !== undefined && (isPatternSpace(first) || (second !== undefined && isPatternSpace(second)))) {
-      this.paintWithPatterns(kind, second === undefined ? [first] : [first, second], step, hidden, shape);
+      this.paintWithPatterns(kind, second === undefined ? [first] : [first, second], step, hidden, shape, font);
       return;
     }
     const transfer = this.takeShadingTransfer();
@@ -2032,11 +2032,11 @@ class Interpreter {
     const sequence = this.sequence;
     const state = transfer === undefined ? this.state : { ...this.state, transfer };
     if (first === undefined) {
-      this.emitSpaces(kind, [], [], step.scope, hidden, state, undefined, shape);
+      this.emitSpaces(kind, [], [], step.scope, hidden, state, undefined, shape, font);
     } else if (second === undefined) {
-      this.emitSpaces(kind, [first], [0], step.scope, hidden, state, undefined, shape);
+      this.emitSpaces(kind, [first], [0], step.scope, hidden, state, undefined, shape, font);
     } else {
-      this.emitSpaces(kind, [first, second], [0, 1], step.scope, hidden, state, undefined, shape);
+      this.emitSpaces(kind, [first, second], [0, 1], step.scope, hidden, state, undefined, shape, font);
     }
     // A paint only the draw handler sees takes no number in the sequence the other handlers share.
     if (unseen) {
@@ -2045,7 +2045,14 @@ class Interpreter {
   }
 
   // A paint in colours that may be patterns: the event lists the spaces patterns paint in, and each tiling pattern's cell is drawn after it, hidden with the paint.
-  private paintWithPatterns(kind: PaintKind, uses: ReadonlyArray<ColorSpaceUse>, step: Step, hidden: Hiding, shape: DrawShape | undefined): void {
+  private paintWithPatterns(
+    kind: PaintKind,
+    uses: ReadonlyArray<ColorSpaceUse>,
+    step: Step,
+    hidden: Hiding,
+    shape: DrawShape | undefined,
+    font: FontModel | undefined,
+  ): void {
     const spaces: Array<ColorSpaceUse> = [...uses];
     const spaceOf = uses.map((_, index) => index);
     const cells: Array<(paint: number, drawn: number | undefined) => void> = [];
@@ -2068,7 +2075,7 @@ class Interpreter {
     const drawn = shape === undefined || this.draw === undefined ? undefined : this.drawSequence;
     const transfer = this.takeShadingTransfer();
     const state = transfer === undefined ? this.state : { ...this.state, transfer };
-    this.emitSpaces(kind, spaces, spaceOf, step.scope, hidden, state, marking, shape);
+    this.emitSpaces(kind, spaces, spaceOf, step.scope, hidden, state, marking, shape, font);
     for (const cell of cells) {
       cell(paint, drawn);
     }
@@ -2385,10 +2392,10 @@ class Interpreter {
     this.clipFonts = undefined;
     this.ignored = {};
     this.textObject = undefined;
-    // A stream's initial arrays come from its enclosing states or from the shared defaults.
+    // A stream's initial arrays and font come from its enclosing states or from the shared defaults.
     // Its current state holds its own references as it replaces them or saves them with q.
     this.state = scope.initial;
-    this.retainStateOperands(this.state);
+    this.addStateHolds(this.state);
     this.stack = [];
     this.clipMarks = [];
     this.clipByteMarks = [];
@@ -2418,7 +2425,7 @@ class Interpreter {
         );
       }
     } finally {
-      this.releaseStreamOperands();
+      this.removeStreamHolds();
       ({
         state: this.state,
         stack: this.stack,
@@ -2539,7 +2546,7 @@ class Interpreter {
       if (this.stack.length >= MAX_STATE_DEPTH) {
         throw new ResourceLimitError('graphics-state-depth', `graphics states nest deeper than ${String(MAX_STATE_DEPTH)}`);
       }
-      this.retainStateOperands(this.state);
+      this.addStateHolds(this.state);
       this.stack.push(this.state);
       if (this.draw !== undefined) {
         this.clipMarks.push(this.clipNodes);
@@ -2560,12 +2567,12 @@ class Interpreter {
         try {
           this.dropMask(this.state.softMask);
         } catch (error: unknown) {
-          this.releaseStateOperands(saved);
+          this.removeStateHolds(saved);
           throw error;
         }
       }
       if (saved !== undefined) {
-        this.releaseStateOperands(this.state);
+        this.removeStateHolds(this.state);
         this.state = saved;
       }
       // A mark is pushed with each state q saves for a draw handler, so an unbalanced Q finds none and drops no node.
@@ -3032,7 +3039,7 @@ class Interpreter {
       const fill = FILLING_MODES.has(renderMode) ? this.state.fill : undefined;
       const stroke = STROKING_MODES.has(renderMode) ? this.state.stroke : undefined;
       if (fill !== undefined || stroke !== undefined) {
-        this.paintWith('text', fill ?? stroke, fill === undefined ? undefined : stroke, step, hidden, shape);
+        this.paintWith('text', fill ?? stroke, fill === undefined ? undefined : stroke, step, hidden, shape, font);
       }
     }
     const text = this.sequence;
@@ -3118,25 +3125,12 @@ class Interpreter {
     { use, shown: { glyph, textMatrix }, hidden }: { use: FontUse; shown: ShownGlyph; hidden: Hiding },
     pageGlyph: Pick<GlyphDrawnEvent, 'text' | 'glyph'> | undefined,
   ): void {
-    const font = this.procedureFont(use);
-    if (font === undefined) {
+    const name = glyph.glyphName;
+    const painted = this.paintGlyph(step, use, name, hidden);
+    if (painted === undefined) {
       return;
     }
-    const name = glyph.glyphName;
-    const value = name === undefined ? undefined : font.charProcs?.get(Uint8Array.from(name, character => character.codePointAt(0) ?? 0));
-    const stream = this.deref(value);
-    const data =
-      name === undefined || stream?.kind !== 'stream'
-        ? undefined
-        : this.decoded(stream, step.where, undefined, value?.kind === 'reference' ? value : undefined);
-    const described = data === undefined ? undefined : this.described(data);
-    // Table 113: a d1 glyph's description "is executed solely to determine the glyph's shape. Its colour shall be determined by the graphics state in effect each time this glyph is painted by a text-showing operator"; a d0 glyph's description sets its colour and paints it.
-    const paint = this.sequence;
-    const coloured = described === 'd1' || data === undefined;
-    if (coloured) {
-      this.colouredGlyphPaints++;
-    }
-    this.paintWith('text', coloured ? this.state.fill : undefined, undefined, step, hidden);
+    const { font, value, stream, data, described, paint } = painted;
     if (name === undefined || stream?.kind !== 'stream' || data === undefined) {
       return;
     }
@@ -3171,14 +3165,29 @@ class Interpreter {
     }
   }
 
-  // What a glyph procedure reads of its Type 3 font, taken from the model before the procedure runs, so that the procedure keeps no model while it runs.
-  private procedureFont(use: FontUse): ProcedureFont | undefined {
-    const font = this.fontModel(use);
-    if (font === undefined) {
+  // Paints a glyph of the Type 3 font a state selected, and gives what its procedure reads: the font, taken from the model so that the procedure keeps no model while it runs, the procedure's stream and data, how it describes the glyph and the paint's sequence.
+  private paintGlyph(step: Step, use: FontUse, name: string | undefined, hidden: Hiding): GlyphPaint | undefined {
+    const model = this.fontModel(use);
+    if (model === undefined) {
       return undefined;
     }
-    const { key, reference, glyphMatrix, type3 } = font;
-    return { key, reference, glyphMatrix, charProcs: type3?.charProcs, resources: type3?.resources };
+    const { key, reference, glyphMatrix, type3 } = model;
+    const font: ProcedureFont = { key, reference, glyphMatrix, charProcs: type3?.charProcs, resources: type3?.resources };
+    const value = name === undefined ? undefined : font.charProcs?.get(Uint8Array.from(name, character => character.codePointAt(0) ?? 0));
+    const stream = this.deref(value);
+    const data =
+      name === undefined || stream?.kind !== 'stream'
+        ? undefined
+        : this.decoded(stream, step.where, undefined, value?.kind === 'reference' ? value : undefined);
+    const described = data === undefined ? undefined : this.described(data);
+    // Table 113: a d1 glyph's description "is executed solely to determine the glyph's shape. Its colour shall be determined by the graphics state in effect each time this glyph is painted by a text-showing operator"; a d0 glyph's description sets its colour and paints it.
+    const paint = this.sequence;
+    const coloured = described === 'd1' || data === undefined;
+    if (coloured) {
+      this.colouredGlyphPaints++;
+    }
+    this.paintWith('text', coloured ? this.state.fill : undefined, undefined, step, hidden, undefined, model);
+    return { font, value, stream, data, described, paint };
   }
 
   // Runs a tiling cell or glyph procedure, counting the paints it makes, and reports them for the paint that drew it.

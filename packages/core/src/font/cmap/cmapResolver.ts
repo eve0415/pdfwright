@@ -1,15 +1,17 @@
 import type { PdfDirectObject } from '../../object/pdfObject.ts';
 import type { FontSource, PdfStream } from '../fontValues.ts';
+import type { CMapProblems } from './cmapProblems.ts';
 import type { CMapProvider } from './cmapProvider.ts';
-import type { CMapProblems, ParsedCMap } from './parseCMap.ts';
+import type { ParsedCMap } from './parseCMap.ts';
 
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { pdfName } from '../../object/pdfObject.ts';
 import { decodedData, latin1 } from '../fontValues.ts';
 
 import { CMap } from './cmap.ts';
+import { NO_CMAP_PROBLEMS } from './cmapProblems.ts';
 import { identityCMap } from './identityCMap.ts';
-import { NO_CMAP_PROBLEMS, parseCMap } from './parseCMap.ts';
+import { parseCMap } from './parseCMap.ts';
 
 /** A CMap ready for lookups with the problems its parse and the parses of the CMaps it uses found; a name no provider supplied; or a CMap that cannot be read. */
 export type CMapResult =

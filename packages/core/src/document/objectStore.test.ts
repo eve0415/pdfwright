@@ -1383,6 +1383,26 @@ describe('object store', () => {
       ['in file', 'in file', false, true],
     ]);
   });
+
+  // An object past whose first 1,024 warnings a key repeats, read from one segment and from segments too small to hold it, which a parse reads again in larger windows.
+  it.each([
+    { label: 'one segment', segments: 1 },
+    { label: 'segments of 64 bytes', segments: 64 },
+  ])('notes a duplicate key and reports every warning after the first 1,024 of an object ($label)', ({ segments }) => {
+    const pdf = buildPdf([{ xref: 'classic', objects: [{ number: 1, body: `<</X [${'/# '.repeat(1100)}] /A 1 /A 2>>` }] }]);
+    const source =
+      segments === 1
+        ? undefined
+        : new ByteSource(Array.from({ length: Math.ceil(pdf.bytes.length / 64) }, (_, index) => pdf.bytes.subarray(index * 64, index * 64 + 64)));
+    const { store, warnings } = storeFrom(pdf.bytes, lastSection(pdf.sections), source === undefined ? {} : { source });
+    store.load(1);
+    expect([
+      store.hasDuplicateKeys(1),
+      warnings.length,
+      warnings.filter(warning => warning.code === 'malformed-name-escape').length,
+      warnings.at(-1)?.code,
+    ]).toStrictEqual([true, 1101, 1100, 'duplicate-key']);
+  });
 });
 
 // Object streams 1 + 3k for k below n, each holding the string `(head k)` as object 2 + 3k and an empty dictionary as object 3 + 3k; every stream but the last takes the next stream's dictionary as its DecodeParms, so reading object 2 decodes all n streams, each inside the decode of the one before.

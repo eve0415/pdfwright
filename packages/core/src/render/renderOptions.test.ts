@@ -75,8 +75,8 @@ const pixelsOf = (options: unknown): Array<number> => {
 
 const pixels = (options: RenderPageOptions): Array<number> => [...renderPage(document, 0, { size: PPI_72, ...options }).rgba];
 
-// The page drawn at 72 pixels per inch under `maxKeptBytes`.
-const keptAt = (maxKeptBytes: number): RenderedPage => renderPage(document, 0, { size: PPI_72, maxKeptBytes });
+// The page drawn at 72 pixels per inch under `keptStateScaleBytes`.
+const keptAt = (keptStateScaleBytes: number): RenderedPage => renderPage(document, 0, { size: PPI_72, keptStateScaleBytes });
 
 // Paper with one pixel of another colour, at a column and a row counted from the top left.
 const withSquare = (column: number, row: number, colour: ReadonlyArray<number>): Array<number> => {
@@ -173,7 +173,7 @@ describe('renderPage option domains', () => {
     expect(refusals(providers, option('fontProvider'))).toStrictEqual(refusedWith(providers.length, 'render-options', 'options.fontProvider'));
   });
 
-  it.each(['maxPixels', 'maxRenderBytes', 'maxProcessedBytes', 'maxOperations', 'maxContentBytes', 'maxGlyphs', 'maxKeptBytes'])(
+  it.each(['maxPixels', 'maxRenderBytes', 'maxProcessedBytes', 'maxOperations', 'maxContentBytes', 'maxGlyphs', 'keptStateScaleBytes'])(
     'refuses a %s that is not a non-negative safe integer, naming it',
     name => {
       const values = [-1, -MAX, 0.5, 1.5, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, 2 ** 53, Number.MAX_VALUE, '10', [10], true, 10n];
@@ -196,12 +196,12 @@ describe('renderPage option domains', () => {
     'maxContentBytes',
     'maxGlyphs',
     'maxCoefficientBytes',
-    'maxKeptBytes',
+    'keptStateScaleBytes',
   ])('refuses a %s of null, which is not an absent limit, naming it', name => {
     expect(refusals([null], option(name))).toStrictEqual(refusedWith(1, 'render-options', `options.${name}`));
   });
 
-  it('draws a device colour at a maxKeptBytes of 0, which keeps nothing, and of the largest safe integer', () => {
+  it('draws a device colour at a keptStateScaleBytes of 0, which keeps nothing, and of the largest safe integer', () => {
     expect([keptAt(0), keptAt(MAX)].map(page => [[...page.rgba], page.warnings])).toStrictEqual([
       [RED_SQUARE, []],
       [RED_SQUARE, []],

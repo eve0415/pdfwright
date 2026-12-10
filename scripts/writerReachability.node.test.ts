@@ -106,7 +106,7 @@ describe('font writer reachability', () => {
   it('keeps readContentOperations to the lexer and parser and the content reader, without the interpreter or a document', async () => {
     const { modules } = await bundled('readContentOperations', 'content/contentOperations.ts');
     const reached = modules.filter(file => file.startsWith(SOURCE)).map(file => path.relative(SOURCE, file).split(path.sep).join('/'));
-    expect(new Set(reached.map(file => file.split('/')[0]))).toStrictEqual(new Set(['bytes', 'content', 'error', 'object', 'parse']));
+    expect(new Set(reached.map(file => file.split('/')[0]))).toStrictEqual(new Set(['bytes', 'content', 'error', 'object', 'parse', 'warning']));
     expect(reached.filter(file => file.startsWith('content/')).toSorted()).toStrictEqual(['content/contentOperations.ts', 'content/inlineImageData.ts']);
   });
 

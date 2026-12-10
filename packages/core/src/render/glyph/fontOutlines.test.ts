@@ -13,7 +13,7 @@ import { describe, expect, it } from 'vitest';
 import { currentMeter } from '../../document/operation.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { outlineFont } from '../../font/drawFont.ts';
-import { FontCache } from '../../font/loadFont.ts';
+import { FontCache } from '../../font/fontCache.ts';
 import { fontDocument } from '../../font/testing/fontDocument.ts';
 import { pdfName, pdfReference } from '../../object/pdfObject.ts';
 import { inOperation } from '../../testing/inOperation.ts';
@@ -505,13 +505,13 @@ describe('the cache', () => {
     const [a, b] = pairOf(glyphsOf(loaded.font, latin1Bytes('AB')));
     const first = inOperation(() => outlines.outline(a));
     const size = cache.size;
-    expect([first, cache.get('10.0', 1), { ...work }]).toStrictEqual([widthOf(CFF_OUTLINES[1], 500), first, { points: 5, components: 0 }]);
+    expect([first, cache.get({ instance: '10.0' }, 1), { ...work }]).toStrictEqual([widthOf(CFF_OUTLINES[1], 500), first, { points: 5, components: 0 }]);
     const again = inOperation(() => outlines.outline(a));
     expect([again, work, cache.size]).toStrictEqual([first, { points: 5, components: 0 }, size]);
     expect(pathOf(again)).toBe(pathOf(first));
     // A result placed in the cache for glyph 2 is what the next call for B returns, with B's width.
     const placed = outline(2, cffBox(1, 2, 3, 4), 7, 8);
-    cache.set('10.0', 2, placed);
+    cache.set({ instance: '10.0' }, 2, placed);
     const taken = inOperation(() => outlines.outline(b));
     expect(taken).toStrictEqual(widthOf(placed, 250));
     expect(pathOf(taken)).toBe(placed.path);
@@ -542,7 +542,7 @@ describe('the cache', () => {
       size,
     ]);
     // A cannot-draw result placed in the cache for glyph 1 comes back with the width of the code asked for.
-    cache.set('10.0', 1, { kind: 'cannot-draw', reason: 'damaged', detail: 'placed', offset: 3, pdfWidth: 1 });
+    cache.set({ instance: '10.0' }, 1, { kind: 'cannot-draw', reason: 'damaged', detail: 'placed', offset: 3, pdfWidth: 1 });
     expect(inOperation(() => outlines.outline(b))).toStrictEqual({ kind: 'cannot-draw', reason: 'damaged', detail: 'placed', offset: 3, pdfWidth: 250 });
   });
 });

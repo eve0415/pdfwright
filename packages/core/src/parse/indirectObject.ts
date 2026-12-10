@@ -12,6 +12,7 @@ import { ParseError } from '../error/parseError.ts';
 
 import { isWhitespace } from './characterClass.ts';
 import { Lexer } from './lexer.ts';
+import { HeldWarnings } from './loadWarning.ts';
 import { chargeLexer, fileValueLimit, parseObject } from './parseObject.ts';
 import { WindowEndError } from './windowEndError.ts';
 
@@ -284,12 +285,17 @@ const tokenAt = (source: ByteSource, window: LexWindow, offset: number, context:
   };
   const local = offset - window.base;
   if (window.copied === true && local >= 0 && local < window.bytes.length) {
-    const warnings: Array<LoadWarning> = [];
+    const warnings = new HeldWarnings();
     try {
-      const token = read(window, local, { ...context, warn: warning => warnings.push(warning) });
-      for (const warning of warnings) {
+      const token = read(window, local, {
+        ...context,
+        warn: warning => {
+          warnings.add(warning);
+        },
+      });
+      warnings.replay(warning => {
         context.warn(warning);
-      }
+      });
       return token;
     } catch (error: unknown) {
       if (!(error instanceof WindowEndError)) {
