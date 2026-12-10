@@ -2149,7 +2149,7 @@ const rereadForgotten = (edited: number | undefined): [number, number | undefine
   const width = widthOf(again);
   document.objects.set(pdfReference(16, 0), pdfInteger(100));
   const edited16 = read(cache, 20);
-  return [again.generation, width, edited16.generation, widthOf(edited16)];
+  return [again.identitySerial, width, edited16.identitySerial, widthOf(edited16)];
 };
 
 describe('edits made during the call', () => {
@@ -2322,7 +2322,7 @@ describe('edits made during the call', () => {
     ]);
   });
 
-  it('reads a font whose record was forgotten with the W lookups of its earlier model, generation 0 with no edit in the call and a generation of its own after one', () => {
+  it('reads a font whose record was forgotten with the W lookups of its earlier model, serial 0 with no edit in the call and a serial of its own after one', () => {
     expect([rereadForgotten(undefined), rereadForgotten(31)]).toStrictEqual([
       [0, 0.7, 1, 0.1],
       [1, 0.7, 2, 0.1],
@@ -2342,7 +2342,7 @@ describe('edits made during the call', () => {
     expect([added.objectNumber, again === first, again.identity === first.identity]).toStrictEqual([40, false, false]);
   });
 
-  it('gives a font read after a load that failed after an edit a generation no earlier model of its key has', () => {
+  it('gives a font read after a load that failed after an edit a serial no earlier model of its key has', () => {
     // Font 20 is set to font 21, whose descendant's FontDescriptor names generation 1 of object 40, whose generation is 0, so that loading it throws, and then to font 22.
     const document = uncached([
       { number: 20, body: type0Font('/Identity-H', MINIMAL_CID_FONT) },
@@ -2368,7 +2368,7 @@ describe('edits made during the call', () => {
     );
     const again = read(cache, 20);
     expect(failure).toBeInstanceOf(GenerationMismatchError);
-    expect([first.generation, again.generation, widthOf(again)]).toStrictEqual([0, 2, 0.5]);
+    expect([first.identitySerial, again.identitySerial, widthOf(again)]).toStrictEqual([0, 2, 0.5]);
   });
 
   it('reads no font again in a whole-call cache, whatever the edit', () => {
@@ -2832,7 +2832,7 @@ const programEditedAfterForgotten = () => {
     inOperation(() => document.objects.get(pdfReference(14, 0))),
   );
   const edited = read(cache, 10);
-  return [again.generation, before, edited.generation, tables(edited)];
+  return [again.identitySerial, before, edited.identitySerial, tables(edited)];
 };
 
 describe('the objects a font reads after its load', () => {
@@ -2853,7 +2853,7 @@ describe('the objects a font reads after its load', () => {
     ]);
   });
 
-  it('records the Filter of the program a later model of its identity decoded in the ReadSet a dropped model shares with it, and in the set of a dropped model whose record was forgotten when it takes the tables a later model of its generation decoded', () => {
+  it('records the Filter of the program a later model of its identity decoded in the ReadSet a dropped model shares with it, and in the set of a dropped model whose record was forgotten when it takes the tables a later model of its serial decoded', () => {
     // Program 13 names its Filter through object 60, which only decoding the program reads; font 21's key alone passes the bound on records, so dropping it forgets font 10's record.
     const document = uncached([
       { number: 10, body: '<</Type/Font/Subtype/TrueType/BaseFont/P/FontDescriptor 12 0 R/FirstChar 65/LastChar 65/Widths[500]>>' },
@@ -2946,7 +2946,7 @@ describe('the objects a font reads after its load', () => {
     document.objects.set(pdfReference(32, 0), pdfInteger(2));
     let again: FontModel | undefined;
     const charge = charged(() => (again = read(cache, 20)));
-    expect([first.generation, first.reads?.has(32), again === first, charge]).toStrictEqual([1, false, true, 0]);
+    expect([first.identitySerial, first.reads?.has(32), again === first, charge]).toStrictEqual([1, false, true, 0]);
   });
 });
 
@@ -3746,16 +3746,16 @@ describe('properties', () => {
   });
   type Round = typeof round extends fc.Arbitrary<infer T> ? T : never;
 
-  // A read whose model gave other than a fresh cache's model of the same value (`fresh`), or other than what a model of its key and generation first gave (`first`).
+  // A read whose model gave other than a fresh cache's model of the same value (`fresh`), or other than what a model of its key and serial first gave (`first`).
   interface Difference {
     readonly key: string;
-    readonly generation: number;
+    readonly identitySerial: number;
     readonly read: Observed;
     readonly fresh?: Observed;
     readonly first?: Observed;
   }
 
-  // Runs the rounds on each group's fonts in turn, comparing each read with a fresh cache's read of the same value, and each part read with what a model of the same key and generation first gave for it, up to the first read that differs. The document, shared by the runs so that each does not parse font 99 again, is first set back to its values.
+  // Runs the rounds on each group's fonts in turn, comparing each read with a fresh cache's read of the same value, and each part read with what a model of the same key and serial first gave for it, up to the first read that differs. The document, shared by the runs so that each does not parse font 99 again, is first set back to its values.
   const run = (document: ReturnType<typeof fontDocument>, rounds: ReadonlyArray<Round>): ReadonlyArray<Difference> => {
     const differences: Array<Difference> = [];
     for (const number of Object.keys(VALUES)) {
@@ -3766,8 +3766,8 @@ describe('properties', () => {
       const cache = new FontCache(document, undefined, 'least-recently-used');
       const models = new Map<string, Array<FontModel>>();
       const snapshots = new Map<string, Array<PdfDirectObject>>();
-      // What the models of each key and generation gave when one first read each part.
-      const generations = new Map<string, Observed>();
+      // What the models of each key and serial gave when one first read each part.
+      const serials = new Map<string, Observed>();
       const step = (value: PdfDirectObject | undefined, name: string | number): PdfDirectObject | undefined => {
         const found = inOperation(() => document.objects.deref(value));
         if (typeof name === 'number') {
@@ -3814,15 +3814,15 @@ describe('properties', () => {
         const observed = observedOf(model, target.shown, { glyphs, program });
         const freshly = observedOf(fresh, target.shown, { glyphs, program });
         if (JSON.stringify(observed) !== JSON.stringify(freshly)) {
-          differences.push({ key, generation: model.generation, read: observed, fresh: freshly });
+          differences.push({ key, identitySerial: model.identitySerial, read: observed, fresh: freshly });
         }
-        const instance = `${key}@${String(model.generation)}`;
-        const first = { ...observed, ...generations.get(instance) };
+        const instance = `${key}@${String(model.identitySerial)}`;
+        const first = { ...observed, ...serials.get(instance) };
         const parts = (['fields', 'glyphs', 'program'] as const).filter(name => observed[name] !== undefined);
         if (parts.some(name => observed[name] !== first[name])) {
-          differences.push({ key, generation: model.generation, read: observed, first });
+          differences.push({ key, identitySerial: model.identitySerial, read: observed, first });
         }
-        generations.set(instance, first);
+        serials.set(instance, first);
       };
       for (const { before, evict, again, edit, after } of rounds) {
         if (differences.length > 0) {
@@ -3856,7 +3856,7 @@ describe('properties', () => {
     return differences;
   };
 
-  it('reads each font as a fresh cache reads it from the same value through drops, forgotten records and edits of any object, and gives no two models of one key and generation different fields, glyphs or programs', () => {
+  it('reads each font as a fresh cache reads it from the same value through drops, forgotten records and edits of any object, and gives no two models of one key and serial different fields, glyphs or programs', () => {
     const document = fontDocument(DOCUMENT_OBJECTS, { maxObjectValues: 1_000_000 });
     // A Type 3 font shown, dropped or its record forgotten, read again without showing a glyph, and shown after an edit of the procedure its first model read.
     const reread = {

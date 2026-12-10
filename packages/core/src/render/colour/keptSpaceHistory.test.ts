@@ -32,7 +32,7 @@ interface Lookup {
 const resolved = (
   input: TextPdf,
   lookups: ReadonlyArray<Lookup>,
-  keptBytes?: number,
+  keptStateScaleBytes?: number,
   parsedObjectCacheBytes?: number,
 ): { readonly shown: Array<Shown>; readonly kept: Array<number>; readonly warnings: Array<string> } =>
   inOperation(() => {
@@ -40,7 +40,7 @@ const resolved = (
     if (internals === undefined) {
       throw new Error('the document has no internals');
     }
-    const colours = new RenderColours(internals, keptBytes === undefined ? {} : { keptBytes });
+    const colours = new RenderColours(internals, keptStateScaleBytes === undefined ? {} : { keptStateScaleBytes });
     const shown: Array<Shown> = [];
     const kept: Array<number> = [];
     interpretPage(internals, 0, {
@@ -56,10 +56,10 @@ const resolved = (
   });
 
 // What `later` gives after `earlier`, beside what it gives alone, with the warnings of each run.
-const afterAndAlone = (input: TextPdf, earlier: ReadonlyArray<Lookup>, later: Lookup, keptBytes?: number) => {
-  const after = resolved(input, [...earlier, later], keptBytes);
-  const alone = resolved(input, [later], keptBytes);
-  const before = resolved(input, earlier, keptBytes);
+const afterAndAlone = (input: TextPdf, earlier: ReadonlyArray<Lookup>, later: Lookup, keptStateScaleBytes?: number) => {
+  const after = resolved(input, [...earlier, later], keptStateScaleBytes);
+  const alone = resolved(input, [later], keptStateScaleBytes);
+  const before = resolved(input, earlier, keptStateScaleBytes);
   return {
     after: { shown: after.shown.at(-1), warnings: after.warnings },
     alone: { shown: alone.shown[0], warnings: [...new Set([...before.warnings, ...alone.warnings])] },
@@ -111,7 +111,7 @@ const stringDefault = (length: number): TextPdf => ({
 
 describe('a device colour space given by name and through a reference', () => {
   // At the default, the Default space counts 170 bytes more read through the reference, the name object /DeviceGray beside it; the name alone uses it up to 84,846 zeros in its dictionary and the reference up to 84,845.
-  it('uses or refuses the Default space for each as it does alone, whichever comes first, at the default maxKeptBytes', () => {
+  it('uses or refuses the Default space for each as it does alone, whichever comes first, at the default keptStateScaleBytes', () => {
     const results = [84_845, 84_846, 84_847].map(padding => {
       const page = paddedDefault(20_000, padding);
       const name = afterAndAlone(page, [REFERENCED_GREY], DEVICE_GREY);
@@ -125,7 +125,7 @@ describe('a device colour space given by name and through a reference', () => {
     ]);
   });
 
-  it('raises the warnings each raises alone, at the default maxKeptBytes', () => {
+  it('raises the warnings each raises alone, at the default keptStateScaleBytes', () => {
     const page = paddedDefault(20_000, 84_846);
     const name = afterAndAlone(page, [REFERENCED_GREY], DEVICE_GREY);
     const reference = afterAndAlone(page, [DEVICE_GREY], REFERENCED_GREY);
@@ -138,7 +138,7 @@ describe('a device colour space given by name and through a reference', () => {
   });
 
   // At 3,400 the bound is 1,700 bytes: the name alone uses the Default space up to a string of 51 bytes and the reference never does.
-  it('uses or refuses the Default space for each as it does alone, whichever comes first, at a maxKeptBytes of 3,400', () => {
+  it('uses or refuses the Default space for each as it does alone, whichever comes first, at a keptStateScaleBytes of 3,400', () => {
     const results = [51, 52].map(length => {
       const page = stringDefault(length);
       const name = afterAndAlone(page, [REFERENCED_GREY], DEVICE_GREY, 3400);
@@ -160,9 +160,9 @@ describe('a device colour space given by name and through a reference', () => {
   // Below 340 the bound holds less than the 170 bytes of the name object /DeviceGray, so the reference is refused whole, while the name, which counts nothing, draws.
   it('draws the name after the reference is refused whole, as it draws alone', () => {
     const page: TextPdf = { pages: [{ content: '0 0 1 1 re f' }], objects: [{ number: 5, body: '/DeviceGray' }] };
-    const shown = (keptBytes: number) => [
-      resolved(page, [REFERENCED_GREY, DEVICE_GREY], keptBytes).shown,
-      resolved(page, [DEVICE_GREY, REFERENCED_GREY], keptBytes).shown,
+    const shown = (keptStateScaleBytes: number) => [
+      resolved(page, [REFERENCED_GREY, DEVICE_GREY], keptStateScaleBytes).shown,
+      resolved(page, [DEVICE_GREY, REFERENCED_GREY], keptStateScaleBytes).shown,
     ];
     expect([shown(339), shown(340)]).toStrictEqual([
       [
@@ -194,7 +194,7 @@ describe('a colour space that shares an ICC profile with a space resolved before
   // (1, 0.5, 0) in Display P3, through sRGB.
   const ORANGE = 0xff_76_00;
 
-  it('draws or refuses it as it does alone, at the default maxKeptBytes', () => {
+  it('draws or refuses it as it does alone, at the default keptStateScaleBytes', () => {
     const results = [5807, 5808].map(extra => {
       const { after, alone } = afterAndAlone(shared(99_000, extra), [T], S);
       return [after.shown, alone.shown, after.warnings, alone.warnings];
@@ -218,11 +218,11 @@ describe('a colour space that shares an ICC profile with a space resolved before
   };
   const U: Lookup = { space: pdfReference(9, 0), components: [0.2, 0.4, 0.6], name: '/U' };
 
-  it('draws or refuses it as it does alone, after the profile is kept and after it is kept and dropped, at lowered maxKeptBytes', () => {
-    const results = [15_731, 15_732, 16_000].map(keptBytes => [
-      resolved(small, [S], keptBytes).shown[0],
-      resolved(small, [T, S], keptBytes).shown.at(-1),
-      resolved(small, [T, U, S], keptBytes).shown.at(-1),
+  it('draws or refuses it as it does alone, after the profile is kept and after it is kept and dropped, at lowered keptStateScaleBytes', () => {
+    const results = [15_731, 15_732, 16_000].map(keptStateScaleBytes => [
+      resolved(small, [S], keptStateScaleBytes).shown[0],
+      resolved(small, [T, S], keptStateScaleBytes).shown.at(-1),
+      resolved(small, [T, U, S], keptStateScaleBytes).shown.at(-1),
     ]);
     expect(results).toStrictEqual([
       ['unreadable', 'unreadable', 'unreadable'],
@@ -271,9 +271,9 @@ const alternateChain = (first: number, levels: number): Array<TestObject> =>
   }));
 
 // What `lookups` give in turn, the last one's result or the reason of the ResourceLimitError it throws.
-const lastOrThrown = (input: TextPdf, lookups: ReadonlyArray<Lookup>, keptBytes?: number): Shown => {
+const lastOrThrown = (input: TextPdf, lookups: ReadonlyArray<Lookup>, keptStateScaleBytes?: number): Shown => {
   try {
-    return resolved(input, lookups, keptBytes).shown.at(-1) ?? 'none';
+    return resolved(input, lookups, keptStateScaleBytes).shown.at(-1) ?? 'none';
   } catch (error: unknown) {
     if (error instanceof ResourceLimitError) {
       return error.reason;
@@ -301,7 +301,7 @@ describe('a space found kept, met deeper than it was built', () => {
   });
 
   it('throws for nesting past 32 levels as alone when the space was refused at the top', () => {
-    // K is a Separation space over an ICCBased space whose unusable profiles nest 30 levels of Alternates, with a tint transform that 100,000 bytes of maxKeptBytes refuse, and P a Pattern space over a Pattern space over K.
+    // K is a Separation space over an ICCBased space whose unusable profiles nest 30 levels of Alternates, with a tint transform that 100,000 bytes of keptStateScaleBytes refuse, and P a Pattern space over a Pattern space over K.
     const page: TextPdf = {
       pages: [{ content: '0 0 1 1 re f' }],
       objects: [
@@ -337,12 +337,12 @@ describe('a space over another kept on its own', () => {
 
   // Each counts the profile once while the space beneath it is kept, and does not count it beside what it read once that space's profile is dropped as it reads on: S is drawn from 15,732 and P from 10,894, recorded from a resolver that kept nothing before.
   it('counts the profile it reaches as a resolver that kept nothing would', () => {
-    expect([15_731, 15_732].map(keptBytes => lastOrThrown(page, [S], keptBytes))).toStrictEqual(['unreadable', 0xff_76_00]);
-    expect([10_893, 10_894].map(keptBytes => lastOrThrown(page, [P], keptBytes))).toStrictEqual(['unreadable', 'pattern']);
+    expect([15_731, 15_732].map(keptStateScaleBytes => lastOrThrown(page, [S], keptStateScaleBytes))).toStrictEqual(['unreadable', 0xff_76_00]);
+    expect([10_893, 10_894].map(keptStateScaleBytes => lastOrThrown(page, [P], keptStateScaleBytes))).toStrictEqual(['unreadable', 'pattern']);
   });
 });
 
-// T and S name the sRGB2014 profile, kept at 6,048 bytes, through arrays of their own, and L, an Indexed space whose array holds `padding` zeros, fills the kept spaces: at 655,360 bytes of keptBytes they hold at most 327,680 bytes in 5 spaces.
+// T and S name the sRGB2014 profile, kept at 6,048 bytes, through arrays of their own, and L, an Indexed space whose array holds `padding` zeros, fills the kept spaces: at 655,360 bytes of keptStateScaleBytes they hold at most 327,680 bytes in 5 spaces.
 const profileHeldPage = (padding: number): TextPdf => ({
   pages: [{ content: '0 0 1 1 re f' }],
   objects: [
@@ -384,11 +384,11 @@ describe('an object a colour space reads again after the document parsed it agai
   const X: Lookup = { space: pdfReference(5, 0), components: [1], name: '/X' };
   const DEVICE_RGB: Lookup = { space: pdfName('DeviceRGB'), components: RGB, name: '/D' };
 
-  // X counts object 9 once either way, and is drawn from 15,658 bytes of keptBytes and refused at 15,657, recorded from a resolver that kept nothing before.
+  // X counts object 9 once either way, and is drawn from 15,658 bytes of keptStateScaleBytes and refused at 15,657, recorded from a resolver that kept nothing before.
   it('draws or refuses it as alone', () => {
-    const results = [15_657, 15_658].map(keptBytes => [
-      resolved(page, [X], keptBytes, 65_536).shown[0],
-      resolved(page, [DEVICE_RGB, X], keptBytes, 65_536).shown.at(-1),
+    const results = [15_657, 15_658].map(keptStateScaleBytes => [
+      resolved(page, [X], keptStateScaleBytes, 65_536).shown[0],
+      resolved(page, [DEVICE_RGB, X], keptStateScaleBytes, 65_536).shown.at(-1),
     ]);
     expect(results).toStrictEqual([
       ['unreadable', 'unreadable'],
@@ -430,17 +430,19 @@ describe('a space over a part found kept', () => {
   const S: Lookup = { space: pdfReference(8, 0), components: [1], name: '/S' };
 
   // What the last of `lookups` gives, with the bytes the kept spaces count after it.
-  const last = (lookups: ReadonlyArray<Lookup>, keptBytes?: number) => {
-    const { shown, kept } = resolved(page, lookups, keptBytes);
+  const last = (lookups: ReadonlyArray<Lookup>, keptStateScaleBytes?: number) => {
+    const { shown, kept } = resolved(page, lookups, keptStateScaleBytes);
     return [shown.at(-1), kept.at(-1)];
   };
 
-  // At the default keptBytes, and at 18,908, where one space is kept at a time, the kept spaces count as much after A and S as after S alone, which keeps A beneath it.
+  // At the default keptStateScaleBytes, and at 18,908, where one space is kept at a time, the kept spaces count as much after A and S as after S alone, which keeps A beneath it.
   it('leaves the kept spaces counting what resolving it alone leaves', () => {
-    expect([undefined, 18_908].map(keptBytes => last([A, S], keptBytes))).toStrictEqual([undefined, 18_908].map(keptBytes => last([S], keptBytes)));
+    expect([undefined, 18_908].map(keptStateScaleBytes => last([A, S], keptStateScaleBytes))).toStrictEqual(
+      [undefined, 18_908].map(keptStateScaleBytes => last([S], keptStateScaleBytes)),
+    );
   });
 
-  // X, an Indexed space over a Separation space over A2, the sRGB2014 profile's ICCBased space, each array holding 40 zeros: X alone is drawn from 31,774 bytes of keptBytes and refused at 31,773, and so after A2.
+  // X, an Indexed space over a Separation space over A2, the sRGB2014 profile's ICCBased space, each array holding 40 zeros: X alone is drawn from 31,774 bytes of keptStateScaleBytes and refused at 31,773, and so after A2.
   it('draws or refuses an Indexed space over a Separation space over it as alone', () => {
     const indexed: TextPdf = {
       pages: [{ content: '0 0 1 1 re f' }],
@@ -453,7 +455,9 @@ describe('a space over a part found kept', () => {
     };
     const A2: Lookup = { space: pdfReference(7, 0), components: RGB, name: '/A' };
     const X: Lookup = { space: pdfReference(8, 0), components: [1], name: '/X' };
-    expect([31_773, 31_774].map(keptBytes => [lastOrThrown(indexed, [X], keptBytes), lastOrThrown(indexed, [A2, X], keptBytes)])).toStrictEqual([
+    expect(
+      [31_773, 31_774].map(keptStateScaleBytes => [lastOrThrown(indexed, [X], keptStateScaleBytes), lastOrThrown(indexed, [A2, X], keptStateScaleBytes)]),
+    ).toStrictEqual([
       ['unreadable', 'unreadable'],
       [0, 0],
     ]);
@@ -461,7 +465,7 @@ describe('a space over a part found kept', () => {
 });
 
 describe('a space refused for what it keeps, met again deeper', () => {
-  // K, a Separation space over an ICCBased array naming the Display P3 profile, is refused at 15,731 bytes of keptBytes for what it keeps, its alternate one level below it; Pattern spaces 60 0 R to 91 0 R, each over the next, the last over K, meet K 32 levels down, so that its alternate is 33.
+  // K, a Separation space over an ICCBased array naming the Display P3 profile, is refused at 15,731 bytes of keptStateScaleBytes for what it keeps, its alternate one level below it; Pattern spaces 60 0 R to 91 0 R, each over the next, the last over K, meet K 32 levels down, so that its alternate is 33.
   const page: TextPdf = {
     pages: [{ content: '0 0 1 1 re f' }],
     objects: [
@@ -483,7 +487,7 @@ describe('a space refused for what it keeps, met again deeper', () => {
 });
 
 describe('a device space refused by name, met again deeper', () => {
-  // DeviceRGB under a DefaultRGB that is a DeviceN space over the Display P3 profile, which 13,000 bytes of keptBytes refuse with it for what it keeps, the Default space one level below the name and its alternate two; Pattern spaces 60 0 R to 91 0 R, each over the next, the last over the name DeviceRGB, meet the name 32 levels down.
+  // DeviceRGB under a DefaultRGB that is a DeviceN space over the Display P3 profile, which 13,000 bytes of keptStateScaleBytes refuse with it for what it keeps, the Default space one level below the name and its alternate two; Pattern spaces 60 0 R to 91 0 R, each over the next, the last over the name DeviceRGB, meet the name 32 levels down.
   const page: TextPdf = {
     pages: [{ content: '0 0 1 1 re f', resources: '/ColorSpace<</DefaultRGB 7 0 R>>' }],
     objects: [
@@ -506,17 +510,17 @@ describe('a device space refused by name, met again deeper', () => {
 });
 
 describe('an Indexed space over DeviceRGB under a DefaultRGB naming a profile', () => {
-  // X, an Indexed space over the name DeviceRGB holding 10 zeros, under a DefaultRGB over the Display P3 profile: drawn from 5,036 bytes of keptBytes, refused at 5,035, and kept at 2,518 bytes.
+  // X, an Indexed space over the name DeviceRGB holding 10 zeros, under a DefaultRGB over the Display P3 profile: drawn from 5,036 bytes of keptStateScaleBytes, refused at 5,035, and kept at 2,518 bytes.
   const page: TextPdf = {
     pages: [{ content: '0 0 1 1 re f', resources: '/ColorSpace<</DefaultRGB 7 0 R>>' }],
     objects: [{ number: 7, body: '[/ICCBased 102 0 R]' }, { number: 8, body: `[/Indexed/DeviceRGB 1<ff000000ff00> ${zeros(10)}]` }, P3],
   };
   const X: Lookup = { space: pdfReference(8, 0), components: [1], name: '/X' };
 
-  it('draws it from 5,036 bytes of keptBytes', () => {
+  it('draws it from 5,036 bytes of keptStateScaleBytes', () => {
     expect(
-      [5035, 5036].map(keptBytes => {
-        const { shown, kept } = resolved(page, [X], keptBytes);
+      [5035, 5036].map(keptStateScaleBytes => {
+        const { shown, kept } = resolved(page, [X], keptStateScaleBytes);
         return [shown[0], kept[0]];
       }),
     ).toStrictEqual([
@@ -558,22 +562,22 @@ describe('properties', () => {
     { space: pdfReference(16, 0), components: RGB, name: '/H' },
   ];
 
-  it('gives each lookup what it gives alone, whatever was resolved before it, at any maxKeptBytes', () => {
+  it('gives each lookup what it gives alone, whatever was resolved before it, at any keptStateScaleBytes', () => {
     fc.assert(
       fc.property(
         fc.array(fc.integer({ min: 0, max: lookups.length - 1 }), { minLength: 1, maxLength: 8 }),
         fc.integer({ min: 0, max: 40_000 }),
-        (order, keptBytes) => {
+        (order, keptStateScaleBytes) => {
           const sequence = order.map(index => lookups[index]).filter(lookup => lookup !== undefined);
-          const alone = sequence.map(lookup => resolved(pool, [lookup], keptBytes).shown[0]);
-          expect(resolved(pool, sequence, keptBytes).shown).toStrictEqual(alone);
+          const alone = sequence.map(lookup => resolved(pool, [lookup], keptStateScaleBytes).shown[0]);
+          expect(resolved(pool, sequence, keptStateScaleBytes).shown).toStrictEqual(alone);
         },
       ),
     );
   });
 });
 
-// A names the 480-byte Display P3 profile, kept at 960 bytes. X is an Indexed space of 256 entries over a base of its own naming the profile, padded by a string of `padding` bytes: the base finds the profile kept and is kept, X's lookup and palette drop the kept spaces, and X keeps the profile afresh. At 16,000 bytes of keptBytes the bound is 8,000 bytes in one space; X is drawn up to 3,933 bytes of padding, counting the bound exactly, and refused from 3,934.
+// A names the 480-byte Display P3 profile, kept at 960 bytes. X is an Indexed space of 256 entries over a base of its own naming the profile, padded by a string of `padding` bytes: the base finds the profile kept and is kept, X's lookup and palette drop the kept spaces, and X keeps the profile afresh. At 16,000 bytes of keptStateScaleBytes the bound is 8,000 bytes in one space; X is drawn up to 3,933 bytes of padding, counting the bound exactly, and refused from 3,934.
 const indexedOverHeldProfilePage = (padding: number): TextPdf => ({
   pages: [{ content: '0 0 1 1 re f' }],
   objects: [
@@ -646,7 +650,7 @@ describe('a space that reads, beside other objects, a profile the kept spaces ho
     ]);
   });
 
-  // P, a Pattern space over B, whose array holds 600 zeros: alone, the kept spaces hold P without B below 390,156 bytes of keptBytes, 100,563 bytes, and both from there, 195,078; after T, up to 402,251, P with what B holds there passes the bound beside T and B and drops them, leaving P's 100,563 bytes, and from 402,252 T stays kept beside B and P, 201,126.
+  // P, a Pattern space over B, whose array holds 600 zeros: alone, the kept spaces hold P without B below 390,156 bytes of keptStateScaleBytes, 100,563 bytes, and both from there, 195,078; after T, up to 402,251, P with what B holds there passes the bound beside T and B and drops them, leaving P's 100,563 bytes, and from 402,252 T stays kept beside B and P, 201,126.
   it('drops them for what a Pattern space over a base that finds it kept holds', () => {
     const page: TextPdf = {
       pages: [{ content: '0 0 1 1 re f' }],
@@ -659,7 +663,10 @@ describe('a space that reads, beside other objects, a profile the kept spaces ho
     };
     const P: Lookup = { space: pdfReference(10, 0), components: [], name: '/P' };
     expect(
-      [390_155, 390_156, 402_251, 402_252].map(keptBytes => [resolved(page, [HOLDS_PROFILE, P], keptBytes).kept, resolved(page, [P], keptBytes).kept]),
+      [390_155, 390_156, 402_251, 402_252].map(keptStateScaleBytes => [
+        resolved(page, [HOLDS_PROFILE, P], keptStateScaleBytes).kept,
+        resolved(page, [P], keptStateScaleBytes).kept,
+      ]),
     ).toStrictEqual([
       [[6048, 100_563], [100_563]],
       [[6048, 100_563], [195_078]],
@@ -668,11 +675,13 @@ describe('a space that reads, beside other objects, a profile the kept spaces ho
     ]);
   });
 
-  // The Default space, with a lookup of 14,380 bytes, counts 20,006 bytes with the profile, which T holds: it is refused for the bound at 40,011 bytes of keptBytes and read whole from 40,012, after T as alone, and either way ignored as a space of one component, DeviceRGB drawn as sRGB.
+  // The Default space, with a lookup of 14,380 bytes, counts 20,006 bytes with the profile, which T holds: it is refused for the bound at 40,011 bytes of keptStateScaleBytes and read whole from 40,012, after T as alone, and either way ignored as a space of one component, DeviceRGB drawn as sRGB.
   it('refuses a Default space that passes the bound with the profile as it does alone', () => {
     const unusable = 'default-space-unusable: colour space /DefaultRGB (6 0 R): the Default space for DeviceRGB is not a colour space of 3 components';
     const refused = ['colour-space-unreadable:color-space-bytes colour space /DefaultRGB (6 0 R): the colour space counts more than 20005 bytes', unusable];
-    expect([40_011, 40_012].map(keptBytes => afterAndAlone(indexedDefaultPage(14_380), [HOLDS_PROFILE], DEVICE_RGB_NAME, keptBytes))).toStrictEqual([
+    expect(
+      [40_011, 40_012].map(keptStateScaleBytes => afterAndAlone(indexedDefaultPage(14_380), [HOLDS_PROFILE], DEVICE_RGB_NAME, keptStateScaleBytes)),
+    ).toStrictEqual([
       { after: { shown: 0x33_66_99, warnings: refused }, alone: { shown: 0x33_66_99, warnings: refused } },
       { after: { shown: 0x33_66_99, warnings: [unusable] }, alone: { shown: 0x33_66_99, warnings: [unusable] } },
     ]);
@@ -680,7 +689,7 @@ describe('a space that reads, beside other objects, a profile the kept spaces ho
 });
 
 describe('a space that reads its own object again after the document parsed it again', () => {
-  // X, 5 0 R, and the DefaultRGB, 6 0 R, are each an Indexed space whose lookup is its own reference, read again after their base, 20 0 R, whose 200,000 spaces push it out of the document's 65,536 bytes of parsed objects; each counts its own object once, 807 bytes, and is refused at 1,613 bytes of keptBytes and kept from 1,614.
+  // X, 5 0 R, and the DefaultRGB, 6 0 R, are each an Indexed space whose lookup is its own reference, read again after their base, 20 0 R, whose 200,000 spaces push it out of the document's 65,536 bytes of parsed objects; each counts its own object once, 807 bytes, and is refused at 1,613 bytes of keptStateScaleBytes and kept from 1,614.
   const page: TextPdf = {
     pages: [{ content: '0 0 1 1 re f', resources: '/ColorSpace<</DefaultRGB 6 0 R>>' }],
     objects: [
@@ -694,7 +703,10 @@ describe('a space that reads its own object again after the document parsed it a
 
   it('counts it once', () => {
     expect(
-      [1613, 1614].flatMap(keptBytes => [resolved(page, [X], keptBytes, 65_536).kept[0], resolved(page, [DEVICE_RGB_NAME], keptBytes, 65_536).kept[0]]),
+      [1613, 1614].flatMap(keptStateScaleBytes => [
+        resolved(page, [X], keptStateScaleBytes, 65_536).kept[0],
+        resolved(page, [DEVICE_RGB_NAME], keptStateScaleBytes, 65_536).kept[0],
+      ]),
     ).toStrictEqual([0, 0, 807, 807]);
   });
 });
@@ -719,7 +731,7 @@ describe('a DeviceN space over a base that finds kept the profile the kept space
 });
 
 describe('a part refused after its base found kept a profile the kept spaces hold', () => {
-  // DeviceRGB under a DefaultRGB, 6 0 R, an Indexed space over 8 0 R, an Indexed space over the profile, whose lookup, 10 0 R, is refused for the bound after its base found the profile kept; 6 0 R then reads 12 0 R and is refused for 13 0 R. The profile's decoded bytes the refused part counted leave the count with it, so that 12 0 R drops T below a bound of 136,615 bytes: T stays kept from 273,230 bytes of keptBytes, whose bound that is.
+  // DeviceRGB under a DefaultRGB, 6 0 R, an Indexed space over 8 0 R, an Indexed space over the profile, whose lookup, 10 0 R, is refused for the bound after its base found the profile kept; 6 0 R then reads 12 0 R and is refused for 13 0 R. The profile's decoded bytes the refused part counted leave the count with it, so that 12 0 R drops T below a bound of 136,615 bytes: T stays kept from 273,230 bytes of keptStateScaleBytes, whose bound that is.
   it('drops the kept spaces for what the part counted beside the profile as for anything else it counted', () => {
     const page: TextPdf = {
       pages: [{ content: '0 0 1 1 re f', resources: '/ColorSpace<</DefaultRGB 6 0 R>>' }],
@@ -733,7 +745,9 @@ describe('a part refused after its base found kept a profile the kept spaces hol
         SRGB,
       ],
     };
-    expect([267_180, 267_182, 273_228, 273_230].map(keptBytes => resolved(page, [HOLDS_PROFILE, DEVICE_RGB_NAME], keptBytes).kept)).toStrictEqual([
+    expect(
+      [267_180, 267_182, 273_228, 273_230].map(keptStateScaleBytes => resolved(page, [HOLDS_PROFILE, DEVICE_RGB_NAME], keptStateScaleBytes).kept),
+    ).toStrictEqual([
       [6048, 0],
       [6048, 0],
       [6048, 0],
@@ -754,13 +768,13 @@ const spaceOverPaddedBase = (space: string, basePadding: number, padding: number
 });
 
 describe('a space whose build drops the kept spaces after its part found the profile they hold', () => {
-  // Below 262,144 bytes of keptBytes one space is kept: after T, building or keeping B drops T, and X's build or its keep drops B, so that X, kept on its own, counts what it counts alone wherever the kept spaces are dropped. At the default, T and B stay kept beside X, which counts what it read beside the profile T holds.
+  // Below 262,144 bytes of keptStateScaleBytes one space is kept: after T, building or keeping B drops T, and X's build or its keep drops B, so that X, kept on its own, counts what it counts alone wherever the kept spaces are dropped. At the default, T and B stay kept beside X, which counts what it read beside the profile T holds.
   const X: Lookup = { space: pdfReference(9, 0), components: [1], name: '/X' };
-  // The bytes the kept spaces count after T and X, and after X alone, at each keptBytes, undefined for the default.
-  const afterAndAloneKept = (input: TextPdf, keptBytes: ReadonlyArray<number | undefined>) =>
-    keptBytes.map(bytes => [resolved(input, [HOLDS_PROFILE, X], bytes).kept, resolved(input, [X], bytes).kept]);
+  // The bytes the kept spaces count after T and X, and after X alone, at each keptStateScaleBytes, undefined for the default.
+  const afterAndAloneKept = (input: TextPdf, keptStateScaleBytes: ReadonlyArray<number | undefined>) =>
+    keptStateScaleBytes.map(bytes => [resolved(input, [HOLDS_PROFILE, X], bytes).kept, resolved(input, [X], bytes).kept]);
 
-  // With 20 zeros in B and 40 in X, the kept spaces count X alone at 14,119 bytes with the profile: it is refused at 28,236 bytes of keptBytes and drawn from 28,238, its lookup and palette dropping B as they are counted up to 28,586 and keeping it dropping B from 28,588. With 60 zeros in B and none in X, they count it at 15,955 bytes, and it is refused at 31,908 and drawn from 31,910, and its lookup and palette drop B up to 54,186 and keeping it from 54,188.
+  // With 20 zeros in B and 40 in X, the kept spaces count X alone at 14,119 bytes with the profile: it is refused at 28,236 bytes of keptStateScaleBytes and drawn from 28,238, its lookup and palette dropping B as they are counted up to 28,586 and keeping it dropping B from 28,588. With 60 zeros in B and none in X, they count it at 15,955 bytes, and it is refused at 31,908 and drawn from 31,910, and its lookup and palette drop B up to 54,186 and keeping it from 54,188.
   it('counts an Indexed space whose lookup and palette drop them as it counts alone', () => {
     const indexed = `/Indexed 8 0 R 255<${'00'.repeat(768)}>`;
     expect([
@@ -784,7 +798,7 @@ describe('a space whose build drops the kept spaces after its part found the pro
     ]);
   });
 
-  // With 30 zeros in B and 60 in X, the kept spaces count X alone at 19,077 bytes with the profile: it is refused at 38,152 bytes of keptBytes and drawn from 38,154, its tint transform dropping B as it is counted up to 43,096 and keeping it dropping B from 43,098. With 100 zeros in B and none in X, they count it at 26,410 bytes, and it is refused at 52,818 and drawn from 52,820, and its tint transform drops B up to 87,896 and keeping it from 87,898.
+  // With 30 zeros in B and 60 in X, the kept spaces count X alone at 19,077 bytes with the profile: it is refused at 38,152 bytes of keptStateScaleBytes and drawn from 38,154, its tint transform dropping B as it is counted up to 43,096 and keeping it dropping B from 43,098. With 100 zeros in B and none in X, they count it at 26,410 bytes, and it is refused at 52,818 and drawn from 52,820, and its tint transform drops B up to 87,896 and keeping it from 87,898.
   it('counts a Separation space whose tint transform drops them as it counts alone', () => {
     const separation = '/Separation/Spot 8 0 R<</FunctionType 2/Domain[0 1]/C0[0 0 0]/C1[1 0.5 0]/N 1>>';
     expect([
@@ -808,7 +822,7 @@ describe('a space whose build drops the kept spaces after its part found the pro
     ]);
   });
 
-  // With 30 zeros in B and 60 in X, the kept spaces count X alone at 19,234 bytes with the profile: it is refused at 38,466 bytes of keptBytes and drawn from 38,468, its tint transform dropping B as it is counted up to 43,096 and keeping it dropping B from 43,098. With 100 zeros in B and none in X, they count it at 26,410 bytes, and it is refused at 52,818 and drawn from 52,820, and its tint transform drops B up to 87,896 and keeping it from 87,898.
+  // With 30 zeros in B and 60 in X, the kept spaces count X alone at 19,234 bytes with the profile: it is refused at 38,466 bytes of keptStateScaleBytes and drawn from 38,468, its tint transform dropping B as it is counted up to 43,096 and keeping it dropping B from 43,098. With 100 zeros in B and none in X, they count it at 26,410 bytes, and it is refused at 52,818 and drawn from 52,820, and its tint transform drops B up to 87,896 and keeping it from 87,898.
   it('counts a DeviceN space whose tint transform drops them as it counts alone', () => {
     const deviceN = '/DeviceN[/Spot] 8 0 R<</FunctionType 2/Domain[0 1]/C0[0 0 0]/C1[1 0.5 0]/N 1>>';
     expect([
@@ -832,7 +846,7 @@ describe('a space whose build drops the kept spaces after its part found the pro
     ]);
   });
 
-  // P, 10 0 R, a Pattern space over I, 9 0 R, an Indexed space over B, whose array holds 300 zeros. From 262,144 bytes of keptBytes two spaces are kept: after T, B is kept beside T and keeping I drops them, so that I counts what it counts alone, 48,307 bytes beside its base (100,870 less 52,563), and P, whose build began before that drop, counts what it counts alone, 54,355 bytes with the profile, beside I: 102,662 in all, up to 393,214. Below 262,144 one space is kept, and from 393,216 three are and keeping P drops T, B and I; either way P is left on its own.
+  // P, 10 0 R, a Pattern space over I, 9 0 R, an Indexed space over B, whose array holds 300 zeros. From 262,144 bytes of keptStateScaleBytes two spaces are kept: after T, B is kept beside T and keeping I drops them, so that I counts what it counts alone, 48,307 bytes beside its base (100,870 less 52,563), and P, whose build began before that drop, counts what it counts alone, 54,355 bytes with the profile, beside I: 102,662 in all, up to 393,214. Below 262,144 one space is kept, and from 393,216 three are and keeping P drops T, B and I; either way P is left on its own.
   it('counts a Pattern space over a space whose keep drops them as it counts alone', () => {
     const pattern: TextPdf = {
       pages: [{ content: '0 0 1 1 re f' }],
@@ -887,13 +901,13 @@ describe('a space over one kept after the kept spaces were dropped as it was bui
   const I: Lookup = { space: pdfReference(9, 0), components: [1], name: '/I' };
   const P: Lookup = { space: pdfReference(10, 0), components: [], name: '/P' };
 
-  // From 262,144 bytes of keptBytes two spaces are kept: after T and B, keeping I drops them when B holds 300 zeros, and I's lookup and palette drop them as they are counted when B holds 380, so that I counts what it counts alone; P, built over I, which it finds kept, then counts from it what I counts alone, and the kept spaces end where they end after T and P, whose build reads I, up to 393,214. Below 262,144 one space is kept, and from 393,216 three are and keeping P drops T, B and I.
+  // From 262,144 bytes of keptStateScaleBytes two spaces are kept: after T and B, keeping I drops them when B holds 300 zeros, and I's lookup and palette drop them as they are counted when B holds 380, so that I counts what it counts alone; P, built over I, which it finds kept, then counts from it what I counts alone, and the kept spaces end where they end after T and P, whose build reads I, up to 393,214. Below 262,144 one space is kept, and from 393,216 three are and keeping P drops T, B and I.
   it('counts from it what it counts alone', () => {
     expect(
       [300, 380].map(basePadding =>
-        [262_142, 262_144, 393_214, 393_216].map(keptBytes => [
-          resolved(patternOverIndexed(basePadding), [HOLDS_PROFILE, B, I, P], keptBytes).kept,
-          resolved(patternOverIndexed(basePadding), [HOLDS_PROFILE, P], keptBytes).kept,
+        [262_142, 262_144, 393_214, 393_216].map(keptStateScaleBytes => [
+          resolved(patternOverIndexed(basePadding), [HOLDS_PROFILE, B, I, P], keptStateScaleBytes).kept,
+          resolved(patternOverIndexed(basePadding), [HOLDS_PROFILE, P], keptStateScaleBytes).kept,
         ]),
       ),
     ).toStrictEqual([
@@ -943,10 +957,10 @@ const separationOver = (base: number, padding: number): string =>
 
 describe('a space built over kept spaces that a resolver keeping nothing would hold or drop', () => {
   const W: Lookup = { space: pdfReference(8, 0), components: [1], name: '/W' };
-  // What W gives alone at each keptBytes, with the bytes the kept spaces count after it and the warnings.
-  const alone = (page: TextPdf, keptBytes: ReadonlyArray<number>) => keptBytes.map(bytes => resolved(page, [W], bytes));
+  // What W gives alone at each keptStateScaleBytes, with the bytes the kept spaces count after it and the warnings.
+  const alone = (page: TextPdf, keptStateScaleBytes: ReadonlyArray<number>) => keptStateScaleBytes.map(bytes => resolved(page, [W], bytes));
 
-  // Y, 7 0 R, an ICCBased space whose array holds 100 zeros, is kept at 20,563 bytes with the profile; W, an Indexed space over Y whose array holds 150 zeros, reads 24,909 bytes, and its lookup and palette, with what Y holds, count 14,529. At 70,184 bytes of keptBytes, a bound of 35,092, Y and the lookup and palette reach the bound exactly and Y stays, so that W counts what it read beside the profile Y holds and is kept on its own with the profile at 30,957 bytes; at 70,182 they pass the bound and Y is dropped, so that W counts what it read without the profile it adds, 24,909 bytes with it. W is drawn at both.
+  // Y, 7 0 R, an ICCBased space whose array holds 100 zeros, is kept at 20,563 bytes with the profile; W, an Indexed space over Y whose array holds 150 zeros, reads 24,909 bytes, and its lookup and palette, with what Y holds, count 14,529. At 70,184 bytes of keptStateScaleBytes, a bound of 35,092, Y and the lookup and palette reach the bound exactly and Y stays, so that W counts what it read beside the profile Y holds and is kept on its own with the profile at 30,957 bytes; at 70,182 they pass the bound and Y is dropped, so that W counts what it read without the profile it adds, 24,909 bytes with it. W is drawn at both.
   it('counts an Indexed space whose lookup and palette reach the bound beside its base as a resolver that keeps nothing would', () => {
     const page: TextPdf = {
       pages: [{ content: '0 0 1 1 re f' }],
@@ -958,7 +972,7 @@ describe('a space built over kept spaces that a resolver keeping nothing would h
     ]);
   });
 
-  // Y, 7 0 R, an ICCBased space whose array holds 360 zeros, is kept at 62,163 bytes with the profile, X, a Separation space over Y, at 61,962 beside it, and W, an Indexed space over X whose array holds 600 zeros, reads 96,905 bytes, its lookup and palette counting 61,972 with what X holds. Below 262,144 bytes of keptBytes one space is kept: keeping X drops Y, leaving X at 68,010 bytes with the profile, which with W's lookup and palette stays within the bound of 131,071 at 262,142, so that W counts what it read beside the profile X holds, 102,953 bytes with it. From 262,144 two are kept: Y stays beside X, 124,125 bytes, and W's lookup and palette pass the bound of 131,072 beside them and drop them, so that W counts what it read without the profile it adds, 96,905 bytes with it. W is drawn at both.
+  // Y, 7 0 R, an ICCBased space whose array holds 360 zeros, is kept at 62,163 bytes with the profile, X, a Separation space over Y, at 61,962 beside it, and W, an Indexed space over X whose array holds 600 zeros, reads 96,905 bytes, its lookup and palette counting 61,972 with what X holds. Below 262,144 bytes of keptStateScaleBytes one space is kept: keeping X drops Y, leaving X at 68,010 bytes with the profile, which with W's lookup and palette stays within the bound of 131,071 at 262,142, so that W counts what it read beside the profile X holds, 102,953 bytes with it. From 262,144 two are kept: Y stays beside X, 124,125 bytes, and W's lookup and palette pass the bound of 131,072 beside them and drop them, so that W counts what it read without the profile it adds, 96,905 bytes with it. W is drawn at both.
   it('counts an Indexed space over two kept levels as a resolver that keeps one space and one that keeps two would', () => {
     const page: TextPdf = {
       pages: [{ content: '0 0 1 1 re f' }],
@@ -975,7 +989,7 @@ describe('a space built over kept spaces that a resolver keeping nothing would h
     ]);
   });
 
-  // Y, 7 0 R, an ICCBased space whose array holds 420 zeros, is kept at 71,763 bytes with the profile, X, a Separation space over Y, at 71,562 beside it, V, an Indexed space over X whose array holds 447 zeros, at 72,425, and W, an Indexed space over V whose array holds 1,290 zeros, reads 207,305 bytes, its lookup and palette counting 72,435 with what V holds; three spaces are kept. V's base being Indexed is outside ISO 32000-1:2008, 8.6.6.3, which the resolver reads all the same: no space the clause allows nests three kept levels below a space that counts its lookup or tint transform after its base, which a bound reached by keeping the third level needs. At 431,500 bytes of keptBytes, a bound of 215,750, keeping V beside Y and X reaches the bound exactly and they stay, and W's lookup and palette pass it beside them and drop them, so that W counts what it read without the profile it adds, 207,305 bytes with it; at 431,498 keeping V passes the bound and drops Y and X, leaving V at 78,473 bytes, beside which W's lookup and palette stay within the bound, so that W counts what it read beside the profile V holds, 213,353 bytes with it. W is drawn at both.
+  // Y, 7 0 R, an ICCBased space whose array holds 420 zeros, is kept at 71,763 bytes with the profile, X, a Separation space over Y, at 71,562 beside it, V, an Indexed space over X whose array holds 447 zeros, at 72,425, and W, an Indexed space over V whose array holds 1,290 zeros, reads 207,305 bytes, its lookup and palette counting 72,435 with what V holds; three spaces are kept. V's base being Indexed is outside ISO 32000-1:2008, 8.6.6.3, which the resolver reads all the same: no space the clause allows nests three kept levels below a space that counts its lookup or tint transform after its base, which a bound reached by keeping the third level needs. At 431,500 bytes of keptStateScaleBytes, a bound of 215,750, keeping V beside Y and X reaches the bound exactly and they stay, and W's lookup and palette pass it beside them and drop them, so that W counts what it read without the profile it adds, 207,305 bytes with it; at 431,498 keeping V passes the bound and drops Y and X, leaving V at 78,473 bytes, beside which W's lookup and palette stay within the bound, so that W counts what it read beside the profile V holds, 213,353 bytes with it. W is drawn at both.
   it('counts an Indexed space over three kept levels whose third reaches the bound as a resolver that keeps nothing would', () => {
     const page: TextPdf = {
       pages: [{ content: '0 0 1 1 re f' }],
@@ -995,7 +1009,7 @@ describe('a space built over kept spaces that a resolver keeping nothing would h
 });
 
 describe('a space over a base that finds kept the profile the kept spaces hold, at the bound where a resolver keeping nothing drops that base', () => {
-  // I, 10 0 R, an Indexed space of 256 entries over X, a Separation space whose array holds 766 zeros, over B, which names the profile through an array of its own holding 385 zeros. A resolver that keeps nothing keeps B at 66,163 bytes with the profile, and X's tint transform with what B holds counts 65,962: together they reach the bound at 264,250 bytes of keptBytes, where B stays and X counts what it read, 125,989 bytes, beside the profile, and pass it at 264,248, where B is dropped as X is built and X counts what it read without the profile it adds. After T, B finds the profile kept, which the kept spaces count from what they hold, and I is drawn or refused, with its warnings, as alone at both.
+  // I, 10 0 R, an Indexed space of 256 entries over X, a Separation space whose array holds 766 zeros, over B, which names the profile through an array of its own holding 385 zeros. A resolver that keeps nothing keeps B at 66,163 bytes with the profile, and X's tint transform with what B holds counts 65,962: together they reach the bound at 264,250 bytes of keptStateScaleBytes, where B stays and X counts what it read, 125,989 bytes, beside the profile, and pass it at 264,248, where B is dropped as X is built and X counts what it read without the profile it adds. After T, B finds the profile kept, which the kept spaces count from what they hold, and I is drawn or refused, with its warnings, as alone at both.
   it('draws or refuses it as alone', () => {
     const page: TextPdf = {
       pages: [{ content: '0 0 1 1 re f' }],
@@ -1008,7 +1022,7 @@ describe('a space over a base that finds kept the profile the kept spaces hold, 
       ],
     };
     const I: Lookup = { space: pdfReference(10, 0), components: [0], name: '/I' };
-    const results = [264_248, 264_250].map(keptBytes => afterAndAlone(page, [HOLDS_PROFILE], I, keptBytes));
+    const results = [264_248, 264_250].map(keptStateScaleBytes => afterAndAlone(page, [HOLDS_PROFILE], I, keptStateScaleBytes));
     expect(results.map(result => result.after)).toStrictEqual(results.map(result => result.alone));
   });
 });

@@ -548,7 +548,7 @@ describe('what fontProvider gave, in a call with no edit', () => {
     budget.run(() =>
       renderPage(document, 0, {
         size: PPI_72,
-        maxKeptBytes: 32_768,
+        keptStateScaleBytes: 32_768,
         fontProvider: ({ name }) => {
           asked.push(name);
           return providedProgram(700);

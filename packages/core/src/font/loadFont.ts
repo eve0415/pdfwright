@@ -151,7 +151,7 @@ interface LoadContext {
   readonly counts: boolean;
   readonly sharesName: EditedObjects['sharesName'];
   readonly retention: Retention;
-  // The embedded tables of the fonts the cache has read, by font key and identity generation, each with the identity of the model that put it there, and this model's key there and identity.
+  // The embedded tables of the fonts the cache has read, by font key and identity serial, each with the identity of the model that put it there, and this model's key there and identity.
   readonly tables: Map<string, StoredTables>;
   // The mark (FontModel `written`) the models of the cache share for each font dictionary written with its descendant holding a direct W or W2 array, of which they keep a copy (`withoutMetricArrays`).
   readonly origins: WeakMap<PdfDictionaryEntries, object>;
@@ -199,12 +199,12 @@ export const MAX_FONT_CACHE_BYTES: number = 16 * 1024 * 1024;
 /** The counted bytes of the records a FontCache keeps of the fonts it dropped (see `FontCache`). */
 export const MAX_DROPPED_RECORD_BYTES: number = 4 * 1024 * 1024;
 
-// A dropped font's counted bytes when it was dropped, charged if it is read again or when its record is forgotten, with the identity, identity generation and ReadSet of its model and the object revision of the model's last check, at which no edit had changed the objects it read. The ReadSet is the one every model of the identity shares, so that a model read again with the identity records into the set that holds what the identity's earlier models read.
+// A dropped font's counted bytes when it was dropped, charged if it is read again or when its record is forgotten, with the identity, identity serial and ReadSet of its model and the object revision of the model's last check, at which no edit had changed the objects it read. The ReadSet is the one every model of the identity shares, so that a model read again with the identity records into the set that holds what the identity's earlier models read.
 interface DroppedRecord extends RecencyLinks<DroppedRecord> {
   readonly key: string;
   readonly bytes: number;
   readonly identity: object;
-  readonly generation: number;
+  readonly identitySerial: number;
   readonly reads: ReadSet | undefined;
   readonly checked: number;
 }
@@ -500,7 +500,7 @@ const readEmbeddedTables = (fontFile: PdfReference | undefined): EmbeddedTables 
 
 const NO_TABLES: Pick<FontModel, 'embeddedCmap' | 'embeddedGlyphBounds'> = { embeddedCmap: () => undefined, embeddedGlyphBounds: () => undefined };
 
-// The tables of the program `descriptor` embeds, taken from the cache's store, where they are put on the first read of either, so that a model of the same identity read again after its cache dropped it decodes nothing again. The store is not counted: a program is charged its decode, once for each identity generation of a key.
+// The tables of the program `descriptor` embeds, taken from the cache's store, where they are put on the first read of either, so that a model of the same identity read again after its cache dropped it decodes nothing again. The store is not counted: a program is charged its decode, once for each identity serial of a key.
 // The functions keep the descriptor's FontFile2 reference and what finding the tables in the store and recording the reads need, not the descriptor or the load's context, so that what reads a model's tables after its cache dropped it, such as extractText's list of shown fonts, keeps no dictionary of the font.
 const embeddedTablesOf = (context: LoadContext, descriptor?: PdfDictionaryEntries): Pick<FontModel, 'embeddedCmap' | 'embeddedGlyphBounds'> => {
   if (descriptor === undefined) {
@@ -518,7 +518,7 @@ const embeddedTablesOf = (context: LoadContext, descriptor?: PdfDictionaryEntrie
       store.set(tablesKey, { tables: read, identity });
       return read;
     }
-    // A model of another identity with the same generation, which only generation 0 can have once the cache forgot a record, decoded the program from objects this model's reads did not record, so this model's set holds every number from now on. That other model holds every number from its load already; this reaches a model the cache dropped while the content still draws with it, whose set `extractText` may keep for the key it showed first. A model of the same identity shares the set that recorded the decode.
+    // A model of another identity with the same serial, which only serial 0 can have once the cache forgot a record, decoded the program from objects this model's reads did not record, so this model's set holds every number from now on. That other model holds every number from its load already; this reaches a model the cache dropped while the content still draws with it, whose set `extractText` may keep for the key it showed first. A model of the same identity shares the set that recorded the decode.
     if (stored.identity !== identity) {
       reads?.everything();
     }
@@ -561,7 +561,10 @@ const noteProgram = (context: LoadContext, descriptor: PdfDictionaryEntries | un
 
 // The parts of a model its subtype decides, and the font descriptor its embedded tables keep.
 interface ModelParts {
-  readonly parts: Omit<FontModel, keyof Loaded | 'toUnicode' | 'toUnicodeText' | 'warnings' | 'identity' | 'generation' | 'reads' | 'loadRevision' | 'written'>;
+  readonly parts: Omit<
+    FontModel,
+    keyof Loaded | 'toUnicode' | 'toUnicodeText' | 'warnings' | 'identity' | 'identitySerial' | 'reads' | 'loadRevision' | 'written'
+  >;
   readonly descriptor: PdfDictionaryEntries | undefined;
 }
 
@@ -1003,7 +1006,7 @@ const withoutMetricArrays = (
 const loadFont = (
   context: LoadContext,
   value: PdfDirectObject,
-  { key, identity, generation, reads, loadRevision }: Pick<FontModel, 'key' | 'identity' | 'generation' | 'reads' | 'loadRevision'>,
+  { key, identity, identitySerial, reads, loadRevision }: Pick<FontModel, 'key' | 'identity' | 'identitySerial' | 'reads' | 'loadRevision'>,
 ): FontModel => {
   const { source } = context;
   const reference = value.kind === 'reference' ? value : undefined;
@@ -1030,7 +1033,7 @@ const loadFont = (
       ...embeddedTablesOf(context),
       warnings: [{ code: 'font-unreadable', detail: reason }],
       identity,
-      generation,
+      identitySerial,
       reads,
       loadRevision,
       toUnicodeText: () => undefined,
@@ -1071,7 +1074,7 @@ const loadFont = (
     toUnicode: loaded.toUnicodeState,
     toUnicodeText: toUnicodeTextOf(context, loaded.toUnicode),
     identity,
-    generation,
+    identitySerial,
     reads,
     loadRevision,
     ...parts,
@@ -1127,15 +1130,15 @@ export interface DirectFontComparisons {
  * Damage in a font becomes a warning on its model, never an exception; decoded streams past the document's `maxDecodedBytes` and CMaps past their entry limit throw ResourceLimitError.
  *
  * With `least-recently-used` retention the cache keeps models up to MAX_FONT_CACHE_BYTES counted bytes, dropping the least recently read first; a read of a kept font makes it the most recent. With `whole-call` retention it drops nothing, so it walks no model's dictionaries for a count, records no object a model read and reads no font again after an edit.
- * A model's counted bytes are a fixed amount for its kind, 4,096 for a simple font and 2,048 for a Type 0 font, plus the direct values of the font dictionary, the descendant CIDFont except its W and W2 arrays, the CharProcs dictionary and a TrueType descriptor, each dictionary walked once without following references (`directBytes`). The count includes an indirect TrueType descriptor, of which the model keeps only the FontFile2 reference. A name value or dictionary key counts BYTES_OBJECT_BYTES and its length more when the document holds its byte array in neither its table of shared names, at most 4,096 names of at most 127 bytes in the order it first reads them, nor its edited objects (EditedObjects `sharesName`). The count also includes the glyph names its Differences give, its Widths, a CIDToGIDMap's decoded bytes, and as it grows the glyphs it keeps, each Type 3 procedure it summarises and the ToUnicode text of each code read. A composite font's W and W2 lookups are built once for each identity generation of its key, each entry charged as it is built, and a TrueType program a model reads is decoded once for each identity generation of its key, its decoding charged; the cache keeps for the call, outside the count, the lookups each font last built and every program it decoded, so that only those charges bound them, as it keeps the CMaps the resolver parses, which are charged as they are parsed. A model keeps no W or W2 array: when its descendant holds one directly, the model keeps a copy of the descendant without them, and a copy of the font dictionary when its direct DescendantFonts array holds that descendant first (`withoutMetricArrays`), the models read from one dictionary as written sharing a mark that stands for it (FontModel `written`), so that the arrays are held only by what holds the objects they are written in: the document's cache of parsed objects, its edited objects or a content stream's resources.
+ * A model's counted bytes are a fixed amount for its kind, 4,096 for a simple font and 2,048 for a Type 0 font, plus the direct values of the font dictionary, the descendant CIDFont except its W and W2 arrays, the CharProcs dictionary and a TrueType descriptor, each dictionary walked once without following references (`directBytes`). The count includes an indirect TrueType descriptor, of which the model keeps only the FontFile2 reference. A name value or dictionary key counts BYTES_OBJECT_BYTES and its length more when the document holds its byte array in neither its table of shared names, at most 4,096 names of at most 127 bytes in the order it first reads them, nor its edited objects (EditedObjects `sharesName`). The count also includes the glyph names its Differences give, its Widths, a CIDToGIDMap's decoded bytes, and as it grows the glyphs it keeps, each Type 3 procedure it summarises and the ToUnicode text of each code read. A composite font's W and W2 lookups are built once for each identity serial of its key, each entry charged as it is built, and a TrueType program a model reads is decoded once for each identity serial of its key, its decoding charged; the cache keeps for the call, outside the count, the lookups each font last built and every program it decoded, so that only those charges bound them, as it keeps the CMaps the resolver parses, which are charged as they are parsed. A model keeps no W or W2 array: when its descendant holds one directly, the model keeps a copy of the descendant without them, and a copy of the font dictionary when its direct DescendantFonts array holds that descendant first (`withoutMetricArrays`), the models read from one dictionary as written sharing a mark that stands for it (FontModel `written`), so that the arrays are held only by what holds the objects they are written in: the document's cache of parsed objects, its edited objects or a content stream's resources.
  * Measured on Node 26 with the document's cache of parsed objects off, the bytes a model holds for each byte counted were at most: 1.01 for a simple font with Type, Subtype and BaseFont, which counts 4,891 bytes, so 3,430 such fonts fit, 1.00 with one glyph kept and 0.90 with 256; 0.81 for one whose Encoding has 256 Differences beside 256 Widths, and 0.87 for 256 Differences names of 127 bytes; 1.04 for a font whose dictionary holds 100 names of 8 bytes the document does not share, 0.96 for 100 names of 200 bytes, and 0.97 and 0.96 for a dictionary of 100 such keys of 8 and of 200 bytes; 0.89 for a Type 0 font, 0.85 with 16,384 codes kept and a ToUnicode CMap, and 0.84 with the text of each code read; 0.77 for a Type 3 font with 256 procedures summarised, 0.89 for one of 32,769 CharProcs entries; 0.83 for a simple TrueType font and 0.89 for a CIDFontType2 font, each with its program read, which the cache's store holds at about 1.07 bytes for each byte of the program; 0.93 for Widths entries; and 1.00 for a font dictionary holding unread entries: arrays of up to 99,000 values, 10,000 entries and strings up to 1,000,000 bytes. Beside what it counts, a model with `least-recently-used` retention holds the ReadSet of the objects its reads decided it from, at most 336 bytes whatever it read and 96 bytes for one range, which the simple font's read gives, and its entry keeps the object revision of its last check and what it keeps of the value it was read from: measured on Node 26, these add about 140 bytes to a kept simple font whose set holds one range, 3 percent of its count, and about 370 to 400 bytes to a font whose set holds 16 ranges, 1.9 MiB in a cache full of such fonts. An entry keeps the value itself when the model holds it, a reference or a font dictionary written directly that the model keeps; for a direct font dictionary that the model keeps a copy of, it keeps a mark (`marks`) and the canonical form of the dictionary as written (`fontDictionaryForm`). A direct value that is not a dictionary has only a mark. A form takes a byte for each value's tag, 1 to 8 more for a number or reference, and each key, name and string with its length, so at most about 36 KiB within MAX_COMPARED_FONT_STEPS steps and nothing past them: 35,317 bytes for a Type 0 font whose descendant's W holds -1 and 3,900 real numbers. The bytes of the form are counted with the model that holds its dictionary copy. The cache drops both with the model. A `whole-call` cache builds no forms. Of the values a form holds, the W and W2 values, which the count leaves out, take at most 9 bytes each for the about 132 processed bytes the parse of each is charged, and an edit that sets them is charged nothing. A cmap's index from glyph to characters, which only text matching builds, after the call, is not counted.
  * A model that grows past the bound drops other models, least recent first, and never itself, so the cache holds at most MAX_FONT_CACHE_BYTES plus its largest model, which the document's limits bound: at most MAX_CACHED_CODES glyphs, about 9 MiB; a CIDToGIDMap of at most `maxDecodedBytes`; the values of its dictionaries, each parsed object of at most `maxObjectValues` values; and in `extractText` the texts it reads, which are charged.
  * A model dropped while the content still draws with it, from a graphics state, a saved one or one of an enclosing content stream, or from a text clip, empties the glyphs and texts it kept and from then on keeps a glyph for the string that shows it alone, making it again, at no charge, for each string, and builds and charges each text it reads again; it keeps the Type 3 procedure summaries it read, since reading a procedure again is charged, and grows uncounted only by a summary for each further glyph name it shows, at most one for each of its 256 codes. Graphics states hold such models through the content interpreter's selections, which keep them at most to MAX_HELD_FONT_BYTES counted beside the one dropped last and let the oldest go past that, so that the font is read again at its next use through this cache; a text clip keeps the models of its glyphs until it is dropped.
- * With `least-recently-used` retention a model records in a ReadSet the indirect objects whose reads decided it: each object its load and its later reads of Type 3 procedures and of its program dereference, one that resolves to null included, since an object added later can make the reference resolve, the objects its ToUnicode and Encoding entries name, whose CMaps the cache's CMapResolver reads, and the program streams its font descriptor names (FontFile, FontFile2 and FontFile3), noted at load without reading them, so that an edit of a program is seen whether or not the model read it. The set is a superset in at most 16 ranges of object numbers, so a font can be read again after an edit of an object it did not read. Every model of an identity records into one set: a model that shares the identity of the model it replaces takes the set that model recorded into, which the record kept, since an earlier model of the identity may have read glyph procedures or its program after its load, which decided what the identity gives, and since it takes the W and W2 lookups and the program tables the cache keeps for its key and generation, built from reads recorded there. A model of generation 0 loaded once the cache has forgotten a record holds every object number from its load instead, since the lookups and tables of its generation may have been built by a model whose set it cannot take; no other load meets lookups or tables of its generation. A model the cache dropped while the content still draws with it holds every number from when it takes program tables that a model of its generation with another identity decoded. Beside the kept models, only the records of dropped fonts hold a ReadSet, counted with each record; the stores of lookups and tables hold none.
+ * With `least-recently-used` retention a model records in a ReadSet the indirect objects whose reads decided it: each object its load and its later reads of Type 3 procedures and of its program dereference, one that resolves to null included, since an object added later can make the reference resolve, the objects its ToUnicode and Encoding entries name, whose CMaps the cache's CMapResolver reads, and the program streams its font descriptor names (FontFile, FontFile2 and FontFile3), noted at load without reading them, so that an edit of a program is seen whether or not the model read it. The set is a superset in at most 16 ranges of object numbers, so a font can be read again after an edit of an object it did not read. Every model of an identity records into one set: a model that shares the identity of the model it replaces takes the set that model recorded into, which the record kept, since an earlier model of the identity may have read glyph procedures or its program after its load, which decided what the identity gives, and since it takes the W and W2 lookups and the program tables the cache keeps for its key and serial, built from reads recorded there. A model of serial 0 loaded once the cache has forgotten a record holds every object number from its load instead, since the lookups and tables of its serial may have been built by a model whose set it cannot take; no other load meets lookups or tables of its serial. A model the cache dropped while the content still draws with it holds every number from when it takes program tables that a model of its serial with another identity decoded. Beside the kept models, only the records of dropped fonts hold a ReadSet, counted with each record; the stores of lookups and tables hold none.
  * A read of a kept font after an edit made during the call asks the document whether an edit since the font's last check changed one of those objects (EditedObjects `changedSince`), one question for each object edited since then, a trailer edit or an adoption changing them all. For a font written directly in a resource dictionary, a read whose value is not the object the model was read from also compares the two, references by object number and generation without following them, since the model's reads recorded what they name. The comparison takes at most MAX_COMPARED_FONT_STEPS steps without a charge, and values past that bound count as unequal. A font that keeps a form in place of the value compares the later value's form with it on the same rule as compareFontValues, the value it was read from on the left (`compareWithForm`), a value past the bound on the left being unequal to every value without a step. Each kept font remembers its last equal value by a mark in `marks`, which keeps nothing of the value, so further selections with that same object reuse the comparison. So an indirect font is read as the document holds it at the selection, and a direct font as the resources its content stream's scope resolved hold it: the page's, resolved at the start of the call, a form's at its Do, and a Type 3 glyph's from the Type 3 model drawing it. When an object changed or the value differs, the model is dropped without a record and the font loaded again from the value given, charged its count first as a dropped font read again is, with a new identity; otherwise the read returns the kept model. A read in a call with no edit compares one number. The check starts from the object revision before the load's first read, so that an edit a CMap provider makes during the load is seen at the next read.
  * A dropped font read again is loaded again, its counted bytes from when it was dropped charged to the running operation first while the cache keeps its record; a first read charges only what loading charges. The cache counts each record at 592 bytes beside the characters of the font's key, 336 of them for the ReadSet it keeps, and before it adds a record it forgets the oldest records until the new one fits within MAX_DROPPED_RECORD_BYTES, about 6,850 records of keys of 20 characters. If the new record does not fit even alone, the cache charges its count without keeping it. A forgotten record's count is charged as it is forgotten, and a font whose record was forgotten is read again as a first read is, charged only what loading charges, and takes a new identity.
- * A font read again while its record is kept shares the identity and identity generation of the model it replaces, the W and W2 lookups that model built and the program it decoded when no edit was made since that model's last check and, for a font written directly in a resource dictionary, none in the call; its glyphs, widths and warnings are then those of the first load, and its next read after an edit made since that changed an object a model of the identity read, or its value for a font written directly, reads it again with a new identity. Otherwise it reads the objects as they are, as every read of an object does, while the CMaps it uses stay as first resolved, and takes a new identity. A font whose record was forgotten shares the lookups and the program of the models of its key while no edit was made in the call.
- * Each new identity of a key after its first takes a generation (FontModel `generation`) the cache gives no other identity: the next of one count for the cache, from 1; a font whose record was forgotten, read again in a call in which no edit was made, keeps generation 0, since it reads what its first load read, and its next read after any edit made since reads it again with a new identity.
+ * A font read again while its record is kept shares the identity and identity serial of the model it replaces, the W and W2 lookups that model built and the program it decoded when no edit was made since that model's last check and, for a font written directly in a resource dictionary, none in the call; its glyphs, widths and warnings are then those of the first load, and its next read after an edit made since that changed an object a model of the identity read, or its value for a font written directly, reads it again with a new identity. Otherwise it reads the objects as they are, as every read of an object does, while the CMaps it uses stay as first resolved, and takes a new identity. A font whose record was forgotten shares the lookups and the program of the models of its key while no edit was made in the call.
+ * Each new identity of a key after its first takes a serial (FontModel `identitySerial`) the cache gives no other identity: the next of one count for the cache, from 1; a font whose record was forgotten, read again in a call in which no edit was made, keeps serial 0, since it reads what its first load read, and its next read after any edit made since reads it again with a new identity.
  */
 export class FontCache {
   private readonly source: FontSource & { readonly objects: EditedObjects };
@@ -1149,16 +1152,16 @@ export class FontCache {
   private droppedBytes = 0;
   // Whether the cache forgot a record, or dropped a model without keeping its record, so that a font read with no record may have been read before.
   private forgot = false;
-  // The object revision when the cache was made, and the last generation it gave.
+  // The object revision when the cache was made, and the last serial it gave.
   private readonly firstRevision: number;
-  private generations = 0;
+  private serials = 0;
   // The cache's source, which records each dereference into the ReadSet of the read in progress, and that set.
   private readonly recordingSource: FontSource;
   private current: ReadSet | undefined;
-  // The embedded tables of each font, by key and identity generation.
+  // The embedded tables of each font, by key and identity serial.
   private readonly tables = new Map<string, StoredTables>();
-  // The W and W2 lookups of each composite font the cache has loaded, built at its last successful load, with the identity generation of that load.
-  private readonly metrics = new Map<string, { readonly generation: number; readonly metrics: CidMetrics }>();
+  // The W and W2 lookups of each composite font the cache has loaded, built at its last successful load, with the identity serial of that load.
+  private readonly metrics = new Map<string, { readonly identitySerial: number; readonly metrics: CidMetrics }>();
   // The mark the models of each font dictionary written with a direct W or W2 array in its descendant share (FontModel `written`): a weak map, so that a mark, a small object, is kept for the call while the dictionary as written is held.
   private readonly origins = new WeakMap<PdfDictionaryEntries, object>();
   // A mark for each direct value a kept font was read from without keeping it, and for each kept font's last equal value, so that the font tells the value when it is given again: a weak map, whose entries keep neither the value nor anything else alive once the value is unreachable. A weak reference would not serve: its target is kept alive to the end of the job that made or read it, which an inspection's synchronous call is.
@@ -1259,13 +1262,13 @@ export class FontCache {
     return mark !== undefined && (mark === entry.equalMark || ('mark' in entry.value && mark === entry.value.mark));
   }
 
-  // The generation of a font loaded with a new identity: 0 for a key's first identity, known while the cache has forgotten nothing, and for a font read again with no edit in the call; otherwise the next of the cache's count.
-  private generationFor(known: boolean): number {
+  // The serial of a font loaded with a new identity: 0 for a key's first identity, known while the cache has forgotten nothing, and for a font read again with no edit in the call; otherwise the next of the cache's count.
+  private serialFor(known: boolean): number {
     if (!known && (!this.forgot || this.source.objects.objectRevision === this.firstRevision)) {
       return 0;
     }
-    this.generations++;
-    return this.generations;
+    this.serials++;
+    return this.serials;
   }
 
   font(value: PdfDirectObject, key: string): FontModel {
@@ -1296,7 +1299,7 @@ export class FontCache {
     // A record keeps the ReadSet of its identity but no value: it is the same font only with no edit at all since its model's last check, since the set can grow after the drop through a model the content still draws with, and a direct font only with no edit in the call, since the record keeps no value to compare the selection's dictionary with.
     const same = dropped !== undefined && dropped.checked === checked && (value.kind === 'reference' || checked === this.firstRevision);
     const identity = same ? dropped.identity : {};
-    const generation = same ? dropped.generation : this.generationFor(dropped !== undefined || changed);
+    const identitySerial = same ? dropped.identitySerial : this.serialFor(dropped !== undefined || changed);
     const counted: Counted = { bytes: 0 };
     const held = (bytes: number): void => {
       counted.bytes += bytes;
@@ -1307,11 +1310,11 @@ export class FontCache {
     };
     const retention: Retention = { kept: true, onDrop: [] };
     const earlier = this.metrics.get(key);
-    const metrics: MetricsSlot = { kept: earlier?.generation === generation ? earlier.metrics : undefined, built: undefined };
-    const tablesKey = `${key}@${String(generation)}`;
-    // A model that shares the identity of the one it replaces must give what that model gave, which the objects that model read after its load, such as its glyph procedures, decided too, and takes the lookups and tables earlier models of the identity built: it records into the ReadSet those models recorded into, which the record kept. Generation 0 once the cache has forgotten a record, which a model of its key read before may have had, takes the lookups and tables earlier models of the generation built, from reads no set it can share recorded, so its set holds every number. No other load meets lookups or tables of its generation: any other generation is new, and generation 0 without a forgotten record is the key's first, since a model of the key that left the cache either left a record, which makes the next load take the identity or a new generation, or set `forgot`, and a load that fails builds neither.
+    const metrics: MetricsSlot = { kept: earlier?.identitySerial === identitySerial ? earlier.metrics : undefined, built: undefined };
+    const tablesKey = `${key}@${String(identitySerial)}`;
+    // A model that shares the identity of the one it replaces must give what that model gave, which the objects that model read after its load, such as its glyph procedures, decided too, and takes the lookups and tables earlier models of the identity built: it records into the ReadSet those models recorded into, which the record kept. Serial 0 once the cache has forgotten a record, which a model of its key read before may have had, takes the lookups and tables earlier models of the serial built, from reads no set it can share recorded, so its set holds every number. No other load meets lookups or tables of its serial: any other serial is new, and serial 0 without a forgotten record is the key's first, since a model of the key that left the cache either left a record, which makes the next load take the identity or a new serial, or set `forgot`, and a load that fails builds neither.
     const reads = this.retention === 'whole-call' ? undefined : ((same ? dropped.reads : undefined) ?? new ReadSet());
-    if (!same && generation === 0 && this.forgot) {
+    if (!same && identitySerial === 0 && this.forgot) {
       reads?.everything();
     }
     const context: LoadContext = {
@@ -1331,7 +1334,7 @@ export class FontCache {
       reads,
       recorder: this,
     };
-    const parts = { key, identity, generation, reads, loadRevision: checked };
+    const parts = { key, identity, identitySerial, reads, loadRevision: checked };
     let loaded = false;
     let model: FontModel;
     try {
@@ -1339,13 +1342,13 @@ export class FontCache {
       model = reads === undefined ? loadFont(context, value, parts) : this.recording(reads, loadFont, context, value, parts);
       loaded = true;
     } finally {
-      // A load that fails after the font's kept model or record was let go leaves nothing of the generation it took, so a later load of the key takes a new one when the call was edited.
+      // A load that fails after the font's kept model or record was let go leaves nothing of the serial it took, so a later load of the key takes a new one when the call was edited.
       if (!loaded && (dropped !== undefined || changed)) {
         this.forgot = true;
       }
     }
     if (metrics.built !== undefined) {
-      this.metrics.set(key, { generation, metrics: metrics.built });
+      this.metrics.set(key, { identitySerial, metrics: metrics.built });
     }
     const keptValue: KeptValue =
       value.kind === 'reference' || (value.kind === 'dictionary' && model.dictionary === value.entries)
@@ -1371,7 +1374,7 @@ export class FontCache {
       key,
       bytes: counted.bytes,
       identity: model.identity,
-      generation: model.generation,
+      identitySerial: model.identitySerial,
       reads: model.reads,
       checked,
       older: undefined,

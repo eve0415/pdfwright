@@ -364,10 +364,10 @@ const keptDictionary = (marks: ShownMarks, { dictionary, written }: FontModel): 
 
 interface ShownFont {
   readonly key: string;
-  readonly generation: number;
+  readonly identitySerial: number;
   readonly direct: boolean;
   readonly dictionary: KeptDictionary | undefined;
-  equalGeneration: number;
+  equalSerial: number;
   readonly reads: ReadSet | undefined;
   readonly loadRevision: number;
   programRead: boolean;
@@ -385,10 +385,10 @@ const shownFont = (marks: ShownMarks, font: FontModel, contributed: boolean): Sh
   const embeddedCmap = font.descendant?.subtype === 'CIDFontType2' ? font.embeddedCmap : undefined;
   return {
     key: font.key,
-    generation: font.generation,
+    identitySerial: font.identitySerial,
     direct,
     dictionary: direct && (simpleTrueType || embeddedCmap !== undefined) ? keptDictionary(marks, font) : undefined,
-    equalGeneration: font.generation,
+    equalSerial: font.identitySerial,
     reads: font.reads,
     loadRevision: font.loadRevision,
     programRead: false,
@@ -441,7 +441,7 @@ const checkEditsAndExtendInterval = (changedBetween: ObjectEditHistory, shown: S
   return false;
 };
 
-// Whether `font` may draw from a program other than the shown font's, recording in `shown` what it checked: the generation of an equal dictionary, the interval checked for edits and the program's cmap as read.
+// Whether `font` may draw from a program other than the shown font's, recording in `shown` what it checked: the identity serial of an equal dictionary, the interval checked for edits and the program's cmap as read.
 // Check the dependencies already known to either load before decoding a lazy program that an edit may have made irrelevant.
 // If the program still matters, keep its cmap as read now and include any dependencies its decoding added.
 const compareAndRecordLoad = (changedBetween: ObjectEditHistory, marks: ShownMarks, shown: ShownFont, font: FontModel): boolean => {
@@ -449,11 +449,11 @@ const compareAndRecordLoad = (changedBetween: ObjectEditHistory, marks: ShownMar
   if (reads === undefined || font.reads === undefined || (shown.direct && dictionary === undefined)) {
     return true;
   }
-  if (dictionary !== undefined && font.generation !== shown.equalGeneration) {
+  if (dictionary !== undefined && font.identitySerial !== shown.equalSerial) {
     if (!sameDictionary(marks, dictionary, font)) {
       return true;
     }
-    shown.equalGeneration = font.generation;
+    shown.equalSerial = font.identitySerial;
   }
   const otherReads = font.reads;
   const changed = (): boolean => checkEditsAndExtendInterval(changedBetween, shown, reads, otherReads, font.loadRevision);
@@ -625,7 +625,7 @@ class TextCollector {
     for (const shown of event.glyphs) {
       push(shown.glyph, shown, glyphText(font, shown.glyph));
     }
-    if (shown?.contributed === true && contributes && !shown.mixed && shown.generation !== font.generation) {
+    if (shown?.contributed === true && contributes && !shown.mixed && shown.identitySerial !== font.identitySerial) {
       this.compareFont(shown, font);
     }
     this.type3 = { sequence: event.sequence, glyphs: pending };
