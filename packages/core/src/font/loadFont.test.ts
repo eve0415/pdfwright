@@ -3058,6 +3058,28 @@ describe('direct font values a model keeps a copy of', () => {
     ]);
   });
 
+  it('keeps an equal copy of a direct font and reads it again when only its direct W2 changes', () => {
+    const before = type0Font('/Identity-V', `${MINIMAL_CID_FONT}/W2[1[-900 300 880]]`);
+    const after = type0Font('/Identity-V', `${MINIMAL_CID_FONT}/W2[1[-800 300 880]]`);
+    const document = uncached([
+      { number: 30, body: '1' },
+      { number: 31, body: before },
+      { number: 32, body: before },
+      { number: 33, body: after },
+    ]);
+    const cache = new FontCache(document, undefined, 'least-recently-used');
+    const key = 'direct:5.0:4631';
+    const first = cache.font(parsedValue(document, 31), key);
+    document.objects.set(pdfReference(30, 0), pdfInteger(2));
+    const equal = cache.font(parsedValue(document, 32), key);
+    const changed = cache.font(parsedValue(document, 33), key);
+    expect([equal === first, changed === first, [first, changed].map(model => glyphsOf(model, codes(1)).map(glyph => glyph.vertical))]).toStrictEqual([
+      true,
+      false,
+      [[{ w1: -0.9, vx: 0.3, vy: 0.88 }], [{ w1: -0.8, vx: 0.3, vy: 0.88 }]],
+    ]);
+  });
+
   it('reads a direct Type 0 font whose descendant holds a direct W past MAX_COMPARED_FONT_STEPS again for an equal value, comparing it without a step', () => {
     // A W of 4,100 widths for CID 1 on takes compareFontValues past its bound.
     const body = `<</Type/Font/Subtype/Type0/BaseFont/Test/Encoding/Identity-H/DescendantFonts[<<${MINIMAL_CID_FONT}/W[1[${'500 '.repeat(4100)}]]>>]>>`;
