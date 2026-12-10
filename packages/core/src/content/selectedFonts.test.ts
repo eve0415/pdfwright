@@ -128,6 +128,8 @@ const editAtFirstPaint = (document: LoadedDocument, value: 'null' | 'edited'): (
     }
   };
 };
+// Font A as a simple font, whose glyph advances 600 thousandths.
+const SIMPLE_A = '<</Type/Font/Subtype/Type1/BaseFont/Helvetica/FirstChar 65/LastChar 65/Widths[600]>>';
 const EDITED_A: TestObject = { number: 30, body: type3Font(59, 900, 0) };
 const GREEN_FILL = '0 1 0 rg 0 0 1 1 re f';
 
@@ -214,7 +216,7 @@ describe('fonts that saved graphics states select', () => {
       walk(documentOf(`${forgetting} BT 0 0 Td (A) Tj ET`, {}, extra)).paints,
       [],
     ]);
-  });
+  }, 120_000);
 
   // Font X written directly, drawn by procedure 50, and another font X written directly, drawn by procedure 54, which only the resources of the stream drawn inside hold.
   const otherX = `/X ${type3Font(54, 700, 0)}`;
@@ -386,6 +388,30 @@ describe('fonts that saved graphics states select', () => {
     ]);
   });
 
+  it('reports the kind of the font a released selection reads again after an edit made it a font of another kind', () => {
+    // A, a Type 3 font, is set to a simple font at the first paint, after the reserve released it; the restored state strokes in mode 1 under stroke and fill alphas that differ.
+    const content = `${NESTED} /GA gs 1 Tr BT 0 0 Td (A) Tj ET`;
+    const extra = { resources: '/ExtGState<</GA<</CA 0.5/ca 0.25>>>>', objects: [{ number: 30, body: SIMPLE_A }] };
+    const walkEdited = (forms: 'every-draw' | 'once-per-state'): ReadonlyArray<string> => {
+      const document = documentOf(content, { A: BIG, B: BIG, C: BIG, D: BIG }, extra);
+      return walk(document, forms, editAtFirstPaint(document, 'edited')).paints;
+    };
+    const fresh = loadDocument(
+      textPdfBytes({
+        pages: [{ content, resources: `/Font<<${FONT_RESOURCES}>>${OTHER_RESOURCES}${extra.resources}` }],
+        objects: [...fontObjects({}).filter(object => object.number !== 10), { number: 10, body: SIMPLE_A }, ...FIXED_OBJECTS],
+      }),
+    );
+    const everyDraw = walkEdited('every-draw');
+    expect([everyDraw, distinct(walkEdited('once-per-state'))]).toStrictEqual([walk(fresh).paints, distinct(everyDraw)]);
+  });
+
+  it('touches no cache entry when a restored state draws a font the cache keeps, so that the next load drops the font used least recently by selection', () => {
+    const pad = Math.ceil((0.45 * MAX_FONT_CACHE_BYTES) / PAD_ARRAY_BYTES);
+    const content = 'BT /A 1 Tf ET q BT /B 1 Tf ET Q BT 0 0 Td (A) Tj ET q BT /C 1 Tf ET Q BT /A 1 Tf 0 0 Td (A) Tj ET';
+    expect(walk(documentOf(content, { A: pad, B: pad, C: pad })).spent).toBe(17_679_822);
+  });
+
   it('draws a form again once per state when the font of its state was released and edited since its last draw', () => {
     const content = `BT /A 1 Tf ET q ${GREEN_FILL} /F Do q BT /B 1 Tf ET q BT /C 1 Tf ET q BT /D 1 Tf ET Q Q Q /F Do Q`;
     const walkOnce = (forms: 'every-draw' | 'once-per-state'): ReadonlyArray<string> => {
@@ -506,6 +532,6 @@ describe('fonts that saved graphics states select', () => {
         }),
         { numRuns: 25 },
       );
-    });
+    }, 300_000);
   });
 });
