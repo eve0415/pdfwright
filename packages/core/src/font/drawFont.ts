@@ -1,4 +1,4 @@
-import type { PdfDirectObject, PdfReference } from '../object/pdfObject.ts';
+import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObject.ts';
 import type { CidFontSubtype, FontModel, FontSubtype, VerticalExtent } from './fontModel.ts';
 
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
@@ -13,8 +13,8 @@ const FONT_DESCRIPTOR = pdfName('FontDescriptor').bytes;
 const BASE_ENCODING = pdfName('BaseEncoding').bytes;
 const DIFFERENCES = pdfName('Differences').bytes;
 
-/** The key a font's outlines are kept under (GlyphOutlineCache): the font's key for the first identity its font cache gave the key, and the key followed by `@` and the identity generation for a later one (FontModel `generation`), so that an outline read for one identity is never served for another. */
-const instanceKey = ({ key, generation }: Pick<FontModel, 'key' | 'generation'>): string => (generation === 0 ? key : `${key}@${String(generation)}`);
+/** The key of one identity generation of a font (FontModel `generation`), under which its outlines (GlyphOutlineCache) and its program's tables (FontCache) are kept: the font's key for generation 0, and the key followed by `@` and the generation for a later one, so that what is read for one generation is never served for another; no font key holds `@`. */
+export const instanceKey = ({ key, generation }: Pick<FontModel, 'key' | 'generation'>): string => (generation === 0 ? key : `${key}@${String(generation)}`);
 
 /**
  * What fontOutlines reads of a font: its key and the key its outlines are cached under (`instanceKey`), its subtype and its descendant CIDFont's, and its FontDescriptor entry (the descendant's for a Type 0 font) and Encoding entry, neither followed.
@@ -177,16 +177,17 @@ const systemInfoRead = (value: PdfDirectObject | undefined): PdfDirectObject | u
   return value?.kind === 'dictionary' ? entriesRead(value.entries, [ORDERING], (_, entry) => scalarOrReference(entry)) : undefined;
 };
 
-// The items of a Differences array that a direct Encoding dictionary holds directly, of which a renderer making a font's entry again charges one each.
-const directDifferences = (value: PdfDirectObject | undefined): number | undefined => {
-  const array = value?.kind === 'dictionary' ? value.entries.get(DIFFERENCES) : undefined;
-  return array?.kind === 'array' ? array.items.length : undefined;
-};
+// A value as written.
+const asWritten = (value: PdfDirectObject | undefined): PdfObject | undefined => value;
 
-// The reduced Encoding items an OutlineFont holds: those of the Differences array of a direct Encoding dictionary.
-const reducedItems = ({ encoding }: OutlineFont): number => {
-  const array = encoding?.kind === 'dictionary' ? encoding.entries.get(DIFFERENCES) : undefined;
-  return array?.kind === 'array' ? array.items.length : 0;
+/** The items of the Differences array (ISO 32000-1:2008, Table 114) of an Encoding entry `encoding`, it and the array each taken through `read`, as written by default; undefined where the entry is not a dictionary or its Differences entry not an array. */
+export const differencesItems = (
+  encoding: PdfDirectObject | undefined,
+  read: (value: PdfDirectObject | undefined) => PdfObject | undefined = asWritten,
+): number | undefined => {
+  const dictionary = read(encoding);
+  const array = dictionary?.kind === 'dictionary' ? read(dictionary.entries.get(DIFFERENCES)) : undefined;
+  return array?.kind === 'array' ? array.items.length : undefined;
 };
 
 /** What the renderer reads of `font` for a glyph a draw handler is given, copied out of the model, reading nothing from the document. */
@@ -202,8 +203,8 @@ export const drawFont = (font: FontModel): DrawFont => {
     baseFont: font.baseFont,
     subtype: subtype?.kind === 'reference' || subtype?.kind === 'name' ? subtype : undefined,
     cidSystemInfo: systemInfoRead(font.descendant?.dictionary.get(CID_SYSTEM_INFO)),
-    differences: directDifferences(font.dictionary.get(ENCODING)),
+    differences: differencesItems(font.dictionary.get(ENCODING)),
     verticalExtent: font.verticalExtent,
-    counted: Math.max(0, reducedItems(outline) - DRAW_FONT_ITEMS) * DRAW_FONT_ITEM_BYTES + Math.max(0, nameBytes - DRAW_FONT_NAME_BYTES),
+    counted: Math.max(0, (differencesItems(outline.encoding) ?? 0) - DRAW_FONT_ITEMS) * DRAW_FONT_ITEM_BYTES + Math.max(0, nameBytes - DRAW_FONT_NAME_BYTES),
   };
 };

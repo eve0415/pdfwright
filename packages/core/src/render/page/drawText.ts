@@ -12,6 +12,7 @@ import type { RenderWarningKind } from './renderWarnings.ts';
 import { isUint8Array } from '../../bytes/isUint8Array.ts';
 import { unreadable } from '../../content/unreadable.ts';
 import { currentMeter } from '../../document/operation.ts';
+import { differencesItems } from '../../font/drawFont.ts';
 import { dictionaryOf, latin1, nameOf, numberOf } from '../../font/fontValues.ts';
 import { pdfName } from '../../object/pdfObject.ts';
 import { coverageModeOf } from '../coverageMode.ts';
@@ -26,7 +27,6 @@ import { cutWarningText } from './renderWarnings.ts';
 
 const FLAGS = pdfName('Flags').bytes;
 const ORDERING = pdfName('Ordering').bytes;
-const DIFFERENCES = pdfName('Differences').bytes;
 
 // The most fonts whose entries a TextDrawer keeps at once, at the default maxKeptBytes, which scales it.
 const MAX_KEPT_FONTS = 1024;
@@ -294,9 +294,7 @@ export class TextDrawer {
     if (font.differences !== undefined) {
       return font.differences;
     }
-    const encoding = this.read(font.outline.encoding);
-    const array = encoding?.kind === 'dictionary' ? this.read(encoding.entries.get(DIFFERENCES)) : undefined;
-    return array?.kind === 'array' ? array.items.length : 0;
+    return differencesItems(font.outline.encoding, value => this.read(value)) ?? 0;
   }
 
   private answer(font: DrawFont, reason: MissingFontReason, provider: FontProvider): ProvidedAnswer {

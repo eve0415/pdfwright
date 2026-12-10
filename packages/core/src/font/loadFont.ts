@@ -42,6 +42,7 @@ import { pdfDictionary, pdfName } from '../object/pdfObject.ts';
 import { CMapResolver } from './cmap/cmapResolver.ts';
 import { MAX_TO_UNICODE_UNITS } from './cmap/parseCMap.ts';
 import { cidToGid, cidVertical, cidWidths, collectionOf, descendantOf } from './compositeFont.ts';
+import { instanceKey } from './drawFont.ts';
 import { glyphNameText } from './encoding/glyphNames.ts';
 import { readDescriptor, verticalExtent } from './fontDescriptor.ts';
 import { decodedData, dictionaryOf, latin1, nameOf, numbersOf, withoutSubsetTag } from './fontValues.ts';
@@ -1297,7 +1298,7 @@ export class FontCache {
     const retention: Retention = { kept: true, onDrop: [] };
     const earlier = this.metrics.get(key);
     const metrics: MetricsSlot = { kept: earlier?.generation === generation ? earlier.metrics : undefined, built: undefined };
-    const tablesKey = `${key}@${String(generation)}`;
+    const tablesKey = instanceKey({ key, generation });
     const reads = this.retention === 'whole-call' ? undefined : new ReadSet();
     // A model that shares the identity of the one it replaces, or generation 0 once the cache has forgotten a record, which a model of its key read before may have had, must give what that model gave, which the objects that model read after its load, such as its glyph procedures, decided too, and takes the lookups and tables earlier models of the generation built, from reads this model does not make. No other load meets lookups or tables of its generation: any other generation is new, and generation 0 without a forgotten record is the key's first, since a model of the key that left the cache either left a record, which makes the next load take the identity or a new generation, or set `forgot`, and a load that fails builds neither.
     if (same || (generation === 0 && this.forgot)) {
