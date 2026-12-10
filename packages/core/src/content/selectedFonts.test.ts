@@ -81,6 +81,9 @@ const described = (paint: PagePaint): string => {
   return JSON.stringify(rest);
 };
 
+// An ExtGState whose Font array holds `font` at size 1.
+const graphicsState = (font: string): string => `<</Font[${font} 1]>>`;
+
 // The distinct paints, in order of their text.
 const distinct = (paints: ReadonlyArray<string>): ReadonlyArray<string> => [...new Set(paints)].toSorted();
 
@@ -424,7 +427,7 @@ describe('fonts that saved graphics states select', () => {
   });
 
   describe('properties', () => {
-    // What a page does between two fills: save or restore a state, select a font by Tf or by ExtGState G's Font array, which holds a font written directly, show A, draw form F, which shows A in the state's font, draw form Fs, which selects C in a saved state of its own and then shows A, show AA in Type 3 font T, whose procedure selects B, C and D, or edit a font at a fill of its own.
+    // What a page does between two fills: save or restore a state; select a font by Tf, or by ExtGState G, object 21, whose Font array holds font X written directly; show A; draw form F, which shows A in the state's font; draw form Fs, which selects font Y written directly in its own resources and shows A in it after pushing it out; show AA in Type 3 font T, whose procedure selects B, C and D; push the fonts held so far out, selecting B, C and D each in a saved state of its own; draw F, push the fonts out and draw F again; or edit a font or G at a fill of its own.
     type Step =
       | 'q'
       | 'Q'
@@ -433,8 +436,11 @@ describe('fonts that saved graphics states select', () => {
       | 'form'
       | 'selectingForm'
       | 'type3'
+      | 'push'
+      | 'redraw'
       | { readonly select: 'A' | 'B' | 'C' | 'D' | 'E' }
-      | { readonly edit: 'A' | 'B' | 'C' | 'D'; readonly changes: boolean };
+      | { readonly edit: 'A' | 'B' | 'C' | 'D'; readonly to: 'equal' | 'procedure' | 'simple' }
+      | { readonly edit: 'G'; readonly to: 'equal' | 'other' };
     const STEP_CONTENT = {
       q: 'q',
       Q: 'Q',
@@ -443,41 +449,59 @@ describe('fonts that saved graphics states select', () => {
       form: '/F Do',
       selectingForm: '/Fs Do',
       type3: 'BT /T 1 Tf 0 0 Td (AA) Tj ET',
+      push: PUSH_OUT,
+      redraw: `/F Do ${PUSH_OUT} /F Do`,
     } as const satisfies Record<Exclude<Step, object>, string>;
+    // Edits are rare, so that most sequences compare whole with the page drawn when the cache drops nothing.
     const step: fc.Arbitrary<Step> = fc.oneof(
-      fc.constantFrom<Step>('q', 'Q', 'gs', 'show', 'form', 'selectingForm', 'type3'),
-      fc.record({ select: fc.constantFrom('A', 'B', 'C', 'D', 'E') }),
-      // An edit of A or B writes the font again as an equal value, which a later read takes as a new font all the same; an edit of C or D changes the procedure its glyph is drawn by.
-      fc.constantFrom('A', 'B', 'C', 'D').map(edit => ({ edit, changes: edit === 'C' || edit === 'D' })),
+      { arbitrary: fc.constantFrom<Step>('q', 'Q', 'gs', 'show', 'form', 'selectingForm', 'type3', 'push', 'redraw'), weight: 9 },
+      { arbitrary: fc.record({ select: fc.constantFrom('A', 'B', 'C', 'D', 'E') }), weight: 4 },
+      // An equal edit writes the value again as a new object, which a later read takes as a new font all the same; the others change the procedure the glyph is drawn by, make the font a simple font, or make G name font B.
+      { arbitrary: fc.record({ edit: fc.constantFrom('A', 'B', 'C', 'D'), to: fc.constantFrom('equal', 'procedure', 'simple') }), weight: 1 },
+      { arbitrary: fc.record({ edit: fc.constant('G'), to: fc.constantFrom('equal', 'other') }), weight: 1 },
     );
     const EDITABLE = { A: 0, B: 1, C: 2, D: 3 } as const;
+    // The object an edit sets and the object holding the value it sets: 70 + i an equal copy of font i, 80 + i font i drawing its glyph by procedure 59, 90 + i font i as a simple font; 75 an equal copy of G and 85 G naming font B.
+    const editObjects = (edit: Extract<Step, { readonly edit: string }>): [number, number] =>
+      edit.edit === 'G'
+        ? [21, edit.to === 'equal' ? 75 : 85]
+        : [10 + EDITABLE[edit.edit], { equal: 70, procedure: 80, simple: 90 }[edit.to] + EDITABLE[edit.edit]];
+    const isEdit = (each: Step): each is Extract<Step, { readonly edit: string }> => typeof each === 'object' && 'edit' in each;
 
-    // The page's content, an ExtGState G whose Font array holds font X written directly, form Fs, and the values edits set: object 70 + i an equal copy of font i, and 80 + i font i drawing its glyph by procedure 59.
-    const documentFor = (steps: ReadonlyArray<Step>, pad: number, changedFrom: ReadonlySet<string> = new Set()): LoadedDocument => {
+    // The page's content and its objects, with the objects edits set holding from the start the values `edits` set.
+    const documentFor = (steps: ReadonlyArray<Step>, pad: number, edits: ReadonlyArray<Extract<Step, { readonly edit: string }>> = []): LoadedDocument => {
       const content = steps
         .map(each => (typeof each === 'string' ? STEP_CONTENT[each] : 'select' in each ? `BT /${each.select} 1 Tf ET` : GREEN_FILL))
         .join(' ');
-      const pads = { A: pad, B: pad, C: pad, D: pad, E: pad, T: pad };
-      const fonts = fontObjects(pads).map(font => {
-        const name = NAMES[font.number - 10];
-        return name !== undefined && changedFrom.has(name) ? { number: font.number, body: type3Font(59, 900, pad) } : font;
+      const values: ReadonlyArray<TestObject> = [
+        ...fontObjects({ A: pad, B: pad, C: pad, D: pad, E: pad, T: pad }),
+        { number: 21, body: graphicsState(type3Font(54, 700, pad)) },
+        ...[0, 1, 2, 3].flatMap(index => [
+          { number: 70 + index, body: type3Font(50 + index, 500 + 50 * index, pad) },
+          { number: 80 + index, body: type3Font(59, 900, pad) },
+          { number: 90 + index, body: SIMPLE_A },
+        ]),
+        { number: 75, body: graphicsState(type3Font(54, 700, pad)) },
+        { number: 85, body: graphicsState('11 0 R') },
+      ];
+      const set = new Map(edits.map(edit => editObjects(edit)));
+      const objects = values.map(({ number, body }) => {
+        const from = set.get(number);
+        return { number, body: from === undefined ? body : (values.find(value => value.number === from)?.body ?? body) };
       });
       return loadDocument(
         textPdfBytes({
-          pages: [
-            {
-              content,
-              resources: `/Font<<${FONT_RESOURCES}>>${OTHER_RESOURCES.replace('>>/Pattern', '/Fs 26 0 R>>/Pattern')}/ExtGState<</G<</Font[${type3Font(54, 700, pad)} 1]>>>>`,
-            },
-          ],
+          pages: [{ content, resources: `/Font<<${FONT_RESOURCES}>>${OTHER_RESOURCES.replace('>>/Pattern', '/Fs 26 0 R>>/Pattern')}/ExtGState<</G 21 0 R>>` }],
           objects: [
-            ...fonts,
+            ...objects,
             ...FIXED_OBJECTS,
-            { number: 26, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 1000 1000]', 'q BT /C 1 Tf 0 0 Td (A) Tj ET Q BT 0 0 Td (A) Tj ET') },
-            ...[0, 1, 2, 3].flatMap(index => [
-              { number: 70 + index, body: type3Font(50 + index, 500 + 50 * index, pad) },
-              { number: 80 + index, body: type3Font(59, 900, pad) },
-            ]),
+            {
+              number: 26,
+              body: streamBody(
+                `/Type/XObject/Subtype/Form/BBox[0 0 1000 1000]/Resources<</Font<</Y ${type3Font(53, 650, pad)}/B 11 0 R/C 12 0 R/D 13 0 R>>>>`,
+                `BT /Y 1 Tf ET ${PUSH_OUT} BT 0 0 Td (A) Tj ET`,
+              ),
+            },
           ],
         }),
         { maxProcessedBytes: Number.MAX_SAFE_INTEGER },
@@ -486,51 +510,50 @@ describe('fonts that saved graphics states select', () => {
 
     // Walks the page, making each edit at its own fill, the only fills the page's own content makes.
     const walkEditing = (document: LoadedDocument, steps: ReadonlyArray<Step>, forms: 'every-draw' | 'once-per-state'): Walk => {
-      const edits = steps.filter(each => typeof each === 'object' && 'edit' in each);
+      const edits = steps.filter(each => isEdit(each));
       let fills = 0;
       return walk(document, forms, paint => {
         if (paint.operation !== 'fill' || paint.sources.length !== 1) {
           return;
         }
         const edit = edits[fills++];
-        if (edit !== undefined && 'edit' in edit) {
-          const index = EDITABLE[edit.edit];
-          document.set(pdfReference(10 + index, 0), document.get(pdfReference((edit.changes ? 80 : 70) + index, 0)));
+        if (edit !== undefined) {
+          const [number, from] = editObjects(edit);
+          document.set(pdfReference(number, 0), document.get(pdfReference(from, 0)));
         }
       });
     };
 
     it('draws what a page whose fonts the cache never drops draws, and as many paints once per state as on every draw, whatever states select and edits change', () => {
       fc.assert(
-        fc.property(fc.array(step, { minLength: 1, maxLength: 14 }), steps => {
+        fc.property(fc.array(step, { minLength: 1, maxLength: 12 }), steps => {
           const padded = walkEditing(documentFor(steps, BIG), steps, 'every-draw');
           const once = walkEditing(documentFor(steps, BIG), steps, 'once-per-state');
           const uncapped = walkEditing(documentFor(steps, 0), steps, 'every-draw');
-          const changed = new Set(steps.flatMap(each => (typeof each === 'object' && 'edit' in each && each.changes ? [each.edit] : [])));
+          const changing = steps.filter(each => isEdit(each) && each.to !== 'equal');
           // A font the reserve released is drawn as the edit left it, as a walk of the edited page draws it, and a font a state still holds as it was selected; with no such edit, as the page draws it when the cache drops nothing.
-          const explained = (): ReadonlyArray<string> => {
+          const unexplained = (): ReadonlyArray<string> => {
             const edited = new Set([
               ...uncapped.paints,
               ...walk(
                 documentFor(
-                  steps.filter(each => typeof each !== 'object' || !('edit' in each)),
+                  steps,
                   0,
-                  changed,
+                  changing.filter(each => isEdit(each)),
                 ),
               ).paints,
             ]);
             return padded.paints.filter(paint => !edited.has(paint));
           };
           const [actual, expected]: [unknown, unknown] =
-            changed.size === 0
+            changing.length === 0
               ? [
                   [padded.paints, padded.warnings, padded.complete],
                   [uncapped.paints, uncapped.warnings, uncapped.complete],
                 ]
-              : [explained(), []];
+              : [unexplained(), []];
           expect([distinct(once.paints), actual]).toStrictEqual([distinct(padded.paints), expected]);
         }),
-        { numRuns: 25 },
       );
     }, 300_000);
   });
