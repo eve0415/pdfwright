@@ -3,6 +3,7 @@ import type { TestObject } from '../testing/pdfBuilder.ts';
 import type { CMapProvider } from './cmap/cmapProvider.ts';
 import type { FontGlyph, FontModel, FontString } from './fontModel.ts';
 import type { TrueTypeGlyphBounds } from './trueType/glyphBounds.ts';
+import type { WrittenForm } from './writtenForm.ts';
 
 import fc from 'fast-check';
 import { describe, expect, it, vi } from 'vitest';
@@ -24,6 +25,7 @@ import { CMap } from './cmap/cmap.ts';
 import {
   compareFontValues,
   FontCache as FontCacheOutsideOperation,
+  fontDictionaryForm,
   fontKey,
   fontResourceOwner,
   graphicsStateFontOwner,
@@ -33,6 +35,7 @@ import {
 } from './loadFont.ts';
 import { ReadSet } from './readSet.ts';
 import { fontDocument } from './testing/fontDocument.ts';
+import { writtenForm } from './writtenForm.ts';
 
 // A FontCache whose reads run inside an operation, as they do when a page's fonts are loaded.
 class FontCache extends FontCacheOutsideOperation {
@@ -2622,7 +2625,7 @@ describe('the font dictionaries a cache sizes', () => {
   it('counts the form of a copied direct font in the eviction bound and charges it on reload', () => {
     const font = type0Font('/Identity-V', MINIMAL_CID_FONT + '/W[1[600]]');
     // In addition to the 5,785 bytes of the composite model, the direct font has a 207-byte canonical form.
-    const counted = 5_992;
+    const counted = 5992;
     const readWithPad = (pad: number) => {
       const document = uncached([{ number: 20, body: font }, counting(22, pad)]);
       const value = parsedValue(document, 20);
@@ -3048,6 +3051,36 @@ const parsedValue = (document: ReturnType<typeof uncached>, number: number): Pdf
   return value;
 };
 
+// A font descriptor, object 12, with no program.
+const COUNTED_DESCRIPTOR: TestObject = { number: 12, body: '<</Type/FontDescriptor/FontName/Test/Flags 4/MissingWidth 250>>' };
+
+// What reading the value of object 31, a font whose descendant names COUNTED_DESCRIPTOR, again as a font written directly, after font 22 dropped it, charges before it reads object 12: its counted bytes.
+const directCountedOf = (font: string): number => {
+  let first: number | undefined;
+  let watching = false;
+  const document = fontDocument([{ number: 31, body: font }, COUNTED_DESCRIPTOR, counting(22, MAX_FONT_CACHE_BYTES)], {
+    parsedObjectCacheBytes: 0,
+    maxObjectValues: 1_000_000,
+    beforeRead: () => {
+      if (watching) {
+        first ??= currentMeter().used;
+      }
+    },
+  });
+  const cache = new FontCache(document, undefined, 'least-recently-used');
+  const value = parsedValue(document, 31);
+  const key = 'direct:5.0:4631';
+  cache.font(value, key);
+  read(cache, 22);
+  return inOperation(() => {
+    const before = currentMeter().used;
+    watching = true;
+    cache.font(value, key);
+    watching = false;
+    return (first ?? Number.NaN) - before;
+  });
+};
+
 describe('direct font values a model keeps a copy of', () => {
   it('keeps a direct Type 0 font whose descendant holds a direct W for the same value with no comparison, and for an equal value with one, as compareFontValues counts it, and reads it again for a value whose W gives CID 2 another width', () => {
     // Objects 31 and 32 are the same font, which object 33 gives CID 2 another width; object 30 is read by no font.
@@ -3172,6 +3205,39 @@ describe('direct font values a model keeps a copy of', () => {
       changed === equalModel,
       cache.compared.comparisons,
     ]).toStrictEqual([true, { comparisons: 0, steps: 0 }, false, true, { comparisons: 1, steps: 0 }, false, 2]);
+  });
+
+  it('counts the canonical form of the dictionary as written in the count of a model that keeps a copy of a direct font, and no form for an indirect font, and takes none in a whole-call cache', () => {
+    const font = (w: string): string => type0Font('/Identity-H', `${MINIMAL_CID_FONT}/FontDescriptor 12 0 R${w}`);
+    const widths = font(
+      `/W[1[${range(300)
+        .map(index => String(200 + index))
+        .join(' ')}]]`,
+    );
+    const empty = font('/W[]');
+    const none = font('');
+    const formLength = (body: string): number => {
+      const { bytes } = writtenForm(parsedValue(uncached([{ number: 31, body }]), 31), MAX_COMPARED_FONT_STEPS);
+      if (bytes === undefined) {
+        throw new Error('the font has no form');
+      }
+      return bytes.length;
+    };
+    const indirect = (body: string): number => countedOf({ font: body, objects: [COUNTED_DESCRIPTOR] });
+    // The form fontDictionaryForm gives for the dictionary a model of `body`, read directly by a cache of `retention`, holds.
+    const keptForm = (body: string, retention: 'least-recently-used' | 'whole-call'): WrittenForm => {
+      const document = uncached([{ number: 31, body }, COUNTED_DESCRIPTOR]);
+      return fontDictionaryForm(new FontCache(document, undefined, retention).font(parsedValue(document, 31), 'direct:5.0:4631').dictionary);
+    };
+    const formOf = (body: string): WrittenForm => writtenForm(parsedValue(uncached([{ number: 31, body }]), 31), MAX_COMPARED_FONT_STEPS);
+    expect([
+      directCountedOf(widths) - directCountedOf(none),
+      directCountedOf(empty) - directCountedOf(none),
+      directCountedOf(none) - indirect(none),
+      indirect(widths) - indirect(none),
+      keptForm(widths, 'least-recently-used'),
+      keptForm(widths, 'whole-call'),
+    ]).toStrictEqual([formLength(widths), formLength(empty), 0, 0, formOf(widths), formOf(none)]);
   });
 });
 
