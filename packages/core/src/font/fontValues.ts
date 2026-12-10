@@ -1,4 +1,5 @@
 import type { DocumentInternals } from '../document/documentInternals.ts';
+import type { EditedObjects } from '../document/editedObjects.ts';
 import type { WorkMeter } from '../error/workBudget.ts';
 import type { DecodeContext } from '../filter/decodeStream.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
@@ -12,8 +13,11 @@ import { decodeStream, decodeStreamBytes } from '../filter/decodeStream.ts';
 
 export type PdfStream = Extract<PdfObject, { kind: 'stream' }>;
 
+/** What font reading needs of a document's objects: the reads of objects, the store they are parsed from and the object revision. */
+export type FontObjects = Pick<EditedObjects, 'deref' | 'store' | 'objectRevision'>;
+
 /** What font reading needs from a document: its objects and its limits. */
-export type FontSource = Pick<DocumentInternals, 'objects' | 'maxDecodedBytes' | 'maxNesting'>;
+export type FontSource = Pick<DocumentInternals, 'maxDecodedBytes' | 'maxNesting'> & { readonly objects: FontObjects };
 
 const LATIN1_CHUNK = 4096;
 
