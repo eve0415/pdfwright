@@ -16,6 +16,7 @@
  * They include a direct Type 0 font with direct W and W2 arrays whose canonical form is counted and charged when the font is read again.
  * They include a page that shows text in fonts restored by Q after the content interpreter's font cache dropped them, past the 16 MiB of dropped fonts that graphics states keep, so that the oldest is read again.
  * They include a text clip that fits with 512 reduced Differences items and is refused with `clip-paths` with 513, at a bound where every byte its font counts decides it.
+ * They include a text clip in a Type 0 font that fits with an Ordering and a Flags string of 100 bytes each and is refused with `clip-paths` with 101.
  * They include a text clip of 100 glyphs, each shown twice, in a font written directly in the page's resources under a name of 60,000 bytes, whose outlines the default outline cache keeps.
  * They include `extractText` and `renderPage` of a Type 0 font whose Encoding and ToUnicode CMaps each name a parent through UseCMap, whose lookups search the parent and whose Encoding CMap copies its parent's codespace keys.
  */
