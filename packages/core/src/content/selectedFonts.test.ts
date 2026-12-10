@@ -294,6 +294,22 @@ describe('fonts that saved graphics states select', () => {
     ]);
   });
 
+  it('draws each of two states that selected one font before and after an edit as the font it selected, once both are released', () => {
+    // A is selected, an equal copy of it is set at the fill, A is selected again in a saved state, read again with a new identity, and both are pushed out before each state shows A.
+    const content = `BT /A 1 Tf ET ${GREEN_FILL} q BT /A 1 Tf ET ${NESTED.replace('BT /A 1 Tf ET ', '')} BT 0 0 Td (A) Tj ET Q BT 0 0 Td (A) Tj ET`;
+    const walkCopying = (pad: number, forms: 'every-draw' | 'once-per-state'): Walk => {
+      const pads = { A: pad, B: pad, C: pad, D: pad };
+      const document = documentOf(content, pads, { objects: [{ number: 30, body: type3Font(50, 500, pad) }] });
+      return walk(document, forms, editAtFirstPaint(document, 'edited'));
+    };
+    const padded = walkCopying(BIG, 'every-draw');
+    expect([padded.paints, padded.warnings, distinct(walkCopying(BIG, 'once-per-state').paints)]).toStrictEqual([
+      walkCopying(0, 'every-draw').paints,
+      [],
+      distinct(padded.paints),
+    ]);
+  });
+
   it('draws a form again once per state when the font of its state was released and edited since its last draw', () => {
     const content = `BT /A 1 Tf ET q ${GREEN_FILL} /F Do q BT /B 1 Tf ET q BT /C 1 Tf ET q BT /D 1 Tf ET Q Q Q /F Do Q`;
     const walkOnce = (forms: 'every-draw' | 'once-per-state'): ReadonlyArray<string> => {
