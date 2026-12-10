@@ -14,7 +14,7 @@ import { pdfReference } from '../../object/pdfObject.ts';
 import { inOperation } from '../../testing/inOperation.ts';
 import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../../testing/pdfBuilder.ts';
 import { syntheticTrueType } from '../../testing/syntheticTrueType.ts';
-import { fontOutlines, outlineFont } from '../glyph/fontOutlines.ts';
+import { drawFont, fontOutlines, outlineFont } from '../glyph/fontOutlines.ts';
 import { GlyphOutlineCache } from '../glyph/glyphOutlineCache.ts';
 
 import { TextDrawer } from './drawText.ts';
@@ -105,7 +105,7 @@ const drawing = <T>(
           if (glyph === undefined) {
             throw new Error(`${character} does not split in font ${String(number)}`);
           }
-          return [`${String(number)}${character}`, { font, glyph }] as const;
+          return [`${String(number)}${character}`, { font: drawFont(font), glyph }] as const;
         });
       }),
     );
@@ -231,7 +231,7 @@ describe('what fontProvider gave', () => {
           if (glyph === undefined) {
             throw new Error(`A does not split in font ${String(number)}`);
           }
-          return { font, glyph, matrix: [1, 0, 0, 1, 0, 0] as const, positionKnown: true };
+          return { font: drawFont(font), glyph, matrix: [1, 0, 0, 1, 0, 0] as const, positionKnown: true };
         };
         notes.length = 0;
         const drawer = new TextDrawer(
@@ -385,7 +385,7 @@ describe('the instances of a font a TextDrawer keeps entries and outlines for', 
         if (glyph === undefined) {
           throw new Error('A does not split');
         }
-        return drawer.shape({ font, glyph, matrix: [1, 0, 0, 1, 0, 0], positionKnown: true });
+        return drawer.shape({ font: drawFont(font), glyph, matrix: [1, 0, 0, 1, 0, 0], positionKnown: true });
       };
       // The bytes an outline cache of its own counts once it holds the outline of A in `font`, which count 2 for each character of its key.
       const outlineBytes = (font: FontModel): number => {

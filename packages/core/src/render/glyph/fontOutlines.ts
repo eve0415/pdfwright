@@ -1,6 +1,6 @@
 import type { Matrix } from '../../content/matrix.ts';
 import type { ResourceLimitReason } from '../../error/resourceLimitError.ts';
-import type { CidFontSubtype, FontGlyph, FontModel, FontSubtype } from '../../font/fontModel.ts';
+import type { CidFontSubtype, FontGlyph, FontModel, FontSubtype, VerticalExtent } from '../../font/fontModel.ts';
 import type { FontSource, PdfStream } from '../../font/fontValues.ts';
 import type { PdfDirectObject, PdfObject, PdfReference } from '../../object/pdfObject.ts';
 import type { CffOutlines } from './cffOutlines.ts';
@@ -315,8 +315,10 @@ const LISTED_NAME = pdfName('g');
 const codeValue = (value: number): PdfDirectObject => ({ kind: 'integer', value });
 
 // What cffCodes reads of a Differences array written directly: an integer sets the code, a name gives the code its glyph name and moves to the next code, and every other direct item is skipped, while a reference is followed when cffCodes reads it. The result keeps each reference, and gives each code from 0 to 255 that a run of direct items names and no earlier item gave as a name, after an integer only where the code does not follow the one before, and before each reference the code the original leaves for it, so that cffCodes finds the same codes in it; a direct name with no code known, after a reference, is kept as a name, since its code depends on what the reference holds.
+// References to one object are kept as one reference object, the first written, so that an array repeating a reference keeps a slot for each item and one object for each object it names.
 const differencesRead = (items: ReadonlyArray<PdfDirectObject>): Array<PdfDirectObject> => {
   const read: Array<PdfDirectObject> = [];
+  const references = new Map<string, PdfReference>();
   // The code reading `items` holds here, and the code reading `read` holds, each undefined where none is known.
   let code: number | undefined;
   let kept: number | undefined;
@@ -329,7 +331,12 @@ const differencesRead = (items: ReadonlyArray<PdfDirectObject>): Array<PdfDirect
       if (code !== undefined && kept !== code) {
         read.push(codeValue(code));
       }
-      read.push(item);
+      const named = `${String(item.objectNumber)} ${String(item.generation)}`;
+      const first = references.get(named);
+      if (first === undefined) {
+        references.set(named, item);
+      }
+      read.push(first ?? item);
       code = undefined;
       kept = undefined;
       followed = true;
@@ -404,6 +411,75 @@ export const outlineFont = (font: FontModel): OutlineFont => ({
   descriptor: descriptorRead((font.descendant?.dictionary ?? font.dictionary).get(FONT_DESCRIPTOR)),
   encoding: encodingRead(font.dictionary.get(ENCODING)),
 });
+
+const CID_SYSTEM_INFO = pdfName('CIDSystemInfo').bytes;
+const ORDERING = pdfName('Ordering').bytes;
+
+/** The reduced Encoding items (OutlineFont `encoding`) a DrawFont holds without counting them: 512, as many as a Differences array naming every code from 0 to 255 after an integer each reduces to. */
+export const DRAW_FONT_ITEMS = 512;
+
+/** The bytes a DrawFont counts for each reduced Encoding item past DRAW_FONT_ITEMS: a slot of the reduced array and a share of what it names, an interned reference or a name standing for the name listed. */
+export const DRAW_FONT_ITEM_BYTES = 16;
+
+/** The BaseFont bytes a DrawFont holds without counting them: 127, the longest name ISO 32000-1:2008, Annex C, Table C.1 allows. */
+export const DRAW_FONT_NAME_BYTES = 127;
+
+/**
+ * What the renderer reads of a font for a glyph a draw handler is given, a text clip's included, copied out of the model when the font's first such glyph is made, so that a glyph keeps none of the model, which the content interpreter's font cache may drop: its key, identity and generation, what fontOutlines reads (`outline`), its BaseFont, the font dictionary's Subtype entry and the descendant CIDFont's CIDSystemInfo entry as written, a direct CIDSystemInfo dictionary kept as its Ordering entry alone, the item count of a Differences array that a direct Encoding dictionary holds directly, and its vertical extent.
+ * A reference is kept as written and read when the renderer reads the entry, so a DrawFont gives every read the model gives; an edit made during the call makes the font cache give a new model, with its own DrawFont, and leaves what a DrawFont copied from an earlier model as that model holds it.
+ * `counted` is what the content interpreter counts against `maxClipPathBytes` for each text clip node that keeps the font's glyphs: DRAW_FONT_ITEM_BYTES for each reduced Encoding item past DRAW_FONT_ITEMS, which only references in a Differences array reach, and each BaseFont byte past DRAW_FONT_NAME_BYTES.
+ */
+export interface DrawFont {
+  readonly key: string;
+  readonly identity: object;
+  readonly generation: number;
+  readonly outline: OutlineFont;
+  readonly baseFont: Uint8Array | undefined;
+  readonly subtype: PdfDirectObject | undefined;
+  readonly cidSystemInfo: PdfDirectObject | undefined;
+  readonly differences: number | undefined;
+  readonly verticalExtent: VerticalExtent;
+  readonly counted: number;
+}
+
+// The CIDSystemInfo entry as the renderer reads it: a reference as written, and a dictionary written directly as one of its Ordering entry, which is all that is read of it.
+const systemInfoRead = (value: PdfDirectObject | undefined): PdfDirectObject | undefined => {
+  if (value?.kind === 'reference') {
+    return value;
+  }
+  return value?.kind === 'dictionary' ? entriesRead(value.entries, [ORDERING], (_, entry) => scalarOrReference(entry)) : undefined;
+};
+
+// The items of a Differences array that a direct Encoding dictionary holds directly, of which a renderer making a font's entry again charges one each.
+const directDifferences = (value: PdfDirectObject | undefined): number | undefined => {
+  const array = value?.kind === 'dictionary' ? value.entries.get(DIFFERENCES) : undefined;
+  return array?.kind === 'array' ? array.items.length : undefined;
+};
+
+// The reduced Encoding items an OutlineFont holds: those of the Differences array of a direct Encoding dictionary.
+const reducedItems = ({ encoding }: OutlineFont): number => {
+  const array = encoding?.kind === 'dictionary' ? encoding.entries.get(DIFFERENCES) : undefined;
+  return array?.kind === 'array' ? array.items.length : 0;
+};
+
+/** What the renderer reads of `font` for a glyph a draw handler is given, copied out of the model, reading nothing from the document. */
+export const drawFont = (font: FontModel): DrawFont => {
+  const outline = outlineFont(font);
+  const subtype = font.dictionary.get(SUBTYPE);
+  const nameBytes = font.baseFont?.length ?? 0;
+  return {
+    key: font.key,
+    identity: font.identity,
+    generation: font.generation,
+    outline,
+    baseFont: font.baseFont,
+    subtype: subtype?.kind === 'reference' || subtype?.kind === 'name' ? subtype : undefined,
+    cidSystemInfo: systemInfoRead(font.descendant?.dictionary.get(CID_SYSTEM_INFO)),
+    differences: directDifferences(font.dictionary.get(ENCODING)),
+    verticalExtent: font.verticalExtent,
+    counted: Math.max(0, reducedItems(outline) - DRAW_FONT_ITEMS) * DRAW_FONT_ITEM_BYTES + Math.max(0, nameBytes - DRAW_FONT_NAME_BYTES),
+  };
+};
 
 const descriptorEntries = (source: FontSource, font: OutlineFont): DescriptorEntries => {
   const { dictionary, symbolic, nonsymbolic } = readDescriptorEntry(source, font.descriptor);

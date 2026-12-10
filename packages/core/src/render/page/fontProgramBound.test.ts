@@ -10,6 +10,7 @@ import { pdfReference } from '../../object/pdfObject.ts';
 import { inOperation } from '../../testing/inOperation.ts';
 import { latin1Bytes, latin1Text, streamBody } from '../../testing/pdfBuilder.ts';
 import { syntheticTrueType } from '../../testing/syntheticTrueType.ts';
+import { drawFont } from '../glyph/fontOutlines.ts';
 
 import { TextDrawer } from './drawText.ts';
 
@@ -50,7 +51,7 @@ const draw = (source: DocumentInternals, maxProgramBytes: number, provider?: Fon
     if (glyph === undefined) {
       throw new Error('A does not split');
     }
-    const shape = drawer.shape({ font, glyph, matrix: [1, 0, 0, 1, 0, 0], positionKnown: true });
+    const shape = drawer.shape({ font: drawFont(font), glyph, matrix: [1, 0, 0, 1, 0, 0], positionKnown: true });
     return { shape: shape.kind === 'outline' ? 'outline' : shape, warnings };
   });
 
