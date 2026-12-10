@@ -221,7 +221,7 @@ export interface SoftMask {
   readonly ctm: Matrix;
 }
 
-/** A font a graphics state selected by Tf or gs: its selection, and for a font written directly where it was found, so that it can be found again once the selection's model is let go. */
+/** A font a graphics state selected by Tf or gs: its selection, and for a font written directly where it was found, so that it can be found again once the reserve releases the selection's model. */
 export interface FontUse {
   readonly selection: FontSelection;
   readonly found: FoundFont | undefined;
@@ -1396,22 +1396,22 @@ class Interpreter {
     this.stateOperands.retain(line.dash);
     this.stateOperands.retain(fill.components);
     this.stateOperands.retain(stroke.components);
-    this.selections.retain(font?.selection);
+    this.selections.addHolder(font?.selection);
   }
 
   private releaseStateOperands({ line, fill, stroke, font }: GraphicsState): void {
     this.stateOperands.release(line.dash);
     this.stateOperands.release(fill.components);
     this.stateOperands.release(stroke.components);
-    this.selections.release(font?.selection);
+    this.selections.removeHolder(font?.selection);
   }
 
-  // Lets the current state's font go before Tf or gs selects another, so that a font the new load drops is not kept for a state that no longer selects it; the state holds no font until the selection is made, so that a throw in between cannot release it twice.
+  // Stops the current state holding its font before Tf or gs selects another, so that a font the new load drops is not kept for a state that no longer selects it; the state holds no font until the selection is made, so that a throw in between cannot remove its hold twice.
   private leaveFont(): void {
     const { font } = this.state;
     if (font !== undefined) {
       this.state = { ...this.state, font: undefined };
-      this.selections.release(font.selection);
+      this.selections.removeHolder(font.selection);
     }
   }
 
@@ -1421,7 +1421,7 @@ class Interpreter {
       return undefined;
     }
     const selection = this.selections.of(model);
-    this.selections.retain(selection);
+    this.selections.addHolder(selection);
     return { selection, found };
   }
 
@@ -1432,7 +1432,7 @@ class Interpreter {
     });
   }
 
-  // The model of a font a state selected: the selection's own, or once the reserve let it go, the font read again as the selection found it, through the cache, which charges a dropped font's count as at Tf. A read that fails warns and gives undefined.
+  // The model of a font a state selected: the selection's own, or once the reserve released it, the font read again as the selection found it, through the cache, which charges a dropped font's count as at Tf. A read that fails warns and gives undefined.
   private fontModel({ selection, found }: FontUse): FontModel | undefined {
     if (selection.model !== undefined) {
       return selection.model;

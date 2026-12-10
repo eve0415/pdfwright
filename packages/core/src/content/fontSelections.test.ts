@@ -39,7 +39,7 @@ const loaded = (): { readonly models: readonly [FontModel, FontModel, FontModel]
 const held = (selections: FontSelections, model: FontModel, holders = 1): FontSelection => {
   const selection = selections.of(model);
   for (let index = 0; index < holders; index++) {
-    selections.retain(selection);
+    selections.addHolder(selection);
   }
   return selection;
 };
@@ -55,7 +55,7 @@ describe('FontSelections', () => {
     expect(MAX_HELD_FONT_BYTES).toBe(16 * MIB);
   });
 
-  it('keeps every dropped model that states hold up to the bound, and past it lets the oldest go first, only as many as it must', () => {
+  it('keeps every dropped model that states hold up to the bound, and past it releases the oldest first, only as many as it must', () => {
     const { models } = loaded();
     const atBound = new FontSelections();
     const atBoundAll = models.map(model => held(atBound, model));
@@ -88,15 +88,15 @@ describe('FontSelections', () => {
     ]);
   });
 
-  it('lets a dropped model go when the last state holding its selection lets it go', () => {
+  it('releases a dropped model when the last state holding its selection stops holding it', () => {
     const { models } = loaded();
     const [model] = models;
     const selections = new FontSelections();
     const selection = held(selections, model, 2);
     selections.dropped(model, MIB);
-    selections.release(selection);
+    selections.removeHolder(selection);
     const once = kept(selections, [selection]);
-    selections.release(selection);
+    selections.removeHolder(selection);
     expect([once, kept(selections, [selection]), selection.holders]).toStrictEqual([[[true], MIB], [[false], 0], 0]);
   });
 
@@ -220,11 +220,11 @@ describe('graphics state slots holding a selection', () => {
   });
 });
 
-describe('a handler that stops between letting a font go and selecting the next', () => {
+describe('a handler that stops after a state stops holding its font and before it selects the next', () => {
   it.each([
     { by: 'Tf', select: 'BT /B 1 Tf ET' },
     { by: 'gs', select: '/G gs' },
-  ])('lets the font of the state it leaves go once when it stops at $by', ({ select }) => {
+  ])('stops holding the font of the state it leaves once when it stops at $by', ({ select }) => {
     const objects: ReadonlyArray<TestObject> = [
       ...[10, 11].map(number => ({ number, body: '<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>' })),
       { number: 30, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 100 100]', select) },

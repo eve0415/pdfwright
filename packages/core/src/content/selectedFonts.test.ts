@@ -146,13 +146,13 @@ describe('fonts that saved graphics states select', () => {
     expect([padded.spent, padded.paints, padded.warnings]).toStrictEqual([8_247_001, walk(documentOf(content, {})).paints, []]);
   });
 
-  it('lets the font of the state it leaves go before Tf loads the next, so that the load cannot push a font still held out of the reserve', () => {
+  it('stops holding the font of the state it leaves before Tf loads the next, so that the load cannot push a font still held out of the reserve', () => {
     const content = `BT /A 1 Tf ET ${'q BT /B 1 Tf 0 0 Td (A) Tj /C 1 Tf (A) Tj ET Q BT 0 0 Td (A) Tj ET '.repeat(5)}`;
     const padded = walk(documentOf(content, { A: HALF, B: BIG, C: BIG }));
     expect([padded.spent, padded.paints, padded.warnings]).toStrictEqual([85_904_008, walk(documentOf(content, {})).paints, []]);
   });
 
-  it('lets the font of the state it leaves go before gs loads the next', () => {
+  it('stops holding the font of the state it leaves before gs loads the next', () => {
     const extra = { resources: '/ExtGState<</GB<</Font[11 0 R 1]>>/GC<</Font[12 0 R 1]>>>>' };
     const pads = { A: HALF, B: BIG, C: BIG };
     const padded = walk(documentOf(alternating('/GB  gs', '/GC  gs'), pads, extra));
