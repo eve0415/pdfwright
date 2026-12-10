@@ -195,6 +195,13 @@ const heldAndCounted = async (body: string, count: number, use: (font: FontModel
   return [models.length === count ? held : 0, counted];
 };
 
+// Shows the glyph of `code` alone in a font.
+const showing =
+  (code: number) =>
+  (font: FontModel): void => {
+    inOperation(() => font.glyphs(Uint8Array.of(code), 1, { checks: 0 }));
+  };
+
 const WIDE_FONTS = 4;
 
 // A page that selects WIDE_FONTS Type 0 fonts, each showing CID 1, whose descendants name one W of 66 groups, 1,000 CIDs apart, over one array of 1,000 widths, so that each font builds 65,536 entries of its own; then draws image SENTINEL.
@@ -324,11 +331,6 @@ describe('the fonts the content interpreter keeps', () => {
   });
 
   it('holds no more for a simple font that keeps the glyph of code 255 alone than for one that keeps the glyph of code 0 alone', async () => {
-    const showing =
-      (code: number) =>
-      (font: FontModel): void => {
-        inOperation(() => font.glyphs(Uint8Array.of(code), 1, { checks: 0 }));
-      };
     const [first, firstCounted] = await heldAndCounted('<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>', 4000, showing(0));
     const [last, lastCounted] = await heldAndCounted('<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>', 4000, showing(255));
     expect([firstCounted, lastCounted]).toStrictEqual([5595, 5595]);

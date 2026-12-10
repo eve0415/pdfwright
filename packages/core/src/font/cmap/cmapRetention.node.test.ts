@@ -48,6 +48,10 @@ const blocks = (count: number, operator: string, entry: (index: number) => strin
   return text;
 };
 
+const isSet = (value: unknown): value is ReadonlySet<unknown> => typeof value === 'object' && value !== null && Object.getPrototypeOf(value) === Set.prototype;
+const isMap = (value: unknown): value is ReadonlyMap<unknown, unknown> =>
+  typeof value === 'object' && value !== null && Object.getPrototypeOf(value) === Map.prototype;
+
 // Walk own data properties and the members of each Set and Map, and count each backing buffer once, including any bytes beyond a retained view, each array element and Set or Map member as a slot, and the characters of each string reached.
 const retainedStorage = (roots: ReadonlyArray<object>) => {
   const seen = new Set<object>();
@@ -74,13 +78,13 @@ const retainedStorage = (roots: ReadonlyArray<object>) => {
     if (Array.isArray(value)) {
       slots += value.length;
     }
-    if (value instanceof Set) {
+    if (isSet(value)) {
       slots += value.size;
       for (const member of value) {
         reach(member);
       }
     }
-    if (value instanceof Map) {
+    if (isMap(value)) {
       slots += value.size;
       for (const [key, member] of value) {
         reach(key);
