@@ -27,8 +27,9 @@ import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { shownValue } from '../error/shownValue.ts';
 import { drawFont } from '../font/drawFont.ts';
+import { FontCache } from '../font/fontCache.ts';
 import { decodedBytes, dictionaryOf, latin1, numberOf, numbersOf } from '../font/fontValues.ts';
-import { FontCache, fontKey, fontResourceOwner, graphicsStateFontOwner, pageResourcesOwner } from '../font/loadFont.ts';
+import { fontKey, fontResourceOwner, graphicsStateFontOwner, pageResourcesOwner } from '../font/loadFont.ts';
 import { nameIs } from '../object/nameBytes.ts';
 import { nullEntriesOf, parsedDictionaryEntries, repeatsKeys, storesNull } from '../object/pdfDictionaryEntries.ts';
 import { pdfName } from '../object/pdfObject.ts';
@@ -122,7 +123,7 @@ const DASH = pdfName('D').bytes;
 /** The default for `InterpretOptions.maxContentBytes`: 256 MiB. */
 export const MAX_CONTENT_BYTES = 268_435_456;
 
-/** The decoded content kept for later draws by inspection and by rendering at its default maxKeptBytes: 4 MiB. */
+/** The decoded content kept for later draws by inspection and by rendering at its default keptStateScaleBytes: 4 MiB. */
 export const DEFAULT_KEPT_CONTENT_BYTES = 4_194_304;
 
 /** Page inspections bound kept content and tracked streams independently. */

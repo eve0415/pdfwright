@@ -21,8 +21,8 @@ import { renderPage } from '../renderPage.ts';
 import { OmittedColorants } from './omittedColorants.ts';
 import { RenderColours } from './renderColour.ts';
 
-// At a keptBytes of 524,288 one space may count 262,144 bytes.
-const KEPT_BYTES = 524_288;
+// At a keptStateScaleBytes of 524,288 one space may count 262,144 bytes.
+const SCALE_BYTES = 524_288;
 // A stitching function of 85 Type 2 functions, whose 86 function objects count 264,192 bytes, past that bound.
 const STITCHING = `<</FunctionType 3/Domain[0 1]/Functions[${'<</FunctionType 2/Domain[0 1]/C0[1]/C1[0]/N 1>>'.repeat(85)}]/Bounds[${Array.from({ length: 84 }, (_, bound) => String((bound + 1) / 85)).join(' ')}]/Encode[${'0 1 '.repeat(85)}]>>`;
 // Object 20, a Separation space refused for its tint transform, object 60; object 21, a Separation space that is drawn.
@@ -104,7 +104,7 @@ const paintSequence = (content: string) => {
       }
     },
   });
-  const page = renderPage(document, 0, { size: { kind: 'resolution', pixelsPerInch: 72 }, maxKeptBytes: KEPT_BYTES });
+  const page = renderPage(document, 0, { size: { kind: 'resolution', pixelsPerInch: 72 }, keptStateScaleBytes: SCALE_BYTES });
   return { rgba: [...page.rgba], warnings: page.warnings, reads };
 };
 
@@ -128,7 +128,7 @@ describe('a colour space refused for what it counts, remembered by its reference
   it('is not remembered under a reference that an edit has since pointed at another space', () => {
     const kinds = inOperation(() => {
       const { internals } = opened(SPOTS, undefined);
-      const colours = new RenderColours(internals, { keptBytes: KEPT_BYTES });
+      const colours = new RenderColours(internals, { keptStateScaleBytes: SCALE_BYTES });
       const reference = pdfReference(20, 0);
       const first = colours.resolve(internals.objects.deref(reference), undefined, undefined, 'left-out', reference).kind;
       const replacement = internals.objects.deref(pdfReference(21, 0));
@@ -143,7 +143,7 @@ describe('a colour space refused for what it counts, remembered by its reference
   it('is not given the reference of a paint read before an edit that pointed it at another space', () => {
     const kinds = inOperation(() => {
       const { internals } = opened(SPOTS, undefined, { resources: '/ColorSpace<</R 20 0 R>>', content: '/R cs 0.5 scn 0 0 1 1 re f' });
-      const paints = new PaintColours(new RenderColours(internals, { keptBytes: KEPT_BYTES }), internals, () => undefined);
+      const paints = new PaintColours(new RenderColours(internals, { keptStateScaleBytes: SCALE_BYTES }), internals, () => undefined);
       const events: Array<PaintEvent> = [];
       interpretPage(internals, 0, {
         paint: event => {
@@ -178,7 +178,7 @@ describe('a colour space refused for what it counts, remembered by its reference
   ])('gives the reference to the space read through it and not to a direct part of it ($part)', ({ space, read, kind }) => {
     const found = inOperation(() => {
       const { internals, reads } = opened([{ number: 12, body: space }, { number: 60, body: STITCHING }, OVERSIZED_ICC], 0);
-      const colours = new RenderColours(internals, { keptBytes: KEPT_BYTES });
+      const colours = new RenderColours(internals, { keptStateScaleBytes: SCALE_BYTES });
       const reference = pdfReference(12, 0);
       const kinds = [0, 1].map(() => colours.resolve(internals.objects.deref(reference), undefined, undefined, 'left-out', reference).kind);
       return { kinds, space: reads(12), part: reads(read) };
@@ -189,7 +189,7 @@ describe('a colour space refused for what it counts, remembered by its reference
   it('is found refused by its object when met again through its reference', () => {
     const found = inOperation(() => {
       const { internals, reads } = opened(SPOTS, 64);
-      const colours = new RenderColours(internals, { keptBytes: KEPT_BYTES });
+      const colours = new RenderColours(internals, { keptStateScaleBytes: SCALE_BYTES });
       const reference = pdfReference(20, 0);
       const space = internals.objects.deref(reference);
       const first = colours.resolve(space, undefined).kind;
@@ -209,7 +209,7 @@ describe('a colour space refused for what it counts, remembered by its reference
   it('reuses a refusal for a parsed luminosity group colour space after finding it by reference', () => {
     const found = inOperation(() => {
       const { internals, reads } = opened([{ number: 12, body: '[/ICCBased 102 0 R]' }, OVERSIZED_ICC], 0);
-      const colours = new RenderColours(internals, { keptBytes: KEPT_BYTES });
+      const colours = new RenderColours(internals, { keptStateScaleBytes: SCALE_BYTES });
       const reference = pdfReference(12, 0);
       const first = colours.luminosityGroup(reference, undefined, undefined, { name: () => '/ICC' });
       const parsedAgain = internals.objects.deref(reference);
@@ -235,7 +235,7 @@ describe('a colour space refused for what it counts, remembered by its reference
   ])('preserves the $colorant colorant status when linking a refusal by $key', ({ key, objects, number, transform, drawnReads }) => {
     const found = inOperation(() => {
       const { internals, reads } = opened(objects, 0);
-      const colours = new RenderColours(internals, { keptBytes: KEPT_BYTES, omitColorants: omitting(internals) });
+      const colours = new RenderColours(internals, { keptStateScaleBytes: SCALE_BYTES, omitColorants: omitting(internals) });
       const reference = pdfReference(number, 0);
       const first = internals.objects.deref(reference);
       const byObject = colours.resolve(first, undefined, undefined, 'left-out').kind;
@@ -256,7 +256,7 @@ describe('a colour space refused for what it counts, remembered by its reference
   it('warns only under the name it was first met by when met again under another name through its reference after the document parses it again', () => {
     const found = inOperation(() => {
       const { internals, reads } = opened(SPOTS, 64);
-      const colours = new RenderColours(internals, { keptBytes: KEPT_BYTES });
+      const colours = new RenderColours(internals, { keptStateScaleBytes: SCALE_BYTES });
       const reference = pdfReference(20, 0);
       const first = internals.objects.deref(reference);
       const kinds = [colours.resolve(first, undefined, { name: () => '/CS1 (20 0 R)' }, 'left-out', reference).kind];
@@ -281,7 +281,7 @@ describe('a colour space refused for what it counts, remembered by its reference
   it.each(['resources', 'colour mode'] as const)('rebuilds a refused reference after changing %s', change => {
     const found = inOperation(() => {
       const { internals, reads } = opened(SPOTS, 0);
-      const colours = new RenderColours(internals, { keptBytes: KEPT_BYTES });
+      const colours = new RenderColours(internals, { keptStateScaleBytes: SCALE_BYTES });
       const reference = pdfReference(20, 0);
       const resources = new PdfDictionaryEntries();
       const resolve = (inResources: PdfDictionaryEntries | undefined) => [colours.resolve(reference, inResources).kind, reads(60)];
@@ -301,7 +301,7 @@ describe('a colour space refused for what it counts, remembered by its reference
   it('is found refused by its reference while drawn when it names a colorant omitColorants names', () => {
     const found = inOperation(() => {
       const { internals, reads } = opened(NAMED, 64);
-      const colours = new RenderColours(internals, { keptBytes: KEPT_BYTES, omitColorants: omitting(internals) });
+      const colours = new RenderColours(internals, { keptStateScaleBytes: SCALE_BYTES, omitColorants: omitting(internals) });
       const reference = pdfReference(30, 0);
       return { kinds: [0, 1].map(() => colours.resolve(reference, undefined, undefined, 'drawn').kind), transform: reads(70) };
     });
@@ -311,7 +311,7 @@ describe('a colour space refused for what it counts, remembered by its reference
   it('is built again while drawn when refused while left out, since it names a colorant omitColorants names', () => {
     const found = inOperation(() => {
       const { internals, reads } = opened(NAMED, 64);
-      const colours = new RenderColours(internals, { keptBytes: KEPT_BYTES, omitColorants: omitting(internals) });
+      const colours = new RenderColours(internals, { keptStateScaleBytes: SCALE_BYTES, omitColorants: omitting(internals) });
       const reference = pdfReference(30, 0);
       const kinds = [colours.resolve(reference, undefined, undefined, 'left-out').kind, colours.resolve(reference, undefined, undefined, 'drawn').kind];
       return { kinds, transform: reads(70) };
@@ -322,7 +322,7 @@ describe('a colour space refused for what it counts, remembered by its reference
   it('is built again while drawn when refused through its reference while left out and met again by its object, since it names a colorant omitColorants names', () => {
     const found = inOperation(() => {
       const { internals, reads } = opened(NAMED, 64);
-      const colours = new RenderColours(internals, { keptBytes: KEPT_BYTES, omitColorants: omitting(internals) });
+      const colours = new RenderColours(internals, { keptStateScaleBytes: SCALE_BYTES, omitColorants: omitting(internals) });
       const reference = pdfReference(30, 0);
       const space = internals.objects.deref(reference);
       const first = colours.resolve(space, undefined, undefined, 'left-out', reference).kind;
@@ -337,7 +337,7 @@ describe('a colour space refused for what it counts, remembered by its reference
   it('leaves a kept space that names a colorant omitColorants names to be found by its object, which converts it drawn as a resolver that kept nothing', () => {
     const found = inOperation(() => {
       const { internals } = opened(NAMED, undefined);
-      const options = { keptBytes: KEPT_BYTES, omitColorants: omitting(internals) };
+      const options = { keptStateScaleBytes: SCALE_BYTES, omitColorants: omitting(internals) };
       const colours = new RenderColours(internals, options);
       const reference = pdfReference(31, 0);
       const space = internals.objects.deref(reference);
@@ -355,8 +355,8 @@ describe('a colour space refused for what it counts, remembered by its reference
     const found = inOperation(() => {
       const space: TestObject = { number: 5, body: '[/Separation/Spot[/ICCBased 102 0 R]<</FunctionType 2/Domain[0 1]/C0[0 0 0]/C1[1 0.5 0]/N 1>>]' };
       const { internals, reads } = opened([space, P3], 64);
-      // At a keptBytes of 15,731 the space reads less than the bound and counts more once its profile is counted at twice its buffer.
-      const colours = new RenderColours(internals, { keptBytes: 15_731 });
+      // At a keptStateScaleBytes of 15,731 the space reads less than the bound and counts more once its profile is counted at twice its buffer.
+      const colours = new RenderColours(internals, { keptStateScaleBytes: 15_731 });
       const reference = pdfReference(5, 0);
       return { kinds: [0, 1].map(() => colours.resolve(reference, undefined).kind), profile: reads(102) };
     });

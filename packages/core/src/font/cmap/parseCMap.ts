@@ -6,9 +6,10 @@ import { readContentByteSpans } from '../../content/contentOperations.ts';
 import { ParseError } from '../../error/parseError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { pdfName } from '../../object/pdfObject.ts';
+import { latin1 } from '../fontValues.ts';
 
 import { ProblemLog } from './cmapProblems.ts';
-import { ByteList, CidMappings, UnicodeColumns, UnicodeMappings } from './codeMappings.ts';
+import { CidMappings, GrowingArray, UnicodeColumns, UnicodeMappings } from './codeMappings.ts';
 
 /** The most entries one CMap may define, counting each codespace range, character mapping and notdef mapping, and each item of a bfrange array besides its range; more throws ResourceLimitError. */
 export const MAX_CMAP_ENTRIES = 65_536;
@@ -50,14 +51,6 @@ export interface ParsedCMap {
 const REGISTRY = pdfName('Registry').bytes;
 const ORDERING = pdfName('Ordering').bytes;
 const SUPPLEMENT = pdfName('Supplement').bytes;
-
-const latin1 = (bytes: Uint8Array): string => {
-  let text = '';
-  for (const byte of bytes) {
-    text += String.fromCodePoint(byte);
-  }
-  return text;
-};
 
 const codeValue = (bytes: Uint8Array): number => {
   let value = 0;
@@ -137,7 +130,7 @@ class CMapReader {
   ordering: Uint8Array | undefined = undefined;
   supplement: number | undefined = undefined;
   hasSystemInfo = false;
-  private readonly codespaces = new ByteList();
+  private readonly codespaces = new GrowingArray(length => new Uint8Array(length), 16);
   private codespaceCount = 0;
   private readonly cids = cidColumns();
   private readonly notdefs = cidColumns();
@@ -146,8 +139,8 @@ class CMapReader {
   truncated = 0;
   private entries = 0;
 
-  private count(): void {
-    this.entries++;
+  private count(entries = 1): void {
+    this.entries += entries;
     if (this.entries > MAX_CMAP_ENTRIES) {
       throw new ResourceLimitError('cmap-entries', `a CMap defines more than ${String(MAX_CMAP_ENTRIES)} entries`);
     }
@@ -282,10 +275,7 @@ class CMapReader {
   // "Consecutive codes starting with srcCode1 and ending with srcCode2 shall be mapped to the destination strings in the array starting with dstString1 and ending with dstStringm."
   private arrayRange(range: CodeRange, items: ReadonlyArray<PdfDirectObject>): void {
     const span = range.high - range.low;
-    this.entries += items.length;
-    if (this.entries > MAX_CMAP_ENTRIES) {
-      throw new ResourceLimitError('cmap-entries', `a CMap defines more than ${String(MAX_CMAP_ENTRIES)} entries`);
-    }
+    this.count(items.length);
     const strings: Array<ReadonlyArray<number> | undefined> = [];
     for (let index = 0; index < Math.min(items.length, span + 1); index++) {
       const item = items[index];
@@ -380,7 +370,7 @@ class CMapReader {
       writingMode: this.writingMode,
       cidSystemInfo: this.hasSystemInfo ? { registry: this.registry?.slice(), ordering: this.ordering?.slice(), supplement: this.supplement } : undefined,
       useCMap: this.useCMap,
-      codespaces: { length: this.codespaceCount, records: this.codespaces.bytes() },
+      codespaces: { length: this.codespaceCount, records: this.codespaces.values() },
       cids: CidMappings.build(this.cids),
       notdefs: CidMappings.build(this.notdefs),
       unicode: UnicodeMappings.build(this.unicode),

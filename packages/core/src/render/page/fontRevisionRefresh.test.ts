@@ -79,7 +79,7 @@ describe('a font read before the object revision changed', () => {
     const data = program(0);
     // Without the edit the embedded font's program and its glyph's 4 points are read once for its three strings. With it, the first string after the change reads both again, and the second string takes them from what that read kept.
     expect(spent(data, false)).toBe(9249);
-    expect(spent(data, true)).toBe(10_218);
+    expect(spent(data, true)).toBe(10_219);
     // The program's 1,000 padding bytes and 16-byte table record are charged once more with the edit, as the data is read once more.
     const long = program(1000);
     expect(spent(long, true) - spent(data, true)).toBe(spent(long, false) - spent(data, false) + (long.length - data.length));
@@ -469,7 +469,7 @@ describe('what fontProvider gave for a font whose objects an edit made during th
     expect([drawnAfterEmbed(false, false), drawnAfterEmbed(true, false), drawnAfterEmbed(true, true)]).toStrictEqual([
       { asked: 1, pixels: [0, 0], charged: 6047 },
       { asked: 1, pixels: [0, 0], charged: 7951 },
-      { asked: 1, pixels: [0, 255], charged: 17_258 },
+      { asked: 1, pixels: [0, 255], charged: 17_259 },
     ]);
   });
 
@@ -497,13 +497,13 @@ describe('what fontProvider gave for a font whose objects an edit made during th
     const asked: Array<readonly [number | undefined, number]> = [];
     const requests = [
       [32, 4796],
-      [33, 13_355],
-      [34, 21_154],
+      [33, 13_356],
+      [34, 21_386],
     ];
-    expect([draw(28_961, asked), asked]).toStrictEqual([28_961, requests]);
+    expect([draw(29_424, asked), asked]).toStrictEqual([29_424, requests]);
     for (const [limit, expected] of [
-      [21_154, requests],
-      [21_153, requests.slice(0, 2)],
+      [21_386, requests],
+      [21_385, requests.slice(0, 2)],
     ] as const) {
       const askedAtLimit: Array<readonly [number | undefined, number]> = [];
       expect(() => draw(limit, [])).toThrow(ResourceLimitError);
@@ -633,7 +633,7 @@ describe('what fontProvider gave, in a call with no edit', () => {
     budget.run(() =>
       renderPage(document, 0, {
         size: PPI_72,
-        maxKeptBytes: 32_768,
+        keptStateScaleBytes: 32_768,
         fontProvider: ({ name }) => {
           asked.push(name);
           return providedProgram(700);

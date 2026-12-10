@@ -16,7 +16,11 @@ import { latin1Bytes, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 import { syntheticTrueType } from '../testing/syntheticTrueType.ts';
 import { textPdfBytes } from '../testing/textPdf.ts';
 
-import { FontCache, fontDictionaryForm, fontKey, MAX_CACHED_CODES, MAX_DROPPED_RECORD_BYTES, MAX_FONT_CACHE_BYTES } from './loadFont.ts';
+import { MAX_FONT_CACHE_BYTES } from './boundedFonts.ts';
+import { MAX_DROPPED_RECORD_BYTES } from './droppedFontRecords.ts';
+import { FontCache } from './fontCache.ts';
+import { fontDictionaryForm } from './fontValueComparison.ts';
+import { fontKey, MAX_CACHED_CODES } from './loadFont.ts';
 import { fontDocument } from './testing/fontDocument.ts';
 
 const isCollector = (value: unknown): value is () => void => typeof value === 'function';
@@ -474,7 +478,7 @@ describe('the fonts the content interpreter keeps', () => {
     const full = (await settledBytes()) - kept;
     // Using the cache after the sample keeps it, and so its records, alive through the sample.
     expect(cache).toBeInstanceOf(FontCache);
-    // 56,570 and 116,570 records of these keys would count more than MAX_DROPPED_RECORD_BYTES many times over, and hold about 11 MB and 22 MB; a record of a key of 20 characters counts 276 bytes, so the cache keeps about 15,200 of them while it adds and forgets others.
+    // 56,570 and 116,570 records of these keys would count more than MAX_DROPPED_RECORD_BYTES many times over; a record of a key of 20 characters counts 612 bytes, so the cache keeps about 6,850 of them while it adds and forgets others.
     expect(half).toBeLessThanOrEqual(MAX_DROPPED_RECORD_BYTES);
     expect(full).toBeLessThanOrEqual(MAX_DROPPED_RECORD_BYTES);
   });

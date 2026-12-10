@@ -2541,9 +2541,9 @@ describe('luminosity groups in another mode', () => {
   });
 });
 
-describe('bounds scaled by keptBytes', () => {
-  // At keptBytes 524,288, 2^25 / 64, the resolver keeps 262,144 bytes (16 MiB / 64) in at most 4 spaces (256 / 64), and 16 converted colours (1,024 / 64) whose keys hold at most 512 characters (32,768 / 64).
-  const small = { keptBytes: 524_288 } as const;
+describe('bounds scaled by keptStateScaleBytes', () => {
+  // At keptStateScaleBytes 524,288, 2^25 / 64, the resolver keeps 262,144 bytes (16 MiB / 64) in at most 4 spaces (256 / 64), and 16 converted colours (1,024 / 64) whose keys hold at most 512 characters (32,768 / 64).
+  const small = { keptStateScaleBytes: 524_288 } as const;
   const cap = 262_144;
   // A sampled tint transform counted as its function object, 3,072 bytes, its dictionary with a Filter, FUNCTION_DICTIONARY + 241 bytes, and its samples.
   const tint = 3072 + FUNCTION_DICTIONARY + 241;
@@ -2699,16 +2699,16 @@ describe('bounds scaled by keptBytes', () => {
 });
 
 describe('counts of entries the resolver keeps that scale to 0, kept at 1', () => {
-  it('keeps one space at keptBytes 131,071, where 256 spaces scale to 0, and resolves it again once another is resolved after it', () => {
+  it('keeps one space at keptStateScaleBytes 131,071, where 256 spaces scale to 0, and resolves it again once another is resolved after it', () => {
     // 256 × 131,071 / 2^25 = 0.99, kept at 1; the kept bytes there, 65,535, hold a Lab space.
-    const once = labTurns(1, { keptBytes: 131_071 });
-    const twice = labTurns(2, { keptBytes: 131_071 });
+    const once = labTurns(1, { keptStateScaleBytes: 131_071 });
+    const twice = labTurns(2, { keptStateScaleBytes: 131_071 });
     expect([once.length, once[1] === once[0], twice.length, twice[2] === twice[0]]).toStrictEqual([2, true, 3, false]);
   });
 
-  it('keeps one converted colour at keptBytes 32,767, where 1,024 colours scale to 0, and converts it again once another is converted after it', () => {
+  it('keeps one converted colour at keptStateScaleBytes 32,767, where 1,024 colours scale to 0, and converts it again once another is converted after it', () => {
     // 1,024 × 32,767 / 2^25 = 0.99, kept at 1. A's first colour converted again charges nothing while it is the one kept, and the 288 bytes its tint transform charges once B's colour has dropped it.
-    expect([firstColourCharge(0, 1, { keptBytes: 32_767 }), firstColourCharge(1, 1, { keptBytes: 32_767 })]).toStrictEqual([0, 288]);
+    expect([firstColourCharge(0, 1, { keptStateScaleBytes: 32_767 }), firstColourCharge(1, 1, { keptStateScaleBytes: 32_767 })]).toStrictEqual([0, 288]);
   });
 });
 
@@ -2763,10 +2763,10 @@ const alternatingNamesFill = (
     return { shown: paints.map(shown), warnings: colours.warnings, bytes: colours.keptBytes, parses: [parses.get(7), parses.get(8)] };
   });
 
-// alternatingNamesFill at `keptBytes`, in a document keeping at most 1,024 bytes of parsed objects and in one keeping 8 MiB, which keeps every object parsed.
-const alternatingNamesAt = (keptBytes: number) => [
-  alternatingNamesFill(1024, () => ({ keptBytes })),
-  alternatingNamesFill(8 * 1024 * 1024, () => ({ keptBytes })),
+// alternatingNamesFill at `keptStateScaleBytes`, in a document keeping at most 1,024 bytes of parsed objects and in one keeping 8 MiB, which keeps every object parsed.
+const alternatingNamesAt = (keptStateScaleBytes: number) => [
+  alternatingNamesFill(1024, () => ({ keptStateScaleBytes })),
+  alternatingNamesFill(8 * 1024 * 1024, () => ({ keptStateScaleBytes })),
 ];
 
 // Options leaving out the colorant Y, whose OmittedColorants records each callback the resolver passes it, which gives the bytes of the colorant names the resolver holds.
@@ -2802,7 +2802,7 @@ describe('objects a space reads through a reference', () => {
   });
 
   it('keeps such a space at the bytes it counts and refuses it a byte below, whether or not the document parses its objects again', () => {
-    // keptBytes 2n bounds what a space counts at n bytes (KEPT_BYTES, 16 MiB, scaled by keptBytes / 32 MiB); the space counts 7,635 bytes, each name once, though the first document parses each name three times and the second once.
+    // keptStateScaleBytes 2n bounds what a space counts at n bytes (KEPT_SPACE_BYTES, 16 MiB, scaled by keptStateScaleBytes / 32 MiB); the space counts 7,635 bytes, each name once, though the first document parses each name three times and the second once.
     const kept = { shown: [[51, 51, 51]], warnings: [], bytes: 7635 };
     const refused = {
       shown: ['unreadable'],

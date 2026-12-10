@@ -4,7 +4,7 @@ import { currentMeter } from '../../document/operation.ts';
 import { pdfReference } from '../../object/pdfObject.ts';
 import { inOperation } from '../../testing/inOperation.ts';
 import { latin1Bytes, streamBody } from '../../testing/pdfBuilder.ts';
-import { FontCache } from '../loadFont.ts';
+import { FontCache } from '../fontCache.ts';
 import { fontDocument } from '../testing/fontDocument.ts';
 
 import { CMap } from './cmap.ts';
@@ -168,6 +168,22 @@ describe('what a parsed CMap holds', () => {
     expect(objects).toBeLessThan(60);
     expect(slots).toBeLessThanOrEqual(MANY + 32);
     expect(characters).toBeLessThanOrEqual(7 * MANY);
+  });
+
+  it.each([
+    { label: '/CMapName def', text: (name: string) => `/CMapName /${name} def`, kept: (parsed: ReturnType<typeof parseCMap>) => parsed.name },
+    { label: 'usecmap', text: (name: string) => `/${name} usecmap`, kept: (parsed: ReturnType<typeof parseCMap>) => parsed.useCMap },
+  ])('holds a name of 65,000 bytes given by $label as a flat string of one byte a character', ({ text, kept }) => {
+    // Bytes 80 to 9F decode differently as windows-1252, which the WHATWG label latin1 names.
+    const name = `#80#9f#ff${'A'.repeat(MANY - 3)}`;
+    const bytes = latin1Bytes(text(name));
+    const before = heldBytes();
+    const parsed = parseCMap(bytes, 32);
+    const held = heldBytes() - before;
+    // Comparing the name's contents can flatten it, so it is read only after the heap is measured.
+    expect(kept(parsed)?.length).toBe(MANY);
+    expect(held).toBeLessThan(2 * MANY);
+    expect(kept(parsed)).toBe(`\u0080\u009fÿ${'A'.repeat(MANY - 3)}`);
   });
 
   it('shares empty mapping and problem storage across CMaps', () => {

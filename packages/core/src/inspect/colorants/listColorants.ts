@@ -7,6 +7,7 @@ import type { PdfDictionaryEntries } from '../../object/pdfDictionaryEntries.ts'
 import type { PdfObject } from '../../object/pdfObject.ts';
 import type { AlternateSummary, ColorantKind, ColorantsBudget, SpaceColorant } from './colorSpaceColorants.ts';
 
+import { compareBytes } from '../../bytes/compareBytes.ts';
 import { DefaultColorSpaces } from '../../content/defaultColorSpace.ts';
 import { MAX_INSPECT_WARNINGS, PageWarnings } from '../../content/inspectWarning.ts';
 import { INSPECTION_KEPT_CONTENT_LIMITS, interpretPage, interpreterLimits, paintAlpha } from '../../content/interpreter.ts';
@@ -16,8 +17,9 @@ import { internalsOf, processedBytesCap, withCappedDocumentOperation } from '../
 import { createInheritedCache, inherited } from '../../document/loadedPage.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { shownValue } from '../../error/shownValue.ts';
+import { FontCache } from '../../font/fontCache.ts';
 import { dictionaryOf, latin1, numberOf } from '../../font/fontValues.ts';
-import { FontCache, pageResourcesOwner } from '../../font/loadFont.ts';
+import { pageResourcesOwner } from '../../font/loadFont.ts';
 import { pdfName } from '../../object/pdfObject.ts';
 import { walkResources } from '../../resourceGraph/walkResources.ts';
 
@@ -95,7 +97,7 @@ export interface ListColorantsOptions {
   readonly maxContentBytes?: number;
   /**
    * The bytes the whole call may process, over every page it inspects rather than for each page, counted as `LoadOptions.maxProcessedBytes` counts them for one operation; past it ResourceLimitError with reason `max-processed-bytes` is thrown.
-   * The call runs under the smaller of this and the document's own limit, and inside an entry of a budget (`createBudget`), or a call on the same document, it also stops where that has no bytes left. Building the fonts appended content shows is inside the cap. Only processed bytes are capped: image limits are as without the option. Default: no cap, also when `null`.
+   * The call runs under the smaller of this and the document's own limit, and inside an entry of a budget (`createBudget`), or a call on the same document, it also stops where that has no bytes left. Building the fonts appended content shows, which the call does first, charges no processed bytes, so the cap does not bound it. Only processed bytes are capped: image limits are as without the option. Default: no cap, also when `null`.
    */
   readonly maxProcessedBytes?: number;
   /**
@@ -204,16 +206,6 @@ const contextPainters = ({ sources }: PaintContext): Array<PaintedBy> => {
     painters.push('annotation');
   }
   return painters;
-};
-
-const compareBytes = (left: Uint8Array, right: Uint8Array): number => {
-  for (let index = 0; index < Math.min(left.length, right.length); index++) {
-    const difference = (left[index] ?? 0) - (right[index] ?? 0);
-    if (difference !== 0) {
-      return difference;
-    }
-  }
-  return left.length - right.length;
 };
 
 class PageScan {

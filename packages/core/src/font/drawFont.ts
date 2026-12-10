@@ -13,8 +13,9 @@ const FONT_DESCRIPTOR = pdfName('FontDescriptor').bytes;
 const BASE_ENCODING = pdfName('BaseEncoding').bytes;
 const DIFFERENCES = pdfName('Differences').bytes;
 
-/** The key a font's outlines are kept under (GlyphOutlineCache): the font's key for the first identity its font cache gave the key, and the key followed by `@` and the identity generation for a later one (FontModel `generation`), so that an outline read for one identity is never served for another. */
-const instanceKey = ({ key, generation }: Pick<FontModel, 'key' | 'generation'>): string => (generation === 0 ? key : `${key}@${String(generation)}`);
+/** The key a font's outlines are kept under (GlyphOutlineCache): the font's key for the first identity its font cache gave the key, and the key followed by `@` and the identity serial for a later one (FontModel `identitySerial`), so that an outline read for one identity is never served for another. */
+const instanceKey = ({ key, identitySerial }: Pick<FontModel, 'key' | 'identitySerial'>): string =>
+  identitySerial === 0 ? key : `${key}@${String(identitySerial)}`;
 
 /**
  * What fontOutlines reads of a font: its key and the key its outlines are cached under (`instanceKey`), its subtype and its descendant CIDFont's, and its FontDescriptor entry (the descendant's for a Type 0 font) and Encoding entry, neither followed.
@@ -152,14 +153,14 @@ export const DRAW_FONT_ITEM_BYTES = 64;
 export const DRAW_FONT_NAME_BYTES = 127;
 
 /**
- * What the renderer reads of a font for a glyph a draw handler is given, a text clip's included, copied out of the model when the font's first such glyph is made, so that a glyph keeps none of the model, which the content interpreter's font cache may drop: its key, identity and generation, what fontOutlines reads (`outline`), its BaseFont, the font dictionary's Subtype entry and the descendant CIDFont's CIDSystemInfo entry as written, a direct CIDSystemInfo dictionary kept as its Ordering entry alone, the item count of a Differences array that a direct Encoding dictionary holds directly, and its vertical extent.
+ * What the renderer reads of a font for a glyph a draw handler is given, a text clip's included, copied out of the model when the font's first such glyph is made, so that a glyph keeps none of the model, which the content interpreter's font cache may drop: its key, identity and identity serial, what fontOutlines reads (`outline`), its BaseFont, the font dictionary's Subtype entry and the descendant CIDFont's CIDSystemInfo entry as written, a direct CIDSystemInfo dictionary kept as its Ordering entry alone, the item count of a Differences array that a direct Encoding dictionary holds directly, and its vertical extent.
  * A reference is kept as written and read when the renderer reads the entry, so a DrawFont gives every read the model gives; an edit made during the call makes the font cache give a new model, with its own DrawFont, and leaves what a DrawFont copied from an earlier model as that model holds it.
  * `counted` is what the content interpreter counts against `maxClipPathBytes` for each text clip node that keeps the font's glyphs: DRAW_FONT_ITEM_BYTES for each reduced Encoding item past DRAW_FONT_ITEMS, which only references in a Differences array reach, and each BaseFont byte past DRAW_FONT_NAME_BYTES.
  */
 export interface DrawFont {
   readonly key: string;
   readonly identity: object;
-  readonly generation: number;
+  readonly identitySerial: number;
   readonly outline: OutlineFont;
   readonly baseFont: Uint8Array | undefined;
   readonly subtype: PdfDirectObject | undefined;
@@ -197,7 +198,7 @@ export const drawFont = (font: FontModel): DrawFont => {
   return {
     key: font.key,
     identity: font.identity,
-    generation: font.generation,
+    identitySerial: font.identitySerial,
     outline,
     baseFont: font.baseFont,
     subtype: subtype?.kind === 'reference' || subtype?.kind === 'name' ? subtype : undefined,

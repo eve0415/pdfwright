@@ -13,7 +13,7 @@ import { describe, expect, it } from 'vitest';
 import { currentMeter } from '../../document/operation.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { outlineFont } from '../../font/drawFont.ts';
-import { FontCache } from '../../font/loadFont.ts';
+import { FontCache } from '../../font/fontCache.ts';
 import { fontDocument } from '../../font/testing/fontDocument.ts';
 import { pdfName, pdfReference } from '../../object/pdfObject.ts';
 import { inOperation } from '../../testing/inOperation.ts';

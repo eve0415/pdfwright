@@ -5,7 +5,8 @@ import type { InterpretOptions } from './interpreter.ts';
 
 import { describe, expect, it, vi } from 'vitest';
 
-import { FontCache, MAX_FONT_CACHE_BYTES } from '../font/loadFont.ts';
+import { MAX_FONT_CACHE_BYTES } from '../font/boundedFonts.ts';
+import { FontCache } from '../font/fontCache.ts';
 import { fontDocument } from '../font/testing/fontDocument.ts';
 import { pdfReference } from '../object/pdfObject.ts';
 import { inOperation, inOperationOf } from '../testing/inOperation.ts';

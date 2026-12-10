@@ -1,4 +1,4 @@
-import type { Budget, LoadOptions, LoadedDocument, PagePaint } from '@pdfwright/core';
+import type { Budget, LoadOptions, LoadedDocument, PagePaint, PdfDirectObject } from '@pdfwright/core';
 import type { RenderPageOptions } from '@pdfwright/core/render';
 import type { TestObject } from '@pdfwright/core/testing';
 
@@ -20,6 +20,7 @@ import {
   pdfDictionary,
   pdfInteger,
   pdfName,
+  pdfReal,
   pdfReference,
   pdfString,
   placePage,
@@ -167,14 +168,18 @@ const expectedInputs = {
   editedFontSource: 'a76415e9fcf74ab3b77525b572e4cd693b4e57b61f128be6e769d28ed30b1be1',
   recordAfterEditSource: '0be23c7a50f09d0d467727693740e2418651920dbc518b1bc6a1bc9e72d3b8e7',
   reusedRecordEditedSource: '6937602126f4c36f7f4558aedcac27de3e6b288ae77acfcb8acb1ba8eb1b7a29',
+  editLogSource: '4d25ff0abbf9ef25af00d1e584cb5d8556e5f6511089ca94daa698eed4473eeb',
   directFontValuesSource: '6880a35988849ec11f8a6b93fc69061fcfec7d376788c89db775ce3d1dc12972',
   readRangeGapSource: 'c2adcb34ef03d06ca440337f27549a375aedfd4d22beb1cea288ed0a66cba357',
+  pastBoundPadSource: '33c2f1e2e80365f0a7bc630d96c7a5976acc4e94b19dc817a427d9351c4dfb31',
+  pastBoundFormSource: '2a9fc84b97393046ea1597c9d4ac3e03bc4596c5d6d87dd46830112f029b667a',
   addedPastListedSource: '8a89b2f968becffe3859bde32862caa9a259ee87fb0acf991e7383ca91bf8a14',
-  droppedRecordsSource: '1a099358f54377f00c53602bf7bc3bd22a59fea0f4eae9fb8b41a2f61a212584',
-  forgottenRecordSource: '492f7e67247719f39c53fc3375a52aacb28b79cccf35202c2f34e9cdd5907617',
+  droppedRecordsSource: '9144ba39279a2d50d991e15614a4d58a246349880cf2783e7167474b592307b6',
+  forgottenRecordSource: 'ce4aa40a0bc67cba418678421d72fe7b32fd5c5ddd32f769b52f3090d1db8489',
   directFontFormSource: '246bb9a53b4d02fef62719973f72eb34a1a5d0da86249a43ddde62ca4addbddb',
   unsharedNamesSource: 'b935ba6bceb37cb4d2d54c83247833512803255813755d7376daf57d2b556643',
   writtenFontFormSource: 'dbfe6952025368db76b352aa68e254740b2ae0cf5b9ad5ff94eadbb4e5427fe9',
+  incomparableFontSource: '7db9ff2bbcdaf01fc3903aca34c6c39d7ff6d87c3b30e53e4db7f7e9564671d7',
   keptChainsSource: 'eede5760d947d915da0aa09d366690c8f7b04fc98ab58509a46e277c2dc6f8d7',
   chargedChainSource: 'cfd245b66bff8472344e869ae929c64576dbee454bd3da149c42351d1a7e8284',
   inheritedTintSource: '98083e5ed6cdeb441855531a3da89ef9b6b6f090b88193f58bfa40034af4cc4f',
@@ -439,11 +444,18 @@ const recordAfterEditSource = (): Uint8Array<ArrayBuffer> => {
   );
 };
 
-// Font A, object 10, selected, dropped by the three pad fonts and selected again with no edit made, so that it takes back its identity, then a fill, at which the walk sets object 30, which A does not read, and A selected again: a font that took back its identity is read again after any edit, charged its count.
+// Font A, object 10, selected, dropped by the three pad fonts and selected again with no edit made, so that it takes back its identity, then a fill, at which the walk sets object 30, which A does not read, and A selected again: a font that took back its identity records into the read set of the model it replaces, so it is read again only after an edit of an object that set holds, and this selection charges only the entry of the edit log it reads.
 const reusedRecordEditedSource = (): Uint8Array<ArrayBuffer> =>
   onePage(`/Font<</A 10 0 R${PAD_RESOURCES}>>`, `BT /A 10 Tf ${PAD_SELECTIONS} /A 10 Tf ET 0 0 1 1 re f BT /A 10 Tf 1 1 Td (a) Tj ET`, [
     { number: 10, body: '<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>' },
     ...PAD_FONTS,
+    ...UNREAD_OBJECTS,
+  ]);
+
+// Font A, object 10, selected, then a fill, at which the walk sets objects 30, 31 and 30 again, none of which A reads, and A selected again: the selection reads the three entries of the edit log, the first of which the second edit of object 30 superseded, and charges one byte for each.
+const editLogSource = (): Uint8Array<ArrayBuffer> =>
+  onePage('/Font<</A 10 0 R>>', 'BT /A 10 Tf ET 0 0 1 1 re f BT /A 10 Tf ET', [
+    { number: 10, body: '<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>' },
     ...UNREAD_OBJECTS,
   ]);
 
@@ -461,6 +473,63 @@ const directFontValuesSource = (): Uint8Array<ArrayBuffer> =>
     { number: 16, body: directFontForm('Courier') },
     ...UNREAD_OBJECTS,
   ]);
+
+// Form 15, whose resources hold font F directly, a dictionary `font` whose comparison with an equal value passes MAX_COMPARED_FONT_STEPS, drawn, then a fill, at which the walk sets object 30, and the form drawn again, on a document that keeps no parsed object: the second draw compares an equal value of F in full, charging each step past the bound, and keeps the font. With `dropped`, the page then selects the three pad fonts, which drop F, and draws the form again, which reads F again, charged its count.
+const pastBoundFontSource = (font: string, dropped: boolean): Uint8Array<ArrayBuffer> =>
+  onePage(
+    `/XObject<</Fm 15 0 R>>${dropped ? `/Font<<${PAD_RESOURCES}>>` : ''}`,
+    `/Fm Do 0 0 1 1 re f /Fm Do${dropped ? ` BT ${PAD_SELECTIONS} ET /Fm Do` : ''}`,
+    [
+      { number: 15, body: streamBody(`/Type/XObject/Subtype/Form/BBox[0 0 20 20]/Resources<</Font<</F${font}>>>>`, 'BT /F 10 Tf ET') },
+      ...UNREAD_OBJECTS,
+      ...(dropped ? PAD_FONTS : []),
+    ],
+  );
+// A Helvetica font with a Pad of 4,100 zeros, kept whole by its model, and a Type 0 font whose descendant, written directly, holds a direct W of 4,100 widths, which its model keeps a copy of without W and compares through the canonical form of the dictionary as written, which its count takes in.
+const PAST_BOUND_PAD_FONT = `<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Pad[${'0 '.repeat(4100)}]>>`;
+const PAST_BOUND_W_FONT = `<</Type/Font/Subtype/Type0/BaseFont/X/Encoding/Identity-H/DescendantFonts[<</Type/Font/Subtype/CIDFontType0/BaseFont/X/CIDSystemInfo<</Registry(Adobe)/Ordering(Identity)/Supplement 0>>/W[1[${'500 '.repeat(4100)}]]>>]>>`;
+
+// Form 15, whose resources hold font F directly, a Type 0 font whose descendant, written directly, holds a direct W of 10 widths, which its model keeps a copy of without W and compares through the canonical form of the dictionary as written, drawn, then a fill, and the form drawn again.
+const incomparableFontSource = (): Uint8Array<ArrayBuffer> =>
+  onePage('/XObject<</Fm 15 0 R>>', '/Fm Do 0 0 1 1 re f /Fm Do', [
+    {
+      number: 15,
+      body: streamBody(
+        `/Type/XObject/Subtype/Form/BBox[0 0 20 20]/Resources<</Font<</F<</Type/Font/Subtype/Type0/BaseFont/X/Encoding/Identity-H/DescendantFonts[<</Type/Font/Subtype/CIDFontType0/BaseFont/X/CIDSystemInfo<</Registry(Adobe)/Ordering(Identity)/Supplement 0>>/W[1[${'500 '.repeat(10)}]]>>]>>>>>>`,
+        'BT /F 10 Tf ET',
+      ),
+    },
+  ]);
+
+// The dictionary `entries` holds under `key`.
+const dictionaryAt = (entries: PdfDictionaryEntries, key: string): PdfDictionaryEntries => {
+  const value = entries.get(latin1Bytes(key));
+  assert(value?.kind === 'dictionary', `${key} must be a dictionary.`);
+  return value.entries;
+};
+
+// A copy of `entries` with `value` under `key`.
+const withEntry = (entries: PdfDictionaryEntries, key: string, value: PdfDirectObject): PdfDictionaryEntries =>
+  new PdfDictionaryEntries([...entries.entries(), [latin1Bytes(key), value]]);
+
+// Sets form 15 of `document` to a copy whose font F also holds a Junk dictionary of 20,001 entries: A, an exact real of 10^400 over 10^400, whose numerator and denominator each convert to an infinite double, so that it compares as NaN and no value equals it, and K00000 to K19999, zeros.
+const setIncomparableFont = (document: LoadedDocument) => (): void => {
+  const form = document.get(pdfReference(15, 0));
+  assert(form.kind === 'stream', 'Object 15 must be a form.');
+  const resources = dictionaryAt(form.dictionary, 'Resources');
+  const fonts = dictionaryAt(resources, 'Font');
+  const junk = new PdfDictionaryEntries([
+    [latin1Bytes('A'), pdfReal({ numerator: 10n ** 400n, denominator: 10n ** 400n })],
+    ...Array.from({ length: 20_000 }, (_, index): [Uint8Array, PdfDirectObject] => [latin1Bytes(`K${String(index).padStart(5, '0')}`), pdfInteger(0)]),
+  ]);
+  const font = withEntry(dictionaryAt(fonts, 'F'), 'Junk', pdfDictionary(junk));
+  const dictionary = withEntry(
+    form.dictionary,
+    'Resources',
+    pdfDictionary(withEntry(resources, 'Font', pdfDictionary(withEntry(fonts, 'F', pdfDictionary(font))))),
+  );
+  document.set(pdfReference(15, 0), { ...form, dictionary });
+};
 
 // Font A, object 10, a Type 0 font whose descendant's W array, object 40, holds references to the 17 even objects from 100 to 132, which its load reads and which build no W entry, selected, then a fill, at which the walk sets object 101, which A does not read, and A selected again: A keeps the objects it read as at most 16 ranges, so the first ranges join over 101 and A is read again, charged its count.
 const readRangeGapSource = (): Uint8Array<ArrayBuffer> =>
@@ -544,9 +613,9 @@ const writtenFontFormSource = (): Uint8Array<ArrayBuffer> => {
   );
 };
 
-// A page whose content selects, in turn, `count` distinct direct empty font dictionaries of its Font subdictionary: each counts 4,320 bytes, so the content interpreter's font cache keeps the last 3,883 and records each font it drops, the record counting 256 bytes beside its key, `direct:3.0:` and the resource name in hexadecimal. The first font's name has 6 bytes and every other font's 4, so the records of 15,252 fonts, those dropped when 19,135 are selected, count 4 MiB, the bound on them, and a font more makes the cache forget the record of the first font and charge its count.
+// A page whose content selects, in turn, `count` distinct direct empty font dictionaries of its Font subdictionary: each counts 4,320 bytes, so the content interpreter's font cache keeps the last 3,883 and records each font it drops, the record counting 592 bytes beside its key, `direct:3.0:` and the resource name in hexadecimal. The first font's name has 84 bytes and every other font's 5, so the records of 6,842 fonts, those dropped when 10,725 are selected, count 4 MiB, the bound on them, and a font more makes the cache forget the record of the first font and charge its count.
 const droppedRecordsSource = (count: number): Uint8Array<ArrayBuffer> => {
-  const names = Array.from({ length: count }, (_, index) => (index === 0 ? 'A'.repeat(6) : index.toString(36).padStart(4, '0')));
+  const names = Array.from({ length: count }, (_, index) => (index === 0 ? 'A'.repeat(84) : index.toString(36).padStart(5, '0')));
   return onePage(`/Font<<${names.map(name => `/${name}<<>>`).join('')}>>`, `BT ${names.map(name => `/${name} 1 Tf`).join(' ')} ET`, []);
 };
 
@@ -1134,7 +1203,7 @@ const textClipReadAgainSource = (longName = false): Uint8Array<ArrayBuffer> => {
   );
 };
 
-// A fill in T, an ICCBased space over the Display P3 profile, then one in S, a Separation space over the same profile with a direct type 2 tint transform: at a maxKeptBytes of 16,000, S, which counts within the profile's length of the bound, is drawn after T as it is drawn alone, counting and checking the profile T kept as decoding it would.
+// A fill in T, an ICCBased space over the Display P3 profile, then one in S, a Separation space over the same profile with a direct type 2 tint transform: at a keptStateScaleBytes of 16,000, S, which counts within the profile's length of the bound, is drawn after T as it is drawn alone, counting and checking the profile T kept as decoding it would.
 const sharedProfileSource = (): Uint8Array<ArrayBuffer> =>
   renderSource('/ColorSpace<</S 5 0 R/T 7 0 R>>', '/T cs 0.2 0.4 0.6 sc 0 0 20 30 re f /S cs 1 sc 20 0 20 30 re f', [
     { number: 5, body: '[/Separation/Spot[/ICCBased 102 0 R]<</FunctionType 2/Domain[0 1]/C0[0 0 0]/C1[1 0.5 0]/N 1>>]' },
@@ -1164,7 +1233,7 @@ const profileGroupsSource = (): Uint8Array<ArrayBuffer> => {
   ]);
 };
 
-// X, a Separation space over DeviceRGB whose colorant is object 9, the name ASCIIHexDecode, which the Filter of its calculator tint transform names too, and whose array holds 23 zeros and a string of 104 bytes, so that it counts close to the 8,000 bytes one space may count at a maxKeptBytes of 16,000; the DefaultRGB space's array holds 200,000 spaces, and building it while X is built pushes object 9 out of the document's 65,536 bytes of parsed objects before the transform reads it again. X counts object 9 once, and is drawn.
+// X, a Separation space over DeviceRGB whose colorant is object 9, the name ASCIIHexDecode, which the Filter of its calculator tint transform names too, and whose array holds 23 zeros and a string of 104 bytes, so that it counts close to the 8,000 bytes one space may count at a keptStateScaleBytes of 16,000; the DefaultRGB space's array holds 200,000 spaces, and building it while X is built pushes object 9 out of the document's 65,536 bytes of parsed objects before the transform reads it again. X counts object 9 once, and is drawn.
 const reparsedColorantSource = (): Uint8Array<ArrayBuffer> =>
   renderSource('/ColorSpace<</DefaultRGB 20 0 R/X 5 0 R>>', '/X cs 1 sc 0 0 1 1 re f', [
     { number: 5, body: `[/Separation 9 0 R/DeviceRGB 10 0 R ${Array.from({ length: 23 }, () => '0').join(' ')} (${'x'.repeat(104)})]` },
@@ -1239,7 +1308,7 @@ const cachedSpaceDepthSource = (): Uint8Array<ArrayBuffer> =>
     })),
   ]);
 
-// A fill in A, an ICCBased space over the Display P3 profile, then one in X, an Indexed space given in the page's resources over an ICCBased base on the same profile whose array also holds a string of 323,613 bytes, then one in S, a space that names DeviceRGB through a reference, and then X again: at a maxKeptBytes of 655,360 the profile and X count just under the bound together, X finds the profile kept and its own check drops the kept colour spaces, and S is then kept, so the second X is built again unless a space kept after the drop counts what it counts alone.
+// A fill in A, an ICCBased space over the Display P3 profile, then one in X, an Indexed space given in the page's resources over an ICCBased base on the same profile whose array also holds a string of 323,613 bytes, then one in S, a space that names DeviceRGB through a reference, and then X again: at a keptStateScaleBytes of 655,360 the profile and X count just under the bound together, X finds the profile kept and its own check drops the kept colour spaces, and S is then kept, so the second X is built again unless a space kept after the drop counts what it counts alone.
 const keptProfileIndexedSource = (): Uint8Array<ArrayBuffer> =>
   Uint8Array.from(
     textPdfBytes({
@@ -1258,7 +1327,7 @@ const keptProfileIndexedSource = (): Uint8Array<ArrayBuffer> =>
     }),
   );
 
-// A fill in T, an ICCBased space over the sRGB profile, then one in X, an Indexed space over a base on the same profile whose array holds 380 zeros, then one in Z, a CalRGB space whose array holds 380 zeros, and then X again: at a maxKeptBytes of 262,144, where two colour spaces are kept, X finds the profile kept, its lookup and palette drop the kept spaces as they are counted, and Z is kept beside X, so the second X finds X kept unless X counts more than it counts alone.
+// A fill in T, an ICCBased space over the sRGB profile, then one in X, an Indexed space over a base on the same profile whose array holds 380 zeros, then one in Z, a CalRGB space whose array holds 380 zeros, and then X again: at a keptStateScaleBytes of 262,144, where two colour spaces are kept, X finds the profile kept, its lookup and palette drop the kept spaces as they are counted, and Z is kept beside X, so the second X finds X kept unless X counts more than it counts alone.
 const keptAfterBuildDropSource = (): Uint8Array<ArrayBuffer> =>
   renderSource(
     '/ColorSpace<</T 7 0 R/X 9 0 R/Z 12 0 R>>',
@@ -1291,7 +1360,7 @@ const tintBuildRoutesSource = (): Uint8Array<ArrayBuffer> =>
     ],
   );
 
-// R is a Separation space whose tint transform stitches 85 Type 2 functions, whose 86 function objects count more than the 262,144 bytes one space may count at a maxKeptBytes of 524,288.
+// R is a Separation space whose tint transform stitches 85 Type 2 functions, whose 86 function objects count more than the 262,144 bytes one space may count at a keptStateScaleBytes of 524,288.
 const REFUSED_SPACE: ReadonlyArray<TestObject> = [
   { number: 10, body: '[/Separation/Spot/DeviceGray 11 0 R]' },
   {
@@ -1312,7 +1381,7 @@ const refusedReparsedShadingSource = (): Uint8Array<ArrayBuffer> =>
     REFUSED_SPACE,
   );
 
-// Fills in T, an ICCBased space over the sRGB profile, F and G, a CalRGB and a CalGray space, B, an ICCBased space on the same profile whose array holds 300 zeros, I, an Indexed space over B, Z, a CalRGB space whose array holds 580 zeros, and I again: at a maxKeptBytes of 393,216, where three colour spaces are kept, B finds the profile kept and keeping it drops the kept spaces, I finds B kept and Z is kept beside B and I, so the second I finds I kept unless I counts from B more than B counts alone.
+// Fills in T, an ICCBased space over the sRGB profile, F and G, a CalRGB and a CalGray space, B, an ICCBased space on the same profile whose array holds 300 zeros, I, an Indexed space over B, Z, a CalRGB space whose array holds 580 zeros, and I again: at a keptStateScaleBytes of 393,216, where three colour spaces are kept, B finds the profile kept and keeping it drops the kept spaces, I finds B kept and Z is kept beside B and I, so the second I finds I kept unless I counts from B more than B counts alone.
 const keptOverDroppedBaseSource = (): Uint8Array<ArrayBuffer> =>
   renderSource(
     '/ColorSpace<</T 7 0 R/F 13 0 R/G 14 0 R/B 8 0 R/I 9 0 R/Z 12 0 R>>',
@@ -2282,7 +2351,7 @@ const clipPathsSource = (glyphs: number, then = ''): Uint8Array<ArrayBuffer> =>
   );
 
 // A clip of one glyph (164 bytes) under a 227-byte bound, enough for 512 reduced Differences items but one byte short of the 64 bytes counted for the 513th.
-const clipFontOptions: RenderPageOptions = { maxKeptBytes: 1615 };
+const clipFontOptions: RenderPageOptions = { keptStateScaleBytes: 1615 };
 const clipFontSource = (items: number): Uint8Array<ArrayBuffer> => {
   const references = Array.from({ length: items }, (_, index) => `${String(1000 + index)} 0 R`).join(' ');
   return renderSource(
@@ -2722,14 +2791,18 @@ const inputs = {
   editedFontSource: editedFontSource(),
   recordAfterEditSource: recordAfterEditSource(),
   reusedRecordEditedSource: reusedRecordEditedSource(),
+  editLogSource: editLogSource(),
   directFontValuesSource: directFontValuesSource(),
   readRangeGapSource: readRangeGapSource(),
+  pastBoundPadSource: pastBoundFontSource(PAST_BOUND_PAD_FONT, false),
+  pastBoundFormSource: pastBoundFontSource(PAST_BOUND_W_FONT, true),
   addedPastListedSource: addedPastListedSource(),
-  droppedRecordsSource: droppedRecordsSource(19_135),
-  forgottenRecordSource: droppedRecordsSource(19_136),
+  droppedRecordsSource: droppedRecordsSource(10_725),
+  forgottenRecordSource: droppedRecordsSource(10_726),
   directFontFormSource: directFontFormSource(),
   unsharedNamesSource: unsharedNamesSource(),
   writtenFontFormSource: writtenFontFormSource(),
+  incomparableFontSource: incomparableFontSource(),
   keptChainsSource: keptChainsSource(4096),
   chargedChainSource: keptChainsSource(4097),
   inheritedTintSource: inheritedTintSource(4096, 'after'),
@@ -2877,6 +2950,21 @@ const chargeMeasurements = () => {
       charged(inputs.reusedRecordEditedSource, document => {
         walkEditingAtFills(document, [setTo(document, 30, 31)]);
       }),
+    'walkPaints.editLog': () =>
+      charged(inputs.editLogSource, document => {
+        walkEditingAtFills(document, [
+          () => {
+            setTo(document, 30, 31)();
+            setTo(document, 31, 30)();
+            setTo(document, 30, 31)();
+          },
+        ]);
+      }),
+    'walkPaints.editEndsSharedNames': () =>
+      charged(inputs.editLogSource, document => {
+        setTo(document, 10, 10)();
+        walkEditingAtFills(document, [setTo(document, 10, 10)]);
+      }),
     'walkPaints.directFontValues': () =>
       chargedOn(() => {
         const document = loadDocument(inputs.directFontValuesSource, { parsedObjectCacheBytes: 0 });
@@ -2884,6 +2972,36 @@ const chargeMeasurements = () => {
           documents: [document],
           call: () => {
             walkEditingAtFills(document, [setTo(document, 30, 31), setTo(document, 15, 16)]);
+          },
+        };
+      }),
+    'walkPaints.directFontPastBound': () =>
+      chargedOn(() => {
+        const document = loadDocument(inputs.pastBoundPadSource, { parsedObjectCacheBytes: 0 });
+        return {
+          documents: [document],
+          call: () => {
+            walkEditingAtFills(document, [setTo(document, 30, 31)]);
+          },
+        };
+      }),
+    'walkPaints.directFontFormPastBound': () =>
+      chargedOn(() => {
+        const document = loadDocument(inputs.pastBoundFormSource, { parsedObjectCacheBytes: 0 });
+        return {
+          documents: [document],
+          call: () => {
+            walkEditingAtFills(document, [setTo(document, 30, 31)]);
+          },
+        };
+      }),
+    'walkPaints.incomparableDirectFont': () =>
+      chargedOn(() => {
+        const document = loadDocument(inputs.incomparableFontSource, { parsedObjectCacheBytes: 0 });
+        return {
+          documents: [document],
+          call: () => {
+            walkEditingAtFills(document, [setIncomparableFont(document)]);
           },
         };
       }),
@@ -3137,16 +3255,16 @@ const chargeMeasurements = () => {
     'renderPage.maskImageOffPage': () => drawn(inputs.maskImageOffPageSource),
     'renderPage.maskThinRow': () => drawn(inputs.maskThinRowSource),
     'renderPage.maskKnockoutSide': () => drawn(inputs.maskKnockoutSideSource),
-    'renderPage.textClipReadAgain': () => drawn(inputs.textClipReadAgainSource, { maxKeptBytes: 262_144, maxRenderBytes: 211_396 }),
+    'renderPage.textClipReadAgain': () => drawn(inputs.textClipReadAgainSource, { keptStateScaleBytes: 262_144, maxRenderBytes: 211_396 }),
     'renderPage.longNameTextClip': () => drawn(inputs.longNameTextClipSource),
-    'renderPage.sharedProfile': () => drawn(inputs.sharedProfileSource, { maxKeptBytes: 16_000 }),
+    'renderPage.sharedProfile': () => drawn(inputs.sharedProfileSource, { keptStateScaleBytes: 16_000 }),
     'renderPage.untrackedForms': () =>
       chargedOn(() => {
         const document = loadDocument(inputs.untrackedFormsSource, { parsedObjectCacheBytes: 0 });
         return {
           documents: [document],
           call: () => {
-            renderPage(document, 0, { size: PPI_72, maxKeptBytes: 8192 });
+            renderPage(document, 0, { size: PPI_72, keptStateScaleBytes: 8192 });
           },
         };
       }),
@@ -3157,7 +3275,9 @@ const chargeMeasurements = () => {
         return {
           documents: [document],
           call: () => {
-            expect(renderPage(document, 0, { size: PPI_72, maxKeptBytes: 16_000 }).warnings, 'The page must be drawn without a warning.').toStrictEqual([]);
+            expect(renderPage(document, 0, { size: PPI_72, keptStateScaleBytes: 16_000 }).warnings, 'The page must be drawn without a warning.').toStrictEqual(
+              [],
+            );
           },
         };
       }),
@@ -3233,9 +3353,12 @@ const chargeMeasurements = () => {
         };
       }),
     'renderPage.cachedSpaceDepth': () => renderedUntil(inputs.cachedSpaceDepthSource, 'color-space-depth'),
-    'renderPage.keptProfileIndexed': () => drawn(inputs.keptProfileIndexedSource, { size: { kind: 'resolution', pixelsPerInch: 1 }, maxKeptBytes: 655_360 }),
-    'renderPage.keptAfterBuildDrop': () => drawn(inputs.keptAfterBuildDropSource, { size: { kind: 'resolution', pixelsPerInch: 1 }, maxKeptBytes: 262_144 }),
-    'renderPage.keptOverDroppedBase': () => drawn(inputs.keptOverDroppedBaseSource, { size: { kind: 'resolution', pixelsPerInch: 1 }, maxKeptBytes: 393_216 }),
+    'renderPage.keptProfileIndexed': () =>
+      drawn(inputs.keptProfileIndexedSource, { size: { kind: 'resolution', pixelsPerInch: 1 }, keptStateScaleBytes: 655_360 }),
+    'renderPage.keptAfterBuildDrop': () =>
+      drawn(inputs.keptAfterBuildDropSource, { size: { kind: 'resolution', pixelsPerInch: 1 }, keptStateScaleBytes: 262_144 }),
+    'renderPage.keptOverDroppedBase': () =>
+      drawn(inputs.keptOverDroppedBaseSource, { size: { kind: 'resolution', pixelsPerInch: 1 }, keptStateScaleBytes: 393_216 }),
     'renderPage.tintBuildRoutes': () => rendered(inputs.tintBuildRoutesSource),
     'renderPage.refusedReparsed': () =>
       chargedOn(() => {
@@ -3243,7 +3366,7 @@ const chargeMeasurements = () => {
         return {
           documents: [document],
           call: () => {
-            expect(renderPage(document, 0, { size: PPI_72, maxKeptBytes: 524_288 }).warnings.map(warning => warning.reason)).toStrictEqual([
+            expect(renderPage(document, 0, { size: PPI_72, keptStateScaleBytes: 524_288 }).warnings.map(warning => warning.reason)).toStrictEqual([
               'color-space-bytes',
             ]);
           },
@@ -3252,7 +3375,7 @@ const chargeMeasurements = () => {
     'renderPage.refusedReparsedShading': () =>
       chargedOn(() => {
         const document = loadDocument(inputs.refusedReparsedShadingSource, { parsedObjectCacheBytes: 0 });
-        return { documents: [document], call: () => renderPage(document, 0, { size: PPI_72, maxKeptBytes: 524_288 }) };
+        return { documents: [document], call: () => renderPage(document, 0, { size: PPI_72, keptStateScaleBytes: 524_288 }) };
       }),
   } satisfies Record<string, () => number>;
   return new Map(Object.entries(charges));

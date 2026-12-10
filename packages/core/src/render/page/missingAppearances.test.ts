@@ -515,8 +515,8 @@ describe('the charge for a Parent chain', () => {
   });
 });
 
-describe('the field types kept for parent fields under a scaled keptBytes', () => {
-  // At keptBytes 4,194,304, 2^25 / 8, the field types of 128 parent fields are kept (1,024 / 8). Widgets 0 to 128 each have their own parent field, objects 2,000 to 2,128; widget 129 has the parent of widget 127, the 128th parent read, and widget 130 the parent of widget 128, the 129th.
+describe('the field types kept for parent fields under a scaled keptStateScaleBytes', () => {
+  // At keptStateScaleBytes 4,194,304, 2^25 / 8, the field types of 128 parent fields are kept (1,024 / 8). Widgets 0 to 128 each have their own parent field, objects 2,000 to 2,128; widget 129 has the parent of widget 127, the 128th parent read, and widget 130 the parent of widget 128, the 129th.
   const parents = [...Array.from({ length: 129 }, (_, index) => 2000 + index), 2127, 2128];
   const document = textPdf({
     pages: [{ content: '', entries: `/Annots[${parents.map((_, index) => `${String(100 + index)} 0 R`).join(' ')}]` }],

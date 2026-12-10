@@ -140,7 +140,7 @@ describe('the bytes building the functions of one shading may count', () => {
   });
 });
 
-// What the kept colours of shadings are counted as holding after the shadings numbered `painted` are drawn flat in turn from a document of `objects` in `use`, each by its reference, or by its parsed dictionary where it is listed in `direct`; and an edit of object 999, which no shading reads, before each shading listed in `edits`; the shading colours kept under renderPage's maxKeptBytes `kept`, the colour resolver's at the default.
+// What the kept colours of shadings are counted as holding after the shadings numbered `painted` are drawn flat in turn from a document of `objects` in `use`, each by its reference, or by its parsed dictionary where it is listed in `direct`; and an edit of object 999, which no shading reads, before each shading listed in `edits`; the shading colours kept under renderPage's keptStateScaleBytes `kept`, the colour resolver's at the default.
 const keptBytes = (
   objects: ReadonlyArray<TestObject>,
   painted: ReadonlyArray<number>,
@@ -275,7 +275,7 @@ describe('what painting a kept shading again charges', () => {
   });
 });
 
-// The reason of the ResourceLimitError that drawing shading 100 of `objects` flat throws with the shading colours kept under renderPage's maxKeptBytes `kept`, the colour resolver's at the default, or 'none' when it gives a colour, and the processed bytes the drawing charged.
+// The reason of the ResourceLimitError that drawing shading 100 of `objects` flat throws with the shading colours kept under renderPage's keptStateScaleBytes `kept`, the colour resolver's at the default, or 'none' when it gives a colour, and the processed bytes the drawing charged.
 const refusalAt = (objects: ReadonlyArray<TestObject>, kept: number): { readonly reason: string; readonly bytes: number } =>
   inOperation(() => {
     const internals = internalsOf(loadDocument(textPdfBytes({ pages: [{ content: '' }], objects })));
@@ -299,8 +299,8 @@ const refusalAt = (objects: ReadonlyArray<TestObject>, kept: number): { readonly
 const shadings = (count: number): Array<TestObject> => Array.from({ length: count }, (_, index) => exponential(100 + 2 * index)).flat();
 const numbers = (count: number): Array<number> => Array.from({ length: count }, (_, index) => 100 + 2 * index);
 
-describe('the bounds keptBytes scales', () => {
-  // At maxKeptBytes 4,194,304, 2^25 / 8, a build may count 524,288 bytes (4 MiB / 8), and the kept colours count 524,288 bytes in at most 8 shadings (64 / 8).
+describe('the bounds keptStateScaleBytes scales', () => {
+  // At keptStateScaleBytes 4,194,304, 2^25 / 8, a build may count 524,288 bytes (4 MiB / 8), and the kept colours count 524,288 bytes in at most 8 shadings (64 / 8).
   const kept = 4_194_304;
   const bound = 524_288;
 

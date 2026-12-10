@@ -22,8 +22,9 @@ import { createInheritedCache, effectiveBoxes } from '../../document/loadedPage.
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { shownValue } from '../../error/shownValue.ts';
+import { FontCache } from '../../font/fontCache.ts';
+import { fontDictionaryForm, sameFontDictionary } from '../../font/fontValueComparison.ts';
 import { latin1, numberOf } from '../../font/fontValues.ts';
-import { FontCache, fontDictionaryForm, sameWrittenForms } from '../../font/loadFont.ts';
 import { pdfName } from '../../object/pdfObject.ts';
 
 import { CoverIndex, quadBounds } from './coverIndex.ts';
@@ -142,7 +143,7 @@ export interface TextFont {
    * Undefined for other fonts, when the program has no readable Unicode cmap, and when shows of a font may draw from different programs, in which case `matchText` judges those glyphs by text alone.
    * Two loads of a font may draw from different programs when an edit between the loads changed an object either load read, including the program stream and its decoding dependencies.
    * For a font written directly in a resource dictionary, differing font dictionaries may also name different programs; the page keeps the canonical form of the first shown dictionary, an encoding of its values, rather than the dictionary, and compares other dictionaries with it in at most 4,096 steps, past which they count as unequal.
-   * A font read again after its cache dropped it, with no edit of its own objects between the two loads and an equal dictionary, keeps the evidence.
+   * A font read again after its cache dropped it keeps the evidence when no edit between the two loads changed an object either load read, the reads that decode its program included, and, for a font written directly, its dictionaries are equal. A load made after the cache forgot the record of a dropped font, in a call with no edit before it, counts as reading every object, since it may take the widths and program an earlier load of its key built, so any edit between it and another load withholds the evidence, as it does for a load its cache dropped while the content still draws with it once that load reads the program such a load decoded.
    */
   readonly cmap: EmbeddedCmap | undefined;
   /** Whether such a font embeds a TrueType program whose Unicode cmap is absent or cannot be read, so that nothing in the program confirms which glyph a code shows. */
@@ -181,7 +182,7 @@ export interface ExtractTextOptions {
   readonly maxContentBytes?: number;
   /**
    * The bytes the whole call may process, the objects and streams it parses and decodes, counted as `LoadOptions.maxProcessedBytes` counts them for one operation; past it ResourceLimitError with reason `max-processed-bytes` is thrown.
-   * The call runs under the smaller of this and the document's own limit, and inside an entry of a budget (`createBudget`), or a call on the same document, it also stops where that has no bytes left. Building the fonts appended content shows is inside the cap, and so is every call on the document, or synchronous read of a streamed save of it, made while the call runs, such as from a callback or a `cmapProvider`. Such a read from a call on another document, or of a streamed save, runs under budgets of its own without the option, so any cap, even one above the document's limit, counts it with the call. Only processed bytes are capped: image limits are as without the option. Default: no cap, also when `null`.
+   * The call runs under the smaller of this and the document's own limit, and inside an entry of a budget (`createBudget`), or a call on the same document, it also stops where that has no bytes left. Every call on the document, or synchronous read of a streamed save of it, made while the call runs, such as from a callback or a `cmapProvider`, is inside the cap. Such a read from a call on another document, or of a streamed save, runs under budgets of its own without the option, so any cap, even one above the document's limit, counts it with the call. Building the fonts appended content shows, which the call does first, charges no processed bytes, so the cap does not bound it. Only processed bytes are capped: image limits are as without the option. Default: no cap, also when `null`.
    */
   readonly maxProcessedBytes?: number;
   /**
@@ -347,27 +348,27 @@ interface ComparedInterval extends ComparedReads {
   readonly later: number;
 }
 
-// A font dictionary a shown font compares later loads with: the mark it gave the dictionary (`shownMarks`), and the dictionary's canonical form (`fontDictionaryForm`), for a model that keeps a copy the form of the dictionary as written, at most about 36 KiB and kept for the call.
+// A font dictionary a shown font compares later loads with: the mark it gave the dictionary in its call's `ShownMarks`, and the dictionary's canonical form (`fontDictionaryForm`), for a model that keeps a copy the form of the dictionary as written, at most about 36 KiB and kept for the call.
 interface KeptDictionary {
   readonly mark: object;
   readonly form: WrittenForm;
 }
 
-// The mark of each font dictionary a shown font compares later loads with, so that it tells the dictionary when a later load holds it again: a weak map keeps nothing alive once the dictionary is unreachable, where a weak reference keeps its target to the end of the job, which the call is. A later shown font marking the same dictionary replaces the mark, which costs a comparison and nothing else.
-const shownMarks = new WeakMap<object, object>();
+// The mark of each font dictionary a call's shown fonts compare later loads with, so that a shown font tells the dictionary when a later load holds it again: a weak map keeps nothing alive once the dictionary is unreachable, where a weak reference keeps its target to the end of the job, which the call is. Each call has its own, so that a call made during it, such as from a `cmapProvider`, marks the dictionaries it shows in its own map. A later font of the same call marking the same dictionary replaces the mark, so that the earlier font compares the dictionary's form instead, which counts as unequal past MAX_COMPARED_FONT_STEPS.
+type ShownMarks = WeakMap<object, object>;
 
-const keptDictionary = ({ dictionary, written }: FontModel): KeptDictionary => {
+const keptDictionary = (marks: ShownMarks, { dictionary, written }: FontModel): KeptDictionary => {
   const mark = {};
-  shownMarks.set(written, mark);
+  marks.set(written, mark);
   return { mark, form: fontDictionaryForm(dictionary) };
 };
 
 interface ShownFont {
   readonly key: string;
-  readonly generation: number;
+  readonly identitySerial: number;
   readonly direct: boolean;
   readonly dictionary: KeptDictionary | undefined;
-  equalGeneration: number;
+  equalSerial: number;
   readonly reads: ReadSet | undefined;
   readonly loadRevision: number;
   programRead: boolean;
@@ -379,16 +380,16 @@ interface ShownFont {
 }
 
 // What a shown font reports, from `font`.
-const shownFont = (font: FontModel, contributed: boolean): ShownFont => {
+const shownFont = (marks: ShownMarks, font: FontModel, contributed: boolean): ShownFont => {
   const direct = font.reference === undefined;
   const simpleTrueType = font.subtype === 'TrueType';
   const embeddedCmap = font.descendant?.subtype === 'CIDFontType2' ? font.embeddedCmap : undefined;
   return {
     key: font.key,
-    generation: font.generation,
+    identitySerial: font.identitySerial,
     direct,
-    dictionary: direct && (simpleTrueType || embeddedCmap !== undefined) ? keptDictionary(font) : undefined,
-    equalGeneration: font.generation,
+    dictionary: direct && (simpleTrueType || embeddedCmap !== undefined) ? keptDictionary(marks, font) : undefined,
+    equalSerial: font.identitySerial,
     reads: font.reads,
     loadRevision: font.loadRevision,
     programRead: false,
@@ -413,11 +414,11 @@ const readingOf = (read: NonNullable<ShownFont['embeddedCmap']>): ReturnType<typ
 };
 
 // Whether a font dictionary is the kept one or equal to it as FontCache compares direct values, the kept one on the left.
-const sameDictionary = (kept: KeptDictionary, shown: FontModel): boolean =>
-  shownMarks.get(shown.written) === kept.mark || sameWrittenForms(kept.form, fontDictionaryForm(shown.dictionary));
+const sameDictionary = (marks: ShownMarks, kept: KeptDictionary, shown: FontModel): boolean =>
+  marks.get(shown.written) === kept.mark || sameFontDictionary(kept.form, shown.dictionary);
 
-// Each interval shares the first show's load revision as an endpoint. Extend a known interval only where it has not yet been checked for these dependencies.
-const editedFontObjects = (changedBetween: ObjectEditHistory, shown: ShownFont, reads: ReadSet, otherReads: ReadSet, revision: number): boolean => {
+// Whether an edit between the two loads changed an object either read; when none did, the checked interval is recorded in `shown`. Each interval shares the first show's load revision as an endpoint. Extend a known interval only where it has not yet been checked for these dependencies.
+const checkEditsAndExtendInterval = (changedBetween: ObjectEditHistory, shown: ShownFont, reads: ReadSet, otherReads: ReadSet, revision: number): boolean => {
   const earlier = Math.min(shown.loadRevision, revision);
   const later = Math.max(shown.loadRevision, revision);
   const first = reads.membership;
@@ -441,21 +442,22 @@ const editedFontObjects = (changedBetween: ObjectEditHistory, shown: ShownFont, 
   return false;
 };
 
+// Whether `font` may draw from a program other than the shown font's, recording in `shown` what it checked: the identity serial of an equal dictionary, the interval checked for edits and the program's cmap as read.
 // Check the dependencies already known to either load before decoding a lazy program that an edit may have made irrelevant.
 // If the program still matters, keep its cmap as read now and include any dependencies its decoding added.
-const otherFont = (changedBetween: ObjectEditHistory, shown: ShownFont, font: FontModel): boolean => {
+const compareAndRecordLoad = (changedBetween: ObjectEditHistory, marks: ShownMarks, shown: ShownFont, font: FontModel): boolean => {
   const { reads, embeddedCmap, dictionary } = shown;
   if (reads === undefined || font.reads === undefined || (shown.direct && dictionary === undefined)) {
     return true;
   }
-  if (dictionary !== undefined && font.generation !== shown.equalGeneration) {
-    if (!sameDictionary(dictionary, font)) {
+  if (dictionary !== undefined && font.identitySerial !== shown.equalSerial) {
+    if (!sameDictionary(marks, dictionary, font)) {
       return true;
     }
-    shown.equalGeneration = font.generation;
+    shown.equalSerial = font.identitySerial;
   }
   const otherReads = font.reads;
-  const changed = (): boolean => editedFontObjects(changedBetween, shown, reads, otherReads, font.loadRevision);
+  const changed = (): boolean => checkEditsAndExtendInterval(changedBetween, shown, reads, otherReads, font.loadRevision);
   if (changed()) {
     return true;
   }
@@ -490,6 +492,7 @@ const embeddedCmapOf = (font: ShownFont): Pick<TextFont, 'cmap' | 'cmapMissing'>
 class TextCollector {
   readonly glyphs: Array<PageGlyph> = [];
   private readonly shownFonts = new Map<string, ShownFont>();
+  private readonly shownMarks: ShownMarks = new WeakMap();
   private comparedReads: WeakMap<ReadSet, ComparedReads> | undefined;
   private readonly tags = new Map<string, Uint8Array>();
   private readonly tagArrays = new WeakMap<Uint8Array, Uint8Array>();
@@ -532,7 +535,7 @@ class TextCollector {
     if (compared !== undefined && compared.first === first?.membership && compared.other === other?.membership) {
       return;
     }
-    if (otherFont(this.changedBetween, shown, font)) {
+    if (compareAndRecordLoad(this.changedBetween, this.shownMarks, shown, font)) {
       shown.mixed = true;
       shown.simpleTrueType = false;
       shown.embeddedCmap = undefined;
@@ -552,7 +555,7 @@ class TextCollector {
     const contributes = event.glyphs.length > 0 || event.unsplit !== undefined;
     const shown = this.shownFonts.get(font.key);
     if (shown === undefined || (contributes && !shown.contributed)) {
-      this.shownFonts.set(font.key, shownFont(font, contributes));
+      this.shownFonts.set(font.key, shownFont(this.shownMarks, font, contributes));
     }
     const source = sourceOf(event.context.sources);
     const markedContent = event.markedContent.map(({ tag, properties }) => ({ tag: this.tag(tag), mcid: mcidOf(this.document, properties) }));
@@ -623,7 +626,7 @@ class TextCollector {
     for (const shown of event.glyphs) {
       push(shown.glyph, shown, glyphText(font, shown.glyph));
     }
-    if (shown?.contributed === true && contributes && !shown.mixed && shown.generation !== font.generation) {
+    if (shown?.contributed === true && contributes && !shown.mixed && shown.identitySerial !== font.identitySerial) {
       this.compareFont(shown, font);
     }
     this.type3 = { sequence: event.sequence, glyphs: pending };
@@ -653,7 +656,7 @@ class TextCollector {
   }
 
   /** The glyphs, each marked covered when opaque rectangle fills after it cover its box, and with how much of its core box the clip and those fills hide; covers come in content order. */
-  hidden(covers: ReadonlyArray<CoverEvent>): Array<PageGlyph> {
+  markCoverage(covers: ReadonlyArray<CoverEvent>): Array<PageGlyph> {
     // Without clipping or covers, the glyphs keep their initial cover and core visibility fields.
     if (covers.length === 0 && this.clips.every(clip => clip === Clip.NONE)) {
       return this.glyphs;
@@ -753,7 +756,7 @@ export const extractText = (document: LoadedDocument, pageIndex: number, options
       const { cropBox, mediaBox } = boxesOf(parts, pageIndex, warnings);
       return {
         page: pageIndex,
-        glyphs: collector.hidden(covers),
+        glyphs: collector.markCoverage(covers),
         fonts: collector.fonts(),
         actualText: collector.spans.spans,
         cropBox,

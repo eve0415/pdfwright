@@ -11,7 +11,7 @@ import { createBudget } from '../../document/budget.ts';
 import { loadDocument } from '../../document/loadDocument.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
-import { MAX_COMPARED_FONT_STEPS } from '../../font/loadFont.ts';
+import { MAX_COMPARED_FONT_STEPS } from '../../font/fontValueComparison.ts';
 import { pdfArray, pdfName, pdfReference } from '../../object/pdfObject.ts';
 import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../../testing/pdfBuilder.ts';
 import { syntheticTrueType } from '../../testing/syntheticTrueType.ts';
@@ -2009,6 +2009,83 @@ const listedCopiedAfterEdit = (edit: 'other' | 'replace', replacementWidth = 700
   return text.fonts.map(({ cmap, ...font }) => ({ ...font, cmap: cmap === undefined ? undefined : 'kept' }));
 };
 
+// How matchText judges `intended` on a page that runs `shows` in turn, each `drop` selecting 4,000 direct fonts, which drop font A, font 10, and keep its record, and `forget` selecting 11,000 others, which make the cache forget records, with font A selected again after each 1,000 so that the cache keeps it, and whether font 10 is listed with its program's cmap. Font M asks the CMap provider for Custom-H, which makes `edit` when it is made `during` the call; made `before`, `edit` is made before the call and the provider edits nothing.
+const judgedAcrossDrops = (
+  shows: ReadonlyArray<string>,
+  intended: string,
+  edit: (document: LoadedDocument) => void,
+  when: 'during' | 'before',
+): [string, number, boolean] => {
+  const names = fontNames(4000);
+  const forgotten = shows.includes('forget') ? fontNames(11_000).map(name => `f${name}`) : [];
+  const drop = names.map(name => `/${name} 1 Tf`).join(' ');
+  const forget = forgotten.map((name, index) => `/${name} 1 Tf${index % 1000 === 999 ? ' /A 10 Tf' : ''}`).join(' ');
+  const document = loadDocument(
+    textPdfBytes({
+      pages: [
+        {
+          resources: `/Font<</A 10 0 R/M 11 0 R${[...names, ...forgotten].map(name => `/${name}<<>>`).join('')}>>`,
+          content: `BT 1 0 0 1 10 10 Tm ${shows.map(show => (show === 'drop' ? drop : show === 'forget' ? forget : show)).join(' ')} ET`,
+          mediaBox: '0 0 60 30',
+        },
+      ],
+      objects: EDITED_OBJECTS,
+    }),
+  );
+  if (when === 'before') {
+    edit(document);
+  }
+  const text = extractText(document, 0, {
+    cmapProvider: { cmap: name => (name === 'Custom-H' && when === 'during' ? (edit(document), undefined) : undefined) },
+  });
+  const judged = matchText(text, intended);
+  return [
+    judged.status,
+    judged.differences.filter(difference => difference.kind === 'glyph-disagrees').length,
+    text.fonts.some(({ key, cmap }) => key === '10.0' && cmap !== undefined),
+  ];
+};
+
+// Font 10 is shown, the edit is made, and font 10 is selected with no glyph between two drops before it is shown again.
+const SELECTED_BETWEEN_DROPS = ['/A 10 Tf <0002> Tj', '/M 10 Tf', 'drop', '/A 10 Tf', 'drop', '/A 10 Tf <0002> Tj'];
+
+// How matchText judges BB on a page that draws form 50, a directForm of program 13 with a Pad of 5,000 zeros, which takes a comparison of its font dictionary past MAX_COMPARED_FONT_STEPS, selects font 11, whose CMap provider sets object 30, which no font reads, and with `nested` also extracts the page's text once, then 4,000 direct fonts, which drop the form's font, and draws form 50 again; and whether the form's font is listed with its program's cmap.
+const judgedWithNestedCall = (nested: boolean): [string, number, boolean] => {
+  const names = fontNames(4000);
+  const document = loadDocument(
+    textPdfBytes({
+      pages: [
+        {
+          resources: `/XObject<</Fm 50 0 R>>/Font<</M 11 0 R${names.map(name => `/${name}<<>>`).join('')}>>`,
+          content: `/Fm Do BT /M 10 Tf ${names.map(name => `/${name} 1 Tf`).join(' ')} ET 1 0 0 1 20 0 cm /Fm Do`,
+          mediaBox: '0 0 60 30',
+        },
+      ],
+      objects: [...EDITED_OBJECTS, { number: 50, body: directForm(13, 5000) }],
+    }),
+  );
+  let calls = nested ? 1 : 0;
+  const cmapProvider = {
+    cmap: (name: string): undefined => {
+      if (name === 'Custom-H') {
+        setOther(document);
+        if (calls > 0) {
+          calls--;
+          extractText(document, 0);
+        }
+      }
+      return undefined;
+    },
+  };
+  const text = extractText(document, 0, { cmapProvider });
+  const judged = matchText(text, 'BB');
+  return [
+    judged.status,
+    judged.differences.filter(difference => difference.kind === 'glyph-disagrees').length,
+    text.fonts.some(({ key, cmap }) => key === 'direct:50.0:46' && cmap !== undefined),
+  ];
+};
+
 // How matchText judges after a first show of <0002> (see judgedAfterEditFrom).
 const judgedAfterEdit = (edit: (document: LoadedDocument) => void, between: string, last: string, intended: string): [string, number] =>
   judgedAfterEditFrom('<0002>', edit, between, last, intended);
@@ -2064,6 +2141,46 @@ describe('the program evidence of a font shown again', () => {
     expect([judgedAfterEdit(setProgram, '4000', '<0002>', 'BB'), judgedAfterEdit(setProgram, '16000', '<0002>', 'BB')]).toStrictEqual([
       ['match', 0],
       ['match', 0],
+    ]);
+  });
+
+  it.each([
+    ['selected with no glyph between two drops', SELECTED_BETWEEN_DROPS, 'BB', ['mismatch', 2, true]],
+    ['shown between two drops', ['/A 10 Tf <0002> Tj', '/M 10 Tf', 'drop', '/A 10 Tf <0002> Tj', 'drop', '/A 10 Tf <0002> Tj'], 'BBB', ['mismatch', 3, true]],
+    [
+      'first shown once read again with the identity of its dropped model',
+      ['/A 10 Tf', 'drop', '/A 10 Tf <0002> Tj', '/M 10 Tf', 'drop', '/A 10 Tf <0002> Tj'],
+      'BB',
+      ['mismatch', 2, true],
+    ],
+    [
+      'first shown once read again with the identity of its dropped model, which the cache kept while it forgot records',
+      ['/A 10 Tf', 'forget', 'drop', '/A 10 Tf <0002> Tj', '/M 10 Tf', 'drop', '/A 10 Tf <0002> Tj'],
+      'BB',
+      ['mismatch', 2, true],
+    ],
+  ])(
+    'keeps the evidence of a font read again twice after the font cache dropped it, as when the edit is made before the call, when the edit made in the call changed no object the font was read from (%s)',
+    (_, shows, intended, judged) => {
+      expect([judgedAcrossDrops(shows, intended, setOther, 'during'), judgedAcrossDrops(shows, intended, setOther, 'before')]).toStrictEqual([judged, judged]);
+    },
+  );
+
+  it('withholds the evidence of a font read again twice after the font cache dropped it when the edit made in the call changed its program', () => {
+    // Made before the call, the edit gives every load program 14, which maps B to the glyph drawn.
+    expect([
+      judgedAcrossDrops(SELECTED_BETWEEN_DROPS, 'BB', setProgram, 'during'),
+      judgedAcrossDrops(SELECTED_BETWEEN_DROPS, 'BB', setProgram, 'before'),
+    ]).toStrictEqual([
+      ['match', 0, false],
+      ['match', 0, true],
+    ]);
+  });
+
+  it('keeps the evidence of a direct font whose dictionary takes past MAX_COMPARED_FONT_STEPS to compare, shown again from the dictionary it was read from, when a call made from the CMap provider extracts the same page', () => {
+    expect([judgedWithNestedCall(false), judgedWithNestedCall(true)]).toStrictEqual([
+      ['mismatch', 2, true],
+      ['mismatch', 2, true],
     ]);
   });
 

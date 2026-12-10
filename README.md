@@ -328,7 +328,7 @@ export const smallMemoryLoadOptions: LoadOptions = {
 export const smallMemoryRenderOptions: RenderPageOptions = {
   maxPixels: 1_048_576,
   maxRenderBytes: 16_777_216,
-  maxKeptBytes: 4_194_304,
+  keptStateScaleBytes: 4_194_304,
   maxFontBytes: 4_194_304,
   maxCoefficientBytes: 4_194_304,
   maxOperations: 65_536,
