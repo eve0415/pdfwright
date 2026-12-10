@@ -31,6 +31,10 @@ interface Measurement {
   readonly set: ReadonlyArray<PageOutcome>;
   /** The processed bytes the set charges each page beyond what the defaults charge, for the pages where the two differ. */
   readonly extraCharges: ReadonlyArray<number>;
+  /** The same, with each page drawn on a freshly loaded document. */
+  readonly freshExtraCharges: ReadonlyArray<number>;
+  /** How many pages were drawn on freshly loaded documents under each set. */
+  readonly freshPages: number;
   /** The files that load under the defaults and not under the set, with the error the set throws. */
   readonly refusedBySet: ReadonlyMap<string, unknown>;
   /** The files that load under neither, with the name of the error each throws under the defaults and under the set. */
@@ -77,11 +81,27 @@ const drawPages = async (
   return { outcomes, charges };
 };
 
+// Draws each page on its own freshly loaded document, so that no earlier page's draw is part of its charge.
+const chargeFreshPages = (
+  input: Uint8Array,
+  options: LoadOptions,
+  draw: (document: LoadedDocument, pageIndex: number) => RenderedPage,
+  pageCount: number,
+): Array<number> =>
+  Array.from({ length: pageCount }, (_, page) => {
+    const document = loadDocument(input, options);
+    const budget = createBudget([document]);
+    budget.run(() => draw(document, page));
+    return budget.processedBytes.spent;
+  });
+
 const measure = async (): Promise<Measurement> => {
   const files = await committedPdfs();
   const defaults: Array<PageOutcome> = [];
   const set: Array<PageOutcome> = [];
   const extraCharges: Array<number> = [];
+  const freshExtraCharges: Array<number> = [];
+  let freshPages = 0;
   const refusedBySet = new Map<string, unknown>();
   const failUnderBoth = new Map<string, readonly [string, string]>();
   for (const file of files) {
@@ -100,9 +120,18 @@ const measure = async (): Promise<Measurement> => {
       defaults.push(...drawnByDefaults.outcomes);
       set.push(...drawnBySet.outcomes);
       extraCharges.push(...drawnBySet.charges.map((charge, page) => charge - (drawnByDefaults.charges[page] ?? 0)).filter(extra => extra !== 0));
+      const freshByDefaults = chargeFreshPages(input, {}, (document, page) => renderPage(document, page), underDefaults.pageCount);
+      const freshBySet = chargeFreshPages(
+        input,
+        smallMemoryLoadOptions,
+        (document, page) => renderPage(document, page, smallMemoryRenderOptions),
+        underSet.pageCount,
+      );
+      freshPages += freshBySet.length;
+      freshExtraCharges.push(...freshBySet.map((charge, page) => charge - (freshByDefaults[page] ?? 0)).filter(extra => extra !== 0));
     }
   }
-  return { files, defaults, set, extraCharges, refusedBySet, failUnderBoth };
+  return { files, defaults, set, extraCharges, freshExtraCharges, freshPages, refusedBySet, failUnderBoth };
 };
 
 let measurement: Promise<Measurement> | undefined;
@@ -153,7 +182,7 @@ describe('the small-memory set on the committed corpus', () => {
   });
 
   it('states the measured figures in the guide', async () => {
-    const { files, defaults, extraCharges, failUnderBoth } = await measured();
+    const { files, defaults, extraCharges, freshExtraCharges, freshPages, failUnderBoth } = await measured();
     const loadingUnderBoth = new Set(defaults.map(page => page.file));
     const paragraph = await corpusParagraph();
     expect(paragraph).toContain(`Of the ${grouped.format(files.length)} PDFs committed to the repository`);
@@ -161,8 +190,11 @@ describe('the small-memory set on the committed corpus', () => {
       `the ${grouped.format(loadingUnderBoth.size)} that load under the defaults and under the set, ${grouped.format(defaults.length)} pages, draw identical pixels and warnings under both.`,
     );
     expect(paragraph).toContain(
-      `The set charges ${grouped.format(extraCharges.length)} of those pages ${grouped.format(Math.min(...extraCharges))} to ${grouped.format(Math.max(...extraCharges))} more processed bytes`,
+      `The set charges ${grouped.format(extraCharges.length)} of those pages ${grouped.format(Math.min(...extraCharges))} to ${grouped.format(Math.max(...extraCharges))} more processed bytes when each set draws every page in page order on one loaded document`,
     );
+    expect(freshPages).toBe(defaults.length);
+    expect(freshExtraCharges).toStrictEqual([]);
+    expect(paragraph).toContain('A page drawn on a freshly loaded document is charged the same under both.');
     expect(paragraph).toContain(`The other ${grouped.format(failUnderBoth.size)} fail to load under both.`);
   });
 });

@@ -312,7 +312,7 @@ The total leaves out:
 
 ### What the set refuses or degrades
 
-Of the 44 PDFs committed to the repository, the test corpus and the Illustrator-shaped fixtures, the 36 that load under the defaults and under the set, 126 pages, draw identical pixels and warnings under both. The set charges 34 of those pages 4,037 to 9,936 more processed bytes, since its smaller parsed-object cache reads objects again. One file, a test of the lexer whose arrays nest about 60 deep, loads under the defaults and is refused by the set at load with `max-nesting`. The other 7 fail to load under both.
+Of the 44 PDFs committed to the repository, the test corpus and the Illustrator-shaped fixtures, the 36 that load under the defaults and under the set, 126 pages, draw identical pixels and warnings under both. The set charges 34 of those pages 4,037 to 9,936 more processed bytes when each set draws every page in page order on one loaded document, since its smaller parsed-object cache has evicted objects that earlier pages' draws read and reads them again. A page drawn on a freshly loaded document is charged the same under both. One file, a test of the lexer whose arrays nest about 60 deep, loads under the defaults and is refused by the set at load with `max-nesting`. The other 7 fail to load under both.
 
 Under the set:
 
