@@ -1932,6 +1932,11 @@ const setProgram = (document: LoadedDocument): void => {
   document.set(pdfReference(13, 0), document.get(pdfReference(14, 0)));
 };
 
+// Deletes program 13.
+const deleteProgram = (document: LoadedDocument): void => {
+  document.delete(pdfReference(13, 0));
+};
+
 // A form that shows <0002> in its font F, written directly in its resources, which embeds program `program` and with `pad` also holds an array of that many zeros.
 const directForm = (program: number, pad?: number): string =>
   streamBody(
@@ -2325,6 +2330,19 @@ describe('the program evidence of a font whose first show read no program', () =
 
   it('goes on with the content when the program a later load of a font reads cannot be read, and lists the font as embedding a program without a usable cmap', () => {
     expect(programEvidence(wrongGeneration, { 'Other-H': setOther }, '13 1 R')).toStrictEqual({
+      b: undefined,
+      cmapMissing: true,
+      glyphs: [
+        ['10.0', undefined, null],
+        ['10.0', undefined, null],
+        ['10.0', undefined, null],
+      ],
+      complete: true,
+    });
+  });
+
+  it('keeps the reading of a program that cannot be read when its object is deleted after the last show', () => {
+    expect(programEvidence(`${wrongGeneration} /M 10 Tf`, { 'Other-H': setOther, 'Custom-H': deleteProgram }, '13 1 R')).toStrictEqual({
       b: undefined,
       cmapMissing: true,
       glyphs: [
