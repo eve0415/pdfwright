@@ -12,6 +12,26 @@ export interface UnicodeText {
   readonly text: () => string;
 }
 
+/** A list of bytes that grows by doubling, for what a CMap file defines while it is read. */
+export class ByteList {
+  private data = new Uint8Array(16);
+  length = 0;
+
+  push(bytes: ArrayLike<number>): void {
+    while (this.length + bytes.length > this.data.length) {
+      const grown = new Uint8Array(this.data.length * 2);
+      grown.set(this.data);
+      this.data = grown;
+    }
+    this.data.set(bytes, this.length);
+    this.length += bytes.length;
+  }
+
+  bytes(): Uint8Array {
+    return this.data.slice(0, this.length);
+  }
+}
+
 /** A list of code units that grows by doubling, for the destinations of a CMap file while it is read. */
 export class UnitList {
   private data = new Uint16Array(64);
