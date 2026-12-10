@@ -4,6 +4,7 @@ import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObje
 import type { PdfDifference, PieceOwner, ValuePath } from './pdfDifference.ts';
 import type { GraphContext } from './valueGraph.ts';
 
+import { sameBytes } from '../bytes/compareBytes.ts';
 import { isUnreadableObject } from '../document/unreadableObject.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { originalValue } from '../save/originalValue.ts';
@@ -65,8 +66,8 @@ const ownerPath = (owner: PieceOwner): ValuePath => {
   return owner.kind === 'page' ? ['page', owner.page] : ['page', owner.page, ...owner.path];
 };
 
-const sameBytes = (left: Uint8Array | undefined, right: Uint8Array | undefined): boolean =>
-  left === right || (left !== undefined && right !== undefined && left.length === right.length && left.every((byte, index) => byte === right[index]));
+const sameOptionalBytes = (left: Uint8Array | undefined, right: Uint8Array | undefined): boolean =>
+  left === right || (left !== undefined && right !== undefined && sameBytes(left, right));
 
 // The source bytes of a PieceInfo written directly in the owner's dictionary; undefined when it is indirect or the owner has no source bytes.
 const directSource = (document: DocumentInternals, reference: PdfReference | undefined): Uint8Array | undefined => {
@@ -119,7 +120,7 @@ export const comparePieceInfo = (sides: GraphContext, owner: Owner, differences:
         values.entries({ left: appA, right: appB, path: [...path, application], skip: SKIP_LAST_MODIFIED });
         const dateA = dateBytes(sides.a, appA.get(LAST_MODIFIED));
         const dateB = dateBytes(sides.b, appB.get(LAST_MODIFIED));
-        if (!sameBytes(dateA, dateB)) {
+        if (!sameOptionalBytes(dateA, dateB)) {
           differences.push({ kind: 'last-modified', owner: owner.owner, path: [...path, application, 'LastModified'], a: dateA, b: dateB });
         }
       }
@@ -128,7 +129,7 @@ export const comparePieceInfo = (sides: GraphContext, owner: Owner, differences:
   new ValueGraph(sides, report('stream-bytes'), true).compare(pieceA, pieceB, path);
   const sourceA = directSource(sides.a, owner.referenceA);
   const sourceB = directSource(sides.b, owner.referenceB);
-  if (sourceA !== undefined && sourceB !== undefined && !sameBytes(sourceA, sourceB)) {
+  if (sourceA !== undefined && sourceB !== undefined && !sameOptionalBytes(sourceA, sourceB)) {
     differences.push({
       kind: 'piece-info',
       owner: owner.owner,
@@ -140,7 +141,7 @@ export const comparePieceInfo = (sides: GraphContext, owner: Owner, differences:
   }
   const dateA = dateBytes(sides.a, owner.a?.get(LAST_MODIFIED));
   const dateB = dateBytes(sides.b, owner.b?.get(LAST_MODIFIED));
-  if (!sameBytes(dateA, dateB)) {
+  if (!sameOptionalBytes(dateA, dateB)) {
     differences.push({ kind: 'last-modified', owner: owner.owner, path: ['LastModified'], a: dateA, b: dateB });
   }
 };

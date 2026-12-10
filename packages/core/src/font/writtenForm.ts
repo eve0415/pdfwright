@@ -1,6 +1,7 @@
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfObject } from '../object/pdfObject.ts';
 
+import { compareBytes } from '../bytes/compareBytes.ts';
 import { forEachEntry, nullEntriesOf } from '../object/pdfDictionaryEntries.ts';
 
 /** A value's canonical form (`writtenForm`), and the steps `deepEqual` takes comparing the value with an equal one, with the value on the left and on the right. */
@@ -83,17 +84,6 @@ class Writer {
   }
 }
 
-const byteOrder = (left: Uint8Array, right: Uint8Array): number => {
-  const shorter = Math.min(left.length, right.length);
-  for (let index = 0; index < shorter; index++) {
-    const difference = (left[index] ?? 0) - (right[index] ?? 0);
-    if (difference !== 0) {
-      return difference;
-    }
-  }
-  return left.length - right.length;
-};
-
 /**
  * The canonical form of `value`: equal for two values exactly when `deepEqual` in `strict` mode finds them equal, references compared by object number and generation without following them, and the steps that comparison of the value with an equal one charges its meter: 1 for each value and for each byte of each dictionary key looked up and of each name, string or invalid token compared, and 1 for each null dictionary entry of the left side walked past.
  * Dictionary entries are written in the order of their keys' bytes, since `deepEqual` looks each key up; null entries are left out, since no read sees them, and only counted. The walk stops once the steps with the value on the right pass `limit`, giving no bytes, as a comparison stopped by its meter does. A NaN or a stream gives no bytes either, but the walk goes on, so that the steps do not depend on where in the value it sits. Each array item and each dictionary entry other than null takes a step at least, so the walk reads no array item past those the steps left can reach, and a dictionary with more entries than steps left stops the walk before any of its entries is read.
@@ -117,7 +107,7 @@ export const writtenForm = (value: PdfObject, limit: number): WrittenForm => {
     forEachEntry(entries, (key, item) => {
       sorted.push([key, item]);
     });
-    sorted.sort(([left], [right]) => byteOrder(left, right));
+    sorted.sort(([left], [right]) => compareBytes(left, right));
     writer.count(sorted.length);
     for (let index = sorted.length - 1; index >= 0; index--) {
       const [key, item] = sorted[index] ?? [new Uint8Array(), { kind: 'null' }];
@@ -207,6 +197,3 @@ export const writtenForm = (value: PdfObject, limit: number): WrittenForm => {
   }
   return { bytes: incomparable ? undefined : writer.result(), left, right };
 };
-
-/** Whether two canonical forms are the same bytes. */
-export const sameForm = (left: Uint8Array, right: Uint8Array): boolean => left.length === right.length && left.every((byte, index) => byte === right[index]);

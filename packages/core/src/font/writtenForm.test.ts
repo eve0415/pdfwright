@@ -3,12 +3,13 @@ import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
+import { sameBytes } from '../bytes/compareBytes.ts';
 import { parsedDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { PdfDictionaryEntries, pdfArray, pdfDictionary, pdfInteger, pdfName, pdfReal, pdfReference, pdfString } from '../object/pdfObject.ts';
 import { latin1Bytes } from '../testing/pdfBuilder.ts';
 
 import { compareFontValues, compareWithForm, MAX_COMPARED_FONT_STEPS } from './loadFont.ts';
-import { sameForm, writtenForm } from './writtenForm.ts';
+import { writtenForm } from './writtenForm.ts';
 
 // The eight bytes of a double, most significant first.
 const ZERO = [0, 0, 0, 0, 0, 0, 0, 0];
@@ -77,11 +78,11 @@ describe('the canonical form of a value', () => {
     const double = writtenForm(pdfReal(1.5), MAX_COMPARED_FONT_STEPS).bytes;
     const integer = writtenForm(pdfInteger(1), MAX_COMPARED_FONT_STEPS).bytes;
     const real = writtenForm(pdfReal(1), MAX_COMPARED_FONT_STEPS).bytes;
-    expect([exact === undefined ? undefined : [...exact], exact !== undefined && double !== undefined && sameForm(exact, double)]).toStrictEqual([
+    expect([exact === undefined ? undefined : [...exact], exact !== undefined && double !== undefined && sameBytes(exact, double)]).toStrictEqual([
       [4, ...ONE_AND_A_HALF],
       true,
     ]);
-    expect(integer !== undefined && real !== undefined && sameForm(integer, real)).toBe(false);
+    expect(integer !== undefined && real !== undefined && sameBytes(integer, real)).toBe(false);
   });
 
   it('writes an integer as its zigzag value, 2v for 0 or more and -2v - 1 below, seven bits a byte with the low bits first', () => {
@@ -104,7 +105,7 @@ describe('the canonical form of a value', () => {
 
   it('writes an integer and its negation apart', () => {
     const forms = [1, -1, 2, -2].map(value => writtenForm(pdfInteger(value), MAX_COMPARED_FONT_STEPS).bytes);
-    expect(forms.map(bytes => forms.filter(other => bytes !== undefined && other !== undefined && sameForm(bytes, other)).length)).toStrictEqual([1, 1, 1, 1]);
+    expect(forms.map(bytes => forms.filter(other => bytes !== undefined && other !== undefined && sameBytes(bytes, other)).length)).toStrictEqual([1, 1, 1, 1]);
   });
 
   it('writes an integer of magnitude 2^52 - 1 as a varint and one of magnitude 2^52 as a double under a tag of its own', () => {
@@ -125,7 +126,7 @@ describe('the canonical form of a value', () => {
   it('writes an integer of 2^52 apart from the real of that value', () => {
     const integer = writtenForm(wideInteger(4_503_599_627_370_496), MAX_COMPARED_FONT_STEPS).bytes;
     const real = writtenForm(pdfReal(4_503_599_627_370_496), MAX_COMPARED_FONT_STEPS).bytes;
-    expect([formOf(pdfReal(4_503_599_627_370_496)), integer !== undefined && real !== undefined && sameForm(integer, real)]).toStrictEqual([
+    expect([formOf(pdfReal(4_503_599_627_370_496)), integer !== undefined && real !== undefined && sameBytes(integer, real)]).toStrictEqual([
       [[4, ...TWO_TO_THE_52], 1, 1],
       false,
     ]);
