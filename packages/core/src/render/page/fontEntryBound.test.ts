@@ -193,6 +193,31 @@ describe('the fonts whose entries a TextDrawer keeps', () => {
     expect([charged(1023), charged(1024), remade]).toStrictEqual([0, 4, [true, 4]]);
   });
 
+  // Each Differences array holds 7 entries, of which codes past 255 and a code given again select nothing: a direct array in a direct Encoding dictionary (font 31), one in the indirect Encoding dictionary 32 (font 33), and the indirect array 34 in a direct Encoding dictionary (font 35).
+  it('charges an entry made in place of another 1 for each entry of its Differences array as the font writes it, whether the array or its dictionary is direct or indirect', () => {
+    const array = '[300/a/b 65/C 65/D]';
+    const font = (number: number, encoding: string): TestObject => ({
+      number,
+      body: `<</Type/Font/Subtype/Type1/BaseFont/Different/Encoding ${encoding}/FirstChar 65/LastChar 65/Widths[500]>>`,
+    });
+    const objects = [
+      font(31, `<</Differences${array}>>`),
+      { number: 32, body: `<</Differences${array}>>` },
+      font(33, '32 0 R'),
+      { number: 34, body: array },
+      font(35, '<</Differences 34 0 R>>'),
+    ];
+    const { source } = documentOf(1024, objects);
+    const charged = (number: number): number =>
+      drawing(source, [...range(0, 1024).map(index => 100 + index), number], undefined, draw => {
+        for (const index of range(0, 1024)) {
+          draw(100 + index);
+        }
+        return chargeOf(() => draw(number));
+      });
+    expect([charged(31), charged(33), charged(35)]).toStrictEqual([7, 7, 7]);
+  });
+
   it('draws a font from the program fontProvider gave once its entry is made again, without asking the provider or counting the program again', () => {
     const { source } = documentOf(1024, [PROVIDED, PROVIDED_DESCRIPTOR]);
     const asked: Array<string | undefined> = [];
