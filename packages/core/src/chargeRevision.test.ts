@@ -167,8 +167,11 @@ const expectedInputs = {
   editedFontSource: 'a76415e9fcf74ab3b77525b572e4cd693b4e57b61f128be6e769d28ed30b1be1',
   recordAfterEditSource: '0be23c7a50f09d0d467727693740e2418651920dbc518b1bc6a1bc9e72d3b8e7',
   reusedRecordEditedSource: '6937602126f4c36f7f4558aedcac27de3e6b288ae77acfcb8acb1ba8eb1b7a29',
+  editLogSource: '4d25ff0abbf9ef25af00d1e584cb5d8556e5f6511089ca94daa698eed4473eeb',
   directFontValuesSource: '6880a35988849ec11f8a6b93fc69061fcfec7d376788c89db775ce3d1dc12972',
   readRangeGapSource: 'c2adcb34ef03d06ca440337f27549a375aedfd4d22beb1cea288ed0a66cba357',
+  pastBoundPadSource: '33c2f1e2e80365f0a7bc630d96c7a5976acc4e94b19dc817a427d9351c4dfb31',
+  pastBoundFormSource: '2a9fc84b97393046ea1597c9d4ac3e03bc4596c5d6d87dd46830112f029b667a',
   addedPastListedSource: '8a89b2f968becffe3859bde32862caa9a259ee87fb0acf991e7383ca91bf8a14',
   droppedRecordsSource: '9144ba39279a2d50d991e15614a4d58a246349880cf2783e7167474b592307b6',
   forgottenRecordSource: 'ce4aa40a0bc67cba418678421d72fe7b32fd5c5ddd32f769b52f3090d1db8489',
@@ -438,11 +441,18 @@ const recordAfterEditSource = (): Uint8Array<ArrayBuffer> => {
   );
 };
 
-// Font A, object 10, selected, dropped by the three pad fonts and selected again with no edit made, so that it takes back its identity, then a fill, at which the walk sets object 30, which A does not read, and A selected again: a font that took back its identity records into the read set of the model it replaces, so it is read again only after an edit of an object that set holds, and this selection charges nothing.
+// Font A, object 10, selected, dropped by the three pad fonts and selected again with no edit made, so that it takes back its identity, then a fill, at which the walk sets object 30, which A does not read, and A selected again: a font that took back its identity records into the read set of the model it replaces, so it is read again only after an edit of an object that set holds, and this selection charges only the entry of the edit log it reads.
 const reusedRecordEditedSource = (): Uint8Array<ArrayBuffer> =>
   onePage(`/Font<</A 10 0 R${PAD_RESOURCES}>>`, `BT /A 10 Tf ${PAD_SELECTIONS} /A 10 Tf ET 0 0 1 1 re f BT /A 10 Tf 1 1 Td (a) Tj ET`, [
     { number: 10, body: '<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>' },
     ...PAD_FONTS,
+    ...UNREAD_OBJECTS,
+  ]);
+
+// Font A, object 10, selected, then a fill, at which the walk sets objects 30, 31 and 30 again, none of which A reads, and A selected again: the selection reads the three entries of the edit log, the first of which the second edit of object 30 superseded, and charges one byte for each.
+const editLogSource = (): Uint8Array<ArrayBuffer> =>
+  onePage('/Font<</A 10 0 R>>', 'BT /A 10 Tf ET 0 0 1 1 re f BT /A 10 Tf ET', [
+    { number: 10, body: '<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>' },
     ...UNREAD_OBJECTS,
   ]);
 
@@ -460,6 +470,21 @@ const directFontValuesSource = (): Uint8Array<ArrayBuffer> =>
     { number: 16, body: directFontForm('Courier') },
     ...UNREAD_OBJECTS,
   ]);
+
+// Form 15, whose resources hold font F directly, a dictionary `font` whose comparison with an equal value passes MAX_COMPARED_FONT_STEPS, drawn, then a fill, at which the walk sets object 30, and the form drawn again, on a document that keeps no parsed object: the second draw compares an equal value of F in full, charging each step past the bound, and keeps the font. With `dropped`, the page then selects the three pad fonts, which drop F, and draws the form again, which reads F again, charged its count.
+const pastBoundFontSource = (font: string, dropped: boolean): Uint8Array<ArrayBuffer> =>
+  onePage(
+    `/XObject<</Fm 15 0 R>>${dropped ? `/Font<<${PAD_RESOURCES}>>` : ''}`,
+    `/Fm Do 0 0 1 1 re f /Fm Do${dropped ? ` BT ${PAD_SELECTIONS} ET /Fm Do` : ''}`,
+    [
+      { number: 15, body: streamBody(`/Type/XObject/Subtype/Form/BBox[0 0 20 20]/Resources<</Font<</F${font}>>>>`, 'BT /F 10 Tf ET') },
+      ...UNREAD_OBJECTS,
+      ...(dropped ? PAD_FONTS : []),
+    ],
+  );
+// A Helvetica font with a Pad of 4,100 zeros, kept whole by its model, and a Type 0 font whose descendant, written directly, holds a direct W of 4,100 widths, which its model keeps a copy of without W and compares through the canonical form of the dictionary as written, which its count takes in.
+const PAST_BOUND_PAD_FONT = `<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Pad[${'0 '.repeat(4100)}]>>`;
+const PAST_BOUND_W_FONT = `<</Type/Font/Subtype/Type0/BaseFont/X/Encoding/Identity-H/DescendantFonts[<</Type/Font/Subtype/CIDFontType0/BaseFont/X/CIDSystemInfo<</Registry(Adobe)/Ordering(Identity)/Supplement 0>>/W[1[${'500 '.repeat(4100)}]]>>]>>`;
 
 // Font A, object 10, a Type 0 font whose descendant's W array, object 40, holds references to the 17 even objects from 100 to 132, which its load reads and which build no W entry, selected, then a fill, at which the walk sets object 101, which A does not read, and A selected again: A keeps the objects it read as at most 16 ranges, so the first ranges join over 101 and A is read again, charged its count.
 const readRangeGapSource = (): Uint8Array<ArrayBuffer> =>
@@ -2699,8 +2724,11 @@ const inputs = {
   editedFontSource: editedFontSource(),
   recordAfterEditSource: recordAfterEditSource(),
   reusedRecordEditedSource: reusedRecordEditedSource(),
+  editLogSource: editLogSource(),
   directFontValuesSource: directFontValuesSource(),
   readRangeGapSource: readRangeGapSource(),
+  pastBoundPadSource: pastBoundFontSource(PAST_BOUND_PAD_FONT, false),
+  pastBoundFormSource: pastBoundFontSource(PAST_BOUND_W_FONT, true),
   addedPastListedSource: addedPastListedSource(),
   droppedRecordsSource: droppedRecordsSource(10_725),
   forgottenRecordSource: droppedRecordsSource(10_726),
@@ -2854,6 +2882,16 @@ const chargeMeasurements = () => {
       charged(inputs.reusedRecordEditedSource, document => {
         walkEditingAtFills(document, [setTo(document, 30, 31)]);
       }),
+    'walkPaints.editLog': () =>
+      charged(inputs.editLogSource, document => {
+        walkEditingAtFills(document, [
+          () => {
+            setTo(document, 30, 31)();
+            setTo(document, 31, 30)();
+            setTo(document, 30, 31)();
+          },
+        ]);
+      }),
     'walkPaints.directFontValues': () =>
       chargedOn(() => {
         const document = loadDocument(inputs.directFontValuesSource, { parsedObjectCacheBytes: 0 });
@@ -2861,6 +2899,26 @@ const chargeMeasurements = () => {
           documents: [document],
           call: () => {
             walkEditingAtFills(document, [setTo(document, 30, 31), setTo(document, 15, 16)]);
+          },
+        };
+      }),
+    'walkPaints.directFontPastBound': () =>
+      chargedOn(() => {
+        const document = loadDocument(inputs.pastBoundPadSource, { parsedObjectCacheBytes: 0 });
+        return {
+          documents: [document],
+          call: () => {
+            walkEditingAtFills(document, [setTo(document, 30, 31)]);
+          },
+        };
+      }),
+    'walkPaints.directFontFormPastBound': () =>
+      chargedOn(() => {
+        const document = loadDocument(inputs.pastBoundFormSource, { parsedObjectCacheBytes: 0 });
+        return {
+          documents: [document],
+          call: () => {
+            walkEditingAtFills(document, [setTo(document, 30, 31)]);
           },
         };
       }),

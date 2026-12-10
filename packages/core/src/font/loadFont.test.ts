@@ -1789,12 +1789,13 @@ describe('what the font cache counts', () => {
 
   it('reads a font again at its next read, charged its count, when its CMap provider edits an object the font read while the font loads, and not for an edit of another object', () => {
     const reloaded = readAfterProviderEdit(20);
+    // The provider sets object 30 twice, so the read charges only the two entries of the edit log it reads.
     expect([reloaded[0], reloaded[1] > 0, reloaded[2], reloaded[3], readAfterProviderEdit(30)]).toStrictEqual([
       true,
       true,
       false,
       false,
-      [true, 0, true, true],
+      [true, 2, true, true],
     ]);
   });
 
@@ -2161,17 +2162,17 @@ describe('edits made during the call', () => {
     { number: 31, body: '1' },
   ];
 
-  it('reads a kept font again, charged its count, after an edit of its descriptor, of the W array it read or of the trailer, and returns the same model at no charge after an edit of another object', () => {
+  it('reads a kept font again, charged its count, after an edit of its descriptor, of the W array it read or of the trailer, and returns the same model after an edit of another object, charged only the edit log entry it reads', () => {
     const count = countedOf({ font: EDITED_FONT, objects: EDITED_OBJECTS });
-    // What the next read of font 20 charges after `edit`: `count` when it charges the font's count before reading any object, and whether it gives the same model, the same identity, and the width of CID 1.
-    const after = (edit: (objects: EditedObjects) => void): [number | 'count', boolean, boolean, number | undefined] => {
+    // What the next read of font 20 charges after `edit`: `count + n` when it charges the font's count and n edit log entries before reading any object, and what it charges when it reads none; and whether it gives the same model, the same identity, and the width of CID 1.
+    const after = (edit: (objects: EditedObjects) => void): [number | string, boolean, boolean, number | undefined] => {
       const { document, reload } = reloadCharges([{ number: 20, body: EDITED_FONT }, ...EDITED_OBJECTS]);
       const cache = new FontCache(document, undefined, 'least-recently-used');
       const first = read(cache, 20);
       edit(document.objects);
       const [total, counted] = reload(cache);
       const again = read(cache, 20);
-      return [total === 0 ? 0 : counted === count ? 'count' : counted, again === first, again.identity === first.identity, widthOf(again)];
+      return [Number.isNaN(counted) ? total : `count + ${String(counted - count)}`, again === first, again.identity === first.identity, widthOf(again)];
     };
     expect([
       after(objects => {
@@ -2187,10 +2188,10 @@ describe('edits made during the call', () => {
         objects.set(pdfReference(31, 0), pdfInteger(2));
       }),
     ]).toStrictEqual([
-      ['count', false, false, 0.6],
-      ['count', false, false, 0.7],
-      ['count', false, false, 0.6],
-      [0, true, true, 0.6],
+      ['count + 1', false, false, 0.6],
+      ['count + 1', false, false, 0.7],
+      ['count + 0', false, false, 0.6],
+      [1, true, true, 0.6],
     ]);
   });
 
@@ -2320,6 +2321,19 @@ describe('edits made during the call', () => {
       [3, true, 0],
       [3, true, 0],
     ]);
+  });
+
+  it('charges a processed byte for each entry of the edit log a kept font reads, a superseded entry included, and none at a read with no edit since', () => {
+    // Font 20 reads neither object 31 nor object 32; the second edit of 31 supersedes the first, so the log holds three entries and two objects to ask about.
+    const document = uncached([padded(20, 0), { number: 31, body: '1' }, { number: 32, body: '1' }]);
+    const cache = new FontCache(document, undefined, 'least-recently-used');
+    const first = read(cache, 20);
+    document.objects.set(pdfReference(31, 0), pdfInteger(2));
+    document.objects.set(pdfReference(32, 0), pdfInteger(2));
+    document.objects.set(pdfReference(31, 0), pdfInteger(3));
+    const afterEdits = charged(() => read(cache, 20));
+    const unedited = charged(() => read(cache, 20));
+    expect([afterEdits, unedited, read(cache, 20) === first]).toStrictEqual([3, 0, true]);
   });
 
   it('reads a font whose record was forgotten with the W lookups of its earlier model, serial 0 with no edit in the call and a serial of its own after one', () => {
@@ -2935,7 +2949,7 @@ describe('the objects a font reads after its load', () => {
     expect(read(cache, 20) === first).toBe(true);
   });
 
-  it('records only its own reads for a font first loaded after the cache forgot a record and an edit was made, so that it is not read again, nor charged, after an edit of an object it did not read', () => {
+  it('records only its own reads for a font first loaded after the cache forgot a record and an edit was made, so that it is not read again, nor charged its count, after an edit of an object it did not read', () => {
     // Font 21's key alone passes the bound on records, so dropping it forgets its record; nothing reads objects 31 and 32.
     const document = uncached([padded(20, 0), padded(21, 0), counting(22, MAX_FONT_CACHE_BYTES), { number: 31, body: '1' }, { number: 32, body: '1' }]);
     const cache = new FontCache(document, undefined, 'least-recently-used');
@@ -2946,7 +2960,8 @@ describe('the objects a font reads after its load', () => {
     document.objects.set(pdfReference(32, 0), pdfInteger(2));
     let again: FontModel | undefined;
     const charge = charged(() => (again = read(cache, 20)));
-    expect([first.identitySerial, first.reads?.has(32), again === first, charge]).toStrictEqual([1, false, true, 0]);
+    // The read charges only the edit log entry of object 32.
+    expect([first.identitySerial, first.reads?.has(32), again === first, charge]).toStrictEqual([1, false, true, 1]);
   });
 });
 
@@ -2992,6 +3007,7 @@ describe('direct fonts', () => {
     document.objects.set(pdfReference(31, 0), pdfInteger(2));
     let equal: FontModel | undefined;
     const equalValue = directFont(document, 500);
+    // The equal value charges only the edit log entry of object 31.
     const equalCharge = charged(() => (equal = cache.font(equalValue, key)));
     let changed: FontModel | undefined;
     const changedValue = directFont(document, 800);
@@ -3014,7 +3030,7 @@ describe('direct fonts', () => {
       changed === undefined ? undefined : glyphsOf(changed, 'A')[0]?.width,
       otherDescriptor === changed,
       afterDrop.identity === otherDescriptor.identity,
-    ]).toStrictEqual([true, true, 0, false, true, 0.8, false, false]);
+    ]).toStrictEqual([true, true, 1, false, true, 0.8, false, false]);
   });
 
   it('reads a direct font again after an edit when its Encoding Differences code changes from the integer 65 to the real 65.0, which names no code', () => {
@@ -3049,22 +3065,44 @@ const paddedDirectFont = (items: number): PdfDirectObject =>
     ]),
   );
 
-// After an edit, `selections` selections of a direct font, each with a new value equal to the one it was read from: the selections that read it again, the comparisons the cache made and the steps they took.
-const equalSelections = (items: number, selections: number): [number, number, number] => {
+// After an edit, `selections` selections of a direct font, each with a new value equal to the one it was read from: the selections that read it again, the comparisons the cache made, the steps they took and the processed bytes the selections charged.
+const equalSelections = (items: number, selections: number): [number, number, number, number] => {
   const document = uncached([{ number: 31, body: '1' }]);
   const cache = new FontCache(document, undefined, 'least-recently-used');
   const key = 'direct:5.0:4631';
   let model = cache.font(paddedDirectFont(items), key);
   document.objects.set(pdfReference(31, 0), pdfInteger(2));
   let reads = 0;
+  let charge = 0;
   for (let selection = 0; selection < selections; selection++) {
-    const next = cache.font(paddedDirectFont(items), key);
+    const value = paddedDirectFont(items);
+    let next = model;
+    charge += charged(() => (next = cache.font(value, key)));
     if (next !== model) {
       reads++;
     }
     model = next;
   }
-  return [reads, cache.compared.comparisons, cache.compared.steps];
+  return [reads, cache.compared.comparisons, cache.compared.steps, charge];
+};
+
+// Whether a direct font of 4,052 items, read and then selected after an edit with an equal value, is kept by a selection whose operation has `room` processed bytes, or the reason the selection is refused.
+const keptWithRoom = (room: number): boolean | string => {
+  const document = uncached([{ number: 31, body: '1' }]);
+  const key = 'direct:5.0:4631';
+  const budgets = operationBudgets({ maxProcessedBytes: Number.MAX_SAFE_INTEGER, maxImageBytes: Number.MAX_SAFE_INTEGER });
+  return withBudgets(budgets, () => {
+    const cache = new FontCacheOutsideOperation(document, undefined, 'least-recently-used');
+    const first = cache.font(paddedDirectFont(4052), key);
+    document.objects.set(pdfReference(31, 0), pdfInteger(2));
+    const equal = paddedDirectFont(4052);
+    const limited = operationBudgets({ maxProcessedBytes: room, maxImageBytes: Number.MAX_SAFE_INTEGER });
+    try {
+      return withBudgets(limited, () => cache.font(equal, key)) === first;
+    } catch (error: unknown) {
+      return error instanceof ResourceLimitError ? error.reason : String(error);
+    }
+  });
 };
 
 describe('the program a font embeds', () => {
@@ -3103,7 +3141,7 @@ describe('the program a font embeds', () => {
 });
 
 describe('comparing direct font values', () => {
-  it('compares a replacement direct font once, remembers its last equal value without holding it, and holds only the value it was read from until the font is dropped', () => {
+  it('compares a replacement direct font once, remembers each equal value without holding it, and holds only the value it was read from until the font is dropped', () => {
     const body = `<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Pad[${'0 '.repeat(4051)}]>>`;
     const holder = pdfReference(31, 0);
     const document = uncached([
@@ -3156,24 +3194,39 @@ describe('comparing direct font values', () => {
     const values = [original, equal, latest];
     expect(retained(values)).toStrictEqual([true, false, false]);
     expect(cache.font(equal, key)).toBe(first);
-    expect([retained(values), cache.compared]).toStrictEqual([[true, false, false], { comparisons: 3, steps: 3 * 4096 }]);
-    expect(cache.font(equal, key)).toBe(first);
-    expect(cache.compared).toStrictEqual({ comparisons: 3, steps: 3 * 4096 });
+    expect([retained(values), cache.compared]).toStrictEqual([[true, false, false], { comparisons: 2, steps: 2 * 4096 }]);
+    expect(cache.font(latest, key)).toBe(first);
+    expect(cache.compared).toStrictEqual({ comparisons: 2, steps: 2 * 4096 });
     read(cache, 22);
     expect(retained(values)).toStrictEqual([false, false, false]);
   });
 
-  it('compares each value in at most MAX_COMPARED_FONT_STEPS steps, keeping the font for an equal value at the bound and reading it again one step past it', () => {
-    // 4,051 items take 4,096 steps.
+  it('compares each of two equal values selected in turn after an edit once, however often the selections alternate', () => {
+    const document = uncached([{ number: 31, body: '1' }]);
+    const cache = new FontCache(document, undefined, 'least-recently-used');
+    const key = 'direct:5.0:4631';
+    const first = cache.font(paddedDirectFont(4051), key);
+    document.objects.set(pdfReference(31, 0), pdfInteger(2));
+    const [even, odd] = [paddedDirectFont(4051), paddedDirectFont(4051)];
+    const selections = Array.from({ length: 100 }, (_, selection) => cache.font(selection % 2 === 0 ? even : odd, key) === first);
+    expect([selections.every(Boolean), cache.compared]).toStrictEqual([true, { comparisons: 2, steps: 2 * 4096 }]);
+  });
+
+  it('compares each value in full, free for MAX_COMPARED_FONT_STEPS steps and charged a processed byte for each step past them, keeping the font for an equal value at the bound and one step past it', () => {
+    // 4,051 items take 4,096 steps and 4,052 items 4,097; the first selection also charges the entry of the edit log it reads.
     expect(MAX_COMPARED_FONT_STEPS).toBe(4096);
     expect([equalSelections(4051, 50), equalSelections(4052, 50)]).toStrictEqual([
-      [0, 50, 50 * 4096],
-      [50, 50, 50 * 4096],
+      [0, 50, 50 * 4096, 1],
+      [0, 50, 50 * 4097, 1 + 50],
     ]);
   });
 
+  it('refuses a comparison whose steps past MAX_COMPARED_FONT_STEPS pass the room of the operation, which the edit log entry and the step past the bound fill', () => {
+    expect([keptWithRoom(2), keptWithRoom(1)]).toStrictEqual([true, 'max-processed-bytes']);
+  });
+
   it('keeps a direct font selected again after an edit with the very value it was read from without comparing it, even when a comparison would pass MAX_COMPARED_FONT_STEPS', () => {
-    // 4,052 items take a comparison one step past the bound, which counts the values as unequal.
+    // 4,052 items take a comparison one step past the bound, which would be charged.
     const document = uncached([{ number: 31, body: '1' }]);
     const cache = new FontCache(document, undefined, 'least-recently-used');
     const key = 'direct:5.0:4631';
@@ -3234,6 +3287,10 @@ const directCountedOf = (font: string): number => {
     return (first ?? Number.NaN) - before;
   });
 };
+
+// A Type 0 font whose descendant, written in its DescendantFonts, holds a direct W of 4,100 widths for CID 1 on, all 500 but the last, which is `last`.
+const pastBoundWFont = (last: number): string =>
+  `<</Type/Font/Subtype/Type0/BaseFont/Test/Encoding/Identity-H/DescendantFonts[<<${MINIMAL_CID_FONT}/W[1[${'500 '.repeat(4099)}${String(last)}]]>>]>>`;
 
 describe('direct font values a model keeps a copy of', () => {
   it('keeps a direct Type 0 font whose descendant holds a direct W for the same value with no comparison, and for an equal value with one, as compareFontValues counts it, and reads it again for a value whose W gives CID 2 another width', () => {
@@ -3308,13 +3365,13 @@ describe('direct font values a model keeps a copy of', () => {
     ]);
   });
 
-  it('reads a direct Type 0 font whose descendant holds a direct W past MAX_COMPARED_FONT_STEPS again for an equal value, comparing it without a step', () => {
-    // A W of 4,100 widths for CID 1 on takes compareFontValues past its bound.
-    const body = `<</Type/Font/Subtype/Type0/BaseFont/Test/Encoding/Identity-H/DescendantFonts[<<${MINIMAL_CID_FONT}/W[1[${'500 '.repeat(4100)}]]>>]>>`;
+  it('keeps a direct Type 0 font whose descendant holds a direct W past MAX_COMPARED_FONT_STEPS for an equal value, charging a processed byte for each step of the comparison past the bound, and reads it again for a value whose last width differs', () => {
+    // A W of 4,100 widths for CID 1 on takes compareFontValues past its bound; object 33 gives the last CID another width.
     const document = uncached([
       { number: 30, body: '1' },
-      { number: 31, body },
-      { number: 32, body },
+      { number: 31, body: pastBoundWFont(500) },
+      { number: 32, body: pastBoundWFont(500) },
+      { number: 33, body: pastBoundWFont(900) },
     ]);
     const cache = new FontCache(document, undefined, 'least-recently-used');
     const key = 'direct:5.0:4631';
@@ -3322,13 +3379,29 @@ describe('direct font values a model keeps a copy of', () => {
     const first = cache.font(original, key);
     document.objects.set(pdfReference(30, 0), pdfInteger(2));
     const equal = parsedValue(document, 32);
-    const again = cache.font(equal, key);
+    let again = first;
+    // The comparison takes 4,274 steps: 71 for the font dictionary's own entries and 4,203 for the descendant's, 4,104 of them for its W. The selection also charges the entry of the edit log it reads.
+    const charge = charged(() => (again = cache.font(equal, key)));
+    const afterEqual = { ...cache.compared };
+    const changed = cache.font(parsedValue(document, 33), key);
     expect([
       compareFontValues(original, equal),
       again === first,
-      cache.compared,
-      glyphsOf(again, codes(1, 4100, 4101)).map(glyph => glyph.width),
-    ]).toStrictEqual([{ equal: false, steps: MAX_COMPARED_FONT_STEPS }, false, { comparisons: 1, steps: 0 }, [0.5, 0.5, 1]]);
+      afterEqual,
+      charge,
+      changed === first,
+      [again, changed].map(model => glyphsOf(model, codes(1, 4100, 4101)).map(glyph => glyph.width)),
+    ]).toStrictEqual([
+      { equal: false, steps: MAX_COMPARED_FONT_STEPS },
+      true,
+      { comparisons: 1, steps: 4274 },
+      1 + 4274 - 4096,
+      false,
+      [
+        [0.5, 0.5, 1],
+        [0.5, 0.9, 1],
+      ],
+    ]);
   });
 
   it('keeps a direct font value that is not a dictionary for the same value with no comparison, and reads it again for another value, equal or not, since it keeps nothing of the value to compare', () => {

@@ -1,4 +1,5 @@
 import type { InvalidArgumentReason } from '../error/invalidArgumentError.ts';
+import type { WorkMeter } from '../error/workBudget.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObject.ts';
 import type { StreamBytes } from '../object/streamBytes.ts';
@@ -216,22 +217,24 @@ export class EditedObjects implements ObjectResolver {
 
   /**
    * Whether an edit made after the object revision `revision` may change how an object for whose number `read` returns true resolves: a change of such an object, or a trailer edit or adoption, which may change how any object resolves.
-   * It calls `read` once for each object changed since `revision` at most, and not at all when nothing changed since.
+   * It calls `read` once for each object changed since `revision` at most, and not at all when nothing changed since. A `meter` is charged one step for each entry of the log it reads, superseded entries included, up to and including the entry of an object for which `read` returns true.
    */
-  changedSince(revision: number, read: (objectNumber: number) => boolean): boolean {
+  changedSince(revision: number, read: (objectNumber: number) => boolean, meter?: WorkMeter): boolean {
     if (revision === this.revision) {
       return false;
     }
     if (this.wholeStoreRevision > revision) {
       return true;
     }
-    for (let index = firstAfter(this.editRevisions, revision); index < this.edited.length; index++) {
+    const start = firstAfter(this.editRevisions, revision);
+    let index = start;
+    let changed = false;
+    for (; index < this.edited.length && !changed; index++) {
       const number = this.edited[index] ?? SUPERSEDED;
-      if (number !== SUPERSEDED && read(number)) {
-        return true;
-      }
+      changed = number !== SUPERSEDED && read(number);
     }
-    return false;
+    meter?.charge(index - start);
+    return changed;
   }
 
   /**
