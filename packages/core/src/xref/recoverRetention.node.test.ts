@@ -38,7 +38,7 @@ const heldBytes = (): number => {
 it('holds at most about the first 1,024 warnings of a member span that a later member shares, however many its parse gave', () => {
   // Members 11 and 12 share one array of four names of 60,000 bytes, each NUMBER SIGN of which is a malformed escape: 240,000 warnings, which held whole take several MiB.
   const data = `[${Array.from({ length: 4 }, () => `/${'#'.repeat(60_000)}`).join(' ')}]`;
-  const file = `%PDF-1.5\n3 0 obj\n${streamBody('/Type/ObjStm/N 2/First 10', `${'11 0 12 0 '}${data}`)}\nendobj\n`;
+  const file = `%PDF-1.5\n3 0 obj\n${streamBody('/Type/ObjStm/N 2/First 10', `11 0 12 0 ${data}`)}\nendobj\n`;
   const held: Partial<Record<number, number>> = {};
   let warnings = 0;
   const warn = (warning: LoadWarning): void => {

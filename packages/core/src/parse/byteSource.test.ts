@@ -42,6 +42,23 @@ const collect =
     warnings.push(warning);
   };
 
+// Escape warnings numbered by their detail, with a duplicate key and two more escapes after the first 1,024 warnings when there are more.
+const given = (count: number): Array<LoadWarning> => {
+  const escapes = Array.from({ length: Math.min(count, 1024) }, (_, index): LoadWarning => ({
+    code: 'malformed-name-escape',
+    detail: String(index),
+    offset: index,
+  }));
+  return count <= 1024
+    ? escapes
+    : [
+        ...escapes,
+        { code: 'malformed-name-escape', detail: 'first further', offset: 1024 },
+        { code: 'duplicate-key', detail: 'repeated', offset: 1025, key: Uint8Array.of(65) },
+        { code: 'malformed-name-escape', detail: 'second further', offset: 1026 },
+      ];
+};
+
 const ignore = (): void => {
   // Warnings are not under test here.
 };
@@ -214,23 +231,6 @@ describe('segmented byte source', () => {
       keywordSpelling ? { kind: 'keyword', keyword: 'true', start: 0, end: 4, spelling: 'true' } : { kind: 'keyword', keyword: 'true', start: 0, end: 4 },
     );
   });
-
-  // Escape warnings numbered by their detail, with a duplicate key and two more escapes after the first 1,024 warnings when there are more.
-  const given = (count: number): Array<LoadWarning> => {
-    const escapes = Array.from({ length: Math.min(count, 1024) }, (_, index): LoadWarning => ({
-      code: 'malformed-name-escape',
-      detail: String(index),
-      offset: index,
-    }));
-    return count <= 1024
-      ? escapes
-      : [
-          ...escapes,
-          { code: 'malformed-name-escape', detail: 'first further', offset: 1024 },
-          { code: 'duplicate-key', detail: 'repeated', offset: 1025, key: Uint8Array.of(65) },
-          { code: 'malformed-name-escape', detail: 'second further', offset: 1026 },
-        ];
-  };
 
   it.each([
     { count: 1024, further: [] },
