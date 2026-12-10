@@ -289,8 +289,8 @@ describe('the canonical form of a value', () => {
         enumerable: true,
       });
     }
-    // The array takes 1 of the 4,096 steps, and its first 4,096 items reach one step past them.
-    expect([formOf(pdfArray(items), MAX_COMPARED_FONT_STEPS), reads]).toStrictEqual([[undefined, 4097, 4096], 4096]);
+    // The outer array and /ABCDE take 7 of the 4,096 steps and the counted array 1 more, so 4,088 are left and its first 4,089 items reach one step past them.
+    expect([formOf(pdfArray([pdfName('ABCDE'), pdfArray(items)]), MAX_COMPARED_FONT_STEPS), reads]).toStrictEqual([[undefined, 4097, 4096], 4089]);
   });
 
   it('gives the limit for an array holding a NaN and longer than the steps left', () => {
@@ -298,18 +298,32 @@ describe('the canonical form of a value', () => {
     expect(formOf(nanFirst, 3)).toStrictEqual([undefined, 4, 3]);
   });
 
-  it('reads no entry of a dictionary that has more entries than steps left', () => {
-    let reads = 0;
+  it('reads the entries of a dictionary whose entries other than null number the steps left, and none of one with one more entry or more', () => {
+    // Entries /K0 0, /K1 0 and so on, counting each entry read.
     class CountedEntries extends PdfDictionaryEntries {
+      reads = 0;
       override *entries(): IterableIterator<[Uint8Array<ArrayBuffer>, PdfDirectObject]> {
         for (const entry of super.entries()) {
-          reads++;
+          this.reads++;
           yield entry;
         }
       }
     }
-    const entries = new CountedEntries(Array.from({ length: 5000 }, (_, index) => [latin1Bytes(`K${String(index)}`), pdfInteger(0)]));
-    expect([formOf(pdfDictionary(entries), MAX_COMPARED_FONT_STEPS), reads]).toStrictEqual([[undefined, 4097, 4096], 0]);
+    const counted = (count: number): CountedEntries =>
+      new CountedEntries(Array.from({ length: count }, (_, index) => [latin1Bytes(`K${String(index)}`), pdfInteger(0)]));
+    const atSteps = counted(4088).set(latin1Bytes('N'), { kind: 'null' });
+    const pastSteps = counted(4089);
+    const farPastSteps = counted(5000);
+    // The outer array and /ABCDE take 7 of the 4,096 steps and the dictionary 1 more, so 4,088 are left.
+    const forms = [atSteps, pastSteps, farPastSteps].map(entries => [
+      formOf(pdfArray([pdfName('ABCDE'), pdfDictionary(entries)]), MAX_COMPARED_FONT_STEPS),
+      entries.reads,
+    ]);
+    expect(forms).toStrictEqual([
+      [[undefined, 4097, 4096], 4088],
+      [[undefined, 4097, 4096], 0],
+      [[undefined, 4097, 4096], 0],
+    ]);
   });
 
   it('writes a dictionary whose entries number the steps left, counting only those that are not null, and gives no bytes for one with more', () => {
