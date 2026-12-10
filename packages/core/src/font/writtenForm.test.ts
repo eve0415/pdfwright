@@ -8,7 +8,7 @@ import { parsedDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { PdfDictionaryEntries, pdfArray, pdfDictionary, pdfInteger, pdfName, pdfReal, pdfReference, pdfString } from '../object/pdfObject.ts';
 import { latin1Bytes } from '../testing/pdfBuilder.ts';
 
-import { compareFontValues, compareWithForm, MAX_COMPARED_FONT_STEPS } from './loadFont.ts';
+import { compareFontValues, compareWithForm, MAX_COMPARED_FONT_STEPS } from './fontValueComparison.ts';
 import { writtenForm } from './writtenForm.ts';
 
 // The eight bytes of a double, most significant first.

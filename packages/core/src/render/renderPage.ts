@@ -21,8 +21,8 @@ import { currentMeter } from '../document/operation.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { shownValue } from '../error/shownValue.ts';
+import { FontCache } from '../font/fontCache.ts';
 import { dictionaryOf } from '../font/fontValues.ts';
-import { FontCache } from '../font/loadFont.ts';
 import { parseIccProfile } from '../icc/iccProfile.ts';
 import { pdfName } from '../object/pdfObject.ts';
 

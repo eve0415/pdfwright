@@ -16,7 +16,11 @@ import { latin1Bytes, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 import { syntheticTrueType } from '../testing/syntheticTrueType.ts';
 import { textPdfBytes } from '../testing/textPdf.ts';
 
-import { FontCache, fontDictionaryForm, fontKey, MAX_CACHED_CODES, MAX_DROPPED_RECORD_BYTES, MAX_FONT_CACHE_BYTES } from './loadFont.ts';
+import { MAX_FONT_CACHE_BYTES } from './boundedFonts.ts';
+import { MAX_DROPPED_RECORD_BYTES } from './droppedFontRecords.ts';
+import { FontCache } from './fontCache.ts';
+import { fontDictionaryForm } from './fontValueComparison.ts';
+import { fontKey, MAX_CACHED_CODES } from './loadFont.ts';
 import { fontDocument } from './testing/fontDocument.ts';
 
 const isCollector = (value: unknown): value is () => void => typeof value === 'function';

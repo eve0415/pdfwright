@@ -4,7 +4,7 @@ import { currentMeter } from '../../document/operation.ts';
 import { pdfReference } from '../../object/pdfObject.ts';
 import { inOperation } from '../../testing/inOperation.ts';
 import { latin1Bytes, streamBody } from '../../testing/pdfBuilder.ts';
-import { FontCache } from '../loadFont.ts';
+import { FontCache } from '../fontCache.ts';
 import { fontDocument } from '../testing/fontDocument.ts';
 
 import { CMap } from './cmap.ts';

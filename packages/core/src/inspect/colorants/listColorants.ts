@@ -17,8 +17,9 @@ import { internalsOf, processedBytesCap, withCappedDocumentOperation } from '../
 import { createInheritedCache, inherited } from '../../document/loadedPage.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { shownValue } from '../../error/shownValue.ts';
+import { FontCache } from '../../font/fontCache.ts';
 import { dictionaryOf, latin1, numberOf } from '../../font/fontValues.ts';
-import { FontCache, pageResourcesOwner } from '../../font/loadFont.ts';
+import { pageResourcesOwner } from '../../font/loadFont.ts';
 import { pdfName } from '../../object/pdfObject.ts';
 import { walkResources } from '../../resourceGraph/walkResources.ts';
 

@@ -22,8 +22,9 @@ import { createInheritedCache, effectiveBoxes } from '../../document/loadedPage.
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { shownValue } from '../../error/shownValue.ts';
+import { FontCache } from '../../font/fontCache.ts';
+import { fontDictionaryForm, sameFontDictionary } from '../../font/fontValueComparison.ts';
 import { latin1, numberOf } from '../../font/fontValues.ts';
-import { FontCache, fontDictionaryForm, sameWrittenForms } from '../../font/loadFont.ts';
 import { pdfName } from '../../object/pdfObject.ts';
 
 import { CoverIndex, quadBounds } from './coverIndex.ts';
@@ -414,7 +415,7 @@ const readingOf = (read: NonNullable<ShownFont['embeddedCmap']>): ReturnType<typ
 
 // Whether a font dictionary is the kept one or equal to it as FontCache compares direct values, the kept one on the left.
 const sameDictionary = (marks: ShownMarks, kept: KeptDictionary, shown: FontModel): boolean =>
-  marks.get(shown.written) === kept.mark || sameWrittenForms(kept.form, fontDictionaryForm(shown.dictionary));
+  marks.get(shown.written) === kept.mark || sameFontDictionary(kept.form, shown.dictionary);
 
 // Whether an edit between the two loads changed an object either read; when none did, the checked interval is recorded in `shown`. Each interval shares the first show's load revision as an endpoint. Extend a known interval only where it has not yet been checked for these dependencies.
 const checkEditsAndExtendInterval = (changedBetween: ObjectEditHistory, shown: ShownFont, reads: ReadSet, otherReads: ReadSet, revision: number): boolean => {

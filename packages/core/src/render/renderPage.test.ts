@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { createBudget } from '../document/budget.ts';
 import { loadDocument } from '../document/loadDocument.ts';
-import { FontCache } from '../font/loadFont.ts';
+import { FontCache } from '../font/fontCache.ts';
 import { listFonts } from '../inspect/fonts/listFonts.ts';
 import { inOperation } from '../testing/inOperation.ts';
 import { streamBody } from '../testing/pdfBuilder.ts';

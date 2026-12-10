@@ -22,18 +22,11 @@ import { syntheticTrueType } from '../testing/syntheticTrueType.ts';
 import { textPdfBytes } from '../testing/textPdf.ts';
 import { MAX_OBJECT_NUMBER } from '../xref/xrefSection.ts';
 
+import { MAX_FONT_CACHE_BYTES } from './boundedFonts.ts';
 import { CMap } from './cmap/cmap.ts';
-import {
-  compareFontValues,
-  FontCache as FontCacheOutsideOperation,
-  fontDictionaryForm,
-  fontKey,
-  fontResourceOwner,
-  graphicsStateFontOwner,
-  MAX_CACHED_CODES,
-  MAX_COMPARED_FONT_STEPS,
-  MAX_FONT_CACHE_BYTES,
-} from './loadFont.ts';
+import { FontCache as FontCacheOutsideOperation } from './fontCache.ts';
+import { compareFontValues, fontDictionaryForm, MAX_COMPARED_FONT_STEPS } from './fontValueComparison.ts';
+import { fontKey, fontResourceOwner, graphicsStateFontOwner, MAX_CACHED_CODES } from './loadFont.ts';
 import { ReadSet } from './readSet.ts';
 import { fontDocument } from './testing/fontDocument.ts';
 import { writtenForm } from './writtenForm.ts';
@@ -3321,7 +3314,8 @@ describe('comparing direct font values', () => {
     const latest = paddedDirectFont(4051);
     expect(cache.font(latest, key)).toBe(first);
     const retained = (values: ReadonlyArray<PdfDirectObject>): Array<boolean> => {
-      const fonts: unknown = Object.getOwnPropertyDescriptor(cache, 'fonts')?.value;
+      const keeping: unknown = Object.getOwnPropertyDescriptor(cache, 'keeping')?.value;
+      const fonts: unknown = typeof keeping === 'object' && keeping !== null ? Object.getOwnPropertyDescriptor(keeping, 'fonts')?.value : undefined;
       if (typeof fonts !== 'object' || fonts === null || Object.getPrototypeOf(fonts) !== Map.prototype) {
         throw new Error('expected the kept fonts');
       }
@@ -3606,8 +3600,9 @@ describe('direct font values a model keeps a copy of', () => {
   });
 });
 
-// The ReadSets a font cache holds beside the models it keeps: those a walk of its fields finds, but for its kept models, the document it reads, its recording source and its CMap resolver.
+// The ReadSets a font cache holds beside the models it keeps: those a walk of its fields and of the objects it holds finds, but for its kept models, the document it reads, its recording source and its CMap resolver.
 const readSetsBesideKept = (cache: FontCache): number => {
+  const skipped = new Set(['fonts', 'source', 'recordingSource', 'cmaps']);
   const seen = new Set<object>();
   let found = 0;
   const visit = (value: unknown): void => {
@@ -3624,16 +3619,15 @@ const readSetsBesideKept = (cache: FontCache): number => {
         visit(item);
       });
     } else {
-      const fields: ReadonlyArray<unknown> = Object.values(value);
-      fields.forEach(visit);
+      const fields: ReadonlyArray<[string, unknown]> = Object.entries(value);
+      for (const [name, field] of fields) {
+        if (!skipped.has(name)) {
+          visit(field);
+        }
+      }
     }
   };
-  const fields: ReadonlyArray<[string, unknown]> = Object.entries(cache);
-  for (const [name, value] of fields) {
-    if (!['fonts', 'source', 'recordingSource', 'cmaps'].includes(name)) {
-      visit(value);
-    }
-  }
+  visit(cache);
   return found;
 };
 

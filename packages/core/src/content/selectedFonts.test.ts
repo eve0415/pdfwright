@@ -8,7 +8,7 @@ import { describe, expect, it } from 'vitest';
 import { createBudget } from '../document/budget.ts';
 import { internalsOf } from '../document/documentInternals.ts';
 import { loadDocument } from '../document/loadDocument.ts';
-import { MAX_FONT_CACHE_BYTES } from '../font/loadFont.ts';
+import { MAX_FONT_CACHE_BYTES } from '../font/boundedFonts.ts';
 import { walkPaints } from '../inspect/paints/walkPaints.ts';
 import { pdfReference } from '../object/pdfObject.ts';
 import { inOperationOf } from '../testing/inOperation.ts';

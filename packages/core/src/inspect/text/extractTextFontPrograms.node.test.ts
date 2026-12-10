@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { createBudget } from '../../document/budget.ts';
 import { loadDocument } from '../../document/loadDocument.ts';
 import { deflateZlib } from '../../flate/deflate.ts';
-import { MAX_FONT_CACHE_BYTES } from '../../font/loadFont.ts';
+import { MAX_FONT_CACHE_BYTES } from '../../font/boundedFonts.ts';
 import { latin1Text, streamBody } from '../../testing/pdfBuilder.ts';
 import { syntheticTrueType } from '../../testing/syntheticTrueType.ts';
 import { textPdfBytes } from '../../testing/textPdf.ts';

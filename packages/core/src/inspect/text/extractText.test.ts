@@ -11,7 +11,7 @@ import { createBudget } from '../../document/budget.ts';
 import { loadDocument } from '../../document/loadDocument.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
-import { MAX_COMPARED_FONT_STEPS } from '../../font/loadFont.ts';
+import { MAX_COMPARED_FONT_STEPS } from '../../font/fontValueComparison.ts';
 import { pdfArray, pdfName, pdfReference } from '../../object/pdfObject.ts';
 import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../../testing/pdfBuilder.ts';
 import { syntheticTrueType } from '../../testing/syntheticTrueType.ts';
