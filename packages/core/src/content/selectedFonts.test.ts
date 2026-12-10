@@ -39,7 +39,7 @@ const FIXED_OBJECTS: ReadonlyArray<TestObject> = [
   { number: 32, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 1000 1000]', '/Pattern cs /P scn 0 0 10 10 re f') },
 ];
 const FONT_RESOURCES = NAMES.map(name => `/${name} ${String(NUMBERS[name])} 0 R`).join('');
-const OTHER_RESOURCES = '/XObject<</F 25 0 R/Fp 32 0 R>>/Pattern<</P 31 0 R>>';
+const OTHER_RESOURCES = '/XObject<</F 25 0 R/Fp 32 0 R/Fo 27 0 R>>/Pattern<</P 31 0 R>>';
 
 // The font dictionaries of A to E and T with the pads given, 0 where none is given.
 const fontObjects = (pads: Partial<Record<Name, number>>): ReadonlyArray<TestObject> =>
@@ -129,13 +129,13 @@ describe('fonts that saved graphics states select', () => {
   it('draws a font the cache dropped from the reserve with no read, however often states alternate with another font', () => {
     const content = `BT /A 1 Tf ET ${'q BT /B 1 Tf 0 0 Td (A) Tj ET Q BT 0 0 Td (A) Tj ET '.repeat(20)}`;
     const padded = walk(documentOf(content, { A: BIG, B: BIG }));
-    expect([padded.spent, padded.paints, padded.warnings]).toStrictEqual([8_246_991, walk(documentOf(content, {})).paints, []]);
+    expect([padded.spent, padded.paints, padded.warnings]).toStrictEqual([8_247_001, walk(documentOf(content, {})).paints, []]);
   });
 
   it('lets the font of the state it leaves go before Tf loads the next, so that the load cannot push a font still held out of the reserve', () => {
     const content = `BT /A 1 Tf ET ${'q BT /B 1 Tf 0 0 Td (A) Tj /C 1 Tf (A) Tj ET Q BT 0 0 Td (A) Tj ET '.repeat(5)}`;
     const padded = walk(documentOf(content, { A: HALF, B: BIG, C: BIG }));
-    expect([padded.spent, padded.paints, padded.warnings]).toStrictEqual([85_903_998, walk(documentOf(content, {})).paints, []]);
+    expect([padded.spent, padded.paints, padded.warnings]).toStrictEqual([85_904_008, walk(documentOf(content, {})).paints, []]);
   });
 
   it('reads a font the reserve released again at its next use, charged as Tf charges it, and draws it as a fresh load does', () => {
@@ -184,6 +184,43 @@ describe('fonts that saved graphics states select', () => {
       walk(documentOf(`${forgetting} BT 0 0 Td (A) Tj ET`, {}, extra)).paints,
       [],
     ]);
+  });
+
+  // Font X written directly, drawn by procedure 50, and another font X written directly, drawn by procedure 54, which only the resources of the stream drawn inside hold.
+  const otherX = `/X ${type3Font(54, 700, 0)}`;
+  const PUSH_OUT = 'q BT /B 1 Tf ET q BT /C 1 Tf ET q BT /D 1 Tf ET Q Q Q';
+  const scopeCases = [
+    {
+      name: 'a form whose resources name another font X, which shows text in the font of the state drawing it',
+      content: 'BT /X 1 Tf ET /Fo Do',
+      fonts: (pad: number): string => `/X ${type3Font(50, 500, pad)}`,
+      form: `/Font<<${otherX}/B 11 0 R/C 12 0 R/D 13 0 R>>`,
+    },
+    {
+      name: 'a form that selects X from its own resources and restores it',
+      content: '/Fo Do',
+      fonts: (): string => otherX,
+      form: (pad: number): string => `/Font<</X ${type3Font(50, 500, pad)}/B 11 0 R/C 12 0 R/D 13 0 R>>`,
+      selects: true,
+    },
+    {
+      name: 'a Type 3 font X whose own resources name another font X, and whose procedure pushes X out before the next glyph',
+      content: 'BT /X 1 Tf 0 0 Td (AA) Tj ET',
+      fonts: (pad: number): string => `/X ${type3Font(56, 700, pad, `/Resources<</Font<<${otherX}/B 11 0 R/C 12 0 R/D 13 0 R>>>>`)}`,
+      form: '',
+    },
+  ] as const;
+
+  it.each(scopeCases)('reads a released font written directly where the stream that selected it found it, in $name', ({ content, fonts, form, ...rest }) => {
+    const page = (pad: number): LoadedDocument => {
+      const formResources = typeof form === 'string' ? form : form(pad);
+      const formContent = `${'selects' in rest ? 'BT /X 1 Tf ET ' : ''}${PUSH_OUT} BT 0 0 Td (A) Tj ET`;
+      return documentOf(content, pad === 0 ? {} : { B: BIG, C: BIG, D: BIG }, {
+        fonts: fonts(pad),
+        objects: [{ number: 27, body: streamBody(`/Type/XObject/Subtype/Form/BBox[0 0 1000 1000]/Resources<<${formResources}>>`, formContent) }],
+      });
+    };
+    expect(walk(page(BIG)).paints).toStrictEqual(walk(page(0)).paints);
   });
 
   it('reads a released Type 3 font again for the next glyph after a procedure of its own pushed it out', () => {
