@@ -19,7 +19,9 @@ import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../../testing/pdf
 import { syntheticCffTable } from '../../testing/syntheticCff.ts';
 import { syntheticTrueType } from '../../testing/syntheticTrueType.ts';
 
-import { fontOutlines, outlineFont } from './fontOutlines.ts';
+import { outlineFont } from '../../font/drawFont.ts';
+
+import { fontOutlines } from './fontOutlines.ts';
 import { FontPrograms } from './fontPrograms.ts';
 import { GlyphOutlineCache } from './glyphOutlineCache.ts';
 

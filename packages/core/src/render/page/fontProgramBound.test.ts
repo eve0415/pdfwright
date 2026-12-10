@@ -10,7 +10,7 @@ import { pdfReference } from '../../object/pdfObject.ts';
 import { inOperation } from '../../testing/inOperation.ts';
 import { latin1Bytes, latin1Text, streamBody } from '../../testing/pdfBuilder.ts';
 import { syntheticTrueType } from '../../testing/syntheticTrueType.ts';
-import { drawFont } from '../glyph/fontOutlines.ts';
+import { drawFont } from '../../font/drawFont.ts';
 
 import { TextDrawer } from './drawText.ts';
 

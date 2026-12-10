@@ -20,7 +20,9 @@ import { latin1Bytes, latin1Text, streamBody } from '../../testing/pdfBuilder.ts
 import { dictNumber, syntheticCff, syntheticCffTable } from '../../testing/syntheticCff.ts';
 import { i16, syntheticFontTables, syntheticSfnt, syntheticTrueType, u16, u32 } from '../../testing/syntheticTrueType.ts';
 
-import { fontOutlines, outlineFont } from './fontOutlines.ts';
+import { outlineFont } from '../../font/drawFont.ts';
+
+import { fontOutlines } from './fontOutlines.ts';
 import { GlyphOutlineCache } from './glyphOutlineCache.ts';
 import { CLOSE, LINE, MOVE, QUADRATIC } from './glyphPath.ts';
 

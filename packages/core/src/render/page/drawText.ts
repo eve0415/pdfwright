@@ -1,8 +1,9 @@
 import type { DrawGlyph } from '../../content/interpreter.ts';
 import type { Matrix } from '../../content/matrix.ts';
 import type { DocumentInternals } from '../../document/documentInternals.ts';
+import type { DrawFont } from '../../font/drawFont.ts';
 import type { PdfDirectObject, PdfObject } from '../../object/pdfObject.ts';
-import type { CannotDrawReason, DrawFont, FontOutlines, KeptProgram } from '../glyph/fontOutlines.ts';
+import type { CannotDrawReason, FontOutlines, KeptProgram } from '../glyph/fontOutlines.ts';
 import type { GlyphPath, OutlineWork } from '../glyph/glyphPath.ts';
 import type { DevicePath, PathSegment, PathSubpath, Point } from '../path.ts';
 import type { CoverageMode } from '../scan.ts';

@@ -14,7 +14,8 @@ import { pdfReference } from '../../object/pdfObject.ts';
 import { inOperation } from '../../testing/inOperation.ts';
 import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../../testing/pdfBuilder.ts';
 import { syntheticTrueType } from '../../testing/syntheticTrueType.ts';
-import { drawFont, fontOutlines, outlineFont } from '../glyph/fontOutlines.ts';
+import { drawFont, outlineFont } from '../../font/drawFont.ts';
+import { fontOutlines } from '../glyph/fontOutlines.ts';
 import { GlyphOutlineCache } from '../glyph/glyphOutlineCache.ts';
 
 import { TextDrawer } from './drawText.ts';

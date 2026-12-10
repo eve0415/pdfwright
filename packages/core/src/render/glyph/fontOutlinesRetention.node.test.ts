@@ -16,7 +16,9 @@ import { syntheticTrueType } from '../../testing/syntheticTrueType.ts';
 import { textPdfBytes } from '../../testing/textPdf.ts';
 import { renderPage } from '../renderPage.ts';
 
-import { fontOutlines, outlineFont } from './fontOutlines.ts';
+import { outlineFont } from '../../font/drawFont.ts';
+
+import { fontOutlines } from './fontOutlines.ts';
 import { GlyphOutlineCache } from './glyphOutlineCache.ts';
 import { CLOSE, LINE, MOVE } from './glyphPath.ts';
 

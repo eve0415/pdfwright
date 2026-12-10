@@ -33,7 +33,9 @@ import { pt } from '../../length/length.ts';
 import { pdfName } from '../../object/pdfObject.ts';
 
 import { readCffOutlines } from './cffOutlines.ts';
-import { fontOutlines, outlineFont } from './fontOutlines.ts';
+import { outlineFont } from '../../font/drawFont.ts';
+
+import { fontOutlines } from './fontOutlines.ts';
 import { GlyphOutlineCache } from './glyphOutlineCache.ts';
 import { CLOSE, LINE, MOVE, VERB_POINTS, transformPath } from './glyphPath.ts';
 import { readTrueTypeOutlines } from './trueTypeOutlines.ts';
