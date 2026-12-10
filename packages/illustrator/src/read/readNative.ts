@@ -31,7 +31,7 @@ import { decodeSpotName, spotNameBytes, spotNameKey } from '../model/spotName.ts
 import { GROUP_NESTING_LIMIT } from '../model/validateDocument.ts';
 import { formatNativeNumber, nativeFractionDigits } from '../native/formatNativeNumber.ts';
 
-import { parseNativeLiteral, parseNativeLiteralBytes, tokenizeNative } from './nativeTokenizer.ts';
+import { matchLiteralLine, parseNativeLiteral, parseNativeLiteralBytes, tokenizeNative } from './nativeTokenizer.ts';
 import { skipLog } from './skippedNativeContent.ts';
 
 export interface NativeReadResult {
@@ -205,7 +205,7 @@ interface Unholdable {
   readonly signature?: string;
 }
 
-const cmykOf = (match: RegExpExecArray, offset: number): readonly [number, number, number, number] => [
+const cmykOf = (match: ReadonlyArray<string | undefined>, offset: number): readonly [number, number, number, number] => [
   real(match[1], offset),
   real(match[2], offset),
   real(match[3], offset),
@@ -280,11 +280,10 @@ const blackOf = (level: Decimal, offset: number): number => {
   return Number(formatNativeNumber({ numerator: BigInt(units), denominator: 10_000_000_000n }));
 };
 
-// A PostScript literal string, whose unescaped parentheses balance (PostScript Language Reference, 3.2.2), to one level of nesting, so that a name never runs into a second command on its line.
-const LITERAL = String.raw`(\((?:\\.|[^\\()]|\((?:\\.|[^\\()])*\))*\))`;
-const SPOT_PAINT = new RegExp(String.raw`^(\S+) (\S+) (\S+) (\S+) ${LITERAL} (\S+) [xX]$`, 'u');
-const NAMED_PAINT = new RegExp(String.raw`^(\S+) (\S+) (\S+) (\S+) ${LITERAL} (\S+) (\S+) X[kK]$`, 'u');
-const CUSTOM_PAINT = new RegExp(String.raw`^(\S+) (\S+) (\S+) (\S+) (\S+) (\S+) (\S+) ${LITERAL} (\S+) (\S+) X[xX]$`, 'u');
+// The lines that hold a PostScript literal string, each as what comes before the string and what comes after it, so that a name never runs into a second command on its line.
+const SPOT_PAINT = [/^(\S+) (\S+) (\S+) (\S+) /u, /^ (\S+) [xX]$/u] as const;
+const NAMED_PAINT = [/^(\S+) (\S+) (\S+) (\S+) /u, /^ (\S+) (\S+) X[kK]$/u] as const;
+const CUSTOM_PAINT = [/^(\S+) (\S+) (\S+) (\S+) (\S+) (\S+) (\S+) /u, /^ (\S+) (\S+) X[xX]$/u] as const;
 
 const readSpotName = (literal: string, offset: number): Pick<SpotColor, 'name' | 'nameBytes'> => decodeSpotName(parseNativeLiteralBytes(literal, offset));
 
@@ -298,8 +297,8 @@ const spotUnit = (token: string | undefined, offset: number): number => {
 };
 
 const readRgbSpot = ({ text, offset }: LineRecord): Paint => {
-  const custom = CUSTOM_PAINT.exec(text);
-  if (custom === null) {
+  const custom = matchLiteralLine(text, ...CUSTOM_PAINT);
+  if (custom === undefined) {
     throw new ParseError('expected seven components, a name, a tint and a flag in native RGB spot paint', offset, 'native-spot-operands');
   }
   const nativeCmyk = [spotUnit(custom[1], offset), spotUnit(custom[2], offset), spotUnit(custom[3], offset), spotUnit(custom[4], offset)] as const;
@@ -323,14 +322,14 @@ const parsePaint = ({ text, offset }: LineRecord): Paint => {
   if (gray !== null) {
     return { kind: 'process', cmyk: [0, 0, 0, blackOf(decimalOf(gray[1], offset), offset)] };
   }
-  const spot = SPOT_PAINT.exec(text);
-  if (spot !== null) {
+  const spot = matchLiteralLine(text, ...SPOT_PAINT);
+  if (spot !== undefined) {
     const color: SpotColor = { ...readSpotName(spot[5] ?? '', offset), alternate: { space: 'cmyk', components: cmykOf(spot, offset) } };
     return { kind: 'spot', spot: color, tint: 1 - real(spot[6], offset) };
   }
   // A named process colour: its CMYK components, its name, then two numbers. As observed in files saved by Illustrator 28 to 31, both numbers are 0 and the page paints the components in DeviceCMYK without naming a colorant; what either paints when it is not 0 is not known, so such a line is refused.
-  const named = NAMED_PAINT.exec(text);
-  if (named !== null) {
+  const named = matchLiteralLine(text, ...NAMED_PAINT);
+  if (named !== undefined) {
     const cmyk = cmykOf(named, offset);
     parseNativeLiteral(named[5] ?? '', offset);
     if (!equalsInteger(decimalOf(named[6], offset), 0) || !equalsInteger(decimalOf(named[7], offset), 0)) {
@@ -604,9 +603,12 @@ const skipArtDictionary = (cursor: Cursor): void => {
 };
 
 // A named appearance: a number, then one non-empty PostScript literal string, then XW, so that a second command on the line is never taken as part of the name.
-const NAMED_APPEARANCE = new RegExp(String.raw`^\d+ (?!\(\) )${LITERAL} XW$`, 'u');
+const NAMED_APPEARANCE = [/^\d+ /u, /^ XW$/u] as const;
 
-const isNamedAppearance = (line: string): boolean => NAMED_APPEARANCE.test(line);
+const isNamedAppearance = (line: string): boolean => {
+  const appearance = matchLiteralLine(line, ...NAMED_APPEARANCE);
+  return appearance !== undefined && appearance[1] !== '()';
+};
 
 // Reads one line that sets state and reports whether it did; any other line is left unread.
 const consumeStateLine = (cursor: Cursor, state: LayerState): boolean => {
@@ -708,7 +710,7 @@ interface PathEndingRead {
 }
 
 // A guide's ending: one PostScript literal string and *.
-const GUIDE_ENDING = new RegExp(String.raw`^${LITERAL} \*$`, 'u');
+const GUIDE_ENDING = [/^/u, /^ \*$/u] as const;
 
 const parsePathEnding = (cursor: Cursor): PathEndingRead => {
   const operator = cursor.takeRecord();
@@ -729,7 +731,7 @@ const parsePathEnding = (cursor: Cursor): PathEndingRead => {
   if (text === 'n' || text === 'N' || text === 'H') {
     return { ending: 'unpainted', closed: text === 'n', operator };
   }
-  if (GUIDE_ENDING.test(text)) {
+  if (matchLiteralLine(text, ...GUIDE_ENDING) !== undefined) {
     return { ending: 'guide', closed: true, operator };
   }
   throw unsupported(`unsupported native path operator ${text}`, offset);
@@ -961,11 +963,11 @@ const parseCompoundPath = (cursor: Cursor, state: LayerState, depth: number): Co
 };
 
 // A raster's source line: the path of its linked file, one PostScript literal string, and a flag.
-const RASTER_SOURCE = new RegExp(String.raw`^${LITERAL} [01] XG$`, 'u');
+const RASTER_SOURCE = [/^/u, /^ [01] XG$/u] as const;
 // The raster colour declaration of a spot raster: one component in a Separation space with a CMYK alternate.
-const SEPARATION_DECLARATION = new RegExp(String.raw`^1 \[(\S+) (\S+) (\S+) (\S+) /DeviceCMYK ${LITERAL} /Separation\] XC$`, 'u');
+const SEPARATION_DECLARATION = [/^1 \[(\S+) (\S+) (\S+) (\S+) \/DeviceCMYK /u, /^ \/Separation\] XC$/u] as const;
 // One component tinting a named process colour, which the model has no raster colour for.
-const PROCESS_DECLARATION = new RegExp(String.raw`^1 \[(\S+) (\S+) (\S+) (\S+) /DeviceCMYK ${LITERAL} /Process\] XC$`, 'u');
+const PROCESS_DECLARATION = [/^1 \[(\S+) (\S+) (\S+) (\S+) \/DeviceCMYK /u, /^ \/Process\] XC$/u] as const;
 
 const parseRaster = (cursor: Cursor, state: LayerState): RasterItem | Unholdable => {
   const transparency = used(state, 'transparency', cursor.at()).value;
@@ -975,14 +977,14 @@ const parseRaster = (cursor: Cursor, state: LayerState): RasterItem | Unholdable
   expectLine(cursor, '%AI5_File:');
   expectLine(cursor, '%AI5_BeginRaster');
   const source = cursor.takeRecord();
-  if (!RASTER_SOURCE.test(source.text)) {
+  if (matchLiteralLine(source.text, ...RASTER_SOURCE) === undefined) {
     throw unsupported('unsupported raster source', source.offset);
   }
   const declaration = cursor.takeRecord();
-  const separation = SEPARATION_DECLARATION.exec(declaration.text);
-  const process = PROCESS_DECLARATION.exec(declaration.text);
+  const separation = matchLiteralLine(declaration.text, ...SEPARATION_DECLARATION);
+  const process = matchLiteralLine(declaration.text, ...PROCESS_DECLARATION);
   let spot: { readonly nameBytes: Uint8Array; readonly components: readonly [number, number, number, number] } | undefined;
-  if (separation !== null) {
+  if (separation !== undefined) {
     spot = {
       nameBytes: parseNativeLiteralBytes(separation[5] ?? '', declaration.offset),
       components: cmykOf(separation, declaration.offset),
@@ -991,14 +993,14 @@ const parseRaster = (cursor: Cursor, state: LayerState): RasterItem | Unholdable
     if (used(state, 'overprintFill', declaration.offset)) {
       unholdable ??= { skip: 'raster-overprint', description: 'native spot raster drawn with overprint' };
     }
-  } else if (process !== null) {
+  } else if (process !== undefined) {
     numbers(process.slice(1, 5), declaration.offset);
     unholdable ??= { skip: 'raster-colour', description: 'native raster in a named process colour' };
   } else if (declaration.text !== '/DeviceCMYK XN') {
     throw unsupported(`unsupported raster colour ${declaration.text}`, declaration.offset);
   }
   // A process raster has one component, as a spot raster does.
-  const oneComponent = spot !== undefined || process !== null;
+  const oneComponent = spot !== undefined || process !== undefined;
   const matrixLine = cursor.takeRecord();
   const matrix = /^\[ (\S+) (\S+) (\S+) (\S+) (\S+) (\S+) \] (\d+) (\d+) ([023]) Xh$/u.exec(matrixLine.text);
   const at = matrixLine.offset;
@@ -1235,14 +1237,14 @@ const skipTextRecord = (cursor: Cursor): void => {
 };
 
 // Plugin art: its name, one PostScript literal string, and three numbers, after 0 Ae.
-const PLUGIN_ART = new RegExp(String.raw`^${LITERAL} (\S+) (\S+) (\S+) XP$`, 'u');
+const PLUGIN_ART = [/^/u, /^ (\S+) (\S+) (\S+) XP$/u] as const;
 
 const PLUGIN: Unholdable = { skip: 'plugin-art', description: 'native plugin art' };
 
 // Checks a plugin line, which follows its 0 Ae.
 const checkPluginLine = (opening: LineRecord): void => {
-  const plugin = PLUGIN_ART.exec(opening.text);
-  if (plugin === null) {
+  const plugin = matchLiteralLine(opening.text, ...PLUGIN_ART);
+  if (plugin === undefined) {
     throw unsupported(`unknown native group opener ${opening.text}`, opening.offset);
   }
   parseNativeLiteral(plugin[1] ?? '', opening.offset);

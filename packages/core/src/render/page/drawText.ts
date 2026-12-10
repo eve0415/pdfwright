@@ -22,6 +22,7 @@ import { CLOSE, CUBIC, LINE, MOVE, QUADRATIC } from '../glyph/glyphPath.ts';
 import { DEFAULT_KEPT_BYTES, scaledBound, scaledCount } from '../keptBytes.ts';
 
 import { chargeModeSteps } from './renderCharges.ts';
+import { cutWarningText } from './renderWarnings.ts';
 
 const FLAGS = pdfName('Flags').bytes;
 const ORDERING = pdfName('Ordering').bytes;
@@ -70,14 +71,14 @@ export class FontProviderError extends Error {
   }
 }
 
-/** What a glyph is drawn as: its outline in glyph space, a thousand units to the text space unit, with the coverage mode its winding allows, `glyph`, the glyph's index in its font's program, under which and the font's key the outline cache keeps it, and `source`, the font's FontOutlines `source`, which gives the key of the program its outlines are read from, so that a caller reading it as the glyph is looked up finds that an outline read again from the same program gives the same keys and one read from a program an edit put in place does not, though a path the outline cache still held from before that edit comes under the new program's key; or a box in glyph space, as left, bottom, right and top. */
+/** What a glyph is drawn as: its outline in glyph space, a thousand units to the text space unit, with the coverage mode its winding allows, `glyph`, the glyph's index in its font's program, under which and the font's instance key the outline cache keeps it, and `program`, the key of the program its font's outlines are read from as the glyph is looked up (FontOutlines `source`), so that an outline read again from the same program gives the same keys and one read from a program an edit put in place does not, though a path the outline cache still held from before that edit comes under the new program's key; or a box in glyph space, as left, bottom, right and top. */
 export type GlyphShape =
   | {
       readonly kind: 'outline';
       readonly path: GlyphPath;
       readonly mode: CoverageMode;
       readonly glyph: number;
-      readonly source: FontOutlines['source'];
+      readonly program: string | Uint8Array | undefined;
     }
   | { readonly kind: 'box'; readonly box: readonly [number, number, number, number] };
 
@@ -87,8 +88,8 @@ interface FontEntry {
   readonly note: string;
 }
 
-// The bytes charged for each additional answer, beside two bytes for each code unit of its request string.
-const ADDITIONAL_ANSWER_BYTES = 256;
+// The bytes charged for each answer kept for a font key, the first included, beside two bytes for each code unit of its request string, which the answer keeps.
+const ANSWER_BYTES = 256;
 
 // The answer to one request: a kept program, the note of a program that could not be used, or nothing.
 interface ProvidedAnswer {
@@ -183,7 +184,7 @@ export const shapePath = (shape: GlyphShape, matrix: Matrix): DevicePath => {
  * Past 1,024 fonts the entry of the font used least recently is dropped, and made again when a glyph of its font is next drawn: its descriptor, Encoding and program location are read again from the document, its program is taken from the store, or read again, charged again, when the store has dropped it, a program that could not be drawn or kept included; its outlines are taken from the outline cache, and what fontProvider gave from what is kept for the call for the font's key and request, so the provider is not asked again and its program is not charged again unless an edit made during the call changed the request. An entry made while 1,024 are kept is charged 1 for each entry of the font's Differences array, which finding its glyphs walks again. A `font-not-drawn` warning is raised for each glyph drawn as a box and kept once per font key by the page's warnings, so an entry made again adds none.
  * Each font entry and its outlines are keyed by the font's identity generation. When the document's object revision changes, the entries, outlines and unpinned programs are dropped.
  * A font identity with a provider answer keeps its request and answer across those refreshes. New identities reuse answers by font key and serialized request, and a call with no edits can take the key's first answer without reading the request again.
- * Each additional distinct request of a key charges 256 bytes plus two bytes per code unit of its serialized request before the provider is asked. Programs are counted separately by the program store. The answers last for the call, while the association with a font identity lasts only as long as that identity is held.
+ * Each distinct request of a key, the first included, charges 256 bytes plus two bytes per code unit of its serialized request before the provider is asked, so that the request strings kept, one for each answer, are bounded by the processed-bytes meter. Programs are counted separately by the program store. The answers last for the call, while the association with a font identity lasts only as long as that identity is held.
  */
 export class TextDrawer {
   private readonly document: DocumentInternals;
@@ -314,9 +315,7 @@ export class TextDrawer {
     const text = requestText(request);
     let answer = first?.request === text ? first : previous?.additional?.get(text);
     if (answer === undefined) {
-      if (previous !== undefined) {
-        currentMeter().charge(ADDITIONAL_ANSWER_BYTES + 2 * text.length);
-      }
+      currentMeter().charge(ANSWER_BYTES + 2 * text.length);
       let returned: unknown;
       try {
         returned = provider(request);
@@ -408,9 +407,10 @@ export class TextDrawer {
     const result = entry.outlines.outline(glyph.glyph);
     if (result.kind === 'refused') {
       const { error } = result;
+      // The key is cut as a kept subject is before the subject is built, which the page's warnings cut to the same text as with the whole key, so that a glyph refused again, which is not charged, copies at most that much of a long key.
       this.warn(
         'paint-not-drawn',
-        `glyph:${font.key}#${String(result.glyph)}`,
+        `glyph:${cutWarningText(font.key)}#${String(result.glyph)}`,
         `glyph ${String(result.glyph)} is drawn as a box: ${error.message}`,
         error.reason,
       );
@@ -423,7 +423,7 @@ export class TextDrawer {
         mode = coverageModeOf(glyphSubpaths(result.path, [1, 0, 0, 1, 0, 0]), chargeModeSteps);
         this.modes.set(result.path, mode);
       }
-      return { kind: 'outline', path: result.path, mode, glyph: result.glyph, source: entry.outlines.source };
+      return { kind: 'outline', path: result.path, mode, glyph: result.glyph, program: entry.outlines.source() };
     }
     if (result.kind === 'cannot-draw' || result.kind === 'not-kept') {
       const name = font.baseFont === undefined ? font.key : latin1(font.baseFont);

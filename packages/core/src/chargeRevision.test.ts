@@ -88,6 +88,7 @@ const expectedInputs = {
   compositeGlyphSource: '063df079c1e6f3f703d209d94756c4d5de76aa3621f8447d10c31fa5420ff685',
   textClipSource: '49e15856c938fa8b266ac925c709beb175c5168450dfb08969e220cee123e83b',
   textClipReadAgainSource: 'f9b1c24fe168d8bb8e940f4bff325a987960306693e9ccf512eb7b5453c46b3d',
+  longNameTextClipSource: '92a481eacb0c8e14976e95a8b5f3056fca77aa15af13f43ff004a163ce92acb4',
   untrackedFormsSource: 'f839008c925ecf0a69cd99f7955b2290572ffda4ea979bff87654bc6866b95f3',
   sharedProfileSource: 'dc5a232b9c1b9780873d436471a50c6f41031ac19cd5fa2251fc8d75b23f047b',
   cffTextSource: 'fb432cdf53fc263d9852b3c6a918b6cd4bd5678caba6bfcc2348a1f0079772b4',
@@ -1071,8 +1072,8 @@ const repeatedGlyphSource = (program: Uint8Array): Uint8Array<ArrayBuffer> =>
 const textClipGlyphsSource = (program: Uint8Array): Uint8Array<ArrayBuffer> =>
   renderSource('/Font<</F1 10 0 R>>', 'BT /F1 8 Tf 7 Tr -4.8 Tc 3 5 Td (CCCCCC) Tj ET 0 0 1 rg 0 0 5 5 re f', trueTypeFontObjects(program));
 
-// 100 triangle glyphs, GIDs 1 to 100, of a TrueType program under Identity-H, each shown twice in one text object as a clip, then a fill within it.
-const textClipReadAgainSource = (): Uint8Array<ArrayBuffer> => {
+// 100 triangle glyphs, GIDs 1 to 100, of a TrueType program under Identity-H, each shown twice in one text object as a clip, then a fill within it; the Type 0 font is object 10, named F1, or with `longName` written directly in the page's resources under a name of 60,000 bytes, whose key holds it in hexadecimal.
+const textClipReadAgainSource = (longName = false): Uint8Array<ArrayBuffer> => {
   const triangles = 100;
   const program = syntheticTrueType({
     name: 'Tri',
@@ -1093,15 +1094,21 @@ const textClipReadAgainSource = (): Uint8Array<ArrayBuffer> => {
     characters: [[0x41, 1]],
   });
   const codes = `<${Array.from({ length: triangles }, (_, index) => (index + 1).toString(16).padStart(4, '0')).join('')}>`;
-  return renderSource('/Font<</F1 10 0 R>>', `BT 7 Tr /F1 1 Tf ${codes} Tj 0 0 Td ${codes} Tj ET 0 0 1 rg 0 0 40 30 re f`, [
-    { number: 10, body: '<</Type/Font/Subtype/Type0/BaseFont/Tri/Encoding/Identity-H/DescendantFonts[13 0 R]>>' },
-    { number: 11, body: '<</Type/FontDescriptor/FontName/Tri/Flags 4/Ascent 800/Descent -200/FontFile2 12 0 R>>' },
-    { number: 12, body: streamBody('', latin1Text(program)) },
-    {
-      number: 13,
-      body: '<</Type/Font/Subtype/CIDFontType2/BaseFont/Tri/CIDSystemInfo<</Registry(Adobe)/Ordering(Identity)/Supplement 0>>/FontDescriptor 11 0 R/CIDToGIDMap/Identity/DW 500>>',
-    },
-  ]);
+  const font = '<</Type/Font/Subtype/Type0/BaseFont/Tri/Encoding/Identity-H/DescendantFonts[13 0 R]>>';
+  const name = longName ? 'A'.repeat(60_000) : 'F1';
+  return renderSource(
+    longName ? `/Font<</${name} ${font}>>` : '/Font<</F1 10 0 R>>',
+    `BT 7 Tr /${name} 1 Tf ${codes} Tj 0 0 Td ${codes} Tj ET 0 0 1 rg 0 0 40 30 re f`,
+    [
+      ...(longName ? [] : [{ number: 10, body: font }]),
+      { number: 11, body: '<</Type/FontDescriptor/FontName/Tri/Flags 4/Ascent 800/Descent -200/FontFile2 12 0 R>>' },
+      { number: 12, body: streamBody('', latin1Text(program)) },
+      {
+        number: 13,
+        body: '<</Type/Font/Subtype/CIDFontType2/BaseFont/Tri/CIDSystemInfo<</Registry(Adobe)/Ordering(Identity)/Supplement 0>>/FontDescriptor 11 0 R/CIDToGIDMap/Identity/DW 500>>',
+      },
+    ],
+  );
 };
 
 // A fill in T, an ICCBased space over the Display P3 profile, then one in S, a Separation space over the same profile with a direct type 2 tint transform: at a maxKeptBytes of 16,000, S, which counts within the profile's length of the bound, is drawn after T as it is drawn alone, counting and checking the profile T kept as decoding it would.
@@ -2516,6 +2523,7 @@ const inputs = {
   compositeGlyphSource: compositeGlyphSource(trueTypeProgram()),
   textClipSource: textClipSource(trueTypeProgram()),
   textClipReadAgainSource: textClipReadAgainSource(),
+  longNameTextClipSource: textClipReadAgainSource(true),
   untrackedFormsSource: untrackedFormsSource(),
   sharedProfileSource: sharedProfileSource(),
   profileGroupsSource: profileGroupsSource(),
@@ -3053,6 +3061,7 @@ const chargeMeasurements = () => {
     'renderPage.maskThinRow': () => drawn(inputs.maskThinRowSource),
     'renderPage.maskKnockoutSide': () => drawn(inputs.maskKnockoutSideSource),
     'renderPage.textClipReadAgain': () => drawn(inputs.textClipReadAgainSource, { maxKeptBytes: 262_144, maxRenderBytes: 211_396 }),
+    'renderPage.longNameTextClip': () => drawn(inputs.longNameTextClipSource),
     'renderPage.sharedProfile': () => drawn(inputs.sharedProfileSource, { maxKeptBytes: 16_000 }),
     'renderPage.untrackedForms': () =>
       chargedOn(() => {

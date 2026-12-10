@@ -604,17 +604,22 @@ const editedMidClip = (maxKeptBytes: number): RenderedPage => {
 
 describe('text clips over a font program an edit replaces while the clip is built', () => {
   // Ten pixels a point: F1's first A covers columns 0 to 4 and rows 3 to 9, and F2's A, drawn as a box up to its ascent of 800, columns 5 to 9 and rows 2 to 9. The third A, columns 15 to 19, is the 700-unit box while the outline cache still holds the A read before the edit, as at the default maxKeptBytes, and the 200-unit box, rows 8 and 9, at maxKeptBytes 4,096, under which the cache has dropped it and it is read again from program 16.
+  const first = 'RRRRRRRRRR';
+  const warnings = [{ kind: 'font-not-drawn', detail: 'Missing: not-embedded: the font embeds no program; fontProvider gave no program' }];
+  const top = ['..............................', '..............................', '.....RRRRR....................'];
+  const before = { warnings, rows: [...top, ...Array.from({ length: 7 }, () => `${first}.....RRRRR..........`)] };
+  const after = {
+    warnings,
+    rows: [...top, ...Array.from({ length: 5 }, () => `${first}....................`), ...Array.from({ length: 2 }, () => `${first}.....RRRRR..........`)],
+  };
+
   it("clips a glyph read again from the program put in place with that program's outline, and one the outline cache still holds with the outline read before", () => {
-    const first = 'RRRRRRRRRR';
-    const warnings = [{ kind: 'font-not-drawn', detail: 'Missing: not-embedded: the font embeds no program; fontProvider gave no program' }];
-    const top = ['..............................', '..............................', '.....RRRRR....................'];
-    expect([drawn(editedMidClip(33_554_432)), drawn(editedMidClip(4096))]).toStrictEqual([
-      { warnings, rows: [...top, ...Array.from({ length: 7 }, () => `${first}.....RRRRR..........`)] },
-      {
-        warnings,
-        rows: [...top, ...Array.from({ length: 5 }, () => `${first}....................`), ...Array.from({ length: 2 }, () => `${first}.....RRRRR..........`)],
-      },
-    ]);
+    expect([drawn(editedMidClip(33_554_432)), drawn(editedMidClip(4096))]).toStrictEqual([before, after]);
+  });
+
+  it('clips with the outline read before the edit while the outline cache holds it with its font, and with the one read again in a cache a byte smaller', () => {
+    // The cache holds maxKeptBytes / 8 bytes: F1's A counts 96, 2 for each of the 3 characters of its key, 0#1, and 581 for its outline, and the font 128 and 2 for each of the 4 characters of its key, 10.0, 819 in all at maxKeptBytes 6,552 and one byte past the 818 of 6,544. F2's A, which cannot be drawn, is not kept.
+    expect([drawn(editedMidClip(6552)), drawn(editedMidClip(6544))]).toStrictEqual([before, after]);
   });
 });
 
