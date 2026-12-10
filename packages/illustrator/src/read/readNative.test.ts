@@ -1941,6 +1941,18 @@ describe('skipped content', () => {
     });
   });
 
+  // A string of 16 MiB is longer than any a backtracking match of the whole line could hold on its stack.
+  const longName = 'a'.repeat(16 * 1024 * 1024);
+  it.each([
+    { name: 'a guide', kind: 'guide', lines: savedPath(outline(5), [`(${longName}) *`]), start: '5 10 m' },
+    { name: 'plugin art', kind: 'plugin-art', lines: ['0 Ae', `(${longName}) 0 1 2 XP`, ...artDictionary, '9 () XW'], start: '0 Ae' },
+    { name: 'a named appearance', kind: 'appearance', lines: [...savedPath(outline(9), ['f']), ...artDictionary, `6 (${longName}) XW`], start: '9 10 m' },
+  ] as const)('leaves out $name whose string is 16 MiB long', ({ kind, lines, start }) => {
+    const { bytes, items, skipped } = readBody([...blackFill, ...lines, ...savedPath(first, ['f'])]);
+    expect(items).toStrictEqual([kept]);
+    expect(skipped).toStrictEqual([{ kind, count: 1, firstOffset: startOf(bytes, start) }]);
+  });
+
   const members = [
     { name: 'a guide', kind: 'guide', member: savedPath(fourth, ['(placeholder) *']) },
     { name: 'an unpainted path', kind: 'unpainted-path', member: savedPath(fourth, ['n']) },
