@@ -1240,6 +1240,14 @@ describe('grammar of files saved by Illustrator', () => {
       ]);
     });
 
+    it('reads a spot name 16 MiB long', () => {
+      const name = 'a'.repeat(16 * 1024 * 1024);
+      const spot = { name, alternate: { space: 'cmyk', components: [0.1, 0.2, 0.3, 0.4] } } as const;
+      expect(read(fillAndStroke(`0.1 0.2 0.3 0.4 (${name}) 0.25 x`, '0 G'))).toStrictEqual([
+        [painted({ kind: 'spot', spot, tint: 0.75 }, { kind: 'process', cmyk: [0, 0, 0, 1] })],
+      ]);
+    });
+
     // 1 − 0.7 in binary floating point is 0.30000000000000004, which writes as 0.3 and would not read back equal.
     it('reads a gray level as the black a native number would carry', () => {
       expect(read(fillAndStroke('0.7 g', '0.9 G'))).toStrictEqual([
@@ -1939,6 +1947,18 @@ describe('skipped content', () => {
         { kind, count: 2, firstOffset: startOf(bytes, start) },
       ]);
     });
+  });
+
+  // A literal string on these lines is read in one pass whatever its length, here 16 MiB.
+  const longName = 'a'.repeat(16 * 1024 * 1024);
+  it.each([
+    { name: 'a guide', kind: 'guide', lines: savedPath(outline(5), [`(${longName}) *`]), start: '5 10 m' },
+    { name: 'plugin art', kind: 'plugin-art', lines: ['0 Ae', `(${longName}) 0 1 2 XP`, ...artDictionary, '9 () XW'], start: '0 Ae' },
+    { name: 'a named appearance', kind: 'appearance', lines: [...savedPath(outline(9), ['f']), ...artDictionary, `6 (${longName}) XW`], start: '9 10 m' },
+  ] as const)('leaves out $name whose string is 16 MiB long', ({ kind, lines, start }) => {
+    const { bytes, items, skipped } = readBody([...blackFill, ...lines, ...savedPath(first, ['f'])]);
+    expect(items).toStrictEqual([kept]);
+    expect(skipped).toStrictEqual([{ kind, count: 1, firstOffset: startOf(bytes, start) }]);
   });
 
   const members = [
