@@ -6,6 +6,7 @@
  * - `thinStrokes` strokes a line of 0.001 point, a rectangle of width 0, a dashed circle of 0.001 point with round caps, and two lines of width 0.05 under a matrix that scales x by 100 and y by 0.1.
  * - `clips` fills inside a rectangular clip, a curved clip and the clip of two TrueType glyphs in render mode 7.
  * - `trueTypeText`, `cffText` and `type3Text` show glyphs of an embedded TrueType font, an embedded CFF font, and Type 3 glyph sets with `d0` and `d1`.
+ * - `pastCidWidths` shows glyphs selected by CID through an embedded CMap, one of them CID 65,536, past the largest CID, which a `c [w1 … wn]` group of `W` lists and which advances by `DW` (ISO 32000-1:2008, Annex C, Table C.1).
  * - `largeCidWidths` and `largeCidVerticalMetrics` draw boxes for two adjacent large CIDs whose metrics differ in horizontal and vertical writing.
  * - `colourSpaces` fills in DeviceCMYK, an Indexed space, a Separation space, DeviceGray and DeviceRGB.
  * - `constantAlpha` fills and strokes at constant alpha 0.3 over opaque fills.
