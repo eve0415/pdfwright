@@ -18,4 +18,4 @@
  * They include a text clip that fits with 512 reduced Differences items and is refused with `clip-paths` with 513.
  * They include a text clip of 100 glyphs, each shown twice, in a font written directly in the page's resources under a name of 60,000 bytes, whose outlines the default outline cache keeps.
  */
-export const CHARGE_REVISION: number = 27;
+export const CHARGE_REVISION: number = 28;
