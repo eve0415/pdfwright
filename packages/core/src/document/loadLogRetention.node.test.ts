@@ -1,3 +1,4 @@
+import type { LoadWarning } from '../parse/loadWarning.ts';
 import type { AttemptLog } from './loadLog.ts';
 
 import { describe, expect, it } from 'vitest';
@@ -69,4 +70,38 @@ describe('the warnings a load log holds for an attempt', () => {
       ]);
     },
   );
+});
+
+// Collects now, inside the job that runs it; an object that a WeakRef made or read in an earlier job names is then gone unless something still reaches it.
+const collectNow = (): void => {
+  const gc: unknown = Object.getOwnPropertyDescriptor(globalThis, 'gc')?.value;
+  if (!isCollector(gc)) {
+    throw new Error('the node project must expose gc');
+  }
+  gc();
+};
+
+// Gives the attempt the pending warnings and lets go of them, in a frame of its own, so that nothing on the caller's stack still reaches them.
+const give = (report: AttemptLog, pending: Array<LoadWarning>): void => {
+  for (const warning of pending.splice(0)) {
+    report.warn(warning);
+  }
+};
+
+describe('the keys of the warnings a load log holds for an attempt', () => {
+  it.each([
+    { length: 256, released: false },
+    { length: 257, released: true },
+  ])('holds a repeated key of $length bytes only when the log would keep it, while the attempt runs', async ({ length, released }) => {
+    const pending: Array<LoadWarning> = [{ code: 'duplicate-key', detail: 'repeated', key: Uint8Array.from({ length }, (_, index) => index % 251) }];
+    const key = new WeakRef(pending[0]?.key ?? new Uint8Array());
+    await collect();
+    const log = new LoadLog();
+    const gone = log.attempt(report => {
+      give(report, pending);
+      collectNow();
+      return key.deref() === undefined;
+    });
+    expect([gone, log.warnings.length]).toStrictEqual([released, 1]);
+  });
 });
