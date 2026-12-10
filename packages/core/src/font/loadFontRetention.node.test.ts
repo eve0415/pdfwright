@@ -1,5 +1,6 @@
 import type { PdfDictionaryEntries, PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
 import type { TestObject } from '../testing/pdfBuilder.ts';
+import type { CMapProvider } from './cmap/cmapProvider.ts';
 import type { FontGlyph, FontModel, VerticalMetrics } from './fontModel.ts';
 
 import { describe, expect, it } from 'vitest';
@@ -338,6 +339,52 @@ describe('the fonts the content interpreter keeps', () => {
     // Each font held 0.98 to 1.00 of its count, the two within 80 bytes of each other; a store indexed by code, whose storage follows the highest code shown, held 1.50 of the count, about 2,700 bytes more for code 255.
     expect(last).toBeLessThan(1.1 * lastCounted);
     expect(last - first).toBeLessThan(1024);
+  });
+
+  it.each([
+    ['shown alone', false],
+    ['shown and their text read', true],
+  ])('holds less than it counts for each glyph it keeps of a composite font whose collection map a provider supplies, the glyphs %s', async (_, read) => {
+    // Codes 0 to 16,383 map to U+4E00 on, so that each glyph's text is a string of its own (ISO 32000-1:2008, 9.10.2, 9.10.3).
+    const provider: CMapProvider = {
+      cmap: name =>
+        name === 'Adobe-Japan1-UCS2'
+          ? latin1Bytes('1 begincodespacerange <0000> <FFFF> endcodespacerange 1 beginbfrange <0000> <FFFF> <4E00> endbfrange')
+          : undefined,
+    };
+    const objects = [
+      { number: 10, body: '<</Type/Font/Subtype/Type0/BaseFont/X/Encoding/Identity-H/DescendantFonts[11 0 R]>>' },
+      { number: 11, body: '<</Type/Font/Subtype/CIDFontType0/BaseFont/X/CIDSystemInfo<</Registry(Adobe)/Ordering(Japan1)/Supplement 6>>/DW 1000>>' },
+      { number: 999, body: `<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Pad[${'0 '.repeat(Math.ceil(MAX_FONT_CACHE_BYTES / 72))}]>>` },
+    ];
+    const source = internalsOf(loadDocument(textPdfBytes({ pages: [{ content: '' }], objects }), { parsedObjectCacheBytes: 0, maxObjectValues: 1_000_000 }));
+    if (source === undefined) {
+      throw new Error('the document has no internals');
+    }
+    // The bytes font 10 counts when the pad font drops it, after `show` ran on it.
+    const countedAfter = (cache: FontCache, show: (font: FontModel) => void): number => {
+      let counted = 0;
+      const stop = cache.onDrop((model, bytes) => {
+        counted += model.key === '10.0' ? bytes : 0;
+      });
+      show(readFont(cache, 10));
+      readFont(cache, 999);
+      stop();
+      return counted;
+    };
+    const unshown = countedAfter(new FontCache(source, provider, 'least-recently-used'), () => undefined);
+    const cache = new FontCache(source, provider, 'least-recently-used');
+    const font = readFont(cache, 10);
+    const before = await settledBytes();
+    const texts = inOperation(() => {
+      const shown = font.glyphs(distinctCodes(), Number.POSITIVE_INFINITY, { checks: 0 });
+      return shown.kind === 'glyphs' && read ? new Set(shown.glyphs.map(glyph => glyph.encodingText)).size : 0;
+    });
+    const held = ((await settledBytes()) - before) / MAX_CACHED_CODES;
+    const counted = (countedAfter(cache, () => undefined) - unshown) / MAX_CACHED_CODES;
+    expect([texts, font.collectionMap]).toStrictEqual([read ? MAX_CACHED_CODES : 0, { name: 'Adobe-Japan1-UCS2', available: true }]);
+    // Each glyph counted 576 bytes and held 510 to 516, 535 to 546 once its text was read; when each held an accessor of its own for its text, it held about 1,370, and 1,420 once its text was read.
+    expect(held).toBeLessThan(counted);
   });
 
   it('holds no more than it counts for a font whose Encoding names 256 glyphs of 127 bytes each, none of them shown', async () => {

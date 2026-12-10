@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
+import { currentMeter } from '../../document/operation.ts';
 import { pdfReference } from '../../object/pdfObject.ts';
 import { inOperation } from '../../testing/inOperation.ts';
 import { latin1Bytes, streamBody } from '../../testing/pdfBuilder.ts';
@@ -7,6 +8,7 @@ import { FontCache } from '../loadFont.ts';
 import { fontDocument } from '../testing/fontDocument.ts';
 
 import { CMap } from './cmap.ts';
+import { CMapResolver } from './cmapResolver.ts';
 import { parseCMap } from './parseCMap.ts';
 
 const isCollector = (value: unknown): value is () => void => typeof value === 'function';
@@ -34,6 +36,16 @@ const heldBytes = (): number => {
     throw new Error('process.memoryUsage gives no heapUsed or arrayBuffers');
   }
   return heapUsed + arrayBuffers;
+};
+
+// heldBytes after collections that each run in a later task, so that what the work just released is not counted.
+const settledBytes = async (): Promise<number> => {
+  for (let pass = 0; pass < 5; pass += 1) {
+    await new Promise(resolve => {
+      setTimeout(resolve, 0);
+    });
+  }
+  return heldBytes();
 };
 
 const hex = (value: number, bytes: number): string => value.toString(16).padStart(bytes * 2, '0');
@@ -173,7 +185,7 @@ describe('what a parsed CMap holds', () => {
   it.each(['', '1 begincodespacerange <0000> <ffff> endcodespacerange'])('shares the inherited codespace groups when a child adds no ranges (%s)', ranges => {
     const [parent] = parsedAndReady('1 begincodespacerange <0000> <ffff> endcodespacerange');
     const parsed = parseCMap(latin1Bytes(`/Parent usecmap /WMode 1 def ${ranges}`), 2);
-    const child = new CMap(parsed, parent);
+    const child = inOperation(() => new CMap(parsed, parent));
     const parentStorage = retainedStorage([parent]);
     const childStorage = retainedStorage([child]);
     expect([childStorage.bytes - parentStorage.bytes, childStorage.objects - parentStorage.objects, childStorage.slots - parentStorage.slots]).toStrictEqual([
@@ -181,23 +193,61 @@ describe('what a parsed CMap holds', () => {
     ]);
   });
 
-  it('keeps one group of bounds per code length for each CMap in a chain, and copies only the path of the key tree to the key each CMap adds', () => {
+  it('keeps one group of bounds per code length for each CMap in a chain, and the keys of the chain in sets that halve in size', () => {
     const count = 128;
     let cmap: CMap | undefined;
     for (let index = 0; index < count; index++) {
       const code = hex(index, 2);
       const parsed = parseCMap(latin1Bytes(`1 begincodespacerange <${code}> <${code}> endcodespacerange`), 2);
-      cmap = new CMap(parsed, cmap);
+      const parent = cmap;
+      cmap = inOperation(() => new CMap(parsed, parent));
     }
     if (cmap === undefined) {
       throw new Error('the chain has no CMap');
     }
     const baseline = retainedStorage(parsedAndReady(''));
     const storage = retainedStorage([cmap]);
-    expect([storage.bytes - baseline.bytes, storage.slots - baseline.slots]).toStrictEqual([4 * count, 4 * count]);
-    // Each CMap adds one key of 5 characters, and the chain held 959 objects and reached 960 characters of keys; a copy of the whole tree of keys for each CMap held 8,639 objects and reached 41,280 characters.
+    // Each CMap adds one key of 5 characters: the chain held 609 set members, reaching 3,045 characters, and 358 slots of lists of sets. A set of every inherited key for each CMap held 8,256 members and reached 41,280 characters, and a list of each CMap's own set held 8,256 slots of lists.
+    expect(storage.bytes - baseline.bytes).toBe(4 * count);
+    expect(storage.slots - baseline.slots).toBeLessThanOrEqual(4 * count + 8 * count);
     expect(storage.objects - baseline.objects).toBeLessThanOrEqual(16 * count);
-    expect(storage.characters - baseline.characters).toBeLessThanOrEqual(16 * count);
+    expect(storage.characters - baseline.characters).toBeLessThanOrEqual(5 * 8 * count);
+  });
+
+  it('keeps one key for each codespace range a child adds over a one-range parent, without an object for each range', () => {
+    const [parent] = parsedAndReady('1 begincodespacerange <0000> <0000> endcodespacerange');
+    const parsed = parseCMap(latin1Bytes(blocks(MANY, 'codespacerange', index => `<${hex(index + 1, 2)}><${hex(index + 1, 2)}>`)), 2);
+    const child = inOperation(() => new CMap(parsed, parent));
+    const parentStorage = retainedStorage([parent]);
+    const storage = retainedStorage([child]);
+    // A binary radix tree of the keys held an object for each key, about 70 bytes a key.
+    expect(storage.objects - parentStorage.objects).toBeLessThan(60);
+    expect(storage.slots - parentStorage.slots).toBeLessThanOrEqual(MANY + 32);
+    expect(storage.characters - parentStorage.characters).toBeLessThanOrEqual(5 * (MANY + 1));
+  });
+
+  it('holds about what it is charged for children of 65,000 codespace ranges each over one cached one-range parent', async () => {
+    const children = 4;
+    const ranges = blocks(MANY, 'codespacerange', index => `<${hex(index + 1, 2)}><${hex(index + 1, 2)}>`);
+    const document = fontDocument([
+      { number: 10, body: streamBody('/Type/CMap', '1 begincodespacerange <0000> <0000> endcodespacerange') },
+      ...Array.from({ length: children }, (_, index) => ({ number: 20 + index, body: streamBody('/Type/CMap/UseCMap 10 0 R', ranges) })),
+    ]);
+    const resolver = new CMapResolver(document, undefined);
+    inOperation(() => resolver.stream(pdfReference(10, 0)));
+    const before = await settledBytes();
+    const charged = inOperation(() => {
+      const meter = currentMeter();
+      const start = meter.used;
+      for (let index = 0; index < children; index++) {
+        resolver.stream(pdfReference(20 + index, 0));
+      }
+      return meter.used - start;
+    });
+    const held = (await settledBytes()) - before;
+    expect(inOperation(() => resolver.stream(pdfReference(20, 0))).kind).toBe('cmap');
+    // A binary radix tree of the keys held 6.0 to 6.2 bytes for each byte charged, and a child Set of the keys it adds about 2.3 to 2.6.
+    expect(held / charged).toBeLessThan(4);
   });
 
   it('decodes a truncated range destination only once across different codes', () => {

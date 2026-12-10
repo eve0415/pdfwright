@@ -10,9 +10,9 @@ import type { PdfDictionaryEntries } from '../../object/pdfDictionaryEntries.ts'
 import type { PdfDirectObject, PdfObject, PdfReference } from '../../object/pdfObject.ts';
 import type { Type3Reading, Type3Summary } from './type3Glyphs.ts';
 
-import { INSPECTION_KEPT_CONTENT_LIMITS, interpretPage, interpreterLimits, processedBytesCap } from '../../content/interpreter.ts';
+import { INSPECTION_KEPT_CONTENT_LIMITS, interpretPage, interpreterLimits } from '../../content/interpreter.ts';
 import { unreadable } from '../../content/unreadable.ts';
-import { internalsOf, withCappedDocumentOperation } from '../../document/documentInternals.ts';
+import { internalsOf, processedBytesCap, withCappedDocumentOperation } from '../../document/documentInternals.ts';
 import { createInheritedCache, inherited } from '../../document/loadedPage.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { shownValue } from '../../error/shownValue.ts';
@@ -531,9 +531,9 @@ const showPage = (listing: Listing, index: number): void => {
         shown(event.font);
       }
     },
-    paint: event => {
+    paint: (event, font) => {
       if (event.kind === 'text' && event.context.sources.some(source => source.kind === 'type3-glyph')) {
-        shown(event.state.font?.selection.model);
+        shown(font);
       }
     },
     warning: ({ code, detail }) => {
