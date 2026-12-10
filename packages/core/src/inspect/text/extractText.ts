@@ -149,7 +149,7 @@ export interface TextFont {
    * The Unicode cmap of the font's embedded TrueType program (FontFile2, ISO 32000-1:2008, Table 122), for a Type 0 font with a CIDFontType2 descendant, whose glyph indexes are known from CIDToGIDMap (Table 117).
    * Undefined for other fonts, when the program has no readable Unicode cmap, and when shows of a font may draw from different programs, in which case `matchText` judges those glyphs by text alone.
    * Two loads of a font may draw from different programs when an edit between the loads changed an object either load read, including the program stream and its decoding dependencies.
-   * For a font written directly in a resource dictionary, differing font dictionaries may also name different programs; the page retains the first shown dictionary by reference and compares other dictionaries in at most 4,096 steps, past which they count as unequal.
+   * For a font written directly in a resource dictionary, differing font dictionaries may also name different programs; the page keeps the canonical form of the first shown dictionary, an encoding of its values, rather than the dictionary, and compares other dictionaries with it in at most 4,096 steps, past which they count as unequal.
    * A font read again after its cache dropped it, with no edit of its own objects between the two loads and an equal dictionary, keeps the evidence.
    */
   readonly cmap: EmbeddedCmap | undefined;
@@ -346,7 +346,7 @@ const hiddenPart = (covers: CoverIndex, { core, inner, clip }: { core: Quad; inn
 };
 
 // The first contributing show's font supplies the evidence for its key.
-// Keep its read set, which gains objects on lazy reads, and for a direct font with program evidence a weak reference to its font dictionary and the dictionary's canonical form, so later loads can be compared to it without the dictionary being kept.
+// Keep its read set, which gains objects on lazy reads, and for a direct font with program evidence a mark of its font dictionary in a weak map and the dictionary's canonical form, so later loads can be compared to it without the dictionary being kept.
 interface ComparedReads {
   readonly first: ReadonlyArray<number>;
   readonly other: ReadonlyArray<number>;
@@ -357,7 +357,7 @@ interface ComparedInterval extends ComparedReads {
   readonly later: number;
 }
 
-// A font dictionary a shown font compares later loads with: the mark it gave the dictionary (`shownMarks`), and the dictionary's canonical form (`fontDictionaryForm`).
+// A font dictionary a shown font compares later loads with: the mark it gave the dictionary (`shownMarks`), and the dictionary's canonical form (`fontDictionaryForm`), for a model that keeps a copy the form of the dictionary as written, at most about 36 KiB and kept for the call.
 interface KeptDictionary {
   readonly mark: object;
   readonly form: WrittenForm;
