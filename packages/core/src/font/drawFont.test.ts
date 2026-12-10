@@ -36,7 +36,7 @@ describe('the bytes a DrawFont counts', () => {
     ]).toStrictEqual([1170, 1171, 1173, 1165]);
   });
 
-  // 9.6.5.1: an Encoding entry is a name or a dictionary of BaseEncoding and Differences.
+  // ISO 32000-1:2008, Table 111 and 9.6.6.1, Table 114: an Encoding entry is a name or a dictionary of BaseEncoding and Differences.
   it('counts 384 bytes for each value it keeps of an Encoding entry and the bytes of a name, and 64 bytes for each item of the reduced Differences array', () => {
     expect([
       counted(simple('/Encoding/WinAnsiEncoding')),
