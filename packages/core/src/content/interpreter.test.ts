@@ -1492,7 +1492,7 @@ describe('glyph procedures of Type 3 fonts', () => {
       { number: 112, body: streamBody('', '1000 0 d0 BT /F9 1 Tf (A) Tj ET') },
     ]);
     // The font model's key names a direct font by the nearest indirect object holding its resource dictionary, here the Type 3 font 110.
-    expect(paints.filter(paint => paint.context.sources.length > 1).map(paint => paint.state.font?.key)).toStrictEqual([
+    expect(paints.filter(paint => paint.context.sources.length > 1).map(paint => paint.state.font?.selection.key)).toStrictEqual([
       'direct:110.0:4639',
       'direct:110.0:4639',
     ]);
