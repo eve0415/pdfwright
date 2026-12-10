@@ -370,6 +370,32 @@ describe('cross-reference reconstruction', () => {
     ).toBe(228);
   });
 
+  it('charges a repeated duplicate-key warning the bytes of a key longer than a loaded document keeps', () => {
+    const key = 'K'.repeat(300);
+    // As above, with a key of 300 bytes: member 12 repeating the warning is charged 128 plus the 300 bytes of the key.
+    expect(
+      chargedBy(paddedObjectStream(2, '11 0 12 0 ', `<</${key} 1/${key} 2>>`)) -
+        chargedBy(paddedObjectStream(2, '11 0 12 0 ', `<</${key} 1/${key.slice(1)}L 2>>`)),
+    ).toBe(428);
+  });
+
+  it('repeats every warning of a shared span past its first 1,024 for the member that shares it, a duplicate key after them included', () => {
+    const { warnings } = reconstruct(paddedObjectStream(2, '11 0 12 0 ', `<</X [${'/# '.repeat(1100)}] /A 1 /A 2>>`));
+    const counts = (objectNumber: number): Partial<Record<string, number>> =>
+      Object.fromEntries(
+        Map.groupBy(
+          warnings.filter(warning => warning.objectNumber === objectNumber),
+          warning => warning.code,
+        )
+          .entries()
+          .map(([code, list]) => [code, list.length]),
+      );
+    expect([counts(11), counts(12)]).toStrictEqual([
+      { 'malformed-name-escape': 1100, 'duplicate-key': 1 },
+      { 'malformed-name-escape': 1100, 'duplicate-key': 1 },
+    ]);
+  });
+
   it('gives each member sharing a span its own copy of a repeated key', () => {
     const keys = reconstruct(paddedObjectStream(2, '11 0 12 0 ', '<</K 1/K 2>>')).warnings.map(warning => [warning.objectNumber, warning.key]);
     expect(keys).toStrictEqual([
