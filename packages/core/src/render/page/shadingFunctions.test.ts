@@ -299,7 +299,7 @@ const refusalAt = (objects: ReadonlyArray<TestObject>, kept: number): { readonly
 const shadings = (count: number): Array<TestObject> => Array.from({ length: count }, (_, index) => exponential(100 + 2 * index)).flat();
 const numbers = (count: number): Array<number> => Array.from({ length: count }, (_, index) => 100 + 2 * index);
 
-describe('the bounds keptBytes scales', () => {
+describe('the bounds keptStateScaleBytes scales', () => {
   // At keptStateScaleBytes 4,194,304, 2^25 / 8, a build may count 524,288 bytes (4 MiB / 8), and the kept colours count 524,288 bytes in at most 8 shadings (64 / 8).
   const kept = 4_194_304;
   const bound = 524_288;
