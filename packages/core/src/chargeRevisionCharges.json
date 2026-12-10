@@ -1,5 +1,5 @@
 {
-  "revision": 31,
+  "revision": 32,
   "nodeCharges": {
     "searchEndstream.unkeptBlock": 1024,
     "decodeStream.unkeptEndstream": 1455,
@@ -71,6 +71,7 @@
     "extractText.cidWidths": 10599,
     "extractText.useCMapChain": 8389,
     "extractText.largeCollectionCid": 5193,
+    "extractText.predefinedOrdering": 4404,
     "listColorants.paints": 19469,
     "listColorants.keptFonts": 128721028,
     "listFonts.text": 14228,
