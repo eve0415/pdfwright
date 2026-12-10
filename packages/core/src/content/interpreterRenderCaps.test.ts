@@ -286,12 +286,13 @@ describe('bytes of the fonts of text clips', () => {
   });
 
   it('drops the bytes of the fonts of a text object that BT or the end of its stream ends without ET', () => {
-    const restarted = { content: 'BT /B 10 Tf 7 Tr (A) Tj BT /B 10 Tf 7 Tr (A) Tj ET', resources: COUNTED_RESOURCES };
+    // The second text object shows font B again, and a third keeps three glyphs in F1 beside it.
+    const restarted = { content: 'BT /B 10 Tf 7 Tr (A) Tj BT /B 10 Tf 7 Tr (A) Tj ET BT /F1 10 Tf 7 Tr (AAA) Tj ET', resources: COUNTED_RESOURCES };
     // The procedure's text object, left open, adds A in font B; the page then keeps a clip of three glyphs in font B.
     const unended = { content: 'BT /T3 10 Tf 7 Tr (a) Tj ET BT /B 10 Tf 7 Tr (AAA) Tj ET', resources: COUNTED_RESOURCES };
     const procedure = { number: 132, body: streamBody('', '1000 0 d0 BT /B 10 Tf 7 Tr (A) Tj') };
-    expect([peakBytes(restarted, [ITEMS_513], GLYPH + 64), peakBytes(unended, [ITEMS_513, COUNTED_TYPE3, procedure], 3 * GLYPH + 64)]).toStrictEqual([
-      { made: 1, refused: 'clip-paths' },
+    expect([peakBytes(restarted, [ITEMS_513], 4 * GLYPH + 64), peakBytes(unended, [ITEMS_513, COUNTED_TYPE3, procedure], 3 * GLYPH + 64)]).toStrictEqual([
+      { made: 2, refused: 'clip-paths' },
       { made: 1, refused: 'clip-paths' },
     ]);
   });

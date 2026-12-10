@@ -242,6 +242,52 @@ describe('the fonts whose entries a TextDrawer keeps', () => {
 });
 
 describe('what fontProvider gave', () => {
+  // Descriptor 23 differs from the font's descriptor 21 in its Flags, which the request carries.
+  it('takes the answer given for a font identity for each copy made of its model, though an edit changed what the request would carry', () => {
+    const document = loadDocument(
+      buildPdf([
+        {
+          xref: 'classic',
+          objects: [
+            { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+            { number: 2, body: '<</Type/Pages/Kids[]/Count 0>>' },
+            PROVIDED,
+            PROVIDED_DESCRIPTOR,
+            { number: 23, body: '<</Type/FontDescriptor/FontName/Provided/Flags 4/Ascent 800/Descent -200>>' },
+          ],
+          trailer: '/Root 1 0 R',
+        },
+      ]).bytes,
+    );
+    const source = internalsOf(document);
+    if (source === undefined) {
+      throw new Error('the document has no internals');
+    }
+    const asked: Array<string | undefined> = [];
+    const result = inOperation(() => {
+      const model = new FontCache(source, undefined, 'least-recently-used').font(pdfReference(20, 0), '20.0');
+      const split = model.glyphs(latin1Bytes('A'), Number.POSITIVE_INFINITY, { checks: 0 });
+      const [glyph] = split.kind === 'glyphs' ? split.glyphs : [];
+      if (glyph === undefined) {
+        throw new Error('A does not split');
+      }
+      const drawer = new TextDrawer(
+        source,
+        font => {
+          asked.push(font.name);
+          return undefined;
+        },
+        () => undefined,
+      );
+      const draw = (): GlyphShape['kind'] => drawer.shape({ font: drawFont(model), glyph, matrix: [1, 0, 0, 1, 0, 0], positionKnown: true }).kind;
+      const first = draw();
+      document.set(pdfReference(21, 0), document.get(pdfReference(23, 0)));
+      drawer.refresh();
+      return [first, draw()];
+    });
+    expect([result, asked]).toStrictEqual([['box', 'box'], ['Provided']]);
+  });
+
   it('keeps the bytes of a program it draws from, and of a program it cannot draw only the note, which a font entry made again takes', () => {
     const { source } = documentOf(1024, [PROVIDED, PROVIDED_DESCRIPTOR]);
     const notes: Array<string> = [];
