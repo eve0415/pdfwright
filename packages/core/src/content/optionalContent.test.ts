@@ -59,7 +59,7 @@ const nestedExpression = (levels: number, inner: string): string => '[/And '.rep
 // The text given the number of times, separated by spaces.
 const repeat = (text: string, count: number): string => Array.from({ length: count }, () => text).join(' ');
 
-const expectLimit = (read: () => Membership, reason: ResourceLimitReason): void => {
+const expectLimit = (read: () => void, reason: ResourceLimitReason): void => {
   let refusal: unknown;
   try {
     read();
@@ -432,8 +432,7 @@ describe('optional content limits', () => {
     // The configuration's OCGs is the first entry read.
     const catalog = properties('', A);
     expect(summary(reader(catalog).membership(repeated(999_999)))).toBe('visible');
-    expect(() => reader(catalog).membership(repeated(1_000_000))).toThrow(expect.objectContaining({ reason: 'optional-content-entries' }));
-    expect(() => reader(catalog).membership(repeated(1_000_000))).toThrow(ResourceLimitError);
+    expectLimit(() => reader(catalog).membership(repeated(1_000_000)), 'optional-content-entries');
   });
 
   it('counts the entries of every kind of array toward the limit', () => {
@@ -457,20 +456,20 @@ describe('optional content limits', () => {
       return [summary(content.membership(single)), summary(content.membership(expression(count)))];
     };
     expect(read(999_993)).toStrictEqual(['visible', 'visible']);
-    expect(() => read(999_994)).toThrow(expect.objectContaining({ reason: 'optional-content-entries' }));
+    expectLimit(() => read(999_994), 'optional-content-entries');
   });
 
   it('counts the entries of every membership dictionary read toward one budget', () => {
     const content = reader(properties('', A));
     expect(summary(content.membership(repeated(500_000)))).toBe('visible');
-    expect(() => content.membership(repeated(500_000))).toThrow(expect.objectContaining({ reason: 'optional-content-entries' }));
+    expectLimit(() => content.membership(repeated(500_000)), 'optional-content-entries');
   });
 
   it('reads a visibility expression of 32 nested arrays and refuses 33', () => {
     const objects = numbered([`<</Type/OCMD/VE${nestedExpression(32, A)}>>`, `<</Type/OCMD/VE${nestedExpression(33, A)}>>`]);
     const content = reader(properties(''), objects);
     expect(summary(content.membership(pdfReference(20, 0)))).toBe('visible');
-    expect(() => content.membership(pdfReference(21, 0))).toThrow(expect.objectContaining({ reason: 'visibility-expression-depth' }));
+    expectLimit(() => content.membership(pdfReference(21, 0)), 'visibility-expression-depth');
   });
 
   it('holds the depth limit for an expression read before at a shallower depth', () => {
@@ -483,16 +482,16 @@ describe('optional content limits', () => {
     ];
     const content = reader(properties(''), objects);
     expect([summary(content.membership(pdfReference(20, 0))), summary(content.membership(pdfReference(21, 0)))]).toStrictEqual(['visible', 'visible']);
-    expect(() => content.membership(pdfReference(22, 0))).toThrow(expect.objectContaining({ reason: 'visibility-expression-depth' }));
-    expect(() => reader(properties(''), objects).membership(pdfReference(22, 0))).toThrow(expect.objectContaining({ reason: 'visibility-expression-depth' }));
+    expectLimit(() => content.membership(pdfReference(22, 0)), 'visibility-expression-depth');
+    expectLimit(() => reader(properties(''), objects).membership(pdfReference(22, 0)), 'visibility-expression-depth');
     // A reader that refused an expression while reading it refuses it again rather than reading it as one that contains itself.
     const deep = reader(properties(''), [
       { number: 40, body: nestedExpression(33, A) },
       { number: 23, body: '<</Type/OCMD/VE 40 0 R>>' },
       { number: 24, body: `<</Type/OCMD/VE 40 0 R/OCGs[${A}]>>` },
     ]);
-    expect(() => deep.membership(pdfReference(23, 0))).toThrow(expect.objectContaining({ reason: 'visibility-expression-depth' }));
-    expect(() => deep.membership(pdfReference(24, 0))).toThrow(expect.objectContaining({ reason: 'visibility-expression-depth' }));
+    expectLimit(() => deep.membership(pdfReference(23, 0)), 'visibility-expression-depth');
+    expectLimit(() => deep.membership(pdfReference(24, 0)), 'visibility-expression-depth');
   });
 
   it('holds the depth limit through expressions that lead back to each other, in either order', () => {
@@ -505,8 +504,8 @@ describe('optional content limits', () => {
     ];
     const first = reader(properties(''), objects);
     expect(summary(first.membership(pdfReference(20, 0)))).toBe('none optional-content');
-    expect(() => first.membership(pdfReference(21, 0))).toThrow(expect.objectContaining({ reason: 'visibility-expression-depth' }));
-    expect(() => reader(properties(''), objects).membership(pdfReference(21, 0))).toThrow(expect.objectContaining({ reason: 'visibility-expression-depth' }));
+    expectLimit(() => first.membership(pdfReference(21, 0)), 'visibility-expression-depth');
+    expectLimit(() => reader(properties(''), objects).membership(pdfReference(21, 0)), 'visibility-expression-depth');
   });
 });
 

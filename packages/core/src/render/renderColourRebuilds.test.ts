@@ -66,8 +66,8 @@ describe('the build of a tint transform', () => {
 });
 
 describe('a colour space refused for what it counts', () => {
-  // At a maxKeptBytes of 524,288 four spaces are kept or remembered as refused, a Separation space's alternate among them, and one space may count 262,144 bytes; a cache of 64 bytes keeps no parsed object, so that each read of an object parses it again, which beforeRead sees.
-  const OPTIONS = { size: PPI_72, maxKeptBytes: 524_288 } as const satisfies RenderPageOptions;
+  // At a keptStateScaleBytes of 524,288 four spaces are kept or remembered as refused, a Separation space's alternate among them, and one space may count 262,144 bytes; a cache of 64 bytes keeps no parsed object, so that each read of an object parses it again, which beforeRead sees.
+  const OPTIONS = { size: PPI_72, keptStateScaleBytes: 524_288 } as const satisfies RenderPageOptions;
   // A stitching function of 85 Type 2 functions, whose 86 function objects count 264,192 bytes, past that bound.
   const stitching = `<</FunctionType 3/Domain[0 1]/Functions[${'<</FunctionType 2/Domain[0 1]/C0[1]/C1[0]/N 1>>'.repeat(85)}]/Bounds[${Array.from({ length: 84 }, (_, bound) => String((bound + 1) / 85)).join(' ')}]/Encode[${'0 1 '.repeat(85)}]>>`;
   // Object 20 + n, a Separation space over DeviceGray whose tint transform is object 60 + n, such a function.

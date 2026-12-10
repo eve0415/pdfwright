@@ -50,18 +50,18 @@ const refusal = (bytes: Uint8Array, options: RenderPageOptions): string => {
   return 'none';
 };
 
-const DEFAULT = { maxKeptBytes: 33_554_432 } as const;
+const DEFAULT = { keptStateScaleBytes: 33_554_432 } as const;
 
 // Lines from x to x + 1 and back, `count` of them, one a unit of y.
 const zigzag = (count: number, x: number): string => Array.from({ length: count }, (_, index) => `${String(x + (index % 2))} ${String(index)} l`).join(' ');
 
-describe('the clipping paths a page keeps, under maxKeptBytes', () => {
+describe('the clipping paths a page keeps, under keptStateScaleBytes', () => {
   // A page that keeps `count` clipping paths of a lone move at once, 17 bytes each, then fills.
   const clips = (count: number): Uint8Array => textPdfBytes({ pages: [{ content: `${'0 0 m W n '.repeat(count)}0 g 0 0 2 1 re f`, entries: CROP }] });
 
   it('draws 1,024 clipping paths at 4,194,304 and ends 1,025 with clip-paths, which the default draws', () => {
     // 8,192 × 4,194,304 / 2^25 = 1,024 paths; their bytes, 1,025 × 17 = 17,425, stay under 4,718,592 × 4,194,304 / 2^25 = 589,824.
-    const small = { maxKeptBytes: 4_194_304 };
+    const small = { keptStateScaleBytes: 4_194_304 };
     expect([refusal(clips(1024), small), refusal(clips(1025), small), refusal(clips(1025), DEFAULT)]).toStrictEqual(['none', 'clip-paths', 'none']);
     expect(() => renderPage(loadDocument(clips(1025)), 0, { size: PPI_72, ...small })).toThrow(ResourceLimitError);
   });
@@ -71,7 +71,11 @@ describe('the clipping paths a page keeps, under maxKeptBytes', () => {
 
   it('draws a clipping path of 9,216 bytes at 65,536 and ends the page with clip-paths at 65,535, which the default draws', () => {
     // 4,718,592 × 65,536 / 2^25 = 9,216 bytes, and 4,718,592 × 65,535 / 2^25 = 9,215.86, rounded down to 9,215; the count bound there, 15 or 16 paths, does not bind one path.
-    expect([65_536, 65_535, 33_554_432].map(maxKeptBytes => refusal(twoSubpaths, { maxKeptBytes }))).toStrictEqual(['none', 'clip-paths', 'none']);
+    expect([65_536, 65_535, 33_554_432].map(keptStateScaleBytes => refusal(twoSubpaths, { keptStateScaleBytes }))).toStrictEqual([
+      'none',
+      'clip-paths',
+      'none',
+    ]);
   });
 });
 
@@ -93,11 +97,11 @@ const drawnThrice = (length: number): Uint8Array => {
   });
 };
 
-describe('form content kept for later draws, under maxKeptBytes', () => {
+describe('form content kept for later draws, under keptStateScaleBytes', () => {
   // A kept draw charges what the decode charged, so only the Filter object read again shows, when the document keeps no parsed object.
   const keepNothing = { parsedObjectCacheBytes: 0 };
   const extra = (length: number): number =>
-    charged(drawnThrice(length), { maxKeptBytes: 65_536 }, keepNothing).processed - charged(drawnThrice(length), DEFAULT, keepNothing).processed;
+    charged(drawnThrice(length), { keptStateScaleBytes: 65_536 }, keepNothing).processed - charged(drawnThrice(length), DEFAULT, keepNothing).processed;
 
   it('keeps 8,192 decoded bytes at 65,536 and decodes 8,193 again at the third draw, reading the Filter object again', () => {
     // 4,194,304 × 65,536 / 2^25 = 8,192 bytes; past it the third draw decodes again and parses object 111 again, which charges 160. No other bound binds: the form's BBox, a clipping path of 69 bytes kept during each draw, is under the 16 paths and 9,216 bytes the clips may count at 65,536, and 0 g paints in DeviceGray by name.
@@ -130,7 +134,7 @@ const separation = (samples: number): Uint8Array =>
 describe('a colour space past the scaled bound', () => {
   // The space counts the sampled function's 3,072 + 2,542 bytes, 241 for its Filter, and its samples; 16,777,216 × 524,288 / 2^25 = 262,144. No other bound binds: the page keeps no clip, and the tint transform counts against the colour resolver's bound, not the 65,536 bytes a shading's Functions may count there.
   const atBound = 262_144 - SAMPLED_BUILD - 241;
-  const small = { maxKeptBytes: 524_288 };
+  const small = { keptStateScaleBytes: 524_288 };
 
   it('draws a space that counts 262,144 bytes at 524,288 and refuses one that counts a byte more, naming the scaled bound, which the default draws', () => {
     const drawn = { rgba: [0, 0, 0, 255, 255, 255, 255, 255], warnings: [] };
@@ -170,8 +174,9 @@ const skipped = (bound: number): Pick<Charged, 'rgba' | 'warnings'> => ({
   ],
 });
 
-// The pixels and warnings of `shading(samples)` at `maxKeptBytes`.
-const shadingView = (samples: number, maxKeptBytes: number): Pick<Charged, 'rgba' | 'warnings'> => viewOf(charged(shading(samples), { maxKeptBytes }));
+// The pixels and warnings of `shading(samples)` at `keptStateScaleBytes`.
+const shadingView = (samples: number, keptStateScaleBytes: number): Pick<Charged, 'rgba' | 'warnings'> =>
+  viewOf(charged(shading(samples), { keptStateScaleBytes }));
 
 describe("a shading's Functions past the scaled build bound", () => {
   // 4,194,304 × 524,288 / 2^25 = 65,536 bytes, which the build counts with 59,922 samples. No other bound binds: the page keeps no clip, and its colours are device colours by name.
@@ -203,8 +208,9 @@ const masked = (samples: number): Uint8Array =>
     ],
   });
 
-// The pixels and warnings of `masked(samples)` at `maxKeptBytes`.
-const maskView = (samples: number, maxKeptBytes: number): Pick<Charged, 'rgba' | 'warnings'> => viewOf(charged(masked(samples), { maxKeptBytes }));
+// The pixels and warnings of `masked(samples)` at `keptStateScaleBytes`.
+const maskView = (samples: number, keptStateScaleBytes: number): Pick<Charged, 'rgba' | 'warnings'> =>
+  viewOf(charged(masked(samples), { keptStateScaleBytes }));
 
 describe("a soft mask's transfer function past the scaled build bound", () => {
   // 4,194,304 × 524,288 / 2^25 = 65,536 bytes, which the build counts with 59,922 samples. No other bound binds: the mask group's BBox, a clipping path of 69 bytes, is under the 128 paths and 73,728 bytes the clips may count at 524,288, its table of 512 bytes fits the 65,536 the kept tables may count, and its colours are device colours by name.
@@ -293,12 +299,12 @@ const fieldsPage = (count: number): Uint8Array => {
 const pageOf = ({ content, resources, objects }: Parts, entries = CROP): Uint8Array => textPdfBytes({ pages: [{ content, resources, entries }], objects });
 
 // 524,288 scales 1,024 to 16; no other scaled bound binds the pages below, which neither clip nor shade, and whose colours are device colours, under the 262,144 bytes the colour resolver keeps there.
-const SIXTEEN = { maxKeptBytes: 524_288 } as const;
+const SIXTEEN = { keptStateScaleBytes: 524_288 } as const;
 // What a page charges at 524,288 beyond what it charges at the default.
 const beyondDefault = (bytes: Uint8Array, options: RenderPageOptions = {}): number =>
   charged(bytes, { ...options, ...SIXTEEN }).processed - charged(bytes, { ...options, ...DEFAULT }).processed;
 
-describe('the entries of fonts, readings of images and field types kept, under maxKeptBytes', () => {
+describe('the entries of fonts, readings of images and field types kept, under keptStateScaleBytes', () => {
   it('keeps the entries of 16 fonts at 524,288, and charges the Differences of the 17th and of the first made again', () => {
     // With 16 fonts the first is still kept when shown again; with 17, the 17th is made while 16 are kept and the first is made again in place of the second, each charged 1 for each of its 6 Differences entries.
     expect([beyondDefault(pageOf(fontParts(16))), beyondDefault(pageOf(fontParts(17)))]).toStrictEqual([0, 2 * 6]);
@@ -316,7 +322,7 @@ describe('the entries of fonts, readings of images and field types kept, under m
   });
 });
 
-describe('the glyph outline cache, under maxKeptBytes', () => {
+describe('the glyph outline cache, under keptStateScaleBytes', () => {
   // A TrueType program whose glyphs for A and B are boxes of 500 and 400 by 700 units: each outline counts 96 bytes, 2 for each of the 3 characters of its key, 0#1 or 0#2, 512, and 5 verbs and 4 points of 16 bytes, 683 in all, beside the font, which counts 128 and 2 for each of the 4 characters of its key, 10.0, 136 in all.
   const program = syntheticTrueType({
     name: 'Kept',
@@ -341,8 +347,8 @@ describe('the glyph outline cache, under maxKeptBytes', () => {
   it('keeps two outlines and their font in 1,502 bytes at 12,016, and reads A again at 12,015, drawing the same', () => {
     // No other bound binds: the 1,024 fonts scale to 1 at both values, and the page uses one font.
     // 4,194,304 × 12,016 / 2^25 = 1,502 = 2 × 683 + 136; at 12,015 the bound is 1,501, so B drops A and A, read again, drops B. Reading A again charges 137: its 4 points, which the TrueType reader counts once as it reads them and once as it places them, at 16 bytes each, and 9 steps of the coverage mode test of the outline read again.
-    const kept = charged(page, { maxKeptBytes: 12_016 });
-    const dropped = charged(page, { maxKeptBytes: 12_015 });
+    const kept = charged(page, { keptStateScaleBytes: 12_016 });
+    const dropped = charged(page, { keptStateScaleBytes: 12_015 });
     const unscaled = charged(page, DEFAULT);
     expect([kept.processed - unscaled.processed, dropped.processed - unscaled.processed]).toStrictEqual([0, 137]);
     expect(viewOf(dropped)).toStrictEqual(viewOf(unscaled));
@@ -382,7 +388,8 @@ describe('the glyph outline cache, under maxKeptBytes', () => {
     ],
   });
 
-  const view = (maxKeptBytes: number, maxRenderBytes: number): Pick<Charged, 'rgba' | 'warnings'> => viewOf(charged(clipped, { maxKeptBytes, maxRenderBytes }));
+  const view = (keptStateScaleBytes: number, maxRenderBytes: number): Pick<Charged, 'rgba' | 'warnings'> =>
+    viewOf(charged(clipped, { keptStateScaleBytes, maxRenderBytes }));
 
   it('reserves an outline the cache dropped and read again within one text clip once, so that the clip draws from the render bytes the default draws it from', () => {
     // At 262,144 the outline cache keeps 32,768 bytes, less than the 100 outlines of about 680 bytes each, so the second show reads each again; the clip bounds there, 64 paths and 36,864 bytes, hold the 200 glyphs at 164 bytes each, 32,800. The clip draws from 211,054 render bytes at either value, recorded from the implementation.
@@ -454,7 +461,7 @@ const MISSING: TestObject = {
   number: 20,
   body: '<</Type/Font/Subtype/TrueType/BaseFont/Missing/Encoding/WinAnsiEncoding/FirstChar 65/LastChar 65/Widths[500]>>',
 };
-// /F1, object 10, shows A; /F2, object 20, asks fontProvider for a program; /F1 shows A again 1 point to the right; all in one text clip, then a red fill of the page. At a maxKeptBytes of 32,768 the font entries kept hold one font and the outline cache, 4,096 bytes, no outline of A, so /F2 drops /F1's entry, and /F1's second A reads it and its outline again. The clip counts 4,012 bytes against its bound of 4,608 there: three glyphs, and /F1 and /F2 at 1,950 and 1,570.
+// /F1, object 10, shows A; /F2, object 20, asks fontProvider for a program; /F1 shows A again 1 point to the right; all in one text clip, then a red fill of the page. At a keptStateScaleBytes of 32,768 the font entries kept hold one font and the outline cache, 4,096 bytes, no outline of A, so /F2 drops /F1's entry, and /F1's second A reads it and its outline again. The clip counts 4,012 bytes against its bound of 4,608 there: three glyphs, and /F1 and /F2 at 1,950 and 1,570.
 const readAgain = textPdfBytes({
   pages: [
     {
@@ -486,21 +493,21 @@ const renderedAt720 = (bytes: Uint8Array, options: RenderPageOptions, edits: boo
 };
 
 // The green channel at 0.1, 0.3, 0.5, 0.7 and 0.9 points up each column `xs` tenths of a point from the left edge, 0 where the red fill shows through the clip.
-const columns = (bytes: Uint8Array, maxKeptBytes: number, edits: boolean, xs: ReadonlyArray<number>): Array<string> => {
-  const page = renderedAt720(bytes, { maxKeptBytes }, edits);
+const columns = (bytes: Uint8Array, keptStateScaleBytes: number, edits: boolean, xs: ReadonlyArray<number>): Array<string> => {
+  const page = renderedAt720(bytes, { keptStateScaleBytes }, edits);
   return xs.map(x => [1, 3, 5, 7, 9].map(tenth => page.rgba[((page.height - 1 - tenth) * page.width + x) * 4 + 1]).join(','));
 };
 
-// Whether the clip of `bytes` is drawn, with no paint-not-drawn warning, at `maxKeptBytes` and `maxRenderBytes`.
-const draws = (bytes: Uint8Array, maxKeptBytes: number, maxRenderBytes: number, edits = false): boolean =>
-  !renderedAt720(bytes, { maxKeptBytes, maxRenderBytes }, edits).warnings.some(({ kind }) => kind === 'paint-not-drawn');
+// Whether the clip of `bytes` is drawn, with no paint-not-drawn warning, at `keptStateScaleBytes` and `maxRenderBytes`.
+const draws = (bytes: Uint8Array, keptStateScaleBytes: number, maxRenderBytes: number, edits = false): boolean =>
+  !renderedAt720(bytes, { keptStateScaleBytes, maxRenderBytes }, edits).warnings.some(({ kind }) => kind === 'paint-not-drawn');
 
 describe('an outline a text clip reads again while it is built', () => {
   // Columns 0.2 points into the first A and 0.2 points into the second.
   it('clips with the outline of the program it is read from', () => {
     expect([
-      columns(readAgain, DEFAULT.maxKeptBytes, false, [2, 12]),
-      columns(readAgain, DEFAULT.maxKeptBytes, true, [2, 12]),
+      columns(readAgain, DEFAULT.keptStateScaleBytes, false, [2, 12]),
+      columns(readAgain, DEFAULT.keptStateScaleBytes, true, [2, 12]),
       columns(readAgain, 32_768, false, [2, 12]),
       columns(readAgain, 32_768, true, [2, 12]),
     ]).toStrictEqual([
@@ -512,41 +519,41 @@ describe('an outline a text clip reads again while it is built', () => {
     ]);
   });
 
-  // The least maxRenderBytes that draws the clip, 111,016 at the default maxKeptBytes, recorded there.
+  // The least maxRenderBytes that draws the clip, 111,016 at the default keptStateScaleBytes, recorded there.
   it('reserves an outline read again from the same program once', () => {
     expect([
-      draws(readAgain, DEFAULT.maxKeptBytes, 111_015),
-      draws(readAgain, DEFAULT.maxKeptBytes, 111_016),
+      draws(readAgain, DEFAULT.keptStateScaleBytes, 111_015),
+      draws(readAgain, DEFAULT.keptStateScaleBytes, 111_016),
       draws(readAgain, 32_768, 111_015),
       draws(readAgain, 32_768, 111_016),
     ]).toStrictEqual([false, true, false, true]);
   });
 
-  // At a maxKeptBytes of 49,152 the font entries kept hold one font and the outline cache, 6,144 bytes, the outline of A: /F2 drops /F1's entry, and /F1's second A, read through a new entry after fontProvider replaced object 12, is given the path the cache still holds, which the clip reserves once.
+  // At a keptStateScaleBytes of 49,152 the font entries kept hold one font and the outline cache, 6,144 bytes, the outline of A: /F2 drops /F1's entry, and /F1's second A, read through a new entry after fontProvider replaced object 12, is given the path the cache still holds, which the clip reserves once.
   it('reserves the path the outline cache gives again once', () => {
     expect([draws(readAgain, 49_152, 111_015, true), draws(readAgain, 49_152, 111_016, true)]).toStrictEqual([false, true]);
   });
 
-  // The clip's fonts count against the clipping paths' bound, 576 and 1,152 bytes at these maxKeptBytes, which the two fonts alone pass.
-  it('ends a page whose text clip keeps glyphs of two fonts at a maxKeptBytes of 4,096 or 8,192 with clip-paths', () => {
-    expect([refusal(readAgain, { maxKeptBytes: 4096 }), refusal(readAgain, { maxKeptBytes: 8192 })]).toStrictEqual(['clip-paths', 'clip-paths']);
+  // The clip's fonts count against the clipping paths' bound, 576 and 1,152 bytes at these keptStateScaleBytes, which the two fonts alone pass.
+  it('ends a page whose text clip keeps glyphs of two fonts at a keptStateScaleBytes of 4,096 or 8,192 with clip-paths', () => {
+    expect([refusal(readAgain, { keptStateScaleBytes: 4096 }), refusal(readAgain, { keptStateScaleBytes: 8192 })]).toStrictEqual(['clip-paths', 'clip-paths']);
   });
 });
 
 describe('the outlines a text clip keeps for two fonts over one program', () => {
-  // /F1 and /F4, two font objects over one program, each show A in one text clip, then a red fill: the outline cache gives each font a path of its own, which the clip keeps and reserves once for each. The least maxRenderBytes that draws the clip, 116,078 at the default maxKeptBytes, recorded there.
+  // /F1 and /F4, two font objects over one program, each show A in one text clip, then a red fill: the outline cache gives each font a path of its own, which the clip keeps and reserves once for each. The least maxRenderBytes that draws the clip, 116,078 at the default keptStateScaleBytes, recorded there.
   const page = textPdfBytes({
     pages: [{ content: 'BT 7 Tr /F1 1 Tf (A) Tj /F4 1 Tf (A) Tj ET 1 0 0 rg 0 0 2 1 re f', resources: '/Font<</F1 10 0 R/F4 40 0 R>>', entries: CROP }],
     objects: [...oneObjects, { number: 40, body: ONE }],
   });
 
   it('reserves the outline once for each font', () => {
-    expect([draws(page, DEFAULT.maxKeptBytes, 116_077), draws(page, DEFAULT.maxKeptBytes, 116_078)]).toStrictEqual([false, true]);
+    expect([draws(page, DEFAULT.keptStateScaleBytes, 116_077), draws(page, DEFAULT.keptStateScaleBytes, 116_078)]).toStrictEqual([false, true]);
   });
 });
 
 describe('an outline a text clip kept for a program after an edit put the program in place', () => {
-  // /F1 shows A; /F2 asks fontProvider for a program; /F1 shows A 1 point to the right, B off the page and A 1.5 points to the right, all in one text clip, then a red fill. At a maxKeptBytes of 49,152 the font entries kept hold one font and the outline cache, 6,144 bytes, one outline: /F2 drops /F1's entry, /F1's second A is given the 700-unit outline the cache still holds, kept under the program in place after an edit, and B drops that outline from the cache, so that the third A reads the program in place again. Columns 0.2 points into each A.
+  // /F1 shows A; /F2 asks fontProvider for a program; /F1 shows A 1 point to the right, B off the page and A 1.5 points to the right, all in one text clip, then a red fill. At a keptStateScaleBytes of 49,152 the font entries kept hold one font and the outline cache, 6,144 bytes, one outline: /F2 drops /F1's entry, /F1's second A is given the 700-unit outline the cache still holds, kept under the program in place after an edit, and B drops that outline from the cache, so that the third A reads the program in place again. Columns 0.2 points into each A.
   const page = textPdfBytes({
     pages: [
       {
@@ -566,7 +573,7 @@ describe('an outline a text clip kept for a program after an edit put the progra
   });
 });
 
-describe('the default maxKeptBytes', () => {
+describe('the default keptStateScaleBytes', () => {
   // 20 fonts, 20 images and 20 widgets, each past the 16 kept at 524,288, and one clip.
   const fonts = fontParts(20);
   const images = imageParts(20);
@@ -581,7 +588,7 @@ describe('the default maxKeptBytes', () => {
   );
   const printable = { annotations: 'printable' } as const;
 
-  it('draws, warns of and charges a page with maxKeptBytes absent as at 33,554,432, and charges more at 524,288 for the same pixels and warnings', () => {
+  it('draws, warns of and charges a page with keptStateScaleBytes absent as at 33,554,432, and charges more at 524,288 for the same pixels and warnings', () => {
     const absent = charged(page, printable);
     expect(charged(page, { ...printable, ...DEFAULT })).toStrictEqual(absent);
     const small = charged(page, { ...printable, ...SIXTEEN });
@@ -598,11 +605,11 @@ const one = (content: string, resources = '', objects: ReadonlyArray<TestObject>
 // The kind and reason of each warning.
 const kinds = (warnings: ReadonlyArray<RenderWarning>): string => warnings.map(({ kind, reason }) => `${kind} ${reason ?? '-'}`).join(', ');
 
-// What a page comes to at `maxKeptBytes` against the default: `same` for the default's warnings, whose pixels it must then draw, the kind and reason of each warning where they differ, or the reason of the ResourceLimitError it throws.
-const outcome = (bytes: Uint8Array, maxKeptBytes: number, unscaled: Charged): string => {
+// What a page comes to at `keptStateScaleBytes` against the default: `same` for the default's warnings, whose pixels it must then draw, the kind and reason of each warning where they differ, or the reason of the ResourceLimitError it throws.
+const outcome = (bytes: Uint8Array, keptStateScaleBytes: number, unscaled: Charged): string => {
   let page: Charged;
   try {
-    page = charged(bytes, { maxKeptBytes });
+    page = charged(bytes, { keptStateScaleBytes });
   } catch (error: unknown) {
     if (error instanceof ResourceLimitError) {
       return `throws ${error.reason}`;
@@ -616,7 +623,7 @@ const outcome = (bytes: Uint8Array, maxKeptBytes: number, unscaled: Charged): st
   return kinds(page.warnings);
 };
 
-describe('pages rendered under falling maxKeptBytes', () => {
+describe('pages rendered under falling keptStateScaleBytes', () => {
   // 32,768 joins the steps as the value whose bound on a function build, 4,096 bytes, is under the 3,072 + 2,135 bytes of each exponential function below, while its clip bounds, 4,608 bytes and 8 paths, hold the page's clips.
   const STEPS = [33_554_432, 16_777_216, 8_388_608, 4_194_304, 2_097_152, 1_048_576, 65_536, 32_768, 0] as const;
   const glyphs = syntheticTrueType({ name: 'Mono', glyphs: [{ advance: 500 }, { advance: 500, box: [0, 0, 500, 700] }], characters: [[0x41, 1]] });
@@ -671,9 +678,9 @@ describe('pages rendered under falling maxKeptBytes', () => {
   });
 });
 
-// What a page charges at `maxKeptBytes` beyond what it charges at the default.
-const chargedBeyond = (bytes: Uint8Array, maxKeptBytes: number, options: RenderPageOptions = {}): number =>
-  charged(bytes, { ...options, maxKeptBytes }).processed - charged(bytes, { ...options, ...DEFAULT }).processed;
+// What a page charges at `keptStateScaleBytes` beyond what it charges at the default.
+const chargedBeyond = (bytes: Uint8Array, keptStateScaleBytes: number, options: RenderPageOptions = {}): number =>
+  charged(bytes, { ...options, keptStateScaleBytes }).processed - charged(bytes, { ...options, ...DEFAULT }).processed;
 
 describe('counts of entries that scale to 0, kept at 1', () => {
   // A page that keeps one clipping path of a lone move, 17 bytes, then fills.
@@ -681,7 +688,7 @@ describe('counts of entries that scale to 0, kept at 1', () => {
 
   it('keeps the one clipping path a page of a lone clip keeps at 4,095, where 8,192 paths scale to 0, drawing as the default does', () => {
     // 8,192 × 4,095 / 2^25 = 0.99, kept at 1; the clip bytes, 4,718,592 × 4,095 / 2^25 = 575.86, rounded down to 575, hold the 17 bytes of the lone move.
-    const page = charged(LONE_CLIP, { maxKeptBytes: 4095 });
+    const page = charged(LONE_CLIP, { keptStateScaleBytes: 4095 });
     expect(viewOf(page)).toStrictEqual({ rgba: [255, 255, 255, 255, 255, 255, 255, 255], warnings: [] });
     expect(viewOf(page)).toStrictEqual(viewOf(charged(LONE_CLIP, DEFAULT)));
   });
@@ -698,10 +705,10 @@ describe('counts of entries that scale to 0, kept at 1', () => {
   });
 
   it('keeps exactly one clipping path at 4,095, ending a page that keeps a second', () => {
-    expect([refusal(LONE_CLIP, { maxKeptBytes: 4095 }), refusal(one('0 0 m W n 0 0 m W n 0 g 0 0 2 1 re f'), { maxKeptBytes: 4095 })]).toStrictEqual([
-      'none',
-      'clip-paths',
-    ]);
+    expect([
+      refusal(LONE_CLIP, { keptStateScaleBytes: 4095 }),
+      refusal(one('0 0 m W n 0 0 m W n 0 g 0 0 2 1 re f'), { keptStateScaleBytes: 4095 }),
+    ]).toStrictEqual(['none', 'clip-paths']);
   });
 
   it('keeps exactly one font entry at 32,767, making the first font again after a second, which charges both their Differences', () => {
@@ -750,7 +757,7 @@ const flatedShading = (samples: number, length: number, parms = ''): Uint8Array 
 
 describe("a shading's filtered Functions past the scaled build bound", () => {
   // 4,194,304 × 524,288 / 2^25 = 65,536 bytes.
-  const small = { maxKeptBytes: 524_288 };
+  const small = { keptStateScaleBytes: 524_288 };
 
   it('skips the paint of Functions whose filter would write past the scaled bound, naming it', () => {
     // FlateDecode writes 200,000 bytes, past what the build has left of 65,536.
@@ -772,15 +779,15 @@ const chargedUnchecked = (bytes: Uint8Array, options: unknown): Charged => {
   return { rgba: [...page.rgba], warnings: page.warnings, processed: budget.processedBytes.spent };
 };
 
-describe('the default maxKeptBytes on a page past a default bound', () => {
+describe('the default keptStateScaleBytes on a page past a default bound', () => {
   // 1,025 fonts, each showing A, then the first again: the 1,025th is made while the default's 1,024 entries are kept, dropping the first, which is made again.
   const page = pageOf(fontParts(1025));
 
-  it('draws, warns of and charges a page past the 1,024 fonts kept alike with maxKeptBytes absent, undefined or 33,554,432, and charges one Differences more at 33,554,431', () => {
+  it('draws, warns of and charges a page past the 1,024 fonts kept alike with keptStateScaleBytes absent, undefined or 33,554,432, and charges one Differences more at 33,554,431', () => {
     const absent = charged(page);
-    expect([charged(page, DEFAULT), chargedUnchecked(page, { size: PPI_72, maxKeptBytes: undefined })]).toStrictEqual([absent, absent]);
+    expect([charged(page, DEFAULT), chargedUnchecked(page, { size: PPI_72, keptStateScaleBytes: undefined })]).toStrictEqual([absent, absent]);
     // 1,024 × 33,554,431 / 2^25 = 1,023.99, rounded down to 1,023: the 1,024th font is made while 1,023 are kept as well, charging its 6 Differences entries.
-    const below = charged(page, { maxKeptBytes: 33_554_431 });
+    const below = charged(page, { keptStateScaleBytes: 33_554_431 });
     expect([viewOf(below), below.processed - absent.processed]).toStrictEqual([viewOf(absent), 6]);
   });
 });

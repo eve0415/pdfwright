@@ -126,7 +126,7 @@ export interface FontOutlines {
   /** Whether the program as a whole can be drawn, reading it on the first call as `outline` does; throws only the ResourceLimitError reading the program can throw. */
   readonly program: () => ProgramStatus;
   /** The key the FontPrograms store keeps the program `outline` reads under, reading nothing: the program stream's reference under the document's object revision it was located at, or the Uint8Array fontProvider gave; undefined before the program is located, and for a Type 3 font or a program kept by this font alone because it cannot be drawn or kept. */
-  readonly source: () => string | Uint8Array | undefined;
+  readonly programKey: () => string | Uint8Array | undefined;
 }
 
 type Program =
@@ -512,7 +512,7 @@ export const fontOutlines = (
   programs: FontPrograms<KeptProgram> = new FontPrograms(),
 ): FontOutlines => {
   if (font.subtype === 'Type3') {
-    return { outline: () => ({ kind: 'type3' }), program: () => ({ kind: 'drawable' }), source: () => undefined };
+    return { outline: () => ({ kind: 'type3' }), program: () => ({ kind: 'drawable' }), programKey: () => undefined };
   }
   const descriptor = descriptorEntries(source, font);
   // A program that cannot be drawn or kept, remembered for this font alone; the store key of the program the descriptor embeds, once located.
@@ -772,7 +772,7 @@ export const fontOutlines = (
   };
 
   return {
-    source: () => (own !== undefined ? undefined : (replacement ?? key)),
+    programKey: () => (own !== undefined ? undefined : (replacement ?? key)),
     program: () => {
       const { program } = programOf();
       if (program.kind === 'none') {

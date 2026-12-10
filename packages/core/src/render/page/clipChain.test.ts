@@ -571,8 +571,8 @@ const boxProgram = (top: number): string => {
   return latin1Text(syntheticTrueType({ name: 'One', glyphs: [{ advance: 500 }, { advance: 500, box: [0, 0, 500, top], contours }], characters: [[0x41, 1]] }));
 };
 
-// A 3 by 1 point page at 720 pixels an inch under `maxKeptBytes`, holding one text clip at 1 point: F1's A, embedded through descriptor 11 as a box 700 units high, F2's A, whose font has no program, so that fontProvider is asked for one and sets descriptor 11 to descriptor 15, whose program draws A 200 units high, and F1's A again 1.5 points further on; then a red fill of the page.
-const editedMidClip = (maxKeptBytes: number): RenderedPage => {
+// A 3 by 1 point page at 720 pixels an inch under `keptStateScaleBytes`, holding one text clip at 1 point: F1's A, embedded through descriptor 11 as a box 700 units high, F2's A, whose font has no program, so that fontProvider is asked for one and sets descriptor 11 to descriptor 15, whose program draws A 200 units high, and F1's A again 1.5 points further on; then a red fill of the page.
+const editedMidClip = (keptStateScaleBytes: number): RenderedPage => {
   const document = loadDocument(
     textPdfBytes({
       pages: [
@@ -597,7 +597,7 @@ const editedMidClip = (maxKeptBytes: number): RenderedPage => {
   );
   return renderPage(document, 0, {
     size: { kind: 'resolution', pixelsPerInch: 720 },
-    maxKeptBytes,
+    keptStateScaleBytes,
     fontProvider: () => {
       document.set({ kind: 'reference', objectNumber: 11, generation: 0 }, document.get({ kind: 'reference', objectNumber: 15, generation: 0 }));
       return undefined;
@@ -606,7 +606,7 @@ const editedMidClip = (maxKeptBytes: number): RenderedPage => {
 };
 
 describe('text clips over a font program an edit replaces while the clip is built', () => {
-  // Ten pixels a point: F1's first A covers columns 0 to 4 and rows 3 to 9, and F2's A, drawn as a box up to its ascent of 800, columns 5 to 9 and rows 2 to 9. The third A, columns 15 to 19, is the 700-unit box while the outline cache still holds the A read before the edit, as at the default maxKeptBytes, and the 200-unit box, rows 8 and 9, at maxKeptBytes 32,768, whose cache of 4,096 bytes cannot keep it, so that it is read again from program 16. At 32,768 the clip's glyphs and fonts count 4,012 bytes against a bound of 4,608: three glyphs, F1 at 1,950 and F2 at 1,570.
+  // Ten pixels a point: F1's first A covers columns 0 to 4 and rows 3 to 9, and F2's A, drawn as a box up to its ascent of 800, columns 5 to 9 and rows 2 to 9. The third A, columns 15 to 19, is the 700-unit box while the outline cache still holds the A read before the edit, as at the default keptStateScaleBytes, and the 200-unit box, rows 8 and 9, at keptStateScaleBytes 32,768, whose cache of 4,096 bytes cannot keep it, so that it is read again from program 16. At 32,768 the clip's glyphs and fonts count 4,012 bytes against a bound of 4,608: three glyphs, F1 at 1,950 and F2 at 1,570.
   const first = 'RRRRRRRRRR';
   const warnings = [{ kind: 'font-not-drawn', detail: 'Missing: not-embedded: the font embeds no program; fontProvider gave no program' }];
   const top = ['..............................', '..............................', '.....RRRRR....................'];
@@ -621,7 +621,7 @@ describe('text clips over a font program an edit replaces while the clip is buil
   });
 
   it('clips with the outline read before the edit while the outline cache holds it with its font, and with the one read again in a cache a byte smaller', () => {
-    // The cache holds maxKeptBytes / 8 bytes: F1's A counts 96, 2 for each of the 3 characters of its key, 0#1, and 4,644 for its outline, 512, a byte for each of its 244 verbs and 16 for each of its 243 points, and the font 128 and 2 for each of the 4 characters of its key, 10.0, 4,882 in all at maxKeptBytes 39,056 and one byte past the 4,881 of 39,048. F2's A, which cannot be drawn, is not kept.
+    // The cache holds keptStateScaleBytes / 8 bytes: F1's A counts 96, 2 for each of the 3 characters of its key, 0#1, and 4,644 for its outline, 512, a byte for each of its 244 verbs and 16 for each of its 243 points, and the font 128 and 2 for each of the 4 characters of its key, 10.0, 4,882 in all at keptStateScaleBytes 39,056 and one byte past the 4,881 of 39,048. F2's A, which cannot be drawn, is not kept.
     expect([drawn(editedMidClip(39_056)), drawn(editedMidClip(39_048))]).toStrictEqual([before, after]);
   });
 });

@@ -10,14 +10,15 @@ import type { PdfDictionaryEntries } from '../../object/pdfDictionaryEntries.ts'
 import type { PdfDirectObject, PdfObject, PdfReference } from '../../object/pdfObject.ts';
 import type { Type3Reading, Type3Summary } from './type3Glyphs.ts';
 
-import { INSPECTION_KEPT_CONTENT_LIMITS, interpretPage, interpreterLimits, processedBytesCap } from '../../content/interpreter.ts';
+import { INSPECTION_KEPT_CONTENT_LIMITS, interpretPage, interpreterLimits } from '../../content/interpreter.ts';
 import { unreadable } from '../../content/unreadable.ts';
-import { internalsOf, withCappedDocumentOperation } from '../../document/documentInternals.ts';
+import { internalsOf, processedBytesCap, withCappedDocumentOperation } from '../../document/documentInternals.ts';
 import { createInheritedCache, inherited } from '../../document/loadedPage.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { shownValue } from '../../error/shownValue.ts';
+import { FontCache } from '../../font/fontCache.ts';
 import { dictionaryOf, latin1, numberOf } from '../../font/fontValues.ts';
-import { FontCache, fontKey, pageResourcesOwner } from '../../font/loadFont.ts';
+import { fontKey, pageResourcesOwner } from '../../font/loadFont.ts';
 import { STANDARD_14 } from '../../font/standard14.ts';
 import { streamMd5 } from '../../hash/streamMd5.ts';
 import { pdfName } from '../../object/pdfObject.ts';
@@ -132,7 +133,7 @@ export interface ListFontsOptions {
   readonly maxContentBytes?: number;
   /**
    * The bytes the whole call may process, over every page it reads rather than for each page, counted as `LoadOptions.maxProcessedBytes` counts them for one operation; past it ResourceLimitError with reason `max-processed-bytes` is thrown.
-   * The call runs under the smaller of this and the document's own limit, and inside an entry of a budget (`createBudget`), or a call on the same document, it also stops where that has no bytes left. Building the fonts appended content shows is inside the cap, and so is every call on the document, or synchronous read of a streamed save of it, made while the call runs, such as from a callback or a `cmapProvider`. Such a read from a call on another document, or of a streamed save, runs under budgets of its own without the option, so any cap, even one above the document's limit, counts it with the call. Only processed bytes are capped: image limits are as without the option. Default: no cap, also when `null`.
+   * The call runs under the smaller of this and the document's own limit, and inside an entry of a budget (`createBudget`), or a call on the same document, it also stops where that has no bytes left. Every call on the document, or synchronous read of a streamed save of it, made while the call runs, such as from a callback or a `cmapProvider`, is inside the cap. Such a read from a call on another document, or of a streamed save, runs under budgets of its own without the option, so any cap, even one above the document's limit, counts it with the call. Building the fonts appended content shows, which the call does first, charges no processed bytes, so the cap does not bound it. Only processed bytes are capped: image limits are as without the option. Default: no cap, also when `null`.
    */
   readonly maxProcessedBytes?: number;
 }
@@ -531,9 +532,9 @@ const showPage = (listing: Listing, index: number): void => {
         shown(event.font);
       }
     },
-    paint: event => {
+    paint: (event, font) => {
       if (event.kind === 'text' && event.context.sources.some(source => source.kind === 'type3-glyph')) {
-        shown(event.state.font?.selection.model);
+        shown(font);
       }
     },
     warning: ({ code, detail }) => {

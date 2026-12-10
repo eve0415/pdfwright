@@ -5,7 +5,8 @@ import { inOperation } from '../testing/inOperation.ts';
 import { latin1Bytes } from '../testing/pdfBuilder.ts';
 
 import { drawFont } from './drawFont.ts';
-import { FontCache, fontKey } from './loadFont.ts';
+import { FontCache } from './fontCache.ts';
+import { fontKey } from './loadFont.ts';
 import { fontDocument } from './testing/fontDocument.ts';
 
 const WIDTHS = '/FirstChar 65/LastChar 65/Widths[667]';
@@ -78,7 +79,7 @@ describe('the bytes a DrawFont counts', () => {
     expect([key.length, drawFont(model).counted]).toStrictEqual([1011, 1166 + 1011]);
   });
 
-  it('counts a byte for each character of the key its outlines are kept under, when a later identity generation gives it another', () => {
+  it('counts a byte for each character of the key its outlines are kept under, when a later identity of its key gives it another', () => {
     const document = fontDocument([
       { number: 10, body: simple() },
       { number: 11, body: simple() },
@@ -90,7 +91,7 @@ describe('the bytes a DrawFont counts', () => {
       inOperation(() => document.objects.get(pdfReference(11, 0))),
     );
     const again = inOperation(() => cache.font(pdfReference(10, 0), '10.0'));
-    // The outlines of generation 1 are kept under 10.0@1.
-    expect([first.generation, drawFont(first).counted, again.generation, drawFont(again).counted]).toStrictEqual([0, 1170, 1, 1170 + 6]);
+    // The outlines of identity serial 1 are kept under 10.0@1.
+    expect([first.identitySerial, drawFont(first).counted, again.identitySerial, drawFont(again).counted]).toStrictEqual([0, 1170, 1, 1170 + 6]);
   });
 });

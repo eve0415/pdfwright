@@ -3,7 +3,9 @@ import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
 import type { InspectWarning } from './inspectWarning.ts';
 
+import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
+import { shownValue } from '../error/shownValue.ts';
 import { nameOf } from '../font/fontValues.ts';
 import { repeatsKeys } from '../object/pdfDictionaryEntries.ts';
 import { pdfName } from '../object/pdfObject.ts';
@@ -457,6 +459,15 @@ const expressionLimit = (): ResourceLimitError =>
   new ResourceLimitError('visibility-expression-depth', `a visibility expression nests more than ${String(MAX_EXPRESSION_DEPTH)} arrays`);
 
 const MALFORMED: ExpressionRead = { value: 'malformed', height: 0, notes: 0, reached: Infinity };
+
+/** An inspection entry's `optionalContent` option, `default` when absent or null; any other mode outside the type, as a caller without type checking can pass, is refused rather than read as one of the two. */
+export const optionalContentMode = (caller: string, value: unknown): 'default' | 'ignore' => {
+  const mode = value ?? 'default';
+  if (mode === 'default' || mode === 'ignore') {
+    return mode;
+  }
+  throw new InvalidArgumentError(`${caller}: optionalContent ${shownValue(mode)} is not one of default, ignore`);
+};
 
 /**
  * Reads the visibility that optional content groups and membership dictionaries give content (ISO 32000-1:2008, 8.11), under the document's default configuration as a printing application uses it (8.11.4.5).

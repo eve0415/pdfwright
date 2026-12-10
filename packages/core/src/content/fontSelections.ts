@@ -25,15 +25,15 @@ export interface FontSelection {
   holders: number;
 }
 
-// Lets a selection's model go: its next use reads the font again.
-const letGo = (selection: FontSelection): void => {
+// Releases a selection's model: its next use reads the font again.
+const releaseModel = (selection: FontSelection): void => {
   selection.model = undefined;
   selection.drawnAs = {};
 };
 
 /**
  * The selections of one page interpretation and the reserve of dropped models they keep.
- * A model the font cache drops while a state holds its selection enters the reserve, which keeps at most MAX_HELD_FONT_BYTES counted bytes, releasing the oldest dropped first, and always the newest; a selection whose last holder lets it go leaves the reserve and lets its model go. A model dropped while no state holds it is not kept.
+ * A model the font cache drops while a state holds its selection enters the reserve, which keeps at most MAX_HELD_FONT_BYTES counted bytes, releasing the oldest dropped first, and always the newest; a selection that no state holds any longer leaves the reserve, which releases its model. A model dropped while no state holds it is not kept.
  */
 export class FontSelections {
   private readonly selections = new WeakMap<FontModel, FontSelection>();
@@ -66,13 +66,15 @@ export class FontSelections {
     return selection;
   }
 
-  retain(selection: FontSelection | undefined): void {
+  /** Counts one more graphics state slot holding `selection`. */
+  addHolder(selection: FontSelection | undefined): void {
     if (selection !== undefined) {
       selection.holders++;
     }
   }
 
-  release(selection: FontSelection | undefined): void {
+  /** Counts one fewer graphics state slot holding `selection`; once none holds it, the reserve releases the model it keeps for it. */
+  removeHolder(selection: FontSelection | undefined): void {
     if (selection === undefined) {
       return;
     }
@@ -82,7 +84,7 @@ export class FontSelections {
       if (bytes !== undefined) {
         this.reserve.delete(selection);
         this.reserved -= bytes;
-        letGo(selection);
+        releaseModel(selection);
       }
     }
   }
@@ -94,7 +96,7 @@ export class FontSelections {
       return;
     }
     if (selection.holders === 0) {
-      letGo(selection);
+      releaseModel(selection);
       return;
     }
     this.reserve.set(selection, bytes);
@@ -105,11 +107,11 @@ export class FontSelections {
       }
       this.reserve.delete(oldest);
       this.reserved -= counted;
-      letGo(oldest);
+      releaseModel(oldest);
     }
   }
 
-  /** Makes a model read again for a released selection its model, when it is the font the selection was made from, read again with no edit since, and no other selection has it. */
+  /** Gives a released selection `model` as its model again, when `model` is the font the selection was made from, read again with no edit since, and no other selection has it. */
   rebind(selection: FontSelection, model: FontModel): void {
     if (selection.model === undefined && model.identity === selection.identity && !this.selections.has(model)) {
       selection.model = model;

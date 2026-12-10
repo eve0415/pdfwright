@@ -12,14 +12,13 @@ import type { RenderWarningKind } from './renderWarnings.ts';
 
 import { currentMeter } from '../../document/operation.ts';
 import { isExhausted } from '../../error/workBudget.ts';
-import { clipCoverage } from '../clip.ts';
+import { clipCoverage, stretchPageEdge } from '../clip.ts';
 import { compositeBand, compositeColours, compositeKnockout } from '../composite.ts';
 import { coverageModeOf } from '../coverageMode.ts';
 import { flattenPath } from '../flatten.ts';
 import { clipToBox, guardBandPath } from '../guardBand.ts';
 import { HeldTally, bandPixels, geometryWork, intersectBounds, pathBounds, pixelBounds, subpathBytes } from '../path.ts';
 import { scanCoverage, thinRowMidpoint } from '../scan.ts';
-import { stretchPageEdge } from '../transparency/softMasks.ts';
 
 import { chargeModeSteps } from './renderCharges.ts';
 
@@ -253,11 +252,13 @@ const scanPart = (surface: FillSurface, clip: Clip, source: FlatSource): PartCov
     try {
       const coverage = new Uint8Array(pixels);
       const page = target.partialPage;
-      const thinSample = page !== undefined && clipped !== undefined && part.mode === 'overlapping' ? thinRowMidpoint(page.bottom) : undefined;
+      // While a soft mask's group is drawn, a clipped path's coverage of the page's partial last column and row is stretched to the part on the page, both scanned with the same sample of a thin last row.
+      const stretched = clipped === undefined ? undefined : page;
+      const thinSample = stretched !== undefined && part.mode === 'overlapping' ? thinRowMidpoint(stretched.bottom) : undefined;
       chargedScan(surface, flat, band, coverage, part.mode, thinSample);
       clipCoverage(clip, band, coverage, clipped === undefined ? 'unclipped' : 'clipped', page);
-      if (page !== undefined && clipped !== undefined) {
-        stretchPageEdge(band, coverage, page, part.mode);
+      if (stretched !== undefined) {
+        stretchPageEdge(band, coverage, stretched, part.mode, thinSample);
       }
       return { band, coverage };
     } catch (error: unknown) {

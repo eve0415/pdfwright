@@ -7,7 +7,7 @@ import { pdfReference } from '../object/pdfObject.ts';
 import { inOperation } from '../testing/inOperation.ts';
 
 import { drawFont } from './drawFont.ts';
-import { FontCache } from './loadFont.ts';
+import { FontCache } from './fontCache.ts';
 import { fontDocument } from './testing/fontDocument.ts';
 
 const isCollector = (value: unknown): value is () => void => typeof value === 'function';
