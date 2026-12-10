@@ -158,6 +158,11 @@ const expectedInputs = {
   reloadedFontSource: '1c7228f4afdbddbaf5e0b1e49d1b52ec50b77c597af1ed18c9bcb2772422b9d4',
   reloadedProgramSource: '7d7aa95cf94e555dd7b27606e549272edb65ee459d5af7b3171ac108522733e9',
   droppedTextSource: '975497f84ab950be02acac9aaed965bdf22462e4308d54d773de02db2b34855c',
+  editedFontSource: 'a76415e9fcf74ab3b77525b572e4cd693b4e57b61f128be6e769d28ed30b1be1',
+  recordAfterEditSource: '0be23c7a50f09d0d467727693740e2418651920dbc518b1bc6a1bc9e72d3b8e7',
+  reusedRecordEditedSource: '6937602126f4c36f7f4558aedcac27de3e6b288ae77acfcb8acb1ba8eb1b7a29',
+  directFontValuesSource: '6880a35988849ec11f8a6b93fc69061fcfec7d376788c89db775ce3d1dc12972',
+  readRangeGapSource: 'c2adcb34ef03d06ca440337f27549a375aedfd4d22beb1cea288ed0a66cba357',
   droppedRecordsSource: '1a099358f54377f00c53602bf7bc3bd22a59fea0f4eae9fb8b41a2f61a212584',
   forgottenRecordSource: '492f7e67247719f39c53fc3375a52aacb28b79cccf35202c2f34e9cdd5907617',
   keptChainsSource: 'eede5760d947d915da0aa09d366690c8f7b04fc98ab58509a46e277c2dc6f8d7',
@@ -203,6 +208,7 @@ const expectedInputs = {
   profileGroupsSource: 'e412202c5ae91507e0d3ca60c9673ea62ed0016593f07a6ffc8061aa22d29f6d',
   reparsedColorantSource: '560a68a9d2a7cbc42fc8eb0ead28845812f0f7afbfe962ccaa91f2c9f8dd93a7',
   parentFieldEditSource: '6a96ea2ebf8e584c562904dec60c32e2fde358156b2da8c2c0b8e2e69d78ad3b',
+  providerAskedAgainSource: '4082f1570bcc4837db23c33bab92d729b91413680e5059d8152a72ecb7fcb007',
   defaultSpaceNameFormsSource: 'deb8ab8942c71dd5f627ccb521dbcf19f572f0be032bb650b88b5ae7ec1d8a71',
   cachedSpaceDepthSource: '8295e40288029e973cec2a25d896dc87bf0225abd2948809eaaccecf12fbf3a3',
   keptProfileIndexedSource: 'bc8feac59ba1cd2eec79ab2d6d2a5b76d3df4ceafccd7c066afe68ed2f31c47e',
@@ -322,6 +328,129 @@ const reloadedProgramSource = (): Uint8Array<ArrayBuffer> => {
     ...pads.map(number => ({ number, body: `<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Pad[${'0 '.repeat(90_000)}]>>` })),
   ]);
 };
+
+// A page that selects font 10, fills a rectangle, at whose paint the walk sets font 10 to the Type 3 font 11, whose glyph A fills a box, draws a form that selects font 10 and shows A, selects three fonts of 90,000 values each, so that the content interpreter's font cache drops font 10, and draws the form again: font 10 is read again, charged its count, where its first selection after the edit is.
+const editedFontSource = (): Uint8Array<ArrayBuffer> =>
+  onePage(
+    '/Font<</A 10 0 R/P 20 0 R/U 21 0 R/V 22 0 R>> /XObject<</Fm 15 0 R>>',
+    'q BT /A 10 Tf ET Q 0 0 1 rg 0 0 5 5 re f 0 g /Fm Do q BT /P 10 Tf /U 10 Tf /V 10 Tf ET Q /Fm Do',
+    [
+      { number: 10, body: '<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>' },
+      {
+        number: 11,
+        body: '<</Type/Font/Subtype/Type3/FontBBox[0 0 500 500]/FontMatrix[0.001 0 0 0.001 0 0]/CharProcs<</A 13 0 R>>/Encoding<</Differences[65/A]>>/FirstChar 65/LastChar 65/Widths[500]>>',
+      },
+      { number: 13, body: streamBody('', '500 0 d0 1 0 0 rg 0 0 500 500 re f') },
+      { number: 15, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 60 30] /Resources<</Font<</A 10 0 R>>>>', 'BT /A 10 Tf 1 0 0 1 20 10 Tm (A) Tj ET') },
+      ...[20, 21, 22].map(number => ({ number, body: `<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Pad[${'0 '.repeat(90_000)}]>>` })),
+    ],
+  );
+
+// The charge of walking the first page of `document` with `forms`, whose visit sets font 10 to font 11 at the first paint.
+const editedFontWalk = (document: LoadedDocument, forms: 'every-draw' | 'once-per-state'): void => {
+  let paints = 0;
+  walkPaints(
+    document,
+    0,
+    () => {
+      paints++;
+      if (paints === 1) {
+        document.set(pdfReference(10, 0), document.get(pdfReference(11, 0)));
+      }
+      return undefined;
+    },
+    { forms },
+  );
+};
+
+// Three fonts of 90,000 values each, objects 20 to 22, which together count more than the content interpreter's font cache keeps, and the content that selects them as P, U and V.
+const PAD_FONTS: ReadonlyArray<TestObject> = [20, 21, 22].map(number => ({
+  number,
+  body: `<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Pad[${'0 '.repeat(90_000)}]>>`,
+}));
+const PAD_RESOURCES = '/P 20 0 R/U 21 0 R/V 22 0 R';
+const PAD_SELECTIONS = '/P 10 Tf /U 10 Tf /V 10 Tf';
+// Object 30, which no font reads, and object 31, whose value an edit sets it to.
+const UNREAD_OBJECTS: ReadonlyArray<TestObject> = [
+  { number: 30, body: '<</N 1>>' },
+  { number: 31, body: '<</N 2>>' },
+];
+
+// Walks the first page of `document` drawing every form at each draw, calling the nth of `edits` at the nth fill and checking that the page has one fill for each edit.
+const walkEditingAtFills = (document: LoadedDocument, edits: ReadonlyArray<() => void>): void => {
+  let fills = 0;
+  walkPaints(
+    document,
+    0,
+    paint => {
+      if (paint.operation === 'fill') {
+        edits[fills]?.();
+        fills++;
+      }
+      return undefined;
+    },
+    { forms: 'every-draw' },
+  );
+  expect(fills, 'The page must fill once for each edit.').toBe(edits.length);
+};
+
+// Sets object `number` of `document` to the value of object `from`.
+const setTo = (document: LoadedDocument, number: number, from: number) => (): void => {
+  document.set(pdfReference(number, 0), document.get(pdfReference(from, 0)));
+};
+
+// A fill, at which the walk sets object 30, then shows a glyph in the Type 0 font A, object 10, and in D, the same font written directly in the page's resources, both with W entries for CID 1, selects the three pad fonts, so that the font cache drops A and D, shows the glyph in D again, then a fill, at which the walk sets object 30 again, and the glyph in A again: each font read again takes a new identity, so its W entries are built and charged again.
+const recordAfterEditSource = (): Uint8Array<ArrayBuffer> => {
+  const font = '/Type/Font/Subtype/Type0/BaseFont/Boxes/Encoding/Identity-H/DescendantFonts[11 0 R]';
+  return onePage(
+    `/Font<</A 10 0 R/D<<${font}>>${PAD_RESOURCES}>>`,
+    `0 0 1 1 re f BT /A 10 Tf <0001> Tj /D 10 Tf <0001> Tj ${PAD_SELECTIONS} /D 10 Tf <0001> Tj ET 0 0 1 1 re f BT /A 10 Tf <0001> Tj ET`,
+    [
+      { number: 10, body: `<<${font}>>` },
+      {
+        number: 11,
+        body: '<</Type/Font/Subtype/CIDFontType2/BaseFont/Boxes/CIDSystemInfo<</Registry(Adobe)/Ordering(Identity)/Supplement 0>>/DW 500/W[1[600 650] 3 9 700]/FontDescriptor 12 0 R>>',
+      },
+      { number: 12, body: '<</Type/FontDescriptor/FontName/Boxes/Flags 4/Ascent 800/Descent -200>>' },
+      ...PAD_FONTS,
+      ...UNREAD_OBJECTS,
+    ],
+  );
+};
+
+// Font A, object 10, selected, dropped by the three pad fonts and selected again with no edit made, so that it takes back its identity, then a fill, at which the walk sets object 30, which A does not read, and A selected again: a font that took back its identity is read again after any edit, charged its count.
+const reusedRecordEditedSource = (): Uint8Array<ArrayBuffer> =>
+  onePage(`/Font<</A 10 0 R${PAD_RESOURCES}>>`, `BT /A 10 Tf ${PAD_SELECTIONS} /A 10 Tf ET 0 0 1 1 re f BT /A 10 Tf 1 1 Td (a) Tj ET`, [
+    { number: 10, body: '<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>' },
+    ...PAD_FONTS,
+    ...UNREAD_OBJECTS,
+  ]);
+
+// A form whose resources hold font F, of `baseFont`, directly, and which shows a glyph in F.
+const directFontForm = (baseFont: string): string =>
+  streamBody(
+    `/Type/XObject/Subtype/Form/BBox[0 0 20 20]/Resources<</Font<</F<</Type/Font/Subtype/Type1/BaseFont/${baseFont}>>>>>>`,
+    'BT /F 10 Tf 1 1 Td (a) Tj ET',
+  );
+
+// Form 15, whose resources hold font F, Helvetica, directly, drawn, then a fill, at which the walk sets object 30, the form drawn again, then a fill, at which the walk sets form 15 to form 16, the same with F in Courier, and the form drawn again, on a document that keeps no parsed object: the second draw reads an equal value of F, which reads nothing again, and the third a different one, read again and charged its count.
+const directFontValuesSource = (): Uint8Array<ArrayBuffer> =>
+  onePage('/XObject<</Fm 15 0 R>>', '/Fm Do 0 0 1 1 re f /Fm Do 0 0 1 1 re f /Fm Do', [
+    { number: 15, body: directFontForm('Helvetica') },
+    { number: 16, body: directFontForm('Courier') },
+    ...UNREAD_OBJECTS,
+  ]);
+
+// Font A, object 10, a Type 0 font whose descendant's W array, object 40, holds references to the 17 even objects from 100 to 132, which its load reads and which build no W entry, selected, then a fill, at which the walk sets object 101, which A does not read, and A selected again: A keeps the objects it read as at most 16 ranges, so the first ranges join over 101 and A is read again, charged its count.
+const readRangeGapSource = (): Uint8Array<ArrayBuffer> =>
+  onePage('/Font<</A 10 0 R>>', 'BT /A 10 Tf ET 0 0 1 1 re f BT /A 10 Tf ET', [
+    {
+      number: 10,
+      body: '<</Type/Font/Subtype/Type0/BaseFont/X/Encoding/Identity-H/DescendantFonts[<</Type/Font/Subtype/CIDFontType0/BaseFont/X/W 40 0 R>>]>>',
+    },
+    { number: 40, body: `[/X ${Array.from({ length: 17 }, (_, index) => `${String(100 + 2 * index)} 0 R`).join(' ')}]` },
+    ...Array.from({ length: 34 }, (_, index) => ({ number: 100 + index, body: '0' })),
+  ]);
 
 // A page that selects font A, whose ToUnicode CMap maps A to "fi", then six fonts of 90,000 values each in a saved graphics state, so that the content interpreter's font cache drops A, and then shows three As in A, which the restored state still holds, so that the text of each glyph is built and charged again.
 const droppedTextSource = (): Uint8Array<ArrayBuffer> => {
@@ -972,6 +1101,18 @@ const parentFieldEditSource = (): Uint8Array<ArrayBuffer> =>
         { number: 102, body: '<</Type/Annot/Subtype/Widget/Rect[0 0 10 10]/F 36/Parent 50 0 R>>' },
         { number: 103, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 10 10]/Resources<</Font<</F2 20 0 R>>>>', 'BT /F2 10 Tf 1 1 Td (A) Tj ET') },
         { number: 20, body: '<</Type/Font/Subtype/TrueType/BaseFont/Missing/Encoding/WinAnsiEncoding/FirstChar 65/LastChar 65/Widths[500]>>' },
+      ],
+    }),
+  );
+
+// A in font 10, Foo, a TrueType font with no program, then font 10 selected again and A shown again; object 12 is the same font with BaseFont Baz, which a provider that sets font 10 to it changes the request of.
+const providerAskedAgainSource = (): Uint8Array<ArrayBuffer> =>
+  Uint8Array.from(
+    textPdfBytes({
+      pages: [{ content: 'BT /F 10 Tf 1 1 Td (A) Tj /F 10 Tf (A) Tj ET', resources: '/Font<</F 10 0 R>>', entries: '/CropBox[0 0 20 12]' }],
+      objects: [
+        { number: 10, body: '<</Type/Font/Subtype/TrueType/BaseFont/Foo/Encoding/WinAnsiEncoding/FirstChar 65/LastChar 65/Widths[500]>>' },
+        { number: 12, body: '<</Type/Font/Subtype/TrueType/BaseFont/Baz/Encoding/WinAnsiEncoding/FirstChar 65/LastChar 65/Widths[500]>>' },
       ],
     }),
   );
@@ -2245,575 +2386,672 @@ const conversionOptions = {
   outputIntent: { outputConditionIdentifier: 'Proof press', info: 'Synthetic CMYK' },
 };
 
-it('pins the charge revision and the processed bytes of fixed inspections', async () => {
+const inputs = {
+  paintsSource: paintsSource(),
+  keptFormContentSource: Uint8Array.from(keptFormContentPage(2_097_152, 2_097_152)),
+  formContentPastBoundSource: Uint8Array.from(keptFormContentPage(2_097_152, 2_097_153)),
+  textSource: textSource(),
+  objectsSource: objectsSource(),
+  filtersSource: filtersSource(),
+  wrongLengthSource: wrongLengthSource(),
+  blankRunSource: blankRunSource(),
+  paddedLengthSource: paddedLengthSource(),
+  tintsSource: tintsSource(),
+  longNamesSource: longNamesSource(),
+  namesPastSharedSource: namesPastSharedSource(),
+  longNamesPastBoundSource: longNamesPastBoundSource(),
+  unusedLongNamesSource: unusedLongNamesSource(),
+  rangeSource: rangeSource(),
+  xrefLengthSource: xrefLengthSource(),
+  recoverySource: recoverySource(),
+  inlineSource: inlineSource(),
+  glyphProcedureTextSource: glyphProcedureTextSource(),
+  graphicsStateOperandsSource: graphicsStateOperandsSource(),
+  imageSource: imageSource(),
+  placeSource: placeSource(),
+  indirectContentsSource: indirectContentsSource(),
+  targetSource: targetSource(),
+  compareSourceA: compareSource('en', '0.5 g', ['0 0 1 rg\n10 10 30 30 re f', '1 0 0 rg 50 50 20 20 re f']),
+  compareSourceB: compareSource('de', '0.25 g', ['0 0 1 rg', '10 10 30 30 re f\n1 0 0 rg 50 50 20 20 re f']),
+  pngRows: Uint8Array.from(pngRows),
+  jpeg: Uint8Array.from(imageJpeg(3)),
+  sourceRgbProfile: Uint8Array.from(conversionOptions.sourceRgbProfile),
+  outputProfile: Uint8Array.from(conversionOptions.outputProfile),
+  rectangleFillSource: rectangleFillSource(),
+  curveFillSource: curveFillSource(),
+  overlappingFillSource: overlappingFillSource(),
+  rectangleClipsSource: rectangleClipsSource(),
+  maskClipsSource: maskClipsSource(),
+  trueTypeProgram: Uint8Array.from(trueTypeProgram()),
+  trueTypeTextSource: trueTypeTextSource(trueTypeProgram()),
+  compositeGlyphSource: compositeGlyphSource(trueTypeProgram()),
+  textClipSource: textClipSource(trueTypeProgram()),
+  textClipReadAgainSource: textClipReadAgainSource(),
+  untrackedFormsSource: untrackedFormsSource(),
+  sharedProfileSource: sharedProfileSource(),
+  profileGroupsSource: profileGroupsSource(),
+  reparsedColorantSource: reparsedColorantSource(),
+  parentFieldEditSource: parentFieldEditSource(),
+  providerAskedAgainSource: providerAskedAgainSource(),
+  defaultSpaceNameFormsSource: defaultSpaceNameFormsSource(),
+  cachedSpaceDepthSource: cachedSpaceDepthSource(),
+  keptProfileIndexedSource: keptProfileIndexedSource(),
+  keptAfterBuildDropSource: keptAfterBuildDropSource(),
+  keptOverDroppedBaseSource: keptOverDroppedBaseSource(),
+  tintBuildRoutesSource: tintBuildRoutesSource(),
+  refusedReparsedSource: refusedReparsedSource(),
+  refusedReparsedShadingSource: refusedReparsedShadingSource(),
+  cffTextSource: cffTextSource(cffProgram()),
+  providedFontSource: providedFontSource(),
+  tintSource: tintSource(),
+  shadingSource: shadingSource(),
+  repeatedShadingSource: repeatedShadingSource(),
+  keptFontEntriesSource: keptFontEntriesSource(),
+  cidWidthsSource: cidWidthsSource(),
+  largeCidWidthsSource: largeCidPage(0),
+  largeCidVerticalMetricsSource: largeCidPage(1),
+  largeCollectionCidSource: largeCollectionCidPage(),
+  longFilterNameSource: longFilterNameSource(),
+  rowCacheMissesSource: rowCacheMissesSource(),
+  nonNumberDecodeSource: nonNumberDecodeSource(),
+  nonNameFilterSource: nonNameFilterSource(),
+  nullDecodeParmsSource: nullDecodeParmsSource(),
+  uncoveredImageSource: uncoveredImageSource(),
+  tintTransformBuildsSource: tintTransformBuildsSource(),
+  groupBufferSource: groupBufferSource(),
+  maskedGroupSource: maskedGroupSource(),
+  alphaMaskSource: alphaMaskSource(),
+  maskedKnockoutSource: maskedKnockoutSource(),
+  emptyMaskSource: emptyMaskSource(),
+  luminosityMaskSource: luminosityMaskSource('/DeviceRGB'),
+  iccLuminosityMaskSource: luminosityMaskSource('[/ICCBased 14 0 R]', [{ number: 14, body: flate('/N 3', srgbProfileBytes()) }]),
+  transferFunctionSource: transferFunctionSource(),
+  failedTransferSource: failedTransferSource(),
+  stackLimitTransferSource: stackLimitTransferSource(),
+  directTransferSource: directTransferSource(),
+  keptFailedTransferSource: keptFailedTransferSource(),
+  directTransferPastBytesSource: directTransferPastBytesSource(),
+  transferPastBytesSource: transferPastBytesSource(),
+  lostMaskSource: lostMaskSource(),
+  emptyGroupSource: emptyGroupSource(),
+  stitchedTransferSource: stitchedTransferSource(),
+  filteredTransferSource: filteredTransferSource(),
+  refusedDirectTransferSource: refusedDirectTransferSource(),
+  defaultGrayMaskSource: defaultGrayMaskSource(),
+  d1MaskUnionSource: d1MaskUnionSource(),
+  maskPageSideSource: maskPageSideSource(),
+  maskImageOffPageSource: maskImageOffPageSource(),
+  maskThinRowSource: maskThinRowSource(),
+  maskKnockoutSideSource: maskKnockoutSideSource(),
+  clipPathsGlyphsSource: clipPathsSource(28_772),
+  clipPathsNodeSource: clipPathsSource(28_771, `0 0 m ${Array.from({ length: 8 }, (_, index) => `${String(index + 1)} ${String(index % 2)} l`).join(' ')} W n`),
+  strokeSource: strokeSource(),
+  roundJoinedStrokeSource: roundJoinedStrokeSource(),
+  farRoundJoinSource: farRoundJoinSource(),
+  clippedKnockoutSource: clippedKnockoutSource(),
+  shadingFunctionArraySource: shadingFunctionArraySource(),
+  dashedStrokeSource: dashedStrokeSource(),
+  thinStrokeSource: thinStrokeSource(),
+  unevenThinStrokeSource: unevenThinStrokeSource(),
+  segmentLimitSource: segmentLimitSource(),
+  flateRgbImageSource: flateRgbImageSource(),
+  reducedGrayImageSource: reducedGrayImageSource(),
+  oneBitImageSource: oneBitImageSource(),
+  predictorImageSource: predictorImageSource(),
+  tiffPredictorImageSource: tiffPredictorImageSource(),
+  cmykImageSource: cmykImageSource(),
+  jpegScansSource: jpegScansSource(),
+  chainedJpegSource: chainedJpegSource(),
+  hexImageSource: hexImageSource(),
+  streamedImageSource: streamedImageSource(),
+  softMaskSource: softMaskSource(6, 4),
+  smallSoftMaskSource: softMaskSource(3, 2),
+  damagedSoftMaskSource: damagedSoftMaskSource(),
+  damagedImageSoftMaskSource: damagedImageSoftMaskSource(),
+  undecodableSoftMaskSource: refusedSoftMaskSource(
+    '/ColorSpace/DeviceGray/BitsPerComponent 8/Filter/JPXDecode',
+    Uint8Array.of(0, 0, 0, 12, 0x6a, 0x50, 0x20, 0x20),
+  ),
+  rgbSoftMaskSource: refusedSoftMaskSource(
+    '/ColorSpace/DeviceRGB/BitsPerComponent 8',
+    Uint8Array.from({ length: 72 }, (_, index) => (index * 71 + 40) % 256),
+  ),
+  rgbSoftMaskEntriesSource: refusedSoftMaskSource(
+    '/ColorSpace/DeviceRGB/BitsPerComponent 8/Decode[0 1]/Matte[0 0 0]',
+    Uint8Array.from({ length: 72 }, (_, index) => (index * 71 + 40) % 256),
+  ),
+  d1ColourImageSource: d1ColourImageSource(),
+  cutJpegSource: cutJpegSource(),
+  reducedSubsampledJpegSource: reducedSubsampledJpegSource(),
+  eighthJpegSoftMaskSource: eighthJpegSoftMaskSource(),
+  parentChainSource: parentChainSource(),
+  parentCycleSource: parentCycleSource(),
+  keptParentsSource: keptParentsSource(),
+  offPageImageArraysSource: offPageImageArraysSource(),
+  offPageImageSource: offPageImageSource(),
+  matteJpegSource: matteJpegSource(),
+  clippedImageRowsSource: clippedImageRowsSource(),
+  reducedOneBitImageSource: reducedOneBitImageSource(),
+  reducedIndexedImageSource: reducedIndexedImageSource(),
+  stencilImageSource: stencilImageSource(),
+  twiceDrawnImageSource: twiceDrawnImageSource(),
+  colourKeyImageSource: colourKeyImageSource(),
+  deviceNImageSource: deviceNImageSource(),
+  largeRowCacheSource: largeRowCacheSource(),
+  damagedHexImageSource: damagedHexImageSource(),
+  damagedFlateImageSource: damagedFlateImageSource(),
+  repeatedGlyphSource: repeatedGlyphSource(trueTypeProgram()),
+  textClipGlyphsSource: textClipGlyphsSource(trueTypeProgram()),
+  textClipMaskSource: textClipMaskSource(trueTypeProgram()),
+  textClipApproximatedSource: textClipApproximatedSource(trueTypeProgram()),
+  sharedFontProgramSource: sharedFontProgramSource(trueTypeProgram()),
+  evictedFontProgramSource: evictedFontProgramSource(),
+  evictedClipProgramSource: evictedClipProgramSource(),
+  evictedClipProvided: Uint8Array.from(paddedTrueTypeProgram(EVICTED_CLIP_PADDING)),
+  failedShadingFunctionSource: failedShadingFunctionSource(),
+  refusedShadingBuildSource: refusedShadingBuildSource(),
+  clippedFillLimitSource: clippedFillLimitSource(),
+  forwardedWarningsSource: forwardedWarningsSource(),
+  reloadedFontSource: reloadedFontSource(),
+  reloadedProgramSource: reloadedProgramSource(),
+  droppedTextSource: droppedTextSource(),
+  editedFontSource: editedFontSource(),
+  recordAfterEditSource: recordAfterEditSource(),
+  reusedRecordEditedSource: reusedRecordEditedSource(),
+  directFontValuesSource: directFontValuesSource(),
+  readRangeGapSource: readRangeGapSource(),
+  droppedRecordsSource: droppedRecordsSource(19_135),
+  forgottenRecordSource: droppedRecordsSource(19_136),
+  keptChainsSource: keptChainsSource(4096),
+  chargedChainSource: keptChainsSource(4097),
+  inheritedTintSource: inheritedTintSource(4096, 'after'),
+};
+
+it('pins the charge revision and the inputs of the pinned charges', async () => {
   expect(CHARGE_REVISION, 'Set expected.revision to CHARGE_REVISION and record the charges for it.').toBe(expected.revision);
-  const inputs = {
-    paintsSource: paintsSource(),
-    keptFormContentSource: Uint8Array.from(keptFormContentPage(2_097_152, 2_097_152)),
-    formContentPastBoundSource: Uint8Array.from(keptFormContentPage(2_097_152, 2_097_153)),
-    textSource: textSource(),
-    objectsSource: objectsSource(),
-    filtersSource: filtersSource(),
-    wrongLengthSource: wrongLengthSource(),
-    blankRunSource: blankRunSource(),
-    paddedLengthSource: paddedLengthSource(),
-    tintsSource: tintsSource(),
-    longNamesSource: longNamesSource(),
-    namesPastSharedSource: namesPastSharedSource(),
-    longNamesPastBoundSource: longNamesPastBoundSource(),
-    unusedLongNamesSource: unusedLongNamesSource(),
-    rangeSource: rangeSource(),
-    xrefLengthSource: xrefLengthSource(),
-    recoverySource: recoverySource(),
-    inlineSource: inlineSource(),
-    glyphProcedureTextSource: glyphProcedureTextSource(),
-    graphicsStateOperandsSource: graphicsStateOperandsSource(),
-    imageSource: imageSource(),
-    placeSource: placeSource(),
-    indirectContentsSource: indirectContentsSource(),
-    targetSource: targetSource(),
-    compareSourceA: compareSource('en', '0.5 g', ['0 0 1 rg\n10 10 30 30 re f', '1 0 0 rg 50 50 20 20 re f']),
-    compareSourceB: compareSource('de', '0.25 g', ['0 0 1 rg', '10 10 30 30 re f\n1 0 0 rg 50 50 20 20 re f']),
-    pngRows: Uint8Array.from(pngRows),
-    jpeg: Uint8Array.from(imageJpeg(3)),
-    sourceRgbProfile: Uint8Array.from(conversionOptions.sourceRgbProfile),
-    outputProfile: Uint8Array.from(conversionOptions.outputProfile),
-    rectangleFillSource: rectangleFillSource(),
-    curveFillSource: curveFillSource(),
-    overlappingFillSource: overlappingFillSource(),
-    rectangleClipsSource: rectangleClipsSource(),
-    maskClipsSource: maskClipsSource(),
-    trueTypeProgram: Uint8Array.from(trueTypeProgram()),
-    trueTypeTextSource: trueTypeTextSource(trueTypeProgram()),
-    compositeGlyphSource: compositeGlyphSource(trueTypeProgram()),
-    textClipSource: textClipSource(trueTypeProgram()),
-    textClipReadAgainSource: textClipReadAgainSource(),
-    untrackedFormsSource: untrackedFormsSource(),
-    sharedProfileSource: sharedProfileSource(),
-    profileGroupsSource: profileGroupsSource(),
-    reparsedColorantSource: reparsedColorantSource(),
-    parentFieldEditSource: parentFieldEditSource(),
-    defaultSpaceNameFormsSource: defaultSpaceNameFormsSource(),
-    cachedSpaceDepthSource: cachedSpaceDepthSource(),
-    keptProfileIndexedSource: keptProfileIndexedSource(),
-    keptAfterBuildDropSource: keptAfterBuildDropSource(),
-    keptOverDroppedBaseSource: keptOverDroppedBaseSource(),
-    tintBuildRoutesSource: tintBuildRoutesSource(),
-    refusedReparsedSource: refusedReparsedSource(),
-    refusedReparsedShadingSource: refusedReparsedShadingSource(),
-    cffTextSource: cffTextSource(cffProgram()),
-    providedFontSource: providedFontSource(),
-    tintSource: tintSource(),
-    shadingSource: shadingSource(),
-    repeatedShadingSource: repeatedShadingSource(),
-    keptFontEntriesSource: keptFontEntriesSource(),
-    cidWidthsSource: cidWidthsSource(),
-    largeCidWidthsSource: largeCidPage(0),
-    largeCidVerticalMetricsSource: largeCidPage(1),
-    largeCollectionCidSource: largeCollectionCidPage(),
-    longFilterNameSource: longFilterNameSource(),
-    rowCacheMissesSource: rowCacheMissesSource(),
-    nonNumberDecodeSource: nonNumberDecodeSource(),
-    nonNameFilterSource: nonNameFilterSource(),
-    nullDecodeParmsSource: nullDecodeParmsSource(),
-    uncoveredImageSource: uncoveredImageSource(),
-    tintTransformBuildsSource: tintTransformBuildsSource(),
-    groupBufferSource: groupBufferSource(),
-    maskedGroupSource: maskedGroupSource(),
-    alphaMaskSource: alphaMaskSource(),
-    maskedKnockoutSource: maskedKnockoutSource(),
-    emptyMaskSource: emptyMaskSource(),
-    luminosityMaskSource: luminosityMaskSource('/DeviceRGB'),
-    iccLuminosityMaskSource: luminosityMaskSource('[/ICCBased 14 0 R]', [{ number: 14, body: flate('/N 3', srgbProfileBytes()) }]),
-    transferFunctionSource: transferFunctionSource(),
-    failedTransferSource: failedTransferSource(),
-    stackLimitTransferSource: stackLimitTransferSource(),
-    directTransferSource: directTransferSource(),
-    keptFailedTransferSource: keptFailedTransferSource(),
-    directTransferPastBytesSource: directTransferPastBytesSource(),
-    transferPastBytesSource: transferPastBytesSource(),
-    lostMaskSource: lostMaskSource(),
-    emptyGroupSource: emptyGroupSource(),
-    stitchedTransferSource: stitchedTransferSource(),
-    filteredTransferSource: filteredTransferSource(),
-    refusedDirectTransferSource: refusedDirectTransferSource(),
-    defaultGrayMaskSource: defaultGrayMaskSource(),
-    d1MaskUnionSource: d1MaskUnionSource(),
-    maskPageSideSource: maskPageSideSource(),
-    maskImageOffPageSource: maskImageOffPageSource(),
-    maskThinRowSource: maskThinRowSource(),
-    maskKnockoutSideSource: maskKnockoutSideSource(),
-    clipPathsGlyphsSource: clipPathsSource(28_772),
-    clipPathsNodeSource: clipPathsSource(
-      28_771,
-      `0 0 m ${Array.from({ length: 8 }, (_, index) => `${String(index + 1)} ${String(index % 2)} l`).join(' ')} W n`,
-    ),
-    strokeSource: strokeSource(),
-    roundJoinedStrokeSource: roundJoinedStrokeSource(),
-    farRoundJoinSource: farRoundJoinSource(),
-    clippedKnockoutSource: clippedKnockoutSource(),
-    shadingFunctionArraySource: shadingFunctionArraySource(),
-    dashedStrokeSource: dashedStrokeSource(),
-    thinStrokeSource: thinStrokeSource(),
-    unevenThinStrokeSource: unevenThinStrokeSource(),
-    segmentLimitSource: segmentLimitSource(),
-    flateRgbImageSource: flateRgbImageSource(),
-    reducedGrayImageSource: reducedGrayImageSource(),
-    oneBitImageSource: oneBitImageSource(),
-    predictorImageSource: predictorImageSource(),
-    tiffPredictorImageSource: tiffPredictorImageSource(),
-    cmykImageSource: cmykImageSource(),
-    jpegScansSource: jpegScansSource(),
-    chainedJpegSource: chainedJpegSource(),
-    hexImageSource: hexImageSource(),
-    streamedImageSource: streamedImageSource(),
-    softMaskSource: softMaskSource(6, 4),
-    smallSoftMaskSource: softMaskSource(3, 2),
-    damagedSoftMaskSource: damagedSoftMaskSource(),
-    damagedImageSoftMaskSource: damagedImageSoftMaskSource(),
-    undecodableSoftMaskSource: refusedSoftMaskSource(
-      '/ColorSpace/DeviceGray/BitsPerComponent 8/Filter/JPXDecode',
-      Uint8Array.of(0, 0, 0, 12, 0x6a, 0x50, 0x20, 0x20),
-    ),
-    rgbSoftMaskSource: refusedSoftMaskSource(
-      '/ColorSpace/DeviceRGB/BitsPerComponent 8',
-      Uint8Array.from({ length: 72 }, (_, index) => (index * 71 + 40) % 256),
-    ),
-    rgbSoftMaskEntriesSource: refusedSoftMaskSource(
-      '/ColorSpace/DeviceRGB/BitsPerComponent 8/Decode[0 1]/Matte[0 0 0]',
-      Uint8Array.from({ length: 72 }, (_, index) => (index * 71 + 40) % 256),
-    ),
-    d1ColourImageSource: d1ColourImageSource(),
-    cutJpegSource: cutJpegSource(),
-    reducedSubsampledJpegSource: reducedSubsampledJpegSource(),
-    eighthJpegSoftMaskSource: eighthJpegSoftMaskSource(),
-    parentChainSource: parentChainSource(),
-    parentCycleSource: parentCycleSource(),
-    keptParentsSource: keptParentsSource(),
-    offPageImageArraysSource: offPageImageArraysSource(),
-    offPageImageSource: offPageImageSource(),
-    matteJpegSource: matteJpegSource(),
-    clippedImageRowsSource: clippedImageRowsSource(),
-    reducedOneBitImageSource: reducedOneBitImageSource(),
-    reducedIndexedImageSource: reducedIndexedImageSource(),
-    stencilImageSource: stencilImageSource(),
-    twiceDrawnImageSource: twiceDrawnImageSource(),
-    colourKeyImageSource: colourKeyImageSource(),
-    deviceNImageSource: deviceNImageSource(),
-    largeRowCacheSource: largeRowCacheSource(),
-    damagedHexImageSource: damagedHexImageSource(),
-    damagedFlateImageSource: damagedFlateImageSource(),
-    repeatedGlyphSource: repeatedGlyphSource(trueTypeProgram()),
-    textClipGlyphsSource: textClipGlyphsSource(trueTypeProgram()),
-    textClipMaskSource: textClipMaskSource(trueTypeProgram()),
-    textClipApproximatedSource: textClipApproximatedSource(trueTypeProgram()),
-    sharedFontProgramSource: sharedFontProgramSource(trueTypeProgram()),
-    evictedFontProgramSource: evictedFontProgramSource(),
-    evictedClipProgramSource: evictedClipProgramSource(),
-    evictedClipProvided: Uint8Array.from(paddedTrueTypeProgram(EVICTED_CLIP_PADDING)),
-    failedShadingFunctionSource: failedShadingFunctionSource(),
-    refusedShadingBuildSource: refusedShadingBuildSource(),
-    clippedFillLimitSource: clippedFillLimitSource(),
-    forwardedWarningsSource: forwardedWarningsSource(),
-    reloadedFontSource: reloadedFontSource(),
-    reloadedProgramSource: reloadedProgramSource(),
-    droppedTextSource: droppedTextSource(),
-    droppedRecordsSource: droppedRecordsSource(19_135),
-    forgottenRecordSource: droppedRecordsSource(19_136),
-    keptChainsSource: keptChainsSource(4096),
-    chargedChainSource: keptChainsSource(4097),
-    inheritedTintSource: inheritedTintSource(4096, 'after'),
-  };
   assert.deepEqual(
     await hashBytes(inputs),
     expectedInputs,
     'An input fixture changed. Record its new hash and any resulting charges at the same CHARGE_REVISION.',
   );
-  const paints = inputs.paintsSource;
-  // The objects file cut inside its page's content stream and inside the dictionary and the data of stream 22, object stream 90 and its cross-reference stream, and the paints file cut inside its content stream.
-  const segments = segmentsAt(inputs.objectsSource, [
-    ['0 0 10 10 re f', -9],
-    ['/Kind/Data', 0],
-    ['stream\n', 5],
-    ['/Type/ObjStm', 0],
-    ['stream\n', 3],
-    ['/Type/XRef', 0],
-    ['stream\n', 5],
-  ]);
-  const paintsSegments = segmentsAt(paints, [['/S0 cs', 0]]);
-  const text = inputs.textSource;
-  const placed = { structureBytes: 0, partsStructureBytes: 0 };
-  const twoEntries = (() => {
-    const document = loadDocument(paints);
-    const budget = createBudget([document]);
-    budget.run(() => walkPaints(document, 0, () => undefined));
-    const first = budget.processedBytes.spent;
-    budget.run(() => extractText(document, 0));
-    return [first, budget.processedBytes.spent];
-  })();
-  // A budget whose entry holds an entry of a second budget with room for all of the Flate stream's decode but its last 100 bytes, which refuses it.
-  const refusedInside = (() => {
-    const document = loadDocument(inputs.filtersSource);
-    const budget = createBudget([document]);
-    const refused = budget.run(() =>
-      refusedForBytes(() => createBudget([document], { maxProcessedBytes: 2196 }).run(() => document.decodeStream(pdfReference(FILTERS.flate, 0)))),
-    );
-    expect(refused, 'The inner budget must refuse the decode.').toBe(true);
-    return budget.processedBytes.spent;
-  })();
+}, 60_000);
+
+const paints = inputs.paintsSource;
+// The objects file cut inside its page's content stream and inside the dictionary and the data of stream 22, object stream 90 and its cross-reference stream, and the paints file cut inside its content stream.
+const segments = segmentsAt(inputs.objectsSource, [
+  ['0 0 10 10 re f', -9],
+  ['/Kind/Data', 0],
+  ['stream\n', 5],
+  ['/Type/ObjStm', 0],
+  ['stream\n', 3],
+  ['/Type/XRef', 0],
+  ['stream\n', 5],
+]);
+const paintsSegments = segmentsAt(paints, [['/S0 cs', 0]]);
+const text = inputs.textSource;
+const twoEntries = (): readonly [number, number] => {
+  const document = loadDocument(paints);
+  const budget = createBudget([document]);
+  budget.run(() => walkPaints(document, 0, () => undefined));
+  const first = budget.processedBytes.spent;
+  budget.run(() => extractText(document, 0));
+  return [first, budget.processedBytes.spent];
+};
+// A budget whose entry holds an entry of a second budget with room for all of the Flate stream's decode but its last 100 bytes, which refuses it.
+const refusedInside = (): number => {
+  const document = loadDocument(inputs.filtersSource);
+  const budget = createBudget([document]);
+  const refused = budget.run(() =>
+    refusedForBytes(() => createBudget([document], { maxProcessedBytes: 2196 }).run(() => document.decodeStream(pdfReference(FILTERS.flate, 0)))),
+  );
+  expect(refused, 'The inner budget must refuse the decode.').toBe(true);
+  return budget.processedBytes.spent;
+};
+
+// The structure bytes of placing the first page of `input` into a new document, measured in the budgeted call that `charged` makes.
+const placedStructureBytes = (input: Input): number => {
+  let structureBytes = 0;
+  charged(input, document => {
+    structureBytes = placePage(createDocument(), document, 0).placement.structureBytes;
+  });
+  return structureBytes;
+};
+
+// The measurement of each pinned charge by its name, each made in a test of its own.
+const chargeMeasurements = () => {
   const charges = {
-    'loadDocument.paints': loadCharge(paints),
-    'loadDocument.objectStreams': loadCharge(inputs.objectsSource),
-    'loadDocument.wrongLength': loadCharge(inputs.xrefLengthSource),
-    'loadDocument.recovered': loadCharge(inputs.recoverySource, recoveryOptions),
-    'loadDocument.segments': loadCharge(segments),
-    'get.stream': charged(inputs.objectsSource, document => document.get(pdfReference(22, 0))),
-    'get.compressed': charged(inputs.objectsSource, document => document.get(pdfReference(20, 0))),
-    'read.stream': charged(inputs.objectsSource, document => document.read(pdfReference(22, 0))),
-    'get.segments': charged(segments, document => document.get(pdfReference(22, 0))),
-    'get.compressedSegments': charged(segments, document => document.get(pdfReference(20, 0))),
-    'set.segments': charged(inputs.objectsSource, document => {
-      document.set(pdfReference(22, 0), {
-        kind: 'stream',
-        dictionary: new PdfDictionaryEntries(),
-        data: { byteLength: 7, spans: [latin1Bytes('0 g '), latin1Bytes('0 G')] },
-      });
-    }),
-    'set.resizable': charged(inputs.objectsSource, document => {
-      // An array in a resizable buffer is copied into one of fixed length when the stream is set, since the caller can shrink it.
-      const data = new Uint8Array(new ArrayBuffer(1000, { maxByteLength: 2000 }));
-      data.fill(0x20);
-      document.set(pdfReference(22, 0), { kind: 'stream', dictionary: new PdfDictionaryEntries(), data });
-    }),
+    'loadDocument.paints': () => loadCharge(paints),
+    'loadDocument.objectStreams': () => loadCharge(inputs.objectsSource),
+    'loadDocument.wrongLength': () => loadCharge(inputs.xrefLengthSource),
+    'loadDocument.recovered': () => loadCharge(inputs.recoverySource, recoveryOptions),
+    'loadDocument.segments': () => loadCharge(segments),
+    'get.stream': () => charged(inputs.objectsSource, document => document.get(pdfReference(22, 0))),
+    'get.compressed': () => charged(inputs.objectsSource, document => document.get(pdfReference(20, 0))),
+    'read.stream': () => charged(inputs.objectsSource, document => document.read(pdfReference(22, 0))),
+    'get.segments': () => charged(segments, document => document.get(pdfReference(22, 0))),
+    'get.compressedSegments': () => charged(segments, document => document.get(pdfReference(20, 0))),
+    'set.segments': () =>
+      charged(inputs.objectsSource, document => {
+        document.set(pdfReference(22, 0), {
+          kind: 'stream',
+          dictionary: new PdfDictionaryEntries(),
+          data: { byteLength: 7, spans: [latin1Bytes('0 g '), latin1Bytes('0 G')] },
+        });
+      }),
+    'set.resizable': () =>
+      charged(inputs.objectsSource, document => {
+        // An array in a resizable buffer is copied into one of fixed length when the stream is set, since the caller can shrink it.
+        const data = new Uint8Array(new ArrayBuffer(1000, { maxByteLength: 2000 }));
+        data.fill(0x20);
+        document.set(pdfReference(22, 0), { kind: 'stream', dictionary: new PdfDictionaryEntries(), data });
+      }),
     ...Object.fromEntries(
       Object.entries(FILTERS).map(([name, number]) => [
         `decodeStream.${name}`,
-        charged(inputs.filtersSource, document => document.decodeStream(pdfReference(number, 0))),
+        () => charged(inputs.filtersSource, document => document.decodeStream(pdfReference(number, 0))),
       ]),
     ),
-    'decodeStream.wrongLength': charged(inputs.wrongLengthSource, document => document.decodeStream(pdfReference(4, 0))),
-    'decodeStream.blankRun': charged(inputs.blankRunSource, document => document.decodeStream(pdfReference(4, 0))),
-    'decodeStream.paddedLength': charged(inputs.paddedLengthSource, document => document.decodeStream(pdfReference(4, 0))),
-    'decodeStream.segments': charged(segments, document => document.decodeStream(pdfReference(22, 0))),
-    'decodeStream.converted': chargedOn(() => {
-      const document = loadDocument(inputs.imageSource);
-      convertToCmyk(document, conversionOptions);
-      return {
-        documents: [document],
-        call: () => {
-          document.decodeStream(pdfReference(10, 0));
-        },
-      };
-    }),
-    'walkPaints.everyDraw': charged(paints, document => walkPaints(document, 0, () => undefined)),
-    'walkPaints.oncePerState': charged(paints, document => walkPaints(document, 0, () => undefined, { forms: 'once-per-state' })),
-    'walkPaints.keptFormContent': chargedFormWalk(inputs.keptFormContentSource),
-    'walkPaints.formContentPastBound': chargedFormWalk(inputs.formContentPastBoundSource),
-    'walkPaints.longNames': charged(inputs.longNamesSource, document => walkPaints(document, 0, () => undefined, { forms: 'once-per-state' })),
-    'walkPaints.namesPastShared': charged(inputs.namesPastSharedSource, document => walkPaints(document, 0, () => undefined, { forms: 'once-per-state' })),
-    'walkPaints.longNamesPastBound': charged(inputs.longNamesPastBoundSource, document =>
-      walkPaints(document, 0, () => undefined, { forms: 'once-per-state' }),
-    ),
-    'walkPaints.unusedLongNames': charged(inputs.unusedLongNamesSource, document => {
-      const { paints, formReuse } = walkPaints(document, 0, () => undefined, { forms: 'once-per-state' });
-      expect([paints, formReuse]).toStrictEqual([1180, { skipped: 1180, pastBounds: 0 }]);
-    }),
-    'walkPaints.tintsRebuilt': chargedOn(() => {
-      const document = loadDocument(inputs.tintsSource, { maxDecodedBytes: 4096 });
-      return {
-        documents: [document],
-        call: () => {
-          walkPaints(document, 0, () => undefined);
-        },
-      };
-    }),
-    'walkPaints.stitchingRange': charged(inputs.rangeSource, document => walkPaints(document, 0, () => undefined)),
-    'walkPaints.wrongLength': charged(inputs.wrongLengthSource, document => walkPaints(document, 0, () => undefined)),
-    'walkPaints.inlineFilter': charged(inputs.inlineSource, document => walkPaints(document, 0, () => undefined)),
+    'decodeStream.wrongLength': () => charged(inputs.wrongLengthSource, document => document.decodeStream(pdfReference(4, 0))),
+    'decodeStream.blankRun': () => charged(inputs.blankRunSource, document => document.decodeStream(pdfReference(4, 0))),
+    'decodeStream.paddedLength': () => charged(inputs.paddedLengthSource, document => document.decodeStream(pdfReference(4, 0))),
+    'decodeStream.segments': () => charged(segments, document => document.decodeStream(pdfReference(22, 0))),
+    'decodeStream.converted': () =>
+      chargedOn(() => {
+        const document = loadDocument(inputs.imageSource);
+        convertToCmyk(document, conversionOptions);
+        return {
+          documents: [document],
+          call: () => {
+            document.decodeStream(pdfReference(10, 0));
+          },
+        };
+      }),
+    'walkPaints.everyDraw': () => charged(paints, document => walkPaints(document, 0, () => undefined)),
+    'walkPaints.oncePerState': () => charged(paints, document => walkPaints(document, 0, () => undefined, { forms: 'once-per-state' })),
+    'walkPaints.keptFormContent': () => chargedFormWalk(inputs.keptFormContentSource),
+    'walkPaints.formContentPastBound': () => chargedFormWalk(inputs.formContentPastBoundSource),
+    'walkPaints.longNames': () => charged(inputs.longNamesSource, document => walkPaints(document, 0, () => undefined, { forms: 'once-per-state' })),
+    'walkPaints.namesPastShared': () =>
+      charged(inputs.namesPastSharedSource, document => walkPaints(document, 0, () => undefined, { forms: 'once-per-state' })),
+    'walkPaints.longNamesPastBound': () =>
+      charged(inputs.longNamesPastBoundSource, document => walkPaints(document, 0, () => undefined, { forms: 'once-per-state' })),
+    'walkPaints.unusedLongNames': () =>
+      charged(inputs.unusedLongNamesSource, document => {
+        const { paints, formReuse } = walkPaints(document, 0, () => undefined, { forms: 'once-per-state' });
+        expect([paints, formReuse]).toStrictEqual([1180, { skipped: 1180, pastBounds: 0 }]);
+      }),
+    'walkPaints.tintsRebuilt': () =>
+      chargedOn(() => {
+        const document = loadDocument(inputs.tintsSource, { maxDecodedBytes: 4096 });
+        return {
+          documents: [document],
+          call: () => {
+            walkPaints(document, 0, () => undefined);
+          },
+        };
+      }),
+    'walkPaints.stitchingRange': () => charged(inputs.rangeSource, document => walkPaints(document, 0, () => undefined)),
+    'walkPaints.wrongLength': () => charged(inputs.wrongLengthSource, document => walkPaints(document, 0, () => undefined)),
+    'walkPaints.inlineFilter': () => charged(inputs.inlineSource, document => walkPaints(document, 0, () => undefined)),
+    'walkPaints.editedFontEveryDraw': () =>
+      charged(inputs.editedFontSource, document => {
+        editedFontWalk(document, 'every-draw');
+      }),
+    'walkPaints.editedFontOncePerState': () =>
+      charged(inputs.editedFontSource, document => {
+        editedFontWalk(document, 'once-per-state');
+      }),
+    'walkPaints.recordAfterEdit': () =>
+      charged(inputs.recordAfterEditSource, document => {
+        walkEditingAtFills(document, [setTo(document, 30, 31), setTo(document, 30, 31)]);
+      }),
+    'walkPaints.reusedRecordEdited': () =>
+      charged(inputs.reusedRecordEditedSource, document => {
+        walkEditingAtFills(document, [setTo(document, 30, 31)]);
+      }),
+    'walkPaints.directFontValues': () =>
+      chargedOn(() => {
+        const document = loadDocument(inputs.directFontValuesSource, { parsedObjectCacheBytes: 0 });
+        return {
+          documents: [document],
+          call: () => {
+            walkEditingAtFills(document, [setTo(document, 30, 31), setTo(document, 15, 16)]);
+          },
+        };
+      }),
+    'walkPaints.readRangeGap': () =>
+      charged(inputs.readRangeGapSource, document => {
+        walkEditingAtFills(document, [setTo(document, 101, 133)]);
+      }),
     // At maxGlyphs 1 the walk is refused at the glyph the procedure shows, before it reads the form.
-    'walkPaints.glyphsRefused': charged(inputs.glyphProcedureTextSource, document => {
-      expect(
-        refusedForGlyphs(() => walkPaints(document, 0, () => undefined, { maxGlyphs: 1 })),
-        'The walk must be refused with max-glyphs.',
-      ).toBe(true);
-    }),
-    'walkPaints.stateOperandsRefused': charged(inputs.graphicsStateOperandsSource, document => {
-      let error: unknown;
-      try {
-        walkPaints(document, 0, () => undefined);
-      } catch (error_: unknown) {
-        if (error_ instanceof ResourceLimitError && error_.reason === 'max-processed-bytes') {
-          throw error_;
+    'walkPaints.glyphsRefused': () =>
+      charged(inputs.glyphProcedureTextSource, document => {
+        expect(
+          refusedForGlyphs(() => walkPaints(document, 0, () => undefined, { maxGlyphs: 1 })),
+          'The walk must be refused with max-glyphs.',
+        ).toBe(true);
+      }),
+    'walkPaints.stateOperandsRefused': () =>
+      charged(inputs.graphicsStateOperandsSource, document => {
+        let error: unknown;
+        try {
+          walkPaints(document, 0, () => undefined);
+        } catch (error_: unknown) {
+          if (error_ instanceof ResourceLimitError && error_.reason === 'max-processed-bytes') {
+            throw error_;
+          }
+          error = error_;
         }
-        error = error_;
-      }
-      expect(error).toBeInstanceOf(ResourceLimitError);
-      expect(error).toMatchObject({ reason: 'graphics-state-operands' });
-    }),
-    'walkPaints.keptChains': charged(inputs.keptChainsSource, document => walkPaints(document, 0, () => undefined, { forms: 'once-per-state' })),
-    'walkPaints.chargedChain': charged(inputs.chargedChainSource, document => walkPaints(document, 0, () => undefined, { forms: 'once-per-state' })),
-    'walkPaints.redrawnTint': chargedOn(() => {
-      const document = loadDocument(inputs.inheritedTintSource, { parsedObjectCacheBytes: TINT_CHAIN_CACHE_BYTES });
-      return { documents: [document], call: () => walkPaints(document, 0, () => undefined) };
-    }),
-    'extractText.clips': charged(text, document => extractText(document, 0)),
-    'extractText.reloadedFont': charged(inputs.reloadedFontSource, document => extractText(document, 0)),
-    'extractText.reloadedProgram': charged(inputs.reloadedProgramSource, document => extractText(document, 0)),
-    'extractText.droppedFontText': charged(inputs.droppedTextSource, document => extractText(document, 0)),
-    'extractText.droppedFontRecords': charged(inputs.droppedRecordsSource, document => extractText(document, 0)),
-    'extractText.forgottenFontRecord': charged(inputs.forgottenRecordSource, document => extractText(document, 0)),
-    'extractText.cidWidths': charged(inputs.cidWidthsSource, document => extractText(document, 0)),
-    'extractText.largeCollectionCid': charged(inputs.largeCollectionCidSource, document => {
-      const { glyphs } = extractText(document, 0, { cmapProvider: largeCollectionCidProvider });
-      expect(glyphs.map(glyph => [glyph.cid, glyph.text])).toStrictEqual([
-        [5, 'B'],
-        [4_294_967_301, null],
-      ]);
-    }),
-    'listColorants.paints': charged(paints, document => listColorants(document)),
-    'listColorants.keptFonts': charged(inputs.reloadedFontSource, document => listColorants(document)),
-    'listFonts.text': charged(text, document => listFonts(document)),
-    'listFonts.keptFonts': charged(inputs.reloadedFontSource, document => listFonts(document)),
-    'placePage.paints': charged(paints, document => {
-      placed.structureBytes = placePage(createDocument(), document, 0).placement.structureBytes;
-    }),
-    'placePage.structureBytes': 0,
-    'placePage.parts': charged(inputs.placeSource, document => {
-      placed.partsStructureBytes = placePage(createDocument(), document, 0).placement.structureBytes;
-    }),
-    'placePage.partsStructureBytes': 0,
-    'placePage.arrayStructureBytes': placePage(createDocument(), loadDocument(inputs.indirectContentsSource), 0).placement.structureBytes,
-    'placePage.segments': drawnPlacement(paintsSegments, inputs.objectsSource),
-    'placePage.loadedTarget': drawnPlacement(inputs.placeSource, inputs.targetSource),
-    'convertToCmyk.paints': charged(paints, document => convertToCmyk(document, conversionOptions)),
-    'convertToCmyk.imageBytes': (() => {
+        expect(error).toBeInstanceOf(ResourceLimitError);
+        expect(error).toMatchObject({ reason: 'graphics-state-operands' });
+      }),
+    'walkPaints.keptChains': () => charged(inputs.keptChainsSource, document => walkPaints(document, 0, () => undefined, { forms: 'once-per-state' })),
+    'walkPaints.chargedChain': () => charged(inputs.chargedChainSource, document => walkPaints(document, 0, () => undefined, { forms: 'once-per-state' })),
+    'walkPaints.redrawnTint': () =>
+      chargedOn(() => {
+        const document = loadDocument(inputs.inheritedTintSource, { parsedObjectCacheBytes: TINT_CHAIN_CACHE_BYTES });
+        return { documents: [document], call: () => walkPaints(document, 0, () => undefined) };
+      }),
+    'extractText.clips': () => charged(text, document => extractText(document, 0)),
+    'extractText.reloadedFont': () => charged(inputs.reloadedFontSource, document => extractText(document, 0)),
+    'extractText.reloadedProgram': () => charged(inputs.reloadedProgramSource, document => extractText(document, 0)),
+    'extractText.droppedFontText': () => charged(inputs.droppedTextSource, document => extractText(document, 0)),
+    'extractText.droppedFontRecords': () => charged(inputs.droppedRecordsSource, document => extractText(document, 0)),
+    'extractText.forgottenFontRecord': () => charged(inputs.forgottenRecordSource, document => extractText(document, 0)),
+    'extractText.cidWidths': () => charged(inputs.cidWidthsSource, document => extractText(document, 0)),
+    'extractText.largeCollectionCid': () =>
+      charged(inputs.largeCollectionCidSource, document => {
+        const { glyphs } = extractText(document, 0, { cmapProvider: largeCollectionCidProvider });
+        expect(glyphs.map(glyph => [glyph.cid, glyph.text])).toStrictEqual([
+          [5, 'B'],
+          [4_294_967_301, null],
+        ]);
+      }),
+    'listColorants.paints': () => charged(paints, document => listColorants(document)),
+    'listColorants.keptFonts': () => charged(inputs.reloadedFontSource, document => listColorants(document)),
+    'listFonts.text': () => charged(text, document => listFonts(document)),
+    'listFonts.keptFonts': () => charged(inputs.reloadedFontSource, document => listFonts(document)),
+    'placePage.paints': () => charged(paints, document => placePage(createDocument(), document, 0)),
+    'placePage.structureBytes': () => placedStructureBytes(paints),
+    'placePage.parts': () => charged(inputs.placeSource, document => placePage(createDocument(), document, 0)),
+    'placePage.partsStructureBytes': () => placedStructureBytes(inputs.placeSource),
+    'placePage.arrayStructureBytes': () => placePage(createDocument(), loadDocument(inputs.indirectContentsSource), 0).placement.structureBytes,
+    'placePage.segments': () => drawnPlacement(paintsSegments, inputs.objectsSource),
+    'placePage.loadedTarget': () => drawnPlacement(inputs.placeSource, inputs.targetSource),
+    'convertToCmyk.paints': () => charged(paints, document => convertToCmyk(document, conversionOptions)),
+    'convertToCmyk.imageBytes': () => {
       const document = loadDocument(paints);
       const budget = createBudget([document]);
       budget.run(() => convertToCmyk(document, conversionOptions));
       return budget.imageBytes.spent;
-    })(),
-    'save.full': charged(paints, document => edited(document).save({ mode: 'full' }).toBytes()),
-    'save.fullPacked': charged(paints, document => edited(document).save({ mode: 'full', objectStreams: 'generate' }).toBytes()),
-    'save.incremental': charged(paints, document => edited(document).save({ mode: 'incremental' }).toBytes()),
-    'checkPdfX4.paints': charged(paints, document => checkPdfX4(document)),
-    'compareDocuments.pages': chargedOn(() => {
-      const a = loadDocument(inputs.compareSourceA);
-      const b = loadDocument(inputs.compareSourceB);
-      return {
-        documents: [a, b],
-        call: () => {
-          compareDocuments(a, b);
-        },
-      };
-    }),
-    'prepareFlateImage.png': smallestLimit(maxProcessedBytes =>
-      prepareFlateImage(
-        {
-          width: 4,
-          height: 3,
-          components: 1,
-          bitsPerComponent: 8,
-          data: deflateZlib(inputs.pngRows),
-          decodeParms: { predictor: 12, columns: 4, colors: 1, bitsPerComponent: 8 },
-        },
-        { maxProcessedBytes },
+    },
+    'save.full': () => charged(paints, document => edited(document).save({ mode: 'full' }).toBytes()),
+    'save.fullPacked': () => charged(paints, document => edited(document).save({ mode: 'full', objectStreams: 'generate' }).toBytes()),
+    'save.incremental': () => charged(paints, document => edited(document).save({ mode: 'incremental' }).toBytes()),
+    'checkPdfX4.paints': () => charged(paints, document => checkPdfX4(document)),
+    'compareDocuments.pages': () =>
+      chargedOn(() => {
+        const a = loadDocument(inputs.compareSourceA);
+        const b = loadDocument(inputs.compareSourceB);
+        return {
+          documents: [a, b],
+          call: () => {
+            compareDocuments(a, b);
+          },
+        };
+      }),
+    'prepareFlateImage.png': () =>
+      smallestLimit(maxProcessedBytes =>
+        prepareFlateImage(
+          {
+            width: 4,
+            height: 3,
+            components: 1,
+            bitsPerComponent: 8,
+            data: deflateZlib(inputs.pngRows),
+            decodeParms: { predictor: 12, columns: 4, colors: 1, bitsPerComponent: 8 },
+          },
+          { maxProcessedBytes },
+        ),
       ),
-    ),
-    'prepareJpegImage.rgb': smallestLimit(maxProcessedBytes =>
-      prepareJpegImage({ width: 8, height: 8, components: 3, bitsPerComponent: 8, data: inputs.jpeg }, { maxProcessedBytes }),
-    ),
-    'budget.firstEntry': twoEntries[0],
-    'budget.bothEntries': twoEntries[1],
+    'prepareJpegImage.rgb': () =>
+      smallestLimit(maxProcessedBytes =>
+        prepareJpegImage({ width: 8, height: 8, components: 3, bitsPerComponent: 8, data: inputs.jpeg }, { maxProcessedBytes }),
+      ),
+    'budget.firstEntry': () => twoEntries()[0],
+    'budget.bothEntries': () => twoEntries()[1],
     'budget.refusedInside': refusedInside,
-    'renderPage.rectangleFill': rendered(inputs.rectangleFillSource),
-    'renderPage.largeCidWidths': rendered(inputs.largeCidWidthsSource, { size: { kind: 'resolution', pixelsPerInch: 144 } }),
-    'renderPage.largeCidVerticalMetrics': rendered(inputs.largeCidVerticalMetricsSource, { size: { kind: 'resolution', pixelsPerInch: 144 } }),
-    'renderPage.curveFill': rendered(inputs.curveFillSource),
-    'renderPage.overlappingFill': rendered(inputs.overlappingFillSource),
-    'renderPage.rectangleClips': rendered(inputs.rectangleClipsSource),
-    'renderPage.maskClips': rendered(inputs.maskClipsSource),
-    'renderPage.trueTypeText': rendered(inputs.trueTypeTextSource),
-    'renderPage.compositeGlyph': rendered(inputs.compositeGlyphSource),
-    'renderPage.textClip': rendered(inputs.textClipSource),
-    'renderPage.cffText': rendered(inputs.cffTextSource),
-    'renderPage.providedFont': rendered(inputs.providedFontSource, { fontProvider: () => inputs.trueTypeProgram }),
-    'renderPage.tintTransforms': rendered(inputs.tintSource),
-    'renderPage.shading': rendered(inputs.shadingSource),
-    'renderPage.repeatedShading': rendered(inputs.repeatedShadingSource),
-    'renderPage.clipPathsGlyphs': renderedUntil(inputs.clipPathsGlyphsSource, 'clip-paths'),
-    'renderPage.clipPathsNode': renderedUntil(inputs.clipPathsNodeSource, 'clip-paths'),
-    'renderPage.stroke': rendered(inputs.strokeSource),
-    'renderPage.roundJoinedStroke': rendered(inputs.roundJoinedStrokeSource),
-    'renderPage.farRoundJoin': rendered(inputs.farRoundJoinSource),
-    'renderPage.dashedStroke': rendered(inputs.dashedStrokeSource),
-    'renderPage.thinStroke': rendered(inputs.thinStrokeSource),
-    'renderPage.unevenThinStroke': rendered(inputs.unevenThinStrokeSource),
-    'renderPage.segmentLimit': rendered(inputs.segmentLimitSource),
-    'renderPage.flateRgbImage': drawn(inputs.flateRgbImageSource),
-    'renderPage.reducedGrayImage': drawn(inputs.reducedGrayImageSource),
-    'renderPage.reducedGrayImageBytes': drawnImageBytes(inputs.reducedGrayImageSource),
-    'renderPage.oneBitImage': drawn(inputs.oneBitImageSource),
-    'renderPage.predictorImage': drawn(inputs.predictorImageSource),
-    'renderPage.tiffPredictorImage': drawn(inputs.tiffPredictorImageSource),
-    'renderPage.cmykImage': drawn(inputs.cmykImageSource),
-    'renderPage.jpegScans': drawn(inputs.jpegScansSource),
-    'renderPage.jpegScansImageBytes': drawnImageBytes(inputs.jpegScansSource),
-    'renderPage.chainedJpeg': drawn(inputs.chainedJpegSource),
-    'renderPage.chainedJpegImageBytes': drawnImageBytes(inputs.chainedJpegSource),
-    'renderPage.hexImage': drawn(inputs.hexImageSource),
-    'renderPage.hexImageBytes': drawnImageBytes(inputs.hexImageSource),
-    'renderPage.streamedImage': drawn(inputs.streamedImageSource),
-    'renderPage.softMask': drawn(inputs.softMaskSource),
-    'renderPage.softMaskImageBytes': drawnImageBytes(inputs.softMaskSource),
-    'renderPage.smallSoftMask': drawn(inputs.smallSoftMaskSource),
-    'renderPage.damagedSoftMask': rendered(inputs.damagedSoftMaskSource),
-    'renderPage.damagedImageSoftMask': rendered(inputs.damagedImageSoftMaskSource),
-    'renderPage.undecodableSoftMask': rendered(inputs.undecodableSoftMaskSource),
-    'renderPage.rgbSoftMask': rendered(inputs.rgbSoftMaskSource),
-    'renderPage.rgbSoftMaskEntries': rendered(inputs.rgbSoftMaskEntriesSource),
-    'renderPage.d1ColourImage': rendered(inputs.d1ColourImageSource),
-    'renderPage.cutJpeg': rendered(inputs.cutJpegSource),
-    'renderPage.reducedSubsampledJpeg': drawn(inputs.reducedSubsampledJpegSource),
-    'renderPage.eighthJpegSoftMask': drawn(inputs.eighthJpegSoftMaskSource),
-    'renderPage.parentChain': drawn(inputs.parentChainSource, { annotations: 'printable' }),
-    'renderPage.parentCycle': rendered(inputs.parentCycleSource, { annotations: 'printable' }),
-    'renderPage.keptParents': drawn(inputs.keptParentsSource, { annotations: 'printable' }),
-    'renderPage.offPageImageArrays': drawn(inputs.offPageImageArraysSource),
-    'renderPage.offPageImage': drawn(inputs.offPageImageSource),
-    'renderPage.matteJpeg': drawn(inputs.matteJpegSource),
-    'renderPage.clippedImageRows': drawn(inputs.clippedImageRowsSource),
-    'renderPage.reducedOneBitImage': drawn(inputs.reducedOneBitImageSource),
-    'renderPage.reducedIndexedImage': drawn(inputs.reducedIndexedImageSource),
-    'renderPage.stencilImage': drawn(inputs.stencilImageSource),
-    'renderPage.twiceDrawnImage': drawn(inputs.twiceDrawnImageSource),
-    'renderPage.twiceDrawnImageBytes': drawnImageBytes(inputs.twiceDrawnImageSource),
-    'renderPage.colourKeyImage': drawn(inputs.colourKeyImageSource),
-    'renderPage.deviceNImage': drawn(inputs.deviceNImageSource),
-    'renderPage.largeRowCache': drawn(inputs.largeRowCacheSource),
-    'renderPage.damagedHexImage': rendered(inputs.damagedHexImageSource),
-    'renderPage.damagedFlateImage': rendered(inputs.damagedFlateImageSource),
-    'renderPage.repeatedGlyph': rendered(inputs.repeatedGlyphSource),
-    'renderPage.textClipGlyphs': rendered(inputs.textClipGlyphsSource),
-    'renderPage.textClipMask': rendered(inputs.textClipMaskSource),
-    'renderPage.textClipApproximated': rendered(inputs.textClipApproximatedSource),
-    'renderPage.failedShadingFunction': rendered(inputs.failedShadingFunctionSource),
-    'renderPage.refusedShadingBuild': rendered(inputs.refusedShadingBuildSource),
-    'renderPage.clippedFillLimit': rendered(inputs.clippedFillLimitSource),
-    'renderPage.clippedKnockout': rendered(inputs.clippedKnockoutSource),
-    'renderPage.shadingFunctionArray': rendered(inputs.shadingFunctionArraySource),
-    'renderPage.sharedFontProgram': rendered(inputs.sharedFontProgramSource),
-    'renderPage.evictedFontProgram': rendered(inputs.evictedFontProgramSource, { maxFontBytes: EVICTED_ROOM }),
-    'renderPage.evictedClipProgram': rendered(inputs.evictedClipProgramSource, {
-      maxFontBytes: EVICTED_CLIP_ROOM,
-      fontProvider: () => inputs.evictedClipProvided,
-    }),
-    'renderPage.forwardedWarnings': rendered(inputs.forwardedWarningsSource),
-    'renderPage.keptFontEntries': rendered(inputs.keptFontEntriesSource),
-    'renderPage.longFilterName': rendered(inputs.longFilterNameSource),
-    'renderPage.rowCacheMisses': drawn(inputs.rowCacheMissesSource),
-    'renderPage.nonNumberDecode': rendered(inputs.nonNumberDecodeSource),
-    'renderPage.nonNameFilter': rendered(inputs.nonNameFilterSource),
-    'renderPage.nullDecodeParms': drawn(inputs.nullDecodeParmsSource),
-    'renderPage.uncoveredImage': drawn(inputs.uncoveredImageSource),
-    'renderPage.tintTransformBuilds': rendered(inputs.tintTransformBuildsSource),
-    'renderPage.groupBuffer': drawn(inputs.groupBufferSource),
-    'renderPage.maskedGroup': drawn(inputs.maskedGroupSource),
-    'renderPage.alphaMask': drawn(inputs.alphaMaskSource),
-    'renderPage.maskedKnockout': drawn(inputs.maskedKnockoutSource),
-    'renderPage.emptyMask': drawn(inputs.emptyMaskSource),
-    'renderPage.luminosityMask': drawn(inputs.luminosityMaskSource),
-    'renderPage.iccLuminosityMask': drawn(inputs.iccLuminosityMaskSource),
-    'renderPage.transferFunction': drawn(inputs.transferFunctionSource),
-    'renderPage.failedTransfer': rendered(inputs.failedTransferSource),
-    'renderPage.stackLimitTransfer': rendered(inputs.stackLimitTransferSource),
-    'renderPage.directTransfer': drawn(inputs.directTransferSource),
-    'renderPage.keptFailedTransfer': rendered(inputs.keptFailedTransferSource),
-    'renderPage.directTransferPastBytes': rendered(inputs.directTransferPastBytesSource),
-    'renderPage.transferPastBytes': rendered(inputs.transferPastBytesSource),
-    'renderPage.lostMask': rendered(inputs.lostMaskSource, { maxRenderBytes: 2000 }),
-    'renderPage.emptyGroup': drawn(inputs.emptyGroupSource),
-    'renderPage.stitchedTransfer': drawn(inputs.stitchedTransferSource),
-    'renderPage.filteredTransfer': drawn(inputs.filteredTransferSource),
-    'renderPage.refusedDirectTransfer': rendered(inputs.refusedDirectTransferSource),
-    'renderPage.defaultGrayMask': drawn(inputs.defaultGrayMaskSource),
-    'renderPage.d1MaskUnion': drawn(inputs.d1MaskUnionSource),
-    'renderPage.maskPageSide': drawn(inputs.maskPageSideSource),
-    'renderPage.maskImageOffPage': drawn(inputs.maskImageOffPageSource),
-    'renderPage.maskThinRow': drawn(inputs.maskThinRowSource),
-    'renderPage.maskKnockoutSide': drawn(inputs.maskKnockoutSideSource),
-    'renderPage.textClipReadAgain': drawn(inputs.textClipReadAgainSource, { maxKeptBytes: 262_144, maxRenderBytes: 211_396 }),
-    'renderPage.sharedProfile': drawn(inputs.sharedProfileSource, { maxKeptBytes: 16_000 }),
-    'renderPage.untrackedForms': chargedOn(() => {
-      const document = loadDocument(inputs.untrackedFormsSource, { parsedObjectCacheBytes: 0 });
-      return {
-        documents: [document],
-        call: () => {
-          renderPage(document, 0, { size: PPI_72, maxKeptBytes: 8192 });
-        },
-      };
-    }),
-    'renderPage.profileGroups': drawn(inputs.profileGroupsSource),
-    'renderPage.reparsedColorant': chargedOn(() => {
-      const document = loadDocument(inputs.reparsedColorantSource, { parsedObjectCacheBytes: 65_536 });
-      return {
-        documents: [document],
-        call: () => {
-          expect(renderPage(document, 0, { size: PPI_72, maxKeptBytes: 16_000 }).warnings, 'The page must be drawn without a warning.').toStrictEqual([]);
-        },
-      };
-    }),
-    'renderPage.parentFieldEdit': chargedOn(() => {
-      const document = loadDocument(inputs.parentFieldEditSource);
-      const sig = new PdfDictionaryEntries([
-        [pdfName('FT').bytes, pdfName('Sig')],
-        [pdfName('T').bytes, pdfString(Uint8Array.of(0x70))],
-      ]);
-      return {
-        documents: [document],
-        call: () => {
-          renderPage(document, 0, {
-            size: PPI_72,
-            annotations: 'printable',
-            fontProvider: () => {
-              document.set(pdfReference(50, 0), pdfDictionary(sig));
-              return undefined;
-            },
-          });
-        },
-      };
-    }),
-    'renderPage.defaultSpaceNameForms': chargedOn(() => {
-      const document = loadDocument(inputs.defaultSpaceNameFormsSource, { parsedObjectCacheBytes: 0 });
-      return {
-        documents: [document],
-        call: () => {
-          expect(renderPage(document, 0, { size: PPI_72 }).warnings, 'The page must be drawn without a warning.').toStrictEqual([]);
-        },
-      };
-    }),
-    'renderPage.cachedSpaceDepth': renderedUntil(inputs.cachedSpaceDepthSource, 'color-space-depth'),
-    'renderPage.keptProfileIndexed': drawn(inputs.keptProfileIndexedSource, { size: { kind: 'resolution', pixelsPerInch: 1 }, maxKeptBytes: 655_360 }),
-    'renderPage.keptAfterBuildDrop': drawn(inputs.keptAfterBuildDropSource, { size: { kind: 'resolution', pixelsPerInch: 1 }, maxKeptBytes: 262_144 }),
-    'renderPage.keptOverDroppedBase': drawn(inputs.keptOverDroppedBaseSource, { size: { kind: 'resolution', pixelsPerInch: 1 }, maxKeptBytes: 393_216 }),
-    'renderPage.tintBuildRoutes': rendered(inputs.tintBuildRoutesSource),
-    'renderPage.refusedReparsed': chargedOn(() => {
-      const document = loadDocument(inputs.refusedReparsedSource, { parsedObjectCacheBytes: 64 });
-      return {
-        documents: [document],
-        call: () => {
-          expect(renderPage(document, 0, { size: PPI_72, maxKeptBytes: 524_288 }).warnings.map(warning => warning.reason)).toStrictEqual(['color-space-bytes']);
-        },
-      };
-    }),
-    'renderPage.refusedReparsedShading': chargedOn(() => {
-      const document = loadDocument(inputs.refusedReparsedShadingSource, { parsedObjectCacheBytes: 0 });
-      return { documents: [document], call: () => renderPage(document, 0, { size: PPI_72, maxKeptBytes: 524_288 }) };
-    }),
-  };
-  charges['placePage.structureBytes'] = placed.structureBytes;
-  charges['placePage.partsStructureBytes'] = placed.partsStructureBytes;
-  assert.deepStrictEqual(charges, expectedCharges, revisionMessage);
-}, 60_000);
+    'renderPage.rectangleFill': () => rendered(inputs.rectangleFillSource),
+    'renderPage.largeCidWidths': () => rendered(inputs.largeCidWidthsSource, { size: { kind: 'resolution', pixelsPerInch: 144 } }),
+    'renderPage.largeCidVerticalMetrics': () => rendered(inputs.largeCidVerticalMetricsSource, { size: { kind: 'resolution', pixelsPerInch: 144 } }),
+    'renderPage.curveFill': () => rendered(inputs.curveFillSource),
+    'renderPage.overlappingFill': () => rendered(inputs.overlappingFillSource),
+    'renderPage.rectangleClips': () => rendered(inputs.rectangleClipsSource),
+    'renderPage.maskClips': () => rendered(inputs.maskClipsSource),
+    'renderPage.trueTypeText': () => rendered(inputs.trueTypeTextSource),
+    'renderPage.compositeGlyph': () => rendered(inputs.compositeGlyphSource),
+    'renderPage.textClip': () => rendered(inputs.textClipSource),
+    'renderPage.cffText': () => rendered(inputs.cffTextSource),
+    'renderPage.providedFont': () => rendered(inputs.providedFontSource, { fontProvider: () => inputs.trueTypeProgram }),
+    'renderPage.tintTransforms': () => rendered(inputs.tintSource),
+    'renderPage.shading': () => rendered(inputs.shadingSource),
+    'renderPage.repeatedShading': () => rendered(inputs.repeatedShadingSource),
+    'renderPage.clipPathsGlyphs': () => renderedUntil(inputs.clipPathsGlyphsSource, 'clip-paths'),
+    'renderPage.clipPathsNode': () => renderedUntil(inputs.clipPathsNodeSource, 'clip-paths'),
+    'renderPage.stroke': () => rendered(inputs.strokeSource),
+    'renderPage.roundJoinedStroke': () => rendered(inputs.roundJoinedStrokeSource),
+    'renderPage.farRoundJoin': () => rendered(inputs.farRoundJoinSource),
+    'renderPage.dashedStroke': () => rendered(inputs.dashedStrokeSource),
+    'renderPage.thinStroke': () => rendered(inputs.thinStrokeSource),
+    'renderPage.unevenThinStroke': () => rendered(inputs.unevenThinStrokeSource),
+    'renderPage.segmentLimit': () => rendered(inputs.segmentLimitSource),
+    'renderPage.flateRgbImage': () => drawn(inputs.flateRgbImageSource),
+    'renderPage.reducedGrayImage': () => drawn(inputs.reducedGrayImageSource),
+    'renderPage.reducedGrayImageBytes': () => drawnImageBytes(inputs.reducedGrayImageSource),
+    'renderPage.oneBitImage': () => drawn(inputs.oneBitImageSource),
+    'renderPage.predictorImage': () => drawn(inputs.predictorImageSource),
+    'renderPage.tiffPredictorImage': () => drawn(inputs.tiffPredictorImageSource),
+    'renderPage.cmykImage': () => drawn(inputs.cmykImageSource),
+    'renderPage.jpegScans': () => drawn(inputs.jpegScansSource),
+    'renderPage.jpegScansImageBytes': () => drawnImageBytes(inputs.jpegScansSource),
+    'renderPage.chainedJpeg': () => drawn(inputs.chainedJpegSource),
+    'renderPage.chainedJpegImageBytes': () => drawnImageBytes(inputs.chainedJpegSource),
+    'renderPage.hexImage': () => drawn(inputs.hexImageSource),
+    'renderPage.hexImageBytes': () => drawnImageBytes(inputs.hexImageSource),
+    'renderPage.streamedImage': () => drawn(inputs.streamedImageSource),
+    'renderPage.softMask': () => drawn(inputs.softMaskSource),
+    'renderPage.softMaskImageBytes': () => drawnImageBytes(inputs.softMaskSource),
+    'renderPage.smallSoftMask': () => drawn(inputs.smallSoftMaskSource),
+    'renderPage.damagedSoftMask': () => rendered(inputs.damagedSoftMaskSource),
+    'renderPage.damagedImageSoftMask': () => rendered(inputs.damagedImageSoftMaskSource),
+    'renderPage.undecodableSoftMask': () => rendered(inputs.undecodableSoftMaskSource),
+    'renderPage.rgbSoftMask': () => rendered(inputs.rgbSoftMaskSource),
+    'renderPage.rgbSoftMaskEntries': () => rendered(inputs.rgbSoftMaskEntriesSource),
+    'renderPage.d1ColourImage': () => rendered(inputs.d1ColourImageSource),
+    'renderPage.cutJpeg': () => rendered(inputs.cutJpegSource),
+    'renderPage.reducedSubsampledJpeg': () => drawn(inputs.reducedSubsampledJpegSource),
+    'renderPage.eighthJpegSoftMask': () => drawn(inputs.eighthJpegSoftMaskSource),
+    'renderPage.parentChain': () => drawn(inputs.parentChainSource, { annotations: 'printable' }),
+    'renderPage.parentCycle': () => rendered(inputs.parentCycleSource, { annotations: 'printable' }),
+    'renderPage.keptParents': () => drawn(inputs.keptParentsSource, { annotations: 'printable' }),
+    'renderPage.offPageImageArrays': () => drawn(inputs.offPageImageArraysSource),
+    'renderPage.offPageImage': () => drawn(inputs.offPageImageSource),
+    'renderPage.matteJpeg': () => drawn(inputs.matteJpegSource),
+    'renderPage.clippedImageRows': () => drawn(inputs.clippedImageRowsSource),
+    'renderPage.reducedOneBitImage': () => drawn(inputs.reducedOneBitImageSource),
+    'renderPage.reducedIndexedImage': () => drawn(inputs.reducedIndexedImageSource),
+    'renderPage.stencilImage': () => drawn(inputs.stencilImageSource),
+    'renderPage.twiceDrawnImage': () => drawn(inputs.twiceDrawnImageSource),
+    'renderPage.twiceDrawnImageBytes': () => drawnImageBytes(inputs.twiceDrawnImageSource),
+    'renderPage.colourKeyImage': () => drawn(inputs.colourKeyImageSource),
+    'renderPage.deviceNImage': () => drawn(inputs.deviceNImageSource),
+    'renderPage.largeRowCache': () => drawn(inputs.largeRowCacheSource),
+    'renderPage.damagedHexImage': () => rendered(inputs.damagedHexImageSource),
+    'renderPage.damagedFlateImage': () => rendered(inputs.damagedFlateImageSource),
+    'renderPage.repeatedGlyph': () => rendered(inputs.repeatedGlyphSource),
+    'renderPage.textClipGlyphs': () => rendered(inputs.textClipGlyphsSource),
+    'renderPage.textClipMask': () => rendered(inputs.textClipMaskSource),
+    'renderPage.textClipApproximated': () => rendered(inputs.textClipApproximatedSource),
+    'renderPage.failedShadingFunction': () => rendered(inputs.failedShadingFunctionSource),
+    'renderPage.refusedShadingBuild': () => rendered(inputs.refusedShadingBuildSource),
+    'renderPage.clippedFillLimit': () => rendered(inputs.clippedFillLimitSource),
+    'renderPage.clippedKnockout': () => rendered(inputs.clippedKnockoutSource),
+    'renderPage.shadingFunctionArray': () => rendered(inputs.shadingFunctionArraySource),
+    'renderPage.sharedFontProgram': () => rendered(inputs.sharedFontProgramSource),
+    'renderPage.evictedFontProgram': () => rendered(inputs.evictedFontProgramSource, { maxFontBytes: EVICTED_ROOM }),
+    'renderPage.evictedClipProgram': () =>
+      rendered(inputs.evictedClipProgramSource, {
+        maxFontBytes: EVICTED_CLIP_ROOM,
+        fontProvider: () => inputs.evictedClipProvided,
+      }),
+    'renderPage.forwardedWarnings': () => rendered(inputs.forwardedWarningsSource),
+    'renderPage.keptFontEntries': () => rendered(inputs.keptFontEntriesSource),
+    'renderPage.longFilterName': () => rendered(inputs.longFilterNameSource),
+    'renderPage.rowCacheMisses': () => drawn(inputs.rowCacheMissesSource),
+    'renderPage.nonNumberDecode': () => rendered(inputs.nonNumberDecodeSource),
+    'renderPage.nonNameFilter': () => rendered(inputs.nonNameFilterSource),
+    'renderPage.nullDecodeParms': () => drawn(inputs.nullDecodeParmsSource),
+    'renderPage.uncoveredImage': () => drawn(inputs.uncoveredImageSource),
+    'renderPage.tintTransformBuilds': () => rendered(inputs.tintTransformBuildsSource),
+    'renderPage.groupBuffer': () => drawn(inputs.groupBufferSource),
+    'renderPage.maskedGroup': () => drawn(inputs.maskedGroupSource),
+    'renderPage.alphaMask': () => drawn(inputs.alphaMaskSource),
+    'renderPage.maskedKnockout': () => drawn(inputs.maskedKnockoutSource),
+    'renderPage.emptyMask': () => drawn(inputs.emptyMaskSource),
+    'renderPage.luminosityMask': () => drawn(inputs.luminosityMaskSource),
+    'renderPage.iccLuminosityMask': () => drawn(inputs.iccLuminosityMaskSource),
+    'renderPage.transferFunction': () => drawn(inputs.transferFunctionSource),
+    'renderPage.failedTransfer': () => rendered(inputs.failedTransferSource),
+    'renderPage.stackLimitTransfer': () => rendered(inputs.stackLimitTransferSource),
+    'renderPage.directTransfer': () => drawn(inputs.directTransferSource),
+    'renderPage.keptFailedTransfer': () => rendered(inputs.keptFailedTransferSource),
+    'renderPage.directTransferPastBytes': () => rendered(inputs.directTransferPastBytesSource),
+    'renderPage.transferPastBytes': () => rendered(inputs.transferPastBytesSource),
+    'renderPage.lostMask': () => rendered(inputs.lostMaskSource, { maxRenderBytes: 2000 }),
+    'renderPage.emptyGroup': () => drawn(inputs.emptyGroupSource),
+    'renderPage.stitchedTransfer': () => drawn(inputs.stitchedTransferSource),
+    'renderPage.filteredTransfer': () => drawn(inputs.filteredTransferSource),
+    'renderPage.refusedDirectTransfer': () => rendered(inputs.refusedDirectTransferSource),
+    'renderPage.defaultGrayMask': () => drawn(inputs.defaultGrayMaskSource),
+    'renderPage.d1MaskUnion': () => drawn(inputs.d1MaskUnionSource),
+    'renderPage.maskPageSide': () => drawn(inputs.maskPageSideSource),
+    'renderPage.maskImageOffPage': () => drawn(inputs.maskImageOffPageSource),
+    'renderPage.maskThinRow': () => drawn(inputs.maskThinRowSource),
+    'renderPage.maskKnockoutSide': () => drawn(inputs.maskKnockoutSideSource),
+    'renderPage.textClipReadAgain': () => drawn(inputs.textClipReadAgainSource, { maxKeptBytes: 262_144, maxRenderBytes: 211_396 }),
+    'renderPage.sharedProfile': () => drawn(inputs.sharedProfileSource, { maxKeptBytes: 16_000 }),
+    'renderPage.untrackedForms': () =>
+      chargedOn(() => {
+        const document = loadDocument(inputs.untrackedFormsSource, { parsedObjectCacheBytes: 0 });
+        return {
+          documents: [document],
+          call: () => {
+            renderPage(document, 0, { size: PPI_72, maxKeptBytes: 8192 });
+          },
+        };
+      }),
+    'renderPage.profileGroups': () => drawn(inputs.profileGroupsSource),
+    'renderPage.reparsedColorant': () =>
+      chargedOn(() => {
+        const document = loadDocument(inputs.reparsedColorantSource, { parsedObjectCacheBytes: 65_536 });
+        return {
+          documents: [document],
+          call: () => {
+            expect(renderPage(document, 0, { size: PPI_72, maxKeptBytes: 16_000 }).warnings, 'The page must be drawn without a warning.').toStrictEqual([]);
+          },
+        };
+      }),
+    'renderPage.parentFieldEdit': () =>
+      chargedOn(() => {
+        const document = loadDocument(inputs.parentFieldEditSource);
+        const sig = new PdfDictionaryEntries([
+          [pdfName('FT').bytes, pdfName('Sig')],
+          [pdfName('T').bytes, pdfString(Uint8Array.of(0x70))],
+        ]);
+        return {
+          documents: [document],
+          call: () => {
+            renderPage(document, 0, {
+              size: PPI_72,
+              annotations: 'printable',
+              fontProvider: () => {
+                document.set(pdfReference(50, 0), pdfDictionary(sig));
+                return undefined;
+              },
+            });
+          },
+        };
+      }),
+    // The provider sets font 10 to font 12 at its first call, so that font 10 selected again asks it again, for Baz, and its program is charged again.
+    'renderPage.providerAskedAgain': () =>
+      chargedOn(() => {
+        const document = loadDocument(inputs.providerAskedAgainSource);
+        return {
+          documents: [document],
+          call: () => {
+            const asked: Array<string | undefined> = [];
+            renderPage(document, 0, {
+              size: PPI_72,
+              fontProvider: ({ name }) => {
+                asked.push(name);
+                document.set(pdfReference(10, 0), document.get(pdfReference(12, 0)));
+                return inputs.trueTypeProgram;
+              },
+            });
+            expect(asked, 'The provider must be asked for Foo and then for Baz.').toStrictEqual(['Foo', 'Baz']);
+          },
+        };
+      }),
+    'renderPage.defaultSpaceNameForms': () =>
+      chargedOn(() => {
+        const document = loadDocument(inputs.defaultSpaceNameFormsSource, { parsedObjectCacheBytes: 0 });
+        return {
+          documents: [document],
+          call: () => {
+            expect(renderPage(document, 0, { size: PPI_72 }).warnings, 'The page must be drawn without a warning.').toStrictEqual([]);
+          },
+        };
+      }),
+    'renderPage.cachedSpaceDepth': () => renderedUntil(inputs.cachedSpaceDepthSource, 'color-space-depth'),
+    'renderPage.keptProfileIndexed': () => drawn(inputs.keptProfileIndexedSource, { size: { kind: 'resolution', pixelsPerInch: 1 }, maxKeptBytes: 655_360 }),
+    'renderPage.keptAfterBuildDrop': () => drawn(inputs.keptAfterBuildDropSource, { size: { kind: 'resolution', pixelsPerInch: 1 }, maxKeptBytes: 262_144 }),
+    'renderPage.keptOverDroppedBase': () => drawn(inputs.keptOverDroppedBaseSource, { size: { kind: 'resolution', pixelsPerInch: 1 }, maxKeptBytes: 393_216 }),
+    'renderPage.tintBuildRoutes': () => rendered(inputs.tintBuildRoutesSource),
+    'renderPage.refusedReparsed': () =>
+      chargedOn(() => {
+        const document = loadDocument(inputs.refusedReparsedSource, { parsedObjectCacheBytes: 64 });
+        return {
+          documents: [document],
+          call: () => {
+            expect(renderPage(document, 0, { size: PPI_72, maxKeptBytes: 524_288 }).warnings.map(warning => warning.reason)).toStrictEqual([
+              'color-space-bytes',
+            ]);
+          },
+        };
+      }),
+    'renderPage.refusedReparsedShading': () =>
+      chargedOn(() => {
+        const document = loadDocument(inputs.refusedReparsedShadingSource, { parsedObjectCacheBytes: 0 });
+        return { documents: [document], call: () => renderPage(document, 0, { size: PPI_72, maxKeptBytes: 524_288 }) };
+      }),
+  } satisfies Record<string, () => number>;
+  return new Map(Object.entries(charges));
+};
+const measurements = chargeMeasurements();
+
+it('measures each pinned charge', () => {
+  expect([...measurements.keys()].toSorted(), 'Record the charge of each measurement and remove the charges no measurement makes.').toStrictEqual(
+    Object.keys(expectedCharges).toSorted(),
+  );
+});
+
+it.for(Object.entries(expectedCharges).map(([key, charge]) => ({ key, charge })))(
+  'pins the processed bytes of $key',
+  { timeout: 60_000 },
+  ({ key, charge }) => {
+    expect(measurements.get(key)?.(), 'Raise CHARGE_REVISION and record the new charges when a change to charges is intended.').toBe(charge);
+  },
+);
 
 it('pins the processed bytes of a walk at and past the tracked form count', async () => {
   const input = Uint8Array.from(keptFormCountPage(true));

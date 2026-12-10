@@ -73,7 +73,7 @@ export interface RenderPageOptions {
   readonly background?: 'paper' | 'transparent';
   /** Colorants whose paints are left out, as if the page did not paint them, at most 256 names of at most 127 bytes each, compared with the names of Separation and DeviceN spaces exactly, byte for byte: a paint in a Separation space whose colorant is named, or in a DeviceN space all of whose colorants other than None are named, is not drawn, and a DeviceN space only some of whose colorants are named is drawn with their tints at 0, as docs/rendering.md describes. Paints drawn while a soft mask's group is drawn, the forms, groups and soft masks inside it included, are drawn as without the option, since ISO 32000-1:2008, 11.7.3 makes no spot colorant available there. Process colours are never left out, whatever the names, so naming Cyan leaves out a Separation space named Cyan and not DeviceCMYK's cyan. A string must be well formed, without a lone surrogate. Empty, the default, leaves out nothing. */
   readonly omitColorants?: ReadonlyArray<ColorantName>;
-  /** Gives a font program for a font whose own program cannot be drawn, called once per font; what it throws propagates from renderPage unchanged. */
+  /** Gives a font program for a font whose own program cannot be drawn, called once per font and request; what it throws propagates from renderPage unchanged. */
   readonly fontProvider?: FontProvider;
   /** Supplies predefined CMaps that Type 0 fonts name, as for text extraction. */
   readonly cmapProvider?: CMapProvider;

@@ -1,5 +1,5 @@
 {
-  "revision": 8,
+  "revision": 9,
   "hashes": {
     "fillRules": {
       "rgba": "756b6b689ef7e12723e8c9378e5c440e97861002b81227f10de026c3c8397b9d",
@@ -112,6 +112,26 @@
     "defaultSpaceForms": {
       "rgba": "eb109809e0186747abace86495bcbe18c5d4adeb2e7e92347b7d8e35a43770a6",
       "png": "8ad2796038554885c9346330eee357a77a7f7c0d9b88649e5e811f89e7e49970"
+    },
+    "editedPlain": {
+      "rgba": "b34dc26a88c391049b4d8b5768d3dafa4434f96eb5c6d9adcd8cf8680e6cc46b",
+      "png": "0bc31cd1506a8093445ef13b98b76ce0602b2adb5604edcc164d198b7065a9a3"
+    },
+    "editedPlainAgain": {
+      "rgba": "adf399c06c2ceaaf4d2e1e99c004138605c312640b4a37e2917e5dfc6524fc6e",
+      "png": "a9696b1b11552290b38510a4424f0f12e7af4aaf29e596b68af1a1789ce1782d"
+    },
+    "editedProviderFlags": {
+      "rgba": "47898594fc821fe67ff7add0f91cb6cc5fcf7080d743bc3cbc87a480e6995cb4",
+      "png": "e6b2abdcbd2799169941b57e968a73cca30482714e0ca6cc217532b96ddb666c"
+    },
+    "editedSaved": {
+      "rgba": "b34dc26a88c391049b4d8b5768d3dafa4434f96eb5c6d9adcd8cf8680e6cc46b",
+      "png": "0bc31cd1506a8093445ef13b98b76ce0602b2adb5604edcc164d198b7065a9a3"
+    },
+    "editedSavedAgain": {
+      "rgba": "ef8b9322fad7ef6fbc85963ed9ec9046fece068ff3bdb81ad8dd716ba034c021",
+      "png": "3c0be05598d87838425c07ae94221bf797f8704741e7556f9be5224a6039999f"
     },
     "maskPageEdge": {
       "rgba": "3aba152a5082454c46a121bc855963c1388a67bdcd8e58c86246b621a2a42957",

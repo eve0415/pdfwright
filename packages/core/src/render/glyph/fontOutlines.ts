@@ -288,12 +288,16 @@ interface DescriptorEntries {
 
 const referenceOf = (value: PdfDirectObject | undefined): PdfReference | undefined => (value?.kind === 'reference' ? value : undefined);
 
+/** The key a font's outlines are kept under (GlyphOutlineCache): the font's key for the first identity its font cache gave the key, and the key followed by `@` and the identity generation for a later one (FontModel `generation`), so that an outline read for one identity is never served for another. */
+export const instanceKey = ({ key, generation }: Pick<FontModel, 'key' | 'generation'>): string => (generation === 0 ? key : `${key}@${String(generation)}`);
+
 /**
- * What fontOutlines reads of a font: its key, its subtype and its descendant CIDFont's, and its FontDescriptor entry (the descendant's for a Type 0 font) and Encoding entry as written, neither followed.
+ * What fontOutlines reads of a font: its key and the key its outlines are cached under (`instanceKey`), its subtype and its descendant CIDFont's, and its FontDescriptor entry (the descendant's for a Type 0 font) and Encoding entry as written, neither followed.
  * `outlineFont` builds one from a model, so that the outlines keep none of the model; a model is not one, since its `descendant` and `encoding` differ.
  */
 export interface OutlineFont {
   readonly key: string;
+  readonly instance: string;
   readonly subtype: FontSubtype;
   readonly descendant: CidFontSubtype | undefined;
   readonly descriptor: PdfDirectObject | undefined;
@@ -303,6 +307,7 @@ export interface OutlineFont {
 /** What fontOutlines reads of `font`, copied out of the model. */
 export const outlineFont = (font: FontModel): OutlineFont => ({
   key: font.key,
+  instance: instanceKey(font),
   subtype: font.subtype,
   descendant: font.descendant?.subtype,
   descriptor: (font.descendant?.dictionary ?? font.dictionary).get(FONT_DESCRIPTOR),
@@ -748,7 +753,7 @@ export const fontOutlines = (
     if (knownError !== undefined) {
       return { kind: 'refused', glyph: index, error: knownError, pdfWidth: pdfWidthOf(glyph) };
     }
-    const cached = cache.get(font.key, index);
+    const cached = cache.get(font.instance, index);
     if (cached !== undefined) {
       return cached.kind === 'type3' ? cached : { ...cached, pdfWidth: pdfWidthOf(glyph) };
     }
@@ -788,7 +793,7 @@ export const fontOutlines = (
       currentMeter().charge((work.points - points) * OUTLINE_POINT_BYTES + (work.components - components) * OUTLINE_COMPONENT_BYTES);
     }
     if (result.kind !== 'refused') {
-      cache.set(font.key, index, result);
+      cache.set(font.instance, index, result);
     }
     return result;
   };
