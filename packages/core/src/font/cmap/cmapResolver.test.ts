@@ -59,7 +59,9 @@ describe('resolved CMaps', () => {
     const files = provider({ Parent: PARENT, Child: '/Parent usecmap /WMode 1 def 1 begincidchar <0041> 7 endcidchar' });
     const resolver = new CMapResolver(fontDocument(), files);
     const child = cmapOf(resolver.named('Child'));
-    expect([child.mapped({ value: 0x41, length: 2 }), child.mapped({ value: 0x42, length: 2 }), child.writingMode]).toStrictEqual([7, 166, 1]);
+    expect(inOperation(() => [child.mapped({ value: 0x41, length: 2 }), child.mapped({ value: 0x42, length: 2 }), child.writingMode])).toStrictEqual([
+      7, 166, 1,
+    ]);
     resolver.named('Child');
     resolver.named('Parent');
     expect(files.cmap).toHaveBeenCalledTimes(2);
@@ -77,7 +79,7 @@ describe('resolved CMaps', () => {
     using fromCharCode = vi.spyOn(String, 'fromCharCode');
     let last = resolver.named('C0');
     for (let index = 1; index < count; index++) {
-      last = resolver.named(`C${String(index)}`);
+      last = inOperation(() => resolver.named(`C${String(index)}`));
     }
     expect(fromCharCode.mock.calls.filter(call => call.length === 5 && call[0] === 2)).toHaveLength(count);
     const budget = { checks: 0 };
@@ -102,7 +104,7 @@ describe('resolved CMaps', () => {
       { number: 5, body: streamBody('/Type/CMap/CMapName/Parent', PARENT) },
     ]);
     const cmap = cmapOf(inOperation(() => new CMapResolver(internals, undefined).encoding(pdfReference(4, 0))));
-    expect([cmap.mapped({ value: 0x41, length: 2 }), cmap.mapped({ value: 0x42, length: 2 })]).toStrictEqual([7, 166]);
+    expect(inOperation(() => [cmap.mapped({ value: 0x41, length: 2 }), cmap.mapped({ value: 0x42, length: 2 })])).toStrictEqual([7, 166]);
   });
 
   it('resolves an Encoding name through the provider and reports a stream that does not decode as unreadable', () => {
@@ -139,7 +141,8 @@ const resolveChain = (length: number): CMapResult => new CMapResolver(fontDocume
 
 describe('resolved CMaps, at their limits', () => {
   it('resolves a usecmap chain as deep as maxNesting and throws ResourceLimitError for one CMap more', () => {
-    expect(cmapOf(resolveChain(8)).mapped({ value: 0x41, length: 2 })).toBe(165);
+    const chain = cmapOf(resolveChain(8));
+    expect(inOperation(() => chain.mapped({ value: 0x41, length: 2 }))).toBe(165);
     expect(() => resolveChain(9)).toThrow(ResourceLimitError);
     expect(() => resolveChain(9)).toThrow(expect.objectContaining({ reason: 'max-nesting' }));
   });
@@ -156,8 +159,8 @@ describe('resolved CMaps, at their limits', () => {
     const cmap = cmapOf(result);
     // The child's final lexer error follows its incomplete cidchar and precedes the parent's malformed CID.
     expect([
-      cmap.mapped({ value: 0x41, length: 2 }),
-      cmap.mapped({ value: 0x44, length: 2 }),
+      inOperation(() => cmap.mapped({ value: 0x41, length: 2 })),
+      inOperation(() => cmap.mapped({ value: 0x44, length: 2 })),
       result.kind === 'cmap' ? [...result.problems].map(problem => problem.detail) : [],
     ]).toStrictEqual([
       7,
@@ -198,7 +201,7 @@ describe('resolved CMaps, at their limits', () => {
       Array.from({ length }, (_, index) => `a CID mapping at <${(length - index).toString(16).padStart(4, '0')}> is malformed`),
     );
     const a = { value: 0x41, length: 2 };
-    expect([cmap.mapped(a), cmap.notdef({ value: 0x01_41, length: 2 }), cmap.unicode(a)]).toStrictEqual([165, 19, 'X']);
+    expect(inOperation(() => [cmap.mapped(a), cmap.notdef({ value: 0x01_41, length: 2 }), cmap.unicode(a)])).toStrictEqual([165, 19, 'X']);
   });
 
   it('does not rebuild the keys of inherited codespace ranges for children with only a writing mode', () => {

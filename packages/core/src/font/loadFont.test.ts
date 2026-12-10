@@ -304,6 +304,23 @@ describe('composite fonts', () => {
     expect([...pick(glyphs, 'cid'), ...pick(glyphs, 'encodingText')]).toStrictEqual([2030, '山']);
   });
 
+  it('builds the text a collection map gives a CID when it is first read, not when the code is shown, and once however often it is read', () => {
+    // Each CID from 1 maps to 511 A followed by A, B, C… (9.10.3, bfrange: the last byte of the destination is incremented).
+    const files = {
+      'Adobe-Japan1-UCS2': `1 begincodespacerange <0000> <FFFF> endcodespacerange 1 beginbfrange <0001> <FFFF> <${'0041'.repeat(512)}> endbfrange`,
+    };
+    const cidFont = '/Type/Font/Subtype/CIDFontType0/BaseFont/Test/CIDSystemInfo<</Registry(Adobe)/Ordering(Japan1)/Supplement 6>>';
+    const cids = Array.from({ length: 300 }, (_, index) => index + 1);
+    using fromCharCode = vi.spyOn(String, 'fromCharCode');
+    const textsBuilt = (): number => fromCharCode.mock.calls.filter(call => call.length === 512).length;
+    const glyphs = glyphsOf(fontOf(type0Font('/Identity-H', cidFont), [], providerOf(files)), Uint8Array.from(cids.flatMap(cid => [cid >> 8, cid & 0xff])));
+    const shown = textsBuilt();
+    const texts = pick(glyphs, 'encodingText');
+    const read = textsBuilt();
+    pick(glyphs, 'encodingText');
+    expect([shown, read, textsBuilt(), texts]).toStrictEqual([0, 300, 300, cids.map(cid => 'A'.repeat(511) + String.fromCodePoint(0x40 + cid))]);
+  });
+
   it('consumes an invalid code by the codespace rules and selects CID 0 for it', () => {
     const cmap = streamBody('/Type/CMap', '1 begincodespacerange <8000> <80FF> endcodespacerange 1 begincidrange <8000> <80FF> 1 endcidrange');
     const glyphs = glyphsOf(fontOf(type0Font('12 0 R', CID_FONT_TYPE2), [{ number: 12, body: cmap }]), Uint8Array.of(0x90, 0x00, 0x80, 0x01));

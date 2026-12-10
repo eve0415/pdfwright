@@ -177,6 +177,7 @@ const expectedInputs = {
   inheritedTintSource: '98083e5ed6cdeb441855531a3da89ef9b6b6f090b88193f58bfa40034af4cc4f',
   keptFontEntriesSource: 'e63f7f225c9ef6ffed6bebec4291d346a337f0c23b94c47adc7f9488f39fcc8d',
   cidWidthsSource: 'f7826f7265678b6b7a469cc3b707e940dd2d2ba5abcee3c7008ec3f554bf743d',
+  useCMapChainSource: '26b30901ac29eed565789c65316c29690ab008cb77c0f01950e08a766c6b271b',
   largeCidWidthsSource: '8b60daca41be0b15c385bec450dee388454954cd679a14734d6fa484593cb746',
   largeCidVerticalMetricsSource: '9a0413da156a29e3bf60f663a9ed7c00defd683c4fee4fdbf31567d4042ad564',
   largeCollectionCidSource: '66ebb6c3d9967b8fc6c38521eab4bf80f42d765e5db3fe0fe4d525e49a95b064',
@@ -2269,6 +2270,29 @@ const cidWidthsSource = (): Uint8Array<ArrayBuffer> =>
     },
   ]);
 
+// A Type 0 font whose Encoding and ToUnicode CMaps each name a parent stream through UseCMap: the page shows codes mapped by the child, by the parent, by the parent's notdef range alone and by neither, so lookups search the parent; the Encoding child adds a codespace range and repeats one of its parent's.
+const useCMapChainSource = (): Uint8Array<ArrayBuffer> =>
+  onePage('/Font<</F1 10 0 R>>', 'BT /F1 10 Tf 10 100 Td <80010041004290018002> Tj ET', [
+    { number: 10, body: '<</Type/Font/Subtype/Type0/BaseFont/Test/Encoding 12 0 R/DescendantFonts[11 0 R]/ToUnicode 14 0 R>>' },
+    { number: 11, body: '<</Type/Font/Subtype/CIDFontType2/BaseFont/Test/CIDSystemInfo<</Registry(Adobe)/Ordering(Identity)/Supplement 0>>/DW 1000>>' },
+    {
+      number: 12,
+      body: streamBody(
+        '/Type/CMap/UseCMap 13 0 R',
+        '2 begincodespacerange <8000> <80FF> <0000> <00FF> endcodespacerange 2 begincidchar <8001> 7 <0041> 8 endcidchar',
+      ),
+    },
+    {
+      number: 13,
+      body: streamBody(
+        '/Type/CMap',
+        '2 begincodespacerange <0000> <00FF> <9000> <90FF> endcodespacerange 1 begincidrange <0000> <00FF> 100 endcidrange 1 beginnotdefrange <9000> <90FF> 3 endnotdefrange',
+      ),
+    },
+    { number: 14, body: streamBody('/UseCMap 15 0 R', '1 begincodespacerange <0000> <FFFF> endcodespacerange 1 beginbfchar <8001> <0058> endbfchar') },
+    { number: 15, body: streamBody('', '1 begincodespacerange <0000> <FFFF> endcodespacerange 1 beginbfrange <0000> <00FF> <0000> endbfrange') },
+  ]);
+
 // An axial shading painted with sh inside a rectangular clip, whose Function is evaluated once for the one colour it is drawn in.
 const shadingSource = (): Uint8Array<ArrayBuffer> =>
   renderSource(
@@ -2521,6 +2545,7 @@ const inputs = {
   repeatedShadingSource: repeatedShadingSource(),
   keptFontEntriesSource: keptFontEntriesSource(),
   cidWidthsSource: cidWidthsSource(),
+  useCMapChainSource: useCMapChainSource(),
   largeCidWidthsSource: largeCidPage(0),
   largeCidVerticalMetricsSource: largeCidPage(1),
   largeCollectionCidSource: largeCollectionCidPage(),
@@ -2842,6 +2867,17 @@ const chargeMeasurements = () => {
     'extractText.unsharedFontNames': () => charged(inputs.unsharedNamesSource, document => extractText(document, 0)),
     'extractText.writtenFontForm': () => charged(inputs.writtenFontFormSource, document => extractText(document, 0)),
     'extractText.cidWidths': () => charged(inputs.cidWidthsSource, document => extractText(document, 0)),
+    'extractText.useCMapChain': () =>
+      charged(inputs.useCMapChainSource, document => {
+        const { glyphs } = extractText(document, 0);
+        expect(glyphs.map(glyph => [glyph.cid, glyph.text])).toStrictEqual([
+          [7, 'X'],
+          [8, 'A'],
+          [166, 'B'],
+          [3, null],
+          [0, null],
+        ]);
+      }),
     'extractText.largeCollectionCid': () =>
       charged(inputs.largeCollectionCidSource, document => {
         const { glyphs } = extractText(document, 0, { cmapProvider: largeCollectionCidProvider });
@@ -2906,6 +2942,7 @@ const chargeMeasurements = () => {
     'budget.refusedInside': refusedInside,
     'renderPage.rectangleFill': () => rendered(inputs.rectangleFillSource),
     'renderPage.largeCidWidths': () => rendered(inputs.largeCidWidthsSource, { size: { kind: 'resolution', pixelsPerInch: 144 } }),
+    'renderPage.useCMapChain': () => rendered(inputs.useCMapChainSource),
     'renderPage.largeCidVerticalMetrics': () => rendered(inputs.largeCidVerticalMetricsSource, { size: { kind: 'resolution', pixelsPerInch: 144 } }),
     'renderPage.curveFill': () => rendered(inputs.curveFillSource),
     'renderPage.overlappingFill': () => rendered(inputs.overlappingFillSource),
