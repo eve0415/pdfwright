@@ -19,7 +19,7 @@ const FONT_BYTES = 128;
 
 /**
  * What an entry of the cache is counted as: 96 bytes for the entry and 2 bytes for each character of its key, for a cannot-draw result 80 bytes and 2 for each character of its detail, and for an outline 512 bytes for its path object and arrays plus the bytes the arrays hold.
- * Measured under V8, the memory retained is up to about 1.1 times what it counts: 0.97 to 1.02 for outlines of 4 to 4,000 segments in a full default cache of one kind of entry, 0.61 to 0.82 for cannot-draw results with details of 30 to 70 characters, and 1.04 to 1.10 for the small outlines renderPage keeps, 722 to 765 bytes retained for 692 to 695 counted, 4.3 to 4.4 MiB at the default 4 MiB.
+ * Measured under V8, the memory retained is up to about 1.1 times what it counts: 0.97 to 1.02 for outlines of 4 to 4,000 segments in a full default cache of one kind of entry, 0.61 to 0.82 for cannot-draw results with details of 30 to 70 characters, and 1.04 to 1.10 for the small outlines renderPage keeps, 4.3 to 4.4 MiB at the default 4 MiB.
  */
 export const cachedBytes = (key: string, result: CachedGlyphResult): number =>
   ENTRY_BYTES +
