@@ -22,6 +22,7 @@ const examples = [
   ['### Paints', '../inspect/paints/paintsOnlyWhiteExample.ts'],
   ['### Checking the text of a proof', '../inspect/proofExample.ts'],
   ['## Rendering a page', '../render/renderExample.ts'],
+  ['### Rendering in little memory', '../render/smallMemoryExample.ts'],
   ['## Setting metadata', '../metadata/metadataExample.ts'],
   ['## Colour conversion and PDF/X-4 checks', '../colorConvert/printConversionExample.ts'],
   ['## Fixture PDFs for tests', '../testing/fixtureExample.ts'],

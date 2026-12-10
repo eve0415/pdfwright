@@ -305,6 +305,42 @@ export const previewPage = (input: Uint8Array, pageIndex: number): PagePreview =
 
 [Rendering pages](docs/rendering.md) lists what is drawn and what is approximated, the options and their defaults, the limits, charges and memory of a call, every warning, and the render revision.
 
+### Rendering in little memory
+
+The default limits let one `renderPage` call hold several hundred MiB on a hostile page. This example lowers them to a tested set of `loadDocument` and `renderPage` options, which draws ordinary pages as the defaults do and refuses or degrades the pages that would need more. [Rendering in little memory](docs/rendering.md#rendering-in-little-memory) gives what one call holds under the set, its total, what the total leaves out, and what the set refuses.
+
+```ts
+import type { LoadOptions } from '@pdfwright/core';
+import type { RenderedPage, RenderPageOptions } from '@pdfwright/core/render';
+
+import { loadDocument } from '@pdfwright/core';
+import { renderPage } from '@pdfwright/core/render';
+
+export const smallMemoryLoadOptions = {
+  maxDecodedBytes: 2_097_152,
+  parsedObjectCacheBytes: 1_048_576,
+  maxNesting: 8,
+  maxObjectValues: 16_384,
+  maxObjectStreamMembers: 10_000,
+  maxProcessedBytes: 67_108_864,
+} as const satisfies LoadOptions;
+
+export const smallMemoryRenderOptions = {
+  maxPixels: 1_048_576,
+  maxRenderBytes: 16_777_216,
+  maxKeptBytes: 4_194_304,
+  maxFontBytes: 4_194_304,
+  maxCoefficientBytes: 4_194_304,
+  maxOperations: 65_536,
+  maxContentBytes: 2_097_152,
+  maxGlyphs: 32_768,
+  maxProcessedBytes: 67_108_864,
+} as const satisfies RenderPageOptions;
+
+export const renderInLittleMemory = (input: Uint8Array, pageIndex: number): RenderedPage =>
+  renderPage(loadDocument(input, smallMemoryLoadOptions), pageIndex, smallMemoryRenderOptions);
+```
+
 ## Setting metadata
 
 `readMetadata` reports the document information dictionary and the catalog's XMP packet side by side, and `setMetadata` writes both from one input, so that they agree. The next example reads Info and XMP, updates both from one input, and checks that two saves of the same edited document produce identical bytes.
