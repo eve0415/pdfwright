@@ -13,11 +13,16 @@ import { sameForm, writtenForm } from './writtenForm.ts';
 // The eight bytes of a double, most significant first.
 const ZERO = [0, 0, 0, 0, 0, 0, 0, 0];
 const ONE = [0x3f, 0xf0, 0, 0, 0, 0, 0, 0];
-const TWO = [0x40, 0, 0, 0, 0, 0, 0, 0];
 const ONE_AND_A_HALF = [0x3f, 0xf8, 0, 0, 0, 0, 0, 0];
+// 2^52 and -2^52 as doubles: exponent 1023 + 52 = 0x433, a zero fraction.
+const TWO_TO_THE_52 = [0x43, 0x30, 0, 0, 0, 0, 0, 0];
+const MINUS_TWO_TO_THE_52 = [0xc3, 0x30, 0, 0, 0, 0, 0, 0];
 
 const dictionary = (entries: ReadonlyArray<readonly [string, PdfDirectObject]>): PdfDirectObject =>
   pdfDictionary(new PdfDictionaryEntries(entries.map(([key, value]) => [latin1Bytes(key), value])));
+
+// An integer beyond the 32-bit range `pdfInteger` accepts, which a value built by hand can hold.
+const wideInteger = (value: number): PdfDirectObject => ({ kind: 'integer', value });
 
 const invalid = (text: string, reason: 'malformed-number' | 'unknown-keyword'): PdfDirectObject => ({ kind: 'invalid', bytes: latin1Bytes(text), reason });
 
@@ -49,7 +54,7 @@ const nestedDictionaries = (leaf: PdfDirectObject, depth: number): PdfDirectObje
 const zeros = (count: number): PdfDirectObject => pdfArray(Array.from({ length: count }, () => pdfInteger(0)));
 
 describe('the canonical form of a value', () => {
-  it('writes each scalar kind under its own tag, numbers as doubles', () => {
+  it('writes each scalar kind under its own tag, a real as a double and an integer as its zigzag value', () => {
     expect([
       formOf({ kind: 'null' }),
       formOf({ kind: 'boolean', value: false }),
@@ -61,7 +66,7 @@ describe('the canonical form of a value', () => {
       [[0], 1, 1],
       [[1], 1, 1],
       [[2], 1, 1],
-      [[3, ...ONE], 1, 1],
+      [[3, 2], 1, 1],
       [[4, ...ONE], 1, 1],
       [[4, ...ONE_AND_A_HALF], 1, 1],
     ]);
@@ -79,9 +84,57 @@ describe('the canonical form of a value', () => {
     expect(integer !== undefined && real !== undefined && sameForm(integer, real)).toBe(false);
   });
 
+  it('writes an integer as its zigzag value, 2v for 0 or more and -2v - 1 below, seven bits a byte with the low bits first', () => {
+    expect([
+      formOf(pdfInteger(-1)),
+      formOf(pdfInteger(-2)),
+      formOf(pdfInteger(63)),
+      formOf(pdfInteger(-64)),
+      formOf(pdfInteger(64)),
+      formOf(pdfInteger(-65)),
+    ]).toStrictEqual([
+      [[3, 1], 1, 1],
+      [[3, 3], 1, 1],
+      [[3, 126], 1, 1],
+      [[3, 127], 1, 1],
+      [[3, 0x80, 0x01], 1, 1],
+      [[3, 0x81, 0x01], 1, 1],
+    ]);
+  });
+
+  it('writes an integer and its negation apart', () => {
+    const forms = [1, -1, 2, -2].map(value => writtenForm(pdfInteger(value), MAX_COMPARED_FONT_STEPS).bytes);
+    expect(forms.map(bytes => forms.filter(other => bytes !== undefined && other !== undefined && sameForm(bytes, other)).length)).toStrictEqual([1, 1, 1, 1]);
+  });
+
+  it('writes an integer of magnitude 2^52 - 1 as a varint and one of magnitude 2^52 as a double under a tag of its own', () => {
+    // 2 * (2^52 - 1) = 2^53 - 2 is 52 one bits above a zero bit, and -2 * -(2^52 - 1) - 1 = 2^53 - 3 is 51 one bits above 01: eight bytes of seven bits each.
+    expect([
+      formOf(wideInteger(4_503_599_627_370_495)),
+      formOf(wideInteger(-4_503_599_627_370_495)),
+      formOf(wideInteger(4_503_599_627_370_496)),
+      formOf(wideInteger(-4_503_599_627_370_496)),
+    ]).toStrictEqual([
+      [[3, 0xfe, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x0f], 1, 1],
+      [[3, 0xfd, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x0f], 1, 1],
+      [[13, ...TWO_TO_THE_52], 1, 1],
+      [[13, ...MINUS_TWO_TO_THE_52], 1, 1],
+    ]);
+  });
+
+  it('writes an integer of 2^52 apart from the real of that value', () => {
+    const integer = writtenForm(wideInteger(4_503_599_627_370_496), MAX_COMPARED_FONT_STEPS).bytes;
+    const real = writtenForm(pdfReal(4_503_599_627_370_496), MAX_COMPARED_FONT_STEPS).bytes;
+    expect([formOf(pdfReal(4_503_599_627_370_496)), integer !== undefined && real !== undefined && sameForm(integer, real)]).toStrictEqual([
+      [[4, ...TWO_TO_THE_52], 1, 1],
+      false,
+    ]);
+  });
+
   it('writes -0 as 0, as an integer and as a real', () => {
-    expect([formOf(pdfInteger(-0)), formOf(pdfReal(-0)), formOf(pdfReal({ numerator: 0n, denominator: 5n }))]).toStrictEqual([
-      [[3, ...ZERO], 1, 1],
+    expect([formOf(pdfInteger(-0)), formOf(pdfInteger(0)), formOf(pdfReal(-0)), formOf(pdfReal({ numerator: 0n, denominator: 5n }))]).toStrictEqual([
+      [[3, 0], 1, 1],
+      [[3, 0], 1, 1],
       [[4, ...ZERO], 1, 1],
       [[4, ...ZERO], 1, 1],
     ]);
@@ -132,8 +185,8 @@ describe('the canonical form of a value', () => {
 
   it('writes an array as its length and its items in order', () => {
     expect([formOf(pdfArray([pdfInteger(1), pdfInteger(2)])), formOf(pdfArray([pdfInteger(2), pdfInteger(1)])), formOf(pdfArray([]))]).toStrictEqual([
-      [[10, 2, 3, ...ONE, 3, ...TWO], 3, 3],
-      [[10, 2, 3, ...TWO, 3, ...ONE], 3, 3],
+      [[10, 2, 3, 2, 3, 4], 3, 3],
+      [[10, 2, 3, 4, 3, 2], 3, 3],
       [[10, 0], 1, 1],
     ]);
   });
@@ -150,8 +203,8 @@ describe('the canonical form of a value', () => {
       ['A', pdfInteger(1)],
     ]);
     expect([formOf(sorted), formOf(shuffled)]).toStrictEqual([
-      [[11, 3, 1, 0x41, 3, ...ONE, 2, 0x41, 0x42, 3, ...TWO, 1, 0x42, 3, ...ONE], 8, 8],
-      [[11, 3, 1, 0x41, 3, ...ONE, 2, 0x41, 0x42, 3, ...TWO, 1, 0x42, 3, ...ONE], 8, 8],
+      [[11, 3, 1, 0x41, 3, 2, 2, 0x41, 0x42, 3, 4, 1, 0x42, 3, 2], 8, 8],
+      [[11, 3, 1, 0x41, 3, 2, 2, 0x41, 0x42, 3, 4, 1, 0x42, 3, 2], 8, 8],
     ]);
   });
 
@@ -162,8 +215,8 @@ describe('the canonical form of a value', () => {
     ]);
     const withoutNull = dictionary([['B', pdfInteger(1)]]);
     expect([formOf(withNull), formOf(withoutNull), formOf(pdfArray([{ kind: 'null' }]))]).toStrictEqual([
-      [[11, 1, 1, 0x42, 3, ...ONE], 4, 3],
-      [[11, 1, 1, 0x42, 3, ...ONE], 3, 3],
+      [[11, 1, 1, 0x42, 3, 2], 4, 3],
+      [[11, 1, 1, 0x42, 3, 2], 3, 3],
       [[10, 1, 0], 2, 2],
     ]);
   });
@@ -175,7 +228,7 @@ describe('the canonical form of a value', () => {
     const bytesOfLong = Array.from({ length: 130 }, () => 0x6b);
     expect([formOf(name), formOf(keyed)]).toStrictEqual([
       [[5, 0x82, 0x01, ...bytesOfLong], 131, 131],
-      [[11, 1, 0x82, 0x01, ...bytesOfLong, 3, ...ONE], 132, 132],
+      [[11, 1, 0x82, 0x01, ...bytesOfLong, 3, 2], 132, 132],
     ]);
   });
 
@@ -187,7 +240,7 @@ describe('the canonical form of a value', () => {
   it('writes a value whose steps on the right reach the limit, and gives no bytes for one a step past it', () => {
     // 3 zeros take 4 steps.
     expect([formOf(zeros(3), 4), formOf(zeros(3), 3)]).toStrictEqual([
-      [[10, 3, 3, ...ZERO, 3, ...ZERO, 3, ...ZERO], 4, 4],
+      [[10, 3, 3, 0, 3, 0, 3, 0], 4, 4],
       [undefined, 4, 3],
     ]);
   });
@@ -199,7 +252,7 @@ describe('the canonical form of a value', () => {
       ['B', pdfInteger(1)],
     ]);
     expect([formOf(withNull, 3), formOf(withNull, 2)]).toStrictEqual([
-      [[11, 1, 1, 0x42, 3, ...ONE], 4, 3],
+      [[11, 1, 1, 0x42, 3, 2], 4, 3],
       [undefined, 3, 2],
     ]);
   });
@@ -208,8 +261,8 @@ describe('the canonical form of a value', () => {
     const arrays = formOf(nestedArrays(pdfInteger(1), 300));
     const dictionaries = formOf(nestedDictionaries(pdfInteger(1), 300));
     expect([arrays, dictionaries]).toStrictEqual([
-      [[...Array.from({ length: 300 }, () => [10, 1]).flat(), 3, ...ONE], 301, 301],
-      [[...Array.from({ length: 300 }, () => [11, 1, 1, 0x41]).flat(), 3, ...ONE], 601, 601],
+      [[...Array.from({ length: 300 }, () => [10, 1]).flat(), 3, 2], 301, 301],
+      [[...Array.from({ length: 300 }, () => [11, 1, 1, 0x41]).flat(), 3, 2], 601, 601],
     ]);
   });
 });
@@ -291,6 +344,10 @@ describe('properties', () => {
     pdfInteger(0),
     pdfInteger(-0),
     pdfInteger(1),
+    pdfInteger(-1),
+    wideInteger(4_503_599_627_370_495),
+    wideInteger(4_503_599_627_370_496),
+    pdfReal(4_503_599_627_370_496),
     pdfReal(0),
     pdfReal(-0),
     pdfReal(1),
