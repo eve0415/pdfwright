@@ -2598,6 +2598,37 @@ const countedAfterNames = (filler: number | undefined): number => {
   return reload(cache)[1];
 };
 
+// What the cache counted for font 20, a TrueType font whose dictionary holds a 128-byte key and value and whose indirect descriptor, object 31, a 200-byte key and value, when font 22 dropped it after `edit`, with objects 20 and 31 first set to copies when `copied`.
+const countedAcrossTwoEdits = (copied: boolean, edit: (objects: EditedObjects, cache: FontCache) => void): Array<number> => {
+  const document = fontDocument(
+    [
+      { number: 20, body: `<</Type/Font/Subtype/TrueType/BaseFont/Test/FontDescriptor 31 0 R/${'k'.repeat(128)}/${'v'.repeat(128)}>>` },
+      { number: 31, body: `<</Type/FontDescriptor/FontName/Test/Flags 32/${'a'.repeat(200)}/${'b'.repeat(200)}>>` },
+      padded(21, 0),
+      counting(22, MAX_FONT_CACHE_BYTES),
+    ],
+    { maxObjectValues: 1_000_000 },
+  );
+  const { objects } = document;
+  return inOperation(() => {
+    if (copied) {
+      objects.set(pdfReference(20, 0), objects.get(pdfReference(20, 0)));
+      objects.set(pdfReference(31, 0), objects.get(pdfReference(31, 0)));
+    }
+    const cache = new FontCache(document, undefined, 'least-recently-used');
+    const counts: Array<number> = [];
+    cache.onDrop((model, bytes) => {
+      if (model.key === '20.0') {
+        counts.push(bytes);
+      }
+    });
+    read(cache, 20);
+    edit(objects, cache);
+    read(cache, 22);
+    return counts;
+  });
+};
+
 describe('what the font cache counts for a name the document does not share', () => {
   it('counts edited dictionary keys and name values as shared, including inside arrays', () => {
     const reference = pdfReference(20, 0);
@@ -2711,6 +2742,30 @@ describe('what the font cache counts for a name the document does not share', ()
       });
     };
     expect([dropped(0), dropped(1)]).toStrictEqual([[], ['21.0']]);
+  });
+
+  it('adds each name a kept font shared with the edits of two objects once, as the edits stop holding them one after the other', () => {
+    expect([
+      countedAcrossTwoEdits(false, () => undefined),
+      countedAcrossTwoEdits(true, () => undefined),
+      countedAcrossTwoEdits(true, (objects, cache) => {
+        objects.set(pdfReference(20, 0), { kind: 'null' });
+        read(cache, 21);
+      }),
+      countedAcrossTwoEdits(true, (objects, cache) => {
+        objects.set(pdfReference(20, 0), { kind: 'null' });
+        read(cache, 21);
+        objects.set(pdfReference(31, 0), { kind: 'null' });
+        read(cache, 21);
+      }),
+    ]).toStrictEqual([
+      [8130],
+      [6578],
+      // Selecting font 21 after the dictionary is replaced adds its 9 names and keys, the edit's copies, at 224 and their length each, 2,321, and keeps the descriptor's shared.
+      [8899],
+      // Selecting font 21 again after the descriptor is replaced too adds the descriptor's 7 names and keys, 2,003, and nothing of the dictionary's again.
+      [10_902],
+    ]);
   });
 
   it('counts a name value of 128 bytes, and a key of 128 bytes, as bytes of their own, and those of 127 bytes, which the document shares, as one value and an entry of their length', () => {
