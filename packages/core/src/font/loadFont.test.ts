@@ -3107,6 +3107,25 @@ describe('comparing direct font values', () => {
       [50, 50, 50 * 4096],
     ]);
   });
+
+  it('keeps a direct font selected again after an edit with the very value it was read from without comparing it, even when a comparison would pass MAX_COMPARED_FONT_STEPS', () => {
+    // 4,052 items take a comparison one step past the bound, which counts the values as unequal.
+    const document = uncached([{ number: 31, body: '1' }]);
+    const cache = new FontCache(document, undefined, 'least-recently-used');
+    const key = 'direct:5.0:4631';
+    const value = paddedDirectFont(4052);
+    const first = cache.font(value, key);
+    document.objects.set(pdfReference(31, 0), pdfInteger(2));
+    expect([cache.font(value, key) === first, cache.compared]).toStrictEqual([true, { comparisons: 0, steps: 0 }]);
+  });
+
+  it('compares no value for a font selected by reference after an edit of an object it did not read', () => {
+    const document = uncached([padded(20, 0), { number: 31, body: '1' }]);
+    const cache = new FontCache(document, undefined, 'least-recently-used');
+    const first = read(cache, 20);
+    document.objects.set(pdfReference(31, 0), pdfInteger(2));
+    expect([read(cache, 20) === first, cache.compared]).toStrictEqual([true, { comparisons: 0, steps: 0 }]);
+  });
 });
 
 // A Type 0 font whose descendant, written in its DescendantFonts, gives CID 1 a width of 500 and CID 2 a width of `width` in a W array written in it, which a model keeps a copy of without W.
