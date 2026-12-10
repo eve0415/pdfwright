@@ -125,6 +125,9 @@ const editAtFirstPaint = (document: LoadedDocument, value: 'null' | 'edited'): (
 const EDITED_A: TestObject = { number: 30, body: type3Font(59, 900, 0) };
 const GREEN_FILL = '0 1 0 rg 0 0 1 1 re f';
 
+// A page that selects A, then five times B and C in a saved state, showing A after it; each gs written as long as the Tf it stands for, since the content's bytes are charged.
+const alternating = (b: string, c: string): string => `BT /A 1 Tf ET ${`q BT ${b} 0 0 Td (A) Tj ${c} (A) Tj ET Q BT 0 0 Td (A) Tj ET `.repeat(5)}`;
+
 describe('fonts that saved graphics states select', () => {
   it('draws a font the cache dropped from the reserve with no read, however often states alternate with another font', () => {
     const content = `BT /A 1 Tf ET ${'q BT /B 1 Tf 0 0 Td (A) Tj ET Q BT 0 0 Td (A) Tj ET '.repeat(20)}`;
@@ -140,14 +143,12 @@ describe('fonts that saved graphics states select', () => {
 
   it('lets the font of the state it leaves go before gs loads the next', () => {
     const extra = { resources: '/ExtGState<</GB<</Font[11 0 R 1]>>/GC<</Font[12 0 R 1]>>>>' };
-    // Each gs written as long as the Tf it stands for, since the content's bytes are charged.
-    const content = (b: string, c: string): string => `BT /A 1 Tf ET ${`q BT ${b} 0 0 Td (A) Tj ${c} (A) Tj ET Q BT 0 0 Td (A) Tj ET `.repeat(5)}`;
     const pads = { A: HALF, B: BIG, C: BIG };
-    const padded = walk(documentOf(content('/GB  gs', '/GC  gs'), pads, extra));
-    const selectedByTf = walk(documentOf(content('/B 1 Tf', '/C 1 Tf'), pads, extra));
+    const padded = walk(documentOf(alternating('/GB  gs', '/GC  gs'), pads, extra));
+    const selectedByTf = walk(documentOf(alternating('/B 1 Tf', '/C 1 Tf'), pads, extra));
     expect([padded.spent, padded.paints, padded.warnings]).toStrictEqual([
       selectedByTf.spent,
-      walk(documentOf(content('/GB  gs', '/GC  gs'), {}, extra)).paints,
+      walk(documentOf(alternating('/GB  gs', '/GC  gs'), {}, extra)).paints,
       [],
     ]);
   });
