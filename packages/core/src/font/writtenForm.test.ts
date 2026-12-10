@@ -409,4 +409,30 @@ describe('properties', () => {
       }),
     );
   });
+
+  // Scalars of one value that differ only in kind or in string form, which a comparison by value or by bytes alone finds equal.
+  const nearMiss = fc.constantFrom<readonly [PdfDirectObject, PdfDirectObject]>(
+    [pdfInteger(1), pdfReal(1)],
+    [pdfReal(1), pdfInteger(1)],
+    [pdfInteger(0), pdfReal(-0)],
+    [wideInteger(4_503_599_627_370_496), pdfReal(4_503_599_627_370_496)],
+    [pdfString(latin1Bytes('A')), pdfString(latin1Bytes('A'), 'hex')],
+    [pdfString(latin1Bytes('A'), 'hex'), pdfString(latin1Bytes('A'))],
+  );
+
+  it('finds two values unequal, through the form and as compareFontValues compares them, when they differ only by a near miss beside an equal value', () => {
+    fc.assert(
+      fc.property(compared, fc.array(fc.integer({ min: 0, max: 3 }), { minLength: 1, maxLength: 8 }), nearMiss, (item, choices, [nearLeft, nearRight]) => {
+        const left = dictionary([
+          ['N', nearLeft],
+          ['V', item],
+        ]);
+        const right = dictionary([
+          ['N', nearRight],
+          ['V', rebuilt(item, choices)],
+        ]);
+        expect([compareWithForm(writtenForm(left, MAX_COMPARED_FONT_STEPS), right).equal, compareFontValues(left, right).equal]).toStrictEqual([false, false]);
+      }),
+    );
+  });
 });

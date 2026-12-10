@@ -2913,6 +2913,26 @@ describe('direct fonts', () => {
       afterDrop.identity === otherDescriptor.identity,
     ]).toStrictEqual([true, true, 0, false, true, 0.8, false, false]);
   });
+
+  it('reads a direct font again after an edit when its Encoding Differences code changes from the integer 65 to the real 65.0, which names no code', () => {
+    // A font takes a Differences code only from an integer, so 65.0 names no code and A keeps its standard name; the values compare equal by number but not by kind.
+    const document = uncached([
+      { number: 31, body: '1' },
+      { number: 40, body: '<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding<</Differences[65/B]>>>>' },
+      { number: 41, body: '<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding<</Differences[65.0/B]>>>>' },
+    ]);
+    const cache = new FontCache(document, undefined, 'least-recently-used');
+    const key = 'direct:5.0:1';
+    const first = cache.font(parsedValue(document, 40), key);
+    document.objects.set(pdfReference(31, 0), pdfInteger(2));
+    const again = cache.font(parsedValue(document, 41), key);
+    const fresh = new FontCache(document, undefined, 'least-recently-used').font(parsedValue(document, 41), key);
+    expect([again === first, [first, again, fresh].map(font => glyphsOf(font, 'A')[0]?.glyphName), cache.compared.comparisons]).toStrictEqual([
+      false,
+      ['B', 'A', 'A'],
+      1,
+    ]);
+  });
 });
 
 // A direct Helvetica font whose dictionary also holds an array of `items` zeros: comparing it with an equal value takes 45 steps beside one for each item.
