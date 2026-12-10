@@ -15,11 +15,6 @@ export class ReadSet {
     return this.bounds;
   }
 
-  /** The number of ranges the set keeps, at most 16. */
-  get ranges(): number {
-    return this.bounds.length / 2;
-  }
-
   /** Whether the set holds `number`. */
   has(number: number): boolean {
     const { bounds } = this;
