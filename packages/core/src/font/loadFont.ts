@@ -153,7 +153,7 @@ interface LoadContext {
   readonly sharesName: EditedObjects['sharesName'];
   // The name and key arrays the load counted as shared only because an edit held them, one for each place the model holds one, which the cache asks about again after a later edit (FontCache `revise`).
   readonly sharedByEdits: Array<Uint8Array>;
-  readonly retention: Retention;
+  readonly residency: Residency;
   // The embedded tables of the fonts the cache has read, by font key and identity serial, each with the identity of the model that put it there, and this model's key there and identity.
   readonly tables: Map<string, StoredTables>;
   // The mark (FontModel `written`) the models of the cache share for each font dictionary written with its descendant holding a direct W or W2 array, of which they keep a copy (`withoutMetricArrays`).
@@ -191,7 +191,7 @@ interface MetricsSlot {
 }
 
 // Whether the model's FontCache keeps it. When the cache drops the model it sets `kept` to false and calls each function in `onDrop`, which empties a store of glyphs the model keeps for reuse; the model then keeps no glyph beyond the string that shows it.
-interface Retention {
+interface Residency {
   kept: boolean;
   readonly onDrop: Array<() => void>;
 }
@@ -446,7 +446,7 @@ const MISS_BYTES = 80;
 // Each distinct code's ToUnicode text, charged when first asked for and built then from a string destination. While the model is kept, the text is kept with it and reported to `held` at the bytes it was charged; a code the CMap does not map is kept as null, uncharged, and reported at MISS_BYTES: measured in Node 26 over 1,000 to 1,000,000 distinct codes of one to four bytes, such an entry held at most 73 bytes. Once the model is dropped, the texts are emptied and each read builds and charges its text again.
 const toUnicodeTextOf = (context: LoadContext, cmap: CMap | undefined): FontModel['toUnicodeText'] => {
   const kept = new Map<number, string | null>();
-  context.retention.onDrop.push(() => {
+  context.residency.onDrop.push(() => {
     kept.clear();
   });
   return glyph => {
@@ -461,7 +461,7 @@ const toUnicodeTextOf = (context: LoadContext, cmap: CMap | undefined): FontMode
     }
     const mapped = cmap.unicodeText({ value: glyph.code, length: glyph.bytes.length });
     if (mapped === undefined) {
-      if (context.retention.kept) {
+      if (context.residency.kept) {
         kept.set(key, null);
         context.held(MISS_BYTES);
       }
@@ -470,7 +470,7 @@ const toUnicodeTextOf = (context: LoadContext, cmap: CMap | undefined): FontMode
     const charge = TEXT_UNIT_BYTES * mapped.units + TEXT_ENTRY_BYTES;
     currentMeter().charge(charge);
     const text = mapped.text();
-    if (context.retention.kept) {
+    if (context.residency.kept) {
       kept.set(key, text);
       context.held(charge);
     }
@@ -650,7 +650,7 @@ const simpleModel = (context: LoadContext, loaded: Loaded): ModelParts => {
   };
   // A map rather than an array indexed by code, whose storage would follow the highest code shown rather than the glyphs kept, made when the first glyph is kept.
   let glyphs: Map<number, FontGlyph> | undefined;
-  context.retention.onDrop.push(() => {
+  context.residency.onDrop.push(() => {
     glyphs = undefined;
   });
   const glyphFor = (store: Map<number, FontGlyph>, code: number): FontGlyph => {
@@ -680,7 +680,7 @@ const simpleModel = (context: LoadContext, loaded: Loaded): ModelParts => {
         if (string.length > maxGlyphs) {
           throw new ResourceLimitError('max-glyphs', `the shown string exceeds its remaining glyph budget (${String(maxGlyphs)})`);
         }
-        let store = context.retention.kept ? glyphs : new Map<number, FontGlyph>();
+        let store = context.residency.kept ? glyphs : new Map<number, FontGlyph>();
         if (store === undefined) {
           store = new Map();
           glyphs = store;
@@ -812,7 +812,7 @@ class CompositeGlyph implements FontGlyph {
 // A glyph is kept in `cache` for reuse while the model is kept and the cache holds fewer than MAX_CACHED_CODES codes, each reported to `held`; otherwise a glyph is kept for the string alone.
 const splitComposite = (
   parts: CompositeParts,
-  { cache, held, retention }: { readonly cache: Map<string, FontGlyph>; readonly held: (bytes: number) => void; readonly retention: Retention },
+  { cache, held, residency }: { readonly cache: Map<string, FontGlyph>; readonly held: (bytes: number) => void; readonly residency: Residency },
   input: { readonly string: Uint8Array; readonly codespace: CodespaceBudget; readonly maxGlyphs: number },
 ): Array<FontGlyph> => {
   const { string, codespace, maxGlyphs } = input;
@@ -827,7 +827,7 @@ const splitComposite = (
     let glyph = cache.get(key) ?? uncached?.get(key);
     if (glyph === undefined) {
       glyph = new CompositeGlyph(parts, code, valid);
-      if (retention.kept && cache.size < MAX_CACHED_CODES) {
+      if (residency.kept && cache.size < MAX_CACHED_CODES) {
         cache.set(key, glyph);
         held(COMPOSITE_GLYPH_BYTES);
       } else {
@@ -922,8 +922,8 @@ const compositeModel = (context: LoadContext, loaded: Loaded): ModelParts => {
     const metrics = descendant === undefined ? undefined : metricsOf(context, descendant.dictionary);
     parts = { cmap: result.cmap, widths: metrics?.widths, vertical: metrics?.vertical, gids, ucs2 };
   }
-  const cache = { cache: new Map<string, FontGlyph>(), held: context.held, retention: context.retention };
-  context.retention.onDrop.push(() => {
+  const cache = { cache: new Map<string, FontGlyph>(), held: context.held, residency: context.residency };
+  context.residency.onDrop.push(() => {
     cache.cache.clear();
   });
   const descriptorDictionary = descendant === undefined ? undefined : readDescriptor(source, descendant.dictionary).dictionary;
@@ -1134,7 +1134,7 @@ type KeptValue = { readonly written: PdfDirectObject } | { readonly mark: object
 interface KeptFont {
   readonly model: FontModel;
   readonly counted: Counted;
-  readonly retention: Retention;
+  readonly residency: Residency;
   checked: number;
   readonly value: KeptValue;
   equal: WeakSet<PdfDirectObject> | undefined;
@@ -1180,8 +1180,8 @@ export class FontCache {
   // In order of use, least recent first.
   private readonly fonts = new Map<string, KeptFont>();
   // The record of each dropped font, in the order the fonts were dropped, oldest first, and the bytes the records count together.
-  private readonly dropped = new RecencyMap<string, DroppedRecord>(record => record.key);
-  private droppedBytes = 0;
+  private readonly records = new RecencyMap<string, DroppedRecord>(record => record.key);
+  private recordBytes = 0;
   // Whether the cache forgot a record, or dropped a model without keeping its record, so that a font read with no record may have been read before.
   private forgot = false;
   // The object revision when the cache was made, and the last serial it gave.
@@ -1375,16 +1375,16 @@ export class FontCache {
     }
     // Taken before the load's first read, so that an edit made during the load, by a CMap provider, is seen by the next check.
     const checked = this.source.objects.objectRevision;
-    const dropped = this.dropped.get(key);
-    if (dropped !== undefined) {
-      currentMeter().charge(dropped.bytes);
-      this.dropped.delete(key);
-      this.droppedBytes -= droppedRecordBytes(key);
+    const record = this.records.get(key);
+    if (record !== undefined) {
+      currentMeter().charge(record.bytes);
+      this.records.delete(key);
+      this.recordBytes -= droppedRecordBytes(key);
     }
     // A record keeps the ReadSet of its identity but no value: it is the same font only with no edit at all since its model's last check, since the set can grow after the drop through a model the content still draws with, and a direct font only with no edit in the call, since the record keeps no value to compare the selection's dictionary with.
-    const same = dropped !== undefined && dropped.checked === checked && (value.kind === 'reference' || checked === this.firstRevision);
-    const identity = same ? dropped.identity : {};
-    const identitySerial = same ? dropped.identitySerial : this.serialFor(dropped !== undefined || changed);
+    const same = record !== undefined && record.checked === checked && (value.kind === 'reference' || checked === this.firstRevision);
+    const identity = same ? record.identity : {};
+    const identitySerial = same ? record.identitySerial : this.serialFor(record !== undefined || changed);
     const counted: Counted = { bytes: 0 };
     const held = (bytes: number): void => {
       counted.bytes += bytes;
@@ -1393,12 +1393,12 @@ export class FontCache {
         this.drop(key);
       }
     };
-    const retention: Retention = { kept: true, onDrop: [] };
+    const residency: Residency = { kept: true, onDrop: [] };
     const earlier = this.metrics.get(key);
     const metrics: MetricsSlot = { kept: earlier?.identitySerial === identitySerial ? earlier.metrics : undefined, built: undefined };
     const tablesKey = `${key}@${String(identitySerial)}`;
     // A model that shares the identity of the one it replaces must give what that model gave, which the objects that model read after its load, such as its glyph procedures, decided too, and takes the lookups and tables earlier models of the identity built: it records into the ReadSet those models recorded into, which the record kept. Serial 0 once the cache has forgotten a record, which a model of its key read before may have had, takes the lookups and tables earlier models of the serial built, from reads no set it can share recorded, so its set holds every number. No other load meets lookups or tables of its serial: any other serial is new, and serial 0 without a forgotten record is the key's first, since a model of the key that left the cache either left a record, which makes the next load take the identity or a new serial, or set `forgot`, and a load that fails builds neither.
-    const reads = this.retention === 'whole-call' ? undefined : ((same ? dropped.reads : undefined) ?? new ReadSet());
+    const reads = this.retention === 'whole-call' ? undefined : ((same ? record.reads : undefined) ?? new ReadSet());
     if (!same && identitySerial === 0 && this.forgot) {
       reads?.everything();
     }
@@ -1411,7 +1411,7 @@ export class FontCache {
       counts: this.retention !== 'whole-call',
       sharesName: this.source.objects.sharesName,
       sharedByEdits: [],
-      retention,
+      residency,
       tables: this.tables,
       tablesKey,
       identity,
@@ -1429,7 +1429,7 @@ export class FontCache {
       loaded = true;
     } finally {
       // A load that fails after the font's kept model or record was let go leaves nothing of the serial it took, so a later load of the key takes a new one when the call was edited.
-      if (!loaded && (dropped !== undefined || changed)) {
+      if (!loaded && (record !== undefined || changed)) {
         this.forgot = true;
       }
     }
@@ -1447,7 +1447,7 @@ export class FontCache {
     if ('mark' in keptValue) {
       this.marks.set(value, keptValue.mark);
     }
-    const entry: KeptFont = { model, counted, retention, checked, value: keptValue, equal: undefined, sharedByEdits: context.sharedByEdits };
+    const entry: KeptFont = { model, counted, residency, checked, value: keptValue, equal: undefined, sharedByEdits: context.sharedByEdits };
     this.fonts.set(key, entry);
     if (entry.sharedByEdits.length > 0) {
       this.sharing.add(entry);
@@ -1475,13 +1475,13 @@ export class FontCache {
 
   // Removes a kept model and empties what it kept for reuse.
   private release(key: string, kept: KeptFont): void {
-    const { model, counted, retention } = kept;
+    const { model, counted, residency } = kept;
     this.fonts.delete(key);
     this.sharing.delete(kept);
     kept.sharedByEdits.length = 0;
     this.bytes -= counted.bytes;
-    retention.kept = false;
-    for (const empty of retention.onDrop) {
+    residency.kept = false;
+    for (const empty of residency.onDrop) {
       empty();
     }
     for (const listener of this.dropListeners) {
@@ -1507,18 +1507,18 @@ export class FontCache {
   // Makes room before storing the record, charging each forgotten count so that a later reload charges only the load and takes a new identity.
   private recordDrop(record: DroppedRecord): void {
     const size = droppedRecordBytes(record.key);
-    while (this.droppedBytes + size > MAX_DROPPED_RECORD_BYTES) {
-      const oldest = this.dropped.oldest();
+    while (this.recordBytes + size > MAX_DROPPED_RECORD_BYTES) {
+      const oldest = this.records.oldest();
       this.forgot = true;
       if (oldest === undefined) {
         currentMeter().charge(record.bytes);
         return;
       }
       currentMeter().charge(oldest.bytes);
-      this.dropped.delete(oldest.key);
-      this.droppedBytes -= droppedRecordBytes(oldest.key);
+      this.records.delete(oldest.key);
+      this.recordBytes -= droppedRecordBytes(oldest.key);
     }
-    this.dropped.set(record);
-    this.droppedBytes += size;
+    this.records.set(record);
+    this.recordBytes += size;
   }
 }
