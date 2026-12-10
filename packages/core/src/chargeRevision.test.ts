@@ -478,7 +478,7 @@ const droppedTextSource = (): Uint8Array<ArrayBuffer> => {
   ]);
 };
 
-// A page that selects Type 0 font A, then B, C and D each in a saved graphics state of its own, each font counting 0.55 of what the content interpreter's font cache keeps, and shows a glyph after each Q in the font the restored state selected. The cache drops A, B and C while states hold them, and the reserve of dropped fonts that states hold, which keeps 16 MiB counted, releases A and then B to keep C, so that the glyphs shown after the last two Qs read B and A again, each charged its count.
+// A page that selects Type 0 font A, then B, C and D each in a saved graphics state of its own, each font counting 0.55 of what the content interpreter's font cache keeps, and shows a glyph after each Q in the font the restored state selected. The cache drops A, B and C while states hold them, and the reserve of dropped fonts that states hold, which keeps 16 MiB counted, releases A and then B to keep C, so that the glyphs shown after the last two Qs read B and A again, each charged as a first read, without the count a Tf selecting it again would charge.
 const restoredFontsSource = (): Uint8Array<ArrayBuffer> => {
   const names = ['A', 'B', 'C', 'D'];
   const pad = '[]'.repeat(Math.ceil((0.55 * 16 * 1024 * 1024) / 296));
