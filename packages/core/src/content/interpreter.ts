@@ -1452,14 +1452,16 @@ class Interpreter {
       return selection.model;
     }
     const { key, reference } = selection;
-    const value = reference ?? this.foundAgain(found, key);
+    // As at Tf, a font that resolves to null or cannot be parsed is no font.
+    const resolved = reference === undefined ? undefined : this.quietly(reference);
+    const value = reference === undefined ? this.foundAgain(found, key) : resolved === undefined || resolved.kind === 'null' ? undefined : reference;
     if (value === undefined) {
       this.failedCallouts++;
-      this.warn(
-        'font-unreadable',
-        `font ${key}: the ${found?.category === 'graphics-state' ? 'ExtGState' : 'Font'} resource ${latin1(found?.name ?? new Uint8Array())} no longer names the font`,
-        true,
-      );
+      const missing =
+        found === undefined
+          ? 'the font is not defined'
+          : `the ${found.category === 'graphics-state' ? 'ExtGState' : 'Font'} resource ${latin1(found.name)} no longer names the font`;
+      this.warn('font-unreadable', `font ${key}: ${missing}`, true);
       return undefined;
     }
     const model = this.font(key, () => this.fonts.font(value, key));
