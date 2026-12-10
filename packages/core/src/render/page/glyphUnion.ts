@@ -72,6 +72,9 @@ export class GlyphUnion {
       get box() {
         return base.box;
       },
+      get partialPage() {
+        return base.partialPage;
+      },
       composite: (band, coverage, colour) => {
         this.add(band, coverage, colour);
       },

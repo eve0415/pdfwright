@@ -58,7 +58,16 @@ const sceneOf = ({ paper = WHITE, maxRenderBytes, maxProcessedBytes = UNLIMITED,
   const memory = new RenderMemory({ maxRenderBytes });
   const colours = { mode, paintColorants } satisfies FrameParts['colours'];
   const budgets = operationBudgets({ maxProcessedBytes, maxImageBytes: UNLIMITED });
-  const frames = new Frames({ rgba, width: WIDTH, height: HEIGHT, memory, charges: new RenderCharges(), colours, masks: new SoftMasks(memory) });
+  const frames = new Frames({
+    rgba,
+    width: WIDTH,
+    height: HEIGHT,
+    memory,
+    charges: new RenderCharges(),
+    colours,
+    masks: new SoftMasks(memory),
+    pageBox: { left: 0, top: 0, right: WIDTH, bottom: HEIGHT },
+  });
   const run = <T>(work: () => T): T => withBudgets(budgets, work);
   return {
     rgba,
