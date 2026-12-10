@@ -7,6 +7,7 @@ import type { PdfDictionaryEntries } from '../../object/pdfDictionaryEntries.ts'
 import type { PdfObject } from '../../object/pdfObject.ts';
 import type { AlternateSummary, ColorantKind, ColorantsBudget, SpaceColorant } from './colorSpaceColorants.ts';
 
+import { compareBytes } from '../../bytes/compareBytes.ts';
 import { DefaultColorSpaces } from '../../content/defaultColorSpace.ts';
 import { MAX_INSPECT_WARNINGS, PageWarnings } from '../../content/inspectWarning.ts';
 import { INSPECTION_KEPT_CONTENT_LIMITS, interpretPage, interpreterLimits, paintAlpha } from '../../content/interpreter.ts';
@@ -204,16 +205,6 @@ const contextPainters = ({ sources }: PaintContext): Array<PaintedBy> => {
     painters.push('annotation');
   }
   return painters;
-};
-
-const compareBytes = (left: Uint8Array, right: Uint8Array): number => {
-  for (let index = 0; index < Math.min(left.length, right.length); index++) {
-    const difference = (left[index] ?? 0) - (right[index] ?? 0);
-    if (difference !== 0) {
-      return difference;
-    }
-  }
-  return left.length - right.length;
 };
 
 class PageScan {

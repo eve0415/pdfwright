@@ -3,12 +3,13 @@ import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
+import { sameBytes } from '../bytes/compareBytes.ts';
 import { parsedDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { PdfDictionaryEntries, pdfArray, pdfDictionary, pdfInteger, pdfName, pdfReal, pdfReference, pdfString } from '../object/pdfObject.ts';
 import { latin1Bytes } from '../testing/pdfBuilder.ts';
 
 import { compareFontValues, compareWithForm, MAX_COMPARED_FONT_STEPS } from './loadFont.ts';
-import { sameForm, writtenForm } from './writtenForm.ts';
+import { writtenForm } from './writtenForm.ts';
 
 // The eight bytes of a double, most significant first.
 const ZERO = [0, 0, 0, 0, 0, 0, 0, 0];
@@ -77,11 +78,11 @@ describe('the canonical form of a value', () => {
     const double = writtenForm(pdfReal(1.5), MAX_COMPARED_FONT_STEPS).bytes;
     const integer = writtenForm(pdfInteger(1), MAX_COMPARED_FONT_STEPS).bytes;
     const real = writtenForm(pdfReal(1), MAX_COMPARED_FONT_STEPS).bytes;
-    expect([exact === undefined ? undefined : [...exact], exact !== undefined && double !== undefined && sameForm(exact, double)]).toStrictEqual([
+    expect([exact === undefined ? undefined : [...exact], exact !== undefined && double !== undefined && sameBytes(exact, double)]).toStrictEqual([
       [4, ...ONE_AND_A_HALF],
       true,
     ]);
-    expect(integer !== undefined && real !== undefined && sameForm(integer, real)).toBe(false);
+    expect(integer !== undefined && real !== undefined && sameBytes(integer, real)).toBe(false);
   });
 
   it('writes an integer as its zigzag value, 2v for 0 or more and -2v - 1 below, seven bits a byte with the low bits first', () => {
@@ -104,7 +105,7 @@ describe('the canonical form of a value', () => {
 
   it('writes an integer and its negation apart', () => {
     const forms = [1, -1, 2, -2].map(value => writtenForm(pdfInteger(value), MAX_COMPARED_FONT_STEPS).bytes);
-    expect(forms.map(bytes => forms.filter(other => bytes !== undefined && other !== undefined && sameForm(bytes, other)).length)).toStrictEqual([1, 1, 1, 1]);
+    expect(forms.map(bytes => forms.filter(other => bytes !== undefined && other !== undefined && sameBytes(bytes, other)).length)).toStrictEqual([1, 1, 1, 1]);
   });
 
   it('writes an integer of magnitude 2^52 - 1 as a varint and one of magnitude 2^52 as a double under a tag of its own', () => {
@@ -125,7 +126,7 @@ describe('the canonical form of a value', () => {
   it('writes an integer of 2^52 apart from the real of that value', () => {
     const integer = writtenForm(wideInteger(4_503_599_627_370_496), MAX_COMPARED_FONT_STEPS).bytes;
     const real = writtenForm(pdfReal(4_503_599_627_370_496), MAX_COMPARED_FONT_STEPS).bytes;
-    expect([formOf(pdfReal(4_503_599_627_370_496)), integer !== undefined && real !== undefined && sameForm(integer, real)]).toStrictEqual([
+    expect([formOf(pdfReal(4_503_599_627_370_496)), integer !== undefined && real !== undefined && sameBytes(integer, real)]).toStrictEqual([
       [[4, ...TWO_TO_THE_52], 1, 1],
       false,
     ]);
@@ -140,7 +141,7 @@ describe('the canonical form of a value', () => {
     ]);
   });
 
-  it('gives no bytes for a NaN integer or real, alone or inside a container, having counted the steps up to it', () => {
+  it('gives no bytes for a NaN integer or real, alone or inside a container, having counted the steps of the whole value', () => {
     expect([
       formOf({ kind: 'integer', value: Number.NaN }),
       formOf({ kind: 'real', value: Number.NaN }),
@@ -150,7 +151,25 @@ describe('the canonical form of a value', () => {
       [undefined, 1, 1],
       [undefined, 1, 1],
       [undefined, 1, 1],
-      [undefined, 3, 3],
+      [undefined, 4, 4],
+    ]);
+  });
+
+  it('counts the steps of a whole dictionary holding a NaN, whichever key the NaN is under', () => {
+    // The dictionary, three keys of 1 byte and three values take 7 steps.
+    const nanFirst = dictionary([
+      ['A', { kind: 'real', value: Number.NaN }],
+      ['B', pdfInteger(0)],
+      ['C', pdfInteger(0)],
+    ]);
+    const nanLast = dictionary([
+      ['A', pdfInteger(0)],
+      ['B', pdfInteger(0)],
+      ['C', { kind: 'real', value: Number.NaN }],
+    ]);
+    expect([formOf(nanFirst), formOf(nanLast)]).toStrictEqual([
+      [undefined, 7, 7],
+      [undefined, 7, 7],
     ]);
   });
 
@@ -255,6 +274,81 @@ describe('the canonical form of a value', () => {
       [[11, 1, 1, 0x42, 3, 2], 4, 3],
       [undefined, 3, 2],
     ]);
+  });
+
+  it('reads no more items of an array than the steps left can reach', () => {
+    let reads = 0;
+    // 10,000 zeros, each read through a getter that counts the read.
+    const items: Array<PdfDirectObject> = [];
+    for (let index = 0; index < 10_000; index++) {
+      Object.defineProperty(items, index, {
+        get: () => {
+          reads++;
+          return pdfInteger(0);
+        },
+        enumerable: true,
+      });
+    }
+    // The outer array and /ABCDE take 7 of the 4,096 steps and the counted array 1 more, so 4,088 are left and its first 4,089 items reach one step past them.
+    expect([formOf(pdfArray([pdfName('ABCDE'), pdfArray(items)]), MAX_COMPARED_FONT_STEPS), reads]).toStrictEqual([[undefined, 4097, 4096], 4089]);
+  });
+
+  it('gives the limit for an array holding a NaN and longer than the steps left', () => {
+    const nanFirst = pdfArray([{ kind: 'integer', value: Number.NaN }, ...Array.from({ length: 5 }, () => pdfInteger(0))]);
+    expect(formOf(nanFirst, 3)).toStrictEqual([undefined, 4, 3]);
+  });
+
+  it('reads the entries of a dictionary whose entries other than null number the steps left, and none of one with one more entry or more', () => {
+    // Entries /K0 0, /K1 0 and so on, counting each entry read.
+    class CountedEntries extends PdfDictionaryEntries {
+      reads = 0;
+      override *entries(): IterableIterator<[Uint8Array<ArrayBuffer>, PdfDirectObject]> {
+        for (const entry of super.entries()) {
+          this.reads++;
+          yield entry;
+        }
+      }
+    }
+    const counted = (count: number): CountedEntries =>
+      new CountedEntries(Array.from({ length: count }, (_, index) => [latin1Bytes(`K${String(index)}`), pdfInteger(0)]));
+    const atSteps = counted(4088).set(latin1Bytes('N'), { kind: 'null' });
+    const pastSteps = counted(4089);
+    const farPastSteps = counted(5000);
+    // The outer array and /ABCDE take 7 of the 4,096 steps and the dictionary 1 more, so 4,088 are left.
+    const forms = [atSteps, pastSteps, farPastSteps].map(entries => [
+      formOf(pdfArray([pdfName('ABCDE'), pdfDictionary(entries)]), MAX_COMPARED_FONT_STEPS),
+      entries.reads,
+    ]);
+    expect(forms).toStrictEqual([
+      [[undefined, 4097, 4096], 4088],
+      [[undefined, 4097, 4096], 0],
+      [[undefined, 4097, 4096], 0],
+    ]);
+  });
+
+  it('writes a dictionary whose entries number the steps left, counting only those that are not null, and gives no bytes for one with more', () => {
+    // An empty key takes no step, so the entry takes 1 step and the dictionary 2 on the right, and its two null entries 2 more on the left.
+    const oneEntry = pdfDictionary(
+      new PdfDictionaryEntries([
+        [latin1Bytes('A'), { kind: 'null' }],
+        [latin1Bytes('B'), { kind: 'null' }],
+        [new Uint8Array(), pdfInteger(0)],
+      ]),
+    );
+    expect([formOf(oneEntry, 2), formOf(oneEntry, 1)]).toStrictEqual([
+      [[11, 1, 0, 3, 0], 4, 2],
+      [undefined, 2, 1],
+    ]);
+  });
+
+  it('gives the limit for a dictionary holding a NaN and with more entries than steps left', () => {
+    // The dictionary takes 1 of 3 steps, and its 3 entries take at least 3 more.
+    const nanFirst = dictionary([
+      ['A', { kind: 'real', value: Number.NaN }],
+      ['B', pdfInteger(0)],
+      ['C', pdfInteger(0)],
+    ]);
+    expect(formOf(nanFirst, 3)).toStrictEqual([undefined, 4, 3]);
   });
 
   it('writes values nested deeper than 256 levels', () => {

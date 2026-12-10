@@ -30,6 +30,7 @@ import type { GlyphBoundsReading } from './trueType/glyphBounds.ts';
 import type { ProcedureSummary } from './type3Procedures.ts';
 import type { WrittenForm } from './writtenForm.ts';
 
+import { sameBytes } from '../bytes/compareBytes.ts';
 import { unreadable } from '../content/unreadable.ts';
 import { currentMeter } from '../document/operation.ts';
 import { RecencyMap } from '../document/recencyMap.ts';
@@ -51,7 +52,7 @@ import { standard14Metrics } from './standard14.ts';
 import { readTrueTypeCmap } from './trueType/cmapTable.ts';
 import { readTrueTypeGlyphBounds } from './trueType/glyphBounds.ts';
 import { normalised, readProcedure } from './type3Procedures.ts';
-import { sameForm, writtenForm } from './writtenForm.ts';
+import { writtenForm } from './writtenForm.ts';
 
 const SUBTYPE = pdfName('Subtype').bytes;
 const BASE_FONT = pdfName('BaseFont').bytes;
@@ -259,7 +260,7 @@ export const compareWithForm = (form: WrittenForm, value: PdfObject, limit: numb
     return { equal: false, steps: 0 };
   }
   const candidate = writtenForm(value, limit);
-  const equal = candidate.bytes !== undefined && sameForm(form.bytes, candidate.bytes);
+  const equal = candidate.bytes !== undefined && sameBytes(form.bytes, candidate.bytes);
   return { equal, steps: equal ? form.left : candidate.right };
 };
 
@@ -287,7 +288,7 @@ export const sameWrittenForms = (left: WrittenForm, right: WrittenForm): boolean
   left.left <= MAX_COMPARED_FONT_STEPS &&
   right.bytes !== undefined &&
   right.right <= MAX_COMPARED_FONT_STEPS &&
-  sameForm(left.bytes, right.bytes);
+  sameBytes(left.bytes, right.bytes);
 
 /** The codes whose glyphs a composite font keeps for reuse; a code shown past them is split again at each string that shows it. */
 export const MAX_CACHED_CODES: number = 16_384;
@@ -305,8 +306,6 @@ const SIMPLE_GLYPH_BYTES = 448;
 const GLYPH_STORE_BYTES = 256;
 const COMPOSITE_GLYPH_BYTES = 576;
 const PROCEDURE_BYTES = 256;
-
-const sameBytes = (left: Uint8Array, right: Uint8Array): boolean => left.length === right.length && left.every((byte, index) => byte === right[index]);
 
 // Counts the direct values under `roots`, each dictionary walked once and no reference followed, leaving out the entries of `skipped` with the given keys.
 // A name value counts as a value alone and a key as an entry and its length when the document holds its byte array in its name table or edited objects (`shared`).

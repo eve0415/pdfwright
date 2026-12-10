@@ -5,6 +5,7 @@ import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
 import type { StreamBytes } from '../object/streamBytes.ts';
 import type { ValuePath, ValueSummary } from './pdfDifference.ts';
 
+import { sameBytes } from '../bytes/compareBytes.ts';
 import { currentMeter } from '../document/operation.ts';
 import { isUnreadableObject } from '../document/unreadableObject.ts';
 import { createMd5 } from '../hash/md5.ts';
@@ -58,9 +59,8 @@ const latin1 = (bytes: Uint8Array): string => {
 };
 
 // A view of the same bytes, as unchanged stream data is after a save that shares the source buffer, is equal without a byte comparison.
-const sameBytes = (left: Uint8Array, right: Uint8Array): boolean =>
-  left.length === right.length &&
-  ((left.buffer === right.buffer && left.byteOffset === right.byteOffset) || left.every((byte, index) => byte === right[index]));
+const sameViewedBytes = (left: Uint8Array, right: Uint8Array): boolean =>
+  (left.length === right.length && left.buffer === right.buffer && left.byteOffset === right.byteOffset) || sameBytes(left, right);
 
 interface EncodedDigest {
   readonly length: number;
@@ -93,7 +93,7 @@ const producedData = (
   }
   const a = encodedDigest(left.data, producedA);
   const b = encodedDigest(right.data, producedB);
-  return { a, b, equal: sameEncoding && a.length === b.length && sameBytes(a.digest, b.digest) };
+  return { a, b, equal: sameEncoding && a.length === b.length && sameViewedBytes(a.digest, b.digest) };
 };
 
 const serializedText = (value: PdfDirectObject): string => {
@@ -136,7 +136,7 @@ const scalarEqual = (left: Value, right: Value): boolean => {
     return leftNumber === numberOf(right);
   }
   if (left?.kind === 'string' && right?.kind === 'string') {
-    return sameBytes(left.bytes, right.bytes);
+    return sameViewedBytes(left.bytes, right.bytes);
   }
   if (isNull(left) || isNull(right)) {
     return isNull(left) && isNull(right);
