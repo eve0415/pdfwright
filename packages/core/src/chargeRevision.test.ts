@@ -165,6 +165,9 @@ const expectedInputs = {
   readRangeGapSource: 'c2adcb34ef03d06ca440337f27549a375aedfd4d22beb1cea288ed0a66cba357',
   droppedRecordsSource: '1a099358f54377f00c53602bf7bc3bd22a59fea0f4eae9fb8b41a2f61a212584',
   forgottenRecordSource: '492f7e67247719f39c53fc3375a52aacb28b79cccf35202c2f34e9cdd5907617',
+  directFontFormSource: '246bb9a53b4d02fef62719973f72eb34a1a5d0da86249a43ddde62ca4addbddb',
+  unsharedNamesSource: 'b935ba6bceb37cb4d2d54c83247833512803255813755d7376daf57d2b556643',
+  writtenFontFormSource: 'dbfe6952025368db76b352aa68e254740b2ae0cf5b9ad5ff94eadbb4e5427fe9',
   keptChainsSource: 'eede5760d947d915da0aa09d366690c8f7b04fc98ab58509a46e277c2dc6f8d7',
   chargedChainSource: 'cfd245b66bff8472344e869ae929c64576dbee454bd3da149c42351d1a7e8284',
   inheritedTintSource: '98083e5ed6cdeb441855531a3da89ef9b6b6f090b88193f58bfa40034af4cc4f',
@@ -370,6 +373,14 @@ const PAD_FONTS: ReadonlyArray<TestObject> = [20, 21, 22].map(number => ({
 }));
 const PAD_RESOURCES = '/P 20 0 R/U 21 0 R/V 22 0 R';
 const PAD_SELECTIONS = '/P 10 Tf /U 10 Tf /V 10 Tf';
+// A direct Type 0 font with W and W2 arrays, selected again after the three pad fonts drop it.
+const directFontFormSource = (): Uint8Array<ArrayBuffer> => {
+  const descendant =
+    '<</Type/Font/Subtype/CIDFontType0/BaseFont/Boxes/CIDSystemInfo<</Registry(Adobe)/Ordering(Identity)/Supplement 0>>/W[1[600 650]]/W2[1[-900 300 880]]>>';
+  const font = `<</Type/Font/Subtype/Type0/BaseFont/Boxes/Encoding/Identity-V/DescendantFonts[${descendant}]>>`;
+  return onePage(`/Font<</A${font}${PAD_RESOURCES}>>`, `BT /A 10 Tf <0001> Tj ${PAD_SELECTIONS} /A 10 Tf <0001> Tj ET`, PAD_FONTS);
+};
+
 // Object 30, which no font reads, and object 31, whose value an edit sets it to.
 const UNREAD_OBJECTS: ReadonlyArray<TestObject> = [
   { number: 30, body: '<</N 1>>' },
@@ -462,6 +473,32 @@ const droppedTextSource = (): Uint8Array<ArrayBuffer> => {
     { number: 11, body: streamBody('', '1 begincodespacerange <00> <FF> endcodespacerange 1 beginbfchar <41> <00660069> endbfchar') },
     ...pads.map(number => ({ number, body: `<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Pad[${'0 '.repeat(90_000)}]>>` })),
   ]);
+};
+
+// A name of 200 bytes, which the document never shares, distinct for each index.
+const unsharedName = (index: number): string => `${String(index).padStart(4, '0')}${'n'.repeat(196)}`;
+
+// A page that selects font A, whose dictionary holds 1,000 names of 200 bytes and a dictionary of 100 keys of 200 bytes, then three fonts of 90,000 values each, so that the content interpreter's font cache drops A, and then selects A again, which charges the count A had when it was dropped. A name or key longer than 127 bytes has bytes of its own, never the array the document shares for its spelling, and the count takes them in.
+const unsharedNamesSource = (): Uint8Array<ArrayBuffer> => {
+  const pads = [21, 22, 23];
+  const resources = `/Font<</A 10 0 R${pads.map(number => `/P${String(number)} ${String(number)} 0 R`).join('')}>>`;
+  const content = `BT /A 10 Tf ${pads.map(number => `/P${String(number)} 10 Tf`).join(' ')} /A 10 Tf ET`;
+  const names = Array.from({ length: 1000 }, (_, index) => `/${unsharedName(index)}`).join(' ');
+  const keys = Array.from({ length: 100 }, (_, index) => `/${unsharedName(index)} 0`).join(' ');
+  return onePage(resources, content, [
+    { number: 10, body: `<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Names[${names}]/Keys<<${keys}>>>>` },
+    ...pads.map(number => ({ number, body: `<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Pad[${'0 '.repeat(90_000)}]>>` })),
+  ]);
+};
+
+// A page whose Resources write font A directly, a Type 0 font whose CIDFontType0 descendant, written directly, holds a direct W of 300 widths, selected, then the three pad fonts, which drop it, and A selected again, which charges the count A had when it was dropped. A font that keeps a copy of a dictionary written directly without its descendant's W counts the canonical form of the dictionary as written, and the count takes it in.
+const writtenFontFormSource = (): Uint8Array<ArrayBuffer> => {
+  const descendant = `<</Type/Font/Subtype/CIDFontType0/BaseFont/X/CIDSystemInfo<</Registry(Adobe)/Ordering(Identity)/Supplement 0>>/W[1[${Array.from({ length: 300 }, (_, index) => String(200 + index)).join(' ')}]]>>`;
+  return onePage(
+    `/Font<</A<</Type/Font/Subtype/Type0/BaseFont/X/Encoding/Identity-H/DescendantFonts[${descendant}]>>${PAD_RESOURCES}>>`,
+    `BT /A 10 Tf ${PAD_SELECTIONS} /A 10 Tf ET`,
+    PAD_FONTS,
+  );
 };
 
 // A page whose content selects, in turn, `count` distinct direct empty font dictionaries of its Font subdictionary: each counts 4,320 bytes, so the content interpreter's font cache keeps the last 3,883 and records each font it drops, the record counting 256 bytes beside its key, `direct:3.0:` and the resource name in hexadecimal. The first font's name has 6 bytes and every other font's 4, so the records of 15,252 fonts, those dropped when 19,135 are selected, count 4 MiB, the bound on them, and a font more makes the cache forget the record of the first font and charge its count.
@@ -2562,6 +2599,9 @@ const inputs = {
   readRangeGapSource: readRangeGapSource(),
   droppedRecordsSource: droppedRecordsSource(19_135),
   forgottenRecordSource: droppedRecordsSource(19_136),
+  directFontFormSource: directFontFormSource(),
+  unsharedNamesSource: unsharedNamesSource(),
+  writtenFontFormSource: writtenFontFormSource(),
   keptChainsSource: keptChainsSource(4096),
   chargedChainSource: keptChainsSource(4097),
   inheritedTintSource: inheritedTintSource(4096, 'after'),
@@ -2758,6 +2798,9 @@ const chargeMeasurements = () => {
     'extractText.droppedFontText': () => charged(inputs.droppedTextSource, document => extractText(document, 0)),
     'extractText.droppedFontRecords': () => charged(inputs.droppedRecordsSource, document => extractText(document, 0)),
     'extractText.forgottenFontRecord': () => charged(inputs.forgottenRecordSource, document => extractText(document, 0)),
+    'extractText.directFontForm': () => charged(inputs.directFontFormSource, document => extractText(document, 0)),
+    'extractText.unsharedFontNames': () => charged(inputs.unsharedNamesSource, document => extractText(document, 0)),
+    'extractText.writtenFontForm': () => charged(inputs.writtenFontFormSource, document => extractText(document, 0)),
     'extractText.cidWidths': () => charged(inputs.cidWidthsSource, document => extractText(document, 0)),
     'extractText.largeCollectionCid': () =>
       charged(inputs.largeCollectionCidSource, document => {

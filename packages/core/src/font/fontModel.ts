@@ -128,6 +128,8 @@ export interface FontModel {
   readonly key: string;
   readonly reference: PdfReference | undefined;
   readonly dictionary: PdfDictionaryEntries;
+  /** Stands for the font dictionary as written: `dictionary` itself, or, for a model that keeps a copy of it without its descendant's W and W2 arrays, a mark every model its cache reads from that dictionary shares. */
+  readonly written: object;
   readonly subtype: FontSubtype;
   readonly descendant: DescendantFont | undefined;
   /** BaseFont as stored. */

@@ -9,6 +9,7 @@ import { loadDocument } from '../../document/loadDocument.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { PdfDictionaryEntries, pdfDictionary, pdfInteger, pdfName, pdfReference } from '../../object/pdfObject.ts';
 import { latin1Text, streamBody } from '../../testing/pdfBuilder.ts';
+import { syntheticCffTable } from '../../testing/syntheticCff.ts';
 import { syntheticTrueType } from '../../testing/syntheticTrueType.ts';
 import { textPdfBytes } from '../../testing/textPdf.ts';
 import { renderPage } from '../renderPage.ts';
@@ -502,5 +503,53 @@ describe('what fontProvider gave, in a call with no edit', () => {
       }),
     );
     expect({ asked, charged: budget.processedBytes.spent }).toStrictEqual({ asked: ['Foo', 'Bar'], charged: 48_899 });
+  });
+});
+
+// A simple Type1C font whose descriptor, written in it, embeds stream 15, a program whose glyph named A is a box 700 units tall and whose glyph named B one 300 units tall, its built-in encoding giving them codes 0x58 and 0x59; its Encoding dictionary, written in the font, names code 65 `name` through its Differences array.
+const namedFont = (name: string): string =>
+  `<</Type/Font/Subtype/Type1/BaseFont/Boxes/Encoding<</Differences[65/${name}]>>/FirstChar 65/LastChar 65/Widths[500]/FontDescriptor<</Flags 32/FontFile3 15 0 R>>>>`;
+
+// The red value of pixels (12, 14) and (42, 14), 0 where a glyph covers them, on a page that shows A in font 10, which names the glyph A for it, at x = 10, then A in font 11, for which fontProvider is asked and sets font 10 to font 12, which names the glyph B for it, then drops font 10 with three large fonts and shows A in font 10 again at x = 40: (12, 14) and (42, 14), 6 points above the baseline, are inside the glyph A only.
+const namedAfterEdit = (): [number | undefined, number | undefined] => {
+  const cff = syntheticCffTable({
+    name: 'Boxes',
+    characters: [],
+    glyphs: [{ advance: 500 }, { advance: 500, box: [0, 0, 500, 700], sid: 34 }, { advance: 500, box: [0, 0, 500, 300], sid: 35 }],
+    keying: { kind: 'name', encoding: [0x58, 0x59] },
+  }).bytes;
+  const document = loadDocument(
+    textPdfBytes({
+      pages: [
+        {
+          resources: '/Font<</A 10 0 R/M 11 0 R/P 20 0 R/U 21 0 R/V 22 0 R>>',
+          content: 'BT /A 10 Tf 1 0 0 1 10 10 Tm (A) Tj /M 10 Tf 1 0 0 1 20 10 Tm (A) Tj /P 10 Tf /U 10 Tf /V 10 Tf /A 10 Tf 1 0 0 1 40 10 Tm (A) Tj ET',
+          mediaBox: '0 0 60 30',
+        },
+      ],
+      objects: [
+        { number: 10, body: namedFont('A') },
+        { number: 11, body: '<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>' },
+        { number: 12, body: namedFont('B') },
+        { number: 15, body: streamBody('/Subtype/Type1C', latin1Text(cff)) },
+        padFont(20),
+        padFont(21),
+        padFont(22),
+      ],
+    }),
+  );
+  const bitmap = renderPage(document, 0, {
+    size: PPI_72,
+    fontProvider: () => {
+      document.set({ kind: 'reference', objectNumber: 10, generation: 0 }, document.get({ kind: 'reference', objectNumber: 12, generation: 0 }));
+      return undefined;
+    },
+  });
+  return [bitmap.rgba[(14 * bitmap.width + 12) * 4], bitmap.rgba[(14 * bitmap.width + 42) * 4]];
+};
+
+describe('a font whose Encoding dictionary, written in it, an edit changed during the call', () => {
+  it('is drawn with the glyph its edited Differences name after it is read again', () => {
+    expect(namedAfterEdit()).toStrictEqual([0, 255]);
   });
 });

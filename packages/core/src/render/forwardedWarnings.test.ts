@@ -60,6 +60,18 @@ describe('warnings forwarded from the interpreter', () => {
       expect(page.warnings).toStrictEqual([{ kind: 'font-not-drawn', detail: 'Helvetica: not-embedded: the font embeds no program' }]);
     });
 
+    it('reports the embedded Type 1 program of a font with a direct descriptor', () => {
+      const page = render({
+        content: 'BT /F 10 Tf (A) Tj ET',
+        resources: '/Font<</F 100 0 R>>',
+        objects: [
+          { number: 100, body: '<</Type/Font/Subtype/Type1/BaseFont/Foo/FontDescriptor<</Type/FontDescriptor/FontName/Foo/Flags 32/FontFile 101 0 R>>>>' },
+          { number: 101, body: streamBody('', '%!PS-AdobeFont-1.0') },
+        ],
+      });
+      expect(page.warnings).toStrictEqual([{ kind: 'font-not-drawn', detail: 'Foo: type1: the font embeds a Type 1 program, which is not read' }]);
+    });
+
     it('keeps the warnings of two fonts apart, each one warning', () => {
       const page = render({
         content: 'BT /F1 10 Tf (A) Tj /F2 10 Tf (A) Tj ET',

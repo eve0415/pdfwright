@@ -256,6 +256,12 @@ export class ObjectStore {
     return this.context;
   }
 
+  /** Whether `bytes` is the array the store's parses share for every name so spelled (LexContext `names`). It reads at most 127 bytes. */
+  sharesName(bytes: Uint8Array): boolean {
+    const { names } = this.context;
+    return names !== undefined && bytes.length <= 127 && names.get(String.fromCharCode(...bytes)) === bytes;
+  }
+
   // Adds a parsed object as the most recently used, then trims the cache to its budget without evicting that object.
   private remember(object: StoredObject): void {
     // A parse nested in a parse of the same object adds it twice; the later copy takes the earlier one's place in the order and replaces its cost.

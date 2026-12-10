@@ -3562,3 +3562,178 @@ describe('fonts edited while a page is walked', () => {
     });
   });
 });
+
+// The direct Type 0 font K, whose descendant, written in it, holds a direct W that gives CID 1 the width object 81 names and CID 2 `width`.
+const metricFreeCopied = (width: number): string =>
+  `<</Type/Font/Subtype/Type0/BaseFont/K/Encoding/Identity-H/DescendantFonts[<</Type/Font/Subtype/CIDFontType0/BaseFont/K/CIDSystemInfo<</Registry(Adobe)/Ordering(Identity)/Supplement 0>>/W[1[81 0 R ${String(width)}]]/DW 1000>>]>>`;
+// The direct Type 3 font Y, whose direct Encoding names A by `name`: a, which procedure 61 draws green, or b, which procedure 62 draws red.
+const differencesFont = (name: string): string =>
+  `<</Type/Font/Subtype/Type3/FontBBox[0 0 1000 1000]/FontMatrix[0.001 0 0 0.001 0 0]/CharProcs<</a 61 0 R/b 62 0 R>>/Encoding<</Differences[65/${name}]>>/FirstChar 65/LastChar 65/Widths[500]>>`;
+// The direct Type 1 font S, which gives B, past LastChar, the MissingWidth of its direct descriptor, `missingWidth`.
+const missingWidthFont = (missingWidth: string): string =>
+  `<</Type/Font/Subtype/Type1/BaseFont/Helvetica/FirstChar 65/LastChar 65/Widths[600]/FontDescriptor<</Type/FontDescriptor/FontName/Helvetica/Flags 32/MissingWidth ${missingWidth}>>>>`;
+// The page's Font subdictionary, with K, Y, S and font P, 91.
+const directFontsHolder = (k: string, y: string, s: string): string => `<</K ${k}/Y ${y}/S ${s}/P 91 0 R>>`;
+
+describe('direct fonts whose dictionaries an edit changes while a page is walked', () => {
+  describe('properties', () => {
+    // The objects an edit can set, each with the values it can take, the first its value in the document: font subdictionary 80, whose second value writes the first again and whose later ones change K's W, Y's Differences or S's MissingWidth; the width object 81 gives K's CID 1; and the MissingWidth object 83 gives S.
+    const VALUES = {
+      80: [
+        directFontsHolder(metricFreeCopied(400), differencesFont('a'), missingWidthFont('83 0 R')),
+        directFontsHolder(metricFreeCopied(400), differencesFont('a'), missingWidthFont('83 0 R')),
+        directFontsHolder(metricFreeCopied(700), differencesFont('a'), missingWidthFont('83 0 R')),
+        directFontsHolder(metricFreeCopied(400), differencesFont('b'), missingWidthFont('83 0 R')),
+        directFontsHolder(metricFreeCopied(400), differencesFont('a'), missingWidthFont('444')),
+      ],
+      81: ['600', '900'],
+      83: ['250', '400'],
+    } as const satisfies Record<number, Array<string>>;
+    const VALUE_COUNTS = new Map(Object.entries(VALUES).map(([number, values]) => [Number(number), values.length]));
+    const EDITED = [80, 81, 83];
+    const objects: ReadonlyArray<TestObject> = [
+      ...NESTED_PROCEDURES,
+      // Form 85 shows Y after K, selected from the page's Font subdictionary, which it shares.
+      { number: 85, body: formStream('<</Font 80 0 R>>', 'BT /K 10 Tf 0 0 Td <00010002> Tj /Y 10 Tf (A) Tj ET') },
+      // Font 91 alone counts more than the page's font cache keeps, each of its empty arrays at 296 bytes, so selecting it drops every other font.
+      { number: 91, body: `<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Pad[${'[]'.repeat(Math.ceil(MAX_FONT_CACHE_BYTES / 296))}]>>` },
+      ...Object.entries(VALUES).flatMap(([number, values]) => [
+        { number: Number(number), body: values[0] },
+        ...values.map((body, index) => ({ number: 1000 + 10 * Number(number) + index, body })),
+      ]),
+    ];
+    // What a page draws between two blue fills, each unit selecting its fonts with its state restored after it: Y's glyph placed after K's glyphs or S's, so that its position shows their widths, Y's glyph alone, whose colour shows its Differences, form 85, which a walk of each form once for each state skips when it is drawn again in the same state, and a selection of P.
+    const UNITS = {
+      composite: 'q BT /K 10 Tf 0 0 Td <00010002> Tj /Y 10 Tf (A) Tj ET Q',
+      missingWidth: 'q BT /S 10 Tf 0 0 Td (B) Tj /Y 10 Tf (A) Tj ET Q',
+      differences: 'q BT /Y 10 Tf 0 0 Td (A) Tj ET Q',
+      form: '/Fm Do',
+      drop: 'q BT /P 1 Tf ET Q',
+    } as const satisfies Record<string, string>;
+    type Unit = keyof typeof UNITS;
+
+    // An edit that sets object `number` to its value of index `value`, made at the blue fill before unit `at`.
+    interface Edit {
+      readonly at: number;
+      readonly number: number;
+      readonly value: number;
+    }
+    const apply = (document: LoadedDocument, { number, value }: Edit): void => {
+      document.set(pdfReference(number, 0), document.get(pdfReference(1000 + 10 * number + (value % (VALUE_COUNTS.get(number) ?? 1)), 0)));
+    };
+
+    // The paints of each unit as its description, sources and transform, with the walk; `during` made as their fills are walked.
+    const walkUnits = (
+      document: LoadedDocument,
+      forms: Forms,
+      during: ReadonlyArray<Edit>,
+    ): Walked & { readonly units: ReadonlyArray<ReadonlyArray<string>> } => {
+      const markers = new Map(Array.from({ length: 32 }, (_, index) => [`fill DeviceRGB 0 0 ${String(round((index + 1) / 100))}`, index]));
+      const paints: Array<PagePaint> = [];
+      const units: Array<Array<string>> = [];
+      const walked = walkPaints(
+        document,
+        0,
+        paint => {
+          paints.push(paint);
+          const described = describePaint(paint);
+          const index = markers.get(described);
+          if (index === undefined) {
+            units.at(-1)?.push(JSON.stringify([described, paint.sources, paint.transform.map(round)]));
+          } else {
+            units.push([]);
+            for (const edit of during.filter(({ at }) => at === index)) {
+              apply(document, edit);
+            }
+          }
+          return undefined;
+        },
+        { forms },
+      );
+      return { paints, walk: walked, units };
+    };
+
+    const unit = fc.oneof(
+      { arbitrary: fc.constantFrom<Unit>('composite', 'missingWidth', 'differences', 'form'), weight: 8 },
+      { arbitrary: fc.constant<Unit>('drop'), weight: 1 },
+    );
+    const page = fc.record({
+      chosen: fc.array(unit, { minLength: 2, maxLength: 6 }),
+      edits: fc.array(fc.record({ at: fc.nat({ max: 5 }), object: fc.nat({ max: EDITED.length - 1 }), value: fc.nat({ max: 4 }) }), {
+        minLength: 1,
+        maxLength: 2,
+      }),
+    });
+    type Page = typeof page extends fc.Arbitrary<infer T> ? T : never;
+
+    // Walks the page `chosen` describes every draw and once for each state with `edits` made during the call, and gives the judgements of both walks, whether both are complete without warnings, and the units drawn after an edit beside the units a walk of the document with the edits made before them draws.
+    const walkedWithEdits = ({ chosen, edits: drawn }: Page) => {
+      const edits = drawn.map(({ at, object, value }): Edit => ({ at: at % chosen.length, number: EDITED[object] ?? 80, value }));
+      const content = chosen.map((name, index) => `${unitMarker(index)} ${UNITS[name]}`).join(' ');
+      const document = loadDocument(
+        textPdfBytes({ pages: [{ content, resources: '/Font 80 0 R/XObject<</Fm 85 0 R>>', mediaBox: '0 0 1000 1000' }], objects }),
+      );
+      const restore = (): void => {
+        for (const { number } of edits) {
+          apply(document, { at: 0, number, value: 0 });
+        }
+      };
+      const every = walkUnits(document, 'every-draw', edits);
+      restore();
+      const once = walkUnits(document, 'once-per-state', edits);
+      restore();
+      const made = edits.toSorted((left, right) => left.at - right.at);
+      let fresh: ReturnType<typeof walkUnits> | undefined;
+      let applied = 0;
+      const after: Array<ReadonlyArray<string> | undefined> = [];
+      const expected: Array<ReadonlyArray<string> | undefined> = [];
+      chosen.forEach((_, index) => {
+        const before = made.filter(({ at }) => at <= index);
+        if (before.length > 0) {
+          if (fresh === undefined || before.length > applied) {
+            for (const each of before.slice(applied)) {
+              apply(document, each);
+            }
+            applied = before.length;
+            fresh = walkUnits(document, 'every-draw', []);
+          }
+          after.push(every.units[index]);
+          expected.push(fresh.units[index]);
+        }
+      });
+      return {
+        judgements: [judged(once), judged(every)],
+        complete: [every.walk.complete, once.walk.complete, every.walk.warnings, once.walk.warnings],
+        units: [after, expected],
+      };
+    };
+
+    it('gives the paints every draw gives when it walks each form once for each state, and draws each unit after an edit of a direct W item, Differences or descriptor entry, or of the dictionary holding the fonts, as a walk of the edited document draws it', () => {
+      // K drawn, then the holder set to an equal copy or to one whose K gives CID 2 another width, or its CID 1 width edited after K was dropped; Y drawn, then the holder set to one whose Y names A otherwise; S drawn, then its MissingWidth edited; form 85 drawn twice, then the holder set to one whose Y names A otherwise or to an equal copy.
+      const examples: ReadonlyArray<Page> = [
+        { chosen: ['composite', 'composite'], edits: [{ at: 1, object: 0, value: 1 }] },
+        { chosen: ['composite', 'composite'], edits: [{ at: 1, object: 0, value: 2 }] },
+        { chosen: ['composite', 'drop', 'composite'], edits: [{ at: 2, object: 1, value: 1 }] },
+        { chosen: ['differences', 'differences'], edits: [{ at: 1, object: 0, value: 3 }] },
+        {
+          chosen: ['missingWidth', 'missingWidth', 'missingWidth'],
+          edits: [
+            { at: 1, object: 2, value: 1 },
+            { at: 2, object: 0, value: 4 },
+          ],
+        },
+        { chosen: ['form', 'form', 'form', 'form'], edits: [{ at: 2, object: 0, value: 3 }] },
+        { chosen: ['form', 'form', 'form'], edits: [{ at: 1, object: 0, value: 1 }] },
+      ];
+      fc.assert(
+        fc.property(page, chosen => {
+          const { judgements, complete, units } = walkedWithEdits(chosen);
+          expect(judgements[0]).toStrictEqual(judgements[1]);
+          expect(complete).toStrictEqual([true, true, [], []]);
+          expect(units[0]).toStrictEqual(units[1]);
+        }),
+        { examples: examples.map(example => [example]) },
+      );
+    });
+  });
+});

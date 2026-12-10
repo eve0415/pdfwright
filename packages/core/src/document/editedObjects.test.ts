@@ -86,6 +86,111 @@ const name = (text: string): Uint8Array => pdfName(text).bytes;
 const ref = (number: number, generation = 0): PdfReference => pdfReference(number, generation);
 
 describe('object changes', () => {
+  it('shares the actual name arrays held by edits until their last edited object is replaced or deleted', () => {
+    const objects = editsOf(load());
+    const added = objects.add(pdfName('Added'));
+    const stored = objects.resolve(added.objectNumber, added.generation);
+    if (stored.kind !== 'name') {
+      throw new Error('the added object is not a name');
+    }
+    const known = (edits: EditedObjects): Array<boolean> => [edits.sharesName(stored.bytes), edits.sharesName(name('Added'))];
+    const initial = known(objects);
+    const fork = objects.fork();
+    const inherited = known(fork);
+    objects.adopt(fork);
+    const holder = ref(5, 2);
+    fork.setOwned(holder, { kind: 'stream', dictionary: new PdfDictionaryEntries([[name('Names'), pdfArray([stored, stored])]]), data: new Uint8Array() });
+    fork.delete(added);
+    const forked = known(fork);
+    const original = known(objects);
+    objects.adopt(fork);
+    const adopted = known(objects);
+    objects.set(holder, pdfName('Replacement'));
+    expect([initial, inherited, forked, original, adopted, known(objects), known(fork)]).toStrictEqual([
+      [true, false],
+      [true, false],
+      [true, false],
+      [true, false],
+      [true, false],
+      [false, false],
+      [true, false],
+    ]);
+    fork.delete(holder);
+    expect(known(fork)).toStrictEqual([false, false]);
+  });
+
+  it('walks each container an edited object holds once, at the first question after the edit, and walks no replaced or deleted value', () => {
+    let arrayWalks = 0;
+    let dictionaryWalks = 0;
+    class Items extends Array<PdfDirectObject> {
+      override [Symbol.iterator](): ArrayIterator<PdfDirectObject> {
+        arrayWalks++;
+        return super[Symbol.iterator]();
+      }
+    }
+    class Entries extends PdfDictionaryEntries {
+      override entries(): IterableIterator<[Uint8Array<ArrayBuffer>, PdfDirectObject]> {
+        dictionaryWalks++;
+        return super.entries();
+      }
+    }
+    const leaf = pdfName('Leaf');
+    const items = new Items(leaf);
+    const entries = new Entries([[name('Leaf'), leaf]]);
+    const value = pdfArray([
+      { kind: 'array', items },
+      { kind: 'dictionary', entries },
+      { kind: 'array', items },
+      { kind: 'dictionary', entries },
+    ]);
+    const objects = editsOf(load());
+    const holder = ref(5, 2);
+    objects.setOwned(holder, value);
+    const stored = [arrayWalks, dictionaryWalks, objects.sharesName(leaf.bytes)];
+    const fork = objects.fork();
+    const snapshot = [arrayWalks, dictionaryWalks];
+    const discarded = objects.fork();
+    discarded.delete(holder);
+    const afterDiscard = [discarded.sharesName(leaf.bytes), arrayWalks, dictionaryWalks];
+    objects.delete(holder);
+    const released = [arrayWalks, dictionaryWalks, objects.sharesName(leaf.bytes)];
+    const forkShares = fork.sharesName(leaf.bytes);
+    expect([stored, snapshot, afterDiscard, released, [forkShares, fork.sharesName(leaf.bytes), arrayWalks, dictionaryWalks]]).toStrictEqual([
+      [0, 0, true],
+      [1, 1],
+      [false, 1, 1],
+      [1, 1, false],
+      [true, true, 2, 2],
+    ]);
+  });
+
+  it('walks nothing while edits are made and, at the next question, only the values stored then', () => {
+    let walks = 0;
+    class Items extends Array<PdfDirectObject> {
+      override [Symbol.iterator](): ArrayIterator<PdfDirectObject> {
+        walks++;
+        return super[Symbol.iterator]();
+      }
+    }
+    const objects = editsOf(load());
+    const holders = [ref(5, 2), objects.add(pdfInteger(0))];
+    const leaves = Array.from({ length: 1000 }, (_, index) => pdfName(`Leaf${String(index)}`));
+    const first = objects.sharesName(leaves[0]?.bytes ?? new Uint8Array());
+    for (const leaf of leaves) {
+      for (const holder of holders) {
+        objects.setOwned(holder, { kind: 'array', items: new Items(leaf) });
+      }
+    }
+    const beforeQuestion = walks;
+    const last = leaves.at(-1)?.bytes ?? new Uint8Array();
+    const answers = [objects.sharesName(leaves[0]?.bytes ?? new Uint8Array()), objects.sharesName(last)];
+    const afterQuestion = walks;
+    objects.setOwned(holders[0] ?? ref(5, 2), { kind: 'array', items: new Items(leaves[0] ?? pdfName('Leaf0')) });
+    const afterEdit = walks;
+    const again = [objects.sharesName(leaves[0]?.bytes ?? new Uint8Array()), objects.sharesName(last)];
+    expect([first, beforeQuestion, answers, afterQuestion, afterEdit, again, walks]).toStrictEqual([false, 0, [false, true], 2, 2, [true, true], 3]);
+  });
+
   it('recognises assigned object numbers at both ends of the added range, including deleted additions', () => {
     const objects = editsOf(load());
     const before = [5, 6, 7].map(number => objects.added(number));
