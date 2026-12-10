@@ -317,7 +317,7 @@ describe('the entries of fonts, readings of images and field types kept, under m
 });
 
 describe('the glyph outline cache, under maxKeptBytes', () => {
-  // A TrueType program whose glyphs for A and B are boxes of 500 and 400 by 700 units: each outline counts 96 bytes, 2 for each of the 6 characters of its key such as 10.0#1, 512, and 5 verbs and 4 points of 16 bytes, 689 in all.
+  // A TrueType program whose glyphs for A and B are boxes of 500 and 400 by 700 units: each outline counts 96 bytes, 2 for each of the 3 characters of its key, 0#1 or 0#2, 512, and 5 verbs and 4 points of 16 bytes, 683 in all, beside the font, which counts 128 and 2 for each of the 4 characters of its key, 10.0, 136 in all.
   const program = syntheticTrueType({
     name: 'Kept',
     glyphs: [{ advance: 500 }, { advance: 500, box: [0, 0, 500, 700] }, { advance: 500, box: [0, 0, 400, 700] }],
@@ -338,11 +338,11 @@ describe('the glyph outline cache, under maxKeptBytes', () => {
     ],
   });
 
-  it('keeps two outlines in 1,378 bytes at 11,024, and reads A again at 11,023, drawing the same', () => {
+  it('keeps two outlines and their font in 1,502 bytes at 12,016, and reads A again at 12,015, drawing the same', () => {
     // No other bound binds: the 1,024 fonts scale to 1 at both values, and the page uses one font.
-    // 4,194,304 × 11,024 / 2^25 = 1,378 = 2 × 689; at 11,023 the bound is 1,377, so B drops A and A, read again, drops B. Reading A again charges 137: its 4 points, which the TrueType reader counts once as it reads them and once as it places them, at 16 bytes each, and 9 steps of the coverage mode test of the outline read again.
-    const kept = charged(page, { maxKeptBytes: 11_024 });
-    const dropped = charged(page, { maxKeptBytes: 11_023 });
+    // 4,194,304 × 12,016 / 2^25 = 1,502 = 2 × 683 + 136; at 12,015 the bound is 1,501, so B drops A and A, read again, drops B. Reading A again charges 137: its 4 points, which the TrueType reader counts once as it reads them and once as it places them, at 16 bytes each, and 9 steps of the coverage mode test of the outline read again.
+    const kept = charged(page, { maxKeptBytes: 12_016 });
+    const dropped = charged(page, { maxKeptBytes: 12_015 });
     const unscaled = charged(page, DEFAULT);
     expect([kept.processed - unscaled.processed, dropped.processed - unscaled.processed]).toStrictEqual([0, 137]);
     expect(viewOf(dropped)).toStrictEqual(viewOf(unscaled));
