@@ -161,6 +161,7 @@ const expectedInputs = {
   reloadedProgramSource: '7d7aa95cf94e555dd7b27606e549272edb65ee459d5af7b3171ac108522733e9',
   droppedTextSource: '975497f84ab950be02acac9aaed965bdf22462e4308d54d773de02db2b34855c',
   restoredFontsSource: '022fba260031fda18fc70fe3526c7f123e6e9424bdd1de9a88a4c0c69c487ceb',
+  sharedCMapProblemsSource: '9baac4661fa5dda8e69fabc915473ce2f6c434508595d8eebd763b962702e141',
   editedFontSource: 'a76415e9fcf74ab3b77525b572e4cd693b4e57b61f128be6e769d28ed30b1be1',
   recordAfterEditSource: '0be23c7a50f09d0d467727693740e2418651920dbc518b1bc6a1bc9e72d3b8e7',
   reusedRecordEditedSource: '6937602126f4c36f7f4558aedcac27de3e6b288ae77acfcb8acb1ba8eb1b7a29',
@@ -490,6 +491,23 @@ const restoredFontsSource = (): Uint8Array<ArrayBuffer> => {
       body: `<</Type/Font/Subtype/Type0/BaseFont/${name}/Encoding/Identity-H/DescendantFonts[20 0 R]/Pad[${pad}]>>`,
     })),
     { number: 20, body: '<</Type/Font/Subtype/CIDFontType0/BaseFont/Restored/CIDSystemInfo<</Registry(Adobe)/Ordering(Identity)/Supplement 0>>/DW 1000>>' },
+  ]);
+};
+
+// A page that shows text in three Type 0 fonts sharing one Encoding CMap and one ToUnicode CMap, each damaged in 2,000 entries, so that each font reads every problem of both again.
+const sharedCMapProblemsSource = (): Uint8Array<ArrayBuffer> => {
+  const names = ['A', 'B', 'C'];
+  const codespace = '1 begincodespacerange <00> <FF> endcodespacerange';
+  const resources = `/Font<<${names.map((name, index) => `/${name} ${String(10 + index)} 0 R`).join('')}>>`;
+  const content = `BT 10 10 Td ${names.map(name => `/${name} 10 Tf <41> Tj`).join(' ')} ET`;
+  return onePage(resources, content, [
+    ...names.map((_, index) => ({
+      number: 10 + index,
+      body: '<</Type/Font/Subtype/Type0/BaseFont/Shared/Encoding 20 0 R/DescendantFonts[21 0 R]/ToUnicode 22 0 R>>',
+    })),
+    { number: 20, body: streamBody('', `${codespace} 1 begincidrange <00> <FF> 0 endcidrange 2000 begincidchar ${'<42> /x '.repeat(2000)}endcidchar`) },
+    { number: 21, body: '<</Type/Font/Subtype/CIDFontType2/BaseFont/Shared/CIDSystemInfo<</Registry(Adobe)/Ordering(Identity)/Supplement 0>>/DW 500>>' },
+    { number: 22, body: streamBody('', `${codespace} 2001 beginbfchar <41> <0041> ${'<42> <D800> '.repeat(2000)}endbfchar`) },
   ]);
 };
 
@@ -2623,6 +2641,7 @@ const inputs = {
   reloadedProgramSource: reloadedProgramSource(),
   droppedTextSource: droppedTextSource(),
   restoredFontsSource: restoredFontsSource(),
+  sharedCMapProblemsSource: sharedCMapProblemsSource(),
   editedFontSource: editedFontSource(),
   recordAfterEditSource: recordAfterEditSource(),
   reusedRecordEditedSource: reusedRecordEditedSource(),
@@ -2828,6 +2847,7 @@ const chargeMeasurements = () => {
     'extractText.reloadedProgram': () => charged(inputs.reloadedProgramSource, document => extractText(document, 0)),
     'extractText.droppedFontText': () => charged(inputs.droppedTextSource, document => extractText(document, 0)),
     'extractText.restoredFonts': () => charged(inputs.restoredFontsSource, document => extractText(document, 0)),
+    'extractText.sharedCMapProblems': () => charged(inputs.sharedCMapProblemsSource, document => extractText(document, 0)),
     'extractText.droppedFontRecords': () => charged(inputs.droppedRecordsSource, document => extractText(document, 0)),
     'extractText.forgottenFontRecord': () => charged(inputs.forgottenRecordSource, document => extractText(document, 0)),
     'extractText.directFontForm': () => charged(inputs.directFontFormSource, document => extractText(document, 0)),
@@ -2846,6 +2866,7 @@ const chargeMeasurements = () => {
     'listColorants.keptFonts': () => charged(inputs.reloadedFontSource, document => listColorants(document)),
     'listFonts.text': () => charged(text, document => listFonts(document)),
     'listFonts.keptFonts': () => charged(inputs.reloadedFontSource, document => listFonts(document)),
+    'listFonts.sharedCMapProblems': () => charged(inputs.sharedCMapProblemsSource, document => listFonts(document)),
     'placePage.paints': () => charged(paints, document => placePage(createDocument(), document, 0)),
     'placePage.structureBytes': () => placedStructureBytes(paints),
     'placePage.parts': () => charged(inputs.placeSource, document => placePage(createDocument(), document, 0)),

@@ -184,7 +184,7 @@ describe('what a parsed CMap holds', () => {
       const cache = new FontCache(document, undefined, 'least-recently-used');
       const models = inOperation(() => Array.from({ length: count }, (_, index) => cache.font(pdfReference(10 + index, 0), `${String(10 + index)}.0`)));
       const held = heldBytes() - before;
-      expect([models[0]?.warnings.length, models.at(-1)?.warnings.length]).toStrictEqual([100_000, 100_000]);
+      expect(inOperation(() => [models[0]?.warnings.length, models.at(-1)?.warnings.length])).toStrictEqual([100_000, 100_000]);
       return held;
     };
     fonts(1);

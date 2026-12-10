@@ -8,6 +8,7 @@ import type { CMap, CodespaceBudget } from './cmap/cmap.ts';
 import type { CMapProvider } from './cmap/cmapProvider.ts';
 import type { CMapResult } from './cmap/cmapResolver.ts';
 import type { CMapCode } from './cmap/mappingTable.ts';
+import type { CMapProblem } from './cmap/parseCMap.ts';
 import type { EncodingTable } from './encoding/simpleEncodings.ts';
 import type {
   DescendantFont,
@@ -140,11 +141,24 @@ export const graphicsStateFontOwner = (
 // The warnings of a CMap the font uses, read from the CMap's problems whenever the model's warnings are read, so that fonts sharing a CMap share what it keeps of its damage.
 type CMapWarnings = () => Iterable<FontWarning>;
 
+// A CMap's problems as the warnings of one font, each charged as it is read when `context` charges them (LoadContext `chargesCMapProblems`), so that every read of every font's warnings pays for the problems it walks.
+function* cmapWarnings(context: LoadContext, problems: Iterable<CMapProblem>, warning: (problem: CMapProblem) => FontWarning): Generator<FontWarning> {
+  for (const problem of problems) {
+    const read = warning(problem);
+    if (context.chargesCMapProblems) {
+      currentMeter().charge(read.detail.length);
+    }
+    yield read;
+  }
+}
+
 interface LoadContext {
   readonly source: FontSource;
   readonly cmaps: CMapResolver;
   readonly warnings: Array<FontWarning | CMapWarnings>;
   readonly includeToUnicodeWarnings: boolean;
+  // Whether reading the model's warnings charges one byte for each UTF-16 code unit of each CMap problem it reads; renderPage's cache does not, since renderPage reads no ToUnicode problem and charges each Encoding CMap problem as the warning it reads it as.
+  readonly chargesCMapProblems: boolean;
   // Reports bytes the model keeps, counted as FontCache describes: at load, and as the model grows.
   readonly held: (bytes: number) => void;
   // Whether the cache reads the counts `held` reports; a whole-call cache, which drops nothing, does not, so the load does not walk the dictionaries for them.
@@ -355,11 +369,12 @@ const readToUnicode = (context: LoadContext, dictionary: PdfDictionaryEntries): 
   }
   const { cmap, problems } = result;
   if (!problems.empty) {
-    context.warnings.push(function* (): Generator<FontWarning> {
-      for (const problem of problems) {
-        yield { code: problem.kind === 'range-overflow' ? 'to-unicode-range-overflow' : 'to-unicode-unreadable', detail: problem.detail };
-      }
-    });
+    context.warnings.push(() =>
+      cmapWarnings(context, problems, problem => ({
+        code: problem.kind === 'range-overflow' ? 'to-unicode-range-overflow' : 'to-unicode-unreadable',
+        detail: problem.detail,
+      })),
+    );
   }
   const { truncated } = cmap;
   if (truncated > 0) {
@@ -669,11 +684,7 @@ const cmapProblems = (context: LoadContext, result: CMapResult): void => {
   if (result.kind === 'cmap') {
     const { cmap, problems } = result;
     if (!problems.empty) {
-      context.warnings.push(function* (): Generator<FontWarning> {
-        for (const problem of problems) {
-          yield { code: 'font-unreadable', detail: `the Encoding CMap: ${problem.detail}` };
-        }
-      });
+      context.warnings.push(() => cmapWarnings(context, problems, problem => ({ code: 'font-unreadable', detail: `the Encoding CMap: ${problem.detail}` })));
     }
     const { unavailableParent } = cmap;
     if (unavailableParent !== undefined) {
@@ -1090,7 +1101,7 @@ export interface DirectFontComparisons {
 
 /**
  * The fonts of one document, read by key (see `fontKey`), with the CMaps they use resolved through one CMapResolver and the caller's provider.
- * Damage in a font becomes a warning on its model, never an exception; decoded streams past the document's `maxDecodedBytes` and CMaps past their entry limit throw ResourceLimitError.
+ * Damage in a font becomes a warning on its model, never an exception; decoded streams past the document's `maxDecodedBytes` and CMaps past their entry limit throw ResourceLimitError. Except in the cache `renderPage` makes, each read of a model's warnings charges the running operation one byte for each UTF-16 code unit of each problem it reads of a CMap the font uses, so that fonts sharing a CMap each pay for its problems.
  *
  * With `least-recently-used` retention the cache keeps models up to MAX_FONT_CACHE_BYTES counted bytes, dropping the least recently read first; a read of a kept font makes it the most recent. With `whole-call` retention it drops nothing, so it walks no model's dictionaries for a count, records no object a model read and reads no font again after an edit.
  * A model's counted bytes are a fixed amount for its kind, 4,096 for a simple font and 2,048 for a Type 0 font, plus the direct values of the font dictionary, the descendant CIDFont except its W and W2 arrays, the CharProcs dictionary and a TrueType descriptor, each dictionary walked once without following references (`directBytes`). The count includes an indirect TrueType descriptor, of which the model keeps only the FontFile2 reference. A name value or dictionary key counts BYTES_OBJECT_BYTES and its length more when the document holds its byte array in neither its table of shared names, at most 4,096 names of at most 127 bytes in the order it first reads them, nor its edited objects (EditedObjects `sharesName`). The count also includes the glyph names its Differences give, its Widths, a CIDToGIDMap's decoded bytes, and as it grows the glyphs it keeps, each Type 3 procedure it summarises and the ToUnicode text of each code read. A composite font's W and W2 lookups are built once for each identity generation of its key, each entry charged as it is built, and a TrueType program a model reads is decoded once for each identity generation of its key, its decoding charged; the cache keeps for the call, outside the count, the lookups each font last built and every program it decoded, so that only those charges bound them, as it keeps the CMaps the resolver parses, which are charged as they are parsed. A model keeps no W or W2 array: when its descendant holds one directly, the model keeps a copy of the descendant without them, and a copy of the font dictionary when its direct DescendantFonts array holds that descendant first (`withoutMetricArrays`), the models read from one dictionary as written sharing a mark that stands for it (FontModel `written`), so that the arrays are held only by what holds the objects they are written in: the document's cache of parsed objects, its edited objects or a content stream's resources.
@@ -1285,6 +1296,7 @@ export class FontCache {
       cmaps: this.cmaps,
       warnings: [],
       includeToUnicodeWarnings: this.diagnostics === 'all',
+      chargesCMapProblems: this.diagnostics === 'all',
       held,
       counts: this.retention !== 'whole-call',
       sharesName: this.source.objects.sharesName,
