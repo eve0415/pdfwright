@@ -3065,22 +3065,44 @@ const paddedDirectFont = (items: number): PdfDirectObject =>
     ]),
   );
 
-// After an edit, `selections` selections of a direct font, each with a new value equal to the one it was read from: the selections that read it again, the comparisons the cache made and the steps they took.
-const equalSelections = (items: number, selections: number): [number, number, number] => {
+// After an edit, `selections` selections of a direct font, each with a new value equal to the one it was read from: the selections that read it again, the comparisons the cache made, the steps they took and the processed bytes the selections charged.
+const equalSelections = (items: number, selections: number): [number, number, number, number] => {
   const document = uncached([{ number: 31, body: '1' }]);
   const cache = new FontCache(document, undefined, 'least-recently-used');
   const key = 'direct:5.0:4631';
   let model = cache.font(paddedDirectFont(items), key);
   document.objects.set(pdfReference(31, 0), pdfInteger(2));
   let reads = 0;
+  let charge = 0;
   for (let selection = 0; selection < selections; selection++) {
-    const next = cache.font(paddedDirectFont(items), key);
+    const value = paddedDirectFont(items);
+    let next = model;
+    charge += charged(() => (next = cache.font(value, key)));
     if (next !== model) {
       reads++;
     }
     model = next;
   }
-  return [reads, cache.compared.comparisons, cache.compared.steps];
+  return [reads, cache.compared.comparisons, cache.compared.steps, charge];
+};
+
+// Whether a direct font of 4,052 items, read and then selected after an edit with an equal value, is kept by a selection whose operation has `room` processed bytes, or the reason the selection is refused.
+const keptWithRoom = (room: number): boolean | string => {
+  const document = uncached([{ number: 31, body: '1' }]);
+  const key = 'direct:5.0:4631';
+  const budgets = operationBudgets({ maxProcessedBytes: Number.MAX_SAFE_INTEGER, maxImageBytes: Number.MAX_SAFE_INTEGER });
+  return withBudgets(budgets, () => {
+    const cache = new FontCacheOutsideOperation(document, undefined, 'least-recently-used');
+    const first = cache.font(paddedDirectFont(4052), key);
+    document.objects.set(pdfReference(31, 0), pdfInteger(2));
+    const equal = paddedDirectFont(4052);
+    const limited = operationBudgets({ maxProcessedBytes: room, maxImageBytes: Number.MAX_SAFE_INTEGER });
+    try {
+      return withBudgets(limited, () => cache.font(equal, key)) === first;
+    } catch (error: unknown) {
+      return error instanceof ResourceLimitError ? error.reason : String(error);
+    }
+  });
 };
 
 describe('the program a font embeds', () => {
@@ -3190,17 +3212,21 @@ describe('comparing direct font values', () => {
     expect([selections.every(Boolean), cache.compared]).toStrictEqual([true, { comparisons: 2, steps: 2 * 4096 }]);
   });
 
-  it('compares each value in at most MAX_COMPARED_FONT_STEPS steps, keeping the font for an equal value at the bound and reading it again one step past it', () => {
-    // 4,051 items take 4,096 steps.
+  it('compares each value in full, free for MAX_COMPARED_FONT_STEPS steps and charged a processed byte for each step past them, keeping the font for an equal value at the bound and one step past it', () => {
+    // 4,051 items take 4,096 steps and 4,052 items 4,097; the first selection also charges the entry of the edit log it reads.
     expect(MAX_COMPARED_FONT_STEPS).toBe(4096);
     expect([equalSelections(4051, 50), equalSelections(4052, 50)]).toStrictEqual([
-      [0, 50, 50 * 4096],
-      [50, 50, 50 * 4096],
+      [0, 50, 50 * 4096, 1],
+      [0, 50, 50 * 4097, 1 + 50],
     ]);
   });
 
+  it('refuses a comparison whose steps past MAX_COMPARED_FONT_STEPS pass the room of the operation, which the edit log entry and the step past the bound fill', () => {
+    expect([keptWithRoom(2), keptWithRoom(1)]).toStrictEqual([true, 'max-processed-bytes']);
+  });
+
   it('keeps a direct font selected again after an edit with the very value it was read from without comparing it, even when a comparison would pass MAX_COMPARED_FONT_STEPS', () => {
-    // 4,052 items take a comparison one step past the bound, which counts the values as unequal.
+    // 4,052 items take a comparison one step past the bound, which would be charged.
     const document = uncached([{ number: 31, body: '1' }]);
     const cache = new FontCache(document, undefined, 'least-recently-used');
     const key = 'direct:5.0:4631';
@@ -3261,6 +3287,10 @@ const directCountedOf = (font: string): number => {
     return (first ?? Number.NaN) - before;
   });
 };
+
+// A Type 0 font whose descendant, written in its DescendantFonts, holds a direct W of 4,100 widths for CID 1 on, all 500 but the last, which is `last`.
+const pastBoundWFont = (last: number): string =>
+  `<</Type/Font/Subtype/Type0/BaseFont/Test/Encoding/Identity-H/DescendantFonts[<<${MINIMAL_CID_FONT}/W[1[${'500 '.repeat(4099)}${String(last)}]]>>]>>`;
 
 describe('direct font values a model keeps a copy of', () => {
   it('keeps a direct Type 0 font whose descendant holds a direct W for the same value with no comparison, and for an equal value with one, as compareFontValues counts it, and reads it again for a value whose W gives CID 2 another width', () => {
@@ -3335,13 +3365,13 @@ describe('direct font values a model keeps a copy of', () => {
     ]);
   });
 
-  it('reads a direct Type 0 font whose descendant holds a direct W past MAX_COMPARED_FONT_STEPS again for an equal value, comparing it without a step', () => {
-    // A W of 4,100 widths for CID 1 on takes compareFontValues past its bound.
-    const body = `<</Type/Font/Subtype/Type0/BaseFont/Test/Encoding/Identity-H/DescendantFonts[<<${MINIMAL_CID_FONT}/W[1[${'500 '.repeat(4100)}]]>>]>>`;
+  it('keeps a direct Type 0 font whose descendant holds a direct W past MAX_COMPARED_FONT_STEPS for an equal value, charging a processed byte for each step of the comparison past the bound, and reads it again for a value whose last width differs', () => {
+    // A W of 4,100 widths for CID 1 on takes compareFontValues past its bound; object 33 gives the last CID another width.
     const document = uncached([
       { number: 30, body: '1' },
-      { number: 31, body },
-      { number: 32, body },
+      { number: 31, body: pastBoundWFont(500) },
+      { number: 32, body: pastBoundWFont(500) },
+      { number: 33, body: pastBoundWFont(900) },
     ]);
     const cache = new FontCache(document, undefined, 'least-recently-used');
     const key = 'direct:5.0:4631';
@@ -3349,13 +3379,29 @@ describe('direct font values a model keeps a copy of', () => {
     const first = cache.font(original, key);
     document.objects.set(pdfReference(30, 0), pdfInteger(2));
     const equal = parsedValue(document, 32);
-    const again = cache.font(equal, key);
+    let again = first;
+    // The comparison takes 4,274 steps: 71 for the font dictionary's own entries and 4,203 for the descendant's, 4,104 of them for its W. The selection also charges the entry of the edit log it reads.
+    const charge = charged(() => (again = cache.font(equal, key)));
+    const afterEqual = { ...cache.compared };
+    const changed = cache.font(parsedValue(document, 33), key);
     expect([
       compareFontValues(original, equal),
       again === first,
-      cache.compared,
-      glyphsOf(again, codes(1, 4100, 4101)).map(glyph => glyph.width),
-    ]).toStrictEqual([{ equal: false, steps: MAX_COMPARED_FONT_STEPS }, false, { comparisons: 1, steps: 0 }, [0.5, 0.5, 1]]);
+      afterEqual,
+      charge,
+      changed === first,
+      [again, changed].map(model => glyphsOf(model, codes(1, 4100, 4101)).map(glyph => glyph.width)),
+    ]).toStrictEqual([
+      { equal: false, steps: MAX_COMPARED_FONT_STEPS },
+      true,
+      { comparisons: 1, steps: 4274 },
+      1 + 4274 - 4096,
+      false,
+      [
+        [0.5, 0.5, 1],
+        [0.5, 0.9, 1],
+      ],
+    ]);
   });
 
   it('keeps a direct font value that is not a dictionary for the same value with no comparison, and reads it again for another value, equal or not, since it keeps nothing of the value to compare', () => {
