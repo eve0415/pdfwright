@@ -648,6 +648,19 @@ describe('properties', () => {
     );
   });
 
+  it('reports an unpaired surrogate in a destination exactly when its code units are not well-formed UTF-16', () => {
+    // An odd-length destination's leading byte is a code unit of its own.
+    const units = fc.array(fc.oneof(fc.integer({ min: 0, max: 0xff_ff }), fc.integer({ min: 0xd8_00, max: 0xdf_ff })), { maxLength: 24 });
+    fc.assert(
+      fc.property(fc.option(fc.integer({ min: 0, max: 0xff }), { nil: undefined }), units, (lead, rest) => {
+        const hex = `${lead === undefined ? '' : lead.toString(16).padStart(2, '0')}${rest.map(hex4).join('')}`;
+        const parsed = parse(toUnicode(`1 beginbfchar <01> <${hex}> endbfchar`));
+        const wellFormed = String.fromCharCode(...(lead === undefined ? rest : [lead, ...rest])).isWellFormed();
+        expect([...parsed.problems]).toStrictEqual(wellFormed ? [] : [{ kind: 'damaged', detail: `the destination <${hex}> has an unpaired surrogate` }]);
+      }),
+    );
+  });
+
   it('decodes UTF-16 code units as the platform does, with each lone surrogate as U+FFFD', () => {
     fc.assert(
       fc.property(fc.array(fc.oneof(fc.integer({ min: 0, max: 0xff_ff }), fc.integer({ min: 0xd8_00, max: 0xdf_ff })), { maxLength: 24 }), units => {
