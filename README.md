@@ -307,7 +307,7 @@ export const previewPage = (input: Uint8Array, pageIndex: number): PagePreview =
 
 ### Rendering in little memory
 
-The default limits let one `renderPage` call hold several hundred MiB on a hostile page. This example lowers them to a tested set of `loadDocument` and `renderPage` options, which draws ordinary pages as the defaults do, refuses or degrades some pages that would need more, and still leaves some holders bounded only by the work a call may do. [Rendering in little memory](docs/rendering.md#rendering-in-little-memory) gives what one call holds under the set, its total, what the total leaves out, and what the set refuses.
+This example lowers the `loadDocument` and `renderPage` limits. It produces the same pixels and warnings as the defaults on every corpus page that renders under both sets. Some pages hit the lower limits, and others can still use hundreds of MiB. [Rendering in little memory](docs/rendering.md#rendering-in-little-memory) gives the measurements, what they leave out, and what the set refuses.
 
 ```ts
 import type { LoadOptions } from '@pdfwright/core';
