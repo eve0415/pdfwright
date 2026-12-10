@@ -7,7 +7,7 @@ import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { pdfName } from '../../object/pdfObject.ts';
 import { latin1 } from '../fontValues.ts';
 
-import { CidMappings, UnicodeColumns, UnicodeMappings } from './codeMappings.ts';
+import { CidMappings, GrowingArray, UnicodeColumns, UnicodeMappings } from './codeMappings.ts';
 
 /** The most codespace ranges, character mappings and notdef mappings one CMap may define; more throws ResourceLimitError. */
 export const MAX_CMAP_ENTRIES = 65_536;
@@ -132,25 +132,7 @@ const OVERFLOW = UNPAIRED + 2;
 const OVERFLOW_CUT = UNPAIRED + 3;
 const SHORT_ARRAY = UNPAIRED + 4;
 
-// A list of bytes that grows by doubling.
-class ByteList {
-  private data = new Uint8Array(16);
-  length = 0;
-
-  push(bytes: ArrayLike<number>): void {
-    while (this.length + bytes.length > this.data.length) {
-      const grown = new Uint8Array(this.data.length * 2);
-      grown.set(this.data);
-      this.data = grown;
-    }
-    this.data.set(bytes, this.length);
-    this.length += bytes.length;
-  }
-
-  bytes(): Uint8Array {
-    return this.data.slice(0, this.length);
-  }
-}
+const byteList = (): GrowingArray<Uint8Array> => new GrowingArray(length => new Uint8Array(length), 16);
 
 // The compact record of one file's problems, shared with every CMap that uses it.
 class ProblemDetails {
@@ -264,7 +246,7 @@ export const NO_CMAP_PROBLEMS: CMapProblems = new CMapProblems(undefined);
 class ProblemLog {
   private readonly codes: Array<number> = [];
   private readonly values: Array<number> = [];
-  private readonly shown = new ByteList();
+  private readonly shown = byteList();
   private ending: string | undefined = undefined;
 
   fixed(detail: FixedDetail): void {
@@ -310,7 +292,7 @@ class ProblemLog {
     if (this.codes.length === 0 && this.ending === undefined) {
       return NO_CMAP_PROBLEMS;
     }
-    return new CMapProblems(new ProblemDetails(Uint8Array.from(this.codes), Uint32Array.from(this.values), this.shown.bytes(), this.ending));
+    return new CMapProblems(new ProblemDetails(Uint8Array.from(this.codes), Uint32Array.from(this.values), this.shown.values(), this.ending));
   }
 }
 
@@ -345,7 +327,7 @@ class CMapReader {
   ordering: Uint8Array | undefined = undefined;
   supplement: number | undefined = undefined;
   hasSystemInfo = false;
-  private readonly codespaces = new ByteList();
+  private readonly codespaces = byteList();
   private codespaceCount = 0;
   private readonly cids = cidColumns();
   private readonly notdefs = cidColumns();
@@ -585,7 +567,7 @@ class CMapReader {
       writingMode: this.writingMode,
       cidSystemInfo: this.hasSystemInfo ? { registry: this.registry?.slice(), ordering: this.ordering?.slice(), supplement: this.supplement } : undefined,
       useCMap: this.useCMap,
-      codespaces: { length: this.codespaceCount, records: this.codespaces.bytes() },
+      codespaces: { length: this.codespaceCount, records: this.codespaces.values() },
       cids: CidMappings.build(this.cids),
       notdefs: CidMappings.build(this.notdefs),
       unicode: UnicodeMappings.build(this.unicode),
