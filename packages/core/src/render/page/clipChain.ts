@@ -1,5 +1,6 @@
 import type { DrawClip, DrawGlyph } from '../../content/interpreter.ts';
 import type { Matrix } from '../../content/matrix.ts';
+import type { DrawFont } from '../../font/drawFont.ts';
 import type { Clip, Mask } from '../clip.ts';
 import type { GlyphPath } from '../glyph/glyphPath.ts';
 import type { Bounds, DevicePath, FlatPath, FlatSubpath, PathSubpath } from '../path.ts';
@@ -419,12 +420,24 @@ export class ClipChain {
     // The outlines kept, by the program they were read from and by font and glyph index, so that an outline the outline cache dropped and read again from the same program while the clip is built is kept and reserved once, as one the cache still held is, whatever the cache's size, while one read from a program an edit put in place is kept apart from those read before it, though a path the cache still held from before the edit comes under the new program's key and so stands for the outline read before the edit, as a call may reuse what it read before an edit made during it; and the paths reserved, so that a path the cache still gives for a font whose program changed is reserved once too.
     const outlines = new Map<string | Uint8Array | undefined, Map<string, GlyphShape>>();
     const reserved = new Set<GlyphPath>();
+    // A number for each font key of the clip, found by the glyph's font object, and by its key once for each such object, so that no glyph builds or compares a string as long as its font's key, which for a font written directly in a resource dictionary holds the resource name in hexadecimal.
+    const keyNumbers = new Map<string, number>();
+    const fontNumbers = new Map<DrawFont, number>();
+    const fontNumber = (font: DrawFont): number => {
+      let number = fontNumbers.get(font);
+      if (number === undefined) {
+        number = keyNumbers.get(font.key) ?? keyNumbers.size;
+        keyNumbers.set(font.key, number);
+        fontNumbers.set(font, number);
+      }
+      return number;
+    };
     let recorded = 0;
     for (const glyph of node.glyphs) {
       const looked = this.text.shape(glyph);
-      // The program is the one the glyph was just read from; with the font's key and the glyph index it names one outline, whichever instance of the font read it (the outline cache keeps it by instance, `instanceKey`).
+      // The program is the one the glyph was just read from; with the font's key, by its number, and the glyph index it names one outline, whichever instance of the font read it (the outline cache keeps it by instance, `instanceKey`).
       const program = looked.kind === 'outline' ? looked.program : undefined;
-      const key = looked.kind === 'outline' ? `${glyph.font.key}#${String(looked.glyph)}` : undefined;
+      const key = looked.kind === 'outline' ? `${String(fontNumber(glyph.font))}#${String(looked.glyph)}` : undefined;
       const fromProgram = key === undefined ? undefined : outlines.get(program);
       const known = key === undefined ? undefined : fromProgram?.get(key);
       const shape = known ?? looked;
