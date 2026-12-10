@@ -101,23 +101,31 @@ interface HeldAndCounted {
   readonly counted: number;
 }
 
+// Ends the current job, so that the collector can free what only that job's frames still reach.
+const nextTask = (): Promise<void> =>
+  new Promise(resolve => {
+    setTimeout(resolve, 0);
+  });
+
 // The bytes the DrawFonts of drawFonts hold once their models and document are collected, and the bytes they count.
-const heldAndCounted = (body: (font: number) => string, keyLength = 0): HeldAndCounted => {
+const heldAndCounted = async (body: (font: number) => string, keyLength = 0): Promise<HeldAndCounted> => {
   const kept: Kept = { fonts: drawFonts(body, keyLength) };
   const counted = kept.fonts.reduce((sum, font) => sum + font.counted, 0);
+  await nextTask();
   const before = heldBytes();
   kept.fonts = [];
+  await nextTask();
   return { held: before - heldBytes(), counted };
 };
 
 describe('what the DrawFonts of a text clip hold against what they count', () => {
-  it.each(SHAPES)('counts at least the bytes held by DrawFonts of fonts with %s', (_, body) => {
-    const { held, counted } = heldAndCounted(body);
+  it.each(SHAPES)('counts at least the bytes held by DrawFonts of fonts with %s', async (_, body) => {
+    const { held, counted } = await heldAndCounted(body);
     expect(held).toBeLessThan(counted);
   });
 
-  it('counts at least the bytes held by DrawFonts of fonts under keys of 20,000 characters', () => {
-    const { held, counted } = heldAndCounted(font => `<</Type/Font/Subtype/Type1/BaseFont/F${String(font)}${WIDTHS}>>`, 20_000);
+  it('counts at least the bytes held by DrawFonts of fonts under keys of 20,000 characters', async () => {
+    const { held, counted } = await heldAndCounted(font => `<</Type/Font/Subtype/Type1/BaseFont/F${String(font)}${WIDTHS}>>`, 20_000);
     expect(held).toBeLessThan(counted);
   });
 });
