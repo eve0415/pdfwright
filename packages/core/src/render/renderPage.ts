@@ -503,7 +503,7 @@ const render = (
   const omitColorants = settings.omitColorants === undefined ? undefined : new OmittedColorants(settings.omitColorants, parts);
   const colours = new RenderColours(parts, { outputIntent, defaultCmykProfile, omitColorants, keptBytes });
   const charges = new RenderCharges();
-  const frames = new Frames({ rgba, width, height, memory, charges, colours, masks: new SoftMasks(memory) });
+  const frames = new Frames({ rgba, width, height, memory, charges, colours, masks: new SoftMasks(memory), pageBox: device.page });
   const surface = {
     target: frames.target,
     memory,
@@ -547,9 +547,7 @@ const render = (
         return undefined;
       },
       draw: event => {
-        chain.drawing(event, () => {
-          drawer.draw(event);
-        });
+        drawer.draw(event);
         return undefined;
       },
       warning: ({ code, detail }) => {
