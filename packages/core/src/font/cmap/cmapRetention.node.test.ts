@@ -48,12 +48,20 @@ const blocks = (count: number, operator: string, entry: (index: number) => strin
   return text;
 };
 
-// Walk own data properties and count each backing buffer once, including any bytes beyond a retained view.
+// Walk own data properties and the members of each Set and Map, and count each backing buffer once, including any bytes beyond a retained view, each array element and Set or Map member as a slot, and the characters of each string reached.
 const retainedStorage = (roots: ReadonlyArray<object>) => {
   const seen = new Set<object>();
   const buffers = new Set<ArrayBufferLike>();
   const pending = [...roots];
   let slots = 0;
+  let characters = 0;
+  const reach = (child: unknown): void => {
+    if (typeof child === 'string') {
+      characters += child.length;
+    } else if (typeof child === 'object' && child !== null) {
+      pending.push(child);
+    }
+  };
   for (let value = pending.pop(); value !== undefined; value = pending.pop()) {
     if (seen.has(value)) {
       continue;
@@ -66,14 +74,24 @@ const retainedStorage = (roots: ReadonlyArray<object>) => {
     if (Array.isArray(value)) {
       slots += value.length;
     }
-    for (const descriptor of Object.values(Object.getOwnPropertyDescriptors(value))) {
-      const child: unknown = descriptor.value;
-      if (typeof child === 'object' && child !== null) {
-        pending.push(child);
+    if (value instanceof Set) {
+      slots += value.size;
+      for (const member of value) {
+        reach(member);
       }
     }
+    if (value instanceof Map) {
+      slots += value.size;
+      for (const [key, member] of value) {
+        reach(key);
+        reach(member);
+      }
+    }
+    for (const descriptor of Object.values(Object.getOwnPropertyDescriptors(value))) {
+      reach(descriptor.value);
+    }
   }
-  return { bytes: Array.from(buffers).reduce((total, buffer) => total + buffer.byteLength, 0), objects: seen.size, slots };
+  return { bytes: Array.from(buffers).reduce((total, buffer) => total + buffer.byteLength, 0), objects: seen.size, slots, characters };
 };
 
 const parsedAndReady = (text: string): readonly [CMap, ReturnType<typeof parseCMap>['problems']] => {
@@ -113,16 +131,27 @@ describe('what a parsed CMap holds', () => {
       text: blocks(ARRAYS, 'bfrange', index => `<${hex(index * 4, 2)}><${hex(index * 4 + 3, 2)}>[<41><42><43><44>]`),
       limit: 42 * ARRAYS,
     },
-    { label: '3-byte codespace ranges', text: blocks(MANY, 'codespacerange', index => `<${hex(index, 3)}><${hex(index, 3)}>`), limit: 6 * MANY },
     { label: 'malformed cidchar entries', text: blocks(MANY, 'cidchar', index => `<${hex(index, 2)}>/a`), limit: 5 * MANY },
     { label: 'destinations with an unpaired surrogate', text: blocks(MANY, 'bfchar', index => `<${hex(index, 2)}><d800>`), limit: 17 * MANY },
     { label: 'cut destinations', text: '1 beginbfchar <01> <d800'.concat('0041'.repeat(600), '> endbfchar'), limit: 2064 },
     { label: 'usecmap operators without a name', text: 'usecmap\n'.repeat(200_000), limit: 200_000 },
   ])('keeps $label in bounded backing storage without an array slot or object per entry', ({ text, limit }) => {
-    const { bytes, objects, slots } = retainedStorage(parsedAndReady(text));
+    const { bytes, objects, slots, characters } = retainedStorage(parsedAndReady(text));
     expect(bytes).toBeLessThanOrEqual(limit);
     expect(objects).toBeLessThan(60);
     expect(slots).toBeLessThan(32);
+    expect(characters).toBeLessThan(32);
+  });
+
+  it("keeps 3-byte codespace ranges in bounded backing storage beside one key of each range's length and bounds, by which identical ranges are indexed once", () => {
+    const { bytes, objects, slots, characters } = retainedStorage(
+      parsedAndReady(blocks(MANY, 'codespacerange', index => `<${hex(index, 3)}><${hex(index, 3)}>`)),
+    );
+    // A Set holds one key of 1 + 2 × 3 characters for each range, which held about 3.1 MB for these 65,000 ranges beside their 390,000 bytes of bounds.
+    expect(bytes).toBeLessThanOrEqual(6 * MANY);
+    expect(objects).toBeLessThan(60);
+    expect(slots).toBeLessThanOrEqual(MANY + 32);
+    expect(characters).toBeLessThanOrEqual(7 * MANY);
   });
 
   it('shares empty mapping and problem storage across CMaps', () => {
@@ -148,7 +177,7 @@ describe('what a parsed CMap holds', () => {
     ]);
   });
 
-  it('keeps one group of bounds per code length for each CMap in a chain', () => {
+  it('keeps one group of bounds per code length for each CMap in a chain, and copies only the path of the key tree to the key each CMap adds', () => {
     const count = 128;
     let cmap: CMap | undefined;
     for (let index = 0; index < count; index++) {
@@ -162,6 +191,9 @@ describe('what a parsed CMap holds', () => {
     const baseline = retainedStorage(parsedAndReady(''));
     const storage = retainedStorage([cmap]);
     expect([storage.bytes - baseline.bytes, storage.slots - baseline.slots]).toStrictEqual([4 * count, 4 * count]);
+    // Each CMap adds one key of 5 characters, and the chain held 959 objects and reached 960 characters of keys; a copy of the whole tree of keys for each CMap held 8,639 objects and reached 41,280 characters.
+    expect(storage.objects - baseline.objects).toBeLessThanOrEqual(16 * count);
+    expect(storage.characters - baseline.characters).toBeLessThanOrEqual(16 * count);
   });
 
   it('decodes a truncated range destination only once across different codes', () => {
