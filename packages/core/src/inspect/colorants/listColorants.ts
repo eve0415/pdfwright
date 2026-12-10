@@ -343,7 +343,7 @@ class PageScan {
       return;
     }
     const painters = contextPainters(event.context);
-    if (event.kind === 'text' && event.state.font?.type3 !== undefined) {
+    if (event.kind === 'text' && event.state.font?.selection.isType3 === true) {
       painters.push('type3-glyph');
     }
     // Text, and the painting a Type 3 glyph procedure does for its glyph, marks nothing at alpha 0.
@@ -377,7 +377,7 @@ class PageScan {
         });
       };
       // 8.7.3.3 paints an uncoloured cell's shape in the base colour, and Table 113 a d1 glyph's shape in the colour of the text, so that colour marks the page only where the cell or procedure paints; what it paints is known once it has run.
-      const shaped = (event.kind === 'text' && event.state.font?.type3 !== undefined) || (owner !== index && this.isTiling(event.colorSpaces[owner]));
+      const shaped = (event.kind === 'text' && event.state.font?.selection.isType3 === true) || (owner !== index && this.isTiling(event.colorSpaces[owner]));
       if (place.length === 0 && shaped) {
         const key = `${String(event.sequence)} ${String(owner)}`;
         const waiting = this.shaped.get(key) ?? [];

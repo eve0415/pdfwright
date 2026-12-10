@@ -803,7 +803,7 @@ class PaintWalker {
       return undefined;
     }
     // 9.6.5, Table 113: a Type 3 glyph is painted by its procedure, whose paints follow; for a d1 glyph they are in the colour of the text.
-    if (event.kind === 'text' && event.state.font?.type3 !== undefined) {
+    if (event.kind === 'text' && event.state.font?.selection.isType3 === true) {
       if (event.colorSpaces.length > 0) {
         this.pending = event;
       }

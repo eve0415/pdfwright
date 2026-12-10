@@ -11,6 +11,7 @@ import type { StreamBytes } from '../object/streamBytes.ts';
 import type { IrregularToken } from '../parse/lexer.ts';
 import type { FillRule } from './clip.ts';
 import type { ContentOperand, ContentOperation, InlineImage, SpannedContentOperation } from './contentOperations.ts';
+import type { FontSelection } from './fontSelections.ts';
 import type { InlineImageSpace } from './inlineImageEnd.ts';
 import type { InspectWarning, InspectWarningCode } from './inspectWarning.ts';
 import type { Matrix } from './matrix.ts';
@@ -35,6 +36,7 @@ import { annotationFlags } from '../resourceGraph/annotationFlags.ts';
 import { Clip, rectanglePath } from './clip.ts';
 import { directValues, MAX_OPERATIONS, readContentByteSpans, readTransientContent } from './contentOperations.ts';
 import { colorSpaceFamily, componentRanges } from './defaultColorSpace.ts';
+import { FontSelections } from './fontSelections.ts';
 import { FormMemo } from './formMemo.ts';
 import { GraphicsStateOperands } from './graphicsStateOperands.ts';
 import { endsWhereRenderersEnd } from './inlineImageEnd.ts';
@@ -217,6 +219,20 @@ export interface SoftMask {
   readonly ctm: Matrix;
 }
 
+/** A font a graphics state selected by Tf or gs: its selection, and for a font written directly where it was found, so that it can be found again once the selection's model is let go. */
+export interface FontUse {
+  readonly selection: FontSelection;
+  readonly found: FoundFont | undefined;
+}
+
+/** Where Tf or gs found a font written directly: the Resources dictionary of the stream that selected it, the owner of those resources, and the Font resource name or the ExtGState resource name whose Font array holds the font. */
+export interface FoundFont {
+  readonly resources: PdfDictionaryEntries | undefined;
+  readonly owner: string;
+  readonly category: 'font' | 'graphics-state';
+  readonly name: Uint8Array;
+}
+
 /** The graphics state parameters the interpreter keeps (ISO 32000-1:2008, 8.4.1), including the text state (9.3.1), which q and Q save and restore with the rest. */
 export interface GraphicsState {
   readonly ctm: Matrix;
@@ -224,7 +240,7 @@ export interface GraphicsState {
   readonly clip: Clip;
   readonly fill: ColorSpaceUse;
   readonly stroke: ColorSpaceUse;
-  readonly font: FontModel | undefined;
+  readonly font: FontUse | undefined;
   /** Tfs. */
   readonly fontSize: number;
   /** Tc. */
@@ -777,7 +793,7 @@ const ownAlpha = (kind: PaintKind, state: GraphicsState, index: number): number 
   if (kind === 'fill-stroke') {
     strokes = index === 1;
   } else if (kind === 'text') {
-    strokes = state.font?.type3 === undefined && (index > 0 || !FILLING_MODES.has(state.renderMode));
+    strokes = state.font?.selection.isType3 !== true && (index > 0 || !FILLING_MODES.has(state.renderMode));
   }
   return strokes ? state.strokeAlpha : state.fillAlpha;
 };
@@ -1124,6 +1140,65 @@ class Step {
   }
 }
 
+// What a Type 3 glyph procedure reads of its font (ISO 32000-1:2008, 9.6.5, Table 112).
+interface ProcedureFont {
+  readonly key: string;
+  readonly reference: PdfReference | undefined;
+  readonly glyphMatrix: Matrix;
+  readonly charProcs: PdfDictionaryEntries | undefined;
+  readonly resources: PdfDirectObject | undefined;
+}
+
+// Reads an object without reporting what cannot be read.
+interface QuietReader {
+  quietly(value: PdfDirectObject | undefined): PdfObject | undefined;
+}
+
+// The key of the font a Font resource names (fontKey).
+const fontResourceKey = (resources: PdfDictionaryEntries | undefined, owner: string, name: Uint8Array, value: PdfDirectObject): string => {
+  const holder = fontResourceOwner(resources?.get(FONT), owner, name);
+  return fontKey(value, holder.owner, holder.name);
+};
+
+// The key of the font an ExtGState resource's Font array holds (fontKey).
+const graphicsStateFontKey = (
+  resources: PdfDictionaryEntries | undefined,
+  owner: string,
+  name: Uint8Array,
+  state: PdfDirectObject | undefined,
+  value: PdfDirectObject,
+): string => {
+  const holder = graphicsStateFontOwner({ category: resources?.get(EXT_G_STATE), state }, owner, name);
+  return fontKey(value, holder.owner, holder.name);
+};
+
+// The font a Font resource names, as Tf finds it, and its key; undefined where Tf finds none.
+const fontResource = (reader: QuietReader, resources: PdfDictionaryEntries | undefined, owner: string, name: Uint8Array): FoundValue | undefined => {
+  const value = dictionaryOf(reader.quietly(resources?.get(FONT)))?.get(name);
+  const resolved = reader.quietly(value);
+  if (value === undefined || resolved === undefined || resolved.kind === 'null') {
+    return undefined;
+  }
+  return { value, key: fontResourceKey(resources, owner, name, value) };
+};
+
+// The font an ExtGState resource's Font array holds, as gs finds it, and its key; undefined where gs finds none.
+const graphicsStateFont = (reader: QuietReader, resources: PdfDictionaryEntries | undefined, owner: string, name: Uint8Array): FoundValue | undefined => {
+  const state = dictionaryOf(reader.quietly(resources?.get(EXT_G_STATE)))?.get(name);
+  const font = reader.quietly(dictionaryOf(reader.quietly(state))?.get(FONT));
+  const [value, size] = font?.kind === 'array' ? font.items : [];
+  if (value === undefined || numberOf(reader.quietly(size)) === undefined) {
+    return undefined;
+  }
+  return { value, key: graphicsStateFontKey(resources, owner, name, state, value) };
+};
+
+// A font value found and its key.
+interface FoundValue {
+  readonly value: PdfDirectObject;
+  readonly key: string;
+}
+
 class Interpreter {
   private readonly document: DocumentInternals;
   private readonly handlers: InterpretHandlers;
@@ -1143,6 +1218,8 @@ class Interpreter {
   private depth = 0;
   private page: Pick<Scope, 'resources' | 'owner'> = { resources: undefined, owner: '' };
   private readonly stateOperands = new GraphicsStateOperands();
+  // The fonts graphics states select, counted by the state slots holding them as operand arrays are, and the dropped models they keep.
+  private readonly selections = new FontSelections();
   private stack: Array<GraphicsState> = [];
   private state: GraphicsState = INITIAL_STATE;
   private textMatrix: Matrix = IDENTITY;
@@ -1329,16 +1406,77 @@ class Interpreter {
     }
   }
 
-  private retainStateOperands({ line, fill, stroke }: GraphicsState): void {
+  private retainStateOperands({ line, fill, stroke, font }: GraphicsState): void {
     this.stateOperands.retain(line.dash);
     this.stateOperands.retain(fill.components);
     this.stateOperands.retain(stroke.components);
+    this.selections.retain(font?.selection);
   }
 
-  private releaseStateOperands({ line, fill, stroke }: GraphicsState): void {
+  private releaseStateOperands({ line, fill, stroke, font }: GraphicsState): void {
     this.stateOperands.release(line.dash);
     this.stateOperands.release(fill.components);
     this.stateOperands.release(stroke.components);
+    this.selections.release(font?.selection);
+  }
+
+  // Lets the current state's font go before Tf or gs selects another, so that a font the new load drops is not kept for a state that no longer selects it; the state holds no font until the selection is made, so that a throw in between cannot release it twice.
+  private leaveFont(): void {
+    const { font } = this.state;
+    if (font !== undefined) {
+      this.state = { ...this.state, font: undefined };
+      this.selections.release(font.selection);
+    }
+  }
+
+  // The selection of a model the font cache gave, held by the current state that takes it.
+  private selected(model: FontModel | undefined, found: FoundFont | undefined): FontUse | undefined {
+    if (model === undefined) {
+      return undefined;
+    }
+    const selection = this.selections.of(model);
+    this.selections.retain(selection);
+    return { selection, found };
+  }
+
+  /** Keeps the models the font cache drops while graphics states select them, until the function returned is called. */
+  keepSelectedFonts(): () => void {
+    return this.fonts.onDrop((model, bytes) => {
+      this.selections.dropped(model, bytes);
+    });
+  }
+
+  // The model of a font a state selected: the selection's own, or once the reserve let it go, the font read again as the selection found it, through the cache, which charges a dropped font's count as at Tf. A read that fails warns and gives undefined.
+  private fontModel({ selection, found }: FontUse): FontModel | undefined {
+    if (selection.model !== undefined) {
+      return selection.model;
+    }
+    const { key, reference } = selection;
+    const value = reference ?? this.foundAgain(found, key);
+    if (value === undefined) {
+      this.failedCallouts++;
+      this.warn(
+        'font-unreadable',
+        `font ${key}: the ${found?.category === 'graphics-state' ? 'ExtGState' : 'Font'} resource ${latin1(found?.name ?? new Uint8Array())} no longer names the font`,
+        true,
+      );
+      return undefined;
+    }
+    const model = this.font(key, () => this.fonts.font(value, key));
+    if (model !== undefined) {
+      this.selections.rebind(selection, model);
+    }
+    return model;
+  }
+
+  // A font written directly, found again quietly where Tf or gs found it, when the name still gives the key it gave.
+  private foundAgain(found: FoundFont | undefined, key: string): PdfDirectObject | undefined {
+    if (found === undefined) {
+      return undefined;
+    }
+    const { resources, owner, category, name } = found;
+    const font = category === 'font' ? fontResource(this, resources, owner, name) : graphicsStateFont(this, resources, owner, name);
+    return font?.key === key ? font.value : undefined;
   }
 
   private releaseStreamOperands(): void {
@@ -2537,7 +2675,9 @@ class Interpreter {
     } else if (operator === 'Ts') {
       this.state = { ...this.state, rise: value };
     } else if (operator === 'Tf') {
-      this.state = { ...this.state, font: this.namedFont(step, nameBytes(values[0])), fontSize: number(values, 1) };
+      this.leaveFont();
+      const font = this.namedFont(step, nameBytes(values[0]));
+      this.state = { ...this.state, font, fontSize: number(values, 1) };
     } else if (operator === 'gs') {
       this.graphicsStateParameters(step, nameBytes(values[0]));
     }
@@ -2601,15 +2741,16 @@ class Interpreter {
     this.setLine(this.translate(this.lineMatrix, x, y));
   }
 
-  private namedFont(step: Step, name: Uint8Array): FontModel | undefined {
+  private namedFont(step: Step, name: Uint8Array): FontUse | undefined {
     const value = this.resource(step, FONT, name);
     if (value === undefined) {
       return undefined;
     }
-    const { owner, name: resourceName } = fontResourceOwner(step.scope.resources?.get(FONT), step.scope.owner, name);
-    const key = fontKey(value, owner, resourceName);
+    const { resources, owner } = step.scope;
+    const key = fontResourceKey(resources, owner, name, value);
     stopAt(this.handlers.fontKey?.(key));
-    return this.font(key, () => this.fonts.font(value, key));
+    const model = this.font(key, () => this.fonts.font(value, key));
+    return this.selected(model, value.kind === 'reference' ? undefined : { resources, owner, category: 'font', name });
   }
 
   // 8.4.5, Table 58: a graphics state parameter dictionary's Font entry is "An array of the form [ font size ]".
@@ -2638,10 +2779,13 @@ class Interpreter {
       if (fontValue === undefined || fontSize === undefined) {
         this.warn('bad-operands', `${where}: the Font entry is not [font size]`, true);
       } else {
-        const holder = graphicsStateFontOwner({ category: scope.resources?.get(EXT_G_STATE), state: value }, scope.owner, name);
-        const key = fontKey(fontValue, holder.owner, holder.name);
+        const { resources, owner } = scope;
+        const key = graphicsStateFontKey(resources, owner, name, value, fontValue);
+        this.leaveFont();
         stopAt(this.handlers.fontKey?.(key));
-        this.state = { ...this.state, font: this.font(key, () => this.fonts.font(fontValue, key)), fontSize };
+        const model = this.font(key, () => this.fonts.font(fontValue, key));
+        const selected = this.selected(model, fontValue.kind === 'reference' ? undefined : { resources, owner, category: 'graphics-state', name });
+        this.state = { ...this.state, font: selected, fontSize };
       }
     }
   }
@@ -2779,7 +2923,7 @@ class Interpreter {
         this.warn('bad-operands', `${step.where}: a TJ element is neither a string nor a number`, true);
       } else {
         adjustment = (adjustment ?? 0) + value;
-        const font = this.state.font?.writingMode ?? 0;
+        const font = this.state.font?.selection.writingMode ?? 0;
         const [x, y] = adjustmentDisplacement(value, font, this.state);
         this.textMatrix = this.translate(this.textMatrix, x, y);
       }
@@ -2805,13 +2949,38 @@ class Interpreter {
   }
 
   private show(step: Step, value: PdfDirectObject | undefined, adjustment?: number): void {
-    const { scope } = step;
-    const string = value?.kind === 'string' ? value.bytes : new Uint8Array();
-    const { font } = this.state;
-    if (font === undefined) {
+    const use = this.state.font;
+    if (use === undefined) {
       this.warn('resource-missing', `${step.where}: no font is set`, true);
       this.positionKnown = false;
       return;
+    }
+    const procedures = this.showString(step, use, value, adjustment);
+    // The procedures run with the selection held, not the model, which each glyph takes again, so that no frame keeps a model while a procedure runs.
+    if (procedures !== undefined) {
+      for (const [index, shown] of procedures.glyphs.entries()) {
+        this.glyphProcedure(
+          step,
+          { use, shown, hidden: procedures.hidden },
+          procedures.page === undefined ? undefined : { text: procedures.page, glyph: index },
+        );
+      }
+    }
+  }
+
+  // Shows a string in the font a state selected, and gives the Type 3 glyphs whose procedures draw it; a font that cannot be read again shows nothing and leaves the position unknown.
+  private showString(
+    step: Step,
+    use: FontUse,
+    value: PdfDirectObject | undefined,
+    adjustment: number | undefined,
+  ): { readonly glyphs: ReadonlyArray<ShownGlyph>; readonly hidden: Hiding; readonly page: number | undefined } | undefined {
+    const { scope } = step;
+    const string = value?.kind === 'string' ? value.bytes : new Uint8Array();
+    const font = this.fontModel(use);
+    if (font === undefined) {
+      this.positionKnown = false;
+      return undefined;
     }
     this.reportFont(font);
     const { textMatrix, positionKnown } = this;
@@ -2869,10 +3038,9 @@ class Interpreter {
     }
     // 9.3.6: "Only a value of 3 for text rendering mode shall have any effect on text displayed in a Type 3 font", so in every other mode each glyph is drawn.
     if (drawGlyphs && glyphs !== undefined) {
-      for (const [index, shown] of glyphs.entries()) {
-        this.glyphProcedure(step, { font, shown, hidden }, scope.pageText && this.handlers.glyph !== undefined ? { text, glyph: index } : undefined);
-      }
+      return { glyphs, hidden, page: scope.pageText && this.handlers.glyph !== undefined ? text : undefined };
     }
+    return undefined;
   }
 
   // The glyphs a text paint draws, each with its text rendering matrix (9.4.4), which a clipping render mode also adds to the text object's clip.
@@ -2907,11 +3075,15 @@ class Interpreter {
   // 9.6.5: "the current transformation matrix (CTM) shall be the concatenation of the font matrix (FontMatrix in the current font dictionary) and the text space that was in effect at the time the text-showing operator was invoked".
   private glyphProcedure(
     step: Step,
-    { font, shown: { glyph, textMatrix }, hidden }: { font: FontModel; shown: ShownGlyph; hidden: Hiding },
+    { use, shown: { glyph, textMatrix }, hidden }: { use: FontUse; shown: ShownGlyph; hidden: Hiding },
     pageGlyph: Pick<GlyphDrawnEvent, 'text' | 'glyph'> | undefined,
   ): void {
+    const font = this.procedureFont(use);
+    if (font === undefined) {
+      return;
+    }
     const name = glyph.glyphName;
-    const value = name === undefined ? undefined : font.type3?.charProcs?.get(Uint8Array.from(name, character => character.codePointAt(0) ?? 0));
+    const value = name === undefined ? undefined : font.charProcs?.get(Uint8Array.from(name, character => character.codePointAt(0) ?? 0));
     const stream = this.deref(value);
     const data =
       name === undefined || stream?.kind !== 'stream'
@@ -2932,8 +3104,8 @@ class Interpreter {
     const textSpace = multiply([fontSize * horizontalScaling, 0, 0, fontSize, 0, rise], multiply(textMatrix, ctm));
     const reference = value?.kind === 'reference' ? value : undefined;
     this.repeatedKeys(this.quietly(font.reference));
-    if (font.type3?.charProcs !== undefined) {
-      this.repeatedKeys({ kind: 'dictionary', entries: font.type3.charProcs });
+    if (font.charProcs !== undefined) {
+      this.repeatedKeys({ kind: 'dictionary', entries: font.charProcs });
     }
     const source: ContentSource = { kind: 'type3-glyph', reference, font: font.key, glyphName: name, described };
     const colour = described === 'd1' ? 'd1-glyph' : step.scope.context.colour;
@@ -2946,7 +3118,7 @@ class Interpreter {
       source,
       colour,
       state,
-      resources: font.type3?.resources,
+      resources: font.resources,
       holder: font.key,
       hidden,
       skippable: step.scope.skippable || hidden !== false,
@@ -2957,6 +3129,16 @@ class Interpreter {
     if (pageGlyph !== undefined) {
       stopAt(this.handlers.glyph?.({ ...pageGlyph, described, paints: counted.paints, visiblePaints: counted.visible, seenPaints: counted.seen }));
     }
+  }
+
+  // What a glyph procedure reads of its Type 3 font, taken from the model before the procedure runs, so that the procedure keeps no model while it runs.
+  private procedureFont(use: FontUse): ProcedureFont | undefined {
+    const font = this.fontModel(use);
+    if (font === undefined) {
+      return undefined;
+    }
+    const { key, reference, glyphMatrix, type3 } = font;
+    return { key, reference, glyphMatrix, charProcs: type3?.charProcs, resources: type3?.resources };
   }
 
   // Runs a tiling cell or glyph procedure, counting the paints it makes, and reports them for the paint that drew it.
@@ -3811,6 +3993,22 @@ export const interpretPage = (document: DocumentInternals, pageIndex: number, op
     throw new InvalidArgumentError('forms once-per-state is refused with a select, text, cover, fontKey, glyph or draw handler');
   }
   const interpreter = new Interpreter(document, options, options.fonts ?? new FontCache(document, undefined, 'least-recently-used'));
+  const stopKeeping = interpreter.keepSelectedFonts();
+  try {
+    return interpretWith(interpreter, document, page, options, annotations);
+  } finally {
+    stopKeeping();
+  }
+};
+
+// Interprets a page with an interpreter made for it.
+const interpretWith = (
+  interpreter: Interpreter,
+  document: DocumentInternals,
+  page: PageEntry,
+  options: InterpretOptions,
+  annotations: NonNullable<InterpretOptions['annotations']>,
+): InterpretResult => {
   const { resources, owner } = pageResources(interpreter, page, { document, cache: options.inheritance ?? createInheritedCache() });
   interpreter.setPage({ resources, owner });
   const content = pageContent(document, page);
