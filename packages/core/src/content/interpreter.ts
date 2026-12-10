@@ -122,7 +122,7 @@ const DASH = pdfName('D').bytes;
 /** The default for `InterpretOptions.maxContentBytes`: 256 MiB. */
 export const MAX_CONTENT_BYTES = 268_435_456;
 
-/** The decoded content kept for later draws by inspection and by rendering at its default maxKeptBytes: 4 MiB. */
+/** The decoded content kept for later draws by inspection and by rendering at its default keptStateScaleBytes: 4 MiB. */
 export const DEFAULT_KEPT_CONTENT_BYTES = 4_194_304;
 
 /** Page inspections bound kept content and tracked streams independently. */

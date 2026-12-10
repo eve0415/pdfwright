@@ -275,7 +275,7 @@ describe('the glyph outlines a text clip reserves', () => {
       charges: new RenderCharges(),
       guard: { left: -1, top: -1, right: 9, bottom: 7 },
     };
-    // A maxKeptBytes of 8 leaves the outline cache 1 byte, which keeps no outline.
+    // A keptStateScaleBytes of 8 leaves the outline cache 1 byte, which keeps no outline.
     const drawer = new TextDrawer(document, undefined, () => undefined, undefined, 8);
     const chain = new ClipChain(surface, { rect: { left: 0, top: 0, right: 8, bottom: 6 } }, [1, 0, 0, 1, 0, 0], drawer, () => undefined);
     createBudget([loaded]).run(() => {
