@@ -1461,6 +1461,9 @@ class Interpreter {
     }
     const model = this.font(key, () => this.fonts.font(value, key));
     if (model !== undefined) {
+      // A font read again after an edit can be of another kind, which paints of the states that selected it then report.
+      selection.isType3 = model.type3 !== undefined;
+      selection.writingMode = model.writingMode;
       this.selections.rebind(selection, model);
     }
     return model;

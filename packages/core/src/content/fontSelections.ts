@@ -14,8 +14,9 @@ export interface FontSelection {
   readonly reference: PdfReference | undefined;
   /** The identity of the model the selection was made from. */
   readonly identity: object;
-  readonly isType3: boolean;
-  readonly writingMode: 0 | 1;
+  /** Whether the font is a Type 3 font, and its writing mode, as the model last read for the selection gives them: a font read again after an edit can differ. */
+  isType3: boolean;
+  writingMode: 0 | 1;
   /** The model, until the reserve releases it; a released selection reads its font again at its next use. */
   model: FontModel | undefined;
   /** What draws in the selection can be told apart by: the identity of the model it was made from, and a new object each time the reserve releases it, since a released selection reads its font again and an edit made since can change what that gives. */
@@ -39,11 +40,6 @@ export class FontSelections {
   // The selections whose models the cache dropped, in the order it dropped them, oldest first, with their counted bytes.
   private readonly reserve = new Map<FontSelection, number>();
   private reserved = 0;
-  private readonly bound: number;
-
-  constructor(bound: number = MAX_HELD_FONT_BYTES) {
-    this.bound = bound;
-  }
 
   /** The counted bytes of the models the reserve keeps. */
   get reservedBytes(): number {
@@ -104,7 +100,7 @@ export class FontSelections {
     this.reserve.set(selection, bytes);
     this.reserved += bytes;
     for (const [oldest, counted] of this.reserve) {
-      if (this.reserved <= this.bound || this.reserve.size === 1) {
+      if (this.reserved <= MAX_HELD_FONT_BYTES || this.reserve.size === 1) {
         break;
       }
       this.reserve.delete(oldest);
