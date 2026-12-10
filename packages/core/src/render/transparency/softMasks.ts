@@ -35,41 +35,54 @@ export const reduceMask = (rgba: Uint8ClampedArray, bytes: Uint8Array, table: Ui
   }
 };
 
-// Visits each pixel of `band` in the page's last column or row that the page box `page` covers in part, with that part c of 255 as a fill of the page box scanned in `mode` covers it, the corner once.
-const visitPageEdge = (band: Bounds, page: Bounds, mode: CoverageMode, visit: (x: number, y: number, share: number) => void): void => {
-  const visitIfPartial = (x: number, y: number): void => {
-    const share = rectangleCoverage(page.right, page.bottom, x, y, mode);
-    if (share > 0 && share < 255) {
-      visit(x, y, share);
-    }
-  };
-  const column = Math.floor(page.right);
-  const row = Math.floor(page.bottom);
-  if (column < page.right && column >= band.left && column < band.right) {
-    for (let y = band.top; y < band.bottom; y++) {
-      visitIfPartial(column, y);
-    }
-  }
-  if (row < page.bottom && row >= band.top && row < band.bottom) {
-    for (let x = band.left; x < band.right; x++) {
-      if (x !== column) {
-        visitIfPartial(x, row);
-      }
-    }
-  }
-};
-
 // ⌊(numerator + ⌊denominator / 2⌋) / denominator⌋, clamped to 255.
 const shareByte = (numerator: number, denominator: number): number => Math.min(255, Math.floor((numerator + Math.floor(denominator / 2)) / denominator));
 
 /**
  * Rescales in place the coverage, one byte a pixel of `band`, of a paint drawn into a soft mask's group and scanned in `mode` from a path clipped geometrically to a rectangle within the page box `page`, at each pixel of the page's last column or row that the page box covers in part, by c of 255 as a fill of the page box scanned in that mode covers it: to the share of that part the paint covers, ⌊(255 × coverage + ⌊c / 2⌋) / c⌋ clamped to 255, so that a paint covering the whole part gives 255. The paint's coverage there counts the part on the page only, and the mask built from the group holds at that pixel the mask over that part, which each paint the mask applies to then takes at its own coverage of the pixel (ISO 32000-1:2008, 11.6.4.3, 11.6.5.2): the page's partial coverage counts once, at that paint, and two paints of the group overlapping there composite as over a whole pixel. A pixel c is 0 at is left as it is.
  */
-export const stretchPageEdge = (band: Bounds, coverage: Uint8Array, page: Bounds, mode: CoverageMode): void => {
-  visitPageEdge(band, page, mode, (x, y, share) => {
-    const index = (y - band.top) * (band.right - band.left) + x - band.left;
+export const stretchPageEdge = (
+  band: Bounds,
+  coverage: Uint8Array,
+  page: Bounds,
+  mode: CoverageMode,
+  reference: typeof rectangleCoverage = rectangleCoverage,
+): void => {
+  const column = Math.floor(page.right);
+  const row = Math.floor(page.bottom);
+  const right = column < page.right && column >= band.left && column < band.right;
+  const bottom = row < page.bottom && row >= band.top && row < band.bottom;
+  const stride = band.right - band.left;
+  const stretch = (index: number, share: number): void => {
     coverage[index] = shareByte(255 * (coverage[index] ?? 0), share);
-  });
+  };
+
+  // Every pixel of a straight edge within the band has the same reference coverage apart from the corner.
+  const endY = Math.min(row, band.bottom);
+  if (right && band.top < endY) {
+    const share = reference(page.right, page.bottom, column, band.top, mode);
+    if (share > 0 && share < 255) {
+      for (let y = band.top; y < endY; y++) {
+        stretch((y - band.top) * stride + column - band.left, share);
+      }
+    }
+  }
+  const endX = Math.min(column, band.right);
+  if (bottom && band.left < endX) {
+    const share = reference(page.right, page.bottom, band.left, row, mode);
+    if (share > 0 && share < 255) {
+      const start = (row - band.top) * stride;
+      for (let index = start; index < start + endX - band.left; index++) {
+        stretch(index, share);
+      }
+    }
+  }
+  if (right && bottom) {
+    const share = reference(page.right, page.bottom, column, row, mode);
+    if (share > 0 && share < 255) {
+      stretch((row - band.top) * stride + column - band.left, share);
+    }
+  }
 };
 
 /**

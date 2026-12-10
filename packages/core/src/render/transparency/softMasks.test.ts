@@ -14,6 +14,7 @@ import { syntheticTrueType } from '../../testing/syntheticTrueType.ts';
 import { textPdfBytes } from '../../testing/textPdf.ts';
 import { RenderMemory } from '../renderMemory.ts';
 import { renderPage, renderPageObserved } from '../renderPage.ts';
+import { rectangleCoverage } from '../scan.ts';
 
 import { KEPT_MASK_CHARGE_BYTES, KEPT_MASK_RECORD_BYTES, reduceMask, SoftMasks, stretchPageEdge } from './softMasks.ts';
 
@@ -104,6 +105,20 @@ describe('stretchPageEdge', () => {
     const accumulate = Uint8Array.from([255, 131]);
     stretchPageEdge({ left: 0, top: 0, right: 1, bottom: 2 }, accumulate, page, 'accumulate');
     expect({ overlapping: [...overlapping], accumulate: [...accumulate] }).toStrictEqual({ overlapping: [255, 255], accumulate: [255, 251] });
+  });
+
+  it('evaluates one overlapping reference each for the right edge, bottom edge and corner of the band', () => {
+    const page = { left: 0, top: 0, right: 4.6, bottom: 3.52 };
+    const band = { left: 1, top: 1, right: 5, bottom: 4 };
+    const coverage = Uint8Array.from([11, 22, 33, 30, 44, 55, 66, 90, 20, 30, 40, 70]);
+    const calls: Array<number> = [];
+    stretchPageEdge(band, coverage, page, 'overlapping', (right, bottom, x, y, mode) => {
+      const reference = rectangleCoverage(right, bottom, x, y, mode);
+      calls.push(reference);
+      return reference;
+    });
+    expect([...coverage]).toStrictEqual([11, 22, 33, 50, 44, 55, 66, 150, 39, 58, 78, 226]);
+    expect(calls.sort((a, b) => a - b)).toStrictEqual([79, 131, 153]);
   });
 
   // A page 0.001 of a pixel wide covers its one pixel by 0.255 of 255, rounded to 0, in either mode: nothing can be divided by it, and the coverage stays.
