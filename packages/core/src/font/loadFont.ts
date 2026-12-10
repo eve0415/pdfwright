@@ -735,12 +735,27 @@ const cidOf = (cmap: CMap, code: CMapCode, valid: boolean): number | undefined =
   return mapped ?? 0;
 };
 
+// `glyph` with the text a collection map gives `cid` (9.10.2), built when first read, which rendering never does, and kept with the glyph; the getter holds the map and the CID alone, not the font's other parts.
+const withCollectionText = (glyph: Omit<FontGlyph, 'encodingText'>, ucs2: CMap | undefined, cid: number | undefined): FontGlyph => {
+  if (ucs2 === undefined || cid === undefined) {
+    return { ...glyph, encodingText: undefined };
+  }
+  let built: { readonly text: string | undefined } | undefined;
+  return {
+    ...glyph,
+    get encodingText(): string | undefined {
+      built ??= { text: ucs2.unicode({ value: cid, length: 2 }) };
+      return built.text;
+    },
+  };
+};
+
 const compositeGlyph = (parts: CompositeParts, code: CMapCode, valid: boolean): FontGlyph => {
   const cid = cidOf(parts.cmap, code, valid);
   const gid = cid === undefined ? undefined : parts.gids?.(cid);
   const width = cid === undefined ? undefined : parts.widths?.(cid);
   const vertical = cid === undefined || width === undefined ? undefined : parts.vertical?.(cid, width);
-  return {
+  const glyph = {
     bytes: codeBytes(code),
     code: code.value,
     valid,
@@ -751,13 +766,13 @@ const compositeGlyph = (parts: CompositeParts, code: CMapCode, valid: boolean): 
     // 9.7.6.3: "the glyph for CID 0 (which shall be present)" is the substitute; in a CIDFontType2 font glyph index 0 is the TrueType .notdef glyph.
     notdef: cid === 0 || gid === 0,
     empty: false,
-    encodingText: cid === undefined ? undefined : parts.ucs2?.unicode({ value: cid, length: 2 }),
     width: width === undefined ? undefined : width / 1000,
     vertical: vertical === undefined ? undefined : { w1: vertical.w1 / 1000, vx: vertical.vx / 1000, vy: vertical.vy / 1000 },
     // 9.3.3: word spacing applies to code 32 in "a composite font that defines code 32 as a single-byte code".
     wordSpace: code.length === 1 && code.value === 32,
     cmapUnavailable: cid === undefined ? parts.cmap.unavailableParent : undefined,
   };
+  return withCollectionText(glyph, parts.ucs2, cid);
 };
 
 // A glyph is kept in `cache` for reuse while the model is kept and the cache holds fewer than MAX_CACHED_CODES codes, each reported to `held`; otherwise a glyph is kept for the string alone.
