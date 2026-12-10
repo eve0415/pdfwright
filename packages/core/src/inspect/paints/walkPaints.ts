@@ -17,7 +17,15 @@ import type { DecodedObjectStream } from '../../xref/objectStream.ts';
 
 import { colorSpaceFamily, componentRanges, DefaultColorSpaces, IndexedPalettes } from '../../content/defaultColorSpace.ts';
 import { PageWarnings } from '../../content/inspectWarning.ts';
-import { FILLING_MODES, interpretPage, interpreterLimits, paintAlpha, processedBytesCap, STROKING_MODES } from '../../content/interpreter.ts';
+import {
+  INSPECTION_KEPT_CONTENT_LIMITS,
+  FILLING_MODES,
+  interpretPage,
+  interpreterLimits,
+  paintAlpha,
+  processedBytesCap,
+  STROKING_MODES,
+} from '../../content/interpreter.ts';
 import { OptionalContent } from '../../content/optionalContent.ts';
 import { TintTransforms } from '../../content/tintTransform.ts';
 import { unreadable } from '../../content/unreadable.ts';
@@ -65,7 +73,7 @@ export interface WalkPaintsOptions {
   /** The glyphs the page's text may show, counting a form's glyphs each time it is drawn and walked (see `forms`) and a Type 3 glyph procedure's each time it runs; past it ResourceLimitError is thrown. Default 1,000,000. */
   readonly maxGlyphs?: number;
   /**
-   * The bytes the whole call may process, the objects and streams it parses and decodes and the tint transforms it evaluates, counted as `LoadOptions.maxProcessedBytes` counts them for one operation; past it ResourceLimitError with reason `max-processed-bytes` is thrown.
+   * The bytes the whole call may process, including the objects and streams it parses and decodes, the tint transforms it evaluates and, in `once-per-state` mode, the resource chains it builds past 4,096. Past it ResourceLimitError with reason `max-processed-bytes` is thrown.
    * The call runs under the smaller of this and the document's own limit, and inside an entry of a budget (`createBudget`), or a call on the same document, it also stops where that has no bytes left. Building the fonts appended content shows is inside the cap, and so is every call on the document, or synchronous read of a streamed save of it, made while the call runs, such as from a callback: a paint callback's own reads of the document count against the walk's cap. Such a read from a call on another document, or of a streamed save, runs under budgets of its own without the option, so any cap, even one above the document's limit, counts it with the call. Only processed bytes are capped: image limits are as without the option. Default: no cap, also when `null`.
    */
   readonly maxProcessedBytes?: number;
@@ -74,7 +82,7 @@ export interface WalkPaintsOptions {
   /**
    * `every-draw`, the default, walks a form XObject's paints each time Do draws it. `once-per-state` walks them once for each distinct state that can change them and skips a later draw of the form in an equal state, so a page that places one form many times costs its distinct content: the limits count a skipped draw's Do operation and nothing of the form, neither its decode nor its content.
    * A skipped draw reports no paints and no warnings: its transforms, sources and marked content are not reported, and `paints` and `operations` count only what was walked. `visit` is called only for the paints walked, so it is called fewer times than in `every-draw`, and a callback that acts on its nth call, or returns `'stop'` after a count, sees a different paint there. The set of paints, compared without `sequence`, `transform`, `sources` and `markedContent`, `complete` and every judgement made from that set are those of `every-draw`; counts, order and positions are not. The warning codes are the same when both walks keep all warnings.
-   * The state compared is everything a form inherits that can change a paint: the fill and stroke colour spaces and colours, the font, the text state, the alpha constants, the blend mode, whether a soft mask and a transfer function are set, the enclosing transparency groups, whether optional content hides the draw, how many marked-content sequences are open and whether optional content hides one of them, in any reading and in one renderers agree on, the streams the draw is in and those being drawn, the resource dictionaries, and the document's revision. It is compared by value, except that a pattern, a colour of more than 32 components, a colour space or ColorSpace resource name that is not a name of at most 64 bytes, the streams a draw is in when one is a Type 3 glyph whose font and name together pass 1,024 characters, and a colour or set of streams whose description passes 1,024 characters or the bound below are compared by identity, as the resource dictionaries are; the font is compared by the identity the page's font cache gives it, so a font the cache dropped and read again is the same font while the cache keeps its record and no edit made during the call changed an object its load read; after such an edit its next selection reads it again with a new identity in both modes.
+   * The state compared is everything a form inherits that can change a paint: the fill and stroke colour spaces and colours, the font, the text state, the alpha constants, the blend mode, whether a soft mask and a transfer function are set, the enclosing transparency groups, whether optional content hides the draw, how many marked-content sequences are open and whether optional content hides one of them, in any reading and in one renderers agree on, the streams the draw is in and those being drawn, the resource dictionaries, and the document's revision. It is compared by value, except that a pattern, a colour of more than 32 components, a colour space or ColorSpace resource name that is not a name of at most 64 bytes, the streams a draw is in when one is a Type 3 glyph whose font and name together pass 1,024 characters, and a colour or set of streams whose description passes 1,024 characters or the bound below are compared by identity, as the resource dictionaries are; the font is compared by the identity the page's font cache gives it, so a font the cache dropped and read again is the same font while the cache keeps its record and no edit was made since the font was last selected, nor, for a font written directly in a resource dictionary, in the call, until its next selection after any edit, which reads it again with a new identity; after an edit made during the call that changed an object a font's load read, or the font a resource dictionary holds directly as the selecting stream's resources give it, the font's next selection reads it again with a new identity in both modes.
    * A form without an indirect reference, one an edit set or added, one whose run reads another stream an edit set or added, such as a nested form, a pattern cell, a glyph procedure, an Indexed lookup or the tint transform that a selected Separation or DeviceN colour space names directly, and one whose run shows Type 3 text whose glyph paints in the colour of the text or has no procedure to run are walked at every draw. A stream an edit set or added that the run reads only as a subfunction of a stitching tint transform, through the Separation or DeviceN base of an Indexed space, or through a Separation or DeviceN Default space does not make the form walked at every draw, so past the bound on kept tint transforms, where `every-draw` builds such a transform again, the two modes can give different paints after a change made to that stream in place during the call. While Type 3 text of a glyph without a procedure to run waits for the next paint or clipping path at its depth or shallower, a draw whose first walk made one is walked again rather than skipped. A walk in which `visit` throws a ParseError or UnsupportedFeatureError, or a font fails to load, is not kept. Up to 4,096 states and 1,048,576 characters (UTF-16 code units) of keys and of the descriptions they share are kept for a page; past them, further draws are walked as in `every-draw`, and the states kept still skip.
    * A draw that is walked, in a new state or for any reason above, may read the form's content decoded earlier on the page rather than decoding it again, and then charges `maxProcessedBytes` what that decode charged for the stream's data and each filter's output. Since a skipped draw decodes nothing, a walked draw can decode the form where the same draw in `every-draw` reads kept content, and with a parsed-object cache too small to keep the objects that the form's Filter and DecodeParms name, that decode parses and charges them again, so the draw can charge more than in `every-draw`. `PaintWalk.formReuse` counts the draws skipped and the draws walked because the bounds were reached.
    */
@@ -351,7 +359,8 @@ class PaintWalker {
   private readonly sourceSnapshots = new WeakMap<ReadonlyArray<ContentSource>, ReadonlyArray<PaintSource>>();
   private readonly markedSnapshots = new WeakMap<ReadonlyArray<MarkedContent>, ReadonlyArray<PaintMarkedContent>>();
   private readonly transforms = new WeakMap<PaintEvent['state']['ctm'], PaintCommon['transform']>();
-  private readonly resolutions = new WeakMap<ColorSpaceUse, Map<ResourceChain, Outcome | typeof CELLS>>();
+  // Keyed weakly by the chain as well, so that a chain no stream or paint holds any longer is dropped with its resolutions.
+  private readonly resolutions = new WeakMap<ColorSpaceUse, WeakMap<ResourceChain, Outcome | typeof CELLS>>();
   // Resolutions by the space, a family name by its spelling, then the resource chain, then the live reference and the components; see `resolveByValue`.
   private readonly kept = new KeptResolutions<PdfObject, ResourceChain, Outcome>(MAX_KEPT_RESOLUTIONS);
   // The object revision the kept resolutions were made at; an edit can change what a kept resolution read without a counted read, such as a tint transform's function, so an edit drops them.
@@ -567,7 +576,7 @@ class PaintWalker {
     }
     const resolution = this.resolveByValue(use, chain);
     if (byResources === undefined) {
-      byResources = new Map();
+      byResources = new WeakMap();
       this.resolutions.set(use, byResources);
     }
     byResources.set(chain, resolution);
@@ -942,10 +951,13 @@ export const walkPaints = (
         const interpreted = interpretPage(parts, pageIndex, {
           fonts: new FontCache(parts, options.cmapProvider, 'least-recently-used'),
           ...limits,
+          ...INSPECTION_KEPT_CONTENT_LIMITS,
           maxGlyphs: options.maxGlyphs ?? MAX_GLYPHS,
           annotations: options.annotations ?? 'none',
           optionalContent: mode === 'ignore' ? 'ignore' : new OptionalContent(parts),
           forms,
+          // A form walked once for each state keys its state by the resource chain's identity.
+          resourceChains: forms === 'once-per-state' ? 'all' : 'bounded',
           paint: event => walker.paint(event),
           drawn: event => walker.drawn(event),
           endsWait: shallowest => walker.endsWait(shallowest),

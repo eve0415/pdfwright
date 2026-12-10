@@ -13,7 +13,7 @@ import { borrowBytes } from '../bytes/fixedBytes.ts';
 import { isUint8Array } from '../bytes/isUint8Array.ts';
 import { createColorTransform } from '../color/createColorTransform.ts';
 import { srgbColorSource } from '../color/srgbSource.ts';
-import { interpretPage, processedBytesCap } from '../content/interpreter.ts';
+import { DEFAULT_KEPT_CONTENT_BYTES, interpretPage, processedBytesCap } from '../content/interpreter.ts';
 import { OptionalContent } from '../content/optionalContent.ts';
 import { internalsOf, withCappedDocumentOperation } from '../document/documentInternals.ts';
 import { inherited } from '../document/loadedPage.ts';
@@ -73,7 +73,7 @@ export interface RenderPageOptions {
   readonly background?: 'paper' | 'transparent';
   /** Colorants whose paints are left out, as if the page did not paint them, at most 256 names of at most 127 bytes each, compared with the names of Separation and DeviceN spaces exactly, byte for byte: a paint in a Separation space whose colorant is named, or in a DeviceN space all of whose colorants other than None are named, is not drawn, and a DeviceN space only some of whose colorants are named is drawn with their tints at 0, as docs/rendering.md describes. Paints drawn while a soft mask's group is drawn, the forms, groups and soft masks inside it included, are drawn as without the option, since ISO 32000-1:2008, 11.7.3 makes no spot colorant available there. Process colours are never left out, whatever the names, so naming Cyan leaves out a Separation space named Cyan and not DeviceCMYK's cyan. A string must be well formed, without a lone surrogate. Empty, the default, leaves out nothing. */
   readonly omitColorants?: ReadonlyArray<ColorantName>;
-  /** Gives a font program for a font whose own program cannot be drawn, called once per font; what it throws propagates from renderPage unchanged. */
+  /** Gives a font program for a font whose own program cannot be drawn, called once per font and request; what it throws propagates from renderPage unchanged. */
   readonly fontProvider?: FontProvider;
   /** Supplies predefined CMaps that Type 0 fonts name, as for text extraction. */
   readonly cmapProvider?: CMapProvider;
@@ -97,7 +97,7 @@ export interface RenderPageOptions {
    */
   readonly maxCoefficientBytes?: number;
   /**
-   * What the state a call keeps across paints may hold, by default 33,554,432 (32 MiB), a non-negative safe integer: each of its fixed bounds is scaled by `maxKeptBytes / 33,554,432` and rounded down, a count of entries kept at least 1, so that at the default every bound is the one docs/rendering.md gives. It scales the colour resolver's 16 MiB of kept spaces, which is also the most one colour space may count before it is refused with a `colour-space-unreadable` warning whose reason is `color-space-bytes`, and its 256 spaces, 1,024 converted colours and 32,768 key characters; the 4 MiB of kept shading colours in 64 shadings, which is also the most building one shading's Functions or one soft mask's transfer function may count before it is refused with `shading-function-bytes`; the 4 MiB of kept transfer tables in 256; the 4 MiB glyph outline cache; the 4 MiB of decoded form, pattern cell and annotation content kept for later draws, which track at most 8,192 streams for keeping, each counted at 512 bytes of records; the entries of 1,024 fonts, the readings of 1,024 image dictionaries and the field types of 1,024 parent fields kept; and the 8,192 clipping paths a page keeps at once and the 4,718,592 bytes their paths and text clip glyphs may count, past which ResourceLimitError `clip-paths` ends the page.
+   * What the state a call keeps across paints may hold, by default 33,554,432 (32 MiB), a non-negative safe integer: each of its fixed bounds is scaled by `maxKeptBytes / 33,554,432` and rounded down, a count of entries kept at least 1, so that at the default every bound is the one docs/rendering.md gives. It scales the colour resolver's 16 MiB of kept spaces, which is also the most one colour space may count before it is refused with a `colour-space-unreadable` warning whose reason is `color-space-bytes`, and its 256 spaces, 1,024 converted colours and 32,768 key characters; the 4 MiB of kept shading colours in 64 shadings, which is also the most building one shading's Functions or one soft mask's transfer function may count before it is refused with `shading-function-bytes`; the 4 MiB of kept transfer tables in 256; the 4 MiB glyph outline cache; the 4 MiB of decoded form, soft-mask group and annotation appearance content kept for later draws, which track at most 8,192 streams for keeping, each counted at 512 bytes of records; the entries of 1,024 fonts, the readings of 1,024 image dictionaries and the field types of 1,024 parent fields kept; and the 8,192 clipping paths a page keeps at once and the 4,718,592 bytes their paths and text clip glyphs may count, past which ResourceLimitError `clip-paths` ends the page.
    * A lower value makes the caches drop and read again sooner, at their charge, and refuses a colour space, a shading's Functions or a transfer function that counts more than its scaled bound, and ends a page that keeps more clipping paths than their scaled bounds, as each does past its default, and can make the colour resolver, which keeps a space by its object but warns under the name the space was first met by (its resource name, the family name an inline image or a shading gives it, or none for a transparency group's colour space), warn again for a space it dropped and reads again under another name, and can make an image XObject that the document's parsed-object cache drops and parses again count against the document's `maxImageBytes` again, so that near that limit a page can end with `max-image-bytes` at one value and not at another; whether a colour space is drawn or refused never depends on the spaces resolved before it; at 0 every byte bound is 0, so that no colour space but a device space given as a name and replaced by no Default space, or the Pattern space given as a name, is drawn, no shading Function or transfer function is built, nothing is kept in the byte-bounded caches, and a page that keeps a clipping path, the BBox of a form drawn among them, ends with `clip-paths`.
    * A value above the default raises each bound in proportion, and the memory it holds with it, so that at the largest safe integer the state kept is bounded in practice only by `maxProcessedBytes`, `maxOperations` and the content; the colour resolver's 1,024 warnings, the page's warnings and the content interpreter's 16 MiB of fonts keep their bounds at every value.
    */
@@ -121,9 +121,6 @@ const RENDER_CLIP_PATH_BYTES = 4_718_592;
 /** The clipping paths a page keeps at once, `maxClipPaths` of the interpretation, at the default maxKeptBytes, which scales it: 8,192: measured on Node 26, the clipping paths kept hold up to about 10.2 MiB of records between the interpreter's nodes and the renderer's records, as 8,191 triangle clips do, and 8,191 clipping rectangles about 7.5 MiB with their paths, about 960 bytes each, beside a mask for a node that is not a rectangle, which maxRenderBytes reserves; past it ResourceLimitError `clip-paths` ends the page. */
 const RENDER_CLIP_PATHS = 8192;
 
-/** The decoded form, pattern cell and annotation content a page keeps for later draws, `maxKeptContentBytes` of the interpretation, at the default maxKeptBytes, which scales it: 4 MiB, and at 0 nothing, an empty content included; content past it is decoded again at each draw, charged as a draw of kept content is, beside parsing again the objects its Filter and DecodeParms name when the document's cache has dropped them. */
-const RENDER_KEPT_CONTENT_BYTES = 4_194_304;
-
 /** The limits a render gives the content interpretation beside the document's own. */
 export type RenderInterpretation = Pick<
   InterpretOptions,
@@ -136,7 +133,7 @@ const renderInterpretation = (keptBytes: number): RenderInterpretation => ({
   maxClipPathBytes: scaledBound(RENDER_CLIP_PATH_BYTES, keptBytes),
   maxDrawnClipSegments: MAX_PATH_SEGMENTS,
   maxDrawnPathSegments: MAX_PATH_SEGMENTS,
-  maxKeptContentBytes: scaledBound(RENDER_KEPT_CONTENT_BYTES, keptBytes),
+  maxKeptContentBytes: scaledBound(DEFAULT_KEPT_CONTENT_BYTES, keptBytes),
 });
 
 const BOXES: ReadonlySet<unknown> = new Set<RenderBox>(['CropBox', 'MediaBox', 'BleedBox', 'TrimBox', 'ArtBox']);

@@ -129,7 +129,7 @@ It is compared by value, except for the following, which are compared by identit
 
 A ColorSpace resource name of at most 64 bytes is compared by value. A longer one within the byte bound below is compared by its decoded bytes within the read of the stream that supplied it. The same name read again in another stream of the page's Contents array or in another walk of the same form is distinct.
 
-The font is compared by the identity its cache gives it. Once the fonts the page selects count past 16 MiB ([Memory](rendering.md#memory)), a dropped font read again keeps its identity while the cache keeps its record and no edit made during the call changed an object its load read. The cache forgets the oldest records to keep the count within 4 MiB, about 15,200 fonts whose keys have 20 characters, fewer once an edit was made in the call, since a record then keeps the objects its font read. A font loaded again after such an edit or after its record was forgotten gets a new identity, so the next draw in its state is walked. A font selected after such an edit, by `Tf` or by a `gs` whose `Font` entry names it, is read again in both modes, so the paints of a form that selects it agree between them; one a graphics state still holds and draws with, without being selected again, is drawn as it was read until it is selected again. An edit of an object no font read reads no indirect font again, while a direct font is read again after an edit of the object holding it, such as a form whose `Resources` hold it.
+The font is compared by the identity its cache gives it. Once the fonts the page selects count past 16 MiB ([Memory](rendering.md#memory)), a dropped font read again keeps its identity while the cache keeps its record and no edit was made since the font was last selected, nor, for a font written directly in a resource dictionary, in the call, and keeps it until its next selection after any edit, which reads it again. The cache forgets the oldest records to keep the count within 4 MiB, about 15,200 fonts whose keys have 20 characters. A font loaded again after an edit or after its record was forgotten gets a new identity, so the next draw in its state is walked. A font selected after an edit made during the call, by `Tf` or by a `gs` whose `Font` entry names it, is read again in both modes when the edit changed an object its load read, or, for a font written directly in a resource dictionary, the dictionary the selecting stream's resources give, so the paints of a form that selects it agree between them; one a graphics state still holds and draws with, without being selected again, is drawn as it was read until it is selected again. A font written as an indirect object is read as the document holds it at the selection. A font written directly in a resource dictionary is read as the resources of the stream that selects it hold it: the page's `Resources` as resolved at the start of the call, a form's as resolved at its `Do`, and a Type 3 glyph procedure's from the Type 3 font drawing it, so an edit of a form's `Resources` reaches the fonts they hold directly at the form's next `Do`. The cache can also read a font again after an edit of an object it did not read, which gives it a new identity, never a stale font: a font whose objects lie in more than 16 ranges of object numbers is read again, charged its count, at each selection after an edit inside a gap its ranges joined ([Memory](rendering.md#memory)).
 
 The transformation matrix and the clip are left out because a paint reports them only as its position: a paint the clip hides is reported all the same, and a soft mask or a pattern positioned by the matrix paints the same colours wherever it lies.
 
@@ -180,6 +180,10 @@ The bounds are not the only reason a draw is walked rather than skipped, and the
 ## Limits and costs
 
 The walk takes `maxOperations`, `maxContentBytes`, `maxGlyphs`, `maxProcessedBytes` and `cmapProvider` as `extractText` does.
+Each page can keep up to 4 MiB (4,194,304 bytes) of decoded form, soft-mask group and annotation appearance content for reuse and independently track up to 65,536 streams, including streams drawn only once.
+A tracked stream keeps its place for the page interpretation unless an edit to the document's objects drops the records.
+A stream first decoded past the count, or whose content would take the total past 4 MiB, is decoded and charged again at each draw that is walked.
+A new decode can also parse and charge the objects named by `Filter` and `DecodeParms` again if the document's cache has dropped them.
 
 ### Tint transform charges
 
@@ -227,6 +231,17 @@ Since an object the cache kept is not parsed or charged again, a build again als
 A page whose tables all fit within the bound builds each transform once.
 A page that draws in turn from more table bytes than the bound builds a transform again at nearly every draw, and can reach `max-processed-bytes` at the default limits.
 For example, four spaces whose tables each decode to the 16 MiB that `maxDecodedBytes` allows by default count more than 64 MiB together, since each transform also counts its dictionaries and functions, so drawn in turn each draw from the fifth on decodes and charges at least 16 MiB again, and the default `maxProcessedBytes` of 1 GiB runs out after 64 such builds, at about the 64th draw.
+
+### Kept chains of resources
+
+A form, tiling pattern cell, Type 3 glyph procedure, annotation appearance or soft-mask group extends its parent stream's chain of resource dictionaries.
+The memo keys an extension weakly by the parent chain and the Resources dictionary it adds. A stream drawn again with both keys still held can share its chain, and the walk uses the chain to key colour resolutions.
+
+With `forms: 'every-draw'`, the walk empties its memo before building a 4,097th chain and begins counting from zero again. A paint whose chain was dropped can resolve its colour again and incur the usual charges, including the charge for looking up a tint transform's cached result.
+
+With `forms: 'once-per-state'`, the chain also keys the state of a form, so the walk preserves chain identity as long as the keys are reachable. It charges 512 processed bytes plus 16 per dictionary before building each chain past the first 4,096, even if earlier chains have been collected. A small `parsedObjectCacheBytes` can drop the Resources dictionary between draws. At 0, a stream that is parsed anew on each draw can build a chain and incur this charge on every draw past 4,096 builds, even if its earlier chains are already collectible.
+
+The processed-bytes meter is the only retention bound on chains built past 4,096 in a once-per-state walk. On pages measured in Node 26, chains and their walk records held about 0.74 to 0.95 bytes for each byte charged in the higher-retention cases. At ratios of 0.86 to 0.95, spending the full meter on chains corresponds to about 0.86 to 0.95 GiB at a 1 GiB meter or 55 to 61 MiB at 64 MiB, plus the first 4,096 chains. The default meter is the greater of 1 GiB and 64 times the source length, so the same ratios correspond to about 5.5 to 6.1 GB for a 100 MB source.
 
 ## What the example reads as white
 

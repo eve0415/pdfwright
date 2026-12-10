@@ -1,41 +1,58 @@
 import { describe, expect, it } from 'vitest';
 
-import { modelReadSetBytes, ReadSet, readSetBytes } from './readSet.ts';
+import { MAX_OBJECT_NUMBER } from '../xref/xrefSection.ts';
 
-const found = (size: number): [number, boolean, boolean] => {
+import { ReadSet } from './readSet.ts';
+
+const setOf = (numbers: Iterable<number>): ReadSet => {
   const set = new ReadSet();
-  set.addAll(Array.from({ length: size }, (_, index) => 2 * (size - index)));
-  const all = Array.from({ length: size }, (_, index) => set.has(2 * (index + 1))).every(Boolean);
-  const none = Array.from({ length: size + 1 }, (_, index) => set.has(2 * index + 1)).some(Boolean);
-  return [set.size, all, none];
+  for (const number of numbers) {
+    set.add(number);
+  }
+  return set;
 };
 
+// Which of `numbers` the set holds.
+const held = (set: ReadSet, numbers: ReadonlyArray<number>): Array<number> => numbers.filter(number => set.has(number));
+
 describe('read sets', () => {
-  it('holds each number added once, in any order, and no other', () => {
-    const set = new ReadSet();
-    set.addAll([30, 4, 30, 17]);
-    set.addAll([4, 2]);
-    expect([set.size, [0, 2, 3, 4, 5, 17, 18, 29, 30, 31].map(number => set.has(number))]).toStrictEqual([
-      4,
-      [false, true, false, true, false, true, false, false, true, false],
+  it('holds each number added, in any order, and no other, extending a range by a number next to it and joining two ranges a number fills the gap between', () => {
+    const set = setOf([30, 4, 30, 17, 5, 3, 31, 7]);
+    const before = [set.ranges, held(set, [0, 2, 3, 4, 5, 6, 7, 8, 16, 17, 18, 29, 30, 31, 32])];
+    set.add(6);
+    expect([before, [set.ranges, held(set, [2, 3, 6, 8])]]).toStrictEqual([
+      [4, [3, 4, 5, 7, 17, 30, 31]],
+      [3, [3, 6]],
     ]);
   });
 
-  it('finds every number of a set kept in an array and of one past 16 numbers, and none between them', () => {
-    expect([found(16), found(17), found(40_003)]).toStrictEqual([
-      [16, true, false],
-      [17, true, false],
-      [40_003, true, false],
+  it('keeps 16 ranges, and joins the two neighbouring ranges with the smallest gap when a 17th is added, the lowest pair when gaps are equal', () => {
+    const sixteen = setOf(Array.from({ length: 16 }, (_, index) => 10 * index));
+    const atLimit = [sixteen.ranges, held(sixteen, [5, 145, 150])];
+    sixteen.add(156);
+    const equalGaps = setOf(Array.from({ length: 17 }, (_, index) => 10 * index));
+    expect([
+      atLimit,
+      [sixteen.ranges, held(sixteen, [5, 145, 150, 153, 156, 157])],
+      [equalGaps.ranges, held(equalGaps, [0, 5, 10, 15, 155, 160])],
+    ]).toStrictEqual([
+      [16, [150]],
+      [16, [150, 153, 156]],
+      [16, [0, 5, 10, 160]],
     ]);
   });
 
-  it('counts 104 bytes and 8 a number up to 16 numbers and 320 bytes and 4 a number past them, and a model counts only past 16', () => {
-    expect([1, 3, 16, 17, 40_003].map(size => [readSetBytes(size), modelReadSetBytes(size)])).toStrictEqual([
-      [112, 0],
-      [128, 0],
-      [232, 0],
-      [388, 388],
-      [160_332, 160_332],
+  it('leaves out a number past MAX_OBJECT_NUMBER or below 0, and holds every number once it holds everything', () => {
+    const outside = setOf([MAX_OBJECT_NUMBER + 1, -1, MAX_OBJECT_NUMBER]);
+    const everything = setOf([4]);
+    everything.everything();
+    everything.add(9);
+    expect([
+      [outside.ranges, held(outside, [-1, MAX_OBJECT_NUMBER, MAX_OBJECT_NUMBER + 1])],
+      [everything.ranges, held(everything, [-1, 0, 9, 1000, MAX_OBJECT_NUMBER, MAX_OBJECT_NUMBER + 1])],
+    ]).toStrictEqual([
+      [1, [MAX_OBJECT_NUMBER]],
+      [1, [0, 9, 1000, MAX_OBJECT_NUMBER]],
     ]);
   });
 });

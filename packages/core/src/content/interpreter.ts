@@ -118,11 +118,38 @@ const DASH = pdfName('D').bytes;
 /** The default for `InterpretOptions.maxContentBytes`: 256 MiB. */
 export const MAX_CONTENT_BYTES = 268_435_456;
 
+/** The decoded content kept for later draws by inspection and by rendering at its default maxKeptBytes: 4 MiB. */
+export const DEFAULT_KEPT_CONTENT_BYTES = 4_194_304;
+
+/** Page inspections bound kept content and tracked streams independently. */
+export const INSPECTION_KEPT_CONTENT_LIMITS: Required<Pick<InterpretOptions, 'maxKeptContentBytes' | 'maxKeptContentRecords'>> = {
+  maxKeptContentBytes: DEFAULT_KEPT_CONTENT_BYTES,
+  maxKeptContentRecords: 65_536,
+};
+
 // Content execution uses JavaScript call frames for nested forms, patterns, glyphs and masks.
 const MAX_CONTENT_DEPTH = 64;
 
 // Saved graphics states and marked-content snapshots otherwise grow without an operator or byte limit.
 const MAX_STATE_DEPTH = 64;
+
+// The resource dictionaries of the streams being drawn, outermost first, as a scope gives them to its events.
+type ResourceChain = ReadonlyArray<PdfDictionaryEntries | undefined>;
+
+/** The number of resource chains a page interpretation can build before it empties the memo in `bounded` mode or starts charging new chains in `all` mode. */
+const MAX_KEPT_RESOURCE_CHAINS = 4096;
+
+/**
+ * The processed bytes charged before a resource chain is built past MAX_KEPT_RESOURCE_CHAINS in `all` mode, beside RESOURCE_CHAIN_ENTRY_BYTES for each dictionary, to account for the chain and the records a paint walk can keep for it.
+ * Measured under V8 in Node 26 as heap and ArrayBuffer bytes after a forced collection, on pages whose forms each draw two forms with Resources of their own, against the same page one level shallower: 476 to 484 bytes a chain of 18 or 19 dictionaries, 916 of 55 and 1,037 of 65, about 256 beside 12 for each dictionary; with a fill in each form and forms walked once for each state, 715, 1,175 and 1,294, about 470 beside 13 for each dictionary, which this and RESOURCE_CHAIN_ENTRY_BYTES charge 816, 1,392 and 1,552.
+ */
+const RESOURCE_CHAIN_BYTES = 512;
+
+/** The processed bytes charged per dictionary when a resource chain is built past MAX_KEPT_RESOURCE_CHAINS in `all` mode, beside RESOURCE_CHAIN_BYTES. */
+const RESOURCE_CHAIN_ENTRY_BYTES = 16;
+
+// The key of a chain extended by a stream that has no resources, which a weak map cannot take as `undefined`.
+const NO_RESOURCES: Readonly<Record<string, never>> = Object.freeze({});
 
 /**
  * A content stream being interpreted: the page's content, a form XObject, a tiling pattern's cell, a Type 3 glyph procedure, an annotation's appearance stream, or the transparency group of a soft mask.
@@ -537,9 +564,11 @@ export interface InterpretOptions extends InterpretHandlers {
    */
   readonly maxContentBytes?: number;
   /**
-   * The decoded bytes of form, pattern cell and annotation content the page keeps at once for later draws of the same stream, from its second decode until the call ends or an edit of the document's objects drops it; content that would take the kept bytes past it is decoded again at each draw instead. Such a draw charges what a draw of kept content charges, and beside it what parsing the objects its Filter and DecodeParms name costs when the document's cache has dropped them. It bounds the streams tracked for keeping too, apart from their content: each stream decoded under its reference is tracked from its first decode at 512 bytes of records, so that at most `maxKeptContentBytes / 512`, rounded down, are tracked at once, and a stream first decoded once that many are is decoded again at each draw, as content past the bound is; at 0 nothing is tracked or kept, an empty content included. Absent, kept content is bounded by `maxContentBytes` alone, and the streams tracked by the draws the operations allow.
+   * The decoded bytes of form, soft-mask group and annotation appearance content the page keeps at once for later draws of the same stream, from its second decode until the call ends or an edit of the document's objects drops it. Content that would take the kept bytes past the bound is decoded and charged again at each draw, including parsing the objects its Filter and DecodeParms name when the document's cache has dropped them. Absent, kept content is bounded by `maxContentBytes` alone.
    */
   readonly maxKeptContentBytes?: number;
+  /** The number of streams tracked for keeping from their first decode until the page ends or an edit drops the records. A stream first decoded past the count is decoded and charged again at each draw. Defaults to `maxKeptContentBytes / 512`, rounded down, or the draws the operations allow when no byte bound is set. */
+  readonly maxKeptContentRecords?: number;
   /** The glyphs the page may show, counting the text of a form, tiling pattern cell, Type 3 glyph procedure, soft-mask group or annotation appearance each time it runs, although text-show events do not deliver the text of a glyph procedure; past it ResourceLimitError `max-glyphs` is thrown. Default 1,000,000. */
   readonly maxGlyphs?: number;
   /** The reader that decides which optional content is hidden, shared between the pages of one inspection; `ignore`, the default, hides nothing, as a reader without optional content support draws everything (ISO 32000-1:2008, 8.11.3.1, NOTE 5). */
@@ -549,6 +578,12 @@ export interface InterpretOptions extends InterpretHandlers {
    * A form without a reference, one an edit set or added, one whose run read another stream an edit set or added, and one whose run made a Type 3 glyph's text paint in a colour, which a consumer pairs with the events after it, are run each time, and a run in which the paint handler or a font load fails with an error read as unreadable content is not kept. Refused together with a `select`, `text`, `cover`, `fontKey` or `glyph` handler, whose events depend on more than the key holds.
    */
   readonly forms?: 'every-draw' | 'once-per-state';
+  /**
+   * `bounded`, the default, shares resource chains until MAX_KEPT_RESOURCE_CHAINS have been built, then empties the memo before building the next chain.
+   * `all` preserves chain identity while the parent chain and Resources remain reachable, so `forms: 'once-per-state'` can use it to skip a draw.
+   * In `all` mode, every chain built past the first MAX_KEPT_RESOURCE_CHAINS is charged before it is built, whether earlier chains remain reachable or have been collected.
+   */
+  readonly resourceChains?: 'bounded' | 'all';
 }
 
 // 'view' is left out: inspection entries pass their own mode through, and it is accepted only with a draw handler.
@@ -1026,7 +1061,7 @@ interface IgnoredSelections {
   readonly stroke?: ColorSpaceUse;
 }
 
-// What the records of one stream decoded under its reference count against maxKeptContentBytes, apart from its kept content: its reference among the streams decoded once and, once its content is kept, its entry, measured on Node 26 as about 112 bytes together for 8,192 empty unfiltered forms and 312 for empty forms decoded into buffers of their own, so that 512 covers each.
+// How many bytes of the renderer's content bound allow one tracked stream, including its reference, kept entry, and the view and buffer of decoded data. Empty forms decoded into buffers of their own held about 312 bytes each in Node 26.
 const KEPT_CONTENT_RECORD_BYTES = 512;
 
 // A form's decoded content, and what decoding its data charged, which each later draw charges again.
@@ -1167,11 +1202,11 @@ class Interpreter {
   private readonly dashes = new WeakMap<PdfDictionaryEntries, { readonly style: DashStyle; readonly direct: boolean }>();
   private readonly referencedDashes = new Map<string, ReadonlyArray<number>>();
   private readonly repeatedReported = new WeakSet<PdfDictionaryEntries>();
-  // One chain of resources for each chain and resources it is extended with, so that a stream drawn again, as a glyph procedure is for each glyph, shares the chain its paints are keyed by.
-  private readonly chains = new WeakMap<
-    ReadonlyArray<PdfDictionaryEntries | undefined>,
-    Map<PdfDictionaryEntries | undefined, ReadonlyArray<PdfDictionaryEntries | undefined>>
-  >();
+  // An extension can be reused while its parent chain and its Resources dictionary are both reachable. NO_RESOURCES is the key when there is no Resources dictionary.
+  private chains = new WeakMap<ResourceChain, WeakMap<PdfDictionaryEntries | typeof NO_RESOURCES, ResourceChain>>();
+  // Counts builds since the memo was last emptied, including entries whose keys have since been collected.
+  private builtChains = 0;
+  private readonly resourceChains: 'bounded' | 'all';
   // The open text object, numbered in order of BT, and the count of those begun.
   private textObject: number | undefined = undefined;
   private textObjects = 0;
@@ -1180,7 +1215,6 @@ class Interpreter {
   private keptContent = new Map<string, KeptContent>();
   private keptBytes = 0;
   private readonly maxKeptContentBytes: number | undefined;
-  // The streams decodedOnce may hold, maxKeptContentBytes / KEPT_CONTENT_RECORD_BYTES rounded down, which bounds keptContent too, since only a stream in decodedOnce is kept; unbounded without maxKeptContentBytes.
   private readonly maxKeptContentRecords: number;
   private keptRevision: number;
   // The draws of forms already run, when forms are run once for each state; the number of the streams being drawn; the Type 3 glyph text paints made in a colour, which tell a run that made one; the reads of streams an edit set or added, which tell a run that read one; the unreadable errors swallowed from a paint handler, which cut a stream's run short, and from a font load, which can call the caller's CMap provider, either of which may succeed at the next draw; and the fewest sources of a paint event made since the innermost run began.
@@ -1203,6 +1237,7 @@ class Interpreter {
     this.keptRevision = document.objects.objectRevision;
     this.optionalContent = options.optionalContent === 'ignore' ? undefined : options.optionalContent;
     this.memo = options.forms === 'once-per-state' ? new FormMemo() : undefined;
+    this.resourceChains = options.resourceChains ?? 'bounded';
     const limits = interpreterLimits('interpretPage', options);
     this.maxOperations = limits.maxOperations;
     this.maxContentBytes = limits.maxContentBytes;
@@ -1228,7 +1263,8 @@ class Interpreter {
     this.maxDrawnPathSegments = optionalLimit('maxDrawnPathSegments', options.maxDrawnPathSegments);
     this.maxKeptContentBytes = optionalLimit('maxKeptContentBytes', options.maxKeptContentBytes);
     this.maxKeptContentRecords =
-      this.maxKeptContentBytes === undefined ? Number.POSITIVE_INFINITY : Math.floor(this.maxKeptContentBytes / KEPT_CONTENT_RECORD_BYTES);
+      options.maxKeptContentRecords ??
+      (this.maxKeptContentBytes === undefined ? Number.POSITIVE_INFINITY : Math.floor(this.maxKeptContentBytes / KEPT_CONTENT_RECORD_BYTES));
   }
 
   // Counts a clip node against maxClipPaths and the bytes its path or glyphs keep against maxClipPathBytes, and charges it, before it is kept; a text clip's glyphs leave pendingClipGlyphs as its node counts them.
@@ -1605,20 +1641,28 @@ class Interpreter {
     stopAt(this.handlers.ambiguous?.(detail));
   }
 
-  private chained(
-    parent: ReadonlyArray<PdfDictionaryEntries | undefined>,
-    resources: PdfDictionaryEntries | undefined,
-  ): ReadonlyArray<PdfDictionaryEntries | undefined> {
+  private chained(parent: ResourceChain, resources: PdfDictionaryEntries | undefined): ResourceChain {
+    const key = resources ?? NO_RESOURCES;
+    const kept = this.chains.get(parent)?.get(key);
+    if (kept !== undefined) {
+      return kept;
+    }
+    if (this.builtChains >= MAX_KEPT_RESOURCE_CHAINS) {
+      if (this.resourceChains === 'bounded') {
+        this.chains = new WeakMap();
+        this.builtChains = 0;
+      } else {
+        currentMeter().charge(RESOURCE_CHAIN_BYTES + (parent.length + 1) * RESOURCE_CHAIN_ENTRY_BYTES);
+      }
+    }
     let extended = this.chains.get(parent);
     if (extended === undefined) {
-      extended = new Map();
+      extended = new WeakMap();
       this.chains.set(parent, extended);
     }
-    let chain = extended.get(resources);
-    if (chain === undefined) {
-      chain = [...parent, resources];
-      extended.set(resources, chain);
-    }
+    const chain = [...parent, resources];
+    extended.set(key, chain);
+    this.builtChains++;
     return chain;
   }
 
@@ -2587,8 +2631,7 @@ class Interpreter {
       }
       this.transparency(parameters, step);
     }
-    const fontEntry = parameters?.get(FONT);
-    const font = this.deref(fontEntry);
+    const font = this.deref(parameters?.get(FONT));
     if (font?.kind === 'array') {
       const [fontValue, size] = font.items;
       const fontSize = numberOf(this.deref(size));
@@ -2598,9 +2641,7 @@ class Interpreter {
         const holder = graphicsStateFontOwner({ category: scope.resources?.get(EXT_G_STATE), state: value }, scope.owner, name);
         const key = fontKey(fontValue, holder.owner, holder.name);
         stopAt(this.handlers.fontKey?.(key));
-        // An indirect Font array holds a direct font without the key naming it, so its edit is one the font's cache must see.
-        const array = fontEntry?.kind === 'reference' && fontValue.kind !== 'reference' ? fontEntry.objectNumber : undefined;
-        this.state = { ...this.state, font: this.font(key, () => this.fonts.font(fontValue, key, array)), fontSize };
+        this.state = { ...this.state, font: this.font(key, () => this.fonts.font(fontValue, key)), fontSize };
       }
     }
   }

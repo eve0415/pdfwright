@@ -180,7 +180,7 @@ export class PageDrawer {
   constructor(parts: PageDrawerParts) {
     this.parts = parts;
     this.clip = parts.root;
-    this.glyphs = new GlyphUnion(parts.frames, parts.surface);
+    this.glyphs = new GlyphUnion(parts.frames, parts.surface, parts.warn);
     const { surface, colours, document, warn, paints, maxCoefficientBytes, images } = parts;
     // The getter reads the clip of the paint being drawn.
     const clipOf = (): Clip => this.clip;

@@ -6,13 +6,22 @@ import type { EditedObjects } from '../../document/editedObjects.ts';
 import type { LoadedDocument } from '../../document/loadDocument.ts';
 import type { CMapProvider } from '../../font/cmap/cmapProvider.ts';
 import type { FontGlyph, FontModel } from '../../font/fontModel.ts';
+import type { ReadSet } from '../../font/readSet.ts';
+import type { PdfDictionaryEntries } from '../../object/pdfDictionaryEntries.ts';
 import type { PdfReference } from '../../object/pdfObject.ts';
 import type { EmbeddedCmap } from './glyphEvidence.ts';
 import type { ActualTextSpan } from './textUnits.ts';
 
 import { Clip } from '../../content/clip.ts';
 import { PageWarnings } from '../../content/inspectWarning.ts';
-import { FILLING_MODES, STROKING_MODES, interpretPage, interpreterLimits, processedBytesCap } from '../../content/interpreter.ts';
+import {
+  INSPECTION_KEPT_CONTENT_LIMITS,
+  FILLING_MODES,
+  STROKING_MODES,
+  interpretPage,
+  interpreterLimits,
+  processedBytesCap,
+} from '../../content/interpreter.ts';
 import { OptionalContent } from '../../content/optionalContent.ts';
 import { unreadable } from '../../content/unreadable.ts';
 import { internalsOf, withCappedDocumentOperation } from '../../document/documentInternals.ts';
@@ -21,8 +30,8 @@ import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { shownValue } from '../../error/shownValue.ts';
 import { latin1, numberOf } from '../../font/fontValues.ts';
-import { FontCache } from '../../font/loadFont.ts';
-import { pdfName } from '../../object/pdfObject.ts';
+import { compareFontValues, FontCache } from '../../font/loadFont.ts';
+import { pdfDictionary, pdfName } from '../../object/pdfObject.ts';
 
 import { CoverIndex, quadBounds } from './coverIndex.ts';
 import { glyphGeometry } from './glyphGeometry.ts';
@@ -133,11 +142,11 @@ export interface PageGlyph {
 export interface TextFont {
   /** The font's key, as `listFonts` reports it. */
   readonly key: string;
-  /** Whether this is a simple TrueType font with character names from its Encoding; false for a font the page shows again after an edit made during the call, such as one a `cmapProvider` makes, changed an object its load read, since the glyphs before and after the edit may come from different programs. */
+  /** Whether this is a simple TrueType font with character names from its Encoding; false for a font the page shows both before and after its font cache read it again with a new identity once an edit made during the call changed what the font was read from (see `cmap`), since the glyphs on either side may come from different programs. */
   readonly simpleTrueType: boolean;
   /**
    * The Unicode cmap of the font's embedded TrueType program (FontFile2, ISO 32000-1:2008, Table 122), for a Type 0 font with a CIDFontType2 descendant, whose glyph indexes are known from CIDToGIDMap (Table 117).
-   * Undefined for other fonts, when the program has no readable Unicode cmap, and for a font the page shows again after an edit made during the call changed an object its load read, whose glyphs `matchText` then judges by their text alone.
+   * Undefined for other fonts, when the program has no readable Unicode cmap, and for a font the page shows both before and after its font cache read it again with a new identity, whose glyphs `matchText` then judges by their text alone, when an edit made during the call, such as one a `cmapProvider` makes, changed an object the font's first model was read from, its program among them, since that model's load, or, for a font written directly in a resource dictionary, when the later model was read from another font dictionary than the first, unequal to it as the font cache compares direct values within MAX_COMPARED_FONT_STEPS steps, past which they count as unequal; for this the page keeps a reference to the font dictionary the first model of each such key holds. A font read again after its cache dropped it, with no edit of its own objects and an equal dictionary, keeps the evidence.
    */
   readonly cmap: EmbeddedCmap | undefined;
   /** Whether such a font embeds a TrueType program whose Unicode cmap is absent or cannot be read, so that nothing in the program confirms which glyph a code shows. */
@@ -332,45 +341,86 @@ const hiddenPart = (covers: CoverIndex, { core, inner, clip }: { core: Quad; inn
   return samples(inner).some(point => hidden(point)) ? 'partly' : 'none';
 };
 
-// What `fonts()` reports of a shown font, kept in place of its model: its key, whether it is a simple TrueType font, and for a CIDFontType2 font the function that reads its embedded cmap when the fonts are listed, which keeps the font's decoded program once read; taken from the first model whose show gave a glyph or text, with its generation and whether the objects it read (FontModel `reads`) are unchanged since its load, which keeps the set of those objects, once for each key shown. A key shown from a model of another generation after an edit changed an object the first model read is mixed: its models may embed different programs, so it is listed with neither. A model of another generation whose first model's objects are unchanged, read again after the font cache forgot its record, reads what the first model read.
+// What `fonts()` reports of a shown font, kept in place of its model: its key, whether it is a simple TrueType font, and for a CIDFontType2 font the function that reads its embedded cmap when the fonts are listed, which keeps the font's decoded program once read, or the reading taken when the key is first shown from a model of another generation; taken from the first model whose show gave a glyph or text, with its identity generation, the ReadSet of the objects its reads decided it from (FontModel `reads`), which is the model's own and holds what its later reads add, and the object revision up to which no edit changed one of them, from the revision before its load; and for a font written directly in a resource dictionary with program evidence, a simple TrueType font or a Type 0 font with a CIDFontType2 descendant, the font dictionary that model holds, by reference, and the generation whose dictionary was last found equal to it, which a model of that generation, read from the same value, is not compared again for.
+// A key a later show that gives a glyph or text draws from a model of another generation is mixed, its models possibly embedding different programs, so that it is listed with neither: for an indirect font, and for a direct font with program evidence whose later model holds the kept font dictionary or one equal to it as FontCache compares direct values (`compareFontValues`, references by number and generation, unequal past MAX_COMPARED_FONT_STEPS steps), when an edit since that revision changed an object in the set, which then holds what reading the program read, asking the document one question for each object edited since the last question, which then moves the revision; for a direct font with program evidence whose later model holds a font dictionary not equal to the kept one, and for any other direct font, whose value the set does not hold, always; and with no set, always. With no edit in the call every model of a key has one generation.
 interface ShownFont {
   readonly key: string;
   readonly generation: number;
-  unchanged: () => boolean;
+  readonly direct: boolean;
+  readonly dictionary: PdfDictionaryEntries | undefined;
+  equalGeneration: number;
+  readonly reads: ReadSet | undefined;
+  unchangedAt: number;
+  programRead: boolean;
   readonly contributed: boolean;
   mixed: boolean;
   simpleTrueType: boolean;
   embeddedCmap: FontModel['embeddedCmap'] | undefined;
 }
 
-// Whether no edit since `font` was loaded changed an object its reads decided it from, asking the document one question for each object edited since it last asked, and none once an edit has changed one.
-const unchangedSince = (objects: EditedObjects, { reads, loadRevision }: FontModel): (() => boolean) => {
-  let since: number | undefined = loadRevision;
-  return () => {
-    if (since === undefined) {
-      return false;
-    }
-    if (since !== objects.objectRevision) {
-      if (objects.changedSince(since, number => reads.has(number))) {
-        since = undefined;
-        return false;
-      }
-      since = objects.objectRevision;
-    }
-    return true;
+// What a shown font reports, from `font`.
+const shownFont = (font: FontModel, contributed: boolean): ShownFont => {
+  const direct = font.reference === undefined;
+  const simpleTrueType = font.subtype === 'TrueType';
+  const embeddedCmap = font.descendant?.subtype === 'CIDFontType2' ? font.embeddedCmap : undefined;
+  return {
+    key: font.key,
+    generation: font.generation,
+    direct,
+    dictionary: direct && (simpleTrueType || embeddedCmap !== undefined) ? font.dictionary : undefined,
+    equalGeneration: font.generation,
+    reads: font.reads,
+    unchangedAt: font.loadRevision,
+    programRead: false,
+    contributed,
+    mixed: false,
+    simpleTrueType,
+    embeddedCmap,
   };
 };
 
-// What a shown font reports, from `font`.
-const shownFont = (font: FontModel, contributed: boolean, objects: EditedObjects): ShownFont => ({
-  key: font.key,
-  generation: font.generation,
-  unchanged: unchangedSince(objects, font),
-  contributed,
-  mixed: false,
-  simpleTrueType: font.subtype === 'TrueType',
-  embeddedCmap: font.descendant?.subtype === 'CIDFontType2' ? font.embeddedCmap : undefined,
-});
+// The reading of a program's cmap through `read`, a program that cannot be read giving `unreadable`.
+const readingOf = (read: NonNullable<ShownFont['embeddedCmap']>): ReturnType<typeof read> => {
+  try {
+    return read();
+  } catch (error: unknown) {
+    if (!unreadable(error)) {
+      throw error;
+    }
+    return { kind: 'unreadable', reason: 'the program cannot be read' };
+  }
+};
+
+// Whether two font dictionaries are the same object or equal as FontCache compares direct values.
+const sameDictionary = (kept: PdfDictionaryEntries, shown: PdfDictionaryEntries): boolean =>
+  kept === shown || compareFontValues(pdfDictionary(kept), pdfDictionary(shown)).equal;
+
+// Whether a show from a model of another generation than `shown`'s may draw from another font: see ShownFont. The first model's program is read before the first check, so that the objects decoding it reads, such as an indirect Filter, are in its set when the check asks, and kept, so that a later edit of the program does not change the evidence.
+const otherFont = (objects: EditedObjects, shown: ShownFont, font: FontModel): boolean => {
+  const { reads, embeddedCmap, dictionary } = shown;
+  if (reads === undefined || (shown.direct && dictionary === undefined)) {
+    return true;
+  }
+  if (dictionary !== undefined && font.generation !== shown.equalGeneration) {
+    if (!sameDictionary(dictionary, font.dictionary)) {
+      return true;
+    }
+    shown.equalGeneration = font.generation;
+  }
+  if (embeddedCmap !== undefined && !shown.programRead) {
+    const reading = readingOf(embeddedCmap);
+    shown.embeddedCmap = () => reading;
+    shown.programRead = true;
+  }
+  if (shown.unchangedAt === objects.objectRevision) {
+    return false;
+  }
+  if (objects.changedSince(shown.unchangedAt, number => reads.has(number))) {
+    return true;
+  }
+  shown.unchangedAt = objects.objectRevision;
+  return false;
+};
 
 // The embedded cmap of a CIDFontType2 font, and whether it embeds a TrueType program without a usable one; a program that cannot be read has none.
 const embeddedCmapOf = (font: ShownFont): Pick<TextFont, 'cmap' | 'cmapMissing'> => {
@@ -436,12 +486,11 @@ class TextCollector {
     const contributes = event.glyphs.length > 0 || event.unsplit !== undefined;
     const shown = this.shownFonts.get(font.key);
     if (shown === undefined || (contributes && !shown.contributed)) {
-      this.shownFonts.set(font.key, shownFont(font, contributes, this.document.objects));
-    } else if (contributes && !shown.mixed && shown.generation !== font.generation && !shown.unchanged()) {
+      this.shownFonts.set(font.key, shownFont(font, contributes));
+    } else if (contributes && !shown.mixed && shown.generation !== font.generation && otherFont(this.document.objects, shown, font)) {
       shown.mixed = true;
       shown.simpleTrueType = false;
       shown.embeddedCmap = undefined;
-      shown.unchanged = () => false;
     }
     const source = sourceOf(event.context.sources);
     const markedContent = event.markedContent.map(({ tag, properties }) => ({ tag: this.tag(tag), mcid: mcidOf(this.document, properties) }));
@@ -623,6 +672,7 @@ export const extractText = (document: LoadedDocument, pageIndex: number, options
       fonts: new FontCache(parts, options.cmapProvider, 'least-recently-used'),
       maxGlyphs,
       ...limits,
+      ...INSPECTION_KEPT_CONTENT_LIMITS,
       annotations: options.annotations ?? 'none',
       optionalContent: optionalContent === 'ignore' ? 'ignore' : new OptionalContent(parts),
       text: event => {
