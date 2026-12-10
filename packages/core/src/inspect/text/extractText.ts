@@ -22,9 +22,9 @@ import { createInheritedCache, effectiveBoxes } from '../../document/loadedPage.
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { shownValue } from '../../error/shownValue.ts';
+import { FontCache } from '../../font/fontCache.ts';
 import { fontDictionaryForm, sameFontDictionary } from '../../font/fontValueComparison.ts';
 import { latin1, numberOf } from '../../font/fontValues.ts';
-import { FontCache } from '../../font/loadFont.ts';
 import { pdfName } from '../../object/pdfObject.ts';
 
 import { CoverIndex, quadBounds } from './coverIndex.ts';

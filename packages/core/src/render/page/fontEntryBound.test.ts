@@ -10,7 +10,7 @@ import { internalsOf } from '../../document/documentInternals.ts';
 import { loadDocument } from '../../document/loadDocument.ts';
 import { currentMeter } from '../../document/operation.ts';
 import { drawFont, outlineFont } from '../../font/drawFont.ts';
-import { FontCache } from '../../font/loadFont.ts';
+import { FontCache } from '../../font/fontCache.ts';
 import { pdfReference } from '../../object/pdfObject.ts';
 import { inOperation } from '../../testing/inOperation.ts';
 import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../../testing/pdfBuilder.ts';
