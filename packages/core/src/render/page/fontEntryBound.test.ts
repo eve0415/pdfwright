@@ -548,7 +548,7 @@ describe('the bounds keptBytes scales', () => {
 });
 
 describe('the instances of a font a TextDrawer keeps entries and outlines for', () => {
-  it('keeps them under the font key for the first identity, also after an edit of an object the font did not read, and under the key and generation for a later identity, apart from the first', () => {
+  it('keeps them under the font key for the first identity, also after an edit of an object the font did not read, and under the key and identity serial for a later identity, apart from the first', () => {
     const { source } = documentOf(0, [...EMBEDDED, { number: 40, body: '1' }]);
     const result = inOperation(() => {
       const fonts = new FontCache(source, undefined, 'least-recently-used');
