@@ -3,7 +3,7 @@ import type { RenderMemory } from './renderMemory.ts';
 import type { CoverageMode } from './scan.ts';
 
 import { bandPixels, intersectBounds, pathBounds, pixelBounds, samePoint } from './path.ts';
-import { scanCoverage } from './scan.ts';
+import { rectangleCoverage, scanCoverage, thinRowMidpoint } from './scan.ts';
 
 /** An 8-bit coverage mask over integer device bounds, one byte per pixel, rows top to bottom. */
 export interface Mask {
@@ -90,22 +90,15 @@ export const withClip = <T>(parent: Clip, path: FlatPath, band: Bounds, memory: 
   });
 };
 
-export const pixelOverlap = (from: number, to: number, pixel: number): number => Math.min(to, pixel + 1) - Math.max(from, pixel);
+const pixelOverlap = (from: number, to: number, pixel: number): number => Math.min(to, pixel + 1) - Math.max(from, pixel);
 
 // The overlap in a boundary pixel, normalized only where the page cuts the pixel.
-const edgeShare = (
-  from: number,
-  to: number,
-  pageFrom: number | undefined,
-  pageTo: number | undefined,
-  pixel: number,
-  pageOverlap: typeof pixelOverlap,
-): number => {
+const edgeShare = (from: number, to: number, pageFrom: number | undefined, pageTo: number | undefined, pixel: number): number => {
   if (from <= pixel && to >= pixel + 1) {
     return 1;
   }
   const overlap = pixelOverlap(from, to, pixel);
-  return pageFrom !== undefined && pageTo !== undefined && (pageFrom > pixel || pageTo < pixel + 1) ? overlap / pageOverlap(pageFrom, pageTo, pixel) : overlap;
+  return pageFrom !== undefined && pageTo !== undefined && (pageFrom > pixel || pageTo < pixel + 1) ? overlap / pixelOverlap(pageFrom, pageTo, pixel) : overlap;
 };
 
 /**
@@ -120,14 +113,7 @@ export type RectangleCoverage = 'clipped' | 'unclipped';
  * With `page`, the page box, which holds the clip's rectangle, the rectangle's area in a pixel is taken as a share of the page box's own area there, so that a rectangle whose side is the page's side multiplies the pixels that side crosses by 1 (CompositeTarget.partialPage).
  * A mask's coverage is always multiplied, an approximation where an edge of the fill and an edge of the mask cross one pixel.
  */
-export const clipCoverage = (
-  clip: Clip,
-  band: Bounds,
-  coverage: Uint8Array,
-  rectangle: RectangleCoverage,
-  page?: Bounds,
-  pageOverlap: typeof pixelOverlap = pixelOverlap,
-): void => {
+export const clipCoverage = (clip: Clip, band: Bounds, coverage: Uint8Array, rectangle: RectangleCoverage, page?: Bounds): void => {
   if (coverage.length !== bandPixels(band)) {
     throw new RangeError('The coverage buffer must match the band.');
   }
@@ -147,10 +133,10 @@ export const clipCoverage = (
   const sides = box.left > band.left || box.right < band.right;
   const lastX = box.right - 1;
   const lastY = box.bottom - 1;
-  const leftShare = rectangle === 'clipped' ? 1 : edgeShare(rect.left, rect.right, page?.left, page?.right, box.left, pageOverlap);
-  const rightShare = rectangle === 'clipped' || box.left === lastX ? 1 : edgeShare(rect.left, rect.right, page?.left, page?.right, lastX, pageOverlap);
-  const topShare = rectangle === 'clipped' ? 1 : edgeShare(rect.top, rect.bottom, page?.top, page?.bottom, box.top, pageOverlap);
-  const bottomShare = rectangle === 'clipped' || box.top === lastY ? 1 : edgeShare(rect.top, rect.bottom, page?.top, page?.bottom, lastY, pageOverlap);
+  const leftShare = rectangle === 'clipped' ? 1 : edgeShare(rect.left, rect.right, page?.left, page?.right, box.left);
+  const rightShare = rectangle === 'clipped' || box.left === lastX ? 1 : edgeShare(rect.left, rect.right, page?.left, page?.right, lastX);
+  const topShare = rectangle === 'clipped' ? 1 : edgeShare(rect.top, rect.bottom, page?.top, page?.bottom, box.top);
+  const bottomShare = rectangle === 'clipped' || box.top === lastY ? 1 : edgeShare(rect.top, rect.bottom, page?.top, page?.bottom, lastY);
   const unscaled = leftShare === 1 && rightShare === 1 && topShare === 1 && bottomShare === 1;
   // Rows whose columns all lie inside the box are left as they are when nothing is multiplied in.
   if (!sides && unscaled && mask === undefined) {
@@ -173,6 +159,51 @@ export const clipCoverage = (
       const dx = x === box.left ? leftShare : x === lastX ? rightShare : 1;
       coverage[index] = dx === 1 && dy === 1 ? masked : Math.floor(masked * (dy * dx) + 0.5);
       source++;
+    }
+  }
+};
+
+// ⌊(numerator + ⌊denominator / 2⌋) / denominator⌋, clamped to 255.
+const shareByte = (numerator: number, denominator: number): number => Math.min(255, Math.floor((numerator + Math.floor(denominator / 2)) / denominator));
+
+/**
+ * Rescales in place the coverage, one byte a pixel of `band`, of a paint drawn into a soft mask's group and scanned in `mode` from a path clipped geometrically to a rectangle within the page box `page`, at each pixel of the page's last column or row that the page box covers in part, by c of 255 as a fill of the page box scanned in that mode covers it: to the share of that part the paint covers, ⌊(255 × coverage + ⌊c / 2⌋) / c⌋ clamped to 255, so that a paint covering the whole part gives 255. The paint's coverage there counts the part on the page only, and the mask built from the group holds at that pixel the mask over that part, which each paint the mask applies to then takes at its own coverage of the pixel (ISO 32000-1:2008, 11.6.4.3, 11.6.5.2): the page's partial coverage counts once, at that paint, and two paints of the group overlapping there composite as over a whole pixel. A pixel c is 0 at is left as it is.
+ */
+export const stretchPageEdge = (band: Bounds, coverage: Uint8Array, page: Bounds, mode: CoverageMode): void => {
+  const column = Math.floor(page.right);
+  const row = Math.floor(page.bottom);
+  const right = column < page.right && column >= band.left && column < band.right;
+  const bottom = row < page.bottom && row >= band.top && row < band.bottom;
+  const thinSample = bottom && mode === 'overlapping' ? thinRowMidpoint(page.bottom) : undefined;
+  const stride = band.right - band.left;
+  const stretch = (index: number, share: number): void => {
+    coverage[index] = shareByte(255 * (coverage[index] ?? 0), share);
+  };
+
+  // Every pixel of a straight edge within the band has the same reference coverage apart from the corner.
+  const endY = Math.min(row, band.bottom);
+  if (right && band.top < endY) {
+    const share = rectangleCoverage(page.right, page.bottom, column, band.top, mode);
+    if (share > 0 && share < 255) {
+      for (let y = band.top; y < endY; y++) {
+        stretch((y - band.top) * stride + column - band.left, share);
+      }
+    }
+  }
+  const endX = Math.min(column, band.right);
+  if (bottom && band.left < endX) {
+    const share = rectangleCoverage(page.right, page.bottom, band.left, row, mode, thinSample);
+    if (share > 0 && share < 255) {
+      const start = (row - band.top) * stride;
+      for (let index = start; index < start + endX - band.left; index++) {
+        stretch(index, share);
+      }
+    }
+  }
+  if (right && bottom) {
+    const share = rectangleCoverage(page.right, page.bottom, column, row, mode, thinSample);
+    if (share > 0 && share < 255) {
+      stretch((row - band.top) * stride + column - band.left, share);
     }
   }
 };

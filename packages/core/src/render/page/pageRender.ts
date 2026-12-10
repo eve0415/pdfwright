@@ -12,14 +12,13 @@ import type { RenderWarningKind } from './renderWarnings.ts';
 
 import { currentMeter } from '../../document/operation.ts';
 import { isExhausted } from '../../error/workBudget.ts';
-import { clipCoverage } from '../clip.ts';
+import { clipCoverage, stretchPageEdge } from '../clip.ts';
 import { compositeBand, compositeColours, compositeKnockout } from '../composite.ts';
 import { coverageModeOf } from '../coverageMode.ts';
 import { flattenPath } from '../flatten.ts';
 import { clipToBox, guardBandPath } from '../guardBand.ts';
 import { HeldTally, bandPixels, geometryWork, intersectBounds, pathBounds, pixelBounds, subpathBytes } from '../path.ts';
 import { scanCoverage, thinRowMidpoint } from '../scan.ts';
-import { stretchPageEdge } from '../transparency/softMasks.ts';
 
 import { chargeModeSteps } from './renderCharges.ts';
 
