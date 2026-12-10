@@ -202,6 +202,10 @@ const expectedInputs = {
   refusedDirectTransferSource: 'fa852a1afa181d268a6454187b314fbabae1886599bd568483dd84ef8f3fbecf',
   defaultGrayMaskSource: 'ae403072921321738c04c3483975b845b41f29a09cdec32c1b2b2d652d3d9aa4',
   d1MaskUnionSource: 'f5bf0d2d890e83e446dea9badeb477d360e35b38b38079a91c7ab15720be3d50',
+  maskPageSideSource: '6c1b582c311f570948d5978d5dc553584a214e0584d72841271b4fd3408969cd',
+  maskImageOffPageSource: '76ffcdf4f3b1b395d2944b874a5b9251a77859a5c9ebfd25252ed62b692f1c66',
+  maskThinRowSource: '893c2dd2c568a11fb24cfa9f7e36f8cae586bcb31e4a60ec3899483bc9a82ebf',
+  maskKnockoutSideSource: 'f56469fd5a9c01739f7c50c015df3834ab6de8dfdae775b2d768635d5eb76976',
   profileGroupsSource: 'e412202c5ae91507e0d3ca60c9673ea62ed0016593f07a6ffc8061aa22d29f6d',
   reparsedColorantSource: '560a68a9d2a7cbc42fc8eb0ead28845812f0f7afbfe962ccaa91f2c9f8dd93a7',
   parentFieldEditSource: '6a96ea2ebf8e584c562904dec60c32e2fde358156b2da8c2c0b8e2e69d78ad3b',
@@ -930,7 +934,7 @@ const rangeSource = (): Uint8Array<ArrayBuffer> =>
 const PPI_72 = { kind: 'resolution', pixelsPerInch: 72 } as const;
 
 // A one-page PDF 40 by 30 points: catalog 1, page tree 2, page 3 with content stream 4, then `objects`.
-const renderSource = (resources: string, content: string, objects: ReadonlyArray<TestObject> = []): Uint8Array<ArrayBuffer> =>
+const renderSource = (resources: string, content: string, objects: ReadonlyArray<TestObject> = [], mediaBox = '0 0 40 30'): Uint8Array<ArrayBuffer> =>
   buildPdf([
     {
       xref: 'classic',
@@ -938,7 +942,7 @@ const renderSource = (resources: string, content: string, objects: ReadonlyArray
       objects: [
         { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
         { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
-        { number: 3, body: `<</Type/Page/Parent 2 0 R/MediaBox[0 0 40 30]/Resources<<${resources}>>/Contents 4 0 R>>` },
+        { number: 3, body: `<</Type/Page/Parent 2 0 R/MediaBox[${mediaBox}]/Resources<<${resources}>>/Contents 4 0 R>>` },
         { number: 4, body: streamBody('', content) },
         ...objects,
       ],
@@ -1808,6 +1812,59 @@ const emptyGroupSource = (): Uint8Array<ArrayBuffer> =>
     { number: 10, body: streamBody('/Type/XObject/Subtype/Form/BBox[100 100 130 120]/Group<</S/Transparency>>', '0 0 1 rg 105 106 10 7 re f') },
   ]);
 
+// A luminosity soft mask on a page 40.5 points wide, its last pixel column half on it, whose group's fill to x 40.7 crosses the page's right side inside that column: the fill is clipped to the page box, as every paint is, and charged as such a clip is.
+const maskPageSideSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource(
+    '/ExtGState<</Pm<</SMask<</S/Luminosity/G 30 0 R>>>>>>',
+    '/Pm gs 1 0 0 rg -5 -5 60 60 re f',
+    [{ number: 30, body: streamBody('/Type/XObject/Subtype/Form/BBox[-5 -5 60 60]/Group<</S/Transparency/CS/DeviceGray>>', '1 g 0 0 40.7 30 re f') }],
+    '0 0 40.5 30',
+  );
+
+const maskImageOffPageSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource(
+    '/ExtGState<</Pm<</SMask<</S/Luminosity/G 30 0 R>>>>>>',
+    '/Pm gs 1 0 0 rg -5 -5 60 60 re f',
+    [
+      {
+        number: 30,
+        body: streamBody(
+          '/Type/XObject/Subtype/Form/BBox[0 0 10.8 5]/Group<</S/Transparency/CS/DeviceGray>>/Resources<</XObject<</Im 31 0 R>>>>',
+          '0.1 0 0 5 10.85 0 cm /Im Do',
+        ),
+      },
+      { number: 31, body: streamBody('/Type/XObject/Subtype/Image/Width 1/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8', '\u00ff') },
+    ],
+    '0 0 10.8 5',
+  );
+
+const maskThinRowSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource(
+    '/ExtGState<</Pm<</SMask<</S/Luminosity/G 30 0 R>>>>>>',
+    '/Pm gs 1 0 0 rg -5 -5 60 60 re f',
+    [
+      {
+        number: 30,
+        body: streamBody('/Type/XObject/Subtype/Form/BBox[-5 -5 60 60]/Group<</S/Transparency/CS/DeviceGray>>', '1 g -1 -1 12 2 re -1 -1 12 2 re f'),
+      },
+    ],
+    '0 0 10 0.007',
+  );
+
+// The mask of `maskPageSideSource` whose group fills and strokes as one object a rectangle whose right side, at x 40.8, lies inside the page's last pixel column: while a mask's group is drawn the two parts are cut to the page box before they are scanned, and charged as such a clip is, where scanned over the clip's whole pixels they would be left as they are.
+const maskKnockoutSideSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource(
+    '/ExtGState<</Pm<</SMask<</S/Luminosity/G 30 0 R>>>>>>',
+    '/Pm gs 1 0 0 rg -5 -5 60 60 re f',
+    [
+      {
+        number: 30,
+        body: streamBody('/Type/XObject/Subtype/Form/BBox[-5 -5 60 60]/Group<</S/Transparency/CS/DeviceGray>>', '1 g 1 G 0.1 w 30 5 10.8 20 re B'),
+      },
+    ],
+    '0 0 40.5 30',
+  );
+
 // A Type 3 glyph described with d1, shown at 10 points from (2, 3) under the alpha mask, whose four rectangles cover 15, 24, 14 and 6 pixels and widen the union of its paths to 15, 54, 108 and 156 pixels: each band charged as it is united and the union each time it grows, beside drawing each rectangle and compositing the union through the mask once.
 const d1MaskUnionSource = (): Uint8Array<ArrayBuffer> =>
   renderSource(`/ExtGState<<${ALPHA_MASK}>>/Font<</T 10 0 R>>`, '/Sm gs 0.2 0.6 0.4 rg BT /T 10 Tf 2 3 Td (a) Tj ET', [
@@ -2439,6 +2496,10 @@ const inputs = {
   refusedDirectTransferSource: refusedDirectTransferSource(),
   defaultGrayMaskSource: defaultGrayMaskSource(),
   d1MaskUnionSource: d1MaskUnionSource(),
+  maskPageSideSource: maskPageSideSource(),
+  maskImageOffPageSource: maskImageOffPageSource(),
+  maskThinRowSource: maskThinRowSource(),
+  maskKnockoutSideSource: maskKnockoutSideSource(),
   clipPathsGlyphsSource: clipPathsSource(28_772),
   clipPathsNodeSource: clipPathsSource(28_771, `0 0 m ${Array.from({ length: 8 }, (_, index) => `${String(index + 1)} ${String(index % 2)} l`).join(' ')} W n`),
   strokeSource: strokeSource(),
@@ -2892,6 +2953,10 @@ const chargeMeasurements = () => {
     'renderPage.refusedDirectTransfer': () => rendered(inputs.refusedDirectTransferSource),
     'renderPage.defaultGrayMask': () => drawn(inputs.defaultGrayMaskSource),
     'renderPage.d1MaskUnion': () => drawn(inputs.d1MaskUnionSource),
+    'renderPage.maskPageSide': () => drawn(inputs.maskPageSideSource),
+    'renderPage.maskImageOffPage': () => drawn(inputs.maskImageOffPageSource),
+    'renderPage.maskThinRow': () => drawn(inputs.maskThinRowSource),
+    'renderPage.maskKnockoutSide': () => drawn(inputs.maskKnockoutSideSource),
     'renderPage.textClipReadAgain': () => drawn(inputs.textClipReadAgainSource, { maxKeptBytes: 262_144, maxRenderBytes: 211_396 }),
     'renderPage.sharedProfile': () => drawn(inputs.sharedProfileSource, { maxKeptBytes: 16_000 }),
     'renderPage.untrackedForms': () =>

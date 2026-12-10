@@ -97,6 +97,8 @@ interface Level {
   // The innermost buffer frame and the folded alpha inside the entry.
   readonly frame: BufferFrame;
   readonly folded: number;
+  // Whether the entry lies inside a soft mask's group, its own or one it is drawn into.
+  readonly masking: boolean;
 }
 
 /** What the frames of one renderPage call are made over. */
@@ -110,6 +112,8 @@ export interface FrameParts {
   readonly colours: Pick<RenderColours, 'mode' | 'paintColorants'>;
   /** The call's soft masks, which each mask frame is kept in as it ends. */
   readonly masks: SoftMasks;
+  /** The page box in device space, whose right and bottom sides can lie inside the buffer's last column and row. */
+  readonly pageBox: Bounds;
 }
 
 const union = (a: Bounds | undefined, b: Bounds): Bounds =>
@@ -132,13 +136,15 @@ export class Frames {
   readonly masks: SoftMasks;
   paintMask: CoverageMask | undefined;
   private readonly page: BufferFrame;
+  private readonly pageBox: Bounds;
   private readonly levels: Array<Level> = [];
   private discards = 0;
   private readonly memory: RenderMemory;
   private readonly charges: RenderCharges;
   private readonly colours: Pick<RenderColours, 'mode' | 'paintColorants'>;
 
-  constructor({ rgba, width, height, memory, charges, colours, masks }: FrameParts) {
+  constructor({ rgba, width, height, memory, charges, colours, masks, pageBox }: FrameParts) {
+    this.pageBox = pageBox;
     this.memory = memory;
     this.charges = charges;
     this.colours = colours;
@@ -249,8 +255,9 @@ export class Frames {
 
   /** Pushes an entry, which takes over the reservation it holds. */
   push(entry: FrameEntry): void {
+    const masking = (this.levels.at(-1)?.masking ?? false) || (entry.kind === 'buffer' && entry.frame.kind === 'mask');
     if (entry.kind === 'buffer') {
-      this.levels.push({ entry, frame: entry.frame, folded: 1 });
+      this.levels.push({ entry, frame: entry.frame, folded: 1, masking });
       this.colours.mode = entry.frame.colourMode;
       this.colours.paintColorants = entry.frame.colorants;
       return;
@@ -258,7 +265,7 @@ export class Frames {
     if (entry.kind === 'discard') {
       this.discards++;
     }
-    this.levels.push({ entry, frame: this.frame, folded: entry.kind === 'direct' ? this.folded * entry.alpha : this.folded });
+    this.levels.push({ entry, frame: this.frame, folded: entry.kind === 'direct' ? this.folded * entry.alpha : this.folded, masking });
   }
 
   /**
@@ -336,6 +343,7 @@ export class Frames {
 
   private targetOf(rgba: Uint8ClampedArray, width: number, height: number, masked: boolean): CompositeTarget {
     const boxOf = (): Bounds => this.box;
+    const partialPageOf = (): Bounds | undefined => ((this.levels.at(-1)?.masking ?? false) ? this.pageBox : undefined);
     const route = (band: Bounds, onPage: () => void, inFrame: (raster: Raster, mask: CoverageMask | undefined) => void): void => {
       this.route(masked ? this.paintMask : undefined, band, onPage, inFrame);
     };
@@ -344,6 +352,9 @@ export class Frames {
       height,
       get box() {
         return boxOf();
+      },
+      get partialPage() {
+        return partialPageOf();
       },
       composite: (band, coverage, colour) => {
         route(

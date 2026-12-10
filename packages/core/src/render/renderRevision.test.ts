@@ -49,6 +49,7 @@ const expectedInputs = {
   editedSaved: 'ebd71e50ba026f88e4500a179755e2cc0c018fa5747304a46d9aa0ee731d7867',
   editedSavedAgain: '85fc32ad1b6977c63c944c3f226dfee3a1cf2af2c03126fc477717cdb2b78726',
   editedProviderFlags: '23b9db146405e9b9524b52de238a10dfd01363abf624cad83635892551dffd16',
+  maskPageEdge: '1b0827cbfbf5c441c946da3c010c83b2bf4d74ad6fd23b80a6df7b93c2ac3f89',
 };
 
 // Drawn at 144 pixels per inch, each point is two pixels; curves, slanted edges and coordinates off the half point fall inside pixels and are anti-aliased.
@@ -488,6 +489,15 @@ const defaultSpaceForms = (): Uint8Array<ArrayBuffer> =>
     { number: 7, body: `<</WhitePoint[0.9505 1 1.089]/Pad[${zeros(84_846)}]>>` },
   ]);
 
+// A page 80.6 by 56.6 pixels at 144 ppi, so that its last column and row lie partly on it, with a green stripe and a red fill through a luminosity mask whose group's BBox is the page box and whose content fills the page box, grey on the left and white on the right: the page edge counts once, in the fill, where a white mask draws the edge as the fill unmasked does (ISO 32000-1:2008, 11.6.4.3).
+const maskPageEdge = (): Uint8Array<ArrayBuffer> =>
+  pagePdf(
+    '/MediaBox[0 0 40.3 28.3]',
+    '/ExtGState<</Pm<</SMask<</S/Luminosity/G 10 0 R>>>>>>',
+    '0.2 0.6 0.3 rg 0 8 40.3 8 re f /Pm gs 0.8 0.1 0.1 rg -5 -5 50 40 re f',
+    [groupForm(10, '0 0 40.3 28.3', '0.4 g 0 0 20 28.3 re f 1 g 20 0 20.3 28.3 re f', '/CS/DeviceGray')],
+  );
+
 // The warnings a pinned page raises: none but those of the two large CID pages, which draw boxes for a font with no program, and of defaultSpaceForms, the fallback of the Default space it refuses for the Indexed space's base.
 const largeCidWarnings = [{ kind: 'font-not-drawn', detail: 'X: not-embedded: the font embeds no program' }];
 const EDITED_FONT_PAGES = new Set(['editedPlain', 'editedPlainAgain', 'editedSaved', 'editedSavedAgain']);
@@ -593,6 +603,7 @@ it('pins the render revision and the pixels and PNG bytes of fixed pages', async
     editedSaved: editedFont('saved', false),
     editedSavedAgain: editedFont('saved', true),
     editedProviderFlags: editedProviderFlags(),
+    maskPageEdge: maskPageEdge(),
   };
   const inputHashes = Object.fromEntries(await Promise.all(Object.entries(inputs).map(async ([name, bytes]) => [name, await sha256(bytes)] as const)));
   assert.deepEqual(inputHashes, expectedInputs, 'An input fixture changed. Record its new hash and the resulting hashes at the same RENDER_REVISION.');

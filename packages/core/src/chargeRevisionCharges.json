@@ -1,5 +1,5 @@
 {
-  "revision": 23,
+  "revision": 24,
   "nodeCharges": {
     "searchEndstream.unkeptBlock": 1024,
     "decodeStream.unkeptEndstream": 1455,
@@ -188,6 +188,10 @@
     "renderPage.iccLuminosityMask": 12105,
     "renderPage.defaultGrayMask": 10139,
     "renderPage.d1MaskUnion": 12464,
+    "renderPage.maskPageSide": 6730,
+    "renderPage.maskImageOffPage": 7296,
+    "renderPage.maskThinRow": 4837,
+    "renderPage.maskKnockoutSide": 9458,
     "renderPage.transferFunction": 84944,
     "renderPage.failedTransfer": 70790,
     "renderPage.stackLimitTransfer": 221712,

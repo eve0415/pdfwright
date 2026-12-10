@@ -5,7 +5,7 @@ import { expect, it } from 'vitest';
 
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 
-import { clipCoverage, rectangleClip, withClip } from './clip.ts';
+import { clipCoverage, pixelOverlap, rectangleClip, withClip } from './clip.ts';
 import { RenderMemory } from './renderMemory.ts';
 
 const band = { left: 0, top: 0, right: 3, bottom: 2 };
@@ -226,4 +226,26 @@ it('uses the chosen fill rule on overlapping clip contours', () => {
     clipCoverage(clip, band, coverage, 'clipped');
   });
   expect([...coverage]).toStrictEqual([64, 0, 0, 0, 0, 0]);
+});
+
+it.each([
+  { page: { left: 0, top: 0, right: 3, bottom: 2 }, expected: [151, 150, 113, 111, 98, 97], divisions: [] },
+  {
+    page: { left: 0, top: 0, right: 2.875, bottom: 1.9375 },
+    expected: [151, 150, 129, 118, 105, 119],
+    divisions: [
+      [0, 2.875, 2],
+      [0, 1.9375, 1],
+    ],
+  },
+])('normalizes only pixels cut by a page edge, sharing each denominator across the band', ({ page, expected, divisions }) => {
+  const coverage = Uint8Array.of(201, 150, 151, 197, 131, 173);
+  const calls: Array<[number, number, number]> = [];
+  const clip = rectangleClip({ left: 0.25, top: 0, right: 2.75, bottom: 1.75 });
+  clipCoverage(clip, band, coverage, 'unclipped', page, (from, to, pixel) => {
+    calls.push([from, to, pixel]);
+    return pixelOverlap(from, to, pixel);
+  });
+  expect([...coverage]).toStrictEqual(expected);
+  expect(calls.sort((a, b) => b[1] - a[1])).toStrictEqual(divisions);
 });
