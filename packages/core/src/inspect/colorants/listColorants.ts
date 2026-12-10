@@ -10,7 +10,7 @@ import type { AlternateSummary, ColorantKind, ColorantsBudget, SpaceColorant } f
 import { DefaultColorSpaces } from '../../content/defaultColorSpace.ts';
 import { MAX_INSPECT_WARNINGS, PageWarnings } from '../../content/inspectWarning.ts';
 import { INSPECTION_KEPT_CONTENT_LIMITS, interpretPage, interpreterLimits, paintAlpha } from '../../content/interpreter.ts';
-import { OptionalContent } from '../../content/optionalContent.ts';
+import { OptionalContent, optionalContentMode } from '../../content/optionalContent.ts';
 import { unreadable } from '../../content/unreadable.ts';
 import { internalsOf, processedBytesCap, withCappedDocumentOperation } from '../../document/documentInternals.ts';
 import { createInheritedCache, inherited } from '../../document/loadedPage.ts';
@@ -611,8 +611,6 @@ const scanPage = (context: Scan, index: number, warnings: PageWarnings): PageCol
 
 const isList = (value: unknown): value is ReadonlyArray<unknown> => Array.isArray(value);
 
-const OPTIONAL_CONTENT_MODES: ReadonlySet<string> = new Set<NonNullable<ListColorantsOptions['optionalContent']>>(['default', 'ignore']);
-
 // The pages to scan, all when absent; a value outside the type, as a caller without type checking can pass, is refused rather than iterated.
 const pagesOf = (document: DocumentInternals, pages: unknown): Array<number> => {
   if (pages === undefined) {
@@ -643,11 +641,7 @@ export const listColorants = (document: LoadedDocument, options: ListColorantsOp
     }
     const pages = pagesOf(parts, options.pages);
     const limits = interpreterLimits('listColorants', options);
-    const mode = options.optionalContent ?? 'default';
-    // A mode outside the type, as a caller without type checking can pass, is refused rather than read as one of the two.
-    if (!OPTIONAL_CONTENT_MODES.has(mode)) {
-      throw new InvalidArgumentError(`listColorants: optionalContent ${shownValue(mode)} is not one of default, ignore`);
-    }
+    const mode = optionalContentMode('listColorants', options.optionalContent);
     const optionalContent = mode === 'ignore' ? 'ignore' : new OptionalContent(parts);
     const context: Scan = { document: parts, fonts: new FontCache(parts, undefined, 'whole-call'), cache: createInheritedCache(), limits, optionalContent };
     let warningsLeft = MAX_INSPECT_WARNINGS;
