@@ -115,15 +115,26 @@ interface Crossing {
 const RADIX = 256;
 const RADIX_BYTES = (RADIX + 1) * Uint32Array.BYTES_PER_ELEMENT + Float64Array.BYTES_PER_ELEMENT;
 
+/** The midpoint of the visible part of a page's last row when that part is too short to reach the first regular subrow midpoint. */
+export const thinRowMidpoint = (bottom: number): number | undefined => {
+  const row = Math.floor(bottom);
+  return row < bottom && bottom <= row + 0.5 / SUBROWS ? row + (bottom - row) / 2 : undefined;
+};
+
 /**
  * The coverage scanCoverage gives pixel (x, y) of a fill of the rectangle from the origin to (`right`, `bottom`) in `mode`, for a pixel the rectangle reaches. Accumulate mode takes the rectangle's height in row y in units of 1 / AREA_UNIT, less the part of that height right of the rectangle's right side where the side lies inside column x, rounded as an edge piece's area is; overlapping mode takes the span of column x inside the rectangle, rounded as a filled span's end is, once for each of the row's 64 sample midpoints above the rectangle's bottom.
+ * When `thinSample` is the midpoint of the visible strip in row y, it replaces the regular midpoints for that row.
  */
-export const rectangleCoverage = (right: number, bottom: number, x: number, y: number, mode: CoverageMode): number => {
+export const rectangleCoverage = (right: number, bottom: number, x: number, y: number, mode: CoverageMode, thinSample?: number): number => {
   if (mode === 'overlapping') {
     let samples = 0;
-    for (let sample = 0; sample < SUBROWS; sample++) {
-      if (y + (sample + 0.5) / SUBROWS < bottom) {
-        samples++;
+    if (thinSample !== undefined && Math.floor(thinSample) === y) {
+      samples = 1;
+    } else {
+      for (let sample = 0; sample < SUBROWS; sample++) {
+        if (y + (sample + 0.5) / SUBROWS < bottom) {
+          samples++;
+        }
       }
     }
     const span = Math.floor(right) === x ? AREA_UNIT - round(AREA_UNIT * (x + 1 - right)) : AREA_UNIT;
@@ -244,7 +255,14 @@ const addSpan = (cells: Float64Array, box: Bounds, from: number, to: number): vo
   }
 };
 
-const scanOverlaps = (path: FlatPath, box: Bounds, band: Bounds, coverage: Uint8Array, chargeSort: ChargeSort | undefined): void => {
+const scanOverlaps = (
+  path: FlatPath,
+  box: Bounds,
+  band: Bounds,
+  coverage: Uint8Array,
+  chargeSort: ChargeSort | undefined,
+  thinSample: number | undefined,
+): void => {
   const edges: Array<Crossing> = [];
   visitEdges(path, (top, bottom, sign) => {
     if (top.y < box.bottom && bottom.y > box.top) {
@@ -257,6 +275,7 @@ const scanOverlaps = (path: FlatPath, box: Bounds, band: Bounds, coverage: Uint8
   const cells = new Float64Array(box.right - box.left);
   const stride = band.right - band.left;
   const evenOdd = path.fillRule === 'even-odd';
+  const thinRow = thinSample === undefined ? undefined : Math.floor(thinSample);
   let next = 0;
   for (let row = box.top; row < box.bottom; row++) {
     if (active.length === 0) {
@@ -271,8 +290,10 @@ const scanOverlaps = (path: FlatPath, box: Bounds, band: Bounds, coverage: Uint8
       }
     }
     cells.fill(0);
-    for (let sample = 0; sample < SUBROWS; sample++) {
-      const y = row + (sample + 0.5) / SUBROWS;
+    const visibleMidpoint = row === thinRow ? thinSample : undefined;
+    const samples = visibleMidpoint === undefined ? SUBROWS : 1;
+    for (let sample = 0; sample < samples; sample++) {
+      const y = visibleMidpoint ?? row + (sample + 0.5) / SUBROWS;
       let count = 0;
       for (const crossing of active) {
         if (y < crossing.bottom.y) {
@@ -322,13 +343,22 @@ const scanOverlaps = (path: FlatPath, box: Bounds, band: Bounds, coverage: Uint8
  * It integrates area before applying the fill rule and can give incorrect coverage where the windings differ by two or more.
  * Use overlapping for contours that can cross, overlap or meet with opposite winding.
  * It applies the rule on 64 sub-scanline midpoints per row and integrates each filled span analytically in x.
+ * When `thinSample` is given, the scan takes just that midpoint in the page's thin last row, with the same weight as one regular midpoint.
  * Each horizontal boundary in a pixel row adds up to two levels of error and the errors of several boundaries add, so its error bound grows with the number of horizontal boundaries in the row.
  * Scratch is eight bytes per pixel of the band and path intersection in accumulate mode.
  * Overlapping mode uses eight bytes per column, 1,036 bytes for ordering crossings, and CROSSING_BYTES for the record and array slots it keeps for each nonhorizontal edge that reaches the band's rows.
  * The scratch is reserved with `memory` before any of it is made and released when the scan returns.
  * Overlapping mode keeps the crossings of each sample in order by insertion, up to four moves per active crossing; past that it sorts them in full, calling `chargeSort` with their number before each such sort.
  */
-export const scanCoverage = (path: FlatPath, band: Bounds, coverage: Uint8Array, memory: RenderMemory, mode: CoverageMode, chargeSort?: ChargeSort): void => {
+export const scanCoverage = (
+  path: FlatPath,
+  band: Bounds,
+  coverage: Uint8Array,
+  memory: RenderMemory,
+  mode: CoverageMode,
+  chargeSort?: ChargeSort,
+  thinSample?: number,
+): void => {
   const pixels = bandPixels(band);
   memory.checkPixels(pixels);
   if (coverage.length !== pixels) {
@@ -348,7 +378,7 @@ export const scanCoverage = (path: FlatPath, band: Bounds, coverage: Uint8Array,
   memory.withBytes(scratch, () => {
     coverage.fill(0);
     if (overlapping) {
-      scanOverlaps(path, box, band, coverage, chargeSort);
+      scanOverlaps(path, box, band, coverage, chargeSort, thinSample);
       return;
     }
     const cells = new Float64Array(width * height);

@@ -5,7 +5,7 @@ import type { RenderMemory } from '../renderMemory.ts';
 import type { CoverageMode } from '../scan.ts';
 
 import { luminosityByte } from '../composite.ts';
-import { rectangleCoverage } from '../scan.ts';
+import { rectangleCoverage, thinRowMidpoint } from '../scan.ts';
 
 /** The processed bytes charged for each soft mask kept: its entry in the registry, found again at each paint under it, and its release when it is dropped. */
 export const KEPT_MASK_CHARGE_BYTES = 256;
@@ -52,6 +52,7 @@ export const stretchPageEdge = (
   const row = Math.floor(page.bottom);
   const right = column < page.right && column >= band.left && column < band.right;
   const bottom = row < page.bottom && row >= band.top && row < band.bottom;
+  const thinSample = bottom && mode === 'overlapping' ? thinRowMidpoint(page.bottom) : undefined;
   const stride = band.right - band.left;
   const stretch = (index: number, share: number): void => {
     coverage[index] = shareByte(255 * (coverage[index] ?? 0), share);
@@ -69,7 +70,7 @@ export const stretchPageEdge = (
   }
   const endX = Math.min(column, band.right);
   if (bottom && band.left < endX) {
-    const share = reference(page.right, page.bottom, band.left, row, mode);
+    const share = reference(page.right, page.bottom, band.left, row, mode, thinSample);
     if (share > 0 && share < 255) {
       const start = (row - band.top) * stride;
       for (let index = start; index < start + endX - band.left; index++) {
@@ -78,7 +79,7 @@ export const stretchPageEdge = (
     }
   }
   if (right && bottom) {
-    const share = reference(page.right, page.bottom, column, row, mode);
+    const share = reference(page.right, page.bottom, column, row, mode, thinSample);
     if (share > 0 && share < 255) {
       stretch((row - band.top) * stride + column - band.left, share);
     }

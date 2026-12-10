@@ -421,6 +421,28 @@ describe('soft masks at the page edge', () => {
     expect([missed.warnings, hit.warnings]).toStrictEqual([[], []]);
   });
 
+  it('samples the middle of the visible strip when the first regular subrow midpoint is outside it', () => {
+    const draw = (box: string, from: string, height: string): RenderedPage => {
+      const rectangle = `-1 ${from} 13 ${height} re`;
+      return renderEdgeMask(box, `/Sm gs ${RED_FILL}`, [maskGroup(FAR, `1 g ${rectangle} ${rectangle} f`)], true);
+    };
+    for (const height of ['0.007', '0.0078125']) {
+      const box = `0 0 10.75 ${height}`;
+      const plain = renderEdgeMask(box, RED_FILL, []);
+      const full = draw(box, '-1', '2');
+      const above = draw(box, '0.004', '0.01');
+      const below = draw(box, '-0.01', '0.013');
+      const blank = new Uint8ClampedArray(11 * 4);
+      expect([full.rgba, above.rgba, below.rgba]).toStrictEqual([plain.rgba, blank, blank]);
+      expect([full.width, full.height]).toStrictEqual([11, 1]);
+      expect([full.warnings, above.warnings, below.warnings]).toStrictEqual([[], [], []]);
+    }
+    const box = '0 0 10.75 0.0079';
+    const firstRegularSample = draw(box, '0', '0.0002');
+    expect(firstRegularSample.rgba).toStrictEqual(renderEdgeMask(box, RED_FILL, []).rgba);
+    expect(firstRegularSample.warnings).toStrictEqual([]);
+  });
+
   // ISO 32000-1:2008, 11.6.4.3: a paint drawn through a soft mask has its shape multiplied by the mask, so a mask of 255 everywhere draws the paint exactly as no mask does; the page edge's partial coverage counts once, in the paint, not again in the mask.
   it.each(MATRIX)(
     'draws the page edge once under a white mask whose BBox runs past the page, on $name at $pixelsPerInch ppi on a $background background',
