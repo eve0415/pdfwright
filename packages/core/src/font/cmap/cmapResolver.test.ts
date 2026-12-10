@@ -39,7 +39,7 @@ describe('resolved CMaps', () => {
     const resolver = new CMapResolver(fontDocument(), undefined);
     const horizontal = cmapOf(resolver.named('Identity-H'));
     expect(horizontal.read(Uint8Array.of(0x4e, 0x00, 0x41), 0, { checks: 0 })).toStrictEqual({ code: { value: 0x4e_00, length: 2 }, valid: true });
-    expect(horizontal.cid({ value: 0x4e_00, length: 2 })).toBe(0x4e_00);
+    expect(horizontal.mapped({ value: 0x4e_00, length: 2 })).toBe(0x4e_00);
     expect([horizontal.writingMode, cmapOf(resolver.named('Identity-V')).writingMode]).toStrictEqual([0, 1]);
   });
 
@@ -59,7 +59,9 @@ describe('resolved CMaps', () => {
     const files = provider({ Parent: PARENT, Child: '/Parent usecmap /WMode 1 def 1 begincidchar <0041> 7 endcidchar' });
     const resolver = new CMapResolver(fontDocument(), files);
     const child = cmapOf(resolver.named('Child'));
-    expect([child.cid({ value: 0x41, length: 2 }), child.cid({ value: 0x42, length: 2 }), child.writingMode]).toStrictEqual([7, 166, 1]);
+    expect(inOperation(() => [child.mapped({ value: 0x41, length: 2 }), child.mapped({ value: 0x42, length: 2 }), child.writingMode])).toStrictEqual([
+      7, 166, 1,
+    ]);
     resolver.named('Child');
     resolver.named('Parent');
     expect(files.cmap).toHaveBeenCalledTimes(2);
@@ -77,7 +79,7 @@ describe('resolved CMaps', () => {
     using fromCharCode = vi.spyOn(String, 'fromCharCode');
     let last = resolver.named('C0');
     for (let index = 1; index < count; index++) {
-      last = resolver.named(`C${String(index)}`);
+      last = inOperation(() => resolver.named(`C${String(index)}`));
     }
     expect(fromCharCode.mock.calls.filter(call => call.length === 5 && call[0] === 2)).toHaveLength(count);
     const budget = { checks: 0 };
@@ -102,13 +104,13 @@ describe('resolved CMaps', () => {
       { number: 5, body: streamBody('/Type/CMap/CMapName/Parent', PARENT) },
     ]);
     const cmap = cmapOf(inOperation(() => new CMapResolver(internals, undefined).encoding(pdfReference(4, 0))));
-    expect([cmap.cid({ value: 0x41, length: 2 }), cmap.cid({ value: 0x42, length: 2 })]).toStrictEqual([7, 166]);
+    expect(inOperation(() => [cmap.mapped({ value: 0x41, length: 2 }), cmap.mapped({ value: 0x42, length: 2 })])).toStrictEqual([7, 166]);
   });
 
   it('resolves an Encoding name through the provider and reports a stream that does not decode as unreadable', () => {
     const internals = fontDocument([{ number: 4, body: streamBody('/Filter/FlateDecode', 'not deflate data') }]);
     const resolver = new CMapResolver(internals, provider({ Custom: PARENT }));
-    expect(cmapOf(inOperation(() => resolver.encoding(pdfName('Custom')))).cid({ value: 0x41, length: 2 })).toBe(165);
+    expect(cmapOf(inOperation(() => resolver.encoding(pdfName('Custom')))).mapped({ value: 0x41, length: 2 })).toBe(165);
     expect(inOperation(() => resolver.encoding(pdfReference(4, 0))).kind).toBe('unreadable');
     expect(inOperation(() => resolver.encoding({ kind: 'integer', value: 3 })).kind).toBe('unreadable');
   });
@@ -139,7 +141,8 @@ const resolveChain = (length: number): CMapResult => new CMapResolver(fontDocume
 
 describe('resolved CMaps, at their limits', () => {
   it('resolves a usecmap chain as deep as maxNesting and throws ResourceLimitError for one CMap more', () => {
-    expect(cmapOf(resolveChain(8)).cid({ value: 0x41, length: 2 })).toBe(165);
+    const chain = cmapOf(resolveChain(8));
+    expect(inOperation(() => chain.mapped({ value: 0x41, length: 2 }))).toBe(165);
     expect(() => resolveChain(9)).toThrow(ResourceLimitError);
     expect(() => resolveChain(9)).toThrow(expect.objectContaining({ reason: 'max-nesting' }));
   });
@@ -156,8 +159,8 @@ describe('resolved CMaps, at their limits', () => {
     const cmap = cmapOf(result);
     // The child's final lexer error follows its incomplete cidchar and precedes the parent's malformed CID.
     expect([
-      cmap.cid({ value: 0x41, length: 2 }),
-      cmap.cid({ value: 0x44, length: 2 }),
+      inOperation(() => cmap.mapped({ value: 0x41, length: 2 })),
+      inOperation(() => cmap.mapped({ value: 0x44, length: 2 })),
       result.kind === 'cmap' ? [...result.problems].map(problem => problem.detail) : [],
     ]).toStrictEqual([
       7,
@@ -198,7 +201,7 @@ describe('resolved CMaps, at their limits', () => {
       Array.from({ length }, (_, index) => `a CID mapping at <${(length - index).toString(16).padStart(4, '0')}> is malformed`),
     );
     const a = { value: 0x41, length: 2 };
-    expect([cmap.mapped(a), cmap.notdef({ value: 0x01_41, length: 2 }), cmap.unicode(a)]).toStrictEqual([165, 19, 'X']);
+    expect(inOperation(() => [cmap.mapped(a), cmap.notdef({ value: 0x01_41, length: 2 }), cmap.unicode(a)])).toStrictEqual([165, 19, 'X']);
   });
 
   it('does not rebuild the keys of inherited codespace ranges for children with only a writing mode', () => {
@@ -210,11 +213,13 @@ describe('resolved CMaps, at their limits', () => {
       cmap: name => latin1Bytes(name === 'Parent' ? `1000 begincodespacerange ${ranges} endcodespacerange` : '/Parent usecmap /WMode 1 def'),
     });
     using keys = vi.spyOn(String, 'fromCharCode');
+    // A 2-byte range's key is its code length followed by the bytes of its bounds; the name WMode is five characters too.
+    const rangeKeys = (): number => keys.mock.calls.filter(call => call.length === 5 && call[0] === 2).length;
     const parent = cmapOf(resolver.named('Parent'));
-    const parentKeys = keys.mock.calls.filter(call => call.length === 5).length;
+    const parentKeys = rangeKeys();
     keys.mockClear();
     const children = [cmapOf(resolver.named('A')), cmapOf(resolver.named('B')), cmapOf(resolver.named('C'))];
-    expect([parentKeys, keys.mock.calls.filter(call => call.length === 5).length]).toStrictEqual([1000, 0]);
+    expect([parentKeys, rangeKeys()]).toStrictEqual([1000, 0]);
     const bytes = Uint8Array.of(3, 0xe7);
     expect([parent, ...children].map(cmap => [cmap.writingMode, cmap.read(bytes, 0, { checks: 0 })])).toStrictEqual(
       [0, 1, 1, 1].map(mode => [mode, { code: { value: 999, length: 2 }, valid: true }]),

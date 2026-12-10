@@ -925,6 +925,24 @@ describe('glyph outline limits', () => {
     expect(secondDraw(trueTypeFont(100, program, '/FirstChar 65/LastChar 66/Widths[300 400]', '/Ascent 500/Descent -100'))).toBe(secondDraw(plain));
   });
 
+  it('warns once for two glyphs past a limit whose subjects agree in their first 256 characters, as under a direct font of a resource name of 119 bytes, and twice under one of 118', () => {
+    // B selects glyph 19 and C glyph 20, which places it, both past the depth limit. The font written directly in the page's resources has the key direct:3.0: and its name in hexadecimal, so a glyph's subject glyph:direct:3.0:<name>#19 has 253 characters before the number sign under a name of 118 bytes, and its first 256 are those of no other glyph's, while under 119 they end at the number sign.
+    const program = trueTypeProgram(
+      [...chainGlyphs, { advance: 300, components: [{ glyph: 19 }] }],
+      [
+        [0x42, 19],
+        [0x43, 20],
+      ],
+    );
+    const [font, ...objects] = trueTypeFont(100, program, '/FirstChar 66/LastChar 67/Widths[400 400]', '/Ascent 500/Descent -100');
+    const warned = (length: number): ReadonlyArray<unknown> => {
+      const name = 'N'.repeat(length);
+      const document = pageDocument({ content: `BT /${name} 10 Tf 1 1 Td (BC) Tj ET`, fonts: `/${name} ${font?.body ?? ''}`, box: '0 0 13 7', objects });
+      return renderPage(document, 0, { size: PPI_72 }).warnings.map(warning => warning.kind);
+    };
+    expect([warned(118), warned(119)]).toStrictEqual([['paint-not-drawn', 'paint-not-drawn'], ['paint-not-drawn']]);
+  });
+
   it('warns once for a glyph past a limit that three codes select through Differences, drawing each as a box', () => {
     // Differences names codes 1 to 3 B, which the (3, 1) subtable maps to glyph 19 (ISO 32000-1:2008, 9.6.6.4).
     // Each box is its width 400 → 4 wide from Descent −100 to Ascent 500, y 0 to 6, rows 1 to 6, at x 1, 5 and 9.

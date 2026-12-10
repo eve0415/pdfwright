@@ -1,6 +1,6 @@
 import { CMap } from './cmap.ts';
+import { NO_CMAP_PROBLEMS } from './cmapProblems.ts';
 import { CidMappings, UnicodeColumns, UnicodeMappings } from './codeMappings.ts';
-import { NO_CMAP_PROBLEMS } from './parseCMap.ts';
 
 const ADOBE = Uint8Array.from('Adobe', character => character.codePointAt(0) ?? 0);
 const IDENTITY = Uint8Array.from('Identity', character => character.codePointAt(0) ?? 0);

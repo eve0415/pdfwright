@@ -19,15 +19,16 @@ import { OUTLINE_POINT_BYTES, fontOutlines } from '../glyph/fontOutlines.ts';
 import { DEFAULT_FONT_PROGRAM_BYTES, FontPrograms } from '../glyph/fontPrograms.ts';
 import { DEFAULT_GLYPH_OUTLINE_CACHE_BYTES, GlyphOutlineCache } from '../glyph/glyphOutlineCache.ts';
 import { CLOSE, CUBIC, LINE, MOVE, QUADRATIC } from '../glyph/glyphPath.ts';
-import { DEFAULT_KEPT_BYTES, scaledBound, scaledCount } from '../keptBytes.ts';
+import { DEFAULT_KEPT_STATE_SCALE_BYTES, scaledBound, scaledCount } from '../keptStateScale.ts';
 
 import { chargeModeSteps } from './renderCharges.ts';
+import { cutWarningText } from './renderWarnings.ts';
 
 const FLAGS = pdfName('Flags').bytes;
 const ORDERING = pdfName('Ordering').bytes;
 const DIFFERENCES = pdfName('Differences').bytes;
 
-// The most fonts whose entries a TextDrawer keeps at once, at the default maxKeptBytes, which scales it.
+// The most fonts whose entries a TextDrawer keeps at once, at the default keptStateScaleBytes, which scales it.
 const MAX_KEPT_FONTS = 1024;
 
 /**
@@ -70,14 +71,14 @@ export class FontProviderError extends Error {
   }
 }
 
-/** What a glyph is drawn as: its outline in glyph space, a thousand units to the text space unit, with the coverage mode its winding allows, `glyph`, the glyph's index in its font's program, under which and the font's key the outline cache keeps it, and `source`, the font's FontOutlines `source`, which gives the key of the program its outlines are read from, so that a caller reading it as the glyph is looked up finds that an outline read again from the same program gives the same keys and one read from a program an edit put in place does not, though a path the outline cache still held from before that edit comes under the new program's key; or a box in glyph space, as left, bottom, right and top. */
+/** What a glyph is drawn as: its outline in glyph space, a thousand units to the text space unit, with the coverage mode its winding allows, `glyph`, the glyph's index in its font's program, under which and the font's instance key the outline cache keeps it, and `program`, the key of the program its font's outlines are read from as the glyph is looked up (FontOutlines `programKey`), so that an outline read again from the same program gives the same keys and one read from a program an edit put in place does not, though a path the outline cache still held from before that edit comes under the new program's key; or a box in glyph space, as left, bottom, right and top. */
 export type GlyphShape =
   | {
       readonly kind: 'outline';
       readonly path: GlyphPath;
       readonly mode: CoverageMode;
       readonly glyph: number;
-      readonly source: FontOutlines['source'];
+      readonly program: string | Uint8Array | undefined;
     }
   | { readonly kind: 'box'; readonly box: readonly [number, number, number, number] };
 
@@ -87,8 +88,11 @@ interface FontEntry {
   readonly note: string;
 }
 
-// The bytes charged for each additional answer, beside two bytes for each code unit of its request string.
-const ADDITIONAL_ANSWER_BYTES = 256;
+// The note of a font drawn from the program fontProvider gave.
+const PROVIDED_NOTE = '; drawn from the program fontProvider gave';
+
+// The bytes charged for each answer kept for a font key, the first included, beside two bytes for each code unit of its request string, which the answer keeps.
+const ANSWER_BYTES = 256;
 
 // The answer to one request: a kept program, the note of a program that could not be used, or nothing.
 interface ProvidedAnswer {
@@ -179,11 +183,11 @@ export const shapePath = (shape: GlyphShape, matrix: Matrix): DevicePath => {
  * Past that bound, the program the document embeds that was used least recently is dropped and read again, charged again to the processed-bytes meter as its first read was, when a glyph needs it, so the meter bounds the reads; a program from fontProvider is never dropped, since it cannot be read again without calling the provider again, and is counted once however many fonts it is given for (the same Uint8Array).
  * A program that alone counts more than the bound is not drawn and not held, whether the document embeds it or fontProvider gives it: the glyphs of its font are drawn as boxes with one `font-not-drawn` warning per font whose detail says what the program counts and the bound it passes. An embedded program is decoded under the smaller of the document's `maxDecodedBytes` and the bound, and one whose decoded data passes the bound is not held either, the detail saying so; one passing `maxDecodedBytes` is a decode limit, which ends the page. fontProvider is not asked for a font whose own program does not fit, and a provider's program that does not fit leaves its font drawn as its own program allows. The same holds for a program, or a part parsed from it, that fits alone but not beside the provider's programs already held; a component glyph that does not fit is not kept for reuse, and is read again, charged again, where it is placed again.
  * While a program is decoded and parsed, the programs already held stay until it is counted, unless its stream states its decoded length (Length1 of a FontFile2 stream, else DL), for which room is made first. A stated length is a claim the decode does not check, and a CFF program in FontFile3 rarely states one, so the call holds at most the bound plus one program being read, of at most the smaller of `maxDecodedBytes` and the bound (or the provider's program), with its parse, and as much again while the decode grows and copies its output.
- * Other bounds and lifetimes, each figure at the default `keptBytes`, renderPage's `maxKeptBytes`, which scales the outline cache's bytes and the count of fonts (`scaledBound`, the count kept at least 1): the outline cache holds at most its default 4 MiB of outlines; the per-font map holds what each font needs to find its glyphs, but no program or part of one, for at most 1,024 fonts: about 1.1 to 1.6 KiB a font and about 6.5 MiB for 1,024 fonts whose direct Differences arrays name all 256 codes without references. An entry keeps only the descriptor entries it reads and, of a direct Encoding dictionary, BaseEncoding and a reduced Differences array (`outlineFont`). The reduced array keeps each reference, one reference object for each object the references name, and one slot per name after a reference until an integer written directly in the array sets the code. A page of 200 fonts with 20,000 names each after an indirect code held 51.1 MiB, compared with 17.0 MiB with the code written directly.
- * Past 1,024 fonts the entry of the font used least recently is dropped, and made again when a glyph of its font is next drawn: its descriptor, Encoding and program location are read again from the document, its program is taken from the store, or read again, charged again, when the store has dropped it, a program that could not be drawn or kept included; its outlines are taken from the outline cache, and what fontProvider gave from what is kept for the call for the font's key and request, so the provider is not asked again and its program is not charged again unless an edit made during the call changed the request. An entry made while 1,024 are kept is charged 1 for each entry of the font's Differences array, which finding its glyphs walks again. A `font-not-drawn` warning is raised for each glyph drawn as a box and kept once per font key by the page's warnings, so an entry made again adds none.
- * Each font entry and its outlines are keyed by the font's identity generation. When the document's object revision changes, the entries, outlines and unpinned programs are dropped.
- * A font identity with a provider answer keeps its request and answer across those refreshes. New identities reuse answers by font key and serialized request, and a call with no edits can take the key's first answer without reading the request again.
- * Each additional distinct request of a key charges 256 bytes plus two bytes per code unit of its serialized request before the provider is asked. Programs are counted separately by the program store. The answers last for the call, while the association with a font identity lasts only as long as that identity is held.
+ * Other bounds and lifetimes, each figure at renderPage's default `keptStateScaleBytes`, which scales the outline cache's bytes and the count of fonts (`scaledBound`, the count kept at least 1): the outline cache holds at most its default 4 MiB of outlines; the per-font map holds what each font needs to find its glyphs, but no program or part of one, for at most 1,024 fonts: about 1.1 to 1.6 KiB a font and about 6.5 MiB for 1,024 fonts whose direct Differences arrays name all 256 codes without references. An entry keeps only the descriptor entries it reads and, of a direct Encoding dictionary, BaseEncoding and a reduced Differences array (`outlineFont`). The reduced array keeps each reference, one reference object for each object the references name, and one slot per name after a reference until an integer written directly in the array sets the code. A page of 200 fonts with 20,000 names each after an indirect code held 51.1 MiB, compared with 17.0 MiB with the code written directly.
+ * Past 1,024 fonts the entry of the font used least recently is dropped, and made again when a glyph of its font is next drawn: its descriptor, Encoding and program location are read again from the document, except a program location after an edit for a selection drawn from the program fontProvider gave, its program is taken from the store, or read again, charged again, when the store has dropped it, a program that could not be drawn or kept included; its outlines are taken from the outline cache, and what fontProvider gave from what is kept for the call for the font's key and request, so the provider is not asked again and its program is not charged again unless an edit made during the call changed the request. An entry made while 1,024 are kept is charged 1 for each entry of the font's Differences array, which finding its glyphs walks again. A `font-not-drawn` warning is raised for each glyph drawn as a box and kept once per font key by the page's warnings, so an entry made again adds none.
+ * Each font entry and its outlines are keyed by the font's identity serial. When the document's object revision changes, the entries, outlines and unpinned programs are dropped.
+ * A font identity with a provider answer keeps its request and answer across those refreshes, and one whose answer is a program keeps drawing from it without reading the program its descriptor names after the edit, so that an edit giving the font a program of its own reaches it at its next selection. New identities reuse answers by font key and serialized request, and a call with no edits can take the key's first answer without reading the request again.
+ * Each distinct request of a key, the first included, charges 256 bytes plus two bytes per code unit of its serialized request before the provider is asked, so that the request strings kept, one for each answer, are bounded by the processed-bytes meter. Programs are counted separately by the program store. The answers last for the call, while the association with a font identity lasts only as long as that identity is held.
  */
 export class TextDrawer {
   private readonly document: DocumentInternals;
@@ -197,7 +201,7 @@ export class TextDrawer {
   // The coverage mode of each outline read, held only as long as the outline itself.
   private readonly modes = new WeakMap<GlyphPath, CoverageMode>();
   private readonly work: OutlineWork = { points: 0, components: 0 };
-  // DEFAULT_GLYPH_OUTLINE_CACHE_BYTES and MAX_KEPT_FONTS scaled by `keptBytes`.
+  // DEFAULT_GLYPH_OUTLINE_CACHE_BYTES and MAX_KEPT_FONTS scaled by `keptStateScaleBytes`.
   private readonly outlineBytes: number;
   private readonly maxFonts: number;
   private cache: GlyphOutlineCache;
@@ -213,7 +217,7 @@ export class TextDrawer {
     provider: FontProvider | undefined,
     warn: (kind: RenderWarningKind, subject: string, detail: string, reason?: string) => void,
     maxProgramBytes: number = DEFAULT_FONT_PROGRAM_BYTES,
-    keptBytes: number = DEFAULT_KEPT_BYTES,
+    keptStateScaleBytes: number = DEFAULT_KEPT_STATE_SCALE_BYTES,
   ) {
     this.document = document;
     this.provider = provider;
@@ -221,8 +225,8 @@ export class TextDrawer {
     this.programs = new FontPrograms(maxProgramBytes);
     this.revision = document.objects.objectRevision;
     this.firstRevision = this.revision;
-    this.outlineBytes = scaledBound(DEFAULT_GLYPH_OUTLINE_CACHE_BYTES, keptBytes);
-    this.maxFonts = scaledCount(MAX_KEPT_FONTS, keptBytes);
+    this.outlineBytes = scaledBound(DEFAULT_GLYPH_OUTLINE_CACHE_BYTES, keptStateScaleBytes);
+    this.maxFonts = scaledCount(MAX_KEPT_FONTS, keptStateScaleBytes);
     this.cache = new GlyphOutlineCache(this.outlineBytes);
   }
 
@@ -264,7 +268,7 @@ export class TextDrawer {
     };
   }
 
-  /** The keys of the fonts whose entries are kept (`instanceKey`), least recently used first: at most 1,024 at the default maxKeptBytes. */
+  /** The keys of the fonts whose entries are kept (`instanceKey`), least recently used first: at most 1,024 at the default keptStateScaleBytes. */
   get keptFonts(): ReadonlyArray<string> {
     return [...this.fonts.keys()];
   }
@@ -314,9 +318,7 @@ export class TextDrawer {
     const text = requestText(request);
     let answer = first?.request === text ? first : previous?.additional?.get(text);
     if (answer === undefined) {
-      if (previous !== undefined) {
-        currentMeter().charge(ADDITIONAL_ANSWER_BYTES + 2 * text.length);
-      }
+      currentMeter().charge(ANSWER_BYTES + 2 * text.length);
       let returned: unknown;
       try {
         returned = provider(request);
@@ -362,6 +364,27 @@ export class TextDrawer {
         this.fonts.delete(oldest.value);
       }
     }
+    const entry = this.providedEntry(font) ?? this.ownEntry(font);
+    this.fonts.set(instance, entry);
+    this.lastFont = instance;
+    return entry;
+  }
+
+  // After an edit made during the call, a selection the provider gave a program for keeps drawing from it without reading the program the font's descriptor now names, so that the font's program changes only at a new selection by Tf or by an ExtGState Font entry (ISO 32000-1:2008, 9.3.1 and 8.4.5), not because the provider edited the descriptor.
+  private providedEntry(font: DrawFont): FontEntry | undefined {
+    if (this.document.objects.objectRevision === this.firstRevision) {
+      return undefined;
+    }
+    const given = this.selected.get(font.identity)?.given;
+    if (!isUint8Array(given)) {
+      return undefined;
+    }
+    const replacement = fontOutlines(this.document, font.outline, this.cache, this.work, given, this.programs);
+    return replacement.program().kind === 'drawable' ? { outlines: replacement, note: PROVIDED_NOTE } : undefined;
+  }
+
+  private ownEntry(font: DrawFont): FontEntry {
+    const { outline } = font;
     const own = fontOutlines(this.document, outline, this.cache, this.work, undefined, this.programs);
     let entry: FontEntry = { outlines: own, note: '' };
     const status = own.program();
@@ -376,7 +399,7 @@ export class TextDrawer {
         const replacement = fontOutlines(this.document, outline, this.cache, this.work, given, this.programs);
         const replaced = replacement.program();
         if (replaced.kind === 'drawable') {
-          entry = { outlines: replacement, note: '; drawn from the program fontProvider gave' };
+          entry = { outlines: replacement, note: PROVIDED_NOTE };
         } else {
           // The bytes of a program that is not used are not kept; only the note is.
           const note =
@@ -388,8 +411,6 @@ export class TextDrawer {
         }
       }
     }
-    this.fonts.set(instance, entry);
-    this.lastFont = instance;
     return entry;
   }
 
@@ -408,9 +429,10 @@ export class TextDrawer {
     const result = entry.outlines.outline(glyph.glyph);
     if (result.kind === 'refused') {
       const { error } = result;
+      // The key is cut as a kept subject is before the subject is built, which the page's warnings cut to the same text as with the whole key, so that a glyph refused again, which is not charged, copies at most that much of a long key.
       this.warn(
         'paint-not-drawn',
-        `glyph:${font.key}#${String(result.glyph)}`,
+        `glyph:${cutWarningText(font.key)}#${String(result.glyph)}`,
         `glyph ${String(result.glyph)} is drawn as a box: ${error.message}`,
         error.reason,
       );
@@ -423,7 +445,7 @@ export class TextDrawer {
         mode = coverageModeOf(glyphSubpaths(result.path, [1, 0, 0, 1, 0, 0]), chargeModeSteps);
         this.modes.set(result.path, mode);
       }
-      return { kind: 'outline', path: result.path, mode, glyph: result.glyph, source: entry.outlines.source };
+      return { kind: 'outline', path: result.path, mode, glyph: result.glyph, program: entry.outlines.programKey() };
     }
     if (result.kind === 'cannot-draw' || result.kind === 'not-kept') {
       const name = font.baseFont === undefined ? font.key : latin1(font.baseFont);

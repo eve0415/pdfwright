@@ -1,5 +1,5 @@
 {
-  "revision": 11,
+  "revision": 15,
   "hashes": {
     "fillRules": {
       "rgba": "756b6b689ef7e12723e8c9378e5c440e97861002b81227f10de026c3c8397b9d",
@@ -125,6 +125,14 @@
       "rgba": "47898594fc821fe67ff7add0f91cb6cc5fcf7080d743bc3cbc87a480e6995cb4",
       "png": "e6b2abdcbd2799169941b57e968a73cca30482714e0ca6cc217532b96ddb666c"
     },
+    "editedProviderOrdering": {
+      "rgba": "73f1d9d350af7cfa4ef810aba6767c42e7117589b9a1eff029de80beb3a356ef",
+      "png": "53a1c7b29d4a46966bf0e3a2fc7832209716b459519c2368a50b8af250eea8ac"
+    },
+    "editedProviderProgram": {
+      "rgba": "47898594fc821fe67ff7add0f91cb6cc5fcf7080d743bc3cbc87a480e6995cb4",
+      "png": "e6b2abdcbd2799169941b57e968a73cca30482714e0ca6cc217532b96ddb666c"
+    },
     "editedSaved": {
       "rgba": "b34dc26a88c391049b4d8b5768d3dafa4434f96eb5c6d9adcd8cf8680e6cc46b",
       "png": "0bc31cd1506a8093445ef13b98b76ce0602b2adb5604edcc164d198b7065a9a3"
@@ -136,6 +144,10 @@
     "editedReleased": {
       "rgba": "913b1f94e6989a55499c229c83ae987c67fd4a6fb268aa5bf193342115249594",
       "png": "e6d9978266b1a6c2abc5593e24d14adfa587040412aa5cd58557179662fe2afa"
+    },
+    "addedPastListed": {
+      "rgba": "02a3d966f634463ff8e787fe3a18bb3295dc14f728348841e028fe6874a27bcc",
+      "png": "63ba4d3c68d1f33b9d1f8d6ef7b90a1b28d5bc14b3ba25cad49bef13b1a1ca01"
     },
     "maskPageEdge": {
       "rgba": "3aba152a5082454c46a121bc855963c1388a67bdcd8e58c86246b621a2a42957",

@@ -19,6 +19,7 @@ import { isRegular, isWhitespace } from '../parse/characterClass.ts';
 import { EndstreamIndex } from '../parse/endstreamIndex.ts';
 import { parseIndirectObject } from '../parse/indirectObject.ts';
 import { Lexer } from '../parse/lexer.ts';
+import { HeldWarnings } from '../parse/loadWarning.ts';
 import { VALUE_WEIGHT, chargeLexer, fileValueLimit, parseObject } from '../parse/parseObject.ts';
 
 import { refuseEncryption } from './encryption.ts';
@@ -284,10 +285,12 @@ const sameBytes = (left: Uint8Array, right: Uint8Array, meter: WorkBudget): bool
   return index === left.length;
 };
 
-/** A member span of one object stream as recovery read it: the digest of its value or undefined when it does not parse, and the warnings its parse gave. */
+/** A member span of one object stream as recovery read it: the digest of its value or undefined when it does not parse, and the warnings its parse gave, as HeldWarnings holds them. */
 interface SpanReading {
   readonly digest: number | undefined;
-  readonly warnings: ReadonlyArray<LoadWarning>;
+  readonly warnings: HeldWarnings;
+  /** VALUE_WEIGHT for each warning the parse gave, plus the bytes of each key as it gave it. */
+  readonly allocated: number;
   /** What the parse charged to the operation. */
   readonly charged: number;
 }
@@ -567,11 +570,13 @@ class Scanner {
 
   // Parses the span of member `index`, reporting its warnings as parseMember does and keeping them for the other members that share the span, and digests its value.
   private readSpan(stream: DecodedObjectStream, objectNumber: number, index: number): SpanReading {
-    const warnings: Array<LoadWarning> = [];
+    const warnings = new HeldWarnings();
+    let allocated = 0;
     const context = {
       ...this.context,
       warn: (warning: LoadWarning): void => {
-        warnings.push(warning);
+        warnings.add(warning);
+        allocated += VALUE_WEIGHT + (warning.key?.length ?? 0);
         this.context.warn(warning);
       },
     };
@@ -584,24 +589,23 @@ class Scanner {
       if (!(error instanceof ParseError)) {
         throw error;
       }
-      return { digest: undefined, warnings, charged: meter.used - before };
+      return { digest: undefined, warnings, allocated, charged: meter.used - before };
     }
     const charged = meter.used - before;
-    return { digest: valueDigest(value), warnings, charged };
+    return { digest: valueDigest(value), warnings, allocated, charged };
   }
 
-  // Reports a shared span's warnings again for another member. Each repeat is charged the smaller of what it allocates, 128 per warning plus the bytes of each key it copies, and what the parse charged.
+  // Reports a shared span's warnings again for another member, as HeldWarnings replays them. Each repeat is charged the smaller of what repeating every warning whole would allocate, 128 per warning plus the bytes of each key as the parse gave it, and what the parse charged.
   // That is never more than parsing the span again, and still covers each warning and the bytes of its key, since the parse scanned and counted every key it warned about and scanned at least 1 byte for any other warning.
   private repeatWarnings(reading: SpanReading, objectNumber: number): void {
-    if (reading.warnings.length === 0) {
+    if (reading.allocated === 0) {
       return;
     }
-    const allocated = reading.warnings.reduce((sum, warning) => sum + VALUE_WEIGHT + (warning.key?.length ?? 0), 0);
-    currentMeter().charge(Math.min(allocated, reading.charged));
-    for (const warning of reading.warnings) {
+    currentMeter().charge(Math.min(reading.allocated, reading.charged));
+    reading.warnings.replay(warning => {
       // A repeated key is copied, as a parse of its own would have given it.
       this.context.warn(warning.key === undefined ? { ...warning, objectNumber } : { ...warning, objectNumber, key: warning.key.slice() });
-    }
+    });
   }
 
   // Members of every object stream found rank at the stream's position. Members that share a span share the digest of one parse of it; the decoded stream is dropped once its members are recorded.

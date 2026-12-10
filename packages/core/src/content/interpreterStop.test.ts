@@ -5,7 +5,7 @@ import type { InterpretControl, InterpretOptions, InterpretResult } from './inte
 import { describe, expect, it } from 'vitest';
 
 import { createInheritedCache } from '../document/loadedPage.ts';
-import { FontCache } from '../font/loadFont.ts';
+import { FontCache } from '../font/fontCache.ts';
 import { inOperationOf } from '../testing/inOperation.ts';
 import { streamBody } from '../testing/pdfBuilder.ts';
 import { textPdf } from '../testing/textPdf.ts';

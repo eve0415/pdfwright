@@ -1,14 +1,17 @@
 import type { ContentOperand } from '../../content/contentOperations.ts';
 import type { PdfDirectObject } from '../../object/pdfObject.ts';
+import type { CMapProblems } from './cmapProblems.ts';
 
 import { readContentByteSpans } from '../../content/contentOperations.ts';
 import { ParseError } from '../../error/parseError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { pdfName } from '../../object/pdfObject.ts';
+import { latin1 } from '../fontValues.ts';
 
-import { CidMappings, UnicodeColumns, UnicodeMappings } from './codeMappings.ts';
+import { ProblemLog } from './cmapProblems.ts';
+import { CidMappings, GrowingArray, UnicodeColumns, UnicodeMappings } from './codeMappings.ts';
 
-/** The most codespace ranges, character mappings and notdef mappings one CMap may define; more throws ResourceLimitError. */
+/** The most entries one CMap may define, counting each codespace range, character mapping and notdef mapping, and each item of a bfrange array besides its range; more throws ResourceLimitError. */
 export const MAX_CMAP_ENTRIES = 65_536;
 
 /**
@@ -27,12 +30,6 @@ export interface CidSystemInfo {
   readonly registry: Uint8Array | undefined;
   readonly ordering: Uint8Array | undefined;
   readonly supplement: number | undefined;
-}
-
-/** Damage a CMap parse found: `damaged` for an entry or token it skipped, `range-overflow` for a bfrange string destination past the bound of 9.10.3. */
-export interface CMapProblem {
-  readonly kind: 'damaged' | 'range-overflow';
-  readonly detail: string;
 }
 
 /** A CMap file's definitions, in the order read, before any usecmap is resolved. */
@@ -55,14 +52,6 @@ const REGISTRY = pdfName('Registry').bytes;
 const ORDERING = pdfName('Ordering').bytes;
 const SUPPLEMENT = pdfName('Supplement').bytes;
 
-const latin1 = (bytes: Uint8Array): string => {
-  let text = '';
-  for (const byte of bytes) {
-    text += String.fromCodePoint(byte);
-  }
-  return text;
-};
-
 const codeValue = (bytes: Uint8Array): number => {
   let value = 0;
   for (const byte of bytes) {
@@ -70,8 +59,6 @@ const codeValue = (bytes: Uint8Array): number => {
   }
   return value;
 };
-
-const hexOf = (bytes: ArrayLike<number>): string => `<${Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('')}>`;
 
 // ISO 32000-1:2008, 9.7.6.2: "The code length shall not be greater than 4."
 const codeBytes = (operand: ContentOperand | undefined): Uint8Array | undefined =>
@@ -91,8 +78,9 @@ const unitAt = (bytes: Uint8Array, index: number): number => {
   return (bytes[offset] ?? 0) * 256 + (bytes[offset + 1] ?? 0);
 };
 
-// The bytes that hold the first `units` code units.
-const unitBytes = (bytes: Uint8Array, units: number): Uint8Array => bytes.subarray(0, Math.min(bytes.length, units * 2 - (bytes.length % 2)));
+// The bytes of a destination a problem's detail shows: all of them, or for one past MAX_TO_UNICODE_UNITS those of its first 512 code units.
+const shownBytes = (bytes: Uint8Array): Uint8Array =>
+  unitCount(bytes) <= MAX_TO_UNICODE_UNITS ? bytes : bytes.subarray(0, MAX_TO_UNICODE_UNITS * 2 - (bytes.length % 2));
 
 const isHigh = (unit: number | undefined): boolean => unit !== undefined && unit >= 0xd8_00 && unit <= 0xdb_ff;
 const isLow = (unit: number | undefined): boolean => unit !== undefined && unit >= 0xdc_00 && unit <= 0xdf_ff;
@@ -110,216 +98,6 @@ const hasUnpaired = (bytes: Uint8Array): boolean => {
   }
   return false;
 };
-
-// A destination in a problem's detail: its bytes in hexadecimal, or for one past MAX_TO_UNICODE_UNITS those of its first 512 code units and its length; `shown` holds the bytes the detail shows.
-const destinationHex = (shown: ArrayLike<number>, count: number): string =>
-  count <= MAX_TO_UNICODE_UNITS ? hexOf(shown) : `${hexOf(shown)} (the first ${String(MAX_TO_UNICODE_UNITS)} of ${String(count)} code units)`;
-
-// The details of the problems whose text is fixed, by their code in a ProblemLog.
-const FIXED_DETAILS = [
-  'a codespace range is not two codes of one length',
-  'a codespace range has no upper bound',
-  'a CID mapping is incomplete',
-  'a bfchar entry is not a code and a string',
-  'a bfchar entry is incomplete',
-  'a bfrange array holds a value that is not a string',
-  'a bfrange has malformed bounds',
-  'a bfrange destination is not a string or an array',
-  'a bfrange entry is incomplete',
-  'usecmap is not preceded by a name',
-] as const;
-
-type FixedDetail = (typeof FIXED_DETAILS)[number];
-
-// The codes of the problems whose detail is built from what they record, after those of FIXED_DETAILS: a malformed CID mapping, one code for each length of its first code, 0 to 4; a destination with an unpaired surrogate and a bfrange destination past byte 255, each with a second code for a destination past MAX_TO_UNICODE_UNITS; and a bfrange array with too few strings.
-const MALFORMED_CID = FIXED_DETAILS.length;
-const UNPAIRED = MALFORMED_CID + 5;
-const UNPAIRED_CUT = UNPAIRED + 1;
-const OVERFLOW = UNPAIRED + 2;
-const OVERFLOW_CUT = UNPAIRED + 3;
-const SHORT_ARRAY = UNPAIRED + 4;
-
-// A list of bytes that grows by doubling.
-class ByteList {
-  private data = new Uint8Array(16);
-  length = 0;
-
-  push(bytes: ArrayLike<number>): void {
-    while (this.length + bytes.length > this.data.length) {
-      const grown = new Uint8Array(this.data.length * 2);
-      grown.set(this.data);
-      this.data = grown;
-    }
-    this.data.set(bytes, this.length);
-    this.length += bytes.length;
-  }
-
-  bytes(): Uint8Array {
-    return this.data.slice(0, this.length);
-  }
-}
-
-// The compact record of one file's problems, shared with every CMap that uses it.
-class ProblemDetails {
-  private readonly codes: Uint8Array;
-  private readonly values: Uint32Array;
-  private readonly shown: Uint8Array;
-  private readonly ending: string | undefined;
-  private listed: ReadonlyArray<CMapProblem> | undefined;
-
-  constructor(codes: Uint8Array, values: Uint32Array, shown: Uint8Array, ending: string | undefined) {
-    this.codes = codes;
-    this.values = values;
-    this.shown = shown;
-    this.ending = ending;
-  }
-
-  list(): ReadonlyArray<CMapProblem> {
-    this.listed ??= Array.from(this.details());
-    return this.listed;
-  }
-
-  private *details(): Generator<CMapProblem> {
-    let value = 0;
-    let byte = 0;
-    for (const code of this.codes) {
-      const fixed = FIXED_DETAILS[code];
-      if (fixed !== undefined) {
-        yield { kind: 'damaged', detail: fixed };
-      } else if (code < UNPAIRED) {
-        const length = code - MALFORMED_CID;
-        const low = this.values[value] ?? 0;
-        value++;
-        yield {
-          kind: 'damaged',
-          detail: `a CID mapping at ${hexOf(Array.from({ length }, (_, index) => Math.floor(low / 256 ** (length - 1 - index)) % 256))} is malformed`,
-        };
-      } else if (code === SHORT_ARRAY) {
-        const items = this.values[value] ?? 0;
-        const span = this.values[value + 1] ?? 0;
-        value += 2;
-        yield { kind: 'damaged', detail: `a bfrange array has ${String(items)} strings for ${String(span + 1)} codes` };
-      } else {
-        const cut = code === UNPAIRED_CUT || code === OVERFLOW_CUT;
-        const size = this.values[value] ?? 0;
-        const units = cut ? (this.values[value + 1] ?? 0) : Math.ceil(size / 2);
-        value += cut ? 2 : 1;
-        const hex = destinationHex(this.shown.subarray(byte, byte + size), units);
-        byte += size;
-        if (code === UNPAIRED || code === UNPAIRED_CUT) {
-          yield { kind: 'damaged', detail: `the destination ${hex} has an unpaired surrogate` };
-        } else {
-          const span = this.values[value] ?? 0;
-          value++;
-          yield { kind: 'range-overflow', detail: `the bfrange ${hex} passes byte 255 over ${String(span + 1)} codes` };
-        }
-      }
-    }
-    if (this.ending !== undefined) {
-      yield { kind: 'damaged', detail: this.ending };
-    }
-  }
-}
-
-/**
- * The problems of a CMap followed by those of the CMaps it uses, in file order.
- * Each file keeps compact problem records and builds its detail strings once, when first listed.
- */
-export class CMapProblems implements Iterable<CMapProblem> {
-  private readonly entries: ProblemDetails | readonly [CMapProblems, CMapProblems] | undefined;
-
-  constructor(entries: ProblemDetails | readonly [CMapProblems, CMapProblems] | undefined) {
-    this.entries = entries;
-  }
-
-  /** Whether there are none. */
-  get empty(): boolean {
-    return this.entries === undefined;
-  }
-
-  /** These problems followed by `next`'s, sharing what both keep. */
-  followedBy(next: CMapProblems): CMapProblems {
-    if (this.empty) {
-      return next;
-    }
-    if (next.empty) {
-      return this;
-    }
-    return new CMapProblems([this, next]);
-  }
-
-  *[Symbol.iterator](): Generator<CMapProblem> {
-    const pending: Array<CMapProblems> = [this];
-    for (let current = pending.pop(); current !== undefined; current = pending.pop()) {
-      const { entries } = current;
-      if (entries === undefined) {
-        continue;
-      }
-      if ('list' in entries) {
-        yield* entries.list();
-      } else {
-        pending.push(entries[1], entries[0]);
-      }
-    }
-  }
-}
-
-/** The problems of a CMap with none. */
-export const NO_CMAP_PROBLEMS: CMapProblems = new CMapProblems(undefined);
-
-// The problems of a CMap file as it is read.
-class ProblemLog {
-  private readonly codes: Array<number> = [];
-  private readonly values: Array<number> = [];
-  private readonly shown = new ByteList();
-  private ending: string | undefined = undefined;
-
-  fixed(detail: FixedDetail): void {
-    this.codes.push(FIXED_DETAILS.indexOf(detail));
-  }
-
-  malformedCid(low: Uint8Array | undefined): void {
-    this.codes.push(MALFORMED_CID + (low?.length ?? 0));
-    this.values.push(low === undefined ? 0 : codeValue(low));
-  }
-
-  private destination(code: number, bytes: Uint8Array): void {
-    const count = unitCount(bytes);
-    const cut = count > MAX_TO_UNICODE_UNITS;
-    const shown = cut ? unitBytes(bytes, MAX_TO_UNICODE_UNITS) : bytes;
-    this.codes.push(code + (cut ? 1 : 0));
-    this.values.push(shown.length);
-    if (cut) {
-      this.values.push(count);
-    }
-    this.shown.push(shown);
-  }
-
-  unpaired(bytes: Uint8Array): void {
-    this.destination(UNPAIRED, bytes);
-  }
-
-  overflow(bytes: Uint8Array, span: number): void {
-    this.destination(OVERFLOW, bytes);
-    this.values.push(span);
-  }
-
-  shortArray(items: number, span: number): void {
-    this.codes.push(SHORT_ARRAY);
-    this.values.push(items, span);
-  }
-
-  end(detail: string): void {
-    this.ending = detail;
-  }
-
-  result(): CMapProblems {
-    if (this.codes.length === 0 && this.ending === undefined) {
-      return NO_CMAP_PROBLEMS;
-    }
-    return new CMapProblems(new ProblemDetails(Uint8Array.from(this.codes), Uint32Array.from(this.values), this.shown.bytes(), this.ending));
-  }
-}
 
 // Consecutive codes of one length, as big-endian numbers from `low` to `high`.
 interface CodeRange {
@@ -352,7 +130,7 @@ class CMapReader {
   ordering: Uint8Array | undefined = undefined;
   supplement: number | undefined = undefined;
   hasSystemInfo = false;
-  private readonly codespaces = new ByteList();
+  private readonly codespaces = new GrowingArray(length => new Uint8Array(length), 16);
   private codespaceCount = 0;
   private readonly cids = cidColumns();
   private readonly notdefs = cidColumns();
@@ -361,8 +139,8 @@ class CMapReader {
   truncated = 0;
   private entries = 0;
 
-  private count(): void {
-    this.entries++;
+  private count(entries = 1): void {
+    this.entries += entries;
     if (this.entries > MAX_CMAP_ENTRIES) {
       throw new ResourceLimitError('cmap-entries', `a CMap defines more than ${String(MAX_CMAP_ENTRIES)} entries`);
     }
@@ -436,7 +214,7 @@ class CMapReader {
       const cid = integerOf(operands[index + size - 1]);
       this.count();
       if (low === undefined || high === undefined || cid === undefined || low.length !== high.length || codeValue(low) > codeValue(high)) {
-        this.problems.malformedCid(low);
+        this.problems.malformedCid(low?.length ?? 0, low === undefined ? 0 : codeValue(low));
       } else {
         target.lengths.push(low.length);
         target.lows.push(codeValue(low));
@@ -452,7 +230,7 @@ class CMapReader {
   // The code units of a destination, at most MAX_TO_UNICODE_UNITS of them, cut one short where the unit after the cut is the low half of a pair, so that no pair is split; the checks read the whole destination.
   private destination(bytes: Uint8Array): Destination {
     if (hasUnpaired(bytes)) {
-      this.problems.unpaired(bytes);
+      this.problems.unpaired(shownBytes(bytes), unitCount(bytes));
     }
     const count = unitCount(bytes);
     let kept = Math.min(count, MAX_TO_UNICODE_UNITS);
@@ -489,7 +267,7 @@ class CMapReader {
     const last = bytes.at(-1) ?? 0;
     const span = range.high - range.low;
     if (last + span > 255) {
-      this.problems.overflow(bytes, span);
+      this.problems.overflow(shownBytes(bytes), unitCount(bytes), span);
     }
     this.unicode.push(range, { kind: 'string', ...destination });
   }
@@ -497,10 +275,7 @@ class CMapReader {
   // "Consecutive codes starting with srcCode1 and ending with srcCode2 shall be mapped to the destination strings in the array starting with dstString1 and ending with dstStringm."
   private arrayRange(range: CodeRange, items: ReadonlyArray<PdfDirectObject>): void {
     const span = range.high - range.low;
-    this.entries += items.length;
-    if (this.entries > MAX_CMAP_ENTRIES) {
-      throw new ResourceLimitError('cmap-entries', `a CMap defines more than ${String(MAX_CMAP_ENTRIES)} entries`);
-    }
+    this.count(items.length);
     const strings: Array<ReadonlyArray<number> | undefined> = [];
     for (let index = 0; index < Math.min(items.length, span + 1); index++) {
       const item = items[index];
@@ -595,7 +370,7 @@ class CMapReader {
       writingMode: this.writingMode,
       cidSystemInfo: this.hasSystemInfo ? { registry: this.registry?.slice(), ordering: this.ordering?.slice(), supplement: this.supplement } : undefined,
       useCMap: this.useCMap,
-      codespaces: { length: this.codespaceCount, records: this.codespaces.bytes() },
+      codespaces: { length: this.codespaceCount, records: this.codespaces.values() },
       cids: CidMappings.build(this.cids),
       notdefs: CidMappings.build(this.notdefs),
       unicode: UnicodeMappings.build(this.unicode),
@@ -615,7 +390,7 @@ export const parseCMap = (bytes: Uint8Array, maxNesting: number): ParsedCMap => 
   const reader = new CMapReader();
   try {
     // The reader keeps no name array, comparing names by their bytes, so the names a CMap shares arrays for are bounded.
-    for (const { operator, operands } of readContentByteSpans(bytes, maxNesting, 'bounded')) {
+    for (const { operator, operands } of readContentByteSpans(bytes, maxNesting)) {
       reader.operation(operator, operands);
     }
   } catch (error) {

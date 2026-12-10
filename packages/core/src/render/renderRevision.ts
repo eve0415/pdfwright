@@ -6,6 +6,7 @@
  * - `thinStrokes` strokes a line of 0.001 point, a rectangle of width 0, a dashed circle of 0.001 point with round caps, and two lines of width 0.05 under a matrix that scales x by 100 and y by 0.1.
  * - `clips` fills inside a rectangular clip, a curved clip and the clip of two TrueType glyphs in render mode 7.
  * - `trueTypeText`, `cffText` and `type3Text` show glyphs of an embedded TrueType font, an embedded CFF font, and Type 3 glyph sets with `d0` and `d1`.
+ * - `pastCidWidths` shows glyphs selected by CID through an embedded CMap, one of them CID 65,536, past the largest CID, which a `c [w1 … wn]` group of `W` lists and which advances by `DW` (ISO 32000-1:2008, Annex C, Table C.1).
  * - `largeCidWidths` and `largeCidVerticalMetrics` draw boxes for two adjacent large CIDs whose metrics differ in horizontal and vertical writing.
  * - `colourSpaces` fills in DeviceCMYK, an Indexed space, a Separation space, DeviceGray and DeviceRGB.
  * - `constantAlpha` fills and strokes at constant alpha 0.3 over opaque fills.
@@ -24,10 +25,13 @@
  * - `sharedProfile` fills in an ICCBased space and then in a Separation space whose alternate names the same profile, the second counting within 480 bytes of the colour resolver's bound.
  * - `defaultSpaceForms` fills in an Indexed space over DeviceGray given through a reference and in DeviceGray given by name, under a DefaultGray that only the name counts within the colour resolver's bound for, so that the first fill is drawn in DeviceGray and the second, in a lighter grey, through the DefaultGray.
  * - `editedProviderFlags` shows the same glyph twice from one selection and one program from fontProvider, which edits the font descriptor at its first request.
+ * - `editedProviderProgram` shows the same glyph twice from one selection and one program from fontProvider, which replaces the font descriptor at its first request by one that embeds another program.
+ * - `editedProviderOrdering` shows the same glyph from two selections of a Type 0 font under a predefined CMap that gives its own CIDSystemInfo, with fontProvider editing the Ordering the descendant's CIDSystemInfo names at its first request, so that the second selection is asked for again with the edited Ordering.
  * - `editedPlainAgain` and `editedSavedAgain` draw a glyph of a TrueType font that fontProvider edits during the call and the content interpreter's font cache reads again, after the font as read before the edit was drawn again through a selection or a restored graphics state; `editedPlain` and `editedSaved` are the same pages without that second draw, controls whose pixels the change does not move.
  * - `maskPageEdge` draws a stripe and a fill through a luminosity mask whose group's BBox is the page box and whose content fills it, on a page whose box ends inside its last column and row.
  * - `editedReleased` draws a glyph of the same font from the graphics state a Q restores after the dropped fonts that states keep released it, which reads it again as edited.
+ * - `addedPastListed` shows a glyph of a TrueType font whose Widths names the number past the highest the cross-reference stream lists, which fontProvider adds an object at, and shows it twice more after the content interpreter's font cache reads the font again with that width.
  *
  * Raise this revision whenever identical input and options produce different pixels or PNG bytes, including when correcting the output.
  */
-export const RENDER_REVISION: number = 11;
+export const RENDER_REVISION: number = 15;

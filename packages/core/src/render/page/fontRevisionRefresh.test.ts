@@ -78,8 +78,8 @@ describe('a font read before the object revision changed', () => {
   it('has its program and glyph outline read again, charged again, once the revision has changed, and not for a later string shown under the same revision', () => {
     const data = program(0);
     // Without the edit the embedded font's program and its glyph's 4 points are read once for its three strings. With it, the first string after the change reads both again, and the second string takes them from what that read kept.
-    expect(spent(data, false)).toBe(8899);
-    expect(spent(data, true)).toBe(9868);
+    expect(spent(data, false)).toBe(9249);
+    expect(spent(data, true)).toBe(10_219);
     // The program's 1,000 padding bytes and 16-byte table record are charged once more with the edit, as the data is read once more.
     const long = program(1000);
     expect(spent(long, true) - spent(data, true)).toBe(spent(long, false) - spent(data, false) + (long.length - data.length));
@@ -305,6 +305,124 @@ const renameRequest = (font: MissingFont): void => {
 
 const FOO: MissingFont = { name: 'Foo', subtype: 'TrueType', reason: 'not-embedded', flags: 32, ordering: undefined };
 
+interface DrawnAfterEmbed {
+  readonly asked: number;
+  readonly pixels: ReadonlyArray<number | undefined>;
+  readonly charged: number;
+}
+
+// The page shows A in font 10, Foo, which has no program, at x = 10 and x = 30, selecting the font again before the second when `selectAgain` is set; at its first request fontProvider gives a program drawing A 700 units tall and, when `edits` is set, sets descriptor 11 to object 12, which embeds stream 13, a program drawing A 300 units tall.
+// The red values of pixels 1 and 5 points above the baseline in the A shown at x = 30, 0 where the glyph covers them: both are inside a 700-unit box, and only the first inside a 300-unit one; and the processed bytes charged.
+const drawnAfterEmbed = (edits: boolean, selectAgain: boolean): DrawnAfterEmbed => {
+  const embedded = syntheticTrueType({ name: 'Embedded', glyphs: [{ advance: 500 }, { advance: 500, box: [0, 0, 500, 300] }], characters: [[0x41, 1]] });
+  const document = loadDocument(
+    textPdfBytes({
+      pages: [
+        {
+          resources: '/Font<</F 10 0 R>>',
+          content: `0 0 1 rg BT /F 10 Tf 1 0 0 1 10 10 Tm (A) Tj ${selectAgain ? '/F 10 Tf ' : ''}1 0 0 1 30 10 Tm (A) Tj ET`,
+          mediaBox: '0 0 50 30',
+        },
+      ],
+      objects: [
+        { number: 10, body: missingFont('Foo', 500) },
+        MISSING_DESCRIPTOR,
+        { number: 12, body: '<</Type/FontDescriptor/FontName/Foo/Flags 32/Ascent 800/Descent -200/FontFile2 13 0 R>>' },
+        { number: 13, body: streamBody('', latin1Text(embedded)) },
+      ],
+    }),
+  );
+  let asked = 0;
+  const budget = createBudget([document]);
+  const bitmap = budget.run(() =>
+    renderPage(document, 0, {
+      size: PPI_72,
+      fontProvider: () => {
+        asked++;
+        if (edits) {
+          document.set(pdfReference(11, 0), document.get(pdfReference(12, 0)));
+        }
+        return providedProgram(700);
+      },
+    }),
+  );
+  const red = (y: number): number | undefined => bitmap.rgba[((bitmap.height - 1 - y) * bitmap.width + 32) * 4];
+  return { asked, pixels: [red(11), red(15)], charged: budget.processedBytes.spent };
+};
+
+// A predefined CMap, served by name, that gives its own CIDSystemInfo, Adobe-GB1-0, and maps each two-byte code to the CID of its value.
+const GB_CMAP = new TextEncoder().encode(
+  [
+    '/CIDInit /ProcSet findresource begin 12 dict begin begincmap',
+    '/CIDSystemInfo 3 dict dup begin /Registry (Adobe) def /Ordering (GB1) def /Supplement 0 def end def',
+    '/CMapName /GB-EUC-H def /CMapType 1 def',
+    '1 begincodespacerange <0000> <FFFF> endcodespacerange',
+    '1 begincidrange <0000> <FFFF> 0 endcidrange',
+    'endcmap CMapName currentdict /CMap defineresource pop end end',
+  ].join('\n'),
+);
+
+// How a descendant writes its CIDSystemInfo entry and the entry's Ordering, and the object the edit sets to `value`.
+interface WrittenOrdering {
+  readonly info: string;
+  readonly ordering: string;
+  readonly edited: number;
+  readonly value: string;
+}
+
+// The Orderings fontProvider is asked with during the call that edits, and those a fresh render of the edited document asks with.
+interface AskedOrderings {
+  readonly asked: ReadonlyArray<string | undefined>;
+  readonly fresh: ReadonlyArray<string | undefined>;
+}
+
+// The Orderings fontProvider is asked with for font 10, a Type 0 font, Bar, with no program whose Encoding is `encoding` and whose descendant's CIDSystemInfo is `info`, with object 30 holding the Ordering (GB1) and object 31 a CIDSystemInfo dictionary of Ordering `ordering`, on a page that selects the font and shows <0041> twice; at its first call the provider sets object `edited` to `value`. Then the Orderings a fresh render of the edited document asks with.
+const orderingAfterEdit = (encoding: string, { info, ordering, edited, value }: WrittenOrdering): AskedOrderings => {
+  const document = loadDocument(
+    textPdfBytes({
+      pages: [
+        {
+          resources: '/Font<</F 10 0 R>>',
+          content: 'BT /F 10 Tf 1 0 0 1 10 11 Tm <0041> Tj /F 10 Tf 1 0 0 1 30 11 Tm <0041> Tj ET',
+          mediaBox: '0 0 60 30',
+        },
+      ],
+      objects: [
+        {
+          number: 10,
+          body: `<</Type/Font/Subtype/Type0/BaseFont/Bar/Encoding/${encoding}/DescendantFonts[<</Type/Font/Subtype/CIDFontType2/BaseFont/Bar/CIDSystemInfo ${info}/DW 500>>]>>`,
+        },
+        { number: 30, body: '(GB1)' },
+        { number: 31, body: `<</Registry(Adobe)/Ordering ${ordering}/Supplement 0>>` },
+        { number: 32, body: value },
+      ],
+    }),
+  );
+  const cmapProvider = { cmap: (name: string): Uint8Array | undefined => (name === 'GB-EUC-H' ? GB_CMAP : undefined) };
+  const asked: Array<string | undefined> = [];
+  renderPage(document, 0, {
+    size: PPI_72,
+    cmapProvider,
+    fontProvider: request => {
+      asked.push(request.ordering);
+      if (asked.length === 1) {
+        document.set(pdfReference(edited, 0), document.get(pdfReference(32, 0)));
+      }
+      return undefined;
+    },
+  });
+  const fresh: Array<string | undefined> = [];
+  renderPage(document, 0, {
+    size: PPI_72,
+    cmapProvider,
+    fontProvider: request => {
+      fresh.push(request.ordering);
+      return undefined;
+    },
+  });
+  return { asked, fresh };
+};
+
 describe('what fontProvider gave for a font whose objects an edit made during the call changed', () => {
   it('draws both strings from the same answer when the provider edits the selected font descriptor', () => {
     const source = textPdfBytes({
@@ -331,7 +449,7 @@ describe('what fontProvider gave for a font whose objects an edit made during th
         },
       }),
     );
-    expect(budget.processedBytes.spent).toBe(7336);
+    expect(budget.processedBytes.spent).toBe(7678);
     const freshRequests: Array<MissingFont> = [];
     const fresh = renderPage(document, 0, {
       size: PPI_72,
@@ -347,7 +465,15 @@ describe('what fontProvider gave for a font whose objects an edit made during th
     });
   });
 
-  it('reuses earlier requests and charges each additional request before calling the provider', () => {
+  it('draws the selection from the program it gave after the provider gives the selected font an embedded program, until the font is selected again', () => {
+    expect([drawnAfterEmbed(false, false), drawnAfterEmbed(true, false), drawnAfterEmbed(true, true)]).toStrictEqual([
+      { asked: 1, pixels: [0, 0], charged: 6047 },
+      { asked: 1, pixels: [0, 0], charged: 7951 },
+      { asked: 1, pixels: [0, 255], charged: 17_259 },
+    ]);
+  });
+
+  it('reuses earlier requests and charges each request, the first included, before calling the provider', () => {
     const source = textPdfBytes({
       pages: [{ resources: '/Font<</F 10 0 R>>', content: `BT 1 1 Td ${'/F 10 Tf (A) Tj '.repeat(5)}ET`, mediaBox: '0 0 30 12' }],
       objects: [{ number: 10, body: missingFont('Foo', 500) }, MISSING_DESCRIPTOR],
@@ -370,14 +496,14 @@ describe('what fontProvider gave for a font whose objects an edit made during th
     };
     const asked: Array<readonly [number | undefined, number]> = [];
     const requests = [
-      [32, 4454],
-      [33, 13_013],
-      [34, 20_812],
+      [32, 4796],
+      [33, 13_356],
+      [34, 21_386],
     ];
-    expect([draw(28_619, asked), asked]).toStrictEqual([28_619, requests]);
+    expect([draw(29_424, asked), asked]).toStrictEqual([29_424, requests]);
     for (const [limit, expected] of [
-      [20_812, requests],
-      [20_811, requests.slice(0, 2)],
+      [21_386, requests],
+      [21_385, requests.slice(0, 2)],
     ] as const) {
       const askedAtLimit: Array<readonly [number | undefined, number]> = [];
       expect(() => draw(limit, [])).toThrow(ResourceLimitError);
@@ -419,6 +545,18 @@ describe('what fontProvider gave for a font whose objects an edit made during th
       [FOO, { ...FOO, reason: 'type1' }],
       [bar, { ...bar, ordering: 'Japan1' }],
     ]);
+  });
+
+  it('is asked for again with an edited Ordering that the descendant names, as a fresh render asks, also under a predefined CMap that gives its own CIDSystemInfo', () => {
+    expect(
+      ['GB-EUC-H', 'Identity-H'].flatMap(encoding =>
+        [
+          { info: '31 0 R', ordering: '30 0 R', edited: 30, value: '(Korea1)' },
+          { info: '<</Registry(Adobe)/Ordering 30 0 R/Supplement 0>>', ordering: '30 0 R', edited: 30, value: '(Korea1)' },
+          { info: '31 0 R', ordering: '(GB1)', edited: 31, value: '<</Registry(Adobe)/Ordering(Korea1)/Supplement 0>>' },
+        ].map(written => orderingAfterEdit(encoding, written)),
+      ),
+    ).toStrictEqual(Array.from({ length: 6 }, () => ({ asked: ['GB1', 'Korea1'], fresh: ['Korea1'] })));
   });
 
   it('draws a simple font restored by Q from the program it was given, after the key was selected as a Type 0 font that cannot draw that program', () => {
@@ -495,14 +633,14 @@ describe('what fontProvider gave, in a call with no edit', () => {
     budget.run(() =>
       renderPage(document, 0, {
         size: PPI_72,
-        maxKeptBytes: 32_768,
+        keptStateScaleBytes: 32_768,
         fontProvider: ({ name }) => {
           asked.push(name);
           return providedProgram(700);
         },
       }),
     );
-    expect({ asked, charged: budget.processedBytes.spent }).toStrictEqual({ asked: ['Foo', 'Bar'], charged: 48_899 });
+    expect({ asked, charged: budget.processedBytes.spent }).toStrictEqual({ asked: ['Foo', 'Bar'], charged: 49_583 });
   });
 });
 

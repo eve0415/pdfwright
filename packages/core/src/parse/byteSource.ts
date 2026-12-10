@@ -1,7 +1,6 @@
 import type { WorkMeter } from '../error/workBudget.ts';
 import type { StreamBytes } from '../object/streamBytes.ts';
 import type { LexContext, LexWindow } from './lexer.ts';
-import type { LoadWarning } from './loadWarning.ts';
 
 import { borrowBytes, checkByteLength, fixedBytes } from '../bytes/fixedBytes.ts';
 import { isUint8Array } from '../bytes/isUint8Array.ts';
@@ -9,6 +8,7 @@ import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { streamBytesFromSpans, streamDescriptorBytes } from '../object/streamBytes.ts';
 
 import { isWhitespace } from './characterClass.ts';
+import { HeldWarnings } from './loadWarning.ts';
 import { WindowEndError } from './windowEndError.ts';
 
 const MIN_COPY = 4096;
@@ -246,27 +246,24 @@ export class ByteSource {
 
   /**
    * Runs `parse` at `offset` in the segment that holds it, and again over larger copied windows while it reaches the end of a window before the end of the source.
-   * Warnings from an attempt that ran out of bytes are dropped, so each is reported once.
+   * The warnings of an attempt are held as HeldWarnings holds them and replayed once it returns; those of an attempt that ran out of bytes are dropped, so each is reported once.
    */
   parseAt<T>(offset: number, context: LexContext, parse: (window: LexWindow, local: number, context: LexContext) => T): T {
     let window = this.window(offset);
     let size = Math.max(MIN_COPY, 2 * (window.base + window.bytes.length - offset));
     for (;;) {
-      const warnings: Array<LoadWarning> = [];
+      const warnings = new HeldWarnings();
       const buffered: LexContext = {
-        names: context.names,
-        maxNames: context.maxNames,
-        maxTokenBytes: context.maxTokenBytes,
+        ...context,
         warn: warning => {
-          warnings.push(warning);
+          warnings.add(warning);
         },
-        ...(context.irregularToken === undefined ? undefined : { irregularToken: context.irregularToken }),
       };
       try {
         const result = parse(window, offset - window.base, buffered);
-        for (const warning of warnings) {
+        warnings.replay(warning => {
           context.warn(warning);
-        }
+        });
         return result;
       } catch (error: unknown) {
         if (!(error instanceof WindowEndError) || window.final) {

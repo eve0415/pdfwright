@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 
-import { scaledBound, scaledCount } from './keptBytes.ts';
+import { scaledBound, scaledCount } from './keptStateScale.ts';
 
-// The fixed bounds renderPage's maxKeptBytes scales: 16 MiB, 4 MiB, 4.5 MiB, 8,192, 1,024, 256, 64 and 32,768.
+// The fixed bounds renderPage's keptStateScaleBytes scales: 16 MiB, 4 MiB, 4.5 MiB, 8,192, 1,024, 256, 64 and 32,768.
 const BOUNDS = [16_777_216, 4_194_304, 4_718_592, 8192, 1024, 256, 64, 32_768] as const;
 
 describe('scaledBound', () => {

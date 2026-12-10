@@ -5,16 +5,17 @@ import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
+import { inOperation } from '../../testing/inOperation.ts';
 import { latin1Bytes } from '../../testing/pdfBuilder.ts';
 
 import { CMap } from './cmap.ts';
-import { utf16Text } from './codeMappings.ts';
 import { identityCMap } from './identityCMap.ts';
 import { parseCMap } from './parseCMap.ts';
 
 const parse = (text: string): ReturnType<typeof parseCMap> => parseCMap(latin1Bytes(text), 32);
 
-const cmapOf = (text: string, parent?: CMap): CMap => new CMap(parse(text), parent);
+// A CMap built inside an operation, which charges the search of a parent's codespace ranges.
+const cmapOf = (text: string, parent?: CMap): CMap => inOperation(() => new CMap(parse(text), parent));
 
 const hexBytes = (hex: string): Uint8Array => Uint8Array.from(hex.match(/../gu) ?? [], pair => Number.parseInt(pair, 16));
 
@@ -159,16 +160,18 @@ describe('embedded and ToUnicode CMaps', () => {
   it('splits strings by codespace ranges of mixed lengths and maps codes to CIDs', () => {
     const cmap = cmapOf(SHIFT_JIS);
     expect(split(cmap, '41814181427e')).toStrictEqual(['41', '8141', '8142', '7e']);
-    expect(cmap.cid(code('41'))).toBe(231 + 0x41 - 0x20);
-    expect(cmap.cid(code('8141'))).toBe(634);
-    expect(cmap.cid(code('7e'))).toBe(631);
+    expect(cmap.mapped(code('41'))).toBe(231 + 0x41 - 0x20);
+    expect(cmap.mapped(code('8141'))).toBe(634);
+    expect(cmap.mapped(code('7e'))).toBe(631);
   });
 
-  it('uses notdef mappings for codes without a character mapping, and CID 0 without either', () => {
+  it('gives notdef mappings for codes without a character mapping, and neither for codes no mapping holds', () => {
     const cmap = cmapOf(SHIFT_JIS);
-    expect(cmap.cid(code('05'))).toBe(231);
-    expect(cmap.cid(code('a1'))).toBe(0);
-    expect(cmap.cid(code('9000'))).toBe(0);
+    expect(['05', 'a1', '9000'].map(hex => [cmap.mapped(code(hex)), cmap.notdef(code(hex))])).toStrictEqual([
+      [undefined, 231],
+      [undefined, undefined],
+      [undefined, undefined],
+    ]);
   });
 
   it('matches every byte of a code against its range, not the code as one number', () => {
@@ -213,9 +216,9 @@ describe('embedded and ToUnicode CMaps', () => {
   it('limits definitions accumulated through usecmap parents', () => {
     const cmap = '5000 begincodespacerange '.concat('<00> <FF> '.repeat(5000), 'endcodespacerange ').repeat(4);
     const chain = (): void => {
-      let parent = new CMap(parse(cmap));
+      let parent = cmapOf(cmap);
       for (let index = 0; index < 3; index++) {
-        parent = new CMap(parse(cmap), parent);
+        parent = cmapOf(cmap, parent);
       }
     };
     expect(chain).toThrow(ResourceLimitError);
@@ -306,6 +309,10 @@ describe('embedded and ToUnicode CMaps', () => {
     const pastLimit = `5 beginbfrange ${arrays}<4000> <4000> [] endbfrange`;
     expect(() => parse(pastLimit)).toThrow(ResourceLimitError);
     expect(() => parse(pastLimit)).toThrow(expect.objectContaining({ reason: 'cmap-entries' }));
+    // Five ranges and 65,531 strings pass the range count; the fifth range's one string is the 65,537th entry.
+    const longerArray = `5 beginbfrange ${arrays.slice(0, arrays.lastIndexOf('<0041>'))}] <4000> <4000> [<0041>] endbfrange`;
+    expect(() => parse(longerArray)).toThrow(ResourceLimitError);
+    expect(() => parse(longerArray)).toThrow(expect.objectContaining({ reason: 'cmap-entries' }));
   });
 
   it('ignores array destinations beyond the last code in the bfrange', () => {
@@ -318,7 +325,7 @@ describe('embedded and ToUnicode CMaps', () => {
     const parent = cmapOf(cidChars(40_000).replaceAll('cidchar', 'notdefchar'));
     const child = (count: number): CMap => cmapOf(cidChars(count), parent);
     const atLimit = child(25_536);
-    expect([atLimit.mapped(code('0063bf')), atLimit.notdef(code('009c3f'))]).toStrictEqual([1, 1]);
+    expect(inOperation(() => [atLimit.mapped(code('0063bf')), atLimit.notdef(code('009c3f'))])).toStrictEqual([1, 1]);
     expect(() => child(25_537)).toThrow(ResourceLimitError);
     expect(() => child(25_537)).toThrow(expect.objectContaining({ reason: 'cmap-chain-entries' }));
   });
@@ -343,7 +350,7 @@ describe('embedded and ToUnicode CMaps', () => {
   it('uses the parent outside a child bfrange but preserves empty and missing destinations inside it', () => {
     const parent = cmapOf('1 beginbfrange <00> <04> <0041> endbfrange');
     const child = cmapOf('1 beginbfrange <01> <03> [<> /missing] endbfrange', parent);
-    expect(['00', '01', '02', '03', '04'].map(hex => child.unicode(code(hex)))).toStrictEqual(['A', '', undefined, undefined, 'E']);
+    expect(inOperation(() => ['00', '01', '02', '03', '04'].map(hex => child.unicode(code(hex))))).toStrictEqual(['A', '', undefined, undefined, 'E']);
   });
 
   it('decodes an unpaired surrogate as U+FFFD and reports it', () => {
@@ -377,8 +384,7 @@ describe('embedded and ToUnicode CMaps', () => {
     const parent = cmapOf('1 begincodespacerange <0000> <FFFF> endcodespacerange 1 begincidrange <0000> <00FF> 100 endcidrange');
     const child = cmapOf('/Parent usecmap 1 begincidchar <0041> 7 endcidchar', parent);
     expect(split(child, '00410042')).toStrictEqual(['0041', '0042']);
-    expect(child.cid(code('0041'))).toBe(7);
-    expect(child.cid(code('0042'))).toBe(166);
+    expect(inOperation(() => [child.mapped(code('0041')), child.mapped(code('0042'))])).toStrictEqual([7, 166]);
   });
 
   it('takes the writing mode from the CMap a usecmap names when its own has none', () => {
@@ -640,28 +646,23 @@ describe('properties', () => {
           const file = [CODESPACE, blocks('cidrange', ranges), blocks('cidchar', chars), blocks('bfchar', bfchars)].join('\n');
           const cmap = new CMap(parse(file));
           const codes = Array.from({ length: Math.max(next, 401) + 2 }, (_, index) => index);
-          expect(codes.map(value => [cmap.cid({ value, length: 2 }), cmap.unicode({ value, length: 2 })])).toStrictEqual(
-            codes.map(value => [cids.get(value) ?? 0, unicode.get(value)]),
+          expect(codes.map(value => [cmap.mapped({ value, length: 2 }), cmap.unicode({ value, length: 2 })])).toStrictEqual(
+            codes.map(value => [cids.get(value), unicode.get(value)]),
           );
         },
       ),
     );
   });
 
-  it('decodes UTF-16 code units as the platform does, with each lone surrogate as U+FFFD', () => {
+  it('reports an unpaired surrogate in a destination exactly when its code units are not well-formed UTF-16', () => {
+    // An odd-length destination's leading byte is a code unit of its own.
+    const units = fc.array(fc.oneof(fc.integer({ min: 0, max: 0xff_ff }), fc.integer({ min: 0xd8_00, max: 0xdf_ff })), { maxLength: 24 });
     fc.assert(
-      fc.property(fc.array(fc.oneof(fc.integer({ min: 0, max: 0xff_ff }), fc.integer({ min: 0xd8_00, max: 0xdf_ff })), { maxLength: 24 }), units => {
-        const platform = String.fromCharCode(...units);
-        expect(utf16Text(units)).toStrictEqual({ text: platform.toWellFormed(), unpaired: !platform.isWellFormed() });
-      }),
-    );
-  });
-
-  it('decodes the UTF-16 code units of any well-formed text back to that text', () => {
-    fc.assert(
-      fc.property(fc.string({ unit: 'binary' }), text => {
-        const units = Array.from({ length: text.length }, (_, index) => text.charCodeAt(index));
-        expect(utf16Text(units)).toStrictEqual({ text, unpaired: false });
+      fc.property(fc.option(fc.integer({ min: 0, max: 0xff }), { nil: undefined }), units, (lead, rest) => {
+        const hex = `${lead === undefined ? '' : lead.toString(16).padStart(2, '0')}${rest.map(hex4).join('')}`;
+        const parsed = parse(toUnicode(`1 beginbfchar <01> <${hex}> endbfchar`));
+        const wellFormed = String.fromCharCode(...(lead === undefined ? rest : [lead, ...rest])).isWellFormed();
+        expect([...parsed.problems]).toStrictEqual(wellFormed ? [] : [{ kind: 'damaged', detail: `the destination <${hex}> has an unpaired surrogate` }]);
       }),
     );
   });
