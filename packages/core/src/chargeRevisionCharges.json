@@ -1,5 +1,5 @@
 {
-  "revision": 21,
+  "revision": 22,
   "nodeCharges": {
     "searchEndstream.unkeptBlock": 1024,
     "decodeStream.unkeptEndstream": 1455,
@@ -33,6 +33,12 @@
     "decodeStream.paddedLength": 3435,
     "decodeStream.segments": 2383,
     "decodeStream.converted": 835,
+    "walkPaints.editedFontEveryDraw": 58727481,
+    "walkPaints.editedFontOncePerState": 58716455,
+    "walkPaints.recordAfterEdit": 58726541,
+    "walkPaints.reusedRecordEdited": 58704370,
+    "walkPaints.directFontValues": 29554,
+    "walkPaints.readRangeGap": 13343,
     "walkPaints.everyDraw": 36008,
     "walkPaints.oncePerState": 35796,
     "walkPaints.keptFormContent": 10529304,
@@ -197,6 +203,7 @@
     "renderPage.profileGroups": 8287491,
     "renderPage.reparsedColorant": 211717,
     "renderPage.parentFieldEdit": 13451,
+    "renderPage.providerAskedAgain": 14173,
     "renderPage.defaultSpaceNameForms": 20521,
     "renderPage.cachedSpaceDepth": 40078,
     "renderPage.keptProfileIndexed": 1320346,

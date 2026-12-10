@@ -2172,3 +2172,40 @@ describe('glyphs counted against maxGlyphs', () => {
     expect(() => interpretPage(shows(`${string} (A) Tj`), 0)).toThrow(expect.objectContaining({ reason: 'max-glyphs' }));
   });
 });
+
+// The BaseFont of each font shown by a page whose ExtGState 30 selects the direct font in Font array 33, while the text handler sets `edited` to object 34 after the first show; 34 is a Font array holding Courier.
+const shownAfterEdit = (edited: number): Array<string> => {
+  const document = textPdf({
+    pages: [{ resources: '/ExtGState<</G 30 0 R>>', content: 'BT /G gs (A) Tj ET BT /G gs (A) Tj ET' }],
+    objects: [
+      { number: 30, body: '<</Font 33 0 R>>' },
+      { number: 33, body: '[<</Type/Font/Subtype/Type1/BaseFont/Helvetica>> 12]' },
+      { number: 34, body: '[<</Type/Font/Subtype/Type1/BaseFont/Courier>> 12]' },
+      { number: 35, body: '1' },
+    ],
+  });
+  const names: Array<string> = [];
+  interpretPage(document, 0, {
+    fonts: new FontCache(document, undefined, 'least-recently-used'),
+    text: event => {
+      names.push(event.font.baseFont === undefined ? '' : latin1Text(event.font.baseFont));
+      if (names.length === 1) {
+        document.objects.set(
+          { kind: 'reference', objectNumber: edited, generation: 0 },
+          document.objects.get({ kind: 'reference', objectNumber: 34, generation: 0 }),
+        );
+      }
+      return undefined;
+    },
+  });
+  return names;
+};
+
+describe('fonts an edit changes during the call', () => {
+  it('reads a direct font in an indirect ExtGState Font array again at the next gs after an edit of the array, and not after an edit of another object', () => {
+    expect([shownAfterEdit(33), shownAfterEdit(35)]).toStrictEqual([
+      ['Helvetica', 'Courier'],
+      ['Helvetica', 'Helvetica'],
+    ]);
+  });
+});

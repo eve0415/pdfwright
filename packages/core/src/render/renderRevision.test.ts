@@ -1,3 +1,4 @@
+import type { FontProvider } from '@pdfwright/core/render';
 import type { TestObject } from '@pdfwright/core/testing';
 
 import { deflateZlib, loadDocument } from '@pdfwright/core';
@@ -43,6 +44,11 @@ const expectedInputs = {
   textClipOutlines: '8a46824c706962ced1091cbd2a8310e5dcc23831c3513c3fe0075f9ebf586c70',
   sharedProfile: '6a068fce562b0f1b823011b5750f3d8f5373132cd26566a69f5af4a987764516',
   defaultSpaceForms: 'f3fda43f94eaea21105d7b24c1f560572cda0d4a73bc18f724d107ecac1f6395',
+  editedPlain: '9576131ef58ed2340277f10b17e9861b72638e30ef001cd1a2727de292aae725',
+  editedPlainAgain: '08b3547b7e9b2738003666f9a841cc3b03309265873e87c4e914b63d52e03f69',
+  editedSaved: 'ebd71e50ba026f88e4500a179755e2cc0c018fa5747304a46d9aa0ee731d7867',
+  editedSavedAgain: '85fc32ad1b6977c63c944c3f226dfee3a1cf2af2c03126fc477717cdb2b78726',
+  editedProviderFlags: '23b9db146405e9b9524b52de238a10dfd01363abf624cad83635892551dffd16',
 };
 
 // Drawn at 144 pixels per inch, each point is two pixels; curves, slanted edges and coordinates off the half point fall inside pixels and are anti-aliased.
@@ -484,9 +490,12 @@ const defaultSpaceForms = (): Uint8Array<ArrayBuffer> =>
 
 // The warnings a pinned page raises: none but those of the two large CID pages, which draw boxes for a font with no program, and of defaultSpaceForms, the fallback of the Default space it refuses for the Indexed space's base.
 const largeCidWarnings = [{ kind: 'font-not-drawn', detail: 'X: not-embedded: the font embeds no program' }];
+const EDITED_FONT_PAGES = new Set(['editedPlain', 'editedPlainAgain', 'editedSaved', 'editedSavedAgain']);
+const EDITED_FONT_WARNINGS = [{ kind: 'font-not-drawn', detail: 'Helvetica: not-embedded: the font embeds no program; fontProvider gave no program' }];
 const expectedWarnings = new Map([
   ['largeCidWidths', largeCidWarnings],
   ['largeCidVerticalMetrics', largeCidWarnings],
+  ...[...EDITED_FONT_PAGES].map(name => [name, EDITED_FONT_WARNINGS] as const),
   [
     'defaultSpaceForms',
     [
@@ -499,6 +508,51 @@ const expectedWarnings = new Map([
     ],
   ],
 ]);
+// A simple TrueType font whose descriptor embeds stream `stream` as FontFile2, whose glyph for A is a box 500 units wide and `height` tall.
+const editedFontObjects = (number: number, stream: number, height: number): ReadonlyArray<TestObject> => [
+  {
+    number,
+    body: `<</Type/Font/Subtype/TrueType/BaseFont/Boxes/Encoding/WinAnsiEncoding/FirstChar 65/LastChar 65/Widths[500]/FontDescriptor<</Flags 32/FontFile2 ${String(stream)} 0 R>>>>`,
+  },
+  {
+    number: stream,
+    body: streamBody(
+      '',
+      latin1Text(syntheticTrueType({ name: 'Boxes', glyphs: [{ advance: 500 }, { advance: 500, box: [0, 0, 500, height] }], characters: [[0x41, 1]] })),
+    ),
+  },
+];
+
+// A page that shows A in font 10, whose glyph is a box 700 units tall, then A in font 11, for which fontProvider is asked and sets font 10 to font 12, whose glyph is 300 units tall, selects three large fonts that drop font 10 from the content interpreter's font cache, and shows A in font 10 again, which is read again and drawn 300 units tall.
+// In `plain` the model read before the edit is drawn once more after it through a selection of font 10, and in `saved` through the graphics state a Q restores, when `drawnAgain` is set.
+const editedFont = (variant: 'plain' | 'saved', drawnAgain: boolean): Uint8Array<ArrayBuffer> => {
+  const middle =
+    variant === 'plain'
+      ? ` /M 10 Tf 1 0 0 1 20 10 Tm (A) Tj ${drawnAgain ? '/A 10 Tf 1 0 0 1 30 10 Tm (A) Tj' : ''}`
+      : ` ET q BT /M 10 Tf 1 0 0 1 20 10 Tm (A) Tj ET Q BT ${drawnAgain ? '1 0 0 1 30 10 Tm (A) Tj' : ''}`;
+  return pagePdf(
+    '/MediaBox[0 0 60 30]',
+    '/Font<</A 10 0 R/M 11 0 R/P 20 0 R/U 21 0 R/V 22 0 R>>',
+    `0.1 0.2 0.7 rg BT /A 10 Tf 1 0 0 1 10 10 Tm (A) Tj${middle} /P 10 Tf /U 10 Tf /V 10 Tf /A 10 Tf 1 0 0 1 40 10 Tm (A) Tj ET`,
+    [
+      ...editedFontObjects(10, 13, 700),
+      { number: 11, body: '<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>' },
+      ...editedFontObjects(12, 14, 300),
+      ...[20, 21, 22].map(number => ({ number, body: `<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Pad[${'0 '.repeat(90_000)}]>>` })),
+    ],
+  );
+};
+
+// Two shows in one font selection, with the provider changing the descriptor's Flags after the first request.
+const editedProviderFlags = (): Uint8Array<ArrayBuffer> =>
+  pagePdf('/MediaBox[0 0 60 30]', '/Font<</F 10 0 R>>', '0 0 1 rg BT /F 10 Tf 1 0 0 1 10 11 Tm (A) Tj 1 0 0 1 50 11 Tm (A) Tj ET', [
+    { number: 10, body: '<</Type/Font/Subtype/TrueType/BaseFont/Foo/Encoding/WinAnsiEncoding/FirstChar 65/LastChar 65/Widths[500]/FontDescriptor 11 0 R>>' },
+    { number: 11, body: '<</Type/FontDescriptor/FontName/Foo/Flags 32/Ascent 800/Descent -200>>' },
+    { number: 12, body: '<</Type/FontDescriptor/FontName/Foo/Flags 34/Ascent 800/Descent -200>>' },
+  ]);
+
+const providedBox = (height: number): Uint8Array =>
+  syntheticTrueType({ name: 'Provided', glyphs: [{ advance: 500 }, { advance: 500, box: [0, 0, 500, height] }], characters: [[0x41, 1]] });
 
 const sha256 = async (bytes: Uint8Array<ArrayBuffer> | Uint8ClampedArray<ArrayBuffer>): Promise<string> =>
   new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)).toHex();
@@ -534,13 +588,29 @@ it('pins the render revision and the pixels and PNG bytes of fixed pages', async
     textClipOutlines: textClipOutlines(),
     sharedProfile: sharedProfile(),
     defaultSpaceForms: defaultSpaceForms(),
+    editedPlain: editedFont('plain', false),
+    editedPlainAgain: editedFont('plain', true),
+    editedSaved: editedFont('saved', false),
+    editedSavedAgain: editedFont('saved', true),
+    editedProviderFlags: editedProviderFlags(),
   };
   const inputHashes = Object.fromEntries(await Promise.all(Object.entries(inputs).map(async ([name, bytes]) => [name, await sha256(bytes)] as const)));
   assert.deepEqual(inputHashes, expectedInputs, 'An input fixture changed. Record its new hash and the resulting hashes at the same RENDER_REVISION.');
   const outputs = Object.fromEntries(
     await Promise.all(
       Object.entries(inputs).map(async ([name, bytes]) => {
-        const page = renderPage(loadDocument(bytes), 0, { size: PPI_144 });
+        const document = loadDocument(bytes);
+        // On the edited font pages, fontProvider sets font 10 to font 12.
+        const fontProvider = (): undefined => {
+          document.set({ kind: 'reference', objectNumber: 10, generation: 0 }, document.get({ kind: 'reference', objectNumber: 12, generation: 0 }));
+          return undefined;
+        };
+        const editDescriptor: FontProvider = ({ flags }) => {
+          document.set({ kind: 'reference', objectNumber: 11, generation: 0 }, document.get({ kind: 'reference', objectNumber: 12, generation: 0 }));
+          return providedBox(flags === 32 ? 700 : 300);
+        };
+        const provider = name === 'editedProviderFlags' ? editDescriptor : EDITED_FONT_PAGES.has(name) ? fontProvider : undefined;
+        const page = renderPage(document, 0, provider === undefined ? { size: PPI_144 } : { size: PPI_144, fontProvider: provider });
         expect({ name, warnings: page.warnings }).toStrictEqual({ name, warnings: expectedWarnings.get(name) ?? [] });
         return [name, { rgba: await sha256(page.rgba), png: await sha256(encodePng(page)) }] as const;
       }),

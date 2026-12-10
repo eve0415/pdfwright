@@ -8,7 +8,8 @@
  * They include a walk once per state that selects long ColorSpace resource names without drawing under them, then draws twice in each of 1,180 distinct DeviceN states.
  * They include two walks of repeated forms whose total decoded content is 4 MiB and 4 MiB plus one byte, with no parsed-object cache.
  * They include a walk with no parsed-object cache that repeatedly draws the 65,536th tracked form and the first form past the count.
+ * They include walks whose `visit` edits the document between selections of a font, kept or dropped, written indirectly or directly in a form's resources, or whose reads lie in more than 16 ranges of object numbers, and a render whose `fontProvider` sets the font it is asked for to one of another BaseFont, so that it is asked again for the font selected again.
  * They also cover rendering two adjacent large CIDs with different W or W2 metrics and extracting text whose collection map only maps the smaller CID.
  * They include walks once per state that build 4,096 and 4,097 resource chains, charging the 4,097th, and an every-draw walk that charges another tint lookup when a form's chain is rebuilt.
  */
-export const CHARGE_REVISION: number = 21;
+export const CHARGE_REVISION: number = 22;
