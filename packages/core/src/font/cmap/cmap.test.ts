@@ -48,8 +48,8 @@ describe('CMaps', () => {
     const child = cmapOf('/Parent usecmap 1 begincidchar <41> 7 endcidchar', parent);
     expect([
       child.cidSystemInfo,
-      child.cid({ value: 0x05, length: 1 }),
-      child.cid({ value: 0x41, length: 1 }),
+      child.notdef({ value: 0x05, length: 1 }),
+      child.mapped({ value: 0x41, length: 1 }),
       child.unicode({ value: 0x41, length: 1 }),
     ]).toStrictEqual([{ registry: latin1Bytes('Adobe'), ordering: latin1Bytes('Japan1'), supplement: 6 }, 1, 7, 'B']);
   });
@@ -129,7 +129,7 @@ describe('CMaps', () => {
 
   it.each([0xff_ff, 0x1_00_00, 0xff_ff_ff_ff, 0x1_00_00_00_00])('maps a code to CID %i and the codes of a range from it upward', cid => {
     const cmap = cmapOf(`1 begincidchar <01> ${String(cid)} endcidchar 1 begincidrange <10> <12> ${String(cid)} endcidrange`);
-    expect([1, 0x10, 0x12].map(value => cmap.cid({ value, length: 1 }))).toStrictEqual([cid, cid, cid + 2]);
+    expect([1, 0x10, 0x12].map(value => cmap.mapped({ value, length: 1 }))).toStrictEqual([cid, cid, cid + 2]);
   });
 
   it('keeps the text of each destination it cut apart from the others', () => {

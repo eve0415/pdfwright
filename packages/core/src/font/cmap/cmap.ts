@@ -89,9 +89,6 @@ const readValue = (bytes: Uint8Array, offset: number, length: number): number =>
   return value;
 };
 
-/** A code's text and its length in UTF-16 code units (see UnicodeMappings). */
-export type { UnicodeText } from './codeMappings.ts';
-
 // Add only ranges that neither an earlier range of the file nor a CMap of the usecmap chain defines, keeping this CMap's groups before the inherited groups.
 const appendCodespaces = ({ records, length: count }: ParsedCMap['codespaces'], parent: CodespaceLink | undefined): CodespaceLink | undefined => {
   if (records.length === 0) {
@@ -126,7 +123,7 @@ const appendCodespaces = ({ records, length: count }: ParsedCMap['codespaces'], 
 
 /**
  * A CMap ready for lookups: code splitting by codespace ranges, character codes to CIDs and to Unicode text, with the CMap a usecmap names as `parent`.
- * ISO 32000-1:2008, Table 120, UseCMap: "the referencing CMap shall specify only the character mappings that differ from the referenced CMap", so codespace ranges and the writing mode come from the parent unless this CMap defines its own, and a code this CMap does not map is looked up in the parent.
+ * ISO 32000-1:2008, Table 120, UseCMap: "the referencing CMap shall specify only the character mappings that differ from the referenced CMap", so the writing mode comes from the parent unless this CMap defines its own, a code is split by the codespace ranges of this CMap and of every CMap of its usecmap chain together, and a code this CMap does not map is looked up in the parent.
  * Its mappings use compact columns for codes, bounds and CIDs, and store Unicode destinations as 2-byte code units.
  */
 export class CMap {
@@ -228,14 +225,6 @@ export class CMap {
       cid = cmap.notdefs.find(code, false);
     }
     return cid;
-  }
-
-  /**
-   * The CID a code selects: its character mapping, else its notdef mapping, else 0.
-   * ISO 32000-1:2008, 9.7.6.3: "If the CMap does not contain either a character mapping or a notdef mapping for the code, descendant 0 shall be selected and the glyph for CID 0 shall be substituted".
-   */
-  cid(code: CMapCode): number {
-    return this.mapped(code) ?? this.notdef(code) ?? 0;
   }
 
   /** The text a ToUnicode CMap maps the code to (ISO 32000-1:2008, 9.10.3), with its length, here or in the CMap usecmap names; undefined when neither maps it, or when the mapping that holds it is an array with no string for it (see UnicodeMappings). */

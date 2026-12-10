@@ -310,6 +310,16 @@ describe('composite fonts', () => {
     expect([...pick(glyphs, 'valid'), ...pick(glyphs, 'cid')]).toStrictEqual([false, true, 0, 2]);
   });
 
+  it('selects a valid code its character mapping, else its notdef mapping, else CID 0', () => {
+    // ISO 32000-1:2008, 9.7.6.3: a code with neither mapping selects CID 0.
+    const cmap = streamBody('/Type/CMap', `${CODESPACE_2} 1 begincidchar <0041> 7 endcidchar 1 beginnotdefrange <0041> <0042> 9 endnotdefrange`);
+    const glyphs = glyphsOf(fontOf(type0Font('12 0 R', CID_FONT_TYPE2), [{ number: 12, body: cmap }]), Uint8Array.of(0, 0x41, 0, 0x42, 0, 0x43));
+    expect([pick(glyphs, 'valid'), pick(glyphs, 'cid')]).toStrictEqual([
+      [true, true, true],
+      [7, 9, 0],
+    ]);
+  });
+
   it('derives vertical metrics from DW2, whose default is [880 -1000], with the position vector at half the width', () => {
     const glyphs = glyphsOf(fontOf(type0Font('/Identity-V', CID_FONT_TYPE2)), Uint8Array.of(0x00, 0x41, 0x00, 0x20));
     // ISO 32000-1:2008, 9.7.4.3, EXAMPLE 2: "v = (w0 ÷ 2, 880)" and "w1 = (0, – 1000)".
