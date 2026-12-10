@@ -93,6 +93,15 @@ type NameToken = Extract<Token, { kind: 'name' }>;
 // The latin1 spelling of a key's decoded bytes, by which repeated keys are found, since a name the lexer does not share is an array of its own: the lexer's own, when it spelled the name to look it up in its table, so that the key is spelled once.
 const spellingOf = (key: NameToken): string => key.spelling ?? latin1(key.bytes);
 
+// ISO 32000-1:2008, 7.3.7: "Multiple entries in the same dictionary shall not have the same key." Records a key in the keys of its dictionary seen so far, warning with a copy of its bytes when it repeats one.
+const noteKey = (lexer: Lexer, seen: Set<string>, key: NameToken): void => {
+  const spelling = spellingOf(key);
+  if (seen.has(spelling)) {
+    lexer.warn({ code: 'duplicate-key', detail: `duplicate dictionary key /${quotedBytes(key.bytes)}`, key: key.bytes.slice() }, key.start);
+  }
+  seen.add(spelling);
+};
+
 /** A container left open by the explicit-stack parse, with the key it will be stored under in its parent dictionary. */
 type OpenContainer =
   | { readonly kind: 'array'; readonly start: number; readonly key: NameToken | undefined; readonly items: Array<SourceNode> }
@@ -259,11 +268,7 @@ class DirectObjectParser {
       if (token.kind === 'dictionaryClose') {
         fail(lexer, 'a dictionary key has no value', token);
       }
-      const spelling = spellingOf(key);
-      if (seen.has(spelling)) {
-        lexer.warn({ code: 'duplicate-key', detail: `duplicate dictionary key /${quotedBytes(key.bytes)}`, key: key.bytes.slice() }, key.start);
-      }
-      seen.add(spelling);
+      noteKey(lexer, seen, key);
       read(key, token);
     }
   }
@@ -329,11 +334,7 @@ class DirectObjectParser {
         if (token.kind === 'dictionaryClose') {
           fail(lexer, 'a dictionary key has no value', token);
         }
-        const spelling = spellingOf(key);
-        if (open.seen.has(spelling)) {
-          lexer.warn({ code: 'duplicate-key', detail: `duplicate dictionary key /${quotedBytes(key.bytes)}`, key: key.bytes.slice() }, key.start);
-        }
-        open.seen.add(spelling);
+        noteKey(lexer, open.seen, key);
       }
       const childDepth = depth + parents.length + 1;
       if (token.kind === 'arrayOpen' || token.kind === 'dictionaryOpen') {

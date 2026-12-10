@@ -1,3 +1,5 @@
+import { truncatedDetail } from '../../warning/warningText.ts';
+
 /**
  * What a render warning reports:
  * - `icc-profile-unusable`, `calibrated-space-unusable`, `default-space-unusable`, `output-intent-unusable`, `indexed-lookup-short`, `tint-transform-failed`, `colour-space-unreadable`: a colour space or profile that could not be used as written, and what was drawn instead;
@@ -133,12 +135,7 @@ export class RenderWarnings {
   /** The kept warnings in the order they were first added, then a `warnings-truncated` warning when any were dropped. */
   list(): ReadonlyArray<RenderWarning> {
     const kept = this.kept.map(({ warning }) => warning);
-    return this.dropped === 0
-      ? kept
-      : [
-          ...kept,
-          { kind: 'warnings-truncated', detail: `${String(this.dropped)} further warnings were not kept past the first ${String(MAX_RENDER_WARNINGS)}` },
-        ];
+    return this.dropped === 0 ? kept : [...kept, { kind: 'warnings-truncated', detail: truncatedDetail(this.dropped, MAX_RENDER_WARNINGS) }];
   }
 }
 
