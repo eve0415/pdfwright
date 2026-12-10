@@ -938,6 +938,41 @@ describe('the objects edits changed since an object revision', () => {
     ]);
   });
 
+  it('keeps one entry for each of two objects changed in turn 10,000 times between two reads of the object revision within a scoped history', () => {
+    const objects = editsOf(load());
+    const questions: Array<number> = [];
+    const changed = objects.withEditHistory(changedBetween => {
+      const start = objects.objectRevision;
+      for (let edit = 0; edit < 10_000; edit++) {
+        objects.set(ref(3), pdfInteger(edit));
+        objects.set(ref(1), pdfInteger(edit));
+      }
+      const read = objects.objectRevision;
+      objects.set(ref(5, 2), pdfInteger(1));
+      return changedBetween(start, read, number => {
+        questions.push(number);
+        return false;
+      });
+    });
+    expect([changed, questions]).toStrictEqual([false, [3, 1]]);
+  });
+
+  it('tells apart the changes of an object on either side of a read of the object revision within a scoped history', () => {
+    const objects = editsOf(load());
+    const answers = objects.withEditHistory(changedBetween => {
+      const start = objects.objectRevision;
+      objects.set(ref(3), pdfInteger(1));
+      const first = objects.objectRevision;
+      objects.set(ref(1), pdfInteger(1));
+      const second = objects.objectRevision;
+      objects.set(ref(3), pdfInteger(2));
+      const third = objects.objectRevision;
+      objects.set(ref(5, 2), pdfInteger(1));
+      return [changedBetween(start, first, isThree), changedBetween(first, second, isThree), changedBetween(second, third, isThree)];
+    });
+    expect(answers).toStrictEqual([true, false, true]);
+  });
+
   it('keeps past edits across compaction, trailer changes and adoption within a scoped history', () => {
     const objects = editsOf(load());
     const before = objects.objectRevision;
@@ -1009,6 +1044,46 @@ describe('the objects edits changed since an object revision', () => {
             const [changed, questions] = asked(objects, revision, numbers);
             expect([changed, new Set(questions).size === questions.length]).toStrictEqual([expected, true]);
           }
+        }),
+      );
+    });
+
+    it('agrees with a record of every change between any two reads of the object revision within a scoped history', () => {
+      fc.assert(
+        fc.property(fc.array(fc.tuple(step, fc.boolean()), { maxLength: 40 }), fc.subarray([1, 2, 3]), (steps, numbers) => {
+          const objects = editsOf(load());
+          objects.withEditHistory(changedBetween => {
+            // Each read of the object revision, made only after the steps marked to read it, and what the steps since the read before it changed: a number, or `all` for a trailer edit or an adoption.
+            const reads: Array<{ readonly revision: number; readonly changed: ReadonlyArray<number | 'all'> }> = [
+              { revision: objects.objectRevision, changed: [] },
+            ];
+            let changed: Array<number | 'all'> = [];
+            for (const [index, [{ kind, number }, read]] of steps.entries()) {
+              if (kind === 'set') {
+                objects.set(ref(number), pdfInteger(index));
+              } else if (kind === 'trailer') {
+                objects.setTrailerEntry(name('Custom'), pdfInteger(index));
+              } else {
+                objects.adopt(objects.fork());
+              }
+              changed.push(kind === 'set' ? number : 'all');
+              if (read) {
+                reads.push({ revision: objects.objectRevision, changed });
+                changed = [];
+              }
+            }
+            const answers: Array<boolean> = [];
+            const expected: Array<boolean> = [];
+            for (const [earlier, { revision: from }] of reads.entries()) {
+              for (const [offset, { revision: to }] of reads.slice(earlier + 1).entries()) {
+                answers.push(changedBetween(from, to, number => numbers.includes(number)));
+                expected.push(
+                  reads.slice(earlier + 1, earlier + offset + 2).some(({ changed: between }) => between.some(item => item === 'all' || numbers.includes(item))),
+                );
+              }
+            }
+            expect(answers).toStrictEqual(expected);
+          });
         }),
       );
     });
