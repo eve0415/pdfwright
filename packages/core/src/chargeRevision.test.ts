@@ -494,7 +494,11 @@ const unsharedNamesSource = (): Uint8Array<ArrayBuffer> => {
 // A page whose Resources write font A directly, a Type 0 font whose CIDFontType0 descendant, written directly, holds a direct W of 300 widths, selected, then the three pad fonts, which drop it, and A selected again, which charges the count A had when it was dropped. A font that keeps a copy of a dictionary written directly without its descendant's W counts the canonical form of the dictionary as written, and the count takes it in.
 const writtenFontFormSource = (): Uint8Array<ArrayBuffer> => {
   const descendant = `<</Type/Font/Subtype/CIDFontType0/BaseFont/X/CIDSystemInfo<</Registry(Adobe)/Ordering(Identity)/Supplement 0>>/W[1[${Array.from({ length: 300 }, (_, index) => String(200 + index)).join(' ')}]]>>`;
-  return onePage(`/Font<</A<</Type/Font/Subtype/Type0/BaseFont/X/Encoding/Identity-H/DescendantFonts[${descendant}]>>${PAD_RESOURCES}>>`, `BT /A 10 Tf ${PAD_SELECTIONS} /A 10 Tf ET`, PAD_FONTS);
+  return onePage(
+    `/Font<</A<</Type/Font/Subtype/Type0/BaseFont/X/Encoding/Identity-H/DescendantFonts[${descendant}]>>${PAD_RESOURCES}>>`,
+    `BT /A 10 Tf ${PAD_SELECTIONS} /A 10 Tf ET`,
+    PAD_FONTS,
+  );
 };
 
 // A page whose content selects, in turn, `count` distinct direct empty font dictionaries of its Font subdictionary: each counts 4,320 bytes, so the content interpreter's font cache keeps the last 3,883 and records each font it drops, the record counting 256 bytes beside its key, `direct:3.0:` and the resource name in hexadecimal. The first font's name has 6 bytes and every other font's 4, so the records of 15,252 fonts, those dropped when 19,135 are selected, count 4 MiB, the bound on them, and a font more makes the cache forget the record of the first font and charge its count.
