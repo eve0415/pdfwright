@@ -142,7 +142,7 @@ export interface TextFont {
    * Undefined for other fonts, when the program has no readable Unicode cmap, and when shows of a font may draw from different programs, in which case `matchText` judges those glyphs by text alone.
    * Two loads of a font may draw from different programs when an edit between the loads changed an object either load read, including the program stream and its decoding dependencies.
    * For a font written directly in a resource dictionary, differing font dictionaries may also name different programs; the page keeps the canonical form of the first shown dictionary, an encoding of its values, rather than the dictionary, and compares other dictionaries with it in at most 4,096 steps, past which they count as unequal.
-   * A font read again after its cache dropped it, with no edit of its own objects between the two loads and an equal dictionary, keeps the evidence.
+   * A font read again after its cache dropped it keeps the evidence when no edit between the two loads changed an object either load read, the reads that decode its program included, and, for a font written directly, its dictionaries are equal. A load made after the cache forgot the record of a dropped font, in a call with no edit before it, counts as reading every object, since it may take the widths and program an earlier load of its key built, so any edit between it and another load withholds the evidence, as it does for a load its cache dropped while the content still draws with it once that load reads the program such a load decoded.
    */
   readonly cmap: EmbeddedCmap | undefined;
   /** Whether such a font embeds a TrueType program whose Unicode cmap is absent or cannot be read, so that nothing in the program confirms which glyph a code shows. */

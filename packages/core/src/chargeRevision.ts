@@ -21,4 +21,4 @@
  * They include `extractText` and `renderPage` of a Type 0 font whose Encoding and ToUnicode CMaps each name a parent through UseCMap, whose lookups search the parent and whose Encoding CMap copies its parent's codespace keys.
  * They include a render whose `fontProvider` gives the selected font an embedded program after its first glyph, which that selection does not read.
  */
-export const CHARGE_REVISION: number = 31;
+export const CHARGE_REVISION: number = 32;

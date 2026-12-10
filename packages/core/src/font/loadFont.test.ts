@@ -1480,8 +1480,8 @@ describe('the bound on the font cache', () => {
   });
 });
 
-// A dropped font's record counts RECORD_BYTES beside the characters of its key.
-const RECORD_BYTES = 256;
+// A dropped font's record counts RECORD_BYTES beside the characters of its key: 256 for the record and its place in the cache's map, and 336 for the ReadSet it keeps.
+const RECORD_BYTES = 592;
 const RECORD_LIMIT = 4_194_304;
 // A key of `length` characters for font `number`.
 const longKey = (number: number, length: number): string => `${String(number)}:`.padEnd(length, 'k');
@@ -2853,28 +2853,33 @@ describe('the objects a font reads after its load', () => {
     ]);
   });
 
-  it('records the Filter of the program in a dropped model that takes the tables a later model of its identity decoded', () => {
-    // Program 13 names its Filter through object 60, which only decoding the program reads.
+  it('records the Filter of the program a later model of its identity decoded in the ReadSet a dropped model shares with it, and in the set of a dropped model whose record was forgotten when it takes the tables a later model of its generation decoded', () => {
+    // Program 13 names its Filter through object 60, which only decoding the program reads; font 21's key alone passes the bound on records, so dropping it forgets font 10's record.
     const document = uncached([
       { number: 10, body: '<</Type/Font/Subtype/TrueType/BaseFont/P/FontDescriptor 12 0 R/FirstChar 65/LastChar 65/Widths[500]>>' },
       { number: 12, body: '<</Type/FontDescriptor/FontName/P/Flags 32/FontFile2 13 0 R>>' },
       { number: 13, body: fontFile2(FIRST_PROGRAM).body.replace('/Filter/ASCIIHexDecode', '/Filter 60 0 R') },
       { number: 60, body: '/ASCIIHexDecode' },
+      padded(21, 0),
       counting(22, MAX_FONT_CACHE_BYTES),
     ]);
-    const cache = new FontCache(document, undefined, 'least-recently-used');
-    const older = read(cache, 10);
-    read(cache, 22);
-    const newer = read(cache, 10);
-    const newerTables = tables(newer);
-    const before = older.reads?.has(60);
-    const olderTables = tables(older);
-    expect([newer.identity === older.identity, newerTables, olderTables, before, older.reads?.has(60)]).toStrictEqual([
-      true,
-      [[0, 0, 0.5, 0.7], 1],
-      [[0, 0, 0.5, 0.7], 1],
-      false,
-      true,
+    // Font 10 is read, dropped with font 21 under `forgetting`, and read again, which decodes its program; then the first model takes the tables.
+    const readTwice = (forgetting: boolean) => {
+      const cache = new FontCache(document, undefined, 'least-recently-used');
+      const older = read(cache, 10);
+      if (forgetting) {
+        readAs(cache, 21, longKey(21, RECORD_LIMIT));
+      }
+      read(cache, 22);
+      const newer = read(cache, 10);
+      const newerTables = tables(newer);
+      const before = older.reads?.has(60);
+      const olderTables = tables(older);
+      return [newer.identity === older.identity, newer.reads === older.reads, newerTables, olderTables, before, older.reads?.has(60)];
+    };
+    expect([readTwice(false), readTwice(true)]).toStrictEqual([
+      [true, true, [[0, 0, 0.5, 0.7], 1], [[0, 0, 0.5, 0.7], 1], true, true],
+      [false, false, [[0, 0, 0.5, 0.7], 1], [[0, 0, 0.5, 0.7], 1], false, true],
     ]);
   });
 
@@ -3434,8 +3439,8 @@ const readingPastBound = (room: number): [number, boolean] => {
 };
 
 describe('fonts in a call with no edit', () => {
-  it('keeps no record of the objects a dropped font read, beside its records and its stores of W lookups and program tables', () => {
-    // Font 20, a CIDFontType2 font whose W lookups the cache keeps, and font 21, a simple TrueType font, both embed program 13, whose tables they read; font 22 drops both, and font 20 is read again.
+  it('keeps the objects a dropped font read only in its record, which a font read again with its identity takes, and not in its stores of W lookups and program tables', () => {
+    // Font 20, a CIDFontType2 font whose W lookups the cache keeps, and font 21, a simple TrueType font, both embed program 13, whose tables they read; font 22 drops both, and font 20 is read again, which drops font 22, so that the records of fonts 21 and 22 keep their sets.
     const document = uncached([...PROGRAM_OBJECTS, { number: 21, body: '<</Type/Font/Subtype/TrueType/BaseFont/Test/FontDescriptor 12 0 R>>' }]);
     const cache = new FontCache(document, undefined, 'least-recently-used');
     const cid = read(cache, 20);
@@ -3445,7 +3450,7 @@ describe('fonts in a call with no edit', () => {
     const afterDrop = readSetsBesideKept(cache);
     const again = read(cache, 20);
     boundsCharge(again);
-    expect([afterDrop, readSetsBesideKept(cache), again.identity === cid.identity]).toStrictEqual([0, 0, true]);
+    expect([afterDrop, readSetsBesideKept(cache), again.identity === cid.identity, again.reads === cid.reads]).toStrictEqual([2, 2, true, true]);
   });
 
   it('counts a font whose load read more than 16 objects as it counts one that read fewer, so that it is dropped only when the fonts count past the bound', () => {
