@@ -305,6 +305,23 @@ const FULL_PAGES = [
   { page: 'a page 3.8 by 10 points at 72 ppi', width: 3.8, height: 10, pixelsPerInch: 72 },
 ] as const;
 const FULL_WHITE_ONLY: TestObject = { number: 103, body: streamBody('/FunctionType 4/Domain[0 1]/Range[0 1]', '{ 0.999 ge { 1 } { 0 } ifelse }') };
+const renderEdgeMask = (box: string, content: string, objects: ReadonlyArray<TestObject>, transfer = false): RenderedPage =>
+  renderPage(
+    loadDocument(
+      textPdfBytes({
+        pages: [
+          {
+            content,
+            mediaBox: box,
+            resources: transfer ? '/ExtGState<</Sm<</SMask<</S/Luminosity/G 101 0 R/TR 103 0 R>>>>>>' : STATES,
+          },
+        ],
+        objects: transfer ? [...objects, FULL_WHITE_ONLY] : objects,
+      }),
+    ),
+    0,
+    { size: { kind: 'resolution', pixelsPerInch: 72 }, background: 'transparent' },
+  );
 const type3Font = (glyph: string): ReadonlyArray<TestObject> => [
   {
     number: 105,
@@ -379,6 +396,31 @@ const FULL_PAINTS = [
 ] as const;
 
 describe('soft masks at the page edge', () => {
+  it.each([
+    { edge: 'right', outside: '0.1 0 0 5.8 10.85 0', inside: '0.1 0 0 5.8 10.65 0', pixels: [10, 21, 32, 43, 54, 65], alpha: 204 },
+    { edge: 'right, touching', outside: '0.1 0 0 5.8 10.8 0', inside: '0.1 0 0 5.8 10.65 0', pixels: [10, 21, 32, 43, 54, 65], alpha: 204 },
+    { edge: 'bottom', outside: '10 0 0 0.1 0 -0.14', inside: '10 0 0 0.1 0 0.04', pixels: [55, 56, 57, 58, 59, 60, 61, 62, 63, 64], alpha: 204 },
+    { edge: 'corner', outside: '0.4 0.4 0.04 -0.04 10.6 -0.25', inside: '0.4 0.4 0.04 -0.04 10.5 -0.25', pixels: [65], alpha: 163 },
+  ])('paints an image hairline in a mask only if its square reaches the page at the $edge edge', ({ outside, inside, pixels, alpha }) => {
+    const box = '0 0 10.8 5.8';
+    const image: TestObject = {
+      number: 102,
+      body: streamBody('/Type/XObject/Subtype/Image/Width 1/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8', '\u00ff'),
+    };
+    const draw = (matrix: string): RenderedPage =>
+      renderEdgeMask(box, `/Sm gs ${RED_FILL}`, [maskGroup(box, `${matrix} cm /Im Do`, '/Resources<</XObject<</Im 102 0 R>>>>'), image], true);
+    const blank = new Uint8ClampedArray(11 * 6 * 4);
+    const expected = Uint8ClampedArray.from(blank);
+    for (const pixel of pixels) {
+      expected.set([255, 0, 0, pixel === 65 ? 163 : alpha], pixel * 4);
+    }
+    const missed = draw(outside);
+    const hit = draw(inside);
+    expect([missed.rgba, hit.rgba]).toStrictEqual([blank, expected]);
+    expect([missed.width, missed.height, hit.width, hit.height]).toStrictEqual([11, 6, 11, 6]);
+    expect([missed.warnings, hit.warnings]).toStrictEqual([[], []]);
+  });
+
   // ISO 32000-1:2008, 11.6.4.3: a paint drawn through a soft mask has its shape multiplied by the mask, so a mask of 255 everywhere draws the paint exactly as no mask does; the page edge's partial coverage counts once, in the paint, not again in the mask.
   it.each(MATRIX)(
     'draws the page edge once under a white mask whose BBox runs past the page, on $name at $pixelsPerInch ppi on a $background background',
