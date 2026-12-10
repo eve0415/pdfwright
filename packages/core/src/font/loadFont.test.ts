@@ -22,6 +22,7 @@ import { textPdfBytes } from '../testing/textPdf.ts';
 
 import { CMap } from './cmap/cmap.ts';
 import {
+  compareFontValues,
   FontCache as FontCacheOutsideOperation,
   fontKey,
   fontResourceOwner,
@@ -2989,6 +2990,124 @@ describe('comparing direct font values', () => {
     expect([equalSelections(4051, 50), equalSelections(4052, 50)]).toStrictEqual([
       [0, 50, 50 * 4096],
       [50, 50, 50 * 4096],
+    ]);
+  });
+});
+
+// A Type 0 font whose descendant, written in its DescendantFonts, gives CID 1 a width of 500 and CID 2 a width of `width` in a W array written in it, which a model keeps a copy of without W.
+const metricFreeCopied = (width: number): string =>
+  `<</Type/Font/Subtype/Type0/BaseFont/Test/Encoding/Identity-H/DescendantFonts[<<${MINIMAL_CID_FONT}/W[1[500]2[${String(width)}]]>>]>>`;
+
+// The direct value a fresh parse of object `number` gives, in a document that keeps no parsed object.
+const parsedValue = (document: ReturnType<typeof uncached>, number: number): PdfDirectObject => {
+  const value = inOperation(() => document.objects.deref(pdfReference(number, 0)));
+  if (value === undefined || value.kind === 'stream') {
+    throw new Error(`object ${String(number)} is not a direct value`);
+  }
+  return value;
+};
+
+describe('direct font values a model keeps a copy of', () => {
+  it('keeps a direct Type 0 font whose descendant holds a direct W for the same value with no comparison, and for an equal value with one, as compareFontValues counts it, and reads it again for a value whose W gives CID 2 another width', () => {
+    // Objects 31 and 32 are the same font, which object 33 gives CID 2 another width; object 30 is read by no font.
+    const document = uncached([
+      { number: 30, body: '1' },
+      { number: 31, body: metricFreeCopied(700) },
+      { number: 32, body: metricFreeCopied(700) },
+      { number: 33, body: metricFreeCopied(900) },
+    ]);
+    const cache = new FontCache(document, undefined, 'least-recently-used');
+    const key = 'direct:5.0:4631';
+    const original = parsedValue(document, 31);
+    const first = cache.font(original, key);
+    document.objects.set(pdfReference(30, 0), pdfInteger(2));
+    const same = cache.font(original, key);
+    const afterSame = { ...cache.compared };
+    const equal = parsedValue(document, 32);
+    const equalModel = cache.font(equal, key);
+    const afterEqual = { ...cache.compared };
+    const equalAgain = cache.font(equal, key);
+    const afterEqualAgain = { ...cache.compared };
+    const changed = cache.font(parsedValue(document, 33), key);
+    const { equal: comparedEqual, steps } = compareFontValues(original, equal);
+    expect([
+      [equal === original, comparedEqual],
+      same === first,
+      afterSame,
+      equalModel === first,
+      afterEqual,
+      equalAgain === first,
+      afterEqualAgain,
+      changed === first,
+      cache.compared.comparisons,
+      [first, changed].map(model => glyphsOf(model, codes(1, 2)).map(glyph => glyph.width)),
+    ]).toStrictEqual([
+      [false, true],
+      true,
+      { comparisons: 0, steps: 0 },
+      true,
+      { comparisons: 1, steps },
+      true,
+      { comparisons: 1, steps },
+      false,
+      2,
+      [
+        [0.5, 0.7],
+        [0.5, 0.9],
+      ],
+    ]);
+  });
+
+  it('reads a direct Type 0 font whose descendant holds a direct W past MAX_COMPARED_FONT_STEPS again for an equal value, comparing it without a step', () => {
+    // A W of 4,100 widths for CID 1 on takes compareFontValues past its bound.
+    const body = `<</Type/Font/Subtype/Type0/BaseFont/Test/Encoding/Identity-H/DescendantFonts[<<${MINIMAL_CID_FONT}/W[1[${'500 '.repeat(4100)}]]>>]>>`;
+    const document = uncached([
+      { number: 30, body: '1' },
+      { number: 31, body },
+      { number: 32, body },
+    ]);
+    const cache = new FontCache(document, undefined, 'least-recently-used');
+    const key = 'direct:5.0:4631';
+    const original = parsedValue(document, 31);
+    const first = cache.font(original, key);
+    document.objects.set(pdfReference(30, 0), pdfInteger(2));
+    const equal = parsedValue(document, 32);
+    const again = cache.font(equal, key);
+    expect([
+      compareFontValues(original, equal),
+      again === first,
+      cache.compared,
+      glyphsOf(again, codes(1, 4100, 4101)).map(glyph => glyph.width),
+    ]).toStrictEqual([{ equal: false, steps: MAX_COMPARED_FONT_STEPS }, false, { comparisons: 1, steps: 0 }, [0.5, 0.5, 1]]);
+  });
+
+  it('keeps a direct font value that is not a dictionary for the same value with no comparison and for an equal value with one, and reads it again for another value', () => {
+    const document = uncached([
+      { number: 30, body: '1' },
+      { number: 51, body: '[1 2 3]' },
+      { number: 52, body: '[1 2 3]' },
+      { number: 53, body: '[1 2 4]' },
+    ]);
+    const cache = new FontCache(document, undefined, 'least-recently-used');
+    const key = 'direct:5.0:4631';
+    const original = parsedValue(document, 51);
+    const first = cache.font(original, key);
+    document.objects.set(pdfReference(30, 0), pdfInteger(2));
+    const same = cache.font(original, key);
+    const afterSame = { ...cache.compared };
+    const equal = parsedValue(document, 52);
+    const equalModel = cache.font(equal, key);
+    const equalAgain = cache.font(equal, key);
+    const afterEqual = { ...cache.compared };
+    const changed = cache.font(parsedValue(document, 53), key);
+    expect([same === first, afterSame, equalModel === first, equalAgain === first, afterEqual, changed === first, cache.compared.comparisons]).toStrictEqual([
+      true,
+      { comparisons: 0, steps: 0 },
+      true,
+      true,
+      { comparisons: 1, steps: 4 },
+      false,
+      2,
     ]);
   });
 });
