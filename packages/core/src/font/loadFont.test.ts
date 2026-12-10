@@ -2555,18 +2555,57 @@ describe('the program a font embeds', () => {
 });
 
 describe('comparing direct font values', () => {
-  it('keeps nothing of a value found equal, so that a second selection with the same value object compares it again', () => {
+  it('compares a replacement direct font once and holds only its last equal value until the font is dropped', () => {
+    const body = `<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Pad[${'0 '.repeat(4051)}]>>`;
+    const holder = pdfReference(31, 0);
     const document = uncached([
-      { number: 12, body: '<</Type/FontDescriptor/FontName/Test/Flags 32>>' },
-      { number: 31, body: '1' },
+      { number: 20, body: type0Font('/Test-H', CID_FONT_TYPE2) },
+      counting(22, MAX_FONT_CACHE_BYTES),
+      { number: 31, body },
+      { number: 32, body },
     ]);
-    const cache = new FontCache(document, undefined, 'least-recently-used');
+    const direct = (): PdfDirectObject => {
+      const value = inOperation(() => document.objects.deref(holder));
+      if (value?.kind !== 'dictionary') {
+        throw new Error('expected a direct font dictionary');
+      }
+      return value;
+    };
+    const cache = new FontCache(
+      document,
+      {
+        cmap: () => {
+          document.objects.set(holder, document.objects.get(pdfReference(32, 0)));
+          return undefined;
+        },
+      },
+      'least-recently-used',
+    );
     const key = 'direct:5.0:4631';
-    const first = cache.font(directFont(500), key);
-    document.objects.set(pdfReference(31, 0), pdfInteger(2));
-    const equal = directFont(500);
-    const again = [cache.font(equal, key), cache.font(equal, key)];
-    expect([again.map(model => model === first), cache.compared.comparisons]).toStrictEqual([[true, true], 2]);
+    const original = direct();
+    const first = cache.font(original, key);
+    read(cache, 20);
+    const equal = direct();
+    const selections = Array.from({ length: 50 }, () => cache.font(equal, key) === first);
+    expect([selections, cache.compared]).toStrictEqual([Array.from({ length: 50 }, () => true), { comparisons: 1, steps: 4096 }]);
+
+    const latest = paddedDirectFont(4051);
+    expect(cache.font(latest, key)).toBe(first);
+    const retained = (values: ReadonlyArray<PdfDirectObject>): Array<boolean> => {
+      const fonts: unknown = Object.getOwnPropertyDescriptor(cache, 'fonts')?.value;
+      if (typeof fonts !== 'object' || fonts === null || Object.getPrototypeOf(fonts) !== Map.prototype) {
+        throw new Error('expected the kept fonts');
+      }
+      const entry: unknown = Map.prototype.get.call(fonts, key);
+      const fields: ReadonlyArray<unknown> = typeof entry === 'object' && entry !== null ? Object.values(entry) : [];
+      return values.map(value => fields.includes(value));
+    };
+    const values = [original, equal, latest];
+    expect(retained(values)).toStrictEqual([true, false, true]);
+    expect(cache.font(equal, key)).toBe(first);
+    expect([retained(values), cache.compared]).toStrictEqual([[true, true, false], { comparisons: 3, steps: 3 * 4096 }]);
+    read(cache, 22);
+    expect(retained(values)).toStrictEqual([false, false, false]);
   });
 
   it('compares each value in at most MAX_COMPARED_FONT_STEPS steps, keeping the font for an equal value at the bound and reading it again one step past it', () => {
