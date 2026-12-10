@@ -5,6 +5,7 @@ import { readContentByteSpans } from '../../content/contentOperations.ts';
 import { ParseError } from '../../error/parseError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { pdfName } from '../../object/pdfObject.ts';
+import { latin1 } from '../fontValues.ts';
 
 import { CidMappings, UnicodeColumns, UnicodeMappings } from './codeMappings.ts';
 
@@ -54,14 +55,6 @@ export interface ParsedCMap {
 const REGISTRY = pdfName('Registry').bytes;
 const ORDERING = pdfName('Ordering').bytes;
 const SUPPLEMENT = pdfName('Supplement').bytes;
-
-const latin1 = (bytes: Uint8Array): string => {
-  let text = '';
-  for (const byte of bytes) {
-    text += String.fromCodePoint(byte);
-  }
-  return text;
-};
 
 const codeValue = (bytes: Uint8Array): number => {
   let value = 0;

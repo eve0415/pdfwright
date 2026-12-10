@@ -210,11 +210,13 @@ describe('resolved CMaps, at their limits', () => {
       cmap: name => latin1Bytes(name === 'Parent' ? `1000 begincodespacerange ${ranges} endcodespacerange` : '/Parent usecmap /WMode 1 def'),
     });
     using keys = vi.spyOn(String, 'fromCharCode');
+    // A 2-byte range's key is its code length followed by the bytes of its bounds; the name WMode is five characters too.
+    const rangeKeys = (): number => keys.mock.calls.filter(call => call.length === 5 && call[0] === 2).length;
     const parent = cmapOf(resolver.named('Parent'));
-    const parentKeys = keys.mock.calls.filter(call => call.length === 5).length;
+    const parentKeys = rangeKeys();
     keys.mockClear();
     const children = [cmapOf(resolver.named('A')), cmapOf(resolver.named('B')), cmapOf(resolver.named('C'))];
-    expect([parentKeys, keys.mock.calls.filter(call => call.length === 5).length]).toStrictEqual([1000, 0]);
+    expect([parentKeys, rangeKeys()]).toStrictEqual([1000, 0]);
     const bytes = Uint8Array.of(3, 0xe7);
     expect([parent, ...children].map(cmap => [cmap.writingMode, cmap.read(bytes, 0, { checks: 0 })])).toStrictEqual(
       [0, 1, 1, 1].map(mode => [mode, { code: { value: 999, length: 2 }, valid: true }]),
