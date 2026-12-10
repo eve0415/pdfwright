@@ -88,6 +88,9 @@ interface FontEntry {
   readonly note: string;
 }
 
+// The note of a font drawn from the program fontProvider gave.
+const PROVIDED_NOTE = '; drawn from the program fontProvider gave';
+
 // The bytes charged for each answer kept for a font key, the first included, beside two bytes for each code unit of its request string, which the answer keeps.
 const ANSWER_BYTES = 256;
 
@@ -181,9 +184,9 @@ export const shapePath = (shape: GlyphShape, matrix: Matrix): DevicePath => {
  * A program that alone counts more than the bound is not drawn and not held, whether the document embeds it or fontProvider gives it: the glyphs of its font are drawn as boxes with one `font-not-drawn` warning per font whose detail says what the program counts and the bound it passes. An embedded program is decoded under the smaller of the document's `maxDecodedBytes` and the bound, and one whose decoded data passes the bound is not held either, the detail saying so; one passing `maxDecodedBytes` is a decode limit, which ends the page. fontProvider is not asked for a font whose own program does not fit, and a provider's program that does not fit leaves its font drawn as its own program allows. The same holds for a program, or a part parsed from it, that fits alone but not beside the provider's programs already held; a component glyph that does not fit is not kept for reuse, and is read again, charged again, where it is placed again.
  * While a program is decoded and parsed, the programs already held stay until it is counted, unless its stream states its decoded length (Length1 of a FontFile2 stream, else DL), for which room is made first. A stated length is a claim the decode does not check, and a CFF program in FontFile3 rarely states one, so the call holds at most the bound plus one program being read, of at most the smaller of `maxDecodedBytes` and the bound (or the provider's program), with its parse, and as much again while the decode grows and copies its output.
  * Other bounds and lifetimes, each figure at the default `keptBytes`, renderPage's `maxKeptBytes`, which scales the outline cache's bytes and the count of fonts (`scaledBound`, the count kept at least 1): the outline cache holds at most its default 4 MiB of outlines; the per-font map holds what each font needs to find its glyphs, but no program or part of one, for at most 1,024 fonts: about 1.1 to 1.6 KiB a font and about 6.5 MiB for 1,024 fonts whose direct Differences arrays name all 256 codes without references. An entry keeps only the descriptor entries it reads and, of a direct Encoding dictionary, BaseEncoding and a reduced Differences array (`outlineFont`). The reduced array keeps each reference, one reference object for each object the references name, and one slot per name after a reference until an integer written directly in the array sets the code. A page of 200 fonts with 20,000 names each after an indirect code held 51.1 MiB, compared with 17.0 MiB with the code written directly.
- * Past 1,024 fonts the entry of the font used least recently is dropped, and made again when a glyph of its font is next drawn: its descriptor, Encoding and program location are read again from the document, its program is taken from the store, or read again, charged again, when the store has dropped it, a program that could not be drawn or kept included; its outlines are taken from the outline cache, and what fontProvider gave from what is kept for the call for the font's key and request, so the provider is not asked again and its program is not charged again unless an edit made during the call changed the request. An entry made while 1,024 are kept is charged 1 for each entry of the font's Differences array, which finding its glyphs walks again. A `font-not-drawn` warning is raised for each glyph drawn as a box and kept once per font key by the page's warnings, so an entry made again adds none.
+ * Past 1,024 fonts the entry of the font used least recently is dropped, and made again when a glyph of its font is next drawn: its descriptor, Encoding and program location are read again from the document, except a program location after an edit for a selection drawn from the program fontProvider gave, its program is taken from the store, or read again, charged again, when the store has dropped it, a program that could not be drawn or kept included; its outlines are taken from the outline cache, and what fontProvider gave from what is kept for the call for the font's key and request, so the provider is not asked again and its program is not charged again unless an edit made during the call changed the request. An entry made while 1,024 are kept is charged 1 for each entry of the font's Differences array, which finding its glyphs walks again. A `font-not-drawn` warning is raised for each glyph drawn as a box and kept once per font key by the page's warnings, so an entry made again adds none.
  * Each font entry and its outlines are keyed by the font's identity generation. When the document's object revision changes, the entries, outlines and unpinned programs are dropped.
- * A font identity with a provider answer keeps its request and answer across those refreshes. New identities reuse answers by font key and serialized request, and a call with no edits can take the key's first answer without reading the request again.
+ * A font identity with a provider answer keeps its request and answer across those refreshes, and one whose answer is a program keeps drawing from it without reading the program its descriptor names after the edit, so that an edit giving the font a program of its own reaches it at its next selection. New identities reuse answers by font key and serialized request, and a call with no edits can take the key's first answer without reading the request again.
  * Each distinct request of a key, the first included, charges 256 bytes plus two bytes per code unit of its serialized request before the provider is asked, so that the request strings kept, one for each answer, are bounded by the processed-bytes meter. Programs are counted separately by the program store. The answers last for the call, while the association with a font identity lasts only as long as that identity is held.
  */
 export class TextDrawer {
@@ -361,6 +364,27 @@ export class TextDrawer {
         this.fonts.delete(oldest.value);
       }
     }
+    const entry = this.providedEntry(font) ?? this.ownEntry(font);
+    this.fonts.set(instance, entry);
+    this.lastFont = instance;
+    return entry;
+  }
+
+  // After an edit made during the call, a selection the provider gave a program for keeps drawing from it without reading the program the font's descriptor now names, so that the font's program changes only at a new selection by Tf or by an ExtGState Font entry (ISO 32000-1:2008, 9.3.1 and 8.4.5), not because the provider edited the descriptor.
+  private providedEntry(font: DrawFont): FontEntry | undefined {
+    if (this.document.objects.objectRevision === this.firstRevision) {
+      return undefined;
+    }
+    const given = this.selected.get(font.identity)?.given;
+    if (!isUint8Array(given)) {
+      return undefined;
+    }
+    const replacement = fontOutlines(this.document, font.outline, this.cache, this.work, given, this.programs);
+    return replacement.program().kind === 'drawable' ? { outlines: replacement, note: PROVIDED_NOTE } : undefined;
+  }
+
+  private ownEntry(font: DrawFont): FontEntry {
+    const { outline } = font;
     const own = fontOutlines(this.document, outline, this.cache, this.work, undefined, this.programs);
     let entry: FontEntry = { outlines: own, note: '' };
     const status = own.program();
@@ -375,7 +399,7 @@ export class TextDrawer {
         const replacement = fontOutlines(this.document, outline, this.cache, this.work, given, this.programs);
         const replaced = replacement.program();
         if (replaced.kind === 'drawable') {
-          entry = { outlines: replacement, note: '; drawn from the program fontProvider gave' };
+          entry = { outlines: replacement, note: PROVIDED_NOTE };
         } else {
           // The bytes of a program that is not used are not kept; only the note is.
           const note =
@@ -387,8 +411,6 @@ export class TextDrawer {
         }
       }
     }
-    this.fonts.set(instance, entry);
-    this.lastFont = instance;
     return entry;
   }
 
