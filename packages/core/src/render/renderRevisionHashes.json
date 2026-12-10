@@ -1,5 +1,5 @@
 {
-  "revision": 11,
+  "revision": 12,
   "hashes": {
     "fillRules": {
       "rgba": "756b6b689ef7e12723e8c9378e5c440e97861002b81227f10de026c3c8397b9d",
@@ -136,6 +136,10 @@
     "editedReleased": {
       "rgba": "913b1f94e6989a55499c229c83ae987c67fd4a6fb268aa5bf193342115249594",
       "png": "e6d9978266b1a6c2abc5593e24d14adfa587040412aa5cd58557179662fe2afa"
+    },
+    "addedPastListed": {
+      "rgba": "02a3d966f634463ff8e787fe3a18bb3295dc14f728348841e028fe6874a27bcc",
+      "png": "63ba4d3c68d1f33b9d1f8d6ef7b90a1b28d5bc14b3ba25cad49bef13b1a1ca01"
     },
     "maskPageEdge": {
       "rgba": "3aba152a5082454c46a121bc855963c1388a67bdcd8e58c86246b621a2a42957",
