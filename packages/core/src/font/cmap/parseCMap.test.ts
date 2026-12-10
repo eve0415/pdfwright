@@ -14,7 +14,8 @@ import { parseCMap } from './parseCMap.ts';
 
 const parse = (text: string): ReturnType<typeof parseCMap> => parseCMap(latin1Bytes(text), 32);
 
-const cmapOf = (text: string, parent?: CMap): CMap => new CMap(parse(text), parent);
+// A CMap built inside an operation, which charges the search of a parent's codespace ranges.
+const cmapOf = (text: string, parent?: CMap): CMap => inOperation(() => new CMap(parse(text), parent));
 
 const hexBytes = (hex: string): Uint8Array => Uint8Array.from(hex.match(/../gu) ?? [], pair => Number.parseInt(pair, 16));
 
@@ -215,9 +216,9 @@ describe('embedded and ToUnicode CMaps', () => {
   it('limits definitions accumulated through usecmap parents', () => {
     const cmap = '5000 begincodespacerange '.concat('<00> <FF> '.repeat(5000), 'endcodespacerange ').repeat(4);
     const chain = (): void => {
-      let parent = new CMap(parse(cmap));
+      let parent = cmapOf(cmap);
       for (let index = 0; index < 3; index++) {
-        parent = new CMap(parse(cmap), parent);
+        parent = cmapOf(cmap, parent);
       }
     };
     expect(chain).toThrow(ResourceLimitError);

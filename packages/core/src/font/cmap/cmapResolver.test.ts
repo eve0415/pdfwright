@@ -79,7 +79,7 @@ describe('resolved CMaps', () => {
     using fromCharCode = vi.spyOn(String, 'fromCharCode');
     let last = resolver.named('C0');
     for (let index = 1; index < count; index++) {
-      last = resolver.named(`C${String(index)}`);
+      last = inOperation(() => resolver.named(`C${String(index)}`));
     }
     expect(fromCharCode.mock.calls.filter(call => call.length === 5 && call[0] === 2)).toHaveLength(count);
     const budget = { checks: 0 };

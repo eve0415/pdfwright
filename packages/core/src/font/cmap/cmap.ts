@@ -10,8 +10,11 @@ import { MAX_CMAP_ENTRIES } from './parseCMap.ts';
 // One operation can show many strings, and one code can be compared with every codespace range, so neither the operation limit nor the glyph limit bounds this work.
 const MAX_CODESPACE_CHECKS = 10_000_000;
 
-// The processed bytes a lookup charges for each CMap of the usecmap chain it searches past the one asked: the chain can be as deep as the document's maxNesting, and a code no CMap maps searches all of it.
+// The processed bytes a lookup charges for each CMap of the usecmap chain it searches past the one asked: a chain built from cached CMaps can be as long as the 65,536 entries it may define, past the document's maxNesting, and a code no CMap maps searches all of it.
 const ANCESTOR_SEARCH_BYTES = 16;
+
+// The processed bytes a CMap built over a usecmap chain charges for each key of the chain's codespace ranges it copies into its own set of keys.
+const KEY_COPY_BYTES = 16;
 
 /** The count of codespace checks spent splitting the strings one page shows, whichever fonts and CMaps split them: splitting fails once the count passes 10,000,000. */
 export interface CodespaceBudget {
@@ -29,45 +32,15 @@ type CodespaceGroup = Uint8Array;
 
 const NO_RANGES: CodespaceGroup = new Uint8Array();
 
+// The keys of every codespace range a usecmap chain kept, in sets each more than twice the size of the next, so that the 65,536 ranges a chain may define are in at most 15 sets (J. L. Bentley and J. B. Saxe, "Decomposable searching problems I: Static-to-dynamic transformation", 1980).
+type RangeKeys = ReadonlyArray<ReadonlySet<string>>;
+
 interface CodespaceLink {
   readonly groups: ReadonlyArray<CodespaceGroup>;
   readonly parent: CodespaceLink | undefined;
   readonly shortest: number;
-  readonly baseKeys: ReadonlySet<string> | undefined;
-  readonly extraKeys: RangeKeys | undefined;
+  readonly keys: RangeKeys;
 }
-
-// The first file's set is shared unchanged. Later keys form a binary radix tree that copies only the path to an insertion, so siblings can share inherited keys without seeing each other's additions.
-type RangeKeys = string | { readonly bit: number; readonly zero: RangeKeys; readonly one: RangeKeys };
-
-const keyBit = (key: string, bit: number): number => key.charCodeAt(bit >>> 3) & (0x80 >>> (bit & 7));
-
-const insertKey = (tree: RangeKeys, key: string, bit: number): RangeKeys => {
-  if (typeof tree === 'string' || bit < tree.bit) {
-    return keyBit(key, bit) === 0 ? { bit, zero: key, one: tree } : { bit, zero: tree, one: key };
-  }
-  return keyBit(key, tree.bit) === 0 ? { ...tree, zero: insertKey(tree.zero, key, bit) } : { ...tree, one: insertKey(tree.one, key, bit) };
-};
-
-// Branches skip bits common to all their keys, so lookup and insertion each take at most 72 bit tests for a key of at most nine bytes.
-const addKey = (tree: RangeKeys | undefined, key: string): RangeKeys => {
-  if (tree === undefined) {
-    return key;
-  }
-  let found = tree;
-  while (typeof found !== 'string') {
-    found = keyBit(key, found.bit) === 0 ? found.zero : found.one;
-  }
-  if (found === key) {
-    return tree;
-  }
-  let byte = 0;
-  while (key.charCodeAt(byte) === found.charCodeAt(byte)) {
-    byte++;
-  }
-  const bit = 8 * byte + Math.clz32(key.charCodeAt(byte) ^ found.charCodeAt(byte)) - 24;
-  return insertKey(tree, key, bit);
-};
 
 // How many leading bytes of the code at `offset` lie within the range starting at byte `at` of `group`, whose codes have `length` bytes.
 const matchesPrefix = (group: CodespaceGroup, at: number, length: number, bytes: Uint8Array, offset: number): number => {
@@ -94,35 +67,36 @@ const readValue = (bytes: Uint8Array, offset: number, length: number): number =>
 };
 
 // Add only ranges that neither an earlier range of the file nor a CMap of the usecmap chain defines, keeping this CMap's groups before the inherited groups.
-const appendCodespaces = ({ records, length: count }: ParsedCMap['codespaces'], parent: CodespaceLink | undefined): CodespaceLink | undefined => {
-  if (records.length === 0) {
-    return parent;
-  }
-  const base = parent === undefined && count > 1 ? new Set<string>() : undefined;
-  const baseKeys = base ?? parent?.baseKeys;
-  let extraKeys = parent?.extraKeys;
+// The keys of the ranges added form a new set, into which the inherited sets no more than twice its size are copied, each key copied charged; the chain's sets are shared, never changed, so a CMap and every CMap that uses it hold the keys they copied and their own.
+const appendCodespaces = ({ records }: ParsedCMap['codespaces'], parent: CodespaceLink | undefined): CodespaceLink | undefined => {
+  const inherited = parent?.keys ?? [];
+  const added = new Set<string>();
   const kept: Array<Array<number>> = [[], [], [], []];
   for (let at = 0; at < records.length;) {
     const length = records[at] ?? 1;
     const end = at + 1 + 2 * length;
     const key = rangeKey(records, at + 1, length);
-    const added = baseKeys?.has(key) ? extraKeys : addKey(extraKeys, key);
-    if (added !== extraKeys) {
-      if (base === undefined) {
-        extraKeys = added;
-      } else {
-        base.add(key);
-      }
+    if (!added.has(key) && !inherited.some(keys => keys.has(key))) {
+      added.add(key);
       kept[length - 1]?.push(...records.subarray(at + 1, end));
     }
     at = end;
   }
-  const shortest = kept.findIndex(bounds => bounds.length !== 0) + 1;
-  if (shortest === 0) {
+  if (added.size === 0) {
     return parent;
   }
+  const keys = [...inherited];
+  for (let last = keys.at(-1); last !== undefined && last.size <= 2 * added.size; last = keys.at(-1)) {
+    currentMeter().charge(KEY_COPY_BYTES * last.size);
+    for (const key of last) {
+      added.add(key);
+    }
+    keys.pop();
+  }
+  keys.push(added);
+  const shortest = kept.findIndex(bounds => bounds.length !== 0) + 1;
   const groups = kept.map(bounds => (bounds.length === 0 ? NO_RANGES : Uint8Array.from(bounds)));
-  return { groups, parent, shortest: Math.min(shortest, parent?.shortest ?? 4), baseKeys, extraKeys };
+  return { groups, parent, shortest: Math.min(shortest, parent?.shortest ?? 4), keys };
 };
 
 /**

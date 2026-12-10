@@ -1,7 +1,7 @@
 import type { CMapCode } from './mappingTable.ts';
 
 import fc from 'fast-check';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { currentMeter } from '../../document/operation.ts';
 import { inOperation } from '../../testing/inOperation.ts';
@@ -10,7 +10,8 @@ import { latin1Bytes } from '../../testing/pdfBuilder.ts';
 import { CMap } from './cmap.ts';
 import { parseCMap } from './parseCMap.ts';
 
-const cmapOf = (text: string, parent?: CMap): CMap => new CMap(parseCMap(latin1Bytes(text), 32), parent);
+// A CMap built inside an operation, which charges the search of a parent's codespace ranges.
+const cmapOf = (text: string, parent?: CMap): CMap => inOperation(() => new CMap(parseCMap(latin1Bytes(text), 32), parent));
 
 const readWithChecks = (cmap: CMap, ...bytes: Array<number>) => {
   const budget = { checks: 0 };
@@ -26,6 +27,13 @@ const charged = <T>(run: () => T): readonly [T, number] =>
     const result = run();
     return [result, meter.used - before];
   });
+
+// A CMap built inside an operation, with the processed bytes building it charged.
+const built = (text: string, parent?: CMap): readonly [CMap, number] => charged(() => new CMap(parseCMap(latin1Bytes(text), 32), parent));
+
+// A CMap file defining the one-byte codespace range of `code` alone.
+const range = (code: number): string =>
+  `1 begincodespacerange <${code.toString(16).padStart(2, '0')}> <${code.toString(16).padStart(2, '0')}> endcodespacerange`;
 
 describe('CMaps', () => {
   it('reads each byte as an invalid 1-byte code when no codespace range is defined', () => {
@@ -168,7 +176,45 @@ describe('CMaps', () => {
     ]);
   });
 
-  it('still finds an inherited code range after inserting a range that splits one branch of the index', () => {
+  it('charges 16 processed bytes for each inherited key it copies, copying the sets of keys no more than twice the size of the keys it adds', () => {
+    const [three] = built('3 begincodespacerange <00> <00> <01> <01> <02> <02> endcodespacerange');
+    // Over 3 inherited keys, 1 added key copies none, 2 copy all 3, and 2 ranges of which 1 is inherited add 1 and copy none.
+    const over = [
+      built(range(0x10), three)[1],
+      built('2 begincodespacerange <10> <10> <11> <11> endcodespacerange', three)[1],
+      built('2 begincodespacerange <10> <10> <00> <00> endcodespacerange', three)[1],
+    ];
+    // A chain of CMaps each adding one key holds sets of 1, 2, 3, then 3 and 1, then 5.
+    let cmap = built(range(0x20))[0];
+    const chain: Array<number> = [];
+    for (const code of [0x21, 0x22, 0x23, 0x24]) {
+      const [next, charge] = built(range(code), cmap);
+      chain.push(charge);
+      cmap = next;
+    }
+    expect([over, chain]).toStrictEqual([
+      [0, 48, 0],
+      [16, 32, 0, 64],
+    ]);
+  });
+
+  it('looks a range up in its own keys and in fewer sets of inherited keys than log2 of their count, however the chain grew', () => {
+    // CMaps adding 60, 59, …, 1 ranges, 1,830 keys.
+    let cmap: CMap | undefined;
+    let next = 0;
+    for (let count = 60; count >= 1; count--) {
+      const codes = Array.from({ length: count }, (_, index) => (next + index).toString(16).padStart(4, '0'));
+      next += count;
+      cmap = cmapOf(`${String(count)} begincodespacerange ${codes.map(code => `<${code}> <${code}>`).join(' ')} endcodespacerange`, cmap);
+    }
+    const parent = cmap;
+    using has = vi.spyOn(Set.prototype, 'has');
+    cmapOf('1 begincodespacerange <ffff> <ffff> endcodespacerange', parent);
+    // One probe of the CMap's own keys and one of each of the 5 inherited sets; copying only sets no larger than the keys added left 60.
+    expect(has.mock.calls.length).toBe(6);
+  });
+
+  it("still finds a range a grandparent defines once its parent has copied the grandparent's keys", () => {
     const grandparent = cmapOf('1 begincodespacerange <20> <20> endcodespacerange');
     const parent = cmapOf('1 begincodespacerange <40> <40> endcodespacerange', grandparent);
     const child = cmapOf('2 begincodespacerange <60> <60> <20> <20> endcodespacerange', parent);
