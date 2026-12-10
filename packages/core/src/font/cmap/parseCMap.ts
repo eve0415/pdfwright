@@ -8,7 +8,7 @@ import { pdfName } from '../../object/pdfObject.ts';
 
 import { CidMappings, UnicodeColumns, UnicodeMappings } from './codeMappings.ts';
 
-/** The most codespace ranges, character mappings and notdef mappings one CMap may define; more throws ResourceLimitError. */
+/** The most entries one CMap may define, counting each codespace range, character mapping and notdef mapping, and each item of a bfrange array besides its range; more throws ResourceLimitError. */
 export const MAX_CMAP_ENTRIES = 65_536;
 
 /**
