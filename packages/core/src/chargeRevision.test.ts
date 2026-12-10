@@ -161,6 +161,7 @@ const expectedInputs = {
   reloadedProgramSource: '7d7aa95cf94e555dd7b27606e549272edb65ee459d5af7b3171ac108522733e9',
   droppedTextSource: '975497f84ab950be02acac9aaed965bdf22462e4308d54d773de02db2b34855c',
   restoredFontsSource: '022fba260031fda18fc70fe3526c7f123e6e9424bdd1de9a88a4c0c69c487ceb',
+  restoredNumberSource: '5d97d528d5f46c833d36fdef4b4175c20345d4d76f29b48955b4d003da5e3e61',
   editedFontSource: 'a76415e9fcf74ab3b77525b572e4cd693b4e57b61f128be6e769d28ed30b1be1',
   recordAfterEditSource: '0be23c7a50f09d0d467727693740e2418651920dbc518b1bc6a1bc9e72d3b8e7',
   reusedRecordEditedSource: '6937602126f4c36f7f4558aedcac27de3e6b288ae77acfcb8acb1ba8eb1b7a29',
@@ -479,11 +480,14 @@ const droppedTextSource = (): Uint8Array<ArrayBuffer> => {
 };
 
 // A page that selects Type 0 font A, then B, C and D each in a saved graphics state of its own, each font counting 0.55 of what the content interpreter's font cache keeps, and shows a glyph after each Q in the font the restored state selected. The cache drops A, B and C while states hold them, and the reserve of dropped fonts that states hold, which keeps 16 MiB counted, releases A and then B to keep C, so that the glyphs shown after the last two Qs read B and A again, each charged its count.
-const restoredFontsSource = (): Uint8Array<ArrayBuffer> => {
+const RESTORED_FONTS_CONTENT =
+  'BT 10 10 Td /A 10 Tf ET q BT /B 10 Tf ET q BT /C 10 Tf ET q BT /D 10 Tf <0001> Tj ET Q BT <0001> Tj ET Q BT <0001> Tj ET Q BT <0001> Tj ET';
+// The same fonts, with only a TJ number after the last Q, which reads A again, charged its count, to find the writing mode it moves along.
+const RESTORED_NUMBER_CONTENT = 'BT 10 10 Td /A 10 Tf ET q BT /B 10 Tf ET q BT /C 10 Tf ET q BT /D 10 Tf <0001> Tj ET Q Q Q BT [-1000] TJ ET';
+const restoredFontsSource = (content: string): Uint8Array<ArrayBuffer> => {
   const names = ['A', 'B', 'C', 'D'];
   const pad = '[]'.repeat(Math.ceil((0.55 * 16 * 1024 * 1024) / 296));
   const resources = `/Font<<${names.map((name, index) => `/${name} ${String(10 + index)} 0 R`).join('')}>>`;
-  const content = 'BT 10 10 Td /A 10 Tf ET q BT /B 10 Tf ET q BT /C 10 Tf ET q BT /D 10 Tf <0001> Tj ET Q BT <0001> Tj ET Q BT <0001> Tj ET Q BT <0001> Tj ET';
   return onePage(resources, content, [
     ...names.map((name, index) => ({
       number: 10 + index,
@@ -2622,7 +2626,8 @@ const inputs = {
   reloadedFontSource: reloadedFontSource(),
   reloadedProgramSource: reloadedProgramSource(),
   droppedTextSource: droppedTextSource(),
-  restoredFontsSource: restoredFontsSource(),
+  restoredFontsSource: restoredFontsSource(RESTORED_FONTS_CONTENT),
+  restoredNumberSource: restoredFontsSource(RESTORED_NUMBER_CONTENT),
   editedFontSource: editedFontSource(),
   recordAfterEditSource: recordAfterEditSource(),
   reusedRecordEditedSource: reusedRecordEditedSource(),
@@ -2828,6 +2833,7 @@ const chargeMeasurements = () => {
     'extractText.reloadedProgram': () => charged(inputs.reloadedProgramSource, document => extractText(document, 0)),
     'extractText.droppedFontText': () => charged(inputs.droppedTextSource, document => extractText(document, 0)),
     'extractText.restoredFonts': () => charged(inputs.restoredFontsSource, document => extractText(document, 0)),
+    'walkPaints.restoredNumber': () => charged(inputs.restoredNumberSource, document => walkPaints(document, 0, () => undefined)),
     'extractText.droppedFontRecords': () => charged(inputs.droppedRecordsSource, document => extractText(document, 0)),
     'extractText.forgottenFontRecord': () => charged(inputs.forgottenRecordSource, document => extractText(document, 0)),
     'extractText.directFontForm': () => charged(inputs.directFontFormSource, document => extractText(document, 0)),

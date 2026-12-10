@@ -450,17 +450,35 @@ describe('fonts that saved graphics states select', () => {
     expect([everyDraw, distinct(walkEdited('once-per-state'))]).toStrictEqual([walk(fresh).paints, distinct(everyDraw)]);
   });
 
-  it.each([{ array: '[<0041> -1000 <0041>]', expected: ['1 [1,0,0,1,0,0]', '1 [1,0,0,1,0,0]'] }])(
-    'moves by each number of $array along the writing mode of a released font read again after an edit made it vertical',
-    ({ array, expected }) => {
-      const content = `${NESTED} BT 0 0 Td ${array} TJ ET`;
-      const pads = { A: BIG, B: BIG, C: BIG, D: BIG };
-      const released = textInA(content, type0A('Identity-H', BIG), pads, type0A('Identity-V', 0));
-      const horizontal = textInA(content, type0A('Identity-H', 0), {});
-      expect([released, textInA(content, type0A('Identity-V', 0), {})]).toStrictEqual([expected, expected]);
-      expect(horizontal).not.toStrictEqual(expected);
-    },
-  );
+  it.each([
+    { array: '[-1000 <0041>]', expected: ['1 [1,0,0,1,0,1]'] },
+    { array: '[<0041> -1000 <0041>]', expected: ['1 [1,0,0,1,0,0]', '1 [1,0,0,1,0,0]'] },
+  ])('moves by each number of $array along the writing mode of a released font read again after an edit made it vertical', ({ array, expected }) => {
+    const content = `${NESTED} BT 0 0 Td ${array} TJ ET`;
+    const pads = { A: BIG, B: BIG, C: BIG, D: BIG };
+    const released = textInA(content, type0A('Identity-H', BIG), pads, type0A('Identity-V', 0));
+    const horizontal = textInA(content, type0A('Identity-H', 0), {});
+    expect([released, textInA(content, type0A('Identity-V', 0), {})]).toStrictEqual([expected, expected]);
+    expect(horizontal).not.toStrictEqual(expected);
+  });
+
+  it('leaves the text position unknown after a TJ number in a released font that cannot be read again', () => {
+    const document = documentOf(`${NESTED} BT 0 0 Td [-1000] TJ /B 1 Tf (A) Tj ET`, { A: BIG, B: BIG, C: BIG, D: BIG });
+    const parts = internalsOf(document);
+    const known: Array<boolean> = [];
+    const edit = editAtFirstPaint(document, 'null');
+    if (parts !== undefined) {
+      interpretPage(parts, 0, {
+        paint: () => {
+          edit();
+        },
+        text: event => {
+          known.push(event.positionKnown);
+        },
+      });
+    }
+    expect(known).toStrictEqual([true, false]);
+  });
 
   it('draws a form again once per state when the released font of its state fails to be read again, as on every draw', () => {
     // Font A is set at the fill to a font whose Widths cannot be parsed; each draw of F reads A again and fails, and a failed read may succeed at the next.
