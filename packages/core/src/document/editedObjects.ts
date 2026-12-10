@@ -51,6 +51,9 @@ const streamMeter = {
 
 const WRITER_KEYS = new Set(['Size', 'Prev', 'XRefStm', 'ID']);
 
+// An entry of the edit log that a later change of the same object superseded, which no question asks about.
+const SUPERSEDED = -1;
+
 // A copy of a value an edit gives, borrowing a stream's spans or copying a single array in shared or resizable memory.
 const keptObject = (value: PdfObject): PdfObject => {
   const copy = cloneObject(value);
@@ -154,11 +157,11 @@ export class EditedObjects implements ObjectResolver {
   private readonly unindexed = new Set<number>();
   private next: number;
   private revision = 0;
-  // The object revision the last read of `objectRevision` returned: the next edit after it starts a window of the history.
-  private revisionRead = -1;
+  // The object revision the last read of `objectRevision` returned, if any: the next edit after it starts a window of the history.
+  private revisionRead: number | undefined = undefined;
   private history: EditHistory | undefined;
   private watched: { readonly numbers: ReadonlySet<number>; revision: number } | undefined;
-  // The objects changed since the last trailer edit or adoption, each at the object revision of its latest change, oldest first, with -1 where a later change of the same number superseded an entry; and the object revision of that trailer edit or adoption, which may change how any object resolves.
+  // The objects changed since the last trailer edit or adoption, each at the object revision of its latest change, oldest first, with SUPERSEDED where a later change of the same number superseded an entry; and the object revision of that trailer edit or adoption, which may change how any object resolves.
   private edited: Array<number> = [];
   private editRevisions: Array<number> = [];
   private readonly lastEdit = new Map<number, number>();
@@ -223,8 +226,8 @@ export class EditedObjects implements ObjectResolver {
       return true;
     }
     for (let index = firstAfter(this.editRevisions, revision); index < this.edited.length; index++) {
-      const number = this.edited[index] ?? -1;
-      if (number >= 0 && read(number)) {
+      const number = this.edited[index] ?? SUPERSEDED;
+      if (number !== SUPERSEDED && read(number)) {
         return true;
       }
     }
@@ -288,7 +291,7 @@ export class EditedObjects implements ObjectResolver {
     }
     const earlier = this.lastEdit.get(number);
     if (earlier !== undefined) {
-      this.edited[earlier] = -1;
+      this.edited[earlier] = SUPERSEDED;
       this.superseded++;
     }
     this.lastEdit.set(number, this.edited.length);
@@ -304,7 +307,7 @@ export class EditedObjects implements ObjectResolver {
     const edited: Array<number> = [];
     const revisions: Array<number> = [];
     for (const [index, number] of this.edited.entries()) {
-      if (number >= 0) {
+      if (number !== SUPERSEDED) {
         this.lastEdit.set(number, edited.length);
         edited.push(number);
         revisions.push(this.editRevisions[index] ?? 0);
