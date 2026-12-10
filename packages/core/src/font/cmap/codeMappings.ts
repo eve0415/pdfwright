@@ -34,7 +34,7 @@ export const utf16Text = (units: ArrayLike<number>): Utf16Text => {
   return { text: String.fromCharCode(...codes), unpaired };
 };
 
-/** A code's text, built when it is read from a string destination and decoded with the CMap from an array destination, and its length in UTF-16 code units, known before it is read. */
+/** A code's text, decoded from the code units its destination stores when it is read, and its length in UTF-16 code units, known before it is read. */
 export interface UnicodeText {
   readonly units: number;
   readonly text: () => string;
@@ -250,6 +250,7 @@ export class UnicodeMappings {
   /**
    * The text the mapping holding the code maps it to, with its length; null when that mapping is an array with no string for the code, and undefined when no mapping holds it.
    * ISO 32000-1:2008, 9.10.3: "the last byte of the string shall be incremented for each consecutive code in the source code range"; the last UTF-16 code unit is incremented as an integer, which gives the same result wherever the clause defines one, and a unit past U+FFFF reads as U+FFFD.
+   * A destination cut to MAX_TO_UNICODE_UNITS is not incremented: every code of its mapping gets the text of the units kept.
    * Each unit of a destination gives one code unit of the text, so the length is the destination's.
    */
   text(code: CMapCode): UnicodeText | null | undefined {
