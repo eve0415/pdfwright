@@ -1080,6 +1080,9 @@ const laterWith = <T>(recording: { readonly reads: ReadSet; readonly recorder: F
 const later = <T>(context: LoadContext, read: () => T): T =>
   laterWith(context.reads === undefined ? undefined : { reads: context.reads, recorder: context.recorder }, read);
 
+/** A function a FontCache calls with each model it drops and the bytes the model counted then. */
+export type FontDropListener = (model: FontModel, bytes: number) => void;
+
 /** The comparisons a FontCache made of a font written directly in a resource dictionary with the value it was read from, and the steps they took together, at most MAX_COMPARED_FONT_STEPS each. */
 export interface DirectFontComparisons {
   comparisons: number;
@@ -1130,6 +1133,7 @@ export class FontCache {
   private bytes = 0;
   /** The comparisons of direct font values the cache has made, uncharged work counted so that it can be observed. */
   readonly compared: DirectFontComparisons = { comparisons: 0, steps: 0 };
+  private readonly dropListeners = new Set<FontDropListener>();
 
   constructor(
     source: FontSource & { readonly objects: EditedObjects },
@@ -1159,6 +1163,14 @@ export class FontCache {
         },
         store: objects.store,
       },
+    };
+  }
+
+  /** Calls `listener` with each model the cache drops, and the bytes the model counted then, until the function returned is called. */
+  onDrop(listener: FontDropListener): () => void {
+    this.dropListeners.add(listener);
+    return () => {
+      this.dropListeners.delete(listener);
     };
   }
 
@@ -1325,12 +1337,15 @@ export class FontCache {
   }
 
   // Removes a kept model and empties what it kept for reuse.
-  private release(key: string, { counted, retention }: KeptFont): void {
+  private release(key: string, { model, counted, retention }: KeptFont): void {
     this.fonts.delete(key);
     this.bytes -= counted.bytes;
     retention.kept = false;
     for (const empty of retention.onDrop) {
       empty();
+    }
+    for (const listener of this.dropListeners) {
+      listener(model, counted.bytes);
     }
   }
 
