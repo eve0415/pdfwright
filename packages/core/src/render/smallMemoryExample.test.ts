@@ -11,6 +11,9 @@ const PAPER = [255, 255, 255, 255];
 const BLUE = [0, 51, 255, 255];
 const RED = [255, 0, 0, 255];
 
+// One row of the page below: 512 blue pixels, then 512 of `right`.
+const row = (right: ReadonlyArray<number>): Array<number> => [...Array.from({ length: 512 }, () => BLUE), ...Array.from({ length: 512 }, () => right)].flat();
+
 // A page of `count` operations: `q` and `Q` in pairs, then `n` when the count is odd.
 const operationsPage = (count: number): Uint8Array =>
   textPdfBytes({ pages: [{ entries: '/CropBox[0 0 2 1]', content: `${'q Q '.repeat(Math.floor(count / 2))}${count % 2 === 1 ? 'n' : ''}` }] });
@@ -22,7 +25,6 @@ describe('readme small-memory example', () => {
     const page = renderInLittleMemory(input, 0);
     const defaults = renderPage(loadDocument(input), 0);
     expect([page.width, page.height]).toStrictEqual([1024, 512]);
-    const row = (right: ReadonlyArray<number>): Array<number> => [...Array.from({ length: 512 }, () => BLUE), ...Array.from({ length: 512 }, () => right)].flat();
     const expected = [...Array.from({ length: 256 }, () => row(RED)), ...Array.from({ length: 256 }, () => row(PAPER))].flat();
     expect([...page.rgba]).toStrictEqual(expected);
     expect([...defaults.rgba]).toStrictEqual(expected);
