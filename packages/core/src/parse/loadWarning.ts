@@ -1,3 +1,5 @@
+import { cutDetail } from '../warning/warningText.ts';
+
 /** Typed codes for tolerated or reconstructed PDF damage, from header and cross-reference repairs to stream and page problems under ISO 32000-1:2008, 7.5, and `warnings-truncated`, the last warning of a document that kept only its first 1,024, whose detail counts the rest. */
 export type LoadWarningCode =
   | 'junk-before-header'
@@ -52,4 +54,22 @@ export const MAX_QUOTED_BYTES = 256;
 export const quotedBytes = (bytes: Uint8Array): string => {
   const quoted = String.fromCharCode(...bytes.subarray(0, MAX_QUOTED_BYTES));
   return bytes.length > MAX_QUOTED_BYTES ? `${quoted}…` : quoted;
+};
+
+/** The most warnings a loaded document keeps, in the order they were reported; the rest are counted in one final `warnings-truncated` warning. */
+export const MAX_LOAD_WARNINGS = 1024;
+
+// A warning without its key.
+const withoutKey = ({ code, detail, offset, objectNumber }: LoadWarning): LoadWarning => {
+  if (offset === undefined) {
+    return objectNumber === undefined ? { code, detail } : { code, detail, objectNumber };
+  }
+  return objectNumber === undefined ? { code, detail, offset } : { code, detail, offset, objectNumber };
+};
+
+/** A warning as a loaded document keeps it: its detail cut by cutDetail, and its key only when it is at most MAX_QUOTED_BYTES bytes; the warning itself when neither is cut. */
+export const keptWarning = (warning: LoadWarning): LoadWarning => {
+  const kept = warning.key !== undefined && warning.key.length > MAX_QUOTED_BYTES ? withoutKey(warning) : warning;
+  const detail = cutDetail(kept.detail);
+  return detail === kept.detail ? kept : { ...kept, detail };
 };

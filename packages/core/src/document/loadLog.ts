@@ -1,31 +1,13 @@
 import type { LoadWarning } from '../parse/loadWarning.ts';
 
-import { MAX_QUOTED_BYTES } from '../parse/loadWarning.ts';
-import { cutDetail, truncatedDetail } from '../warning/warningText.ts';
+import { MAX_LOAD_WARNINGS, keptWarning } from '../parse/loadWarning.ts';
+import { truncatedDetail } from '../warning/warningText.ts';
 
 // Warnings that no common reader reports, or that describe values rather than structure, leave the status intact.
 const INTACT_CODES = new Set<LoadWarning['code']>(['dangling-reference', 'resources-missing', 'generation-mismatch', 'page-count-mismatch']);
 
-/** The most warnings a loaded document keeps, in the order they were reported; the rest are counted in one final `warnings-truncated` warning. */
-export const MAX_LOAD_WARNINGS = 1024;
-
 // The object a `recovery-unreadable-object` warning names, which a save reports as left out whether or not the warning is kept.
 const unreadableObject = (warning: LoadWarning): number | undefined => (warning.code === 'recovery-unreadable-object' ? warning.objectNumber : undefined);
-
-// A warning without its key.
-const withoutKey = ({ code, detail, offset, objectNumber }: LoadWarning): LoadWarning => {
-  if (offset === undefined) {
-    return objectNumber === undefined ? { code, detail } : { code, detail, objectNumber };
-  }
-  return objectNumber === undefined ? { code, detail, offset } : { code, detail, offset, objectNumber };
-};
-
-// A warning as the log keeps it: its detail cut by cutDetail, and its key only when it is at most MAX_QUOTED_BYTES bytes.
-const bounded = (warning: LoadWarning): LoadWarning => {
-  const kept = warning.key !== undefined && warning.key.length > MAX_QUOTED_BYTES ? withoutKey(warning) : warning;
-  const detail = cutDetail(kept.detail);
-  return detail === kept.detail ? kept : { ...kept, detail };
-};
 
 /** What an attempt reports to: `warn` applies the tolerated rule, as LoadLog.warn does, and `note` does not, as LoadLog.note does. */
 export interface AttemptLog {
@@ -41,8 +23,8 @@ interface Held {
 
 /**
  * Collects load warnings and decides whether they make the structure tolerated.
- * It keeps the first MAX_LOAD_WARNINGS warnings and counts the rest, repeats included, cuts each kept detail to MAX_KEPT_DETAIL UTF-16 code units and keeps a `duplicate-key` warning's key only when it is at most MAX_QUOTED_BYTES bytes, so that what it holds does not grow with the warnings a document reports: at most MAX_LOAD_WARNINGS + 1 details of at most 1,024 bytes each and MAX_LOAD_WARNINGS keys of at most 256 bytes each, about 1.25 MiB in all.
- * A warning it does not keep still makes the structure tolerated and still names its unreadable object.
+ * It keeps the first MAX_LOAD_WARNINGS warnings as keptWarning keeps them and counts the rest, repeats included, so that the warnings it holds do not grow with the warnings a document reports: at most MAX_LOAD_WARNINGS + 1 details of at most 1,024 bytes each and MAX_LOAD_WARNINGS keys of at most 256 bytes each, about 1.25 MiB in all.
+ * A warning it does not keep still makes the structure tolerated and still names its unreadable object, so that beside the warnings it holds one number for each `recovery-unreadable-object` warning.
  */
 export class LoadLog {
   tolerated = false;
@@ -74,7 +56,7 @@ export class LoadLog {
       this.#unreadable.push(unreadable);
     }
     if (this.#kept.length < MAX_LOAD_WARNINGS) {
-      this.#kept.push(bounded(warning));
+      this.#kept.push(keptWarning(warning));
     } else {
       this.#dropped++;
     }
@@ -82,7 +64,7 @@ export class LoadLog {
 
   /**
    * Runs `attempt` with the warnings and notes it reports held back in the order reported; they are kept only if it returns, and those given to its callbacks later go straight to the log, or nowhere if it threw.
-   * It holds at most MAX_LOAD_WARNINGS of them, which are all the log could keep, counts the rest, and lets go of what it held once the attempt returns or throws.
+   * It holds at most MAX_LOAD_WARNINGS of them, which are all the log could keep, as keptWarning keeps them, counts the rest, and lets go of what it held once the attempt returns or throws.
    */
   attempt<T>(attempt: (log: AttemptLog) => T): T {
     let state: 'holding' | 'committed' | 'discarded' = 'holding';
@@ -101,7 +83,7 @@ export class LoadLog {
           this.note(warning);
         }
       } else if (held.length < MAX_LOAD_WARNINGS) {
-        held.push({ warning, warned });
+        held.push({ warning: keptWarning(warning), warned });
       } else {
         dropped++;
         tolerates ||= warned && !INTACT_CODES.has(warning.code);
