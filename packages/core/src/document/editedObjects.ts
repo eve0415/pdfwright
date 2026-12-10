@@ -319,7 +319,7 @@ export class EditedObjects implements ObjectResolver {
     return this.resolve(value.objectNumber, value.generation);
   }
 
-  /** Whether the document keeps this name array in its edits or its table of shared names. The first question after edits walks the objects they changed since the last question, each container once. */
+  /** Whether the document keeps this name array in its edits or its table of shared names. An edit only notes the number of the object it changed, and the first question after edits walks the values they stored since the last question, each container once, so that an edit walks nothing. */
   readonly sharesName: (bytes: Uint8Array) => boolean = bytes => {
     if (this.changes.size === 0) {
       return this.store.sharesName(bytes);
@@ -476,6 +476,7 @@ export class EditedObjects implements ObjectResolver {
       'value' in change ? change.value : undefined,
     );
     this.producedStreams.delete(objectNumber);
+    // An edit only notes the number of the object it changed; the next `sharesName` question walks the value it stored.
     if (this.names !== undefined) {
       this.unindexed.add(objectNumber);
     }
