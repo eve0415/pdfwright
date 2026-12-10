@@ -219,3 +219,35 @@ describe('graphics state slots holding a selection', () => {
     ]);
   });
 });
+
+describe('models that graphics states keep', () => {
+  // Twenty fonts, each counting 0.3 of what the font cache keeps, selected in turn, each in a saved state of its own or all in one state.
+  const FONT_COUNT = 20;
+  const pad = Math.ceil((0.3 * MAX_FONT_CACHE_BYTES) / 296);
+  const fontObjects: ReadonlyArray<TestObject> = Array.from({ length: FONT_COUNT }, (_, index) => ({
+    number: 100 + index,
+    body: `<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Pad[${'[]'.repeat(pad)}]>>`,
+  }));
+  const fontResources = `/Font<<${fontObjects.map(({ number }) => `/F${String(number)} ${String(number)} 0 R`).join('')}>>`;
+
+  // The selections that keep their models at the last text paint, out of every selection made.
+  const keptAtLastPaint = (saved: boolean): number => {
+    const content = fontObjects.map(({ number }) => `${saved ? 'q ' : ''}BT /F${String(number)} 1 Tf (A) Tj ET`).join(' ');
+    const seen = new Set<FontSelection>();
+    let kept = 0;
+    interpretPage(textPdf({ pages: [{ content, resources: fontResources }], objects: fontObjects }), 0, {
+      paint: event => {
+        const selection = event.state.font?.selection;
+        if (selection !== undefined) {
+          seen.add(selection);
+          kept = [...seen].filter(each => each.model !== undefined).length;
+        }
+      },
+    });
+    return kept;
+  };
+
+  it('keeps the models the cache keeps and those of at most 16 MiB the reserve keeps, however many saved states select fonts', () => {
+    expect([keptAtLastPaint(true), keptAtLastPaint(false)]).toStrictEqual([6, 3]);
+  });
+});

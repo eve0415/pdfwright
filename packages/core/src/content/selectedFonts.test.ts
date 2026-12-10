@@ -2,6 +2,7 @@ import type { LoadedDocument } from '../document/loadDocument.ts';
 import type { PagePaint } from '../inspect/paints/walkPaints.ts';
 import type { TestObject } from '../testing/pdfBuilder.ts';
 
+import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { createBudget } from '../document/budget.ts';
@@ -73,6 +74,9 @@ const described = (paint: PagePaint): string => {
   const { sequence: _, ...rest } = paint;
   return JSON.stringify(rest);
 };
+
+// The distinct paints, in order of their text.
+const distinct = (paints: ReadonlyArray<string>): ReadonlyArray<string> => [...new Set(paints)].toSorted();
 
 interface Walk {
   readonly paints: ReadonlyArray<string>;
@@ -257,10 +261,122 @@ describe('fonts that saved graphics states select', () => {
     const content = `BT /A 1 Tf ET q ${GREEN_FILL} /F Do q BT /B 1 Tf ET q BT /C 1 Tf ET q BT /D 1 Tf ET Q Q Q /F Do Q`;
     const walkOnce = (forms: 'every-draw' | 'once-per-state'): ReadonlyArray<string> => {
       const document = documentOf(content, { A: BIG, B: BIG, C: BIG, D: BIG }, { objects: [EDITED_A] });
-      return [...new Set(walk(document, forms, editAtFirstPaint(document, 'edited')).paints)].toSorted();
+      return distinct(walk(document, forms, editAtFirstPaint(document, 'edited')).paints);
     };
     const everyDraw = walkOnce('every-draw');
     const unedited = walk(documentOf(content, {})).paints;
     expect([walkOnce('once-per-state'), everyDraw.some(paint => !unedited.includes(paint))]).toStrictEqual([everyDraw, true]);
+  });
+
+  describe('properties', () => {
+    // What a page does between two fills: save or restore a state, select a font by Tf or by ExtGState G's Font array, which holds a font written directly, show A, draw form F, which shows A in the state's font, draw form Fs, which selects C in a saved state of its own and then shows A, show AA in Type 3 font T, whose procedure selects B, C and D, or edit a font at a fill of its own.
+    type Step =
+      | 'q'
+      | 'Q'
+      | 'gs'
+      | 'show'
+      | 'form'
+      | 'selectingForm'
+      | 'type3'
+      | { readonly select: 'A' | 'B' | 'C' | 'D' | 'E' }
+      | { readonly edit: 'A' | 'B' | 'C' | 'D'; readonly changes: boolean };
+    const STEP_CONTENT = {
+      q: 'q',
+      Q: 'Q',
+      gs: '/G gs',
+      show: 'BT 0 0 Td (A) Tj ET',
+      form: '/F Do',
+      selectingForm: '/Fs Do',
+      type3: 'BT /T 1 Tf 0 0 Td (AA) Tj ET',
+    } as const satisfies Record<Exclude<Step, object>, string>;
+    const step: fc.Arbitrary<Step> = fc.oneof(
+      fc.constantFrom<Step>('q', 'Q', 'gs', 'show', 'form', 'selectingForm', 'type3'),
+      fc.record({ select: fc.constantFrom('A', 'B', 'C', 'D', 'E') }),
+      // An edit of A or B writes the font again as an equal value, which a later read takes as a new font all the same; an edit of C or D changes the procedure its glyph is drawn by.
+      fc.constantFrom('A', 'B', 'C', 'D').map(edit => ({ edit, changes: edit === 'C' || edit === 'D' })),
+    );
+    const EDITABLE = { A: 0, B: 1, C: 2, D: 3 } as const;
+
+    // The page's content, an ExtGState G whose Font array holds font X written directly, form Fs, and the values edits set: object 70 + i an equal copy of font i, and 80 + i font i drawing its glyph by procedure 59.
+    const documentFor = (steps: ReadonlyArray<Step>, pad: number, changedFrom: ReadonlySet<string> = new Set()): LoadedDocument => {
+      const content = steps
+        .map(each => (typeof each === 'string' ? STEP_CONTENT[each] : 'select' in each ? `BT /${each.select} 1 Tf ET` : GREEN_FILL))
+        .join(' ');
+      const pads = { A: pad, B: pad, C: pad, D: pad, E: pad, T: pad };
+      const fonts = fontObjects(pads).map(font => {
+        const name = NAMES[font.number - 10];
+        return name !== undefined && changedFrom.has(name) ? { number: font.number, body: type3Font(59, 900, pad) } : font;
+      });
+      return loadDocument(
+        textPdfBytes({
+          pages: [
+            {
+              content,
+              resources: `/Font<<${FONT_RESOURCES}>>${OTHER_RESOURCES.replace('>>/Pattern', '/Fs 26 0 R>>/Pattern')}/ExtGState<</G<</Font[${type3Font(54, 700, pad)} 1]>>>>`,
+            },
+          ],
+          objects: [
+            ...fonts,
+            ...FIXED_OBJECTS,
+            { number: 26, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 1000 1000]', 'q BT /C 1 Tf 0 0 Td (A) Tj ET Q BT 0 0 Td (A) Tj ET') },
+            ...[0, 1, 2, 3].flatMap(index => [
+              { number: 70 + index, body: type3Font(50 + index, 500 + 50 * index, pad) },
+              { number: 80 + index, body: type3Font(59, 900, pad) },
+            ]),
+          ],
+        }),
+        { maxProcessedBytes: Number.MAX_SAFE_INTEGER },
+      );
+    };
+
+    // Walks the page, making each edit at its own fill, the only fills the page's own content makes.
+    const walkEditing = (document: LoadedDocument, steps: ReadonlyArray<Step>, forms: 'every-draw' | 'once-per-state'): Walk => {
+      const edits = steps.filter(each => typeof each === 'object' && 'edit' in each);
+      let fills = 0;
+      return walk(document, forms, paint => {
+        if (paint.operation !== 'fill' || paint.sources.length !== 1) {
+          return;
+        }
+        const edit = edits[fills++];
+        if (edit !== undefined && 'edit' in edit) {
+          const index = EDITABLE[edit.edit];
+          document.set(pdfReference(10 + index, 0), document.get(pdfReference((edit.changes ? 80 : 70) + index, 0)));
+        }
+      });
+    };
+
+    it('draws what a page whose fonts the cache never drops draws, and as many paints once per state as on every draw, whatever states select and edits change', () => {
+      fc.assert(
+        fc.property(fc.array(step, { minLength: 1, maxLength: 14 }), steps => {
+          const padded = walkEditing(documentFor(steps, BIG), steps, 'every-draw');
+          const once = walkEditing(documentFor(steps, BIG), steps, 'once-per-state');
+          const uncapped = walkEditing(documentFor(steps, 0), steps, 'every-draw');
+          const changed = new Set(steps.flatMap(each => (typeof each === 'object' && 'edit' in each && each.changes ? [each.edit] : [])));
+          // A font the reserve released is drawn as the edit left it, as a walk of the edited page draws it, and a font a state still holds as it was selected; with no such edit, as the page draws it when the cache drops nothing.
+          const explained = (): ReadonlyArray<string> => {
+            const edited = new Set([
+              ...uncapped.paints,
+              ...walk(
+                documentFor(
+                  steps.filter(each => typeof each !== 'object' || !('edit' in each)),
+                  0,
+                  changed,
+                ),
+              ).paints,
+            ]);
+            return padded.paints.filter(paint => !edited.has(paint));
+          };
+          const [actual, expected]: [unknown, unknown] =
+            changed.size === 0
+              ? [
+                  [padded.paints, padded.warnings, padded.complete],
+                  [uncapped.paints, uncapped.warnings, uncapped.complete],
+                ]
+              : [explained(), []];
+          expect([distinct(once.paints), actual]).toStrictEqual([distinct(padded.paints), expected]);
+        }),
+        { numRuns: 25 },
+      );
+    });
   });
 });
