@@ -35,8 +35,9 @@ const collect = async (): Promise<void> => {
 const ENCODING = pdfName('Encoding').bytes;
 const DIFFERENCES = pdfName('Differences').bytes;
 
-// The 100,000 items of a Differences array, each a reference to one of `targets` name objects from object 20 on, in turn.
-const referenceItems = (targets: number): string => Array.from({ length: 100_000 }, (_, index) => `${String(20 + (index % targets))} 0 R`).join(' ');
+// The 100,000 items of a Differences array, each a reference to one of `targets` objects from object `first` on, in turn, of a generation cycling from 0 to `generations` − 1.
+const referenceItems = (targets: number, generations = 1, first = 20): string =>
+  Array.from({ length: 100_000 }, (_, index) => `${String(first + (index % targets))} ${String(index % generations)} R`).join(' ');
 
 // Simple fonts whose direct Differences arrays hold 100,000 references to one object and to three.
 const ONE_TARGET: ReadonlyArray<TestObject> = [
@@ -141,7 +142,11 @@ describe('what a text clip given to a draw handler keeps of its fonts', () => {
   });
 
   it('keeps one reference object for each object that the references of a Differences array name', () => {
-    const counts = [ONE_TARGET, THREE_TARGETS].map(objects => {
+    // References to object 30 of generations 0 and 1 name two objects, neither of which the document holds, so each is null (ISO 32000-1:2008, 7.3.10).
+    const generations: ReadonlyArray<TestObject> = [
+      { number: 10, body: `<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding<</Differences[65 ${referenceItems(1, 2, 30)}]>>/FirstChar 65/LastChar 65/Widths[667]>>` },
+    ];
+    const counts = [ONE_TARGET, THREE_TARGETS, generations].map(objects => {
       const [first] = interpreted('(A)', objects).clips;
       const references = referenceObjects(first);
       return [references.length, new Set(references).size];
@@ -149,6 +154,7 @@ describe('what a text clip given to a draw handler keeps of its fonts', () => {
     expect(counts).toStrictEqual([
       [100_000, 1],
       [100_000, 3],
+      [100_000, 2],
     ]);
   });
 });

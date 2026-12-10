@@ -275,8 +275,11 @@ describe('bytes of the fonts of text clips', () => {
 
   it("counts a font's bytes from the show operator that adds its first glyph, before ET", () => {
     // Render mode 4 fills each string and adds it to the clip, so the paints made before the throw show which string passed the bound.
-    const page = { content: 'BT /F1 10 Tf 4 Tr (A) Tj /B 10 Tf (A) Tj ET', resources: COUNTED_RESOURCES };
-    expect([paintsBefore(page, [ITEMS_513], 2 * GLYPH + 16), paintsBefore(page, [ITEMS_513], 2 * GLYPH + 16 - 1)]).toStrictEqual([
+    const last = { content: 'BT /F1 10 Tf 4 Tr (A) Tj /B 10 Tf (A) Tj ET', resources: COUNTED_RESOURCES };
+    const first = { content: 'BT /B 10 Tf 4 Tr (A) Tj /F1 10 Tf (A) Tj ET', resources: COUNTED_RESOURCES };
+    expect([last, first].flatMap(page => [paintsBefore(page, [ITEMS_513], 2 * GLYPH + 16), paintsBefore(page, [ITEMS_513], 2 * GLYPH + 16 - 1)])).toStrictEqual([
+      { paints: 2, reason: undefined },
+      { paints: 1, reason: 'clip-paths' },
       { paints: 2, reason: undefined },
       { paints: 1, reason: 'clip-paths' },
     ]);
@@ -297,7 +300,19 @@ describe('bytes of the fonts of text clips', () => {
   it('counts a font again for a text object of a Type 3 glyph procedure, beside the text object the procedure runs in', () => {
     const page = { content: 'BT /B 10 Tf 7 Tr (A) Tj /T3 10 Tf (a) Tj ET', resources: COUNTED_RESOURCES };
     const procedure = { number: 132, body: streamBody('', '1000 0 d0 BT /B 10 Tf 7 Tr (A) Tj ET') };
-    expect(peakBytes(page, [ITEMS_513, COUNTED_TYPE3, procedure], 2 * GLYPH + 2 * 16)).toStrictEqual({ made: 2, refused: 'clip-paths' });
+    // After Q drops the clip of the text object the procedure ran in, the page keeps a clip of three glyphs in font B.
+    const after = { content: `q ${page.content} Q BT /B 10 Tf 7 Tr (AAA) Tj ET`, resources: COUNTED_RESOURCES };
+    // A clipping path the procedure makes is counted beside the glyph and font the text object it runs in has added.
+    const clipped = { number: 132, body: streamBody('', `1000 0 d0 ${POINT_CLIP}`) };
+    expect([
+      peakBytes(page, [ITEMS_513, COUNTED_TYPE3, procedure], 2 * GLYPH + 2 * 16),
+      peakBytes(after, [ITEMS_513, COUNTED_TYPE3, procedure], 3 * GLYPH + 16),
+      peakBytes(page, [ITEMS_513, COUNTED_TYPE3, clipped], GLYPH + 16 + 17),
+    ]).toStrictEqual([
+      { made: 2, refused: 'clip-paths' },
+      { made: 3, refused: 'clip-paths' },
+      { made: 2, refused: 'clip-paths' },
+    ]);
   });
 });
 
