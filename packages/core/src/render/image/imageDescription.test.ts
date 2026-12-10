@@ -396,13 +396,13 @@ describe('readImageEntries and describeImage', () => {
   });
 });
 
-// Whether reading image 100 again, after `count` images, 100 first, have been read through one ImageReads made with `keptBytes`, 4,194,304 by default, gives the reading kept for its first read: at 2^25 / 8 it keeps 128 readings (1,024 / 8).
-const firstKept = (count: number, keptBytes = 4_194_304): boolean =>
+// Whether reading image 100 again, after `count` images, 100 first, have been read through one ImageReads made with `keptStateScaleBytes`, 4,194,304 by default, gives the reading kept for its first read: at 2^25 / 8 it keeps 128 readings (1,024 / 8).
+const firstKept = (count: number, keptStateScaleBytes = 4_194_304): boolean =>
   inOperation(() => {
     const internals = internalsWith(
       Array.from({ length: count }, (_, index) => image('/Width 2/Height 3/ColorSpace/DeviceRGB/BitsPerComponent 8', 100 + index)),
     );
-    const reads = new ImageReads(internals, keptBytes);
+    const reads = new ImageReads(internals, keptStateScaleBytes);
     const read = (number: number) => {
       const object = internals.objects.deref(pdfReference(number, 0));
       if (object?.kind !== 'stream') {
@@ -417,7 +417,7 @@ const firstKept = (count: number, keptBytes = 4_194_304): boolean =>
     return read(100) === first;
   });
 
-describe('the image readings ImageReads keeps under a scaled keptBytes', () => {
+describe('the image readings ImageReads keeps under a scaled keptStateScaleBytes', () => {
   it('keeps the readings of the scaled count of images, reading the first again once one more has been read after it', () => {
     expect([firstKept(128), firstKept(129)]).toStrictEqual([true, false]);
   });

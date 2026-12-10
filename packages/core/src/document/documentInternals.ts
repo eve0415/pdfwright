@@ -3,6 +3,9 @@ import type { LoadedDocument } from './loadDocument.ts';
 import type { PageEntry } from './pageTree.ts';
 import type { DocumentStructure, SaveBase } from './readStructure.ts';
 
+import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
+import { shownValue } from '../error/shownValue.ts';
+
 import { withCap, withOperation } from './operation.ts';
 
 /** What other parts of the library read from a loaded document; the public interface does not expose it. */
@@ -57,4 +60,24 @@ export const withCappedDocumentOperation = <T>(document: LoadedDocument, maxProc
       return run();
     });
   return maxProcessedBytes === undefined ? operation() : withCap([document], Math.min(maxProcessedBytes, parts.maxProcessedBytes), operation);
+};
+
+/**
+ * The cap an inspection call's `maxProcessedBytes` option sets on the bytes the call processes, or undefined when the option is absent or `null`.
+ * A value that is not a non-negative safe integer throws InvalidArgumentError naming `caller`, as `interpreterLimits` does for the content limits; it is read before the call starts, since the cap bounds the whole call.
+ */
+export const processedBytesCap = (caller: string, options: { readonly maxProcessedBytes?: number }): number | undefined => {
+  // A caller without type checking can pass anything: options that are neither an object nor a function, whose properties the call reads as it reads an object's, are left to the checks the call makes once it starts, and null reads as absent, as it does for the content limits.
+  const given: unknown = options;
+  if ((typeof given !== 'object' && typeof given !== 'function') || given === null || !('maxProcessedBytes' in given)) {
+    return undefined;
+  }
+  const { maxProcessedBytes } = given;
+  if (maxProcessedBytes === undefined || maxProcessedBytes === null) {
+    return undefined;
+  }
+  if (typeof maxProcessedBytes !== 'number' || !Number.isSafeInteger(maxProcessedBytes) || maxProcessedBytes < 0) {
+    throw new InvalidArgumentError(`${caller}: maxProcessedBytes ${shownValue(maxProcessedBytes)} is not a non-negative safe integer`);
+  }
+  return maxProcessedBytes;
 };

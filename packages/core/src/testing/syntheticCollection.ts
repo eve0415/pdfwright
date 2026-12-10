@@ -1,5 +1,7 @@
 // Writes font collections from synthetic sfnt programs, so that tests can select faces without third-party font data.
 
+import { sameBytes } from '../bytes/compareBytes.ts';
+
 import { tag, u16, u32 } from './syntheticTrueType.ts';
 
 export interface SyntheticCollectionOptions {
@@ -29,8 +31,6 @@ const tablesOf = (font: Uint8Array): ReadonlyArray<SourceTable> =>
       data: font.subarray(offset, offset + read32(font, record + 12)),
     };
   });
-
-const sameBytes = (left: Uint8Array, right: Uint8Array): boolean => left.length === right.length && left.every((byte, index) => byte === right[index]);
 
 /**
  * A font collection of the given sfnt programs, in order (the OpenType font file chapter, TTC Header): 'ttcf', the version, numFonts and the offsets of the table directories, then each face's directory with its own sfnt version and search fields, then the tables.

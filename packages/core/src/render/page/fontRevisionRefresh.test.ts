@@ -78,8 +78,8 @@ describe('a font read before the object revision changed', () => {
   it('has its program and glyph outline read again, charged again, once the revision has changed, and not for a later string shown under the same revision', () => {
     const data = program(0);
     // Without the edit the embedded font's program and its glyph's 4 points are read once for its three strings. With it, the first string after the change reads both again, and the second string takes them from what that read kept.
-    expect(spent(data, false)).toBe(8899);
-    expect(spent(data, true)).toBe(9868);
+    expect(spent(data, false)).toBe(9249);
+    expect(spent(data, true)).toBe(10_219);
     // The program's 1,000 padding bytes and 16-byte table record are charged once more with the edit, as the data is read once more.
     const long = program(1000);
     expect(spent(long, true) - spent(data, true)).toBe(spent(long, false) - spent(data, false) + (long.length - data.length));
@@ -305,6 +305,51 @@ const renameRequest = (font: MissingFont): void => {
 
 const FOO: MissingFont = { name: 'Foo', subtype: 'TrueType', reason: 'not-embedded', flags: 32, ordering: undefined };
 
+interface DrawnAfterEmbed {
+  readonly asked: number;
+  readonly pixels: ReadonlyArray<number | undefined>;
+  readonly charged: number;
+}
+
+// The page shows A in font 10, Foo, which has no program, at x = 10 and x = 30, selecting the font again before the second when `selectAgain` is set; at its first request fontProvider gives a program drawing A 700 units tall and, when `edits` is set, sets descriptor 11 to object 12, which embeds stream 13, a program drawing A 300 units tall.
+// The red values of pixels 1 and 5 points above the baseline in the A shown at x = 30, 0 where the glyph covers them: both are inside a 700-unit box, and only the first inside a 300-unit one; and the processed bytes charged.
+const drawnAfterEmbed = (edits: boolean, selectAgain: boolean): DrawnAfterEmbed => {
+  const embedded = syntheticTrueType({ name: 'Embedded', glyphs: [{ advance: 500 }, { advance: 500, box: [0, 0, 500, 300] }], characters: [[0x41, 1]] });
+  const document = loadDocument(
+    textPdfBytes({
+      pages: [
+        {
+          resources: '/Font<</F 10 0 R>>',
+          content: `0 0 1 rg BT /F 10 Tf 1 0 0 1 10 10 Tm (A) Tj ${selectAgain ? '/F 10 Tf ' : ''}1 0 0 1 30 10 Tm (A) Tj ET`,
+          mediaBox: '0 0 50 30',
+        },
+      ],
+      objects: [
+        { number: 10, body: missingFont('Foo', 500) },
+        MISSING_DESCRIPTOR,
+        { number: 12, body: '<</Type/FontDescriptor/FontName/Foo/Flags 32/Ascent 800/Descent -200/FontFile2 13 0 R>>' },
+        { number: 13, body: streamBody('', latin1Text(embedded)) },
+      ],
+    }),
+  );
+  let asked = 0;
+  const budget = createBudget([document]);
+  const bitmap = budget.run(() =>
+    renderPage(document, 0, {
+      size: PPI_72,
+      fontProvider: () => {
+        asked++;
+        if (edits) {
+          document.set(pdfReference(11, 0), document.get(pdfReference(12, 0)));
+        }
+        return providedProgram(700);
+      },
+    }),
+  );
+  const red = (y: number): number | undefined => bitmap.rgba[((bitmap.height - 1 - y) * bitmap.width + 32) * 4];
+  return { asked, pixels: [red(11), red(15)], charged: budget.processedBytes.spent };
+};
+
 describe('what fontProvider gave for a font whose objects an edit made during the call changed', () => {
   it('draws both strings from the same answer when the provider edits the selected font descriptor', () => {
     const source = textPdfBytes({
@@ -331,7 +376,7 @@ describe('what fontProvider gave for a font whose objects an edit made during th
         },
       }),
     );
-    expect(budget.processedBytes.spent).toBe(7336);
+    expect(budget.processedBytes.spent).toBe(7678);
     const freshRequests: Array<MissingFont> = [];
     const fresh = renderPage(document, 0, {
       size: PPI_72,
@@ -347,7 +392,15 @@ describe('what fontProvider gave for a font whose objects an edit made during th
     });
   });
 
-  it('reuses earlier requests and charges each additional request before calling the provider', () => {
+  it('draws the selection from the program it gave after the provider gives the selected font an embedded program, until the font is selected again', () => {
+    expect([drawnAfterEmbed(false, false), drawnAfterEmbed(true, false), drawnAfterEmbed(true, true)]).toStrictEqual([
+      { asked: 1, pixels: [0, 0], charged: 6047 },
+      { asked: 1, pixels: [0, 0], charged: 7951 },
+      { asked: 1, pixels: [0, 255], charged: 17_259 },
+    ]);
+  });
+
+  it('reuses earlier requests and charges each request, the first included, before calling the provider', () => {
     const source = textPdfBytes({
       pages: [{ resources: '/Font<</F 10 0 R>>', content: `BT 1 1 Td ${'/F 10 Tf (A) Tj '.repeat(5)}ET`, mediaBox: '0 0 30 12' }],
       objects: [{ number: 10, body: missingFont('Foo', 500) }, MISSING_DESCRIPTOR],
@@ -370,14 +423,14 @@ describe('what fontProvider gave for a font whose objects an edit made during th
     };
     const asked: Array<readonly [number | undefined, number]> = [];
     const requests = [
-      [32, 4454],
-      [33, 13_013],
-      [34, 20_812],
+      [32, 4796],
+      [33, 13_356],
+      [34, 21_386],
     ];
-    expect([draw(28_619, asked), asked]).toStrictEqual([28_619, requests]);
+    expect([draw(29_424, asked), asked]).toStrictEqual([29_424, requests]);
     for (const [limit, expected] of [
-      [20_812, requests],
-      [20_811, requests.slice(0, 2)],
+      [21_386, requests],
+      [21_385, requests.slice(0, 2)],
     ] as const) {
       const askedAtLimit: Array<readonly [number | undefined, number]> = [];
       expect(() => draw(limit, [])).toThrow(ResourceLimitError);
@@ -495,14 +548,14 @@ describe('what fontProvider gave, in a call with no edit', () => {
     budget.run(() =>
       renderPage(document, 0, {
         size: PPI_72,
-        maxKeptBytes: 32_768,
+        keptStateScaleBytes: 32_768,
         fontProvider: ({ name }) => {
           asked.push(name);
           return providedProgram(700);
         },
       }),
     );
-    expect({ asked, charged: budget.processedBytes.spent }).toStrictEqual({ asked: ['Foo', 'Bar'], charged: 48_899 });
+    expect({ asked, charged: budget.processedBytes.spent }).toStrictEqual({ asked: ['Foo', 'Bar'], charged: 49_583 });
   });
 });
 

@@ -4,6 +4,7 @@ import type { FontOwner } from '../font/loadFont.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObject.ts';
 
+import { sameBytes } from '../bytes/compareBytes.ts';
 import { isUnreadableObject } from '../document/unreadableObject.ts';
 import { ParseError } from '../error/parseError.ts';
 import { fontKey, fontResourceOwner, graphicsStateFontOwner } from '../font/loadFont.ts';
@@ -45,8 +46,6 @@ const referenceKey = (value: PdfDirectObject | undefined): string | undefined =>
   value?.kind === 'reference' ? `${String(value.objectNumber)}.${String(value.generation)}` : undefined;
 
 const referenceOf = (value: PdfDirectObject | undefined): PdfReference | undefined => (value?.kind === 'reference' ? value : undefined);
-
-const sameBytes = (left: Uint8Array, right: Uint8Array): boolean => left.length === right.length && left.every((byte, index) => byte === right[index]);
 
 /** The page entry a walk reached an object from. */
 export type WalkEntry = 'Resources' | 'Annots' | 'AcroForm';

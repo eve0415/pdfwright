@@ -5,7 +5,7 @@ import type { FontProvider, GlyphShape } from './drawText.ts';
 import { describe, expect, it } from 'vitest';
 
 import { drawFont } from '../../font/drawFont.ts';
-import { FontCache } from '../../font/loadFont.ts';
+import { FontCache } from '../../font/fontCache.ts';
 import { fontDocument } from '../../font/testing/fontDocument.ts';
 import { pdfReference } from '../../object/pdfObject.ts';
 import { inOperation } from '../../testing/inOperation.ts';

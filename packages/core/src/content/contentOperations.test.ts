@@ -1,6 +1,6 @@
 import type { PdfDirectObject } from '../object/pdfObject.ts';
 import type { StreamBytes } from '../object/streamBytes.ts';
-import type { ContentOperand, ContentOperation, NameSharing, ReadContentOptions, SpannedContentOperation } from './contentOperations.ts';
+import type { ContentOperand, ContentOperation, ReadContentOptions, SpannedContentOperation } from './contentOperations.ts';
 
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
@@ -513,10 +513,10 @@ describe('names shared within one stream', () => {
   const long = `L${'x'.repeat(127)}`;
   const names = [...Array.from({ length: 129 }, (_, index) => `/N${String(index)} gs`), `/${long} gs`].join(' ');
 
-  // Whether each name read through readContentByteSpans shares its array with its second reading.
-  const spanNames = (sharingMode?: Exclude<NameSharing, 'none'>): Array<boolean> =>
+  // Whether each name a reader gives shares its array with its second reading.
+  const readNames = (read: (bytes: Uint8Array) => Iterable<Pick<ContentOperation, 'operands'>>): Array<boolean> =>
     sharing(
-      Array.from(readContentByteSpans(latin1Bytes(`${names} ${names}`), 32, sharingMode), operation => {
+      Array.from(read(latin1Bytes(`${names} ${names}`)), operation => {
         const operand = operation.operands[0];
         return operand?.kind === 'name' ? operand.bytes : undefined;
       }),
@@ -527,18 +527,11 @@ describe('names shared within one stream', () => {
     expect([shared.slice(0, 128).every(Boolean), shared[128], shared[129]]).toStrictEqual([true, false, false]);
   });
 
-  it('shares the arrays of the first 128 names of at most 127 bytes when reading byte spans bounded, and of every name per stream', () => {
-    const bounded = spanNames('bounded');
-    expect([bounded.slice(0, 128).every(Boolean), bounded[128], bounded[129], spanNames('per-stream').every(Boolean)]).toStrictEqual([
-      true,
-      false,
-      false,
-      true,
+  it('shares the arrays of the first 128 names of at most 127 bytes when reading byte spans, and of every name when reading spans', () => {
+    expect([readNames(bytes => readContentByteSpans(bytes, 32)), readNames(bytes => readContentSpans(bytes, 32))]).toStrictEqual([
+      [...Array<boolean>(128).fill(true), false, false],
+      Array<boolean>(130).fill(true),
     ]);
-  });
-
-  it('bounds name sharing by default when reading byte spans', () => {
-    expect(spanNames()).toStrictEqual([...Array<boolean>(128).fill(true), false, false]);
   });
 });
 

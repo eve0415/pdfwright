@@ -10,7 +10,7 @@ import { internalsOf } from '../../document/documentInternals.ts';
 import { loadDocument } from '../../document/loadDocument.ts';
 import { currentMeter } from '../../document/operation.ts';
 import { drawFont, outlineFont } from '../../font/drawFont.ts';
-import { FontCache } from '../../font/loadFont.ts';
+import { FontCache } from '../../font/fontCache.ts';
 import { pdfReference } from '../../object/pdfObject.ts';
 import { inOperation } from '../../testing/inOperation.ts';
 import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../../testing/pdfBuilder.ts';
@@ -52,6 +52,23 @@ const PROVIDED: TestObject = {
 };
 const PROVIDED_DESCRIPTOR: TestObject = { number: 21, body: '<</Type/FontDescriptor/FontName/Provided/Flags 32/Ascent 800/Descent -200>>' };
 
+// Object `number`, a Type 0 font named `name` with no program, whose descendant, `number` + 1, with descriptor `number` + 2, names CIDSystemInfo 9.
+const orderingFont = (number: number, name: string): ReadonlyArray<TestObject> => [
+  { number, body: `<</Type/Font/Subtype/Type0/BaseFont/${name}/Encoding/Identity-H/DescendantFonts[${String(number + 1)} 0 R]>>` },
+  {
+    number: number + 1,
+    body: `<</Type/Font/Subtype/CIDFontType2/BaseFont/${name}/CIDSystemInfo 9 0 R/FontDescriptor ${String(number + 2)} 0 R/DW 500>>`,
+  },
+  { number: number + 2, body: `<</Type/FontDescriptor/FontName/${name}/Flags 4/Ascent 800/Descent -200>>` },
+];
+
+// The two-byte code an orderingFont shows, CID 1 through Identity-H.
+const ORDERING_CODE = '\u0000\u0001';
+
+// The request fontProvider is given for the orderingFont named `name` when CIDSystemInfo 9 has an Ordering of `length` Os, serialized.
+const orderingRequest = (name: string, length: number): string =>
+  JSON.stringify({ name, subtype: 'Type0', reason: 'not-embedded', flags: 4, ordering: 'O'.repeat(length) });
+
 // Object 30, a font with no program whose Differences array holds 4 entries: the code 65, then three names of 2, 3 and 1 characters, 6 in all.
 const DIFFERENCES: TestObject = {
   number: 30,
@@ -87,19 +104,23 @@ const documentOf = (fillers: number, objects: ReadonlyArray<TestObject>): Opened
   return { document, source };
 };
 
-// Draws A, or another of the one-byte `characters`, in fonts read from one document through one TextDrawer made with renderPage's maxKeptBytes `keptBytes`, the default when undefined, which a test drives through `draw`, each font named by its object number; the fonts are read before the first draw.
+// Draws A, or another of the one-byte `characters`, in fonts read from one document through one TextDrawer made with renderPage's `keptStateScaleBytes`, the default when undefined, which a test drives through `draw`, each font named by its object number and read under the key `keyOf` gives it, its object number and generation by default; the fonts are read before the first draw.
 const drawing = <T>(
   source: DocumentInternals,
   numbers: ReadonlyArray<number>,
   provider: FontProvider | undefined,
   run: (draw: (number: number, character?: string) => GlyphShape['kind'], drawer: TextDrawer) => T,
-  { keptBytes, characters = ['A'] }: { readonly keptBytes?: number; readonly characters?: ReadonlyArray<string> } = {},
+  {
+    keptStateScaleBytes,
+    characters = ['A'],
+    keyOf = number => `${String(number)}.0`,
+  }: { readonly keptStateScaleBytes?: number; readonly characters?: ReadonlyArray<string>; readonly keyOf?: (number: number) => string } = {},
 ): T =>
   inOperation(() => {
     const fonts = new FontCache(source, undefined, 'least-recently-used');
     const glyphs = new Map(
       numbers.flatMap(number => {
-        const font: FontModel = fonts.font(pdfReference(number, 0), `${String(number)}.0`);
+        const font: FontModel = fonts.font(pdfReference(number, 0), keyOf(number));
         return characters.map(character => {
           const split = font.glyphs(latin1Bytes(character), Number.POSITIVE_INFINITY, { checks: 0 });
           const [glyph] = split.kind === 'glyphs' ? split.glyphs : [];
@@ -110,7 +131,7 @@ const drawing = <T>(
         });
       }),
     );
-    const drawer = new TextDrawer(source, provider, () => undefined, undefined, keptBytes);
+    const drawer = new TextDrawer(source, provider, () => undefined, undefined, keptStateScaleBytes);
     const draw = (number: number, character = 'A'): GlyphShape['kind'] => {
       const shown = glyphs.get(`${String(number)}${character}`);
       if (shown === undefined) {
@@ -128,6 +149,34 @@ const chargeOf = (run: () => void): number => {
   const before = currentMeter().used;
   run();
   return currentMeter().used - before;
+};
+
+// Draws a glyph of fonts 20 and 30, orderingFonts named A and Bb whose descendants both name CIDSystemInfo 9, of an Ordering of `length` Os, and gives the request fontProvider is asked with for each, serialized, and what was charged from the start of its draw until it is asked.
+const requestsAndCharges = (length: number): ReadonlyArray<readonly [string, number]> => {
+  const { source } = documentOf(0, [
+    { number: 9, body: `<</Registry(Adobe)/Ordering(${'O'.repeat(length)})/Supplement 0>>` },
+    ...orderingFont(20, 'A'),
+    ...orderingFont(30, 'Bb'),
+  ]);
+  const requests: Array<readonly [string, number]> = [];
+  let start = 0;
+  const provider: FontProvider = font => {
+    requests.push([JSON.stringify(font), currentMeter().used - start]);
+    return undefined;
+  };
+  drawing(
+    source,
+    [20, 30],
+    provider,
+    draw => {
+      for (const number of [20, 30]) {
+        start = currentMeter().used;
+        draw(number, ORDERING_CODE);
+      }
+    },
+    { characters: [ORDERING_CODE] },
+  );
+  return requests;
 };
 
 const encodedFont = (number: number, encoding: string): TestObject => ({
@@ -290,6 +339,20 @@ describe('what fontProvider gave', () => {
     expect([result, asked]).toStrictEqual([['box', 'box'], ['Provided']]);
   });
 
+  it('charges the first request of each font key 256 bytes plus two for each code unit of its serialized fields before asking, also when fonts share one Ordering', () => {
+    // Serialized, the request of A is ["A","Type0","not-embedded","4","O…"], 35 code units beside the Os, and that of Bb 36: 256 + 2 × (35 + 1) = 328 and 256 + 2 × (36 + 1) = 330 for one O, and 2,000 more each for 1,001.
+    expect([requestsAndCharges(1), requestsAndCharges(1001)]).toStrictEqual([
+      [
+        [orderingRequest('A', 1), 328],
+        [orderingRequest('Bb', 1), 330],
+      ],
+      [
+        [orderingRequest('A', 1001), 2328],
+        [orderingRequest('Bb', 1001), 2330],
+      ],
+    ]);
+  });
+
   it('keeps the bytes of a program it draws from, and of a program it cannot draw only the note, which a font entry made again takes', () => {
     const { source } = documentOf(1024, [PROVIDED, PROVIDED_DESCRIPTOR]);
     const notes: Array<string> = [];
@@ -335,6 +398,44 @@ describe('what fontProvider gave', () => {
       },
     ]);
   });
+
+  it('counts the bytes of every program it draws from for a font key, the first answer and one asked for after an edit changed the request', () => {
+    // Descriptor 23 differs from the font's descriptor 21 only in its Flags, 34 against 32, which the request carries.
+    const { document, source } = documentOf(0, [
+      PROVIDED,
+      PROVIDED_DESCRIPTOR,
+      { number: 23, body: '<</Type/FontDescriptor/FontName/Provided/Flags 34/Ascent 800/Descent -200>>' },
+    ]);
+    const asked: Array<number | undefined> = [];
+    const result = inOperation(() => {
+      // A copy of the program for each request, so that the two answers hold different buffers.
+      const drawer = new TextDrawer(
+        source,
+        font => {
+          asked.push(font.flags);
+          return Uint8Array.from(data);
+        },
+        () => undefined,
+      );
+      // A of font 20 through a model read now, whose identity is its own.
+      const draw = (): GlyphShape['kind'] => {
+        const model = new FontCache(source, undefined, 'least-recently-used').font(pdfReference(20, 0), '20.0');
+        const split = model.glyphs(latin1Bytes('A'), Number.POSITIVE_INFINITY, { checks: 0 });
+        const [glyph] = split.kind === 'glyphs' ? split.glyphs : [];
+        if (glyph === undefined) {
+          throw new Error('A does not split');
+        }
+        return drawer.shape({ font: drawFont(model), glyph, matrix: [1, 0, 0, 1, 0, 0], positionKnown: true }).kind;
+      };
+      const first = draw();
+      const afterFirst = drawer.providedBytes;
+      document.set(pdfReference(21, 0), document.get(pdfReference(23, 0)));
+      drawer.refresh();
+      return { shapes: [first, draw()], bytes: [afterFirst, drawer.providedBytes] };
+    });
+    // The program is 808 bytes, so the two answers hold 1,616.
+    expect([result, asked, data.length]).toStrictEqual([{ shapes: ['outline', 'outline'], bytes: [808, 1616] }, [32, 34], 808]);
+  });
 });
 
 describe('the font programs a TextDrawer keeps across a change of object revision', () => {
@@ -359,9 +460,9 @@ describe('the font programs a TextDrawer keeps across a change of object revisio
   });
 });
 
-describe('the bounds keptBytes scales', () => {
+describe('the bounds keptStateScaleBytes scales', () => {
   it('keeps the entries of the scaled count of fonts, and drops the one used least recently for one more', () => {
-    // At keptBytes 4,194,304, 2^25 / 8, the entries of 128 fonts are kept (1,024 / 8).
+    // At keptStateScaleBytes 4,194,304, 2^25 / 8, the entries of 128 fonts are kept (1,024 / 8).
     const { source } = documentOf(129, []);
     const kept = drawing(
       source,
@@ -376,12 +477,12 @@ describe('the bounds keptBytes scales', () => {
         draw(100 + 128);
         return [full, drawer.keptFonts];
       },
-      { keptBytes: 4_194_304 },
+      { keptStateScaleBytes: 4_194_304 },
     );
     expect(kept).toStrictEqual([range(0, 128).map(fillerKey), [...range(2, 128), 0, 128].map(fillerKey)]);
   });
 
-  // A TrueType program whose glyphs for A and B are boxes, each outline a move, three lines and a close over 4 points: counted in the outline cache at 96 bytes, 2 for each of the 6 characters of its key, 10.0#1 or 10.0#2, 512 and its arrays, 5 verbs and 4 points of 16 bytes, 689 in all.
+  // A TrueType program whose glyphs for A and B are boxes, each outline a move, three lines and a close over 4 points: counted in the outline cache at 96 bytes, 2 for each of the 3 characters of its key, 0#1 or 0#2, 512 and its arrays, 5 verbs and 4 points of 16 bytes, 683 in all, beside the font, which counts 128 and 2 for each of the 4 characters of its key, 10.0.
   const twoBoxes = syntheticTrueType({
     name: 'Boxes',
     glyphs: [{ advance: 500 }, { advance: 500, box: [0, 0, 500, 700] }, { advance: 500, box: [0, 0, 400, 600] }],
@@ -400,9 +501,9 @@ describe('the bounds keptBytes scales', () => {
   ];
 
   it('keeps outlines that count the scaled bound of the outline cache, and reads again, charged again, one evicted for an outline a byte past it', () => {
-    // The outline cache holds keptBytes / 8 bytes: 1,378, the two outlines, at keptBytes 11,024, and 1,377 at 11,016. A, B and A again: reading a box outline charges 137 bytes, recorded from the implementation, as B's first draw shows, and the third draw charges it again only where B evicted A.
+    // The outline cache holds keptStateScaleBytes / 8 bytes: 1,502, the font and the two outlines, at keptStateScaleBytes 12,016, and 1,501 at 12,008. A, B and A again: reading a box outline charges 137 bytes, recorded from the implementation, as B's first draw shows, and the third draw charges it again only where B evicted A.
     const { source } = documentOf(0, boxes);
-    const drawn = (keptBytes: number): Array<number> =>
+    const drawn = (keptStateScaleBytes: number): Array<number> =>
       drawing(
         source,
         [10],
@@ -411,16 +512,16 @@ describe('the bounds keptBytes scales', () => {
           draw(10, 'A');
           return [chargeOf(() => draw(10, 'B')), chargeOf(() => draw(10, 'A'))];
         },
-        { keptBytes, characters: ['A', 'B'] },
+        { keptStateScaleBytes, characters: ['A', 'B'] },
       );
-    expect([drawn(11_024), drawn(11_016)]).toStrictEqual([
+    expect([drawn(12_016), drawn(12_008)]).toStrictEqual([
       [137, 0],
       [137, 137],
     ]);
   });
 
-  // The charges of drawing B and then A, after A is drawn, the catalog set to itself to change the object revision, and A drawn again, at `keptBytes`.
-  const drawnAfterEdit = (keptBytes: number): Array<number> => {
+  // The charges of drawing B and then A, after A is drawn, the catalog set to itself to change the object revision, and A drawn again, at `keptStateScaleBytes`.
+  const drawnAfterEdit = (keptStateScaleBytes: number): Array<number> => {
     const { document, source } = documentOf(0, boxes);
     return drawing(
       source,
@@ -433,13 +534,13 @@ describe('the bounds keptBytes scales', () => {
         draw(10, 'A');
         return [chargeOf(() => draw(10, 'B')), chargeOf(() => draw(10, 'A'))];
       },
-      { keptBytes, characters: ['A', 'B'] },
+      { keptStateScaleBytes, characters: ['A', 'B'] },
     );
   };
 
   it('holds the outline cache made again after a change of object revision to the scaled bound', () => {
-    // As before the change, B evicts A at 11,016 and not at 11,024.
-    expect([drawnAfterEdit(11_024), drawnAfterEdit(11_016)]).toStrictEqual([
+    // As before the change, B evicts A at 12,008 and not at 12,016.
+    expect([drawnAfterEdit(12_016), drawnAfterEdit(12_008)]).toStrictEqual([
       [137, 0],
       [137, 137],
     ]);
@@ -447,7 +548,7 @@ describe('the bounds keptBytes scales', () => {
 });
 
 describe('the instances of a font a TextDrawer keeps entries and outlines for', () => {
-  it('keeps them under the font key for the first identity, also after an edit of an object the font did not read, and under the key and generation for a later identity, apart from the first', () => {
+  it('keeps them under the font key for the first identity, also after an edit of an object the font did not read, and under the key and identity serial for a later identity, apart from the first', () => {
     const { source } = documentOf(0, [...EMBEDDED, { number: 40, body: '1' }]);
     const result = inOperation(() => {
       const fonts = new FontCache(source, undefined, 'least-recently-used');
@@ -485,5 +586,51 @@ describe('the instances of a font a TextDrawer keeps entries and outlines for', 
       return [afterFirst, unrelated === first, afterUnrelated, drawer.keptFonts, shape.kind, outlineBytes(edited) - outlineBytes(first)];
     });
     expect(result).toStrictEqual([['10.0'], true, ['10.0'], ['10.0', '10.0@1'], 'outline', 2 * '@1'.length]);
+  });
+});
+
+describe('the outlines a TextDrawer keeps of a font whose key is long', () => {
+  // A TrueType program whose glyphs 1 to 20, for A to T, are boxes, each outline counted at 581 bytes beside its key: 512 and its arrays, 5 verbs and 4 points of 16 bytes.
+  const LETTERS = Array.from({ length: 20 }, (_, index) => String.fromCodePoint(0x41 + index));
+  const letterBoxes = syntheticTrueType({
+    name: 'Letters',
+    glyphs: [{ advance: 500 }, ...LETTERS.map(() => ({ advance: 500, box: [0, 0, 500, 700] as const }))],
+    characters: LETTERS.map((_, index) => [0x41 + index, index + 1] as const),
+  });
+  const letters: ReadonlyArray<TestObject> = [
+    {
+      number: 10,
+      body: `<</Type/Font/Subtype/TrueType/BaseFont/Letters/Encoding/WinAnsiEncoding/FirstChar 65/LastChar 84/Widths[${LETTERS.map(() => '500').join(' ')}]/FontDescriptor 11 0 R>>`,
+    },
+    { number: 11, body: '<</Type/FontDescriptor/FontName/Letters/Flags 32/Ascent 800/Descent -200/FontFile2 12 0 R>>' },
+    { number: 12, body: streamBody('', latin1Text(letterBoxes)) },
+  ];
+  // The key of a font written directly in the resources of object 3 under a resource name of 60,000 bytes, which the key holds in hexadecimal: 120,011 characters.
+  const LONG_KEY = `direct:3.0:${'41'.repeat(60_000)}`;
+
+  // The charge of drawing A again after A to T are drawn, at `keptStateScaleBytes`, in the font read under `key`.
+  const redrawn = (keptStateScaleBytes: number, key: string): number => {
+    const { source } = documentOf(0, letters);
+    return drawing(
+      source,
+      [10],
+      undefined,
+      draw => {
+        for (const character of LETTERS) {
+          draw(10, character);
+        }
+        return chargeOf(() => draw(10, 'A'));
+      },
+      { keptStateScaleBytes, characters: LETTERS, keyOf: () => key },
+    );
+  };
+
+  it('counts the key once for the font, so that the outline cache at the default keptStateScaleBytes keeps the outlines of 20 glyphs as under a short key', () => {
+    expect([redrawn(33_554_432, LONG_KEY), redrawn(33_554_432, '10.0')]).toStrictEqual([0, 0]);
+  });
+
+  it('keeps the 20 outlines in an outline cache that counts exactly the font and their entries, and drops the first in one a byte smaller', () => {
+    // The cache holds keptStateScaleBytes / 8 bytes. The font counts 128 and 2 for each character of its key, 240,150; the entries of glyphs 1 to 9 count 96, 2 for each of the 3 characters of their keys and 581, and those of 10 to 20 2 more, 13,682 in all: 253,832 bytes, at keptStateScaleBytes 2,030,656. Drawing A again charges 137 where T evicted it.
+    expect([redrawn(2_030_656, LONG_KEY), redrawn(2_030_648, LONG_KEY)]).toStrictEqual([0, 137]);
   });
 });

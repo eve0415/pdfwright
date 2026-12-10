@@ -568,8 +568,8 @@ describe('text clips over font programs that do not fit together', () => {
 const boxProgram = (top: number): string =>
   latin1Text(syntheticTrueType({ name: 'One', glyphs: [{ advance: 500 }, { advance: 500, box: [0, 0, 500, top] }], characters: [[0x41, 1]] }));
 
-// A 3 by 1 point page at 720 pixels an inch under `maxKeptBytes`, holding one text clip at 1 point: F1's A, embedded through descriptor 11 as a box 700 units high, F2's A, whose font has no program, so that fontProvider is asked for one and sets descriptor 11 to descriptor 15, whose program draws A 200 units high, and F1's A again 1.5 points further on; then a red fill of the page.
-const editedMidClip = (maxKeptBytes: number): RenderedPage => {
+// A 3 by 1 point page at 720 pixels an inch under `keptStateScaleBytes`, holding one text clip at 1 point: F1's A, embedded through descriptor 11 as a box 700 units high, F2's A, whose font has no program, so that fontProvider is asked for one and sets descriptor 11 to descriptor 15, whose program draws A 200 units high, and F1's A again 1.5 points further on; then a red fill of the page.
+const editedMidClip = (keptStateScaleBytes: number): RenderedPage => {
   const document = loadDocument(
     textPdfBytes({
       pages: [
@@ -594,7 +594,7 @@ const editedMidClip = (maxKeptBytes: number): RenderedPage => {
   );
   return renderPage(document, 0, {
     size: { kind: 'resolution', pixelsPerInch: 720 },
-    maxKeptBytes,
+    keptStateScaleBytes,
     fontProvider: () => {
       document.set({ kind: 'reference', objectNumber: 11, generation: 0 }, document.get({ kind: 'reference', objectNumber: 15, generation: 0 }));
       return undefined;
@@ -603,18 +603,23 @@ const editedMidClip = (maxKeptBytes: number): RenderedPage => {
 };
 
 describe('text clips over a font program an edit replaces while the clip is built', () => {
-  // Ten pixels a point: F1's first A covers columns 0 to 4 and rows 3 to 9, and F2's A, drawn as a box up to its ascent of 800, columns 5 to 9 and rows 2 to 9. The third A, columns 15 to 19, is the 700-unit box while the outline cache still holds the A read before the edit, as at the default maxKeptBytes, and the 200-unit box, rows 8 and 9, at maxKeptBytes 4,096, under which the cache has dropped it and it is read again from program 16.
+  // Ten pixels a point: F1's first A covers columns 0 to 4 and rows 3 to 9, and F2's A, drawn as a box up to its ascent of 800, columns 5 to 9 and rows 2 to 9. The third A, columns 15 to 19, is the 700-unit box while the outline cache still holds the A read before the edit, as at the default keptStateScaleBytes, and the 200-unit box, rows 8 and 9, at keptStateScaleBytes 4,096, under which the cache has dropped it and it is read again from program 16.
+  const first = 'RRRRRRRRRR';
+  const warnings = [{ kind: 'font-not-drawn', detail: 'Missing: not-embedded: the font embeds no program; fontProvider gave no program' }];
+  const top = ['..............................', '..............................', '.....RRRRR....................'];
+  const before = { warnings, rows: [...top, ...Array.from({ length: 7 }, () => `${first}.....RRRRR..........`)] };
+  const after = {
+    warnings,
+    rows: [...top, ...Array.from({ length: 5 }, () => `${first}....................`), ...Array.from({ length: 2 }, () => `${first}.....RRRRR..........`)],
+  };
+
   it("clips a glyph read again from the program put in place with that program's outline, and one the outline cache still holds with the outline read before", () => {
-    const first = 'RRRRRRRRRR';
-    const warnings = [{ kind: 'font-not-drawn', detail: 'Missing: not-embedded: the font embeds no program; fontProvider gave no program' }];
-    const top = ['..............................', '..............................', '.....RRRRR....................'];
-    expect([drawn(editedMidClip(33_554_432)), drawn(editedMidClip(4096))]).toStrictEqual([
-      { warnings, rows: [...top, ...Array.from({ length: 7 }, () => `${first}.....RRRRR..........`)] },
-      {
-        warnings,
-        rows: [...top, ...Array.from({ length: 5 }, () => `${first}....................`), ...Array.from({ length: 2 }, () => `${first}.....RRRRR..........`)],
-      },
-    ]);
+    expect([drawn(editedMidClip(33_554_432)), drawn(editedMidClip(4096))]).toStrictEqual([before, after]);
+  });
+
+  it('clips with the outline read before the edit while the outline cache holds it with its font, and with the one read again in a cache a byte smaller', () => {
+    // The cache holds keptStateScaleBytes / 8 bytes: F1's A counts 96, 2 for each of the 3 characters of its key, 0#1, and 581 for its outline, and the font 128 and 2 for each of the 4 characters of its key, 10.0, 819 in all at keptStateScaleBytes 6,552 and one byte past the 818 of 6,544. F2's A, which cannot be drawn, is not kept.
+    expect([drawn(editedMidClip(6552)), drawn(editedMidClip(6544))]).toStrictEqual([before, after]);
   });
 });
 

@@ -1,5 +1,7 @@
 import type { FontWarningCode } from '../font/fontModel.ts';
 
+import { copiedText, cutDetail, truncatedDetail } from '../warning/warningText.ts';
+
 /**
  * Nonfatal diagnostics from loading fonts, interpreting content or inspecting a page's resources.
  * A warning never stops an inspection: the result says what could be read and whether it is complete.
@@ -29,26 +31,15 @@ export interface InspectWarning {
 }
 
 export const MAX_INSPECT_WARNINGS = 1024;
-const MAX_DETAIL = 512;
-
-// Copy a truncated detail into one string so it cannot keep the rest of the text alive.
+// A detail as cutDetail keeps it, its tail shared with an equal one in `tails` when given.
 const keptDetail = (detail: string, tails?: Map<string, string>): string => {
-  if (detail.length <= MAX_DETAIL) {
-    return detail;
-  }
-  let length = MAX_DETAIL - 1;
-  const last = detail.charCodeAt(length - 1);
-  if (last >= 0xd8_00 && last <= 0xdb_ff) {
-    length--;
-  }
-  const units = Array.from({ length }, (_, index) => detail.charCodeAt(index));
-  units.push(0x20_26);
-  if (tails === undefined) {
-    return String.fromCharCode(...units);
+  const cut = cutDetail(detail);
+  if (cut === detail || tails === undefined) {
+    return cut;
   }
   // The start often names an operator and its offset, while the rest repeats the same error.
-  const prefix = String.fromCharCode(...units.slice(0, 128));
-  const tail = String.fromCharCode(...units.slice(128));
+  const prefix = copiedText(cut, 0, 128);
+  const tail = copiedText(cut, 128, cut.length);
   const known = tails.get(tail);
   if (known !== undefined) {
     return prefix + known;
@@ -146,7 +137,7 @@ export class PageWarnings {
     if (this.#omitted > 0) {
       warnings.push({
         code: 'warnings-truncated',
-        detail: `${String(this.#omitted)} further warnings were not kept past the first ${String(MAX_INSPECT_WARNINGS)}`,
+        detail: truncatedDetail(this.#omitted, MAX_INSPECT_WARNINGS),
       });
     }
     return warnings;

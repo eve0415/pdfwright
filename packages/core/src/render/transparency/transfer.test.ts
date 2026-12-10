@@ -797,15 +797,15 @@ describe('a graphics state set again with a direct transfer function refused for
   });
 });
 
-// Function 100, INVERT, read twice through TransferTables made with `keptBytes`: the readings with what each charged, and the entries kept and their bytes.
-const readTwice = (keptBytes: number) => {
-  const tables = new TransferTables(documentOver(functions), keptBytes);
+// Function 100, INVERT, read twice through TransferTables made with `keptStateScaleBytes`: the readings with what each charged, and the entries kept and their bytes.
+const readTwice = (keptStateScaleBytes: number) => {
+  const tables = new TransferTables(documentOver(functions), keptStateScaleBytes);
   const readings = [charged(tables, pdfReference(100, 0)), charged(tables, pdfReference(100, 0))];
   return { readings, size: tables.size, bytes: tables.keptBytes };
 };
 
-describe('the bounds keptBytes scales', () => {
-  // At keptBytes 4,194,304, 2^25 / 8, at most 32 tables (256 / 8) are kept, counting at most 524,288 bytes (4 MiB / 8), and a build may count 524,288 bytes.
+describe('the bounds keptStateScaleBytes scales', () => {
+  // At keptStateScaleBytes 4,194,304, 2^25 / 8, at most 32 tables (256 / 8) are kept, counting at most 524,288 bytes (4 MiB / 8), and a build may count 524,288 bytes.
   const kept = 4_194_304;
   const bound = 524_288;
   // Object 100 + n is 0.5 + n / 1000 minus x, each its own function.
@@ -884,7 +884,7 @@ describe('the bounds keptBytes scales', () => {
     expect(charged(tables, pdfReference(100, 0))).toStrictEqual({ reading: functionFailed('ResourceLimitError', 'shading-function-bytes'), bytes: 525_240 });
   });
 
-  it('keeps one table at keptBytes 131,071, where 256 tables scale to 0, and builds it again once another is kept after it', () => {
+  it('keeps one table at keptStateScaleBytes 131,071, where 256 tables scale to 0, and builds it again once another is kept after it', () => {
     // 256 × 131,071 / 2^25 = 0.99, kept at 1; the bound on bytes there, 16,383, holds a table of 512 bytes, and a build may count 16,383 bytes, more than INVERT's.
     const tables = new TransferTables(documentOver(functions), 131_071);
     const [a, b] = [pdfReference(100, 0), pdfReference(101, 0)];
@@ -896,7 +896,7 @@ describe('the bounds keptBytes scales', () => {
   });
 
   it('keeps no entry that alone counts more than the scaled bound on bytes, so that it is read again at its next use', () => {
-    // At keptBytes 2,048 the bound is 256 bytes and at 2,047 it is 255 (4 MiB × 2,047 / 2^25 is 255.875): the build of INVERT, which counts more than 3,072 bytes, is refused at both, and its refusal, counted at 256 bytes, is kept only at the first. Its read charges what INVERT's object counts.
+    // At keptStateScaleBytes 2,048 the bound is 256 bytes and at 2,047 it is 255 (4 MiB × 2,047 / 2^25 is 255.875): the build of INVERT, which counts more than 3,072 bytes, is refused at both, and its refusal, counted at 256 bytes, is kept only at the first. Its read charges what INVERT's object counts.
     const pastBytes = functionFailed('ResourceLimitError', 'shading-function-bytes');
     expect([readTwice(2048), readTwice(2047)]).toStrictEqual([
       {

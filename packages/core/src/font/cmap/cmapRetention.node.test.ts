@@ -1,12 +1,14 @@
 import { describe, expect, it, vi } from 'vitest';
 
+import { currentMeter } from '../../document/operation.ts';
 import { pdfReference } from '../../object/pdfObject.ts';
 import { inOperation } from '../../testing/inOperation.ts';
 import { latin1Bytes, streamBody } from '../../testing/pdfBuilder.ts';
-import { FontCache } from '../loadFont.ts';
+import { FontCache } from '../fontCache.ts';
 import { fontDocument } from '../testing/fontDocument.ts';
 
 import { CMap } from './cmap.ts';
+import { CMapResolver } from './cmapResolver.ts';
 import { parseCMap } from './parseCMap.ts';
 
 const isCollector = (value: unknown): value is () => void => typeof value === 'function';
@@ -36,6 +38,16 @@ const heldBytes = (): number => {
   return heapUsed + arrayBuffers;
 };
 
+// heldBytes after collections that each run in a later task, so that what the work just released is not counted.
+const settledBytes = async (): Promise<number> => {
+  for (let pass = 0; pass < 5; pass += 1) {
+    await new Promise(resolve => {
+      setTimeout(resolve, 0);
+    });
+  }
+  return heldBytes();
+};
+
 const hex = (value: number, bytes: number): string => value.toString(16).padStart(bytes * 2, '0');
 
 // Entries written as briefly as the syntax allows, `count` of them in blocks of 100 under `operator`.
@@ -48,12 +60,24 @@ const blocks = (count: number, operator: string, entry: (index: number) => strin
   return text;
 };
 
-// Walk own data properties and count each backing buffer once, including any bytes beyond a retained view.
+const isSet = (value: unknown): value is ReadonlySet<unknown> => typeof value === 'object' && value !== null && Object.getPrototypeOf(value) === Set.prototype;
+const isMap = (value: unknown): value is ReadonlyMap<unknown, unknown> =>
+  typeof value === 'object' && value !== null && Object.getPrototypeOf(value) === Map.prototype;
+
+// Walk own data properties and the members of each Set and Map, and count each backing buffer once, including any bytes beyond a retained view, each array element and Set or Map member as a slot, and the characters of each string reached.
 const retainedStorage = (roots: ReadonlyArray<object>) => {
   const seen = new Set<object>();
   const buffers = new Set<ArrayBufferLike>();
   const pending = [...roots];
   let slots = 0;
+  let characters = 0;
+  const reach = (child: unknown): void => {
+    if (typeof child === 'string') {
+      characters += child.length;
+    } else if (typeof child === 'object' && child !== null) {
+      pending.push(child);
+    }
+  };
   for (let value = pending.pop(); value !== undefined; value = pending.pop()) {
     if (seen.has(value)) {
       continue;
@@ -66,14 +90,24 @@ const retainedStorage = (roots: ReadonlyArray<object>) => {
     if (Array.isArray(value)) {
       slots += value.length;
     }
-    for (const descriptor of Object.values(Object.getOwnPropertyDescriptors(value))) {
-      const child: unknown = descriptor.value;
-      if (typeof child === 'object' && child !== null) {
-        pending.push(child);
+    if (isSet(value)) {
+      slots += value.size;
+      for (const member of value) {
+        reach(member);
       }
     }
+    if (isMap(value)) {
+      slots += value.size;
+      for (const [key, member] of value) {
+        reach(key);
+        reach(member);
+      }
+    }
+    for (const descriptor of Object.values(Object.getOwnPropertyDescriptors(value))) {
+      reach(descriptor.value);
+    }
   }
-  return { bytes: Array.from(buffers).reduce((total, buffer) => total + buffer.byteLength, 0), objects: seen.size, slots };
+  return { bytes: Array.from(buffers).reduce((total, buffer) => total + buffer.byteLength, 0), objects: seen.size, slots, characters };
 };
 
 const parsedAndReady = (text: string): readonly [CMap, ReturnType<typeof parseCMap>['problems']] => {
@@ -113,16 +147,27 @@ describe('what a parsed CMap holds', () => {
       text: blocks(ARRAYS, 'bfrange', index => `<${hex(index * 4, 2)}><${hex(index * 4 + 3, 2)}>[<41><42><43><44>]`),
       limit: 42 * ARRAYS,
     },
-    { label: '3-byte codespace ranges', text: blocks(MANY, 'codespacerange', index => `<${hex(index, 3)}><${hex(index, 3)}>`), limit: 6 * MANY },
     { label: 'malformed cidchar entries', text: blocks(MANY, 'cidchar', index => `<${hex(index, 2)}>/a`), limit: 5 * MANY },
     { label: 'destinations with an unpaired surrogate', text: blocks(MANY, 'bfchar', index => `<${hex(index, 2)}><d800>`), limit: 17 * MANY },
     { label: 'cut destinations', text: '1 beginbfchar <01> <d800'.concat('0041'.repeat(600), '> endbfchar'), limit: 2064 },
     { label: 'usecmap operators without a name', text: 'usecmap\n'.repeat(200_000), limit: 200_000 },
   ])('keeps $label in bounded backing storage without an array slot or object per entry', ({ text, limit }) => {
-    const { bytes, objects, slots } = retainedStorage(parsedAndReady(text));
+    const { bytes, objects, slots, characters } = retainedStorage(parsedAndReady(text));
     expect(bytes).toBeLessThanOrEqual(limit);
     expect(objects).toBeLessThan(60);
     expect(slots).toBeLessThan(32);
+    expect(characters).toBeLessThan(32);
+  });
+
+  it("keeps 3-byte codespace ranges in bounded backing storage beside one key of each range's length and bounds, by which identical ranges are indexed once", () => {
+    const { bytes, objects, slots, characters } = retainedStorage(
+      parsedAndReady(blocks(MANY, 'codespacerange', index => `<${hex(index, 3)}><${hex(index, 3)}>`)),
+    );
+    // A Set holds one key of 1 + 2 × 3 characters for each range, which held about 3.1 MB for these 65,000 ranges beside their 390,000 bytes of bounds.
+    expect(bytes).toBeLessThanOrEqual(6 * MANY);
+    expect(objects).toBeLessThan(60);
+    expect(slots).toBeLessThanOrEqual(MANY + 32);
+    expect(characters).toBeLessThanOrEqual(7 * MANY);
   });
 
   it('shares empty mapping and problem storage across CMaps', () => {
@@ -140,7 +185,7 @@ describe('what a parsed CMap holds', () => {
   it.each(['', '1 begincodespacerange <0000> <ffff> endcodespacerange'])('shares the inherited codespace groups when a child adds no ranges (%s)', ranges => {
     const [parent] = parsedAndReady('1 begincodespacerange <0000> <ffff> endcodespacerange');
     const parsed = parseCMap(latin1Bytes(`/Parent usecmap /WMode 1 def ${ranges}`), 2);
-    const child = new CMap(parsed, parent);
+    const child = inOperation(() => new CMap(parsed, parent));
     const parentStorage = retainedStorage([parent]);
     const childStorage = retainedStorage([child]);
     expect([childStorage.bytes - parentStorage.bytes, childStorage.objects - parentStorage.objects, childStorage.slots - parentStorage.slots]).toStrictEqual([
@@ -148,20 +193,61 @@ describe('what a parsed CMap holds', () => {
     ]);
   });
 
-  it('keeps one group of bounds per code length for each CMap in a chain', () => {
+  it('keeps one group of bounds per code length for each CMap in a chain, and the keys of the chain in sets that halve in size', () => {
     const count = 128;
     let cmap: CMap | undefined;
     for (let index = 0; index < count; index++) {
       const code = hex(index, 2);
       const parsed = parseCMap(latin1Bytes(`1 begincodespacerange <${code}> <${code}> endcodespacerange`), 2);
-      cmap = new CMap(parsed, cmap);
+      const parent = cmap;
+      cmap = inOperation(() => new CMap(parsed, parent));
     }
     if (cmap === undefined) {
       throw new Error('the chain has no CMap');
     }
     const baseline = retainedStorage(parsedAndReady(''));
     const storage = retainedStorage([cmap]);
-    expect([storage.bytes - baseline.bytes, storage.slots - baseline.slots]).toStrictEqual([4 * count, 4 * count]);
+    // Each CMap adds one key of 5 characters: the chain held 609 set members, reaching 3,045 characters, and 358 slots of lists of sets. A set of every inherited key for each CMap held 8,256 members and reached 41,280 characters, and a list of each CMap's own set held 8,256 slots of lists.
+    expect(storage.bytes - baseline.bytes).toBe(4 * count);
+    expect(storage.slots - baseline.slots).toBeLessThanOrEqual(4 * count + 8 * count);
+    expect(storage.objects - baseline.objects).toBeLessThanOrEqual(16 * count);
+    expect(storage.characters - baseline.characters).toBeLessThanOrEqual(5 * 8 * count);
+  });
+
+  it('keeps one key for each codespace range a child adds over a one-range parent, without an object for each range', () => {
+    const [parent] = parsedAndReady('1 begincodespacerange <0000> <0000> endcodespacerange');
+    const parsed = parseCMap(latin1Bytes(blocks(MANY, 'codespacerange', index => `<${hex(index + 1, 2)}><${hex(index + 1, 2)}>`)), 2);
+    const child = inOperation(() => new CMap(parsed, parent));
+    const parentStorage = retainedStorage([parent]);
+    const storage = retainedStorage([child]);
+    // A binary radix tree of the keys held an object for each key, about 70 bytes a key.
+    expect(storage.objects - parentStorage.objects).toBeLessThan(60);
+    expect(storage.slots - parentStorage.slots).toBeLessThanOrEqual(MANY + 32);
+    expect(storage.characters - parentStorage.characters).toBeLessThanOrEqual(5 * (MANY + 1));
+  });
+
+  it('holds about what it is charged for children of 65,000 codespace ranges each over one cached one-range parent', async () => {
+    const children = 4;
+    const ranges = blocks(MANY, 'codespacerange', index => `<${hex(index + 1, 2)}><${hex(index + 1, 2)}>`);
+    const document = fontDocument([
+      { number: 10, body: streamBody('/Type/CMap', '1 begincodespacerange <0000> <0000> endcodespacerange') },
+      ...Array.from({ length: children }, (_, index) => ({ number: 20 + index, body: streamBody('/Type/CMap/UseCMap 10 0 R', ranges) })),
+    ]);
+    const resolver = new CMapResolver(document, undefined);
+    inOperation(() => resolver.stream(pdfReference(10, 0)));
+    const before = await settledBytes();
+    const charged = inOperation(() => {
+      const meter = currentMeter();
+      const start = meter.used;
+      for (let index = 0; index < children; index++) {
+        resolver.stream(pdfReference(20 + index, 0));
+      }
+      return meter.used - start;
+    });
+    const held = (await settledBytes()) - before;
+    expect(inOperation(() => resolver.stream(pdfReference(20, 0))).kind).toBe('cmap');
+    // A binary radix tree of the keys held 6.0 to 6.2 bytes for each byte charged, and a child Set of the keys it adds about 2.3 to 2.6.
+    expect(held / charged).toBeLessThan(4);
   });
 
   it('decodes a truncated range destination only once across different codes', () => {
