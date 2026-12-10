@@ -1392,14 +1392,16 @@ class Interpreter {
     }
   }
 
-  private retainStateOperands({ line, fill, stroke, font }: GraphicsState): void {
+  // Counts a state slot as one more holder of the state's dash and colour arrays and of its font selection.
+  private addStateHolds({ line, fill, stroke, font }: GraphicsState): void {
     this.stateOperands.retain(line.dash);
     this.stateOperands.retain(fill.components);
     this.stateOperands.retain(stroke.components);
     this.selections.addHolder(font?.selection);
   }
 
-  private releaseStateOperands({ line, fill, stroke, font }: GraphicsState): void {
+  // Counts a state slot as no longer holding the state's dash and colour arrays and its font selection.
+  private removeStateHolds({ line, fill, stroke, font }: GraphicsState): void {
     this.stateOperands.release(line.dash);
     this.stateOperands.release(fill.components);
     this.stateOperands.release(stroke.components);
@@ -1469,10 +1471,11 @@ class Interpreter {
     return font?.key === key ? font.value : undefined;
   }
 
-  private releaseStreamOperands(): void {
-    this.releaseStateOperands(this.state);
+  // Removes the holds of a stream's current and saved states, and of the colour selections it kept where colour operators are ignored.
+  private removeStreamHolds(): void {
+    this.removeStateHolds(this.state);
     for (const saved of this.stack) {
-      this.releaseStateOperands(saved);
+      this.removeStateHolds(saved);
     }
     this.stateOperands.release(this.ignored.fill?.components);
     this.stateOperands.release(this.ignored.stroke?.components);
@@ -1493,8 +1496,8 @@ class Interpreter {
     if (this.markedContent.length > 0) {
       this.warn('marked-content-unbalanced', `${String(this.markedContent.length)} marked-content sequences are not closed by EMC`, false);
     }
-    this.releaseStreamOperands();
-    // Annotation appearances start from the initial state and read only the soft mask of the state the page content ended in, so the page's arrays are dropped with their count.
+    this.removeStreamHolds();
+    // Annotation appearances start from the initial state and read only the soft mask of the state the page content ended in, so the holds of the page's states on their arrays and font selections are removed.
     this.state = { ...INITIAL_STATE, softMask: this.state.softMask };
     this.stack = [];
     this.ignored = {};
@@ -2365,10 +2368,10 @@ class Interpreter {
     this.clipFonts = undefined;
     this.ignored = {};
     this.textObject = undefined;
-    // A stream's initial arrays come from its enclosing states or from the shared defaults.
+    // A stream's initial arrays and font come from its enclosing states or from the shared defaults.
     // Its current state holds its own references as it replaces them or saves them with q.
     this.state = scope.initial;
-    this.retainStateOperands(this.state);
+    this.addStateHolds(this.state);
     this.stack = [];
     this.clipMarks = [];
     this.clipByteMarks = [];
@@ -2398,7 +2401,7 @@ class Interpreter {
         );
       }
     } finally {
-      this.releaseStreamOperands();
+      this.removeStreamHolds();
       ({
         state: this.state,
         stack: this.stack,
@@ -2519,7 +2522,7 @@ class Interpreter {
       if (this.stack.length >= MAX_STATE_DEPTH) {
         throw new ResourceLimitError('graphics-state-depth', `graphics states nest deeper than ${String(MAX_STATE_DEPTH)}`);
       }
-      this.retainStateOperands(this.state);
+      this.addStateHolds(this.state);
       this.stack.push(this.state);
       if (this.draw !== undefined) {
         this.clipMarks.push(this.clipNodes);
@@ -2540,12 +2543,12 @@ class Interpreter {
         try {
           this.dropMask(this.state.softMask);
         } catch (error: unknown) {
-          this.releaseStateOperands(saved);
+          this.removeStateHolds(saved);
           throw error;
         }
       }
       if (saved !== undefined) {
-        this.releaseStateOperands(this.state);
+        this.removeStateHolds(this.state);
         this.state = saved;
       }
       // A mark is pushed with each state q saves for a draw handler, so an unbalanced Q finds none and drops no node.
