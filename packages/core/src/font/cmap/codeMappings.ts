@@ -92,18 +92,30 @@ export type DestinationUnits =
   | { readonly kind: 'string'; readonly units: ReadonlyArray<number>; readonly truncated: boolean }
   | { readonly kind: 'array'; readonly strings: ReadonlyArray<ReadonlyArray<number> | undefined> };
 
+// The destinations of UnicodeMappings by position, laid out as its `starts`, `counts`, `strings` and `units` are.
+interface PackedDestinations {
+  readonly starts: Uint32Array;
+  readonly counts: Uint16Array;
+  readonly strings: Uint32Array;
+  readonly units: Uint16Array;
+}
+
 /** Collects the bfchar and bfrange mappings of a CMap file in the order read, for UnicodeMappings. */
 export class UnicodeColumns {
   readonly lengths: Array<number> = [];
   readonly lows: Array<number> = [];
   readonly highs: Array<number> = [];
   // For each mapping, the offset of its units in `units`, or of its strings in `strings`, flagged as `starts` in UnicodeMappings is; and its unit count, or its string count.
-  readonly starts: Array<number> = [];
-  readonly counts: Array<number> = [];
-  readonly strings: Array<number> = [];
-  readonly units: UnitList = new UnitList();
-  // Each array destination's strings, each other mapping one: the entries a usecmap chain counts.
-  count: number = 0;
+  private readonly starts: Array<number> = [];
+  private readonly counts: Array<number> = [];
+  private readonly strings: Array<number> = [];
+  private readonly units: UnitList = new UnitList();
+  private entries: number = 0;
+
+  /** Each array destination's strings, each other mapping one: the entries a usecmap chain counts. */
+  get count(): number {
+    return this.entries;
+  }
 
   push(code: { readonly length: number; readonly low: number; readonly high: number }, destination: DestinationUnits): void {
     this.lengths.push(code.length);
@@ -115,7 +127,7 @@ export class UnicodeColumns {
       for (const unit of destination.units) {
         this.units.push(unit);
       }
-      this.count++;
+      this.entries++;
       return;
     }
     this.starts.push(this.strings.length | ARRAY_DESTINATION);
@@ -127,7 +139,67 @@ export class UnicodeColumns {
       }
     }
     this.strings.push(this.units.length);
-    this.count += destination.strings.length;
+    this.entries += destination.strings.length;
+  }
+
+  // How many code units the destination of mapping `entry` holds.
+  private unitsOf(entry: number): number {
+    const start = this.starts[entry] ?? 0;
+    const count = this.counts[entry] ?? 0;
+    if ((start & ARRAY_DESTINATION) === 0) {
+      return count;
+    }
+    const first = start & OFFSET;
+    return ((this.strings[first + count] ?? 0) & OFFSET) - ((this.strings[first] ?? 0) & OFFSET);
+  }
+
+  /** The destinations of the mappings `order` lists, in its order, in arrays of their exact length. */
+  packed(order: Uint32Array): PackedDestinations {
+    let unitTotal = 0;
+    let stringTotal = 0;
+    for (const entry of order) {
+      unitTotal += this.unitsOf(entry);
+      if (((this.starts[entry] ?? 0) & ARRAY_DESTINATION) !== 0) {
+        stringTotal += (this.counts[entry] ?? 0) + 2;
+      }
+    }
+    const packed = {
+      starts: new Uint32Array(order.length),
+      counts: new Uint16Array(order.length),
+      strings: new Uint32Array(stringTotal),
+      units: new Uint16Array(unitTotal),
+    };
+    let unitAt = 0;
+    let stringAt = 0;
+    const copy = (from: number, to: number): void => {
+      for (let index = from; index < to; index++) {
+        packed.units[unitAt] = this.units.at(index);
+        unitAt++;
+      }
+    };
+    for (const [position, entry] of order.entries()) {
+      const start = this.starts[entry] ?? 0;
+      const count = this.counts[entry] ?? 0;
+      if ((start & ARRAY_DESTINATION) === 0) {
+        packed.starts[position] = unitAt | (start & TRUNCATED);
+        packed.counts[position] = count;
+        copy(start & OFFSET, (start & OFFSET) + count);
+        continue;
+      }
+      packed.starts[position] = stringAt | ARRAY_DESTINATION;
+      packed.strings[stringAt] = count;
+      stringAt++;
+      const first = start & OFFSET;
+      for (let index = first; index <= first + count; index++) {
+        const boundary = this.strings[index] ?? 0;
+        packed.strings[stringAt] = unitAt | (boundary & MISSING);
+        stringAt++;
+        if (index < first + count) {
+          copy(boundary & OFFSET, (this.strings[index + 1] ?? 0) & OFFSET);
+        }
+      }
+    }
+    return packed;
   }
 }
 
@@ -158,57 +230,11 @@ export class UnicodeMappings {
     this.length = columns.lengths.length;
     this.count = columns.count;
     this.table = table;
-    const unitsOf = (entry: number): number => {
-      const start = columns.starts[entry] ?? 0;
-      const count = columns.counts[entry] ?? 0;
-      if ((start & ARRAY_DESTINATION) === 0) {
-        return count;
-      }
-      const first = start & OFFSET;
-      return ((columns.strings[first + count] ?? 0) & OFFSET) - ((columns.strings[first] ?? 0) & OFFSET);
-    };
-    let unitTotal = 0;
-    let stringTotal = 0;
-    for (const entry of order) {
-      unitTotal += unitsOf(entry);
-      if (((columns.starts[entry] ?? 0) & ARRAY_DESTINATION) !== 0) {
-        stringTotal += (columns.counts[entry] ?? 0) + 2;
-      }
-    }
-    this.starts = new Uint32Array(order.length);
-    this.counts = new Uint16Array(order.length);
-    this.strings = new Uint32Array(stringTotal);
-    this.units = new Uint16Array(unitTotal);
-    let unitAt = 0;
-    let stringAt = 0;
-    const copy = (from: number, to: number): void => {
-      for (let index = from; index < to; index++) {
-        this.units[unitAt] = columns.units.at(index);
-        unitAt++;
-      }
-    };
-    for (const [position, entry] of order.entries()) {
-      const start = columns.starts[entry] ?? 0;
-      const count = columns.counts[entry] ?? 0;
-      if ((start & ARRAY_DESTINATION) === 0) {
-        this.starts[position] = unitAt | (start & TRUNCATED);
-        this.counts[position] = count;
-        copy(start & OFFSET, (start & OFFSET) + count);
-        continue;
-      }
-      this.starts[position] = stringAt | ARRAY_DESTINATION;
-      this.strings[stringAt] = count;
-      stringAt++;
-      const first = start & OFFSET;
-      for (let index = first; index <= first + count; index++) {
-        const boundary = columns.strings[index] ?? 0;
-        this.strings[stringAt] = unitAt | (boundary & MISSING);
-        stringAt++;
-        if (index < first + count) {
-          copy(boundary & OFFSET, (columns.strings[index + 1] ?? 0) & OFFSET);
-        }
-      }
-    }
+    const packed = columns.packed(order);
+    this.starts = packed.starts;
+    this.counts = packed.counts;
+    this.strings = packed.strings;
+    this.units = packed.units;
   }
 
   static build(columns: UnicodeColumns): UnicodeMappings {
