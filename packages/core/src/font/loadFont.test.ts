@@ -23,15 +23,13 @@ import { textPdfBytes } from '../testing/textPdf.ts';
 import { MAX_OBJECT_NUMBER } from '../xref/xrefSection.ts';
 
 import { CMap } from './cmap/cmap.ts';
+import { compareFontValues, fontDictionaryForm, MAX_COMPARED_FONT_STEPS } from './fontValueComparison.ts';
 import {
-  compareFontValues,
   FontCache as FontCacheOutsideOperation,
-  fontDictionaryForm,
   fontKey,
   fontResourceOwner,
   graphicsStateFontOwner,
   MAX_CACHED_CODES,
-  MAX_COMPARED_FONT_STEPS,
   MAX_FONT_CACHE_BYTES,
 } from './loadFont.ts';
 import { ReadSet } from './readSet.ts';
