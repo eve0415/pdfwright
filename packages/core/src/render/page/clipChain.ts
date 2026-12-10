@@ -423,7 +423,7 @@ export class ClipChain {
     for (const glyph of node.glyphs) {
       const looked = this.text.shape(glyph);
       // The program is the one the glyph was just read from; with the font's key and the glyph index it names one outline, whichever instance of the font read it (the outline cache keeps it by instance, `instanceKey`).
-      const program = looked.kind === 'outline' ? looked.source() : undefined;
+      const program = looked.kind === 'outline' ? looked.program : undefined;
       const key = looked.kind === 'outline' ? `${glyph.font.key}#${String(looked.glyph)}` : undefined;
       const fromProgram = key === undefined ? undefined : outlines.get(program);
       const known = key === undefined ? undefined : fromProgram?.get(key);
