@@ -972,6 +972,22 @@ describe('a space built over kept spaces that a resolver keeping nothing would h
     ]);
   });
 
+  // The same pair with W's array holding 180 zeros, so that W reads 29,709 bytes: at 70,182 Y is dropped and W is kept at 29,709, within the bound of 35,091; at 70,184 Y stays, and W, counted with the profile Y holds at 6,048 bytes more, passes the bound of 35,092 and is refused. Whether a space is refused is therefore not monotone in keptStateScaleBytes.
+  it('refuses an Indexed space at a keptStateScaleBytes above one that draws it when only the larger keeps its base', () => {
+    const page: TextPdf = {
+      pages: [{ content: '0 0 1 1 re f' }],
+      objects: [{ number: 7, body: `[/ICCBased 103 0 R ${zeros(100)}]` }, { number: 8, body: `[/Indexed 7 0 R 1<ff000000ff00> ${zeros(180)}]` }, SRGB],
+    };
+    expect(alone(page, [70_182, 70_184])).toStrictEqual([
+      { shown: [0x00_ff_00], kept: [29_709], warnings: [] },
+      {
+        shown: ['unreadable'],
+        kept: [0],
+        warnings: ['colour-space-unreadable:color-space-bytes colour space /W: the colour space counts more than 35092 bytes'],
+      },
+    ]);
+  });
+
   // Y, 7 0 R, an ICCBased space whose array holds 360 zeros, is kept at 62,163 bytes with the profile, X, a Separation space over Y, at 61,962 beside it, and W, an Indexed space over X whose array holds 600 zeros, reads 96,905 bytes, its lookup and palette counting 61,972 with what X holds. Below 262,144 bytes of keptStateScaleBytes one space is kept: keeping X drops Y, leaving X at 68,010 bytes with the profile, which with W's lookup and palette stays within the bound of 131,071 at 262,142, so that W counts what it read beside the profile X holds, 102,953 bytes with it. From 262,144 two are kept: Y stays beside X, 124,125 bytes, and W's lookup and palette pass the bound of 131,072 beside them and drop them, so that W counts what it read without the profile it adds, 96,905 bytes with it. W is drawn at both.
   it('counts an Indexed space over two kept levels as a resolver that keeps one space and one that keeps two would', () => {
     const page: TextPdf = {
