@@ -758,6 +758,56 @@ describe('the lifetime of a copied font dictionary', () => {
   });
 });
 
+const SIMPLE_FONT = '<</Type/Font/Subtype/Type1/BaseFont/Helvetica/FirstChar 65/LastChar 65/Widths[600]>>';
+
+// Reads a simple font given as the direct dictionary a parse of object 31 gives through a least-recently-used cache, which keeps that value since the model holds its entries, then, after an edit of object 30, which no font reads, selects it with the equal values parses of objects 32 and 33 give, in that order; object 14 is parsed last, so that the document keeps none of them. Only weak references to the model and the three values leave this function, with the cache, whether each selection gave the model, and the comparisons the cache made.
+const selectWithEqualValues = () => {
+  const source = fontDocument(
+    [
+      { number: 30, body: '1' },
+      ...[31, 32, 33].map(number => ({ number, body: SIMPLE_FONT })),
+      { number: 13, body: `<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Pad[${'0 '.repeat(Math.ceil(MAX_FONT_CACHE_BYTES / 72))}]>>` },
+      { number: 14, body: '<</Filler 1>>' },
+    ],
+    { parsedObjectCacheBytes: 0, maxObjectValues: 1_000_000 },
+  );
+  return inOperation(() => {
+    const parsed = (number: number): PdfDirectObject => {
+      const value = source.objects.deref(pdfReference(number, 0));
+      if (value?.kind !== 'dictionary') {
+        throw new Error(`object ${String(number)} is not a dictionary`);
+      }
+      return value;
+    };
+    const cache = new FontCache(source, undefined, 'least-recently-used');
+    const original = parsed(31);
+    const model = cache.font(original, 'direct font');
+    source.objects.set(pdfReference(30, 0), pdfInteger(2));
+    const equal = parsed(32);
+    const latest = parsed(33);
+    const same = [cache.font(equal, 'direct font') === model, cache.font(latest, 'direct font') === model];
+    source.objects.deref(pdfReference(14, 0));
+    return { cache, same, comparisons: cache.compared.comparisons, weak: [model, original, equal, latest].map(value => new WeakRef<object>(value)) };
+  });
+};
+
+describe('the values a direct font is selected with', () => {
+  it('holds the value the font was read from while the cache keeps the font, holds neither equal value it was selected with after an edit, and holds none of them once the font is dropped', async () => {
+    const { cache, same, comparisons, weak } = selectWithEqualValues();
+    await collect();
+    const kept = weak.map(value => value.deref() !== undefined);
+    readFont(cache, 13);
+    await collect();
+    // The model, the value it was read from, and the two equal values.
+    expect([same, comparisons, kept, weak.map(value => value.deref() !== undefined)]).toStrictEqual([
+      [true, true],
+      2,
+      [true, true, false, false],
+      [false, false, false, false],
+    ]);
+  });
+});
+
 describe('an invalid direct font', () => {
   it('lets a non-dictionary value be collected while its font model stays in the cache', async () => {
     const { weakValue, weakItems, cache, model } = inOperation(() => {
