@@ -24,7 +24,7 @@ import { currentMeter, withOperation } from '../document/operation.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
-import { FontCache } from '../font/loadFont.ts';
+import { FontCache } from '../font/fontCache.ts';
 import { inOperationOf } from '../testing/inOperation.ts';
 import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 import { textPdf, textPdfBytes } from '../testing/textPdf.ts';

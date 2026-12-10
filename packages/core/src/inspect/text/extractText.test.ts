@@ -11,7 +11,7 @@ import { createBudget } from '../../document/budget.ts';
 import { loadDocument } from '../../document/loadDocument.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
-import { MAX_COMPARED_FONT_STEPS } from '../../font/loadFont.ts';
+import { MAX_COMPARED_FONT_STEPS } from '../../font/fontValueComparison.ts';
 import { pdfArray, pdfName, pdfReference } from '../../object/pdfObject.ts';
 import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../../testing/pdfBuilder.ts';
 import { syntheticTrueType } from '../../testing/syntheticTrueType.ts';
@@ -1932,6 +1932,11 @@ const setProgram = (document: LoadedDocument): void => {
   document.set(pdfReference(13, 0), document.get(pdfReference(14, 0)));
 };
 
+// Deletes program 13.
+const deleteProgram = (document: LoadedDocument): void => {
+  document.delete(pdfReference(13, 0));
+};
+
 // A form that shows <0002> in its font F, written directly in its resources, which embeds program `program` and with `pad` also holds an array of that many zeros.
 const directForm = (program: number, pad?: number): string =>
   streamBody(
@@ -2004,6 +2009,83 @@ const listedCopiedAfterEdit = (edit: 'other' | 'replace', replacementWidth = 700
   return text.fonts.map(({ cmap, ...font }) => ({ ...font, cmap: cmap === undefined ? undefined : 'kept' }));
 };
 
+// How matchText judges `intended` on a page that runs `shows` in turn, each `drop` selecting 4,000 direct fonts, which drop font A, font 10, and keep its record, and `forget` selecting 11,000 others, which make the cache forget records, with font A selected again after each 1,000 so that the cache keeps it, and whether font 10 is listed with its program's cmap. Font M asks the CMap provider for Custom-H, which makes `edit` when it is made `during` the call; made `before`, `edit` is made before the call and the provider edits nothing.
+const judgedAcrossDrops = (
+  shows: ReadonlyArray<string>,
+  intended: string,
+  edit: (document: LoadedDocument) => void,
+  when: 'during' | 'before',
+): [string, number, boolean] => {
+  const names = fontNames(4000);
+  const forgotten = shows.includes('forget') ? fontNames(11_000).map(name => `f${name}`) : [];
+  const drop = names.map(name => `/${name} 1 Tf`).join(' ');
+  const forget = forgotten.map((name, index) => `/${name} 1 Tf${index % 1000 === 999 ? ' /A 10 Tf' : ''}`).join(' ');
+  const document = loadDocument(
+    textPdfBytes({
+      pages: [
+        {
+          resources: `/Font<</A 10 0 R/M 11 0 R${[...names, ...forgotten].map(name => `/${name}<<>>`).join('')}>>`,
+          content: `BT 1 0 0 1 10 10 Tm ${shows.map(show => (show === 'drop' ? drop : show === 'forget' ? forget : show)).join(' ')} ET`,
+          mediaBox: '0 0 60 30',
+        },
+      ],
+      objects: EDITED_OBJECTS,
+    }),
+  );
+  if (when === 'before') {
+    edit(document);
+  }
+  const text = extractText(document, 0, {
+    cmapProvider: { cmap: name => (name === 'Custom-H' && when === 'during' ? (edit(document), undefined) : undefined) },
+  });
+  const judged = matchText(text, intended);
+  return [
+    judged.status,
+    judged.differences.filter(difference => difference.kind === 'glyph-disagrees').length,
+    text.fonts.some(({ key, cmap }) => key === '10.0' && cmap !== undefined),
+  ];
+};
+
+// Font 10 is shown, the edit is made, and font 10 is selected with no glyph between two drops before it is shown again.
+const SELECTED_BETWEEN_DROPS = ['/A 10 Tf <0002> Tj', '/M 10 Tf', 'drop', '/A 10 Tf', 'drop', '/A 10 Tf <0002> Tj'];
+
+// How matchText judges BB on a page that draws form 50, a directForm of program 13 with a Pad of 5,000 zeros, which takes a comparison of its font dictionary past MAX_COMPARED_FONT_STEPS, selects font 11, whose CMap provider sets object 30, which no font reads, and with `nested` also extracts the page's text once, then 4,000 direct fonts, which drop the form's font, and draws form 50 again; and whether the form's font is listed with its program's cmap.
+const judgedWithNestedCall = (nested: boolean): [string, number, boolean] => {
+  const names = fontNames(4000);
+  const document = loadDocument(
+    textPdfBytes({
+      pages: [
+        {
+          resources: `/XObject<</Fm 50 0 R>>/Font<</M 11 0 R${names.map(name => `/${name}<<>>`).join('')}>>`,
+          content: `/Fm Do BT /M 10 Tf ${names.map(name => `/${name} 1 Tf`).join(' ')} ET 1 0 0 1 20 0 cm /Fm Do`,
+          mediaBox: '0 0 60 30',
+        },
+      ],
+      objects: [...EDITED_OBJECTS, { number: 50, body: directForm(13, 5000) }],
+    }),
+  );
+  let calls = nested ? 1 : 0;
+  const cmapProvider = {
+    cmap: (name: string): undefined => {
+      if (name === 'Custom-H') {
+        setOther(document);
+        if (calls > 0) {
+          calls--;
+          extractText(document, 0);
+        }
+      }
+      return undefined;
+    },
+  };
+  const text = extractText(document, 0, { cmapProvider });
+  const judged = matchText(text, 'BB');
+  return [
+    judged.status,
+    judged.differences.filter(difference => difference.kind === 'glyph-disagrees').length,
+    text.fonts.some(({ key, cmap }) => key === 'direct:50.0:46' && cmap !== undefined),
+  ];
+};
+
 // How matchText judges after a first show of <0002> (see judgedAfterEditFrom).
 const judgedAfterEdit = (edit: (document: LoadedDocument) => void, between: string, last: string, intended: string): [string, number] =>
   judgedAfterEditFrom('<0002>', edit, between, last, intended);
@@ -2028,10 +2110,77 @@ describe('the program evidence of a font shown again', () => {
     ]);
   });
 
+  it('keeps the evidence of a font selected by reference, read again after the font cache dropped it, without comparing its dictionary, even one whose comparison would pass MAX_COMPARED_FONT_STEPS', () => {
+    // Font 10 also holds a Pad of 4,000 zeros, which takes a comparison of its dictionary past the bound; the document keeps no parsed object, so each load of the font parses its dictionary again, and 4,000 fonts between drop it.
+    const names = fontNames(4000);
+    const document = loadDocument(
+      textPdfBytes({
+        pages: [
+          {
+            resources: `/Font<</A 10 0 R/M 11 0 R${names.map(name => `/${name}<<>>`).join('')}>>`,
+            content: `BT /A 10 Tf 1 0 0 1 10 10 Tm <0002> Tj /M 10 Tf ${names.map(name => `/${name} 1 Tf`).join(' ')} /A 10 Tf <0002> Tj ET`,
+            mediaBox: '0 0 60 30',
+          },
+        ],
+        objects: EDITED_OBJECTS.map(object =>
+          object.number === 10 ? { ...object, body: editedFont(13).replace(/>>$/u, `/Pad[${'0 '.repeat(4000)}]>>`) } : object,
+        ),
+      }),
+      { parsedObjectCacheBytes: 0 },
+    );
+    const text = extractText(document, 0, { cmapProvider: { cmap: name => (name === 'Custom-H' ? (setOther(document), undefined) : undefined) } });
+    const { status, differences } = matchText(text, 'BB');
+    expect([
+      text.fonts.filter(({ key }) => key === '10.0').map(({ cmap }) => cmap !== undefined),
+      status,
+      differences.filter(({ kind }) => kind === 'glyph-disagrees').length,
+    ]).toStrictEqual([[true], 'mismatch', 2]);
+  });
+
   it('withholds the evidence of a font read again after the font cache dropped it or forgot its record when the edit made in the call changed its program', () => {
     expect([judgedAfterEdit(setProgram, '4000', '<0002>', 'BB'), judgedAfterEdit(setProgram, '16000', '<0002>', 'BB')]).toStrictEqual([
       ['match', 0],
       ['match', 0],
+    ]);
+  });
+
+  it.each([
+    ['selected with no glyph between two drops', SELECTED_BETWEEN_DROPS, 'BB', ['mismatch', 2, true]],
+    ['shown between two drops', ['/A 10 Tf <0002> Tj', '/M 10 Tf', 'drop', '/A 10 Tf <0002> Tj', 'drop', '/A 10 Tf <0002> Tj'], 'BBB', ['mismatch', 3, true]],
+    [
+      'first shown once read again with the identity of its dropped model',
+      ['/A 10 Tf', 'drop', '/A 10 Tf <0002> Tj', '/M 10 Tf', 'drop', '/A 10 Tf <0002> Tj'],
+      'BB',
+      ['mismatch', 2, true],
+    ],
+    [
+      'first shown once read again with the identity of its dropped model, which the cache kept while it forgot records',
+      ['/A 10 Tf', 'forget', 'drop', '/A 10 Tf <0002> Tj', '/M 10 Tf', 'drop', '/A 10 Tf <0002> Tj'],
+      'BB',
+      ['mismatch', 2, true],
+    ],
+  ])(
+    'keeps the evidence of a font read again twice after the font cache dropped it, as when the edit is made before the call, when the edit made in the call changed no object the font was read from (%s)',
+    (_, shows, intended, judged) => {
+      expect([judgedAcrossDrops(shows, intended, setOther, 'during'), judgedAcrossDrops(shows, intended, setOther, 'before')]).toStrictEqual([judged, judged]);
+    },
+  );
+
+  it('withholds the evidence of a font read again twice after the font cache dropped it when the edit made in the call changed its program', () => {
+    // Made before the call, the edit gives every load program 14, which maps B to the glyph drawn.
+    expect([
+      judgedAcrossDrops(SELECTED_BETWEEN_DROPS, 'BB', setProgram, 'during'),
+      judgedAcrossDrops(SELECTED_BETWEEN_DROPS, 'BB', setProgram, 'before'),
+    ]).toStrictEqual([
+      ['match', 0, false],
+      ['match', 0, true],
+    ]);
+  });
+
+  it('keeps the evidence of a direct font whose dictionary takes past MAX_COMPARED_FONT_STEPS to compare, shown again from the dictionary it was read from, when a call made from the CMap provider extracts the same page', () => {
+    expect([judgedWithNestedCall(false), judgedWithNestedCall(true)]).toStrictEqual([
+      ['mismatch', 2, true],
+      ['mismatch', 2, true],
     ]);
   });
 
@@ -2126,36 +2275,11 @@ const lazilyRead = (
   shows?: string,
   otherEdit = setOther,
 ): [boolean, boolean, number] => {
-  const program = editedProgram(2);
-  const document = loadDocument(
-    textPdfBytes({
-      pages: [
-        {
-          resources: '/Font<</A 10 0 R/M 11 0 R/N 15 0 R/P 20 0 R/U 21 0 R/V 22 0 R>>',
-          content: `BT /A 10 Tf 1 0 0 1 10 10 Tm ${shows ?? `<0003> Tj /P 10 Tf /U 10 Tf /V 10 Tf /N 10 Tf /A 10 Tf <0002> Tj /M 10 Tf ${filtered ? '/A 10 Tf <0002> Tj' : ''}`} ET`,
-          mediaBox: '0 0 60 30',
-        },
-      ],
-      objects: [
-        ...EDITED_OBJECTS.filter(({ number }) => number !== 9 && number !== 10 && number !== 13 && number !== 14),
-        { number: 14, body: editedProgram(1) },
-        {
-          number: 9,
-          body: streamBody('', '1 begincodespacerange <0000> <FFFF> endcodespacerange 3 beginbfchar <0001> <0041> <0002> <0042> <0003> <0043> endbfchar'),
-        },
-        { number: 10, body: editedFont(13).replace('/Encoding/Identity-H', '/Encoding 40 0 R') },
-        { number: 13, body: filtered ? program.replace('<<', '<</Filter 60 0 R') : program },
-        {
-          number: 40,
-          body: streamBody(
-            '/Type/CMap/CMapName/Test-H/UseCMap/Parent-H',
-            '/Parent-H usecmap 1 begincodespacerange <0000> <FFFF> endcodespacerange 1 begincidchar <0002> 2 endcidchar',
-          ),
-        },
-        { number: 60, body: 'null' },
-        { number: 61, body: 'null' },
-      ],
-    }),
+  const document = lazilyReadDocument(
+    shows ?? `<0003> Tj /P 10 Tf /U 10 Tf /V 10 Tf /N 10 Tf /A 10 Tf <0002> Tj /M 10 Tf ${filtered ? '/A 10 Tf <0002> Tj' : ''}`,
+    {
+      filtered,
+    },
   );
   const text = extractText(document, 0, {
     cmapProvider: {
@@ -2172,6 +2296,64 @@ const lazilyRead = (
   const [font] = text.fonts.filter(({ key }) => key === '10.0');
   const disagreeing = matchText(text, filtered ? 'CBB' : 'CB').differences.filter(({ kind }) => kind === 'glyph-disagrees').length;
   return [font?.cmap !== undefined, font?.cmapMissing === true, disagreeing];
+};
+
+// The document of lazilyRead, whose page shows `shows` in font 10, with `program` as font 10's FontFile2 reference.
+const lazilyReadDocument = (
+  shows: string,
+  { filtered = false, program = '13 0 R' }: { readonly filtered?: boolean; readonly program?: string },
+): LoadedDocument => {
+  const data = editedProgram(2);
+  return loadDocument(
+    textPdfBytes({
+      pages: [
+        {
+          resources: '/Font<</A 10 0 R/M 11 0 R/N 15 0 R/P 20 0 R/U 21 0 R/V 22 0 R>>',
+          content: `BT /A 10 Tf 1 0 0 1 10 10 Tm ${shows} ET`,
+          mediaBox: '0 0 60 30',
+        },
+      ],
+      objects: [
+        ...EDITED_OBJECTS.filter(({ number }) => number !== 9 && number !== 10 && number !== 13 && number !== 14),
+        { number: 14, body: editedProgram(1) },
+        {
+          number: 9,
+          body: streamBody('', '1 begincodespacerange <0000> <FFFF> endcodespacerange 3 beginbfchar <0001> <0041> <0002> <0042> <0003> <0043> endbfchar'),
+        },
+        { number: 10, body: editedFont(13).replace('/Encoding/Identity-H', '/Encoding 40 0 R').replace('/FontFile2 13 0 R', `/FontFile2 ${program}`) },
+        { number: 13, body: filtered ? data.replace('<<', '<</Filter 60 0 R') : data },
+        {
+          number: 40,
+          body: streamBody(
+            '/Type/CMap/CMapName/Test-H/UseCMap/Parent-H',
+            '/Parent-H usecmap 1 begincodespacerange <0000> <FFFF> endcodespacerange 1 begincidchar <0002> 2 endcidchar',
+          ),
+        },
+        { number: 60, body: 'null' },
+        { number: 61, body: 'null' },
+      ],
+    }),
+  );
+};
+
+// What the page of lazilyReadDocument gives for font 10 when the CMap provider makes `edits` for the CMaps it is asked for: the glyph the listed cmap maps B to, whether the font is listed as embedding a program without a usable cmap, the glyphs as font, glyph index and text, and whether the page is complete.
+const programEvidence = (shows: string, edits: Readonly<Record<string, (document: LoadedDocument) => void>>, program = '13 0 R') => {
+  const document = lazilyReadDocument(shows, { program });
+  const text = extractText(document, 0, {
+    cmapProvider: {
+      cmap: name => {
+        edits[name]?.(document);
+        return undefined;
+      },
+    },
+  });
+  const [font] = text.fonts.filter(({ key }) => key === '10.0');
+  return {
+    b: font?.cmap?.glyph(0x42),
+    cmapMissing: font?.cmapMissing,
+    glyphs: text.glyphs.map(glyph => [glyph.font, glyph.gid, glyph.text]),
+    complete: text.complete,
+  };
 };
 
 // Sets object 60, the Filter of font 10's program in lazilyRead, to ASCIIHexDecode.
@@ -2258,6 +2440,43 @@ describe('the program evidence of a font whose first show read no program', () =
       [true, false, 0],
       [false, false, 0],
     ]);
+  });
+
+  it('lists the same program evidence for a font whose one model shows twice as for one show, when its program is edited after the last show', () => {
+    // With no edit, the program maps B to glyph 2; the edit sets it to program 14, which maps B to glyph 1.
+    const twice = programEvidence('<0003> Tj <0003> Tj /M 10 Tf', { 'Custom-H': setProgram });
+    const once = programEvidence('<0003> Tj /M 10 Tf', { 'Custom-H': setProgram });
+    const unedited = programEvidence('<0003> Tj <0003> Tj /M 10 Tf', {});
+    expect([twice.b, once.b !== undefined, unedited.b]).toStrictEqual([once.b, true, 2]);
+  });
+
+  // Font 10 names its program as 13 1 R, whose object has generation 0, so reading the program at the font's second load, after the edit, fails.
+  const wrongGeneration = '<0003> Tj /P 10 Tf /U 10 Tf /V 10 Tf /N 10 Tf /A 10 Tf <0003> Tj <0003> Tj';
+
+  it('goes on with the content when the program a later load of a font reads cannot be read, and lists the font as embedding a program without a usable cmap', () => {
+    expect(programEvidence(wrongGeneration, { 'Other-H': setOther }, '13 1 R')).toStrictEqual({
+      b: undefined,
+      cmapMissing: true,
+      glyphs: [
+        ['10.0', undefined, null],
+        ['10.0', undefined, null],
+        ['10.0', undefined, null],
+      ],
+      complete: true,
+    });
+  });
+
+  it('keeps the reading of a program that cannot be read when its object is deleted after the last show', () => {
+    expect(programEvidence(`${wrongGeneration} /M 10 Tf`, { 'Other-H': setOther, 'Custom-H': deleteProgram }, '13 1 R')).toStrictEqual({
+      b: undefined,
+      cmapMissing: true,
+      glyphs: [
+        ['10.0', undefined, null],
+        ['10.0', undefined, null],
+        ['10.0', undefined, null],
+      ],
+      complete: true,
+    });
   });
 });
 

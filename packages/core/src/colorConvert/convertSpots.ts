@@ -9,6 +9,7 @@ import type { SampledCmykFunction } from './sampleCmykFunction.ts';
 import type { SourceSpace } from './sourceSpace.ts';
 import type { ConvertedCmykFunction, StitchedCmykFunction } from './stitchCmykFunction.ts';
 
+import { sameBytes } from '../bytes/compareBytes.ts';
 import { createColorTransform } from '../color/createColorTransform.ts';
 import { internalsOf } from '../document/documentInternals.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
@@ -321,8 +322,6 @@ const planCarriers = (
     }
   }
 };
-
-const sameBytes = (left: Uint8Array, right: Uint8Array): boolean => left.length === right.length && left.every((byte, index) => byte === right[index]);
 
 const sameTint = (left: ConvertedTint | undefined, right: ConvertedTint | undefined): boolean => {
   if (left === undefined || right === undefined) {

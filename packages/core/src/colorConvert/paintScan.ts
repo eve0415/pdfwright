@@ -13,6 +13,7 @@ import type { ResourceCarrier } from './resourceCarriers.ts';
 import type { ColorEntryState, ContentUses, FormUse, OverprintNames, RewriteColorOptions, SiteColor, TextFont } from './rewriteContent.ts';
 import type { SourceSpace, SpaceCache } from './sourceSpace.ts';
 
+import { sameBytes } from '../bytes/compareBytes.ts';
 import { byteAt, byteRange, byteView, SpanView } from '../bytes/spanView.ts';
 import { readContentByteSpans } from '../content/contentOperations.ts';
 import { pageContent } from '../content/pageContent.ts';
@@ -168,7 +169,6 @@ interface OverprintSearch {
 }
 
 const hex = (bytes: Uint8Array): string => [...bytes].map(byte => byte.toString(16).padStart(2, '0')).join('');
-const sameBytes = (left: Uint8Array, right: Uint8Array): boolean => left.length === right.length && left.every((byte, index) => byte === right[index]);
 
 // A scope is a page or form reference, or a carrier key, which for an indirect carrier is the same `referenceKey`. Scopes and names can both contain spaces, so the name is written in hexadecimal, which has none, and the key's last space separates the two.
 export const useKey = (scope: string, name: Uint8Array): string => `${scope} ${hex(name)}`;

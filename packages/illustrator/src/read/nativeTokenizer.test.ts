@@ -9,7 +9,7 @@ import { escapeNativeString } from '../native/nativeString.ts';
 import { createNativeWriter } from '../native/nativeWriter.ts';
 import { writeRaster } from '../native/writeRaster.ts';
 
-import { parseNativeLiteral, tokenizeNative } from './nativeTokenizer.ts';
+import { matchLiteralLine, parseNativeLiteral, tokenizeNative } from './nativeTokenizer.ts';
 
 const lines = (records: ReadonlyArray<NativeRecord>): Array<string> => records.flatMap(record => (record.kind === 'line' ? [record.text] : []));
 const encoder = new TextEncoder();
@@ -219,6 +219,19 @@ describe('native tokenizer', () => {
     ]);
     expect(lines(records).at(-1)).toBe('%%EndData');
   });
+
+  it.each([
+    { name: 'parentheses nested one level', text: '(a(b)c) *', literal: '(a(b)c)' },
+    { name: 'an escaped parenthesis', text: String.raw`(a\)b) *`, literal: String.raw`(a\)b)` },
+    { name: 'a raw line feed', text: '(a\nb) *', literal: '(a\nb)' },
+    { name: 'parentheses nested two levels', text: '(a((b))c) *', literal: undefined },
+    { name: 'a backslash before a line feed', text: '(a\\\nb) *', literal: undefined },
+    { name: 'a backslash before a paragraph separator', text: '(a\\\u2029b) *', literal: undefined },
+    { name: 'a second string on the line', text: '(a) * (b) *', literal: undefined },
+    { name: 'no closing parenthesis', text: String.raw`(a\) *`, literal: undefined },
+  ])('splits off a literal string with $name only where it ends the string', ({ text, literal }) => {
+    expect(matchLiteralLine(text, /^/u, /^ \*$/u)).toStrictEqual(literal === undefined ? undefined : [text, literal]);
+  });
 });
 
 describe('native data the tokenizer cannot size', () => {
@@ -343,6 +356,48 @@ describe('properties', () => {
         const records = tokenizeNative(encoder.encode(lineList.map(({ text, end }) => `${text}${end}`).join('')));
         const offsets = lineList.map((_, index) => lineList.slice(0, index).reduce((sum, { text, end }) => sum + encoder.encode(text).length + end.length, 0));
         expect(records).toStrictEqual(lineList.map(({ text }, index) => ({ kind: 'line', text, offset: offsets[index] })));
+      }),
+    );
+  });
+
+  // One expression over the whole line is the independent reading of a literal string whose parentheses balance one level deep. It backtracks once for each character of the string, so it only runs on short lines here.
+  const LITERAL = String.raw`(\((?:\\.|[^\\()]|\((?:\\.|[^\\()])*\))*\))`;
+  const linePiece = fc.constantFrom(
+    '(',
+    ')',
+    '((',
+    '))',
+    '\\',
+    String.raw`\(`,
+    String.raw`\)`,
+    '\\\n',
+    '\\\r',
+    '\\\u2028',
+    String.raw`\😀`,
+    'a',
+    ' ',
+    '*',
+    'X',
+    '\n',
+    '\r',
+    '\u2028',
+    '\u2029',
+    '😀',
+  );
+  const lineText = fc.string({ unit: linePiece, maxLength: 8 });
+  const literalLine = fc.oneof(
+    lineText,
+    fc.tuple(lineText, lineText, lineText).map(([before, inside, after]) => `${before} (${inside}) ${after} X`),
+    lineText.map(inside => `(${inside}) *`),
+  );
+  it.each([
+    { name: 'at its start', before: /^/u, after: /^ \*$/u, whole: new RegExp(String.raw`^${LITERAL} \*$`, 'u') },
+    { name: 'between operands', before: /^(\S+) /u, after: /^ (\S+) X$/u, whole: new RegExp(String.raw`^(\S+) ${LITERAL} (\S+) X$`, 'u') },
+  ])('splits a line with a literal string $name as one expression over the whole line does', ({ before, after, whole }) => {
+    fc.assert(
+      fc.property(literalLine, text => {
+        const expected = whole.exec(text);
+        expect(matchLiteralLine(text, before, after)).toStrictEqual(expected === null ? undefined : [...expected]);
       }),
     );
   });

@@ -2,9 +2,14 @@ import type { CachedGlyphResult } from './glyphOutlineCache.ts';
 
 import { describe, expect, it } from 'vitest';
 
-import { cachedBytes, DEFAULT_GLYPH_OUTLINE_CACHE_BYTES, GlyphOutlineCache } from './glyphOutlineCache.ts';
+import { cachedBytes, cachedFontBytes, DEFAULT_GLYPH_OUTLINE_CACHE_BYTES, GlyphOutlineCache } from './glyphOutlineCache.ts';
 
-// An outline result whose path holds `bytes` bytes of verbs, so that the cache counts it as 616 + bytes under a key of 4 characters such as F1#1: 96 for the entry, 8 for the key and 512 for the path.
+// Fonts of instance keys of 2 characters, each counted as 132 bytes while a result of it is kept. A cache numbers its fonts from 0 in the order it first keeps a result of each, so the first font's results are kept under keys such as 0#1.
+const F1 = { instance: 'F1' };
+const F2 = { instance: 'F2' };
+const F3 = { instance: 'F3' };
+
+// An outline result whose path holds `bytes` bytes of verbs, so that the cache counts it as 614 + bytes under a key of 3 characters such as 0#1: 96 for the entry, 6 for the key and 512 for the path.
 const outline = (glyph: number, bytes: number): CachedGlyphResult => ({
   kind: 'outline',
   glyph,
@@ -13,8 +18,8 @@ const outline = (glyph: number, bytes: number): CachedGlyphResult => ({
   pdfWidth: undefined,
 });
 
-// A result the cache counts as 700 bytes under a key of 4 characters.
-const unit = (glyph: number): CachedGlyphResult => outline(glyph, 84);
+// A result the cache counts as 700 bytes under a key of 3 characters.
+const unit = (glyph: number): CachedGlyphResult => outline(glyph, 86);
 
 // A result that cannot be drawn, with a detail of the given text.
 const refusal = (detail: string): CachedGlyphResult => ({ kind: 'cannot-draw', reason: 'damaged', detail, offset: 12, pdfWidth: 600 });
@@ -59,17 +64,25 @@ describe('cachedBytes', () => {
   });
 });
 
-// A type3 result counts 104 bytes, a cannot-draw result with the detail ab 188 and one with a detail of 14 characters 212, together 504.
+describe('cachedFontBytes', () => {
+  it('counts 128 bytes and 2 for each character of the instance key', () => {
+    expect(cachedFontBytes('F1')).toBe(132);
+    expect(cachedFontBytes('10.0@1')).toBe(140);
+    expect(cachedFontBytes(`direct:3.0:${'41'.repeat(60_000)}`)).toBe(128 + 2 * 120_011);
+  });
+});
+
+// In F1, a type3 result counts 102 bytes, a cannot-draw result with the detail ab 186 and one with a detail of 14 characters 210, and the font 132, together 630.
 const fillWithKinds = (cache: GlyphOutlineCache): void => {
-  cache.set('F1', 1, { kind: 'type3' });
-  cache.set('F1', 2, refusal('ab'));
-  cache.set('F1', 3, refusal('a table is cut'));
+  cache.set(F1, 1, { kind: 'type3' });
+  cache.set(F1, 2, refusal('ab'));
+  cache.set(F1, 3, refusal('a table is cut'));
 };
 
 describe('GlyphOutlineCache', () => {
   it('misses a glyph that was not set', () => {
     const cache = new GlyphOutlineCache();
-    expect(cache.get('F1', 7)).toBeUndefined();
+    expect(cache.get(F1, 7)).toBeUndefined();
     expect(cache.size).toBe(0);
   });
 
@@ -78,58 +91,83 @@ describe('GlyphOutlineCache', () => {
     const first = outline(1, 10);
     const second = outline(2, 10);
     const third = outline(1, 10);
-    cache.set('F1', 1, first);
-    cache.set('F1', 2, second);
-    cache.set('F2', 1, third);
-    expect(cache.get('F1', 1)).toBe(first);
-    expect(cache.get('F1', 2)).toBe(second);
-    expect(cache.get('F2', 1)).toBe(third);
-    expect(cache.get('F2', 2)).toBeUndefined();
-    expect(cache.get('F3', 1)).toBeUndefined();
+    cache.set(F1, 1, first);
+    cache.set(F1, 2, second);
+    cache.set(F2, 1, third);
+    expect(cache.get(F1, 1)).toBe(first);
+    expect(cache.get(F1, 2)).toBe(second);
+    expect(cache.get(F2, 1)).toBe(third);
+    expect(cache.get(F2, 2)).toBeUndefined();
+    expect(cache.get(F3, 1)).toBeUndefined();
+  });
+
+  it('hits a result kept through one font object through another of the same instance key, counting the font once, and keeps it apart from a font of another key', () => {
+    const cache = new GlyphOutlineCache();
+    const kept = outline(1, 10);
+    cache.set({ instance: 'F1' }, 1, kept);
+    expect(cache.get({ instance: 'F1' }, 1)).toBe(kept);
+    expect(cache.get({ instance: 'F1@1' }, 1)).toBeUndefined();
+    cache.set({ instance: 'F1' }, 2, { kind: 'type3' });
+    expect(cache.size).toBe(132 + 624 + 102);
   });
 
   it('keeps results of every kind', () => {
     const cache = new GlyphOutlineCache();
     const type3: CachedGlyphResult = { kind: 'type3' };
     const refused: CachedGlyphResult = { kind: 'cannot-draw', reason: 'not-embedded', detail: 'no program', offset: undefined, pdfWidth: undefined };
-    cache.set('F1', 0, type3);
-    cache.set('F1', 1, refused);
-    expect(cache.get('F1', 0)).toBe(type3);
-    expect(cache.get('F1', 1)).toBe(refused);
+    cache.set(F1, 0, type3);
+    cache.set(F1, 1, refused);
+    expect(cache.get(F1, 0)).toBe(type3);
+    expect(cache.get(F1, 1)).toBe(refused);
   });
 
-  it('counts the bytes of every kept result in size', () => {
+  it('counts the bytes of every kept result and of each font in size', () => {
     const cache = new GlyphOutlineCache();
-    cache.set('F1', 1, outline(1, 10));
-    expect(cache.size).toBe(96 + 8 + 512 + 10);
-    cache.set('F1', 2, { kind: 'type3' });
-    expect(cache.size).toBe(626 + 104);
-    cache.set('F2', 1, outline(1, 100));
-    expect(cache.size).toBe(730 + 716);
-    cache.set('F3', 12, refusal('ab'));
-    expect(cache.size).toBe(1446 + 190);
+    cache.set(F1, 1, outline(1, 10));
+    expect(cache.size).toBe(132 + 96 + 6 + 512 + 10);
+    cache.set(F1, 2, { kind: 'type3' });
+    expect(cache.size).toBe(756 + 102);
+    cache.set(F2, 1, outline(1, 100));
+    expect(cache.size).toBe(858 + 132 + 714);
+    // F3 is the third font, so its result is kept under 2#12.
+    cache.set(F3, 12, refusal('ab'));
+    expect(cache.size).toBe(1704 + 132 + 188);
   });
 
-  it('counts the key as the font, a number sign and the glyph index', () => {
+  it('counts a font once, and each result under the font number, a number sign and the glyph index', () => {
     const cache = new GlyphOutlineCache();
-    cache.set('F1', 7, { kind: 'type3' });
-    expect(cache.size).toBe(96 + 8);
-    cache.set('Font1', 123, { kind: 'type3' });
-    expect(cache.size).toBe(104 + 96 + 18);
+    cache.set(F1, 7, { kind: 'type3' });
+    expect(cache.size).toBe(132 + 96 + 6);
+    cache.set({ instance: 'Font1' }, 123, { kind: 'type3' });
+    expect(cache.size).toBe(234 + 138 + 96 + 10);
+    cache.set(F1, 8, { kind: 'type3' });
+    expect(cache.size).toBe(478 + 102);
+  });
+
+  it('counts a font whose instance key holds 120,011 characters once, so that the results of 20 of its glyphs are kept at the default bound', () => {
+    const cache = new GlyphOutlineCache();
+    const long = { instance: `direct:3.0:${'41'.repeat(60_000)}` };
+    const glyphs = Array.from({ length: 20 }, (_, index) => index + 1);
+    for (const glyph of glyphs) {
+      cache.set(long, glyph, { kind: 'type3' });
+    }
+    expect(glyphs.map(glyph => cache.get(long, glyph)?.kind)).toStrictEqual(glyphs.map(() => 'type3'));
+    // Glyphs 1 to 9 under keys of 3 characters, 10 to 20 under keys of 4.
+    expect(cache.size).toBe(128 + 2 * 120_011 + 9 * 102 + 11 * 104);
   });
 
   it('replaces the result of a key and counts only the new one', () => {
     const cache = new GlyphOutlineCache();
     const old = outline(1, 10);
     const replacement = outline(1, 500);
-    cache.set('F1', 1, old);
-    cache.set('F1', 1, replacement);
-    expect(cache.get('F1', 1)).toBe(replacement);
-    expect(cache.size).toBe(616 + 500);
-    cache.set('F1', 1, outline(1, 0));
-    expect(cache.size).toBe(616);
-    cache.set('F1', 1, { kind: 'type3' });
-    expect(cache.size).toBe(104);
+    cache.set(F1, 1, old);
+    cache.set(F1, 1, replacement);
+    expect(cache.get(F1, 1)).toBe(replacement);
+    expect(cache.size).toBe(132 + 614 + 500);
+    cache.set(F1, 1, outline(1, 0));
+    expect(cache.size).toBe(132 + 614);
+    cache.set(F1, 1, { kind: 'type3' });
+    expect(cache.size).toBe(132 + 102);
   });
 
   it('has a default bound of 4,194,304 bytes', () => {
@@ -138,195 +176,207 @@ describe('GlyphOutlineCache', () => {
     expect(new GlyphOutlineCache(1000).maxBytes).toBe(1000);
   });
 
-  it('keeps a result that makes the cache exactly as large as the default bound, and not one byte more', () => {
-    const exact = outline(1, 4_194_304 - 616);
+  it('keeps a result that makes the cache exactly as large as the default bound with its font, and not one byte more', () => {
+    const exact = outline(1, 4_194_304 - 614 - 132);
     const cache = new GlyphOutlineCache();
-    cache.set('F1', 1, exact);
-    expect(cache.get('F1', 1)).toBe(exact);
+    cache.set(F1, 1, exact);
+    expect(cache.get(F1, 1)).toBe(exact);
     expect(cache.size).toBe(4_194_304);
     const past = new GlyphOutlineCache();
-    past.set('F1', 1, outline(1, 4_194_304 - 615));
-    expect(past.get('F1', 1)).toBeUndefined();
+    past.set(F1, 1, outline(1, 4_194_304 - 613 - 132));
+    expect(past.get(F1, 1)).toBeUndefined();
     expect(past.size).toBe(0);
   });
 
-  describe('with a bound of 2,100 bytes', () => {
-    it('evicts nothing while the results total exactly the bound', () => {
-      const cache = new GlyphOutlineCache(2100);
+  describe('with a bound of 2,232 bytes, a font and three results of 700', () => {
+    it('evicts nothing while the font and results total exactly the bound', () => {
+      const cache = new GlyphOutlineCache(2232);
       for (const glyph of [1, 2, 3]) {
-        cache.set('F1', glyph, unit(glyph));
+        cache.set(F1, glyph, unit(glyph));
       }
-      expect([1, 2, 3].map(glyph => cache.get('F1', glyph)?.kind)).toEqual(['outline', 'outline', 'outline']);
-      expect(cache.size).toBe(2100);
+      expect([1, 2, 3].map(glyph => cache.get(F1, glyph)?.kind)).toEqual(['outline', 'outline', 'outline']);
+      expect(cache.size).toBe(2232);
     });
 
     it('evicts only the oldest result when a result takes the total one byte past the bound', () => {
-      const cache = new GlyphOutlineCache(2100);
-      cache.set('F1', 1, unit(1));
-      cache.set('F1', 2, unit(2));
-      const larger = outline(3, 85);
-      cache.set('F1', 3, larger);
-      expect(cache.get('F1', 1)).toBeUndefined();
-      expect(cache.get('F1', 2)?.kind).toBe('outline');
-      expect(cache.get('F1', 3)).toBe(larger);
-      expect(cache.size).toBe(1401);
+      const cache = new GlyphOutlineCache(2232);
+      cache.set(F1, 1, unit(1));
+      cache.set(F1, 2, unit(2));
+      const larger = outline(3, 87);
+      cache.set(F1, 3, larger);
+      expect(cache.get(F1, 1)).toBeUndefined();
+      expect(cache.get(F1, 2)?.kind).toBe('outline');
+      expect(cache.get(F1, 3)).toBe(larger);
+      expect(cache.size).toBe(132 + 1401);
     });
 
     it('refreshes a result that a hit returns, so that the next eviction takes another', () => {
-      const cache = new GlyphOutlineCache(2100);
+      const cache = new GlyphOutlineCache(2232);
       const [one, two, three, four] = [unit(1), unit(2), unit(3), unit(4)];
-      cache.set('F1', 1, one);
-      cache.set('F1', 2, two);
-      cache.set('F1', 3, three);
-      expect(cache.get('F1', 1)).toBe(one);
-      cache.set('F1', 4, four);
-      expect(cache.get('F1', 2)).toBeUndefined();
-      expect(cache.get('F1', 1)).toBe(one);
-      expect(cache.get('F1', 3)).toBe(three);
-      expect(cache.get('F1', 4)).toBe(four);
+      cache.set(F1, 1, one);
+      cache.set(F1, 2, two);
+      cache.set(F1, 3, three);
+      expect(cache.get(F1, 1)).toBe(one);
+      cache.set(F1, 4, four);
+      expect(cache.get(F1, 2)).toBeUndefined();
+      expect(cache.get(F1, 1)).toBe(one);
+      expect(cache.get(F1, 3)).toBe(three);
+      expect(cache.get(F1, 4)).toBe(four);
     });
 
     it('does not refresh a result by a miss on another key', () => {
-      const cache = new GlyphOutlineCache(2100);
-      cache.set('F1', 1, unit(1));
-      cache.set('F1', 2, unit(2));
-      cache.set('F1', 3, unit(3));
-      expect(cache.get('F2', 1)).toBeUndefined();
-      cache.set('F1', 4, unit(4));
-      expect(cache.get('F1', 1)).toBeUndefined();
-      expect(cache.size).toBe(2100);
+      const cache = new GlyphOutlineCache(2232);
+      cache.set(F1, 1, unit(1));
+      cache.set(F1, 2, unit(2));
+      cache.set(F1, 3, unit(3));
+      expect(cache.get(F1, 7)).toBeUndefined();
+      expect(cache.get(F2, 1)).toBeUndefined();
+      cache.set(F1, 4, unit(4));
+      expect(cache.get(F1, 1)).toBeUndefined();
+      expect(cache.size).toBe(2232);
     });
 
     it('treats a replaced result as the most recently used', () => {
-      const cache = new GlyphOutlineCache(2100);
-      cache.set('F1', 1, unit(1));
-      cache.set('F1', 2, unit(2));
-      cache.set('F1', 3, unit(3));
+      const cache = new GlyphOutlineCache(2232);
+      cache.set(F1, 1, unit(1));
+      cache.set(F1, 2, unit(2));
+      cache.set(F1, 3, unit(3));
       const replacement = unit(1);
-      cache.set('F1', 1, replacement);
-      cache.set('F1', 4, unit(4));
-      expect(cache.get('F1', 2)).toBeUndefined();
-      expect(cache.get('F1', 1)).toBe(replacement);
-      expect(cache.size).toBe(2100);
+      cache.set(F1, 1, replacement);
+      cache.set(F1, 4, unit(4));
+      expect(cache.get(F1, 2)).toBeUndefined();
+      expect(cache.get(F1, 1)).toBe(replacement);
+      expect(cache.size).toBe(2232);
     });
 
     it('evicts as many of the oldest results as a result needs room for', () => {
-      const evictsTwo = new GlyphOutlineCache(2100);
+      const evictsTwo = new GlyphOutlineCache(2232);
       for (const glyph of [1, 2, 3]) {
-        evictsTwo.set('F1', glyph, unit(glyph));
+        evictsTwo.set(F1, glyph, unit(glyph));
       }
-      evictsTwo.set('F1', 4, outline(4, 134));
-      expect([1, 2, 3, 4].map(glyph => evictsTwo.get('F1', glyph)?.kind)).toEqual([undefined, undefined, 'outline', 'outline']);
-      expect(evictsTwo.size).toBe(1450);
+      evictsTwo.set(F1, 4, outline(4, 136));
+      expect([1, 2, 3, 4].map(glyph => evictsTwo.get(F1, glyph)?.kind)).toEqual([undefined, undefined, 'outline', 'outline']);
+      expect(evictsTwo.size).toBe(132 + 1450);
 
-      const evictsAll = new GlyphOutlineCache(2100);
+      const evictsAll = new GlyphOutlineCache(2232);
       for (const glyph of [1, 2, 3]) {
-        evictsAll.set('F1', glyph, unit(glyph));
+        evictsAll.set(F1, glyph, unit(glyph));
       }
-      evictsAll.set('F1', 4, outline(4, 1484));
-      expect([1, 2, 3, 4].map(glyph => evictsAll.get('F1', glyph)?.kind)).toEqual([undefined, undefined, undefined, 'outline']);
-      expect(evictsAll.size).toBe(2100);
+      evictsAll.set(F1, 4, outline(4, 1486));
+      expect([1, 2, 3, 4].map(glyph => evictsAll.get(F1, glyph)?.kind)).toEqual([undefined, undefined, undefined, 'outline']);
+      expect(evictsAll.size).toBe(2232);
     });
 
-    it('keeps a result as large as the bound, and not one larger, without evicting anything for the larger', () => {
-      const cache = new GlyphOutlineCache(2100);
-      cache.set('F1', 1, unit(1));
-      cache.set('F1', 2, unit(2));
-      cache.set('F1', 3, outline(3, 1485));
-      expect(cache.get('F1', 3)).toBeUndefined();
-      expect(cache.get('F1', 1)?.kind).toBe('outline');
-      expect(cache.get('F1', 2)?.kind).toBe('outline');
-      expect(cache.size).toBe(1400);
-      cache.set('F1', 4, outline(4, 1484));
-      expect(cache.get('F1', 4)?.kind).toBe('outline');
-      expect(cache.get('F1', 1)).toBeUndefined();
-      expect(cache.get('F1', 2)).toBeUndefined();
-      expect(cache.size).toBe(2100);
+    it('keeps a result that fits the bound with its font, and not one a byte larger, without evicting anything for the larger', () => {
+      const cache = new GlyphOutlineCache(2232);
+      cache.set(F1, 1, unit(1));
+      cache.set(F1, 2, unit(2));
+      cache.set(F1, 3, outline(3, 1487));
+      expect(cache.get(F1, 3)).toBeUndefined();
+      expect(cache.get(F1, 1)?.kind).toBe('outline');
+      expect(cache.get(F1, 2)?.kind).toBe('outline');
+      expect(cache.size).toBe(132 + 1400);
+      cache.set(F1, 4, outline(4, 1486));
+      expect(cache.get(F1, 4)?.kind).toBe('outline');
+      expect(cache.get(F1, 1)).toBeUndefined();
+      expect(cache.get(F1, 2)).toBeUndefined();
+      expect(cache.size).toBe(2232);
     });
 
     it('drops the previous result of a key that a result larger than the bound replaces', () => {
-      const cache = new GlyphOutlineCache(2100);
-      cache.set('F1', 1, unit(1));
-      cache.set('F1', 2, unit(2));
-      cache.set('F1', 1, outline(1, 1485));
-      expect(cache.get('F1', 1)).toBeUndefined();
-      expect(cache.get('F1', 2)?.kind).toBe('outline');
-      expect(cache.size).toBe(700);
+      const cache = new GlyphOutlineCache(2232);
+      cache.set(F1, 1, unit(1));
+      cache.set(F1, 2, unit(2));
+      cache.set(F1, 1, outline(1, 1487));
+      expect(cache.get(F1, 1)).toBeUndefined();
+      expect(cache.get(F1, 2)?.kind).toBe('outline');
+      expect(cache.size).toBe(132 + 700);
     });
 
     it('counts a replacement against the room its predecessor left', () => {
-      const cache = new GlyphOutlineCache(2100);
-      cache.set('F1', 1, unit(1));
-      cache.set('F1', 2, unit(2));
-      cache.set('F1', 3, unit(3));
-      cache.set('F1', 3, outline(3, 784));
-      expect(cache.get('F1', 1)).toBeUndefined();
-      expect(cache.get('F1', 2)?.kind).toBe('outline');
-      expect(cache.size).toBe(2100);
+      const cache = new GlyphOutlineCache(2232);
+      cache.set(F1, 1, unit(1));
+      cache.set(F1, 2, unit(2));
+      cache.set(F1, 3, unit(3));
+      cache.set(F1, 3, outline(3, 786));
+      expect(cache.get(F1, 1)).toBeUndefined();
+      expect(cache.get(F1, 2)?.kind).toBe('outline');
+      expect(cache.size).toBe(2232);
     });
   });
 
-  it('keeps a type3 result under a bound of exactly its count, and nothing under one byte less', () => {
-    const exact = new GlyphOutlineCache(104);
-    exact.set('F1', 1, { kind: 'type3' });
-    expect(exact.get('F1', 1)?.kind).toBe('type3');
-    expect(exact.size).toBe(104);
-    const below = new GlyphOutlineCache(103);
-    below.set('F1', 1, { kind: 'type3' });
-    expect(below.get('F1', 1)).toBeUndefined();
+  it('keeps a type3 result under a bound of exactly its count with its font, and nothing under one byte less', () => {
+    const exact = new GlyphOutlineCache(234);
+    exact.set(F1, 1, { kind: 'type3' });
+    expect(exact.get(F1, 1)?.kind).toBe('type3');
+    expect(exact.size).toBe(234);
+    const below = new GlyphOutlineCache(233);
+    below.set(F1, 1, { kind: 'type3' });
+    expect(below.get(F1, 1)).toBeUndefined();
     expect(below.size).toBe(0);
   });
 
   describe('with results of every kind', () => {
-    it('evicts nothing while the results total exactly the bound', () => {
-      const cache = new GlyphOutlineCache(504);
+    it('evicts nothing while the font and results total exactly the bound', () => {
+      const cache = new GlyphOutlineCache(630);
       fillWithKinds(cache);
-      expect([1, 2, 3].map(glyph => cache.get('F1', glyph)?.kind)).toEqual(['type3', 'cannot-draw', 'cannot-draw']);
-      expect(cache.size).toBe(504);
+      expect([1, 2, 3].map(glyph => cache.get(F1, glyph)?.kind)).toEqual(['type3', 'cannot-draw', 'cannot-draw']);
+      expect(cache.size).toBe(630);
     });
 
-    it('evicts the oldest result when the results total one byte past the bound', () => {
-      const cache = new GlyphOutlineCache(503);
+    it('evicts the oldest result when the font and results total one byte past the bound', () => {
+      const cache = new GlyphOutlineCache(629);
       fillWithKinds(cache);
-      expect([1, 2, 3].map(glyph => cache.get('F1', glyph)?.kind)).toEqual([undefined, 'cannot-draw', 'cannot-draw']);
-      expect(cache.size).toBe(400);
+      expect([1, 2, 3].map(glyph => cache.get(F1, glyph)?.kind)).toEqual([undefined, 'cannot-draw', 'cannot-draw']);
+      expect(cache.size).toBe(528);
     });
 
     it('keeps an outline that makes the total exactly the bound, and evicts the oldest result for one that makes it one byte past', () => {
-      // An outline with 380 bytes of verbs counts 616 + 380 = 996, which brings 504 to 1,500.
+      // An outline with 256 bytes of verbs counts 614 + 256 = 870, which brings 630 to 1,500.
       const exact = new GlyphOutlineCache(1500);
       fillWithKinds(exact);
-      exact.set('F1', 4, outline(4, 380));
-      expect([1, 2, 3, 4].map(glyph => exact.get('F1', glyph)?.kind)).toEqual(['type3', 'cannot-draw', 'cannot-draw', 'outline']);
+      exact.set(F1, 4, outline(4, 256));
+      expect([1, 2, 3, 4].map(glyph => exact.get(F1, glyph)?.kind)).toEqual(['type3', 'cannot-draw', 'cannot-draw', 'outline']);
       expect(exact.size).toBe(1500);
       const past = new GlyphOutlineCache(1500);
       fillWithKinds(past);
-      past.set('F1', 4, outline(4, 381));
-      expect([1, 2, 3, 4].map(glyph => past.get('F1', glyph)?.kind)).toEqual([undefined, 'cannot-draw', 'cannot-draw', 'outline']);
-      expect(past.size).toBe(400 + 997);
+      past.set(F1, 4, outline(4, 257));
+      expect([1, 2, 3, 4].map(glyph => past.get(F1, glyph)?.kind)).toEqual([undefined, 'cannot-draw', 'cannot-draw', 'outline']);
+      expect(past.size).toBe(528 + 871);
     });
   });
 
   it('subtracts what an evicted result was counted as under its own key, not under the new key', () => {
-    // F1#9 counts 104 and F1#10 106; the second evicts the first, leaving 106.
-    const cache = new GlyphOutlineCache(106);
-    cache.set('F1', 9, { kind: 'type3' });
-    expect(cache.size).toBe(104);
-    cache.set('F1', 10, { kind: 'type3' });
-    expect(cache.get('F1', 9)).toBeUndefined();
-    expect(cache.get('F1', 10)?.kind).toBe('type3');
-    expect(cache.size).toBe(106);
+    // 0#9 counts 102 and 0#10 104, each beside the font's 132; the second evicts the first, and with it the font, which is counted again for the second, leaving 236.
+    const cache = new GlyphOutlineCache(236);
+    cache.set(F1, 9, { kind: 'type3' });
+    expect(cache.size).toBe(234);
+    cache.set(F1, 10, { kind: 'type3' });
+    expect(cache.get(F1, 9)).toBeUndefined();
+    expect(cache.get(F1, 10)?.kind).toBe('type3');
+    expect(cache.size).toBe(236);
   });
 
-  it('does not keep an outline larger than the whole budget, and evicts nothing for it', () => {
+  it('drops a font with its last result, and finds it again through any object of its key once a result of it is kept again', () => {
+    // A font and a result of 700 count 832, so a bound of 1,663 holds one font with its result and evicts it for the other's.
+    const cache = new GlyphOutlineCache(1663);
+    const first = unit(1);
+    cache.set(F1, 1, first);
+    cache.set(F2, 1, unit(1));
+    expect([cache.get(F1, 1), cache.size]).toStrictEqual([undefined, 832]);
+    cache.set(F1, 1, first);
+    expect([cache.get(F2, 1), cache.get(F1, 1), cache.get({ instance: 'F1' }, 1), cache.size]).toStrictEqual([undefined, first, first, 832]);
+  });
+
+  it('does not keep an outline larger than the whole budget with its font, and evicts nothing for it', () => {
     const cache = new GlyphOutlineCache();
     const kept = unit(1);
-    cache.set('F1', 1, kept);
-    cache.set('F1', 2, { kind: 'type3' });
-    cache.set('F1', 3, outline(3, 4_194_304 - 615));
-    expect(cache.get('F1', 3)).toBeUndefined();
-    expect(cache.get('F1', 1)).toBe(kept);
-    expect(cache.get('F1', 2)?.kind).toBe('type3');
-    expect(cache.size).toBe(700 + 104);
+    cache.set(F1, 1, kept);
+    cache.set(F1, 2, { kind: 'type3' });
+    cache.set(F1, 3, outline(3, 4_194_304 - 613 - 132));
+    expect(cache.get(F1, 3)).toBeUndefined();
+    expect(cache.get(F1, 1)).toBe(kept);
+    expect(cache.get(F1, 2)?.kind).toBe('type3');
+    expect(cache.size).toBe(132 + 700 + 102);
   });
 });
