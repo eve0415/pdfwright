@@ -6,6 +6,8 @@ import { describe, expect, it } from 'vitest';
 
 import { createBudget } from '../../document/budget.ts';
 import { loadDocument } from '../../document/loadDocument.ts';
+import { ResourceLimitError } from '../../error/resourceLimitError.ts';
+import { PdfDictionaryEntries, pdfDictionary, pdfInteger, pdfName, pdfReference } from '../../object/pdfObject.ts';
 import { latin1Text, streamBody } from '../../testing/pdfBuilder.ts';
 import { syntheticTrueType } from '../../testing/syntheticTrueType.ts';
 import { textPdfBytes } from '../../testing/textPdf.ts';
@@ -293,6 +295,8 @@ const reselectedAfterEdit = (
 const type0 = (ordering: string): string =>
   `<</Type/Font/Subtype/Type0/BaseFont/Bar/Encoding/Identity-H/DescendantFonts[<</Type/Font/Subtype/CIDFontType2/BaseFont/Bar/CIDSystemInfo<</Registry(Adobe)/Ordering(${ordering})/Supplement 0>>/DW 500>>]>>`;
 
+const type0WithFlags = (flags: number, ordering: string): string => type0(ordering).replace('/DW 500', `/FontDescriptor<</Flags ${String(flags)}>>/DW 500`);
+
 // What a provider that changes the request it is given does to it.
 const renameRequest = (font: MissingFont): void => {
   Reflect.set(font, 'name', 'Changed');
@@ -301,6 +305,93 @@ const renameRequest = (font: MissingFont): void => {
 const FOO: MissingFont = { name: 'Foo', subtype: 'TrueType', reason: 'not-embedded', flags: 32, ordering: undefined };
 
 describe('what fontProvider gave for a font whose objects an edit made during the call changed', () => {
+  it('draws both strings from the same answer when the provider edits the selected font descriptor', () => {
+    const source = textPdfBytes({
+      pages: [{ resources: '/Font<</F 10 0 R>>', content: '0 0 1 rg BT /F 10 Tf 1 0 0 1 10 11 Tm (A) Tj 1 0 0 1 50 11 Tm (A) Tj ET', mediaBox: '0 0 60 30' }],
+      objects: [
+        { number: 10, body: missingFont('Foo', 500) },
+        MISSING_DESCRIPTOR,
+        { number: 12, body: MISSING_DESCRIPTOR.body.replace('/Flags 32', '/Flags 34') },
+      ],
+    });
+    const document = loadDocument(source);
+    const asked: Array<MissingFont> = [];
+    const budget = createBudget([document]);
+    const edited = budget.run(() =>
+      renderPage(document, 0, {
+        size: PPI_72,
+        fontProvider: request => {
+          asked.push(request);
+          if (asked.length === 1) {
+            document.set(pdfReference(11, 0), document.get(pdfReference(12, 0)));
+            return providedProgram(700);
+          }
+          return providedProgram(300);
+        },
+      }),
+    );
+    expect(budget.processedBytes.spent).toBe(7336);
+    const freshRequests: Array<MissingFont> = [];
+    const fresh = renderPage(document, 0, {
+      size: PPI_72,
+      fontProvider: request => {
+        freshRequests.push(request);
+        return providedProgram(700);
+      },
+    });
+    expect({ asked, freshRequests, edited }).toStrictEqual({
+      asked: [FOO],
+      freshRequests: [{ ...FOO, flags: 34 }],
+      edited: fresh,
+    });
+  });
+
+  it('reuses earlier requests and charges each additional request before calling the provider', () => {
+    const source = textPdfBytes({
+      pages: [{ resources: '/Font<</F 10 0 R>>', content: `BT 1 1 Td ${'/F 10 Tf (A) Tj '.repeat(5)}ET`, mediaBox: '0 0 30 12' }],
+      objects: [{ number: 10, body: missingFont('Foo', 500) }, MISSING_DESCRIPTOR],
+    });
+    const draw = (maxProcessedBytes: number, asked: Array<readonly [number | undefined, number]>): number => {
+      const document = loadDocument(source);
+      const budget = createBudget([document], { maxProcessedBytes });
+      budget.run(() => {
+        renderPage(document, 0, {
+          size: PPI_72,
+          fontProvider: ({ flags }) => {
+            asked.push([flags, budget.processedBytes.spent]);
+            const next = flags === 32 ? 33 : flags === 33 ? 34 : 33;
+            document.set(pdfReference(11, 0), pdfDictionary(new PdfDictionaryEntries([[pdfName('Flags').bytes, pdfInteger(next)]])));
+            return undefined;
+          },
+        });
+      });
+      return budget.processedBytes.spent;
+    };
+    const asked: Array<readonly [number | undefined, number]> = [];
+    const requests = [
+      [32, 4454],
+      [33, 13_013],
+      [34, 20_812],
+    ];
+    expect([draw(28_619, asked), asked]).toStrictEqual([28_619, requests]);
+    for (const [limit, expected] of [
+      [20_812, requests],
+      [20_811, requests.slice(0, 2)],
+    ] as const) {
+      const askedAtLimit: Array<readonly [number | undefined, number]> = [];
+      expect(() => draw(limit, [])).toThrow(ResourceLimitError);
+      expect(() => draw(limit, askedAtLimit)).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
+      expect(askedAtLimit).toStrictEqual(expected);
+    }
+  });
+
+  it('distinguishes requests whose Flags and Ordering have the same concatenated spelling', () => {
+    expect(reselectedAfterEdit(type0WithFlags(12, '3'), type0WithFlags(1, '23'), '<0041>').asked).toStrictEqual([
+      { name: 'Bar', subtype: 'Type0', reason: 'not-embedded', flags: 1, ordering: '23' },
+      { name: 'Bar', subtype: 'Type0', reason: 'not-embedded', flags: 12, ordering: '3' },
+    ]);
+  });
+
   it('is asked for again when the edit changed what the provider is asked with, and the second answer draws the font', () => {
     expect(reselectedAfterEdit(missingFont('Baz', 500))).toStrictEqual({ asked: [FOO, { ...FOO, name: 'Baz' }], pixels: [0, 255] });
   });
