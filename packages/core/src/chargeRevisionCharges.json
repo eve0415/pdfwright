@@ -1,5 +1,5 @@
 {
-  "revision": 34,
+  "revision": 35,
   "nodeCharges": {
     "searchEndstream.unkeptBlock": 1024,
     "decodeStream.unkeptEndstream": 1455,
@@ -42,6 +42,7 @@
     "walkPaints.directFontValues": 29556,
     "walkPaints.directFontPastBound": 1091937,
     "walkPaints.directFontFormPastBound": 73079037,
+    "walkPaints.incomparableDirectFont": 298678,
     "walkPaints.readRangeGap": 13344,
     "walkPaints.addedPastListed": 8006,
     "walkPaints.everyDraw": 36008,

@@ -7,9 +7,9 @@ import { forEachEntry, nullEntriesOf } from '../object/pdfDictionaryEntries.ts';
 export interface WrittenForm {
   /** Undefined when the value takes more than the limit's steps on the right, or holds a number or a stream no comparison finds equal to itself. */
   readonly bytes: Uint8Array | undefined;
-  /** The steps with the value on the left, which include its null dictionary entries; past the limit when the bytes are undefined. */
+  /** The steps with the value on the left, which include its null dictionary entries; past the limit when the value takes more than the limit's steps on the right. */
   readonly left: number;
-  /** The steps with the value on the right, which leave its null dictionary entries out; the limit when the bytes are undefined for taking more. */
+  /** The steps with the value on the right, which leave its null dictionary entries out; the limit when the value takes more, and the steps of the whole value when it holds a number or a stream no comparison finds equal to itself. */
   readonly right: number;
 }
 
@@ -96,12 +96,14 @@ const byteOrder = (left: Uint8Array, right: Uint8Array): number => {
 
 /**
  * The canonical form of `value`: equal for two values exactly when `deepEqual` in `strict` mode finds them equal, references compared by object number and generation without following them, and the steps that comparison of the value with an equal one charges its meter: 1 for each value and for each byte of each dictionary key looked up and of each name, string or invalid token compared, and 1 for each null dictionary entry of the left side walked past.
- * Dictionary entries are written in the order of their keys' bytes, since `deepEqual` looks each key up; null entries are left out, since no read sees them, and only counted. The walk stops once the steps with the value on the right pass `limit`, giving no bytes, as a comparison stopped by its meter does.
+ * Dictionary entries are written in the order of their keys' bytes, since `deepEqual` looks each key up; null entries are left out, since no read sees them, and only counted. The walk stops once the steps with the value on the right pass `limit`, giving no bytes, as a comparison stopped by its meter does. A NaN or a stream gives no bytes either, but the walk goes on, so that the steps do not depend on where in the value it sits. Each array item and each dictionary entry other than null takes a step at least, so the walk reads no array item past those the steps left can reach, and a dictionary with more entries than steps left stops the walk before any of its entries is read.
  */
 export const writtenForm = (value: PdfObject, limit: number): WrittenForm => {
   const writer = new Writer();
   let left = 0;
   let right = 0;
+  // Whether the walk has met a NaN or a stream, which no value equals.
+  let incomparable = false;
   // Adds `amount` steps, `nulls` of them on the left only, and says whether the steps on the right are still within the limit.
   const charge = (amount: number, nulls = 0): boolean => {
     left += amount + nulls;
@@ -145,7 +147,8 @@ export const writtenForm = (value: PdfObject, limit: number): WrittenForm => {
       case 'integer':
         // NaN is unequal to itself, so a value holding it equals no value.
         if (Number.isNaN(item.value)) {
-          return { bytes: undefined, left, right };
+          incomparable = true;
+          break;
         }
         // An integer below 2^52 in magnitude, whose doubled value is still exact, is written in as few bytes as it needs, with its sign in the lowest bit; any other number as a double, under a tag of its own.
         if (Number.isInteger(item.value) && Math.abs(item.value) < 4_503_599_627_370_496) {
@@ -160,7 +163,8 @@ export const writtenForm = (value: PdfObject, limit: number): WrittenForm => {
         const number = typeof item.value === 'number' ? item.value : Number(item.value.numerator) / Number(item.value.denominator);
         // NaN is unequal to itself, so a value holding it equals no value.
         if (Number.isNaN(number)) {
-          return { bytes: undefined, left, right };
+          incomparable = true;
+          break;
         }
         writer.byte(REAL);
         writer.number(number);
@@ -183,21 +187,25 @@ export const writtenForm = (value: PdfObject, limit: number): WrittenForm => {
       case 'array':
         writer.byte(ARRAY);
         writer.count(item.items.length);
-        for (let index = item.items.length - 1; index >= 0; index--) {
+        for (let index = Math.min(item.items.length, limit - right + 1) - 1; index >= 0; index--) {
           pending.push(item.items[index] ?? { kind: 'null' });
         }
         break;
       case 'dictionary':
+        if (item.entries.size > limit - right) {
+          return passed;
+        }
         writer.byte(DICTIONARY);
         entriesOf(item.entries);
         break;
       case 'stream':
         // A font value written directly holds no stream (7.3.8.1); one is equal to no other value here.
         writer.byte(STREAM);
-        return { bytes: undefined, left, right };
+        incomparable = true;
+        break;
     }
   }
-  return { bytes: writer.result(), left, right };
+  return { bytes: incomparable ? undefined : writer.result(), left, right };
 };
 
 /** Whether two canonical forms are the same bytes. */

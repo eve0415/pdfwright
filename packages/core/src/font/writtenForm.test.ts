@@ -140,7 +140,7 @@ describe('the canonical form of a value', () => {
     ]);
   });
 
-  it('gives no bytes for a NaN integer or real, alone or inside a container, having counted the steps up to it', () => {
+  it('gives no bytes for a NaN integer or real, alone or inside a container, having counted the steps of the whole value', () => {
     expect([
       formOf({ kind: 'integer', value: Number.NaN }),
       formOf({ kind: 'real', value: Number.NaN }),
@@ -150,7 +150,25 @@ describe('the canonical form of a value', () => {
       [undefined, 1, 1],
       [undefined, 1, 1],
       [undefined, 1, 1],
-      [undefined, 3, 3],
+      [undefined, 4, 4],
+    ]);
+  });
+
+  it('counts the steps of a whole dictionary holding a NaN, whichever key the NaN is under', () => {
+    // The dictionary, three keys of 1 byte and three values take 7 steps.
+    const nanFirst = dictionary([
+      ['A', { kind: 'real', value: Number.NaN }],
+      ['B', pdfInteger(0)],
+      ['C', pdfInteger(0)],
+    ]);
+    const nanLast = dictionary([
+      ['A', pdfInteger(0)],
+      ['B', pdfInteger(0)],
+      ['C', { kind: 'real', value: Number.NaN }],
+    ]);
+    expect([formOf(nanFirst), formOf(nanLast)]).toStrictEqual([
+      [undefined, 7, 7],
+      [undefined, 7, 7],
     ]);
   });
 
@@ -255,6 +273,67 @@ describe('the canonical form of a value', () => {
       [[11, 1, 1, 0x42, 3, 2], 4, 3],
       [undefined, 3, 2],
     ]);
+  });
+
+  it('reads no more items of an array than the steps left can reach', () => {
+    let reads = 0;
+    // 10,000 zeros, each read through a getter that counts the read.
+    const items: Array<PdfDirectObject> = [];
+    for (let index = 0; index < 10_000; index++) {
+      Object.defineProperty(items, index, {
+        get: () => {
+          reads++;
+          return pdfInteger(0);
+        },
+        enumerable: true,
+      });
+    }
+    // The array takes 1 of the 4,096 steps, and its first 4,096 items reach one step past them.
+    expect([formOf(pdfArray(items), MAX_COMPARED_FONT_STEPS), reads]).toStrictEqual([[undefined, 4097, 4096], 4096]);
+  });
+
+  it('gives the limit for an array holding a NaN and longer than the steps left', () => {
+    const nanFirst = pdfArray([{ kind: 'integer', value: Number.NaN }, ...Array.from({ length: 5 }, () => pdfInteger(0))]);
+    expect(formOf(nanFirst, 3)).toStrictEqual([undefined, 4, 3]);
+  });
+
+  it('reads no entry of a dictionary that has more entries than steps left', () => {
+    let reads = 0;
+    class CountedEntries extends PdfDictionaryEntries {
+      override *entries(): IterableIterator<[Uint8Array<ArrayBuffer>, PdfDirectObject]> {
+        for (const entry of super.entries()) {
+          reads++;
+          yield entry;
+        }
+      }
+    }
+    const entries = new CountedEntries(Array.from({ length: 5000 }, (_, index) => [latin1Bytes(`K${String(index)}`), pdfInteger(0)]));
+    expect([formOf(pdfDictionary(entries), MAX_COMPARED_FONT_STEPS), reads]).toStrictEqual([[undefined, 4097, 4096], 0]);
+  });
+
+  it('writes a dictionary whose entries number the steps left, counting only those that are not null, and gives no bytes for one with more', () => {
+    // An empty key takes no step, so the entry takes 1 step and the dictionary 2 on the right, and its two null entries 2 more on the left.
+    const oneEntry = pdfDictionary(
+      new PdfDictionaryEntries([
+        [latin1Bytes('A'), { kind: 'null' }],
+        [latin1Bytes('B'), { kind: 'null' }],
+        [new Uint8Array(), pdfInteger(0)],
+      ]),
+    );
+    expect([formOf(oneEntry, 2), formOf(oneEntry, 1)]).toStrictEqual([
+      [[11, 1, 0, 3, 0], 4, 2],
+      [undefined, 2, 1],
+    ]);
+  });
+
+  it('gives the limit for a dictionary holding a NaN and with more entries than steps left', () => {
+    // The dictionary takes 1 of 3 steps, and its 3 entries take at least 3 more.
+    const nanFirst = dictionary([
+      ['A', { kind: 'real', value: Number.NaN }],
+      ['B', pdfInteger(0)],
+      ['C', pdfInteger(0)],
+    ]);
+    expect(formOf(nanFirst, 3)).toStrictEqual([undefined, 4, 3]);
   });
 
   it('writes values nested deeper than 256 levels', () => {

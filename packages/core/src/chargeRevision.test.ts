@@ -1,4 +1,4 @@
-import type { Budget, LoadOptions, LoadedDocument, PagePaint } from '@pdfwright/core';
+import type { Budget, LoadOptions, LoadedDocument, PagePaint, PdfDirectObject } from '@pdfwright/core';
 import type { RenderPageOptions } from '@pdfwright/core/render';
 import type { TestObject } from '@pdfwright/core/testing';
 
@@ -20,6 +20,7 @@ import {
   pdfDictionary,
   pdfInteger,
   pdfName,
+  pdfReal,
   pdfReference,
   pdfString,
   placePage,
@@ -178,6 +179,7 @@ const expectedInputs = {
   directFontFormSource: '246bb9a53b4d02fef62719973f72eb34a1a5d0da86249a43ddde62ca4addbddb',
   unsharedNamesSource: 'b935ba6bceb37cb4d2d54c83247833512803255813755d7376daf57d2b556643',
   writtenFontFormSource: 'dbfe6952025368db76b352aa68e254740b2ae0cf5b9ad5ff94eadbb4e5427fe9',
+  incomparableFontSource: '7db9ff2bbcdaf01fc3903aca34c6c39d7ff6d87c3b30e53e4db7f7e9564671d7',
   keptChainsSource: 'eede5760d947d915da0aa09d366690c8f7b04fc98ab58509a46e277c2dc6f8d7',
   chargedChainSource: 'cfd245b66bff8472344e869ae929c64576dbee454bd3da149c42351d1a7e8284',
   inheritedTintSource: '98083e5ed6cdeb441855531a3da89ef9b6b6f090b88193f58bfa40034af4cc4f',
@@ -485,6 +487,48 @@ const pastBoundFontSource = (font: string, dropped: boolean): Uint8Array<ArrayBu
 // A Helvetica font with a Pad of 4,100 zeros, kept whole by its model, and a Type 0 font whose descendant, written directly, holds a direct W of 4,100 widths, which its model keeps a copy of without W and compares through the canonical form of the dictionary as written, which its count takes in.
 const PAST_BOUND_PAD_FONT = `<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Pad[${'0 '.repeat(4100)}]>>`;
 const PAST_BOUND_W_FONT = `<</Type/Font/Subtype/Type0/BaseFont/X/Encoding/Identity-H/DescendantFonts[<</Type/Font/Subtype/CIDFontType0/BaseFont/X/CIDSystemInfo<</Registry(Adobe)/Ordering(Identity)/Supplement 0>>/W[1[${'500 '.repeat(4100)}]]>>]>>`;
+
+// Form 15, whose resources hold font F directly, a Type 0 font whose descendant, written directly, holds a direct W of 10 widths, which its model keeps a copy of without W and compares through the canonical form of the dictionary as written, drawn, then a fill, and the form drawn again.
+const incomparableFontSource = (): Uint8Array<ArrayBuffer> =>
+  onePage('/XObject<</Fm 15 0 R>>', '/Fm Do 0 0 1 1 re f /Fm Do', [
+    {
+      number: 15,
+      body: streamBody(
+        `/Type/XObject/Subtype/Form/BBox[0 0 20 20]/Resources<</Font<</F<</Type/Font/Subtype/Type0/BaseFont/X/Encoding/Identity-H/DescendantFonts[<</Type/Font/Subtype/CIDFontType0/BaseFont/X/CIDSystemInfo<</Registry(Adobe)/Ordering(Identity)/Supplement 0>>/W[1[${'500 '.repeat(10)}]]>>]>>>>>>`,
+        'BT /F 10 Tf ET',
+      ),
+    },
+  ]);
+
+// The dictionary `entries` holds under `key`.
+const dictionaryAt = (entries: PdfDictionaryEntries, key: string): PdfDictionaryEntries => {
+  const value = entries.get(latin1Bytes(key));
+  assert(value?.kind === 'dictionary', `${key} must be a dictionary.`);
+  return value.entries;
+};
+
+// A copy of `entries` with `value` under `key`.
+const withEntry = (entries: PdfDictionaryEntries, key: string, value: PdfDirectObject): PdfDictionaryEntries =>
+  new PdfDictionaryEntries([...entries.entries(), [latin1Bytes(key), value]]);
+
+// Sets form 15 of `document` to a copy whose font F also holds a Junk dictionary of 20,001 entries: A, an exact real of 10^400 over 10^400, whose numerator and denominator each convert to an infinite double, so that it compares as NaN and no value equals it, and K00000 to K19999, zeros.
+const setIncomparableFont = (document: LoadedDocument) => (): void => {
+  const form = document.get(pdfReference(15, 0));
+  assert(form.kind === 'stream', 'Object 15 must be a form.');
+  const resources = dictionaryAt(form.dictionary, 'Resources');
+  const fonts = dictionaryAt(resources, 'Font');
+  const junk = new PdfDictionaryEntries([
+    [latin1Bytes('A'), pdfReal({ numerator: 10n ** 400n, denominator: 10n ** 400n })],
+    ...Array.from({ length: 20_000 }, (_, index): [Uint8Array, PdfDirectObject] => [latin1Bytes(`K${String(index).padStart(5, '0')}`), pdfInteger(0)]),
+  ]);
+  const font = withEntry(dictionaryAt(fonts, 'F'), 'Junk', pdfDictionary(junk));
+  const dictionary = withEntry(
+    form.dictionary,
+    'Resources',
+    pdfDictionary(withEntry(resources, 'Font', pdfDictionary(withEntry(fonts, 'F', pdfDictionary(font))))),
+  );
+  document.set(pdfReference(15, 0), { ...form, dictionary });
+};
 
 // Font A, object 10, a Type 0 font whose descendant's W array, object 40, holds references to the 17 even objects from 100 to 132, which its load reads and which build no W entry, selected, then a fill, at which the walk sets object 101, which A does not read, and A selected again: A keeps the objects it read as at most 16 ranges, so the first ranges join over 101 and A is read again, charged its count.
 const readRangeGapSource = (): Uint8Array<ArrayBuffer> =>
@@ -2735,6 +2779,7 @@ const inputs = {
   directFontFormSource: directFontFormSource(),
   unsharedNamesSource: unsharedNamesSource(),
   writtenFontFormSource: writtenFontFormSource(),
+  incomparableFontSource: incomparableFontSource(),
   keptChainsSource: keptChainsSource(4096),
   chargedChainSource: keptChainsSource(4097),
   inheritedTintSource: inheritedTintSource(4096, 'after'),
@@ -2924,6 +2969,16 @@ const chargeMeasurements = () => {
           documents: [document],
           call: () => {
             walkEditingAtFills(document, [setTo(document, 30, 31)]);
+          },
+        };
+      }),
+    'walkPaints.incomparableDirectFont': () =>
+      chargedOn(() => {
+        const document = loadDocument(inputs.incomparableFontSource, { parsedObjectCacheBytes: 0 });
+        return {
+          documents: [document],
+          call: () => {
+            walkEditingAtFills(document, [setIncomparableFont(document)]);
           },
         };
       }),
