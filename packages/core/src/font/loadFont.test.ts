@@ -2794,6 +2794,31 @@ describe('the objects a font reads after its load', () => {
     ]);
   });
 
+  it('records the Filter of the program in a dropped model that takes the tables a later model of its identity decoded', () => {
+    // Program 13 names its Filter through object 60, which only decoding the program reads.
+    const document = uncached([
+      { number: 10, body: '<</Type/Font/Subtype/TrueType/BaseFont/P/FontDescriptor 12 0 R/FirstChar 65/LastChar 65/Widths[500]>>' },
+      { number: 12, body: '<</Type/FontDescriptor/FontName/P/Flags 32/FontFile2 13 0 R>>' },
+      { number: 13, body: fontFile2(FIRST_PROGRAM).body.replace('/Filter/ASCIIHexDecode', '/Filter 60 0 R') },
+      { number: 60, body: '/ASCIIHexDecode' },
+      counting(22, MAX_FONT_CACHE_BYTES),
+    ]);
+    const cache = new FontCache(document, undefined, 'least-recently-used');
+    const older = read(cache, 10);
+    read(cache, 22);
+    const newer = read(cache, 10);
+    const newerTables = tables(newer);
+    const before = older.reads?.has(60);
+    const olderTables = tables(older);
+    expect([newer.identity === older.identity, newerTables, olderTables, before, older.reads?.has(60)]).toStrictEqual([
+      true,
+      [[0, 0, 0.5, 0.7], 1],
+      [[0, 0, 0.5, 0.7], 1],
+      false,
+      true,
+    ]);
+  });
+
   it('reads a font whose record was forgotten again after an edit of the program the tables it took were decoded from', () => {
     expect(programEditedAfterForgotten()).toStrictEqual([0, [[0, 0, 0.5, 0.7], 1], 1, [[0, 0, 0.1, 0.2], 2]]);
   });
