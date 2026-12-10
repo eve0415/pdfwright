@@ -21,6 +21,8 @@ export interface FontSelection {
   model: FontModel | undefined;
   /** What draws in the selection can be told apart by: the identity of the model it was made from, and a new object each time the reserve releases it, since a released selection reads its font again and an edit made since can change what that gives. */
   drawnAs: object;
+  /** Whether the font was read again since the reserve first released the selection: the first such read is charged as a first read, which the load that gave the selection's model pays for, and each later one as a font selected again is, since a read again is itself a load that can push the font of another selection out. */
+  readAgain: boolean;
   /** The graphics state slots holding the selection: the current state, each state q saved and each stream's initial state, in every stream being interpreted. */
   holders: number;
 }
@@ -60,6 +62,7 @@ export class FontSelections {
       writingMode: model.writingMode,
       model,
       drawnAs: model.identity,
+      readAgain: false,
       holders: 0,
     };
     this.selections.set(model, selection);

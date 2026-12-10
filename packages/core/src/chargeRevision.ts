@@ -14,7 +14,7 @@
  * They also cover rendering two adjacent large CIDs with different W or W2 metrics and extracting text whose collection map only maps the smaller CID.
  * They include walks once per state that build 4,096 and 4,097 resource chains, charging the 4,097th, and an every-draw walk that charges another tint lookup when a form's chain is rebuilt.
  * They include a direct Type 0 font with direct W and W2 arrays whose canonical form is counted and charged when the font is read again.
- * They include a page that shows text in fonts restored by Q after the content interpreter's font cache dropped them, past the 16 MiB of dropped fonts that graphics states keep, so that the oldest is read again, charged as a first read.
+ * They include a page that shows text in fonts restored by Q after the content interpreter's font cache dropped them, past the 16 MiB of dropped fonts that graphics states keep, so that the oldest is read again, its first read again charged as a first read.
  * They include a text clip that fits with 512 reduced Differences items and is refused with `clip-paths` with 513.
  */
 export const CHARGE_REVISION: number = 27;

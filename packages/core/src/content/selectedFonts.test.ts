@@ -160,6 +160,27 @@ const GREEN_FILL = '0 1 0 rg 0 0 1 1 re f';
 // A page that selects A, then five times B and C in a saved state, showing A after it; each gs written as long as the Tf it stands for, since the content's bytes are charged.
 const alternating = (b: string, c: string): string => `BT /A 1 Tf ET ${`q BT ${b} 0 0 Td (A) Tj ${c} (A) Tj ET Q BT 0 0 Td (A) Tj ET `.repeat(5)}`;
 
+// A page that selects A; form Fo, object 27, takes pattern P for fill, whose parent state holds A, selects B and draws form Y, object 28, which takes P for stroke, whose parent state holds B, selects C, and then `steps` times fills and strokes with P, whose cell shows A, and shows A in C. Each of A, B and C counts 0.55 of what the cache keeps, so each read pushes the oldest of the other two out of the reserve.
+const cyclePage = (steps: number, pad: number): LoadedDocument =>
+  documentOf('BT /A 1 Tf ET /Fo Do', pad === 0 ? {} : { A: pad, B: pad, C: pad }, {
+    objects: [
+      {
+        number: 27,
+        body: streamBody(
+          '/Type/XObject/Subtype/Form/BBox[0 0 1000 1000]/Resources<</Pattern<</P 31 0 R>>/Font<</B 11 0 R>>/XObject<</Y 28 0 R>>>>',
+          '/Pattern cs /P scn BT /B 1 Tf ET /Y Do',
+        ),
+      },
+      {
+        number: 28,
+        body: streamBody(
+          '/Type/XObject/Subtype/Form/BBox[0 0 1000 1000]/Resources<</Pattern<</P 31 0 R>>/Font<</C 12 0 R>>>>',
+          `/Pattern CS /P SCN BT /C 1 Tf ET ${'0 0 10 10 re f 0 0 10 10 re S BT 0 0 Td (A) Tj ET '.repeat(steps)}`,
+        ),
+      },
+    ],
+  });
+
 describe('fonts that saved graphics states select', () => {
   it('draws a font the cache dropped from the reserve with no read, however often states alternate with another font', () => {
     const content = `BT /A 1 Tf ET ${'q BT /B 1 Tf 0 0 Td (A) Tj ET Q BT 0 0 Td (A) Tj ET '.repeat(20)}`;
@@ -201,6 +222,14 @@ describe('fonts that saved graphics states select', () => {
     const restored = walk(documentOf(`${NESTED} BT ${' '.repeat(8)}0 0 Td (A) Tj ET ${after}`, pads));
     const selected = walk(documentOf(`${NESTED} BT /A 1 Tf 0 0 Td (A) Tj ET ${after}`, pads));
     expect([selected.spent - restored.spent, restored.paints]).toStrictEqual([countedAtDrop(BIG), selected.paints]);
+  });
+
+  it('charges each later read of a released font the count Tf charges, so that three selections whose reads push one another out of the reserve cannot read again uncharged', () => {
+    const single = walk(cyclePage(10, BIG));
+    const double = walk(cyclePage(20, BIG));
+    // Each step reads A, B and C again, each charged its count at its drop beside its load: 27,716,752 processed bytes a step.
+    expect([single.spent, double.spent]).toStrictEqual([261_827_343, 538_994_865]);
+    expect([double.paints, double.warnings]).toStrictEqual([walk(cyclePage(20, 0)).paints, []]);
   });
 
   // The font X written directly, as an entry of the page's Font subdictionary written in the page or in object 20, or in the Font array of ExtGState G, object 21; each is selected, then pushed out of the reserve, then shown by the restored state or selected again.

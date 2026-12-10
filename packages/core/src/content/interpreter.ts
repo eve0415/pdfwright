@@ -1452,7 +1452,7 @@ class Interpreter {
     });
   }
 
-  // The model of a font a state selected: the selection's own, or once the reserve let it go, the font read again as the selection found it, through the cache, which charges it as a first read, without the count it charges a dropped font at Tf. A read that fails warns and gives undefined.
+  // The model of a font a state selected: the selection's own, or once the reserve let it go, the font read again as the selection found it, through the cache, which charges the selection's first read again as a first read, without the count it charges a dropped font at Tf, and each later one that count. A read that fails warns and gives undefined.
   private fontModel({ selection, found }: FontUse): FontModel | undefined {
     if (selection.model !== undefined) {
       return selection.model;
@@ -1469,7 +1469,9 @@ class Interpreter {
       this.warn('font-unreadable', `font ${key}: ${missing}`, true);
       return undefined;
     }
-    const model = this.font(key, () => this.fonts.font(value, key, 'released'));
+    const read = selection.readAgain ? 'selection' : 'released';
+    selection.readAgain = true;
+    const model = this.font(key, () => this.fonts.font(value, key, read));
     if (model !== undefined) {
       // A font read again after an edit can be of another kind, which paints of the states that selected it then report.
       selection.isType3 = model.type3 !== undefined;
