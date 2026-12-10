@@ -3593,6 +3593,8 @@ describe('direct fonts whose dictionaries an edit changes while a page is walked
     const EDITED = [80, 81, 83];
     const objects: ReadonlyArray<TestObject> = [
       ...NESTED_PROCEDURES,
+      // Form 85 shows Y after K, selected from the page's Font subdictionary, which it shares.
+      { number: 85, body: formStream('<</Font 80 0 R>>', 'BT /K 10 Tf 0 0 Td <00010002> Tj /Y 10 Tf (A) Tj ET') },
       // Font 91 alone counts more than the page's font cache keeps, each of its empty arrays at 296 bytes, so selecting it drops every other font.
       { number: 91, body: `<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Pad[${'[]'.repeat(Math.ceil(MAX_FONT_CACHE_BYTES / 296))}]>>` },
       ...Object.entries(VALUES).flatMap(([number, values]) => [
@@ -3600,11 +3602,12 @@ describe('direct fonts whose dictionaries an edit changes while a page is walked
         ...values.map((body, index) => ({ number: 1000 + 10 * Number(number) + index, body })),
       ]),
     ];
-    // What a page draws between two blue fills, each unit selecting its fonts with its state restored after it: Y's glyph placed after K's glyphs or S's, so that its position shows their widths, Y's glyph alone, whose colour shows its Differences, and a selection of P.
+    // What a page draws between two blue fills, each unit selecting its fonts with its state restored after it: Y's glyph placed after K's glyphs or S's, so that its position shows their widths, Y's glyph alone, whose colour shows its Differences, form 85, which a walk of each form once for each state skips when it is drawn again in the same state, and a selection of P.
     const UNITS = {
       composite: 'q BT /K 10 Tf 0 0 Td <00010002> Tj /Y 10 Tf (A) Tj ET Q',
       missingWidth: 'q BT /S 10 Tf 0 0 Td (B) Tj /Y 10 Tf (A) Tj ET Q',
       differences: 'q BT /Y 10 Tf 0 0 Td (A) Tj ET Q',
+      form: '/Fm Do',
       drop: 'q BT /P 1 Tf ET Q',
     } as const satisfies Record<string, string>;
     type Unit = keyof typeof UNITS;
@@ -3651,7 +3654,7 @@ describe('direct fonts whose dictionaries an edit changes while a page is walked
     };
 
     const unit = fc.oneof(
-      { arbitrary: fc.constantFrom<Unit>('composite', 'missingWidth', 'differences'), weight: 6 },
+      { arbitrary: fc.constantFrom<Unit>('composite', 'missingWidth', 'differences', 'form'), weight: 8 },
       { arbitrary: fc.constant<Unit>('drop'), weight: 1 },
     );
     const page = fc.record({
@@ -3667,7 +3670,9 @@ describe('direct fonts whose dictionaries an edit changes while a page is walked
     const walkedWithEdits = ({ chosen, edits: drawn }: Page) => {
       const edits = drawn.map(({ at, object, value }): Edit => ({ at: at % chosen.length, number: EDITED[object] ?? 80, value }));
       const content = chosen.map((name, index) => `${unitMarker(index)} ${UNITS[name]}`).join(' ');
-      const document = loadDocument(textPdfBytes({ pages: [{ content, resources: '/Font 80 0 R', mediaBox: '0 0 1000 1000' }], objects }));
+      const document = loadDocument(
+        textPdfBytes({ pages: [{ content, resources: '/Font 80 0 R/XObject<</Fm 85 0 R>>', mediaBox: '0 0 1000 1000' }], objects }),
+      );
       const restore = (): void => {
         for (const { number } of edits) {
           apply(document, { at: 0, number, value: 0 });
@@ -3704,7 +3709,7 @@ describe('direct fonts whose dictionaries an edit changes while a page is walked
     };
 
     it('gives the paints every draw gives when it walks each form once for each state, and draws each unit after an edit of a direct W item, Differences or descriptor entry, or of the dictionary holding the fonts, as a walk of the edited document draws it', () => {
-      // K drawn, then the holder set to an equal copy or to one whose K gives CID 2 another width, or its CID 1 width edited after K was dropped; Y drawn, then the holder set to one whose Y names A otherwise; S drawn, then its MissingWidth edited.
+      // K drawn, then the holder set to an equal copy or to one whose K gives CID 2 another width, or its CID 1 width edited after K was dropped; Y drawn, then the holder set to one whose Y names A otherwise; S drawn, then its MissingWidth edited; form 85 drawn twice, then the holder set to one whose Y names A otherwise or to an equal copy.
       const examples: ReadonlyArray<Page> = [
         { chosen: ['composite', 'composite'], edits: [{ at: 1, object: 0, value: 1 }] },
         { chosen: ['composite', 'composite'], edits: [{ at: 1, object: 0, value: 2 }] },
@@ -3717,6 +3722,8 @@ describe('direct fonts whose dictionaries an edit changes while a page is walked
             { at: 2, object: 0, value: 4 },
           ],
         },
+        { chosen: ['form', 'form', 'form', 'form'], edits: [{ at: 2, object: 0, value: 3 }] },
+        { chosen: ['form', 'form', 'form'], edits: [{ at: 1, object: 0, value: 1 }] },
       ];
       fc.assert(
         fc.property(page, chosen => {
