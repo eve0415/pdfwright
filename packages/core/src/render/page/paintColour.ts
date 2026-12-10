@@ -19,7 +19,7 @@ import { dictionaryOf, latin1, numberOf } from '../../font/fontValues.ts';
 import { createPdfFunctionReader } from '../../function/pdfFunction.ts';
 import { pdfName } from '../../object/pdfObject.ts';
 import { functionEvaluationCost } from '../functionEvaluationCost.ts';
-import { DEFAULT_KEPT_BYTES, scaledBound, scaledCount } from '../keptBytes.ts';
+import { DEFAULT_KEPT_STATE_SCALE_BYTES, scaledBound, scaledCount } from '../keptStateScale.ts';
 
 import { quotedName } from './renderWarnings.ts';
 import { holdingStream, referenceSubject } from './warningSubject.ts';
@@ -76,9 +76,9 @@ type ShadingColour =
 const isFunctionFailure = (error: unknown): error is Error =>
   error instanceof ParseError || error instanceof UnsupportedFeatureError || (error instanceof ResourceLimitError && FUNCTION_LIMITS.has(error.reason));
 
-// The shadings one call keeps the colour of, at the default maxKeptBytes, which scales it.
+// The shadings one call keeps the colour of, at the default keptStateScaleBytes, which scales it.
 const KEPT_SHADINGS = 64;
-/** What the kept shading colours and the shading build running may count together, and what building the functions of one shading, or a soft mask's transfer function (`chargedFunction`), may count before it is refused with `shading-function-bytes`, at the default maxKeptBytes, which scales it: 4 MiB. */
+/** What the kept shading colours and the shading build running may count together, and what building the functions of one shading, or a soft mask's transfer function (`chargedFunction`), may count before it is refused with `shading-function-bytes`, at the default keptStateScaleBytes, which scales it: 4 MiB. */
 export const KEPT_SHADING_BYTES = 4_194_304;
 // What an entry of evaluated outputs is counted as holding besides 8 bytes for each number it keeps, and what an entry of an error is.
 const EVALUATED_BYTES = 256;
@@ -220,7 +220,7 @@ const unpack = (packed: number): Srgb => [(packed >> 16) & 0xff, (packed >> 8) &
  *
  * The Functions of a shading are built at its first paint, evaluated at the one input a flat colour needs and dropped, decoded samples and all; what is kept is the outputs and what each function's evaluation charges, or the error that ended the build or the evaluation, so that a paint of the shading again builds and evaluates nothing, and charges what its evaluation charged, or a failed evaluation.
  * Kept are at most 64 shadings (KEPT_SHADINGS), counted at 4 MiB (KEPT_SHADING_BYTES) at most together with the build running: an entry of outputs at 256 bytes and 8 for each output and each function, an entry of an error at 256 bytes, its stack read so that it holds a string rather than the frames it was thrown through, and either, for a shading that is not an indirect object and is kept under its parsed dictionary, at what that dictionary is counted as holding (`countedObject`), since the entry holds it. Past either bound the least recently used are dropped, and an entry that alone counts more than 4 MiB is not kept, so that the bound holds whatever a shading counts. Measured on Node 26, an entry of outputs holds less than it is counted as holding, from one output to 6,000, and an entry of an error about 1.4 KiB with its stack, so the kept entries hold at most about 4.1 MiB. Everything kept is dropped when the document's objects are edited, and a shading dropped is built and charged again at its next paint.
- * These figures are those at the default maxKeptBytes, `keptBytes`, which scales the 64 shadings and the 4 MiB, the bound on a build included (`scaledBound`, the count of shadings kept at least 1).
+ * These figures are those at the default renderPage `keptStateScaleBytes`, which scales the 64 shadings and the 4 MiB, the bound on a build included (`scaledBound`, the count of shadings kept at least 1).
  * Building one shading counts its function objects, calculator programs and the objects they read as the colour resolver counts those of a tint transform (`build`), and the data of each stream: an unfiltered stream at its own length, and a filtered one at every byte its filters write, the output of each filter in its chain and of each predictor, so that a chain whose middle output is larger than its last counts both. It refuses the shading with ResourceLimitError `shading-function-bytes`, kept as failed, as soon as that count passes 4 MiB, before it reads more or a filter writes more: the filters charge their output through a meter that refuses the write that would take the count past 4 MiB, while the stream is decoded under the document's own maxDecodedBytes, whose refusal, like the processed-bytes meter's, ends the call. The kept entries are dropped, least recently used first, while they and the build would count more than 4 MiB together. What a build holds beyond its count is the decoder's working buffers while a filter writes, up to about three times the output that filter is writing, which can reach what the build has left, and the function objects of the function it is building, which are counted at 3,072 bytes each once the function reader has built that function: measured on Node 26 at under 1 KiB each, and under 2.3 MiB for the 2,275 exponential functions in one stitching function whose reading alone counts 4 MiB.
  */
 export class PaintColours {
@@ -237,26 +237,26 @@ export class PaintColours {
   private forwarded = 0;
   // A pattern warning held while the space the pattern paints in is resolved.
   private held: HeldWarning | undefined;
-  // KEPT_SHADING_BYTES and KEPT_SHADINGS scaled by `keptBytes`.
+  // KEPT_SHADING_BYTES and KEPT_SHADINGS scaled by `keptStateScaleBytes`.
   private readonly maxBytes: number;
   private readonly maxShadings: number;
 
-  /** `keptBytes` is renderPage's `maxKeptBytes`, DEFAULT_KEPT_BYTES by default. */
+  /** `keptStateScaleBytes` is renderPage's option of that name, DEFAULT_KEPT_STATE_SCALE_BYTES by default. */
   constructor(
     colours: RenderColours,
     document: DocumentInternals,
     warn: (kind: RenderWarningKind, subject: string, detail: string, reason?: string) => void,
-    keptBytes: number = DEFAULT_KEPT_BYTES,
+    keptStateScaleBytes: number = DEFAULT_KEPT_STATE_SCALE_BYTES,
   ) {
     this.colours = colours;
     this.document = document;
     this.warn = warn;
     this.revision = document.objects.objectRevision;
-    this.maxBytes = scaledBound(KEPT_SHADING_BYTES, keptBytes);
-    this.maxShadings = scaledCount(KEPT_SHADINGS, keptBytes);
+    this.maxBytes = scaledBound(KEPT_SHADING_BYTES, keptStateScaleBytes);
+    this.maxShadings = scaledCount(KEPT_SHADINGS, keptStateScaleBytes);
   }
 
-  /** The bytes the kept colours of shadings are counted as holding: at most 4 MiB, in at most 64 shadings, at the default maxKeptBytes. */
+  /** The bytes the kept colours of shadings are counted as holding: at most 4 MiB, in at most 64 shadings, at the default keptStateScaleBytes. */
   get keptBytes(): number {
     return this.heldBytes;
   }

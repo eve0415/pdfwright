@@ -1133,7 +1133,7 @@ const textClipReadAgainSource = (longName = false): Uint8Array<ArrayBuffer> => {
   );
 };
 
-// A fill in T, an ICCBased space over the Display P3 profile, then one in S, a Separation space over the same profile with a direct type 2 tint transform: at a maxKeptBytes of 16,000, S, which counts within the profile's length of the bound, is drawn after T as it is drawn alone, counting and checking the profile T kept as decoding it would.
+// A fill in T, an ICCBased space over the Display P3 profile, then one in S, a Separation space over the same profile with a direct type 2 tint transform: at a keptStateScaleBytes of 16,000, S, which counts within the profile's length of the bound, is drawn after T as it is drawn alone, counting and checking the profile T kept as decoding it would.
 const sharedProfileSource = (): Uint8Array<ArrayBuffer> =>
   renderSource('/ColorSpace<</S 5 0 R/T 7 0 R>>', '/T cs 0.2 0.4 0.6 sc 0 0 20 30 re f /S cs 1 sc 20 0 20 30 re f', [
     { number: 5, body: '[/Separation/Spot[/ICCBased 102 0 R]<</FunctionType 2/Domain[0 1]/C0[0 0 0]/C1[1 0.5 0]/N 1>>]' },
@@ -1163,7 +1163,7 @@ const profileGroupsSource = (): Uint8Array<ArrayBuffer> => {
   ]);
 };
 
-// X, a Separation space over DeviceRGB whose colorant is object 9, the name ASCIIHexDecode, which the Filter of its calculator tint transform names too, and whose array holds 23 zeros and a string of 104 bytes, so that it counts close to the 8,000 bytes one space may count at a maxKeptBytes of 16,000; the DefaultRGB space's array holds 200,000 spaces, and building it while X is built pushes object 9 out of the document's 65,536 bytes of parsed objects before the transform reads it again. X counts object 9 once, and is drawn.
+// X, a Separation space over DeviceRGB whose colorant is object 9, the name ASCIIHexDecode, which the Filter of its calculator tint transform names too, and whose array holds 23 zeros and a string of 104 bytes, so that it counts close to the 8,000 bytes one space may count at a keptStateScaleBytes of 16,000; the DefaultRGB space's array holds 200,000 spaces, and building it while X is built pushes object 9 out of the document's 65,536 bytes of parsed objects before the transform reads it again. X counts object 9 once, and is drawn.
 const reparsedColorantSource = (): Uint8Array<ArrayBuffer> =>
   renderSource('/ColorSpace<</DefaultRGB 20 0 R/X 5 0 R>>', '/X cs 1 sc 0 0 1 1 re f', [
     { number: 5, body: `[/Separation 9 0 R/DeviceRGB 10 0 R ${Array.from({ length: 23 }, () => '0').join(' ')} (${'x'.repeat(104)})]` },
@@ -1238,7 +1238,7 @@ const cachedSpaceDepthSource = (): Uint8Array<ArrayBuffer> =>
     })),
   ]);
 
-// A fill in A, an ICCBased space over the Display P3 profile, then one in X, an Indexed space given in the page's resources over an ICCBased base on the same profile whose array also holds a string of 323,613 bytes, then one in S, a space that names DeviceRGB through a reference, and then X again: at a maxKeptBytes of 655,360 the profile and X count just under the bound together, X finds the profile kept and its own check drops the kept colour spaces, and S is then kept, so the second X is built again unless a space kept after the drop counts what it counts alone.
+// A fill in A, an ICCBased space over the Display P3 profile, then one in X, an Indexed space given in the page's resources over an ICCBased base on the same profile whose array also holds a string of 323,613 bytes, then one in S, a space that names DeviceRGB through a reference, and then X again: at a keptStateScaleBytes of 655,360 the profile and X count just under the bound together, X finds the profile kept and its own check drops the kept colour spaces, and S is then kept, so the second X is built again unless a space kept after the drop counts what it counts alone.
 const keptProfileIndexedSource = (): Uint8Array<ArrayBuffer> =>
   Uint8Array.from(
     textPdfBytes({
@@ -1257,7 +1257,7 @@ const keptProfileIndexedSource = (): Uint8Array<ArrayBuffer> =>
     }),
   );
 
-// A fill in T, an ICCBased space over the sRGB profile, then one in X, an Indexed space over a base on the same profile whose array holds 380 zeros, then one in Z, a CalRGB space whose array holds 380 zeros, and then X again: at a maxKeptBytes of 262,144, where two colour spaces are kept, X finds the profile kept, its lookup and palette drop the kept spaces as they are counted, and Z is kept beside X, so the second X finds X kept unless X counts more than it counts alone.
+// A fill in T, an ICCBased space over the sRGB profile, then one in X, an Indexed space over a base on the same profile whose array holds 380 zeros, then one in Z, a CalRGB space whose array holds 380 zeros, and then X again: at a keptStateScaleBytes of 262,144, where two colour spaces are kept, X finds the profile kept, its lookup and palette drop the kept spaces as they are counted, and Z is kept beside X, so the second X finds X kept unless X counts more than it counts alone.
 const keptAfterBuildDropSource = (): Uint8Array<ArrayBuffer> =>
   renderSource(
     '/ColorSpace<</T 7 0 R/X 9 0 R/Z 12 0 R>>',
@@ -1290,7 +1290,7 @@ const tintBuildRoutesSource = (): Uint8Array<ArrayBuffer> =>
     ],
   );
 
-// R is a Separation space whose tint transform stitches 85 Type 2 functions, whose 86 function objects count more than the 262,144 bytes one space may count at a maxKeptBytes of 524,288.
+// R is a Separation space whose tint transform stitches 85 Type 2 functions, whose 86 function objects count more than the 262,144 bytes one space may count at a keptStateScaleBytes of 524,288.
 const REFUSED_SPACE: ReadonlyArray<TestObject> = [
   { number: 10, body: '[/Separation/Spot/DeviceGray 11 0 R]' },
   {
@@ -1311,7 +1311,7 @@ const refusedReparsedShadingSource = (): Uint8Array<ArrayBuffer> =>
     REFUSED_SPACE,
   );
 
-// Fills in T, an ICCBased space over the sRGB profile, F and G, a CalRGB and a CalGray space, B, an ICCBased space on the same profile whose array holds 300 zeros, I, an Indexed space over B, Z, a CalRGB space whose array holds 580 zeros, and I again: at a maxKeptBytes of 393,216, where three colour spaces are kept, B finds the profile kept and keeping it drops the kept spaces, I finds B kept and Z is kept beside B and I, so the second I finds I kept unless I counts from B more than B counts alone.
+// Fills in T, an ICCBased space over the sRGB profile, F and G, a CalRGB and a CalGray space, B, an ICCBased space on the same profile whose array holds 300 zeros, I, an Indexed space over B, Z, a CalRGB space whose array holds 580 zeros, and I again: at a keptStateScaleBytes of 393,216, where three colour spaces are kept, B finds the profile kept and keeping it drops the kept spaces, I finds B kept and Z is kept beside B and I, so the second I finds I kept unless I counts from B more than B counts alone.
 const keptOverDroppedBaseSource = (): Uint8Array<ArrayBuffer> =>
   renderSource(
     '/ColorSpace<</T 7 0 R/F 13 0 R/G 14 0 R/B 8 0 R/I 9 0 R/Z 12 0 R>>',
@@ -2281,7 +2281,7 @@ const clipPathsSource = (glyphs: number, then = ''): Uint8Array<ArrayBuffer> =>
   );
 
 // A clip of one glyph (164 bytes) under a 227-byte bound, enough for 512 reduced Differences items but one byte short of the 64 bytes counted for the 513th.
-const clipFontOptions: RenderPageOptions = { maxKeptBytes: 1615 };
+const clipFontOptions: RenderPageOptions = { keptStateScaleBytes: 1615 };
 const clipFontSource = (items: number): Uint8Array<ArrayBuffer> => {
   const references = Array.from({ length: items }, (_, index) => `${String(1000 + index)} 0 R`).join(' ');
   return renderSource(
@@ -3109,16 +3109,16 @@ const chargeMeasurements = () => {
     'renderPage.maskImageOffPage': () => drawn(inputs.maskImageOffPageSource),
     'renderPage.maskThinRow': () => drawn(inputs.maskThinRowSource),
     'renderPage.maskKnockoutSide': () => drawn(inputs.maskKnockoutSideSource),
-    'renderPage.textClipReadAgain': () => drawn(inputs.textClipReadAgainSource, { maxKeptBytes: 262_144, maxRenderBytes: 211_396 }),
+    'renderPage.textClipReadAgain': () => drawn(inputs.textClipReadAgainSource, { keptStateScaleBytes: 262_144, maxRenderBytes: 211_396 }),
     'renderPage.longNameTextClip': () => drawn(inputs.longNameTextClipSource),
-    'renderPage.sharedProfile': () => drawn(inputs.sharedProfileSource, { maxKeptBytes: 16_000 }),
+    'renderPage.sharedProfile': () => drawn(inputs.sharedProfileSource, { keptStateScaleBytes: 16_000 }),
     'renderPage.untrackedForms': () =>
       chargedOn(() => {
         const document = loadDocument(inputs.untrackedFormsSource, { parsedObjectCacheBytes: 0 });
         return {
           documents: [document],
           call: () => {
-            renderPage(document, 0, { size: PPI_72, maxKeptBytes: 8192 });
+            renderPage(document, 0, { size: PPI_72, keptStateScaleBytes: 8192 });
           },
         };
       }),
@@ -3129,7 +3129,9 @@ const chargeMeasurements = () => {
         return {
           documents: [document],
           call: () => {
-            expect(renderPage(document, 0, { size: PPI_72, maxKeptBytes: 16_000 }).warnings, 'The page must be drawn without a warning.').toStrictEqual([]);
+            expect(renderPage(document, 0, { size: PPI_72, keptStateScaleBytes: 16_000 }).warnings, 'The page must be drawn without a warning.').toStrictEqual(
+              [],
+            );
           },
         };
       }),
@@ -3205,9 +3207,12 @@ const chargeMeasurements = () => {
         };
       }),
     'renderPage.cachedSpaceDepth': () => renderedUntil(inputs.cachedSpaceDepthSource, 'color-space-depth'),
-    'renderPage.keptProfileIndexed': () => drawn(inputs.keptProfileIndexedSource, { size: { kind: 'resolution', pixelsPerInch: 1 }, maxKeptBytes: 655_360 }),
-    'renderPage.keptAfterBuildDrop': () => drawn(inputs.keptAfterBuildDropSource, { size: { kind: 'resolution', pixelsPerInch: 1 }, maxKeptBytes: 262_144 }),
-    'renderPage.keptOverDroppedBase': () => drawn(inputs.keptOverDroppedBaseSource, { size: { kind: 'resolution', pixelsPerInch: 1 }, maxKeptBytes: 393_216 }),
+    'renderPage.keptProfileIndexed': () =>
+      drawn(inputs.keptProfileIndexedSource, { size: { kind: 'resolution', pixelsPerInch: 1 }, keptStateScaleBytes: 655_360 }),
+    'renderPage.keptAfterBuildDrop': () =>
+      drawn(inputs.keptAfterBuildDropSource, { size: { kind: 'resolution', pixelsPerInch: 1 }, keptStateScaleBytes: 262_144 }),
+    'renderPage.keptOverDroppedBase': () =>
+      drawn(inputs.keptOverDroppedBaseSource, { size: { kind: 'resolution', pixelsPerInch: 1 }, keptStateScaleBytes: 393_216 }),
     'renderPage.tintBuildRoutes': () => rendered(inputs.tintBuildRoutesSource),
     'renderPage.refusedReparsed': () =>
       chargedOn(() => {
@@ -3215,7 +3220,7 @@ const chargeMeasurements = () => {
         return {
           documents: [document],
           call: () => {
-            expect(renderPage(document, 0, { size: PPI_72, maxKeptBytes: 524_288 }).warnings.map(warning => warning.reason)).toStrictEqual([
+            expect(renderPage(document, 0, { size: PPI_72, keptStateScaleBytes: 524_288 }).warnings.map(warning => warning.reason)).toStrictEqual([
               'color-space-bytes',
             ]);
           },
@@ -3224,7 +3229,7 @@ const chargeMeasurements = () => {
     'renderPage.refusedReparsedShading': () =>
       chargedOn(() => {
         const document = loadDocument(inputs.refusedReparsedShadingSource, { parsedObjectCacheBytes: 0 });
-        return { documents: [document], call: () => renderPage(document, 0, { size: PPI_72, maxKeptBytes: 524_288 }) };
+        return { documents: [document], call: () => renderPage(document, 0, { size: PPI_72, keptStateScaleBytes: 524_288 }) };
       }),
   } satisfies Record<string, () => number>;
   return new Map(Object.entries(charges));

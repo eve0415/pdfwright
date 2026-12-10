@@ -104,17 +104,17 @@ const documentOf = (fillers: number, objects: ReadonlyArray<TestObject>): Opened
   return { document, source };
 };
 
-// Draws A, or another of the one-byte `characters`, in fonts read from one document through one TextDrawer made with renderPage's maxKeptBytes `keptBytes`, the default when undefined, which a test drives through `draw`, each font named by its object number and read under the key `keyOf` gives it, its object number and generation by default; the fonts are read before the first draw.
+// Draws A, or another of the one-byte `characters`, in fonts read from one document through one TextDrawer made with renderPage's `keptStateScaleBytes`, the default when undefined, which a test drives through `draw`, each font named by its object number and read under the key `keyOf` gives it, its object number and generation by default; the fonts are read before the first draw.
 const drawing = <T>(
   source: DocumentInternals,
   numbers: ReadonlyArray<number>,
   provider: FontProvider | undefined,
   run: (draw: (number: number, character?: string) => GlyphShape['kind'], drawer: TextDrawer) => T,
   {
-    keptBytes,
+    keptStateScaleBytes,
     characters = ['A'],
     keyOf = number => `${String(number)}.0`,
-  }: { readonly keptBytes?: number; readonly characters?: ReadonlyArray<string>; readonly keyOf?: (number: number) => string } = {},
+  }: { readonly keptStateScaleBytes?: number; readonly characters?: ReadonlyArray<string>; readonly keyOf?: (number: number) => string } = {},
 ): T =>
   inOperation(() => {
     const fonts = new FontCache(source, undefined, 'least-recently-used');
@@ -131,7 +131,7 @@ const drawing = <T>(
         });
       }),
     );
-    const drawer = new TextDrawer(source, provider, () => undefined, undefined, keptBytes);
+    const drawer = new TextDrawer(source, provider, () => undefined, undefined, keptStateScaleBytes);
     const draw = (number: number, character = 'A'): GlyphShape['kind'] => {
       const shown = glyphs.get(`${String(number)}${character}`);
       if (shown === undefined) {
@@ -460,9 +460,9 @@ describe('the font programs a TextDrawer keeps across a change of object revisio
   });
 });
 
-describe('the bounds keptBytes scales', () => {
+describe('the bounds keptStateScaleBytes scales', () => {
   it('keeps the entries of the scaled count of fonts, and drops the one used least recently for one more', () => {
-    // At keptBytes 4,194,304, 2^25 / 8, the entries of 128 fonts are kept (1,024 / 8).
+    // At keptStateScaleBytes 4,194,304, 2^25 / 8, the entries of 128 fonts are kept (1,024 / 8).
     const { source } = documentOf(129, []);
     const kept = drawing(
       source,
@@ -477,7 +477,7 @@ describe('the bounds keptBytes scales', () => {
         draw(100 + 128);
         return [full, drawer.keptFonts];
       },
-      { keptBytes: 4_194_304 },
+      { keptStateScaleBytes: 4_194_304 },
     );
     expect(kept).toStrictEqual([range(0, 128).map(fillerKey), [...range(2, 128), 0, 128].map(fillerKey)]);
   });
@@ -501,9 +501,9 @@ describe('the bounds keptBytes scales', () => {
   ];
 
   it('keeps outlines that count the scaled bound of the outline cache, and reads again, charged again, one evicted for an outline a byte past it', () => {
-    // The outline cache holds keptBytes / 8 bytes: 1,502, the font and the two outlines, at keptBytes 12,016, and 1,501 at 12,008. A, B and A again: reading a box outline charges 137 bytes, recorded from the implementation, as B's first draw shows, and the third draw charges it again only where B evicted A.
+    // The outline cache holds keptStateScaleBytes / 8 bytes: 1,502, the font and the two outlines, at keptStateScaleBytes 12,016, and 1,501 at 12,008. A, B and A again: reading a box outline charges 137 bytes, recorded from the implementation, as B's first draw shows, and the third draw charges it again only where B evicted A.
     const { source } = documentOf(0, boxes);
-    const drawn = (keptBytes: number): Array<number> =>
+    const drawn = (keptStateScaleBytes: number): Array<number> =>
       drawing(
         source,
         [10],
@@ -512,7 +512,7 @@ describe('the bounds keptBytes scales', () => {
           draw(10, 'A');
           return [chargeOf(() => draw(10, 'B')), chargeOf(() => draw(10, 'A'))];
         },
-        { keptBytes, characters: ['A', 'B'] },
+        { keptStateScaleBytes, characters: ['A', 'B'] },
       );
     expect([drawn(12_016), drawn(12_008)]).toStrictEqual([
       [137, 0],
@@ -520,8 +520,8 @@ describe('the bounds keptBytes scales', () => {
     ]);
   });
 
-  // The charges of drawing B and then A, after A is drawn, the catalog set to itself to change the object revision, and A drawn again, at `keptBytes`.
-  const drawnAfterEdit = (keptBytes: number): Array<number> => {
+  // The charges of drawing B and then A, after A is drawn, the catalog set to itself to change the object revision, and A drawn again, at `keptStateScaleBytes`.
+  const drawnAfterEdit = (keptStateScaleBytes: number): Array<number> => {
     const { document, source } = documentOf(0, boxes);
     return drawing(
       source,
@@ -534,7 +534,7 @@ describe('the bounds keptBytes scales', () => {
         draw(10, 'A');
         return [chargeOf(() => draw(10, 'B')), chargeOf(() => draw(10, 'A'))];
       },
-      { keptBytes, characters: ['A', 'B'] },
+      { keptStateScaleBytes, characters: ['A', 'B'] },
     );
   };
 
@@ -608,8 +608,8 @@ describe('the outlines a TextDrawer keeps of a font whose key is long', () => {
   // The key of a font written directly in the resources of object 3 under a resource name of 60,000 bytes, which the key holds in hexadecimal: 120,011 characters.
   const LONG_KEY = `direct:3.0:${'41'.repeat(60_000)}`;
 
-  // The charge of drawing A again after A to T are drawn, at `keptBytes`, in the font read under `key`.
-  const redrawn = (keptBytes: number, key: string): number => {
+  // The charge of drawing A again after A to T are drawn, at `keptStateScaleBytes`, in the font read under `key`.
+  const redrawn = (keptStateScaleBytes: number, key: string): number => {
     const { source } = documentOf(0, letters);
     return drawing(
       source,
@@ -621,16 +621,16 @@ describe('the outlines a TextDrawer keeps of a font whose key is long', () => {
         }
         return chargeOf(() => draw(10, 'A'));
       },
-      { keptBytes, characters: LETTERS, keyOf: () => key },
+      { keptStateScaleBytes, characters: LETTERS, keyOf: () => key },
     );
   };
 
-  it('counts the key once for the font, so that the outline cache at the default maxKeptBytes keeps the outlines of 20 glyphs as under a short key', () => {
+  it('counts the key once for the font, so that the outline cache at the default keptStateScaleBytes keeps the outlines of 20 glyphs as under a short key', () => {
     expect([redrawn(33_554_432, LONG_KEY), redrawn(33_554_432, '10.0')]).toStrictEqual([0, 0]);
   });
 
   it('keeps the 20 outlines in an outline cache that counts exactly the font and their entries, and drops the first in one a byte smaller', () => {
-    // The cache holds keptBytes / 8 bytes. The font counts 128 and 2 for each character of its key, 240,150; the entries of glyphs 1 to 9 count 96, 2 for each of the 3 characters of their keys and 581, and those of 10 to 20 2 more, 13,682 in all: 253,832 bytes, at keptBytes 2,030,656. Drawing A again charges 137 where T evicted it.
+    // The cache holds keptStateScaleBytes / 8 bytes. The font counts 128 and 2 for each character of its key, 240,150; the entries of glyphs 1 to 9 count 96, 2 for each of the 3 characters of their keys and 581, and those of 10 to 20 2 more, 13,682 in all: 253,832 bytes, at keptStateScaleBytes 2,030,656. Drawing A again charges 137 where T evicted it.
     expect([redrawn(2_030_656, LONG_KEY), redrawn(2_030_648, LONG_KEY)]).toStrictEqual([0, 137]);
   });
 });
