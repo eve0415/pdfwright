@@ -220,6 +220,7 @@ const expectedInputs = {
   reparsedColorantSource: '560a68a9d2a7cbc42fc8eb0ead28845812f0f7afbfe962ccaa91f2c9f8dd93a7',
   parentFieldEditSource: '6a96ea2ebf8e584c562904dec60c32e2fde358156b2da8c2c0b8e2e69d78ad3b',
   providerAskedAgainSource: '4082f1570bcc4837db23c33bab92d729b91413680e5059d8152a72ecb7fcb007',
+  providerEmbedsProgramSource: '3c0537dd2a880dc77d476ea20acfaf07f78f824cbe3043f120fab2fee4a36a65',
   defaultSpaceNameFormsSource: 'deb8ab8942c71dd5f627ccb521dbcf19f572f0be032bb650b88b5ae7ec1d8a71',
   cachedSpaceDepthSource: '8295e40288029e973cec2a25d896dc87bf0225abd2948809eaaccecf12fbf3a3',
   keptProfileIndexedSource: 'bc8feac59ba1cd2eec79ab2d6d2a5b76d3df4ceafccd7c066afe68ed2f31c47e',
@@ -1197,6 +1198,23 @@ const providerAskedAgainSource = (): Uint8Array<ArrayBuffer> =>
       objects: [
         { number: 10, body: '<</Type/Font/Subtype/TrueType/BaseFont/Foo/Encoding/WinAnsiEncoding/FirstChar 65/LastChar 65/Widths[500]>>' },
         { number: 12, body: '<</Type/Font/Subtype/TrueType/BaseFont/Baz/Encoding/WinAnsiEncoding/FirstChar 65/LastChar 65/Widths[500]>>' },
+      ],
+    }),
+  );
+
+// A twice in one selection of font 10, Foo, a TrueType font whose descriptor 11 embeds no program; object 12 is a descriptor that embeds the program as FontFile2 stream 13, which a provider that sets descriptor 11 to it gives the font after the first glyph.
+const providerEmbedsProgramSource = (program: Uint8Array): Uint8Array<ArrayBuffer> =>
+  Uint8Array.from(
+    textPdfBytes({
+      pages: [{ content: 'BT /F 10 Tf 1 1 Td (A) Tj (A) Tj ET', resources: '/Font<</F 10 0 R>>', entries: '/CropBox[0 0 20 12]' }],
+      objects: [
+        {
+          number: 10,
+          body: '<</Type/Font/Subtype/TrueType/BaseFont/Foo/Encoding/WinAnsiEncoding/FirstChar 65/LastChar 65/Widths[500]/FontDescriptor 11 0 R>>',
+        },
+        { number: 11, body: '<</Type/FontDescriptor/FontName/Foo/Flags 32/Ascent 800/Descent -200>>' },
+        { number: 12, body: '<</Type/FontDescriptor/FontName/Foo/Flags 32/Ascent 800/Descent -200/FontFile2 13 0 R>>' },
+        { number: 13, body: streamBody('', latin1Text(program)) },
       ],
     }),
   );
@@ -2551,6 +2569,7 @@ const inputs = {
   reparsedColorantSource: reparsedColorantSource(),
   parentFieldEditSource: parentFieldEditSource(),
   providerAskedAgainSource: providerAskedAgainSource(),
+  providerEmbedsProgramSource: providerEmbedsProgramSource(trueTypeProgram()),
   defaultSpaceNameFormsSource: defaultSpaceNameFormsSource(),
   cachedSpaceDepthSource: cachedSpaceDepthSource(),
   keptProfileIndexedSource: keptProfileIndexedSource(),
@@ -3152,6 +3171,26 @@ const chargeMeasurements = () => {
               },
             });
             expect(asked, 'The provider must be asked for Foo and then for Baz.').toStrictEqual(['Foo', 'Baz']);
+          },
+        };
+      }),
+    // The provider sets descriptor 11 to descriptor 12 at its first call, so that the second glyph, after the edit, is drawn from the program it gave for the selection and the program the descriptor now embeds is not read.
+    'renderPage.providerEmbedsProgram': () =>
+      chargedOn(() => {
+        const document = loadDocument(inputs.providerEmbedsProgramSource);
+        return {
+          documents: [document],
+          call: () => {
+            let asked = 0;
+            renderPage(document, 0, {
+              size: PPI_72,
+              fontProvider: () => {
+                asked++;
+                document.set(pdfReference(11, 0), document.get(pdfReference(12, 0)));
+                return inputs.trueTypeProgram;
+              },
+            });
+            expect(asked, 'The provider must be asked once.').toBe(1);
           },
         };
       }),

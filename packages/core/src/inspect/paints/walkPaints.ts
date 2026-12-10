@@ -18,7 +18,7 @@ import type { DecodedObjectStream } from '../../xref/objectStream.ts';
 import { colorSpaceFamily, componentRanges, DefaultColorSpaces, IndexedPalettes } from '../../content/defaultColorSpace.ts';
 import { PageWarnings } from '../../content/inspectWarning.ts';
 import { INSPECTION_KEPT_CONTENT_LIMITS, FILLING_MODES, interpretPage, interpreterLimits, paintAlpha, STROKING_MODES } from '../../content/interpreter.ts';
-import { OptionalContent } from '../../content/optionalContent.ts';
+import { OptionalContent, optionalContentMode } from '../../content/optionalContent.ts';
 import { TintTransforms } from '../../content/tintTransform.ts';
 import { unreadable } from '../../content/unreadable.ts';
 import { internalsOf, processedBytesCap, withCappedDocumentOperation } from '../../document/documentInternals.ts';
@@ -293,7 +293,6 @@ const DEVICE_FAMILIES = ['DeviceGray', 'DeviceRGB', 'DeviceCMYK', 'CalGray', 'Ca
 
 const deviceFamily = (family: string): (typeof DEVICE_FAMILIES)[number] | undefined => DEVICE_FAMILIES.find(name => name === family);
 
-const OPTIONAL_CONTENT_MODES: ReadonlySet<string> = new Set<NonNullable<WalkPaintsOptions['optionalContent']>>(['default', 'ignore']);
 const FORM_MODES: ReadonlySet<string> = new Set<NonNullable<WalkPaintsOptions['forms']>>(['every-draw', 'once-per-state']);
 
 const PAGE_SOURCES: ReadonlyArray<PaintSource> = Object.freeze([Object.freeze({ kind: 'page' })]);
@@ -925,11 +924,7 @@ export const walkPaints = (
       throw new InvalidArgumentError('walkPaints: visit is not a function');
     }
     const limits = interpreterLimits('walkPaints', options);
-    const mode = options.optionalContent ?? 'default';
-    // A mode outside the type, as a caller without type checking can pass, is refused rather than read as one of the two.
-    if (!OPTIONAL_CONTENT_MODES.has(mode)) {
-      throw new InvalidArgumentError(`walkPaints: optionalContent ${shownValue(mode)} is not one of default, ignore`);
-    }
+    const mode = optionalContentMode('walkPaints', options.optionalContent);
     const forms = options.forms ?? 'every-draw';
     if (!FORM_MODES.has(forms)) {
       throw new InvalidArgumentError(`walkPaints: forms ${shownValue(forms)} is not one of every-draw, once-per-state`);

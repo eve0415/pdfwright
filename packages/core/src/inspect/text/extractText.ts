@@ -15,7 +15,7 @@ import type { ActualTextSpan } from './textUnits.ts';
 import { Clip } from '../../content/clip.ts';
 import { PageWarnings } from '../../content/inspectWarning.ts';
 import { INSPECTION_KEPT_CONTENT_LIMITS, FILLING_MODES, STROKING_MODES, interpretPage, interpreterLimits } from '../../content/interpreter.ts';
-import { OptionalContent } from '../../content/optionalContent.ts';
+import { OptionalContent, optionalContentMode } from '../../content/optionalContent.ts';
 import { unreadable } from '../../content/unreadable.ts';
 import { internalsOf, processedBytesCap, withCappedDocumentOperation } from '../../document/documentInternals.ts';
 import { createInheritedCache, effectiveBoxes } from '../../document/loadedPage.ts';
@@ -190,8 +190,6 @@ export interface ExtractTextOptions {
    */
   readonly optionalContent?: 'default' | 'ignore';
 }
-
-const OPTIONAL_CONTENT_MODES: ReadonlySet<string> = new Set<NonNullable<ExtractTextOptions['optionalContent']>>(['default', 'ignore']);
 
 /** The default for `ExtractTextOptions.maxGlyphs`. */
 const MAX_GLYPHS = 1_000_000;
@@ -727,11 +725,7 @@ export const extractText = (document: LoadedDocument, pageIndex: number, options
       throw new InvalidArgumentError(`extractText: maxGlyphs ${shownValue(maxGlyphs)} is not a non-negative safe integer`);
     }
     const limits = interpreterLimits('extractText', options);
-    const optionalContent = options.optionalContent ?? 'default';
-    // A mode outside the type, as a caller without type checking can pass, is refused rather than read as one of the two.
-    if (!OPTIONAL_CONTENT_MODES.has(optionalContent)) {
-      throw new InvalidArgumentError(`extractText: optionalContent ${shownValue(optionalContent)} is not one of default, ignore`);
-    }
+    const optionalContent = optionalContentMode('extractText', options.optionalContent);
     return parts.objects.withEditHistory(changedBetween => {
       const collector = new TextCollector(parts, maxGlyphs, changedBetween);
       const covers: Array<CoverEvent> = [];
