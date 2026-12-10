@@ -1,5 +1,5 @@
 {
-  "revision": 31,
+  "revision": 32,
   "nodeCharges": {
     "searchEndstream.unkeptBlock": 1024,
     "decodeStream.unkeptEndstream": 1455,
@@ -36,7 +36,7 @@
     "walkPaints.editedFontEveryDraw": 58727481,
     "walkPaints.editedFontOncePerState": 58716455,
     "walkPaints.recordAfterEdit": 58726541,
-    "walkPaints.reusedRecordEdited": 58704370,
+    "walkPaints.reusedRecordEdited": 58699479,
     "walkPaints.directFontValues": 29554,
     "walkPaints.readRangeGap": 13343,
     "walkPaints.addedPastListed": 8005,
@@ -63,8 +63,8 @@
     "extractText.reloadedProgram": 70239360,
     "extractText.droppedFontText": 70215122,
     "extractText.restoredFonts": 38747647,
-    "extractText.droppedFontRecords": 210916,
-    "extractText.forgottenFontRecord": 215247,
+    "extractText.droppedFontRecords": 129208,
+    "extractText.forgottenFontRecord": 133540,
     "extractText.directFontForm": 35120724,
     "extractText.unsharedFontNames": 36446045,
     "extractText.writtenFontForm": 35202129,

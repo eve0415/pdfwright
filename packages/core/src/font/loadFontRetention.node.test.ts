@@ -474,7 +474,7 @@ describe('the fonts the content interpreter keeps', () => {
     const full = (await settledBytes()) - kept;
     // Using the cache after the sample keeps it, and so its records, alive through the sample.
     expect(cache).toBeInstanceOf(FontCache);
-    // 56,570 and 116,570 records of these keys would count more than MAX_DROPPED_RECORD_BYTES many times over, and hold about 11 MB and 22 MB; a record of a key of 20 characters counts 276 bytes, so the cache keeps about 15,200 of them while it adds and forgets others.
+    // 56,570 and 116,570 records of these keys would count more than MAX_DROPPED_RECORD_BYTES many times over; a record of a key of 20 characters counts 612 bytes, so the cache keeps about 6,850 of them while it adds and forgets others.
     expect(half).toBeLessThanOrEqual(MAX_DROPPED_RECORD_BYTES);
     expect(full).toBeLessThanOrEqual(MAX_DROPPED_RECORD_BYTES);
   });
