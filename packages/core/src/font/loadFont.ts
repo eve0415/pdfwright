@@ -1293,7 +1293,7 @@ export class FontCache {
       this.dropped.delete(key);
       this.droppedBytes -= droppedRecordBytes(key);
     }
-    // A record keeps no value and none of the objects its model read: it is the same font only with no edit since its model's last check, and a direct font only with no edit in the call.
+    // A record keeps the ReadSet of its identity but no value: it is the same font only with no edit at all since its model's last check, since the set can grow after the drop through a model the content still draws with, and a direct font only with no edit in the call, since the record keeps no value to compare the selection's dictionary with.
     const same = dropped !== undefined && dropped.checked === checked && (value.kind === 'reference' || checked === this.firstRevision);
     const identity = same ? dropped.identity : {};
     const generation = same ? dropped.generation : this.generationFor(dropped !== undefined || changed);
