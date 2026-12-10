@@ -312,6 +312,17 @@ describe('comparing a value through its canonical form', () => {
     ]).toStrictEqual([4096, { equal: true, steps: 4096 }, { equal: true, steps: 4096 }, { equal: false, steps: 0 }, { equal: false, steps: 4096 }]);
   });
 
+  it('omits right-side null entries from the comparison steps at the bound', () => {
+    const left = dictionary([['Pad', zeros(4091)]]);
+    const withNull = paddedWithNull(4091);
+    const pastBound = paddedWithNull(4092);
+    const form = writtenForm(left, MAX_COMPARED_FONT_STEPS);
+    expect([compareWithForm(form, withNull), compareWithForm(form, pastBound)]).toStrictEqual([
+      { equal: true, steps: MAX_COMPARED_FONT_STEPS },
+      { equal: false, steps: MAX_COMPARED_FONT_STEPS },
+    ]);
+  });
+
   it('charges an unequal value the steps of its own form, the bound when it passes it', () => {
     expect([
       compareWithForm(writtenForm(zeros(3), MAX_COMPARED_FONT_STEPS), zeros(2)),
