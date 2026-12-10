@@ -1,5 +1,5 @@
 {
-  "revision": 33,
+  "revision": 34,
   "nodeCharges": {
     "searchEndstream.unkeptBlock": 1024,
     "decodeStream.unkeptEndstream": 1455,
@@ -37,6 +37,7 @@
     "walkPaints.editedFontOncePerState": 58716456,
     "walkPaints.recordAfterEdit": 58726541,
     "walkPaints.reusedRecordEdited": 58699480,
+    "walkPaints.editEndsSharedNames": 7956,
     "walkPaints.editLog": 2511,
     "walkPaints.directFontValues": 29556,
     "walkPaints.directFontPastBound": 1091937,

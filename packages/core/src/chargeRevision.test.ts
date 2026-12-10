@@ -2892,6 +2892,11 @@ const chargeMeasurements = () => {
           },
         ]);
       }),
+    'walkPaints.editEndsSharedNames': () =>
+      charged(inputs.editLogSource, document => {
+        setTo(document, 10, 10)();
+        walkEditingAtFills(document, [setTo(document, 10, 10)]);
+      }),
     'walkPaints.directFontValues': () =>
       chargedOn(() => {
         const document = loadDocument(inputs.directFontValuesSource, { parsedObjectCacheBytes: 0 });
