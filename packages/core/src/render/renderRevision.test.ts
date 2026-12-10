@@ -48,6 +48,7 @@ const expectedInputs = {
   editedPlainAgain: '08b3547b7e9b2738003666f9a841cc3b03309265873e87c4e914b63d52e03f69',
   editedSaved: 'ebd71e50ba026f88e4500a179755e2cc0c018fa5747304a46d9aa0ee731d7867',
   editedSavedAgain: '85fc32ad1b6977c63c944c3f226dfee3a1cf2af2c03126fc477717cdb2b78726',
+  editedReleased: '2d2c0fea6796308227591612ad711b11d93ae3ca19e1e1050ff942e9a5aa57d2',
   editedProviderFlags: '23b9db146405e9b9524b52de238a10dfd01363abf624cad83635892551dffd16',
 };
 
@@ -490,7 +491,7 @@ const defaultSpaceForms = (): Uint8Array<ArrayBuffer> =>
 
 // The warnings a pinned page raises: none but those of the two large CID pages, which draw boxes for a font with no program, and of defaultSpaceForms, the fallback of the Default space it refuses for the Indexed space's base.
 const largeCidWarnings = [{ kind: 'font-not-drawn', detail: 'X: not-embedded: the font embeds no program' }];
-const EDITED_FONT_PAGES = new Set(['editedPlain', 'editedPlainAgain', 'editedSaved', 'editedSavedAgain']);
+const EDITED_FONT_PAGES = new Set(['editedPlain', 'editedPlainAgain', 'editedSaved', 'editedSavedAgain', 'editedReleased']);
 const EDITED_FONT_WARNINGS = [{ kind: 'font-not-drawn', detail: 'Helvetica: not-embedded: the font embeds no program; fontProvider gave no program' }];
 const expectedWarnings = new Map([
   ['largeCidWidths', largeCidWarnings],
@@ -543,6 +544,23 @@ const editedFont = (variant: 'plain' | 'saved', drawnAgain: boolean): Uint8Array
   );
 };
 
+// A page that shows A in font 10, then in a saved state A in font 11, for which fontProvider is asked and sets font 10 to font 12, and selects three large fonts each in a saved state of its own, each counting 0.55 of what the content interpreter's font cache keeps, so that the cache drops font 10 and the 16 MiB of dropped fonts that states keep release it; the glyph shown after the last Q is font 10 read again as edited, 300 units tall.
+const editedReleased = (): Uint8Array<ArrayBuffer> =>
+  pagePdf(
+    '/MediaBox[0 0 60 30]',
+    '/Font<</A 10 0 R/M 11 0 R/P 20 0 R/U 21 0 R/V 22 0 R>>',
+    '0.1 0.2 0.7 rg BT /A 10 Tf 1 0 0 1 10 10 Tm (A) Tj ET q BT /M 10 Tf 1 0 0 1 20 10 Tm (A) Tj /P 10 Tf ET q BT /U 10 Tf ET q BT /V 10 Tf ET Q Q Q BT 1 0 0 1 30 10 Tm (A) Tj ET',
+    [
+      ...editedFontObjects(10, 13, 700),
+      { number: 11, body: '<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>' },
+      ...editedFontObjects(12, 14, 300),
+      ...[20, 21, 22].map(number => ({
+        number,
+        body: `<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Pad[${'[]'.repeat(Math.ceil((0.55 * 16 * 1024 * 1024) / 296))}]>>`,
+      })),
+    ],
+  );
+
 // Two shows in one font selection, with the provider changing the descriptor's Flags after the first request.
 const editedProviderFlags = (): Uint8Array<ArrayBuffer> =>
   pagePdf('/MediaBox[0 0 60 30]', '/Font<</F 10 0 R>>', '0 0 1 rg BT /F 10 Tf 1 0 0 1 10 11 Tm (A) Tj 1 0 0 1 50 11 Tm (A) Tj ET', [
@@ -592,6 +610,7 @@ it('pins the render revision and the pixels and PNG bytes of fixed pages', async
     editedPlainAgain: editedFont('plain', true),
     editedSaved: editedFont('saved', false),
     editedSavedAgain: editedFont('saved', true),
+    editedReleased: editedReleased(),
     editedProviderFlags: editedProviderFlags(),
   };
   const inputHashes = Object.fromEntries(await Promise.all(Object.entries(inputs).map(async ([name, bytes]) => [name, await sha256(bytes)] as const)));
