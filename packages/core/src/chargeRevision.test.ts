@@ -3042,6 +3042,7 @@ const chargeMeasurements = () => {
         const document = loadDocument(inputs.inheritedTintSource, { parsedObjectCacheBytes: TINT_CHAIN_CACHE_BYTES });
         return { documents: [document], call: () => walkPaints(document, 0, () => undefined) };
       }),
+    'walkPaints.sharedCMapProblems': () => charged(inputs.sharedCMapProblemsSource, document => walkPaints(document, 0, () => undefined)),
     'extractText.clips': () => charged(text, document => extractText(document, 0)),
     'extractText.reloadedFont': () => charged(inputs.reloadedFontSource, document => extractText(document, 0)),
     'extractText.reloadedProgram': () => charged(inputs.reloadedProgramSource, document => extractText(document, 0)),
@@ -3075,6 +3076,7 @@ const chargeMeasurements = () => {
       }),
     'listColorants.paints': () => charged(paints, document => listColorants(document)),
     'listColorants.keptFonts': () => charged(inputs.reloadedFontSource, document => listColorants(document)),
+    'listColorants.sharedCMapProblems': () => charged(inputs.sharedCMapProblemsSource, document => listColorants(document)),
     'listFonts.text': () => charged(text, document => listFonts(document)),
     'listFonts.keptFonts': () => charged(inputs.reloadedFontSource, document => listFonts(document)),
     'listFonts.sharedCMapProblems': () => charged(inputs.sharedCMapProblemsSource, document => listFonts(document)),
