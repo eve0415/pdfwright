@@ -182,6 +182,8 @@
     "renderPage.defaultGrayMask": 10139,
     "renderPage.d1MaskUnion": 12464,
     "renderPage.maskPageSide": 6730,
+    "renderPage.maskImageOffPage": 7296,
+    "renderPage.maskThinRow": 4837,
     "renderPage.maskKnockoutSide": 9458,
     "renderPage.transferFunction": 84944,
     "renderPage.failedTransfer": 70790,

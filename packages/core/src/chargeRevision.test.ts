@@ -197,6 +197,8 @@ const expectedInputs = {
   defaultGrayMaskSource: 'ae403072921321738c04c3483975b845b41f29a09cdec32c1b2b2d652d3d9aa4',
   d1MaskUnionSource: 'f5bf0d2d890e83e446dea9badeb477d360e35b38b38079a91c7ab15720be3d50',
   maskPageSideSource: '6c1b582c311f570948d5978d5dc553584a214e0584d72841271b4fd3408969cd',
+  maskImageOffPageSource: '76ffcdf4f3b1b395d2944b874a5b9251a77859a5c9ebfd25252ed62b692f1c66',
+  maskThinRowSource: '893c2dd2c568a11fb24cfa9f7e36f8cae586bcb31e4a60ec3899483bc9a82ebf',
   maskKnockoutSideSource: 'f56469fd5a9c01739f7c50c015df3834ab6de8dfdae775b2d768635d5eb76976',
   profileGroupsSource: 'e412202c5ae91507e0d3ca60c9673ea62ed0016593f07a6ffc8061aa22d29f6d',
   reparsedColorantSource: '560a68a9d2a7cbc42fc8eb0ead28845812f0f7afbfe962ccaa91f2c9f8dd93a7',
@@ -1661,6 +1663,36 @@ const maskPageSideSource = (): Uint8Array<ArrayBuffer> =>
     '0 0 40.5 30',
   );
 
+const maskImageOffPageSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource(
+    '/ExtGState<</Pm<</SMask<</S/Luminosity/G 30 0 R>>>>>>',
+    '/Pm gs 1 0 0 rg -5 -5 60 60 re f',
+    [
+      {
+        number: 30,
+        body: streamBody(
+          '/Type/XObject/Subtype/Form/BBox[0 0 10.8 5]/Group<</S/Transparency/CS/DeviceGray>>/Resources<</XObject<</Im 31 0 R>>>>',
+          '0.1 0 0 5 10.85 0 cm /Im Do',
+        ),
+      },
+      { number: 31, body: streamBody('/Type/XObject/Subtype/Image/Width 1/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8', '\u00ff') },
+    ],
+    '0 0 10.8 5',
+  );
+
+const maskThinRowSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource(
+    '/ExtGState<</Pm<</SMask<</S/Luminosity/G 30 0 R>>>>>>',
+    '/Pm gs 1 0 0 rg -5 -5 60 60 re f',
+    [
+      {
+        number: 30,
+        body: streamBody('/Type/XObject/Subtype/Form/BBox[-5 -5 60 60]/Group<</S/Transparency/CS/DeviceGray>>', '1 g -1 -1 12 2 re -1 -1 12 2 re f'),
+      },
+    ],
+    '0 0 10 0.007',
+  );
+
 // The mask of `maskPageSideSource` whose group fills and strokes as one object a rectangle whose right side, at x 40.8, lies inside the page's last pixel column: while a mask's group is drawn the two parts are cut to the page box before they are scanned, and charged as such a clip is, where scanned over the clip's whole pixels they would be left as they are.
 const maskKnockoutSideSource = (): Uint8Array<ArrayBuffer> =>
   renderSource(
@@ -2308,6 +2340,8 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     defaultGrayMaskSource: defaultGrayMaskSource(),
     d1MaskUnionSource: d1MaskUnionSource(),
     maskPageSideSource: maskPageSideSource(),
+    maskImageOffPageSource: maskImageOffPageSource(),
+    maskThinRowSource: maskThinRowSource(),
     maskKnockoutSideSource: maskKnockoutSideSource(),
     clipPathsGlyphsSource: clipPathsSource(28_772),
     clipPathsNodeSource: clipPathsSource(
@@ -2704,6 +2738,8 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     'renderPage.defaultGrayMask': drawn(inputs.defaultGrayMaskSource),
     'renderPage.d1MaskUnion': drawn(inputs.d1MaskUnionSource),
     'renderPage.maskPageSide': drawn(inputs.maskPageSideSource),
+    'renderPage.maskImageOffPage': drawn(inputs.maskImageOffPageSource),
+    'renderPage.maskThinRow': drawn(inputs.maskThinRowSource),
     'renderPage.maskKnockoutSide': drawn(inputs.maskKnockoutSideSource),
     'renderPage.textClipReadAgain': drawn(inputs.textClipReadAgainSource, { maxKeptBytes: 262_144, maxRenderBytes: 211_396 }),
     'renderPage.sharedProfile': drawn(inputs.sharedProfileSource, { maxKeptBytes: 16_000 }),
