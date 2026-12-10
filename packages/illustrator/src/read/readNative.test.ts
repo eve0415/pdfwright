@@ -1240,6 +1240,14 @@ describe('grammar of files saved by Illustrator', () => {
       ]);
     });
 
+    it('reads a spot name 16 MiB long', () => {
+      const name = 'a'.repeat(16 * 1024 * 1024);
+      const spot = { name, alternate: { space: 'cmyk', components: [0.1, 0.2, 0.3, 0.4] } } as const;
+      expect(read(fillAndStroke(`0.1 0.2 0.3 0.4 (${name}) 0.25 x`, '0 G'))).toStrictEqual([
+        [painted({ kind: 'spot', spot, tint: 0.75 }, { kind: 'process', cmyk: [0, 0, 0, 1] })],
+      ]);
+    });
+
     // 1 − 0.7 in binary floating point is 0.30000000000000004, which writes as 0.3 and would not read back equal.
     it('reads a gray level as the black a native number would carry', () => {
       expect(read(fillAndStroke('0.7 g', '0.9 G'))).toStrictEqual([
@@ -1941,7 +1949,7 @@ describe('skipped content', () => {
     });
   });
 
-  // A string of 16 MiB is longer than any a backtracking match of the whole line could hold on its stack.
+  // A literal string on these lines is read in one pass whatever its length, here 16 MiB.
   const longName = 'a'.repeat(16 * 1024 * 1024);
   it.each([
     { name: 'a guide', kind: 'guide', lines: savedPath(outline(5), [`(${longName}) *`]), start: '5 10 m' },
