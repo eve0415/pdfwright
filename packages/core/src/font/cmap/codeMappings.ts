@@ -2,12 +2,6 @@ import type { CMapCode } from './mappingTable.ts';
 
 import { MappingTable } from './mappingTable.ts';
 
-/** Text decoded from UTF-16, and whether a lone surrogate in it became U+FFFD. */
-export interface Utf16Text {
-  readonly text: string;
-  readonly unpaired: boolean;
-}
-
 const isHigh = (unit: number | undefined): boolean => unit !== undefined && unit >= 0xd8_00 && unit <= 0xdb_ff;
 const isLow = (unit: number | undefined): boolean => unit !== undefined && unit >= 0xdc_00 && unit <= 0xdf_ff;
 
@@ -15,9 +9,8 @@ const isLow = (unit: number | undefined): boolean => unit !== undefined && unit 
  * Text of UTF-16 code units with surrogate pairs joined, each lone surrogate and each unit past U+FFFF read as U+FFFD.
  * Each unit gives one code unit of the text, so the text is built from them in one call rather than one code point at a time; every destination a CMap keeps has at most 512 units, well under every engine's argument limit.
  */
-export const utf16Text = (units: ArrayLike<number>): Utf16Text => {
+export const utf16Text = (units: ArrayLike<number>): string => {
   const codes: Array<number> = [];
-  let unpaired = false;
   for (let index = 0; index < units.length; index++) {
     const unit = units[index] ?? 0;
     const next = units[index + 1];
@@ -26,12 +19,11 @@ export const utf16Text = (units: ArrayLike<number>): Utf16Text => {
       index++;
     } else if (isHigh(unit) || isLow(unit)) {
       codes.push(0xff_fd);
-      unpaired = true;
     } else {
       codes.push(unit > 0xff_ff ? 0xff_fd : unit);
     }
   }
-  return { text: String.fromCharCode(...codes), unpaired };
+  return String.fromCharCode(...codes);
 };
 
 /** A code's text, decoded from the code units its destination stores when it is read, and its length in UTF-16 code units, known before it is read. */
@@ -268,7 +260,7 @@ export class UnicodeMappings {
       }
       const from = (this.strings[index] ?? 0) & OFFSET;
       const to = (this.strings[index + 1] ?? 0) & OFFSET;
-      return { units: to - from, text: () => utf16Text(this.units.subarray(from, to)).text };
+      return { units: to - from, text: () => utf16Text(this.units.subarray(from, to)) };
     }
     const from = start & OFFSET;
     const units = this.units.subarray(from, from + (this.counts[position] ?? 0));
@@ -280,17 +272,17 @@ export class UnicodeMappings {
           this.truncatedTexts ??= new Map();
           let text = this.truncatedTexts.get(position);
           if (text === undefined) {
-            text = utf16Text(units).text;
+            text = utf16Text(units);
             this.truncatedTexts.set(position, text);
           }
           return text;
         }
         if (offset === 0) {
-          return utf16Text(units).text;
+          return utf16Text(units);
         }
         const incremented = [...units];
         incremented[incremented.length - 1] = (incremented.at(-1) ?? 0) + offset;
-        return utf16Text(incremented).text;
+        return utf16Text(incremented);
       },
     };
   }

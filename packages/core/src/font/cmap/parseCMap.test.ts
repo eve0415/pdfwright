@@ -664,8 +664,7 @@ describe('properties', () => {
   it('decodes UTF-16 code units as the platform does, with each lone surrogate as U+FFFD', () => {
     fc.assert(
       fc.property(fc.array(fc.oneof(fc.integer({ min: 0, max: 0xff_ff }), fc.integer({ min: 0xd8_00, max: 0xdf_ff })), { maxLength: 24 }), units => {
-        const platform = String.fromCharCode(...units);
-        expect(utf16Text(units)).toStrictEqual({ text: platform.toWellFormed(), unpaired: !platform.isWellFormed() });
+        expect(utf16Text(units)).toBe(String.fromCharCode(...units).toWellFormed());
       }),
     );
   });
@@ -674,7 +673,7 @@ describe('properties', () => {
     fc.assert(
       fc.property(fc.string({ unit: 'binary' }), text => {
         const units = Array.from({ length: text.length }, (_, index) => text.charCodeAt(index));
-        expect(utf16Text(units)).toStrictEqual({ text, unpaired: false });
+        expect(utf16Text(units)).toBe(text);
       }),
     );
   });
