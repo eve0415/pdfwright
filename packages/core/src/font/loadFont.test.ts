@@ -2628,7 +2628,7 @@ describe('what the font cache counts for a name the document does not share', ()
   it('counts the names a kept font shared with an edit as its own once a later edit leaves no edit holding them', () => {
     const extra = `/${'k'.repeat(128)}/${'v'.repeat(128)}`;
     // What the cache counted for font 20, read from object 20 as the edits hold it, and for a direct font read from object 40 as the edits hold it, when font 22 dropped them after `edit`.
-    const dropped = (edit: (objects: EditedObjects) => void): Array<number> => {
+    const dropped = (edit: (objects: EditedObjects, cache: FontCache) => void): Array<number> => {
       const document = fontDocument(
         [
           { number: 20, body: `<</Type/Font/Subtype/Type1/BaseFont 30 0 R/Extra[<</Name/Extra${extra}>>]>>` },
@@ -2651,7 +2651,7 @@ describe('what the font cache counts for a name the document does not share', ()
         });
         read(cache, 20);
         cache.font(direct ?? { kind: 'null' }, 'direct:40');
-        edit(objects);
+        edit(objects, cache);
         read(cache, 22);
         return counts;
       });
@@ -2665,12 +2665,19 @@ describe('what the font cache counts for a name the document does not share', ()
       dropped(objects => {
         objects.set(pdfReference(40, 0), { kind: 'null' });
       }),
+      // The selection after the first edit asks about the arrays and keeps them all, so that the second edit, which ends the sharing, adds their bytes.
+      dropped((objects, cache) => {
+        objects.add({ kind: 'null' });
+        read(cache, 20);
+        objects.set(pdfReference(20, 0), { kind: 'null' });
+      }),
     ]).toStrictEqual([
       [6100, 6100],
       [6100, 6100],
       // The edit copied every name and key, and the model alone holds the copies: the 128-byte key and value add 704 as in a parsed font, and the 5 other keys and the values Font, Type1 and Extra add 224 and their length each, the direct font's Helvetica value 233 more.
       [8638, 6100],
       [6100, 8871],
+      [6100, 8638],
     ]);
   });
 
