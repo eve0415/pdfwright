@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vitest';
 
 import { internalsOf } from '../../document/documentInternals.ts';
 import { loadDocument } from '../../document/loadDocument.ts';
+import { outlineFont } from '../../font/drawFont.ts';
 import { FontCache } from '../../font/loadFont.ts';
 import { fontDocument } from '../../font/testing/fontDocument.ts';
 import { pdfName, pdfReference } from '../../object/pdfObject.ts';
@@ -15,8 +16,6 @@ import { syntheticCffTable } from '../../testing/syntheticCff.ts';
 import { syntheticTrueType } from '../../testing/syntheticTrueType.ts';
 import { textPdfBytes } from '../../testing/textPdf.ts';
 import { renderPage } from '../renderPage.ts';
-
-import { outlineFont } from '../../font/drawFont.ts';
 
 import { fontOutlines } from './fontOutlines.ts';
 import { GlyphOutlineCache } from './glyphOutlineCache.ts';

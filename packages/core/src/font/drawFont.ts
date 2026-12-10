@@ -1,5 +1,5 @@
-import type { CidFontSubtype, FontModel, FontSubtype, VerticalExtent } from './fontModel.ts';
 import type { PdfDirectObject, PdfReference } from '../object/pdfObject.ts';
+import type { CidFontSubtype, FontModel, FontSubtype, VerticalExtent } from './fontModel.ts';
 
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfName } from '../object/pdfObject.ts';

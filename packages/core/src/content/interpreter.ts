@@ -1280,7 +1280,10 @@ class Interpreter {
       throw new ResourceLimitError('clip-paths', `a page keeps more than ${String(this.maxClipPaths)} clipping paths`);
     }
     const bytes = clip.kind === 'path' ? clip.path.verbs.byteLength + clip.path.points.byteLength : clip.glyphs.length * CLIP_GLYPH_HEAP_BYTES + fontBytes;
-    if (this.maxClipPathBytes !== undefined && this.clipPathBytes + this.pendingClipGlyphs * CLIP_GLYPH_HEAP_BYTES + this.pendingClipFontBytes + bytes > this.maxClipPathBytes) {
+    if (
+      this.maxClipPathBytes !== undefined &&
+      this.clipPathBytes + this.pendingClipGlyphs * CLIP_GLYPH_HEAP_BYTES + this.pendingClipFontBytes + bytes > this.maxClipPathBytes
+    ) {
       throw new ResourceLimitError('clip-paths', `the clipping paths a page keeps hold more than ${String(this.maxClipPathBytes)} bytes of path`);
     }
     currentMeter().charge(CLIP_PATH_BYTES);

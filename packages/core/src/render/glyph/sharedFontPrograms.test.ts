@@ -11,6 +11,7 @@ import { internalsOf } from '../../document/documentInternals.ts';
 import { loadDocument } from '../../document/loadDocument.ts';
 import { currentMeter } from '../../document/operation.ts';
 import { deflateZlib } from '../../flate/deflate.ts';
+import { outlineFont } from '../../font/drawFont.ts';
 import { FontCache } from '../../font/loadFont.ts';
 import { fontDocument } from '../../font/testing/fontDocument.ts';
 import { pdfReference } from '../../object/pdfObject.ts';
@@ -18,8 +19,6 @@ import { inOperation } from '../../testing/inOperation.ts';
 import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../../testing/pdfBuilder.ts';
 import { syntheticCffTable } from '../../testing/syntheticCff.ts';
 import { syntheticTrueType } from '../../testing/syntheticTrueType.ts';
-
-import { outlineFont } from '../../font/drawFont.ts';
 
 import { fontOutlines } from './fontOutlines.ts';
 import { FontPrograms } from './fontPrograms.ts';

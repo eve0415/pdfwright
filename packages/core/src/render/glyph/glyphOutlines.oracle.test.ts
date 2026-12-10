@@ -22,6 +22,7 @@ import { createDocument } from '../../document/pdfDocument.ts';
 import { rect } from '../../document/rect.ts';
 import { CFF_STANDARD_STRINGS } from '../../font/cff/cffStandardStrings.ts';
 import { descendantOf } from '../../font/compositeFont.ts';
+import { outlineFont } from '../../font/drawFont.ts';
 import { embedFont } from '../../font/embed/embedFont.ts';
 import { readDescriptor } from '../../font/fontDescriptor.ts';
 import { fontFileLimits, readFontFaces } from '../../font/fontFile/fontTables.ts';
@@ -33,8 +34,6 @@ import { pt } from '../../length/length.ts';
 import { pdfName } from '../../object/pdfObject.ts';
 
 import { readCffOutlines } from './cffOutlines.ts';
-import { outlineFont } from '../../font/drawFont.ts';
-
 import { fontOutlines } from './fontOutlines.ts';
 import { GlyphOutlineCache } from './glyphOutlineCache.ts';
 import { CLOSE, LINE, MOVE, VERB_POINTS, transformPath } from './glyphPath.ts';

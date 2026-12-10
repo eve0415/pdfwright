@@ -9,12 +9,12 @@ import { describe, expect, it } from 'vitest';
 import { internalsOf } from '../../document/documentInternals.ts';
 import { loadDocument } from '../../document/loadDocument.ts';
 import { currentMeter } from '../../document/operation.ts';
+import { drawFont, outlineFont } from '../../font/drawFont.ts';
 import { FontCache } from '../../font/loadFont.ts';
 import { pdfReference } from '../../object/pdfObject.ts';
 import { inOperation } from '../../testing/inOperation.ts';
 import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../../testing/pdfBuilder.ts';
 import { syntheticTrueType } from '../../testing/syntheticTrueType.ts';
-import { drawFont, outlineFont } from '../../font/drawFont.ts';
 import { fontOutlines } from '../glyph/fontOutlines.ts';
 import { GlyphOutlineCache } from '../glyph/glyphOutlineCache.ts';
 
@@ -130,6 +130,11 @@ const chargeOf = (run: () => void): number => {
   return currentMeter().used - before;
 };
 
+const encodedFont = (number: number, encoding: string): TestObject => ({
+  number,
+  body: `<</Type/Font/Subtype/Type1/BaseFont/Different/Encoding ${encoding}/FirstChar 65/LastChar 65/Widths[500]>>`,
+});
+
 describe('the fonts whose entries a TextDrawer keeps', () => {
   it('keeps the entries of 1,024 fonts, and drops the one used least recently for the 1,025th', () => {
     const { source } = documentOf(1025, []);
@@ -197,16 +202,12 @@ describe('the fonts whose entries a TextDrawer keeps', () => {
   // Each Differences array holds 7 entries, of which codes past 255 and a code given again select nothing: a direct array in a direct Encoding dictionary (font 31), one in the indirect Encoding dictionary 32 (font 33), and the indirect array 34 in a direct Encoding dictionary (font 35).
   it('charges an entry made in place of another 1 for each entry of its Differences array as the font writes it, whether the array or its dictionary is direct or indirect', () => {
     const array = '[300/a/b 65/C 65/D]';
-    const font = (number: number, encoding: string): TestObject => ({
-      number,
-      body: `<</Type/Font/Subtype/Type1/BaseFont/Different/Encoding ${encoding}/FirstChar 65/LastChar 65/Widths[500]>>`,
-    });
     const objects = [
-      font(31, `<</Differences${array}>>`),
+      encodedFont(31, `<</Differences${array}>>`),
       { number: 32, body: `<</Differences${array}>>` },
-      font(33, '32 0 R'),
+      encodedFont(33, '32 0 R'),
       { number: 34, body: array },
-      font(35, '<</Differences 34 0 R>>'),
+      encodedFont(35, '<</Differences 34 0 R>>'),
     ];
     const { source } = documentOf(1024, objects);
     const charged = (number: number): number =>

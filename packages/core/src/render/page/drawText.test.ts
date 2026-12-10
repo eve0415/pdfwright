@@ -596,6 +596,13 @@ describe('glyphs as objects', () => {
   });
 });
 
+const type0 = (number: number, name: string, systemInfo: string, descriptor: string): TestObject => ({
+  number,
+  body: `<</Type/Font/Subtype/Type0/BaseFont/${name}/Encoding/Identity-H/DescendantFonts[<</Type/Font/Subtype/CIDFontType0/BaseFont/${name}/CIDSystemInfo ${systemInfo}/FontDescriptor ${descriptor}/DW 500>>]>>`,
+});
+const directDescriptor = (flags: string): string => `<</Type/FontDescriptor/FontName/F/Flags ${flags}/Ascent 800/Descent -200>>`;
+const request = (name: string, subtype: string, flags: number, ordering?: string): MissingFont => ({ name, subtype, reason: 'not-embedded', flags, ordering });
+
 describe('fontProvider', () => {
   const MYSTERY: MissingFont = { name: 'Mystery', subtype: 'TrueType', reason: 'not-embedded', flags: 32, ordering: undefined };
   const OTHER: MissingFont = { name: 'Other', subtype: 'Type1', reason: 'type1', flags: 34, ordering: undefined };
@@ -606,11 +613,6 @@ describe('fontProvider', () => {
 
   // Fonts without a program whose entries the request reads are written directly or as references: F1's Subtype is a reference and its descriptor direct, F2's direct descriptor holds a reference to its Flags, F3's descendant holds a reference to its CIDSystemInfo and to its descriptor, F4's descendant a direct CIDSystemInfo and descriptor, and F5's direct CIDSystemInfo a reference to its Ordering.
   it('asks with the entries each font holds, direct or behind a reference', () => {
-    const type0 = (number: number, name: string, systemInfo: string, descriptor: string): TestObject => ({
-      number,
-      body: `<</Type/Font/Subtype/Type0/BaseFont/${name}/Encoding/Identity-H/DescendantFonts[<</Type/Font/Subtype/CIDFontType0/BaseFont/${name}/CIDSystemInfo ${systemInfo}/FontDescriptor ${descriptor}/DW 500>>]>>`,
-    });
-    const directDescriptor = (flags: string): string => `<</Type/FontDescriptor/FontName/F/Flags ${flags}/Ascent 800/Descent -200>>`;
     const document = pageDocument({
       content: 'BT 0 0 0 rg /F1 10 Tf 1 1 Td (A) Tj /F2 10 Tf (A) Tj /F3 10 Tf <0041> Tj /F4 10 Tf <0041> Tj /F5 10 Tf <0041> Tj ET',
       fonts: '/F1 110 0 R/F2 111 0 R/F3 112 0 R/F4 113 0 R/F5 114 0 R',
@@ -636,7 +638,6 @@ describe('fontProvider', () => {
         return undefined;
       },
     });
-    const request = (name: string, subtype: string, flags: number, ordering?: string): MissingFont => ({ name, subtype, reason: 'not-embedded', flags, ordering });
     expect(asked).toStrictEqual([
       request('One', 'TrueType', 34),
       request('Two', 'Type1', 6),
