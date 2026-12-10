@@ -15,7 +15,7 @@ import { latin1Bytes, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 import { syntheticTrueType } from '../testing/syntheticTrueType.ts';
 import { textPdfBytes } from '../testing/textPdf.ts';
 
-import { FontCache, fontKey, MAX_CACHED_CODES, MAX_DROPPED_RECORD_BYTES, MAX_FONT_CACHE_BYTES } from './loadFont.ts';
+import { FontCache, fontDictionaryForm, fontKey, MAX_CACHED_CODES, MAX_DROPPED_RECORD_BYTES, MAX_FONT_CACHE_BYTES } from './loadFont.ts';
 import { fontDocument } from './testing/fontDocument.ts';
 
 const isCollector = (value: unknown): value is () => void => typeof value === 'function';
@@ -691,5 +691,62 @@ describe('what a font model keeps of the dictionaries it was read from', () => {
     const text = extractText(loaded, 0);
     // Each descriptor counts about 1.5 MB, so the font cache keeps about 11 of the fonts, which held about 16.4 MB while the page was interpreted; the 40 descriptors that the embeddedCmap of each shown font kept held about 54.3 MB.
     expect([text.glyphs.length, held === undefined ? undefined : held - before < 30_000_000]).toStrictEqual([CMAP_FONTS, true]);
+  });
+});
+
+describe('the lifetime of a copied font dictionary', () => {
+  it('lets the copy and form of a dropped font be collected while its original is still reachable', async () => {
+    const { cache, original, copy, form } = inOperation(() => {
+      const font = '<</Type/Font/Subtype/Type0/BaseFont/X/Encoding/Identity-H/DescendantFonts[<<' + CID_FONT_TYPE0 + '/W[1[600]]>>]>>';
+      const pad = '<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Pad[' + '0 '.repeat(Math.ceil(MAX_FONT_CACHE_BYTES / 72)) + ']>>';
+      const source = fontDocument(
+        [
+          { number: 10, body: font },
+          { number: 13, body: pad },
+        ],
+        { parsedObjectCacheBytes: 0, maxObjectValues: 1_000_000 },
+      );
+      const original = source.objects.deref(pdfReference(10, 0));
+      if (original?.kind !== 'dictionary') {
+        throw new Error('font 10 is not a dictionary');
+      }
+      const cache = new FontCache(source, undefined, 'least-recently-used');
+      const model = cache.font(original, 'direct font');
+      const bytes = fontDictionaryForm(model.dictionary).bytes;
+      if (bytes === undefined) {
+        throw new Error('font 10 has no canonical form');
+      }
+      readFont(cache, 13);
+      return { cache, original, copy: new WeakRef(model.dictionary), form: new WeakRef(bytes) };
+    });
+    await collect();
+    const released = [copy.deref(), form.deref()];
+    const loaded = inOperation(() => cache.font(original, 'direct font'));
+    expect([released, shownGlyphs(loaded, twoByteCodes(1)).map(glyph => glyph.width)]).toStrictEqual([[undefined, undefined], [0.6]]);
+  });
+});
+
+describe('an invalid direct font', () => {
+  it('lets a non-dictionary value be collected while its font model stays in the cache', async () => {
+    const { weakValue, weakItems, cache, model } = inOperation(() => {
+      const source = fontDocument(
+        [
+          { number: 10, body: '[1 2 3]' },
+          { number: 13, body: '4' },
+        ],
+        { parsedObjectCacheBytes: 0 },
+      );
+      const value = source.objects.deref(pdfReference(10, 0));
+      if (value?.kind !== 'array') {
+        throw new Error('object 10 is not an array');
+      }
+      const cache = new FontCache(source, undefined, 'least-recently-used');
+      const model = cache.font(value, 'direct font');
+      source.objects.deref(pdfReference(13, 0));
+      return { weakValue: new WeakRef(value), weakItems: new WeakRef(value.items), cache, model };
+    });
+    await collect();
+    expect([weakValue.deref(), weakItems.deref(), model.subtype]).toStrictEqual([undefined, undefined, 'other']);
+    expect(cache).toBeInstanceOf(FontCache);
   });
 });
