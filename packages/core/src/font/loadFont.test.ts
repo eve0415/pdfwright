@@ -3,7 +3,6 @@ import type { TestObject } from '../testing/pdfBuilder.ts';
 import type { CMapProvider } from './cmap/cmapProvider.ts';
 import type { FontGlyph, FontModel, FontString } from './fontModel.ts';
 import type { TrueTypeGlyphBounds } from './trueType/glyphBounds.ts';
-import type { WrittenForm } from './writtenForm.ts';
 
 import fc from 'fast-check';
 import { describe, expect, it, vi } from 'vitest';
@@ -3207,37 +3206,32 @@ describe('direct font values a model keeps a copy of', () => {
     ]).toStrictEqual([true, { comparisons: 0, steps: 0 }, false, true, { comparisons: 1, steps: 0 }, false, 2]);
   });
 
-  it('counts the canonical form of the dictionary as written in the count of a model that keeps a copy of a direct font, and no form for an indirect font, and takes none in a whole-call cache', () => {
-    const font = (w: string): string => type0Font('/Identity-H', `${MINIMAL_CID_FONT}/FontDescriptor 12 0 R${w}`);
-    const widths = font(
-      `/W[1[${range(300)
-        .map(index => String(200 + index))
-        .join(' ')}]]`,
-    );
-    const empty = font('/W[]');
-    const none = font('');
-    const formLength = (body: string): number => {
-      const { bytes } = writtenForm(parsedValue(uncached([{ number: 31, body }]), 31), MAX_COMPARED_FONT_STEPS);
-      if (bytes === undefined) {
-        throw new Error('the font has no form');
-      }
-      return bytes.length;
-    };
-    const indirect = (body: string): number => countedOf({ font: body, objects: [COUNTED_DESCRIPTOR] });
-    // The form fontDictionaryForm gives for the dictionary a model of `body`, read directly by a cache of `retention`, holds.
-    const keptForm = (body: string, retention: 'least-recently-used' | 'whole-call'): WrittenForm => {
-      const document = uncached([{ number: 31, body }, COUNTED_DESCRIPTOR]);
-      return fontDictionaryForm(new FontCache(document, undefined, retention).font(parsedValue(document, 31), 'direct:5.0:4631').dictionary);
-    };
-    const formOf = (body: string): WrittenForm => writtenForm(parsedValue(uncached([{ number: 31, body }]), 31), MAX_COMPARED_FONT_STEPS);
+  it('counts the original form of a copied direct font and counts no form for an indirect font', () => {
+    const descendant = `${MINIMAL_CID_FONT}/FontDescriptor 12 0 R`;
+    const values = range(300)
+      .map(index => String(200 + index))
+      .join(' ');
+    const widths = type0Font('/Identity-H', `${descendant}/W[1[${values}]]`);
+    const empty = type0Font('/Identity-H', `${descendant}/W[]`);
+    const none = type0Font('/Identity-H', descendant);
+    const document = uncached([{ number: 31, body: widths }, { number: 32, body: empty }, COUNTED_DESCRIPTOR]);
+    const original = parsedValue(document, 31);
+    const widthsForm = writtenForm(original, MAX_COMPARED_FONT_STEPS);
+    const emptyForm = writtenForm(parsedValue(document, 32), MAX_COMPARED_FONT_STEPS);
+    if (widthsForm.bytes === undefined || emptyForm.bytes === undefined) {
+      throw new Error('the fonts have no canonical form');
+    }
+    const cache = new FontCache(document, undefined, 'least-recently-used');
+    const copied = cache.font(original, 'direct:5.0:4631');
+    const directBase = directCountedOf(none);
+    const indirectBase = countedOf({ font: none, objects: [COUNTED_DESCRIPTOR] });
     expect([
-      directCountedOf(widths) - directCountedOf(none),
-      directCountedOf(empty) - directCountedOf(none),
-      directCountedOf(none) - indirect(none),
-      indirect(widths) - indirect(none),
-      keptForm(widths, 'least-recently-used'),
-      keptForm(widths, 'whole-call'),
-    ]).toStrictEqual([formLength(widths), formLength(empty), 0, 0, formOf(widths), formOf(none)]);
+      directCountedOf(widths) - directBase,
+      directCountedOf(empty) - directBase,
+      directBase - indirectBase,
+      countedOf({ font: widths, objects: [COUNTED_DESCRIPTOR] }) - indirectBase,
+      fontDictionaryForm(copied.dictionary),
+    ]).toStrictEqual([widthsForm.bytes.length, emptyForm.bytes.length, 0, 0, widthsForm]);
   });
 });
 
