@@ -170,8 +170,8 @@ const expectedInputs = {
   directFontValuesSource: '6880a35988849ec11f8a6b93fc69061fcfec7d376788c89db775ce3d1dc12972',
   readRangeGapSource: 'c2adcb34ef03d06ca440337f27549a375aedfd4d22beb1cea288ed0a66cba357',
   addedPastListedSource: '8a89b2f968becffe3859bde32862caa9a259ee87fb0acf991e7383ca91bf8a14',
-  droppedRecordsSource: '1a099358f54377f00c53602bf7bc3bd22a59fea0f4eae9fb8b41a2f61a212584',
-  forgottenRecordSource: '492f7e67247719f39c53fc3375a52aacb28b79cccf35202c2f34e9cdd5907617',
+  droppedRecordsSource: '9144ba39279a2d50d991e15614a4d58a246349880cf2783e7167474b592307b6',
+  forgottenRecordSource: 'ce4aa40a0bc67cba418678421d72fe7b32fd5c5ddd32f769b52f3090d1db8489',
   directFontFormSource: '246bb9a53b4d02fef62719973f72eb34a1a5d0da86249a43ddde62ca4addbddb',
   unsharedNamesSource: 'b935ba6bceb37cb4d2d54c83247833512803255813755d7376daf57d2b556643',
   writtenFontFormSource: 'dbfe6952025368db76b352aa68e254740b2ae0cf5b9ad5ff94eadbb4e5427fe9',
@@ -438,7 +438,7 @@ const recordAfterEditSource = (): Uint8Array<ArrayBuffer> => {
   );
 };
 
-// Font A, object 10, selected, dropped by the three pad fonts and selected again with no edit made, so that it takes back its identity, then a fill, at which the walk sets object 30, which A does not read, and A selected again: a font that took back its identity is read again after any edit, charged its count.
+// Font A, object 10, selected, dropped by the three pad fonts and selected again with no edit made, so that it takes back its identity, then a fill, at which the walk sets object 30, which A does not read, and A selected again: a font that took back its identity records into the read set of the model it replaces, so it is read again only after an edit of an object that set holds, and this selection charges nothing.
 const reusedRecordEditedSource = (): Uint8Array<ArrayBuffer> =>
   onePage(`/Font<</A 10 0 R${PAD_RESOURCES}>>`, `BT /A 10 Tf ${PAD_SELECTIONS} /A 10 Tf ET 0 0 1 1 re f BT /A 10 Tf 1 1 Td (a) Tj ET`, [
     { number: 10, body: '<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>' },
@@ -543,9 +543,9 @@ const writtenFontFormSource = (): Uint8Array<ArrayBuffer> => {
   );
 };
 
-// A page whose content selects, in turn, `count` distinct direct empty font dictionaries of its Font subdictionary: each counts 4,320 bytes, so the content interpreter's font cache keeps the last 3,883 and records each font it drops, the record counting 256 bytes beside its key, `direct:3.0:` and the resource name in hexadecimal. The first font's name has 6 bytes and every other font's 4, so the records of 15,252 fonts, those dropped when 19,135 are selected, count 4 MiB, the bound on them, and a font more makes the cache forget the record of the first font and charge its count.
+// A page whose content selects, in turn, `count` distinct direct empty font dictionaries of its Font subdictionary: each counts 4,320 bytes, so the content interpreter's font cache keeps the last 3,883 and records each font it drops, the record counting 592 bytes beside its key, `direct:3.0:` and the resource name in hexadecimal. The first font's name has 84 bytes and every other font's 5, so the records of 6,842 fonts, those dropped when 10,725 are selected, count 4 MiB, the bound on them, and a font more makes the cache forget the record of the first font and charge its count.
 const droppedRecordsSource = (count: number): Uint8Array<ArrayBuffer> => {
-  const names = Array.from({ length: count }, (_, index) => (index === 0 ? 'A'.repeat(6) : index.toString(36).padStart(4, '0')));
+  const names = Array.from({ length: count }, (_, index) => (index === 0 ? 'A'.repeat(84) : index.toString(36).padStart(5, '0')));
   return onePage(`/Font<<${names.map(name => `/${name}<<>>`).join('')}>>`, `BT ${names.map(name => `/${name} 1 Tf`).join(' ')} ET`, []);
 };
 
@@ -2702,8 +2702,8 @@ const inputs = {
   directFontValuesSource: directFontValuesSource(),
   readRangeGapSource: readRangeGapSource(),
   addedPastListedSource: addedPastListedSource(),
-  droppedRecordsSource: droppedRecordsSource(19_135),
-  forgottenRecordSource: droppedRecordsSource(19_136),
+  droppedRecordsSource: droppedRecordsSource(10_725),
+  forgottenRecordSource: droppedRecordsSource(10_726),
   directFontFormSource: directFontFormSource(),
   unsharedNamesSource: unsharedNamesSource(),
   writtenFontFormSource: writtenFontFormSource(),
