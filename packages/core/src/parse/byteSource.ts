@@ -254,13 +254,10 @@ export class ByteSource {
     for (;;) {
       const warnings: Array<LoadWarning> = [];
       const buffered: LexContext = {
-        names: context.names,
-        maxNames: context.maxNames,
-        maxTokenBytes: context.maxTokenBytes,
+        ...context,
         warn: warning => {
           warnings.push(warning);
         },
-        ...(context.irregularToken === undefined ? undefined : { irregularToken: context.irregularToken }),
       };
       try {
         const result = parse(window, offset - window.base, buffered);

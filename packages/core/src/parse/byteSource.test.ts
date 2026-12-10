@@ -199,6 +199,16 @@ describe('segmented byte source', () => {
     expect(expected.map(warning => warning.code)).toStrictEqual(['duplicate-key']);
   });
 
+  it.each([true, false])('gives the parse a context that keeps keyword spellings when the caller asks: %s', keywordSpelling => {
+    const source = new ByteSource(chunked(encode('true '), 2));
+    const token = source.parseAt(0, { warn: ignore, maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES, keywordSpelling }, (window, local, context) =>
+      new Lexer(window, local, context).next(),
+    );
+    expect(token).toStrictEqual(
+      keywordSpelling ? { kind: 'keyword', keyword: 'true', start: 0, end: 4, spelling: 'true' } : { kind: 'keyword', keyword: 'true', start: 0, end: 4 },
+    );
+  });
+
   it('passes on an error other than running out of bytes without retrying', () => {
     let calls = 0;
     const source = new ByteSource(chunked(bytes, 10));
