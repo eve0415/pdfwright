@@ -1,6 +1,7 @@
 import type { DocumentInternals } from '../../document/documentInternals.ts';
 import type { LoadOptions } from '../../document/loadDocument.ts';
 import type { FontGlyph, FontModel } from '../../font/fontModel.ts';
+import type { PdfDirectObject } from '../../object/pdfObject.ts';
 import type { TestObject } from '../../testing/pdfBuilder.ts';
 import type { SyntheticCffGlyph, SyntheticCffOptions } from '../../testing/syntheticCff.ts';
 import type { SyntheticGlyph } from '../../testing/syntheticTrueType.ts';
@@ -11,15 +12,16 @@ import { describe, expect, it } from 'vitest';
 
 import { currentMeter } from '../../document/operation.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
+import { outlineFont } from '../../font/drawFont.ts';
 import { FontCache } from '../../font/loadFont.ts';
 import { fontDocument } from '../../font/testing/fontDocument.ts';
-import { pdfReference } from '../../object/pdfObject.ts';
+import { pdfName, pdfReference } from '../../object/pdfObject.ts';
 import { inOperation } from '../../testing/inOperation.ts';
-import { latin1Bytes, streamBody } from '../../testing/pdfBuilder.ts';
+import { latin1Bytes, latin1Text, streamBody } from '../../testing/pdfBuilder.ts';
 import { dictNumber, syntheticCff, syntheticCffTable } from '../../testing/syntheticCff.ts';
 import { i16, syntheticFontTables, syntheticSfnt, syntheticTrueType, u16, u32 } from '../../testing/syntheticTrueType.ts';
 
-import { fontOutlines, outlineFont } from './fontOutlines.ts';
+import { fontOutlines } from './fontOutlines.ts';
 import { GlyphOutlineCache } from './glyphOutlineCache.ts';
 import { CLOSE, LINE, MOVE, QUADRATIC } from './glyphPath.ts';
 
@@ -1347,4 +1349,260 @@ describe('damaged programs', () => {
       expect(escaped).toStrictEqual([]);
     },
   );
+});
+
+// A Type1C simple font of NAMED_GLYPHS, whose built-in encoding gives A code 0x43, B code 0x41 and C code 0x42, with the Encoding entry `encoding` and a FontDescriptor written in the font dictionary with `descriptor`; the program is stream 12.
+const writtenInFont = (encoding: string, descriptor = '/Flags 32/FontFile3 12 0 R'): string =>
+  `<</Type/Font/Subtype/Type1/BaseFont/Test${encoding}/FontDescriptor<</Type/FontDescriptor/FontName/Test${descriptor}>>>>`;
+
+const ALL_CODES = Uint8Array.from({ length: 256 }, (_, code) => code);
+
+// The program of `writtenInFont`.
+const NAMED_PROGRAM = cffTable({ glyphs: NAMED_GLYPHS, keying: { kind: 'name', encoding: ROTATED } });
+
+// The result for each code from 0 to 255 and the processed bytes making the outlines and reading them charge, for the font `font` of a document of its own whose cache of parsed objects keeps only the object parsed last, so that each object the outlines read is parsed and charged again, read through outlineFont or, `asWritten`, through the same OutlineFont with the FontDescriptor and Encoding entries as written; with `provided`, the outlines are read from the program in place of the descriptor's, as for a program fontProvider gives.
+const everyCode = (
+  font: string,
+  objects: ReadonlyArray<TestObject>,
+  asWritten: boolean,
+  provided?: Uint8Array,
+): { readonly results: Array<GlyphOutlineResult>; readonly charged: number } => {
+  const loaded = load(font, [...objects, program('/Subtype/Type1C', NAMED_PROGRAM)], {
+    parsedObjectCacheBytes: 0,
+  });
+  const glyphs = glyphsOf(loaded.font, ALL_CODES);
+  const read = outlineFont(loaded.font);
+  const given = asWritten
+    ? { ...read, descriptor: loaded.font.dictionary.get(pdfName('FontDescriptor').bytes), encoding: loaded.font.dictionary.get(pdfName('Encoding').bytes) }
+    : read;
+  return inOperation(() => {
+    const before = currentMeter().used;
+    const outlines = fontOutlines(loaded.source, given, new GlyphOutlineCache(), undefined, provided);
+    const results = glyphs.map(glyph => outlines.outline(glyph));
+    return { results, charged: currentMeter().used - before };
+  });
+};
+
+// Each code whose result is a glyph other than .notdef, with the glyph.
+const drawnCodes = (results: ReadonlyArray<GlyphOutlineResult>): Array<readonly [number, number]> =>
+  results.flatMap((result, code) => (result.kind === 'outline' && result.glyph !== 0 ? [[code, result.glyph] as const] : []));
+
+// Through the built-in encoding, 0x41 is B (glyph 2), 0x42 C (glyph 3) and 0x43 A (glyph 1); a code named A, B or C selects glyph 1, 2 or 3.
+const BUILT_IN = [
+  [0x41, 2],
+  [0x42, 3],
+  [0x43, 1],
+] as const;
+
+const WRITTEN_IN_FONT: ReadonlyArray<readonly [string, string, ReadonlyArray<TestObject>, ReadonlyArray<readonly [number, number]>]> = [
+  [
+    'Differences naming codes past 255, in a run crossing 255 to 256',
+    writtenInFont('/Encoding<</Differences[254/A/B/C 300/A]>>'),
+    [],
+    [...BUILT_IN, [254, 1], [255, 2]],
+  ],
+  ['Differences starting at a negative code', writtenInFont('/Encoding<</Differences[-1/A/B]>>'), [], [[0, 2], ...BUILT_IN]],
+  ['Differences naming a new code after a gap', writtenInFont('/Encoding<</Differences[65/A 70/B]>>'), [], [[0x41, 1], ...BUILT_IN.slice(1), [70, 2]]],
+  [
+    'Differences going back to a code no earlier name gave',
+    writtenInFont('/Encoding<</Differences[66/A/B 65/C]>>'),
+    [],
+    [
+      [0x41, 3],
+      [0x42, 1],
+      [0x43, 2],
+    ],
+  ],
+  [
+    'Differences naming a code twice',
+    writtenInFont('/Encoding<</Differences[65/A 65/C]>>'),
+    [],
+    [
+      [0x41, 3],
+      [0x42, 3],
+      [0x43, 1],
+    ],
+  ],
+  [
+    'Differences with references to an integer, a name and a string, a name right after the first',
+    writtenInFont('/Encoding<</Differences[20 0 R/A 21 0 R 22 0 R/B]>>'),
+    [
+      { number: 20, body: '66' },
+      { number: 21, body: '/C' },
+      { number: 22, body: '(x)' },
+    ],
+    [
+      [0x41, 2],
+      [0x42, 1],
+      [0x43, 3],
+      [0x44, 2],
+    ],
+  ],
+  [
+    'Differences naming a code again after a reference to an integer',
+    writtenInFont('/Encoding<</Differences[65/A 24 0 R 65/C]>>'),
+    [{ number: 24, body: '70' }],
+    [
+      [0x41, 3],
+      [0x42, 3],
+      [0x43, 1],
+    ],
+  ],
+  [
+    'Differences going on after a reference with the code the run before it reached',
+    writtenInFont('/Encoding<</Differences[65/A 24 0 R 66/B]>>'),
+    [{ number: 24, body: '70' }],
+    [
+      [0x41, 1],
+      [0x42, 2],
+      [0x43, 1],
+    ],
+  ],
+  [
+    'Differences naming a code after a gap before a reference to a name',
+    writtenInFont('/Encoding<</Differences[65/A 68 21 0 R]>>'),
+    [{ number: 21, body: '/C' }],
+    [[0x41, 1], ...BUILT_IN.slice(1), [0x44, 3]],
+  ],
+  [
+    'a Differences array written as an object of its own',
+    writtenInFont('/Encoding<</Differences 26 0 R>>'),
+    [{ number: 26, body: '[65/C/A]' }],
+    [
+      [0x41, 3],
+      [0x42, 1],
+      [0x43, 1],
+    ],
+  ],
+  ['a Differences entry that is an integer', writtenInFont('/Encoding<</Differences 5>>'), [], BUILT_IN],
+  ['a Differences entry that is a dictionary', writtenInFont('/Encoding<</Differences<</A 1>>>>'), [], BUILT_IN],
+  [
+    'a predefined BaseEncoding',
+    writtenInFont('/Encoding<</BaseEncoding/WinAnsiEncoding/Differences[66/C]>>'),
+    [],
+    [
+      [0x41, 1],
+      [0x42, 3],
+      [0x43, 3],
+    ],
+  ],
+  [
+    'a BaseEncoding written as an object of its own',
+    writtenInFont('/Encoding<</BaseEncoding 27 0 R/Differences[66/C]>>'),
+    [{ number: 27, body: '/MacRomanEncoding' }],
+    [
+      [0x41, 1],
+      [0x42, 3],
+      [0x43, 3],
+    ],
+  ],
+  [
+    'a BaseEncoding that is not predefined, written as an object of its own',
+    writtenInFont('/Encoding<</BaseEncoding 27 0 R/Differences[66/A]>>'),
+    [{ number: 27, body: '/StandardEncoding' }],
+    [
+      [0x41, 2],
+      [0x42, 1],
+      [0x43, 1],
+    ],
+  ],
+  [
+    'an Encoding dictionary written as an object of its own',
+    writtenInFont('/Encoding 29 0 R'),
+    [{ number: 29, body: '<</Differences[65/C]>>' }],
+    [[0x41, 3], ...BUILT_IN.slice(1)],
+  ],
+  [
+    'a descriptor whose Flags and FontFile3 are references and whose MissingWidth is an array',
+    writtenInFont('/Encoding<</Differences[66/A]>>', '/Flags 28 0 R/FontFile3 12 0 R/MissingWidth[250]'),
+    [{ number: 28, body: '32' }],
+    [
+      [0x41, 2],
+      [0x42, 1],
+      [0x43, 1],
+    ],
+  ],
+];
+
+// A simple TrueType font with its descriptor, Flags `flags`, written in the font dictionary, whose program, stream 12, maps U+F041 to glyph 1 through its (3,0) cmap subtable and U+0041 to glyph 2 through its (3,1) subtable: the glyph code 0x41 selects through outlineFont and through the same OutlineFont with the descriptor as written.
+const symbolicSelection = (flags: number): Array<number | string> => {
+  const bytes = syntheticTrueType({
+    name: 'T',
+    glyphs: [{ advance: 500 }, { advance: 500, box: [0, 0, 500, 700] }, { advance: 500, box: [0, 0, 500, 300] }],
+    characters: [],
+    cmapSubtables: [
+      { platform: 3, encoding: 0, format: 4, mappings: [[0xf0_41, 1]] },
+      { platform: 3, encoding: 1, format: 4, mappings: [[0x41, 2]] },
+    ],
+  });
+  const loaded = load(
+    `<</Type/Font/Subtype/TrueType/BaseFont/T/Encoding/WinAnsiEncoding/FontDescriptor<</Type/FontDescriptor/FontName/T/Flags ${String(flags)}/FontFile2 12 0 R>>>>`,
+    [program('', bytes)],
+  );
+  const [glyph] = glyphsOf(loaded.font, Uint8Array.of(0x41));
+  const read = outlineFont(loaded.font);
+  return [read, { ...read, descriptor: loaded.font.dictionary.get(pdfName('FontDescriptor').bytes) }].map(font =>
+    inOperation(() => {
+      const result = glyph === undefined ? undefined : fontOutlines(loaded.source, font, new GlyphOutlineCache()).outline(glyph);
+      return result?.kind === 'outline' ? result.glyph : String(result?.kind);
+    }),
+  );
+};
+
+// A value outlineFont keeps, written as PDF syntax, with a dictionary's entries in the order it keeps them.
+const written = (value: PdfDirectObject | undefined): string => {
+  if (value?.kind === 'dictionary') {
+    return `<<${[...value.entries.entries()].map(([key, item]) => `/${latin1Text(key)} ${written(item)}`).join(' ')}>>`;
+  }
+  if (value?.kind === 'array') {
+    return `[${value.items.map(written).join(' ')}]`;
+  }
+  if (value?.kind === 'name') {
+    return `/${latin1Text(value.bytes)}`;
+  }
+  if (value?.kind === 'integer') {
+    return String(value.value);
+  }
+  return value?.kind === 'reference' ? `${String(value.objectNumber)} ${String(value.generation)} R` : String(value?.kind);
+};
+
+describe('what outlineFont keeps of a descriptor and an Encoding written in the font dictionary, entry by entry', () => {
+  it('keeps each code a Differences array names once, and no array or dictionary written as an entry', () => {
+    const loaded = load(
+      writtenInFont('/Encoding<</BaseEncoding/WinAnsiEncoding/Differences[65/A/B 65/C 66/C]>>', '/Flags<</A 1>>/MissingWidth[250]/FontFile3 12 0 R'),
+      [program('/Subtype/Type1C', NAMED_PROGRAM)],
+    );
+    const kept = outlineFont(loaded.font);
+    expect([written(kept.descriptor), written(kept.encoding)]).toStrictEqual([
+      '<</FontFile3 12 0 R>>',
+      '<</BaseEncoding /WinAnsiEncoding /Differences [65 /g /g]>>',
+    ]);
+  });
+});
+
+describe('what outlineFont keeps of a TrueType descriptor written in the font dictionary', () => {
+  it('keeps its Flags, which choose the cmap subtable a code selects its glyph through', () => {
+    expect([symbolicSelection(4), symbolicSelection(32)]).toStrictEqual([
+      [1, 1],
+      [2, 2],
+    ]);
+  });
+});
+
+describe('what outlineFont keeps of a descriptor and an Encoding written in the font dictionary', () => {
+  it.each(WRITTEN_IN_FONT)('draws every code as the entries as written draw it, charged alike, under %s', (_, font, objects, drawn) => {
+    const kept = everyCode(font, objects, false);
+    const written = everyCode(font, objects, true);
+    expect([drawnCodes(kept.results), kept.results, kept.charged]).toStrictEqual([drawn, written.results, written.charged]);
+  });
+});
+
+describe("what outlineFont keeps of a descriptor and an Encoding written in the font dictionary, for a program given in place of the descriptor's", () => {
+  it.each(WRITTEN_IN_FONT)('draws every code as the entries as written draw it, charged alike, under %s', (_, font, objects, drawn) => {
+    // The descriptor names no program, so the outlines are read from the one given, as renderPage reads a program fontProvider gives for a font that embeds none.
+    const unembedded = font.replace('/FontFile3 12 0 R', '');
+    const kept = everyCode(unembedded, objects, false, NAMED_PROGRAM);
+    const written = everyCode(unembedded, objects, true, NAMED_PROGRAM);
+    expect([unembedded === font, drawnCodes(kept.results), kept.results, kept.charged]).toStrictEqual([false, drawn, written.results, written.charged]);
+  });
 });

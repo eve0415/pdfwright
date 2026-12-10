@@ -99,8 +99,8 @@ const STATE = {
   clip: undefined,
   fill: (state, memo) => String(memo.colour(state.fill)),
   stroke: (state, memo) => String(memo.colour(state.stroke)),
-  // A font by the identity its cache gives it. A dropped font read again shares it while the cache keeps its record and the object revision is the same.
-  font: (state, memo) => String(memo.identity(state.font?.identity)),
+  // A font by the identity its cache gives it. A dropped font read again shares it while the cache keeps its record and the object revision is the same; a selection whose model was let go is known by a new object from then on, since the font it reads again can differ after an edit.
+  font: (state, memo) => String(memo.identity(state.font?.selection.drawnAs)),
   fontSize: state => num(state.fontSize),
   characterSpacing: state => num(state.characterSpacing),
   wordSpacing: state => num(state.wordSpacing),

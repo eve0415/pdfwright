@@ -1,4 +1,6 @@
-import type { FontModel } from './fontModel.ts';
+import type { PdfDictionaryEntries, PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
+import type { TestObject } from '../testing/pdfBuilder.ts';
+import type { FontGlyph, FontModel, VerticalMetrics } from './fontModel.ts';
 
 import { describe, expect, it } from 'vitest';
 
@@ -6,12 +8,15 @@ import { interpretPage } from '../content/interpreter.ts';
 import { internalsOf } from '../document/documentInternals.ts';
 import { loadDocument } from '../document/loadDocument.ts';
 import { currentMeter } from '../document/operation.ts';
-import { pdfDictionary, pdfReference } from '../object/pdfObject.ts';
+import { extractText } from '../inspect/text/extractText.ts';
+import { pdfDictionary, pdfInteger, pdfName, pdfReference } from '../object/pdfObject.ts';
 import { inOperation } from '../testing/inOperation.ts';
-import { latin1Bytes, streamBody } from '../testing/pdfBuilder.ts';
+import { latin1Bytes, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
+import { syntheticTrueType } from '../testing/syntheticTrueType.ts';
 import { textPdfBytes } from '../testing/textPdf.ts';
 
-import { FontCache, fontKey, MAX_CACHED_CODES, MAX_DROPPED_RECORD_BYTES, MAX_FONT_CACHE_BYTES } from './loadFont.ts';
+import { FontCache, fontDictionaryForm, fontKey, MAX_CACHED_CODES, MAX_DROPPED_RECORD_BYTES, MAX_FONT_CACHE_BYTES } from './loadFont.ts';
+import { fontDocument } from './testing/fontDocument.ts';
 
 const isCollector = (value: unknown): value is () => void => typeof value === 'function';
 
@@ -389,5 +394,359 @@ describe('the fonts the content interpreter keeps', () => {
     readUpTo(120_000);
     // 56,570 and 116,570 records of these keys would count more than MAX_DROPPED_RECORD_BYTES many times over, and hold about 11 MB and 22 MB; a record of a key of 20 characters counts 276 bytes, so the cache keeps about 15,200 of them while it adds and forgets others.
     expect([half <= MAX_DROPPED_RECORD_BYTES, heldBytes() - kept <= MAX_DROPPED_RECORD_BYTES]).toStrictEqual([true, true]);
+  });
+});
+
+const CID_FONT_TYPE0 = '/Type/Font/Subtype/CIDFontType0/BaseFont/X/CIDSystemInfo<</Registry(Adobe)/Ordering(Identity)/Supplement 0>>/DW 500';
+const DESCENDANT_FONTS = pdfName('DescendantFonts').bytes;
+const CID_SYSTEM_INFO = pdfName('CIDSystemInfo').bytes;
+const FONT_DESCRIPTOR = pdfName('FontDescriptor').bytes;
+
+const entriesOf = (value: PdfObject | undefined): PdfDictionaryEntries => {
+  if (value?.kind !== 'dictionary') {
+    throw new Error(`the value is ${value?.kind ?? 'absent'}, not a dictionary`);
+  }
+  return value.entries;
+};
+
+// The dictionary that is the first item of the array `value`.
+const firstEntries = (value: PdfObject | undefined): PdfDictionaryEntries => {
+  if (value?.kind !== 'array') {
+    throw new Error(`the value is ${value?.kind ?? 'absent'}, not an array`);
+  }
+  return entriesOf(value.items[0]);
+};
+
+// The bytes of 2-byte codes, high byte first.
+const twoByteCodes = (...values: ReadonlyArray<number>): Uint8Array => Uint8Array.from(values.flatMap(value => [Math.floor(value / 256), value % 256]));
+
+const shownGlyphs = (font: FontModel, string: Uint8Array): ReadonlyArray<FontGlyph> => {
+  const shown = inOperation(() => font.glyphs(string, Number.POSITIVE_INFINITY, { checks: 0 }));
+  if (shown.kind !== 'glyphs') {
+    throw new Error(`the string does not split: ${shown.kind}`);
+  }
+  return shown.glyphs;
+};
+
+// A Type 0 font, object 10, whose descendant holds the metrics array `metric` directly, written in the font or as object 101.
+interface MetricFont {
+  readonly font: string;
+  readonly objects: ReadonlyArray<TestObject>;
+  readonly descendant: number | undefined;
+  readonly metric: 'W' | 'W2';
+}
+
+// The metrics a font gives the glyphs of a string: their widths, or their vertical metrics.
+type Metrics = ReadonlyArray<number | VerticalMetrics | undefined>;
+
+const METRIC_FONTS: ReadonlyArray<readonly [string, MetricFont, (font: FontModel) => Metrics, Metrics]> = [
+  [
+    'a W array in a descendant written in the font dictionary',
+    {
+      font: `<</Type/Font/Subtype/Type0/BaseFont/X/Encoding/Identity-H/DescendantFonts[<<${CID_FONT_TYPE0}/W[1[600 700]3 4 800]>>]>>`,
+      objects: [],
+      descendant: undefined,
+      metric: 'W',
+    },
+    font => shownGlyphs(font, twoByteCodes(1, 2, 3, 4, 5)).map(glyph => glyph.width),
+    [0.6, 0.7, 0.8, 0.8, 0.5],
+  ],
+  [
+    'a W2 array in a descendant written in the font dictionary',
+    {
+      font: `<</Type/Font/Subtype/Type0/BaseFont/X/Encoding/Identity-V/DescendantFonts[<<${CID_FONT_TYPE0}/W2[1[-900 300 880]2 3 -800 400 900]>>]>>`,
+      objects: [],
+      descendant: undefined,
+      metric: 'W2',
+    },
+    font => shownGlyphs(font, twoByteCodes(1, 2, 3, 4)).map(glyph => glyph.vertical),
+    [
+      { w1: -0.9, vx: 0.3, vy: 0.88 },
+      { w1: -0.8, vx: 0.4, vy: 0.9 },
+      { w1: -0.8, vx: 0.4, vy: 0.9 },
+      { w1: -1, vx: 0.25, vy: 0.88 },
+    ],
+  ],
+  [
+    'a W array in a descendant written as an object of its own',
+    {
+      font: '<</Type/Font/Subtype/Type0/BaseFont/X/Encoding/Identity-H/DescendantFonts[101 0 R]>>',
+      objects: [{ number: 101, body: `<<${CID_FONT_TYPE0}/W[1[600 700]3 4 800]>>` }],
+      descendant: 101,
+      metric: 'W',
+    },
+    font => shownGlyphs(font, twoByteCodes(1, 2, 3, 4, 5)).map(glyph => glyph.width),
+    [0.6, 0.7, 0.8, 0.8, 0.5],
+  ],
+];
+
+// Reads font 10 of `font`, given as the direct dictionary a parse of object 10 gives, through a least-recently-used cache, in a document whose cache of parsed objects keeps only the object parsed last; the descendant is parsed last before the read, so that the font reads that copy, and object 13 is parsed after it, so that the document drops both. Only a weak reference to the metrics array leaves this function, with the cache and its model, and whether the model's descendant holds the CIDSystemInfo value of the descendant parsed here.
+const readWithWeakMetrics = ({ font, objects, descendant, metric }: MetricFont) => {
+  const source = fontDocument([{ number: 10, body: font }, ...objects, { number: 13, body: '<</Filler 1>>' }], { parsedObjectCacheBytes: 0 });
+  return inOperation(() => {
+    const value = source.objects.deref(pdfReference(10, 0));
+    if (value?.kind !== 'dictionary') {
+      throw new Error('object 10 is not a dictionary');
+    }
+    const written = descendant === undefined ? firstEntries(value.entries.get(DESCENDANT_FONTS)) : entriesOf(source.objects.deref(pdfReference(descendant, 0)));
+    const array = written.get(pdfName(metric).bytes);
+    if (array === undefined) {
+      throw new Error(`the descendant has no ${metric}`);
+    }
+    const weak = new WeakRef(array);
+    const cache = new FontCache(source, undefined, 'least-recently-used');
+    const model = cache.font(value, 'direct font');
+    const same = model.descendant?.dictionary.get(CID_SYSTEM_INFO) === written.get(CID_SYSTEM_INFO);
+    source.objects.deref(pdfReference(13, 0));
+    return { weak, cache, model, same };
+  });
+};
+
+const METRIC_ITEMS = 20_000;
+// An image drawn before SENTINEL, so that the document's cache of parsed objects, which keeps only the object parsed last, holds it rather than a font when SENTINEL is read.
+const PARSED_LAST = 9998;
+
+// Reads WIDE_FONTS Type 0 fonts, objects 200 on, each given as the direct dictionary a parse of its object gives, whose descendant, written in it, holds a W of -1 followed by METRIC_ITEMS empty dictionaries, which builds no W entry, through one least-recently-used cache; object 13 is parsed last, so that the document keeps none of them. Only a weak reference to the items of each W array leaves this function, with the cache.
+const readWideFonts = () => {
+  const fonts = Array.from({ length: WIDE_FONTS }, (_, index) => ({
+    number: 200 + index,
+    body: `<</Type/Font/Subtype/Type0/BaseFont/X/Encoding/Identity-H/DescendantFonts[<<${CID_FONT_TYPE0}/W[-1 ${'<<>>'.repeat(METRIC_ITEMS)}]>>]>>`,
+  }));
+  const source = fontDocument([...fonts, { number: 13, body: '<</Filler 1>>' }], { parsedObjectCacheBytes: 0, maxObjectValues: 1_000_000 });
+  return inOperation(() => {
+    const cache = new WatchedFontCache(source, undefined, 'least-recently-used');
+    const weak = fonts.map(({ number }): [number, WeakRef<object>] => {
+      const value = source.objects.deref(pdfReference(number, 0));
+      if (value?.kind !== 'dictionary') {
+        throw new Error(`object ${String(number)} is not a dictionary`);
+      }
+      const array = firstEntries(value.entries.get(DESCENDANT_FONTS)).get(pdfName('W').bytes);
+      if (array?.kind !== 'array') {
+        throw new Error('the descendant has no W array');
+      }
+      cache.font(value, `${String(number)}.0`);
+      return [number, new WeakRef(array.items)];
+    });
+    source.objects.deref(pdfReference(13, 0));
+    return { weak, cache };
+  });
+};
+
+// Reads a Type 0 font given as the direct dictionary a parse of object 31 gives, whose descendant, written in it, holds a direct W, through a least-recently-used cache, then, after an edit of object 30, which no font reads, selects it with the equal value a parse of object 32 gives; object 13 is parsed last, so that the document keeps neither value. Only weak references to each value and to the items of its W array leave this function, with the cache, its model, whether the equal value gave the same model, and the comparisons the cache made.
+const readCopiedFont = () => {
+  const body = `<</Type/Font/Subtype/Type0/BaseFont/X/Encoding/Identity-H/DescendantFonts[<<${CID_FONT_TYPE0}/W[1[600 700]3 4 800]>>]>>`;
+  const source = fontDocument(
+    [
+      { number: 30, body: '1' },
+      { number: 31, body },
+      { number: 32, body },
+      { number: 13, body: '<</Filler 1>>' },
+    ],
+    { parsedObjectCacheBytes: 0 },
+  );
+  return inOperation(() => {
+    const parsed = (number: number): [PdfDirectObject, WeakRef<object>, WeakRef<object>] => {
+      const value = source.objects.deref(pdfReference(number, 0));
+      if (value?.kind !== 'dictionary') {
+        throw new Error(`object ${String(number)} is not a dictionary`);
+      }
+      const array = firstEntries(value.entries.get(DESCENDANT_FONTS)).get(pdfName('W').bytes);
+      if (array?.kind !== 'array') {
+        throw new Error('the descendant has no W array');
+      }
+      return [value, new WeakRef(value), new WeakRef(array.items)];
+    };
+    const cache = new FontCache(source, undefined, 'least-recently-used');
+    const [original, ...originalWeak] = parsed(31);
+    const model = cache.font(original, 'direct font');
+    source.objects.set(pdfReference(30, 0), pdfInteger(2));
+    const [equal, ...equalWeak] = parsed(32);
+    const same = cache.font(equal, 'direct font') === model;
+    source.objects.deref(pdfReference(13, 0));
+    return { weak: [...originalWeak, ...equalWeak], cache, model, same, compared: { ...cache.compared } };
+  });
+};
+
+// A TrueType program whose cmap maps U+0041 to glyph 1 and U+3042 to glyph 2.
+const CMAP_PROGRAM = syntheticTrueType({
+  name: 'Mapped',
+  glyphs: [{ advance: 500 }, { advance: 600 }, { advance: 700 }],
+  characters: [
+    [0x41, 1],
+    [0x30_42, 2],
+  ],
+});
+
+// A Type 0 font with a CIDFontType2 descendant written in it, whose descriptor, written in the descendant, embeds program 12 and holds `pad` more.
+const cidFontType2 = (pad: string): string =>
+  `<</Type/Font/Subtype/Type0/BaseFont/X/Encoding/Identity-H/DescendantFonts[<</Type/Font/Subtype/CIDFontType2/BaseFont/X/CIDSystemInfo<</Registry(Adobe)/Ordering(Identity)/Supplement 0>>/FontDescriptor<</Type/FontDescriptor/FontName/X/Flags 4/FontFile2 12 0 R${pad}>>>>]>>`;
+
+// Reads font 10, a CIDFontType2 font, given as the direct dictionary a parse of object 10 gives, through a whole-call cache, in a document whose cache of parsed objects keeps only the object parsed last, and then parses object 13 so that the document drops the font. Only the model's embeddedCmap and a weak reference to its descriptor dictionary leave this function.
+const readEmbeddedCmapAlone = () => {
+  const source = fontDocument(
+    [
+      { number: 10, body: cidFontType2('') },
+      { number: 12, body: streamBody('', latin1Text(CMAP_PROGRAM)) },
+      { number: 13, body: '<</Filler 1>>' },
+    ],
+    { parsedObjectCacheBytes: 0 },
+  );
+  return inOperation(() => {
+    const value = source.objects.deref(pdfReference(10, 0));
+    if (value?.kind !== 'dictionary') {
+      throw new Error('object 10 is not a dictionary');
+    }
+    const weak = new WeakRef(entriesOf(firstEntries(value.entries.get(DESCENDANT_FONTS)).get(FONT_DESCRIPTOR)));
+    const { embeddedCmap } = new FontCache(source, undefined, 'whole-call').font(value, 'direct font');
+    source.objects.deref(pdfReference(13, 0));
+    return { weak, embeddedCmap };
+  });
+};
+
+const CMAP_FONTS = 40;
+const DESCRIPTOR_ITEMS = 5000;
+
+// A page that selects CMAP_FONTS Type 0 fonts, objects 200 on, each a CIDFontType2 font whose descriptor holds an array of DESCRIPTOR_ITEMS empty dictionaries, and shows one code in each; then draws images PARSED_LAST and SENTINEL.
+const paddedDescriptorsPage = (): Uint8Array => {
+  const objects: Array<TestObject> = [
+    { number: SENTINEL, body: streamBody('/Type/XObject/Subtype/Image/Width 1/Height 1/BitsPerComponent 8/ColorSpace/DeviceGray', '\u0080') },
+    { number: PARSED_LAST, body: streamBody('/Type/XObject/Subtype/Image/Width 1/Height 1/BitsPerComponent 8/ColorSpace/DeviceGray', '\u0080') },
+    { number: 12, body: streamBody('', latin1Text(CMAP_PROGRAM)) },
+  ];
+  let fonts = '';
+  let content = 'BT ';
+  for (let font = 0; font < CMAP_FONTS; font++) {
+    objects.push({ number: 200 + font, body: cidFontType2(`/Pad[${'<<>>'.repeat(DESCRIPTOR_ITEMS)}]`) });
+    fonts += `/F${String(font)} ${String(200 + font)} 0 R`;
+    content += `/F${String(font)} 1 Tf <0001> Tj `;
+  }
+  return textPdfBytes({
+    pages: [
+      {
+        content: `${content}ET /P Do /S Do`,
+        resources: `/Font<<${fonts}>>/XObject<</P ${String(PARSED_LAST)} 0 R/S ${String(SENTINEL)} 0 R>>`,
+        mediaBox: '0 0 10 10',
+      },
+    ],
+    objects,
+  });
+};
+
+describe('what a font model keeps of the dictionaries it was read from', () => {
+  it.each(METRIC_FONTS)('lets %s be collected while the cache keeps the model, which gives the metrics the array lists', async (_, font, read, expected) => {
+    const { weak, cache, model, same } = readWithWeakMetrics(font);
+    await collect();
+    expect([same, weak.deref() === undefined, read(model)]).toStrictEqual([true, true, expected]);
+    expect(cache).toBeInstanceOf(FontCache);
+  });
+
+  it('lets each direct W array be collected while the font cache keeps the fonts read from the dictionaries that hold them', async () => {
+    const { weak, cache } = readWideFonts();
+    await collect();
+    expect(weak.map(([number, array]) => [number, array.deref() === undefined])).toStrictEqual([
+      [200, true],
+      [201, true],
+      [202, true],
+      [203, true],
+    ]);
+    expect(cache.models.map(font => font.deref()?.key)).toStrictEqual(['200.0', '201.0', '202.0', '203.0']);
+  });
+
+  it('holds neither the value a direct Type 0 font whose descendant holds a direct W was read from nor the equal value it was last selected with, while the cache keeps the model, which gives the widths the W lists', async () => {
+    const { weak, cache, model, same, compared } = readCopiedFont();
+    await collect();
+    expect([
+      same,
+      compared.comparisons,
+      weak.map(value => value.deref() === undefined),
+      shownGlyphs(model, twoByteCodes(1, 2, 3, 4, 5)).map(glyph => glyph.width),
+    ]).toStrictEqual([true, 1, [true, true, true, true], [0.6, 0.7, 0.8, 0.8, 0.5]]);
+    expect(cache).toBeInstanceOf(FontCache);
+  });
+
+  it("lets a CIDFontType2 font's descriptor written in its descendant be collected while its embeddedCmap is kept, which still reads the program's cmap", async () => {
+    const { weak, embeddedCmap } = readEmbeddedCmapAlone();
+    await collect();
+    const reading = inOperation(() => embeddedCmap());
+    expect([
+      weak.deref() === undefined,
+      reading?.kind === 'cmap'
+        ? [reading.cmap.platform, reading.cmap.encoding, reading.cmap.format, [0x41, 0x30_42, 0x42].map(reading.cmap.glyph), reading.cmap.characters(2)]
+        : reading?.kind,
+    ]).toStrictEqual([true, [3, 1, 4, [1, 2, undefined], [0x30_42]]]);
+  });
+
+  it('holds the descriptors of the CIDFontType2 fonts extractText shows only while its font cache keeps them', () => {
+    let held: number | undefined;
+    const loaded = loadDocument(paddedDescriptorsPage(), {
+      parsedObjectCacheBytes: 0,
+      maxObjectValues: 1_000_000,
+      beforeRead: read => {
+        if (read.kind === 'object' && read.objectNumber === SENTINEL) {
+          held ??= heldBytes();
+        }
+      },
+    });
+    const before = heldBytes();
+    const text = extractText(loaded, 0);
+    // Each descriptor counts about 1.5 MB, so the font cache keeps about 11 of the fonts, which held about 16.4 MB while the page was interpreted; the 40 descriptors that the embeddedCmap of each shown font kept held about 54.3 MB.
+    expect([text.glyphs.length, held === undefined ? undefined : held - before < 30_000_000]).toStrictEqual([CMAP_FONTS, true]);
+  });
+});
+
+describe('the lifetime of a copied font dictionary', () => {
+  it('lets the copy and form of a dropped font be collected while its original is still reachable', async () => {
+    const { cache, original, copy, form } = inOperation(() => {
+      const font = '<</Type/Font/Subtype/Type0/BaseFont/X/Encoding/Identity-H/DescendantFonts[<<' + CID_FONT_TYPE0 + '/W[1[600]]>>]>>';
+      const pad = '<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Pad[' + '0 '.repeat(Math.ceil(MAX_FONT_CACHE_BYTES / 72)) + ']>>';
+      const source = fontDocument(
+        [
+          { number: 10, body: font },
+          { number: 13, body: pad },
+        ],
+        { parsedObjectCacheBytes: 0, maxObjectValues: 1_000_000 },
+      );
+      const original = source.objects.deref(pdfReference(10, 0));
+      if (original?.kind !== 'dictionary') {
+        throw new Error('font 10 is not a dictionary');
+      }
+      const cache = new FontCache(source, undefined, 'least-recently-used');
+      const model = cache.font(original, 'direct font');
+      const bytes = fontDictionaryForm(model.dictionary).bytes;
+      if (bytes === undefined) {
+        throw new Error('font 10 has no canonical form');
+      }
+      readFont(cache, 13);
+      return { cache, original, copy: new WeakRef(model.dictionary), form: new WeakRef(bytes) };
+    });
+    await collect();
+    const released = [copy.deref(), form.deref()];
+    const loaded = inOperation(() => cache.font(original, 'direct font'));
+    expect([released, shownGlyphs(loaded, twoByteCodes(1)).map(glyph => glyph.width)]).toStrictEqual([[undefined, undefined], [0.6]]);
+  });
+});
+
+describe('an invalid direct font', () => {
+  it('lets a non-dictionary value be collected while its font model stays in the cache', async () => {
+    const { weakValue, weakItems, cache, model } = inOperation(() => {
+      const source = fontDocument(
+        [
+          { number: 10, body: '[1 2 3]' },
+          { number: 13, body: '4' },
+        ],
+        { parsedObjectCacheBytes: 0 },
+      );
+      const value = source.objects.deref(pdfReference(10, 0));
+      if (value?.kind !== 'array') {
+        throw new Error('object 10 is not an array');
+      }
+      const cache = new FontCache(source, undefined, 'least-recently-used');
+      const model = cache.font(value, 'direct font');
+      source.objects.deref(pdfReference(13, 0));
+      return { weakValue: new WeakRef(value), weakItems: new WeakRef(value.items), cache, model };
+    });
+    await collect();
+    expect([weakValue.deref(), weakItems.deref(), model.subtype]).toStrictEqual([undefined, undefined, 'other']);
+    expect(cache).toBeInstanceOf(FontCache);
   });
 });

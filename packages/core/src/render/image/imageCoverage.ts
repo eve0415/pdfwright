@@ -125,20 +125,27 @@ const PROJECTION_ROUNDING = 1 / 1_099_511_627_776;
 
 /**
  * Whether the unit square `toDevice` maps may cover a pixel of `band`, the pixels imageBand gives, which bounds the square's box: false only when the line along one of the square's sides separates the square from the band by more than `tolerance` device pixels (gridTolerance), the separating axis test of two convex shapes, whose other axes, the band's sides, imageBand has tested. Each side is compared with a margin of the tolerance, by which coverage moves a position onto a grid line, and of the rounding of the projections, so that a square that may reach the band counts as meeting it.
+ * While building a soft mask, when the page box `page` cuts into the band, the square must overlap the visible part of the band. In that case all four axes are tested for positive overlap without expanding the box.
  * The corners are divided by the largest of their coordinates and each side's normal by its larger entry before they are projected, which keeps every comparison, since both are positive, and keeps each projection within a few units, so that none overflows however large the matrix's entries.
  */
-export const squareMeetsBand = ([a, b, c, d, e, f]: Matrix, band: Bounds, tolerance: number): boolean => {
+export const squareMeetsBand = ([a, b, c, d, e, f]: Matrix, band: Bounds, tolerance: number, page?: Bounds): boolean => {
   const corners = [
     [e, f],
     [a + e, b + f],
     [a + c + e, b + d + f],
     [c + e, d + f],
   ] as const;
+  const right = Math.min(band.right, page?.right ?? band.right);
+  const bottom = Math.min(band.bottom, page?.bottom ?? band.bottom);
+  const partial = right < band.right || bottom < band.bottom;
+  if (partial && (corners.every(([x]) => x >= right) || corners.every(([, y]) => y >= bottom))) {
+    return false;
+  }
   const bandCorners = [
     [band.left, band.top],
-    [band.right, band.top],
-    [band.right, band.bottom],
-    [band.left, band.bottom],
+    [right, band.top],
+    [right, bottom],
+    [band.left, bottom],
   ] as const;
   const size = Math.max(...[...corners, ...bandCorners].map(([x, y]) => Math.max(Math.abs(x), Math.abs(y))));
   const scaled = (points: ReadonlyArray<readonly [number, number]>): ReadonlyArray<readonly [number, number]> =>
@@ -156,8 +163,12 @@ export const squareMeetsBand = ([a, b, c, d, e, f]: Matrix, band: Bounds, tolera
     const [nx, ny] = [bx / larger, by / larger];
     const along = (points: ReadonlyArray<readonly [number, number]>): ReadonlyArray<number> => points.map(([x, y]) => nx * x + ny * y);
     const [squareAlong, pixelsAlong] = [along(square), along(pixels)];
+    const squareMin = Math.min(...squareAlong);
+    const squareMax = Math.max(...squareAlong);
+    const bandMin = Math.min(...pixelsAlong);
+    const bandMax = Math.max(...pixelsAlong);
     const margin = (Math.abs(nx) + Math.abs(ny)) * (tolerance / size + 2 * PROJECTION_ROUNDING);
-    if (Math.max(...squareAlong) + margin < Math.min(...pixelsAlong) || Math.min(...squareAlong) - margin > Math.max(...pixelsAlong)) {
+    if (partial ? squareMax <= bandMin || squareMin >= bandMax : squareMax + margin < bandMin || squareMin - margin > bandMax) {
       return false;
     }
   }
@@ -250,7 +261,7 @@ export const coverHairline = (
 };
 
 /**
- * Calls `use` with the coverage of an image whose unit square `toDevice` maps, under the clip of the paint being drawn, or with undefined when it covers no pixel: 255 for each pixel of its band (imageBand) whose centre the square covers (coveredColumns) and 0 for every other, with no averaging over the pixel's area (ISO 32000-1:2008, 10.6.4), or for a square less than one device pixel across, which that rule would leave broken or undrawn, 255 for each pixel its centre line covers one pixel wide (hairlineOf, coverHairline), a deliberate departure from 10.6.4 that draws a hairline image as a line; then multiplied by the clip's rectangle's area in each pixel and by its mask, so the clip's edges stay anti-aliased while images that abut leave no seam between them.
+ * Calls `use` with the coverage of an image whose unit square `toDevice` maps, under the clip of the paint being drawn, or with undefined when it covers no pixel: 255 for each pixel of its band (imageBand) whose centre the square covers (coveredColumns) and 0 for every other, with no averaging over the pixel's area (ISO 32000-1:2008, 10.6.4), or for a square less than one device pixel across, which that rule would leave broken or undrawn, 255 for each pixel its centre line covers one pixel wide (hairlineOf, coverHairline), a deliberate departure from 10.6.4 that draws a hairline image as a line; then multiplied by the clip's rectangle's area in each pixel, as a share of the page box's while a soft mask's group is drawn (CompositeTarget.partialPage), and by its mask, so the clip's edges stay anti-aliased while images that abut leave no seam between them.
  * It charges the band's cells twice before computing it, once for the centres tested and once for the clip multiplied in, and reserves its buffer, one byte a band pixel, with the memory until `use` returns, a throw included. A corner of the square that is not finite throws GeometryError.
  */
 export const withImageCoverage = <T>(page: PageRender, toDevice: Matrix, use: (part: PartCoverage | undefined) => T): T => {
@@ -268,7 +279,7 @@ export const withImageCoverage = <T>(page: PageRender, toDevice: Matrix, use: (p
     if (!covered) {
       return use(undefined);
     }
-    clipCoverage(page.clip, band, coverage, 'unclipped');
+    clipCoverage(page.clip, band, coverage, 'unclipped', page.target.partialPage);
     return use({ band, coverage });
   });
 };

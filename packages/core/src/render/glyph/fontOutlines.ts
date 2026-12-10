@@ -1,6 +1,7 @@
 import type { Matrix } from '../../content/matrix.ts';
 import type { ResourceLimitReason } from '../../error/resourceLimitError.ts';
-import type { CidFontSubtype, FontGlyph, FontModel, FontSubtype } from '../../font/fontModel.ts';
+import type { OutlineFont } from '../../font/drawFont.ts';
+import type { FontGlyph } from '../../font/fontModel.ts';
 import type { FontSource, PdfStream } from '../../font/fontValues.ts';
 import type { PdfDirectObject, PdfObject, PdfReference } from '../../object/pdfObject.ts';
 import type { CffOutlines } from './cffOutlines.ts';
@@ -33,8 +34,6 @@ const FONT_FILE = pdfName('FontFile').bytes;
 const FONT_FILE_2 = pdfName('FontFile2').bytes;
 const FONT_FILE_3 = pdfName('FontFile3').bytes;
 const SUBTYPE = pdfName('Subtype').bytes;
-const ENCODING = pdfName('Encoding').bytes;
-const FONT_DESCRIPTOR = pdfName('FontDescriptor').bytes;
 const BASE_ENCODING = pdfName('BaseEncoding').bytes;
 const DIFFERENCES = pdfName('Differences').bytes;
 const LENGTH_1 = pdfName('Length1').bytes;
@@ -287,32 +286,6 @@ interface DescriptorEntries {
 }
 
 const referenceOf = (value: PdfDirectObject | undefined): PdfReference | undefined => (value?.kind === 'reference' ? value : undefined);
-
-/** The key a font's outlines are kept under (GlyphOutlineCache): the font's key for the first identity its font cache gave the key, and the key followed by `@` and the identity generation for a later one (FontModel `generation`), so that an outline read for one identity is never served for another. */
-export const instanceKey = ({ key, generation }: Pick<FontModel, 'key' | 'generation'>): string => (generation === 0 ? key : `${key}@${String(generation)}`);
-
-/**
- * What fontOutlines reads of a font: its key and the key its outlines are cached under (`instanceKey`), its subtype and its descendant CIDFont's, and its FontDescriptor entry (the descendant's for a Type 0 font) and Encoding entry as written, neither followed.
- * `outlineFont` builds one from a model, so that the outlines keep none of the model; a model is not one, since its `descendant` and `encoding` differ.
- */
-export interface OutlineFont {
-  readonly key: string;
-  readonly instance: string;
-  readonly subtype: FontSubtype;
-  readonly descendant: CidFontSubtype | undefined;
-  readonly descriptor: PdfDirectObject | undefined;
-  readonly encoding: PdfDirectObject | undefined;
-}
-
-/** What fontOutlines reads of `font`, copied out of the model. */
-export const outlineFont = (font: FontModel): OutlineFont => ({
-  key: font.key,
-  instance: instanceKey(font),
-  subtype: font.subtype,
-  descendant: font.descendant?.subtype,
-  descriptor: (font.descendant?.dictionary ?? font.dictionary).get(FONT_DESCRIPTOR),
-  encoding: font.dictionary.get(ENCODING),
-});
 
 const descriptorEntries = (source: FontSource, font: OutlineFont): DescriptorEntries => {
   const { dictionary, symbolic, nonsymbolic } = readDescriptorEntry(source, font.descriptor);

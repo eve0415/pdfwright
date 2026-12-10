@@ -97,6 +97,8 @@ const expectedInputs = {
   repeatedShadingSource: 'd2893fcb33c5b9349dc95bc72b47d0c02477e687d1b73fe221d5301784b47387',
   clipPathsGlyphsSource: 'ea2e78862473693db8126a402097bbf1e46d0662b938a8a6803ffbd96728dd63',
   clipPathsNodeSource: '2ca533f9c6d7577e7401372d26094f6011213beda914da7b051cc6f3d108915a',
+  clipFont512ItemsSource: '958a756289e9c8a0dc7d0f020a3f84a6fada126b175fb684ab7a2caaf4618d52',
+  clipFont513ItemsSource: '33d1ee0308b8a2949664a439065af0fd9ddf93451f69eb5f978a41da63515889',
   strokeSource: '095ba1c078606ada91cb8c2510c1b0ac13932af15e8b7bce2aab8f331db029d0',
   roundJoinedStrokeSource: '5898880f1307a29111d20e3dfec5ebacd05fc040a4fb4795ab81798200a2e636',
   farRoundJoinSource: '706db414bf747c96f7a163ff42479f8e1ae7fa2d8fef12a8b20c4440e399545e',
@@ -158,6 +160,7 @@ const expectedInputs = {
   reloadedFontSource: '1c7228f4afdbddbaf5e0b1e49d1b52ec50b77c597af1ed18c9bcb2772422b9d4',
   reloadedProgramSource: '7d7aa95cf94e555dd7b27606e549272edb65ee459d5af7b3171ac108522733e9',
   droppedTextSource: '975497f84ab950be02acac9aaed965bdf22462e4308d54d773de02db2b34855c',
+  restoredFontsSource: '022fba260031fda18fc70fe3526c7f123e6e9424bdd1de9a88a4c0c69c487ceb',
   editedFontSource: 'a76415e9fcf74ab3b77525b572e4cd693b4e57b61f128be6e769d28ed30b1be1',
   recordAfterEditSource: '0be23c7a50f09d0d467727693740e2418651920dbc518b1bc6a1bc9e72d3b8e7',
   reusedRecordEditedSource: '6937602126f4c36f7f4558aedcac27de3e6b288ae77acfcb8acb1ba8eb1b7a29',
@@ -165,6 +168,9 @@ const expectedInputs = {
   readRangeGapSource: 'c2adcb34ef03d06ca440337f27549a375aedfd4d22beb1cea288ed0a66cba357',
   droppedRecordsSource: '1a099358f54377f00c53602bf7bc3bd22a59fea0f4eae9fb8b41a2f61a212584',
   forgottenRecordSource: '492f7e67247719f39c53fc3375a52aacb28b79cccf35202c2f34e9cdd5907617',
+  directFontFormSource: '246bb9a53b4d02fef62719973f72eb34a1a5d0da86249a43ddde62ca4addbddb',
+  unsharedNamesSource: 'b935ba6bceb37cb4d2d54c83247833512803255813755d7376daf57d2b556643',
+  writtenFontFormSource: 'dbfe6952025368db76b352aa68e254740b2ae0cf5b9ad5ff94eadbb4e5427fe9',
   keptChainsSource: 'eede5760d947d915da0aa09d366690c8f7b04fc98ab58509a46e277c2dc6f8d7',
   chargedChainSource: 'cfd245b66bff8472344e869ae929c64576dbee454bd3da149c42351d1a7e8284',
   inheritedTintSource: '98083e5ed6cdeb441855531a3da89ef9b6b6f090b88193f58bfa40034af4cc4f',
@@ -201,6 +207,10 @@ const expectedInputs = {
   refusedDirectTransferSource: 'fa852a1afa181d268a6454187b314fbabae1886599bd568483dd84ef8f3fbecf',
   defaultGrayMaskSource: 'ae403072921321738c04c3483975b845b41f29a09cdec32c1b2b2d652d3d9aa4',
   d1MaskUnionSource: 'f5bf0d2d890e83e446dea9badeb477d360e35b38b38079a91c7ab15720be3d50',
+  maskPageSideSource: '6c1b582c311f570948d5978d5dc553584a214e0584d72841271b4fd3408969cd',
+  maskImageOffPageSource: '76ffcdf4f3b1b395d2944b874a5b9251a77859a5c9ebfd25252ed62b692f1c66',
+  maskThinRowSource: '893c2dd2c568a11fb24cfa9f7e36f8cae586bcb31e4a60ec3899483bc9a82ebf',
+  maskKnockoutSideSource: 'f56469fd5a9c01739f7c50c015df3834ab6de8dfdae775b2d768635d5eb76976',
   profileGroupsSource: 'e412202c5ae91507e0d3ca60c9673ea62ed0016593f07a6ffc8061aa22d29f6d',
   reparsedColorantSource: '560a68a9d2a7cbc42fc8eb0ead28845812f0f7afbfe962ccaa91f2c9f8dd93a7',
   parentFieldEditSource: '6a96ea2ebf8e584c562904dec60c32e2fde358156b2da8c2c0b8e2e69d78ad3b',
@@ -366,6 +376,14 @@ const PAD_FONTS: ReadonlyArray<TestObject> = [20, 21, 22].map(number => ({
 }));
 const PAD_RESOURCES = '/P 20 0 R/U 21 0 R/V 22 0 R';
 const PAD_SELECTIONS = '/P 10 Tf /U 10 Tf /V 10 Tf';
+// A direct Type 0 font with W and W2 arrays, selected again after the three pad fonts drop it.
+const directFontFormSource = (): Uint8Array<ArrayBuffer> => {
+  const descendant =
+    '<</Type/Font/Subtype/CIDFontType0/BaseFont/Boxes/CIDSystemInfo<</Registry(Adobe)/Ordering(Identity)/Supplement 0>>/W[1[600 650]]/W2[1[-900 300 880]]>>';
+  const font = `<</Type/Font/Subtype/Type0/BaseFont/Boxes/Encoding/Identity-V/DescendantFonts[${descendant}]>>`;
+  return onePage(`/Font<</A${font}${PAD_RESOURCES}>>`, `BT /A 10 Tf <0001> Tj ${PAD_SELECTIONS} /A 10 Tf <0001> Tj ET`, PAD_FONTS);
+};
+
 // Object 30, which no font reads, and object 31, whose value an edit sets it to.
 const UNREAD_OBJECTS: ReadonlyArray<TestObject> = [
   { number: 30, body: '<</N 1>>' },
@@ -458,6 +476,47 @@ const droppedTextSource = (): Uint8Array<ArrayBuffer> => {
     { number: 11, body: streamBody('', '1 begincodespacerange <00> <FF> endcodespacerange 1 beginbfchar <41> <00660069> endbfchar') },
     ...pads.map(number => ({ number, body: `<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Pad[${'0 '.repeat(90_000)}]>>` })),
   ]);
+};
+
+// A page that selects Type 0 font A, then B, C and D each in a saved graphics state of its own, each font counting 0.55 of what the content interpreter's font cache keeps, and shows a glyph after each Q in the font the restored state selected. The cache drops A, B and C while states hold them, and the reserve of dropped fonts that states hold, which keeps 16 MiB counted, releases A and then B to keep C, so that the glyphs shown after the last two Qs read B and A again, each charged its count.
+const restoredFontsSource = (): Uint8Array<ArrayBuffer> => {
+  const names = ['A', 'B', 'C', 'D'];
+  const pad = '[]'.repeat(Math.ceil((0.55 * 16 * 1024 * 1024) / 296));
+  const resources = `/Font<<${names.map((name, index) => `/${name} ${String(10 + index)} 0 R`).join('')}>>`;
+  const content = 'BT 10 10 Td /A 10 Tf ET q BT /B 10 Tf ET q BT /C 10 Tf ET q BT /D 10 Tf <0001> Tj ET Q BT <0001> Tj ET Q BT <0001> Tj ET Q BT <0001> Tj ET';
+  return onePage(resources, content, [
+    ...names.map((name, index) => ({
+      number: 10 + index,
+      body: `<</Type/Font/Subtype/Type0/BaseFont/${name}/Encoding/Identity-H/DescendantFonts[20 0 R]/Pad[${pad}]>>`,
+    })),
+    { number: 20, body: '<</Type/Font/Subtype/CIDFontType0/BaseFont/Restored/CIDSystemInfo<</Registry(Adobe)/Ordering(Identity)/Supplement 0>>/DW 1000>>' },
+  ]);
+};
+
+// A name of 200 bytes, which the document never shares, distinct for each index.
+const unsharedName = (index: number): string => `${String(index).padStart(4, '0')}${'n'.repeat(196)}`;
+
+// A page that selects font A, whose dictionary holds 1,000 names of 200 bytes and a dictionary of 100 keys of 200 bytes, then three fonts of 90,000 values each, so that the content interpreter's font cache drops A, and then selects A again, which charges the count A had when it was dropped. A name or key longer than 127 bytes has bytes of its own, never the array the document shares for its spelling, and the count takes them in.
+const unsharedNamesSource = (): Uint8Array<ArrayBuffer> => {
+  const pads = [21, 22, 23];
+  const resources = `/Font<</A 10 0 R${pads.map(number => `/P${String(number)} ${String(number)} 0 R`).join('')}>>`;
+  const content = `BT /A 10 Tf ${pads.map(number => `/P${String(number)} 10 Tf`).join(' ')} /A 10 Tf ET`;
+  const names = Array.from({ length: 1000 }, (_, index) => `/${unsharedName(index)}`).join(' ');
+  const keys = Array.from({ length: 100 }, (_, index) => `/${unsharedName(index)} 0`).join(' ');
+  return onePage(resources, content, [
+    { number: 10, body: `<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Names[${names}]/Keys<<${keys}>>>>` },
+    ...pads.map(number => ({ number, body: `<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Pad[${'0 '.repeat(90_000)}]>>` })),
+  ]);
+};
+
+// A page whose Resources write font A directly, a Type 0 font whose CIDFontType0 descendant, written directly, holds a direct W of 300 widths, selected, then the three pad fonts, which drop it, and A selected again, which charges the count A had when it was dropped. A font that keeps a copy of a dictionary written directly without its descendant's W counts the canonical form of the dictionary as written, and the count takes it in.
+const writtenFontFormSource = (): Uint8Array<ArrayBuffer> => {
+  const descendant = `<</Type/Font/Subtype/CIDFontType0/BaseFont/X/CIDSystemInfo<</Registry(Adobe)/Ordering(Identity)/Supplement 0>>/W[1[${Array.from({ length: 300 }, (_, index) => String(200 + index)).join(' ')}]]>>`;
+  return onePage(
+    `/Font<</A<</Type/Font/Subtype/Type0/BaseFont/X/Encoding/Identity-H/DescendantFonts[${descendant}]>>${PAD_RESOURCES}>>`,
+    `BT /A 10 Tf ${PAD_SELECTIONS} /A 10 Tf ET`,
+    PAD_FONTS,
+  );
 };
 
 // A page whose content selects, in turn, `count` distinct direct empty font dictionaries of its Font subdictionary: each counts 4,320 bytes, so the content interpreter's font cache keeps the last 3,883 and records each font it drops, the record counting 256 bytes beside its key, `direct:3.0:` and the resource name in hexadecimal. The first font's name has 6 bytes and every other font's 4, so the records of 15,252 fonts, those dropped when 19,135 are selected, count 4 MiB, the bound on them, and a font more makes the cache forget the record of the first font and charge its count.
@@ -913,7 +972,7 @@ const rangeSource = (): Uint8Array<ArrayBuffer> =>
 const PPI_72 = { kind: 'resolution', pixelsPerInch: 72 } as const;
 
 // A one-page PDF 40 by 30 points: catalog 1, page tree 2, page 3 with content stream 4, then `objects`.
-const renderSource = (resources: string, content: string, objects: ReadonlyArray<TestObject> = []): Uint8Array<ArrayBuffer> =>
+const renderSource = (resources: string, content: string, objects: ReadonlyArray<TestObject> = [], mediaBox = '0 0 40 30'): Uint8Array<ArrayBuffer> =>
   buildPdf([
     {
       xref: 'classic',
@@ -921,7 +980,7 @@ const renderSource = (resources: string, content: string, objects: ReadonlyArray
       objects: [
         { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
         { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
-        { number: 3, body: `<</Type/Page/Parent 2 0 R/MediaBox[0 0 40 30]/Resources<<${resources}>>/Contents 4 0 R>>` },
+        { number: 3, body: `<</Type/Page/Parent 2 0 R/MediaBox[${mediaBox}]/Resources<<${resources}>>/Contents 4 0 R>>` },
         { number: 4, body: streamBody('', content) },
         ...objects,
       ],
@@ -1791,6 +1850,59 @@ const emptyGroupSource = (): Uint8Array<ArrayBuffer> =>
     { number: 10, body: streamBody('/Type/XObject/Subtype/Form/BBox[100 100 130 120]/Group<</S/Transparency>>', '0 0 1 rg 105 106 10 7 re f') },
   ]);
 
+// A luminosity soft mask on a page 40.5 points wide, its last pixel column half on it, whose group's fill to x 40.7 crosses the page's right side inside that column: the fill is clipped to the page box, as every paint is, and charged as such a clip is.
+const maskPageSideSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource(
+    '/ExtGState<</Pm<</SMask<</S/Luminosity/G 30 0 R>>>>>>',
+    '/Pm gs 1 0 0 rg -5 -5 60 60 re f',
+    [{ number: 30, body: streamBody('/Type/XObject/Subtype/Form/BBox[-5 -5 60 60]/Group<</S/Transparency/CS/DeviceGray>>', '1 g 0 0 40.7 30 re f') }],
+    '0 0 40.5 30',
+  );
+
+const maskImageOffPageSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource(
+    '/ExtGState<</Pm<</SMask<</S/Luminosity/G 30 0 R>>>>>>',
+    '/Pm gs 1 0 0 rg -5 -5 60 60 re f',
+    [
+      {
+        number: 30,
+        body: streamBody(
+          '/Type/XObject/Subtype/Form/BBox[0 0 10.8 5]/Group<</S/Transparency/CS/DeviceGray>>/Resources<</XObject<</Im 31 0 R>>>>',
+          '0.1 0 0 5 10.85 0 cm /Im Do',
+        ),
+      },
+      { number: 31, body: streamBody('/Type/XObject/Subtype/Image/Width 1/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8', '\u00ff') },
+    ],
+    '0 0 10.8 5',
+  );
+
+const maskThinRowSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource(
+    '/ExtGState<</Pm<</SMask<</S/Luminosity/G 30 0 R>>>>>>',
+    '/Pm gs 1 0 0 rg -5 -5 60 60 re f',
+    [
+      {
+        number: 30,
+        body: streamBody('/Type/XObject/Subtype/Form/BBox[-5 -5 60 60]/Group<</S/Transparency/CS/DeviceGray>>', '1 g -1 -1 12 2 re -1 -1 12 2 re f'),
+      },
+    ],
+    '0 0 10 0.007',
+  );
+
+// The mask of `maskPageSideSource` whose group fills and strokes as one object a rectangle whose right side, at x 40.8, lies inside the page's last pixel column: while a mask's group is drawn the two parts are cut to the page box before they are scanned, and charged as such a clip is, where scanned over the clip's whole pixels they would be left as they are.
+const maskKnockoutSideSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource(
+    '/ExtGState<</Pm<</SMask<</S/Luminosity/G 30 0 R>>>>>>',
+    '/Pm gs 1 0 0 rg -5 -5 60 60 re f',
+    [
+      {
+        number: 30,
+        body: streamBody('/Type/XObject/Subtype/Form/BBox[-5 -5 60 60]/Group<</S/Transparency/CS/DeviceGray>>', '1 g 1 G 0.1 w 30 5 10.8 20 re B'),
+      },
+    ],
+    '0 0 40.5 30',
+  );
+
 // A Type 3 glyph described with d1, shown at 10 points from (2, 3) under the alpha mask, whose four rectangles cover 15, 24, 14 and 6 pixels and widen the union of its paths to 15, 54, 108 and 156 pixels: each band charged as it is united and the union each time it grows, beside drawing each rectangle and compositing the union through the mask once.
 const d1MaskUnionSource = (): Uint8Array<ArrayBuffer> =>
   renderSource(`/ExtGState<<${ALPHA_MASK}>>/Font<</T 10 0 R>>`, '/Sm gs 0.2 0.6 0.4 rg BT /T 10 Tf 2 3 Td (a) Tj ET', [
@@ -2121,6 +2233,16 @@ const clipPathsSource = (glyphs: number, then = ''): Uint8Array<ArrayBuffer> =>
     `BT 7 Tr /F1 1 Tf (${'A'.repeat(glyphs)}) Tj ET ${then}`,
   );
 
+// A clip of one glyph (164 bytes) under a 227-byte bound, enough for 512 reduced Differences items but one byte short of the 64 bytes counted for the 513th.
+const clipFontOptions: RenderPageOptions = { maxKeptBytes: 1615 };
+const clipFontSource = (items: number): Uint8Array<ArrayBuffer> => {
+  const references = Array.from({ length: items }, (_, index) => `${String(1000 + index)} 0 R`).join(' ');
+  return renderSource(
+    `/Font<</F1<</Type/Font/Subtype/Type1/BaseFont/Helvetica/FirstChar 65/LastChar 65/Widths[667]/Encoding<</Differences[${references}]>>>>>>`,
+    'BT 7 Tr /F1 12 Tf 4 4 Td (A) Tj ET 0 0 40 30 re f',
+  );
+};
+
 // One A shown in each of 1,025 simple fonts with no program, each given directly in the resources with a Differences array of five entries, so that the last font's entry is made while 1,024 are kept and is charged its Differences array.
 const keptFontEntriesSource = (): Uint8Array<ArrayBuffer> => {
   const fonts = Array.from({ length: 1025 }, (_, index) => index);
@@ -2275,13 +2397,13 @@ const drawn = (input: Input, options: RenderPageOptions = {}): number => {
 const drawnImageBytes = (input: Input): number => drawnBudget(input).imageBytes.spent;
 
 // The processed bytes renderPage charges for the first page of `input` at 72 pixels per inch before it throws ResourceLimitError `reason`: a budget of the charge must meet that limit, and one byte fewer the processed-bytes limit.
-const renderedUntil = (input: Input, reason: string): number => {
+const renderedUntil = (input: Input, reason: string, options: RenderPageOptions = {}): number => {
   const run = (maxProcessedBytes?: number) => {
     const document = loadDocument(input);
     const budget = createBudget([document], maxProcessedBytes === undefined ? {} : { maxProcessedBytes });
     try {
       budget.run(() => {
-        renderPage(document, 0, { size: PPI_72 });
+        renderPage(document, 0, { size: PPI_72, ...options });
         return undefined;
       });
       return { spent: budget.processedBytes.spent, reason: undefined };
@@ -2422,8 +2544,14 @@ const inputs = {
   refusedDirectTransferSource: refusedDirectTransferSource(),
   defaultGrayMaskSource: defaultGrayMaskSource(),
   d1MaskUnionSource: d1MaskUnionSource(),
+  maskPageSideSource: maskPageSideSource(),
+  maskImageOffPageSource: maskImageOffPageSource(),
+  maskThinRowSource: maskThinRowSource(),
+  maskKnockoutSideSource: maskKnockoutSideSource(),
   clipPathsGlyphsSource: clipPathsSource(28_772),
   clipPathsNodeSource: clipPathsSource(28_771, `0 0 m ${Array.from({ length: 8 }, (_, index) => `${String(index + 1)} ${String(index % 2)} l`).join(' ')} W n`),
+  clipFont512ItemsSource: clipFontSource(512),
+  clipFont513ItemsSource: clipFontSource(513),
   strokeSource: strokeSource(),
   roundJoinedStrokeSource: roundJoinedStrokeSource(),
   farRoundJoinSource: farRoundJoinSource(),
@@ -2494,6 +2622,7 @@ const inputs = {
   reloadedFontSource: reloadedFontSource(),
   reloadedProgramSource: reloadedProgramSource(),
   droppedTextSource: droppedTextSource(),
+  restoredFontsSource: restoredFontsSource(),
   editedFontSource: editedFontSource(),
   recordAfterEditSource: recordAfterEditSource(),
   reusedRecordEditedSource: reusedRecordEditedSource(),
@@ -2501,6 +2630,9 @@ const inputs = {
   readRangeGapSource: readRangeGapSource(),
   droppedRecordsSource: droppedRecordsSource(19_135),
   forgottenRecordSource: droppedRecordsSource(19_136),
+  directFontFormSource: directFontFormSource(),
+  unsharedNamesSource: unsharedNamesSource(),
+  writtenFontFormSource: writtenFontFormSource(),
   keptChainsSource: keptChainsSource(4096),
   chargedChainSource: keptChainsSource(4097),
   inheritedTintSource: inheritedTintSource(4096, 'after'),
@@ -2695,8 +2827,12 @@ const chargeMeasurements = () => {
     'extractText.reloadedFont': () => charged(inputs.reloadedFontSource, document => extractText(document, 0)),
     'extractText.reloadedProgram': () => charged(inputs.reloadedProgramSource, document => extractText(document, 0)),
     'extractText.droppedFontText': () => charged(inputs.droppedTextSource, document => extractText(document, 0)),
+    'extractText.restoredFonts': () => charged(inputs.restoredFontsSource, document => extractText(document, 0)),
     'extractText.droppedFontRecords': () => charged(inputs.droppedRecordsSource, document => extractText(document, 0)),
     'extractText.forgottenFontRecord': () => charged(inputs.forgottenRecordSource, document => extractText(document, 0)),
+    'extractText.directFontForm': () => charged(inputs.directFontFormSource, document => extractText(document, 0)),
+    'extractText.unsharedFontNames': () => charged(inputs.unsharedNamesSource, document => extractText(document, 0)),
+    'extractText.writtenFontForm': () => charged(inputs.writtenFontFormSource, document => extractText(document, 0)),
     'extractText.cidWidths': () => charged(inputs.cidWidthsSource, document => extractText(document, 0)),
     'extractText.largeCollectionCid': () =>
       charged(inputs.largeCollectionCidSource, document => {
@@ -2777,6 +2913,8 @@ const chargeMeasurements = () => {
     'renderPage.repeatedShading': () => rendered(inputs.repeatedShadingSource),
     'renderPage.clipPathsGlyphs': () => renderedUntil(inputs.clipPathsGlyphsSource, 'clip-paths'),
     'renderPage.clipPathsNode': () => renderedUntil(inputs.clipPathsNodeSource, 'clip-paths'),
+    'renderPage.clipFont512Items': () => rendered(inputs.clipFont512ItemsSource, clipFontOptions),
+    'renderPage.clipFont513Items': () => renderedUntil(inputs.clipFont513ItemsSource, 'clip-paths', clipFontOptions),
     'renderPage.stroke': () => rendered(inputs.strokeSource),
     'renderPage.roundJoinedStroke': () => rendered(inputs.roundJoinedStrokeSource),
     'renderPage.farRoundJoin': () => rendered(inputs.farRoundJoinSource),
@@ -2873,6 +3011,10 @@ const chargeMeasurements = () => {
     'renderPage.refusedDirectTransfer': () => rendered(inputs.refusedDirectTransferSource),
     'renderPage.defaultGrayMask': () => drawn(inputs.defaultGrayMaskSource),
     'renderPage.d1MaskUnion': () => drawn(inputs.d1MaskUnionSource),
+    'renderPage.maskPageSide': () => drawn(inputs.maskPageSideSource),
+    'renderPage.maskImageOffPage': () => drawn(inputs.maskImageOffPageSource),
+    'renderPage.maskThinRow': () => drawn(inputs.maskThinRowSource),
+    'renderPage.maskKnockoutSide': () => drawn(inputs.maskKnockoutSideSource),
     'renderPage.textClipReadAgain': () => drawn(inputs.textClipReadAgainSource, { maxKeptBytes: 262_144, maxRenderBytes: 211_396 }),
     'renderPage.sharedProfile': () => drawn(inputs.sharedProfileSource, { maxKeptBytes: 16_000 }),
     'renderPage.untrackedForms': () =>

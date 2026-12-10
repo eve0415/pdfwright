@@ -9,12 +9,13 @@ import { describe, expect, it } from 'vitest';
 import { internalsOf } from '../../document/documentInternals.ts';
 import { loadDocument } from '../../document/loadDocument.ts';
 import { currentMeter } from '../../document/operation.ts';
+import { drawFont, outlineFont } from '../../font/drawFont.ts';
 import { FontCache } from '../../font/loadFont.ts';
 import { pdfReference } from '../../object/pdfObject.ts';
 import { inOperation } from '../../testing/inOperation.ts';
 import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../../testing/pdfBuilder.ts';
 import { syntheticTrueType } from '../../testing/syntheticTrueType.ts';
-import { fontOutlines, outlineFont } from '../glyph/fontOutlines.ts';
+import { fontOutlines } from '../glyph/fontOutlines.ts';
 import { GlyphOutlineCache } from '../glyph/glyphOutlineCache.ts';
 
 import { TextDrawer } from './drawText.ts';
@@ -105,7 +106,7 @@ const drawing = <T>(
           if (glyph === undefined) {
             throw new Error(`${character} does not split in font ${String(number)}`);
           }
-          return [`${String(number)}${character}`, { font, glyph }] as const;
+          return [`${String(number)}${character}`, { font: drawFont(font), glyph }] as const;
         });
       }),
     );
@@ -128,6 +129,11 @@ const chargeOf = (run: () => void): number => {
   run();
   return currentMeter().used - before;
 };
+
+const encodedFont = (number: number, encoding: string): TestObject => ({
+  number,
+  body: `<</Type/Font/Subtype/Type1/BaseFont/Different/Encoding ${encoding}/FirstChar 65/LastChar 65/Widths[500]>>`,
+});
 
 describe('the fonts whose entries a TextDrawer keeps', () => {
   it('keeps the entries of 1,024 fonts, and drops the one used least recently for the 1,025th', () => {
@@ -193,6 +199,27 @@ describe('the fonts whose entries a TextDrawer keeps', () => {
     expect([charged(1023), charged(1024), remade]).toStrictEqual([0, 4, [true, 4]]);
   });
 
+  // Each Differences array holds 7 entries, of which codes past 255 and a code given again select nothing: a direct array in a direct Encoding dictionary (font 31), one in the indirect Encoding dictionary 32 (font 33), and the indirect array 34 in a direct Encoding dictionary (font 35).
+  it('charges an entry made in place of another 1 for each entry of its Differences array as the font writes it, whether the array or its dictionary is direct or indirect', () => {
+    const array = '[300/a/b 65/C 65/D]';
+    const objects = [
+      encodedFont(31, `<</Differences${array}>>`),
+      { number: 32, body: `<</Differences${array}>>` },
+      encodedFont(33, '32 0 R'),
+      { number: 34, body: array },
+      encodedFont(35, '<</Differences 34 0 R>>'),
+    ];
+    const { source } = documentOf(1024, objects);
+    const charged = (number: number): number =>
+      drawing(source, [...range(0, 1024).map(index => 100 + index), number], undefined, draw => {
+        for (const index of range(0, 1024)) {
+          draw(100 + index);
+        }
+        return chargeOf(() => draw(number));
+      });
+    expect([charged(31), charged(33), charged(35)]).toStrictEqual([7, 7, 7]);
+  });
+
   it('draws a font from the program fontProvider gave once its entry is made again, without asking the provider or counting the program again', () => {
     const { source } = documentOf(1024, [PROVIDED, PROVIDED_DESCRIPTOR]);
     const asked: Array<string | undefined> = [];
@@ -217,6 +244,52 @@ describe('the fonts whose entries a TextDrawer keeps', () => {
 });
 
 describe('what fontProvider gave', () => {
+  // Descriptor 23 differs from the font's descriptor 21 in its Flags, which the request carries.
+  it('takes the answer given for a font identity for each copy made of its model, though an edit changed what the request would carry', () => {
+    const document = loadDocument(
+      buildPdf([
+        {
+          xref: 'classic',
+          objects: [
+            { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+            { number: 2, body: '<</Type/Pages/Kids[]/Count 0>>' },
+            PROVIDED,
+            PROVIDED_DESCRIPTOR,
+            { number: 23, body: '<</Type/FontDescriptor/FontName/Provided/Flags 4/Ascent 800/Descent -200>>' },
+          ],
+          trailer: '/Root 1 0 R',
+        },
+      ]).bytes,
+    );
+    const source = internalsOf(document);
+    if (source === undefined) {
+      throw new Error('the document has no internals');
+    }
+    const asked: Array<string | undefined> = [];
+    const result = inOperation(() => {
+      const model = new FontCache(source, undefined, 'least-recently-used').font(pdfReference(20, 0), '20.0');
+      const split = model.glyphs(latin1Bytes('A'), Number.POSITIVE_INFINITY, { checks: 0 });
+      const [glyph] = split.kind === 'glyphs' ? split.glyphs : [];
+      if (glyph === undefined) {
+        throw new Error('A does not split');
+      }
+      const drawer = new TextDrawer(
+        source,
+        font => {
+          asked.push(font.name);
+          return undefined;
+        },
+        () => undefined,
+      );
+      const draw = (): GlyphShape['kind'] => drawer.shape({ font: drawFont(model), glyph, matrix: [1, 0, 0, 1, 0, 0], positionKnown: true }).kind;
+      const first = draw();
+      document.set(pdfReference(21, 0), document.get(pdfReference(23, 0)));
+      drawer.refresh();
+      return [first, draw()];
+    });
+    expect([result, asked]).toStrictEqual([['box', 'box'], ['Provided']]);
+  });
+
   it('keeps the bytes of a program it draws from, and of a program it cannot draw only the note, which a font entry made again takes', () => {
     const { source } = documentOf(1024, [PROVIDED, PROVIDED_DESCRIPTOR]);
     const notes: Array<string> = [];
@@ -231,7 +304,7 @@ describe('what fontProvider gave', () => {
           if (glyph === undefined) {
             throw new Error(`A does not split in font ${String(number)}`);
           }
-          return { font, glyph, matrix: [1, 0, 0, 1, 0, 0] as const, positionKnown: true };
+          return { font: drawFont(font), glyph, matrix: [1, 0, 0, 1, 0, 0] as const, positionKnown: true };
         };
         notes.length = 0;
         const drawer = new TextDrawer(
@@ -385,7 +458,7 @@ describe('the instances of a font a TextDrawer keeps entries and outlines for', 
         if (glyph === undefined) {
           throw new Error('A does not split');
         }
-        return drawer.shape({ font, glyph, matrix: [1, 0, 0, 1, 0, 0], positionKnown: true });
+        return drawer.shape({ font: drawFont(font), glyph, matrix: [1, 0, 0, 1, 0, 0], positionKnown: true });
       };
       // The bytes an outline cache of its own counts once it holds the outline of A in `font`, which count 2 for each character of its key.
       const outlineBytes = (font: FontModel): number => {

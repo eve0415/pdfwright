@@ -232,6 +232,99 @@ const refusal = (clip: DrawClip | undefined): ReadonlyArray<string> | string | u
   }
 };
 
+// Simple fonts without a program, each giving A a width: two whose direct Differences arrays hold 512 and 513 references to objects the document does not hold, which the fonts' glyphs keep one item each, and two whose BaseFont names are 127 and 128 bytes.
+const references = (count: number): string => Array.from({ length: count }, (_, index) => `${String(1000 + index)} 0 R`).join(' ');
+const countedFont = (number: number, baseFont: string, encoding = ''): TestObject => ({
+  number,
+  body: `<</Type/Font/Subtype/Type1/BaseFont/${baseFont}${encoding}/FirstChar 65/LastChar 65/Widths[667]>>`,
+});
+const ITEMS_512 = countedFont(141, 'Items', `/Encoding<</Differences[${references(512)}]>>`);
+const ITEMS_513 = countedFont(141, 'Items', `/Encoding<</Differences[${references(513)}]>>`);
+const NAME_127 = countedFont(141, 'N'.repeat(127));
+const NAME_128 = countedFont(141, 'N'.repeat(128));
+const BOTH = countedFont(141, 'N'.repeat(130), `/Encoding<</Differences[${references(515)}]>>`);
+const COUNTED_RESOURCES = '/Font<</F1 101 0 R/B 141 0 R/T3 131 0 R>>';
+// A Type 3 font whose glyph a runs procedure 132 with font B among its resources.
+const COUNTED_TYPE3: TestObject = {
+  number: 131,
+  body: '<</Type/Font/Subtype/Type3/FontBBox[0 0 1000 1000]/FontMatrix[0.001 0 0 0.001 0 0]/CharProcs<</a 132 0 R>>/Encoding<</Differences[97/a]>>/FirstChar 97/LastChar 97/Widths[1000]/Resources<</Font<</B 141 0 R>>>>>>',
+};
+
+describe('bytes of the fonts of text clips', () => {
+  const clip = { content: 'BT /B 10 Tf 7 Tr (A) Tj ET', resources: COUNTED_RESOURCES };
+
+  it("counts 64 bytes for each item of a font's reduced Differences array past 512, and each BaseFont byte past 127, beside the glyph", () => {
+    const counted = [
+      peakBytes(clip, [ITEMS_512], GLYPH),
+      peakBytes(clip, [countedFont(141, 'Reduced', `/Encoding<</Differences[${'65 /A '.repeat(257)}]>>`)], GLYPH),
+      peakBytes(clip, [ITEMS_513], GLYPH + 64),
+      peakBytes(clip, [NAME_127], GLYPH),
+      peakBytes(clip, [NAME_128], GLYPH + 1),
+      peakBytes(clip, [BOTH], GLYPH + 3 * 64 + 3),
+    ];
+    expect(counted).toStrictEqual(Array.from({ length: 6 }, () => ({ made: 1, refused: 'clip-paths' })));
+  });
+
+  it('counts a font once for each text object that adds its glyphs to a clip', () => {
+    const once = { content: 'BT /B 10 Tf 7 Tr (A) Tj (A) Tj ET', resources: COUNTED_RESOURCES };
+    const twice = { content: 'BT /B 10 Tf 7 Tr (A) Tj ET BT /B 10 Tf 7 Tr (A) Tj ET', resources: COUNTED_RESOURCES };
+    expect([peakBytes(once, [ITEMS_513], 2 * GLYPH + 64), peakBytes(twice, [ITEMS_513], 2 * GLYPH + 2 * 64)]).toStrictEqual([
+      { made: 1, refused: 'clip-paths' },
+      { made: 2, refused: 'clip-paths' },
+    ]);
+  });
+
+  it('counts each font whose glyphs a single text object adds to a clip', () => {
+    const page = { content: 'BT /B 10 Tf 7 Tr (A) Tj /C 10 Tf (A) Tj ET', resources: '/Font<</B 141 0 R/C 142 0 R>>' };
+    expect(peakBytes(page, [ITEMS_513, countedFont(142, 'N'.repeat(128))], 2 * GLYPH + 65)).toStrictEqual({ made: 1, refused: 'clip-paths' });
+  });
+
+  it("counts a font's bytes from the show operator that adds its first glyph, before ET", () => {
+    // Render mode 4 fills each string and adds it to the clip, so the paints made before the throw show which string passed the bound.
+    const last = { content: 'BT /F1 10 Tf 4 Tr (A) Tj /B 10 Tf (A) Tj ET', resources: COUNTED_RESOURCES };
+    const first = { content: 'BT /B 10 Tf 4 Tr (A) Tj /F1 10 Tf (A) Tj ET', resources: COUNTED_RESOURCES };
+    expect([last, first].flatMap(page => [paintsBefore(page, [ITEMS_513], 2 * GLYPH + 64), paintsBefore(page, [ITEMS_513], 2 * GLYPH + 64 - 1)])).toStrictEqual(
+      [
+        { paints: 2, reason: undefined },
+        { paints: 1, reason: 'clip-paths' },
+        { paints: 2, reason: undefined },
+        { paints: 1, reason: 'clip-paths' },
+      ],
+    );
+  });
+
+  it('drops the bytes of the fonts of a text object that BT or the end of its stream ends without ET', () => {
+    // The second text object shows font B again, and a third keeps three glyphs in F1 beside it.
+    const restarted = { content: 'BT /B 10 Tf 7 Tr (A) Tj BT /B 10 Tf 7 Tr (A) Tj ET BT /F1 10 Tf 7 Tr (AAA) Tj ET', resources: COUNTED_RESOURCES };
+    // The procedure's text object, left open, adds A in font B; the page then keeps a clip of three glyphs in font B.
+    const unended = { content: 'BT /T3 10 Tf 7 Tr (a) Tj ET BT /B 10 Tf 7 Tr (AAA) Tj ET', resources: COUNTED_RESOURCES };
+    const procedure = { number: 132, body: streamBody('', '1000 0 d0 BT /B 10 Tf 7 Tr (A) Tj') };
+    expect([peakBytes(restarted, [ITEMS_513], 4 * GLYPH + 64), peakBytes(unended, [ITEMS_513, COUNTED_TYPE3, procedure], 3 * GLYPH + 64)]).toStrictEqual([
+      { made: 2, refused: 'clip-paths' },
+      { made: 1, refused: 'clip-paths' },
+    ]);
+  });
+
+  // 9.3.6: a Type 3 glyph is drawn by its procedure in every render mode but 3, while the text object drawing it holds the glyphs it has added to the clip.
+  it('counts a font again for a text object of a Type 3 glyph procedure, beside the text object the procedure runs in', () => {
+    const page = { content: 'BT /B 10 Tf 7 Tr (A) Tj /T3 10 Tf (a) Tj ET', resources: COUNTED_RESOURCES };
+    const procedure = { number: 132, body: streamBody('', '1000 0 d0 BT /B 10 Tf 7 Tr (A) Tj ET') };
+    // After Q drops the clip of the text object the procedure ran in, the page keeps a clip of three glyphs in font B.
+    const after = { content: `q ${page.content} Q BT /B 10 Tf 7 Tr (AAA) Tj ET`, resources: COUNTED_RESOURCES };
+    // A clipping path the procedure makes is counted beside the glyph and font the text object it runs in has added.
+    const clipped = { number: 132, body: streamBody('', `1000 0 d0 ${POINT_CLIP}`) };
+    expect([
+      peakBytes(page, [ITEMS_513, COUNTED_TYPE3, procedure], 2 * GLYPH + 2 * 64),
+      peakBytes(after, [ITEMS_513, COUNTED_TYPE3, procedure], 3 * GLYPH + 64),
+      peakBytes(page, [ITEMS_513, COUNTED_TYPE3, clipped], GLYPH + 64 + 17),
+    ]).toStrictEqual([
+      { made: 2, refused: 'clip-paths' },
+      { made: 3, refused: 'clip-paths' },
+      { made: 2, refused: 'clip-paths' },
+    ]);
+  });
+});
+
 describe('clipping paths given without their points', () => {
   it('keeps the points of a clipping path of maxDrawnClipSegments segments, and only the verbs of one of more', () => {
     // The rectangle's three lines and its close are four segments.

@@ -21,6 +21,8 @@ import { loadDocument } from '../../document/loadDocument.ts';
 import { createDocument } from '../../document/pdfDocument.ts';
 import { rect } from '../../document/rect.ts';
 import { CFF_STANDARD_STRINGS } from '../../font/cff/cffStandardStrings.ts';
+import { descendantOf } from '../../font/compositeFont.ts';
+import { outlineFont } from '../../font/drawFont.ts';
 import { embedFont } from '../../font/embed/embedFont.ts';
 import { readDescriptor } from '../../font/fontDescriptor.ts';
 import { fontFileLimits, readFontFaces } from '../../font/fontFile/fontTables.ts';
@@ -32,7 +34,7 @@ import { pt } from '../../length/length.ts';
 import { pdfName } from '../../object/pdfObject.ts';
 
 import { readCffOutlines } from './cffOutlines.ts';
-import { fontOutlines, outlineFont } from './fontOutlines.ts';
+import { fontOutlines } from './fontOutlines.ts';
 import { GlyphOutlineCache } from './glyphOutlineCache.ts';
 import { CLOSE, LINE, MOVE, VERB_POINTS, transformPath } from './glyphPath.ts';
 import { readTrueTypeOutlines } from './trueTypeOutlines.ts';
@@ -739,13 +741,16 @@ const readPage = (bytes: Uint8Array): ReadPage => {
     if (typeof program === 'string') {
       throw new TypeError(program);
     }
-    if (font.descendant === undefined) {
+    // The widths as the document records them, read from the descendant as written, since the model keeps no W array once its widths are built.
+    const written = internals.objects.deref(font.reference);
+    const descendant = written?.kind === 'dictionary' ? descendantOf(internals, written.entries) : undefined;
+    if (descendant === undefined) {
       throw new Error('the page font has no CIDFont');
     }
     return {
       shown: shown.map(entry => ({ ...entry, result: outlines.outline(entry.glyph) })),
       program,
-      recordedWidth: cidWidthsOf(internals, font.descendant.dictionary),
+      recordedWidth: cidWidthsOf(internals, descendant.dictionary),
     };
   });
 };

@@ -8,6 +8,7 @@ import type { ObjectStore, Spelling } from './objectStore.ts';
 
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { cloneDirect, cloneObject, copyObject } from '../object/cloneObject.ts';
+import { forEachEntry } from '../object/pdfDictionaryEntries.ts';
 import { retainStreamBytes, streamBytesFromSpans, streamDescriptorBytes } from '../object/streamBytes.ts';
 import { withTrailerChanges } from '../save/trailerCopy.ts';
 import { ABSENT, COMPRESSED, IN_FILE } from '../xref/objectIndex.ts';
@@ -56,6 +57,38 @@ const keptObject = (value: PdfObject): PdfObject => {
   return copy.kind === 'stream' ? { ...copy, data: retainStreamBytes(copy.data, streamMeter) } : copy;
 };
 
+// The name and key arrays a stored object holds, one for each place it holds one, each container walked once, no reference followed.
+const namesOf = (change: ObjectChange | undefined): Array<Uint8Array> => {
+  const arrays: Array<Uint8Array> = [];
+  if (change === undefined || 'deleted' in change) {
+    return arrays;
+  }
+  const pending: Array<PdfObject> = [change.value];
+  const seen = new WeakSet<object>();
+  for (let value = pending.pop(); value !== undefined; value = pending.pop()) {
+    if (value.kind === 'name') {
+      arrays.push(value.bytes);
+    } else if (value.kind === 'array') {
+      if (!seen.has(value.items)) {
+        seen.add(value.items);
+        for (const item of value.items) {
+          pending.push(item);
+        }
+      }
+    } else if (value.kind === 'dictionary' || value.kind === 'stream') {
+      const entries = value.kind === 'dictionary' ? value.entries : value.dictionary;
+      if (!seen.has(entries)) {
+        seen.add(entries);
+        forEachEntry(entries, (key, item) => {
+          arrays.push(key);
+          pending.push(item);
+        });
+      }
+    }
+  }
+  return arrays;
+};
+
 /**
  * What a reference to a changed object reads. ISO 32000-1:2008, 7.5.4 frees a deleted object's entry, and 7.3.10 reads a reference to it as null, at any generation, as a free entry of the file reads.
  * ISO 32000-1:2008, 7.5.6: an object that was set "retains the same object number and generation number as before", so a reference naming another generation of an object the source holds is read under the generationMismatch policy, as one to an unedited object is, at the offset of the object the source writes or at 0 for a member of an object stream.
@@ -89,6 +122,9 @@ export class EditedObjects implements ObjectResolver {
   readonly store: ObjectStore;
   readonly changes: Map<number, ObjectChange> = new Map<number, ObjectChange>();
   readonly producedStreams: Map<number, StreamProducer> = new Map<number, StreamProducer>();
+  // The name and key arrays the stored edits hold, each with the number of times the indexed edits hold it, and the arrays each indexed object holds; made at the first question after an edit, and brought up to date at each later question from the objects changed since (`unindexed`), so that an edit itself walks nothing.
+  private names: { readonly owners: WeakMap<Uint8Array, number>; readonly held: Map<number, ReadonlyArray<Uint8Array>> } | undefined;
+  private readonly unindexed = new Set<number>();
   private next: number;
   private revision = 0;
   // The order of edits during a synchronous operation that compares past reads, with -1 for changes that can affect every object.
@@ -283,6 +319,49 @@ export class EditedObjects implements ObjectResolver {
     return this.resolve(value.objectNumber, value.generation);
   }
 
+  /** Whether the document keeps this name array in its edits or its table of shared names. An edit only notes the number of the object it changed, and the first question after edits walks the values they stored since the last question, each container once, so that an edit walks nothing. */
+  readonly sharesName: (bytes: Uint8Array) => boolean = bytes => {
+    if (this.changes.size === 0) {
+      return this.store.sharesName(bytes);
+    }
+    return this.indexedNames().has(bytes) || this.store.sharesName(bytes);
+  };
+
+  // The index of the names the stored edits hold, made or brought up to date for the objects changed since the last question.
+  private indexedNames(): WeakMap<Uint8Array, number> {
+    let { names } = this;
+    if (names === undefined) {
+      names = { owners: new WeakMap(), held: new Map() };
+      this.names = names;
+      for (const number of this.changes.keys()) {
+        this.unindexed.add(number);
+      }
+    }
+    const { owners, held } = names;
+    const count = (arrays: ReadonlyArray<Uint8Array>, amount: 1 | -1): void => {
+      for (const array of arrays) {
+        const owned = (owners.get(array) ?? 0) + amount;
+        if (owned === 0) {
+          owners.delete(array);
+        } else {
+          owners.set(array, owned);
+        }
+      }
+    };
+    for (const number of this.unindexed) {
+      count(held.get(number) ?? [], -1);
+      const arrays = namesOf(this.changes.get(number));
+      count(arrays, 1);
+      if (arrays.length === 0) {
+        held.delete(number);
+      } else {
+        held.set(number, arrays);
+      }
+    }
+    this.unindexed.clear();
+    return owners;
+  }
+
   /**
    * How the source writes an object (`ObjectStore.spelling`). An object that was set is judged by what the source wrote for its number, since a save copies the values a change left alone from the source as they are written; a new object has no written form until it is saved, and is regular.
    */
@@ -397,6 +476,10 @@ export class EditedObjects implements ObjectResolver {
       'value' in change ? change.value : undefined,
     );
     this.producedStreams.delete(objectNumber);
+    // An edit only notes the number of the object it changed; the next `sharesName` question walks the value it stored.
+    if (this.names !== undefined) {
+      this.unindexed.add(objectNumber);
+    }
     this.changes.set(objectNumber, change);
     this.objectChanged(objectNumber);
   }
@@ -463,11 +546,19 @@ export class EditedObjects implements ObjectResolver {
   adopt(other: EditedObjects): void {
     for (const [number, previous] of this.changes) {
       const replacement = other.changes.get(number);
-      if ('value' in previous && previous !== replacement) {
-        this.store.discardStreamJoin(number, previous.value, replacement !== undefined && 'value' in replacement ? replacement.value : undefined);
+      if (previous !== replacement) {
+        if (this.names !== undefined) {
+          this.unindexed.add(number);
+        }
+        if ('value' in previous) {
+          this.store.discardStreamJoin(number, previous.value, replacement !== undefined && 'value' in replacement ? replacement.value : undefined);
+        }
       }
     }
     for (const [number, replacement] of other.changes) {
+      if (this.names !== undefined && this.changes.get(number) !== replacement) {
+        this.unindexed.add(number);
+      }
       if (!this.changes.has(number)) {
         this.store.discardStreamJoin(number, undefined, 'value' in replacement ? replacement.value : undefined);
       }
@@ -498,8 +589,7 @@ export class EditedObjects implements ObjectResolver {
   add(value: PdfObject): PdfReference {
     const copy = keptObject(value);
     const objectNumber = this.next++;
-    this.changes.set(objectNumber, { generation: 0, value: copy });
-    this.objectChanged(objectNumber);
+    this.change(objectNumber, { generation: 0, value: copy });
     return { kind: 'reference', objectNumber, generation: 0 };
   }
 }

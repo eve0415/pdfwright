@@ -7,7 +7,7 @@ import type { LoadedDocument } from '../../document/loadDocument.ts';
 import type { CMapProvider } from '../../font/cmap/cmapProvider.ts';
 import type { FontGlyph, FontModel } from '../../font/fontModel.ts';
 import type { ReadSet } from '../../font/readSet.ts';
-import type { PdfDictionaryEntries } from '../../object/pdfDictionaryEntries.ts';
+import type { WrittenForm } from '../../font/writtenForm.ts';
 import type { PdfReference } from '../../object/pdfObject.ts';
 import type { EmbeddedCmap } from './glyphEvidence.ts';
 import type { ActualTextSpan } from './textUnits.ts';
@@ -30,8 +30,8 @@ import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { shownValue } from '../../error/shownValue.ts';
 import { latin1, numberOf } from '../../font/fontValues.ts';
-import { compareFontValues, FontCache } from '../../font/loadFont.ts';
-import { pdfDictionary, pdfName } from '../../object/pdfObject.ts';
+import { FontCache, fontDictionaryForm, sameWrittenForms } from '../../font/loadFont.ts';
+import { pdfName } from '../../object/pdfObject.ts';
 
 import { CoverIndex, quadBounds } from './coverIndex.ts';
 import { glyphGeometry } from './glyphGeometry.ts';
@@ -148,7 +148,7 @@ export interface TextFont {
    * The Unicode cmap of the font's embedded TrueType program (FontFile2, ISO 32000-1:2008, Table 122), for a Type 0 font with a CIDFontType2 descendant, whose glyph indexes are known from CIDToGIDMap (Table 117).
    * Undefined for other fonts, when the program has no readable Unicode cmap, and when shows of a font may draw from different programs, in which case `matchText` judges those glyphs by text alone.
    * Two loads of a font may draw from different programs when an edit between the loads changed an object either load read, including the program stream and its decoding dependencies.
-   * For a font written directly in a resource dictionary, differing font dictionaries may also name different programs; the page retains the first shown dictionary by reference and compares other dictionaries in at most 4,096 steps, past which they count as unequal.
+   * For a font written directly in a resource dictionary, differing font dictionaries may also name different programs; the page keeps the canonical form of the first shown dictionary, an encoding of its values, rather than the dictionary, and compares other dictionaries with it in at most 4,096 steps, past which they count as unequal.
    * A font read again after its cache dropped it, with no edit of its own objects between the two loads and an equal dictionary, keeps the evidence.
    */
   readonly cmap: EmbeddedCmap | undefined;
@@ -345,7 +345,7 @@ const hiddenPart = (covers: CoverIndex, { core, inner, clip }: { core: Quad; inn
 };
 
 // The first contributing show's font supplies the evidence for its key.
-// Keep its read set, which gains objects on lazy reads, and the dictionary of a direct font with program evidence so later loads can be compared to it.
+// Keep its read set, which gains objects on lazy reads, and for a direct font with program evidence a mark of its font dictionary in a weak map and the dictionary's canonical form, so later loads can be compared to it without the dictionary being kept.
 interface ComparedReads {
   readonly first: ReadonlyArray<number>;
   readonly other: ReadonlyArray<number>;
@@ -356,11 +356,26 @@ interface ComparedInterval extends ComparedReads {
   readonly later: number;
 }
 
+// A font dictionary a shown font compares later loads with: the mark it gave the dictionary (`shownMarks`), and the dictionary's canonical form (`fontDictionaryForm`), for a model that keeps a copy the form of the dictionary as written, at most about 36 KiB and kept for the call.
+interface KeptDictionary {
+  readonly mark: object;
+  readonly form: WrittenForm;
+}
+
+// The mark of each font dictionary a shown font compares later loads with, so that it tells the dictionary when a later load holds it again: a weak map keeps nothing alive once the dictionary is unreachable, where a weak reference keeps its target to the end of the job, which the call is. A later shown font marking the same dictionary replaces the mark, which costs a comparison and nothing else.
+const shownMarks = new WeakMap<object, object>();
+
+const keptDictionary = ({ dictionary, written }: FontModel): KeptDictionary => {
+  const mark = {};
+  shownMarks.set(written, mark);
+  return { mark, form: fontDictionaryForm(dictionary) };
+};
+
 interface ShownFont {
   readonly key: string;
   readonly generation: number;
   readonly direct: boolean;
-  readonly dictionary: PdfDictionaryEntries | undefined;
+  readonly dictionary: KeptDictionary | undefined;
   equalGeneration: number;
   readonly reads: ReadSet | undefined;
   readonly loadRevision: number;
@@ -381,7 +396,7 @@ const shownFont = (font: FontModel, contributed: boolean): ShownFont => {
     key: font.key,
     generation: font.generation,
     direct,
-    dictionary: direct && (simpleTrueType || embeddedCmap !== undefined) ? font.dictionary : undefined,
+    dictionary: direct && (simpleTrueType || embeddedCmap !== undefined) ? keptDictionary(font) : undefined,
     equalGeneration: font.generation,
     reads: font.reads,
     loadRevision: font.loadRevision,
@@ -406,9 +421,9 @@ const readingOf = (read: NonNullable<ShownFont['embeddedCmap']>): ReturnType<typ
   }
 };
 
-// Whether two font dictionaries are the same object or equal as FontCache compares direct values.
-const sameDictionary = (kept: PdfDictionaryEntries, shown: PdfDictionaryEntries): boolean =>
-  kept === shown || compareFontValues(pdfDictionary(kept), pdfDictionary(shown)).equal;
+// Whether a font dictionary is the kept one or equal to it as FontCache compares direct values, the kept one on the left.
+const sameDictionary = (kept: KeptDictionary, shown: FontModel): boolean =>
+  shownMarks.get(shown.written) === kept.mark || sameWrittenForms(kept.form, fontDictionaryForm(shown.dictionary));
 
 // Each interval shares the first show's load revision as an endpoint. Extend a known interval only where it has not yet been checked for these dependencies.
 const editedFontObjects = (changedBetween: ObjectEditHistory, shown: ShownFont, reads: ReadSet, otherReads: ReadSet, revision: number): boolean => {
@@ -443,7 +458,7 @@ const otherFont = (changedBetween: ObjectEditHistory, shown: ShownFont, font: Fo
     return true;
   }
   if (dictionary !== undefined && font.generation !== shown.equalGeneration) {
-    if (!sameDictionary(dictionary, font.dictionary)) {
+    if (!sameDictionary(dictionary, font)) {
       return true;
     }
     shown.equalGeneration = font.generation;
