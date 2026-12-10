@@ -2153,36 +2153,11 @@ const lazilyRead = (
   shows?: string,
   otherEdit = setOther,
 ): [boolean, boolean, number] => {
-  const program = editedProgram(2);
-  const document = loadDocument(
-    textPdfBytes({
-      pages: [
-        {
-          resources: '/Font<</A 10 0 R/M 11 0 R/N 15 0 R/P 20 0 R/U 21 0 R/V 22 0 R>>',
-          content: `BT /A 10 Tf 1 0 0 1 10 10 Tm ${shows ?? `<0003> Tj /P 10 Tf /U 10 Tf /V 10 Tf /N 10 Tf /A 10 Tf <0002> Tj /M 10 Tf ${filtered ? '/A 10 Tf <0002> Tj' : ''}`} ET`,
-          mediaBox: '0 0 60 30',
-        },
-      ],
-      objects: [
-        ...EDITED_OBJECTS.filter(({ number }) => number !== 9 && number !== 10 && number !== 13 && number !== 14),
-        { number: 14, body: editedProgram(1) },
-        {
-          number: 9,
-          body: streamBody('', '1 begincodespacerange <0000> <FFFF> endcodespacerange 3 beginbfchar <0001> <0041> <0002> <0042> <0003> <0043> endbfchar'),
-        },
-        { number: 10, body: editedFont(13).replace('/Encoding/Identity-H', '/Encoding 40 0 R') },
-        { number: 13, body: filtered ? program.replace('<<', '<</Filter 60 0 R') : program },
-        {
-          number: 40,
-          body: streamBody(
-            '/Type/CMap/CMapName/Test-H/UseCMap/Parent-H',
-            '/Parent-H usecmap 1 begincodespacerange <0000> <FFFF> endcodespacerange 1 begincidchar <0002> 2 endcidchar',
-          ),
-        },
-        { number: 60, body: 'null' },
-        { number: 61, body: 'null' },
-      ],
-    }),
+  const document = lazilyReadDocument(
+    shows ?? `<0003> Tj /P 10 Tf /U 10 Tf /V 10 Tf /N 10 Tf /A 10 Tf <0002> Tj /M 10 Tf ${filtered ? '/A 10 Tf <0002> Tj' : ''}`,
+    {
+      filtered,
+    },
   );
   const text = extractText(document, 0, {
     cmapProvider: {
@@ -2199,6 +2174,64 @@ const lazilyRead = (
   const [font] = text.fonts.filter(({ key }) => key === '10.0');
   const disagreeing = matchText(text, filtered ? 'CBB' : 'CB').differences.filter(({ kind }) => kind === 'glyph-disagrees').length;
   return [font?.cmap !== undefined, font?.cmapMissing === true, disagreeing];
+};
+
+// The document of lazilyRead, whose page shows `shows` in font 10, with `program` as font 10's FontFile2 reference.
+const lazilyReadDocument = (
+  shows: string,
+  { filtered = false, program = '13 0 R' }: { readonly filtered?: boolean; readonly program?: string },
+): LoadedDocument => {
+  const data = editedProgram(2);
+  return loadDocument(
+    textPdfBytes({
+      pages: [
+        {
+          resources: '/Font<</A 10 0 R/M 11 0 R/N 15 0 R/P 20 0 R/U 21 0 R/V 22 0 R>>',
+          content: `BT /A 10 Tf 1 0 0 1 10 10 Tm ${shows} ET`,
+          mediaBox: '0 0 60 30',
+        },
+      ],
+      objects: [
+        ...EDITED_OBJECTS.filter(({ number }) => number !== 9 && number !== 10 && number !== 13 && number !== 14),
+        { number: 14, body: editedProgram(1) },
+        {
+          number: 9,
+          body: streamBody('', '1 begincodespacerange <0000> <FFFF> endcodespacerange 3 beginbfchar <0001> <0041> <0002> <0042> <0003> <0043> endbfchar'),
+        },
+        { number: 10, body: editedFont(13).replace('/Encoding/Identity-H', '/Encoding 40 0 R').replace('/FontFile2 13 0 R', `/FontFile2 ${program}`) },
+        { number: 13, body: filtered ? data.replace('<<', '<</Filter 60 0 R') : data },
+        {
+          number: 40,
+          body: streamBody(
+            '/Type/CMap/CMapName/Test-H/UseCMap/Parent-H',
+            '/Parent-H usecmap 1 begincodespacerange <0000> <FFFF> endcodespacerange 1 begincidchar <0002> 2 endcidchar',
+          ),
+        },
+        { number: 60, body: 'null' },
+        { number: 61, body: 'null' },
+      ],
+    }),
+  );
+};
+
+// What the page of lazilyReadDocument gives for font 10 when the CMap provider makes `edits` for the CMaps it is asked for: the glyph the listed cmap maps B to, whether the font is listed as embedding a program without a usable cmap, the glyphs as font, glyph index and text, and whether the page is complete.
+const programEvidence = (shows: string, edits: Readonly<Record<string, (document: LoadedDocument) => void>>, program = '13 0 R') => {
+  const document = lazilyReadDocument(shows, { program });
+  const text = extractText(document, 0, {
+    cmapProvider: {
+      cmap: name => {
+        edits[name]?.(document);
+        return undefined;
+      },
+    },
+  });
+  const [font] = text.fonts.filter(({ key }) => key === '10.0');
+  return {
+    b: font?.cmap?.glyph(0x42),
+    cmapMissing: font?.cmapMissing,
+    glyphs: text.glyphs.map(glyph => [glyph.font, glyph.gid, glyph.text]),
+    complete: text.complete,
+  };
 };
 
 // Sets object 60, the Filter of font 10's program in lazilyRead, to ASCIIHexDecode.
@@ -2285,6 +2318,22 @@ describe('the program evidence of a font whose first show read no program', () =
       [true, false, 0],
       [false, false, 0],
     ]);
+  });
+
+  // Font 10 names its program as 13 1 R, whose object has generation 0, so reading the program at the font's second load, after the edit, fails.
+  const wrongGeneration = '<0003> Tj /P 10 Tf /U 10 Tf /V 10 Tf /N 10 Tf /A 10 Tf <0003> Tj <0003> Tj';
+
+  it('goes on with the content when the program a later load of a font reads cannot be read, and lists the font as embedding a program without a usable cmap', () => {
+    expect(programEvidence(wrongGeneration, { 'Other-H': setOther }, '13 1 R')).toStrictEqual({
+      b: undefined,
+      cmapMissing: true,
+      glyphs: [
+        ['10.0', undefined, null],
+        ['10.0', undefined, null],
+        ['10.0', undefined, null],
+      ],
+      complete: true,
+    });
   });
 });
 
