@@ -735,45 +735,52 @@ const cidOf = (cmap: CMap, code: CMapCode, valid: boolean): number | undefined =
   return mapped ?? 0;
 };
 
-// `glyph` with the text a collection map gives `cid` (9.10.2), built when first read, which rendering never does, and kept with the glyph; the getter holds the map and the CID alone, not the font's other parts.
-const withCollectionText = (glyph: Omit<FontGlyph, 'encodingText'>, ucs2: CMap | undefined, cid: number | undefined): FontGlyph => {
-  if (ucs2 === undefined || cid === undefined) {
-    return { ...glyph, encodingText: undefined };
-  }
-  let built: { readonly text: string | undefined } | undefined;
-  return {
-    ...glyph,
-    get encodingText(): string | undefined {
-      built ??= { text: ucs2.unicode({ value: cid, length: 2 }) };
-      return built.text;
-    },
-  };
-};
+// A composite font's glyph. The text a collection map gives its CID (9.10.2) is built when first read, which rendering never does, and kept with the glyph; until then the glyph holds the map, not the font's other parts.
+// The getter is on the prototype, so that every glyph has the same fields in the same order: an accessor of each glyph's own took about 2.5 times the bytes COMPOSITE_GLYPH_BYTES counts.
+class CompositeGlyph implements FontGlyph {
+  readonly bytes: Uint8Array;
+  readonly code: number;
+  readonly valid: boolean;
+  readonly cid: number | undefined;
+  readonly gid: number | undefined;
+  readonly glyphName: undefined = undefined;
+  readonly type3Box: undefined = undefined;
+  readonly notdef: boolean;
+  readonly empty: boolean = false;
+  readonly width: number | undefined;
+  readonly vertical: VerticalMetrics | undefined;
+  readonly wordSpace: boolean;
+  readonly cmapUnavailable: string | undefined;
+  // The collection map until the text is read, then the text.
+  #text: CMap | string | undefined;
 
-const compositeGlyph = (parts: CompositeParts, code: CMapCode, valid: boolean): FontGlyph => {
-  const cid = cidOf(parts.cmap, code, valid);
-  const gid = cid === undefined ? undefined : parts.gids?.(cid);
-  const width = cid === undefined ? undefined : parts.widths?.(cid);
-  const vertical = cid === undefined || width === undefined ? undefined : parts.vertical?.(cid, width);
-  const glyph = {
-    bytes: codeBytes(code),
-    code: code.value,
-    valid,
-    cid,
-    gid,
-    glyphName: undefined,
-    type3Box: undefined,
+  constructor(parts: CompositeParts, code: CMapCode, valid: boolean) {
+    const cid = cidOf(parts.cmap, code, valid);
+    const gid = cid === undefined ? undefined : parts.gids?.(cid);
+    const width = cid === undefined ? undefined : parts.widths?.(cid);
+    const vertical = cid === undefined || width === undefined ? undefined : parts.vertical?.(cid, width);
+    this.bytes = codeBytes(code);
+    this.code = code.value;
+    this.valid = valid;
+    this.cid = cid;
+    this.gid = gid;
     // 9.7.6.3: "the glyph for CID 0 (which shall be present)" is the substitute; in a CIDFontType2 font glyph index 0 is the TrueType .notdef glyph.
-    notdef: cid === 0 || gid === 0,
-    empty: false,
-    width: width === undefined ? undefined : width / 1000,
-    vertical: vertical === undefined ? undefined : { w1: vertical.w1 / 1000, vx: vertical.vx / 1000, vy: vertical.vy / 1000 },
+    this.notdef = cid === 0 || gid === 0;
+    this.width = width === undefined ? undefined : width / 1000;
+    this.vertical = vertical === undefined ? undefined : { w1: vertical.w1 / 1000, vx: vertical.vx / 1000, vy: vertical.vy / 1000 };
     // 9.3.3: word spacing applies to code 32 in "a composite font that defines code 32 as a single-byte code".
-    wordSpace: code.length === 1 && code.value === 32,
-    cmapUnavailable: cid === undefined ? parts.cmap.unavailableParent : undefined,
-  };
-  return withCollectionText(glyph, parts.ucs2, cid);
-};
+    this.wordSpace = code.length === 1 && code.value === 32;
+    this.cmapUnavailable = cid === undefined ? parts.cmap.unavailableParent : undefined;
+    this.#text = cid === undefined ? undefined : parts.ucs2;
+  }
+
+  get encodingText(): string | undefined {
+    if (typeof this.#text === 'object') {
+      this.#text = this.cid === undefined ? undefined : this.#text.unicode({ value: this.cid, length: 2 });
+    }
+    return this.#text;
+  }
+}
 
 // A glyph is kept in `cache` for reuse while the model is kept and the cache holds fewer than MAX_CACHED_CODES codes, each reported to `held`; otherwise a glyph is kept for the string alone.
 const splitComposite = (
@@ -792,7 +799,7 @@ const splitComposite = (
     const key = `${valid ? '' : '!'}${String(code.length)}:${String(code.value)}`;
     let glyph = cache.get(key) ?? uncached?.get(key);
     if (glyph === undefined) {
-      glyph = compositeGlyph(parts, code, valid);
+      glyph = new CompositeGlyph(parts, code, valid);
       if (retention.kept && cache.size < MAX_CACHED_CODES) {
         cache.set(key, glyph);
         held(COMPOSITE_GLYPH_BYTES);
