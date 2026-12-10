@@ -3,7 +3,7 @@ import type { TestObject } from '../testing/pdfBuilder.ts';
 import type { FontSelection } from './fontSelections.ts';
 import type { InterpretOptions } from './interpreter.ts';
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { FontCache, MAX_FONT_CACHE_BYTES } from '../font/loadFont.ts';
 import { fontDocument } from '../font/testing/fontDocument.ts';
@@ -249,6 +249,22 @@ describe('a handler that stops between letting a font go and selecting the next'
 });
 
 describe('models that graphics states keep', () => {
+  it.each([false, true])('detaches the drop listener from a shared cache when interpretation ends (stopped: %s)', stop => {
+    const document = textPdf({
+      pages: [{ content: 'BT /A 1 Tf (A) Tj ET', resources: '/Font<</A 10 0 R>>' }],
+      objects: FONT_OBJECTS,
+    });
+    const fonts = new FontCache(document, undefined, 'least-recently-used');
+    using dropped = vi.spyOn(FontSelections.prototype, 'dropped');
+    const result = interpretPage(document, 0, { fonts, paint: () => (stop ? 'stop' : undefined) });
+    const released: Array<string> = [];
+    fonts.onDrop(model => {
+      released.push(model.key);
+    });
+    inOperation(() => fonts.font(pdfReference(20, 0), '20.0'));
+    expect([result.stopped, released, dropped.mock.calls.map(([model]) => model.key)]).toStrictEqual([stop, ['10.0'], []]);
+  });
+
   // Twenty fonts, each counting 0.3 of what the font cache keeps, selected in turn, each in a saved state of its own or all in one state.
   const FONT_COUNT = 20;
   const pad = Math.ceil((0.3 * MAX_FONT_CACHE_BYTES) / 296);
