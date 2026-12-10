@@ -2681,6 +2681,38 @@ describe('what the font cache counts for a name the document does not share', ()
     ]);
   });
 
+  it('keeps every font when a revised count takes the cache to MAX_FONT_CACHE_BYTES and drops the least recently selected other font when it takes it one byte past', () => {
+    const extra = `/${'k'.repeat(128)}/${'v'.repeat(128)}`;
+    // The keys of the fonts dropped when font 23 is selected again after an edit that ends the sharing of font 20's names: font 20 counts 6,100 while the edit holds them and 8,638 once none does, font 21 counts PADDED_BYTES, and font 23 the rest of the bound less the 2,538 the revision adds, plus `past`.
+    const dropped = (past: number): Array<string> => {
+      const document = fontDocument(
+        [
+          { number: 20, body: `<</Type/Font/Subtype/Type1/BaseFont 30 0 R/Extra[<</Name/Extra${extra}>>]>>` },
+          { number: 30, body: '/Helvetica' },
+          padded(21, 0),
+          counting(23, MAX_FONT_CACHE_BYTES - 8638 - PADDED_BYTES + past),
+        ],
+        { maxObjectValues: 1_000_000 },
+      );
+      const { objects } = document;
+      return inOperation(() => {
+        objects.set(pdfReference(20, 0), objects.get(pdfReference(20, 0)));
+        const cache = new FontCache(document, undefined, 'least-recently-used');
+        const keys: Array<string> = [];
+        cache.onDrop(model => {
+          keys.push(model.key);
+        });
+        read(cache, 21);
+        read(cache, 20);
+        read(cache, 23);
+        objects.set(pdfReference(20, 0), { kind: 'null' });
+        read(cache, 23);
+        return keys;
+      });
+    };
+    expect([dropped(0), dropped(1)]).toStrictEqual([[], ['21.0']]);
+  });
+
   it('counts a name value of 128 bytes, and a key of 128 bytes, as bytes of their own, and those of 127 bytes, which the document shares, as one value and an entry of their length', () => {
     // Bare Helvetica counts 4,891. An entry N whose value the document shares counts an entry, 112, the key's byte and a value, 72; a value of 128 bytes counts 224 and its length more. An entry of a shared key of 127 bytes counts 112, 127 and a value; a key of 128 bytes counts 224 and its length more.
     expect(
