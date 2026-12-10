@@ -478,15 +478,6 @@ const toUnicodeTextOf = (context: LoadContext, cmap: CMap | undefined): FontMode
   };
 };
 
-// A value computed on the first call and kept.
-const once = <T>(compute: () => T): (() => T) => {
-  let kept: { readonly value: T } | undefined;
-  return () => {
-    kept ??= { value: compute() };
-    return kept.value;
-  };
-};
-
 // A value computed on the first call, from the source of that call, and kept.
 const onceFrom = <T>(compute: (source: FontSource) => T): ((source: FontSource) => T) => {
   let kept: { readonly value: T } | undefined;
@@ -533,7 +524,7 @@ const embeddedTablesOf = (context: LoadContext, descriptor?: PdfDictionaryEntrie
   const { source, tables: store, tablesKey, identity, reads } = context;
   // A whole-call cache records no reads, so the functions keep no reference to it, which keeps every model it read.
   const recording = reads === undefined ? undefined : { reads, recorder: context.recorder };
-  const tables = once((): EmbeddedTables => {
+  const tables = onceFrom((): EmbeddedTables => {
     const stored = store.get(tablesKey);
     if (stored === undefined) {
       const read = readEmbeddedTables(fontFile);
@@ -547,8 +538,8 @@ const embeddedTablesOf = (context: LoadContext, descriptor?: PdfDictionaryEntrie
     return stored.tables;
   });
   return {
-    embeddedCmap: () => laterWith(recording, () => tables().embeddedCmap(source)),
-    embeddedGlyphBounds: () => laterWith(recording, () => tables().embeddedGlyphBounds(source)),
+    embeddedCmap: () => laterWith(recording, () => tables(source).embeddedCmap(source)),
+    embeddedGlyphBounds: () => laterWith(recording, () => tables(source).embeddedGlyphBounds(source)),
   };
 };
 
