@@ -24,10 +24,12 @@
  * - `sharedProfile` fills in an ICCBased space and then in a Separation space whose alternate names the same profile, the second counting within 480 bytes of the colour resolver's bound.
  * - `defaultSpaceForms` fills in an Indexed space over DeviceGray given through a reference and in DeviceGray given by name, under a DefaultGray that only the name counts within the colour resolver's bound for, so that the first fill is drawn in DeviceGray and the second, in a lighter grey, through the DefaultGray.
  * - `editedProviderFlags` shows the same glyph twice from one selection and one program from fontProvider, which edits the font descriptor at its first request.
+ * - `editedProviderProgram` shows the same glyph twice from one selection and one program from fontProvider, which replaces the font descriptor at its first request by one that embeds another program.
  * - `editedPlainAgain` and `editedSavedAgain` draw a glyph of a TrueType font that fontProvider edits during the call and the content interpreter's font cache reads again, after the font as read before the edit was drawn again through a selection or a restored graphics state; `editedPlain` and `editedSaved` are the same pages without that second draw, controls whose pixels the change does not move.
  * - `maskPageEdge` draws a stripe and a fill through a luminosity mask whose group's BBox is the page box and whose content fills it, on a page whose box ends inside its last column and row.
  * - `editedReleased` draws a glyph of the same font from the graphics state a Q restores after the dropped fonts that states keep released it, which reads it again as edited.
+ * - `addedPastListed` shows a glyph of a TrueType font whose Widths names the number past the highest the cross-reference stream lists, which fontProvider adds an object at, and shows it twice more after the content interpreter's font cache reads the font again with that width.
  *
  * Raise this revision whenever identical input and options produce different pixels or PNG bytes, including when correcting the output.
  */
-export const RENDER_REVISION: number = 11;
+export const RENDER_REVISION: number = 13;

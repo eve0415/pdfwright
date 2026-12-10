@@ -7,6 +7,7 @@ import type { TrueTypeGlyphBounds } from './trueType/glyphBounds.ts';
 import fc from 'fast-check';
 import { describe, expect, it, vi } from 'vitest';
 
+import { internalsOf } from '../document/documentInternals.ts';
 import { EditedObjects } from '../document/editedObjects.ts';
 import { loadDocument } from '../document/loadDocument.ts';
 import { currentMeter, operationBudgets, withBudgets } from '../document/operation.ts';
@@ -16,9 +17,10 @@ import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { listFonts } from '../inspect/fonts/listFonts.ts';
 import { PdfDictionaryEntries, pdfArray, pdfDictionary, pdfInteger, pdfName, pdfReference } from '../object/pdfObject.ts';
 import { inOperation } from '../testing/inOperation.ts';
-import { latin1Bytes, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
+import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 import { syntheticTrueType } from '../testing/syntheticTrueType.ts';
 import { textPdfBytes } from '../testing/textPdf.ts';
+import { MAX_OBJECT_NUMBER } from '../xref/xrefSection.ts';
 
 import { CMap } from './cmap/cmap.ts';
 import {
@@ -2190,6 +2192,36 @@ describe('edits made during the call', () => {
       ['count', false, false, 0.6],
       [0, true, true, 0.6],
     ]);
+  });
+
+  it('reads a kept font again once an added object takes the number past MAX_OBJECT_NUMBER that its Widths reference names', () => {
+    // The cross-reference stream lists object MAX_OBJECT_NUMBER, so the first object added takes the number after it, which font 20's Widths names.
+    const loaded = internalsOf(
+      loadDocument(
+        buildPdf([
+          {
+            xref: 'stream',
+            xrefStreamNumber: 3,
+            objects: [
+              { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+              { number: 2, body: '<</Type/Pages/Kids[]/Count 0>>' },
+              { number: 20, body: `<</Type/Font/Subtype/Type1/BaseFont/Test/FirstChar 65/LastChar 65/Widths ${String(MAX_OBJECT_NUMBER + 1)} 0 R>>` },
+              { number: MAX_OBJECT_NUMBER, body: 'null' },
+            ],
+            trailer: '/Root 1 0 R',
+          },
+        ]).bytes,
+      ),
+    );
+    if (loaded === undefined) {
+      throw new Error('the document has no internals');
+    }
+    const cache = new FontCache(loaded, undefined, 'least-recently-used');
+    const before = glyphsOf(read(cache, 20), 'A')[0]?.width;
+    const added = loaded.objects.add(pdfArray([pdfInteger(500)]));
+    const kept = glyphsOf(read(cache, 20), 'A')[0]?.width;
+    const fresh = glyphsOf(read(new FontCache(loaded, undefined, 'least-recently-used'), 20), 'A')[0]?.width;
+    expect([added.objectNumber, before, kept, fresh]).toStrictEqual([MAX_OBJECT_NUMBER + 1, undefined, 0.5, 0.5]);
   });
 
   it('sees an edit of a W item that a font read again with the identity and W lookups of its dropped model did not read again', () => {

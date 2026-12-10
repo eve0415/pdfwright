@@ -305,6 +305,51 @@ const renameRequest = (font: MissingFont): void => {
 
 const FOO: MissingFont = { name: 'Foo', subtype: 'TrueType', reason: 'not-embedded', flags: 32, ordering: undefined };
 
+interface DrawnAfterEmbed {
+  readonly asked: number;
+  readonly pixels: ReadonlyArray<number | undefined>;
+  readonly charged: number;
+}
+
+// The page shows A in font 10, Foo, which has no program, at x = 10 and x = 30, selecting the font again before the second when `selectAgain` is set; at its first request fontProvider gives a program drawing A 700 units tall and, when `edits` is set, sets descriptor 11 to object 12, which embeds stream 13, a program drawing A 300 units tall.
+// The red values of pixels 1 and 5 points above the baseline in the A shown at x = 30, 0 where the glyph covers them: both are inside a 700-unit box, and only the first inside a 300-unit one; and the processed bytes charged.
+const drawnAfterEmbed = (edits: boolean, selectAgain: boolean): DrawnAfterEmbed => {
+  const embedded = syntheticTrueType({ name: 'Embedded', glyphs: [{ advance: 500 }, { advance: 500, box: [0, 0, 500, 300] }], characters: [[0x41, 1]] });
+  const document = loadDocument(
+    textPdfBytes({
+      pages: [
+        {
+          resources: '/Font<</F 10 0 R>>',
+          content: `0 0 1 rg BT /F 10 Tf 1 0 0 1 10 10 Tm (A) Tj ${selectAgain ? '/F 10 Tf ' : ''}1 0 0 1 30 10 Tm (A) Tj ET`,
+          mediaBox: '0 0 50 30',
+        },
+      ],
+      objects: [
+        { number: 10, body: missingFont('Foo', 500) },
+        MISSING_DESCRIPTOR,
+        { number: 12, body: '<</Type/FontDescriptor/FontName/Foo/Flags 32/Ascent 800/Descent -200/FontFile2 13 0 R>>' },
+        { number: 13, body: streamBody('', latin1Text(embedded)) },
+      ],
+    }),
+  );
+  let asked = 0;
+  const budget = createBudget([document]);
+  const bitmap = budget.run(() =>
+    renderPage(document, 0, {
+      size: PPI_72,
+      fontProvider: () => {
+        asked++;
+        if (edits) {
+          document.set(pdfReference(11, 0), document.get(pdfReference(12, 0)));
+        }
+        return providedProgram(700);
+      },
+    }),
+  );
+  const red = (y: number): number | undefined => bitmap.rgba[((bitmap.height - 1 - y) * bitmap.width + 32) * 4];
+  return { asked, pixels: [red(11), red(15)], charged: budget.processedBytes.spent };
+};
+
 describe('what fontProvider gave for a font whose objects an edit made during the call changed', () => {
   it('draws both strings from the same answer when the provider edits the selected font descriptor', () => {
     const source = textPdfBytes({
@@ -345,6 +390,14 @@ describe('what fontProvider gave for a font whose objects an edit made during th
       freshRequests: [{ ...FOO, flags: 34 }],
       edited: fresh,
     });
+  });
+
+  it('draws the selection from the program it gave after the provider gives the selected font an embedded program, until the font is selected again', () => {
+    expect([drawnAfterEmbed(false, false), drawnAfterEmbed(true, false), drawnAfterEmbed(true, true)]).toStrictEqual([
+      { asked: 1, pixels: [0, 0], charged: 6047 },
+      { asked: 1, pixels: [0, 0], charged: 7951 },
+      { asked: 1, pixels: [0, 255], charged: 17_258 },
+    ]);
   });
 
   it('reuses earlier requests and charges each request, the first included, before calling the provider', () => {

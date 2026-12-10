@@ -16,7 +16,9 @@ import {
   listColorants,
   listFonts,
   loadDocument,
+  pdfArray,
   pdfDictionary,
+  pdfInteger,
   pdfName,
   pdfReference,
   pdfString,
@@ -167,6 +169,7 @@ const expectedInputs = {
   reusedRecordEditedSource: '6937602126f4c36f7f4558aedcac27de3e6b288ae77acfcb8acb1ba8eb1b7a29',
   directFontValuesSource: '6880a35988849ec11f8a6b93fc69061fcfec7d376788c89db775ce3d1dc12972',
   readRangeGapSource: 'c2adcb34ef03d06ca440337f27549a375aedfd4d22beb1cea288ed0a66cba357',
+  addedPastListedSource: '8a89b2f968becffe3859bde32862caa9a259ee87fb0acf991e7383ca91bf8a14',
   droppedRecordsSource: '1a099358f54377f00c53602bf7bc3bd22a59fea0f4eae9fb8b41a2f61a212584',
   forgottenRecordSource: '492f7e67247719f39c53fc3375a52aacb28b79cccf35202c2f34e9cdd5907617',
   directFontFormSource: '246bb9a53b4d02fef62719973f72eb34a1a5d0da86249a43ddde62ca4addbddb',
@@ -217,6 +220,7 @@ const expectedInputs = {
   reparsedColorantSource: '560a68a9d2a7cbc42fc8eb0ead28845812f0f7afbfe962ccaa91f2c9f8dd93a7',
   parentFieldEditSource: '6a96ea2ebf8e584c562904dec60c32e2fde358156b2da8c2c0b8e2e69d78ad3b',
   providerAskedAgainSource: '4082f1570bcc4837db23c33bab92d729b91413680e5059d8152a72ecb7fcb007',
+  providerEmbedsProgramSource: '3c0537dd2a880dc77d476ea20acfaf07f78f824cbe3043f120fab2fee4a36a65',
   defaultSpaceNameFormsSource: 'deb8ab8942c71dd5f627ccb521dbcf19f572f0be032bb650b88b5ae7ec1d8a71',
   cachedSpaceDepthSource: '8295e40288029e973cec2a25d896dc87bf0225abd2948809eaaccecf12fbf3a3',
   keptProfileIndexedSource: 'bc8feac59ba1cd2eec79ab2d6d2a5b76d3df4ceafccd7c066afe68ed2f31c47e',
@@ -467,6 +471,24 @@ const readRangeGapSource = (): Uint8Array<ArrayBuffer> =>
     { number: 40, body: `[/X ${Array.from({ length: 17 }, (_, index) => `${String(100 + 2 * index)} 0 R`).join(' ')}]` },
     ...Array.from({ length: 34 }, (_, index) => ({ number: 100 + index, body: '0' })),
   ]);
+
+// A page that selects font A, whose Widths names object 2,147,483,648, past every number the cross-reference stream lists, fills a rectangle and selects A again; the stream lists object 2,147,483,647, so an object added at the fill takes 2,147,483,648.
+const addedPastListedSource = (): Uint8Array<ArrayBuffer> =>
+  buildPdf([
+    {
+      xref: 'stream',
+      xrefStreamNumber: 5,
+      trailer: '/Root 1 0 R',
+      objects: [
+        { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+        { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+        { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]/Resources<</Font<</A 10 0 R>>>>/Contents 4 0 R>>' },
+        { number: 4, body: streamBody('', 'BT /A 10 Tf ET 0 0 1 1 re f BT /A 10 Tf ET') },
+        { number: 10, body: '<</Type/Font/Subtype/Type1/BaseFont/Helvetica/FirstChar 65/LastChar 65/Widths 2147483648 0 R>>' },
+        { number: 2_147_483_647, body: 'null' },
+      ],
+    },
+  ]).bytes;
 
 // A page that selects font A, whose ToUnicode CMap maps A to "fi", then six fonts of 90,000 values each in a saved graphics state, so that the content interpreter's font cache drops A, and then shows three As in A, which the restored state still holds, so that the text of each glyph is built and charged again.
 const droppedTextSource = (): Uint8Array<ArrayBuffer> => {
@@ -1176,6 +1198,23 @@ const providerAskedAgainSource = (): Uint8Array<ArrayBuffer> =>
       objects: [
         { number: 10, body: '<</Type/Font/Subtype/TrueType/BaseFont/Foo/Encoding/WinAnsiEncoding/FirstChar 65/LastChar 65/Widths[500]>>' },
         { number: 12, body: '<</Type/Font/Subtype/TrueType/BaseFont/Baz/Encoding/WinAnsiEncoding/FirstChar 65/LastChar 65/Widths[500]>>' },
+      ],
+    }),
+  );
+
+// A twice in one selection of font 10, Foo, a TrueType font whose descriptor 11 embeds no program; object 12 is a descriptor that embeds the program as FontFile2 stream 13, which a provider that sets descriptor 11 to it gives the font after the first glyph.
+const providerEmbedsProgramSource = (program: Uint8Array): Uint8Array<ArrayBuffer> =>
+  Uint8Array.from(
+    textPdfBytes({
+      pages: [{ content: 'BT /F 10 Tf 1 1 Td (A) Tj (A) Tj ET', resources: '/Font<</F 10 0 R>>', entries: '/CropBox[0 0 20 12]' }],
+      objects: [
+        {
+          number: 10,
+          body: '<</Type/Font/Subtype/TrueType/BaseFont/Foo/Encoding/WinAnsiEncoding/FirstChar 65/LastChar 65/Widths[500]/FontDescriptor 11 0 R>>',
+        },
+        { number: 11, body: '<</Type/FontDescriptor/FontName/Foo/Flags 32/Ascent 800/Descent -200>>' },
+        { number: 12, body: '<</Type/FontDescriptor/FontName/Foo/Flags 32/Ascent 800/Descent -200/FontFile2 13 0 R>>' },
+        { number: 13, body: streamBody('', latin1Text(program)) },
       ],
     }),
   );
@@ -2530,6 +2569,7 @@ const inputs = {
   reparsedColorantSource: reparsedColorantSource(),
   parentFieldEditSource: parentFieldEditSource(),
   providerAskedAgainSource: providerAskedAgainSource(),
+  providerEmbedsProgramSource: providerEmbedsProgramSource(trueTypeProgram()),
   defaultSpaceNameFormsSource: defaultSpaceNameFormsSource(),
   cachedSpaceDepthSource: cachedSpaceDepthSource(),
   keptProfileIndexedSource: keptProfileIndexedSource(),
@@ -2661,6 +2701,7 @@ const inputs = {
   reusedRecordEditedSource: reusedRecordEditedSource(),
   directFontValuesSource: directFontValuesSource(),
   readRangeGapSource: readRangeGapSource(),
+  addedPastListedSource: addedPastListedSource(),
   droppedRecordsSource: droppedRecordsSource(19_135),
   forgottenRecordSource: droppedRecordsSource(19_136),
   directFontFormSource: directFontFormSource(),
@@ -2826,6 +2867,14 @@ const chargeMeasurements = () => {
     'walkPaints.readRangeGap': () =>
       charged(inputs.readRangeGapSource, document => {
         walkEditingAtFills(document, [setTo(document, 101, 133)]);
+      }),
+    'walkPaints.addedPastListed': () =>
+      charged(inputs.addedPastListedSource, document => {
+        walkEditingAtFills(document, [
+          () => {
+            expect(document.object(pdfArray([pdfInteger(500)])).objectNumber, 'The object added must take the number font A reads.').toBe(2_147_483_648);
+          },
+        ]);
       }),
     // At maxGlyphs 1 the walk is refused at the glyph the procedure shows, before it reads the form.
     'walkPaints.glyphsRefused': () =>
@@ -3122,6 +3171,26 @@ const chargeMeasurements = () => {
               },
             });
             expect(asked, 'The provider must be asked for Foo and then for Baz.').toStrictEqual(['Foo', 'Baz']);
+          },
+        };
+      }),
+    // The provider sets descriptor 11 to descriptor 12 at its first call, so that the second glyph, after the edit, is drawn from the program it gave for the selection and the program the descriptor now embeds is not read.
+    'renderPage.providerEmbedsProgram': () =>
+      chargedOn(() => {
+        const document = loadDocument(inputs.providerEmbedsProgramSource);
+        return {
+          documents: [document],
+          call: () => {
+            let asked = 0;
+            renderPage(document, 0, {
+              size: PPI_72,
+              fontProvider: () => {
+                asked++;
+                document.set(pdfReference(11, 0), document.get(pdfReference(12, 0)));
+                return inputs.trueTypeProgram;
+              },
+            });
+            expect(asked, 'The provider must be asked once.').toBe(1);
           },
         };
       }),
