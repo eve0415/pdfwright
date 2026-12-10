@@ -2803,19 +2803,26 @@ describe('the objects a font reads after its load', () => {
   });
 });
 
-// A direct Helvetica font whose Widths gives A `width` units and whose FontDescriptor is object `descriptor`.
-const directFont = (width: number, descriptor = 12): PdfDirectObject =>
-  pdfDictionary(
-    new PdfDictionaryEntries([
-      [latin1Bytes('Type'), pdfName('Font')],
-      [latin1Bytes('Subtype'), pdfName('Type1')],
-      [latin1Bytes('BaseFont'), pdfName('Helvetica')],
-      [latin1Bytes('FirstChar'), pdfInteger(65)],
-      [latin1Bytes('LastChar'), pdfInteger(65)],
-      [latin1Bytes('Widths'), pdfArray([pdfInteger(width)])],
-      [latin1Bytes('FontDescriptor'), pdfReference(descriptor, 0)],
-    ]),
-  );
+// The body of a Helvetica font whose Widths gives A `width` units and whose FontDescriptor is object `descriptor`.
+const directFontBody = (width: number, descriptor: number): string =>
+  `<</Type/Font/Subtype/Type1/BaseFont/Helvetica/FirstChar 65/LastChar 65/Widths[${String(width)}]/FontDescriptor ${String(descriptor)} 0 R>>`;
+
+// The direct font dictionaries the test selects, written as objects 40 to 42 and parsed again at each read, so that their names are the arrays the document shares, as those of a font written in a resource dictionary are.
+const DIRECT_FONTS: ReadonlyArray<TestObject> = [
+  { number: 40, body: directFontBody(500, 12) },
+  { number: 41, body: directFontBody(800, 12) },
+  { number: 42, body: directFontBody(800, 13) },
+];
+
+// A fresh parse of one of DIRECT_FONTS in `document`, which keeps no parsed object.
+const directFont = (document: ReturnType<typeof uncached>, width: number, descriptor = 12): PdfDirectObject => {
+  const number = width === 500 ? 40 : descriptor === 12 ? 41 : 42;
+  const value = inOperation(() => document.objects.deref(pdfReference(number, 0)));
+  if (value?.kind !== 'dictionary') {
+    throw new Error('expected a font dictionary');
+  }
+  return value;
+};
 
 describe('direct fonts', () => {
   it('reads a direct font again, charged its count, when an edit was made in the call and the value it is selected with differs from the one it was read from, references compared by number, keeps it for an equal value, and gives it a new identity when its record is read after such an edit', () => {
@@ -2825,23 +2832,27 @@ describe('direct fonts', () => {
       { number: 13, body: descriptor },
       { number: 31, body: '1' },
       counting(22, MAX_FONT_CACHE_BYTES),
+      ...DIRECT_FONTS,
     ]);
     const key = 'direct:5.0:4631';
     const cache = new FontCache(document, undefined, 'least-recently-used');
-    const first = cache.font(directFont(500), key);
+    const first = cache.font(directFont(document, 500), key);
     // What loading the font as it is selected after the edit charges, read under another key.
-    const load = charged(() => cache.font(directFont(800), 'direct:5.0:4632'));
+    const other = directFont(document, 800);
+    const load = charged(() => cache.font(other, 'direct:5.0:4632'));
     // With no edit in the call, a selection with another value returns the kept model.
-    const beforeEdit = cache.font(directFont(800), key);
+    const beforeEdit = cache.font(directFont(document, 800), key);
     document.objects.set(pdfReference(31, 0), pdfInteger(2));
     let equal: FontModel | undefined;
-    const equalCharge = charged(() => (equal = cache.font(directFont(500), key)));
+    const equalValue = directFont(document, 500);
+    const equalCharge = charged(() => (equal = cache.font(equalValue, key)));
     let changed: FontModel | undefined;
-    const changedCharge = charged(() => (changed = cache.font(directFont(800), key)));
-    const otherDescriptor = cache.font(directFont(800, 13), key);
+    const changedValue = directFont(document, 800);
+    const changedCharge = charged(() => (changed = cache.font(changedValue, key)));
+    const otherDescriptor = cache.font(directFont(document, 800, 13), key);
     // Font 22 drops it, and its record, kept with no edit since, gives no identity to a value it keeps nothing of.
     read(cache, 22);
-    const afterDrop = cache.font(directFont(500), key);
+    const afterDrop = cache.font(directFont(document, 500), key);
     // The count of the font as read first, from the same dictionary written as object 20.
     const count = countedOf({
       font: '<</Type/Font/Subtype/Type1/BaseFont/Helvetica/FirstChar 65/LastChar 65/Widths[500]/FontDescriptor 12 0 R>>',
@@ -2912,7 +2923,7 @@ describe('the program a font embeds', () => {
 });
 
 describe('comparing direct font values', () => {
-  it('compares a replacement direct font once and holds only its last equal value until the font is dropped', () => {
+  it('compares a replacement direct font once, remembers its last equal value without holding it, and holds only the value it was read from until the font is dropped', () => {
     const body = `<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Pad[${'0 '.repeat(4051)}]>>`;
     const holder = pdfReference(31, 0);
     const document = uncached([
@@ -2955,12 +2966,16 @@ describe('comparing direct font values', () => {
       }
       const entry: unknown = Map.prototype.get.call(fonts, key);
       const fields: ReadonlyArray<unknown> = typeof entry === 'object' && entry !== null ? Object.values(entry) : [];
-      return values.map(value => fields.includes(value));
+      // The entry's own fields and the fields of the objects it holds directly, such as what it keeps of the value it was read from.
+      const held = [...fields, ...fields.flatMap(field => (typeof field === 'object' && field !== null ? Object.values(field) : []))];
+      return values.map(value => held.includes(value));
     };
     const values = [original, equal, latest];
-    expect(retained(values)).toStrictEqual([true, false, true]);
+    expect(retained(values)).toStrictEqual([true, false, false]);
     expect(cache.font(equal, key)).toBe(first);
-    expect([retained(values), cache.compared]).toStrictEqual([[true, true, false], { comparisons: 3, steps: 3 * 4096 }]);
+    expect([retained(values), cache.compared]).toStrictEqual([[true, false, false], { comparisons: 3, steps: 3 * 4096 }]);
+    expect(cache.font(equal, key)).toBe(first);
+    expect(cache.compared).toStrictEqual({ comparisons: 3, steps: 3 * 4096 });
     read(cache, 22);
     expect(retained(values)).toStrictEqual([false, false, false]);
   });

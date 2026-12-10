@@ -28,6 +28,7 @@ import type { Standard14Metrics } from './standard14.ts';
 import type { CmapReading } from './trueType/cmapTable.ts';
 import type { GlyphBoundsReading } from './trueType/glyphBounds.ts';
 import type { ProcedureSummary } from './type3Procedures.ts';
+import type { WrittenForm } from './writtenForm.ts';
 
 import { unreadable } from '../content/unreadable.ts';
 import { currentMeter } from '../document/operation.ts';
@@ -36,7 +37,7 @@ import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { WorkBudget } from '../error/workBudget.ts';
 import { deepEqual } from '../object/deepEqual.ts';
 import { forEachEntry, nullEntriesOf, parsedDictionaryEntries, PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
-import { pdfName } from '../object/pdfObject.ts';
+import { pdfDictionary, pdfName } from '../object/pdfObject.ts';
 
 import { CMapResolver } from './cmap/cmapResolver.ts';
 import { MAX_TO_UNICODE_UNITS } from './cmap/parseCMap.ts';
@@ -50,6 +51,7 @@ import { standard14Metrics } from './standard14.ts';
 import { readTrueTypeCmap } from './trueType/cmapTable.ts';
 import { readTrueTypeGlyphBounds } from './trueType/glyphBounds.ts';
 import { normalised, readProcedure } from './type3Procedures.ts';
+import { sameForm, writtenForm } from './writtenForm.ts';
 
 const SUBTYPE = pdfName('Subtype').bytes;
 const BASE_FONT = pdfName('BaseFont').bytes;
@@ -151,6 +153,8 @@ interface LoadContext {
   readonly retention: Retention;
   // The embedded tables of the fonts the cache has read, by font key and identity generation, and this model's key there.
   readonly tables: Map<string, EmbeddedTables>;
+  // The copies models of the cache keep in place of each font dictionary whose descendant holds a direct W or W2 array (`withoutMetricArrays`), by the dictionary as written.
+  readonly copies: WeakMap<PdfDictionaryEntries, MetricFreeCopies>;
   readonly tablesKey: string;
   readonly metrics: MetricsSlot;
   // The objects whose reads decide the model, undefined with `whole-call` retention, and the cache that records the reads of the model's later reads into them.
@@ -231,6 +235,24 @@ export const compareFontValues = (left: PdfObject, right: PdfObject): FontValueC
     throw error;
   }
 };
+
+/** Compares the value `form` (`writtenForm`) stands for with `value` as compareFontValues compares them, the value `form` stands for on the left: by canonical forms, within MAX_COMPARED_FONT_STEPS steps; a value on the left past the bound is unequal to every value, without a step. */
+export const compareWithForm = (form: WrittenForm, value: PdfObject): FontValueComparison => {
+  if (form.bytes === undefined || form.left > MAX_COMPARED_FONT_STEPS) {
+    return { equal: false, steps: 0 };
+  }
+  const candidate = writtenForm(value, MAX_COMPARED_FONT_STEPS);
+  const equal = sameWrittenForms(form, candidate);
+  return { equal, steps: equal ? form.left : candidate.right };
+};
+
+/** Whether the values two canonical forms (`writtenForm`) stand for compare equal as compareFontValues compares them, the value `left` stands for on the left, within MAX_COMPARED_FONT_STEPS steps. */
+export const sameWrittenForms = (left: WrittenForm, right: WrittenForm): boolean =>
+  left.bytes !== undefined &&
+  left.left <= MAX_COMPARED_FONT_STEPS &&
+  right.bytes !== undefined &&
+  right.right <= MAX_COMPARED_FONT_STEPS &&
+  sameForm(left.bytes, right.bytes);
 
 /** The codes whose glyphs a composite font keeps for reuse; a code shown past them is split again at each string that shows it. */
 export const MAX_CACHED_CODES: number = 16_384;
@@ -474,7 +496,9 @@ const embeddedTablesOf = (context: LoadContext, descriptor?: PdfDictionaryEntrie
   }
   const entry = descriptor.get(FONT_FILE_2);
   const fontFile = entry?.kind === 'reference' ? entry : undefined;
-  const { source, tables: store, tablesKey, reads, recorder } = context;
+  const { source, tables: store, tablesKey, reads } = context;
+  // A whole-call cache records no reads, so the functions keep no reference to it, which keeps every model it read.
+  const recording = reads === undefined ? undefined : { reads, recorder: context.recorder };
   const tables = once((): EmbeddedTables => {
     let stored = store.get(tablesKey);
     if (stored === undefined) {
@@ -487,8 +511,8 @@ const embeddedTablesOf = (context: LoadContext, descriptor?: PdfDictionaryEntrie
     return stored;
   });
   return {
-    embeddedCmap: () => laterWith(reads, recorder, () => tables().embeddedCmap(source)),
-    embeddedGlyphBounds: () => laterWith(reads, recorder, () => tables().embeddedGlyphBounds(source)),
+    embeddedCmap: () => laterWith(recording, () => tables().embeddedCmap(source)),
+    embeddedGlyphBounds: () => laterWith(recording, () => tables().embeddedGlyphBounds(source)),
   };
 };
 
@@ -900,9 +924,32 @@ interface KeptDictionaries {
   readonly descendant: DescendantFont | undefined;
 }
 
-const withoutMetricArrays = (dictionary: PdfDictionaryEntries, descendant: DescendantFont | undefined): KeptDictionaries => {
-  const copy = descendant === undefined ? undefined : withoutDirect(descendant.dictionary, [WIDTH_ARRAY, VERTICAL_ARRAY]);
-  if (descendant === undefined || copy === undefined) {
+// The copies of a font dictionary and of its descendant written in it that models keep in their place, made once for each dictionary as written, so that models read from one dictionary keep one copy, as they would keep the dictionary itself.
+interface MetricFreeCopies {
+  readonly dictionary: PdfDictionaryEntries;
+  readonly descendant: PdfDictionaryEntries;
+}
+
+// The canonical form of the font dictionary as written for each copy a model keeps of a font dictionary written directly in a resource dictionary, taken when the copy is made: comparisons of the font with the value it was read from read it in place of the dictionary, which the model does not keep.
+const writtenForms = new WeakMap<PdfDictionaryEntries, WrittenForm>();
+
+/** The canonical form (`writtenForm`) of the font dictionary a model holds as `dictionary`, within MAX_COMPARED_FONT_STEPS steps: for a copy the model keeps in place of a font dictionary written directly whose descendant holds a direct W or W2 array, the form of the dictionary as written. */
+export const fontDictionaryForm = (dictionary: PdfDictionaryEntries): WrittenForm =>
+  writtenForms.get(dictionary) ?? writtenForm(pdfDictionary(dictionary), MAX_COMPARED_FONT_STEPS);
+
+const withoutMetricArrays = (
+  context: LoadContext,
+  { dictionary, descendant, direct }: { readonly dictionary: PdfDictionaryEntries; readonly descendant: DescendantFont | undefined; readonly direct: boolean },
+): KeptDictionaries => {
+  if (descendant === undefined) {
+    return { dictionary, descendant };
+  }
+  const made = context.copies.get(dictionary);
+  if (made !== undefined) {
+    return { dictionary: made.dictionary, descendant: { ...descendant, dictionary: made.descendant } };
+  }
+  const copy = withoutDirect(descendant.dictionary, [WIDTH_ARRAY, VERTICAL_ARRAY]);
+  if (copy === undefined) {
     return { dictionary, descendant };
   }
   const array = dictionary.get(DESCENDANT_FONTS);
@@ -914,7 +961,12 @@ const withoutMetricArrays = (dictionary: PdfDictionaryEntries, descendant: Desce
   forEachEntry(dictionary, (name, value) => {
     entries.push([name, sameBytes(name, DESCENDANT_FONTS) ? { kind: 'array', items: [{ kind: 'dictionary', entries: copy }, ...rest] } : value]);
   });
-  return { dictionary: parsedDictionaryEntries(entries), descendant: { ...descendant, dictionary: copy } };
+  const fontCopy = parsedDictionaryEntries(entries);
+  if (direct) {
+    writtenForms.set(fontCopy, writtenForm(pdfDictionary(dictionary), MAX_COMPARED_FONT_STEPS));
+  }
+  context.copies.set(dictionary, { dictionary: fontCopy, descendant: copy });
+  return { dictionary: fontCopy, descendant: { ...descendant, dictionary: copy } };
 };
 
 const loadFont = (
@@ -990,7 +1042,7 @@ const loadFont = (
     reads,
     loadRevision,
     ...parts,
-    ...withoutMetricArrays(dictionary, parts.descendant),
+    ...withoutMetricArrays(context, { dictionary, descendant: parts.descendant, direct: reference === undefined }),
   };
   const own = context.warnings.filter(warning => typeof warning !== 'function');
   if (own.length === context.warnings.length) {
@@ -1009,19 +1061,24 @@ interface Counted {
   bytes: number;
 }
 
-// A kept font with the object revision of its last check, the value it was read from, and the last direct value that compared equal.
+// What a kept font keeps of the value it was read from: the value, when the model holds it (a reference, or a font dictionary written directly that the model keeps); otherwise, for a font dictionary written directly whose descendant holds a direct W or W2 array, which the model keeps a copy of in its place, and for a direct value that is not a dictionary, a weak reference to the value, which tells it when it is given again and keeps nothing of it, and its canonical form (`writtenForm`), which stands for it in comparisons.
+type KeptValue = { readonly written: PdfDirectObject } | { readonly reference: WeakRef<PdfDirectObject>; readonly form: WrittenForm };
+
+// A kept font with the object revision of its last check, what it keeps of the value it was read from, and the last other direct value that compared equal, by a weak reference, which tells that value when it is given again and keeps nothing of it.
 interface KeptFont {
   readonly model: FontModel;
   readonly counted: Counted;
   readonly retention: Retention;
   checked: number;
-  readonly value: PdfDirectObject;
-  equalValue: PdfDirectObject | undefined;
+  readonly value: KeptValue;
+  equalValue: WeakRef<PdfDirectObject> | undefined;
 }
 
 // Runs a read a model makes after its load with the objects it dereferences recorded into the model's ReadSet.
-const laterWith = <T>(reads: ReadSet | undefined, recorder: FontCache, read: () => T): T => (reads === undefined ? read() : recorder.recording(reads, read));
-const later = <T>(context: LoadContext, read: () => T): T => laterWith(context.reads, context.recorder, read);
+const laterWith = <T>(recording: { readonly reads: ReadSet; readonly recorder: FontCache } | undefined, read: () => T): T =>
+  recording === undefined ? read() : recording.recorder.recording(recording.reads, read);
+const later = <T>(context: LoadContext, read: () => T): T =>
+  laterWith(context.reads === undefined ? undefined : { reads: context.reads, recorder: context.recorder }, read);
 
 /** The comparisons a FontCache made of a font written directly in a resource dictionary with the value it was read from, and the steps they took together, at most MAX_COMPARED_FONT_STEPS each. */
 export interface DirectFontComparisons {
@@ -1066,6 +1123,8 @@ export class FontCache {
   private readonly tables = new Map<string, EmbeddedTables>();
   // The W and W2 lookups of each composite font the cache has loaded, built at its last successful load, with the identity generation of that load.
   private readonly metrics = new Map<string, { readonly generation: number; readonly metrics: CidMetrics }>();
+  // The copies models keep in place of font dictionaries whose descendants hold direct W or W2 arrays, by the dictionary as written.
+  private readonly copies = new WeakMap<PdfDictionaryEntries, MetricFreeCopies>();
   private bytes = 0;
   /** The comparisons of direct font values the cache has made, uncharged work counted so that it can be observed. */
   readonly compared: DirectFontComparisons = { comparisons: 0, steps: 0 };
@@ -1128,14 +1187,20 @@ export class FontCache {
 
   // After an edit, compare a new direct value with the one the font was read from and remember the last equal value for this entry.
   private sameValue(entry: KeptFont, value: PdfDirectObject): boolean {
-    if (value === entry.value || value.kind === 'reference' || this.source.objects.objectRevision === this.firstRevision || value === entry.equalValue) {
+    const kept = entry.value;
+    if (
+      value.kind === 'reference' ||
+      this.source.objects.objectRevision === this.firstRevision ||
+      ('written' in kept ? value === kept.written : kept.reference.deref() === value) ||
+      entry.equalValue?.deref() === value
+    ) {
       return true;
     }
-    const { equal, steps } = compareFontValues(entry.value, value);
+    const { equal, steps } = 'written' in kept ? compareFontValues(kept.written, value) : compareWithForm(kept.form, value);
     this.compared.comparisons++;
     this.compared.steps += steps;
     if (equal) {
-      entry.equalValue = value;
+      entry.equalValue = new WeakRef(value);
     }
     return equal;
   }
@@ -1206,6 +1271,7 @@ export class FontCache {
       retention,
       tables: this.tables,
       tablesKey,
+      copies: this.copies,
       metrics,
       reads,
       recorder: this,
@@ -1226,7 +1292,14 @@ export class FontCache {
     if (metrics.built !== undefined) {
       this.metrics.set(key, { generation, metrics: metrics.built });
     }
-    this.fonts.set(key, { model, counted, retention, checked, value, equalValue: undefined });
+    const keptValue: KeptValue =
+      value.kind === 'reference' || (value.kind === 'dictionary' && model.dictionary === value.entries)
+        ? { written: value }
+        : {
+            reference: new WeakRef(value),
+            form: value.kind === 'dictionary' ? fontDictionaryForm(model.dictionary) : writtenForm(value, MAX_COMPARED_FONT_STEPS),
+          };
+    this.fonts.set(key, { model, counted, retention, checked, value: keptValue, equalValue: undefined });
     this.bytes += counted.bytes;
     this.drop(key);
     return model;
