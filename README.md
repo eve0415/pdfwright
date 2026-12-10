@@ -307,7 +307,7 @@ export const previewPage = (input: Uint8Array, pageIndex: number): PagePreview =
 
 ### Rendering in little memory
 
-The default limits let one `renderPage` call hold several hundred MiB on a hostile page. This example lowers them to a tested set of `loadDocument` and `renderPage` options, which draws ordinary pages as the defaults do and refuses or degrades the pages that would need more. [Rendering in little memory](docs/rendering.md#rendering-in-little-memory) gives what one call holds under the set, its total, what the total leaves out, and what the set refuses.
+The default limits let one `renderPage` call hold several hundred MiB on a hostile page. This example lowers them to a tested set of `loadDocument` and `renderPage` options, which draws ordinary pages as the defaults do, refuses or degrades some pages that would need more, and still leaves some holders bounded only by the work a call may do. [Rendering in little memory](docs/rendering.md#rendering-in-little-memory) gives what one call holds under the set, its total, what the total leaves out, and what the set refuses.
 
 ```ts
 import type { LoadOptions } from '@pdfwright/core';
