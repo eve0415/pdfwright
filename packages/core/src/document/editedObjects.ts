@@ -57,6 +57,38 @@ const keptObject = (value: PdfObject): PdfObject => {
   return copy.kind === 'stream' ? { ...copy, data: retainStreamBytes(copy.data, streamMeter) } : copy;
 };
 
+// The name and key arrays a stored object holds, one for each place it holds one, each container walked once, no reference followed.
+const namesOf = (change: ObjectChange | undefined): Array<Uint8Array> => {
+  const arrays: Array<Uint8Array> = [];
+  if (change === undefined || 'deleted' in change) {
+    return arrays;
+  }
+  const pending: Array<PdfObject> = [change.value];
+  const seen = new WeakSet<object>();
+  for (let value = pending.pop(); value !== undefined; value = pending.pop()) {
+    if (value.kind === 'name') {
+      arrays.push(value.bytes);
+    } else if (value.kind === 'array') {
+      if (!seen.has(value.items)) {
+        seen.add(value.items);
+        for (const item of value.items) {
+          pending.push(item);
+        }
+      }
+    } else if (value.kind === 'dictionary' || value.kind === 'stream') {
+      const entries = value.kind === 'dictionary' ? value.entries : value.dictionary;
+      if (!seen.has(entries)) {
+        seen.add(entries);
+        forEachEntry(entries, (key, item) => {
+          arrays.push(key);
+          pending.push(item);
+        });
+      }
+    }
+  }
+  return arrays;
+};
+
 /**
  * What a reference to a changed object reads. ISO 32000-1:2008, 7.5.4 frees a deleted object's entry, and 7.3.10 reads a reference to it as null, at any generation, as a free entry of the file reads.
  * ISO 32000-1:2008, 7.5.6: an object that was set "retains the same object number and generation number as before", so a reference naming another generation of an object the source holds is read under the generationMismatch policy, as one to an unedited object is, at the offset of the object the source writes or at 0 for a member of an object stream.
@@ -90,7 +122,9 @@ export class EditedObjects implements ObjectResolver {
   readonly store: ObjectStore;
   readonly changes: Map<number, ObjectChange> = new Map<number, ObjectChange>();
   readonly producedStreams: Map<number, StreamProducer> = new Map<number, StreamProducer>();
-  private nameOwners: WeakMap<Uint8Array, number> | undefined = new WeakMap();
+  // The name and key arrays the stored edits hold, each with the number of times the indexed edits hold it, and the arrays each indexed object holds; made at the first question after an edit, and brought up to date at each later question from the objects changed since (`unindexed`), so that an edit itself walks nothing.
+  private names: { readonly owners: WeakMap<Uint8Array, number>; readonly held: Map<number, ReadonlyArray<Uint8Array>> } | undefined;
+  private readonly unindexed = new Set<number>();
   private next: number;
   private revision = 0;
   // The order of edits during a synchronous operation that compares past reads, with -1 for changes that can affect every object.
@@ -285,54 +319,47 @@ export class EditedObjects implements ObjectResolver {
     return this.resolve(value.objectNumber, value.generation);
   }
 
-  /** Whether the document keeps this name array in its edits or its table of shared names. */
+  /** Whether the document keeps this name array in its edits or its table of shared names. The first question after edits walks the objects they changed since the last question, each container once. */
   readonly sharesName: (bytes: Uint8Array) => boolean = bytes => {
-    if (this.nameOwners === undefined) {
-      this.nameOwners = new WeakMap();
-      for (const change of this.changes.values()) {
-        this.countNames(change, 1);
-      }
+    if (this.changes.size === 0) {
+      return this.store.sharesName(bytes);
     }
-    return this.nameOwners.has(bytes) || this.store.sharesName(bytes);
+    return this.indexedNames().has(bytes) || this.store.sharesName(bytes);
   };
 
-  // Counts occurrences in one stored object, once per container, without following references.
-  private countNames(change: ObjectChange | undefined, amount: 1 | -1): void {
-    const { nameOwners } = this;
-    if (nameOwners === undefined || change === undefined || 'deleted' in change) {
-      return;
+  // The index of the names the stored edits hold, made or brought up to date for the objects changed since the last question.
+  private indexedNames(): WeakMap<Uint8Array, number> {
+    let { names } = this;
+    if (names === undefined) {
+      names = { owners: new WeakMap(), held: new Map() };
+      this.names = names;
+      for (const number of this.changes.keys()) {
+        this.unindexed.add(number);
+      }
     }
-    const pending: Array<PdfObject> = [change.value];
-    const seen = new WeakSet<object>();
-    const count = (bytes: Uint8Array): void => {
-      const owners = (nameOwners.get(bytes) ?? 0) + amount;
-      if (owners === 0) {
-        nameOwners.delete(bytes);
-      } else {
-        nameOwners.set(bytes, owners);
+    const { owners, held } = names;
+    const count = (arrays: ReadonlyArray<Uint8Array>, amount: 1 | -1): void => {
+      for (const array of arrays) {
+        const owned = (owners.get(array) ?? 0) + amount;
+        if (owned === 0) {
+          owners.delete(array);
+        } else {
+          owners.set(array, owned);
+        }
       }
     };
-    for (let value = pending.pop(); value !== undefined; value = pending.pop()) {
-      if (value.kind === 'name') {
-        count(value.bytes);
-      } else if (value.kind === 'array') {
-        if (!seen.has(value.items)) {
-          seen.add(value.items);
-          for (const item of value.items) {
-            pending.push(item);
-          }
-        }
-      } else if (value.kind === 'dictionary' || value.kind === 'stream') {
-        const entries = value.kind === 'dictionary' ? value.entries : value.dictionary;
-        if (!seen.has(entries)) {
-          seen.add(entries);
-          forEachEntry(entries, (key, item) => {
-            count(key);
-            pending.push(item);
-          });
-        }
+    for (const number of this.unindexed) {
+      count(held.get(number) ?? [], -1);
+      const arrays = namesOf(this.changes.get(number));
+      count(arrays, 1);
+      if (arrays.length === 0) {
+        held.delete(number);
+      } else {
+        held.set(number, arrays);
       }
     }
+    this.unindexed.clear();
+    return owners;
   }
 
   /**
@@ -449,8 +476,9 @@ export class EditedObjects implements ObjectResolver {
       'value' in change ? change.value : undefined,
     );
     this.producedStreams.delete(objectNumber);
-    this.countNames(previous, -1);
-    this.countNames(change, 1);
+    if (this.names !== undefined) {
+      this.unindexed.add(objectNumber);
+    }
     this.changes.set(objectNumber, change);
     this.objectChanged(objectNumber);
   }
@@ -509,8 +537,6 @@ export class EditedObjects implements ObjectResolver {
   /** A copy of these edits that shares the source: edits made to it change nothing here until they are adopted. */
   fork(): EditedObjects {
     const fork = new EditedObjects(this.store);
-    // A rollback snapshot needs no name index unless it is queried itself.
-    fork.nameOwners = undefined;
     fork.adopt(this);
     return fork;
   }
@@ -520,15 +546,17 @@ export class EditedObjects implements ObjectResolver {
     for (const [number, previous] of this.changes) {
       const replacement = other.changes.get(number);
       if (previous !== replacement) {
-        this.countNames(previous, -1);
+        if (this.names !== undefined) {
+          this.unindexed.add(number);
+        }
         if ('value' in previous) {
           this.store.discardStreamJoin(number, previous.value, replacement !== undefined && 'value' in replacement ? replacement.value : undefined);
         }
       }
     }
     for (const [number, replacement] of other.changes) {
-      if (this.changes.get(number) !== replacement) {
-        this.countNames(replacement, 1);
+      if (this.names !== undefined && this.changes.get(number) !== replacement) {
+        this.unindexed.add(number);
       }
       if (!this.changes.has(number)) {
         this.store.discardStreamJoin(number, undefined, 'value' in replacement ? replacement.value : undefined);

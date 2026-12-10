@@ -119,7 +119,7 @@ describe('object changes', () => {
     expect(known(fork)).toStrictEqual([false, false]);
   });
 
-  it('walks each shared container once per edit and defers walking a fork until a name is queried', () => {
+  it('walks each container an edited object holds once, at the first question after the edit, and walks no replaced or deleted value', () => {
     let arrayWalks = 0;
     let dictionaryWalks = 0;
     class Items extends Array<PdfDirectObject> {
@@ -156,12 +156,39 @@ describe('object changes', () => {
     const released = [arrayWalks, dictionaryWalks, objects.sharesName(leaf.bytes)];
     const forkShares = fork.sharesName(leaf.bytes);
     expect([stored, snapshot, afterDiscard, released, [forkShares, fork.sharesName(leaf.bytes), arrayWalks, dictionaryWalks]]).toStrictEqual([
-      [1, 1, true],
+      [0, 0, true],
       [1, 1],
       [false, 1, 1],
-      [2, 2, false],
-      [true, true, 3, 3],
+      [1, 1, false],
+      [true, true, 2, 2],
     ]);
+  });
+
+  it('walks nothing while edits are made and, at the next question, only the values stored then', () => {
+    let walks = 0;
+    class Items extends Array<PdfDirectObject> {
+      override [Symbol.iterator](): ArrayIterator<PdfDirectObject> {
+        walks++;
+        return super[Symbol.iterator]();
+      }
+    }
+    const objects = editsOf(load());
+    const holders = [ref(5, 2), objects.add(pdfInteger(0))];
+    const leaves = Array.from({ length: 1000 }, (_, index) => pdfName(`Leaf${String(index)}`));
+    const first = objects.sharesName(leaves[0]?.bytes ?? new Uint8Array());
+    for (const leaf of leaves) {
+      for (const holder of holders) {
+        objects.setOwned(holder, { kind: 'array', items: new Items(leaf) });
+      }
+    }
+    const beforeQuestion = walks;
+    const last = leaves.at(-1)?.bytes ?? new Uint8Array();
+    const answers = [objects.sharesName(leaves[0]?.bytes ?? new Uint8Array()), objects.sharesName(last)];
+    const afterQuestion = walks;
+    objects.setOwned(holders[0] ?? ref(5, 2), { kind: 'array', items: new Items(leaves[0] ?? pdfName('Leaf0')) });
+    const afterEdit = walks;
+    const again = [objects.sharesName(leaves[0]?.bytes ?? new Uint8Array()), objects.sharesName(last)];
+    expect([first, beforeQuestion, answers, afterQuestion, afterEdit, again, walks]).toStrictEqual([false, 0, [false, true], 2, 2, [true, true], 3]);
   });
 
   it('recognises assigned object numbers at both ends of the added range, including deleted additions', () => {
