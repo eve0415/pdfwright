@@ -266,8 +266,12 @@ describe('the fonts the content interpreter keeps', () => {
     }
     const before = heldBytes();
     const complete = inOperation(() => interpretPage(source, 0, { fonts: new FontCache(source, undefined, 'least-recently-used') }).complete);
+    if (held === undefined) {
+      throw new Error('the page did not draw image SENTINEL');
+    }
+    expect(complete).toBe(true);
     // The cache keeps at most MAX_FONT_CACHE_BYTES counted beside the font that grows past it, about 8 MiB with its glyphs, where the glyphs of all the fonts take about 190 MiB.
-    expect([complete, held === undefined ? undefined : held - before < 2 * MAX_FONT_CACHE_BYTES]).toStrictEqual([true, true]);
+    expect(held - before).toBeLessThan(2 * MAX_FONT_CACHE_BYTES);
   });
 
   it('keeps the fonts of a page that selects many only up to the counted bytes of its cache, the most recently selected', async () => {
@@ -307,8 +311,10 @@ describe('the fonts the content interpreter keeps', () => {
     readTexts(1000);
     const before = heldBytes();
     const texts = readTexts(200_000);
+    const grown = heldBytes() - before;
+    expect(texts).toStrictEqual(new Set(['fi']));
     // Each read builds a text of 2 code units, kept only while it is read; 200,000 reads that each kept even a pointer more would hold 1.6 MB.
-    expect([texts, heldBytes() - before < 1_000_000]).toStrictEqual([new Set(['fi']), true]);
+    expect(grown).toBeLessThan(1_000_000);
   });
 
   it('holds no more than it counts for a simple font that keeps the glyph of code 255 alone', () => {
@@ -321,7 +327,8 @@ describe('the fonts the content interpreter keeps', () => {
   it('holds no more than it counts for a font whose Encoding names 256 glyphs of 127 bytes each, none of them shown', () => {
     const names = Array.from({ length: 256 }, (_, index) => `/u${index.toString(16).padStart(126, '0')}`).join('');
     const [held, counted] = heldAndCounted(`<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding<</Differences[0${names}]>>>>`, 1000, () => undefined);
-    expect([counted, held < counted]).toStrictEqual([64_934, true]);
+    expect(counted).toBe(64_934);
+    expect(held).toBeLessThan(counted);
   });
 
   it('keeps nothing for the codes that the ToUnicode CMap of a dropped font does not map', () => {
@@ -344,8 +351,10 @@ describe('the fonts the content interpreter keeps', () => {
     const glyphs = shown.kind === 'glyphs' ? shown.glyphs : [];
     const before = heldBytes();
     const mapped = inOperation(() => glyphs.filter(glyph => font.toUnicodeText(glyph) !== undefined).length);
+    const grown = heldBytes() - before;
+    expect([glyphs.length, mapped]).toStrictEqual([65_536, 1]);
     // 65,536 entries of at least 28 bytes each would hold 1.8 MB.
-    expect([glyphs.length, mapped, heldBytes() - before < 500_000]).toStrictEqual([65_536, 1, true]);
+    expect(grown).toBeLessThan(500_000);
   });
 
   it('keeps the W entries it builds for the call and lets them be collected once the call returns', () => {
@@ -365,8 +374,13 @@ describe('the fonts the content interpreter keeps', () => {
     const before = heldBytes();
     const complete = inOperation(() => interpretPage(source, 0, { fonts: new FontCache(source, undefined, 'least-recently-used') }).complete);
     const after = heldBytes() - before;
+    if (during === undefined) {
+      throw new Error('the page did not draw image SENTINEL');
+    }
+    expect(complete).toBe(true);
     // The four fonts' 262,144 entries held about 3.6 MB while the page was interpreted, and about 0.3 MB stayed held after.
-    expect([complete, during === undefined ? undefined : during - before > 2_000_000, after < 1_000_000]).toStrictEqual([true, true, true]);
+    expect(during - before).toBeGreaterThan(2_000_000);
+    expect(after).toBeLessThan(1_000_000);
   });
   it('holds the records of the fonts it dropped within the bytes it counts for them, however many fonts it drops', () => {
     const source = internalsOf(
@@ -392,8 +406,10 @@ describe('the fonts the content interpreter keeps', () => {
     readUpTo(60_000);
     const half = heldBytes() - kept;
     readUpTo(120_000);
+    const full = heldBytes() - kept;
     // 56,570 and 116,570 records of these keys would count more than MAX_DROPPED_RECORD_BYTES many times over, and hold about 11 MB and 22 MB; a record of a key of 20 characters counts 276 bytes, so the cache keeps about 15,200 of them while it adds and forgets others.
-    expect([half <= MAX_DROPPED_RECORD_BYTES, heldBytes() - kept <= MAX_DROPPED_RECORD_BYTES]).toStrictEqual([true, true]);
+    expect(half).toBeLessThanOrEqual(MAX_DROPPED_RECORD_BYTES);
+    expect(full).toBeLessThanOrEqual(MAX_DROPPED_RECORD_BYTES);
   });
 });
 
@@ -689,8 +705,12 @@ describe('what a font model keeps of the dictionaries it was read from', () => {
     });
     const before = heldBytes();
     const text = extractText(loaded, 0);
+    if (held === undefined) {
+      throw new Error('the page did not draw image SENTINEL');
+    }
+    expect(text.glyphs).toHaveLength(CMAP_FONTS);
     // Each descriptor counts about 1.5 MB, so the font cache keeps about 11 of the fonts, which held about 16.4 MB while the page was interpreted; the 40 descriptors that the embeddedCmap of each shown font kept held about 54.3 MB.
-    expect([text.glyphs.length, held === undefined ? undefined : held - before < 30_000_000]).toStrictEqual([CMAP_FONTS, true]);
+    expect(held - before).toBeLessThan(30_000_000);
   });
 });
 

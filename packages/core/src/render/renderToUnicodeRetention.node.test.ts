@@ -76,7 +76,7 @@ describe('what rendering holds of ToUnicode text', () => {
     heldWhileDrawing(131_072, 4);
     // Each code's text would hold at least 256 KiB, so the 12 codes more would hold at least 3 MiB.
     const growth = heldWhileDrawing(131_072, 16) - heldWhileDrawing(131_072, 4);
-    expect(growth < MEBIBYTE).toBe(true);
+    expect(growth).toBeLessThan(MEBIBYTE);
   });
 
   it('looks up no code in the ToUnicode CMap while rendering, where text extraction looks up each distinct code once', () => {
