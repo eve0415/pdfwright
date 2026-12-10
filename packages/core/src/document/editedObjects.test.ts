@@ -856,6 +856,29 @@ const asked = (objects: EditedObjects, revision: number, numbers: ReadonlyArray<
   return [changed, questions];
 };
 
+const isThree = (number: number): boolean => number === 3;
+
+// Edits object 3 inside a call that keeps the history and ends it with `end`, then asks that call and a later one whether object 3 changed over the same revisions.
+const seenByLaterCall = (end: () => void) => {
+  const objects = editsOf(load());
+  const before = objects.objectRevision;
+  let edited = before;
+  let inside = false;
+  try {
+    objects.withEditHistory(changedBetween => {
+      objects.set(ref(3), pdfInteger(1));
+      edited = objects.objectRevision;
+      objects.set(ref(1), pdfInteger(1));
+      inside = changedBetween(before, edited, isThree);
+      end();
+    });
+  } catch (error: unknown) {
+    expect(error).toBeInstanceOf(SyntaxError);
+  }
+  const later = objects.withEditHistory(changedBetween => changedBetween(before, edited, isThree));
+  return { inside, later };
+};
+
 describe('the objects edits changed since an object revision', () => {
   it('asks about each object changed since the revision once, latest change last, and about none when nothing changed', () => {
     const objects = editsOf(load());
@@ -942,6 +965,18 @@ describe('the objects edits changed since an object revision', () => {
       });
       expect(changedBetween(before, first, number => number === 3)).toBe(true);
     });
+  });
+
+  it('ends the history with the call that kept it when the call returns', () => {
+    expect(seenByLaterCall(() => undefined)).toStrictEqual({ inside: true, later: false });
+  });
+
+  it('ends the history with the call that kept it when the call throws', () => {
+    expect(
+      seenByLaterCall(() => {
+        throw new SyntaxError('the call failed');
+      }),
+    ).toStrictEqual({ inside: true, later: false });
   });
 
   describe('properties', () => {
