@@ -51,6 +51,7 @@ const expectedInputs = {
   editedReleased: '2d2c0fea6796308227591612ad711b11d93ae3ca19e1e1050ff942e9a5aa57d2',
   editedProviderFlags: '23b9db146405e9b9524b52de238a10dfd01363abf624cad83635892551dffd16',
   maskPageEdge: '1b0827cbfbf5c441c946da3c010c83b2bf4d74ad6fd23b80a6df7b93c2ac3f89',
+  addedPastListed: '133e4606be9c339d766f1289e5811e26f354dd93316cf8d9393375d97ad9c61a',
 };
 
 // Drawn at 144 pixels per inch, each point is two pixels; curves, slanted edges and coordinates off the half point fall inside pixels and are anti-aliased.
@@ -506,7 +507,7 @@ const EDITED_FONT_WARNINGS = [{ kind: 'font-not-drawn', detail: 'Helvetica: not-
 const expectedWarnings = new Map([
   ['largeCidWidths', largeCidWarnings],
   ['largeCidVerticalMetrics', largeCidWarnings],
-  ...[...EDITED_FONT_PAGES].map(name => [name, EDITED_FONT_WARNINGS] as const),
+  ...[...EDITED_FONT_PAGES, 'addedPastListed'].map(name => [name, EDITED_FONT_WARNINGS] as const),
   [
     'defaultSpaceForms',
     [
@@ -579,6 +580,35 @@ const editedProviderFlags = (): Uint8Array<ArrayBuffer> =>
     { number: 12, body: '<</Type/FontDescriptor/FontName/Foo/Flags 34/Ascent 800/Descent -200>>' },
   ]);
 
+// A page that shows A in font 10, a TrueType font whose Widths names object 2,147,483,648, past every number the cross-reference stream lists, then A in font 11, for which fontProvider is asked and adds an array that gives A a width of 1000, and AA in font 10 again: the stream lists object 2,147,483,647, so the array takes 2,147,483,648, font 10 is read again, and the second A of AA is drawn 10 points after the first.
+const addedPastListed = (): Uint8Array<ArrayBuffer> =>
+  buildPdf([
+    {
+      xref: 'stream',
+      xrefStreamNumber: 5,
+      trailer: '/Root 1 0 R',
+      objects: [
+        { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+        { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+        { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 60 30]/Resources<</Font<</A 10 0 R/M 11 0 R>>>>/Contents 4 0 R>>' },
+        { number: 4, body: streamBody('', '0.1 0.2 0.7 rg BT /A 10 Tf 1 0 0 1 4 10 Tm (A) Tj /M 10 Tf (A) Tj /A 10 Tf 1 0 0 1 20 10 Tm (AA) Tj ET') },
+        {
+          number: 10,
+          body: '<</Type/Font/Subtype/TrueType/BaseFont/Boxes/Encoding/WinAnsiEncoding/FirstChar 65/LastChar 65/Widths 2147483648 0 R/FontDescriptor<</Flags 32/FontFile2 13 0 R>>>>',
+        },
+        {
+          number: 13,
+          body: streamBody(
+            '',
+            latin1Text(syntheticTrueType({ name: 'Boxes', glyphs: [{ advance: 500 }, { advance: 500, box: [0, 0, 500, 700] }], characters: [[0x41, 1]] })),
+          ),
+        },
+        { number: 11, body: '<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>' },
+        { number: 2_147_483_647, body: 'null' },
+      ],
+    },
+  ]).bytes;
+
 const providedBox = (height: number): Uint8Array =>
   syntheticTrueType({ name: 'Provided', glyphs: [{ advance: 500 }, { advance: 500, box: [0, 0, 500, height] }], characters: [[0x41, 1]] });
 
@@ -623,6 +653,7 @@ it('pins the render revision and the pixels and PNG bytes of fixed pages', async
     editedReleased: editedReleased(),
     editedProviderFlags: editedProviderFlags(),
     maskPageEdge: maskPageEdge(),
+    addedPastListed: addedPastListed(),
   };
   const inputHashes = Object.fromEntries(await Promise.all(Object.entries(inputs).map(async ([name, bytes]) => [name, await sha256(bytes)] as const)));
   assert.deepEqual(inputHashes, expectedInputs, 'An input fixture changed. Record its new hash and the resulting hashes at the same RENDER_REVISION.');
@@ -639,9 +670,22 @@ it('pins the render revision and the pixels and PNG bytes of fixed pages', async
           document.set({ kind: 'reference', objectNumber: 11, generation: 0 }, document.get({ kind: 'reference', objectNumber: 12, generation: 0 }));
           return providedBox(flags === 32 ? 700 : 300);
         };
-        const provider = name === 'editedProviderFlags' ? editDescriptor : EDITED_FONT_PAGES.has(name) ? fontProvider : undefined;
+        // On addedPastListed, fontProvider adds the Widths array of font 10 at its first request.
+        const added: Array<number> = [];
+        const addWidths = (): undefined => {
+          if (added.length === 0) {
+            added.push(document.object({ kind: 'array', items: [{ kind: 'integer', value: 1000 }] }).objectNumber);
+          }
+          return undefined;
+        };
+        const provider =
+          name === 'editedProviderFlags' ? editDescriptor : name === 'addedPastListed' ? addWidths : EDITED_FONT_PAGES.has(name) ? fontProvider : undefined;
         const page = renderPage(document, 0, provider === undefined ? { size: PPI_144 } : { size: PPI_144, fontProvider: provider });
-        expect({ name, warnings: page.warnings }).toStrictEqual({ name, warnings: expectedWarnings.get(name) ?? [] });
+        expect({ name, warnings: page.warnings, added }).toStrictEqual({
+          name,
+          warnings: expectedWarnings.get(name) ?? [],
+          added: name === 'addedPastListed' ? [2_147_483_648] : [],
+        });
         return [name, { rgba: await sha256(page.rgba), png: await sha256(encodePng(page)) }] as const;
       }),
     ),

@@ -16,7 +16,9 @@ import {
   listColorants,
   listFonts,
   loadDocument,
+  pdfArray,
   pdfDictionary,
+  pdfInteger,
   pdfName,
   pdfReference,
   pdfString,
@@ -167,6 +169,7 @@ const expectedInputs = {
   reusedRecordEditedSource: '6937602126f4c36f7f4558aedcac27de3e6b288ae77acfcb8acb1ba8eb1b7a29',
   directFontValuesSource: '6880a35988849ec11f8a6b93fc69061fcfec7d376788c89db775ce3d1dc12972',
   readRangeGapSource: 'c2adcb34ef03d06ca440337f27549a375aedfd4d22beb1cea288ed0a66cba357',
+  addedPastListedSource: '8a89b2f968becffe3859bde32862caa9a259ee87fb0acf991e7383ca91bf8a14',
   droppedRecordsSource: '1a099358f54377f00c53602bf7bc3bd22a59fea0f4eae9fb8b41a2f61a212584',
   forgottenRecordSource: '492f7e67247719f39c53fc3375a52aacb28b79cccf35202c2f34e9cdd5907617',
   directFontFormSource: '246bb9a53b4d02fef62719973f72eb34a1a5d0da86249a43ddde62ca4addbddb',
@@ -466,6 +469,24 @@ const readRangeGapSource = (): Uint8Array<ArrayBuffer> =>
     { number: 40, body: `[/X ${Array.from({ length: 17 }, (_, index) => `${String(100 + 2 * index)} 0 R`).join(' ')}]` },
     ...Array.from({ length: 34 }, (_, index) => ({ number: 100 + index, body: '0' })),
   ]);
+
+// A page that selects font A, whose Widths names object 2,147,483,648, past every number the cross-reference stream lists, fills a rectangle and selects A again; the stream lists object 2,147,483,647, so an object added at the fill takes 2,147,483,648.
+const addedPastListedSource = (): Uint8Array<ArrayBuffer> =>
+  buildPdf([
+    {
+      xref: 'stream',
+      xrefStreamNumber: 5,
+      trailer: '/Root 1 0 R',
+      objects: [
+        { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+        { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+        { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]/Resources<</Font<</A 10 0 R>>>>/Contents 4 0 R>>' },
+        { number: 4, body: streamBody('', 'BT /A 10 Tf ET 0 0 1 1 re f BT /A 10 Tf ET') },
+        { number: 10, body: '<</Type/Font/Subtype/Type1/BaseFont/Helvetica/FirstChar 65/LastChar 65/Widths 2147483648 0 R>>' },
+        { number: 2_147_483_647, body: 'null' },
+      ],
+    },
+  ]).bytes;
 
 // A page that selects font A, whose ToUnicode CMap maps A to "fi", then six fonts of 90,000 values each in a saved graphics state, so that the content interpreter's font cache drops A, and then shows three As in A, which the restored state still holds, so that the text of each glyph is built and charged again.
 const droppedTextSource = (): Uint8Array<ArrayBuffer> => {
@@ -2636,6 +2657,7 @@ const inputs = {
   reusedRecordEditedSource: reusedRecordEditedSource(),
   directFontValuesSource: directFontValuesSource(),
   readRangeGapSource: readRangeGapSource(),
+  addedPastListedSource: addedPastListedSource(),
   droppedRecordsSource: droppedRecordsSource(19_135),
   forgottenRecordSource: droppedRecordsSource(19_136),
   directFontFormSource: directFontFormSource(),
@@ -2801,6 +2823,14 @@ const chargeMeasurements = () => {
     'walkPaints.readRangeGap': () =>
       charged(inputs.readRangeGapSource, document => {
         walkEditingAtFills(document, [setTo(document, 101, 133)]);
+      }),
+    'walkPaints.addedPastListed': () =>
+      charged(inputs.addedPastListedSource, document => {
+        walkEditingAtFills(document, [
+          () => {
+            expect(document.object(pdfArray([pdfInteger(500)])).objectNumber, 'The object added must take the number font A reads.').toBe(2_147_483_648);
+          },
+        ]);
       }),
     // At maxGlyphs 1 the walk is refused at the glyph the procedure shows, before it reads the form.
     'walkPaints.glyphsRefused': () =>

@@ -17,5 +17,6 @@
  * They include a page that shows text in fonts restored by Q after the content interpreter's font cache dropped them, past the 16 MiB of dropped fonts that graphics states keep, so that the oldest is read again.
  * They include a text clip that fits with 512 reduced Differences items and is refused with `clip-paths` with 513.
  * They include a text clip of 100 glyphs, each shown twice, in a font written directly in the page's resources under a name of 60,000 bytes, whose outlines the default outline cache keeps.
+ * They include a walk whose `visit` adds an object to a file whose cross-reference data lists object 2,147,483,647, so that the object takes the number past it that a font's Widths names, and the font selected again is read again, charged its count.
  */
-export const CHARGE_REVISION: number = 27;
+export const CHARGE_REVISION: number = 28;

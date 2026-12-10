@@ -1,11 +1,9 @@
-import { MAX_OBJECT_NUMBER } from '../xref/xrefSection.ts';
-
 // The most ranges a set keeps.
 const MAX_RANGES = 16;
 
 /**
- * The numbers of the indirect objects whose reads decided a font, kept as a superset: at most 16 ranges of object numbers, sorted, apart and not adjacent, each from 0 to MAX_OBJECT_NUMBER.
- * A number inside or next to a range extends it, and a number that would make a 17th range joins the two neighbouring ranges with the smallest gap between them, the lowest such pair first, so that the set may hold numbers no read named; a font that holds one is read again after an edit of it, which costs a load and never serves a stale font. `everything` makes the set hold every number. A number past MAX_OBJECT_NUMBER, which a dangling reference can name, is left out: no edit can change it, since set and delete need an object in use, the cross-reference data names none past MAX_OBJECT_NUMBER, and add would have to add more than two billion objects to reach one.
+ * The numbers of the indirect objects whose reads decided a font, kept as a superset: at most 16 ranges of object numbers, sorted, apart and not adjacent, each from 0 to Number.MAX_SAFE_INTEGER.
+ * A number inside or next to a range extends it, and a number that would make a 17th range joins the two neighbouring ranges with the smallest gap between them, the lowest such pair first, so that the set may hold numbers no read named; a font that holds one is read again after an edit of it, which costs a load and never serves a stale font. `everything` makes the set hold every number. The bound is Number.MAX_SAFE_INTEGER, not MAX_OBJECT_NUMBER: the parser reads a reference's object number up to Number.MAX_SAFE_INTEGER, and `EditedObjects.add` numbers a new object from one above the highest number the cross-reference data lists, so the first object added to a file that lists MAX_OBJECT_NUMBER takes MAX_OBJECT_NUMBER + 1, a number a dangling reference read before the edit can name. A number below 0 names no object and is left out.
  * Measured on Node 26, a set held 64 bytes empty, 96 with one range or with every number, 144 with 4 ranges and 336 with 16, however many numbers it was given.
  */
 export class ReadSet {
@@ -38,7 +36,7 @@ export class ReadSet {
 
   /** Adds `number`, extending a range it is inside or next to, else adding a range for it and joining the two closest ranges past 16. */
   add(number: number): void {
-    if (number < 0 || number > MAX_OBJECT_NUMBER) {
+    if (number < 0 || number > Number.MAX_SAFE_INTEGER) {
       return;
     }
     const { bounds } = this;
@@ -71,8 +69,8 @@ export class ReadSet {
     this.bounds = added.toSpliced(closest, 2);
   }
 
-  /** Makes the set hold every number from 0 to MAX_OBJECT_NUMBER. */
+  /** Makes the set hold every number from 0 to Number.MAX_SAFE_INTEGER. */
   everything(): void {
-    this.bounds = [0, MAX_OBJECT_NUMBER];
+    this.bounds = [0, Number.MAX_SAFE_INTEGER];
   }
 }
