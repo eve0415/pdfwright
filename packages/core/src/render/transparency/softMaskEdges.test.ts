@@ -400,6 +400,8 @@ describe('soft masks at the page edge', () => {
     { edge: 'right', outside: '0.1 0 0 5.8 10.85 0', inside: '0.1 0 0 5.8 10.65 0', pixels: [10, 21, 32, 43, 54, 65], alpha: 204 },
     { edge: 'right, touching', outside: '0.1 0 0 5.8 10.8 0', inside: '0.1 0 0 5.8 10.65 0', pixels: [10, 21, 32, 43, 54, 65], alpha: 204 },
     { edge: 'bottom', outside: '10 0 0 0.1 0 -0.14', inside: '10 0 0 0.1 0 0.04', pixels: [55, 56, 57, 58, 59, 60, 61, 62, 63, 64], alpha: 204 },
+    { edge: 'right, rotated', outside: '0.2 2 0.04 -0.004 10.82 2', inside: '0.2 2 0.04 -0.004 10.62 2', pixels: [32, 43], alpha: 204 },
+    { edge: 'bottom, rotated', outside: '2 0.2 -0.004 0.04 2.4 -0.25', inside: '2 0.2 -0.004 0.04 2.4 -0.1', pixels: [57, 58], alpha: 204 },
     { edge: 'corner', outside: '0.4 0.4 0.04 -0.04 10.6 -0.25', inside: '0.4 0.4 0.04 -0.04 10.5 -0.25', pixels: [65], alpha: 163 },
   ])('paints an image hairline in a mask only if its square reaches the page at the $edge edge', ({ outside, inside, pixels, alpha }) => {
     const box = '0 0 10.8 5.8';
