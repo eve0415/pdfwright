@@ -398,6 +398,44 @@ describe('what fontProvider gave', () => {
       },
     ]);
   });
+
+  it('counts the bytes of every program it draws from for a font key, the first answer and one asked for after an edit changed the request', () => {
+    // Descriptor 23 differs from the font's descriptor 21 only in its Flags, 34 against 32, which the request carries.
+    const { document, source } = documentOf(0, [
+      PROVIDED,
+      PROVIDED_DESCRIPTOR,
+      { number: 23, body: '<</Type/FontDescriptor/FontName/Provided/Flags 34/Ascent 800/Descent -200>>' },
+    ]);
+    const asked: Array<number | undefined> = [];
+    const result = inOperation(() => {
+      // A copy of the program for each request, so that the two answers hold different buffers.
+      const drawer = new TextDrawer(
+        source,
+        font => {
+          asked.push(font.flags);
+          return Uint8Array.from(data);
+        },
+        () => undefined,
+      );
+      // A of font 20 through a model read now, whose identity is its own.
+      const draw = (): GlyphShape['kind'] => {
+        const model = new FontCache(source, undefined, 'least-recently-used').font(pdfReference(20, 0), '20.0');
+        const split = model.glyphs(latin1Bytes('A'), Number.POSITIVE_INFINITY, { checks: 0 });
+        const [glyph] = split.kind === 'glyphs' ? split.glyphs : [];
+        if (glyph === undefined) {
+          throw new Error('A does not split');
+        }
+        return drawer.shape({ font: drawFont(model), glyph, matrix: [1, 0, 0, 1, 0, 0], positionKnown: true }).kind;
+      };
+      const first = draw();
+      const afterFirst = drawer.providedBytes;
+      document.set(pdfReference(21, 0), document.get(pdfReference(23, 0)));
+      drawer.refresh();
+      return { shapes: [first, draw()], bytes: [afterFirst, drawer.providedBytes] };
+    });
+    // The program is 808 bytes, so the two answers hold 1,616.
+    expect([result, asked, data.length]).toStrictEqual([{ shapes: ['outline', 'outline'], bytes: [808, 1616] }, [32, 34], 808]);
+  });
 });
 
 describe('the font programs a TextDrawer keeps across a change of object revision', () => {
