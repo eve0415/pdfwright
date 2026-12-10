@@ -52,6 +52,23 @@ const PROVIDED: TestObject = {
 };
 const PROVIDED_DESCRIPTOR: TestObject = { number: 21, body: '<</Type/FontDescriptor/FontName/Provided/Flags 32/Ascent 800/Descent -200>>' };
 
+// Object `number`, a Type 0 font named `name` with no program, whose descendant, `number` + 1, with descriptor `number` + 2, names CIDSystemInfo 9.
+const orderingFont = (number: number, name: string): ReadonlyArray<TestObject> => [
+  { number, body: `<</Type/Font/Subtype/Type0/BaseFont/${name}/Encoding/Identity-H/DescendantFonts[${String(number + 1)} 0 R]>>` },
+  {
+    number: number + 1,
+    body: `<</Type/Font/Subtype/CIDFontType2/BaseFont/${name}/CIDSystemInfo 9 0 R/FontDescriptor ${String(number + 2)} 0 R/DW 500>>`,
+  },
+  { number: number + 2, body: `<</Type/FontDescriptor/FontName/${name}/Flags 4/Ascent 800/Descent -200>>` },
+];
+
+// The two-byte code an orderingFont shows, CID 1 through Identity-H.
+const ORDERING_CODE = '\u0000\u0001';
+
+// The request fontProvider is given for the orderingFont named `name` when CIDSystemInfo 9 has an Ordering of `length` Os, serialized.
+const orderingRequest = (name: string, length: number): string =>
+  JSON.stringify({ name, subtype: 'Type0', reason: 'not-embedded', flags: 4, ordering: 'O'.repeat(length) });
+
 // Object 30, a font with no program whose Differences array holds 4 entries: the code 65, then three names of 2, 3 and 1 characters, 6 in all.
 const DIFFERENCES: TestObject = {
   number: 30,
@@ -132,6 +149,34 @@ const chargeOf = (run: () => void): number => {
   const before = currentMeter().used;
   run();
   return currentMeter().used - before;
+};
+
+// Draws a glyph of fonts 20 and 30, orderingFonts named A and Bb whose descendants both name CIDSystemInfo 9, of an Ordering of `length` Os, and gives the request fontProvider is asked with for each, serialized, and what was charged from the start of its draw until it is asked.
+const requestsAndCharges = (length: number): ReadonlyArray<readonly [string, number]> => {
+  const { source } = documentOf(0, [
+    { number: 9, body: `<</Registry(Adobe)/Ordering(${'O'.repeat(length)})/Supplement 0>>` },
+    ...orderingFont(20, 'A'),
+    ...orderingFont(30, 'Bb'),
+  ]);
+  const requests: Array<readonly [string, number]> = [];
+  let start = 0;
+  const provider: FontProvider = font => {
+    requests.push([JSON.stringify(font), currentMeter().used - start]);
+    return undefined;
+  };
+  drawing(
+    source,
+    [20, 30],
+    provider,
+    draw => {
+      for (const number of [20, 30]) {
+        start = currentMeter().used;
+        draw(number, ORDERING_CODE);
+      }
+    },
+    { characters: [ORDERING_CODE] },
+  );
+  return requests;
 };
 
 const encodedFont = (number: number, encoding: string): TestObject => ({
@@ -292,6 +337,20 @@ describe('what fontProvider gave', () => {
       return [first, draw()];
     });
     expect([result, asked]).toStrictEqual([['box', 'box'], ['Provided']]);
+  });
+
+  it('charges the first request of each font key 256 bytes plus two for each code unit of its serialized fields before asking, also when fonts share one Ordering', () => {
+    // Serialized, the request of A is ["A","Type0","not-embedded","4","O…"], 35 code units beside the Os, and that of Bb 36: 256 + 2 × (35 + 1) = 328 and 256 + 2 × (36 + 1) = 330 for one O, and 2,000 more each for 1,001.
+    expect([requestsAndCharges(1), requestsAndCharges(1001)]).toStrictEqual([
+      [
+        [orderingRequest('A', 1), 328],
+        [orderingRequest('Bb', 1), 330],
+      ],
+      [
+        [orderingRequest('A', 1001), 2328],
+        [orderingRequest('Bb', 1001), 2330],
+      ],
+    ]);
   });
 
   it('keeps the bytes of a program it draws from, and of a program it cannot draw only the note, which a font entry made again takes', () => {

@@ -78,8 +78,8 @@ describe('a font read before the object revision changed', () => {
   it('has its program and glyph outline read again, charged again, once the revision has changed, and not for a later string shown under the same revision', () => {
     const data = program(0);
     // Without the edit the embedded font's program and its glyph's 4 points are read once for its three strings. With it, the first string after the change reads both again, and the second string takes them from what that read kept.
-    expect(spent(data, false)).toBe(8899);
-    expect(spent(data, true)).toBe(9868);
+    expect(spent(data, false)).toBe(9249);
+    expect(spent(data, true)).toBe(10_218);
     // The program's 1,000 padding bytes and 16-byte table record are charged once more with the edit, as the data is read once more.
     const long = program(1000);
     expect(spent(long, true) - spent(data, true)).toBe(spent(long, false) - spent(data, false) + (long.length - data.length));
@@ -331,7 +331,7 @@ describe('what fontProvider gave for a font whose objects an edit made during th
         },
       }),
     );
-    expect(budget.processedBytes.spent).toBe(7336);
+    expect(budget.processedBytes.spent).toBe(7678);
     const freshRequests: Array<MissingFont> = [];
     const fresh = renderPage(document, 0, {
       size: PPI_72,
@@ -347,7 +347,7 @@ describe('what fontProvider gave for a font whose objects an edit made during th
     });
   });
 
-  it('reuses earlier requests and charges each additional request before calling the provider', () => {
+  it('reuses earlier requests and charges each request, the first included, before calling the provider', () => {
     const source = textPdfBytes({
       pages: [{ resources: '/Font<</F 10 0 R>>', content: `BT 1 1 Td ${'/F 10 Tf (A) Tj '.repeat(5)}ET`, mediaBox: '0 0 30 12' }],
       objects: [{ number: 10, body: missingFont('Foo', 500) }, MISSING_DESCRIPTOR],
@@ -370,14 +370,14 @@ describe('what fontProvider gave for a font whose objects an edit made during th
     };
     const asked: Array<readonly [number | undefined, number]> = [];
     const requests = [
-      [32, 4454],
-      [33, 13_013],
-      [34, 20_812],
+      [32, 4796],
+      [33, 13_355],
+      [34, 21_154],
     ];
-    expect([draw(28_619, asked), asked]).toStrictEqual([28_619, requests]);
+    expect([draw(28_961, asked), asked]).toStrictEqual([28_961, requests]);
     for (const [limit, expected] of [
-      [20_812, requests],
-      [20_811, requests.slice(0, 2)],
+      [21_154, requests],
+      [21_153, requests.slice(0, 2)],
     ] as const) {
       const askedAtLimit: Array<readonly [number | undefined, number]> = [];
       expect(() => draw(limit, [])).toThrow(ResourceLimitError);
@@ -502,7 +502,7 @@ describe('what fontProvider gave, in a call with no edit', () => {
         },
       }),
     );
-    expect({ asked, charged: budget.processedBytes.spent }).toStrictEqual({ asked: ['Foo', 'Bar'], charged: 48_899 });
+    expect({ asked, charged: budget.processedBytes.spent }).toStrictEqual({ asked: ['Foo', 'Bar'], charged: 49_583 });
   });
 });
 
