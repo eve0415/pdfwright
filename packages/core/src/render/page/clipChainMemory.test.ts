@@ -9,6 +9,11 @@ import { PATH_CLOSE, PATH_LINE, PATH_MOVE } from '../../content/rawPath.ts';
 import { createBudget } from '../../document/budget.ts';
 import { internalsOf } from '../../document/documentInternals.ts';
 import { loadDocument } from '../../document/loadDocument.ts';
+import { drawFont } from '../../font/drawFont.ts';
+import { FontCache } from '../../font/loadFont.ts';
+import { pdfReference } from '../../object/pdfObject.ts';
+import { latin1Bytes, latin1Text, streamBody } from '../../testing/pdfBuilder.ts';
+import { syntheticTrueType } from '../../testing/syntheticTrueType.ts';
 import { textPdfBytes } from '../../testing/textPdf.ts';
 import { RenderMemory } from '../renderMemory.ts';
 import { renderPage } from '../renderPage.ts';
@@ -238,5 +243,62 @@ describe('the nodes under a failed node', () => {
       expect(chain.clipFor(leaf)).toBe('failed');
       expect([readsOfMiddle.count, readsOfLeaf.count]).toStrictEqual([1, 1]);
     });
+  });
+});
+
+describe('the glyph outlines a text clip reserves', () => {
+  // Fonts 10 and 20, simple TrueType fonts whose descriptor 11 embeds one program, whose A is a box of 500 by 700 units: its outline, 5 verbs and 4 points, is reserved at 512 bytes and its arrays, 581.
+  const program = syntheticTrueType({ name: 'Box', glyphs: [{ advance: 500 }, { advance: 500, box: [0, 0, 500, 700] }], characters: [[0x41, 1]] });
+  const fontBody = '<</Type/Font/Subtype/TrueType/BaseFont/Box/Encoding/WinAnsiEncoding/FirstChar 65/LastChar 65/Widths[500]/FontDescriptor 11 0 R>>';
+
+  // The peak of render memory while a clip of two copies of A at the same place is built, through a TextDrawer whose outline cache keeps nothing, so that each copy's outline is read again: `fonts` names the font of each copy, `X` and `Y` two objects drawing font 10 (DrawFont) and `Z` font 20.
+  const peakOf = (fonts: readonly ['X' | 'Y' | 'Z', 'X' | 'Y' | 'Z']): number => {
+    const loaded = loadDocument(
+      textPdfBytes({
+        pages: [{ content: '' }],
+        objects: [
+          { number: 10, body: fontBody },
+          { number: 11, body: '<</Type/FontDescriptor/FontName/Box/Flags 32/Ascent 800/Descent -200/FontFile2 12 0 R>>' },
+          { number: 12, body: streamBody('', latin1Text(program)) },
+          { number: 20, body: fontBody },
+        ],
+      }),
+    );
+    const document = internalsOf(loaded);
+    if (document === undefined) {
+      throw new Error('the document has no internals');
+    }
+    const memory = new RenderMemory();
+    const surface = {
+      target: pageTarget(new Uint8ClampedArray(8 * 6 * 4), 8, 6),
+      memory,
+      charges: new RenderCharges(),
+      guard: { left: -1, top: -1, right: 9, bottom: 7 },
+    };
+    // A maxKeptBytes of 8 leaves the outline cache 1 byte, which keeps no outline.
+    const drawer = new TextDrawer(document, undefined, () => undefined, undefined, 8);
+    const chain = new ClipChain(surface, { rect: { left: 0, top: 0, right: 8, bottom: 6 } }, [1, 0, 0, 1, 0, 0], drawer, () => undefined);
+    createBudget([loaded]).run(() => {
+      const cache = new FontCache(document, undefined, 'least-recently-used');
+      const ten = cache.font(pdfReference(10, 0), '10.0');
+      const twenty = cache.font(pdfReference(20, 0), '20.0');
+      const split = ten.glyphs(latin1Bytes('A'), 1, { checks: 0 });
+      const [glyph] = split.kind === 'glyphs' ? split.glyphs : [];
+      if (glyph === undefined) {
+        throw new Error('A does not split');
+      }
+      const drawn = { X: drawFont(ten), Y: drawFont(ten), Z: drawFont(twenty) };
+      chain.clipFor({
+        kind: 'glyphs',
+        glyphs: fonts.map(font => ({ font: drawn[font], glyph, matrix: [4, 0, 0, 4, 1, 1], positionKnown: true })),
+        parent: undefined,
+      });
+    });
+    return memory.peakBytes;
+  };
+
+  it('reserves an outline once for a font key and glyph index read again through another object of the font, and again for another font key', () => {
+    const once = peakOf(['X', 'X']);
+    expect([peakOf(['X', 'Y']) - once, peakOf(['X', 'Z']) - once]).toStrictEqual([0, 581]);
   });
 });

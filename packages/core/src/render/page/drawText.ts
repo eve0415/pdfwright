@@ -22,6 +22,7 @@ import { CLOSE, CUBIC, LINE, MOVE, QUADRATIC } from '../glyph/glyphPath.ts';
 import { DEFAULT_KEPT_BYTES, scaledBound, scaledCount } from '../keptBytes.ts';
 
 import { chargeModeSteps } from './renderCharges.ts';
+import { cutWarningText } from './renderWarnings.ts';
 
 const FLAGS = pdfName('Flags').bytes;
 const ORDERING = pdfName('Ordering').bytes;
@@ -70,14 +71,14 @@ export class FontProviderError extends Error {
   }
 }
 
-/** What a glyph is drawn as: its outline in glyph space, a thousand units to the text space unit, with the coverage mode its winding allows, `glyph`, the glyph's index in its font's program, under which and the font's key the outline cache keeps it, and `source`, the font's FontOutlines `source`, which gives the key of the program its outlines are read from, so that a caller reading it as the glyph is looked up finds that an outline read again from the same program gives the same keys and one read from a program an edit put in place does not, though a path the outline cache still held from before that edit comes under the new program's key; or a box in glyph space, as left, bottom, right and top. */
+/** What a glyph is drawn as: its outline in glyph space, a thousand units to the text space unit, with the coverage mode its winding allows, `glyph`, the glyph's index in its font's program, under which and the font's instance key the outline cache keeps it, and `program`, the key of the program its font's outlines are read from as the glyph is looked up (FontOutlines `source`), so that an outline read again from the same program gives the same keys and one read from a program an edit put in place does not, though a path the outline cache still held from before that edit comes under the new program's key; or a box in glyph space, as left, bottom, right and top. */
 export type GlyphShape =
   | {
       readonly kind: 'outline';
       readonly path: GlyphPath;
       readonly mode: CoverageMode;
       readonly glyph: number;
-      readonly source: FontOutlines['source'];
+      readonly program: string | Uint8Array | undefined;
     }
   | { readonly kind: 'box'; readonly box: readonly [number, number, number, number] };
 
@@ -408,9 +409,10 @@ export class TextDrawer {
     const result = entry.outlines.outline(glyph.glyph);
     if (result.kind === 'refused') {
       const { error } = result;
+      // The key is cut as a kept subject is before the subject is built, which the page's warnings cut to the same text as with the whole key, so that a glyph refused again, which is not charged, copies at most that much of a long key.
       this.warn(
         'paint-not-drawn',
-        `glyph:${font.key}#${String(result.glyph)}`,
+        `glyph:${cutWarningText(font.key)}#${String(result.glyph)}`,
         `glyph ${String(result.glyph)} is drawn as a box: ${error.message}`,
         error.reason,
       );
@@ -423,7 +425,7 @@ export class TextDrawer {
         mode = coverageModeOf(glyphSubpaths(result.path, [1, 0, 0, 1, 0, 0]), chargeModeSteps);
         this.modes.set(result.path, mode);
       }
-      return { kind: 'outline', path: result.path, mode, glyph: result.glyph, source: entry.outlines.source };
+      return { kind: 'outline', path: result.path, mode, glyph: result.glyph, program: entry.outlines.source() };
     }
     if (result.kind === 'cannot-draw' || result.kind === 'not-kept') {
       const name = font.baseFont === undefined ? font.key : latin1(font.baseFont);

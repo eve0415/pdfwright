@@ -1,5 +1,5 @@
 {
-  "revision": 26,
+  "revision": 27,
   "nodeCharges": {
     "searchEndstream.unkeptBlock": 1024,
     "decodeStream.unkeptEndstream": 1455,
@@ -208,6 +208,7 @@
     "renderPage.directTransferPastBytes": 4214250,
     "renderPage.transferPastBytes": 7635495,
     "renderPage.textClipReadAgain": 87836,
+    "renderPage.longNameTextClip": 135999,
     "renderPage.untrackedForms": 30541,
     "renderPage.sharedProfile": 7980,
     "renderPage.profileGroups": 8287491,
