@@ -1,5 +1,5 @@
 {
-  "revision": 24,
+  "revision": 25,
   "nodeCharges": {
     "searchEndstream.unkeptBlock": 1024,
     "decodeStream.unkeptEndstream": 1455,
@@ -64,7 +64,9 @@
     "extractText.restoredFonts": 38747647,
     "extractText.droppedFontRecords": 210916,
     "extractText.forgottenFontRecord": 215247,
+    "extractText.directFontForm": 35120724,
     "extractText.unsharedFontNames": 36446045,
+    "extractText.writtenFontForm": 35202129,
     "extractText.cidWidths": 10599,
     "extractText.largeCollectionCid": 5193,
     "listColorants.paints": 19469,
@@ -189,6 +191,10 @@
     "renderPage.iccLuminosityMask": 12105,
     "renderPage.defaultGrayMask": 10139,
     "renderPage.d1MaskUnion": 12464,
+    "renderPage.maskPageSide": 6730,
+    "renderPage.maskImageOffPage": 7296,
+    "renderPage.maskThinRow": 4837,
+    "renderPage.maskKnockoutSide": 9458,
     "renderPage.transferFunction": 84944,
     "renderPage.failedTransfer": 70790,
     "renderPage.stackLimitTransfer": 221712,

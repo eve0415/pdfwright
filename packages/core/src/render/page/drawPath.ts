@@ -463,7 +463,7 @@ const clippedStroke = (k: number, fs: number): number => roundByte((k * fs) / 25
 
 /**
  * Cuts the unclipped coverages of a fill and a stroke by the clip once, in place, so that the knockout of the two cut coverages is the knockout of the unclipped ones cut by the clip (ISO 32000-1:2008, 8.5.4 and 11.7.4.4).
- * With the clip's coverage k at a pixel, found over the union of the two bands as clipCoverage multiplies in a rectangle's area and a mask, the stroke becomes fs' = k × fs and the fill ff' = k × ff × (1 − fs) / (1 − fs'), which leaves k × (1 − fs) × ff of the fill beside k × fs of the stroke, each rounded to a byte; where k is 255 both are unchanged.
+ * With the clip's coverage k at a pixel, found over the union of the two bands as clipCoverage multiplies in a rectangle's area, as a share of the page box's while a soft mask's group is drawn (CompositeTarget.partialPage), and a mask, the stroke becomes fs' = k × fs and the fill ff' = k × ff × (1 − fs) / (1 − fs'), which leaves k × (1 − fs) × ff of the fill beside k × fs of the stroke, each rounded to a byte; where k is 255 both are unchanged.
  * The clip's coverage, one byte per pixel of the union, is reserved with the memory while it is held, and its pixels are charged as cells.
  */
 const clipKnockout = (surface: FillSurface, clip: Clip, fill: PartCoverage, stroke: PartCoverage): void => {
@@ -477,7 +477,7 @@ const clipKnockout = (surface: FillSurface, clip: Clip, fill: PartCoverage, stro
   surface.charges.cells(pixels);
   surface.memory.withBytes(pixels, () => {
     const clipped = new Uint8Array(pixels).fill(255);
-    clipCoverage(clip, union, clipped, 'unclipped');
+    clipCoverage(clip, union, clipped, 'unclipped', surface.target.partialPage);
     const stride = union.right - union.left;
     const kAt = (x: number, y: number): number => clipped[(y - union.top) * stride + x - union.left] ?? 0;
     // The fill first, while the stroke coverage is still unclipped.
@@ -529,7 +529,7 @@ const strokePart = (surface: FillSurface, stroke: StrokeSourcePart, held: HeldTa
 
 /**
  * Fills and strokes one paint under `clip` as one object (ISO 32000-1:2008, 11.7.4.4): B, B*, b and b*, and a glyph in text render mode 2 or 6, are a knockout of the fill and the stroke over the backdrop, so the stroke replaces the fill where it covers it, a partial stroke coverage weighting the replacement; with only one part, it is composited Normal source-over.
- * The clip cuts the knockout once (8.5.4): both parts are scanned over the clip's whole-pixel box without the clip, then cut by it together (clipKnockout), so a pixel the clip covers in part shows the knockout at that part, and its rectangle's fractional sides and its mask are multiplied in; a paint that only fills or only strokes is clipped as withPartCoverage clips it.
+ * The clip cuts the knockout once (8.5.4): both parts are scanned over the clip's whole-pixel box without the clip, cut to the page box while a soft mask's group is drawn (CompositeTarget.partialPage), then cut by it together (clipKnockout), so a pixel the clip covers in part shows the knockout at that part, and its rectangle's fractional sides and its mask are multiplied in; a paint that only fills or only strokes is clipped as withPartCoverage clips it.
  * The fill's coverage is computed first, then the stroke's outline and coverage, both held until they are composited once, so that when either part meets a limit or a coordinate that is not finite nothing of the paint is written; a part that draws nothing, such as a stroke under a singular matrix or culled beyond the guard box, leaves the other part drawn alone, cut by the clip.
  * A fill at alpha 0 draws nothing; a stroke at alpha 0 draws nothing alone and, beside a fill, still knocks the fill out where it covers it.
  * Each part's paths are built, charged and taken from the memory as withPartCoverage describes, and given back once its coverage is scanned: the fill's flat path while its coverage is scanned, and the stroke's flattened path, the lines and dash runs of the subpath being stroked and its outline while its outline and coverage are made, the fill's coverage held meanwhile.
@@ -542,17 +542,21 @@ const paintSources = (surface: FillSurface, clip: Clip, fill: FillSource | undef
     return;
   }
   const knockout = filled !== undefined && stroked !== undefined;
-  // A knockout's parts are scanned within the pixels the clip can reach and cut by the clip afterwards.
+  const { target } = surface;
+  const page = target.partialPage;
+  // A knockout's parts are scanned within the pixels the clip can reach and cut by the clip afterwards; while a soft mask's group is drawn, within the page box too, so that they take the part of the page's last pixels on the page as the clip's other paints do (CompositeTarget.partialPage).
   let box = pixelBounds(clip.rect);
   if (clip.mask !== undefined) {
     box = intersectBounds(box, clip.mask.bounds);
   }
+  if (page !== undefined) {
+    box = intersectBounds(box, page);
+  }
   const scanClip: Clip = knockout ? { rect: box } : clip;
-  const { target } = surface;
   // One part of a knockout that the other leaves alone is cut by the clip as a single part.
   const alone = (part: PartCoverage, colour: readonly [number, number, number, number]): void => {
     if (knockout) {
-      clipCoverage(clip, part.band, part.coverage, 'unclipped');
+      clipCoverage(clip, part.band, part.coverage, 'unclipped', page);
     }
     target.composite(part.band, part.coverage, colour);
   };

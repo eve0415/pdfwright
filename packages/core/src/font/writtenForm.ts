@@ -27,6 +27,7 @@ const REFERENCE = 9;
 const ARRAY = 10;
 const DICTIONARY = 11;
 const STREAM = 12;
+const WIDE_INTEGER = 13;
 
 // Bytes appended to a buffer that doubles as it fills.
 class Writer {
@@ -146,8 +147,14 @@ export const writtenForm = (value: PdfObject, limit: number): WrittenForm => {
         if (Number.isNaN(item.value)) {
           return { bytes: undefined, left, right };
         }
-        writer.byte(INTEGER);
-        writer.number(item.value);
+        // An integer below 2^52 in magnitude, whose doubled value is still exact, is written in as few bytes as it needs, with its sign in the lowest bit; any other number as a double, under a tag of its own.
+        if (Number.isInteger(item.value) && Math.abs(item.value) < 4_503_599_627_370_496) {
+          writer.byte(INTEGER);
+          writer.count(item.value < 0 ? -2 * item.value - 1 : 2 * item.value);
+        } else {
+          writer.byte(WIDE_INTEGER);
+          writer.number(item.value);
+        }
         break;
       case 'real': {
         const number = typeof item.value === 'number' ? item.value : Number(item.value.numerator) / Number(item.value.denominator);
