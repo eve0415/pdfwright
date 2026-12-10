@@ -325,7 +325,8 @@ describe('the fonts the content interpreter keeps', () => {
     const before = await settledBytes();
     const texts = readTexts(200_000);
     const grown = (await settledBytes()) - before;
-    expect(texts).toStrictEqual(new Set(['fi']));
+    // Reading the font after the sample keeps it, and so whatever it holds, alive through the sample.
+    expect([texts, font.subtype]).toStrictEqual([new Set(['fi']), 'Type1']);
     // Each read builds a text of 2 code units, kept only while it is read; 200,000 reads that each kept even a pointer more would hold 1.6 MB.
     expect(grown).toBeLessThan(1_000_000);
   });
@@ -366,7 +367,8 @@ describe('the fonts the content interpreter keeps', () => {
     const before = await settledBytes();
     const mapped = inOperation(() => glyphs.filter(glyph => font.toUnicodeText(glyph) !== undefined).length);
     const grown = (await settledBytes()) - before;
-    expect([glyphs.length, mapped]).toStrictEqual([65_536, 1]);
+    // Reading the font after the sample keeps it, and so whatever it holds, alive through the sample.
+    expect([glyphs.length, mapped, font.subtype]).toStrictEqual([65_536, 1, 'Type0']);
     // 65,536 entries of at least 28 bytes each would hold 1.8 MB.
     expect(grown).toBeLessThan(500_000);
   });
@@ -391,7 +393,8 @@ describe('the fonts the content interpreter keeps', () => {
     if (during === undefined) {
       throw new Error('the page did not draw image SENTINEL');
     }
-    expect(complete).toBe(true);
+    // Reading the document after the sample keeps it, and so whatever it holds, alive through the sample.
+    expect([complete, internalsOf(loaded) === source]).toStrictEqual([true, true]);
     // The four fonts' 262,144 entries held about 3.6 MB while the page was interpreted, and about 0.3 MB stayed held after.
     expect(during - before).toBeGreaterThan(2_000_000);
     expect(after).toBeLessThan(1_000_000);
@@ -421,6 +424,8 @@ describe('the fonts the content interpreter keeps', () => {
     const half = (await settledBytes()) - kept;
     readUpTo(120_000);
     const full = (await settledBytes()) - kept;
+    // Using the cache after the sample keeps it, and so its records, alive through the sample.
+    expect(cache).toBeInstanceOf(FontCache);
     // 56,570 and 116,570 records of these keys would count more than MAX_DROPPED_RECORD_BYTES many times over, and hold about 11 MB and 22 MB; a record of a key of 20 characters counts 276 bytes, so the cache keeps about 15,200 of them while it adds and forgets others.
     expect(half).toBeLessThanOrEqual(MAX_DROPPED_RECORD_BYTES);
     expect(full).toBeLessThanOrEqual(MAX_DROPPED_RECORD_BYTES);
