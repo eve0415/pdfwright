@@ -416,8 +416,8 @@ const readingOf = (read: NonNullable<ShownFont['embeddedCmap']>): ReturnType<typ
 const sameDictionary = (marks: ShownMarks, kept: KeptDictionary, shown: FontModel): boolean =>
   marks.get(shown.written) === kept.mark || sameWrittenForms(kept.form, fontDictionaryForm(shown.dictionary));
 
-// Each interval shares the first show's load revision as an endpoint. Extend a known interval only where it has not yet been checked for these dependencies.
-const editedFontObjects = (changedBetween: ObjectEditHistory, shown: ShownFont, reads: ReadSet, otherReads: ReadSet, revision: number): boolean => {
+// Whether an edit between the two loads changed an object either read; when none did, the checked interval is recorded in `shown`. Each interval shares the first show's load revision as an endpoint. Extend a known interval only where it has not yet been checked for these dependencies.
+const checkEditsAndExtendInterval = (changedBetween: ObjectEditHistory, shown: ShownFont, reads: ReadSet, otherReads: ReadSet, revision: number): boolean => {
   const earlier = Math.min(shown.loadRevision, revision);
   const later = Math.max(shown.loadRevision, revision);
   const first = reads.membership;
@@ -441,9 +441,10 @@ const editedFontObjects = (changedBetween: ObjectEditHistory, shown: ShownFont, 
   return false;
 };
 
+// Whether `font` may draw from a program other than the shown font's, recording in `shown` what it checked: the generation of an equal dictionary, the interval checked for edits and the program's cmap as read.
 // Check the dependencies already known to either load before decoding a lazy program that an edit may have made irrelevant.
 // If the program still matters, keep its cmap as read now and include any dependencies its decoding added.
-const otherFont = (changedBetween: ObjectEditHistory, marks: ShownMarks, shown: ShownFont, font: FontModel): boolean => {
+const compareAndRecordLoad = (changedBetween: ObjectEditHistory, marks: ShownMarks, shown: ShownFont, font: FontModel): boolean => {
   const { reads, embeddedCmap, dictionary } = shown;
   if (reads === undefined || font.reads === undefined || (shown.direct && dictionary === undefined)) {
     return true;
@@ -455,7 +456,7 @@ const otherFont = (changedBetween: ObjectEditHistory, marks: ShownMarks, shown: 
     shown.equalGeneration = font.generation;
   }
   const otherReads = font.reads;
-  const changed = (): boolean => editedFontObjects(changedBetween, shown, reads, otherReads, font.loadRevision);
+  const changed = (): boolean => checkEditsAndExtendInterval(changedBetween, shown, reads, otherReads, font.loadRevision);
   if (changed()) {
     return true;
   }
@@ -533,7 +534,7 @@ class TextCollector {
     if (compared !== undefined && compared.first === first?.membership && compared.other === other?.membership) {
       return;
     }
-    if (otherFont(this.changedBetween, this.shownMarks, shown, font)) {
+    if (compareAndRecordLoad(this.changedBetween, this.shownMarks, shown, font)) {
       shown.mixed = true;
       shown.simpleTrueType = false;
       shown.embeddedCmap = undefined;
@@ -654,7 +655,7 @@ class TextCollector {
   }
 
   /** The glyphs, each marked covered when opaque rectangle fills after it cover its box, and with how much of its core box the clip and those fills hide; covers come in content order. */
-  hidden(covers: ReadonlyArray<CoverEvent>): Array<PageGlyph> {
+  markCoverage(covers: ReadonlyArray<CoverEvent>): Array<PageGlyph> {
     // Without clipping or covers, the glyphs keep their initial cover and core visibility fields.
     if (covers.length === 0 && this.clips.every(clip => clip === Clip.NONE)) {
       return this.glyphs;
@@ -754,7 +755,7 @@ export const extractText = (document: LoadedDocument, pageIndex: number, options
       const { cropBox, mediaBox } = boxesOf(parts, pageIndex, warnings);
       return {
         page: pageIndex,
-        glyphs: collector.hidden(covers),
+        glyphs: collector.markCoverage(covers),
         fonts: collector.fonts(),
         actualText: collector.spans.spans,
         cropBox,
