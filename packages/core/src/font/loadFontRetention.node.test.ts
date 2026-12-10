@@ -59,6 +59,12 @@ const heldBytes = (): number => {
   return usage.heapUsed + usage.arrayBuffers;
 };
 
+// heldBytes after collections that each run in a later task, as in `collect`: in the task that ran the work, two collections sometimes still counted the 3.4 MB of W entries a call had just released, or about 25 MB that a test before had released.
+const settledBytes = async (): Promise<number> => {
+  await collect();
+  return heldBytes();
+};
+
 // A FontCache that keeps a weak reference to each model it returns, in the order it returns them.
 class WatchedFontCache extends FontCache {
   readonly models: Array<WeakRef<FontModel>> = [];
@@ -165,7 +171,7 @@ const charged = (run: () => void): number =>
   });
 
 // The bytes held for each of `count` copies of the font `body`, read through one cache that keeps them all and used by `use`, with the parsed-object cache off so that each font holds its own dictionaries; and the bytes the cache counts for one copy, as a least-recently-used cache charges them when it reads the font again after another font, counting MAX_FONT_CACHE_BYTES, dropped it.
-const heldAndCounted = (body: string, count: number, use: (font: FontModel) => void): readonly [number, number] => {
+const heldAndCounted = async (body: string, count: number, use: (font: FontModel) => void): Promise<readonly [number, number]> => {
   const pad = { number: 999, body: `<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Pad[${'0 '.repeat(Math.ceil(MAX_FONT_CACHE_BYTES / 72))}]>>` };
   const objects = [...Array.from({ length: count }, (_, index) => ({ number: 1000 + index, body })), pad];
   const source = internalsOf(loadDocument(textPdfBytes({ pages: [{ content: '' }], objects }), { parsedObjectCacheBytes: 0, maxObjectValues: 1_000_000 }));
@@ -179,15 +185,22 @@ const heldAndCounted = (body: string, count: number, use: (font: FontModel) => v
   const fresh = new FontCache(source, undefined, 'whole-call');
   readFont(fresh, 999);
   const counted = reread - charged(() => readFont(fresh, 1000));
-  const before = heldBytes();
+  const before = await settledBytes();
   const cache = new FontCache(source, undefined, 'whole-call');
   const models = Array.from({ length: count }, (_, index) => readFont(cache, 1000 + index));
   for (const model of models) {
     use(model);
   }
-  const held = (heldBytes() - before) / count;
+  const held = ((await settledBytes()) - before) / count;
   return [models.length === count ? held : 0, counted];
 };
+
+// Shows the glyph of `code` alone in a font.
+const showing =
+  (code: number) =>
+  (font: FontModel): void => {
+    inOperation(() => font.glyphs(Uint8Array.of(code), 1, { checks: 0 }));
+  };
 
 const WIDE_FONTS = 4;
 
@@ -251,7 +264,7 @@ describe('the fonts the content interpreter keeps', () => {
     ]).toStrictEqual([['Type3', 'Type1', 'Type0'], [true, true, true], false]);
   });
 
-  it('keeps no glyphs of the fonts it dropped while graphics states saved by q still hold them', () => {
+  it('keeps no glyphs of the fonts it dropped while graphics states saved by q still hold them', async () => {
     let held: number | undefined;
     const loaded = loadDocument(compositeFontsPage(), {
       beforeRead: read => {
@@ -264,10 +277,14 @@ describe('the fonts the content interpreter keeps', () => {
     if (source === undefined) {
       throw new Error('the document has no internals');
     }
-    const before = heldBytes();
+    const before = await settledBytes();
     const complete = inOperation(() => interpretPage(source, 0, { fonts: new FontCache(source, undefined, 'least-recently-used') }).complete);
+    if (held === undefined) {
+      throw new Error('the page did not draw image SENTINEL');
+    }
+    expect(complete).toBe(true);
     // The cache keeps at most MAX_FONT_CACHE_BYTES counted beside the font that grows past it, about 8 MiB with its glyphs, where the glyphs of all the fonts take about 190 MiB.
-    expect([complete, held === undefined ? undefined : held - before < 2 * MAX_FONT_CACHE_BYTES]).toStrictEqual([true, true]);
+    expect(held - before).toBeLessThan(2 * MAX_FONT_CACHE_BYTES);
   });
 
   it('keeps the fonts of a page that selects many only up to the counted bytes of its cache, the most recently selected', async () => {
@@ -284,7 +301,7 @@ describe('the fonts the content interpreter keeps', () => {
     expect([complete, live.length, live.length - kept, live.slice(kept).every(Boolean)]).toStrictEqual([true, FORMS * FONTS_PER_FORM, 3567, true]);
   });
 
-  it('keeps nothing more for each ToUnicode text a dropped font reads again', () => {
+  it('keeps nothing more for each ToUnicode text a dropped font reads again', async () => {
     const objects = [
       { number: 20, body: '<</Type/Font/Subtype/Type1/BaseFont/Helvetica/ToUnicode 22 0 R>>' },
       { number: 22, body: streamBody('', '1 begincodespacerange <00> <FF> endcodespacerange 1 beginbfchar <41> <00660069> endbfchar') },
@@ -305,26 +322,32 @@ describe('the fonts the content interpreter keeps', () => {
     }
     const readTexts = (count: number): Set<string | undefined> => inOperation(() => new Set(Array.from({ length: count }, () => font.toUnicodeText(glyph))));
     readTexts(1000);
-    const before = heldBytes();
+    const before = await settledBytes();
     const texts = readTexts(200_000);
+    const grown = (await settledBytes()) - before;
+    // Reading the font after the sample keeps it, and so whatever it holds, alive through the sample.
+    expect([texts, font.subtype]).toStrictEqual([new Set(['fi']), 'Type1']);
     // Each read builds a text of 2 code units, kept only while it is read; 200,000 reads that each kept even a pointer more would hold 1.6 MB.
-    expect([texts, heldBytes() - before < 1_000_000]).toStrictEqual([new Set(['fi']), true]);
+    expect(grown).toBeLessThan(1_000_000);
   });
 
-  it('holds no more than it counts for a simple font that keeps the glyph of code 255 alone', () => {
-    const [held, counted] = heldAndCounted('<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>', 4000, font => {
-      inOperation(() => font.glyphs(Uint8Array.of(255), 1, { checks: 0 }));
-    });
-    expect([counted, held < counted]).toStrictEqual([5595, true]);
+  it('holds less than 1.1 times its count, and less than 1,024 bytes more than one that keeps the glyph of code 0 alone, for a simple font that keeps the glyph of code 255 alone', async () => {
+    const [first, firstCounted] = await heldAndCounted('<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>', 4000, showing(0));
+    const [last, lastCounted] = await heldAndCounted('<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>', 4000, showing(255));
+    expect([firstCounted, lastCounted]).toStrictEqual([5595, 5595]);
+    // Each font held 0.98 to 1.00 of its count, the two within 80 bytes of each other; a store indexed by code, whose storage follows the highest code shown, held 1.50 of the count, about 2,700 bytes more for code 255.
+    expect(last).toBeLessThan(1.1 * lastCounted);
+    expect(last - first).toBeLessThan(1024);
   });
 
-  it('holds no more than it counts for a font whose Encoding names 256 glyphs of 127 bytes each, none of them shown', () => {
+  it('holds no more than it counts for a font whose Encoding names 256 glyphs of 127 bytes each, none of them shown', async () => {
     const names = Array.from({ length: 256 }, (_, index) => `/u${index.toString(16).padStart(126, '0')}`).join('');
-    const [held, counted] = heldAndCounted(`<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding<</Differences[0${names}]>>>>`, 1000, () => undefined);
-    expect([counted, held < counted]).toStrictEqual([64_934, true]);
+    const [held, counted] = await heldAndCounted(`<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding<</Differences[0${names}]>>>>`, 1000, () => undefined);
+    expect(counted).toBe(64_934);
+    expect(held).toBeLessThan(counted);
   });
 
-  it('keeps nothing for the codes that the ToUnicode CMap of a dropped font does not map', () => {
+  it('keeps nothing for the codes that the ToUnicode CMap of a dropped font does not map', async () => {
     const objects = [
       { number: 20, body: '<</Type/Font/Subtype/Type0/BaseFont/X/Encoding/Identity-H/DescendantFonts[101 0 R]/ToUnicode 22 0 R>>' },
       { number: 101, body: DESCENDANT },
@@ -342,13 +365,16 @@ describe('the fonts the content interpreter keeps', () => {
     const codes = Uint8Array.from({ length: 2 * 65_536 }, (_, index) => (index % 2 === 0 ? Math.floor(index / 512) : (index / 2) % 256));
     const shown = inOperation(() => font.glyphs(codes, Number.POSITIVE_INFINITY, { checks: 0 }));
     const glyphs = shown.kind === 'glyphs' ? shown.glyphs : [];
-    const before = heldBytes();
+    const before = await settledBytes();
     const mapped = inOperation(() => glyphs.filter(glyph => font.toUnicodeText(glyph) !== undefined).length);
+    const grown = (await settledBytes()) - before;
+    // Reading the font after the sample keeps it, and so whatever it holds, alive through the sample.
+    expect([glyphs.length, mapped, font.subtype]).toStrictEqual([65_536, 1, 'Type0']);
     // 65,536 entries of at least 28 bytes each would hold 1.8 MB.
-    expect([glyphs.length, mapped, heldBytes() - before < 500_000]).toStrictEqual([65_536, 1, true]);
+    expect(grown).toBeLessThan(500_000);
   });
 
-  it('keeps the W entries it builds for the call and lets them be collected once the call returns', () => {
+  it('keeps the W entries it builds for the call and lets them be collected once the call returns', async () => {
     let during: number | undefined;
     const loaded = loadDocument(wideFontsPage(), {
       parsedObjectCacheBytes: 0,
@@ -362,13 +388,19 @@ describe('the fonts the content interpreter keeps', () => {
     if (source === undefined) {
       throw new Error('the document has no internals');
     }
-    const before = heldBytes();
+    const before = await settledBytes();
     const complete = inOperation(() => interpretPage(source, 0, { fonts: new FontCache(source, undefined, 'least-recently-used') }).complete);
-    const after = heldBytes() - before;
+    const after = (await settledBytes()) - before;
+    if (during === undefined) {
+      throw new Error('the page did not draw image SENTINEL');
+    }
+    // Reading the document after the sample keeps it, and so whatever it holds, alive through the sample.
+    expect([complete, internalsOf(loaded) === source]).toStrictEqual([true, true]);
     // The four fonts' 262,144 entries held about 3.6 MB while the page was interpreted, and about 0.3 MB stayed held after.
-    expect([complete, during === undefined ? undefined : during - before > 2_000_000, after < 1_000_000]).toStrictEqual([true, true, true]);
+    expect(during - before).toBeGreaterThan(2_000_000);
+    expect(after).toBeLessThan(1_000_000);
   });
-  it('holds the records of the fonts it dropped within the bytes it counts for them, however many fonts it drops', () => {
+  it('holds the records of the fonts it dropped within the bytes it counts for them, however many fonts it drops', async () => {
     const source = internalsOf(
       loadDocument(textPdfBytes({ pages: [{ content: '' }], objects: [{ number: 20, body: '<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>' }] }), {
         parsedObjectCacheBytes: 0,
@@ -388,12 +420,16 @@ describe('the fonts the content interpreter keeps', () => {
       });
     };
     readUpTo(3430);
-    const kept = heldBytes();
+    const kept = await settledBytes();
     readUpTo(60_000);
-    const half = heldBytes() - kept;
+    const half = (await settledBytes()) - kept;
     readUpTo(120_000);
+    const full = (await settledBytes()) - kept;
+    // Using the cache after the sample keeps it, and so its records, alive through the sample.
+    expect(cache).toBeInstanceOf(FontCache);
     // 56,570 and 116,570 records of these keys would count more than MAX_DROPPED_RECORD_BYTES many times over, and hold about 11 MB and 22 MB; a record of a key of 20 characters counts 276 bytes, so the cache keeps about 15,200 of them while it adds and forgets others.
-    expect([half <= MAX_DROPPED_RECORD_BYTES, heldBytes() - kept <= MAX_DROPPED_RECORD_BYTES]).toStrictEqual([true, true]);
+    expect(half).toBeLessThanOrEqual(MAX_DROPPED_RECORD_BYTES);
+    expect(full).toBeLessThanOrEqual(MAX_DROPPED_RECORD_BYTES);
   });
 });
 
@@ -676,7 +712,7 @@ describe('what a font model keeps of the dictionaries it was read from', () => {
     ]).toStrictEqual([true, [3, 1, 4, [1, 2, undefined], [0x30_42]]]);
   });
 
-  it('holds the descriptors of the CIDFontType2 fonts extractText shows only while its font cache keeps them', () => {
+  it('holds the descriptors of the CIDFontType2 fonts extractText shows only while its font cache keeps them', async () => {
     let held: number | undefined;
     const loaded = loadDocument(paddedDescriptorsPage(), {
       parsedObjectCacheBytes: 0,
@@ -687,10 +723,14 @@ describe('what a font model keeps of the dictionaries it was read from', () => {
         }
       },
     });
-    const before = heldBytes();
+    const before = await settledBytes();
     const text = extractText(loaded, 0);
+    if (held === undefined) {
+      throw new Error('the page did not draw image SENTINEL');
+    }
+    expect(text.glyphs).toHaveLength(CMAP_FONTS);
     // Each descriptor counts about 1.5 MB, so the font cache keeps about 11 of the fonts, which held about 16.4 MB while the page was interpreted; the 40 descriptors that the embeddedCmap of each shown font kept held about 54.3 MB.
-    expect([text.glyphs.length, held === undefined ? undefined : held - before < 30_000_000]).toStrictEqual([CMAP_FONTS, true]);
+    expect(held - before).toBeLessThan(30_000_000);
   });
 });
 
@@ -723,6 +763,56 @@ describe('the lifetime of a copied font dictionary', () => {
     const released = [copy.deref(), form.deref()];
     const loaded = inOperation(() => cache.font(original, 'direct font'));
     expect([released, shownGlyphs(loaded, twoByteCodes(1)).map(glyph => glyph.width)]).toStrictEqual([[undefined, undefined], [0.6]]);
+  });
+});
+
+const SIMPLE_FONT = '<</Type/Font/Subtype/Type1/BaseFont/Helvetica/FirstChar 65/LastChar 65/Widths[600]>>';
+
+// Reads a simple font given as the direct dictionary a parse of object 31 gives through a least-recently-used cache, which keeps that value since the model holds its entries, then, after an edit of object 30, which no font reads, selects it with the equal values parses of objects 32 and 33 give, in that order; object 14 is parsed last, so that the document keeps none of them. Only weak references to the model and the three values leave this function, with the cache, whether each selection gave the model, and the comparisons the cache made.
+const selectWithEqualValues = () => {
+  const source = fontDocument(
+    [
+      { number: 30, body: '1' },
+      ...[31, 32, 33].map(number => ({ number, body: SIMPLE_FONT })),
+      { number: 13, body: `<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Pad[${'0 '.repeat(Math.ceil(MAX_FONT_CACHE_BYTES / 72))}]>>` },
+      { number: 14, body: '<</Filler 1>>' },
+    ],
+    { parsedObjectCacheBytes: 0, maxObjectValues: 1_000_000 },
+  );
+  return inOperation(() => {
+    const parsed = (number: number): PdfDirectObject => {
+      const value = source.objects.deref(pdfReference(number, 0));
+      if (value?.kind !== 'dictionary') {
+        throw new Error(`object ${String(number)} is not a dictionary`);
+      }
+      return value;
+    };
+    const cache = new FontCache(source, undefined, 'least-recently-used');
+    const original = parsed(31);
+    const model = cache.font(original, 'direct font');
+    source.objects.set(pdfReference(30, 0), pdfInteger(2));
+    const equal = parsed(32);
+    const latest = parsed(33);
+    const same = [cache.font(equal, 'direct font') === model, cache.font(latest, 'direct font') === model];
+    source.objects.deref(pdfReference(14, 0));
+    return { cache, same, comparisons: cache.compared.comparisons, weak: [model, original, equal, latest].map(value => new WeakRef<object>(value)) };
+  });
+};
+
+describe('the values a direct font is selected with', () => {
+  it('holds the value the font was read from while the cache keeps the font, holds neither equal value it was selected with after an edit, and holds none of them once the font is dropped', async () => {
+    const { cache, same, comparisons, weak } = selectWithEqualValues();
+    await collect();
+    const kept = weak.map(value => value.deref() !== undefined);
+    readFont(cache, 13);
+    await collect();
+    // The model, the value it was read from, and the two equal values.
+    expect([same, comparisons, kept, weak.map(value => value.deref() !== undefined)]).toStrictEqual([
+      [true, true],
+      2,
+      [true, true, false, false],
+      [false, false, false, false],
+    ]);
   });
 });
 

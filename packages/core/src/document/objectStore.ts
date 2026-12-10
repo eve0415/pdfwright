@@ -22,12 +22,12 @@ import { contiguousStreamBytes, streamDescriptorBytes } from '../object/streamBy
 import { EndstreamIndex } from '../parse/endstreamIndex.ts';
 import { parseIndirectObject } from '../parse/indirectObject.ts';
 import { Lexer } from '../parse/lexer.ts';
+import { MAX_LOAD_WARNINGS } from '../parse/loadWarning.ts';
 import { chargeLexer } from '../parse/parseObject.ts';
 import { ABSENT, COMPRESSED, IN_FILE } from '../xref/objectIndex.ts';
 import { decodeObjectStream, parseMember } from '../xref/objectStream.ts';
 
 import { absorbRejection, deferred } from './deferredResult.ts';
-import { MAX_LOAD_WARNINGS } from './loadLog.ts';
 import { currentMeter } from './operation.ts';
 import { RecencyMap } from './recencyMap.ts';
 
