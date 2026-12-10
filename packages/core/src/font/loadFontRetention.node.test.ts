@@ -323,11 +323,17 @@ describe('the fonts the content interpreter keeps', () => {
     expect(grown).toBeLessThan(1_000_000);
   });
 
-  it('holds no more than it counts for a simple font that keeps the glyph of code 255 alone', async () => {
-    const [held, counted] = await heldAndCounted('<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>', 4000, font => {
-      inOperation(() => font.glyphs(Uint8Array.of(255), 1, { checks: 0 }));
-    });
-    expect([counted, held < counted]).toStrictEqual([5595, true]);
+  it('holds no more for a simple font that keeps the glyph of code 255 alone than for one that keeps the glyph of code 0 alone', async () => {
+    const showing =
+      (code: number) =>
+      (font: FontModel): void => {
+        inOperation(() => font.glyphs(Uint8Array.of(code), 1, { checks: 0 }));
+      };
+    const [first, firstCounted] = await heldAndCounted('<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>', 4000, showing(0));
+    const [last, lastCounted] = await heldAndCounted('<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>', 4000, showing(255));
+    expect([firstCounted, lastCounted]).toStrictEqual([5595, 5595]);
+    // Each font held about 5,480 bytes, 0.98 of its count, the two within 70 bytes of each other; a store indexed by code, whose storage follows the highest code shown, held about 2,730 bytes more for code 255.
+    expect(last - first).toBeLessThan(1024);
   });
 
   it('holds no more than it counts for a font whose Encoding names 256 glyphs of 127 bytes each, none of them shown', async () => {
