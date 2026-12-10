@@ -494,6 +494,214 @@ const retained = (view: Uint8Array): number => view.buffer.byteLength;
 const PROFILE_FACTOR = 2;
 const profileBytes = (profile: IccProfile): number => PROFILE_FACTOR * retained(profile.bytes);
 
+// Where a space resolved now is kept, as the resolver gives it: the mode, its NamedColorants, and whether it or a part of it names a colorant `omitColorants` names.
+interface Placement {
+  readonly mode: ColourMode;
+  readonly colorants: NamedColorants;
+  readonly namesOmitted: boolean;
+}
+
+// A space found kept, or remembered as refused, if any, and whether finding it found that it names a colorant `omitColorants` names.
+interface KnownSpace {
+  readonly found: KeptSpace | undefined;
+  readonly namesOmitted: boolean;
+}
+
+// The colour resolver's two books of the spaces it keeps, at KEPT_BYTES and KEPT_SPACES scaled by `keptBytes`: the spaces it really keeps, with the ICC conversions they share, what they count and how often they were dropped, and beside them the book of a resolver that kept nothing (AloneKept), from which every decision building a space is made, so that what the resolver keeps changes only the work it does and what that work charges.
+class KeptSpaceLedger {
+  readonly maxBytes: number;
+  private readonly maxSpaces: number;
+  // The kept spaces of each mode by the resources they were resolved with, held weakly so that the resolver keeps no resources dictionary alive, and those resolved with none; the modes share one count and one bound.
+  private kept = keptByMode();
+  private keptWithoutResources = keptWithoutResourcesByMode();
+  // The kept spaces resolved with NamedColorants `drawn` that name a colorant `omitColorants` names, or have a part that does, by mode and resources as the others are, and counted with them.
+  private keptDrawn = keptByMode();
+  private keptDrawnWithoutResources = keptWithoutResourcesByMode();
+  private keptSpaces = 0;
+  private countedBytes = 0;
+  // How many times the kept spaces have been dropped, so that a space being kept can tell whether they were dropped since its build began.
+  private dropCount = 0;
+  // The ICC conversions the kept spaces hold, by the reference of their profile stream and their Range, so that spaces naming one stream, or one space parsed again, parse it once; dropped with the kept spaces, whose bytes count their profiles.
+  private iccKept = new Map<string, SharedProfile>();
+  // The kept spaces a resolver that kept nothing would hold while it builds the kept space being built, if any.
+  private alone: AloneKept = NOTHING_KEPT;
+
+  constructor(keptBytes: number) {
+    this.maxBytes = scaledBound(KEPT_BYTES, keptBytes);
+    this.maxSpaces = scaledCount(KEPT_SPACES, keptBytes);
+  }
+
+  // The bytes the kept spaces count, at most `maxBytes`.
+  get counted(): number {
+    return this.countedBytes;
+  }
+
+  // How many times the kept spaces have been dropped.
+  get drops(): number {
+    return this.dropCount;
+  }
+
+  // The ICC conversion the kept spaces hold under `key`, if any.
+  profile(key: string): SharedProfile | undefined {
+    return this.iccKept.get(key);
+  }
+
+  // Begins the book of a resolver that kept nothing for a kept space being built: that resolver would begin each kept space with nothing kept, since a kept space reads at most one other kept space, an Indexed base, a Pattern space's underlying space or an alternate, and reads it before anything that could keep a space, so that what it keeps around a space being built is what building that one space keeps.
+  startAlone(): void {
+    this.alone = NOTHING_KEPT;
+  }
+
+  // Leaves the book of a resolver that kept nothing as building a space found kept would leave it.
+  resumeAlone(alone: AloneKept): void {
+    this.alone = alone;
+  }
+
+  // Drops every kept space and the profiles they hold.
+  drop(): void {
+    this.kept = keptByMode();
+    this.keptWithoutResources = keptWithoutResourcesByMode();
+    this.keptDrawn = keptByMode();
+    this.keptDrawnWithoutResources = keptWithoutResourcesByMode();
+    this.iccKept = new Map();
+    this.keptSpaces = 0;
+    this.countedBytes = 0;
+    this.dropCount++;
+  }
+
+  // Refuses the space being built once `running`, a part of what it will count, passes KEPT_BYTES, and drops the kept spaces once they and `running` together would, so that the kept spaces and the space being built never count more than KEPT_BYTES together; that drop compares `running` less `held`, what of it the kept spaces count otherwise (Resolved `kept`), the decoded bytes of a profile they already hold among them, so that a space reading what is kept does not drop it. The kept spaces of a resolver that kept nothing are dropped as theirs would be, for all of `running`.
+  check(running: number, held = 0): void {
+    if (running > this.maxBytes) {
+      throw new PastKeptBytesError();
+    }
+    if (this.countedBytes > 0 && this.countedBytes + running - held > this.maxBytes) {
+      this.drop();
+    }
+    if (this.alone.counted > 0 && this.alone.counted + running > this.maxBytes) {
+      this.alone = NOTHING_KEPT;
+    }
+  }
+
+  // The bytes the ICC profiles of `resolved` that the kept spaces of a resolver that kept nothing would not hold yet count, each profile once.
+  aloneAdded(resolved: Resolved): number {
+    const added = new Map(resolved.profiles.filter(profile => !this.alone.profiles.has(profile.key)).map(profile => [profile.key, profile.bytes]));
+    return [...added.values()].reduce((sum, bytes) => sum + bytes, 0);
+  }
+
+  // Keeps `resolved` under `key`, dropping every kept space first when either bound would be passed, and gives what it is kept as; undefined, keeping nothing, when it alone, with the profiles it would keep, counts more than KEPT_BYTES, which the caller refuses. `height` is the levels its build nested below it, and `dropped` whether the kept spaces were dropped since its build began. The book of a resolver that kept nothing keeps it in the same way.
+  keep(
+    key: PdfObject | string,
+    resources: PdfDictionaryEntries | undefined,
+    resolved: Resolved,
+    height: number,
+    dropped: boolean,
+    placement: Placement,
+  ): Resolved | undefined {
+    // What the space would count kept alone, every profile it names among it.
+    const alone = resolved.bytes + [...new Map(resolved.profiles.map(profile => [profile.key, profile.bytes])).values()].reduce((sum, bytes) => sum + bytes, 0);
+    if (alone > this.maxBytes) {
+      return undefined;
+    }
+    if (this.alone.spaces >= this.maxSpaces || this.alone.counted + resolved.bytes + this.aloneAdded(resolved) > this.maxBytes) {
+      this.alone = NOTHING_KEPT;
+    }
+    // The profiles' keys are shared with the kept spaces before it where the space adds none, as a space that names no profile does.
+    const { profiles } = this.alone;
+    this.alone = {
+      counted: this.alone.counted + resolved.bytes + this.aloneAdded(resolved),
+      spaces: this.alone.spaces + 1,
+      profiles: resolved.profiles.every(profile => profiles.has(profile.key))
+        ? profiles
+        : new Set([...profiles, ...resolved.profiles.map(profile => profile.key)]),
+    };
+    // Its `kept` figure leaves out what the kept spaces held while it was built; once they have been dropped since its build began, they no longer hold what it left out, so it counts what it counts alone, beside the profiles they do not hold.
+    let fresh = this.freshProfiles(resolved);
+    let counts = dropped ? resolved.bytes : keptBytesOf(resolved);
+    if (this.keptSpaces >= this.maxSpaces || this.countedBytes + counts + fresh.bytes > this.maxBytes) {
+      this.drop();
+      // With nothing kept, every profile it names is fresh and it counts what it counts alone, which is within KEPT_BYTES.
+      fresh = this.freshProfiles(resolved);
+      counts = resolved.bytes;
+    }
+    // It is kept with what the kept spaces count for it as its `kept` figure, so that a space built over it later, which finds it kept, counts that figure, which is what it counts alone where the kept spaces were dropped since its build began.
+    const held = counts === keptBytesOf(resolved) ? resolved : { ...resolved, kept: counts };
+    this.keptFor(key, undefined, resources, placement).spaces.set(key, { resolved: held, height, alone: this.alone });
+    for (const profile of fresh.profiles) {
+      this.iccKept.set(profile.key, profile);
+    }
+    this.keptSpaces++;
+    this.countedBytes += counts + fresh.bytes;
+    return held;
+  }
+
+  // Remembers the space under `key` as refused, dropping every kept space first when KEPT_SPACES would be passed, so that it is not read again while it stays kept: a name in the kept spaces, holding nothing, and a space object among the refused, held weakly, so that the resolver does not keep alive what the space was refused for, and also under `at`, the reference it was read through, if any, so that it is found refused both when met again without that reference and after the document parses it again; `height` is the levels its build nested below it. Each counts as a kept space toward KEPT_SPACES, so that at most that many are remembered, and at least the one just refused. A resolver that kept nothing would remember it in the same way.
+  keepRefused(key: PdfObject | string, at: string | undefined, resources: PdfDictionaryEntries | undefined, height: number, placement: Placement): void {
+    const before = this.alone.spaces >= this.maxSpaces ? NOTHING_KEPT : this.alone;
+    this.alone = { ...before, spaces: before.spaces + 1 };
+    if (this.keptSpaces >= this.maxSpaces) {
+      this.drop();
+    }
+    const kept = this.keptFor(key, at, resources, placement);
+    if (typeof key === 'string') {
+      kept.spaces.set(key, { resolved: UNREADABLE, height, alone: this.alone });
+    } else {
+      const refused: RefusedSpace = { height, alone: this.alone, at, namesOmitted: placement.namesOmitted };
+      kept.refused.set(key, refused);
+      if (at !== undefined) {
+        kept.refusedAt.set(at, refused);
+      }
+    }
+    this.keptSpaces++;
+  }
+
+  // The space kept, or remembered as refused, under `key`, or under `at`, the reference it was read from, and `resources` in the placement's mode, with whether it names a colorant `omitColorants` names: for a space resolved with NamedColorants `drawn`, one kept apart for that, else one kept for both unless it names such a colorant.
+  known(key: PdfObject | string, at: string | undefined, resources: PdfDictionaryEntries | undefined, placement: Placement): KnownSpace {
+    const { mode } = placement;
+    const shared = resources === undefined ? this.keptWithoutResources[mode] : this.kept[mode].get(resources);
+    const named = typeof key !== 'string' && (shared?.named.has(key) === true || (at !== undefined && shared?.namedAt.has(at) === true));
+    if (placement.colorants === 'drawn') {
+      const drawn = resources === undefined ? this.keptDrawnWithoutResources[mode] : this.keptDrawn[mode].get(resources);
+      const found = foundIn(drawn, key, at);
+      if (found !== undefined) {
+        return { found, namesOmitted: true };
+      }
+      if (named) {
+        return { found: undefined, namesOmitted: false };
+      }
+    }
+    const found = foundIn(shared, key, at);
+    return { found, namesOmitted: found !== undefined && named };
+  }
+
+  // The kept spaces under `resources` in the placement's mode that a space being kept under `key`, or remembered as refused under `at`, joins: those kept apart for NamedColorants `drawn` when it names a colorant `omitColorants` names, else those kept for both, where it is marked, under `at` if given, when it names one.
+  private keptFor(key: PdfObject | string, at: string | undefined, resources: PdfDictionaryEntries | undefined, placement: Placement): KeptSpaces {
+    const { mode, namesOmitted } = placement;
+    const apart = placement.colorants === 'drawn' && namesOmitted;
+    const kept =
+      resources === undefined
+        ? (apart ? this.keptDrawnWithoutResources : this.keptWithoutResources)[mode]
+        : keptUnder((apart ? this.keptDrawn : this.kept)[mode], resources);
+    if (namesOmitted && typeof key !== 'string') {
+      kept.named.add(key);
+      if (at !== undefined) {
+        kept.namedAt.add(at);
+      }
+    }
+    return kept;
+  }
+
+  // The ICC conversions of a space that no kept space holds yet, each once, and the bytes they hold.
+  freshProfiles(resolved: Resolved): ProfilesToKeep {
+    const fresh = new Map<string, SharedProfile>();
+    for (const profile of resolved.profiles) {
+      if (!this.iccKept.has(profile.key)) {
+        fresh.set(profile.key, profile);
+      }
+    }
+    const profiles = [...fresh.values()];
+    return { profiles, bytes: profiles.reduce((sum, profile) => sum + profile.bytes, 0) };
+  }
+}
+
 /** Whether a space is resolved with the colorants the resolver's `omitColorants` names left out, `left-out`, as a paint's space is, or drawn as without that option, `drawn`, as an image's soft mask's ColorSpace is, which is not a paint, and as a paint's space is while a soft mask's group is drawn, where ISO 32000-1:2008, 11.7.3 makes no spot colorant available and substitutes the alternate colour space. */
 export type NamedColorants = 'left-out' | 'drawn';
 
@@ -551,9 +759,7 @@ export class RenderColours {
   readonly warnings: Array<RenderColourWarning> = [];
   private readonly warned = new Set<string>();
   private readonly converted: ConvertedColours;
-  // KEPT_BYTES and KEPT_SPACES scaled by the keptBytes option.
-  private readonly maxBytes: number;
-  private readonly maxSpaces: number;
+  private readonly ledger: KeptSpaceLedger;
   /** The mode the spaces `resolve` resolves convert in, `page` unless the caller sets another. */
   mode: ColourMode = 'page';
   /** How `resolve` treats the colorants `omitColorants` names where its caller gives no NamedColorants, as for a paint: `left-out` unless the caller sets `drawn`, as the frames do while a soft mask's group is drawn. */
@@ -563,27 +769,14 @@ export class RenderColours {
   get omitting(): boolean {
     return this.options.omitColorants !== undefined && this.paintColorants === 'left-out';
   }
-  // The kept spaces of each mode by the resources they were resolved with, held weakly so that the resolver keeps no resources dictionary alive, and those resolved with none; the modes share one count and one bound.
-  private kept = keptByMode();
-  private keptWithoutResources = keptWithoutResourcesByMode();
-  // The kept spaces resolved with NamedColorants `drawn` that name a colorant `omitColorants` names, or have a part that does, by mode and resources as the others are, and counted with them.
-  private keptDrawn = keptByMode();
-  private keptDrawnWithoutResources = keptWithoutResourcesByMode();
-  private keptSpaces = 0;
-  private counted = 0;
-  // How many times the kept spaces have been dropped, so that a space being kept can tell whether they were dropped since its build began.
-  private drops = 0;
-  // The ICC conversions the kept spaces hold, by the reference of their profile stream and their Range, so that spaces naming one stream, or one space parsed again, parse it once; dropped with the kept spaces, whose bytes count their profiles.
-  private iccKept = new Map<string, SharedProfile>();
   private srgbProfile: IccProfile | undefined;
   private intent: { readonly family: DeviceFamily; readonly converter: Converter } | undefined | 'unread';
   private cmyk: Converter | undefined;
   private readonly uncalibratedDevices = new Map<DeviceFamily, Converter>();
   // What the kept space being built has read so far, while one is.
   private reading: Reading | undefined;
-  // The deepest level checked against MAX_SPACE_DEPTH since the kept space being built, if any, began, and the kept spaces a resolver that kept nothing would hold while it builds that space.
+  // The deepest level checked against MAX_SPACE_DEPTH since the kept space being built, if any, began.
   private deepest = 0;
-  private alone: AloneKept = NOTHING_KEPT;
   // What gives the name the warnings raised while a space is resolved give it, while one is resolved with a name.
   private naming: (() => string) | undefined;
   // What names the content stream whose resources the space being resolved is resolved against, while one is resolved with a name for it.
@@ -603,13 +796,12 @@ export class RenderColours {
     this.revision = document.objects.objectRevision;
     const keptBytes = options.keptBytes ?? DEFAULT_KEPT_BYTES;
     this.converted = new ConvertedColours(keptBytes);
-    this.maxBytes = scaledBound(KEPT_BYTES, keptBytes);
-    this.maxSpaces = scaledCount(KEPT_SPACES, keptBytes);
+    this.ledger = new KeptSpaceLedger(keptBytes);
   }
 
   /** The bytes the kept spaces' conversions are counted as holding, at most KEPT_BYTES scaled by the keptBytes option, 16 MiB by default. */
   get keptBytes(): number {
-    return this.counted;
+    return this.ledger.counted;
   }
 
   /**
@@ -726,7 +918,7 @@ export class RenderColours {
     // An edit of the document's objects can change what a kept space, a profile reference or the output intent reads, so it drops them all.
     if (this.document.objects.objectRevision !== this.revision) {
       this.revision = this.document.objects.objectRevision;
-      this.dropKept();
+      this.ledger.drop();
       this.intent = 'unread';
     }
     const outer = this.stream;
@@ -752,30 +944,6 @@ export class RenderColours {
     }
   }
 
-  private dropKept(): void {
-    this.kept = keptByMode();
-    this.keptWithoutResources = keptWithoutResourcesByMode();
-    this.keptDrawn = keptByMode();
-    this.keptDrawnWithoutResources = keptWithoutResourcesByMode();
-    this.iccKept = new Map();
-    this.keptSpaces = 0;
-    this.counted = 0;
-    this.drops++;
-  }
-
-  // Refuses the space being built once `running`, a part of what it will count, passes KEPT_BYTES, and drops the kept spaces once they and `running` together would, so that the kept spaces and the space being built never count more than KEPT_BYTES together; that drop compares `running` less `held`, what of it the kept spaces count otherwise (Resolved `kept`), the decoded bytes of a profile they already hold among them, so that a space reading what is kept does not drop it. The kept spaces of a resolver that kept nothing are dropped as theirs would be, for all of `running`.
-  private check(running: number, held = 0): void {
-    if (running > this.maxBytes) {
-      throw new PastKeptBytesError();
-    }
-    if (this.counted > 0 && this.counted + running - held > this.maxBytes) {
-      this.dropKept();
-    }
-    if (this.alone.counted > 0 && this.alone.counted + running > this.maxBytes) {
-      this.alone = NOTHING_KEPT;
-    }
-  }
-
   // Adds `bytes` to what the space being built has read, if one is, `held` of them bytes the kept spaces already hold, and checks what its kept space has read so far.
   private count(bytes: number, held = 0): void {
     const reading = this.reading;
@@ -784,12 +952,12 @@ export class RenderColours {
       reading.held += held;
       reading.chain.bytes += bytes;
       reading.chain.held += held;
-      this.check(reading.chain.bytes, reading.chain.held);
+      this.ledger.check(reading.chain.bytes, reading.chain.held);
     }
   }
 
   private refuse(): void {
-    this.warn('colour-space-unreadable', `the colour space counts more than ${String(this.maxBytes)} bytes`, undefined, REFUSED_REASON);
+    this.warn('colour-space-unreadable', `the colour space counts more than ${String(this.ledger.maxBytes)} bytes`, undefined, REFUSED_REASON);
   }
 
   private warn(
@@ -1089,11 +1257,10 @@ export class RenderColours {
     const keyed: KeyFound = { key: undefined };
     // A space read through a reference, here or by the caller, is remembered as refused under that reference, which stays the same however often the document parses the space again.
     const at = space?.kind === 'reference' ? keyOf(space) : scope.reference;
-    const drops = this.drops;
+    const { drops } = this.ledger;
     const outerDeepest = this.deepest;
     this.deepest = scope.depth;
-    // A resolver that kept nothing would begin each kept space with nothing kept: a kept space reads at most one other kept space, an Indexed base, a Pattern space's underlying space or an alternate, and reads it before anything that could keep a space, so that what that resolver keeps around a space being built is what building that one space keeps.
-    this.alone = NOTHING_KEPT;
+    this.ledger.startAlone();
     try {
       let found: { readonly known: KeptSpace } | { readonly built: Resolved } | undefined;
       try {
@@ -1129,31 +1296,25 @@ export class RenderColours {
       if ('known' in found) {
         // A space found kept nests as many levels below the level it is met at, and leaves what a resolver that kept nothing would keep, as building it there would.
         this.checkDepth(scope.depth + found.known.height);
-        this.alone = found.known.alone;
+        this.ledger.resumeAlone(found.known.alone);
         return found.known.resolved;
       }
       const { built } = found;
       // The one accounting point: a kept space counts what its parts name, and at least what it read, so that a buffer no part names is counted all the same; what it read is counted without the profiles it would add to those a resolver that kept nothing would hold, each at what it counts.
-      const added = this.aloneAdded(built);
+      const added = this.ledger.aloneAdded(built);
       // The kept spaces count it in the same way from what they hold: what it read beside the profiles they already held, without the profiles it adds to them.
-      const kept = Math.max(keptBytesOf(built), reading.bytes - reading.held - this.freshProfiles(built).bytes);
+      const kept = Math.max(keptBytesOf(built), reading.bytes - reading.held - this.ledger.freshProfiles(built).bytes);
       return this.keep(
         keyed.key,
         at,
         resources,
         { ...built, bytes: Math.max(built.bytes, reading.bytes - added), kept },
         this.deepest - scope.depth,
-        this.drops !== drops,
+        this.ledger.drops !== drops,
       );
     } finally {
       this.deepest = Math.max(outerDeepest, this.deepest);
     }
-  }
-
-  // The bytes the ICC profiles of `resolved` that the kept spaces of a resolver that kept nothing would not hold yet count, each profile once.
-  private aloneAdded(resolved: Resolved): number {
-    const added = new Map(resolved.profiles.filter(profile => !this.alone.profiles.has(profile.key)).map(profile => [profile.key, profile.bytes]));
-    return [...added.values()].reduce((sum, bytes) => sum + bytes, 0);
   }
 
   // Throws for a space nested at `depth`, past MAX_SPACE_DEPTH.
@@ -1187,7 +1348,7 @@ export class RenderColours {
     return built;
   }
 
-  // Keeps `resolved` under `key`, unless there is none, dropping every kept space first when either bound would be passed, and refuses it instead when it alone, with the profiles it would keep, counts more than KEPT_BYTES; `height` is the levels its build nested below it, and `dropped` whether the kept spaces were dropped since its build began. A resolver that kept nothing would keep it in the same way.
+  // Keeps `resolved` under `key`, unless there is none, in the kept spaces (KeptSpaceLedger `keep`), and refuses it instead when it alone, with the profiles it would keep, counts more than KEPT_BYTES; `height` is the levels its build nested below it, and `dropped` whether the kept spaces were dropped since its build began.
   private keep(
     key: PdfObject | string | undefined,
     at: string | undefined,
@@ -1199,116 +1360,34 @@ export class RenderColours {
     if (key === undefined) {
       return resolved;
     }
-    // What the space would count kept alone, every profile it names among it.
-    const alone = resolved.bytes + [...new Map(resolved.profiles.map(profile => [profile.key, profile.bytes])).values()].reduce((sum, bytes) => sum + bytes, 0);
-    if (alone > this.maxBytes) {
+    const held = this.ledger.keep(key, resources, resolved, height, dropped, this.placement());
+    if (held === undefined) {
       this.refuse();
       return this.keepRefused(key, at, resources, height);
     }
-    if (this.alone.spaces >= this.maxSpaces || this.alone.counted + resolved.bytes + this.aloneAdded(resolved) > this.maxBytes) {
-      this.alone = NOTHING_KEPT;
-    }
-    // The profiles' keys are shared with the kept spaces before it where the space adds none, as a space that names no profile does.
-    const { profiles } = this.alone;
-    this.alone = {
-      counted: this.alone.counted + resolved.bytes + this.aloneAdded(resolved),
-      spaces: this.alone.spaces + 1,
-      profiles: resolved.profiles.every(profile => profiles.has(profile.key))
-        ? profiles
-        : new Set([...profiles, ...resolved.profiles.map(profile => profile.key)]),
-    };
-    // Its `kept` figure leaves out what the kept spaces held while it was built; once they have been dropped since its build began, they no longer hold what it left out, so it counts what it counts alone, beside the profiles they do not hold.
-    let fresh = this.freshProfiles(resolved);
-    let counts = dropped ? resolved.bytes : keptBytesOf(resolved);
-    if (this.keptSpaces >= this.maxSpaces || this.counted + counts + fresh.bytes > this.maxBytes) {
-      this.dropKept();
-      // With nothing kept, every profile it names is fresh and it counts what it counts alone, which is within KEPT_BYTES.
-      fresh = this.freshProfiles(resolved);
-      counts = resolved.bytes;
-    }
-    // It is kept with what the kept spaces count for it as its `kept` figure, so that a space built over it later, which finds it kept, counts that figure, which is what it counts alone where the kept spaces were dropped since its build began.
-    const held = counts === keptBytesOf(resolved) ? resolved : { ...resolved, kept: counts };
-    this.keptFor(key, undefined, resources).spaces.set(key, { resolved: held, height, alone: this.alone });
-    for (const profile of fresh.profiles) {
-      this.iccKept.set(profile.key, profile);
-    }
-    this.keptSpaces++;
-    this.counted += counts + fresh.bytes;
     return held;
   }
 
-  // Remembers the space under `key`, unless there is none, as refused, dropping every kept space first when KEPT_SPACES would be passed, so that it is not read again while it stays kept: a name in the kept spaces, holding nothing, and a space object among the refused, held weakly, so that the resolver does not keep alive what the space was refused for, and also under `at`, the reference it was read through, if any, so that it is found refused both when met again without that reference and after the document parses it again; `height` is the levels its build nested below it. Each counts as a kept space toward KEPT_SPACES, so that at most that many are remembered, and at least the one just refused. A resolver that kept nothing would remember it in the same way.
+  // Remembers the space under `key`, unless there is none, as refused (KeptSpaceLedger `keepRefused`).
   private keepRefused(key: PdfObject | string | undefined, at: string | undefined, resources: PdfDictionaryEntries | undefined, height: number): Resolved {
-    if (key === undefined) {
-      return UNREADABLE;
+    if (key !== undefined) {
+      this.ledger.keepRefused(key, at, resources, height, this.placement());
     }
-    const before = this.alone.spaces >= this.maxSpaces ? NOTHING_KEPT : this.alone;
-    this.alone = { ...before, spaces: before.spaces + 1 };
-    if (this.keptSpaces >= this.maxSpaces) {
-      this.dropKept();
-    }
-    const kept = this.keptFor(key, at, resources);
-    if (typeof key === 'string') {
-      kept.spaces.set(key, { resolved: UNREADABLE, height, alone: this.alone });
-    } else {
-      const refused: RefusedSpace = { height, alone: this.alone, at, namesOmitted: this.namesOmitted };
-      kept.refused.set(key, refused);
-      if (at !== undefined) {
-        kept.refusedAt.set(at, refused);
-      }
-    }
-    this.keptSpaces++;
     return UNREADABLE;
   }
 
-  // The space kept, or remembered as refused, under `key`, or under `at`, the reference it was read from, and `resources` in the current mode, noting whether it names a colorant `omitColorants` names: for a space resolved with NamedColorants `drawn`, one kept apart for that, else one kept for both unless it names such a colorant.
+  // The space kept, or remembered as refused, under `key` or `at` (KeptSpaceLedger `known`), noting whether it names a colorant `omitColorants` names.
   private known(key: PdfObject | string, at: string | undefined, resources: PdfDictionaryEntries | undefined): KeptSpace | undefined {
-    const shared = resources === undefined ? this.keptWithoutResources[this.mode] : this.kept[this.mode].get(resources);
-    const named = typeof key !== 'string' && (shared?.named.has(key) === true || (at !== undefined && shared?.namedAt.has(at) === true));
-    if (this.colorants === 'drawn') {
-      const drawn = resources === undefined ? this.keptDrawnWithoutResources[this.mode] : this.keptDrawn[this.mode].get(resources);
-      const found = foundIn(drawn, key, at);
-      if (found !== undefined) {
-        this.namesOmitted = true;
-        return found;
-      }
-      if (named) {
-        return undefined;
-      }
-    }
-    const found = foundIn(shared, key, at);
-    if (found !== undefined && named) {
+    const known = this.ledger.known(key, at, resources, this.placement());
+    if (known.namesOmitted) {
       this.namesOmitted = true;
     }
-    return found;
+    return known.found;
   }
 
-  // The kept spaces under `resources` in the current mode that a space being kept under `key`, or remembered as refused under `at`, joins: those kept apart for NamedColorants `drawn` when it names a colorant `omitColorants` names, else those kept for both, where it is marked, under `at` if given, when it names one.
-  private keptFor(key: PdfObject | string, at: string | undefined, resources: PdfDictionaryEntries | undefined): KeptSpaces {
-    const apart = this.colorants === 'drawn' && this.namesOmitted;
-    const kept =
-      resources === undefined
-        ? (apart ? this.keptDrawnWithoutResources : this.keptWithoutResources)[this.mode]
-        : keptUnder((apart ? this.keptDrawn : this.kept)[this.mode], resources);
-    if (this.namesOmitted && typeof key !== 'string') {
-      kept.named.add(key);
-      if (at !== undefined) {
-        kept.namedAt.add(at);
-      }
-    }
-    return kept;
-  }
-
-  // The ICC conversions of a space that no kept space holds yet, each once, and the bytes they hold.
-  private freshProfiles(resolved: Resolved): ProfilesToKeep {
-    const fresh = new Map<string, SharedProfile>();
-    for (const profile of resolved.profiles) {
-      if (!this.iccKept.has(profile.key)) {
-        fresh.set(profile.key, profile);
-      }
-    }
-    const profiles = [...fresh.values()];
-    return { profiles, bytes: profiles.reduce((sum, profile) => sum + profile.bytes, 0) };
+  // Where a space resolved now is kept: the mode, its NamedColorants, and whether it or a part of it names a colorant `omitColorants` names.
+  private placement(): Placement {
+    return { mode: this.mode, colorants: this.colorants, namesOmitted: this.namesOmitted };
   }
 
   private build(value: PdfObject | undefined, resources: PdfDictionaryEntries | undefined, scope: Scope): Resolved {
@@ -1369,7 +1448,7 @@ export class RenderColours {
     }
     const given = this.numbers(dictionary.get(RANGE), components * 2);
     const referenceKey = value?.kind === 'reference' ? `${String(value.objectNumber)} ${String(value.generation)} ${given?.join(' ') ?? 'default'}` : undefined;
-    const known = referenceKey === undefined ? undefined : this.iccKept.get(referenceKey);
+    const known = referenceKey === undefined ? undefined : this.ledger.profile(referenceKey);
     if (known !== undefined) {
       // A profile found kept counts the decoded bytes decoding it would count, so that a space sharing it with a kept space counts what it counts alone; they are bytes the kept spaces hold, so they drop none of them. Its parsed size needs no check: a space that kept it counted it within KEPT_BYTES, and no other kept space is counted in the build of a space that reads a profile.
       this.count(known.decoded, known.decoded);
@@ -1379,7 +1458,7 @@ export class RenderColours {
       const data = this.decoded(stream);
       const profile = parseIccProfile(data);
       const bytes = profileBytes(profile);
-      this.check(bytes);
+      this.ledger.check(bytes);
       if (colorSpaceChannels(profile.header.colorSpace) !== components) {
         throw new InvalidProfileError(
           `the profile has ${String(colorSpaceChannels(profile.header.colorSpace))} components and N is ${String(components)}`,
@@ -1519,7 +1598,7 @@ export class RenderColours {
     // The lookup and the palette of 32-bit colours it is converted into, counted before they are made.
     const bytes = base.bytes + width * entries + entries * 4;
     const kept = keptBytesOf(base) + width * entries + entries * 4;
-    this.check(bytes, bytes - kept);
+    this.ledger.check(bytes, bytes - kept);
     const lookupBytes = new Uint8Array(width * entries);
     lookupBytes.set(table.subarray(0, lookupBytes.length));
     if (table.length < lookupBytes.length) {
@@ -1615,7 +1694,7 @@ export class RenderColours {
     const functionBytes = { bytes: 0 };
     // What the space holds so far, checked as the function's objects are read, and again once its function objects are counted, which happens only once they are built.
     const held = (): void => {
-      this.check(alternate.bytes + functionBytes.bytes, alternate.bytes - keptBytesOf(alternate));
+      this.ledger.check(alternate.bytes + functionBytes.bytes, alternate.bytes - keptBytesOf(alternate));
     };
     let tint: PdfFunction | undefined;
     let cost = 0;
