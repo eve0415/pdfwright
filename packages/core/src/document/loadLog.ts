@@ -1,6 +1,7 @@
 import type { LoadWarning } from '../parse/loadWarning.ts';
 
 import { MAX_QUOTED_BYTES } from '../parse/loadWarning.ts';
+import { cutDetail, truncatedDetail } from '../warning/warningText.ts';
 
 // Warnings that no common reader reports, or that describe values rather than structure, leave the status intact.
 const INTACT_CODES = new Set<LoadWarning['code']>(['dangling-reference', 'resources-missing', 'generation-mismatch', 'page-count-mismatch']);
@@ -11,12 +12,6 @@ export const MAX_LOAD_WARNINGS = 1024;
 // The object a `recovery-unreadable-object` warning names, which a save reports as left out whether or not the warning is kept.
 const unreadableObject = (warning: LoadWarning): number | undefined => (warning.code === 'recovery-unreadable-object' ? warning.objectNumber : undefined);
 
-// The most UTF-16 code units of a detail the log keeps; a longer detail is cut before it, at a character boundary, and ends in `…`.
-const MAX_LOAD_WARNING_DETAIL = 512;
-
-// A character of one code unit that opens a surrogate pair, which a cut after it has split.
-const isLoneHighSurrogate = (character: string): boolean => character.length === 1 && character >= '\uD800' && character <= '\uDBFF';
-
 // A warning without its key.
 const withoutKey = ({ code, detail, offset, objectNumber }: LoadWarning): LoadWarning => {
   if (offset === undefined) {
@@ -25,19 +20,11 @@ const withoutKey = ({ code, detail, offset, objectNumber }: LoadWarning): LoadWa
   return objectNumber === undefined ? { code, detail, offset } : { code, detail, offset, objectNumber };
 };
 
-// A warning as the log keeps it: its detail at most MAX_LOAD_WARNING_DETAIL code units, rebuilt from its characters when cut, since a slice of a string can keep the whole string alive, and its key only when it is at most MAX_QUOTED_BYTES bytes.
+// A warning as the log keeps it: its detail cut by cutDetail, and its key only when it is at most MAX_QUOTED_BYTES bytes.
 const bounded = (warning: LoadWarning): LoadWarning => {
   const kept = warning.key !== undefined && warning.key.length > MAX_QUOTED_BYTES ? withoutKey(warning) : warning;
-  if (kept.detail.length <= MAX_LOAD_WARNING_DETAIL) {
-    return kept;
-  }
-  const characters = Array.from(kept.detail.slice(0, MAX_LOAD_WARNING_DETAIL - 1));
-  const last = characters.at(-1);
-  if (last !== undefined && isLoneHighSurrogate(last)) {
-    characters.pop();
-  }
-  characters.push('…');
-  return { ...kept, detail: characters.join('') };
+  const detail = cutDetail(kept.detail);
+  return detail === kept.detail ? kept : { ...kept, detail };
 };
 
 /** What an attempt reports to: `warn` applies the tolerated rule, as LoadLog.warn does, and `note` does not, as LoadLog.note does. */
@@ -54,7 +41,7 @@ interface Held {
 
 /**
  * Collects load warnings and decides whether they make the structure tolerated.
- * It keeps the first MAX_LOAD_WARNINGS warnings and counts the rest, repeats included, cuts each kept detail to MAX_LOAD_WARNING_DETAIL UTF-16 code units and keeps a `duplicate-key` warning's key only when it is at most MAX_QUOTED_BYTES bytes, so that what it holds does not grow with the warnings a document reports: at most MAX_LOAD_WARNINGS + 1 details of at most 1,024 bytes each and MAX_LOAD_WARNINGS keys of at most 256 bytes each, about 1.25 MiB in all.
+ * It keeps the first MAX_LOAD_WARNINGS warnings and counts the rest, repeats included, cuts each kept detail to MAX_KEPT_DETAIL UTF-16 code units and keeps a `duplicate-key` warning's key only when it is at most MAX_QUOTED_BYTES bytes, so that what it holds does not grow with the warnings a document reports: at most MAX_LOAD_WARNINGS + 1 details of at most 1,024 bytes each and MAX_LOAD_WARNINGS keys of at most 256 bytes each, about 1.25 MiB in all.
  * A warning it does not keep still makes the structure tolerated and still names its unreadable object.
  */
 export class LoadLog {
@@ -65,12 +52,7 @@ export class LoadLog {
 
   /** A copy of the kept warnings in the order they were reported, then a `warnings-truncated` warning counting the rest when any were not kept. */
   get warnings(): Array<LoadWarning> {
-    return this.#dropped === 0
-      ? [...this.#kept]
-      : [
-          ...this.#kept,
-          { code: 'warnings-truncated', detail: `${String(this.#dropped)} further warnings were not kept past the first ${String(MAX_LOAD_WARNINGS)}` },
-        ];
+    return this.#dropped === 0 ? [...this.#kept] : [...this.#kept, { code: 'warnings-truncated', detail: truncatedDetail(this.#dropped, MAX_LOAD_WARNINGS) }];
   }
 
   /** The objects that `recovery-unreadable-object` warnings name, kept or not, in the order they were reported. */
