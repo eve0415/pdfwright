@@ -1789,12 +1789,13 @@ describe('what the font cache counts', () => {
 
   it('reads a font again at its next read, charged its count, when its CMap provider edits an object the font read while the font loads, and not for an edit of another object', () => {
     const reloaded = readAfterProviderEdit(20);
+    // The provider sets object 30 twice, so the read charges only the two entries of the edit log it reads.
     expect([reloaded[0], reloaded[1] > 0, reloaded[2], reloaded[3], readAfterProviderEdit(30)]).toStrictEqual([
       true,
       true,
       false,
       false,
-      [true, 0, true, true],
+      [true, 2, true, true],
     ]);
   });
 
@@ -2161,17 +2162,17 @@ describe('edits made during the call', () => {
     { number: 31, body: '1' },
   ];
 
-  it('reads a kept font again, charged its count, after an edit of its descriptor, of the W array it read or of the trailer, and returns the same model at no charge after an edit of another object', () => {
+  it('reads a kept font again, charged its count, after an edit of its descriptor, of the W array it read or of the trailer, and returns the same model after an edit of another object, charged only the edit log entry it reads', () => {
     const count = countedOf({ font: EDITED_FONT, objects: EDITED_OBJECTS });
-    // What the next read of font 20 charges after `edit`: `count` when it charges the font's count before reading any object, and whether it gives the same model, the same identity, and the width of CID 1.
-    const after = (edit: (objects: EditedObjects) => void): [number | 'count', boolean, boolean, number | undefined] => {
+    // What the next read of font 20 charges after `edit`: `count + n` when it charges the font's count and n edit log entries before reading any object, and what it charges when it reads none; and whether it gives the same model, the same identity, and the width of CID 1.
+    const after = (edit: (objects: EditedObjects) => void): [number | string, boolean, boolean, number | undefined] => {
       const { document, reload } = reloadCharges([{ number: 20, body: EDITED_FONT }, ...EDITED_OBJECTS]);
       const cache = new FontCache(document, undefined, 'least-recently-used');
       const first = read(cache, 20);
       edit(document.objects);
       const [total, counted] = reload(cache);
       const again = read(cache, 20);
-      return [total === 0 ? 0 : counted === count ? 'count' : counted, again === first, again.identity === first.identity, widthOf(again)];
+      return [Number.isNaN(counted) ? total : `count + ${String(counted - count)}`, again === first, again.identity === first.identity, widthOf(again)];
     };
     expect([
       after(objects => {
@@ -2187,10 +2188,10 @@ describe('edits made during the call', () => {
         objects.set(pdfReference(31, 0), pdfInteger(2));
       }),
     ]).toStrictEqual([
-      ['count', false, false, 0.6],
-      ['count', false, false, 0.7],
-      ['count', false, false, 0.6],
-      [0, true, true, 0.6],
+      ['count + 1', false, false, 0.6],
+      ['count + 1', false, false, 0.7],
+      ['count + 0', false, false, 0.6],
+      [1, true, true, 0.6],
     ]);
   });
 
@@ -2320,6 +2321,19 @@ describe('edits made during the call', () => {
       [3, true, 0],
       [3, true, 0],
     ]);
+  });
+
+  it('charges a processed byte for each entry of the edit log a kept font reads, a superseded entry included, and none at a read with no edit since', () => {
+    // Font 20 reads neither object 31 nor object 32; the second edit of 31 supersedes the first, so the log holds three entries and two objects to ask about.
+    const document = uncached([padded(20, 0), { number: 31, body: '1' }, { number: 32, body: '1' }]);
+    const cache = new FontCache(document, undefined, 'least-recently-used');
+    const first = read(cache, 20);
+    document.objects.set(pdfReference(31, 0), pdfInteger(2));
+    document.objects.set(pdfReference(32, 0), pdfInteger(2));
+    document.objects.set(pdfReference(31, 0), pdfInteger(3));
+    const afterEdits = charged(() => read(cache, 20));
+    const unedited = charged(() => read(cache, 20));
+    expect([afterEdits, unedited, read(cache, 20) === first]).toStrictEqual([3, 0, true]);
   });
 
   it('reads a font whose record was forgotten with the W lookups of its earlier model, generation 0 with no edit in the call and a generation of its own after one', () => {
@@ -2935,7 +2949,7 @@ describe('the objects a font reads after its load', () => {
     expect(read(cache, 20) === first).toBe(true);
   });
 
-  it('records only its own reads for a font first loaded after the cache forgot a record and an edit was made, so that it is not read again, nor charged, after an edit of an object it did not read', () => {
+  it('records only its own reads for a font first loaded after the cache forgot a record and an edit was made, so that it is not read again, nor charged its count, after an edit of an object it did not read', () => {
     // Font 21's key alone passes the bound on records, so dropping it forgets its record; nothing reads objects 31 and 32.
     const document = uncached([padded(20, 0), padded(21, 0), counting(22, MAX_FONT_CACHE_BYTES), { number: 31, body: '1' }, { number: 32, body: '1' }]);
     const cache = new FontCache(document, undefined, 'least-recently-used');
@@ -2946,7 +2960,8 @@ describe('the objects a font reads after its load', () => {
     document.objects.set(pdfReference(32, 0), pdfInteger(2));
     let again: FontModel | undefined;
     const charge = charged(() => (again = read(cache, 20)));
-    expect([first.generation, first.reads?.has(32), again === first, charge]).toStrictEqual([1, false, true, 0]);
+    // The read charges only the edit log entry of object 32.
+    expect([first.generation, first.reads?.has(32), again === first, charge]).toStrictEqual([1, false, true, 1]);
   });
 });
 
@@ -2992,6 +3007,7 @@ describe('direct fonts', () => {
     document.objects.set(pdfReference(31, 0), pdfInteger(2));
     let equal: FontModel | undefined;
     const equalValue = directFont(document, 500);
+    // The equal value charges only the edit log entry of object 31.
     const equalCharge = charged(() => (equal = cache.font(equalValue, key)));
     let changed: FontModel | undefined;
     const changedValue = directFont(document, 800);
@@ -3014,7 +3030,7 @@ describe('direct fonts', () => {
       changed === undefined ? undefined : glyphsOf(changed, 'A')[0]?.width,
       otherDescriptor === changed,
       afterDrop.identity === otherDescriptor.identity,
-    ]).toStrictEqual([true, true, 0, false, true, 0.8, false, false]);
+    ]).toStrictEqual([true, true, 1, false, true, 0.8, false, false]);
   });
 
   it('reads a direct font again after an edit when its Encoding Differences code changes from the integer 65 to the real 65.0, which names no code', () => {

@@ -9,6 +9,7 @@ import { describe, expect, it } from 'vitest';
 import { GenerationMismatchError } from '../error/generationMismatchError.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
+import { WorkBudget } from '../error/workBudget.ts';
 import { listColorants } from '../inspect/colorants/listColorants.ts';
 import { listFonts } from '../inspect/fonts/listFonts.ts';
 import { walkPaints } from '../inspect/paints/walkPaints.ts';
@@ -912,6 +913,25 @@ describe('the objects edits changed since an object revision', () => {
     }
     objects.set(ref(1), pdfInteger(1));
     expect(asked(objects, start, [])).toStrictEqual([false, [3, 1]]);
+  });
+
+  it('charges its meter one step for each entry of the log it reads, a superseded entry included, up to the entry whose object changed', () => {
+    // Object 3 is changed, then 1, then 3 again, which supersedes the first entry: the log holds three entries after `start`.
+    const objects = editsOf(load());
+    const start = objects.objectRevision;
+    objects.set(ref(3), pdfInteger(1));
+    objects.set(ref(1), pdfInteger(1));
+    objects.set(ref(3), pdfInteger(2));
+    const steps = (numbers: ReadonlyArray<number>, revision = start): [boolean, number] => {
+      const meter = new WorkBudget(100, 'max-processed-bytes', 'the test meter');
+      return [objects.changedSince(revision, number => numbers.includes(number), meter), meter.used];
+    };
+    expect([steps([]), steps([1]), steps([3]), steps([1], objects.objectRevision)]).toStrictEqual([
+      [false, 3],
+      [true, 2],
+      [true, 3],
+      [false, 0],
+    ]);
   });
 
   it('answers that anything may have changed after a trailer edit or an adoption, without asking, and asks only about changes after it', () => {

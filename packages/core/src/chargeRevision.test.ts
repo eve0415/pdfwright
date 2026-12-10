@@ -167,6 +167,7 @@ const expectedInputs = {
   editedFontSource: 'a76415e9fcf74ab3b77525b572e4cd693b4e57b61f128be6e769d28ed30b1be1',
   recordAfterEditSource: '0be23c7a50f09d0d467727693740e2418651920dbc518b1bc6a1bc9e72d3b8e7',
   reusedRecordEditedSource: '6937602126f4c36f7f4558aedcac27de3e6b288ae77acfcb8acb1ba8eb1b7a29',
+  editLogSource: '4d25ff0abbf9ef25af00d1e584cb5d8556e5f6511089ca94daa698eed4473eeb',
   directFontValuesSource: '6880a35988849ec11f8a6b93fc69061fcfec7d376788c89db775ce3d1dc12972',
   readRangeGapSource: 'c2adcb34ef03d06ca440337f27549a375aedfd4d22beb1cea288ed0a66cba357',
   addedPastListedSource: '8a89b2f968becffe3859bde32862caa9a259ee87fb0acf991e7383ca91bf8a14',
@@ -438,11 +439,18 @@ const recordAfterEditSource = (): Uint8Array<ArrayBuffer> => {
   );
 };
 
-// Font A, object 10, selected, dropped by the three pad fonts and selected again with no edit made, so that it takes back its identity, then a fill, at which the walk sets object 30, which A does not read, and A selected again: a font that took back its identity records into the read set of the model it replaces, so it is read again only after an edit of an object that set holds, and this selection charges nothing.
+// Font A, object 10, selected, dropped by the three pad fonts and selected again with no edit made, so that it takes back its identity, then a fill, at which the walk sets object 30, which A does not read, and A selected again: a font that took back its identity records into the read set of the model it replaces, so it is read again only after an edit of an object that set holds, and this selection charges only the entry of the edit log it reads.
 const reusedRecordEditedSource = (): Uint8Array<ArrayBuffer> =>
   onePage(`/Font<</A 10 0 R${PAD_RESOURCES}>>`, `BT /A 10 Tf ${PAD_SELECTIONS} /A 10 Tf ET 0 0 1 1 re f BT /A 10 Tf 1 1 Td (a) Tj ET`, [
     { number: 10, body: '<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>' },
     ...PAD_FONTS,
+    ...UNREAD_OBJECTS,
+  ]);
+
+// Font A, object 10, selected, then a fill, at which the walk sets objects 30, 31 and 30 again, none of which A reads, and A selected again: the selection reads the three entries of the edit log, the first of which the second edit of object 30 superseded, and charges one byte for each.
+const editLogSource = (): Uint8Array<ArrayBuffer> =>
+  onePage('/Font<</A 10 0 R>>', 'BT /A 10 Tf ET 0 0 1 1 re f BT /A 10 Tf ET', [
+    { number: 10, body: '<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>' },
     ...UNREAD_OBJECTS,
   ]);
 
@@ -2699,6 +2707,7 @@ const inputs = {
   editedFontSource: editedFontSource(),
   recordAfterEditSource: recordAfterEditSource(),
   reusedRecordEditedSource: reusedRecordEditedSource(),
+  editLogSource: editLogSource(),
   directFontValuesSource: directFontValuesSource(),
   readRangeGapSource: readRangeGapSource(),
   addedPastListedSource: addedPastListedSource(),
@@ -2853,6 +2862,16 @@ const chargeMeasurements = () => {
     'walkPaints.reusedRecordEdited': () =>
       charged(inputs.reusedRecordEditedSource, document => {
         walkEditingAtFills(document, [setTo(document, 30, 31)]);
+      }),
+    'walkPaints.editLog': () =>
+      charged(inputs.editLogSource, document => {
+        walkEditingAtFills(document, [
+          () => {
+            setTo(document, 30, 31)();
+            setTo(document, 31, 30)();
+            setTo(document, 30, 31)();
+          },
+        ]);
       }),
     'walkPaints.directFontValues': () =>
       chargedOn(() => {

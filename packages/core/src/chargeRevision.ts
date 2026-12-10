@@ -20,5 +20,6 @@
  * They include a walk whose `visit` adds an object to a file whose cross-reference data lists object 2,147,483,647, so that the object takes the number past it that a font's Widths names, and the font selected again is read again, charged its count.
  * They include `extractText` and `renderPage` of a Type 0 font whose Encoding and ToUnicode CMaps each name a parent through UseCMap, whose lookups search the parent and whose Encoding CMap copies its parent's codespace keys.
  * They include a render whose `fontProvider` gives the selected font an embedded program after its first glyph, which that selection does not read.
+ * They include a walk whose `visit` edits objects no font reads, one of them twice, before a kept font is selected again, which charges each entry of the edit log the selection reads.
  */
-export const CHARGE_REVISION: number = 32;
+export const CHARGE_REVISION: number = 33;
