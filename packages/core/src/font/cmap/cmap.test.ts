@@ -3,6 +3,8 @@ import type { CMapCode } from './mappingTable.ts';
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
+import { currentMeter } from '../../document/operation.ts';
+import { inOperation } from '../../testing/inOperation.ts';
 import { latin1Bytes } from '../../testing/pdfBuilder.ts';
 
 import { CMap } from './cmap.ts';
@@ -15,6 +17,15 @@ const readWithChecks = (cmap: CMap, ...bytes: Array<number>) => {
   const result = cmap.read(Uint8Array.of(...bytes), 0, budget);
   return [result, budget.checks];
 };
+
+// What `run` returns and the processed bytes it charges, run inside an operation.
+const charged = <T>(run: () => T): readonly [T, number] =>
+  inOperation(() => {
+    const meter = currentMeter();
+    const before = meter.used;
+    const result = run();
+    return [result, meter.used - before];
+  });
 
 describe('CMaps', () => {
   it('reads each byte as an invalid 1-byte code when no codespace range is defined', () => {
@@ -46,12 +57,53 @@ describe('CMaps', () => {
       '/CIDSystemInfo << /Registry (Adobe) /Ordering (Japan1) /Supplement 6 >> def 1 begincodespacerange <00> <FF> endcodespacerange 1 beginnotdefrange <00> <1F> 1 endnotdefrange 1 beginbfchar <41> <0042> endbfchar',
     );
     const child = cmapOf('/Parent usecmap 1 begincidchar <41> 7 endcidchar', parent);
-    expect([
-      child.cidSystemInfo,
-      child.notdef({ value: 0x05, length: 1 }),
-      child.mapped({ value: 0x41, length: 1 }),
-      child.unicode({ value: 0x41, length: 1 }),
-    ]).toStrictEqual([{ registry: latin1Bytes('Adobe'), ordering: latin1Bytes('Japan1'), supplement: 6 }, 1, 7, 'B']);
+    expect(
+      inOperation(() => [
+        child.cidSystemInfo,
+        child.notdef({ value: 0x05, length: 1 }),
+        child.mapped({ value: 0x41, length: 1 }),
+        child.unicode({ value: 0x41, length: 1 }),
+      ]),
+    ).toStrictEqual([{ registry: latin1Bytes('Adobe'), ordering: latin1Bytes('Japan1'), supplement: 6 }, 1, 7, 'B']);
+  });
+
+  it('charges 16 processed bytes for each CMap of the usecmap chain a lookup searches past the one it is asked', () => {
+    // Codes 1 to 4 are mapped by the root, the first and second child and the CMap asked, three CMaps of the chain apart; code 5 by none.
+    const root = cmapOf('1 begincidchar <01> 1 endcidchar 1 beginnotdefchar <01> 11 endnotdefchar 1 beginbfchar <01> <0031> endbfchar');
+    const first = cmapOf('/Root usecmap 1 begincidchar <02> 2 endcidchar 1 beginnotdefchar <02> 12 endnotdefchar 1 beginbfchar <02> <0032> endbfchar', root);
+    const second = cmapOf('/First usecmap 1 begincidchar <03> 3 endcidchar 1 beginnotdefchar <03> 13 endnotdefchar 1 beginbfchar <03> <0033> endbfchar', first);
+    const asked = cmapOf(
+      '/Second usecmap 1 begincidchar <04> 4 endcidchar 1 beginnotdefchar <04> 14 endnotdefchar 1 beginbfchar <04> <0034> endbfchar',
+      second,
+    );
+    const codes = [4, 3, 2, 1, 5].map(value => ({ value, length: 1 }));
+    expect(codes.map(code => [charged(() => asked.mapped(code)), charged(() => asked.notdef(code)), charged(() => asked.unicode(code))])).toStrictEqual([
+      [
+        [4, 0],
+        [14, 0],
+        ['4', 0],
+      ],
+      [
+        [3, 16],
+        [13, 16],
+        ['3', 16],
+      ],
+      [
+        [2, 32],
+        [12, 32],
+        ['2', 32],
+      ],
+      [
+        [1, 48],
+        [11, 48],
+        ['1', 48],
+      ],
+      [
+        [undefined, 48],
+        [undefined, 48],
+        [undefined, 48],
+      ],
+    ]);
   });
 
   it('compares a valid code only with the codespace ranges of the lengths it tries, each counted as a check', () => {
@@ -140,7 +192,7 @@ describe('CMaps', () => {
   it('gives no text for a code whose bfrange array has no string for it, rather than the text of the CMap its usecmap names', () => {
     const parent = cmapOf('1 begincodespacerange <00> <FF> endcodespacerange 1 beginbfchar <01> <0062> endbfchar');
     const child = cmapOf('/Parent usecmap 1 beginbfrange <00> <01> [<0041> /x] endbfrange', parent);
-    expect([0, 1, 2].map(value => child.unicode({ value, length: 1 }))).toStrictEqual(['A', undefined, undefined]);
+    expect(inOperation(() => [0, 1, 2].map(value => child.unicode({ value, length: 1 })))).toStrictEqual(['A', undefined, undefined]);
   });
 
   it('keeps codespace ranges that share a lower bound and differ in their upper bound', () => {

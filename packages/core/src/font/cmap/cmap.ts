@@ -2,12 +2,16 @@ import type { CidMappings, UnicodeMappings, UnicodeText } from './codeMappings.t
 import type { CMapCode } from './mappingTable.ts';
 import type { CidSystemInfo, ParsedCMap } from './parseCMap.ts';
 
+import { currentMeter } from '../../document/operation.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 
 import { MAX_CMAP_ENTRIES } from './parseCMap.ts';
 
 // One operation can show many strings, and one code can be compared with every codespace range, so neither the operation limit nor the glyph limit bounds this work.
 const MAX_CODESPACE_CHECKS = 10_000_000;
+
+// The processed bytes a lookup charges for each CMap of the usecmap chain it searches past the one asked: the chain can be as deep as the document's maxNesting, and a code no CMap maps searches all of it.
+const ANCESTOR_SEARCH_BYTES = 16;
 
 /** The count of codespace checks spent splitting the strings one page shows, whichever fonts and CMaps split them: splitting fails once the count passes 10,000,000. */
 export interface CodespaceBudget {
@@ -206,10 +210,11 @@ export class CMap {
     return { code: { value: readValue(bytes, offset, length), length }, valid: false };
   }
 
-  /** The CID a character mapping gives the code, here or in the CMap usecmap names, or undefined when none does. */
+  /** The CID a character mapping gives the code, here or in the CMap usecmap names, or undefined when none does; each CMap of the chain searched past this one is charged 16 processed bytes, as it is by `notdef` and `unicodeText`. */
   mapped(code: CMapCode): number | undefined {
     let cid = this.cids.find(code, true);
     for (let cmap = this.parent; cid === undefined && cmap !== undefined; cmap = cmap.parent) {
+      currentMeter().charge(ANCESTOR_SEARCH_BYTES);
       cid = cmap.cids.find(code, true);
     }
     return cid;
@@ -222,6 +227,7 @@ export class CMap {
   notdef(code: CMapCode): number | undefined {
     let cid = this.notdefs.find(code, false);
     for (let cmap = this.parent; cid === undefined && cmap !== undefined; cmap = cmap.parent) {
+      currentMeter().charge(ANCESTOR_SEARCH_BYTES);
       cid = cmap.notdefs.find(code, false);
     }
     return cid;
@@ -231,6 +237,7 @@ export class CMap {
   unicodeText(code: CMapCode): UnicodeText | undefined {
     let found = this.unicodes.text(code);
     for (let cmap = this.parent; found === undefined && cmap !== undefined; cmap = cmap.parent) {
+      currentMeter().charge(ANCESTOR_SEARCH_BYTES);
       found = cmap.unicodes.text(code);
     }
     return found ?? undefined;

@@ -93,8 +93,8 @@ describe('the charges of reading CMaps', () => {
     ]);
   });
 
-  it('charges a page of Type 0 fonts with embedded Encoding CMaps, a UseCMap chain and ToUnicode CMaps what it was charged when each mapping was an object', () => {
-    expect(charges(encodingPage)).toStrictEqual([13_545, 13_376]);
+  it('charges a page of Type 0 fonts with embedded Encoding CMaps, a UseCMap chain and ToUnicode CMaps what it was charged when each mapping was an object, and 16 bytes for the code the chain leaves to the parent', () => {
+    expect(charges(encodingPage)).toStrictEqual([13_561, 13_392]);
   });
 
   it('charges a page whose fonts share one damaged ToUnicode CMap what it was charged when each font copied its problems', () => {

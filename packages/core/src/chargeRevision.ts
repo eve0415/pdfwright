@@ -16,5 +16,6 @@
  * They include a direct Type 0 font with direct W and W2 arrays whose canonical form is counted and charged when the font is read again.
  * They include a page that shows text in fonts restored by Q after the content interpreter's font cache dropped them, past the 16 MiB of dropped fonts that graphics states keep, so that the oldest is read again.
  * They include a text clip that fits with 512 reduced Differences items and is refused with `clip-paths` with 513.
+ * They include `extractText` and `renderPage` of a Type 0 font whose Encoding and ToUnicode CMaps each name a parent through UseCMap, whose lookups search the parent.
  */
-export const CHARGE_REVISION: number = 26;
+export const CHARGE_REVISION: number = 27;
