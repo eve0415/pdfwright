@@ -527,7 +527,11 @@ export type DrawEvent =
 export type InterpretControl = 'stop' | undefined;
 
 export interface InterpretHandlers {
-  readonly paint?: (event: PaintEvent) => InterpretControl;
+  /**
+   * Called with each paint, and for a text paint with the font it shows, as the interpreter read it for the paint, which the state's selection no longer gives once the reserve released its model; undefined for a paint of any other kind.
+   * The font is passed beside the event rather than in it, so that a handler that keeps an event, such as one waiting for a Type 3 glyph's procedure to run, keeps no model while the procedure runs.
+   */
+  readonly paint?: (event: PaintEvent, font: FontModel | undefined) => InterpretControl;
   /** Called after the procedure of each glyph of page text in a Type 3 font runs. */
   readonly glyph?: (event: GlyphDrawnEvent) => InterpretControl;
   /** Called after each tiling pattern cell and Type 3 glyph procedure runs. */
@@ -1129,6 +1133,16 @@ interface ProcedureFont {
   readonly glyphMatrix: Matrix;
   readonly charProcs: PdfDictionaryEntries | undefined;
   readonly resources: PdfDirectObject | undefined;
+}
+
+// A Type 3 glyph as `paintGlyph` painted it: what its procedure reads of the font, the CharProcs value its name gives, that value resolved, its decoded data, how it describes the glyph, and the sequence of the paint.
+interface GlyphPaint {
+  readonly font: ProcedureFont;
+  readonly value: PdfDirectObject | undefined;
+  readonly stream: PdfObject | undefined;
+  readonly data: StreamBytes | undefined;
+  readonly described: 'd0' | 'd1' | undefined;
+  readonly paint: number;
 }
 
 // Reads an object without reporting what cannot be read.
@@ -1949,6 +1963,7 @@ class Interpreter {
     state: GraphicsState = this.state,
     marking: ReadonlyArray<number> = spaceOf,
     shape?: DrawShape,
+    font?: FontModel,
   ): void {
     if (this.counters.length > 0 && kind !== 'clip' && colorSpaces.length > 0 && marking.length > 0) {
       const seen = hidden === false && marking.some(owner => alphaOf(kind, state, owner) > 0);
@@ -1982,7 +1997,7 @@ class Interpreter {
     };
     let control: InterpretControl;
     try {
-      control = this.handlers.paint?.(event);
+      control = this.handlers.paint?.(event, font);
     } catch (error: unknown) {
       if (unreadable(error)) {
         this.failedCallouts++;
@@ -2002,9 +2017,10 @@ class Interpreter {
     step: Step,
     hidden: Hiding = this.hiddenIn(step.scope),
     shape?: DrawShape,
+    font?: FontModel,
   ): void {
     if (first !== undefined && (isPatternSpace(first) || (second !== undefined && isPatternSpace(second)))) {
-      this.paintWithPatterns(kind, second === undefined ? [first] : [first, second], step, hidden, shape);
+      this.paintWithPatterns(kind, second === undefined ? [first] : [first, second], step, hidden, shape, font);
       return;
     }
     const transfer = this.takeShadingTransfer();
@@ -2015,11 +2031,11 @@ class Interpreter {
     const sequence = this.sequence;
     const state = transfer === undefined ? this.state : { ...this.state, transfer };
     if (first === undefined) {
-      this.emitSpaces(kind, [], [], step.scope, hidden, state, undefined, shape);
+      this.emitSpaces(kind, [], [], step.scope, hidden, state, undefined, shape, font);
     } else if (second === undefined) {
-      this.emitSpaces(kind, [first], [0], step.scope, hidden, state, undefined, shape);
+      this.emitSpaces(kind, [first], [0], step.scope, hidden, state, undefined, shape, font);
     } else {
-      this.emitSpaces(kind, [first, second], [0, 1], step.scope, hidden, state, undefined, shape);
+      this.emitSpaces(kind, [first, second], [0, 1], step.scope, hidden, state, undefined, shape, font);
     }
     // A paint only the draw handler sees takes no number in the sequence the other handlers share.
     if (unseen) {
@@ -2028,7 +2044,14 @@ class Interpreter {
   }
 
   // A paint in colours that may be patterns: the event lists the spaces patterns paint in, and each tiling pattern's cell is drawn after it, hidden with the paint.
-  private paintWithPatterns(kind: PaintKind, uses: ReadonlyArray<ColorSpaceUse>, step: Step, hidden: Hiding, shape: DrawShape | undefined): void {
+  private paintWithPatterns(
+    kind: PaintKind,
+    uses: ReadonlyArray<ColorSpaceUse>,
+    step: Step,
+    hidden: Hiding,
+    shape: DrawShape | undefined,
+    font: FontModel | undefined,
+  ): void {
     const spaces: Array<ColorSpaceUse> = [...uses];
     const spaceOf = uses.map((_, index) => index);
     const cells: Array<(paint: number, drawn: number | undefined) => void> = [];
@@ -2051,7 +2074,7 @@ class Interpreter {
     const drawn = shape === undefined || this.draw === undefined ? undefined : this.drawSequence;
     const transfer = this.takeShadingTransfer();
     const state = transfer === undefined ? this.state : { ...this.state, transfer };
-    this.emitSpaces(kind, spaces, spaceOf, step.scope, hidden, state, marking, shape);
+    this.emitSpaces(kind, spaces, spaceOf, step.scope, hidden, state, marking, shape, font);
     for (const cell of cells) {
       cell(paint, drawn);
     }
@@ -3015,7 +3038,7 @@ class Interpreter {
       const fill = FILLING_MODES.has(renderMode) ? this.state.fill : undefined;
       const stroke = STROKING_MODES.has(renderMode) ? this.state.stroke : undefined;
       if (fill !== undefined || stroke !== undefined) {
-        this.paintWith('text', fill ?? stroke, fill === undefined ? undefined : stroke, step, hidden, shape);
+        this.paintWith('text', fill ?? stroke, fill === undefined ? undefined : stroke, step, hidden, shape, font);
       }
     }
     const text = this.sequence;
@@ -3101,25 +3124,12 @@ class Interpreter {
     { use, shown: { glyph, textMatrix }, hidden }: { use: FontUse; shown: ShownGlyph; hidden: Hiding },
     pageGlyph: Pick<GlyphDrawnEvent, 'text' | 'glyph'> | undefined,
   ): void {
-    const font = this.procedureFont(use);
-    if (font === undefined) {
+    const name = glyph.glyphName;
+    const painted = this.paintGlyph(step, use, name, hidden);
+    if (painted === undefined) {
       return;
     }
-    const name = glyph.glyphName;
-    const value = name === undefined ? undefined : font.charProcs?.get(Uint8Array.from(name, character => character.codePointAt(0) ?? 0));
-    const stream = this.deref(value);
-    const data =
-      name === undefined || stream?.kind !== 'stream'
-        ? undefined
-        : this.decoded(stream, step.where, undefined, value?.kind === 'reference' ? value : undefined);
-    const described = data === undefined ? undefined : this.described(data);
-    // Table 113: a d1 glyph's description "is executed solely to determine the glyph's shape. Its colour shall be determined by the graphics state in effect each time this glyph is painted by a text-showing operator"; a d0 glyph's description sets its colour and paints it.
-    const paint = this.sequence;
-    const coloured = described === 'd1' || data === undefined;
-    if (coloured) {
-      this.colouredGlyphPaints++;
-    }
-    this.paintWith('text', coloured ? this.state.fill : undefined, undefined, step, hidden);
+    const { font, value, stream, data, described, paint } = painted;
     if (name === undefined || stream?.kind !== 'stream' || data === undefined) {
       return;
     }
@@ -3154,14 +3164,29 @@ class Interpreter {
     }
   }
 
-  // What a glyph procedure reads of its Type 3 font, taken from the model before the procedure runs, so that the procedure keeps no model while it runs.
-  private procedureFont(use: FontUse): ProcedureFont | undefined {
-    const font = this.fontModel(use);
-    if (font === undefined) {
+  // Paints a glyph of the Type 3 font a state selected, and gives what its procedure reads: the font, taken from the model so that the procedure keeps no model while it runs, the procedure's stream and data, how it describes the glyph and the paint's sequence.
+  private paintGlyph(step: Step, use: FontUse, name: string | undefined, hidden: Hiding): GlyphPaint | undefined {
+    const model = this.fontModel(use);
+    if (model === undefined) {
       return undefined;
     }
-    const { key, reference, glyphMatrix, type3 } = font;
-    return { key, reference, glyphMatrix, charProcs: type3?.charProcs, resources: type3?.resources };
+    const { key, reference, glyphMatrix, type3 } = model;
+    const font: ProcedureFont = { key, reference, glyphMatrix, charProcs: type3?.charProcs, resources: type3?.resources };
+    const value = name === undefined ? undefined : font.charProcs?.get(Uint8Array.from(name, character => character.codePointAt(0) ?? 0));
+    const stream = this.deref(value);
+    const data =
+      name === undefined || stream?.kind !== 'stream'
+        ? undefined
+        : this.decoded(stream, step.where, undefined, value?.kind === 'reference' ? value : undefined);
+    const described = data === undefined ? undefined : this.described(data);
+    // Table 113: a d1 glyph's description "is executed solely to determine the glyph's shape. Its colour shall be determined by the graphics state in effect each time this glyph is painted by a text-showing operator"; a d0 glyph's description sets its colour and paints it.
+    const paint = this.sequence;
+    const coloured = described === 'd1' || data === undefined;
+    if (coloured) {
+      this.colouredGlyphPaints++;
+    }
+    this.paintWith('text', coloured ? this.state.fill : undefined, undefined, step, hidden, undefined, model);
+    return { font, value, stream, data, described, paint };
   }
 
   // Runs a tiling cell or glyph procedure, counting the paints it makes, and reports them for the paint that drew it.

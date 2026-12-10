@@ -409,6 +409,35 @@ describe('fonts that saved graphics states select', () => {
     expect([everyDraw, distinct(walkEdited('once-per-state'))]).toStrictEqual([walk(fresh).paints, distinct(everyDraw)]);
   });
 
+  it.each([
+    { kind: 'a simple font', body: SIMPLE_A },
+    { kind: 'a Type 3 font', body: EDITED_A.body },
+  ])('gives the paint handler the font each text paint shows, once the reserve released its selection and an edit made it $kind', ({ body }) => {
+    // D's glyph is painted after A, B and C are pushed out; at that first paint A is edited, so the restored state reads A again with a new identity, which the selection does not take.
+    const document = documentOf(`${NESTED} BT 0 0 Td (A) Tj ET`, { A: BIG, B: BIG, C: BIG, D: BIG }, { objects: [{ number: 30, body }] });
+    const parts = internalsOf(document);
+    const edit = editAtFirstPaint(document, 'edited');
+    const paints: Array<readonly [unknown, unknown]> = [];
+    const shown: Array<unknown> = [];
+    if (parts !== undefined) {
+      interpretPage(parts, 0, {
+        paint: (event, font) => {
+          edit();
+          if (event.kind === 'text') {
+            paints.push([font, event.state.font?.selection.model]);
+          }
+        },
+        text: event => {
+          shown.push(event.font);
+        },
+      });
+    }
+    expect([paints.map(([font], index) => font !== undefined && font === shown[index]), paints.map(([, model]) => model === undefined)]).toStrictEqual([
+      [true, true],
+      [false, true],
+    ]);
+  });
+
   it('touches no cache entry when a restored state draws a font the cache keeps, so that the next load drops the font used least recently by selection', () => {
     const pad = Math.ceil((0.45 * MAX_FONT_CACHE_BYTES) / PAD_ARRAY_BYTES);
     const content = 'BT /A 1 Tf ET q BT /B 1 Tf ET Q BT 0 0 Td (A) Tj ET q BT /C 1 Tf ET Q BT /A 1 Tf 0 0 Td (A) Tj ET';

@@ -531,9 +531,9 @@ const showPage = (listing: Listing, index: number): void => {
         shown(event.font);
       }
     },
-    paint: event => {
+    paint: (event, font) => {
       if (event.kind === 'text' && event.context.sources.some(source => source.kind === 'type3-glyph')) {
-        shown(event.state.font?.selection.model);
+        shown(font);
       }
     },
     warning: ({ code, detail }) => {
