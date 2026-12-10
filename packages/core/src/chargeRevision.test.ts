@@ -16,7 +16,9 @@ import {
   listColorants,
   listFonts,
   loadDocument,
+  pdfArray,
   pdfDictionary,
+  pdfInteger,
   pdfName,
   pdfReference,
   pdfString,
@@ -167,6 +169,7 @@ const expectedInputs = {
   reusedRecordEditedSource: '6937602126f4c36f7f4558aedcac27de3e6b288ae77acfcb8acb1ba8eb1b7a29',
   directFontValuesSource: '6880a35988849ec11f8a6b93fc69061fcfec7d376788c89db775ce3d1dc12972',
   readRangeGapSource: 'c2adcb34ef03d06ca440337f27549a375aedfd4d22beb1cea288ed0a66cba357',
+  addedPastListedSource: '8a89b2f968becffe3859bde32862caa9a259ee87fb0acf991e7383ca91bf8a14',
   droppedRecordsSource: '1a099358f54377f00c53602bf7bc3bd22a59fea0f4eae9fb8b41a2f61a212584',
   forgottenRecordSource: '492f7e67247719f39c53fc3375a52aacb28b79cccf35202c2f34e9cdd5907617',
   directFontFormSource: '246bb9a53b4d02fef62719973f72eb34a1a5d0da86249a43ddde62ca4addbddb',
@@ -177,6 +180,7 @@ const expectedInputs = {
   inheritedTintSource: '98083e5ed6cdeb441855531a3da89ef9b6b6f090b88193f58bfa40034af4cc4f',
   keptFontEntriesSource: 'e63f7f225c9ef6ffed6bebec4291d346a337f0c23b94c47adc7f9488f39fcc8d',
   cidWidthsSource: 'f7826f7265678b6b7a469cc3b707e940dd2d2ba5abcee3c7008ec3f554bf743d',
+  useCMapChainSource: '26b30901ac29eed565789c65316c29690ab008cb77c0f01950e08a766c6b271b',
   largeCidWidthsSource: '8b60daca41be0b15c385bec450dee388454954cd679a14734d6fa484593cb746',
   largeCidVerticalMetricsSource: '9a0413da156a29e3bf60f663a9ed7c00defd683c4fee4fdbf31567d4042ad564',
   largeCollectionCidSource: '66ebb6c3d9967b8fc6c38521eab4bf80f42d765e5db3fe0fe4d525e49a95b064',
@@ -467,6 +471,24 @@ const readRangeGapSource = (): Uint8Array<ArrayBuffer> =>
     { number: 40, body: `[/X ${Array.from({ length: 17 }, (_, index) => `${String(100 + 2 * index)} 0 R`).join(' ')}]` },
     ...Array.from({ length: 34 }, (_, index) => ({ number: 100 + index, body: '0' })),
   ]);
+
+// A page that selects font A, whose Widths names object 2,147,483,648, past every number the cross-reference stream lists, fills a rectangle and selects A again; the stream lists object 2,147,483,647, so an object added at the fill takes 2,147,483,648.
+const addedPastListedSource = (): Uint8Array<ArrayBuffer> =>
+  buildPdf([
+    {
+      xref: 'stream',
+      xrefStreamNumber: 5,
+      trailer: '/Root 1 0 R',
+      objects: [
+        { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+        { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+        { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]/Resources<</Font<</A 10 0 R>>>>/Contents 4 0 R>>' },
+        { number: 4, body: streamBody('', 'BT /A 10 Tf ET 0 0 1 1 re f BT /A 10 Tf ET') },
+        { number: 10, body: '<</Type/Font/Subtype/Type1/BaseFont/Helvetica/FirstChar 65/LastChar 65/Widths 2147483648 0 R>>' },
+        { number: 2_147_483_647, body: 'null' },
+      ],
+    },
+  ]).bytes;
 
 // A page that selects font A, whose ToUnicode CMap maps A to "fi", then six fonts of 90,000 values each in a saved graphics state, so that the content interpreter's font cache drops A, and then shows three As in A, which the restored state still holds, so that the text of each glyph is built and charged again.
 const droppedTextSource = (): Uint8Array<ArrayBuffer> => {
@@ -2287,6 +2309,29 @@ const cidWidthsSource = (): Uint8Array<ArrayBuffer> =>
     },
   ]);
 
+// A Type 0 font whose Encoding and ToUnicode CMaps each name a parent stream through UseCMap: the page shows codes mapped by the child, by the parent, by the parent's notdef range alone and by neither, so lookups search the parent; the Encoding child adds a codespace range and repeats one of its parent's.
+const useCMapChainSource = (): Uint8Array<ArrayBuffer> =>
+  onePage('/Font<</F1 10 0 R>>', 'BT /F1 10 Tf 10 100 Td <80010041004290018002> Tj ET', [
+    { number: 10, body: '<</Type/Font/Subtype/Type0/BaseFont/Test/Encoding 12 0 R/DescendantFonts[11 0 R]/ToUnicode 14 0 R>>' },
+    { number: 11, body: '<</Type/Font/Subtype/CIDFontType2/BaseFont/Test/CIDSystemInfo<</Registry(Adobe)/Ordering(Identity)/Supplement 0>>/DW 1000>>' },
+    {
+      number: 12,
+      body: streamBody(
+        '/Type/CMap/UseCMap 13 0 R',
+        '2 begincodespacerange <8000> <80FF> <0000> <00FF> endcodespacerange 2 begincidchar <8001> 7 <0041> 8 endcidchar',
+      ),
+    },
+    {
+      number: 13,
+      body: streamBody(
+        '/Type/CMap',
+        '2 begincodespacerange <0000> <00FF> <9000> <90FF> endcodespacerange 1 begincidrange <0000> <00FF> 100 endcidrange 1 beginnotdefrange <9000> <90FF> 3 endnotdefrange',
+      ),
+    },
+    { number: 14, body: streamBody('/UseCMap 15 0 R', '1 begincodespacerange <0000> <FFFF> endcodespacerange 1 beginbfchar <8001> <0058> endbfchar') },
+    { number: 15, body: streamBody('', '1 begincodespacerange <0000> <FFFF> endcodespacerange 1 beginbfrange <0000> <00FF> <0000> endbfrange') },
+  ]);
+
 // An axial shading painted with sh inside a rectangular clip, whose Function is evaluated once for the one colour it is drawn in.
 const shadingSource = (): Uint8Array<ArrayBuffer> =>
   renderSource(
@@ -2540,6 +2585,7 @@ const inputs = {
   repeatedShadingSource: repeatedShadingSource(),
   keptFontEntriesSource: keptFontEntriesSource(),
   cidWidthsSource: cidWidthsSource(),
+  useCMapChainSource: useCMapChainSource(),
   largeCidWidthsSource: largeCidPage(0),
   largeCidVerticalMetricsSource: largeCidPage(1),
   largeCollectionCidSource: largeCollectionCidPage(),
@@ -2655,6 +2701,7 @@ const inputs = {
   reusedRecordEditedSource: reusedRecordEditedSource(),
   directFontValuesSource: directFontValuesSource(),
   readRangeGapSource: readRangeGapSource(),
+  addedPastListedSource: addedPastListedSource(),
   droppedRecordsSource: droppedRecordsSource(19_135),
   forgottenRecordSource: droppedRecordsSource(19_136),
   directFontFormSource: directFontFormSource(),
@@ -2821,6 +2868,14 @@ const chargeMeasurements = () => {
       charged(inputs.readRangeGapSource, document => {
         walkEditingAtFills(document, [setTo(document, 101, 133)]);
       }),
+    'walkPaints.addedPastListed': () =>
+      charged(inputs.addedPastListedSource, document => {
+        walkEditingAtFills(document, [
+          () => {
+            expect(document.object(pdfArray([pdfInteger(500)])).objectNumber, 'The object added must take the number font A reads.').toBe(2_147_483_648);
+          },
+        ]);
+      }),
     // At maxGlyphs 1 the walk is refused at the glyph the procedure shows, before it reads the form.
     'walkPaints.glyphsRefused': () =>
       charged(inputs.glyphProcedureTextSource, document => {
@@ -2861,6 +2916,17 @@ const chargeMeasurements = () => {
     'extractText.unsharedFontNames': () => charged(inputs.unsharedNamesSource, document => extractText(document, 0)),
     'extractText.writtenFontForm': () => charged(inputs.writtenFontFormSource, document => extractText(document, 0)),
     'extractText.cidWidths': () => charged(inputs.cidWidthsSource, document => extractText(document, 0)),
+    'extractText.useCMapChain': () =>
+      charged(inputs.useCMapChainSource, document => {
+        const { glyphs } = extractText(document, 0);
+        expect(glyphs.map(glyph => [glyph.cid, glyph.text])).toStrictEqual([
+          [7, 'X'],
+          [8, 'A'],
+          [166, 'B'],
+          [3, null],
+          [0, null],
+        ]);
+      }),
     'extractText.largeCollectionCid': () =>
       charged(inputs.largeCollectionCidSource, document => {
         const { glyphs } = extractText(document, 0, { cmapProvider: largeCollectionCidProvider });
@@ -2925,6 +2991,7 @@ const chargeMeasurements = () => {
     'budget.refusedInside': refusedInside,
     'renderPage.rectangleFill': () => rendered(inputs.rectangleFillSource),
     'renderPage.largeCidWidths': () => rendered(inputs.largeCidWidthsSource, { size: { kind: 'resolution', pixelsPerInch: 144 } }),
+    'renderPage.useCMapChain': () => rendered(inputs.useCMapChainSource),
     'renderPage.largeCidVerticalMetrics': () => rendered(inputs.largeCidVerticalMetricsSource, { size: { kind: 'resolution', pixelsPerInch: 144 } }),
     'renderPage.curveFill': () => rendered(inputs.curveFillSource),
     'renderPage.overlappingFill': () => rendered(inputs.overlappingFillSource),

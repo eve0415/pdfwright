@@ -7,6 +7,7 @@ import type { TrueTypeGlyphBounds } from './trueType/glyphBounds.ts';
 import fc from 'fast-check';
 import { describe, expect, it, vi } from 'vitest';
 
+import { internalsOf } from '../document/documentInternals.ts';
 import { EditedObjects } from '../document/editedObjects.ts';
 import { loadDocument } from '../document/loadDocument.ts';
 import { currentMeter, operationBudgets, withBudgets } from '../document/operation.ts';
@@ -16,9 +17,10 @@ import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { listFonts } from '../inspect/fonts/listFonts.ts';
 import { PdfDictionaryEntries, pdfArray, pdfDictionary, pdfInteger, pdfName, pdfReference } from '../object/pdfObject.ts';
 import { inOperation } from '../testing/inOperation.ts';
-import { latin1Bytes, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
+import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 import { syntheticTrueType } from '../testing/syntheticTrueType.ts';
 import { textPdfBytes } from '../testing/textPdf.ts';
+import { MAX_OBJECT_NUMBER } from '../xref/xrefSection.ts';
 
 import { CMap } from './cmap/cmap.ts';
 import {
@@ -302,6 +304,23 @@ describe('composite fonts', () => {
     };
     const glyphs = glyphsOf(fontOf(font, [], providerOf(files)), Uint8Array.of(0x5c, 0x71));
     expect([...pick(glyphs, 'cid'), ...pick(glyphs, 'encodingText')]).toStrictEqual([2030, '山']);
+  });
+
+  it('builds the text a collection map gives a CID when it is first read, not when the code is shown, and once however often it is read', () => {
+    // Each CID from 1 maps to 511 A followed by A, B, C… (9.10.3, bfrange: the last byte of the destination is incremented).
+    const files = {
+      'Adobe-Japan1-UCS2': `1 begincodespacerange <0000> <FFFF> endcodespacerange 1 beginbfrange <0001> <FFFF> <${'0041'.repeat(512)}> endbfrange`,
+    };
+    const cidFont = '/Type/Font/Subtype/CIDFontType0/BaseFont/Test/CIDSystemInfo<</Registry(Adobe)/Ordering(Japan1)/Supplement 6>>';
+    const cids = Array.from({ length: 300 }, (_, index) => index + 1);
+    using fromCharCode = vi.spyOn(String, 'fromCharCode');
+    const textsBuilt = (): number => fromCharCode.mock.calls.filter(call => call.length === 512).length;
+    const glyphs = glyphsOf(fontOf(type0Font('/Identity-H', cidFont), [], providerOf(files)), Uint8Array.from(cids.flatMap(cid => [cid >> 8, cid & 0xff])));
+    const shown = textsBuilt();
+    const texts = pick(glyphs, 'encodingText');
+    const read = textsBuilt();
+    pick(glyphs, 'encodingText');
+    expect([shown, read, textsBuilt(), texts]).toStrictEqual([0, 300, 300, cids.map(cid => 'A'.repeat(511) + String.fromCodePoint(0x40 + cid))]);
   });
 
   it('consumes an invalid code by the codespace rules and selects CID 0 for it', () => {
@@ -2173,6 +2192,36 @@ describe('edits made during the call', () => {
       ['count', false, false, 0.6],
       [0, true, true, 0.6],
     ]);
+  });
+
+  it('reads a kept font again once an added object takes the number past MAX_OBJECT_NUMBER that its Widths reference names', () => {
+    // The cross-reference stream lists object MAX_OBJECT_NUMBER, so the first object added takes the number after it, which font 20's Widths names.
+    const loaded = internalsOf(
+      loadDocument(
+        buildPdf([
+          {
+            xref: 'stream',
+            xrefStreamNumber: 3,
+            objects: [
+              { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+              { number: 2, body: '<</Type/Pages/Kids[]/Count 0>>' },
+              { number: 20, body: `<</Type/Font/Subtype/Type1/BaseFont/Test/FirstChar 65/LastChar 65/Widths ${String(MAX_OBJECT_NUMBER + 1)} 0 R>>` },
+              { number: MAX_OBJECT_NUMBER, body: 'null' },
+            ],
+            trailer: '/Root 1 0 R',
+          },
+        ]).bytes,
+      ),
+    );
+    if (loaded === undefined) {
+      throw new Error('the document has no internals');
+    }
+    const cache = new FontCache(loaded, undefined, 'least-recently-used');
+    const before = glyphsOf(read(cache, 20), 'A')[0]?.width;
+    const added = loaded.objects.add(pdfArray([pdfInteger(500)]));
+    const kept = glyphsOf(read(cache, 20), 'A')[0]?.width;
+    const fresh = glyphsOf(read(new FontCache(loaded, undefined, 'least-recently-used'), 20), 'A')[0]?.width;
+    expect([added.objectNumber, before, kept, fresh]).toStrictEqual([MAX_OBJECT_NUMBER + 1, undefined, 0.5, 0.5]);
   });
 
   it('sees an edit of a W item that a font read again with the identity and W lookups of its dropped model did not read again', () => {

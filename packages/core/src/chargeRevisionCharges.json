@@ -1,5 +1,5 @@
 {
-  "revision": 29,
+  "revision": 31,
   "nodeCharges": {
     "searchEndstream.unkeptBlock": 1024,
     "decodeStream.unkeptEndstream": 1455,
@@ -39,6 +39,7 @@
     "walkPaints.reusedRecordEdited": 58704370,
     "walkPaints.directFontValues": 29554,
     "walkPaints.readRangeGap": 13343,
+    "walkPaints.addedPastListed": 8005,
     "walkPaints.everyDraw": 36008,
     "walkPaints.oncePerState": 35796,
     "walkPaints.keptFormContent": 10529304,
@@ -68,6 +69,7 @@
     "extractText.unsharedFontNames": 36446045,
     "extractText.writtenFontForm": 35202129,
     "extractText.cidWidths": 10599,
+    "extractText.useCMapChain": 8389,
     "extractText.largeCollectionCid": 5193,
     "listColorants.paints": 19469,
     "listColorants.keptFonts": 128721028,
@@ -94,6 +96,7 @@
     "budget.refusedInside": 2197,
     "renderPage.rectangleFill": 826,
     "renderPage.largeCidWidths": 6012,
+    "renderPage.useCMapChain": 8646,
     "renderPage.largeCidVerticalMetrics": 6941,
     "renderPage.curveFill": 1662,
     "renderPage.overlappingFill": 3145,

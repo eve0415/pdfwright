@@ -14,17 +14,10 @@ import type { ActualTextSpan } from './textUnits.ts';
 
 import { Clip } from '../../content/clip.ts';
 import { PageWarnings } from '../../content/inspectWarning.ts';
-import {
-  INSPECTION_KEPT_CONTENT_LIMITS,
-  FILLING_MODES,
-  STROKING_MODES,
-  interpretPage,
-  interpreterLimits,
-  processedBytesCap,
-} from '../../content/interpreter.ts';
+import { INSPECTION_KEPT_CONTENT_LIMITS, FILLING_MODES, STROKING_MODES, interpretPage, interpreterLimits } from '../../content/interpreter.ts';
 import { OptionalContent } from '../../content/optionalContent.ts';
 import { unreadable } from '../../content/unreadable.ts';
-import { internalsOf, withCappedDocumentOperation } from '../../document/documentInternals.ts';
+import { internalsOf, processedBytesCap, withCappedDocumentOperation } from '../../document/documentInternals.ts';
 import { createInheritedCache, effectiveBoxes } from '../../document/loadedPage.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';

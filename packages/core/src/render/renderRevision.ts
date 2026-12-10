@@ -28,7 +28,8 @@
  * - `editedPlainAgain` and `editedSavedAgain` draw a glyph of a TrueType font that fontProvider edits during the call and the content interpreter's font cache reads again, after the font as read before the edit was drawn again through a selection or a restored graphics state; `editedPlain` and `editedSaved` are the same pages without that second draw, controls whose pixels the change does not move.
  * - `maskPageEdge` draws a stripe and a fill through a luminosity mask whose group's BBox is the page box and whose content fills it, on a page whose box ends inside its last column and row.
  * - `editedReleased` draws a glyph of the same font from the graphics state a Q restores after the dropped fonts that states keep released it, which reads it again as edited.
+ * - `addedPastListed` shows a glyph of a TrueType font whose Widths names the number past the highest the cross-reference stream lists, which fontProvider adds an object at, and shows it twice more after the content interpreter's font cache reads the font again with that width.
  *
  * Raise this revision whenever identical input and options produce different pixels or PNG bytes, including when correcting the output.
  */
-export const RENDER_REVISION: number = 12;
+export const RENDER_REVISION: number = 13;

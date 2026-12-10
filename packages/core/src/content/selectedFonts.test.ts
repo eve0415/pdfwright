@@ -146,13 +146,13 @@ describe('fonts that saved graphics states select', () => {
     expect([padded.spent, padded.paints, padded.warnings]).toStrictEqual([8_247_001, walk(documentOf(content, {})).paints, []]);
   });
 
-  it('lets the font of the state it leaves go before Tf loads the next, so that the load cannot push a font still held out of the reserve', () => {
+  it('stops holding the font of the state it leaves before Tf loads the next, so that the load cannot push a font still held out of the reserve', () => {
     const content = `BT /A 1 Tf ET ${'q BT /B 1 Tf 0 0 Td (A) Tj /C 1 Tf (A) Tj ET Q BT 0 0 Td (A) Tj ET '.repeat(5)}`;
     const padded = walk(documentOf(content, { A: HALF, B: BIG, C: BIG }));
     expect([padded.spent, padded.paints, padded.warnings]).toStrictEqual([85_904_008, walk(documentOf(content, {})).paints, []]);
   });
 
-  it('lets the font of the state it leaves go before gs loads the next', () => {
+  it('stops holding the font of the state it leaves before gs loads the next', () => {
     const extra = { resources: '/ExtGState<</GB<</Font[11 0 R 1]>>/GC<</Font[12 0 R 1]>>>>' };
     const pads = { A: HALF, B: BIG, C: BIG };
     const padded = walk(documentOf(alternating('/GB  gs', '/GC  gs'), pads, extra));
@@ -407,6 +407,70 @@ describe('fonts that saved graphics states select', () => {
     );
     const everyDraw = walkEdited('every-draw');
     expect([everyDraw, distinct(walkEdited('once-per-state'))]).toStrictEqual([walk(fresh).paints, distinct(everyDraw)]);
+  });
+
+  it.each([
+    { kind: 'a simple font', body: SIMPLE_A },
+    { kind: 'a Type 3 font', body: EDITED_A.body },
+  ])('gives the paint handler the font each text paint shows, once the reserve released its selection and an edit made it $kind', ({ body }) => {
+    // D's glyph is painted after A, B and C are pushed out; at that first paint A is edited, so the restored state reads A again with a new identity, which the selection does not take.
+    const document = documentOf(`${NESTED} BT 0 0 Td (A) Tj ET`, { A: BIG, B: BIG, C: BIG, D: BIG }, { objects: [{ number: 30, body }] });
+    const parts = internalsOf(document);
+    const edit = editAtFirstPaint(document, 'edited');
+    const paints: Array<readonly [unknown, unknown]> = [];
+    const shown: Array<unknown> = [];
+    if (parts !== undefined) {
+      interpretPage(parts, 0, {
+        paint: (event, font) => {
+          edit();
+          if (event.kind === 'text') {
+            paints.push([font, event.state.font?.selection.model]);
+          }
+        },
+        text: event => {
+          shown.push(event.font);
+        },
+      });
+    }
+    expect([paints.map(([font], index) => font !== undefined && font === shown[index]), paints.map(([, model]) => model === undefined)]).toStrictEqual([
+      [true, true],
+      [false, true],
+    ]);
+  });
+
+  it('gives the paint handler the font a text paint in a pattern colour shows, once the reserve released its selection and an edit made it a simple font', () => {
+    // As above, but the restored state fills with pattern P, so that the final A is painted in the pattern's colour.
+    const document = documentOf(
+      `${NESTED} /Pattern cs /P scn BT 0 0 Td (A) Tj ET`,
+      { A: BIG, B: BIG, C: BIG, D: BIG },
+      { objects: [{ number: 30, body: SIMPLE_A }] },
+    );
+    const parts = internalsOf(document);
+    const edit = editAtFirstPaint(document, 'edited');
+    const paints: Array<readonly [unknown, unknown, boolean]> = [];
+    const shown: Array<unknown> = [];
+    if (parts !== undefined) {
+      interpretPage(parts, 0, {
+        paint: (event, font) => {
+          edit();
+          if (event.kind === 'text') {
+            paints.push([font, event.state.font?.selection.model, event.colorSpaces.some(space => space.pattern !== undefined)]);
+          }
+        },
+        text: event => {
+          shown.push(event.font);
+        },
+      });
+    }
+    expect([
+      paints.map(([font], index) => font !== undefined && font === shown[index]),
+      paints.map(([, model]) => model === undefined),
+      paints.map(([, , inPattern]) => inPattern),
+    ]).toStrictEqual([
+      [true, true],
+      [false, true],
+      [false, true],
+    ]);
   });
 
   it('touches no cache entry when a restored state draws a font the cache keeps, so that the next load drops the font used least recently by selection', () => {

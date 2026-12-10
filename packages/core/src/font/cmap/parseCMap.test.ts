@@ -5,6 +5,7 @@ import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
+import { inOperation } from '../../testing/inOperation.ts';
 import { latin1Bytes } from '../../testing/pdfBuilder.ts';
 
 import { CMap } from './cmap.ts';
@@ -13,7 +14,8 @@ import { parseCMap } from './parseCMap.ts';
 
 const parse = (text: string): ReturnType<typeof parseCMap> => parseCMap(latin1Bytes(text), 32);
 
-const cmapOf = (text: string, parent?: CMap): CMap => new CMap(parse(text), parent);
+// A CMap built inside an operation, which charges the search of a parent's codespace ranges.
+const cmapOf = (text: string, parent?: CMap): CMap => inOperation(() => new CMap(parse(text), parent));
 
 const hexBytes = (hex: string): Uint8Array => Uint8Array.from(hex.match(/../gu) ?? [], pair => Number.parseInt(pair, 16));
 
@@ -214,9 +216,9 @@ describe('embedded and ToUnicode CMaps', () => {
   it('limits definitions accumulated through usecmap parents', () => {
     const cmap = '5000 begincodespacerange '.concat('<00> <FF> '.repeat(5000), 'endcodespacerange ').repeat(4);
     const chain = (): void => {
-      let parent = new CMap(parse(cmap));
+      let parent = cmapOf(cmap);
       for (let index = 0; index < 3; index++) {
-        parent = new CMap(parse(cmap), parent);
+        parent = cmapOf(cmap, parent);
       }
     };
     expect(chain).toThrow(ResourceLimitError);
@@ -319,7 +321,7 @@ describe('embedded and ToUnicode CMaps', () => {
     const parent = cmapOf(cidChars(40_000).replaceAll('cidchar', 'notdefchar'));
     const child = (count: number): CMap => cmapOf(cidChars(count), parent);
     const atLimit = child(25_536);
-    expect([atLimit.mapped(code('0063bf')), atLimit.notdef(code('009c3f'))]).toStrictEqual([1, 1]);
+    expect(inOperation(() => [atLimit.mapped(code('0063bf')), atLimit.notdef(code('009c3f'))])).toStrictEqual([1, 1]);
     expect(() => child(25_537)).toThrow(ResourceLimitError);
     expect(() => child(25_537)).toThrow(expect.objectContaining({ reason: 'cmap-chain-entries' }));
   });
@@ -344,7 +346,7 @@ describe('embedded and ToUnicode CMaps', () => {
   it('uses the parent outside a child bfrange but preserves empty and missing destinations inside it', () => {
     const parent = cmapOf('1 beginbfrange <00> <04> <0041> endbfrange');
     const child = cmapOf('1 beginbfrange <01> <03> [<> /missing] endbfrange', parent);
-    expect(['00', '01', '02', '03', '04'].map(hex => child.unicode(code(hex)))).toStrictEqual(['A', '', undefined, undefined, 'E']);
+    expect(inOperation(() => ['00', '01', '02', '03', '04'].map(hex => child.unicode(code(hex))))).toStrictEqual(['A', '', undefined, undefined, 'E']);
   });
 
   it('decodes an unpaired surrogate as U+FFFD and reports it', () => {
@@ -378,8 +380,7 @@ describe('embedded and ToUnicode CMaps', () => {
     const parent = cmapOf('1 begincodespacerange <0000> <FFFF> endcodespacerange 1 begincidrange <0000> <00FF> 100 endcidrange');
     const child = cmapOf('/Parent usecmap 1 begincidchar <0041> 7 endcidchar', parent);
     expect(split(child, '00410042')).toStrictEqual(['0041', '0042']);
-    expect(child.mapped(code('0041'))).toBe(7);
-    expect(child.mapped(code('0042'))).toBe(166);
+    expect(inOperation(() => [child.mapped(code('0041')), child.mapped(code('0042'))])).toStrictEqual([7, 166]);
   });
 
   it('takes the writing mode from the CMap a usecmap names when its own has none', () => {

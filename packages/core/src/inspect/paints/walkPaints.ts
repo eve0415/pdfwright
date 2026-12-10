@@ -17,19 +17,11 @@ import type { DecodedObjectStream } from '../../xref/objectStream.ts';
 
 import { colorSpaceFamily, componentRanges, DefaultColorSpaces, IndexedPalettes } from '../../content/defaultColorSpace.ts';
 import { PageWarnings } from '../../content/inspectWarning.ts';
-import {
-  INSPECTION_KEPT_CONTENT_LIMITS,
-  FILLING_MODES,
-  interpretPage,
-  interpreterLimits,
-  paintAlpha,
-  processedBytesCap,
-  STROKING_MODES,
-} from '../../content/interpreter.ts';
+import { INSPECTION_KEPT_CONTENT_LIMITS, FILLING_MODES, interpretPage, interpreterLimits, paintAlpha, STROKING_MODES } from '../../content/interpreter.ts';
 import { OptionalContent } from '../../content/optionalContent.ts';
 import { TintTransforms } from '../../content/tintTransform.ts';
 import { unreadable } from '../../content/unreadable.ts';
-import { internalsOf, withCappedDocumentOperation } from '../../document/documentInternals.ts';
+import { internalsOf, processedBytesCap, withCappedDocumentOperation } from '../../document/documentInternals.ts';
 import { currentMeter } from '../../document/operation.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { shownValue } from '../../error/shownValue.ts';
