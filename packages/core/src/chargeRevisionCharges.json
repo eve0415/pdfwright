@@ -1,5 +1,5 @@
 {
-  "revision": 28,
+  "revision": 29,
   "nodeCharges": {
     "searchEndstream.unkeptBlock": 1024,
     "decodeStream.unkeptEndstream": 1455,
@@ -215,6 +215,7 @@
     "renderPage.reparsedColorant": 211717,
     "renderPage.parentFieldEdit": 13801,
     "renderPage.providerAskedAgain": 14515,
+    "renderPage.providerEmbedsProgram": 7967,
     "renderPage.defaultSpaceNameForms": 20521,
     "renderPage.cachedSpaceDepth": 40078,
     "renderPage.keptProfileIndexed": 1320346,
