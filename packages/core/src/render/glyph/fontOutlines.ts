@@ -418,8 +418,11 @@ const ORDERING = pdfName('Ordering').bytes;
 /** The reduced Encoding items (OutlineFont `encoding`) a DrawFont holds without counting them: 512, as many as a Differences array naming every code from 0 to 255 after an integer each reduces to. */
 export const DRAW_FONT_ITEMS = 512;
 
-/** The bytes a DrawFont counts for each reduced Encoding item past DRAW_FONT_ITEMS: a slot of the reduced array and a share of what it names, an interned reference or a name standing for the name listed. */
-export const DRAW_FONT_ITEM_BYTES = 16;
+/**
+ * The bytes a DrawFont counts for each reduced Encoding item past DRAW_FONT_ITEMS: a slot of the reduced array and the reference object it holds.
+ * Measured under V8 in Node 26 as heap and ArrayBuffer bytes after a forced collection, with 200 fonts in one text clip whose Differences arrays hold 10,512 references against 512: 59.9 bytes an item for references each to an object no other item names, and 14.7 for references all to one object, which share one reference object.
+ */
+export const DRAW_FONT_ITEM_BYTES = 64;
 
 /** The BaseFont bytes a DrawFont holds without counting them: 127, the longest name ISO 32000-1:2008, Annex C, Table C.1 allows. */
 export const DRAW_FONT_NAME_BYTES = 127;

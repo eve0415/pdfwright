@@ -253,13 +253,13 @@ const COUNTED_TYPE3: TestObject = {
 describe('bytes of the fonts of text clips', () => {
   const clip = { content: 'BT /B 10 Tf 7 Tr (A) Tj ET', resources: COUNTED_RESOURCES };
 
-  it("counts 16 bytes for each item of a font's reduced Differences array past 512, and each BaseFont byte past 127, beside the glyph", () => {
+  it("counts 64 bytes for each item of a font's reduced Differences array past 512, and each BaseFont byte past 127, beside the glyph", () => {
     const counted = [
       peakBytes(clip, [ITEMS_512], GLYPH),
-      peakBytes(clip, [ITEMS_513], GLYPH + 16),
+      peakBytes(clip, [ITEMS_513], GLYPH + 64),
       peakBytes(clip, [NAME_127], GLYPH),
       peakBytes(clip, [NAME_128], GLYPH + 1),
-      peakBytes(clip, [BOTH], GLYPH + 3 * 16 + 3),
+      peakBytes(clip, [BOTH], GLYPH + 3 * 64 + 3),
     ];
     expect(counted).toStrictEqual(Array.from({ length: 5 }, () => ({ made: 1, refused: 'clip-paths' })));
   });
@@ -267,7 +267,7 @@ describe('bytes of the fonts of text clips', () => {
   it('counts a font once for each text object that adds its glyphs to a clip', () => {
     const once = { content: 'BT /B 10 Tf 7 Tr (A) Tj (A) Tj ET', resources: COUNTED_RESOURCES };
     const twice = { content: 'BT /B 10 Tf 7 Tr (A) Tj ET BT /B 10 Tf 7 Tr (A) Tj ET', resources: COUNTED_RESOURCES };
-    expect([peakBytes(once, [ITEMS_513], 2 * GLYPH + 16), peakBytes(twice, [ITEMS_513], 2 * GLYPH + 2 * 16)]).toStrictEqual([
+    expect([peakBytes(once, [ITEMS_513], 2 * GLYPH + 64), peakBytes(twice, [ITEMS_513], 2 * GLYPH + 2 * 64)]).toStrictEqual([
       { made: 1, refused: 'clip-paths' },
       { made: 2, refused: 'clip-paths' },
     ]);
@@ -277,7 +277,7 @@ describe('bytes of the fonts of text clips', () => {
     // Render mode 4 fills each string and adds it to the clip, so the paints made before the throw show which string passed the bound.
     const last = { content: 'BT /F1 10 Tf 4 Tr (A) Tj /B 10 Tf (A) Tj ET', resources: COUNTED_RESOURCES };
     const first = { content: 'BT /B 10 Tf 4 Tr (A) Tj /F1 10 Tf (A) Tj ET', resources: COUNTED_RESOURCES };
-    expect([last, first].flatMap(page => [paintsBefore(page, [ITEMS_513], 2 * GLYPH + 16), paintsBefore(page, [ITEMS_513], 2 * GLYPH + 16 - 1)])).toStrictEqual([
+    expect([last, first].flatMap(page => [paintsBefore(page, [ITEMS_513], 2 * GLYPH + 64), paintsBefore(page, [ITEMS_513], 2 * GLYPH + 64 - 1)])).toStrictEqual([
       { paints: 2, reason: undefined },
       { paints: 1, reason: 'clip-paths' },
       { paints: 2, reason: undefined },
@@ -290,7 +290,7 @@ describe('bytes of the fonts of text clips', () => {
     // The procedure's text object, left open, adds A in font B; the page then keeps a clip of three glyphs in font B.
     const unended = { content: 'BT /T3 10 Tf 7 Tr (a) Tj ET BT /B 10 Tf 7 Tr (AAA) Tj ET', resources: COUNTED_RESOURCES };
     const procedure = { number: 132, body: streamBody('', '1000 0 d0 BT /B 10 Tf 7 Tr (A) Tj') };
-    expect([peakBytes(restarted, [ITEMS_513], GLYPH + 16), peakBytes(unended, [ITEMS_513, COUNTED_TYPE3, procedure], 3 * GLYPH + 16)]).toStrictEqual([
+    expect([peakBytes(restarted, [ITEMS_513], GLYPH + 64), peakBytes(unended, [ITEMS_513, COUNTED_TYPE3, procedure], 3 * GLYPH + 64)]).toStrictEqual([
       { made: 1, refused: 'clip-paths' },
       { made: 1, refused: 'clip-paths' },
     ]);
@@ -305,9 +305,9 @@ describe('bytes of the fonts of text clips', () => {
     // A clipping path the procedure makes is counted beside the glyph and font the text object it runs in has added.
     const clipped = { number: 132, body: streamBody('', `1000 0 d0 ${POINT_CLIP}`) };
     expect([
-      peakBytes(page, [ITEMS_513, COUNTED_TYPE3, procedure], 2 * GLYPH + 2 * 16),
-      peakBytes(after, [ITEMS_513, COUNTED_TYPE3, procedure], 3 * GLYPH + 16),
-      peakBytes(page, [ITEMS_513, COUNTED_TYPE3, clipped], GLYPH + 16 + 17),
+      peakBytes(page, [ITEMS_513, COUNTED_TYPE3, procedure], 2 * GLYPH + 2 * 64),
+      peakBytes(after, [ITEMS_513, COUNTED_TYPE3, procedure], 3 * GLYPH + 64),
+      peakBytes(page, [ITEMS_513, COUNTED_TYPE3, clipped], GLYPH + 64 + 17),
     ]).toStrictEqual([
       { made: 2, refused: 'clip-paths' },
       { made: 3, refused: 'clip-paths' },
