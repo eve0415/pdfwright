@@ -10,7 +10,7 @@ import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts'
 import { nameIs } from '../../object/nameBytes.ts';
 import { chargedFunction } from '../colour/renderColour.ts';
 import { DEFAULT_KEPT_BYTES, scaledBound, scaledCount } from '../keptBytes.ts';
-import { KEPT_BYTES as FUNCTION_BUILD_BYTES, FUNCTION_LIMITS } from '../page/paintColour.ts';
+import { FUNCTION_LIMITS, KEPT_SHADING_BYTES as FUNCTION_BUILD_BYTES } from '../page/paintColour.ts';
 
 /** The most transfer tables one renderPage call keeps at the default maxKeptBytes, which scales it. */
 export const KEPT_TRANSFER_TABLES = 256;

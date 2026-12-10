@@ -2802,7 +2802,7 @@ describe('objects a space reads through a reference', () => {
   });
 
   it('keeps such a space at the bytes it counts and refuses it a byte below, whether or not the document parses its objects again', () => {
-    // keptBytes 2n bounds what a space counts at n bytes (KEPT_BYTES, 16 MiB, scaled by keptBytes / 32 MiB); the space counts 7,635 bytes, each name once, though the first document parses each name three times and the second once.
+    // keptBytes 2n bounds what a space counts at n bytes (KEPT_SPACE_BYTES, 16 MiB, scaled by keptBytes / 32 MiB); the space counts 7,635 bytes, each name once, though the first document parses each name three times and the second once.
     const kept = { shown: [[51, 51, 51]], warnings: [], bytes: 7635 };
     const refused = {
       shown: ['unreadable'],

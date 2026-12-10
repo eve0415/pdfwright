@@ -79,7 +79,7 @@ const isFunctionFailure = (error: unknown): error is Error =>
 // The shadings one call keeps the colour of, at the default maxKeptBytes, which scales it.
 const KEPT_SHADINGS = 64;
 /** What the kept shading colours and the shading build running may count together, and what building the functions of one shading, or a soft mask's transfer function (`chargedFunction`), may count before it is refused with `shading-function-bytes`, at the default maxKeptBytes, which scales it: 4 MiB. */
-export const KEPT_BYTES = 4_194_304;
+export const KEPT_SHADING_BYTES = 4_194_304;
 // What an entry of evaluated outputs is counted as holding besides 8 bytes for each number it keeps, and what an entry of an error is.
 const EVALUATED_BYTES = 256;
 const NUMBER_BYTES = 8;
@@ -219,7 +219,7 @@ const unpack = (packed: number): Srgb => [(packed >> 16) & 0xff, (packed >> 8) &
  * Patterns are drawn flat: a coloured tiling pattern in sRGB 128 128 128 and an uncoloured one in the colour scn gave in its base space, each with `pattern-approximated`; a shading pattern in the colour of its shading at the middle of its Domain, or its Background for a mesh, with `shading-approximated`.
  *
  * The Functions of a shading are built at its first paint, evaluated at the one input a flat colour needs and dropped, decoded samples and all; what is kept is the outputs and what each function's evaluation charges, or the error that ended the build or the evaluation, so that a paint of the shading again builds and evaluates nothing, and charges what its evaluation charged, or a failed evaluation.
- * Kept are at most 64 shadings (KEPT_SHADINGS), counted at 4 MiB (KEPT_BYTES) at most together with the build running: an entry of outputs at 256 bytes and 8 for each output and each function, an entry of an error at 256 bytes, its stack read so that it holds a string rather than the frames it was thrown through, and either, for a shading that is not an indirect object and is kept under its parsed dictionary, at what that dictionary is counted as holding (`countedObject`), since the entry holds it. Past either bound the least recently used are dropped, and an entry that alone counts more than 4 MiB is not kept, so that the bound holds whatever a shading counts. Measured on Node 26, an entry of outputs holds less than it is counted as holding, from one output to 6,000, and an entry of an error about 1.4 KiB with its stack, so the kept entries hold at most about 4.1 MiB. Everything kept is dropped when the document's objects are edited, and a shading dropped is built and charged again at its next paint.
+ * Kept are at most 64 shadings (KEPT_SHADINGS), counted at 4 MiB (KEPT_SHADING_BYTES) at most together with the build running: an entry of outputs at 256 bytes and 8 for each output and each function, an entry of an error at 256 bytes, its stack read so that it holds a string rather than the frames it was thrown through, and either, for a shading that is not an indirect object and is kept under its parsed dictionary, at what that dictionary is counted as holding (`countedObject`), since the entry holds it. Past either bound the least recently used are dropped, and an entry that alone counts more than 4 MiB is not kept, so that the bound holds whatever a shading counts. Measured on Node 26, an entry of outputs holds less than it is counted as holding, from one output to 6,000, and an entry of an error about 1.4 KiB with its stack, so the kept entries hold at most about 4.1 MiB. Everything kept is dropped when the document's objects are edited, and a shading dropped is built and charged again at its next paint.
  * These figures are those at the default maxKeptBytes, `keptBytes`, which scales the 64 shadings and the 4 MiB, the bound on a build included (`scaledBound`, the count of shadings kept at least 1).
  * Building one shading counts its function objects, calculator programs and the objects they read as the colour resolver counts those of a tint transform (`build`), and the data of each stream: an unfiltered stream at its own length, and a filtered one at every byte its filters write, the output of each filter in its chain and of each predictor, so that a chain whose middle output is larger than its last counts both. It refuses the shading with ResourceLimitError `shading-function-bytes`, kept as failed, as soon as that count passes 4 MiB, before it reads more or a filter writes more: the filters charge their output through a meter that refuses the write that would take the count past 4 MiB, while the stream is decoded under the document's own maxDecodedBytes, whose refusal, like the processed-bytes meter's, ends the call. The kept entries are dropped, least recently used first, while they and the build would count more than 4 MiB together. What a build holds beyond its count is the decoder's working buffers while a filter writes, up to about three times the output that filter is writing, which can reach what the build has left, and the function objects of the function it is building, which are counted at 3,072 bytes each once the function reader has built that function: measured on Node 26 at under 1 KiB each, and under 2.3 MiB for the 2,275 exponential functions in one stitching function whose reading alone counts 4 MiB.
  */
@@ -237,7 +237,7 @@ export class PaintColours {
   private forwarded = 0;
   // A pattern warning held while the space the pattern paints in is resolved.
   private held: HeldWarning | undefined;
-  // KEPT_BYTES and KEPT_SHADINGS scaled by `keptBytes`.
+  // KEPT_SHADING_BYTES and KEPT_SHADINGS scaled by `keptBytes`.
   private readonly maxBytes: number;
   private readonly maxShadings: number;
 
@@ -252,7 +252,7 @@ export class PaintColours {
     this.document = document;
     this.warn = warn;
     this.revision = document.objects.objectRevision;
-    this.maxBytes = scaledBound(KEPT_BYTES, keptBytes);
+    this.maxBytes = scaledBound(KEPT_SHADING_BYTES, keptBytes);
     this.maxShadings = scaledCount(KEPT_SHADINGS, keptBytes);
   }
 
@@ -586,7 +586,7 @@ export class PaintColours {
     return bytes;
   }
 
-  // Drops the least recently used entries while they and `more` bytes would count more than KEPT_BYTES together.
+  // Drops the least recently used entries while they and `more` bytes would count more than KEPT_SHADING_BYTES together.
   private makeRoom(more: number): void {
     for (const [oldest, { bytes }] of this.shadings) {
       if (this.heldBytes + more <= this.maxBytes) {
@@ -597,7 +597,7 @@ export class PaintColours {
     }
   }
 
-  // Keeps the entry of a shading that has none, after dropping the least recently used entries while there would be more than KEPT_SHADINGS or they would count more than KEPT_BYTES; an entry that alone counts more is not kept.
+  // Keeps the entry of a shading that has none, after dropping the least recently used entries while there would be more than KEPT_SHADINGS or they would count more than KEPT_SHADING_BYTES; an entry that alone counts more is not kept.
   private keep(shading: PdfDictionaryEntries | string, colour: ShadingColour): void {
     if (colour.bytes > this.maxBytes) {
       return;
@@ -613,7 +613,7 @@ export class PaintColours {
   }
 
   // Builds the functions the entry names and finds what one evaluation of each charges. A build that fails with an error that bounds or spoils one function charges for the objects it read and what a failed evaluation charges.
-  // The functions are counted as the colour resolver counts a tint transform: each function object built and each calculator program as the content interpreter's tint transforms count them (`functionEvaluationCost`), the values of each object read through a reference each time a function object reads it, since each copies the arrays it names, and of a direct Function entry or an array of functions read through a reference (`countedObject`), and the data of each stream, an unfiltered stream at its own length and a filtered one at every byte its filters write. The count is checked at each step: past KEPT_BYTES the build fails with `shading-function-bytes`, and below it the kept entries make room for it.
+  // The functions are counted as the colour resolver counts a tint transform: each function object built and each calculator program as the content interpreter's tint transforms count them (`functionEvaluationCost`), the values of each object read through a reference each time a function object reads it, since each copies the arrays it names, and of a direct Function entry or an array of functions read through a reference (`countedObject`), and the data of each stream, an unfiltered stream at its own length and a filtered one at every byte its filters write. The count is checked at each step: past KEPT_SHADING_BYTES the build fails with `shading-function-bytes`, and below it the kept entries make room for it.
   private build(entry: PdfDirectObject): BuiltFunctions {
     let objects = 0;
     const held = new BuildBytes(bytes => {
