@@ -2325,6 +2325,14 @@ describe('the program evidence of a font whose first show read no program', () =
     ]);
   });
 
+  it('lists the same program evidence for a font whose one model shows twice as for one show, when its program is edited after the last show', () => {
+    // With no edit, the program maps B to glyph 2; the edit sets it to program 14, which maps B to glyph 1.
+    const twice = programEvidence('<0003> Tj <0003> Tj /M 10 Tf', { 'Custom-H': setProgram });
+    const once = programEvidence('<0003> Tj /M 10 Tf', { 'Custom-H': setProgram });
+    const unedited = programEvidence('<0003> Tj <0003> Tj /M 10 Tf', {});
+    expect([twice.b, once.b !== undefined, unedited.b]).toStrictEqual([once.b, true, 2]);
+  });
+
   // Font 10 names its program as 13 1 R, whose object has generation 0, so reading the program at the font's second load, after the edit, fails.
   const wrongGeneration = '<0003> Tj /P 10 Tf /U 10 Tf /V 10 Tf /N 10 Tf /A 10 Tf <0003> Tj <0003> Tj';
 
