@@ -1172,14 +1172,10 @@ const graphicsStateFontKey = (
   return fontKey(value, holder.owner, holder.name);
 };
 
-// The font a Font resource names, as Tf finds it, and its key; undefined where Tf finds none.
+// The value a Font resource names and the key Tf gives the font, undefined where the resource is absent; a reference, however it resolves, gives no key a font written directly has.
 const fontResource = (reader: QuietReader, resources: PdfDictionaryEntries | undefined, owner: string, name: Uint8Array): FoundValue | undefined => {
   const value = dictionaryOf(reader.quietly(resources?.get(FONT)))?.get(name);
-  const resolved = reader.quietly(value);
-  if (value === undefined || resolved === undefined || resolved.kind === 'null') {
-    return undefined;
-  }
-  return { value, key: fontResourceKey(resources, owner, name, value) };
+  return value === undefined ? undefined : { value, key: fontResourceKey(resources, owner, name, value) };
 };
 
 // The font an ExtGState resource's Font array holds, as gs finds it, and its key; undefined where gs finds none.
