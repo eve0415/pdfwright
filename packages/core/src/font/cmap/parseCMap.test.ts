@@ -8,7 +8,6 @@ import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { latin1Bytes } from '../../testing/pdfBuilder.ts';
 
 import { CMap } from './cmap.ts';
-import { utf16Text } from './codeMappings.ts';
 import { identityCMap } from './identityCMap.ts';
 import { parseCMap } from './parseCMap.ts';
 
@@ -657,23 +656,6 @@ describe('properties', () => {
         const parsed = parse(toUnicode(`1 beginbfchar <01> <${hex}> endbfchar`));
         const wellFormed = String.fromCharCode(...(lead === undefined ? rest : [lead, ...rest])).isWellFormed();
         expect([...parsed.problems]).toStrictEqual(wellFormed ? [] : [{ kind: 'damaged', detail: `the destination <${hex}> has an unpaired surrogate` }]);
-      }),
-    );
-  });
-
-  it('decodes UTF-16 code units as the platform does, with each lone surrogate as U+FFFD', () => {
-    fc.assert(
-      fc.property(fc.array(fc.oneof(fc.integer({ min: 0, max: 0xff_ff }), fc.integer({ min: 0xd8_00, max: 0xdf_ff })), { maxLength: 24 }), units => {
-        expect(utf16Text(units)).toBe(String.fromCharCode(...units).toWellFormed());
-      }),
-    );
-  });
-
-  it('decodes the UTF-16 code units of any well-formed text back to that text', () => {
-    fc.assert(
-      fc.property(fc.string({ unit: 'binary' }), text => {
-        const units = Array.from({ length: text.length }, (_, index) => text.charCodeAt(index));
-        expect(utf16Text(units)).toBe(text);
       }),
     );
   });

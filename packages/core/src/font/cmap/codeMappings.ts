@@ -2,29 +2,9 @@ import type { CMapCode } from './mappingTable.ts';
 
 import { MappingTable } from './mappingTable.ts';
 
-const isHigh = (unit: number | undefined): boolean => unit !== undefined && unit >= 0xd8_00 && unit <= 0xdb_ff;
-const isLow = (unit: number | undefined): boolean => unit !== undefined && unit >= 0xdc_00 && unit <= 0xdf_ff;
-
-/**
- * Text of UTF-16 code units with surrogate pairs joined, each lone surrogate and each unit past U+FFFF read as U+FFFD.
- * Each unit gives one code unit of the text, so the text is built from them in one call rather than one code point at a time; every destination a CMap keeps has at most 512 units, well under every engine's argument limit.
- */
-export const utf16Text = (units: ArrayLike<number>): string => {
-  const codes: Array<number> = [];
-  for (let index = 0; index < units.length; index++) {
-    const unit = units[index] ?? 0;
-    const next = units[index + 1];
-    if (isHigh(unit) && isLow(next)) {
-      codes.push(unit, next ?? 0);
-      index++;
-    } else if (isHigh(unit) || isLow(unit)) {
-      codes.push(0xff_fd);
-    } else {
-      codes.push(unit > 0xff_ff ? 0xff_fd : unit);
-    }
-  }
-  return String.fromCharCode(...codes);
-};
+// Text of UTF-16 code units, each lone surrogate read as U+FFFD (ECMAScript, String.prototype.toWellFormed).
+// Each unit gives one code unit of the text, so the text is built from them in one call; every destination a CMap keeps has at most 512 units, well under every engine's argument limit.
+const utf16Text = (units: Iterable<number>): string => String.fromCharCode(...units).toWellFormed();
 
 /** A code's text, decoded from the code units its destination stores when it is read, and its length in UTF-16 code units, known before it is read. */
 export interface UnicodeText {
@@ -281,7 +261,9 @@ export class UnicodeMappings {
           return utf16Text(units);
         }
         const incremented = [...units];
-        incremented[incremented.length - 1] = (incremented.at(-1) ?? 0) + offset;
+        const last = (incremented.at(-1) ?? 0) + offset;
+        // fromCharCode would keep only the low 16 bits of a unit past U+FFFF.
+        incremented[incremented.length - 1] = last > 0xff_ff ? 0xff_fd : last;
         return utf16Text(incremented);
       },
     };
