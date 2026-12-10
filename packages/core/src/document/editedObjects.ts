@@ -81,6 +81,9 @@ interface ObjectWatch {
   readonly revision: number;
 }
 
+/** Checks whether an edit between two object revisions may change what the given objects resolve to. */
+export type ObjectEditHistory = (earlier: number, later: number, read: (objectNumber: number) => boolean) => boolean;
+
 /** The source file's objects with the changes made to them: set, deleted and new objects, which are kept until the document is saved. */
 export class EditedObjects implements ObjectResolver {
   readonly store: ObjectStore;
@@ -88,6 +91,8 @@ export class EditedObjects implements ObjectResolver {
   readonly producedStreams: Map<number, StreamProducer> = new Map<number, StreamProducer>();
   private next: number;
   private revision = 0;
+  // The order of edits during a synchronous operation that compares past reads, with -1 for changes that can affect every object.
+  private history: { readonly start: number; readonly edits: Array<number> } | undefined;
   private watched: { readonly numbers: ReadonlySet<number>; revision: number } | undefined;
   // The objects changed since the last trailer edit or adoption, each at the object revision of its latest change, oldest first, with -1 where a later change of the same number superseded an entry; and the object revision of that trailer edit or adoption, which may change how any object resolves.
   private edited: Array<number> = [];
@@ -172,8 +177,35 @@ export class EditedObjects implements ObjectResolver {
     return false;
   }
 
+  /** Keeps the order of edits for the duration of a synchronous operation that compares reads at different revisions. */
+  withEditHistory<T>(run: (changedBetween: ObjectEditHistory) => T): T {
+    const prior = this.history;
+    const history = prior ?? { start: this.revision, edits: [] };
+    this.history = history;
+    try {
+      return run((earlier, later, read) => {
+        if (earlier === later) {
+          return false;
+        }
+        if (later === this.revision) {
+          return this.changedSince(earlier, read);
+        }
+        for (let index = earlier - history.start; index < later - history.start; index++) {
+          const number = history.edits[index];
+          if (number !== undefined && (number < 0 || read(number))) {
+            return true;
+          }
+        }
+        return false;
+      });
+    } finally {
+      this.history = prior;
+    }
+  }
+
   private objectChanged(number: number): void {
     this.revision++;
+    this.history?.edits.push(number);
     if (this.watched?.numbers.has(number) === true) {
       this.watched.revision++;
     }
@@ -209,6 +241,7 @@ export class EditedObjects implements ObjectResolver {
   // A change that may change how any object resolves: every entry of the log is older than it, so the log starts again.
   private wholeStoreChanged(): void {
     this.revision++;
+    this.history?.edits.push(-1);
     this.wholeStoreRevision = this.revision;
     this.edited = [];
     this.editRevisions = [];

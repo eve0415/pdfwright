@@ -12,7 +12,7 @@ import { loadDocument } from '../../document/loadDocument.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { MAX_COMPARED_FONT_STEPS } from '../../font/loadFont.ts';
-import { pdfName, pdfReference } from '../../object/pdfObject.ts';
+import { pdfArray, pdfName, pdfReference } from '../../object/pdfObject.ts';
 import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../../testing/pdfBuilder.ts';
 import { syntheticTrueType } from '../../testing/syntheticTrueType.ts';
 import { textPdfBytes } from '../../testing/textPdf.ts';
@@ -1637,8 +1637,8 @@ describe('properties', () => {
 // A Type 0 font with a CIDFontType2 descendant whose descriptor embeds stream `stream` as FontFile2, with ToUnicode 9.
 const editedFont = (stream: number): string =>
   `<</Type/Font/Subtype/Type0/BaseFont/Test/Encoding/Identity-H/ToUnicode 9 0 R/DescendantFonts[<</Type/Font/Subtype/CIDFontType2/BaseFont/Test/DW 500/FontDescriptor<</Flags 4/Ascent 700/Descent -200/FontFile2 ${String(stream)} 0 R>>>>]>>`;
-// A program whose cmap maps A to glyph 1 and B to glyph `bGlyph`.
-const editedProgram = (bGlyph: number): string =>
+// A program whose cmap maps A to glyph `aGlyph` and B to glyph `bGlyph`.
+const editedProgram = (bGlyph: number, aGlyph = 1): string =>
   streamBody(
     '',
     latin1Text(
@@ -1646,7 +1646,7 @@ const editedProgram = (bGlyph: number): string =>
         name: 'Boxes',
         glyphs: [{ advance: 500 }, { advance: 500, box: [0, 0, 450, 700] }, { advance: 500, box: [0, 0, 480, 400] }],
         characters: [
-          [0x41, 1],
+          [0x41, aGlyph],
           [0x42, bGlyph],
         ],
       }),
@@ -1670,11 +1670,11 @@ const replaceFont = (document: LoadedDocument): void => {
 };
 
 // The fonts, the glyphs as font, glyph index and text, and how matchText judges `intended`, for `content` on a page whose CMap provider edits the document as `edits` says for the CMap it is asked for.
-const extracted = (content: string, edits: Readonly<Record<string, (document: LoadedDocument) => void>>, intended = 'AB') => {
+const extracted = (content: string, edits: Readonly<Record<string, (document: LoadedDocument) => void>>, intended = 'AB', objects = EDITED_OBJECTS) => {
   const document = loadDocument(
     textPdfBytes({
       pages: [{ resources: '/Font<</A 10 0 R/M 11 0 R/N 15 0 R/P 20 0 R/U 21 0 R/V 22 0 R>>', content, mediaBox: '0 0 60 30' }],
-      objects: EDITED_OBJECTS,
+      objects,
     }),
   );
   const text = extractText(document, 0, {
@@ -1733,6 +1733,101 @@ describe('fonts whose objects an edit changed during the call', () => {
       ],
       'match',
       [],
+    ]);
+  });
+});
+
+describe('fonts loaded and shown in different orders', () => {
+  const withoutProgram = [{ key: '10.0', cmap: undefined, cmapMissing: false, simpleTrueType: false }];
+
+  const remapped = EDITED_OBJECTS.map(object => (object.number === 14 ? { ...object, body: editedProgram(2, 2) } : object));
+
+  it.each([
+    [
+      '<0001> Tj q /M 10 Tf /A 10 Tf <0002> Tj Q',
+      [
+        ['10.0', 1, 'A'],
+        ['10.0', 2, 'B'],
+      ],
+      'AB',
+    ],
+    [
+      'q /M 10 Tf /A 10 Tf <0002> Tj Q <0001> Tj',
+      [
+        ['10.0', 2, 'B'],
+        ['10.0', 1, 'A'],
+      ],
+      'BA',
+    ],
+  ])('withholds program evidence whichever load shows first (%s)', (shows, glyphs, intended) => {
+    expect(extracted(`BT /A 10 Tf 1 0 0 1 10 10 Tm ${shows} ET`, { 'Custom-H': replaceFont }, intended, remapped)).toStrictEqual([
+      withoutProgram,
+      glyphs,
+      'match',
+      [],
+    ]);
+  });
+
+  it('sees an edit between loads even when another edit supersedes it before either show', () => {
+    const content = 'BT /A 10 Tf 1 0 0 1 10 10 Tm q /M 10 Tf /A 10 Tf q /N 10 Tf Q <0002> Tj Q <0001> Tj ET';
+    expect(
+      extracted(
+        content,
+        {
+          'Custom-H': replaceFont,
+          'Other-H': document => {
+            document.set(pdfReference(10, 0), document.get(pdfReference(12, 0)));
+          },
+        },
+        'BA',
+      ),
+    ).toStrictEqual([
+      withoutProgram,
+      [
+        ['10.0', 2, 'B'],
+        ['10.0', 1, 'A'],
+      ],
+      'match',
+      [],
+    ]);
+  });
+
+  it('extends the revision check when a still earlier load is shown', () => {
+    const content = 'BT /A 10 Tf 1 0 0 1 10 10 Tm q /M 10 Tf /A 10 Tf q /P 10 Tf /U 10 Tf /V 10 Tf /N 10 Tf /A 10 Tf <0002> Tj Q <0002> Tj Q <0002> Tj ET';
+    expect(extracted(content, { 'Custom-H': setFontAgain, 'Other-H': setOther }, 'BBB')).toStrictEqual([
+      withoutProgram,
+      [
+        ['10.0', 2, 'B'],
+        ['10.0', 2, 'B'],
+        ['10.0', 2, 'B'],
+      ],
+      'match',
+      [],
+    ]);
+  });
+
+  it('keeps program evidence when the font was edited after both loads', () => {
+    const content = 'BT /A 10 Tf 1 0 0 1 10 10 Tm <0002> Tj q /P 10 Tf /U 10 Tf /V 10 Tf /M 10 Tf /A 10 Tf q /N 10 Tf Q <0002> Tj Q ET';
+    const [, glyphs, status, differences] = extracted(
+      content,
+      {
+        'Custom-H': document => {
+          document.set(pdfReference(30, 0), { kind: 'integer', value: 2 });
+        },
+        'Other-H': replaceFont,
+      },
+      'BB',
+    );
+    expect([glyphs, status, differences]).toStrictEqual([
+      [
+        ['10.0', 2, 'B'],
+        ['10.0', 2, 'B'],
+      ],
+      'mismatch',
+      [
+        { kind: 'glyph-disagrees', text: 'B', expectedGid: 1, drawnGid: 2, glyphs: [0] },
+        { kind: 'glyph-disagrees', text: 'B', expectedGid: 1, drawnGid: 2, glyphs: [1] },
+      ],
     ]);
   });
 });
@@ -1971,14 +2066,19 @@ describe('the program evidence of a font shown again', () => {
 });
 
 // Font 10, whose Encoding 40 maps only <0002>, to CID 2, under a parent CMap that is unavailable, so that <0003> shows a glyph with no CID and its show reads no program; its program, 13, maps B to glyph 2, and with `filtered` names object 60, null, as its Filter; program 14 maps B to glyph 1. The page shows <0003> in font 10, drops it with fonts 20 to 22, selects font 15, whose CMap provider sets object 30, which no font reads, shows <0002> in font 10 again, selects font 11, whose provider makes `edit`, and with `filtered` shows <0002> once more. What font 10 is listed with, and the glyphs matchText finds disagreeing with it.
-const lazilyRead = (filtered: boolean, edit: ((document: LoadedDocument) => void) | undefined): [boolean, boolean, number] => {
+const lazilyRead = (
+  filtered: boolean,
+  edit: ((document: LoadedDocument) => void) | undefined,
+  shows?: string,
+  otherEdit = setOther,
+): [boolean, boolean, number] => {
   const program = editedProgram(2);
   const document = loadDocument(
     textPdfBytes({
       pages: [
         {
           resources: '/Font<</A 10 0 R/M 11 0 R/N 15 0 R/P 20 0 R/U 21 0 R/V 22 0 R>>',
-          content: `BT /A 10 Tf 1 0 0 1 10 10 Tm <0003> Tj /P 10 Tf /U 10 Tf /V 10 Tf /N 10 Tf /A 10 Tf <0002> Tj /M 10 Tf ${filtered ? '/A 10 Tf <0002> Tj ' : ''}ET`,
+          content: `BT /A 10 Tf 1 0 0 1 10 10 Tm ${shows ?? `<0003> Tj /P 10 Tf /U 10 Tf /V 10 Tf /N 10 Tf /A 10 Tf <0002> Tj /M 10 Tf ${filtered ? '/A 10 Tf <0002> Tj' : ''}`} ET`,
           mediaBox: '0 0 60 30',
         },
       ],
@@ -1999,6 +2099,7 @@ const lazilyRead = (filtered: boolean, edit: ((document: LoadedDocument) => void
           ),
         },
         { number: 60, body: 'null' },
+        { number: 61, body: 'null' },
       ],
     }),
   );
@@ -2006,7 +2107,7 @@ const lazilyRead = (filtered: boolean, edit: ((document: LoadedDocument) => void
     cmapProvider: {
       cmap: name => {
         if (name === 'Other-H') {
-          setOther(document);
+          otherEdit(document);
         } else if (name === 'Custom-H') {
           edit?.(document);
         }
@@ -2024,12 +2125,78 @@ const setFilter = (document: LoadedDocument): void => {
   document.set(pdfReference(60, 0), pdfName('ASCIIHexDecode'));
 };
 
+const useFilterArray = (document: LoadedDocument): void => {
+  document.set(pdfReference(60, 0), pdfArray([pdfReference(61, 0)]));
+};
+const setFilterName = (document: LoadedDocument): void => {
+  document.set(pdfReference(61, 0), pdfName('ASCIIHexDecode'));
+};
+
 describe('the program evidence of a font whose first show read no program', () => {
+  it.each([1024, 1025])('skips a superseded %i-byte program when the first show had ToUnicode text without a CID', programBytes => {
+    const cap = 1024;
+    const content = 'BT /A 10 Tf 1 0 0 1 10 10 Tm <0003> Tj /M 10 Tf /A 10 Tf <0002> Tj ET';
+    const document = loadDocument(
+      textPdfBytes({
+        pages: [{ resources: '/Font<</A 10 0 R/M 11 0 R>>', content }],
+        objects: [
+          ...EDITED_OBJECTS.filter(({ number }) => number !== 9 && number !== 10 && number !== 13),
+          { number: 9, body: streamBody('', '1 begincodespacerange <0000> <FFFF> endcodespacerange 2 beginbfchar <0002> <0042> <0003> <0043> endbfchar') },
+          { number: 10, body: editedFont(13).replace('/Encoding/Identity-H', '/Encoding 40 0 R') },
+          { number: 13, body: streamBody('/Filter/ASCIIHexDecode', `${'00'.repeat(programBytes)}>`) },
+          {
+            number: 40,
+            body: streamBody(
+              '/Type/CMap/CMapName/Test-H/UseCMap/Parent-H',
+              '/Parent-H usecmap 1 begincodespacerange <0000> <FFFF> endcodespacerange 1 begincidchar <0002> 2 endcidchar',
+            ),
+          },
+        ],
+      }),
+      { maxDecodedBytes: cap },
+    );
+    const text = extractText(document, 0, {
+      cmapProvider: {
+        cmap: name => {
+          if (name === 'Custom-H') {
+            replaceFont(document);
+          }
+          return undefined;
+        },
+      },
+    });
+    const { status, differences } = matchText(text, 'CB');
+    expect([text.fonts, text.glyphs.map(glyph => [glyph.font, glyph.gid, glyph.text, glyph.toUnicode]), status, differences]).toStrictEqual([
+      [{ key: '10.0', cmap: undefined, cmapMissing: false, simpleTrueType: false }],
+      [
+        ['10.0', undefined, null, 'C'],
+        ['10.0', 2, 'B', 'B'],
+      ],
+      'mismatch',
+      [{ kind: 'unmapped', reason: 'predefined-cmap-unavailable', glyphs: [0] }],
+    ]);
+  });
+
   it('reads the program of the font shown first when the font is first shown from another load, so that an edit of the program after that show does not change the evidence', () => {
     expect([lazilyRead(false, undefined), lazilyRead(false, setProgram)]).toStrictEqual([
       [true, false, 0],
       [true, false, 0],
     ]);
+  });
+
+  it('withholds evidence when only the first show has read an edited Filter', () => {
+    const shows = '<0002> Tj /M 10 Tf /A 10 Tf <0003> Tj';
+    expect(lazilyRead(true, setFilter, shows)).toStrictEqual([false, false, 0]);
+  });
+
+  it('withholds evidence when only the later show reads an object edited between loads', () => {
+    const shows = '<0002> Tj /P 10 Tf /U 10 Tf /V 10 Tf /N 10 Tf /A 10 Tf <0003> Tj q /M 10 Tf Q <0002> Tj';
+    expect(lazilyRead(true, useFilterArray, shows, setFilterName)).toStrictEqual([false, false, 0]);
+  });
+
+  it('withholds evidence when reading the cmap first discovers an edited Filter', () => {
+    const shows = '<0003> Tj /P 10 Tf /U 10 Tf /V 10 Tf /M 10 Tf /A 10 Tf <0003> Tj';
+    expect(lazilyRead(true, setFilter, shows)).toStrictEqual([false, false, 0]);
   });
 
   it('withholds the evidence once an edit changes an object reading that program read, such as its Filter', () => {
