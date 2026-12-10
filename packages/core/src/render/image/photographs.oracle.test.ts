@@ -580,11 +580,11 @@ const measureInProcess = async (pdf: Uint8Array): Promise<ProcessMeasure> => {
   return processMeasure(value);
 };
 
-// The total docs/rendering.md states, in its Memory section, for what rendering holds beside the page's RGBA at the default options.
+// The sum docs/rendering.md states, in its Memory section, of the terms rendering holds beside the page's RGBA at the default options.
 const guideTotal = async (): Promise<number> => {
   const guide = await readFile(fileURLToPath(new URL('../../../../../docs/rendering.md', import.meta.url)), 'utf8');
   const section = guide.slice(guide.indexOf('\n## Memory\n'));
-  const found = /is bounded at about (\d+(?:\.\d+)?) MiB/u.exec(section);
+  const found = /add up to about (\d+(?:\.\d+)?) MiB/u.exec(section);
   if (found === null) {
     throw new Error("docs/rendering.md's Memory section states no total");
   }
