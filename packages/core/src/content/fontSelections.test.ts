@@ -135,7 +135,7 @@ describe('FontSelections', () => {
       return [selections, selection];
     };
     const [other, otherSelection] = released();
-    other.rebind(otherSelection, second);
+    other.rebind(otherSelection, models[2]);
     const [owned, ownedSelection] = released();
     const own = owned.of(again);
     owned.rebind(ownedSelection, again);
@@ -217,6 +217,34 @@ describe('graphics state slots holding a selection', () => {
       '10.0:0 11.0:0 12.0:0 13.0:1',
       '10.0:0 11.0:1 12.0:0 13.0:1',
     ]);
+  });
+});
+
+describe('a handler that stops between letting a font go and selecting the next', () => {
+  it.each([
+    { by: 'Tf', select: 'BT /B 1 Tf ET' },
+    { by: 'gs', select: '/G gs' },
+  ])('lets the font of the state it leaves go once when it stops at $by', ({ select }) => {
+    const objects: ReadonlyArray<TestObject> = [
+      ...[10, 11].map(number => ({ number, body: '<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>' })),
+      { number: 30, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 100 100]', select) },
+    ];
+    let selection: FontSelection | undefined;
+    const result = interpretPage(
+      textPdf({
+        pages: [{ content: 'BT /A 1 Tf (A) Tj ET /Fm Do', resources: '/Font<</A 10 0 R/B 11 0 R>>/ExtGState<</G<</Font[11 0 R 1]>>>>/XObject<</Fm 30 0 R>>' }],
+        objects,
+      }),
+      0,
+      {
+        paint: event => {
+          selection ??= event.state.font?.selection;
+        },
+        fontKey: key => (key === '11.0' ? 'stop' : undefined),
+      },
+    );
+    // The page's state still holds A when the form's run ends.
+    expect([result.stopped, selection?.key, selection?.holders]).toStrictEqual([true, '10.0', 1]);
   });
 });
 

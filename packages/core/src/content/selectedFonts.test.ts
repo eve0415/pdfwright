@@ -6,12 +6,18 @@ import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { createBudget } from '../document/budget.ts';
+import { internalsOf } from '../document/documentInternals.ts';
 import { loadDocument } from '../document/loadDocument.ts';
 import { MAX_FONT_CACHE_BYTES } from '../font/loadFont.ts';
 import { walkPaints } from '../inspect/paints/walkPaints.ts';
 import { pdfReference } from '../object/pdfObject.ts';
+import { inOperationOf } from '../testing/inOperation.ts';
 import { streamBody } from '../testing/pdfBuilder.ts';
 import { textPdfBytes } from '../testing/textPdf.ts';
+
+import { interpretPage as interpretPageRaw } from './interpreter.ts';
+
+const interpretPage = inOperationOf(interpretPageRaw);
 
 // The bytes the font cache counts for each empty array a font dictionary holds unread.
 const PAD_ARRAY_BYTES = 296;
@@ -113,7 +119,7 @@ const walk = (document: LoadedDocument, forms: 'every-draw' | 'once-per-state' =
 const NESTED = 'BT /A 1 Tf ET q BT /B 1 Tf ET q BT /C 1 Tf ET q BT /D 1 Tf 0 0 Td (A) Tj ET Q Q Q';
 
 // Sets font A, object 10, to null, or to a font drawing its glyph by procedure 59, at the first paint.
-const editAtFirstPaint = (document: LoadedDocument, value: 'null' | 'edited'): ((paint: PagePaint) => void) => {
+const editAtFirstPaint = (document: LoadedDocument, value: 'null' | 'edited'): (() => void) => {
   let edited = false;
   return () => {
     if (!edited) {
@@ -250,7 +256,8 @@ describe('fonts that saved graphics states select', () => {
   it('reads a released Type 3 font again for the next glyph after a procedure of its own pushed it out', () => {
     const content = 'BT /T 1 Tf 0 0 Td (AA) Tj ET';
     const padded = walk(documentOf(content, { T: BIG, B: BIG, C: BIG, D: BIG }));
-    expect([padded.paints, padded.warnings]).toStrictEqual([walk(documentOf(content, {})).paints, []]);
+    // The charge takes in one read of T again, for the second glyph.
+    expect([padded.paints, padded.warnings, padded.spent]).toStrictEqual([walk(documentOf(content, {})).paints, [], 73_666_146]);
   });
 
   it('reads the font a tiling cell inherits from a form again after the reserve released it', () => {
@@ -267,6 +274,48 @@ describe('fonts that saved graphics states select', () => {
       walk(documentOf(`${NESTED} ${GREEN_FILL}`, {})).paints,
       false,
       ['font-unreadable: font 10.0: the font is not defined', 'font-unreadable: font 10.0: the font is not defined'],
+    ]);
+  });
+
+  it('leaves the text position unknown after a string in a released font that cannot be read again', () => {
+    const document = documentOf(`${NESTED} BT 0 0 Td (A) Tj /B 1 Tf (A) Tj ET`, { A: BIG, B: BIG, C: BIG, D: BIG });
+    const parts = internalsOf(document);
+    const known: Array<boolean> = [];
+    const edit = editAtFirstPaint(document, 'null');
+    if (parts !== undefined) {
+      interpretPage(parts, 0, {
+        paint: () => {
+          edit();
+        },
+        text: event => {
+          known.push(event.positionKnown);
+        },
+      });
+    }
+    expect(known).toStrictEqual([true, false]);
+  });
+
+  it('warns that a released font written directly is no longer named where it was found when an edit sets its resource to null', () => {
+    const fonts = `/X ${type3Font(50, 500, BIG)}`;
+    const document = documentOf(
+      `${NESTED.replace('/A 1 Tf', '/X 1 Tf')} BT 0 0 Td (A) Tj ET`,
+      { B: BIG, C: BIG, D: BIG },
+      {
+        fonts,
+        indirectFonts: true,
+        objects: [{ number: 34, body: `<<${FONT_RESOURCES}/X null>>` }],
+      },
+    );
+    let edited = false;
+    const result = walk(document, 'every-draw', () => {
+      if (!edited) {
+        edited = true;
+        document.set(pdfReference(20, 0), document.get(pdfReference(34, 0)));
+      }
+    });
+    expect([result.complete, result.warnings.map(warning => warning.replace(/font \S+: /u, 'font …: '))]).toStrictEqual([
+      false,
+      ['font-unreadable: font …: the Font resource X no longer names the font'],
     ]);
   });
 
