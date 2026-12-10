@@ -3595,3 +3595,122 @@ describe('properties', () => {
     );
   });
 });
+
+// The direct Type 0 font K, whose descendant, written in it, holds a direct W that gives CID 1 the width object 81 names and CID 2 `width`.
+const kFont = (width: number): string =>
+  `<</Type/Font/Subtype/Type0/BaseFont/K/Encoding/Identity-H/DescendantFonts[<<${MINIMAL_CID_FONT}/W[1[81 0 R ${String(width)}]]/DW 300>>]>>`;
+// The direct Type 1 font S, whose direct descriptor holds `descriptor` and whose direct Encoding holds the Differences `differences`; C, past LastChar, takes the descriptor's MissingWidth.
+const sFont = (descriptor: string, differences: string): string =>
+  `<</Type/Font/Subtype/Type1/BaseFont/Helvetica/FirstChar 65/LastChar 66/Widths[600 610]/FontDescriptor<</Type/FontDescriptor/FontName/Helvetica${descriptor}>>/Encoding<</Differences[${differences}]>>>>`;
+
+describe('direct fonts edited during the call', () => {
+  describe('properties', () => {
+    const FLAGS_AND_MISSING_WIDTH = '/Flags 82 0 R/MissingWidth 83 0 R';
+    // Each object an edit can set, with the values it can take, the first its value in the document; font subdictionary 80 holds K and S, its second value writes the first again and each later one changes one entry of K or S.
+    const VALUES = {
+      80: [
+        `<</K ${kFont(700)}/S ${sFont(FLAGS_AND_MISSING_WIDTH, '65/W')}>>`,
+        `<</K ${kFont(700)}/S ${sFont(FLAGS_AND_MISSING_WIDTH, '65/W')}>>`,
+        `<</K ${kFont(900)}/S ${sFont(FLAGS_AND_MISSING_WIDTH, '65/W')}>>`,
+        `<</K ${kFont(700)}/S ${sFont(FLAGS_AND_MISSING_WIDTH, '65/X')}>>`,
+        `<</K ${kFont(700)}/S ${sFont('/Flags 4/MissingWidth 83 0 R', '65/W')}>>`,
+        `<</K ${kFont(700)}/S ${sFont('/Flags 82 0 R/MissingWidth 444', '65/W')}>>`,
+      ],
+      // The first width of K's W, and the Flags and MissingWidth of S's descriptor.
+      81: ['500', '650'],
+      82: ['32', '4'],
+      83: ['250', '400'],
+    } as const satisfies Record<number, Array<string>>;
+    const VALUE_COUNTS = new Map(Object.entries(VALUES).map(([number, values]) => [Number(number), values.length]));
+    const EDITED = [80, 81, 82, 83];
+    // Font 99 alone fills the cache, so reading it drops every other font.
+    const DOCUMENT_OBJECTS: ReadonlyArray<TestObject> = [
+      { number: 99, body: `<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Pad[${'[]'.repeat(Math.ceil(MAX_FONT_CACHE_BYTES / 296))}]>>` },
+      ...Object.entries(VALUES).flatMap(([number, values]) => [
+        { number: Number(number), body: values[0] },
+        ...values.map((body, index) => ({ number: 1000 + 10 * Number(number) + index, body })),
+      ]),
+    ];
+    // The string each font shows.
+    const SHOWN = new Map([
+      ['K', codes(1, 2, 3)],
+      ['S', latin1Bytes('ABC')],
+    ]);
+
+    // A selection of K or S with the value font subdictionary 80 gives now, or one an earlier selection of that font was given (`snapshot`).
+    const select = fc.record({ font: fc.constantFrom('K', 'S'), snapshot: fc.option(fc.nat({ max: 3 }), { freq: 2 }) });
+    type Select = typeof select extends fc.Arbitrary<infer T> ? T : never;
+    const round = fc.record({
+      before: fc.array(select, { maxLength: 2 }),
+      drop: fc.boolean(),
+      edit: fc.record({ object: fc.nat({ max: EDITED.length - 1 }), value: fc.nat({ max: 5 }) }),
+      after: select,
+    });
+    type Round = typeof round extends fc.Arbitrary<infer T> ? T : never;
+
+    // The glyphs a model shows its font's string with, or what it gives instead.
+    const glyphsShown = (model: FontModel, font: string): string =>
+      inOperation(() => JSON.stringify(model.glyphs(SHOWN.get(font) ?? new Uint8Array(), Number.POSITIVE_INFINITY, { checks: 0 })));
+
+    // Runs the rounds in one cache, giving each selection whose glyphs differ from those of a fresh cache's model of the same value. The document, shared by the runs so that each does not parse font 99 again, is first set back to its values.
+    const run = (document: ReturnType<typeof fontDocument>, rounds: ReadonlyArray<Round>): ReadonlyArray<readonly [string, string, string]> => {
+      for (const number of EDITED) {
+        setValue(document, number, 0);
+      }
+      const cache = new FontCache(document, undefined, 'least-recently-used');
+      const snapshots = new Map<string, Array<PdfDirectObject>>();
+      const differences: Array<readonly [string, string, string]> = [];
+      const read = ({ font, snapshot }: Select): void => {
+        const kept = snapshots.get(font) ?? [];
+        let value = snapshot === null ? undefined : itemAt(kept, snapshot);
+        if (value === undefined) {
+          const holder = inOperation(() => document.objects.deref(pdfReference(80, 0)));
+          value = (holder?.kind === 'dictionary' ? holder.entries.get(latin1Bytes(font)) : undefined) ?? { kind: 'null' };
+          snapshots.set(font, [...kept, value]);
+        }
+        const key = fontKey(value, fontResourceOwner(pdfReference(80, 0), '3.0', latin1Bytes(font)).owner, latin1Bytes(font));
+        const shown = glyphsShown(cache.font(value, key), font);
+        const fresh = glyphsShown(new FontCache(document, undefined, 'least-recently-used').font(value, key), font);
+        if (shown !== fresh) {
+          differences.push([key, shown, fresh]);
+        }
+      };
+      for (const { before, drop, edit, after } of rounds) {
+        for (const selection of before) {
+          read(selection);
+        }
+        if (drop) {
+          cache.font(pdfReference(99, 0), '99.0');
+        }
+        const number = itemAt(EDITED, edit.object) ?? 80;
+        setValue(document, number, edit.value % (VALUE_COUNTS.get(number) ?? 1));
+        read(after);
+      }
+      return differences;
+    };
+
+    it('serves no glyph a direct font gave before an edit of its W item, its descriptor entry or its Differences, or of the dictionary holding it, made during the call: each selection shows what a fresh cache shows', () => {
+      const document = fontDocument(DOCUMENT_OBJECTS, { maxObjectValues: 1_000_000 });
+      // K shown, then the holder set to one whose K gives CID 2 another width; S shown, then the holder set to an equal copy, then to one whose S has other Differences.
+      const widthEdited = {
+        before: [{ font: 'K', snapshot: null }],
+        drop: false,
+        edit: { object: 0, value: 2 },
+        after: { font: 'K', snapshot: null },
+      } satisfies Round;
+      const copied = {
+        before: [{ font: 'S', snapshot: null }],
+        drop: false,
+        edit: { object: 0, value: 1 },
+        after: { font: 'S', snapshot: null },
+      } satisfies Round;
+      const differencesEdited = { before: [], drop: false, edit: { object: 0, value: 3 }, after: { font: 'S', snapshot: null } } satisfies Round;
+      fc.assert(
+        fc.property(fc.array(round, { minLength: 1, maxLength: 4 }), rounds => {
+          expect(run(document, rounds)).toStrictEqual([]);
+        }),
+        { examples: [[[widthEdited]], [[copied, differencesEdited]]] },
+      );
+    });
+  });
+});
