@@ -227,14 +227,6 @@ export class CMap {
     return cid;
   }
 
-  /**
-   * The CID a code selects: its character mapping, else its notdef mapping, else 0.
-   * ISO 32000-1:2008, 9.7.6.3: "If the CMap does not contain either a character mapping or a notdef mapping for the code, descendant 0 shall be selected and the glyph for CID 0 shall be substituted".
-   */
-  cid(code: CMapCode): number {
-    return this.mapped(code) ?? this.notdef(code) ?? 0;
-  }
-
   /** The text a ToUnicode CMap maps the code to (ISO 32000-1:2008, 9.10.3), with its length, here or in the CMap usecmap names; undefined when neither maps it, or when the mapping that holds it is an array with no string for it (see UnicodeMappings). */
   unicodeText(code: CMapCode): UnicodeText | undefined {
     let found = this.unicodes.text(code);

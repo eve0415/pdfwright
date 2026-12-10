@@ -728,6 +728,7 @@ const cidOf = (cmap: CMap, code: CMapCode, valid: boolean): number | undefined =
     return cmap.unavailableParent === undefined ? (cmap.notdef(code) ?? 0) : undefined;
   }
   const mapped = cmap.mapped(code) ?? cmap.notdef(code);
+  // 9.7.6.3: "If the CMap does not contain either a character mapping or a notdef mapping for the code, descendant 0 shall be selected and the glyph for CID 0 shall be substituted".
   if (mapped === undefined && cmap.unavailableParent !== undefined) {
     return undefined;
   }
