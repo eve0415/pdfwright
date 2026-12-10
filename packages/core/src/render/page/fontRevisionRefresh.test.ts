@@ -425,12 +425,12 @@ describe('what fontProvider gave for a font whose objects an edit made during th
     const requests = [
       [32, 4796],
       [33, 13_356],
-      [34, 21_156],
+      [34, 21_386],
     ];
-    expect([draw(28_964, asked), asked]).toStrictEqual([28_964, requests]);
+    expect([draw(29_424, asked), asked]).toStrictEqual([29_424, requests]);
     for (const [limit, expected] of [
-      [21_156, requests],
-      [21_155, requests.slice(0, 2)],
+      [21_386, requests],
+      [21_385, requests.slice(0, 2)],
     ] as const) {
       const askedAtLimit: Array<readonly [number | undefined, number]> = [];
       expect(() => draw(limit, [])).toThrow(ResourceLimitError);

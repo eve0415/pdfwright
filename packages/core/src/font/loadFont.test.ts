@@ -2625,6 +2625,55 @@ describe('what the font cache counts for a name the document does not share', ()
     ]);
   });
 
+  it('counts the names a kept font shared with an edit as its own once a later edit leaves no edit holding them', () => {
+    const extra = `/${'k'.repeat(128)}/${'v'.repeat(128)}`;
+    // What the cache counted for font 20, read from object 20 as the edits hold it, and for a direct font read from object 40 as the edits hold it, when font 22 dropped them after `edit`.
+    const dropped = (edit: (objects: EditedObjects) => void): Array<number> => {
+      const document = fontDocument(
+        [
+          { number: 20, body: `<</Type/Font/Subtype/Type1/BaseFont 30 0 R/Extra[<</Name/Extra${extra}>>]>>` },
+          { number: 30, body: '/Helvetica' },
+          { number: 40, body: `<</F<<${HELVETICA}/Extra[<</Name/Extra${extra}>>]>>>>` },
+          counting(22, MAX_FONT_CACHE_BYTES),
+        ],
+        { maxObjectValues: 1_000_000 },
+      );
+      const { objects } = document;
+      return inOperation(() => {
+        objects.set(pdfReference(20, 0), objects.get(pdfReference(20, 0)));
+        objects.set(pdfReference(40, 0), objects.get(pdfReference(40, 0)));
+        const resources = objects.resolve(40, 0);
+        const direct = resources.kind === 'dictionary' ? resources.entries.get(pdfName('F').bytes) : undefined;
+        const cache = new FontCache(document, undefined, 'least-recently-used');
+        const counts: Array<number> = [];
+        cache.onDrop((_, bytes) => {
+          counts.push(bytes);
+        });
+        read(cache, 20);
+        cache.font(direct ?? { kind: 'null' }, 'direct:40');
+        edit(objects);
+        read(cache, 22);
+        return counts;
+      });
+    };
+    expect([
+      dropped(() => undefined),
+      dropped(objects => objects.add({ kind: 'null' })),
+      dropped(objects => {
+        objects.set(pdfReference(20, 0), { kind: 'null' });
+      }),
+      dropped(objects => {
+        objects.set(pdfReference(40, 0), { kind: 'null' });
+      }),
+    ]).toStrictEqual([
+      [6100, 6100],
+      [6100, 6100],
+      // The edit copied every name and key, and the model alone holds the copies: the 128-byte key and value add 704 as in a parsed font, and the 5 other keys and the values Font, Type1 and Extra add 224 and their length each, the direct font's Helvetica value 233 more.
+      [8638, 6100],
+      [6100, 8871],
+    ]);
+  });
+
   it('counts a name value of 128 bytes, and a key of 128 bytes, as bytes of their own, and those of 127 bytes, which the document shares, as one value and an entry of their length', () => {
     // Bare Helvetica counts 4,891. An entry N whose value the document shares counts an entry, 112, the key's byte and a value, 72; a value of 128 bytes counts 224 and its length more. An entry of a shared key of 127 bytes counts 112, 127 and a value; a key of 128 bytes counts 224 and its length more.
     expect(

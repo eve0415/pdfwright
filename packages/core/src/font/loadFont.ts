@@ -150,6 +150,8 @@ interface LoadContext {
   // Whether the cache reads the counts `held` reports; a whole-call cache, which drops nothing, does not, so the load does not walk the dictionaries for them.
   readonly counts: boolean;
   readonly sharesName: EditedObjects['sharesName'];
+  // The name and key arrays the load counted as shared only because an edit held them, one for each place the model holds one, which the cache asks about again after a later edit (FontCache `revise`).
+  readonly sharedByEdits: Array<Uint8Array>;
   readonly retention: Retention;
   // The embedded tables of the fonts the cache has read, by font key and identity serial, each with the identity of the model that put it there, and this model's key there and identity.
   readonly tables: Map<string, StoredTables>;
@@ -1091,7 +1093,16 @@ const loadFont = (
             entries: parts.descendant?.dictionary,
             keys: [WIDTH_ARRAY, VERTICAL_ARRAY],
           },
-          context.sharesName,
+          bytes => {
+            if (context.source.objects.store.sharesName(bytes)) {
+              return true;
+            }
+            const held = context.sharesName(bytes);
+            if (held) {
+              context.sharedByEdits.push(bytes);
+            }
+            return held;
+          },
         ),
     );
   }
@@ -1137,6 +1148,8 @@ interface KeptFont {
   checked: number;
   readonly value: KeptValue;
   equal: WeakSet<PdfDirectObject> | undefined;
+  // The arrays its count took as shared only because an edit held them (LoadContext `sharedByEdits`) and an edit still held at the last revision of the counts, a reference to each held outside the count.
+  readonly sharedByEdits: Array<Uint8Array>;
 }
 
 // Runs a read a model makes after its load with the objects it dereferences recorded into the model's ReadSet.
@@ -1159,7 +1172,7 @@ export interface DirectFontComparisons {
  * Damage in a font becomes a warning on its model, never an exception; decoded streams past the document's `maxDecodedBytes` and CMaps past their entry limit throw ResourceLimitError.
  *
  * With `least-recently-used` retention the cache keeps models up to MAX_FONT_CACHE_BYTES counted bytes, dropping the least recently read first; a read of a kept font makes it the most recent. With `whole-call` retention it drops nothing, so it walks no model's dictionaries for a count, records no object a model read and reads no font again after an edit.
- * A model's counted bytes are a fixed amount for its kind, 4,096 for a simple font and 2,048 for a Type 0 font, plus the direct values of the font dictionary, the descendant CIDFont except its W and W2 arrays, the CharProcs dictionary and a TrueType descriptor, each dictionary walked once without following references (`directBytes`). The count includes an indirect TrueType descriptor, of which the model keeps only the FontFile2 reference. A name value or dictionary key counts BYTES_OBJECT_BYTES and its length more when the document holds its byte array in neither its table of shared names, at most 4,096 names of at most 127 bytes in the order it first reads them, nor its edited objects (EditedObjects `sharesName`). The count also includes the glyph names its Differences give, its Widths, a CIDToGIDMap's decoded bytes, and as it grows the glyphs it keeps, each Type 3 procedure it summarises and the ToUnicode text of each code read. A composite font's W and W2 lookups are built once for each identity serial of its key, each entry charged as it is built, and a TrueType program a model reads is decoded once for each identity serial of its key, its decoding charged; the cache keeps for the call, outside the count, the lookups each font last built and every program it decoded, so that only those charges bound them, as it keeps the CMaps the resolver parses, which are charged as they are parsed. A model keeps no W or W2 array: when its descendant holds one directly, the model keeps a copy of the descendant without them, and a copy of the font dictionary when its direct DescendantFonts array holds that descendant first (`withoutMetricArrays`), the models read from one dictionary as written sharing a mark that stands for it (FontModel `written`), so that the arrays are held only by what holds the objects they are written in: the document's cache of parsed objects, its edited objects or a content stream's resources.
+ * A model's counted bytes are a fixed amount for its kind, 4,096 for a simple font and 2,048 for a Type 0 font, plus the direct values of the font dictionary, the descendant CIDFont except its W and W2 arrays, the CharProcs dictionary and a TrueType descriptor, each dictionary walked once without following references (`directBytes`). The count includes an indirect TrueType descriptor, of which the model keeps only the FontFile2 reference. A name value or dictionary key counts BYTES_OBJECT_BYTES and its length more when the document holds its byte array in neither its table of shared names, at most 4,096 names of at most 127 bytes in the order it first reads them, nor its edited objects (EditedObjects `sharesName`). After an edit, the next selection of any font adds those bytes to a kept model's count for each array its count took as shared only because an edited object held it and that no edited object holds any longer, and charges a processed byte for each such array it asks about (`revise`). The count also includes the glyph names its Differences give, its Widths, a CIDToGIDMap's decoded bytes, and as it grows the glyphs it keeps, each Type 3 procedure it summarises and the ToUnicode text of each code read. A composite font's W and W2 lookups are built once for each identity serial of its key, each entry charged as it is built, and a TrueType program a model reads is decoded once for each identity serial of its key, its decoding charged; the cache keeps for the call, outside the count, the lookups each font last built and every program it decoded, so that only those charges bound them, as it keeps the CMaps the resolver parses, which are charged as they are parsed. A model keeps no W or W2 array: when its descendant holds one directly, the model keeps a copy of the descendant without them, and a copy of the font dictionary when its direct DescendantFonts array holds that descendant first (`withoutMetricArrays`), the models read from one dictionary as written sharing a mark that stands for it (FontModel `written`), so that the arrays are held only by what holds the objects they are written in: the document's cache of parsed objects, its edited objects or a content stream's resources.
  * Measured on Node 26 with the document's cache of parsed objects off, the bytes a model holds for each byte counted were at most: 1.01 for a simple font with Type, Subtype and BaseFont, which counts 4,891 bytes, so 3,430 such fonts fit, 1.00 with one glyph kept and 0.90 with 256; 0.81 for one whose Encoding has 256 Differences beside 256 Widths, and 0.87 for 256 Differences names of 127 bytes; 1.04 for a font whose dictionary holds 100 names of 8 bytes the document does not share, 0.96 for 100 names of 200 bytes, and 0.97 and 0.96 for a dictionary of 100 such keys of 8 and of 200 bytes; 0.89 for a Type 0 font, 0.85 with 16,384 codes kept and a ToUnicode CMap, and 0.84 with the text of each code read; 0.77 for a Type 3 font with 256 procedures summarised, 0.89 for one of 32,769 CharProcs entries; 0.83 for a simple TrueType font and 0.89 for a CIDFontType2 font, each with its program read, which the cache's store holds at about 1.07 bytes for each byte of the program; 0.93 for Widths entries; and 1.00 for a font dictionary holding unread entries: arrays of up to 99,000 values, 10,000 entries and strings up to 1,000,000 bytes. Beside what it counts, a model with `least-recently-used` retention holds the ReadSet of the objects its reads decided it from, at most 336 bytes whatever it read and 96 bytes for one range, which the simple font's read gives, and its entry keeps the object revision of its last check and what it keeps of the value it was read from: measured on Node 26, these add about 140 bytes to a kept simple font whose set holds one range, 3 percent of its count, and about 370 to 400 bytes to a font whose set holds 16 ranges, 1.9 MiB in a cache full of such fonts. An entry keeps the value itself when the model holds it, a reference or a font dictionary written directly that the model keeps; for a direct font dictionary that the model keeps a copy of, it keeps a mark (`marks`) and the canonical form of the dictionary as written (`fontDictionaryForm`). A direct value that is not a dictionary has only a mark. A form takes a byte for each value's tag, 1 to 8 more for a number or reference, and each key, name and string with its length, so about 36 KiB within MAX_COMPARED_FONT_STEPS steps, 35,317 bytes for a Type 0 font whose descendant's W holds -1 and 3,900 real numbers, and at most 9 bytes for each further step. The bytes of the form are counted with the model that holds its dictionary copy, and each step past MAX_COMPARED_FONT_STEPS of the walk that writes it is charged a processed byte. The cache drops both with the model. A `whole-call` cache builds no forms. Of the values a form holds, the W and W2 values, which the count leaves out, take at most 9 bytes each for the about 132 processed bytes the parse of each is charged, and an edit that sets them is charged nothing. A cmap's index from glyph to characters, which only text matching builds, after the call, is not counted.
  * A model that grows past the bound drops other models, least recent first, and never itself, so the cache holds at most MAX_FONT_CACHE_BYTES plus its largest model, which the document's limits bound: at most MAX_CACHED_CODES glyphs, about 9 MiB; a CIDToGIDMap of at most `maxDecodedBytes`; the values of its dictionaries, each parsed object of at most `maxObjectValues` values; and in `extractText` the texts it reads, which are charged.
  * A model dropped while the content still draws with it, from a graphics state, a saved one or one of an enclosing content stream, or from a text clip, empties the glyphs and texts it kept and from then on keeps a glyph for the string that shows it alone, making it again, at no charge, for each string, and builds and charges each text it reads again; it keeps the Type 3 procedure summaries it read, since reading a procedure again is charged, and grows uncounted only by a summary for each further glyph name it shows, at most one for each of its 256 codes. Graphics states hold such models through the content interpreter's selections, which keep them at most to MAX_HELD_FONT_BYTES counted beside the one dropped last and let the oldest go past that, so that the font is read again at its next use through this cache; a text clip keeps the models of its glyphs until it is dropped.
@@ -1196,6 +1209,9 @@ export class FontCache {
   // A mark for each direct value a kept font was read from without keeping it, so that the font tells the value when it is given again: a weak map, whose entries keep neither the value nor anything else alive once the value is unreachable. A weak reference would not serve: its target is kept alive to the end of the job that made or read it, which an inspection's synchronous call is.
   private readonly marks = new WeakMap<PdfDirectObject, object>();
   private bytes = 0;
+  // The object revision at the last revision of the kept models' counts (`revise`), and the kept fonts whose counts took an array as shared because an edit held it.
+  private revised: number;
+  private readonly sharing = new Set<KeptFont>();
   /** The comparisons of direct font values the cache has made, counted so that the work, free up to MAX_COMPARED_FONT_STEPS steps each, can be observed. */
   readonly compared: DirectFontComparisons = { comparisons: 0, steps: 0 };
   private readonly dropListeners = new Set<FontDropListener>();
@@ -1211,6 +1227,7 @@ export class FontCache {
     this.retention = retention;
     this.diagnostics = diagnostics;
     this.firstRevision = source.objects.objectRevision;
+    this.revised = this.firstRevision;
     const { objects } = source;
     // Each dereference is recorded before it is made, so that one that throws or resolves to null is recorded too: an object added later can make a reference that resolved to null resolve.
     this.recordingSource = {
@@ -1308,13 +1325,54 @@ export class FontCache {
     return this.serials;
   }
 
+  // After an edit, adds to a kept model's count BYTES_OBJECT_BYTES and the length of each array its count took as shared because an edit held it, once no edit holds it, so that the count is what a load would count with the edits as they are; it charges a processed byte for each array it asks about, then, when a count grew, drops models past the bound other than `key`'s.
+  private revise(key: string): void {
+    const { objects } = this.source;
+    const revision = objects.objectRevision;
+    if (revision === this.revised) {
+      return;
+    }
+    this.revised = revision;
+    let asked = 0;
+    let grown = 0;
+    for (const kept of this.sharing) {
+      const arrays = kept.sharedByEdits;
+      asked += arrays.length;
+      let held = 0;
+      let added = 0;
+      for (const bytes of arrays) {
+        if (objects.sharesName(bytes)) {
+          arrays[held] = bytes;
+          held++;
+        } else {
+          added += BYTES_OBJECT_BYTES + bytes.length;
+        }
+      }
+      arrays.length = held;
+      if (held === 0) {
+        this.sharing.delete(kept);
+      }
+      kept.counted.bytes += added;
+      grown += added;
+    }
+    currentMeter().charge(asked);
+    if (grown > 0) {
+      this.bytes += grown;
+      this.drop(key);
+    }
+  }
+
   font(value: PdfDirectObject, key: string): FontModel {
     const kept = this.fonts.get(key);
     let changed = false;
-    if (kept !== undefined) {
-      if (this.retention === 'whole-call') {
+    if (this.retention === 'whole-call') {
+      if (kept !== undefined) {
         return kept.model;
       }
+    } else {
+      this.revise(key);
+    }
+    if (kept !== undefined) {
       if (!this.stale(kept) && this.sameValue(kept, value)) {
         this.fonts.delete(key);
         this.fonts.set(key, kept);
@@ -1362,6 +1420,7 @@ export class FontCache {
       held,
       counts: this.retention !== 'whole-call',
       sharesName: this.source.objects.sharesName,
+      sharedByEdits: [],
       retention,
       tables: this.tables,
       tablesKey,
@@ -1398,7 +1457,11 @@ export class FontCache {
     if ('mark' in keptValue) {
       this.marks.set(value, keptValue.mark);
     }
-    this.fonts.set(key, { model, counted, retention, checked, value: keptValue, equal: undefined });
+    const entry: KeptFont = { model, counted, retention, checked, value: keptValue, equal: undefined, sharedByEdits: context.sharedByEdits };
+    this.fonts.set(key, entry);
+    if (entry.sharedByEdits.length > 0) {
+      this.sharing.add(entry);
+    }
     this.bytes += counted.bytes;
     this.drop(key);
     return model;
@@ -1421,8 +1484,11 @@ export class FontCache {
   }
 
   // Removes a kept model and empties what it kept for reuse.
-  private release(key: string, { model, counted, retention }: KeptFont): void {
+  private release(key: string, kept: KeptFont): void {
+    const { model, counted, retention } = kept;
     this.fonts.delete(key);
+    this.sharing.delete(kept);
+    kept.sharedByEdits.length = 0;
     this.bytes -= counted.bytes;
     retention.kept = false;
     for (const empty of retention.onDrop) {
