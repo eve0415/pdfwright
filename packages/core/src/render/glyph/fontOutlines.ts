@@ -1,6 +1,7 @@
 import type { Matrix } from '../../content/matrix.ts';
 import type { ResourceLimitReason } from '../../error/resourceLimitError.ts';
-import type { CidFontSubtype, FontGlyph, FontModel, FontSubtype } from '../../font/fontModel.ts';
+import type { OutlineFont } from '../../font/drawFont.ts';
+import type { FontGlyph } from '../../font/fontModel.ts';
 import type { FontSource, PdfStream } from '../../font/fontValues.ts';
 import type { PdfDirectObject, PdfObject, PdfReference } from '../../object/pdfObject.ts';
 import type { CffOutlines } from './cffOutlines.ts';
@@ -20,7 +21,6 @@ import { readDescriptorEntry } from '../../font/fontDescriptor.ts';
 import { decodedData, latin1, nameOf } from '../../font/fontValues.ts';
 import { readPostNames } from '../../font/trueType/postNames.ts';
 import { findTable, sfntReader } from '../../font/trueType/sfnt.ts';
-import { PdfDictionaryEntries } from '../../object/pdfDictionaryEntries.ts';
 import { pdfName } from '../../object/pdfObject.ts';
 
 import { readCffOutlines } from './cffOutlines.ts';
@@ -34,8 +34,6 @@ const FONT_FILE = pdfName('FontFile').bytes;
 const FONT_FILE_2 = pdfName('FontFile2').bytes;
 const FONT_FILE_3 = pdfName('FontFile3').bytes;
 const SUBTYPE = pdfName('Subtype').bytes;
-const ENCODING = pdfName('Encoding').bytes;
-const FONT_DESCRIPTOR = pdfName('FontDescriptor').bytes;
 const BASE_ENCODING = pdfName('BaseEncoding').bytes;
 const DIFFERENCES = pdfName('Differences').bytes;
 const LENGTH_1 = pdfName('Length1').bytes;
@@ -288,122 +286,6 @@ interface DescriptorEntries {
 }
 
 const referenceOf = (value: PdfDirectObject | undefined): PdfReference | undefined => (value?.kind === 'reference' ? value : undefined);
-
-/** The key a font's outlines are kept under (GlyphOutlineCache): the font's key for the first identity its font cache gave the key, and the key followed by `@` and the identity generation for a later one (FontModel `generation`), so that an outline read for one identity is never served for another. */
-export const instanceKey = ({ key, generation }: Pick<FontModel, 'key' | 'generation'>): string => (generation === 0 ? key : `${key}@${String(generation)}`);
-
-/**
- * What fontOutlines reads of a font: its key and the key its outlines are cached under (`instanceKey`), its subtype and its descendant CIDFont's, and its FontDescriptor entry (the descendant's for a Type 0 font) and Encoding entry, neither followed.
- * `outlineFont` builds one from a model, so that the outlines keep none of the model; a model is not one, since its `descendant` and `encoding` differ.
- * A reference is kept as written. A dictionary written directly is kept as a dictionary of the entries fontOutlines reads of it, so that a font's outlines, which the renderer keeps after the content interpreter's font cache drops the model, keep no more of a direct descriptor or encoding dictionary than those entries: of a descriptor, Flags, MissingWidth, FontFile, FontFile2 and FontFile3; of an encoding dictionary, BaseEncoding and Differences (`differencesRead`). An entry whose value is an array or dictionary is left out, as is any other direct FontDescriptor or Encoding value, since each reader takes those as it takes an absent entry.
- */
-export interface OutlineFont {
-  readonly key: string;
-  readonly instance: string;
-  readonly subtype: FontSubtype;
-  readonly descendant: CidFontSubtype | undefined;
-  readonly descriptor: PdfDirectObject | undefined;
-  readonly encoding: PdfDirectObject | undefined;
-}
-
-const DESCRIPTOR_ENTRIES = [pdfName('Flags').bytes, pdfName('MissingWidth').bytes, FONT_FILE, FONT_FILE_2, FONT_FILE_3];
-
-// A name standing for each name a Differences array lists, whose bytes cffCodes does not read.
-const LISTED_NAME = pdfName('g');
-
-// An integer object for a code, which may lie outside the range pdfInteger writes, as the file's integer it was counted from may.
-const codeValue = (value: number): PdfDirectObject => ({ kind: 'integer', value });
-
-// What cffCodes reads of a Differences array written directly: an integer sets the code, a name gives the code its glyph name and moves to the next code, and every other direct item is skipped, while a reference is followed when cffCodes reads it. The result keeps each reference, and gives each code from 0 to 255 that a run of direct items names and no earlier item gave as a name, after an integer only where the code does not follow the one before, and before each reference the code the original leaves for it, so that cffCodes finds the same codes in it; a direct name with no code known, after a reference, is kept as a name, since its code depends on what the reference holds.
-const differencesRead = (items: ReadonlyArray<PdfDirectObject>): Array<PdfDirectObject> => {
-  const read: Array<PdfDirectObject> = [];
-  // The code reading `items` holds here, and the code reading `read` holds, each undefined where none is known.
-  let code: number | undefined;
-  let kept: number | undefined;
-  // Whether the code is unknown here because a reference came before the run.
-  let followed = false;
-  // The codes already given, which cffCodes keeps in a set, so that each is given once.
-  const given = new Uint8Array(256);
-  for (const item of items) {
-    if (item.kind === 'reference') {
-      if (code !== undefined && kept !== code) {
-        read.push(codeValue(code));
-      }
-      read.push(item);
-      code = undefined;
-      kept = undefined;
-      followed = true;
-    } else if (item.kind === 'integer') {
-      code = item.value;
-      followed = false;
-    } else if (item.kind === 'name') {
-      if (code !== undefined) {
-        // A simple font's codes are single bytes (9.6.6.1), so a code outside 0 to 255 selects nothing.
-        if (code >= 0 && code < 256 && given[code] === 0) {
-          given[code] = 1;
-          if (kept !== code) {
-            read.push(codeValue(code));
-          }
-          read.push(LISTED_NAME);
-          kept = code + 1;
-        }
-        code++;
-      } else if (followed) {
-        read.push(LISTED_NAME);
-      }
-    }
-  }
-  return read;
-};
-
-// The value of a direct dictionary's entry that a reader takes as written: a reference, or a direct value other than an array or dictionary.
-const scalarOrReference = (value: PdfDirectObject | undefined): PdfDirectObject | undefined =>
-  value === undefined || value.kind === 'array' || value.kind === 'dictionary' ? undefined : value;
-
-// The entries `names` of `entries`, each as `keep` gives it, in a dictionary of their own.
-const entriesRead = (
-  entries: PdfDictionaryEntries,
-  names: ReadonlyArray<Uint8Array>,
-  keep: (name: Uint8Array, value: PdfDirectObject | undefined) => PdfDirectObject | undefined,
-): PdfDirectObject => {
-  const read = new PdfDictionaryEntries();
-  for (const name of names) {
-    const value = keep(name, entries.get(name));
-    if (value !== undefined) {
-      read.set(name, value);
-    }
-  }
-  return { kind: 'dictionary', entries: read };
-};
-
-const descriptorRead = (value: PdfDirectObject | undefined): PdfDirectObject | undefined => {
-  if (value?.kind === 'reference') {
-    return value;
-  }
-  return value?.kind === 'dictionary' ? entriesRead(value.entries, DESCRIPTOR_ENTRIES, (_, entry) => scalarOrReference(entry)) : undefined;
-};
-
-const encodingRead = (value: PdfDirectObject | undefined): PdfDirectObject | undefined => {
-  if (value?.kind === 'reference' || value?.kind === 'name') {
-    return value;
-  }
-  if (value?.kind !== 'dictionary') {
-    return undefined;
-  }
-  return entriesRead(value.entries, [BASE_ENCODING, DIFFERENCES], (name, entry) =>
-    name === DIFFERENCES && entry?.kind === 'array' ? { kind: 'array', items: differencesRead(entry.items) } : scalarOrReference(entry),
-  );
-};
-
-/** What fontOutlines reads of `font`, copied out of the model. */
-export const outlineFont = (font: FontModel): OutlineFont => ({
-  key: font.key,
-  instance: instanceKey(font),
-  subtype: font.subtype,
-  descendant: font.descendant?.subtype,
-  descriptor: descriptorRead((font.descendant?.dictionary ?? font.dictionary).get(FONT_DESCRIPTOR)),
-  encoding: encodingRead(font.dictionary.get(ENCODING)),
-});
 
 const descriptorEntries = (source: FontSource, font: OutlineFont): DescriptorEntries => {
   const { dictionary, symbolic, nonsymbolic } = readDescriptorEntry(source, font.descriptor);

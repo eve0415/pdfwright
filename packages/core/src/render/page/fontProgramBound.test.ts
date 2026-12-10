@@ -4,6 +4,7 @@ import type { FontProvider, GlyphShape } from './drawText.ts';
 
 import { describe, expect, it } from 'vitest';
 
+import { drawFont } from '../../font/drawFont.ts';
 import { FontCache } from '../../font/loadFont.ts';
 import { fontDocument } from '../../font/testing/fontDocument.ts';
 import { pdfReference } from '../../object/pdfObject.ts';
@@ -50,7 +51,7 @@ const draw = (source: DocumentInternals, maxProgramBytes: number, provider?: Fon
     if (glyph === undefined) {
       throw new Error('A does not split');
     }
-    const shape = drawer.shape({ font, glyph, matrix: [1, 0, 0, 1, 0, 0], positionKnown: true });
+    const shape = drawer.shape({ font: drawFont(font), glyph, matrix: [1, 0, 0, 1, 0, 0], positionKnown: true });
     return { shape: shape.kind === 'outline' ? 'outline' : shape, warnings };
   });
 

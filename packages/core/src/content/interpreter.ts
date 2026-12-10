@@ -3,6 +3,7 @@ import type { InheritedCache } from '../document/loadedPage.ts';
 import type { PageEntry } from '../document/pageTree.ts';
 import type { WorkMeter } from '../error/workBudget.ts';
 import type { CodespaceBudget } from '../font/cmap/cmap.ts';
+import type { DrawFont } from '../font/drawFont.ts';
 import type { FontGlyph, FontModel, FontString } from '../font/fontModel.ts';
 import type { PdfStream } from '../font/fontValues.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
@@ -25,6 +26,7 @@ import { ancestorsOf } from '../document/pageTree.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { shownValue } from '../error/shownValue.ts';
+import { drawFont } from '../font/drawFont.ts';
 import { decodedBytes, dictionaryOf, latin1, numberOf, numbersOf } from '../font/fontValues.ts';
 import { FontCache, fontKey, fontResourceOwner, graphicsStateFontOwner, pageResourcesOwner } from '../font/loadFont.ts';
 import { nameIs } from '../object/nameBytes.ts';
@@ -292,11 +294,11 @@ type DashStyle = Pick<LineStyle, 'dash' | 'dashPhase'>;
 const EMPTY_DASH: ReadonlyArray<number> = Object.freeze([]);
 
 /**
- * A glyph a text paint draws or a text clip adds: its font, the glyph as the font model reads the code, and the matrix that maps its glyph space, scaled by the font matrix to text space units, to page space: the text rendering matrix Trm = [Tfs × Th, 0, 0, Tfs, 0, Trise] × Tm × CTM (ISO 32000-1:2008, 9.4.4).
+ * A glyph a text paint draws or a text clip adds: what the renderer reads of its font (DrawFont), which holds no font model, the glyph as the font model reads the code, and the matrix that maps its glyph space, scaled by the font matrix to text space units, to page space: the text rendering matrix Trm = [Tfs × Th, 0, 0, Tfs, 0, Trise] × Tm × CTM (ISO 32000-1:2008, 9.4.4).
  * In vertical writing the text position is the glyph's origin 1, and the matrix first moves origin 0 there by the position vector's negative (9.2.4), when the font gives one.
  */
 export interface DrawGlyph {
-  readonly font: FontModel;
+  readonly font: DrawFont;
   readonly glyph: FontGlyph;
   readonly matrix: Matrix;
   /** False after a glyph whose displacement is unknown or a string that could not be split, until a text-positioning operator sets the position again; the matrix then places the glyph where the position was last known. */
@@ -565,7 +567,7 @@ export interface InterpretOptions extends InterpretHandlers {
   /** The clipping paths a draw handler is given that the page keeps at once, every path and text clip and every form's and tiling cell's BBox, counting those of every stream drawing the current one, MAX_CLIP_PATHS by default; past it ResourceLimitError `clip-paths` is thrown. A clipping path is kept until Q or the end of its stream. */
   readonly maxClipPaths?: number;
   /**
-   * The bytes the paths of the clipping paths counted by `maxClipPaths` hold at once: each path's verbs, one byte a verb, a move included, and points, 16 bytes each, as its RawPath keeps them from the node's clip event until Q or the end of its stream drops the node, and CLIP_GLYPH_HEAP_BYTES for each glyph of a text clip, from the show operator that adds it, in the text object of the current stream or of a stream drawing it, until its node is dropped or its text object or stream ends without making one; none for a node's own record. Past it ResourceLimitError `clip-paths` is thrown, before the node or the glyphs are kept or charged. Absent, the paths' bytes are not bounded apart from the nodes' count and `maxPathPoints`, and the glyphs apart from `maxClipGlyphs`.
+   * The bytes the paths of the clipping paths counted by `maxClipPaths` hold at once: each path's verbs, one byte a verb, a move included, and points, 16 bytes each, as its RawPath keeps them from the node's clip event until Q or the end of its stream drops the node, and CLIP_GLYPH_HEAP_BYTES for each glyph of a text clip, and the DrawFont `counted` bytes of each font of its glyphs once for each text object, which only a font with more than DRAW_FONT_ITEMS reduced Encoding items or a BaseFont of more than DRAW_FONT_NAME_BYTES bytes has, from the show operator that adds them, in the text object of the current stream or of a stream drawing it, until its node is dropped or its text object or stream ends without making one; none for a node's own record. Past it ResourceLimitError `clip-paths` is thrown, before the node or the glyphs are kept or charged. Absent, the paths' bytes are not bounded apart from the nodes' count and `maxPathPoints`, and the glyphs apart from `maxClipGlyphs`.
    */
   readonly maxClipPathBytes?: number;
   /** The most lines, curves and closing lines a draw handler can draw of one clipping path: a clipping path of more is given to it with every verb and no points, which holds and is counted against `maxClipPathBytes` as its verbs only. Absent, every clipping path keeps its points. */
@@ -1244,6 +1246,11 @@ class Interpreter {
   private clipByteMarks: Array<number> = [];
   // The glyphs text objects have added to clips and not yet made into a node, in the current stream and the streams drawing it, which maxClipPathBytes counts beside clipPathBytes.
   private pendingClipGlyphs = 0;
+  // The DrawFont bytes counted for the fonts of the glyphs those text objects have added, which maxClipPathBytes counts beside them, and the fonts counted for the current text object with what they count, undefined while it has added none that counts.
+  private pendingClipFontBytes = 0;
+  private clipFonts: { readonly fonts: Set<DrawFont>; bytes: number } | undefined = undefined;
+  // What the renderer reads of each model whose glyphs a draw handler is given, made at its first such glyph.
+  private readonly drawFonts = new WeakMap<FontModel, DrawFont>();
   private drawSequence = 0;
   // For a draw handler: the sequence of the begin-soft-mask event of each mask not yet dropped, from that event until its drop-soft-mask. Each entry is a mask some graphics state of the streams being interpreted holds, at most one for each state, MAX_STATE_DEPTH + 1 a stream and streams nested no deeper than MAX_CONTENT_DEPTH, until an interpretation a throw ends leaves those of its states; the map lives as long as the page's interpretation.
   private readonly maskBegins = new Map<SoftMask, number>();
@@ -1340,13 +1347,16 @@ class Interpreter {
       (this.maxKeptContentBytes === undefined ? Number.POSITIVE_INFINITY : Math.floor(this.maxKeptContentBytes / KEPT_CONTENT_RECORD_BYTES));
   }
 
-  // Counts a clip node against maxClipPaths and the bytes its path or glyphs keep against maxClipPathBytes, and charges it, before it is kept; a text clip's glyphs leave pendingClipGlyphs as its node counts them.
-  private keepClipNode(clip: DrawClip): void {
+  // Counts a clip node against maxClipPaths and the bytes its path or glyphs keep against maxClipPathBytes, and charges it, before it is kept; a text clip's glyphs leave pendingClipGlyphs, and the counted bytes of their fonts pendingClipFontBytes, as its node counts them.
+  private keepClipNode(clip: DrawClip, fontBytes = 0): void {
     if (this.clipNodes >= this.maxClipPaths) {
       throw new ResourceLimitError('clip-paths', `a page keeps more than ${String(this.maxClipPaths)} clipping paths`);
     }
-    const bytes = clip.kind === 'path' ? clip.path.verbs.byteLength + clip.path.points.byteLength : clip.glyphs.length * CLIP_GLYPH_HEAP_BYTES;
-    if (this.maxClipPathBytes !== undefined && this.clipPathBytes + this.pendingClipGlyphs * CLIP_GLYPH_HEAP_BYTES + bytes > this.maxClipPathBytes) {
+    const bytes = clip.kind === 'path' ? clip.path.verbs.byteLength + clip.path.points.byteLength : clip.glyphs.length * CLIP_GLYPH_HEAP_BYTES + fontBytes;
+    if (
+      this.maxClipPathBytes !== undefined &&
+      this.clipPathBytes + this.pendingClipGlyphs * CLIP_GLYPH_HEAP_BYTES + this.pendingClipFontBytes + bytes > this.maxClipPathBytes
+    ) {
       throw new ResourceLimitError('clip-paths', `the clipping paths a page keeps hold more than ${String(this.maxClipPathBytes)} bytes of path`);
     }
     currentMeter().charge(CLIP_PATH_BYTES);
@@ -1489,8 +1499,8 @@ class Interpreter {
   }
 
   // Adds a clipping path to the state's drawClip and reports it.
-  private addDrawClip(clip: DrawClip, context: PaintContext): void {
-    this.keepClipNode(clip);
+  private addDrawClip(clip: DrawClip, context: PaintContext, fontBytes = 0): void {
+    this.keepClipNode(clip, fontBytes);
     this.state = { ...this.state, drawClip: clip };
     stopAt(this.draw?.({ kind: 'clip', clip, context, sequence: this.drawSequence++ }));
   }
@@ -2344,7 +2354,7 @@ class Interpreter {
       throw new ResourceLimitError(depthReason, `content streams nest deeper than ${String(limit)}`);
     }
     // The stream's BBox node, and every node the stream makes, are dropped when it ends.
-    const { clipNodes, clipMarks, clipPathBytes, clipByteMarks, pendingClipGlyphs } = this;
+    const { clipNodes, clipMarks, clipPathBytes, clipByteMarks, pendingClipGlyphs, pendingClipFontBytes } = this;
     if (boxClip !== undefined) {
       this.keepClipNode(boxClip);
     }
@@ -2365,12 +2375,14 @@ class Interpreter {
       rawPath: this.rawPath,
       recorded: this.recorded,
       clipGlyphs: this.clipGlyphs,
+      clipFonts: this.clipFonts,
       enclosing: this.enclosing,
     };
     this.enclosing = this.state;
     this.rawPath = undefined;
     this.recorded = undefined;
     this.clipGlyphs = undefined;
+    this.clipFonts = undefined;
     this.ignored = {};
     this.textObject = undefined;
     // A stream's initial arrays come from its enclosing states or from the shared defaults.
@@ -2424,12 +2436,13 @@ class Interpreter {
         ignored: this.ignored,
         textObject: this.textObject,
       } = saved);
-      ({ rawPath: this.rawPath, recorded: this.recorded, clipGlyphs: this.clipGlyphs, enclosing: this.enclosing } = saved);
+      ({ rawPath: this.rawPath, recorded: this.recorded, clipGlyphs: this.clipGlyphs, clipFonts: this.clipFonts, enclosing: this.enclosing } = saved);
       this.clipNodes = clipNodes;
       this.clipMarks = clipMarks;
       this.clipPathBytes = clipPathBytes;
       this.clipByteMarks = clipByteMarks;
       this.pendingClipGlyphs = pendingClipGlyphs;
+      this.pendingClipFontBytes = pendingClipFontBytes;
       if (key !== undefined) {
         this.active.delete(key);
       }
@@ -2686,7 +2699,9 @@ class Interpreter {
       this.setLine(IDENTITY);
       this.textClip = false;
       this.pendingClipGlyphs -= this.clipGlyphs?.length ?? 0;
+      this.pendingClipFontBytes -= this.clipFonts?.bytes ?? 0;
       this.clipGlyphs = undefined;
+      this.clipFonts = undefined;
       this.textObject = this.textObjects++;
     } else if (operator === 'ET') {
       this.endText(step.scope);
@@ -2718,9 +2733,12 @@ class Interpreter {
     }
     this.textClip = false;
     if (this.clipGlyphs !== undefined) {
+      const fontBytes = this.clipFonts?.bytes ?? 0;
       this.pendingClipGlyphs -= this.clipGlyphs.length;
-      this.addDrawClip({ kind: 'glyphs', glyphs: this.clipGlyphs, parent: this.state.drawClip }, scope.context);
+      this.pendingClipFontBytes -= fontBytes;
+      this.addDrawClip({ kind: 'glyphs', glyphs: this.clipGlyphs, parent: this.state.drawClip }, scope.context, fontBytes);
       this.clipGlyphs = undefined;
+      this.clipFonts = undefined;
     }
   }
 
@@ -3043,14 +3061,25 @@ class Interpreter {
     return undefined;
   }
 
+  private drawFontOf(font: FontModel): DrawFont {
+    const known = this.drawFonts.get(font);
+    if (known !== undefined) {
+      return known;
+    }
+    const made = drawFont(font);
+    this.drawFonts.set(font, made);
+    return made;
+  }
+
   // The glyphs a text paint draws, each with its text rendering matrix (9.4.4), which a clipping render mode also adds to the text object's clip.
   private glyphShape(font: FontModel, glyphs: ReadonlyArray<ShownGlyph>, clips: boolean): DrawShape {
     const { fontSize, horizontalScaling, rise, ctm } = this.state;
     const scale: Matrix = [fontSize * horizontalScaling, 0, 0, fontSize, 0, rise];
+    const drawing = this.drawFontOf(font);
     const drawn = glyphs.map(({ glyph, textMatrix, positionKnown }) => {
       const matrix = multiply(scale, multiply(textMatrix, ctm));
       const vertical = font.writingMode === 1 ? glyph.vertical : undefined;
-      return { font, glyph, matrix: vertical === undefined ? matrix : multiply([1, 0, 0, 1, -vertical.vx, -vertical.vy], matrix), positionKnown };
+      return { font: drawing, glyph, matrix: vertical === undefined ? matrix : multiply([1, 0, 0, 1, -vertical.vx, -vertical.vy], matrix), positionKnown };
     });
     // 9.3.6 combines the accumulated outlines "if any", so a string that added none leaves the clip as it is.
     // A clip keeps its glyphs until Q or the end of its stream, so the glyphs kept are bounded over the page, glyph procedures included, and charged as they are kept.
@@ -3058,12 +3087,23 @@ class Interpreter {
       if (this.clipGlyphCount + drawn.length > this.maxClipGlyphs) {
         throw new ResourceLimitError('clip-glyphs', `a page adds more than ${String(this.maxClipGlyphs)} glyphs to clips`);
       }
-      if (this.maxClipPathBytes !== undefined && this.clipPathBytes + (this.pendingClipGlyphs + drawn.length) * CLIP_GLYPH_HEAP_BYTES > this.maxClipPathBytes) {
+      // The font's counted bytes are counted once for each text object, at the first of its glyphs the text object adds.
+      const fontBytes = drawing.counted > 0 && this.clipFonts?.fonts.has(drawing) !== true ? drawing.counted : 0;
+      if (
+        this.maxClipPathBytes !== undefined &&
+        this.clipPathBytes + (this.pendingClipGlyphs + drawn.length) * CLIP_GLYPH_HEAP_BYTES + this.pendingClipFontBytes + fontBytes > this.maxClipPathBytes
+      ) {
         throw new ResourceLimitError('clip-paths', `the clipping paths a page keeps hold more than ${String(this.maxClipPathBytes)} bytes of path and glyphs`);
       }
       currentMeter().charge(drawn.length * CLIP_GLYPH_BYTES);
       this.clipGlyphCount += drawn.length;
       this.pendingClipGlyphs += drawn.length;
+      if (fontBytes > 0) {
+        this.clipFonts ??= { fonts: new Set(), bytes: 0 };
+        this.clipFonts.fonts.add(drawing);
+        this.clipFonts.bytes += fontBytes;
+        this.pendingClipFontBytes += fontBytes;
+      }
       this.clipGlyphs ??= [];
       for (const glyph of drawn) {
         this.clipGlyphs.push(glyph);

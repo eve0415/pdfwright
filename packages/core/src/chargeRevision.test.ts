@@ -97,6 +97,8 @@ const expectedInputs = {
   repeatedShadingSource: 'd2893fcb33c5b9349dc95bc72b47d0c02477e687d1b73fe221d5301784b47387',
   clipPathsGlyphsSource: 'ea2e78862473693db8126a402097bbf1e46d0662b938a8a6803ffbd96728dd63',
   clipPathsNodeSource: '2ca533f9c6d7577e7401372d26094f6011213beda914da7b051cc6f3d108915a',
+  clipFont512ItemsSource: '958a756289e9c8a0dc7d0f020a3f84a6fada126b175fb684ab7a2caaf4618d52',
+  clipFont513ItemsSource: '33d1ee0308b8a2949664a439065af0fd9ddf93451f69eb5f978a41da63515889',
   strokeSource: '095ba1c078606ada91cb8c2510c1b0ac13932af15e8b7bce2aab8f331db029d0',
   roundJoinedStrokeSource: '5898880f1307a29111d20e3dfec5ebacd05fc040a4fb4795ab81798200a2e636',
   farRoundJoinSource: '706db414bf747c96f7a163ff42479f8e1ae7fa2d8fef12a8b20c4440e399545e',
@@ -2231,6 +2233,16 @@ const clipPathsSource = (glyphs: number, then = ''): Uint8Array<ArrayBuffer> =>
     `BT 7 Tr /F1 1 Tf (${'A'.repeat(glyphs)}) Tj ET ${then}`,
   );
 
+// A clip of one glyph (164 bytes) under a 227-byte bound, enough for 512 reduced Differences items but one byte short of the 64 bytes counted for the 513th.
+const clipFontOptions: RenderPageOptions = { maxKeptBytes: 1615 };
+const clipFontSource = (items: number): Uint8Array<ArrayBuffer> => {
+  const references = Array.from({ length: items }, (_, index) => `${String(1000 + index)} 0 R`).join(' ');
+  return renderSource(
+    `/Font<</F1<</Type/Font/Subtype/Type1/BaseFont/Helvetica/FirstChar 65/LastChar 65/Widths[667]/Encoding<</Differences[${references}]>>>>>>`,
+    'BT 7 Tr /F1 12 Tf 4 4 Td (A) Tj ET 0 0 40 30 re f',
+  );
+};
+
 // One A shown in each of 1,025 simple fonts with no program, each given directly in the resources with a Differences array of five entries, so that the last font's entry is made while 1,024 are kept and is charged its Differences array.
 const keptFontEntriesSource = (): Uint8Array<ArrayBuffer> => {
   const fonts = Array.from({ length: 1025 }, (_, index) => index);
@@ -2385,13 +2397,13 @@ const drawn = (input: Input, options: RenderPageOptions = {}): number => {
 const drawnImageBytes = (input: Input): number => drawnBudget(input).imageBytes.spent;
 
 // The processed bytes renderPage charges for the first page of `input` at 72 pixels per inch before it throws ResourceLimitError `reason`: a budget of the charge must meet that limit, and one byte fewer the processed-bytes limit.
-const renderedUntil = (input: Input, reason: string): number => {
+const renderedUntil = (input: Input, reason: string, options: RenderPageOptions = {}): number => {
   const run = (maxProcessedBytes?: number) => {
     const document = loadDocument(input);
     const budget = createBudget([document], maxProcessedBytes === undefined ? {} : { maxProcessedBytes });
     try {
       budget.run(() => {
-        renderPage(document, 0, { size: PPI_72 });
+        renderPage(document, 0, { size: PPI_72, ...options });
         return undefined;
       });
       return { spent: budget.processedBytes.spent, reason: undefined };
@@ -2538,6 +2550,8 @@ const inputs = {
   maskKnockoutSideSource: maskKnockoutSideSource(),
   clipPathsGlyphsSource: clipPathsSource(28_772),
   clipPathsNodeSource: clipPathsSource(28_771, `0 0 m ${Array.from({ length: 8 }, (_, index) => `${String(index + 1)} ${String(index % 2)} l`).join(' ')} W n`),
+  clipFont512ItemsSource: clipFontSource(512),
+  clipFont513ItemsSource: clipFontSource(513),
   strokeSource: strokeSource(),
   roundJoinedStrokeSource: roundJoinedStrokeSource(),
   farRoundJoinSource: farRoundJoinSource(),
@@ -2899,6 +2913,8 @@ const chargeMeasurements = () => {
     'renderPage.repeatedShading': () => rendered(inputs.repeatedShadingSource),
     'renderPage.clipPathsGlyphs': () => renderedUntil(inputs.clipPathsGlyphsSource, 'clip-paths'),
     'renderPage.clipPathsNode': () => renderedUntil(inputs.clipPathsNodeSource, 'clip-paths'),
+    'renderPage.clipFont512Items': () => rendered(inputs.clipFont512ItemsSource, clipFontOptions),
+    'renderPage.clipFont513Items': () => renderedUntil(inputs.clipFont513ItemsSource, 'clip-paths', clipFontOptions),
     'renderPage.stroke': () => rendered(inputs.strokeSource),
     'renderPage.roundJoinedStroke': () => rendered(inputs.roundJoinedStrokeSource),
     'renderPage.farRoundJoin': () => rendered(inputs.farRoundJoinSource),

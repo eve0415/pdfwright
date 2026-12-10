@@ -1,7 +1,7 @@
 import type { DrawGlyph } from '../../content/interpreter.ts';
 import type { Matrix } from '../../content/matrix.ts';
 import type { DocumentInternals } from '../../document/documentInternals.ts';
-import type { FontModel } from '../../font/fontModel.ts';
+import type { DrawFont } from '../../font/drawFont.ts';
 import type { PdfDirectObject, PdfObject } from '../../object/pdfObject.ts';
 import type { CannotDrawReason, FontOutlines, KeptProgram } from '../glyph/fontOutlines.ts';
 import type { GlyphPath, OutlineWork } from '../glyph/glyphPath.ts';
@@ -15,7 +15,7 @@ import { currentMeter } from '../../document/operation.ts';
 import { dictionaryOf, latin1, nameOf, numberOf } from '../../font/fontValues.ts';
 import { pdfName } from '../../object/pdfObject.ts';
 import { coverageModeOf } from '../coverageMode.ts';
-import { OUTLINE_POINT_BYTES, fontOutlines, instanceKey, outlineFont } from '../glyph/fontOutlines.ts';
+import { OUTLINE_POINT_BYTES, fontOutlines } from '../glyph/fontOutlines.ts';
 import { DEFAULT_FONT_PROGRAM_BYTES, FontPrograms } from '../glyph/fontPrograms.ts';
 import { DEFAULT_GLYPH_OUTLINE_CACHE_BYTES, GlyphOutlineCache } from '../glyph/glyphOutlineCache.ts';
 import { CLOSE, CUBIC, LINE, MOVE, QUADRATIC } from '../glyph/glyphPath.ts';
@@ -23,12 +23,8 @@ import { DEFAULT_KEPT_BYTES, scaledBound, scaledCount } from '../keptBytes.ts';
 
 import { chargeModeSteps } from './renderCharges.ts';
 
-const SUBTYPE = pdfName('Subtype').bytes;
-const FONT_DESCRIPTOR = pdfName('FontDescriptor').bytes;
 const FLAGS = pdfName('Flags').bytes;
-const CID_SYSTEM_INFO = pdfName('CIDSystemInfo').bytes;
 const ORDERING = pdfName('Ordering').bytes;
-const ENCODING = pdfName('Encoding').bytes;
 const DIFFERENCES = pdfName('Differences').bytes;
 
 // The most fonts whose entries a TextDrawer keeps at once, at the default maxKeptBytes, which scales it.
@@ -183,7 +179,7 @@ export const shapePath = (shape: GlyphShape, matrix: Matrix): DevicePath => {
  * Past that bound, the program the document embeds that was used least recently is dropped and read again, charged again to the processed-bytes meter as its first read was, when a glyph needs it, so the meter bounds the reads; a program from fontProvider is never dropped, since it cannot be read again without calling the provider again, and is counted once however many fonts it is given for (the same Uint8Array).
  * A program that alone counts more than the bound is not drawn and not held, whether the document embeds it or fontProvider gives it: the glyphs of its font are drawn as boxes with one `font-not-drawn` warning per font whose detail says what the program counts and the bound it passes. An embedded program is decoded under the smaller of the document's `maxDecodedBytes` and the bound, and one whose decoded data passes the bound is not held either, the detail saying so; one passing `maxDecodedBytes` is a decode limit, which ends the page. fontProvider is not asked for a font whose own program does not fit, and a provider's program that does not fit leaves its font drawn as its own program allows. The same holds for a program, or a part parsed from it, that fits alone but not beside the provider's programs already held; a component glyph that does not fit is not kept for reuse, and is read again, charged again, where it is placed again.
  * While a program is decoded and parsed, the programs already held stay until it is counted, unless its stream states its decoded length (Length1 of a FontFile2 stream, else DL), for which room is made first. A stated length is a claim the decode does not check, and a CFF program in FontFile3 rarely states one, so the call holds at most the bound plus one program being read, of at most the smaller of `maxDecodedBytes` and the bound (or the provider's program), with its parse, and as much again while the decode grows and copies its output.
- * Other bounds and lifetimes, each figure at the default `keptBytes`, renderPage's `maxKeptBytes`, which scales the outline cache's bytes and the count of fonts (`scaledBound`, the count kept at least 1): the outline cache holds at most its default 4 MiB of outlines; the per-font map holds what each font needs to find its glyphs, but no program or part of one, for at most 1,024 fonts: about 1.1 to 1.6 KiB a font and about 6.5 MiB for 1,024 fonts whose direct Differences arrays name all 256 codes without references. An entry keeps only the descriptor entries it reads and, of a direct Encoding dictionary, BaseEncoding and a reduced Differences array (`outlineFont`). The reduced array keeps references and one slot per name after a reference until an integer written directly in the array sets the code. A page of 200 fonts with 20,000 names each after an indirect code held 51.1 MiB, compared with 17.0 MiB with the code written directly.
+ * Other bounds and lifetimes, each figure at the default `keptBytes`, renderPage's `maxKeptBytes`, which scales the outline cache's bytes and the count of fonts (`scaledBound`, the count kept at least 1): the outline cache holds at most its default 4 MiB of outlines; the per-font map holds what each font needs to find its glyphs, but no program or part of one, for at most 1,024 fonts: about 1.1 to 1.6 KiB a font and about 6.5 MiB for 1,024 fonts whose direct Differences arrays name all 256 codes without references. An entry keeps only the descriptor entries it reads and, of a direct Encoding dictionary, BaseEncoding and a reduced Differences array (`outlineFont`). The reduced array keeps each reference, one reference object for each object the references name, and one slot per name after a reference until an integer written directly in the array sets the code. A page of 200 fonts with 20,000 names each after an indirect code held 51.1 MiB, compared with 17.0 MiB with the code written directly.
  * Past 1,024 fonts the entry of the font used least recently is dropped, and made again when a glyph of its font is next drawn: its descriptor, Encoding and program location are read again from the document, its program is taken from the store, or read again, charged again, when the store has dropped it, a program that could not be drawn or kept included; its outlines are taken from the outline cache, and what fontProvider gave from what is kept for the call for the font's key and request, so the provider is not asked again and its program is not charged again unless an edit made during the call changed the request. An entry made while 1,024 are kept is charged 1 for each entry of the font's Differences array, which finding its glyphs walks again. A `font-not-drawn` warning is raised for each glyph drawn as a box and kept once per font key by the page's warnings, so an entry made again adds none.
  * Each font entry and its outlines are keyed by the font's identity generation. When the document's object revision changes, the entries, outlines and unpinned programs are dropped.
  * A font identity with a provider answer keeps its request and answer across those refreshes. New identities reuse answers by font key and serialized request, and a call with no edits can take the key's first answer without reading the request again.
@@ -253,15 +249,15 @@ export class TextDrawer {
     }
   }
 
-  private missing(font: FontModel, reason: MissingFontReason): MissingFont {
-    const own = font.descendant?.dictionary ?? font.dictionary;
-    const descriptor = dictionaryOf(this.read(own.get(FONT_DESCRIPTOR)));
+  // The entries are those the model holds, as DrawFont keeps them: the descriptor (the descendant's for a Type 0 font), the descendant's CIDSystemInfo and the font's Subtype, each reference read now.
+  private missing(font: DrawFont, reason: MissingFontReason): MissingFont {
+    const descriptor = dictionaryOf(this.read(font.outline.descriptor));
     const flags = numberOf(this.read(descriptor?.get(FLAGS)));
-    const info = dictionaryOf(this.read(font.descendant?.dictionary.get(CID_SYSTEM_INFO)));
+    const info = dictionaryOf(this.read(font.cidSystemInfo));
     const ordering = this.read(info?.get(ORDERING));
     return {
       name: font.baseFont === undefined ? undefined : latin1(font.baseFont),
-      subtype: nameOf(this.read(font.dictionary.get(SUBTYPE))),
+      subtype: nameOf(this.read(font.subtype)),
       reason,
       flags,
       ordering: ordering?.kind === 'string' ? latin1(ordering.bytes) : undefined,
@@ -292,14 +288,17 @@ export class TextDrawer {
     return this.programs.size;
   }
 
-  // The entries of the font's Differences array (ISO 32000-1:2008, Table 114), which finding a CFF program's glyphs walks when the font's entry is made.
-  private differences(font: FontModel): number {
-    const encoding = this.read(font.dictionary.get(ENCODING));
+  // The entries of the font's Differences array (ISO 32000-1:2008, Table 114), which finding a CFF program's glyphs walks when the font's entry is made: those of an array a direct Encoding dictionary holds directly as the font wrote it, and otherwise those read now through the Encoding entry the outlines keep.
+  private differences(font: DrawFont): number {
+    if (font.differences !== undefined) {
+      return font.differences;
+    }
+    const encoding = this.read(font.outline.encoding);
     const array = encoding?.kind === 'dictionary' ? this.read(encoding.entries.get(DIFFERENCES)) : undefined;
     return array?.kind === 'array' ? array.items.length : 0;
   }
 
-  private answer(font: FontModel, reason: MissingFontReason, provider: FontProvider): ProvidedAnswer {
+  private answer(font: DrawFont, reason: MissingFontReason, provider: FontProvider): ProvidedAnswer {
     const selected = this.selected.get(font.identity);
     if (selected !== undefined) {
       return selected;
@@ -341,9 +340,10 @@ export class TextDrawer {
     return answer;
   }
 
-  private entry(font: FontModel): FontEntry {
+  private entry(font: DrawFont): FontEntry {
     // Entries are kept by instance, so that one made from a model of an earlier identity of the key is not used for a later one.
-    const instance = instanceKey(font);
+    const { outline } = font;
+    const { instance } = outline;
     const known = this.fonts.get(instance);
     if (known !== undefined) {
       // A hit moves the entry to the end of the map's order, which is the order of use, unless it is already there.
@@ -362,8 +362,6 @@ export class TextDrawer {
         this.fonts.delete(oldest.value);
       }
     }
-    // The outlines keep a copy of what they read of the font, not its model, which the content interpreter's font cache may drop.
-    const outline = outlineFont(font);
     const own = fontOutlines(this.document, outline, this.cache, this.work, undefined, this.programs);
     let entry: FontEntry = { outlines: own, note: '' };
     const status = own.program();
@@ -401,7 +399,7 @@ export class TextDrawer {
   }
 
   /**
-   * What a glyph is drawn as: its outline from the font's program or the provider's, else a box `pdfWidth` wide (500 when the font gives no width) from the font's descent to its ascent (FontModel `verticalExtent`), with one `font-not-drawn` warning per font naming its BaseFont and reason, or what its program counts when the program is not kept.
+   * What a glyph is drawn as: its outline from the font's program or the provider's, else a box `pdfWidth` wide (500 when the font gives no width) from the font's descent to its ascent (the model's `verticalExtent`, which DrawFont copies), with one `font-not-drawn` warning per font naming its BaseFont and reason, or what its program counts when the program is not kept.
    * A glyph whose outline passes a glyph-outline limit is drawn as a box with a `paint-not-drawn` warning naming the limit, whose subject is the font key and the glyph's index in the program, so that every code selecting that glyph shares the warning; fontOutlines does not read it again while its program, with the refusal, stays kept.
    */
   shape(glyph: DrawGlyph): GlyphShape {
