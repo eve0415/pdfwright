@@ -50,6 +50,7 @@ const expectedInputs = {
   editedSavedAgain: '85fc32ad1b6977c63c944c3f226dfee3a1cf2af2c03126fc477717cdb2b78726',
   editedReleased: '2d2c0fea6796308227591612ad711b11d93ae3ca19e1e1050ff942e9a5aa57d2',
   editedProviderFlags: '23b9db146405e9b9524b52de238a10dfd01363abf624cad83635892551dffd16',
+  editedProviderProgram: '5a6f03eabc1ba704b104a2faf423055523ed97bc6c8dea8534f61c221db6a1cc',
   maskPageEdge: '1b0827cbfbf5c441c946da3c010c83b2bf4d74ad6fd23b80a6df7b93c2ac3f89',
 };
 
@@ -582,6 +583,15 @@ const editedProviderFlags = (): Uint8Array<ArrayBuffer> =>
 const providedBox = (height: number): Uint8Array =>
   syntheticTrueType({ name: 'Provided', glyphs: [{ advance: 500 }, { advance: 500, box: [0, 0, 500, height] }], characters: [[0x41, 1]] });
 
+// The same shows, with the provider replacing the descriptor by one that embeds stream 13, a program whose glyph is 300 units tall, after the first request: both glyphs are drawn from the 700-unit program the provider gave for the selection.
+const editedProviderProgram = (): Uint8Array<ArrayBuffer> =>
+  pagePdf('/MediaBox[0 0 60 30]', '/Font<</F 10 0 R>>', '0 0 1 rg BT /F 10 Tf 1 0 0 1 10 11 Tm (A) Tj 1 0 0 1 50 11 Tm (A) Tj ET', [
+    { number: 10, body: '<</Type/Font/Subtype/TrueType/BaseFont/Foo/Encoding/WinAnsiEncoding/FirstChar 65/LastChar 65/Widths[500]/FontDescriptor 11 0 R>>' },
+    { number: 11, body: '<</Type/FontDescriptor/FontName/Foo/Flags 32/Ascent 800/Descent -200>>' },
+    { number: 12, body: '<</Type/FontDescriptor/FontName/Foo/Flags 32/Ascent 800/Descent -200/FontFile2 13 0 R>>' },
+    { number: 13, body: streamBody('', latin1Text(providedBox(300))) },
+  ]);
+
 const sha256 = async (bytes: Uint8Array<ArrayBuffer> | Uint8ClampedArray<ArrayBuffer>): Promise<string> =>
   new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)).toHex();
 
@@ -622,6 +632,7 @@ it('pins the render revision and the pixels and PNG bytes of fixed pages', async
     editedSavedAgain: editedFont('saved', true),
     editedReleased: editedReleased(),
     editedProviderFlags: editedProviderFlags(),
+    editedProviderProgram: editedProviderProgram(),
     maskPageEdge: maskPageEdge(),
   };
   const inputHashes = Object.fromEntries(await Promise.all(Object.entries(inputs).map(async ([name, bytes]) => [name, await sha256(bytes)] as const)));
@@ -639,7 +650,8 @@ it('pins the render revision and the pixels and PNG bytes of fixed pages', async
           document.set({ kind: 'reference', objectNumber: 11, generation: 0 }, document.get({ kind: 'reference', objectNumber: 12, generation: 0 }));
           return providedBox(flags === 32 ? 700 : 300);
         };
-        const provider = name === 'editedProviderFlags' ? editDescriptor : EDITED_FONT_PAGES.has(name) ? fontProvider : undefined;
+        const provider =
+          name === 'editedProviderFlags' || name === 'editedProviderProgram' ? editDescriptor : EDITED_FONT_PAGES.has(name) ? fontProvider : undefined;
         const page = renderPage(document, 0, provider === undefined ? { size: PPI_144 } : { size: PPI_144, fontProvider: provider });
         expect({ name, warnings: page.warnings }).toStrictEqual({ name, warnings: expectedWarnings.get(name) ?? [] });
         return [name, { rgba: await sha256(page.rgba), png: await sha256(encodePng(page)) }] as const;
