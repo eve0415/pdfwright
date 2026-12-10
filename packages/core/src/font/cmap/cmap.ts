@@ -126,7 +126,7 @@ const appendCodespaces = ({ records, length: count }: ParsedCMap['codespaces'], 
 
 /**
  * A CMap ready for lookups: code splitting by codespace ranges, character codes to CIDs and to Unicode text, with the CMap a usecmap names as `parent`.
- * ISO 32000-1:2008, Table 120, UseCMap: "the referencing CMap shall specify only the character mappings that differ from the referenced CMap", so codespace ranges and the writing mode come from the parent unless this CMap defines its own, and a code this CMap does not map is looked up in the parent.
+ * ISO 32000-1:2008, Table 120, UseCMap: "the referencing CMap shall specify only the character mappings that differ from the referenced CMap", so the writing mode comes from the parent unless this CMap defines its own, a code is split by the codespace ranges of this CMap and of every CMap of its usecmap chain together, and a code this CMap does not map is looked up in the parent.
  * Its mappings use compact columns for codes, bounds and CIDs, and store Unicode destinations as 2-byte code units.
  */
 export class CMap {
