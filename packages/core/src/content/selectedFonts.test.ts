@@ -438,6 +438,41 @@ describe('fonts that saved graphics states select', () => {
     ]);
   });
 
+  it('gives the paint handler the font a text paint in a pattern colour shows, once the reserve released its selection and an edit made it a simple font', () => {
+    // As above, but the restored state fills with pattern P, so that the final A is painted in the pattern's colour.
+    const document = documentOf(
+      `${NESTED} /Pattern cs /P scn BT 0 0 Td (A) Tj ET`,
+      { A: BIG, B: BIG, C: BIG, D: BIG },
+      { objects: [{ number: 30, body: SIMPLE_A }] },
+    );
+    const parts = internalsOf(document);
+    const edit = editAtFirstPaint(document, 'edited');
+    const paints: Array<readonly [unknown, unknown, boolean]> = [];
+    const shown: Array<unknown> = [];
+    if (parts !== undefined) {
+      interpretPage(parts, 0, {
+        paint: (event, font) => {
+          edit();
+          if (event.kind === 'text') {
+            paints.push([font, event.state.font?.selection.model, event.colorSpaces.some(space => space.pattern !== undefined)]);
+          }
+        },
+        text: event => {
+          shown.push(event.font);
+        },
+      });
+    }
+    expect([
+      paints.map(([font], index) => font !== undefined && font === shown[index]),
+      paints.map(([, model]) => model === undefined),
+      paints.map(([, , inPattern]) => inPattern),
+    ]).toStrictEqual([
+      [true, true],
+      [false, true],
+      [false, true],
+    ]);
+  });
+
   it('touches no cache entry when a restored state draws a font the cache keeps, so that the next load drops the font used least recently by selection', () => {
     const pad = Math.ceil((0.45 * MAX_FONT_CACHE_BYTES) / PAD_ARRAY_BYTES);
     const content = 'BT /A 1 Tf ET q BT /B 1 Tf ET Q BT 0 0 Td (A) Tj ET q BT /C 1 Tf ET Q BT /A 1 Tf 0 0 Td (A) Tj ET';
