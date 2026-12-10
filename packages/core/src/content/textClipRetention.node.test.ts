@@ -41,17 +41,31 @@ const referenceItems = (targets: number, generations = 1, first = 20): string =>
 
 // Simple fonts whose direct Differences arrays hold 100,000 references to one object and to three.
 const ONE_TARGET: ReadonlyArray<TestObject> = [
-  { number: 10, body: `<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding<</Differences[65 ${referenceItems(1)}]>>/FirstChar 65/LastChar 65/Widths[667]>>` },
+  {
+    number: 10,
+    body: `<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding<</Differences[65 ${referenceItems(1)}]>>/FirstChar 65/LastChar 65/Widths[667]>>`,
+  },
   { number: 20, body: '/A' },
 ];
 const THREE_TARGETS: ReadonlyArray<TestObject> = [
-  { number: 10, body: `<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding<</Differences[65 ${referenceItems(3)}]>>/FirstChar 65/LastChar 65/Widths[667]>>` },
+  {
+    number: 10,
+    body: `<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding<</Differences[65 ${referenceItems(3)}]>>/FirstChar 65/LastChar 65/Widths[667]>>`,
+  },
   { number: 20, body: '/A' },
   { number: 21, body: '/B' },
   { number: 22, body: '/C' },
 ];
 
 const PROGRAM = syntheticTrueType({ name: 'Kept', glyphs: [{ advance: 500 }, { advance: 500, box: [0, 0, 500, 700] }], characters: [[0x41, 1]] });
+
+const TYPE_0: ReadonlyArray<TestObject> = [
+  {
+    number: 10,
+    body: '<</Type/Font/Subtype/Type0/BaseFont/Cid/Encoding/Identity-H/DescendantFonts[<</Type/Font/Subtype/CIDFontType0/BaseFont/Cid/CIDSystemInfo<</Registry(Adobe)/Ordering(Identity)/Supplement 0>>/FontDescriptor 11 0 R/DW 1000>>]>>',
+  },
+  { number: 11, body: '<</Type/FontDescriptor/FontName/Cid/Flags 4/Ascent 800/Descent -200>>' },
+];
 
 // Font 10 of each kind, shown by `string`.
 const KINDS: ReadonlyArray<readonly [string, string, ReadonlyArray<TestObject>]> = [
@@ -65,17 +79,7 @@ const KINDS: ReadonlyArray<readonly [string, string, ReadonlyArray<TestObject>]>
       { number: 12, body: streamBody('', latin1Text(PROGRAM)) },
     ],
   ],
-  [
-    'a Type 0 font',
-    '<0041>',
-    [
-      {
-        number: 10,
-        body: '<</Type/Font/Subtype/Type0/BaseFont/Cid/Encoding/Identity-H/DescendantFonts[<</Type/Font/Subtype/CIDFontType0/BaseFont/Cid/CIDSystemInfo<</Registry(Adobe)/Ordering(Identity)/Supplement 0>>/FontDescriptor 11 0 R/DW 1000>>]>>',
-      },
-      { number: 11, body: '<</Type/FontDescriptor/FontName/Cid/Flags 4/Ascent 800/Descent -200>>' },
-    ],
-  ],
+  ['a Type 0 font', '<0041>', TYPE_0],
   ['a simple font whose direct Differences array holds 100,000 references to one object', '(A)', ONE_TARGET],
   ['a simple font whose direct Differences array holds 100,000 references to three objects', '(A)', THREE_TARGETS],
 ];
@@ -141,10 +145,23 @@ describe('what a text clip given to a draw handler keeps of its fonts', () => {
     }).toStrictEqual({ glyphs: [['10.0']], models: [true], arrays: objects.some(({ body }) => body.includes('Differences')) ? [true] : [] });
   });
 
+  it('keeps only Ordering from a CIDSystemInfo dictionary written directly', () => {
+    const [clip] = interpreted('<0041>', TYPE_0).clips;
+    const info = clip?.kind === 'glyphs' ? clip.glyphs[0]?.font.cidSystemInfo : undefined;
+    const entries =
+      info?.kind === 'dictionary'
+        ? Array.from(info.entries.entries(), ([name, value]) => [latin1Text(name), value.kind === 'string' ? latin1Text(value.bytes) : value])
+        : info;
+    expect(entries).toStrictEqual([['Ordering', 'Identity']]);
+  });
+
   it('keeps one reference object for each object that the references of a Differences array name', () => {
     // References to object 30 of generations 0 and 1 name two objects, neither of which the document holds, so each is null (ISO 32000-1:2008, 7.3.10).
     const generations: ReadonlyArray<TestObject> = [
-      { number: 10, body: `<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding<</Differences[65 ${referenceItems(1, 2, 30)}]>>/FirstChar 65/LastChar 65/Widths[667]>>` },
+      {
+        number: 10,
+        body: `<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding<</Differences[65 ${referenceItems(1, 2, 30)}]>>/FirstChar 65/LastChar 65/Widths[667]>>`,
+      },
     ];
     const counts = [ONE_TARGET, THREE_TARGETS, generations].map(objects => {
       const [first] = interpreted('(A)', objects).clips;

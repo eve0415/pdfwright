@@ -256,12 +256,13 @@ describe('bytes of the fonts of text clips', () => {
   it("counts 64 bytes for each item of a font's reduced Differences array past 512, and each BaseFont byte past 127, beside the glyph", () => {
     const counted = [
       peakBytes(clip, [ITEMS_512], GLYPH),
+      peakBytes(clip, [countedFont(141, 'Reduced', `/Encoding<</Differences[${'65 /A '.repeat(257)}]>>`)], GLYPH),
       peakBytes(clip, [ITEMS_513], GLYPH + 64),
       peakBytes(clip, [NAME_127], GLYPH),
       peakBytes(clip, [NAME_128], GLYPH + 1),
       peakBytes(clip, [BOTH], GLYPH + 3 * 64 + 3),
     ];
-    expect(counted).toStrictEqual(Array.from({ length: 5 }, () => ({ made: 1, refused: 'clip-paths' })));
+    expect(counted).toStrictEqual(Array.from({ length: 6 }, () => ({ made: 1, refused: 'clip-paths' })));
   });
 
   it('counts a font once for each text object that adds its glyphs to a clip', () => {
@@ -273,16 +274,23 @@ describe('bytes of the fonts of text clips', () => {
     ]);
   });
 
+  it('counts each font whose glyphs a single text object adds to a clip', () => {
+    const page = { content: 'BT /B 10 Tf 7 Tr (A) Tj /C 10 Tf (A) Tj ET', resources: '/Font<</B 141 0 R/C 142 0 R>>' };
+    expect(peakBytes(page, [ITEMS_513, countedFont(142, 'N'.repeat(128))], 2 * GLYPH + 65)).toStrictEqual({ made: 1, refused: 'clip-paths' });
+  });
+
   it("counts a font's bytes from the show operator that adds its first glyph, before ET", () => {
     // Render mode 4 fills each string and adds it to the clip, so the paints made before the throw show which string passed the bound.
     const last = { content: 'BT /F1 10 Tf 4 Tr (A) Tj /B 10 Tf (A) Tj ET', resources: COUNTED_RESOURCES };
     const first = { content: 'BT /B 10 Tf 4 Tr (A) Tj /F1 10 Tf (A) Tj ET', resources: COUNTED_RESOURCES };
-    expect([last, first].flatMap(page => [paintsBefore(page, [ITEMS_513], 2 * GLYPH + 64), paintsBefore(page, [ITEMS_513], 2 * GLYPH + 64 - 1)])).toStrictEqual([
-      { paints: 2, reason: undefined },
-      { paints: 1, reason: 'clip-paths' },
-      { paints: 2, reason: undefined },
-      { paints: 1, reason: 'clip-paths' },
-    ]);
+    expect([last, first].flatMap(page => [paintsBefore(page, [ITEMS_513], 2 * GLYPH + 64), paintsBefore(page, [ITEMS_513], 2 * GLYPH + 64 - 1)])).toStrictEqual(
+      [
+        { paints: 2, reason: undefined },
+        { paints: 1, reason: 'clip-paths' },
+        { paints: 2, reason: undefined },
+        { paints: 1, reason: 'clip-paths' },
+      ],
+    );
   });
 
   it('drops the bytes of the fonts of a text object that BT or the end of its stream ends without ET', () => {
