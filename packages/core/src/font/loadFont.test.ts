@@ -3103,7 +3103,7 @@ describe('the program a font embeds', () => {
 });
 
 describe('comparing direct font values', () => {
-  it('compares a replacement direct font once, remembers its last equal value without holding it, and holds only the value it was read from until the font is dropped', () => {
+  it('compares a replacement direct font once, remembers each equal value without holding it, and holds only the value it was read from until the font is dropped', () => {
     const body = `<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Pad[${'0 '.repeat(4051)}]>>`;
     const holder = pdfReference(31, 0);
     const document = uncached([
@@ -3156,11 +3156,22 @@ describe('comparing direct font values', () => {
     const values = [original, equal, latest];
     expect(retained(values)).toStrictEqual([true, false, false]);
     expect(cache.font(equal, key)).toBe(first);
-    expect([retained(values), cache.compared]).toStrictEqual([[true, false, false], { comparisons: 3, steps: 3 * 4096 }]);
-    expect(cache.font(equal, key)).toBe(first);
-    expect(cache.compared).toStrictEqual({ comparisons: 3, steps: 3 * 4096 });
+    expect([retained(values), cache.compared]).toStrictEqual([[true, false, false], { comparisons: 2, steps: 2 * 4096 }]);
+    expect(cache.font(latest, key)).toBe(first);
+    expect(cache.compared).toStrictEqual({ comparisons: 2, steps: 2 * 4096 });
     read(cache, 22);
     expect(retained(values)).toStrictEqual([false, false, false]);
+  });
+
+  it('compares each of two equal values selected in turn after an edit once, however often the selections alternate', () => {
+    const document = uncached([{ number: 31, body: '1' }]);
+    const cache = new FontCache(document, undefined, 'least-recently-used');
+    const key = 'direct:5.0:4631';
+    const first = cache.font(paddedDirectFont(4051), key);
+    document.objects.set(pdfReference(31, 0), pdfInteger(2));
+    const [even, odd] = [paddedDirectFont(4051), paddedDirectFont(4051)];
+    const selections = Array.from({ length: 100 }, (_, selection) => cache.font(selection % 2 === 0 ? even : odd, key) === first);
+    expect([selections.every(Boolean), cache.compared]).toStrictEqual([true, { comparisons: 2, steps: 2 * 4096 }]);
   });
 
   it('compares each value in at most MAX_COMPARED_FONT_STEPS steps, keeping the font for an equal value at the bound and reading it again one step past it', () => {
