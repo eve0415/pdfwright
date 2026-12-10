@@ -221,6 +221,7 @@ Neither mode matches one that hides some of it and draws the rest, as Ghostscrip
 ### CMaps
 
 `extractText`'s `cmapProvider` option supplies predefined CMaps.
+The name it is asked for is read from the document and is untrusted: a font's Encoding, a CMap's `usecmap` operator or `UseCMap` entry, or the registry and ordering of a CIDSystemInfo can give any name, so a provider that uses it as a path, a key or a lookup validates it first.
 A CMap the provider returns keeps at most 512 UTF-16 code units of each destination too, with no warning of its own, so a glyph's `encodingText` from a UCS2 CMap with a longer destination is cut as a ToUnicode destination is; where it is the CMap that a ToUnicode CMap's `usecmap` operator or `UseCMap` entry names, the font's `to-unicode-unreadable` warning counts its cut destinations.
 Identity-H and Identity-V are built in, and without a provider a string in another CMap of ISO 32000-1 Table 118 has `reason: 'predefined-cmap-unavailable'`.
 A caller loads such files, for example from Adobe's `cmap-resources` and `mapping-resources-pdf` repositories, before extracting, since extraction is synchronous.
