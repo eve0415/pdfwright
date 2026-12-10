@@ -942,6 +942,28 @@ describe('composite fonts, damaged', () => {
     expect([font.collectionMap, warningCodes(font)]).toStrictEqual([map, warnings]);
   });
 
+  it('notes the CIDSystemInfo and Ordering a descendant names under a predefined CMap that gives its own, and loads the font when that entry cannot be read', () => {
+    // GB-EUC-H gives Adobe-GB1-0, which decides the collection map; the descendant's CIDSystemInfo, object 31, names its Ordering as object 30, and object 32 cannot be parsed.
+    const provider = providerOf({
+      'GB-EUC-H': `/CIDSystemInfo 3 dict dup begin /Registry (Adobe) def /Ordering (GB1) def /Supplement 0 def end def ${CODESPACE_2}`,
+    });
+    const objects = [
+      { number: 30, body: '(GB1)' },
+      { number: 31, body: '<</Registry(Adobe)/Ordering 30 0 R/Supplement 0>>' },
+      { number: 32, body: '<</A [ 1 2' },
+    ];
+    expect(
+      ['31 0 R', '32 0 R', '<</Registry(Adobe)/Ordering 30 0 R/Supplement 0>>'].map(info => {
+        const font = fontOf(type0Font('/GB-EUC-H', `/Type/Font/Subtype/CIDFontType2/BaseFont/Test/CIDSystemInfo ${info}/DW 500`), objects, provider);
+        return [font.collectionMap, warningCodes(font), font.reads?.membership];
+      }),
+    ).toStrictEqual([
+      [{ name: 'Adobe-GB1-UCS2', available: false }, ['cmap-unavailable'], [10, 10, 30, 31]],
+      [{ name: 'Adobe-GB1-UCS2', available: false }, ['cmap-unavailable'], [10, 10, 32, 32]],
+      [{ name: 'Adobe-GB1-UCS2', available: false }, ['cmap-unavailable'], [10, 10, 30, 30]],
+    ]);
+  });
+
   it('does not warn about a missing CID-to-Unicode map when a ToUnicode stream gives the text', () => {
     const toUnicode = streamBody('', `${CODESPACE_2} 1 beginbfchar <0041> <0042> endbfchar`);
     const font = fontOf(`<</Type/Font/Subtype/Type0/BaseFont/Test/Encoding/Identity-H/ToUnicode 12 0 R/DescendantFonts[<<${JAPAN1}>>]>>`, [

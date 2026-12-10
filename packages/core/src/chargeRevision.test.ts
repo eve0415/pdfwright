@@ -189,6 +189,7 @@ const expectedInputs = {
   largeCidWidthsSource: '8b60daca41be0b15c385bec450dee388454954cd679a14734d6fa484593cb746',
   largeCidVerticalMetricsSource: '9a0413da156a29e3bf60f663a9ed7c00defd683c4fee4fdbf31567d4042ad564',
   largeCollectionCidSource: '66ebb6c3d9967b8fc6c38521eab4bf80f42d765e5db3fe0fe4d525e49a95b064',
+  predefinedOrderingSource: '5722ab5a8e96bc0dd7c28d54cddb4d05705685a22e21c9f94fdc56bf9455847b',
   longFilterNameSource: 'b909b117a8dbdf2fd7688c94ae0a725fd26b4d79e632cadfc14251955085c21e',
   rowCacheMissesSource: 'b66fc483b4b60fde3d7a943ce0839e9ea67dd833a76fa2cc111583be1d00e78d',
   nonNumberDecodeSource: 'fb565e8b3e7cd5f52f1cd6145e13ba145fd7a84a9c950cccdd7fd897e47cabfd',
@@ -2378,6 +2379,27 @@ const cidWidthsSource = (): Uint8Array<ArrayBuffer> =>
     },
   ]);
 
+// A Type 0 font with no program under GB-EUC-H, a predefined CMap that gives its own CIDSystemInfo, whose descendant's CIDSystemInfo is object 31, naming its Ordering, (GB1), as object 30: the font's load reads object 31 and notes object 30, which no read of its text needs.
+const predefinedOrderingSource = (): Uint8Array<ArrayBuffer> =>
+  onePage('/Font<</F1 10 0 R>>', 'BT /F1 10 Tf 10 100 Td <0041> Tj ET', [
+    {
+      number: 10,
+      body: '<</Type/Font/Subtype/Type0/BaseFont/Test/Encoding/GB-EUC-H/DescendantFonts[<</Type/Font/Subtype/CIDFontType2/BaseFont/Test/CIDSystemInfo 31 0 R/DW 1000>>]>>',
+    },
+    { number: 30, body: '(GB1)' },
+    { number: 31, body: '<</Registry(Adobe)/Ordering 30 0 R/Supplement 0>>' },
+  ]);
+
+// GB-EUC-H as a CMap provider serves it for predefinedOrderingSource: its own CIDSystemInfo, Adobe-GB1-0, and each two-byte code mapped to the CID of its value.
+const gbEucProvider = {
+  cmap: (name: string): Uint8Array | undefined =>
+    name === 'GB-EUC-H'
+      ? latin1Bytes(
+          '/CIDSystemInfo 3 dict dup begin /Registry (Adobe) def /Ordering (GB1) def /Supplement 0 def end def /CMapName /GB-EUC-H def 1 begincodespacerange <0000> <FFFF> endcodespacerange 1 begincidrange <0000> <FFFF> 0 endcidrange',
+        )
+      : undefined,
+};
+
 // A Type 0 font whose Encoding and ToUnicode CMaps each name a parent stream through UseCMap: the page shows codes mapped by the child, by the parent, by the parent's notdef range alone and by neither, so lookups search the parent; the Encoding child adds a codespace range and repeats one of its parent's.
 const useCMapChainSource = (): Uint8Array<ArrayBuffer> =>
   onePage('/Font<</F1 10 0 R>>', 'BT /F1 10 Tf 10 100 Td <80010041004290018002> Tj ET', [
@@ -2658,6 +2680,7 @@ const inputs = {
   largeCidWidthsSource: largeCidPage(0),
   largeCidVerticalMetricsSource: largeCidPage(1),
   largeCollectionCidSource: largeCollectionCidPage(),
+  predefinedOrderingSource: predefinedOrderingSource(),
   longFilterNameSource: longFilterNameSource(),
   rowCacheMissesSource: rowCacheMissesSource(),
   nonNumberDecodeSource: nonNumberDecodeSource(),
@@ -3052,6 +3075,11 @@ const chargeMeasurements = () => {
           [5, 'B'],
           [4_294_967_301, null],
         ]);
+      }),
+    'extractText.predefinedOrdering': () =>
+      charged(inputs.predefinedOrderingSource, document => {
+        const { glyphs } = extractText(document, 0, { cmapProvider: gbEucProvider });
+        expect(glyphs.map(glyph => glyph.cid)).toStrictEqual([0x41]);
       }),
     'listColorants.paints': () => charged(paints, document => listColorants(document)),
     'listColorants.keptFonts': () => charged(inputs.reloadedFontSource, document => listColorants(document)),
