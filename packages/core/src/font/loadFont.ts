@@ -1009,13 +1009,14 @@ interface Counted {
   bytes: number;
 }
 
-// A kept model with the object revision of its last check, at which no edit had changed the objects its reads decided it from, and the value it was read from, which the model holds.
+// A kept font with the object revision of its last check, the value it was read from, and the last direct value that compared equal.
 interface KeptFont {
   readonly model: FontModel;
   readonly counted: Counted;
   readonly retention: Retention;
   checked: number;
   readonly value: PdfDirectObject;
+  equalValue: PdfDirectObject | undefined;
 }
 
 // Runs a read a model makes after its load with the objects it dereferences recorded into the model's ReadSet.
@@ -1038,7 +1039,7 @@ export interface DirectFontComparisons {
  * A model that grows past the bound drops other models, least recent first, and never itself, so the cache holds at most MAX_FONT_CACHE_BYTES plus its largest model, which the document's limits bound: at most MAX_CACHED_CODES glyphs, about 9 MiB; a CIDToGIDMap of at most `maxDecodedBytes`; the values of its dictionaries, each parsed object of at most `maxObjectValues` values; and in `extractText` the texts it reads, which are charged.
  * A model dropped while the content still draws with it, from a saved graphics state, an enclosing content stream or a text clip, empties the glyphs and texts it kept and from then on keeps a glyph for the string that shows it alone, making it again, at no charge, for each string, and builds and charges each text it reads again; it keeps the Type 3 procedure summaries it read, since reading a procedure again is charged, and grows uncounted only by a summary for each further glyph name it shows, at most one for each of its 256 codes.
  * With `least-recently-used` retention a model records in a ReadSet the indirect objects whose reads decided it: each object its load and its later reads of Type 3 procedures and of its program dereference, one that resolves to null included, since an object added later can make the reference resolve, the objects its ToUnicode and Encoding entries name, whose CMaps the cache's CMapResolver reads, and the program streams its font descriptor names (FontFile, FontFile2 and FontFile3), noted at load without reading them, so that an edit of a program is seen whether or not the model read it. The set is a superset in at most 16 ranges of object numbers, so a font can be read again after an edit of an object it did not read. A model that shares the identity of the model it replaces, and a model of generation 0 loaded once the cache has forgotten a record, hold every object number instead from their load, since an earlier model of that identity or generation may have read glyph procedures or its program after its load, which decided what the identity or generation gives, and since they take the W and W2 lookups and the program tables the cache keeps for their key and generation, built from reads they do not make; no other load meets those. A model the cache dropped while the content still draws with it holds every number from when it takes program tables that a later model of its generation decoded. Nothing else the cache keeps holds a ReadSet: not the records of dropped fonts, nor the stores of lookups and tables.
- * A read of a kept font after an edit made during the call asks the document whether an edit since the font's last check changed one of those objects (EditedObjects `changedSince`), one question for each object edited since then, a trailer edit or an adoption changing them all. For a font written directly in a resource dictionary, a read whose value is not the object the model was read from also compares the two, references by object number and generation without following them, since the model's reads recorded what they name. The comparison is not charged and takes at most MAX_COMPARED_FONT_STEPS steps, past which the values are treated as unequal; the cache keeps nothing of a value found equal, so each such read compares again, and holds no value but the one each model was read from. So an indirect font is read as the document holds it at the selection, and a direct font as the resources its content stream's scope resolved hold it: the page's, resolved at the start of the call, a form's at its Do, and a Type 3 glyph's from the Type 3 model drawing it. When an object changed or the value differs, the model is dropped without a record and the font loaded again from the value given, charged its count first as a dropped font read again is, with a new identity; otherwise the read returns the kept model. A read in a call with no edit compares one number. The check starts from the object revision before the load's first read, so that an edit a CMap provider makes during the load is seen at the next read.
+ * A read of a kept font after an edit made during the call asks the document whether an edit since the font's last check changed one of those objects (EditedObjects `changedSince`), one question for each object edited since then, a trailer edit or an adoption changing them all. For a font written directly in a resource dictionary, a read whose value is not the object the model was read from also compares the two, references by object number and generation without following them, since the model's reads recorded what they name. The comparison takes at most MAX_COMPARED_FONT_STEPS steps without a charge, and values past that bound count as unequal. Each kept font remembers its last equal value by reference, so further selections with that same object reuse the comparison. So an indirect font is read as the document holds it at the selection, and a direct font as the resources its content stream's scope resolved hold it: the page's, resolved at the start of the call, a form's at its Do, and a Type 3 glyph's from the Type 3 model drawing it. When an object changed or the value differs, the model is dropped without a record and the font loaded again from the value given, charged its count first as a dropped font read again is, with a new identity; otherwise the read returns the kept model. A read in a call with no edit compares one number. The check starts from the object revision before the load's first read, so that an edit a CMap provider makes during the load is seen at the next read.
  * A dropped font read again is loaded again, its counted bytes from when it was dropped charged to the running operation first while the cache keeps its record; a first read charges only what loading charges. The cache counts each record at 256 bytes beside the characters of the font's key, and before it adds a record it forgets the oldest records until the new one fits within MAX_DROPPED_RECORD_BYTES, about 15,200 records of keys of 20 characters. If the new record does not fit even alone, the cache charges its count without keeping it. A forgotten record's count is charged as it is forgotten, and a font whose record was forgotten is read again as a first read is, charged only what loading charges, and takes a new identity.
  * A font read again while its record is kept shares the identity and identity generation of the model it replaces, the W and W2 lookups that model built and the program it decoded when no edit was made since that model's last check and, for a font written directly in a resource dictionary, none in the call; its glyphs, widths and warnings are then those of the first load, and its next read after any edit made since, whatever the edit changed, reads it again with a new identity. Otherwise it reads the objects as they are, as every read of an object does, while the CMaps it uses stay as first resolved, and takes a new identity. A font whose record was forgotten shares the lookups and the program of the models of its key while no edit was made in the call.
  * Each new identity of a key after its first takes a generation (FontModel `generation`) the cache gives no other identity: the next of one count for the cache, from 1; a font whose record was forgotten, read again in a call in which no edit was made, keeps generation 0, since it reads what its first load read, and its next read after any edit made since reads it again with a new identity.
@@ -1125,14 +1126,17 @@ export class FontCache {
     return changed;
   }
 
-  // Whether `value` gives the font the entry's model was read from: always in a call with no edit and for an indirect font, whose key names its object; after an edit, a direct value that is the one the model was read from, or one equal to it, references compared by number, within MAX_COMPARED_FONT_STEPS. Nothing is kept of a value found equal, so each selection with a value other than the model's compares again.
+  // After an edit, compare a new direct value with the one the font was read from and remember the last equal value for this entry.
   private sameValue(entry: KeptFont, value: PdfDirectObject): boolean {
-    if (value === entry.value || value.kind === 'reference' || this.source.objects.objectRevision === this.firstRevision) {
+    if (value === entry.value || value.kind === 'reference' || this.source.objects.objectRevision === this.firstRevision || value === entry.equalValue) {
       return true;
     }
     const { equal, steps } = compareFontValues(entry.value, value);
     this.compared.comparisons++;
     this.compared.steps += steps;
+    if (equal) {
+      entry.equalValue = value;
+    }
     return equal;
   }
 
@@ -1222,7 +1226,7 @@ export class FontCache {
     if (metrics.built !== undefined) {
       this.metrics.set(key, { generation, metrics: metrics.built });
     }
-    this.fonts.set(key, { model, counted, retention, checked, value });
+    this.fonts.set(key, { model, counted, retention, checked, value, equalValue: undefined });
     this.bytes += counted.bytes;
     this.drop(key);
     return model;

@@ -23,6 +23,7 @@
  * - `textClipOutlines` fills through the clip of 8,000 TrueType glyphs, each shown twice in render mode 7, inside six nested transparency groups.
  * - `sharedProfile` fills in an ICCBased space and then in a Separation space whose alternate names the same profile, the second counting within 480 bytes of the colour resolver's bound.
  * - `defaultSpaceForms` fills in an Indexed space over DeviceGray given through a reference and in DeviceGray given by name, under a DefaultGray that only the name counts within the colour resolver's bound for, so that the first fill is drawn in DeviceGray and the second, in a lighter grey, through the DefaultGray.
+ * - `editedProviderFlags` shows the same glyph twice from one selection and one program from fontProvider, which edits the font descriptor at its first request.
  * - `editedPlainAgain` and `editedSavedAgain` draw a glyph of a TrueType font that fontProvider edits during the call and the content interpreter's font cache reads again, after the font as read before the edit was drawn again through a selection or a restored graphics state; `editedPlain` and `editedSaved` are the same pages without that second draw, controls whose pixels the change does not move.
  *
  * Raise this revision whenever identical input and options produce different pixels or PNG bytes, including when correcting the output.

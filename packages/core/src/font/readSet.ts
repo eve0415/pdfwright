@@ -12,6 +12,11 @@ export class ReadSet {
   // The low and high ends of each range, in order, in an array as long as they are, which a change of the number of ranges replaces.
   private bounds: ReadonlyArray<number> = [];
 
+  /** The immutable low and high ends of the current ranges, in order. */
+  get membership(): ReadonlyArray<number> {
+    return this.bounds;
+  }
+
   /** The number of ranges the set keeps, at most 16. */
   get ranges(): number {
     return this.bounds.length / 2;

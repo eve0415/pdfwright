@@ -888,6 +888,35 @@ describe('the objects edits changed since an object revision', () => {
     ]);
   });
 
+  it('keeps past edits across compaction, trailer changes and adoption within a scoped history', () => {
+    const objects = editsOf(load());
+    const before = objects.objectRevision;
+    objects.withEditHistory(changedBetween => {
+      objects.set(ref(3), pdfInteger(1));
+      const first = objects.objectRevision;
+      objects.withEditHistory(nested => {
+        for (let index = 0; index < 10; index++) {
+          objects.set(ref(3), pdfInteger(index));
+        }
+        const compacted = objects.objectRevision;
+        objects.setTrailerEntry(name('Custom'), pdfInteger(1));
+        const trailer = objects.objectRevision;
+        objects.adopt(objects.fork());
+        const adopted = objects.objectRevision;
+        objects.set(ref(1), pdfInteger(1));
+        const end = objects.objectRevision;
+        expect([
+          nested(before, first, number => number === 3),
+          nested(first, compacted, () => false),
+          nested(compacted, trailer, () => false),
+          nested(trailer, adopted, () => false),
+          nested(adopted, end, number => number === 3),
+        ]).toStrictEqual([true, false, true, true, false]);
+      });
+      expect(changedBetween(before, first, number => number === 3)).toBe(true);
+    });
+  });
+
   describe('properties', () => {
     const step: fc.Arbitrary<{ readonly kind: 'set' | 'trailer' | 'adopt'; readonly number: number }> = fc.record({
       kind: fc.constantFrom('set', 'set', 'set', 'trailer', 'adopt'),

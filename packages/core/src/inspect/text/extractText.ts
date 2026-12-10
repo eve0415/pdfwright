@@ -2,7 +2,7 @@ import type { ClipClass, Quad } from '../../content/clip.ts';
 import type { InspectWarning } from '../../content/inspectWarning.ts';
 import type { ContentSource, CoverEvent, GlyphDrawnEvent, GraphicsState, MarkedContent, TextShowEvent } from '../../content/interpreter.ts';
 import type { DocumentInternals } from '../../document/documentInternals.ts';
-import type { EditedObjects } from '../../document/editedObjects.ts';
+import type { ObjectEditHistory } from '../../document/editedObjects.ts';
 import type { LoadedDocument } from '../../document/loadDocument.ts';
 import type { CMapProvider } from '../../font/cmap/cmapProvider.ts';
 import type { FontGlyph, FontModel } from '../../font/fontModel.ts';
@@ -142,11 +142,14 @@ export interface PageGlyph {
 export interface TextFont {
   /** The font's key, as `listFonts` reports it. */
   readonly key: string;
-  /** Whether this is a simple TrueType font with character names from its Encoding; false for a font the page shows both before and after its font cache read it again with a new identity once an edit made during the call changed what the font was read from (see `cmap`), since the glyphs on either side may come from different programs. */
+  /** Whether this is a simple TrueType font with character names from its Encoding; false when the page shows the font from loads that may draw from different programs (see `cmap`). */
   readonly simpleTrueType: boolean;
   /**
    * The Unicode cmap of the font's embedded TrueType program (FontFile2, ISO 32000-1:2008, Table 122), for a Type 0 font with a CIDFontType2 descendant, whose glyph indexes are known from CIDToGIDMap (Table 117).
-   * Undefined for other fonts, when the program has no readable Unicode cmap, and for a font the page shows both before and after its font cache read it again with a new identity, whose glyphs `matchText` then judges by their text alone, when an edit made during the call, such as one a `cmapProvider` makes, changed an object the font's first model was read from, its program among them, since that model's load, or, for a font written directly in a resource dictionary, when the later model was read from another font dictionary than the first, unequal to it as the font cache compares direct values within MAX_COMPARED_FONT_STEPS steps, past which they count as unequal; for this the page keeps a reference to the font dictionary the first model of each such key holds. A font read again after its cache dropped it, with no edit of its own objects and an equal dictionary, keeps the evidence.
+   * Undefined for other fonts, when the program has no readable Unicode cmap, and when shows of a font may draw from different programs, in which case `matchText` judges those glyphs by text alone.
+   * Two loads of a font may draw from different programs when an edit between the loads changed an object either load read, including the program stream and its decoding dependencies.
+   * For a font written directly in a resource dictionary, differing font dictionaries may also name different programs; the page retains the first shown dictionary by reference and compares other dictionaries in at most 4,096 steps, past which they count as unequal.
+   * A font read again after its cache dropped it, with no edit of its own objects between the two loads and an equal dictionary, keeps the evidence.
    */
   readonly cmap: EmbeddedCmap | undefined;
   /** Whether such a font embeds a TrueType program whose Unicode cmap is absent or cannot be read, so that nothing in the program confirms which glyph a code shows. */
@@ -341,8 +344,18 @@ const hiddenPart = (covers: CoverIndex, { core, inner, clip }: { core: Quad; inn
   return samples(inner).some(point => hidden(point)) ? 'partly' : 'none';
 };
 
-// What `fonts()` reports of a shown font, kept in place of its model: its key, whether it is a simple TrueType font, and for a CIDFontType2 font the function that reads its embedded cmap when the fonts are listed, which keeps the font's decoded program once read, or the reading taken when the key is first shown from a model of another generation; taken from the first model whose show gave a glyph or text, with its identity generation, the ReadSet of the objects its reads decided it from (FontModel `reads`), which is the model's own and holds what its later reads add, and the object revision up to which no edit changed one of them, from the revision before its load; and for a font written directly in a resource dictionary with program evidence, a simple TrueType font or a Type 0 font with a CIDFontType2 descendant, the font dictionary that model holds, by reference, and the generation whose dictionary was last found equal to it, which a model of that generation, read from the same value, is not compared again for.
-// A key a later show that gives a glyph or text draws from a model of another generation is mixed, its models possibly embedding different programs, so that it is listed with neither: for an indirect font, and for a direct font with program evidence whose later model holds the kept font dictionary or one equal to it as FontCache compares direct values (`compareFontValues`, references by number and generation, unequal past MAX_COMPARED_FONT_STEPS steps), when an edit since that revision changed an object in the set, which then holds what reading the program read, asking the document one question for each object edited since the last question, which then moves the revision; for a direct font with program evidence whose later model holds a font dictionary not equal to the kept one, and for any other direct font, whose value the set does not hold, always; and with no set, always. With no edit in the call every model of a key has one generation.
+// The first contributing show's font supplies the evidence for its key.
+// Keep its read set, which gains objects on lazy reads, and the dictionary of a direct font with program evidence so later loads can be compared to it.
+interface ComparedReads {
+  readonly first: ReadonlyArray<number>;
+  readonly other: ReadonlyArray<number>;
+}
+
+interface ComparedInterval extends ComparedReads {
+  readonly earlier: number;
+  readonly later: number;
+}
+
 interface ShownFont {
   readonly key: string;
   readonly generation: number;
@@ -350,8 +363,9 @@ interface ShownFont {
   readonly dictionary: PdfDictionaryEntries | undefined;
   equalGeneration: number;
   readonly reads: ReadSet | undefined;
-  unchangedAt: number;
+  readonly loadRevision: number;
   programRead: boolean;
+  comparedInterval: ComparedInterval | undefined;
   readonly contributed: boolean;
   mixed: boolean;
   simpleTrueType: boolean;
@@ -370,8 +384,9 @@ const shownFont = (font: FontModel, contributed: boolean): ShownFont => {
     dictionary: direct && (simpleTrueType || embeddedCmap !== undefined) ? font.dictionary : undefined,
     equalGeneration: font.generation,
     reads: font.reads,
-    unchangedAt: font.loadRevision,
+    loadRevision: font.loadRevision,
     programRead: false,
+    comparedInterval: undefined,
     contributed,
     mixed: false,
     simpleTrueType,
@@ -395,10 +410,36 @@ const readingOf = (read: NonNullable<ShownFont['embeddedCmap']>): ReturnType<typ
 const sameDictionary = (kept: PdfDictionaryEntries, shown: PdfDictionaryEntries): boolean =>
   kept === shown || compareFontValues(pdfDictionary(kept), pdfDictionary(shown)).equal;
 
-// Whether a show from a model of another generation than `shown`'s may draw from another font: see ShownFont. The first model's program is read before the first check, so that the objects decoding it reads, such as an indirect Filter, are in its set when the check asks, and kept, so that a later edit of the program does not change the evidence.
-const otherFont = (objects: EditedObjects, shown: ShownFont, font: FontModel): boolean => {
+// Each interval shares the first show's load revision as an endpoint. Extend a known interval only where it has not yet been checked for these dependencies.
+const editedFontObjects = (changedBetween: ObjectEditHistory, shown: ShownFont, reads: ReadSet, otherReads: ReadSet, revision: number): boolean => {
+  const earlier = Math.min(shown.loadRevision, revision);
+  const later = Math.max(shown.loadRevision, revision);
+  const first = reads.membership;
+  const other = otherReads.membership;
+  const previous = shown.comparedInterval;
+  const read = (number: number): boolean => reads.has(number) || otherReads.has(number);
+  if (previous?.first === first && previous.other.length === other.length && previous.other.every((number, index) => number === other[index])) {
+    if (
+      (earlier < previous.earlier && changedBetween(earlier, previous.earlier, read)) ||
+      (later > previous.later && changedBetween(previous.later, later, read))
+    ) {
+      return true;
+    }
+    shown.comparedInterval = { first, other, earlier: Math.min(earlier, previous.earlier), later: Math.max(later, previous.later) };
+  } else {
+    if (changedBetween(earlier, later, read)) {
+      return true;
+    }
+    shown.comparedInterval = { first, other, earlier, later };
+  }
+  return false;
+};
+
+// Check the dependencies already known to either load before decoding a lazy program that an edit may have made irrelevant.
+// If the program still matters, keep its cmap as read now and include any dependencies its decoding added.
+const otherFont = (changedBetween: ObjectEditHistory, shown: ShownFont, font: FontModel): boolean => {
   const { reads, embeddedCmap, dictionary } = shown;
-  if (reads === undefined || (shown.direct && dictionary === undefined)) {
+  if (reads === undefined || font.reads === undefined || (shown.direct && dictionary === undefined)) {
     return true;
   }
   if (dictionary !== undefined && font.generation !== shown.equalGeneration) {
@@ -407,18 +448,17 @@ const otherFont = (objects: EditedObjects, shown: ShownFont, font: FontModel): b
     }
     shown.equalGeneration = font.generation;
   }
+  const otherReads = font.reads;
+  const changed = (): boolean => editedFontObjects(changedBetween, shown, reads, otherReads, font.loadRevision);
+  if (changed()) {
+    return true;
+  }
   if (embeddedCmap !== undefined && !shown.programRead) {
     const reading = readingOf(embeddedCmap);
     shown.embeddedCmap = () => reading;
     shown.programRead = true;
+    return changed();
   }
-  if (shown.unchangedAt === objects.objectRevision) {
-    return false;
-  }
-  if (objects.changedSince(shown.unchangedAt, number => reads.has(number))) {
-    return true;
-  }
-  shown.unchangedAt = objects.objectRevision;
   return false;
 };
 
@@ -444,6 +484,7 @@ const embeddedCmapOf = (font: ShownFont): Pick<TextFont, 'cmap' | 'cmapMissing'>
 class TextCollector {
   readonly glyphs: Array<PageGlyph> = [];
   private readonly shownFonts = new Map<string, ShownFont>();
+  private comparedReads: WeakMap<ReadSet, ComparedReads> | undefined;
   private readonly tags = new Map<string, Uint8Array>();
   private readonly tagArrays = new WeakMap<Uint8Array, Uint8Array>();
   // The interpreter's event sequence of each glyph's text-show event, so that only fills after it can cover it.
@@ -457,10 +498,12 @@ class TextCollector {
   readonly spans: ActualTextSpans;
   private readonly document: DocumentInternals;
   private readonly maxGlyphs: number;
+  private readonly changedBetween: ObjectEditHistory;
 
-  constructor(document: DocumentInternals, maxGlyphs: number) {
+  constructor(document: DocumentInternals, maxGlyphs: number, changedBetween: ObjectEditHistory) {
     this.document = document;
     this.maxGlyphs = maxGlyphs;
+    this.changedBetween = changedBetween;
     this.spans = new ActualTextSpans(document);
   }
 
@@ -476,6 +519,23 @@ class TextCollector {
     return shared;
   }
 
+  private compareFont(shown: ShownFont, font: FontModel): void {
+    const first = shown.reads;
+    const other = font.reads;
+    const compared = other === undefined ? undefined : this.comparedReads?.get(other);
+    if (compared !== undefined && compared.first === first?.membership && compared.other === other?.membership) {
+      return;
+    }
+    if (otherFont(this.changedBetween, shown, font)) {
+      shown.mixed = true;
+      shown.simpleTrueType = false;
+      shown.embeddedCmap = undefined;
+    } else if (first !== undefined && other !== undefined) {
+      this.comparedReads ??= new WeakMap();
+      this.comparedReads.set(other, { first: first.membership, other: other.membership });
+    }
+  }
+
   add(event: TextShowEvent): void {
     const { font, state } = event;
     // One Tj is one operation however many glyphs it shows, so maxOperations does not bound the glyphs a page collects.
@@ -487,10 +547,6 @@ class TextCollector {
     const shown = this.shownFonts.get(font.key);
     if (shown === undefined || (contributes && !shown.contributed)) {
       this.shownFonts.set(font.key, shownFont(font, contributes));
-    } else if (contributes && !shown.mixed && shown.generation !== font.generation && otherFont(this.document.objects, shown, font)) {
-      shown.mixed = true;
-      shown.simpleTrueType = false;
-      shown.embeddedCmap = undefined;
     }
     const source = sourceOf(event.context.sources);
     const markedContent = event.markedContent.map(({ tag, properties }) => ({ tag: this.tag(tag), mcid: mcidOf(this.document, properties) }));
@@ -560,6 +616,9 @@ class TextCollector {
     }
     for (const shown of event.glyphs) {
       push(shown.glyph, shown, glyphText(font, shown.glyph));
+    }
+    if (shown?.contributed === true && contributes && !shown.mixed && shown.generation !== font.generation) {
+      this.compareFont(shown, font);
     }
     this.type3 = { sequence: event.sequence, glyphs: pending };
   }
@@ -665,38 +724,40 @@ export const extractText = (document: LoadedDocument, pageIndex: number, options
     if (!OPTIONAL_CONTENT_MODES.has(optionalContent)) {
       throw new InvalidArgumentError(`extractText: optionalContent ${shownValue(optionalContent)} is not one of default, ignore`);
     }
-    const collector = new TextCollector(parts, maxGlyphs);
-    const covers: Array<CoverEvent> = [];
-    const warnings = new PageWarnings('with-repeats');
-    const result = interpretPage(parts, pageIndex, {
-      fonts: new FontCache(parts, options.cmapProvider, 'least-recently-used'),
-      maxGlyphs,
-      ...limits,
-      ...INSPECTION_KEPT_CONTENT_LIMITS,
-      annotations: options.annotations ?? 'none',
-      optionalContent: optionalContent === 'ignore' ? 'ignore' : new OptionalContent(parts),
-      text: event => {
-        collector.add(event);
-      },
-      glyph: event => {
-        collector.drawn(event);
-      },
-      cover: event => {
-        covers.push(event);
-      },
-      warning: ({ code, detail }) => {
-        warnings.add(code, detail);
-      },
+    return parts.objects.withEditHistory(changedBetween => {
+      const collector = new TextCollector(parts, maxGlyphs, changedBetween);
+      const covers: Array<CoverEvent> = [];
+      const warnings = new PageWarnings('with-repeats');
+      const result = interpretPage(parts, pageIndex, {
+        fonts: new FontCache(parts, options.cmapProvider, 'least-recently-used'),
+        maxGlyphs,
+        ...limits,
+        ...INSPECTION_KEPT_CONTENT_LIMITS,
+        annotations: options.annotations ?? 'none',
+        optionalContent: optionalContent === 'ignore' ? 'ignore' : new OptionalContent(parts),
+        text: event => {
+          collector.add(event);
+        },
+        glyph: event => {
+          collector.drawn(event);
+        },
+        cover: event => {
+          covers.push(event);
+        },
+        warning: ({ code, detail }) => {
+          warnings.add(code, detail);
+        },
+      });
+      const { cropBox, mediaBox } = boxesOf(parts, pageIndex, warnings);
+      return {
+        page: pageIndex,
+        glyphs: collector.hidden(covers),
+        fonts: collector.fonts(),
+        actualText: collector.spans.spans,
+        cropBox,
+        mediaBox,
+        complete: result.complete && cropBox !== undefined,
+        warnings: warnings.result(),
+      };
     });
-    const { cropBox, mediaBox } = boxesOf(parts, pageIndex, warnings);
-    return {
-      page: pageIndex,
-      glyphs: collector.hidden(covers),
-      fonts: collector.fonts(),
-      actualText: collector.spans.spans,
-      cropBox,
-      mediaBox,
-      complete: result.complete && cropBox !== undefined,
-      warnings: warnings.result(),
-    };
   });

@@ -1,3 +1,4 @@
+import type { FontProvider } from '@pdfwright/core/render';
 import type { TestObject } from '@pdfwright/core/testing';
 
 import { deflateZlib, loadDocument } from '@pdfwright/core';
@@ -47,6 +48,7 @@ const expectedInputs = {
   editedPlainAgain: '08b3547b7e9b2738003666f9a841cc3b03309265873e87c4e914b63d52e03f69',
   editedSaved: 'ebd71e50ba026f88e4500a179755e2cc0c018fa5747304a46d9aa0ee731d7867',
   editedSavedAgain: '85fc32ad1b6977c63c944c3f226dfee3a1cf2af2c03126fc477717cdb2b78726',
+  editedProviderFlags: '23b9db146405e9b9524b52de238a10dfd01363abf624cad83635892551dffd16',
 };
 
 // Drawn at 144 pixels per inch, each point is two pixels; curves, slanted edges and coordinates off the half point fall inside pixels and are anti-aliased.
@@ -541,6 +543,17 @@ const editedFont = (variant: 'plain' | 'saved', drawnAgain: boolean): Uint8Array
   );
 };
 
+// Two shows in one font selection, with the provider changing the descriptor's Flags after the first request.
+const editedProviderFlags = (): Uint8Array<ArrayBuffer> =>
+  pagePdf('/MediaBox[0 0 60 30]', '/Font<</F 10 0 R>>', '0 0 1 rg BT /F 10 Tf 1 0 0 1 10 11 Tm (A) Tj 1 0 0 1 50 11 Tm (A) Tj ET', [
+    { number: 10, body: '<</Type/Font/Subtype/TrueType/BaseFont/Foo/Encoding/WinAnsiEncoding/FirstChar 65/LastChar 65/Widths[500]/FontDescriptor 11 0 R>>' },
+    { number: 11, body: '<</Type/FontDescriptor/FontName/Foo/Flags 32/Ascent 800/Descent -200>>' },
+    { number: 12, body: '<</Type/FontDescriptor/FontName/Foo/Flags 34/Ascent 800/Descent -200>>' },
+  ]);
+
+const providedBox = (height: number): Uint8Array =>
+  syntheticTrueType({ name: 'Provided', glyphs: [{ advance: 500 }, { advance: 500, box: [0, 0, 500, height] }], characters: [[0x41, 1]] });
+
 const sha256 = async (bytes: Uint8Array<ArrayBuffer> | Uint8ClampedArray<ArrayBuffer>): Promise<string> =>
   new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)).toHex();
 
@@ -579,6 +592,7 @@ it('pins the render revision and the pixels and PNG bytes of fixed pages', async
     editedPlainAgain: editedFont('plain', true),
     editedSaved: editedFont('saved', false),
     editedSavedAgain: editedFont('saved', true),
+    editedProviderFlags: editedProviderFlags(),
   };
   const inputHashes = Object.fromEntries(await Promise.all(Object.entries(inputs).map(async ([name, bytes]) => [name, await sha256(bytes)] as const)));
   assert.deepEqual(inputHashes, expectedInputs, 'An input fixture changed. Record its new hash and the resulting hashes at the same RENDER_REVISION.');
@@ -591,7 +605,12 @@ it('pins the render revision and the pixels and PNG bytes of fixed pages', async
           document.set({ kind: 'reference', objectNumber: 10, generation: 0 }, document.get({ kind: 'reference', objectNumber: 12, generation: 0 }));
           return undefined;
         };
-        const page = renderPage(document, 0, EDITED_FONT_PAGES.has(name) ? { size: PPI_144, fontProvider } : { size: PPI_144 });
+        const editDescriptor: FontProvider = ({ flags }) => {
+          document.set({ kind: 'reference', objectNumber: 11, generation: 0 }, document.get({ kind: 'reference', objectNumber: 12, generation: 0 }));
+          return providedBox(flags === 32 ? 700 : 300);
+        };
+        const provider = name === 'editedProviderFlags' ? editDescriptor : EDITED_FONT_PAGES.has(name) ? fontProvider : undefined;
+        const page = renderPage(document, 0, provider === undefined ? { size: PPI_144 } : { size: PPI_144, fontProvider: provider });
         expect({ name, warnings: page.warnings }).toStrictEqual({ name, warnings: expectedWarnings.get(name) ?? [] });
         return [name, { rgba: await sha256(page.rgba), png: await sha256(encodePng(page)) }] as const;
       }),
