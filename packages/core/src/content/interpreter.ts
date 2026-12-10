@@ -1246,7 +1246,7 @@ class Interpreter {
   private clipByteMarks: Array<number> = [];
   // The glyphs text objects have added to clips and not yet made into a node, in the current stream and the streams drawing it, which maxClipPathBytes counts beside clipPathBytes.
   private pendingClipGlyphs = 0;
-  // The DrawFont bytes counted for the fonts of the glyphs those text objects have added, which maxClipPathBytes counts beside them, and the fonts counted for the current text object with what they count, undefined while it has added none that counts.
+  // The DrawFont bytes counted for the fonts of the glyphs those text objects have added, which maxClipPathBytes counts beside them, and the fonts counted for the current text object with what they count, undefined while it has added no glyph to a clip.
   private pendingClipFontBytes = 0;
   private clipFonts: { readonly fonts: Set<DrawFont>; bytes: number } | undefined = undefined;
   // What the renderer reads of each model whose glyphs a draw handler is given, made at its first such glyph.
@@ -3088,7 +3088,7 @@ class Interpreter {
         throw new ResourceLimitError('clip-glyphs', `a page adds more than ${String(this.maxClipGlyphs)} glyphs to clips`);
       }
       // The font's counted bytes are counted once for each text object, at the first of its glyphs the text object adds.
-      const fontBytes = drawing.counted > 0 && this.clipFonts?.fonts.has(drawing) !== true ? drawing.counted : 0;
+      const fontBytes = this.clipFonts?.fonts.has(drawing) !== true ? drawing.counted : 0;
       if (
         this.maxClipPathBytes !== undefined &&
         this.clipPathBytes + (this.pendingClipGlyphs + drawn.length) * CLIP_GLYPH_HEAP_BYTES + this.pendingClipFontBytes + fontBytes > this.maxClipPathBytes
