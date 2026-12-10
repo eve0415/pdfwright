@@ -1966,6 +1966,44 @@ const judgedFormAfterEdit = (form: string, replacement: string): [string, number
   return [judged.status, judged.differences.filter(difference => difference.kind === 'glyph-disagrees').length];
 };
 
+// A form that shows <0002> in its font F, written directly in its resources, whose descendant, written in it, embeds program 13 and gives CID 2 a width of `width`, and CIDs 3 on `more` widths of 500, in a W written in it, which a font model keeps a copy of without W.
+const copiedForm = (width: number, more: number): string =>
+  streamBody(
+    `/Type/XObject/Subtype/Form/BBox[0 0 60 30]/Resources<</Font<</F${editedFont(13).replace('/DW 500', `/DW 500/W[1[500]2[${String(width)}]3[${'500 '.repeat(more)}]]`)}>>>>`,
+    'BT /F 10 Tf 1 0 0 1 10 10 Tm <0002> Tj ET',
+  );
+
+// The fonts a page lists that draws form 50, a copiedForm with `more` widths, selects font 11, whose CMap provider makes `edit`, then 4,000 direct fonts, which drop the form's font, and draws form 50 again; each with whether it keeps its program's cmap. Form 51 is a copiedForm with as many widths whose W gives CID 2 a width of `replacementWidth`.
+const listedCopiedAfterEdit = (edit: 'other' | 'replace', replacementWidth = 700, more = 0): ReadonlyArray<unknown> => {
+  const names = fontNames(4000);
+  const document = loadDocument(
+    textPdfBytes({
+      pages: [
+        {
+          resources: `/XObject<</Fm 50 0 R>>/Font<</M 11 0 R${names.map(name => `/${name}<<>>`).join('')}>>`,
+          content: `/Fm Do BT /M 10 Tf ${names.map(name => `/${name} 1 Tf`).join(' ')} ET 1 0 0 1 20 0 cm /Fm Do`,
+          mediaBox: '0 0 60 30',
+        },
+      ],
+      objects: [...EDITED_OBJECTS, { number: 50, body: copiedForm(700, more) }, { number: 51, body: copiedForm(replacementWidth, more) }],
+    }),
+  );
+  const cmapProvider = {
+    cmap: (name: string): undefined => {
+      if (name === 'Custom-H') {
+        if (edit === 'other') {
+          setOther(document);
+        } else {
+          document.set(pdfReference(50, 0), document.get(pdfReference(51, 0)));
+        }
+      }
+      return undefined;
+    },
+  };
+  const text = extractText(document, 0, { cmapProvider });
+  return text.fonts.map(({ cmap, ...font }) => ({ ...font, cmap: cmap === undefined ? undefined : 'kept' }));
+};
+
 // How matchText judges after a first show of <0002> (see judgedAfterEditFrom).
 const judgedAfterEdit = (edit: (document: LoadedDocument) => void, between: string, last: string, intended: string): [string, number] =>
   judgedAfterEditFrom('<0002>', edit, between, last, intended);
@@ -2061,6 +2099,22 @@ describe('the program evidence of a font shown again', () => {
     expect([judgedFormAfterEdit(directForm(13, 3919), directForm(13, 3919)), judgedFormAfterEdit(directForm(13, 3920), directForm(13, 3920))]).toStrictEqual([
       ['mismatch', 2],
       ['match', 0],
+    ]);
+  });
+
+  it('keeps the program cmap of a direct font whose descendant holds a direct W, dropped and shown again after an edit, when its dictionary is the one it was read from or an equal one, and withholds it when the dictionary differs only in a W item', () => {
+    expect([listedCopiedAfterEdit('other'), listedCopiedAfterEdit('replace'), listedCopiedAfterEdit('replace', 900)]).toStrictEqual([
+      [{ key: 'direct:50.0:46', cmap: 'kept', cmapMissing: false, simpleTrueType: false }],
+      [{ key: 'direct:50.0:46', cmap: 'kept', cmapMissing: false, simpleTrueType: false }],
+      [{ key: 'direct:50.0:46', cmap: undefined, cmapMissing: false, simpleTrueType: false }],
+    ]);
+  });
+
+  it('keeps the program cmap of a direct font whose dictionary takes past MAX_COMPARED_FONT_STEPS to compare when it is shown again with the dictionary it was read from, and withholds it for an equal one', () => {
+    // 4,100 more widths take a comparison of the font dictionary past its bound.
+    expect([listedCopiedAfterEdit('other', 700, 4100), listedCopiedAfterEdit('replace', 700, 4100)]).toStrictEqual([
+      [{ key: 'direct:50.0:46', cmap: 'kept', cmapMissing: false, simpleTrueType: false }],
+      [{ key: 'direct:50.0:46', cmap: undefined, cmapMissing: false, simpleTrueType: false }],
     ]);
   });
 });
