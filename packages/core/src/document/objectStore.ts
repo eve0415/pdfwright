@@ -15,7 +15,6 @@ import { GenerationMismatchError } from '../error/generationMismatchError.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
-import { isExhausted } from '../error/workBudget.ts';
 import { readDecodeInputs } from '../filter/decodeStream.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { heldContiguousBytes, isSourceStreamBytes, streamDescriptorBytes } from '../object/streamBytes.ts';
@@ -28,7 +27,7 @@ import { ABSENT, COMPRESSED, IN_FILE } from '../xref/objectIndex.ts';
 import { decodeObjectStream, parseMember } from '../xref/objectStream.ts';
 
 import { absorbRejection, deferred } from './deferredResult.ts';
-import { currentMeter } from './operation.ts';
+import { currentMeter, mustPropagate } from './operation.ts';
 import { RecencyMap } from './recencyMap.ts';
 
 /** Runs a read that one object's parse makes of other objects, so that a caller can count it apart from the parse. */
@@ -678,7 +677,7 @@ export class ObjectStore {
    * An object is regular where no number or name in it is one `LexContext.irregularToken` reports, its stream ends where its Length says, and the object that holds an indirect Length is regular and no stream; a member of an object stream, where the stream's own object is regular so, with a Length that is direct or held in an object of the file (ISO 32000-1:2008, 7.5.7), and the header of the stream gives one pair of numbers a member, with no object number twice and offsets that increase.
    * Nothing further is followed, so no chain or cycle of Length objects or object streams is walked. A free object number is regular, one the cross-reference data has no entry for is not, and neither is an object that cannot be read again.
    * The read charges the operation as a parse does, once for each object of a document and once for each object that holds a Length however many streams name it, and leaves the parsed objects kept, the decoded object streams kept and their order, the warnings and the repeated keys as they are. `decoded` keeps the object streams decoded for the calls that share it, where the store does not hold them.
-   * Only the exhaustion of an operation's budget, or a read that beforeRead refused, is thrown.
+   * Only what must pass through every tolerant reader is thrown: the exhaustion of an operation's budget, a read that beforeRead refused, and a read of the source that failed or returned what it must not.
    */
   spelling(objectNumber: number, decoded: Map<number, DecodedObjectStream> = new Map<number, DecodedObjectStream>()): Spelling {
     this.enter();
@@ -698,7 +697,7 @@ export class ObjectStore {
         spelling = entry.type === ABSENT ? IRREGULAR : REGULAR;
       }
     } catch (error: unknown) {
-      if (isExhausted(error)) {
+      if (mustPropagate(error)) {
         throw error;
       }
     }
@@ -830,7 +829,7 @@ export class ObjectStore {
         holder = { length: value.kind === 'integer' && value.value >= 0 ? value.value : undefined, regular: spelling.regular && lengths.length === 0 };
       }
     } catch (error: unknown) {
-      if (isExhausted(error)) {
+      if (mustPropagate(error)) {
         throw error;
       }
     }
@@ -870,7 +869,7 @@ export class ObjectStore {
         regular = spelling.regular && lengths.every(length => this.regularLength(length)) && this.regularHeader(this.decodedStream(streamNumber, decoded));
       }
     } catch (error: unknown) {
-      if (isExhausted(error)) {
+      if (mustPropagate(error)) {
         throw error;
       }
     }

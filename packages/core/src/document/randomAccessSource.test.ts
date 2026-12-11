@@ -10,6 +10,7 @@ import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { deflateZlib } from '../flate/deflate.ts';
+import { walkPaints } from '../inspect/paints/walkPaints.ts';
 import { pdfReference } from '../object/pdfObject.ts';
 import { renderPage } from '../render/renderPage.ts';
 import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
@@ -345,6 +346,47 @@ describe('a refused read of the source', () => {
     );
     expect(() => renderPage(document, 0, SIZE)).toThrow(InvalidArgumentError);
     expect(() => renderPage(document, 0, SIZE)).toThrow(expect.objectContaining({ reason: 'source-read-result' }));
+  });
+
+  it('passes a refused read during a walk through the reading of how objects are written, which would take them for irregular', () => {
+    // Three ExtGState objects on pages 0, 2 and 4 of the source, which the walk reads again once the visit has run, past the cache of two pages.
+    const pad = streamBody('', 'x'.repeat(10_000));
+    const pdf = buildPdf([
+      {
+        xref: 'classic',
+        trailer: '/Root 1 0 R',
+        objects: [
+          { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+          { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+          { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 10 10]/Contents 4 0 R/Resources<</ExtGState<</A 6 0 R/B 7 0 R/C 8 0 R>>>>>>' },
+          { number: 6, body: '<</CA 1>>' },
+          { number: 9, body: pad },
+          { number: 7, body: '<</CA 1>>' },
+          { number: 10, body: pad },
+          { number: 8, body: '<</CA 1>>' },
+          { number: 4, body: streamBody('', '/A gs /B gs /C gs 0 0 1 rg 0 0 5 5 re f') },
+        ],
+      },
+    ]).bytes;
+    // Once a visit has run, the source answers each read one byte short while `refusing`.
+    let refusing = true;
+    let visited = false;
+    const document = loadDocument(
+      sourceOf(pdf, [], (_offset, target) => (refusing && visited ? target.length - 1 : undefined)),
+      paging,
+    );
+    const walk = () => {
+      visited = false;
+      return walkPaints(document, 0, () => {
+        visited = true;
+        return undefined;
+      });
+    };
+    expect(walk).toThrow(InvalidArgumentError);
+    expect(walk).toThrow(expect.objectContaining({ reason: 'source-read-result' }));
+    refusing = false;
+    // Read again from a source that answers, every object is regular: none was kept as irregular from the refused reads.
+    expect(walk().warnings.filter(warning => warning.code === 'renderers-differ')).toStrictEqual([]);
   });
 
   it('refuses a read that reads the document it serves, during a render of a page not in the cache', () => {
