@@ -976,6 +976,23 @@ describe('indirect read observer', () => {
     expect(await late).toBe(deferredError);
   });
 
+  it('passes the generation of each reference it follows', () => {
+    const document = loadDocument(
+      fixture(`<</Filter 6 2 R/DecodeParms 7 3 R>>\nstream\n${latin1Text(hex(deflateZlib(predictorRows)))}\nendstream`, [
+        { number: 6, generation: 2, body: '[/AHx/Fl]' },
+        { number: 7, generation: 3, body: '[null<</Predictor 8 1 R/Columns 3>>]' },
+        { number: 8, generation: 1, body: '12' },
+      ]).bytes,
+    );
+    const followed: Array<Readonly<PdfReference>> = [];
+    const decoded = document.decodeStream(reference, {
+      onIndirectRead: copy => {
+        followed.push(copy);
+      },
+    });
+    expect([followed, decoded.data]).toStrictEqual([[pdfReference(6, 2), pdfReference(7, 3), pdfReference(8, 1)], predicted]);
+  });
+
   it('charges a budget the same with an observer that reads, one that does not, and none', () => {
     const spent = (options: DecodeStreamOptions): number => {
       const document = predictorChain();
