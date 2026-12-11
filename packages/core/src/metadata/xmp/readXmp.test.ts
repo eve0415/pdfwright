@@ -1,5 +1,6 @@
 import type { ResourceLimitReason } from '../../error/resourceLimitError.ts';
 import type { ReadXmp, ReadXmpOptions, XmpFinding, XmpProperty, XmpReadResult, XmpStructField, XmpValue } from './readXmp.ts';
+import type { XmlSpan } from './xmlTokenizer.ts';
 
 import { describe, expect, it, onTestFinished } from 'vitest';
 
@@ -825,44 +826,67 @@ describe('readXmp', () => {
       '</x:xmpmeta>',
       '<?xpacket end="w"?>',
     ].join('\n');
-    const result = readXmp(encode(text));
     const IMG = 'http://ns.adobe.com/xap/1.0/g/img/';
     const EVT = 'http://ns.adobe.com/xap/1.0/sType/ResourceEvent#';
-    expect(result.ok ? result.packet.properties.map(({ namespace, localName, value }) => [namespace, localName, value]) : result.reason).toStrictEqual([
-      ['http://ns.adobe.com/xap/1.0/', 'CreatorTool', { kind: 'text', text: 'Adobe Illustrator 28.0 (Macintosh)', language: undefined }],
-      [
-        'http://ns.adobe.com/xap/1.0/',
-        'Thumbnails',
-        {
-          kind: 'array',
-          type: 'Alt',
-          items: [
-            {
-              kind: 'struct',
-              fields: [
-                textField(IMG, 'width', '256'),
-                textField(IMG, 'height', '140'),
-                textField(IMG, 'format', 'JPEG'),
-                textField(IMG, 'image', lines.join('\n')),
+    // Spans are byte offsets, and the wrapper's byte-order mark is three bytes in UTF-8.
+    const span = (name: string): XmlSpan => ({
+      start: encode(text.slice(0, text.indexOf(`<${name}>`))).length,
+      end: encode(text.slice(0, text.indexOf(`</${name}>`) + `</${name}>`.length)).length,
+    });
+    expect(readXmp(encode(text))).toStrictEqual({
+      ok: true,
+      packet: {
+        encoding: 'utf8',
+        wrapper: { begin: true, end: 'w' },
+        subject: '',
+        properties: [
+          {
+            namespace: 'http://ns.adobe.com/xap/1.0/',
+            localName: 'CreatorTool',
+            form: 'element',
+            span: span('xmp:CreatorTool'),
+            value: { kind: 'text', text: 'Adobe Illustrator 28.0 (Macintosh)', language: undefined },
+          },
+          {
+            namespace: 'http://ns.adobe.com/xap/1.0/',
+            localName: 'Thumbnails',
+            form: 'element',
+            span: span('xmp:Thumbnails'),
+            value: {
+              kind: 'array',
+              type: 'Alt',
+              items: [
+                {
+                  kind: 'struct',
+                  fields: [
+                    textField(IMG, 'width', '256'),
+                    textField(IMG, 'height', '140'),
+                    textField(IMG, 'format', 'JPEG'),
+                    textField(IMG, 'image', lines.join('\n')),
+                  ],
+                  language: undefined,
+                },
               ],
-              language: undefined,
             },
-          ],
-        },
-      ],
-      [
-        'http://ns.adobe.com/xap/1.0/mm/',
-        'History',
-        {
-          kind: 'array',
-          type: 'Seq',
-          items: [
-            { kind: 'struct', fields: [textField(EVT, 'action', 'created'), textField(EVT, 'instanceID', 'xmp.iid:1')], language: undefined },
-            { kind: 'struct', fields: [textField(EVT, 'action', 'saved'), textField(EVT, 'changed', '/')], language: undefined },
-          ],
-        },
-      ],
-    ]);
+          },
+          {
+            namespace: 'http://ns.adobe.com/xap/1.0/mm/',
+            localName: 'History',
+            form: 'element',
+            span: span('xmpMM:History'),
+            value: {
+              kind: 'array',
+              type: 'Seq',
+              items: [
+                { kind: 'struct', fields: [textField(EVT, 'action', 'created'), textField(EVT, 'instanceID', 'xmp.iid:1')], language: undefined },
+                { kind: 'struct', fields: [textField(EVT, 'action', 'saved'), textField(EVT, 'changed', '/')], language: undefined },
+              ],
+            },
+          },
+        ],
+        findings: [],
+      },
+    });
   });
 
   // Levels of p:a around one more element, which is the 65th level when `around` is 62.
