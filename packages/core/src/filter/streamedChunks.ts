@@ -1,33 +1,39 @@
-import type { WorkMeter } from '../../error/workBudget.ts';
-import type { StreamFilter } from '../../filter/decodeStream.ts';
-import type { PredictorParameters } from '../../filter/predictor.ts';
-import type { FlateWarning } from '../../flate/inflate.ts';
-import type { PdfDirectObject, PdfObject } from '../../object/pdfObject.ts';
-import type { StreamBytes } from '../../object/streamBytes.ts';
-import type { LoadWarning } from '../../parse/loadWarning.ts';
-import type { RenderMemory } from '../renderMemory.ts';
+import type { WorkMeter } from '../error/workBudget.ts';
+import type { FlateWarning } from '../flate/inflate.ts';
+import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
+import type { StreamBytes } from '../object/streamBytes.ts';
+import type { LoadWarning } from '../parse/loadWarning.ts';
+import type { StreamFilter } from './decodeStream.ts';
+import type { PredictorParameters } from './predictor.ts';
 
-import { ParseError } from '../../error/parseError.ts';
-import { ResourceLimitError } from '../../error/resourceLimitError.ts';
-import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts';
-import { paeth, validatePredictor } from '../../filter/predictor.ts';
-import { updateAdler32 } from '../../flate/adler32.ts';
-import { ChunkedInflateOutput } from '../../flate/chunkedInflateOutput.ts';
-import { decodeCompressedChunks, dynamicTrees, FIXED, inflateStreamChunksOnce } from '../../flate/inflate.ts';
-import { HUFFMAN_SYMBOL_BITS, HUFFMAN_SYMBOL_MASK } from '../../flate/tables.ts';
-import { nameIs } from '../../object/nameBytes.ts';
-import { pdfName } from '../../object/pdfObject.ts';
-import { streamSpans } from '../../object/streamBytes.ts';
-import { isWhitespace } from '../../parse/characterClass.ts';
+import { ParseError } from '../error/parseError.ts';
+import { ResourceLimitError } from '../error/resourceLimitError.ts';
+import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
+import { updateAdler32 } from '../flate/adler32.ts';
+import { ChunkedInflateOutput } from '../flate/chunkedInflateOutput.ts';
+import { decodeCompressedChunks, dynamicTrees, FIXED, inflateStreamChunksOnce } from '../flate/inflate.ts';
+import { HUFFMAN_SYMBOL_BITS, HUFFMAN_SYMBOL_MASK } from '../flate/tables.ts';
+import { nameIs } from '../object/nameBytes.ts';
+import { pdfName } from '../object/pdfObject.ts';
+import { streamSpans } from '../object/streamBytes.ts';
+import { isWhitespace } from '../parse/characterClass.ts';
+
+import { paeth, validatePredictor } from './predictor.ts';
 
 type Deref = (value: PdfDirectObject | undefined) => PdfObject | undefined;
+
+/** Where decoding counts the bytes it holds: `reserve` refuses bytes that do not fit before counting any of them, and `release` gives back bytes a reservation counted. */
+export interface ChunkMemory {
+  reserve(bytes: number): void;
+  release(bytes: number): void;
+}
 
 /** What decoding a chain as a stream charges and reserves, and how its decode parameters are read. */
 export interface StreamedChunksOptions {
   /** Charged the byte length of each chunk a stage yields, before it yields it; the caller charges the encoded bytes. */
   readonly meter: WorkMeter;
   /** Where each stage's working bytes and the rows a predictor keeps are reserved while the chunks are read; returning the generator releases them. */
-  readonly memory: RenderMemory;
+  readonly memory: ChunkMemory;
   /** Follows an indirect reference in a filter's decode parameters, one step. */
   readonly deref: Deref;
   /** Receives the FlateDecode trailer warnings decodeStream reports, each once its stage has read all of its input. */
@@ -193,7 +199,7 @@ class ByteSource {
 /** What a stage charges, reserves and reports to. */
 interface StageContext {
   readonly meter: WorkMeter;
-  readonly memory: RenderMemory;
+  readonly memory: ChunkMemory;
   readonly warn: (warning: LoadWarning) => void;
 }
 
@@ -620,7 +626,7 @@ const inflate = function* (source: ByteSource, warnings: Array<LoadWarning>): Ge
 
 const rowSize = ({ colors, bitsPerComponent, columns }: PredictorParameters): number => Math.ceil((colors * bitsPerComponent * columns) / 8);
 
-const reserveRows = (memory: RenderMemory, bytes: number): void => {
+const reserveRows = (memory: ChunkMemory, bytes: number): void => {
   if (!Number.isSafeInteger(bytes)) {
     throw new ResourceLimitError('max-render-bytes', 'The live render buffers exceed the render byte limit.');
   }
@@ -633,10 +639,10 @@ const FIRST_ROW_BYTES = 256;
 /** A row buffer that grows towards `size` only as far as the bytes read need, reserving against `memory` what it holds, the old buffer included while it is copied. */
 class RowBuffer {
   bytes: Uint8Array = EMPTY;
-  private readonly memory: RenderMemory;
+  private readonly memory: ChunkMemory;
   private readonly size: number;
 
-  constructor(memory: RenderMemory, size: number) {
+  constructor(memory: ChunkMemory, size: number) {
     this.memory = memory;
     this.size = size;
   }
@@ -665,7 +671,7 @@ class RowBuffer {
  * A row is undone in place in the tagged row, from the row above; a partial last row is undone as far as it goes, as decodeStream's predictor does, and its tag is checked even when no byte follows it.
  * The tagged row grows as its bytes arrive and the row above is kept from the end of the first whole row, so that a long row of which only part arrives holds only that part.
  */
-const pngRows = function* (source: ByteSource, writer: ChunkWriter, parameters: PredictorParameters, memory: RenderMemory): Generator<Uint8Array> {
+const pngRows = function* (source: ByteSource, writer: ChunkWriter, parameters: PredictorParameters, memory: ChunkMemory): Generator<Uint8Array> {
   const size = rowSize(parameters);
   const bytesPerPixel = Math.max(1, Math.ceil((parameters.colors * parameters.bitsPerComponent) / 8));
   const taggedRow = new RowBuffer(memory, size + 1);
@@ -763,7 +769,7 @@ const writeComponent = (row: Uint8Array, index: number, bits: number, value: num
 };
 
 // ISO 32000-1:2008, 7.4.4.4, NOTE 1: TIFF Predictor 2 predicts each colour component from the same component of the sample to its left. A trailing partial row is passed through unchanged, as decodeStream's predictor does; the row grows as its bytes arrive.
-const tiffRows = function* (source: ByteSource, writer: ChunkWriter, parameters: PredictorParameters, memory: RenderMemory): Generator<Uint8Array> {
+const tiffRows = function* (source: ByteSource, writer: ChunkWriter, parameters: PredictorParameters, memory: ChunkMemory): Generator<Uint8Array> {
   const { colors, bitsPerComponent: bits, columns } = parameters;
   const size = rowSize(parameters);
   const buffer = new RowBuffer(memory, size);
@@ -801,7 +807,7 @@ const tiffRows = function* (source: ByteSource, writer: ChunkWriter, parameters:
 };
 
 // ISO 32000-1:2008, 7.4.4.4, Table 10: predictor 2 is TIFF and 10 or more PNG; decodeStream checks the parameters of any other predictor after decoding the filter's data, so the decoded data is read first.
-const predicted = function* (source: ByteSource, writer: ChunkWriter, parameters: PredictorParameters, memory: RenderMemory): Generator<Uint8Array> {
+const predicted = function* (source: ByteSource, writer: ChunkWriter, parameters: PredictorParameters, memory: ChunkMemory): Generator<Uint8Array> {
   validatePredictor(parameters);
   yield* parameters.predictor === 2 ? tiffRows(source, writer, parameters, memory) : pngRows(source, writer, parameters, memory);
 };

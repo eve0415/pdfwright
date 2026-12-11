@@ -11,15 +11,16 @@ import { imageByteRows } from '../../colorConvert/imageRows.ts';
 import { chargeImage, currentMeter } from '../../document/operation.ts';
 import { ParseError } from '../../error/parseError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
+import { cutRows } from '../../filter/cutRows.ts';
 import { decodeOwnedStream } from '../../filter/decodeStream.ts';
 import { undoPredictor, validatePredictor } from '../../filter/predictor.ts';
+import { streamedChunks } from '../../filter/streamedChunks.ts';
 import { inflateStreamChunksOnce } from '../../flate/inflate.ts';
 import { numberOf } from '../../font/fontValues.ts';
 import { decodeJpegRows } from '../../jpeg/decodeJpeg.ts';
 import { pdfName } from '../../object/pdfObject.ts';
 
 import { rowBytes } from './samples.ts';
-import { streamedChunks } from './streamedFilters.ts';
 
 const PREDICTOR = pdfName('Predictor').bytes;
 const COLORS = pdfName('Colors').bytes;
@@ -88,34 +89,6 @@ export interface SampleRowsOptions {
   /** Where the rows a predictor keeps are reserved, while the rows are read; the caller returns the iterator when it is done with it, which releases them. */
   readonly memory: RenderMemory;
 }
-
-const truncated = (row: number): ParseError => new ParseError(`the data ends at row ${String(row)}`, 0, 'image-truncated');
-
-// Rows of exactly `size` bytes cut from a sequence of chunks, `count` of them at most; data that ends inside the rows throws image-truncated.
-const cutRows = function* (chunks: Iterable<Uint8Array>, size: number, count: number): Generator<Uint8Array> {
-  let row = new Uint8Array(size);
-  let filled = 0;
-  let made = 0;
-  for (const chunk of chunks) {
-    let at = 0;
-    while (at < chunk.length && made < count) {
-      const take = Math.min(size - filled, chunk.length - at);
-      row.set(chunk.subarray(at, at + take), filled);
-      filled += take;
-      at += take;
-      if (filled === size) {
-        yield row;
-        made++;
-        row = new Uint8Array(size);
-        filled = 0;
-      }
-    }
-    if (made === count) {
-      return;
-    }
-  }
-  throw truncated(made);
-};
 
 type Deref = (value: PdfDirectObject | undefined) => PdfObject | undefined;
 

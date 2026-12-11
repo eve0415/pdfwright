@@ -1,0 +1,29 @@
+import { ParseError } from '../error/parseError.ts';
+
+const truncated = (row: number): ParseError => new ParseError(`the data ends at row ${String(row)}`, 0, 'image-truncated');
+
+/** Rows of exactly `size` bytes cut from a sequence of chunks, `count` of them at most, each a fresh array; data that ends inside the rows throws ParseError `image-truncated`, and no chunk is read past the last row. */
+export const cutRows = function* (chunks: Iterable<Uint8Array>, size: number, count: number): Generator<Uint8Array> {
+  let row = new Uint8Array(size);
+  let filled = 0;
+  let made = 0;
+  for (const chunk of chunks) {
+    let at = 0;
+    while (at < chunk.length && made < count) {
+      const take = Math.min(size - filled, chunk.length - at);
+      row.set(chunk.subarray(at, at + take), filled);
+      filled += take;
+      at += take;
+      if (filled === size) {
+        yield row;
+        made++;
+        row = new Uint8Array(size);
+        filled = 0;
+      }
+    }
+    if (made === count) {
+      return;
+    }
+  }
+  throw truncated(made);
+};

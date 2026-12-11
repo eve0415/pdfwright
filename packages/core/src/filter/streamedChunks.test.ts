@@ -1,23 +1,23 @@
-import type { PdfDirectObject, PdfObject } from '../../object/pdfObject.ts';
-import type { StreamBytes } from '../../object/streamBytes.ts';
-import type { LoadWarning } from '../../parse/loadWarning.ts';
+import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
+import type { StreamBytes } from '../object/streamBytes.ts';
+import type { LoadWarning } from '../parse/loadWarning.ts';
 
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
-import { encodeAscii85 } from '../../colorConvert/inlineAscii85.ts';
-import { ParseError } from '../../error/parseError.ts';
-import { ResourceLimitError } from '../../error/resourceLimitError.ts';
-import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts';
-import { processedBytesBudget } from '../../error/workBudget.ts';
-import { decodeStream, readStreamFilters } from '../../filter/decodeStream.ts';
-import { deflateZlib } from '../../flate/deflate.ts';
-import { PdfDictionaryEntries, pdfArray, pdfDictionary, pdfInteger, pdfName, pdfReference } from '../../object/pdfObject.ts';
-import { latin1Bytes } from '../../testing/pdfBuilder.ts';
-import { atCuts, cutPositions } from '../../testing/streamCuts.ts';
-import { RenderMemory } from '../renderMemory.ts';
+import { encodeAscii85 } from '../colorConvert/inlineAscii85.ts';
+import { ParseError } from '../error/parseError.ts';
+import { ResourceLimitError } from '../error/resourceLimitError.ts';
+import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
+import { processedBytesBudget } from '../error/workBudget.ts';
+import { deflateZlib } from '../flate/deflate.ts';
+import { PdfDictionaryEntries, pdfArray, pdfDictionary, pdfInteger, pdfName, pdfReference } from '../object/pdfObject.ts';
+import { RenderMemory } from '../render/renderMemory.ts';
+import { latin1Bytes } from '../testing/pdfBuilder.ts';
+import { atCuts, cutPositions } from '../testing/streamCuts.ts';
 
-import { streamedChunks } from './streamedFilters.ts';
+import { decodeStream, readStreamFilters } from './decodeStream.ts';
+import { streamedChunks } from './streamedChunks.ts';
 
 type PdfStream = Extract<PdfObject, { kind: 'stream' }>;
 
