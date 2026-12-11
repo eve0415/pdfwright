@@ -9,6 +9,7 @@ import { createBudget } from '../document/budget.ts';
 import { internalsOf } from '../document/documentInternals.ts';
 import { loadDocument } from '../document/loadDocument.ts';
 import { currentMeter } from '../document/operation.ts';
+import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { MAX_FONT_CACHE_BYTES } from '../font/boundedFonts.ts';
 import { FontCache } from '../font/fontCache.ts';
 import { fontDocument } from '../font/testing/fontDocument.ts';
@@ -247,6 +248,38 @@ const cyclePage = (steps: number, pad: number): LoadedDocument =>
       },
     ],
   });
+
+// The clip events of a page with font A a Type 0 font of BIG empty arrays, interpreted with maxClipPathBytes at `bytes`, or the reason of the ResourceLimitError that ends it.
+const clipsAt = (content: string, bytes: number): number | string => {
+  const document = loadDocument(
+    textPdfBytes({
+      pages: [{ content, resources: `/Font<<${FONT_RESOURCES}>>${OTHER_RESOURCES}` }],
+      objects: [
+        ...fontObjects({ B: BIG, C: BIG, D: BIG }).filter(object => object.number !== 10),
+        { number: 10, body: type0A('Identity-H', BIG) },
+        ...FIXED_OBJECTS,
+        CID_FONT,
+      ],
+    }),
+  );
+  const parts = internalsOf(document);
+  let clips = 0;
+  try {
+    if (parts !== undefined) {
+      interpretPage(parts, 0, {
+        maxClipPathBytes: bytes,
+        draw: event => {
+          if (event.kind === 'clip') {
+            clips += 1;
+          }
+        },
+      });
+    }
+  } catch (error: unknown) {
+    return error instanceof ResourceLimitError ? error.reason : String(error);
+  }
+  return clips;
+};
 
 describe('fonts that saved graphics states select', () => {
   it('draws a font the cache dropped from the reserve with no read, however often states alternate with another font', () => {
@@ -584,6 +617,15 @@ describe('fonts that saved graphics states select', () => {
       });
     }
     expect(known).toStrictEqual([true, false]);
+  });
+
+  it('counts the font of a text clip shown in a released font read again against maxClipPathBytes, as a Tf selecting it again does', () => {
+    // The glyph's 164 bytes and the 2,335 font A counts: 768, 4 for its key 10.0 and 4 for its BaseFont, 389 for its Subtype, 776 for its CIDSystemInfo kept as its Ordering, and 394 for its Encoding Identity-H.
+    const bound = 164 + 2335;
+    // The first read of A again, for the restored state, is charged only past what the Tf that selected A charged; the clip still counts the font it gives.
+    const restored = `${NESTED} BT ${' '.repeat(8)}7 Tr 0 0 Td <0041> Tj ET`;
+    const selected = `${NESTED} BT /A 1 Tf 7 Tr 0 0 Td <0041> Tj ET`;
+    expect([restored, selected].flatMap(content => [clipsAt(content, bound), clipsAt(content, bound - 1)])).toStrictEqual([1, 'clip-paths', 1, 'clip-paths']);
   });
 
   it('draws a form again once per state when the released font of its state fails to be read again, as on every draw', () => {
