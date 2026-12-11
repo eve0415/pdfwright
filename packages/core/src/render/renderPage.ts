@@ -114,7 +114,7 @@ export interface RenderedPage {
 
 /**
  * The bytes the paths, text clip glyphs and the fonts of those glyphs may count at once, `maxClipPathBytes` of the interpretation, at the default keptStateScaleBytes, which scales it: 4.5 MiB, past which ResourceLimitError `clip-paths` ends the page.
- * It exceeds the largest clipping path the renderer draws, 4,325,393 bytes: MAX_PATH_SEGMENTS curves, each in a subpath of its own, two verb bytes and four points of 16 bytes each, and a last move of 17 bytes, so that no clipping path that can be drawn ends a page alone; text clips count 164 bytes a glyph, so that more than 28,771 glyphs kept in clips at once end the page.
+ * It exceeds the largest clipping path the renderer draws, 4,325,393 bytes: MAX_PATH_SEGMENTS curves, each in a subpath of its own, two verb bytes and four points of 16 bytes each, and a last move of 17 bytes, so that no clipping path that can be drawn ends a page alone; text clips count 164 bytes a glyph and each font of their glyphs at least 768 bytes once for each text object (DrawFont `counted`), so that more than 28,771 glyphs kept in clips at once end the page, and fewer beside their fonts: 28,765 glyphs in one Helvetica written directly in the page's resources, which counts 1,181 bytes.
  */
 const RENDER_CLIP_PATH_BYTES = 4_718_592;
 

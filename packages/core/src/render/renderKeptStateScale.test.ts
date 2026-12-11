@@ -432,12 +432,17 @@ describe('the outlines a text clip keeps', () => {
   });
 });
 
-// A TrueType program whose A, glyph 1, draws a box `top` units high and whose B, glyph 2, a box 700 units high.
+// The outline of a box 500 units wide and `top` high whose bottom edge runs through 300 points, so that the outline cache counts it, with its font, at about 5,900 bytes: more than 4,096, and less than 6,144, which it passes beside a box's outline.
+const longBox = (top: number): ReadonlyArray<ReadonlyArray<readonly [number, number, boolean]>> => [
+  [...Array.from({ length: 300 }, (_, index) => [Math.round((500 * index) / 300), 0, true] as const), [500, 0, true], [500, top, true], [0, top, true]],
+];
+
+// A TrueType program whose A, glyph 1, draws a box `top` units high (`longBox`) and whose B, glyph 2, a box 700 units high.
 const program = (top: number): string =>
   latin1Text(
     syntheticTrueType({
       name: 'One',
-      glyphs: [{ advance: 500 }, { advance: 500, box: [0, 0, 500, top] }, { advance: 500, box: [0, 0, 500, 700] }],
+      glyphs: [{ advance: 500 }, { advance: 500, box: [0, 0, 500, top], contours: longBox(top) }, { advance: 500, box: [0, 0, 500, 700] }],
       characters: [
         [0x41, 1],
         [0x42, 2],
@@ -456,7 +461,7 @@ const MISSING: TestObject = {
   number: 20,
   body: '<</Type/Font/Subtype/TrueType/BaseFont/Missing/Encoding/WinAnsiEncoding/FirstChar 65/LastChar 65/Widths[500]>>',
 };
-// /F1, object 10, shows A; /F2, object 20, asks fontProvider for a program; /F1 shows A again 1 point to the right; all in one text clip, then a red fill of the page. At a keptStateScaleBytes of 4,096 the font entries and outlines kept hold one font, so /F2 drops /F1's entry and its outline, and /F1's second A reads them again.
+// /F1, object 10, shows A; /F2, object 20, asks fontProvider for a program; /F1 shows A again 1 point to the right; all in one text clip, then a red fill of the page. At a keptStateScaleBytes of 32,768 the font entries kept hold one font and the outline cache, 4,096 bytes, no outline of A, so /F2 drops /F1's entry, and /F1's second A reads it and its outline again. The clip counts 4,012 bytes against its bound of 4,608 there: three glyphs, and /F1 and /F2 at 1,950 and 1,570.
 const readAgain = textPdfBytes({
   pages: [
     {
@@ -503,8 +508,8 @@ describe('an outline a text clip reads again while it is built', () => {
     expect([
       columns(readAgain, DEFAULT.keptStateScaleBytes, false, [2, 12]),
       columns(readAgain, DEFAULT.keptStateScaleBytes, true, [2, 12]),
-      columns(readAgain, 4096, false, [2, 12]),
-      columns(readAgain, 4096, true, [2, 12]),
+      columns(readAgain, 32_768, false, [2, 12]),
+      columns(readAgain, 32_768, true, [2, 12]),
     ]).toStrictEqual([
       ['0,0,0,255,255', '0,0,0,255,255'],
       // The outline cache still holds /F1's A, read from the program before the edit.
@@ -514,36 +519,41 @@ describe('an outline a text clip reads again while it is built', () => {
     ]);
   });
 
-  // The least maxRenderBytes that draws the clip, 4,433 at the default keptStateScaleBytes, recorded there.
+  // The least maxRenderBytes that draws the clip, 111,016 at the default keptStateScaleBytes, recorded there.
   it('reserves an outline read again from the same program once', () => {
     expect([
-      draws(readAgain, DEFAULT.keptStateScaleBytes, 4432),
-      draws(readAgain, DEFAULT.keptStateScaleBytes, 4433),
-      draws(readAgain, 4096, 4432),
-      draws(readAgain, 4096, 4433),
+      draws(readAgain, DEFAULT.keptStateScaleBytes, 111_015),
+      draws(readAgain, DEFAULT.keptStateScaleBytes, 111_016),
+      draws(readAgain, 32_768, 111_015),
+      draws(readAgain, 32_768, 111_016),
     ]).toStrictEqual([false, true, false, true]);
   });
 
-  // At a keptStateScaleBytes of 8,192 the font entries kept hold one font and the outline cache both outlines: /F2 drops /F1's entry, and /F1's second A, read through a new entry after fontProvider replaced object 12, is given the path the cache still holds, which the clip reserves once.
+  // At a keptStateScaleBytes of 49,152 the font entries kept hold one font and the outline cache, 6,144 bytes, the outline of A: /F2 drops /F1's entry, and /F1's second A, read through a new entry after fontProvider replaced object 12, is given the path the cache still holds, which the clip reserves once.
   it('reserves the path the outline cache gives again once', () => {
-    expect([draws(readAgain, 8192, 4432, true), draws(readAgain, 8192, 4433, true)]).toStrictEqual([false, true]);
+    expect([draws(readAgain, 49_152, 111_015, true), draws(readAgain, 49_152, 111_016, true)]).toStrictEqual([false, true]);
+  });
+
+  // The clip's fonts count against the clipping paths' bound, 576 and 1,152 bytes at these keptStateScaleBytes, which the two fonts alone pass.
+  it('ends a page whose text clip keeps glyphs of two fonts at a keptStateScaleBytes of 4,096 or 8,192 with clip-paths', () => {
+    expect([refusal(readAgain, { keptStateScaleBytes: 4096 }), refusal(readAgain, { keptStateScaleBytes: 8192 })]).toStrictEqual(['clip-paths', 'clip-paths']);
   });
 });
 
 describe('the outlines a text clip keeps for two fonts over one program', () => {
-  // /F1 and /F4, two font objects over one program, each show A in one text clip, then a red fill: the outline cache gives each font a path of its own, which the clip keeps and reserves once for each. The least maxRenderBytes that draws the clip, 4,076 at the default keptStateScaleBytes, recorded there.
+  // /F1 and /F4, two font objects over one program, each show A in one text clip, then a red fill: the outline cache gives each font a path of its own, which the clip keeps and reserves once for each. The least maxRenderBytes that draws the clip, 116,078 at the default keptStateScaleBytes, recorded there.
   const page = textPdfBytes({
     pages: [{ content: 'BT 7 Tr /F1 1 Tf (A) Tj /F4 1 Tf (A) Tj ET 1 0 0 rg 0 0 2 1 re f', resources: '/Font<</F1 10 0 R/F4 40 0 R>>', entries: CROP }],
     objects: [...oneObjects, { number: 40, body: ONE }],
   });
 
   it('reserves the outline once for each font', () => {
-    expect([draws(page, DEFAULT.keptStateScaleBytes, 4075), draws(page, DEFAULT.keptStateScaleBytes, 4076)]).toStrictEqual([false, true]);
+    expect([draws(page, DEFAULT.keptStateScaleBytes, 116_077), draws(page, DEFAULT.keptStateScaleBytes, 116_078)]).toStrictEqual([false, true]);
   });
 });
 
 describe('an outline a text clip kept for a program after an edit put the program in place', () => {
-  // /F1 shows A; /F2 asks fontProvider for a program; /F1 shows A 1 point to the right, B off the page and A 1.5 points to the right, all in one text clip, then a red fill. At a keptStateScaleBytes of 8,192 the font entries kept hold one font and the outline cache one outline: /F2 drops /F1's entry, /F1's second A is given the 700-unit outline the cache still holds, kept under the program in place after an edit, and B drops that outline from the cache, so that the third A reads the program in place again. Columns 0.2 points into each A.
+  // /F1 shows A; /F2 asks fontProvider for a program; /F1 shows A 1 point to the right, B off the page and A 1.5 points to the right, all in one text clip, then a red fill. At a keptStateScaleBytes of 49,152 the font entries kept hold one font and the outline cache, 6,144 bytes, one outline: /F2 drops /F1's entry, /F1's second A is given the 700-unit outline the cache still holds, kept under the program in place after an edit, and B drops that outline from the cache, so that the third A reads the program in place again. Columns 0.2 points into each A.
   const page = textPdfBytes({
     pages: [
       {
@@ -556,7 +566,7 @@ describe('an outline a text clip kept for a program after an edit put the progra
   });
 
   it('clips each glyph that shares the program, font and glyph index with the outline kept first', () => {
-    expect([columns(page, 8192, false, [2, 12, 17]), columns(page, 8192, true, [2, 12, 17])]).toStrictEqual([
+    expect([columns(page, 49_152, false, [2, 12, 17]), columns(page, 49_152, true, [2, 12, 17])]).toStrictEqual([
       ['0,0,0,255,255', '0,0,0,255,255', '0,0,0,255,255'],
       ['0,0,0,255,255', '0,0,0,255,255', '0,0,0,255,255'],
     ]);

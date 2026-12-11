@@ -1,5 +1,5 @@
 {
-  "revision": 39,
+  "revision": 40,
   "nodeCharges": {
     "searchEndstream.unkeptBlock": 1024,
     "decodeStream.unkeptEndstream": 1455,
@@ -121,10 +121,12 @@
     "renderPage.tintTransforms": 5619,
     "renderPage.shading": 1989,
     "renderPage.repeatedShading": 6821,
-    "renderPage.clipPathsGlyphs": 29221,
-    "renderPage.clipPathsNode": 1410973,
+    "renderPage.clipPathsGlyphs": 29214,
+    "renderPage.clipPathsNode": 1410630,
     "renderPage.clipFont512Items": 2021,
     "renderPage.clipFont513Items": 1085,
+    "renderPage.clipFontStrings100": 1430,
+    "renderPage.clipFontStrings101": 472,
     "renderPage.stroke": 1106,
     "renderPage.roundJoinedStroke": 1366,
     "renderPage.farRoundJoin": 263719,

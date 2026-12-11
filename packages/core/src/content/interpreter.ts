@@ -573,7 +573,7 @@ export interface InterpretOptions extends InterpretHandlers {
   /** The clipping paths a draw handler is given that the page keeps at once, every path and text clip and every form's and tiling cell's BBox, counting those of every stream drawing the current one, MAX_CLIP_PATHS by default; past it ResourceLimitError `clip-paths` is thrown. A clipping path is kept until Q or the end of its stream. */
   readonly maxClipPaths?: number;
   /**
-   * The bytes the paths of the clipping paths counted by `maxClipPaths` hold at once: each path's verbs, one byte a verb, a move included, and points, 16 bytes each, as its RawPath keeps them from the node's clip event until Q or the end of its stream drops the node, and CLIP_GLYPH_HEAP_BYTES for each glyph of a text clip, and the DrawFont `counted` bytes of each font of its glyphs once for each text object, which only a font with more than DRAW_FONT_ITEMS reduced Encoding items or a BaseFont of more than DRAW_FONT_NAME_BYTES bytes has, from the show operator that adds them, in the text object of the current stream or of a stream drawing it, until its node is dropped or its text object or stream ends without making one; none for a node's own record. Past it ResourceLimitError `clip-paths` is thrown, before the node or the glyphs are kept or charged. Absent, the paths' bytes are not bounded apart from the nodes' count and `maxPathPoints`, and the glyphs apart from `maxClipGlyphs`.
+   * The bytes the paths of the clipping paths counted by `maxClipPaths` hold at once: each path's verbs, one byte a verb, a move included, and points, 16 bytes each, as its RawPath keeps them from the node's clip event until Q or the end of its stream drops the node, and CLIP_GLYPH_HEAP_BYTES for each glyph of a text clip, and the DrawFont `counted` bytes of each font of its glyphs, which count everything the DrawFont keeps of the font, once for each text object, from the show operator that adds them, in the text object of the current stream or of a stream drawing it, until its node is dropped or its text object or stream ends without making one; none for a node's own record. Past it ResourceLimitError `clip-paths` is thrown, before the node or the glyphs are kept or charged. Absent, the paths' bytes are not bounded apart from the nodes' count and `maxPathPoints`, and the glyphs apart from `maxClipGlyphs`.
    */
   readonly maxClipPathBytes?: number;
   /** The most lines, curves and closing lines a draw handler can draw of one clipping path: a clipping path of more is given to it with every verb and no points, which holds and is counted against `maxClipPathBytes` as its verbs only. Absent, every clipping path keeps its points. */
@@ -1242,7 +1242,7 @@ class Interpreter {
   private clipByteMarks: Array<number> = [];
   // The glyphs text objects have added to clips and not yet made into a node, in the current stream and the streams drawing it, which maxClipPathBytes counts beside clipPathBytes.
   private pendingClipGlyphs = 0;
-  // The DrawFont bytes counted for the fonts of the glyphs those text objects have added, which maxClipPathBytes counts beside them, and the fonts counted for the current text object with what they count, undefined while it has added none that counts.
+  // The DrawFont bytes counted for the fonts of the glyphs those text objects have added, which maxClipPathBytes counts beside them, and the fonts counted for the current text object with what they count, undefined while it has added no glyph to a clip.
   private pendingClipFontBytes = 0;
   private clipFonts: { readonly fonts: Set<DrawFont>; bytes: number } | undefined = undefined;
   // What the renderer reads of each model whose glyphs a draw handler is given, made at its first such glyph.
@@ -3122,7 +3122,7 @@ class Interpreter {
         throw new ResourceLimitError('clip-glyphs', `a page adds more than ${String(this.maxClipGlyphs)} glyphs to clips`);
       }
       // The font's counted bytes are counted once for each text object, at the first of its glyphs the text object adds.
-      const fontBytes = drawing.counted > 0 && this.clipFonts?.fonts.has(drawing) !== true ? drawing.counted : 0;
+      const fontBytes = this.clipFonts?.fonts.has(drawing) !== true ? drawing.counted : 0;
       if (
         this.maxClipPathBytes !== undefined &&
         this.clipPathBytes + (this.pendingClipGlyphs + drawn.length) * CLIP_GLYPH_HEAP_BYTES + this.pendingClipFontBytes + fontBytes > this.maxClipPathBytes

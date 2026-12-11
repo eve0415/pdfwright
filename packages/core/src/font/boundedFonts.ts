@@ -10,6 +10,7 @@ import type { CidMetrics, LoadContext, MetricsSlot, ReadRecorder, Residency, Sto
 import { currentMeter } from '../document/operation.ts';
 
 import { DirectFontValues } from './directFontValues.ts';
+import { instanceKey } from './drawFont.ts';
 import { DroppedFontRecords } from './droppedFontRecords.ts';
 import { BYTES_OBJECT_BYTES, loadFont } from './loadFont.ts';
 import { ReadSet } from './readSet.ts';
@@ -215,7 +216,7 @@ export class BoundedFonts implements ReadRecorder {
     const residency: Residency = { kept: true, onDrop: [] };
     const earlier = this.metrics.get(key);
     const metrics: MetricsSlot = { kept: earlier?.identitySerial === identitySerial ? earlier.metrics : undefined, built: undefined };
-    const tablesKey = `${key}@${String(identitySerial)}`;
+    const tablesKey = instanceKey({ key, identitySerial });
     // A model that shares the identity of the one it replaces must give what that model gave, which the objects that model read after its load, such as its glyph procedures, decided too, and takes the lookups and tables earlier models of the identity built: it records into the ReadSet those models recorded into, which the record kept. Serial 0 once the cache has forgotten a record, which a model of its key read before may have had, takes the lookups and tables earlier models of the serial built, from reads no set it can share recorded, so its set holds every number. No other load meets lookups or tables of its serial: any other serial is new, and serial 0 without a forgotten record is the key's first, since a model of the key that left the cache either left a record, which makes the next load take the identity or a new serial, or set `forgot`, and a load that fails builds neither.
     const reads = (same ? record.reads : undefined) ?? new ReadSet();
     if (!same && identitySerial === 0 && this.forgot) {

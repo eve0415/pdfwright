@@ -1,7 +1,7 @@
-import type { PdfDirectObject, PdfReference } from '../object/pdfObject.ts';
+import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObject.ts';
 import type { CidFontSubtype, FontModel, FontSubtype, VerticalExtent } from './fontModel.ts';
 
-import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
+import { forEachEntry, PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfName } from '../object/pdfObject.ts';
 
 const FONT_FILE = pdfName('FontFile').bytes;
@@ -13,8 +13,8 @@ const FONT_DESCRIPTOR = pdfName('FontDescriptor').bytes;
 const BASE_ENCODING = pdfName('BaseEncoding').bytes;
 const DIFFERENCES = pdfName('Differences').bytes;
 
-/** The key a font's outlines are kept under (GlyphOutlineCache): the font's key for the first identity its font cache gave the key, and the key followed by `@` and the identity serial for a later one (FontModel `identitySerial`), so that an outline read for one identity is never served for another. */
-const instanceKey = ({ key, identitySerial }: Pick<FontModel, 'key' | 'identitySerial'>): string =>
+/** The key of one identity of a font (FontModel `identitySerial`), under which its outlines (GlyphOutlineCache) and its program's tables (FontCache) are kept: the font's key for the first identity its font cache gave the key, and the key followed by `@` and the identity serial for a later one, so that what is read for one identity is never served for another; no font key holds `@`. */
+export const instanceKey = ({ key, identitySerial }: Pick<FontModel, 'key' | 'identitySerial'>): string =>
   identitySerial === 0 ? key : `${key}@${String(identitySerial)}`;
 
 /**
@@ -140,22 +140,25 @@ export const outlineFont = (font: FontModel): OutlineFont => ({
 const CID_SYSTEM_INFO = pdfName('CIDSystemInfo').bytes;
 const ORDERING = pdfName('Ordering').bytes;
 
-/** The reduced Encoding items (OutlineFont `encoding`) a DrawFont holds without counting them: 512, as many as a Differences array naming every code from 0 to 255 after an integer each reduces to. */
-export const DRAW_FONT_ITEMS = 512;
+/** The bytes a DrawFont counts for itself apart from the values it keeps: the DrawFont, its OutlineFont and vertical extent, and the objects that hold its key and BaseFont. */
+export const DRAW_FONT_BYTES = 768;
 
 /**
- * The bytes a DrawFont counts for each reduced Encoding item past DRAW_FONT_ITEMS: a slot of the reduced array and the reference object it holds.
- * Measured under V8 in Node 26 as heap and ArrayBuffer bytes after a forced collection, with 200 fonts in one text clip whose Differences arrays hold 10,512 references against 512: 59.9 bytes an item for references each to an object no other item names, and 14.7 for references all to one object, which share one reference object.
+ * The bytes a DrawFont counts for each value it keeps of the font's entries, apart from the bytes of a name or string and the items of an array: a value as the font dictionary, descendant or Encoding entry gives it, a dictionary written directly, and each entry kept of one.
+ * Measured under V8 in Node 26 as heap and ArrayBuffer bytes after a forced collection, over 1,000 fonts whose models and document were collected: a DrawFont of a simple font with a short BaseFont and no Encoding or descriptor held 685 bytes against the 1,166 it counts, one keeping a direct descriptor of five entries 2,685 against 3,470, one of a Type 0 font keeping every direct dictionary and entry a DrawFont keeps 4,430 against 5,406, and one keeping a name or string of 2,000 bytes 2,864 to 3,634 against 3,161 to 4,328.
+ */
+export const DRAW_FONT_VALUE_BYTES = 384;
+
+/**
+ * The bytes a DrawFont counts for each item of a reduced Differences array (OutlineFont `encoding`): a slot of the array and the reference or integer object it holds.
+ * Measured under V8 in Node 26 as heap and ArrayBuffer bytes after a forced collection, over 1,000 fonts: 60 bytes an item for references each to an object no other item names, 30 for codes 0 to 255 each written after an integer of its own, and 14 for 256 codes named in one run after one integer.
  */
 export const DRAW_FONT_ITEM_BYTES = 64;
-
-/** The BaseFont bytes a DrawFont holds without counting them: 127, the longest name ISO 32000-1:2008, Annex C, Table C.1 allows. */
-export const DRAW_FONT_NAME_BYTES = 127;
 
 /**
  * What the renderer reads of a font for a glyph a draw handler is given, a text clip's included, copied out of the model when the font's first such glyph is made, so that a glyph keeps none of the model, which the content interpreter's font cache may drop: its key, identity and identity serial, what fontOutlines reads (`outline`), its BaseFont, the font dictionary's Subtype entry and the descendant CIDFont's CIDSystemInfo entry as written, a direct CIDSystemInfo dictionary kept as its Ordering entry alone, the item count of a Differences array that a direct Encoding dictionary holds directly, and its vertical extent.
  * A reference is kept as written and read when the renderer reads the entry, so a DrawFont gives every read the model gives; an edit made during the call makes the font cache give a new model, with its own DrawFont, and leaves what a DrawFont copied from an earlier model as that model holds it.
- * `counted` is what the content interpreter counts against `maxClipPathBytes` for each text clip node that keeps the font's glyphs: DRAW_FONT_ITEM_BYTES for each reduced Encoding item past DRAW_FONT_ITEMS, which only references in a Differences array reach, and each BaseFont byte past DRAW_FONT_NAME_BYTES.
+ * `counted` is what the content interpreter counts against `maxClipPathBytes` for each text object that adds the font's glyphs to a clip, so that the bytes a clip's fonts hold are bounded with its paths and glyphs: DRAW_FONT_BYTES, a byte for each character of its key, and of its outlines' key when that is not its key, and for each byte of its BaseFont, and what each value it keeps of the font's entries counts (`keptBytes`): its Subtype and CIDSystemInfo entries, and its outlines' descriptor and Encoding entries, every item of a reduced Differences array included.
  */
 export interface DrawFont {
   readonly key: string;
@@ -178,33 +181,57 @@ const systemInfoRead = (value: PdfDirectObject | undefined): PdfDirectObject | u
   return value?.kind === 'dictionary' ? entriesRead(value.entries, [ORDERING], (_, entry) => scalarOrReference(entry)) : undefined;
 };
 
-// The items of a Differences array that a direct Encoding dictionary holds directly, of which a renderer making a font's entry again charges one each.
-const directDifferences = (value: PdfDirectObject | undefined): number | undefined => {
-  const array = value?.kind === 'dictionary' ? value.entries.get(DIFFERENCES) : undefined;
-  return array?.kind === 'array' ? array.items.length : undefined;
+// The bytes a DrawFont counts for a value it keeps: DRAW_FONT_VALUE_BYTES, and besides, a byte for each byte of a name or string, DRAW_FONT_ITEM_BYTES for each item of an array, the only one kept being a reduced Differences array, whose items are references, integers and one shared name, and what each entry of a dictionary counts.
+const keptBytes = (value: PdfDirectObject | undefined): number => {
+  if (value === undefined) {
+    return 0;
+  }
+  if (value.kind === 'name' || value.kind === 'string' || value.kind === 'invalid') {
+    return DRAW_FONT_VALUE_BYTES + value.bytes.length;
+  }
+  if (value.kind === 'array') {
+    return DRAW_FONT_VALUE_BYTES + value.items.length * DRAW_FONT_ITEM_BYTES;
+  }
+  let bytes = DRAW_FONT_VALUE_BYTES;
+  if (value.kind === 'dictionary') {
+    forEachEntry(value.entries, (_, entry) => {
+      bytes += keptBytes(entry);
+    });
+  }
+  return bytes;
 };
 
-// The reduced Encoding items an OutlineFont holds: those of the Differences array of a direct Encoding dictionary.
-const reducedItems = ({ encoding }: OutlineFont): number => {
-  const array = encoding?.kind === 'dictionary' ? encoding.entries.get(DIFFERENCES) : undefined;
-  return array?.kind === 'array' ? array.items.length : 0;
+// A value as written.
+const asWritten = (value: PdfDirectObject | undefined): PdfObject | undefined => value;
+
+/** The items of the Differences array (ISO 32000-1:2008, Table 114) of an Encoding entry `encoding`, it and the array each taken through `read`, as written by default; undefined where the entry is not a dictionary or its Differences entry not an array. */
+export const differencesItems = (
+  encoding: PdfDirectObject | undefined,
+  read: (value: PdfDirectObject | undefined) => PdfObject | undefined = asWritten,
+): number | undefined => {
+  const dictionary = read(encoding);
+  const array = dictionary?.kind === 'dictionary' ? read(dictionary.entries.get(DIFFERENCES)) : undefined;
+  return array?.kind === 'array' ? array.items.length : undefined;
 };
 
 /** What the renderer reads of `font` for a glyph a draw handler is given, copied out of the model, reading nothing from the document. */
 export const drawFont = (font: FontModel): DrawFont => {
   const outline = outlineFont(font);
-  const subtype = font.dictionary.get(SUBTYPE);
-  const nameBytes = font.baseFont?.length ?? 0;
+  const written = font.dictionary.get(SUBTYPE);
+  const subtype = written?.kind === 'reference' || written?.kind === 'name' ? written : undefined;
+  const cidSystemInfo = systemInfoRead(font.descendant?.dictionary.get(CID_SYSTEM_INFO));
+  const keys = font.key.length + (outline.instance === font.key ? 0 : outline.instance.length);
+  const values = keptBytes(subtype) + keptBytes(cidSystemInfo) + keptBytes(outline.descriptor) + keptBytes(outline.encoding);
   return {
     key: font.key,
     identity: font.identity,
     identitySerial: font.identitySerial,
     outline,
     baseFont: font.baseFont,
-    subtype: subtype?.kind === 'reference' || subtype?.kind === 'name' ? subtype : undefined,
-    cidSystemInfo: systemInfoRead(font.descendant?.dictionary.get(CID_SYSTEM_INFO)),
-    differences: directDifferences(font.dictionary.get(ENCODING)),
+    subtype,
+    cidSystemInfo,
+    differences: differencesItems(font.dictionary.get(ENCODING)),
     verticalExtent: font.verticalExtent,
-    counted: Math.max(0, reducedItems(outline) - DRAW_FONT_ITEMS) * DRAW_FONT_ITEM_BYTES + Math.max(0, nameBytes - DRAW_FONT_NAME_BYTES),
+    counted: DRAW_FONT_BYTES + keys + (font.baseFont?.length ?? 0) + values,
   };
 };

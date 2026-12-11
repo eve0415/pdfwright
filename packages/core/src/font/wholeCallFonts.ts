@@ -7,6 +7,7 @@ import type { FontModel } from './fontModel.ts';
 import type { FontSource } from './fontValues.ts';
 import type { StoredTables } from './loadFont.ts';
 
+import { instanceKey } from './drawFont.ts';
 import { loadFont } from './loadFont.ts';
 
 // What a model reports to `held`, which a whole-call cache does not count, and what stops a drop listener, which it never calls.
@@ -55,7 +56,7 @@ export class WholeCallFonts {
         sharedByEdits: [],
         residency: { kept: true, onDrop: [] },
         tables: this.tables,
-        tablesKey: `${key}@0`,
+        tablesKey: instanceKey({ key, identitySerial: 0 }),
         identity,
         origins: this.origins,
         metrics: { kept: undefined, built: undefined },

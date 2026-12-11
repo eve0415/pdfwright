@@ -99,10 +99,12 @@ const expectedInputs = {
   tintSource: '09bacf40d6684c1a8d5912d1a1e00378d5529fd1b3829fab965e1fc60015a0ff',
   shadingSource: '0045f661863b7f6b88d0ff239b54b055fe553137e14d70b662a626c3128a6648',
   repeatedShadingSource: 'd2893fcb33c5b9349dc95bc72b47d0c02477e687d1b73fe221d5301784b47387',
-  clipPathsGlyphsSource: 'ea2e78862473693db8126a402097bbf1e46d0662b938a8a6803ffbd96728dd63',
-  clipPathsNodeSource: '2ca533f9c6d7577e7401372d26094f6011213beda914da7b051cc6f3d108915a',
+  clipPathsGlyphsSource: '25d9b98e3bf952b68e7c736945f29fccd22f7af8e5e2c0f1898b6ab42b8c4259',
+  clipPathsNodeSource: '5f49002782b08ab5eede526bf9d56c3068cd0b3d151d95feaa234e4260e4e02b',
   clipFont512ItemsSource: '958a756289e9c8a0dc7d0f020a3f84a6fada126b175fb684ab7a2caaf4618d52',
   clipFont513ItemsSource: '33d1ee0308b8a2949664a439065af0fd9ddf93451f69eb5f978a41da63515889',
+  clipFontStrings100Source: '372180b15c5ab6099ed93b4cbe7336ae4075d18305eaaace935ef4c0a05985f8',
+  clipFontStrings101Source: '0ed76f8eefbc24a70ca45f1daa60932e578bf579f5af6623ec2844f2f5af86ba',
   strokeSource: '095ba1c078606ada91cb8c2510c1b0ac13932af15e8b7bce2aab8f331db029d0',
   roundJoinedStrokeSource: '5898880f1307a29111d20e3dfec5ebacd05fc040a4fb4795ab81798200a2e636',
   farRoundJoinSource: '706db414bf747c96f7a163ff42479f8e1ae7fa2d8fef12a8b20c4440e399545e',
@@ -2365,15 +2367,15 @@ const repeatedShadingSource = (): Uint8Array<ArrayBuffer> =>
     { number: 11, body: streamBody('/FunctionType 4/Domain[0 1]/Range[0 1]', '{0.5 mul 0.25 add}') },
   ]);
 
-// A text clip of `glyphs` copies of A in Helvetica, which has no program, so that each is kept as its box: 28,772 copies pass the 4,718,592 bytes of path renderPage lets a page's clips keep when they are shown, and 28,771 leave 148 bytes, which `then` may pass.
+// A text clip of `glyphs` copies of A in Helvetica, which has no program, so that each is kept as its box: beside the 1,181 bytes the font counts (768, 15 for its key direct:3.0:4631, 9 for Helvetica, and 389 for its Subtype Type1), 28,765 copies pass the 4,718,592 bytes of path renderPage lets a page's clips keep when they are shown, and 28,764 leave 115 bytes, which `then` may pass.
 const clipPathsSource = (glyphs: number, then = ''): Uint8Array<ArrayBuffer> =>
   renderSource(
     '/Font<</F1<</Type/Font/Subtype/Type1/BaseFont/Helvetica/FirstChar 65/LastChar 65/Widths[667]>>>>',
     `BT 7 Tr /F1 1 Tf (${'A'.repeat(glyphs)}) Tj ET ${then}`,
   );
 
-// A clip of one glyph (164 bytes) under a 227-byte bound, enough for 512 reduced Differences items but one byte short of the 64 bytes counted for the 513th.
-const clipFontOptions: RenderPageOptions = { keptStateScaleBytes: 1615 };
+// A clip of one glyph (164 bytes) in a font that counts 1,949 bytes and 64 for each reduced Differences item (768, 15 for its key direct:3.0:4631, 9 for Helvetica, 389 for its Subtype Type1, and 768 for its Encoding dictionary and Differences array), under a bound of 34,944 bytes, enough for 512 items with 63 bytes to spare, one short of the 64 counted for the 513th.
+const clipFontOptions: RenderPageOptions = { keptStateScaleBytes: 248_491 };
 const clipFontSource = (items: number): Uint8Array<ArrayBuffer> => {
   const references = Array.from({ length: items }, (_, index) => `${String(1000 + index)} 0 R`).join(' ');
   return renderSource(
@@ -2381,6 +2383,14 @@ const clipFontSource = (items: number): Uint8Array<ArrayBuffer> => {
     'BT 7 Tr /F1 12 Tf 4 4 Td (A) Tj ET 0 0 40 30 re f',
   );
 };
+
+// A clip of one glyph (164 bytes) in a Type 0 font written directly in the page's resources whose descendant's direct CIDSystemInfo has an Ordering of `bytes` bytes and whose direct descriptor a Flags string of as many, under a bound of 3,854 bytes. The font counts 3,489 bytes and two for each byte of `bytes`: 768, 15 for its key direct:3.0:4631, 3 for Cid, 389 for its Subtype Type0, 394 for its Encoding Identity-H, 768 for the CIDSystemInfo dictionary and its Ordering, and 1,152 for the descriptor dictionary, its Flags and its MissingWidth; so 100 bytes fit with one byte to spare, and 101 pass the bound by one.
+const clipFontStringsOptions: RenderPageOptions = { keptStateScaleBytes: 27_407 };
+const clipFontStringsSource = (bytes: number): Uint8Array<ArrayBuffer> =>
+  renderSource(
+    `/Font<</F1<</Type/Font/Subtype/Type0/BaseFont/Cid/Encoding/Identity-H/DescendantFonts[<</Type/Font/Subtype/CIDFontType0/BaseFont/Cid/CIDSystemInfo<</Registry(Adobe)/Ordering(${'O'.repeat(bytes)})/Supplement 0>>/FontDescriptor<</Type/FontDescriptor/FontName/Cid/Flags(${'F'.repeat(bytes)})/MissingWidth 5>>/DW 1000>>]>>>>`,
+    'BT 7 Tr /F1 12 Tf 4 4 Td <0001> Tj ET 0 0 40 30 re f',
+  );
 
 // One A shown in each of 1,025 simple fonts with no program, each given directly in the resources with a Differences array of five entries, so that the last font's entry is made while 1,024 are kept and is charged its Differences array.
 const keptFontEntriesSource = (): Uint8Array<ArrayBuffer> => {
@@ -2735,10 +2745,12 @@ const inputs = {
   maskImageOffPageSource: maskImageOffPageSource(),
   maskThinRowSource: maskThinRowSource(),
   maskKnockoutSideSource: maskKnockoutSideSource(),
-  clipPathsGlyphsSource: clipPathsSource(28_772),
-  clipPathsNodeSource: clipPathsSource(28_771, `0 0 m ${Array.from({ length: 8 }, (_, index) => `${String(index + 1)} ${String(index % 2)} l`).join(' ')} W n`),
+  clipPathsGlyphsSource: clipPathsSource(28_765),
+  clipPathsNodeSource: clipPathsSource(28_764, `0 0 m ${Array.from({ length: 8 }, (_, index) => `${String(index + 1)} ${String(index % 2)} l`).join(' ')} W n`),
   clipFont512ItemsSource: clipFontSource(512),
   clipFont513ItemsSource: clipFontSource(513),
+  clipFontStrings100Source: clipFontStringsSource(100),
+  clipFontStrings101Source: clipFontStringsSource(101),
   strokeSource: strokeSource(),
   roundJoinedStrokeSource: roundJoinedStrokeSource(),
   farRoundJoinSource: farRoundJoinSource(),
@@ -3184,6 +3196,8 @@ const chargeMeasurements = () => {
     'renderPage.clipPathsNode': () => renderedUntil(inputs.clipPathsNodeSource, 'clip-paths'),
     'renderPage.clipFont512Items': () => rendered(inputs.clipFont512ItemsSource, clipFontOptions),
     'renderPage.clipFont513Items': () => renderedUntil(inputs.clipFont513ItemsSource, 'clip-paths', clipFontOptions),
+    'renderPage.clipFontStrings100': () => rendered(inputs.clipFontStrings100Source, clipFontStringsOptions),
+    'renderPage.clipFontStrings101': () => renderedUntil(inputs.clipFontStrings101Source, 'clip-paths', clipFontStringsOptions),
     'renderPage.stroke': () => rendered(inputs.strokeSource),
     'renderPage.roundJoinedStroke': () => rendered(inputs.roundJoinedStrokeSource),
     'renderPage.farRoundJoin': () => rendered(inputs.farRoundJoinSource),
