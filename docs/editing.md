@@ -164,6 +164,10 @@ The filter list pairs full filter names with copies of their parameter dictionar
 
 Decoder warnings, such as a repaired Flate checksum, belong to the result. The caller owns `data` and can change it, including when the stream has no filters or the read stops before the first filter.
 
+`onIndirectRead(reference, read)` is called before the read follows each indirect reference after the stream itself: `F`, then `Filter` and its items, then `DecodeParms` and its items, then the decoder values of the filters the read reaches (`Predictor`, `Colors`, `BitsPerComponent`, `Columns` and `EarlyChange`, ISO 32000-1:2008, 7.4.4.3, Table 8, and the Crypt filter's `Name`, 7.4.10, Table 14). Each follow is reported, cache hits and repeats of one reference included, so a caller can cap the objects a decode reaches. `reference` is a fresh copy, and `read()` returns the object the decode resolves, resolving it at most once. When the callback throws or returns a thenable, an iterator or an async iterable before calling `read()`, a later call resolves nothing and throws the error the decode throws. The object is borrowed from the document: leave it, its contents and its byte arrays unchanged, since a change can reach this decode and later reads of the document. An edit of the document from the callback is not refused, and one made while the decode runs can leave it inconsistent. A throw refuses the decode before any filter runs and propagates unchanged.
+
+An indirect `Length` is read with the stream and is not reported. Neither are the objects the generated data of an image `convertToCmyk` converted is produced from, nor the references the decode does not follow: an image filter's own parameters and any key the decode does not use. A caller that caps JBIG2Decode's `JBIG2Globals` reads it itself. With `'stop'`, the decoder values of the byte filters after the first image filter are followed and reported like those before it, and the parameter dictionaries in `remainingFilters` keep their references unresolved.
+
 ### Image filters and `'stop'` mode
 
 DCTDecode, JPXDecode, CCITTFaxDecode and JBIG2Decode throw `UnsupportedFeatureError` with reason `stream-filter` by default. Pass `{ imageFilters: 'stop' }` to get the bytes before the first image filter, followed in `remainingFilters` by that filter and the rest of the chain with their parameter dictionaries. For example, after stripping ASCII85 from a DCT stream, pass the returned bytes to `decodeJpeg`.
@@ -174,11 +178,13 @@ In `'stop'` mode the whole chain is checked before any filter is applied. The sa
 
 Both reads refuse external-file streams and require a stream reference.
 
-| Condition                                               | Error                     | Reason            |
-| ------------------------------------------------------- | ------------------------- | ----------------- |
-| An external-file stream                                 | `UnsupportedFeatureError` | `external-stream` |
-| A free, absent, deleted or non-stream object            | `InvalidArgumentError`    | `not-a-stream`    |
-| Malformed filter names and parameter dictionary entries | `ParseError`              | `stream-filter`   |
+| Condition                                                                      | Error                     | Reason                   |
+| ------------------------------------------------------------------------------ | ------------------------- | ------------------------ |
+| An external-file stream                                                        | `UnsupportedFeatureError` | `external-stream`        |
+| A free, absent, deleted or non-stream object                                   | `InvalidArgumentError`    | `not-a-stream`           |
+| Malformed filter names and parameter dictionary entries                        | `ParseError`              | `stream-filter`          |
+| An `onIndirectRead` that is not a function                                     | `InvalidArgumentError`    | `stream-options`         |
+| An `onIndirectRead` that returned a thenable, an iterator or an async iterable | `InvalidArgumentError`    | `read-observer-callback` |
 
 The chain checks raise these errors:
 
@@ -204,3 +210,28 @@ PNG predictors count the sample bytes after stripping row tags. Flate or LZW out
 A raised limit is bounded only by that operation budget, and the read can allocate buffers up to the requested limit plus space for row tags and decoder work.
 
 Each method is one [document operation](../packages/core/README.md#work-per-operation), and a budget from [`createBudget`](../packages/core/README.md#one-budget-across-several-calls) charges several to one allowance. The decoded read charges the stream to `maxProcessedBytes` and the encoded read charges the work of resolving objects. Both reads run any pending conversion that produces the stream.
+
+### Row read
+
+`document.imageRows(reference, options)` returns a generator of an image XObject's rows, top first, so that a large image can be read, for example to downscale it, without holding its decoded data. Each row holds `ceil(Width × components × BitsPerComponent / 8)` bytes of packed samples, each row starting on a byte (ISO 32000-1:2008, 8.9.3), and is a fresh `Uint8Array<ArrayBuffer>` the caller owns and can keep or change. Width, Height, BitsPerComponent and ColorSpace come from the image dictionary (8.9.5.1, Table 89): an image mask has one component of 1 bit, and the colour space family gives the component count, Indexed 1, ICCBased its `N`, DeviceN the number of its colorant names and Lab 3. A value that gives no row size throws `ParseError` with reason `image-invalid`.
+
+It decodes the filters the decoded read decodes, FlateDecode and LZWDecode with their predictors, ASCIIHexDecode, ASCII85Decode, RunLengthDecode and the Identity Crypt filter, each filter reading the output of the one before it in chunks of 64 KiB as the rows are read. A predictor works on rows that its own DecodeParms size, from Colors, BitsPerComponent and Columns (7.4.4.3, Table 8), which can differ from the image's rows, and the read cuts image rows from its output. DCTDecode, JPXDecode, JBIG2Decode, CCITTFaxDecode and filters this library does not implement throw `UnsupportedFeatureError` with reason `stream-filter`.
+
+The call resolves the stream, its filters, its geometry and the decode parameters its filters read, and checks the options, those decode parameters and every row size, so each of those refusals is thrown by the call rather than by the first row. The decode itself runs as the generator is read.
+
+| Condition                                                                                                                                          | Error                     | Reason                 |
+| -------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------- | ---------------------- |
+| An image row, or a predictor's row, past `maxRowBytes`                                                                                             | `ResourceLimitError`      | `max-row-bytes`        |
+| More than 32 filters that decode                                                                                                                   | `ResourceLimitError`      | `render-filter-stages` |
+| An image filter or a filter this library does not implement                                                                                        | `UnsupportedFeatureError` | `stream-filter`        |
+| A Predictor that Table 10 does not define                                                                                                          | `UnsupportedFeatureError` | `stream-filter`        |
+| A Crypt filter that needs decryption                                                                                                               | `UnsupportedFeatureError` | `crypt-filter`         |
+| A decode parameter that is not an integer, predictor parameters outside Table 8, a Crypt filter after the first or a Crypt Name that is not a name | `ParseError`              | `stream-filter`        |
+| A Width, Height, BitsPerComponent or ColorSpace with no row size                                                                                   | `ParseError`              | `image-invalid`        |
+| Options that are not an object, or an invalid `maxRowBytes`                                                                                        | `InvalidArgumentError`    | `stream-options`       |
+
+`maxRowBytes` defaults to 4 MiB and bounds the image row and each predictor's row, without a PNG row's tag byte. With it and the limit of 32 filters, what the read holds at once is bounded: at most 288.25 KiB for each filter and 128 KiB for each predictor, besides each predictor's rows and the row being cut. A PNG predictor keeps two rows, its tagged row of up to `maxRowBytes` + 1 bytes and the row above, and TIFF Predictor 2 keeps one, so a chain of 32 FlateDecode filters with PNG predictors can hold about 64 times `maxRowBytes` in rows, 256 MiB at the default; lower `maxRowBytes` to bound that for untrusted files. A converted image adds its encoded data, which the read generates whole when the first row is read and holds until it ends.
+
+When the data ends before Height rows, the generator yields every whole row and then throws `ParseError` with reason `image-truncated`. A filter's own error for damaged data, such as a deflate stream cut short, is thrown once the rows before the damage are yielded, as the decoded read would throw it, unless every row came before it. The read stops at the last row and reads no further chunk, so a missing Flate trailer, bytes after the data or a damaged row past Height do not fail it, and no Flate trailer warning is reported.
+
+Each step of the generator runs under budgets of the document's limits that the read keeps for itself, as a stream from a streamed save's `toStream()` does: a budget from `createBudget` charges the call but not the rows, and a read left unfinished holds no operation open. When a filter in the chain decodes, the read is charged the encoded data and every byte of each chunk of up to 64 KiB that a filter or predictor decodes, and no chunk past the one that holds the last row is decoded, so a read of every row is charged what `decodeStream` charges when the decoded data ends in that chunk and less when it runs past it. With no filter or the Identity crypt filter alone, a read is charged the copy of the whole data, bytes past the last row included, as `decodeStream` is. A converted image generates its data when the first row is read.

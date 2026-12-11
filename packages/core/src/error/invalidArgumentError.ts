@@ -31,7 +31,7 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `invalid-rational` — A rational value has a denominator that is not positive.
  * - `cyclic-object` — An array or dictionary being copied, written, compared or digested contains itself.
  * - `sparse-array` — An array to copy or write has a hole or an undefined item.
- * - `stream-options` — A decoded stream read has invalid options.
+ * - `stream-options` — A decoded stream read or an image row read has invalid options.
  * - `glyph-cluster` — A glyph run or cluster has an invalid structure or an empty source or glyph list.
  * - `glyph-cluster-index` — A cluster offset is outside the run range or is not an integer.
  * - `glyph-cluster-boundary` — A cluster offset or run range splits a surrogate pair.
@@ -51,7 +51,7 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `budget-documents` — `createBudget` was given no document, or a value `loadDocument` did not return.
  * - `budget-options` — `createBudget` was given options that are not a plain object or that name a limit that is not a non-negative safe integer.
  * - `budget-callback` — A budget entry's callback is not a function, or returned a value whose work runs when it is consumed: a thenable, an iterator or an async iterable.
- * - `read-observer-callback` — A loaded document's `beforeRead` is not a function, or returned a value whose work runs when it is consumed: a thenable, an iterator or an async iterable.
+ * - `read-observer-callback` — A loaded document's `beforeRead` is not a function, or it or a `decodeStream` read's `onIndirectRead` returned a value whose work runs when it is consumed: a thenable, an iterator or an async iterable.
  * - `read-observer-reentry` — A loaded document's `beforeRead` callback read an object of the document it observes.
  * - `render-document` — `renderPage` was given a value `loadDocument` did not return.
  * - `render-page-index` — `renderPage` was given a page index that is not the index of a page of the document.

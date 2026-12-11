@@ -71,7 +71,7 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `max-recovered-objects` — Readable copies of objects that a reconstruction of a damaged file finds, bounded by maxRecoveredObjects.
  * - `max-render-bytes` — Live bytes in render scratch buffers and clip masks, 32 MiB by default.
  * - `max-render-pixels` — Pixels in a render buffer, 2,097,152 by default.
- * - `max-row-bytes` — Working bytes for one JPEG MCU row, bounded by maxRowBytes.
+ * - `max-row-bytes` — Working bytes for one JPEG MCU row, or one image row or predictor row that `imageRows` reads, bounded by maxRowBytes.
  * - `max-scans` — Scans read from a JPEG, bounded by maxScans.
  * - `max-structure-bytes` — Bytes one placement processes reading source objects it does not copy, bounded by maxStructureBytes.
  * - `max-table-gap-entries` — Entries for unused object numbers in a classic cross-reference table, bounded by maxTableGapEntries.

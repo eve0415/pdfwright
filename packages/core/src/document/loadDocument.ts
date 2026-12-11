@@ -12,6 +12,7 @@ import type { ObjectChange } from './editedObjects.ts';
 import type { FormCatalogEdit } from './formRecord.ts';
 import type { GroupOptions, PdfGroup } from './group.ts';
 import type { ImageOptions, ImageSourceOptions, PdfImage } from './image.ts';
+import type { ImageRowsOptions } from './imageRows.ts';
 import type { LoadedPage, ObjectResolver } from './loadedPage.ts';
 import type { DecodedStream, DecodeStreamOptions, EncodedStream } from './loadedStreams.ts';
 import type { OperationLimits } from './operation.ts';
@@ -49,10 +50,11 @@ import { registerInternals } from './documentInternals.ts';
 import { EditedObjects } from './editedObjects.ts';
 import { registerFontHost, undoUnitsOnFailure } from './fontRecord.ts';
 import { registerFormRecords } from './formRecord.ts';
+import { openImageRows } from './imageRows.ts';
 import { createInheritedCache, createLoadedPage, inherited } from './loadedPage.ts';
 import { readDecodedStream, readEncodedStream } from './loadedStreams.ts';
 import { LoadLog } from './loadLog.ts';
-import { defaultMaxImageBytes, defaultMaxProcessedBytes, withOperation } from './operation.ts';
+import { defaultMaxImageBytes, defaultMaxProcessedBytes, readInSteps, withOperation } from './operation.ts';
 import { enumeratePages } from './pageTree.ts';
 import { readFromChain, reconstruct, versionNumber } from './readStructure.ts';
 import { validateSavedPageBoxes } from './savedPageBoxes.ts';
@@ -198,6 +200,13 @@ export interface LoadedDocument {
    * A free, absent, deleted or non-stream object throws InvalidArgumentError with reason `not-a-stream`.
    */
   encodedStream: (reference: PdfReference) => EncodedStream;
+  /**
+   * Reads an image XObject's rows one at a time, top first, each `ceil(Width × components × BitsPerComponent / 8)` bytes of packed samples (ISO 32000-1:2008, 8.9.3), with the filters and their predictors undone, holding one row and each filter's working bytes rather than the decoded image, and for a converted image the whole encoded data the read generates. Each row is a fresh array the caller owns.
+   * The call resolves the stream, its filters, its geometry and the decode parameters its filters read, and checks `options`, those decode parameters and every row size, throwing what any of them refuses, as `decodeStream` would refuse the decode parameters, before it returns. Rows are decoded as the generator is read: each step runs under budgets of the document's limits that the read keeps for itself, as a stream from a streamed save's `toStream()` does, so a budget from `createBudget` does not charge them. Through a filter that decodes, the read is charged the encoded data and every byte of each chunk of up to 64 KiB that a filter or predictor decodes, and decodes no chunk past the one that holds the last row, so a read of every row is charged less than `decodeStream` only when the decoded data runs past that chunk; with no filter or the Identity crypt filter alone, the copy of the whole data is charged, as `decodeStream` charges it.
+   * Data that ends before Height rows yields every whole row and then throws ParseError with reason `image-truncated`; a filter's own error for damaged data, such as a deflate stream cut short, is thrown once the rows before it are yielded, unless every row came first. No chunk past the one that holds the last row is decoded, and damage after the last row is not reported.
+   * DCTDecode, JPXDecode, JBIG2Decode, CCITTFaxDecode and any filter this library does not implement throw UnsupportedFeatureError with reason `stream-filter` from the call.
+   */
+  imageRows: (reference: PdfReference, options?: ImageRowsOptions) => Generator<Uint8Array<ArrayBuffer>>;
   /**
    * Replaces an object in use, keeping its number and generation.
    * It copies the object and makes fixed-length views of a stream's spans. It copies a single array in shared or resizable memory.
@@ -523,6 +532,11 @@ class LoadedPdf implements LoadedDocument {
 
   encodedStream(reference: PdfReference): EncodedStream {
     return this.operation(() => readEncodedStream(this.objects, reference));
+  }
+
+  imageRows(reference: PdfReference, options?: ImageRowsOptions): Generator<Uint8Array<ArrayBuffer>> {
+    const rows = this.operation(() => openImageRows(this.objects, reference, options));
+    return readInSteps(rows, this.limits);
   }
 
   set(reference: PdfReference, value: PdfObject): void {
