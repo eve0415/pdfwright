@@ -11,7 +11,7 @@ import { parsePdfDate, pdfDateObject } from '../date/pdfDate.ts';
 import { PdfDictionaryEntries, pdfName, pdfString } from '../object/pdfObject.ts';
 
 import { pdfTextString } from './documentInfo.ts';
-import { MAPPED_ROWS, comparableText } from './mapping.ts';
+import { MAPPED_ROWS, comparableText, isMappable, textItems } from './mapping.ts';
 import { finerThan, parseXmpDate, pdfDateText, xmpDateString, xmpDateText } from './xmp/xmpDate.ts';
 
 /** Values to reconcile across Info and XMP: modificationDate is required, omitted optional values keep stored data, and null or empty text removes it under ISO 32000-1:2008, 14.3.2 and XMP Part 3, Table 20. */
@@ -196,14 +196,15 @@ class Resolver {
     }
     // A value the mapping does not read is reported as the XML it was written as.
     const [first] = this.occurrences.get(key) ?? [];
-    if ((value?.kind === 'opaque' || value?.kind === 'uri') && first !== undefined) {
+    if (value !== undefined && !isMappable(value) && first !== undefined) {
       this.reconciled.push({ key, from, discarded: this.packetText.slice(first.textSpan.start, first.textSpan.end) });
     }
-    if (value?.kind !== 'array') {
+    const items = value === undefined ? undefined : textItems(value);
+    if (items === undefined) {
       return;
     }
     let carried = false;
-    for (const item of value.items) {
+    for (const item of items) {
       if (!carried && item.text === written) {
         carried = true;
       } else {
@@ -265,7 +266,7 @@ class Resolver {
     const row = this.row(key);
     const found = this.occurrences.get(key) ?? [];
     const [only] = found;
-    if (found.length !== 1 || (only?.value.kind !== 'opaque' && only?.value.kind !== 'uri')) {
+    if (found.length !== 1 || only === undefined || isMappable(only.value)) {
       return undefined;
     }
     this.kept.add(key);

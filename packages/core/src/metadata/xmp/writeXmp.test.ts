@@ -70,7 +70,7 @@ describe('writing XMP packets', () => {
       createDate: undefined,
     };
     expect(readBack(newPacket(values))).toStrictEqual([
-      ['http://purl.org/dc/elements/1.1/description', { kind: 'array', type: 'Alt', items: [{ text: 'a\r\nb\tc', language: 'x-default' }] }],
+      ['http://purl.org/dc/elements/1.1/description', { kind: 'array', type: 'Alt', items: [{ kind: 'text', text: 'a\r\nb\tc', language: 'x-default' }] }],
       ['http://ns.adobe.com/pdf/1.3/Producer', { kind: 'text', text: 'Producer', language: undefined }],
       ['http://ns.adobe.com/xap/1.0/CreatorTool', { kind: 'text', text: 'Creator', language: undefined }],
       ['http://ns.adobe.com/xap/1.0/ModifyDate', { kind: 'text', text: '2024-01-02T00:00:00Z', language: undefined }],
@@ -103,8 +103,8 @@ describe('properties', () => {
       fc.property(value, value, value, (title, author, keywords) => {
         const bytes = newPacket({ ...VALUES, title, author, keywords });
         expect([valueOf(bytes, 'title'), valueOf(bytes, 'creator'), valueOf(bytes, 'Keywords')]).toStrictEqual([
-          { kind: 'array', type: 'Alt', items: [{ text: title, language: 'x-default' }] },
-          { kind: 'array', type: 'Seq', items: [{ text: author, language: undefined }] },
+          { kind: 'array', type: 'Alt', items: [{ kind: 'text', text: title, language: 'x-default' }] },
+          { kind: 'array', type: 'Seq', items: [{ kind: 'text', text: author, language: undefined }] },
           { kind: 'text', text: keywords, language: undefined },
         ]);
       }),

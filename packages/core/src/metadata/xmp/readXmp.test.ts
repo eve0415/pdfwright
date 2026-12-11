@@ -1,7 +1,8 @@
 import type { ResourceLimitReason } from '../../error/resourceLimitError.ts';
-import type { ReadXmp, ReadXmpOptions, XmpFinding, XmpProperty, XmpReadResult } from './readXmp.ts';
+import type { ReadXmp, ReadXmpOptions, XmpFinding, XmpProperty, XmpReadResult, XmpStructField, XmpValue } from './readXmp.ts';
+import type { XmlSpan } from './xmlTokenizer.ts';
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, onTestFinished } from 'vitest';
 
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
@@ -90,6 +91,13 @@ const unwrapped = (properties: ReadonlyArray<XmpProperty>, findings: ReadonlyArr
   packet: { encoding: 'utf8', wrapper: { begin: false, end: undefined }, subject: '', properties, findings },
 });
 
+// A structure field holding simple text.
+const textField = (namespace: string, localName: string, text: string, language?: string): XmpStructField => ({
+  namespace,
+  localName,
+  value: { kind: 'text', text, language },
+});
+
 describe('reading XMP packets', () => {
   it('reads simple, attribute, URI, language alternative, ordered and opaque properties', () => {
     const text = packet(
@@ -111,8 +119,8 @@ describe('reading XMP packets', () => {
           kind: 'array',
           type: 'Alt',
           items: [
-            { text: 'Title', language: 'x-default' },
-            { text: '題', language: 'ja' },
+            { kind: 'text', text: 'Title', language: 'x-default' },
+            { kind: 'text', text: '題', language: 'ja' },
           ],
         },
       ],
@@ -123,13 +131,27 @@ describe('reading XMP packets', () => {
           kind: 'array',
           type: 'Seq',
           items: [
-            { text: 'A', language: undefined },
-            { text: 'B', language: undefined },
+            { kind: 'text', text: 'A', language: undefined },
+            { kind: 'text', text: 'B', language: undefined },
           ],
         },
       ],
       ['http://ns.adobe.com/xap/1.0/CreateDate', 'element', { kind: 'text', text: '2024-01-01T00:00:00Z', language: undefined }],
-      ['http://ns.adobe.com/xap/1.0/Thumbnails', 'element', { kind: 'opaque' }],
+      [
+        'http://ns.adobe.com/xap/1.0/Thumbnails',
+        'element',
+        {
+          kind: 'array',
+          type: 'Alt',
+          items: [
+            {
+              kind: 'struct',
+              fields: [{ namespace: 'http://ns.adobe.com/xap/1.0/', localName: 'width', value: { kind: 'text', text: '1', language: undefined } }],
+              language: undefined,
+            },
+          ],
+        },
+      ],
       ['http://ns.adobe.com/xap/1.0/BaseURL', 'element', { kind: 'uri', uri: 'http://example.com/' }],
       ['http://purl.org/dc/elements/1.1/empty', 'element', { kind: 'text', text: '', language: undefined }],
     ]);
@@ -361,21 +383,211 @@ describe('reading XMP packets', () => {
     );
     expect(summary(text)).toStrictEqual([
       ['http://ns.adobe.com/pdf/1.3/Producer', 'attribute', { kind: 'text', text: 'P', language: 'fr' }],
-      ['http://purl.org/dc/elements/1.1/subject', 'element', { kind: 'array', type: 'Bag', items: [{ text: 'a', language: 'fr' }] }],
+      ['http://purl.org/dc/elements/1.1/subject', 'element', { kind: 'array', type: 'Bag', items: [{ kind: 'text', text: 'a', language: 'fr' }] }],
     ]);
   });
 
-  // XMP Part 1 7.5 and 7.7: only an array of rdf:li items with simple values, or a URI given by rdf:resource alone on an empty element, is read; anything else is kept as opaque.
+  // XMP Part 1 7.6: a structure as a nested rdf:Description holding its fields as attributes and elements, as rdf:parseType="Resource" (RDF/XML Syntax 2.11), and as attributes of an empty property element (RDF/XML Syntax 2.12); fields of one local name in two namespaces stay apart.
+  it('reads each form of a structure with its fields in document order, and an empty one', () => {
+    const text = packet(
+      '<rdf:Description rdf:about="" xmlns:p="urn:p" xmlns:q="urn:q">' +
+        '<p:described><rdf:Description q:f="1" p:f="2"><q:f>3</q:f><p:g>4</p:g></rdf:Description></p:described>' +
+        '<p:resource rdf:parseType="Resource"><q:f>1</q:f><p:f>2</p:f></p:resource>' +
+        '<p:attributes q:f="1" p:f="2"/>' +
+        '<p:emptyResource rdf:parseType="Resource"/>' +
+        '<p:emptyDescription><rdf:Description/></p:emptyDescription>' +
+        '<p:empty/>' +
+        '</rdf:Description>',
+    );
+    expect(summary(text)).toStrictEqual([
+      [
+        'urn:pdescribed',
+        'element',
+        {
+          kind: 'struct',
+          fields: [textField('urn:q', 'f', '1'), textField('urn:p', 'f', '2'), textField('urn:q', 'f', '3'), textField('urn:p', 'g', '4')],
+          language: undefined,
+        },
+      ],
+      ['urn:presource', 'element', { kind: 'struct', fields: [textField('urn:q', 'f', '1'), textField('urn:p', 'f', '2')], language: undefined }],
+      ['urn:pattributes', 'element', { kind: 'struct', fields: [textField('urn:q', 'f', '1'), textField('urn:p', 'f', '2')], language: undefined }],
+      ['urn:pemptyResource', 'element', { kind: 'struct', fields: [], language: undefined }],
+      ['urn:pemptyDescription', 'element', { kind: 'struct', fields: [], language: undefined }],
+      ['urn:pempty', 'element', { kind: 'text', text: '', language: undefined }],
+    ]);
+  });
+
+  // XMP Part 1 6: an array item and a field may hold a value of any kind.
+  // An empty rdf:li whose attributes are all fields is a structure, as an empty property element is (RDF/XML Syntax 2.12).
+  it('reads arrays and structures nested in each other, URI items and items of attribute fields', () => {
+    const text = packet(
+      '<rdf:Description rdf:about="" xmlns:p="urn:p">' +
+        '<p:nested rdf:parseType="Resource"><p:list><rdf:Seq><rdf:li>a</rdf:li><rdf:li rdf:resource="urn:b"/></rdf:Seq></p:list><p:inner p:f="c"/></p:nested>' +
+        '<p:matrix><rdf:Seq><rdf:li><rdf:Seq><rdf:li>1</rdf:li><rdf:li>2</rdf:li></rdf:Seq></rdf:li><rdf:li><rdf:Bag/></rdf:li></rdf:Seq></p:matrix>' +
+        '<p:fieldItems><rdf:Bag><rdf:li p:q="x"/></rdf:Bag></p:fieldItems>' +
+        '</rdf:Description>',
+    );
+    expect(summary(text)).toStrictEqual([
+      [
+        'urn:pnested',
+        'element',
+        {
+          kind: 'struct',
+          fields: [
+            {
+              namespace: 'urn:p',
+              localName: 'list',
+              value: {
+                kind: 'array',
+                type: 'Seq',
+                items: [
+                  { kind: 'text', text: 'a', language: undefined },
+                  { kind: 'uri', uri: 'urn:b' },
+                ],
+              },
+            },
+            { namespace: 'urn:p', localName: 'inner', value: { kind: 'struct', fields: [textField('urn:p', 'f', 'c')], language: undefined } },
+          ],
+          language: undefined,
+        },
+      ],
+      [
+        'urn:pmatrix',
+        'element',
+        {
+          kind: 'array',
+          type: 'Seq',
+          items: [
+            {
+              kind: 'array',
+              type: 'Seq',
+              items: [
+                { kind: 'text', text: '1', language: undefined },
+                { kind: 'text', text: '2', language: undefined },
+              ],
+            },
+            { kind: 'array', type: 'Bag', items: [] },
+          ],
+        },
+      ],
+      ['urn:pfieldItems', 'element', { kind: 'array', type: 'Bag', items: [{ kind: 'struct', fields: [textField('urn:p', 'q', 'x')], language: undefined }] }],
+    ]);
+  });
+
+  it('gives a structure and each of its fields the xml:lang in effect for it', () => {
+    const text = packet(
+      '<rdf:Description rdf:about="" xmlns:p="urn:p" xml:lang="de">' +
+        '<p:own xml:lang="en" rdf:parseType="Resource"><p:f>a</p:f><p:g xml:lang="fr">b</p:g></p:own>' +
+        '<p:inherited p:f="c"/>' +
+        '<p:described xml:lang="en"><rdf:Description xml:lang="fr" p:f="g"/></p:described>' +
+        '<p:alt><rdf:Alt><rdf:li xml:lang="x-default" rdf:parseType="Resource"><p:f>d</p:f></rdf:li><rdf:li xml:lang="ja"><rdf:Description p:f="e"/></rdf:li></rdf:Alt></p:alt>' +
+        '</rdf:Description>',
+    );
+    expect(summary(text)).toStrictEqual([
+      ['urn:pown', 'element', { kind: 'struct', fields: [textField('urn:p', 'f', 'a', 'en'), textField('urn:p', 'g', 'b', 'fr')], language: 'en' }],
+      ['urn:pinherited', 'element', { kind: 'struct', fields: [textField('urn:p', 'f', 'c', 'de')], language: 'de' }],
+      ['urn:pdescribed', 'element', { kind: 'struct', fields: [textField('urn:p', 'f', 'g', 'fr')], language: 'en' }],
+      [
+        'urn:palt',
+        'element',
+        {
+          kind: 'array',
+          type: 'Alt',
+          items: [
+            { kind: 'struct', fields: [textField('urn:p', 'f', 'd', 'x-default')], language: 'x-default' },
+            { kind: 'struct', fields: [textField('urn:p', 'f', 'e', 'ja')], language: 'ja' },
+          ],
+        },
+      ],
+    ]);
+  });
+
+  // XMP Part 1 7.5–7.8: only simple text, a URI given by rdf:resource alone on an empty element, an array of rdf:li items and a structure are read, and only when every item and field in them is; a qualified value and anything else is kept as opaque.
   it.each([
     ['an array with an item that is not rdf:li', '<dc:subject><rdf:Bag><dc:x>a</dc:x></rdf:Bag></dc:subject>'],
     ['an array item with nested elements', '<dc:subject><rdf:Bag><rdf:li><dc:x>a</dc:x></rdf:li></rdf:Bag></dc:subject>'],
     ['an array beside text', '<dc:subject>text<rdf:Bag><rdf:li>a</rdf:li></rdf:Bag></dc:subject>'],
     ['a resource with text', '<dc:subject rdf:resource="urn:x">text</dc:subject>'],
     ['a resource with another attribute', '<dc:subject rdf:resource="urn:x" dc:other="y"/>'],
+    ['a qualified value', '<dc:subject rdf:parseType="Resource"><rdf:value>v</rdf:value><dc:q>x</dc:q></dc:subject>'],
+    ['a qualified value in an rdf:Description', '<dc:subject><rdf:Description><rdf:value>v</rdf:value><dc:q>x</dc:q></rdf:Description></dc:subject>'],
+    [
+      'a structure with a qualified field',
+      '<dc:subject rdf:parseType="Resource"><dc:x>a</dc:x><dc:y rdf:parseType="Resource"><rdf:value>b</rdf:value></dc:y></dc:subject>',
+    ],
+    [
+      'an array of structures with one qualified item',
+      '<dc:subject><rdf:Bag><rdf:li rdf:parseType="Resource"><dc:x>a</dc:x></rdf:li><rdf:li><rdf:Description><rdf:value>b</rdf:value><dc:q>x</dc:q></rdf:Description></rdf:li></rdf:Bag></dc:subject>',
+    ],
+    ['an array item with a qualifier and text', '<dc:subject><rdf:Bag><rdf:li dc:q="x">a</rdf:li></rdf:Bag></dc:subject>'],
+    ['a nested rdf:Description with rdf:about', '<dc:subject><rdf:Description rdf:about="urn:x" dc:x="a"/></dc:subject>'],
+    ['a nested rdf:Description with rdf:nodeID', '<dc:subject><rdf:Description rdf:nodeID="n" dc:x="a"/></dc:subject>'],
+    ['a nested rdf:Description with text', '<dc:subject><rdf:Description>text<dc:x>a</dc:x></rdf:Description></dc:subject>'],
+    ['two nested rdf:Description elements', '<dc:subject><rdf:Description dc:x="a"/><rdf:Description dc:y="b"/></dc:subject>'],
+    ['a literal', '<dc:subject rdf:parseType="Literal"><dc:x>a</dc:x></dc:subject>'],
+    ['a structure beside text', '<dc:subject rdf:parseType="Resource">text<dc:x>a</dc:x></dc:subject>'],
+    ['a field attribute beside rdf:parseType', '<dc:subject rdf:parseType="Resource" dc:x="a"/>'],
+    ['a field attribute on an element with text', '<dc:subject dc:x="a">text</dc:subject>'],
+    ['a field in no namespace', '<dc:subject rdf:parseType="Resource"><x>a</x></dc:subject>'],
+    ['an attribute in no namespace', '<dc:subject x="a"/>'],
+    ['an array whose container carries an attribute', '<dc:subject><rdf:Bag dc:q="x"><rdf:li>a</rdf:li></rdf:Bag></dc:subject>'],
+    [
+      'an array item with a qualifier holding an array',
+      '<dc:subject><rdf:Bag><rdf:li dc:q="x"><rdf:Seq><rdf:li>a</rdf:li></rdf:Seq></rdf:li></rdf:Bag></dc:subject>',
+    ],
+    [
+      'a literal array item holding an array',
+      '<dc:subject><rdf:Bag><rdf:li rdf:parseType="Literal"><rdf:Seq><rdf:li>a</rdf:li></rdf:Seq></rdf:li></rdf:Bag></dc:subject>',
+    ],
+    [
+      'an array item with rdf:resource holding an array',
+      '<dc:subject><rdf:Bag><rdf:li rdf:resource="urn:x"><rdf:Seq><rdf:li>a</rdf:li></rdf:Seq></rdf:li></rdf:Bag></dc:subject>',
+    ],
+    [
+      'a structure field with a qualifier holding an array',
+      '<dc:subject rdf:parseType="Resource"><dc:f dc:q="x"><rdf:Seq><rdf:li>a</rdf:li></rdf:Seq></dc:f></dc:subject>',
+    ],
   ])('keeps %s as opaque', (_name, property) => {
     expect(summary(packet(`<rdf:Description rdf:about="" ${DC}>${property}</rdf:Description>`))).toStrictEqual([
       ['http://purl.org/dc/elements/1.1/subject', 'element', { kind: 'opaque' }],
     ]);
+  });
+
+  // RDF/XML Syntax 2.17: rdf:ID on a property element names the statement, and xml:space and xml:base describe the content, so the value is still the array.
+  // rdf:parseType="Resource" and a field attribute beside element content are not RDF/XML an XMP writer produces; the array they hold is read, as the metadata mapping reads it.
+  it.each([
+    ['rdf:ID', 'rdf:ID="t1"'],
+    ['rdf:parseType="Resource"', 'rdf:parseType="Resource"'],
+    ['a field attribute', 'dc:q="x"'],
+    ['xml:space', 'xml:space="preserve"'],
+    ['xml:base', 'xml:base="urn:b"'],
+  ])('reads an array whose property element carries %s', (_name, attribute) => {
+    const property = `<dc:subject ${attribute}><rdf:Seq><rdf:li>a</rdf:li><rdf:li xml:lang="fr">b</rdf:li></rdf:Seq></dc:subject>`;
+    expect(summary(packet(`<rdf:Description rdf:about="" ${DC}>${property}</rdf:Description>`))).toStrictEqual([
+      [
+        'http://purl.org/dc/elements/1.1/subject',
+        'element',
+        {
+          kind: 'array',
+          type: 'Seq',
+          items: [
+            { kind: 'text', text: 'a', language: undefined },
+            { kind: 'text', text: 'b', language: 'fr' },
+          ],
+        },
+      ],
+    ]);
+  });
+
+  it('keeps a change a caller makes to an opaque value out of every later read', () => {
+    const text = packet(`<rdf:Description rdf:about="" ${DC}><dc:subject rdf:parseType="Literal">a</dc:subject></rdf:Description>`);
+    const value = properties(text)[0]?.value ?? {};
+    // A shared value the change reached is put back, so that a failure here does not spread to other tests.
+    onTestFinished(() => {
+      Reflect.set(value, 'kind', 'opaque');
+    });
+    Reflect.set(value, 'kind', 'text');
+    expect(summary(text)).toStrictEqual([['http://purl.org/dc/elements/1.1/subject', 'element', { kind: 'opaque' }]]);
   });
 });
 
@@ -527,6 +739,154 @@ describe('readXmp', () => {
       }),
     );
     expect([limitReason(text), limitReason(attributes(257))]).toStrictEqual([read, 'xmp-attributes']);
+  });
+
+  // Levels of structures written with rdf:parseType="Resource" below rdf:RDF and rdf:Description, around an empty-element structure one level deeper.
+  const structChain = (levels: number): string =>
+    `<rdf:RDF ${RDF}><rdf:Description xmlns:p="urn:p">${'<p:a rdf:parseType="Resource">'.repeat(levels)}<p:b p:c="1"/>${'</p:a>'.repeat(levels)}</rdf:Description></rdf:RDF>`;
+
+  it('reads structures nested to the 64th level and throws ResourceLimitError at 65', () => {
+    const text = structChain(62);
+    let value: XmpValue = {
+      kind: 'struct',
+      fields: [{ namespace: 'urn:p', localName: 'b', value: { kind: 'struct', fields: [textField('urn:p', 'c', '1')], language: undefined } }],
+      language: undefined,
+    };
+    for (let level = 1; level < 62; level++) {
+      value = { kind: 'struct', fields: [{ namespace: 'urn:p', localName: 'a', value }], language: undefined };
+    }
+    const read = unwrapped([
+      { namespace: 'urn:p', localName: 'a', form: 'element', span: { start: text.indexOf('<p:a'), end: text.indexOf('</rdf:Description>') }, value },
+    ]);
+    expect([limitReason(text), limitReason(structChain(63))]).toStrictEqual([read, 'xmp-depth']);
+  });
+
+  // The namespace declaration is on rdf:Description, so every attribute of the structure is a field.
+  const fieldAttributes = (count: number): string =>
+    `<rdf:RDF ${RDF}><rdf:Description xmlns:p="urn:p"><p:s ${Array.from({ length: count }, (_, index) => `p:f${String(index)}="${String(index)}"`).join(' ')}/></rdf:Description></rdf:RDF>`;
+
+  it('reads a structure of 256 attribute fields and throws ResourceLimitError at 257', () => {
+    const text = fieldAttributes(256);
+    const read = unwrapped([
+      {
+        namespace: 'urn:p',
+        localName: 's',
+        form: 'element',
+        span: { start: text.indexOf('<p:s'), end: text.indexOf('</rdf:Description>') },
+        value: {
+          kind: 'struct',
+          fields: Array.from({ length: 256 }, (_, index) => textField('urn:p', `f${String(index)}`, String(index))),
+          language: undefined,
+        },
+      },
+    ]);
+    expect([limitReason(text), limitReason(fieldAttributes(257))]).toStrictEqual([read, 'xmp-attributes']);
+  });
+
+  // The shape Adobe Illustrator writes its thumbnail in (XMP Part 2, xmp:Thumbnails and the Thumbnail structure of xmpGImg), with the base64 image broken into lines of 76 characters by character references, as RFC 2045 6.8 has it.
+  it('reads an Illustrator thumbnail and history as structures', () => {
+    const lines = [
+      '/9j/4AAQSkZJRgABAgEASABIAAD/7QAsUGhvdG9zaG9wIDMuMAA4QklNA+0AAAAAABAASAAAAAEA',
+      'AQBIAAAAAQAB/+4ADkFkb2JlAGTAAAAAAf/bAIQABgQEBAUEBgUFBgkGBQYJCwgGBggLDAoKCwoK',
+      'DBAMDAwMDAwQDA4PEA8ODBMTFBQTExwbGxscHx8fHx8fHx8fHwEHBwcNDA0YEBAYGhURFRofHx8f',
+      'Hx8f',
+    ];
+    const text = [
+      '<?xpacket begin="\u{FEFF}" id="W5M0MpCehiHzreSzNTczkc9d"?>',
+      '<x:xmpmeta xmlns:x="adobe:ns:meta/" x:xmptk="Adobe XMP Core 9.1-c001">',
+      `   <rdf:RDF ${RDF}>`,
+      '      <rdf:Description rdf:about="" xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmlns:xmpGImg="http://ns.adobe.com/xap/1.0/g/img/">',
+      '         <xmp:CreatorTool>Adobe Illustrator 28.0 (Macintosh)</xmp:CreatorTool>',
+      '         <xmp:Thumbnails>',
+      '            <rdf:Alt>',
+      '               <rdf:li rdf:parseType="Resource">',
+      '                  <xmpGImg:width>256</xmpGImg:width>',
+      '                  <xmpGImg:height>140</xmpGImg:height>',
+      '                  <xmpGImg:format>JPEG</xmpGImg:format>',
+      `                  <xmpGImg:image>${lines.join('&#xA;')}</xmpGImg:image>`,
+      '               </rdf:li>',
+      '            </rdf:Alt>',
+      '         </xmp:Thumbnails>',
+      '      </rdf:Description>',
+      '      <rdf:Description rdf:about="" xmlns:xmpMM="http://ns.adobe.com/xap/1.0/mm/" xmlns:stEvt="http://ns.adobe.com/xap/1.0/sType/ResourceEvent#">',
+      '         <xmpMM:History>',
+      '            <rdf:Seq>',
+      '               <rdf:li rdf:parseType="Resource">',
+      '                  <stEvt:action>created</stEvt:action>',
+      '                  <stEvt:instanceID>xmp.iid:1</stEvt:instanceID>',
+      '               </rdf:li>',
+      '               <rdf:li rdf:parseType="Resource">',
+      '                  <stEvt:action>saved</stEvt:action>',
+      '                  <stEvt:changed>/</stEvt:changed>',
+      '               </rdf:li>',
+      '            </rdf:Seq>',
+      '         </xmpMM:History>',
+      '      </rdf:Description>',
+      '   </rdf:RDF>',
+      '</x:xmpmeta>',
+      '<?xpacket end="w"?>',
+    ].join('\n');
+    const IMG = 'http://ns.adobe.com/xap/1.0/g/img/';
+    const EVT = 'http://ns.adobe.com/xap/1.0/sType/ResourceEvent#';
+    // Spans are byte offsets, and the wrapper's byte-order mark is three bytes in UTF-8.
+    const span = (name: string): XmlSpan => ({
+      start: encode(text.slice(0, text.indexOf(`<${name}>`))).length,
+      end: encode(text.slice(0, text.indexOf(`</${name}>`) + `</${name}>`.length)).length,
+    });
+    expect(readXmp(encode(text))).toStrictEqual({
+      ok: true,
+      packet: {
+        encoding: 'utf8',
+        wrapper: { begin: true, end: 'w' },
+        subject: '',
+        properties: [
+          {
+            namespace: 'http://ns.adobe.com/xap/1.0/',
+            localName: 'CreatorTool',
+            form: 'element',
+            span: span('xmp:CreatorTool'),
+            value: { kind: 'text', text: 'Adobe Illustrator 28.0 (Macintosh)', language: undefined },
+          },
+          {
+            namespace: 'http://ns.adobe.com/xap/1.0/',
+            localName: 'Thumbnails',
+            form: 'element',
+            span: span('xmp:Thumbnails'),
+            value: {
+              kind: 'array',
+              type: 'Alt',
+              items: [
+                {
+                  kind: 'struct',
+                  fields: [
+                    textField(IMG, 'width', '256'),
+                    textField(IMG, 'height', '140'),
+                    textField(IMG, 'format', 'JPEG'),
+                    textField(IMG, 'image', lines.join('\n')),
+                  ],
+                  language: undefined,
+                },
+              ],
+            },
+          },
+          {
+            namespace: 'http://ns.adobe.com/xap/1.0/mm/',
+            localName: 'History',
+            form: 'element',
+            span: span('xmpMM:History'),
+            value: {
+              kind: 'array',
+              type: 'Seq',
+              items: [
+                { kind: 'struct', fields: [textField(EVT, 'action', 'created'), textField(EVT, 'instanceID', 'xmp.iid:1')], language: undefined },
+                { kind: 'struct', fields: [textField(EVT, 'action', 'saved'), textField(EVT, 'changed', '/')], language: undefined },
+              ],
+            },
+          },
+        ],
+        findings: [],
+      },
+    });
   });
 
   // Levels of p:a around one more element, which is the 65th level when `around` is 62.

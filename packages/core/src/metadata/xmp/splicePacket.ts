@@ -26,8 +26,9 @@ const ENCODING_DECLARATION = /^(<\?xml[ \t\r\n][^?]*?[ \t\r\n]encoding[ \t\r\n]*
 const textValue = (value: string | undefined): XmpValue | undefined => (value === undefined ? undefined : { kind: 'text', text: value, language: undefined });
 
 const arrayValue = (type: 'Alt' | 'Seq', value: string | undefined): XmpValue | undefined =>
-  value === undefined ? undefined : { kind: 'array', type, items: [{ text: value, language: type === 'Alt' ? 'x-default' : undefined }] };
+  value === undefined ? undefined : { kind: 'array', type, items: [{ kind: 'text', text: value, language: type === 'Alt' ? 'x-default' : undefined }] };
 
+// Equality of every kind of value, structures and arrays item by item, so that a kept property of any kind reads back as itself.
 const sameValue = (left: XmpValue, right: XmpValue): boolean => {
   if (left.kind === 'text' && right.kind === 'text') {
     return left.text === right.text && left.language === right.language;
@@ -38,12 +39,22 @@ const sameValue = (left: XmpValue, right: XmpValue): boolean => {
   if (left.kind === 'opaque' || right.kind === 'opaque') {
     return left.kind === right.kind;
   }
+  if (left.kind === 'struct' && right.kind === 'struct') {
+    return (
+      left.language === right.language &&
+      left.fields.length === right.fields.length &&
+      left.fields.every((field, index) => {
+        const other = right.fields[index];
+        return other !== undefined && field.namespace === other.namespace && field.localName === other.localName && sameValue(field.value, other.value);
+      })
+    );
+  }
   if (left.kind !== 'array' || right.kind !== 'array' || left.type !== right.type || left.items.length !== right.items.length) {
     return false;
   }
   return left.items.every((item, index) => {
     const other = right.items[index];
-    return other !== undefined && item.text === other.text && item.language === other.language;
+    return other !== undefined && sameValue(item, other);
   });
 };
 
