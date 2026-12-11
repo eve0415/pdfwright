@@ -1,4 +1,4 @@
-import type { StreamBytes } from '../object/streamBytes.ts';
+import type { StreamBytes } from '../object/publicObject.ts';
 import type { Run } from './dynamicBlockFixture.ts';
 import type { FlateWarning } from './inflate.ts';
 

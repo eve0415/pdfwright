@@ -1,4 +1,5 @@
-import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
+import type { PdfDirectObject } from '../object/pdfObject.ts';
+import type { PdfObject } from '../object/publicObject.ts';
 import type { PackCandidate, PackedObjects } from './objectStreamWriter.ts';
 import type { Entry } from './xrefWriter.ts';
 
@@ -10,10 +11,10 @@ import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { processedBytesBudget } from '../error/workBudget.ts';
 import { inflateZlib } from '../flate/inflate.ts';
 import { PdfDictionaryEntries, pdfArray, pdfDictionary, pdfInteger, pdfName, pdfReal, pdfReference, pdfString } from '../object/pdfObject.ts';
-import { contiguousStreamBytes } from '../object/streamBytes.ts';
+import { heldContiguousBytes } from '../object/streamBytes.ts';
 import { DEFAULT_MAX_TOKEN_BYTES } from '../parse/lexer.ts';
 import { DEFAULT_MAX_OBJECT_VALUES } from '../parse/parseObject.ts';
-import { serializeObject } from '../serialize/serializeObject.ts';
+import { serializeValue } from '../serialize/serializeObject.ts';
 import { packedPdf } from '../testing/packedPdf.ts';
 import { latin1Bytes, latin1Text } from '../testing/pdfBuilder.ts';
 import { decodeObjectStream, parseMember } from '../xref/objectStream.ts';
@@ -24,7 +25,7 @@ import { packObjects, parsesWhole } from './objectStreamWriter.ts';
 const OPTIONS = { fractionDigits: 6 } as const;
 const NULL = { kind: 'null' } as const;
 const bool = (value: boolean): PdfDirectObject => ({ kind: 'boolean', value });
-const serialize = (candidate: PackCandidate): Uint8Array => serializeObject(candidate.value, OPTIONS);
+const serialize = (candidate: PackCandidate): Uint8Array => serializeValue(candidate.value, OPTIONS);
 
 const dictionary = (entries: ReadonlyArray<readonly [string, PdfDirectObject]>): Extract<PdfObject, { kind: 'dictionary' }> =>
   pdfDictionary(new PdfDictionaryEntries(entries.map(([key, value]) => [pdfName(key).bytes, value])));
@@ -48,8 +49,8 @@ const compressed = (objectNumber: number, streamNumber: number, index: number): 
 // Each stream's number, its dictionary as written (Length counting the compressed data) and its data decompressed.
 const written = (packed: PackedObjects): Array<readonly [number, string, string]> =>
   packed.streams.map(({ objectNumber, value }) => {
-    const head = serializeObject({ kind: 'dictionary', entries: value.dictionary }, OPTIONS);
-    return [objectNumber, latin1Text(head), latin1Text(inflateZlib(contiguousStreamBytes(value.data)).data)] as const;
+    const head = serializeValue({ kind: 'dictionary', entries: value.dictionary }, OPTIONS);
+    return [objectNumber, latin1Text(head), latin1Text(inflateZlib(heldContiguousBytes(value.data)).data)] as const;
   });
 
 // Each stream's number and N, the shape the limits decide.
@@ -305,7 +306,7 @@ describe('packObjects', () => {
         },
       },
     );
-    const data = packed.streams.map(({ value }) => latin1Text(inflateZlib(contiguousStreamBytes(value.data)).data));
+    const data = packed.streams.map(({ value }) => latin1Text(inflateZlib(heldContiguousBytes(value.data)).data));
     expect([data.length, data.filter(text => text.includes('?')), returned.length]).toStrictEqual([10, [], 1000]);
     expect(data[9]?.endsWith('(member 0999)')).toBe(true);
   });
@@ -358,8 +359,8 @@ describe('packObjects', () => {
       ],
       [1, 9, 14],
     ]);
-    expect([...objects.keys()].map(objectNumber => latin1Text(serializeObject(document.get(pdfReference(objectNumber, 0)), OPTIONS)))).toStrictEqual(
-      values.map(value => latin1Text(serializeObject(value, OPTIONS))),
+    expect([...objects.keys()].map(objectNumber => latin1Text(serializeValue(document.get(pdfReference(objectNumber, 0)), OPTIONS)))).toStrictEqual(
+      values.map(value => latin1Text(serializeValue(value, OPTIONS))),
     );
   });
 });
@@ -410,7 +411,7 @@ describe('properties', () => {
           return decoded === undefined
             ? ''
             : latin1Text(
-                serializeObject(
+                serializeValue(
                   parseMember(decoded, { objectNumber: entry.objectNumber, index: entry.generation }, context, processedBytesBudget(Number.MAX_SAFE_INTEGER)),
                   OPTIONS,
                 ),
@@ -418,7 +419,7 @@ describe('properties', () => {
         });
         const packedNumbers = packed.entries.map(entry => entry.objectNumber);
         expect([read, [...packedNumbers, ...numbers(packed.topLevel)].toSorted((left, right) => left - right), numbers(packed.topLevel)]).toStrictEqual([
-          packedNumbers.map(objectNumber => latin1Text(serializeObject(values[objectNumber - 1] ?? NULL, OPTIONS))),
+          packedNumbers.map(objectNumber => latin1Text(serializeValue(values[objectNumber - 1] ?? NULL, OPTIONS))),
           numbers(candidates),
           numbers(candidates.filter(({ value }) => value.kind === 'reference' || value.kind === 'null')),
         ]);

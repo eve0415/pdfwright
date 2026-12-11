@@ -19,6 +19,7 @@ import { inflateStreamChunksOnce } from '../../flate/inflate.ts';
 import { numberOf } from '../../font/fontValues.ts';
 import { decodeJpegRows } from '../../jpeg/decodeJpeg.ts';
 import { pdfName } from '../../object/pdfObject.ts';
+import { memoryStreamBytes } from '../../object/streamBytes.ts';
 
 import { rowBytes } from './samples.ts';
 
@@ -165,7 +166,7 @@ const endless = function* (rows: Generator<Uint8Array>): Generator<Uint8Array> {
   }
 };
 
-const jpegRows = (data: StreamBytes, filter: StreamFilter, document: DocumentInternals, options: SampleRowsOptions, deref: Deref): SampleRows => {
+const jpegRows = (encoded: StreamBytes, filter: StreamFilter, document: DocumentInternals, options: SampleRowsOptions, deref: Deref): SampleRows => {
   const transform = integer(filter.parameters, COLOR_TRANSFORM, 'ColorTransform', -1, deref);
   if (transform !== -1 && transform !== 0 && transform !== 1) {
     throw new ParseError('the DCTDecode ColorTransform is not 0 or 1', 0, 'stream-filter');
@@ -174,6 +175,8 @@ const jpegRows = (data: StreamBytes, filter: StreamFilter, document: DocumentInt
   const limits = { maxDecodedBytes: document.maxDecodedBytes, maxCoefficientBytes: options.maxCoefficientBytes };
   const { width, height, cells } = options;
   const scaleOf: JpegScaleChooser = components => (cells === undefined ? 'full' : jpegScaleOf(width, height, cells, components));
+  // The JPEG decoder takes its data whole, so data still in a source read in pages is read into memory first.
+  const data = memoryStreamBytes(encoded);
   // Each row is taken as it is yielded and none is kept, so the decoded samples are not held and maxDecodedBytes does not bound them: the rows hold one MCU row, reserved below, beside the coefficients a progressive frame keeps, which maxCoefficientBytes bounds.
   const { jpeg, bandBytes, bandRows } =
     transform === 0 || transform === 1 ? decodeJpegRows(data, { ...limits, colorTransform: transform }, scaleOf) : decodeJpegRows(data, limits, scaleOf);

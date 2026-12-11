@@ -3,7 +3,7 @@ import type { StreamProducer } from '../document/editedObjects.ts';
 import type { LoadedDocument } from '../document/loadDocument.ts';
 import type { RenderingIntent } from '../icc/iccStructure.ts';
 import type { PdfDirectObject } from '../object/pdfObject.ts';
-import type { StreamBytes } from '../object/streamBytes.ts';
+import type { MemoryStreamBytes, StreamBytes } from '../object/streamBytes.ts';
 import type { RewriteColorOptions } from './rewriteContent.ts';
 
 import { ByteWriter } from '../bytes/byteWriter.ts';
@@ -47,7 +47,7 @@ export interface ConvertedInlineImage {
 
 interface InlineConfig {
   readonly document: LoadedDocument;
-  readonly image: InlineImage<StreamBytes>;
+  readonly image: InlineImage<MemoryStreamBytes>;
   readonly resources: PdfDictionaryEntries;
   readonly options: RewriteColorOptions;
   readonly intent: RenderingIntent;
@@ -66,7 +66,7 @@ const invalid = (detail: string): never => {
   throw new ValidationError(detail, 'color-space');
 };
 
-const parameters = (image: InlineImage<StreamBytes>): Map<string, PdfDirectObject> => {
+const parameters = (image: InlineImage<MemoryStreamBytes>): Map<string, PdfDirectObject> => {
   // ISO 32000-1:2008, 8.9.7, Table 93: inline image keys have the meanings of image dictionary keys and may use the listed abbreviations.
   const values = new Map<string, PdfDirectObject>();
   if (image.parameters.length % 2 !== 0) {

@@ -6,6 +6,7 @@ import { internalsOf } from '../document/documentInternals.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfInteger, pdfName } from '../object/pdfObject.ts';
+import { memoryStreamBytes } from '../object/streamBytes.ts';
 
 export interface NamedInlineImage extends ConvertedInlineImage {
   readonly name: string;
@@ -98,7 +99,7 @@ export const addInlineXObjects = (document: LoadedDocument, resources: PdfDictio
     }
     const reference =
       image.produce === undefined
-        ? document.object({ kind: 'stream', dictionary, data: image.data })
+        ? document.object({ kind: 'stream', dictionary, data: memoryStreamBytes(image.data) })
         : internals.objects.addProduced(dictionary, image.produce);
     mapped.set(name, reference);
   }

@@ -1,5 +1,6 @@
 import type { CMapProvider } from '../font/cmap/cmapProvider.ts';
-import type { PdfDictionaryEntries, PdfObject } from '../object/pdfObject.ts';
+import type { PdfDictionaryEntries } from '../object/pdfObject.ts';
+import type { PdfObject } from '../object/publicObject.ts';
 import type { SavedPdf, StreamedSavedPdf } from '../write/savedPdf.ts';
 import type { LoadedDocument } from './loadDocument.ts';
 import type { LoadedPage } from './loadedPage.ts';

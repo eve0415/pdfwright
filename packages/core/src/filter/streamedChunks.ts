@@ -15,7 +15,7 @@ import { decodeCompressedChunks, dynamicTrees, FIXED, inflateStreamChunksOnce } 
 import { HUFFMAN_SYMBOL_BITS, HUFFMAN_SYMBOL_MASK } from '../flate/tables.ts';
 import { nameIs } from '../object/nameBytes.ts';
 import { pdfName } from '../object/pdfObject.ts';
-import { streamSpans } from '../object/streamBytes.ts';
+import { isSourceStreamBytes, streamSpans } from '../object/streamBytes.ts';
 import { isWhitespace } from '../parse/characterClass.ts';
 
 import { paeth, validatePredictor } from './predictor.ts';
@@ -892,7 +892,14 @@ const cryptError = (values: DecoderValues): Error | undefined => {
 /** The input of the next stage: the stream's encoded data, or the chunks the stage before it yields. */
 type StageInput = { readonly kind: 'raw'; readonly data: StreamBytes } | { readonly kind: 'chunks'; readonly chunks: Generator<Uint8Array> };
 
+// The stream's own data, a span at a time; data still in a source read in pages is read a page at a time as the next stage asks for it.
 const rawChunks = function* (data: StreamBytes): Generator<Uint8Array> {
+  if (isSourceStreamBytes(data)) {
+    for (let index = 0; index < data.spanCount; index++) {
+      yield data.span(index);
+    }
+    return;
+  }
   for (const span of streamSpans(data)) {
     if (span.length > 0) {
       yield span;

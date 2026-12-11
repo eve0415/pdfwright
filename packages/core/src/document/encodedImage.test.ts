@@ -12,7 +12,7 @@ import { dynamicBlock, lengths, zlib } from '../flate/dynamicBlockFixture.ts';
 import { decodeJpeg } from '../jpeg/decodeJpeg.ts';
 import { pt } from '../length/length.ts';
 import { pdfArray, pdfInteger, pdfName } from '../object/pdfObject.ts';
-import { contiguousStreamBytes } from '../object/streamBytes.ts';
+import { heldContiguousBytes } from '../object/streamBytes.ts';
 
 import { createDocumentHandles } from './documentHandles.ts';
 import { prepareFlateImage, prepareJpegImage } from './encodedImage.ts';
@@ -46,7 +46,7 @@ const passedThrough = (data: Uint8Array, components: 1 | 3 | 4, width = 8, heigh
   if (image.kind !== 'stream') {
     throw new Error('missing image');
   }
-  return contiguousStreamBytes(image.data);
+  return heldContiguousBytes(image.data);
 };
 const refusal = (data: Uint8Array, components: 1 | 3 | 4, reason: string, width = 8, height = 8): void => {
   for (const validateJpeg of [true, false]) {
@@ -93,7 +93,7 @@ describe('encoded image', () => {
     if (image.kind !== 'stream') {
       throw new Error('missing image stream');
     }
-    expect(contiguousStreamBytes(image.data)).toStrictEqual(data);
+    expect(heldContiguousBytes(image.data)).toStrictEqual(data);
     withOperation([], { maxProcessedBytes: 1000, maxImageBytes: 1000 }, () => {
       expect(
         decodeStream(image, {
@@ -158,7 +158,7 @@ describe('encoded image', () => {
     if (image.kind !== 'stream') {
       throw new Error('missing image stream');
     }
-    expect(contiguousStreamBytes(image.data)).toStrictEqual(data);
+    expect(heldContiguousBytes(image.data)).toStrictEqual(data);
   });
 
   it.each(['checksum', 'truncated', 'tag', 'predictor'] as const)('rejects malformed Flate input: %s', kind => {
@@ -214,7 +214,7 @@ describe('encoded image ownership and limits', () => {
           }
           expect(object.data).toStrictEqual(index === 0 ? data : maskData);
           if (previous[index] === undefined) {
-            previous[index] = contiguousStreamBytes(object.data);
+            previous[index] = heldContiguousBytes(object.data);
           }
           expect(object.data).toBe(previous[index]);
         }
@@ -463,7 +463,7 @@ describe('JPEG image registration', () => {
         if (image.kind !== 'stream') {
           throw new Error('missing JPEG image');
         }
-        expect(contiguousStreamBytes(image.data)).toStrictEqual(data);
+        expect(heldContiguousBytes(image.data)).toStrictEqual(data);
         expect(entry(written, image, 'Filter')).toStrictEqual(pdfName('DCTDecode'));
         expect(image.dictionary.get(pdfName('Decode').bytes)).toStrictEqual(
           components === 4 && adobe ? pdfArray([1, 0, 1, 0, 1, 0, 1, 0].map(pdfInteger)) : undefined,
@@ -506,7 +506,7 @@ describe('JPEG image registration', () => {
     if (mask.kind !== 'stream') {
       throw new Error('missing mask');
     }
-    expect(contiguousStreamBytes(mask.data)).toStrictEqual(data);
+    expect(heldContiguousBytes(mask.data)).toStrictEqual(data);
     expect(entry(written, mask, 'Filter')).toStrictEqual(pdfName('DCTDecode'));
     expect([...decodeJpeg(data).rows()].flatMap(row => [...row])).toStrictEqual(Array.from({ length: 64 }, () => 32));
   });
@@ -535,7 +535,7 @@ describe('JPEG pass-through validation', () => {
     if (image.kind !== 'stream') {
       throw new Error('missing image');
     }
-    expect(contiguousStreamBytes(image.data)).toStrictEqual(rgbImageJpeg(true));
+    expect(heldContiguousBytes(image.data)).toStrictEqual(rgbImageJpeg(true));
   });
 
   it.each(['cut', 'codes', 'dc', 'ac'] as const)('refuses damaged %s entropy data with an intact EOI', kind => {
@@ -548,7 +548,7 @@ describe('JPEG pass-through validation', () => {
     if (image.kind !== 'stream') {
       throw new Error('missing image');
     }
-    expect(contiguousStreamBytes(image.data)).toStrictEqual(data);
+    expect(heldContiguousBytes(image.data)).toStrictEqual(data);
   });
 
   it('refuses a DC table value above 11 that the scan never codes, with validation on and off', () => {

@@ -988,7 +988,7 @@ describe('indirect read observer', () => {
   });
 
   it('settles a kept read with the error thrown while its result is inspected', () => {
-    for (const trap of ['get', 'has', 'getPrototypeOf'] as const) {
+    for (const trap of ['get', 'has'] as const) {
       const failure = new Error(trap);
       let kept: (() => ReadonlyPdfObject) | undefined;
       // Set as a property, since the declared type takes no result.
@@ -1001,6 +1001,14 @@ describe('indirect read observer', () => {
       expect(thrownBy(() => predictorChain().decodeStream(reference, options))).toBe(failure);
       expect(thrownBy(kept)).toBe(failure);
     }
+  });
+
+  it('reads on past a result whose prototype cannot be read, which is neither a thenable nor an iterator', () => {
+    // Set as a property, since the declared type takes no result.
+    const options = Object.defineProperty({} satisfies DecodeStreamOptions, 'onIndirectRead', {
+      value: () => failingResult('getPrototypeOf', new Error('getPrototypeOf')),
+    });
+    expect(predictorChain().decodeStream(reference, options)).toStrictEqual(predictorResult);
   });
 
   it('passes the generation of each reference it follows', () => {

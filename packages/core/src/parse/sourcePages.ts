@@ -1,0 +1,146 @@
+import type { CallbackResult } from '../document/deferredResult.ts';
+import type { RangeReader } from '../object/streamBytes.ts';
+
+import { absorbRejection } from '../document/deferredResult.ts';
+import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
+import { ResourceLimitError } from '../error/resourceLimitError.ts';
+import { shownValue } from '../error/shownValue.ts';
+
+/** A file a document reads on demand: `read` fills all of `target` with the file's bytes from `offset`, synchronously, and returns the number of bytes it wrote, which must be `target.length`. */
+export interface RandomAccessSource {
+  /** The file's length in bytes, read once when the document is loaded. */
+  readonly byteLength: number;
+  /** Fills all of `target` with the file's bytes from `offset`, synchronously, and returns the number of bytes written, which must equal `target.length`. */
+  read(offset: number, target: Uint8Array): number;
+}
+
+/** Whether an error is a RandomAccessSource's read returning what it must not, which every tolerant reader lets through as it lets an exhausted budget through. */
+export const isSourceRefusal = (error: unknown): boolean => error instanceof InvalidArgumentError && error.reason === 'source-read-result';
+
+/** The refusal of `what`, which copies bytes of the source, for a document loaded from a RandomAccessSource. */
+export const pagedSourceError = (what: string): InvalidArgumentError =>
+  new InvalidArgumentError(`${what} copies bytes of the source, which a document loaded from a RandomAccessSource does not hold`, 'paged-source');
+
+/** How a source read on demand is held: pages of `pageBytes`, at most `cacheBytes` of them kept between reads. */
+export interface SourcePaging {
+  readonly pageBytes: number;
+  readonly cacheBytes: number;
+}
+
+/** Whether a load input is offered as a RandomAccessSource: an object with a `read` property, which the load then checks. */
+export const isOfferedSource = (input: unknown): boolean => typeof input === 'object' && input !== null && 'read' in input;
+
+// The callback is declared to return a number, which an async function does not, so the read checks whatever it returns.
+const isReader = (value: unknown): value is (offset: number, target: Uint8Array) => CallbackResult => typeof value === 'function';
+
+/**
+ * A RandomAccessSource read in pages [kP, (k + 1)P), the last one shorter, of which the ones read last are kept up to the cache's budget, least recently used dropped first.
+ * Every page and every range read past the cache is a new array, never reused, so a view of one stays valid however long a reader holds it.
+ */
+export class SourcePages implements RangeReader {
+  readonly length: number;
+  readonly pageBytes: number;
+  /** The number of pages: the segments the file has as an array of page-sized segments. */
+  readonly count: number;
+  private readonly owner: object;
+  private readonly reader: (offset: number, target: Uint8Array) => CallbackResult;
+  private readonly maxPages: number;
+  // The pages kept, least recently used first.
+  private readonly pages = new Map<number, Uint8Array<ArrayBuffer>>();
+  // The buffers of ranges that stand for views of the source, which cost what a view costs.
+  private readonly held = new WeakSet<ArrayBufferLike>();
+  private reading = false;
+
+  constructor(input: unknown, paging: SourcePaging) {
+    if (typeof input !== 'object' || input === null || !('read' in input)) {
+      throw new InvalidArgumentError('a random-access source must have byteLength and read', 'random-access-source', 'input');
+    }
+    const byteLength = 'byteLength' in input ? input.byteLength : undefined;
+    const { read } = input;
+    if (typeof byteLength !== 'number' || !Number.isSafeInteger(byteLength) || byteLength < 0) {
+      throw new InvalidArgumentError(
+        `the source's byteLength ${shownValue(byteLength)} is not a non-negative safe integer`,
+        'random-access-source',
+        'input.byteLength',
+      );
+    }
+    if (!isReader(read)) {
+      throw new InvalidArgumentError("the source's read is not a function", 'random-access-source', 'input.read');
+    }
+    this.owner = input;
+    this.reader = read;
+    this.length = byteLength;
+    this.pageBytes = paging.pageBytes;
+    this.count = Math.ceil(byteLength / paging.pageBytes);
+    this.maxPages = Math.floor(paging.cacheBytes / paging.pageBytes);
+  }
+
+  /** Whether the source's read is running, during which the document it serves may not be read. */
+  get busy(): boolean {
+    return this.reading;
+  }
+
+  /** Page `index`, from the cache or read now. */
+  page(index: number): Uint8Array<ArrayBuffer> {
+    const kept = this.pages.get(index);
+    if (kept !== undefined) {
+      this.pages.delete(index);
+      this.pages.set(index, kept);
+      return kept;
+    }
+    const start = index * this.pageBytes;
+    const page = this.fill(start, Math.min(start + this.pageBytes, this.length) - start);
+    this.pages.set(index, page);
+    for (const oldest of this.pages.keys()) {
+      if (this.pages.size <= this.maxPages) {
+        break;
+      }
+      this.pages.delete(oldest);
+    }
+    return page;
+  }
+
+  readRange(start: number, end: number, held: boolean): Uint8Array<ArrayBuffer> {
+    const bytes = this.fill(start, end - start);
+    if (held) {
+      this.held.add(bytes.buffer);
+    }
+    return bytes;
+  }
+
+  /** Whether `bytes` is a range read in place of a view of the source, which costs the document no more than the view would. */
+  holds(bytes: Uint8Array): boolean {
+    return this.held.has(bytes.buffer);
+  }
+
+  // Reads `length` bytes from `offset` into a new array through the source's read, refusing a read made while one runs, any result other than the count asked for, and a throw.
+  private fill(offset: number, length: number): Uint8Array<ArrayBuffer> {
+    const target = new Uint8Array(length);
+    if (length === 0) {
+      return target;
+    }
+    if (this.reading) {
+      throw new InvalidArgumentError("the source's read read the document it serves", 'source-read-reentry');
+    }
+    let result: CallbackResult;
+    this.reading = true;
+    try {
+      result = this.reader.call(this.owner, offset, target);
+    } catch (error: unknown) {
+      throw new ResourceLimitError('source-read-failed', `the source's read of ${String(length)} bytes at offset ${String(offset)} threw`, offset, {
+        cause: error,
+        length,
+      });
+    } finally {
+      this.reading = false;
+    }
+    if (result !== length || target.length !== length) {
+      absorbRejection(result);
+      throw new InvalidArgumentError(
+        `the source's read of ${String(length)} bytes at offset ${String(offset)} returned ${shownValue(result)}; it must fill the array synchronously and return its length`,
+        'source-read-result',
+      );
+    }
+    return target;
+  }
+}

@@ -1,7 +1,7 @@
 import type { WorkMeter } from '../error/workBudget.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
-import type { StreamBytes } from '../object/streamBytes.ts';
+import type { MemoryStreamBytes, StreamBytes } from '../object/streamBytes.ts';
 import type { LoadWarning } from '../parse/loadWarning.ts';
 import type { PredictorParameters } from './predictor.ts';
 
@@ -14,7 +14,15 @@ import { InflateOutput, inflateStreamInto } from '../flate/inflate.ts';
 import { cloneDictionary } from '../object/cloneObject.ts';
 import { nameIs } from '../object/nameBytes.ts';
 import { pdfName } from '../object/pdfObject.ts';
-import { contiguousStreamBytes, copyContiguousStreamBytes, readStreamBytes, streamSpans } from '../object/streamBytes.ts';
+import {
+  contiguousStreamBytes,
+  copyContiguousStreamBytes,
+  heldContiguousBytes,
+  memoryStreamBytes,
+  readStreamBytes,
+  isSourceStreamBytes,
+  streamSpans,
+} from '../object/streamBytes.ts';
 
 import { ascii85End, decodeAscii85 } from './ascii85.ts';
 import { asciiHexEnd, decodeAsciiHex } from './asciiHex.ts';
@@ -274,7 +282,7 @@ export interface FilterOutput {
   readonly end: number | undefined;
 }
 
-const inflate = (data: StreamBytes, context: DecodeContext, limit: number): FilterOutput => {
+const inflate = (data: MemoryStreamBytes, context: DecodeContext, limit: number): FilterOutput => {
   const output = new InflateOutput(limit, context.meter);
   const inflated = ((): ReturnType<typeof inflateStreamInto> => {
     try {
@@ -317,7 +325,7 @@ const checkDecodedLength = (length: number, limit: number): void => {
   }
 };
 
-const applyFilter = ({ name, values }: DecoderStep, data: StreamBytes, context: DecodeContext, readEnd = false): FilterOutput => {
+const applyFilter = ({ name, values }: DecoderStep, data: MemoryStreamBytes, context: DecodeContext, readEnd = false): FilterOutput => {
   switch (name) {
     case 'FlateDecode': {
       const parameters = predictorParameters(values);
@@ -360,6 +368,8 @@ const applyFilter = ({ name, values }: DecoderStep, data: StreamBytes, context: 
 const applyFilters = (input: StreamBytes, filters: ReadonlyArray<PlannedFilter>, context: DecodeContext): Uint8Array<ArrayBuffer> | undefined => {
   const outputContext = context.outputMeter === undefined ? context : { ...context, meter: context.outputMeter };
   let decoded: Uint8Array<ArrayBuffer> | undefined;
+  // Filters read data in memory: data still in a source read in pages is read once, before the first filter that decodes.
+  let held: MemoryStreamBytes | undefined;
   for (const step of filters) {
     if (step instanceof ParseError) {
       throw step;
@@ -368,7 +378,8 @@ const applyFilters = (input: StreamBytes, filters: ReadonlyArray<PlannedFilter>,
       validateCrypt(step.values);
       checkDecodedLength((decoded ?? input).byteLength, context.maxDecodedBytes);
     } else {
-      decoded = applyFilter(step, decoded ?? input, outputContext).data;
+      held ??= memoryStreamBytes(input);
+      decoded = applyFilter(step, decoded ?? held, outputContext).data;
     }
   }
   checkDecodedLength((decoded ?? input).byteLength, context.maxDecodedBytes);
@@ -379,12 +390,15 @@ const contiguousIdentity = (input: StreamBytes, context: DecodeContext): Uint8Ar
   if (isUint8Array(input)) {
     return input;
   }
-  return context.joinIdentity?.(input) ?? contiguousStreamBytes(input, context.meter);
+  return context.joinIdentity?.(input) ?? heldContiguousBytes(input, context.meter);
 };
 
 const chargeInput = (input: StreamBytes, context: DecodeContext): StreamBytes => {
   const retained = readStreamBytes(input);
-  streamSpans(retained);
+  // Data still in a source read in pages is read when a filter reads it.
+  if (!isSourceStreamBytes(retained)) {
+    streamSpans(retained);
+  }
   context.meter.charge(retained.byteLength);
   return retained;
 };
@@ -467,7 +481,7 @@ export const decodeOwnedStream = (
   stream: PdfStream,
   context: DecodeContext,
   stopAtImage: boolean,
-  generated: StreamBytes<ArrayBuffer> | undefined,
+  generated: MemoryStreamBytes<ArrayBuffer> | undefined,
 ): FilteredData => {
   const input = chargeInput(generated ?? stream.data, context);
   const { data, remainingFilters } = stopAtImage
@@ -496,7 +510,7 @@ export interface FilterSteps {
  * When no image filter follows the last filter, returns undefined if its output exceeds `finalLimit` and that limit is at most `maxDecodedBytes`.
  */
 export const decodeWithEnds = (stream: PdfStream, context: DecodeContext, finalLimit?: number): FilterSteps | undefined => {
-  const input = readStreamBytes(stream.data);
+  const input = memoryStreamBytes(readStreamBytes(stream.data));
   streamSpans(input);
   context.meter.charge(input.byteLength);
   const { prefix, remainingFilters } = imageChain(stream, context.deref ?? direct);

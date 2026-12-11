@@ -28,7 +28,7 @@ import { decodedBytes } from '../font/fontValues.ts';
 import { decodeJpeg } from '../jpeg/decodeJpeg.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfInteger, pdfName } from '../object/pdfObject.ts';
-import { streamSpans } from '../object/streamBytes.ts';
+import { memoryStreamBytes, streamSpans } from '../object/streamBytes.ts';
 import { walkResources } from '../resourceGraph/walkResources.ts';
 
 import { deleteDiscarded } from './discardedObjects.ts';
@@ -438,7 +438,8 @@ const flateImageChunks = function* (data: StreamBytes, expected: number): Genera
     yield* inflateStreamChunks(data, { maxOutputBytes: expected });
   } catch (error: unknown) {
     // ISO 32000-1:2008, 8.9.3 and 7.4.4.4: the image dimensions and predictor determine the number of bytes in the rows.
-    if (error instanceof ResourceLimitError) {
+    // Only the inflater's output limit means that; a failed or refused read of the source and a spent budget pass through.
+    if (error instanceof ResourceLimitError && error.reason === 'max-output-bytes') {
       invalid('decoded image length does not match its dimensions');
     }
     throw error;
@@ -596,7 +597,10 @@ const transcodeJpegImage = (
   const read = { image: geometry, declared: 3 * geometry.width * geometry.height, encoded: image.data };
   // Charged before the JPEG is parsed, so that a declared size past the budget is refused before any of it is decoded.
   chargeImage(read.image, read.declared);
-  const jpeg = decodeJpeg(image.data, colorTransform === undefined ? { maxRowBytes, maxDecodedBytes } : { maxRowBytes, maxDecodedBytes, colorTransform });
+  const jpeg = decodeJpeg(
+    memoryStreamBytes(image.data),
+    colorTransform === undefined ? { maxRowBytes, maxDecodedBytes } : { maxRowBytes, maxDecodedBytes, colorTransform },
+  );
   if (jpeg.components !== 3 || jpeg.width !== geometry.width || jpeg.height !== geometry.height) {
     return invalid('JPEG frame geometry differs from the image dictionary');
   }
@@ -824,7 +828,7 @@ const unblendedSoftMask = (scan: ImageScan, matte: SoftMaskMatte, copies: Map<nu
   }
   const dictionary = new PdfDictionaryEntries(matte.mask.dictionary.entries());
   dictionary.delete(MATTE);
-  const copy = scan.document.object({ kind: 'stream', dictionary, data: matte.mask.data });
+  const copy = scan.document.object({ kind: 'stream', dictionary, data: memoryStreamBytes(matte.mask.data) });
   copies.set(matte.reference.objectNumber, copy);
   return copy;
 };
@@ -849,12 +853,12 @@ const applyPlans = (scan: ImageScan): ImageConversionReport => {
           profileReferences.set(key, profileReference);
         }
         dictionary.set(COLOR_SPACE, pdfArray([pdfName('ICCBased'), profileReference]));
-        scan.document.set(plan.reference, { kind: 'stream', dictionary, data: plan.image.data });
+        scan.document.set(plan.reference, { kind: 'stream', dictionary, data: memoryStreamBytes(plan.image.data) });
         changed = true;
         tagged = 'added';
       } else if (plan.explicitColorSpace !== undefined) {
         dictionary.set(COLOR_SPACE, plan.explicitColorSpace);
-        scan.document.set(plan.reference, { kind: 'stream', dictionary, data: plan.image.data });
+        scan.document.set(plan.reference, { kind: 'stream', dictionary, data: memoryStreamBytes(plan.image.data) });
         changed = true;
         tagged = 'added';
       }

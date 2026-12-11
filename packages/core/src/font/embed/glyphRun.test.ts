@@ -11,8 +11,8 @@ import { ParseError } from '../../error/parseError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { inflateZlib } from '../../flate/inflate.ts';
 import { pdfArray, pdfName, pdfReference } from '../../object/pdfObject.ts';
-import { contiguousStreamBytes } from '../../object/streamBytes.ts';
-import { serializeObject } from '../../serialize/serializeObject.ts';
+import { heldContiguousBytes } from '../../object/streamBytes.ts';
+import { serializeValue } from '../../serialize/serializeObject.ts';
 import { syntheticTrueType } from '../../testing/syntheticTrueType.ts';
 import { parseOpenTypeFont } from '../fontFile/parseOpenTypeFont.ts';
 import { findTable } from '../trueType/sfnt.ts';
@@ -57,7 +57,7 @@ const stream = (object: PdfObject | undefined): Uint8Array => {
   if (object?.kind !== 'stream') {
     throw new Error('expected stream');
   }
-  return inflateZlib(contiguousStreamBytes(object.data)).data;
+  return inflateZlib(heldContiguousBytes(object.data)).data;
 };
 const at = (first: number): FontNumbers => ({ first, horizontal: first, vertical: undefined });
 const objects = (font: FontFace): ReadonlyArray<PdfObject> => font.font.build(at(1), new Set(), 5).objects;
@@ -96,7 +96,7 @@ describe('glyph run encoding', () => {
     expect([...stream(map)]).toStrictEqual([0, 0, 0, 2, 0, 2, 0, 3]);
     expect(cmapBody(unicode)).toStrictEqual(['3 beginbfchar', '<0001> <00660069>', '<0002> <FB01>', '<0003> <00660069>', 'endbfchar']);
     assert(widths !== undefined);
-    expect(new TextDecoder().decode(serializeObject(widths, { fractionDigits: 5 }))).toBe(
+    expect(new TextDecoder().decode(serializeValue(widths, { fractionDigits: 5 }))).toBe(
       '<</Type/Font/Subtype/CIDFontType2/BaseFont/' +
         (font.font.build(at(1), new Set(), 5).tag ?? '') +
         '+GlyphRun-Regular/CIDSystemInfo<</Registry(Adobe)/Ordering(Identity)/Supplement 0>>/FontDescriptor 3 0 R/DW 650/W[3 [260]]/CIDToGIDMap 6 0 R>>',

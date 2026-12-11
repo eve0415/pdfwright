@@ -17,10 +17,10 @@ import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { inflateZlib } from '../flate/inflate.ts';
 import { decodedData as decodedDataRaw } from '../font/fontValues.ts';
-import { createPdfFunction } from '../function/pdfFunction.ts';
+import { createPdfFunction, pdfFunctionReader } from '../function/pdfFunction.ts';
 import { parseIccProfile } from '../icc/iccProfile.ts';
 import { PdfDictionaryEntries, pdfDictionary, pdfName, pdfReference } from '../object/pdfObject.ts';
-import { contiguousStreamBytes } from '../object/streamBytes.ts';
+import { heldContiguousBytes } from '../object/streamBytes.ts';
 import { inOperationOf } from '../testing/inOperation.ts';
 import { buildPdf, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 
@@ -340,7 +340,7 @@ const streamData = (value: PdfObject): Uint8Array => {
   if (value.kind !== 'stream') {
     throw new Error('object is not a stream');
   }
-  return contiguousStreamBytes(value.data);
+  return heldContiguousBytes(value.data);
 };
 
 const boundNumber = (value: PdfObject): number => {
@@ -472,7 +472,7 @@ const functionOf = (document: LoadedDocument, value: PdfDirectObject | undefined
     throw new Error('function is missing');
   }
   const resolve = (item: PdfDirectObject): PdfObject => decodedObject(document, item.kind === 'reference' ? document.get(item) : item);
-  return createPdfFunction(resolve(value), resolve);
+  return pdfFunctionReader(resolve)(resolve(value));
 };
 
 const pageSpace = (document: LoadedDocument, name: string): ReadonlyArray<PdfDirectObject> => {

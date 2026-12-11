@@ -1,8 +1,11 @@
 import type { WorkMeter } from '../error/workBudget.ts';
+import type { StreamBytes as MemoryStreamBytes } from './publicObject.ts';
 
 import { borrowBytes, checkByteLength, fixedBytes } from '../bytes/fixedBytes.ts';
 import { isUint8Array } from '../bytes/isUint8Array.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
+
+export type { MemoryStreamBytes };
 
 /** The bytes of one stream, in order, held by two or more nonempty spans. */
 export interface SegmentedStreamBytes<Backing extends ArrayBufferLike = ArrayBufferLike> {
@@ -12,19 +15,99 @@ export interface SegmentedStreamBytes<Backing extends ArrayBufferLike = ArrayBuf
   readonly spans: ReadonlyArray<Uint8Array<Backing>>;
 }
 
-/** The bytes of one stream, in a single array or in ordered spans. */
-export type StreamBytes<Backing extends ArrayBufferLike = ArrayBufferLike> = Uint8Array<Backing> | SegmentedStreamBytes<Backing>;
+/** What a SourceStreamBytes reads its bytes through: a source read in pages of `pageBytes`. */
+export interface RangeReader {
+  readonly pageBytes: number;
+  /** A new array holding the bytes from `start` to `end`, read past the source's page cache; `held` marks one that stands for a view of the source, which the source counts as its own memory. */
+  readRange(start: number, end: number, held: boolean): Uint8Array<ArrayBuffer>;
+}
 
-type ContiguousBytes<Data extends StreamBytes> = Data extends Uint8Array<infer Backing> ? Uint8Array<Backing> : ReturnType<typeof joinStreamSpans>;
+/**
+ * Stream data still in a source read in pages: the bytes from `start` to `end`, read only when a reader asks for them.
+ * It stands for what the same file given as an array of page-sized segments holds: one array within a page, else one span per page it touches. The public StreamBytes never holds one.
+ */
+// Every SourceStreamBytes made, so that one is told from other stream data without instanceof.
+const sources = new WeakSet<object>();
+
+/** Whether stream data is still in a source read in pages. */
+export const isSourceStreamBytes = (value: StreamBytes): value is SourceStreamBytes => sources.has(value);
+
+// Whether a value a caller passed is stream data still in a source read in pages, which only the library makes.
+const isHeldSource = (value: unknown): value is SourceStreamBytes => typeof value === 'object' && value !== null && sources.has(value);
+
+export class SourceStreamBytes {
+  readonly byteLength: number;
+  /** The spans the data has as views of page-sized segments. */
+  readonly spanCount: number;
+  private readonly reader: RangeReader;
+  private readonly start: number;
+  private readonly end: number;
+
+  constructor(reader: RangeReader, start: number, end: number) {
+    this.reader = reader;
+    this.start = start;
+    this.end = end;
+    this.byteLength = end - start;
+    this.spanCount = Math.floor((end - 1) / reader.pageBytes) - Math.floor(start / reader.pageBytes) + 1;
+    sources.add(this);
+  }
+
+  /** A new array holding the span `index` the data has as views of page-sized segments, for readers that go through it a span at a time. */
+  span(index: number): Uint8Array<ArrayBuffer> {
+    const { pageBytes } = this.reader;
+    const page = Math.floor(this.start / pageBytes) + index;
+    return this.reader.readRange(Math.max(this.start, page * pageBytes), Math.min(this.end, (page + 1) * pageBytes), this.spanCount === 1);
+  }
+
+  /** A new array holding all of the data; within one page it stands for the view a segment would give. */
+  bytes(): Uint8Array<ArrayBuffer> {
+    return this.reader.readRange(this.start, this.end, this.spanCount === 1);
+  }
+
+  /** A new array holding all of the data that no source counts as its own. */
+  owned(): Uint8Array<ArrayBuffer> {
+    return this.reader.readRange(this.start, this.end, false);
+  }
+}
+
+/** The bytes of one stream, in a single array or in ordered spans, or, inside the library, still in a source read in pages. */
+export type StreamBytes<Backing extends ArrayBufferLike = ArrayBufferLike> = Uint8Array<Backing> | SegmentedStreamBytes<Backing> | SourceStreamBytes;
+
+/** Stream data in memory: data in a paged source read into one array within a page, else into one array per page, as a segment array of pages would hold it. */
+export const memoryStreamBytes = (bytes: StreamBytes): MemoryStreamBytes => {
+  if (!isSourceStreamBytes(bytes)) {
+    return bytes;
+  }
+  if (bytes.spanCount === 1) {
+    return bytes.bytes();
+  }
+  return streamBytesFromSpans(
+    Array.from({ length: bytes.spanCount }, (_, index) => bytes.span(index)),
+    bytes.byteLength,
+  );
+};
+
+type ContiguousBytes<Data extends MemoryStreamBytes> = Data extends Uint8Array<infer Backing> ? Uint8Array<Backing> : ReturnType<typeof joinStreamSpans>;
 
 /** Returns the original array for contiguous data or copies the spans in order into one new array, charging the copy to the supplied meter when present. */
-export function contiguousStreamBytes<Data extends StreamBytes>(bytes: Data, meter?: CopyMeter): ContiguousBytes<Data>;
-export function contiguousStreamBytes(bytes: StreamBytes, meter?: CopyMeter): Uint8Array {
+export function contiguousStreamBytes<Data extends MemoryStreamBytes>(bytes: Data, meter?: CopyMeter): ContiguousBytes<Data>;
+export function contiguousStreamBytes(bytes: MemoryStreamBytes, meter?: CopyMeter): Uint8Array {
+  return heldContiguousBytes(bytes, meter);
+}
+
+/** As `contiguousStreamBytes`, also for data in a paged source, which is read into a new array: free within one page, as the view a segment gives, and charged as a join across pages. */
+export const heldContiguousBytes = (bytes: StreamBytes, meter?: CopyMeter): Uint8Array => {
   if (isUint8Array(bytes)) {
     return checkByteLength(bytes);
   }
+  if (isSourceStreamBytes(bytes)) {
+    if (bytes.spanCount > 1) {
+      meter?.charge(bytes.byteLength);
+    }
+    return bytes.bytes();
+  }
   return joinStreamSpans(bytes, meter) satisfies ReturnType<typeof joinStreamSpans>;
-}
+};
 
 const joinStreamSpans = (bytes: SegmentedStreamBytes, meter?: CopyMeter): Uint8Array<ArrayBuffer> => {
   const input = retainStreamBytes(bytes);
@@ -43,16 +126,19 @@ type CopyMeter = Pick<WorkMeter, 'charge'>;
 /** Copies a contiguous array or joins the spans into one owned array. */
 export const copyContiguousStreamBytes = (bytes: StreamBytes, meter: CopyMeter): Uint8Array<ArrayBuffer> => {
   meter.charge(bytes.byteLength);
-  return isUint8Array(bytes) ? Uint8Array.from(bytes) : joinStreamSpans(bytes);
+  return isUint8Array(bytes) ? Uint8Array.from(bytes) : isSourceStreamBytes(bytes) ? bytes.owned() : joinStreamSpans(bytes);
 };
 
 /** The estimated space of a segmented value's wrapper and views. */
 export const streamDescriptorBytes = (count: number): number => (count > 1 ? 128 + 256 * count : 0);
 
-/** The arrays holding the encoded bytes, in stream order. */
+/** The arrays holding the encoded bytes, in stream order; data in a paged source is read into one new array per page it touches. */
 export const streamSpans = (bytes: StreamBytes): ReadonlyArray<Uint8Array> => {
   if (isUint8Array(bytes)) {
     return [checkByteLength(bytes)];
+  }
+  if (isSourceStreamBytes(bytes)) {
+    return Array.from({ length: bytes.spanCount }, (_, index) => bytes.span(index));
   }
   for (const span of bytes.spans) {
     checkByteLength(span);
@@ -64,13 +150,13 @@ const retained = new WeakSet<SegmentedStreamBytes>();
 
 /** Uses an internal span descriptor or snapshots a descriptor supplied by the caller. */
 export const readStreamBytes = (bytes: StreamBytes): StreamBytes =>
-  isUint8Array(bytes) ? checkByteLength(bytes) : retained.has(bytes) ? bytes : retainStreamBytes(bytes);
+  isUint8Array(bytes) ? checkByteLength(bytes) : isSourceStreamBytes(bytes) || retained.has(bytes) ? bytes : retainStreamBytes(bytes);
 
 /** Builds stream data from owned descriptors of nonempty spans, preserving the contiguous representation whenever possible. */
 export const streamBytesFromSpans = <Backing extends ArrayBufferLike>(
   spans: ReadonlyArray<Uint8Array<Backing>>,
   byteLength: number,
-): StreamBytes<Backing | ArrayBuffer> => {
+): MemoryStreamBytes<Backing | ArrayBuffer> => {
   const [first] = spans;
   if (spans.length < 2) {
     return first ?? new Uint8Array();
@@ -87,6 +173,9 @@ const invalidStreamData = (): InvalidArgumentError =>
 export const retainStreamBytes = (bytes: unknown, meter?: CopyMeter): StreamBytes => {
   if (isUint8Array(bytes)) {
     return fixedBytes(bytes, meter);
+  }
+  if (isHeldSource(bytes)) {
+    return bytes;
   }
   if (typeof bytes !== 'object' || bytes === null || !('spans' in bytes)) {
     throw new InvalidArgumentError('stream data must be a Uint8Array or segmented stream bytes', 'invalid-stream-data');
@@ -122,10 +211,20 @@ export const retainStreamBytes = (bytes: unknown, meter?: CopyMeter): StreamByte
 };
 
 /** Makes one owned copy of each array, keeping the span boundaries. */
-export const copyStreamBytes = (bytes: StreamBytes, meter: CopyMeter): StreamBytes<ArrayBuffer> => {
+export const copyStreamBytes = (bytes: StreamBytes, meter: CopyMeter): MemoryStreamBytes<ArrayBuffer> => {
   meter.charge(bytes.byteLength);
   if (isUint8Array(bytes)) {
     return Uint8Array.from(checkByteLength(bytes));
+  }
+  if (isSourceStreamBytes(bytes)) {
+    if (bytes.spanCount === 1) {
+      return bytes.owned();
+    }
+    meter.charge(streamDescriptorBytes(bytes.spanCount));
+    return streamBytesFromSpans(
+      Array.from({ length: bytes.spanCount }, (_, index) => bytes.span(index)),
+      bytes.byteLength,
+    );
   }
   meter.charge(streamDescriptorBytes(bytes.spans.length));
   return streamBytesFromSpans(

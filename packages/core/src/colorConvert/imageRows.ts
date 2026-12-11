@@ -4,6 +4,7 @@ import type { StreamBytes } from '../object/streamBytes.ts';
 import { checkByteLength } from '../bytes/fixedBytes.ts';
 import { isUint8Array } from '../bytes/isUint8Array.ts';
 import { SpanCursor } from '../bytes/spanCursor.ts';
+import { isSourceStreamBytes } from '../object/streamBytes.ts';
 
 /** The matte a row was preblended with and the decoded soft-mask alpha of each of its pixels. */
 export interface RowMatte {
@@ -107,7 +108,9 @@ export const convertImageRow = (input: Uint8Array, parameters: RowParameters): U
 };
 
 /** Borrows complete rows from their spans and assembles at most one split row at a time. The caller has checked the total byte count. */
-export const imageByteRows = function* (data: StreamBytes, rowBytes: number): Generator<Uint8Array> {
+export const imageByteRows = function* (input: StreamBytes, rowBytes: number): Generator<Uint8Array> {
+  // Data within one page of a source read in pages is read whole, as the view a segment gives; data across pages is read a page at a time.
+  const data = isSourceStreamBytes(input) && input.spanCount === 1 ? input.bytes() : input;
   if (isUint8Array(data)) {
     const length = checkByteLength(data).length;
     for (let start = 0; start < length; start += rowBytes) {

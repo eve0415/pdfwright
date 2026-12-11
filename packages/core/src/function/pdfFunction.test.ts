@@ -1,5 +1,5 @@
-import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
-import type { StreamBytes } from '../object/streamBytes.ts';
+import type { PdfDirectObject } from '../object/pdfObject.ts';
+import type { PdfObject, StreamBytes } from '../object/publicObject.ts';
 
 import fc from 'fast-check';
 import { describe, expect, it, vi } from 'vitest';

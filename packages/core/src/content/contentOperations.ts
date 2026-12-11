@@ -1,7 +1,7 @@
 import type { ByteView } from '../bytes/spanView.ts';
 import type { WorkBudget } from '../error/workBudget.ts';
 import type { PdfDirectObject } from '../object/pdfObject.ts';
-import type { StreamBytes } from '../object/streamBytes.ts';
+import type { MemoryStreamBytes, StreamBytes } from '../object/streamBytes.ts';
 import type { Keyword, LexContext, Token } from '../parse/lexer.ts';
 import type { ValueLimit } from '../parse/parseObject.ts';
 
@@ -9,7 +9,7 @@ import { byteRange, byteView, checkCurrentBytes } from '../bytes/spanView.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
-import { contiguousStreamBytes, retainStreamBytes, streamBytesFromSpans, streamSpans } from '../object/streamBytes.ts';
+import { heldContiguousBytes, retainStreamBytes, streamBytesFromSpans, streamSpans } from '../object/streamBytes.ts';
 import { DEFAULT_MAX_TOKEN_BYTES, lexerForView } from '../parse/lexer.ts';
 import { chargeLexer, parseObject } from '../parse/parseObject.ts';
 import { WindowEndError } from '../parse/windowEndError.ts';
@@ -39,7 +39,7 @@ const DEFAULT_MAX_NESTING = 256;
 export type ContentOperand = PdfDirectObject | { readonly kind: 'stray-delimiter'; readonly bytes: Uint8Array };
 
 /** An inline image (ISO 32000-1:2008, 8.9.7): the parameters between BI and ID, and the data between ID and EI. */
-export interface InlineImage<Data extends StreamBytes = Uint8Array> {
+export interface InlineImage<Data extends MemoryStreamBytes = Uint8Array> {
   /** The key and value operands between BI and ID, in order and unchecked, keys abbreviated or not (Tables 93 and 94). */
   readonly parameters: ReadonlyArray<ContentOperand>;
   /**
@@ -53,7 +53,7 @@ export interface InlineImage<Data extends StreamBytes = Uint8Array> {
 }
 
 /** One content operation (ISO 32000-1:2008, 7.8.2): an operator with the operands before it. */
-export interface ContentOperation<Data extends StreamBytes = Uint8Array> {
+export interface ContentOperation<Data extends MemoryStreamBytes = Uint8Array> {
   /** The operator's bytes as Latin-1 text: any keyword but `true`, `false` and `null`, whether ISO 32000-1:2008, Annex A defines it or not. */
   readonly operator: string;
   /** The operands since the operator before, in order; for BI, those before BI. */
@@ -66,7 +66,7 @@ export interface ContentOperation<Data extends StreamBytes = Uint8Array> {
   readonly offset: number;
 }
 
-export interface SpannedContentOperation<Data extends StreamBytes = Uint8Array> extends ContentOperation<Data> {
+export interface SpannedContentOperation<Data extends MemoryStreamBytes = Uint8Array> extends ContentOperation<Data> {
   /** First operand byte, or the operator byte when it has no operands or its first operand is in an earlier stream; an offset in `stream`. */
   readonly start: number;
   /** The index of the stream `end` is in: `stream`, or for an inline image the stream holding EI, which can be a later one. */
@@ -130,7 +130,7 @@ interface Closing {
   readonly depth: number;
 }
 
-type OperationBuffer<Data extends StreamBytes> = { -readonly [Key in keyof SpannedContentOperation<Data>]: SpannedContentOperation<Data>[Key] };
+type OperationBuffer<Data extends MemoryStreamBytes> = { -readonly [Key in keyof SpannedContentOperation<Data>]: SpannedContentOperation<Data>[Key] };
 
 /** Lexes bytes from start, counting arrays and dictionaries opened and closed from depth, and returns the end of the token that closes the last one, or the depth still open at the end. */
 const closingEnd = (bytes: ByteView, start: number, depth: number, context: LexContext): Closing => {
@@ -168,11 +168,11 @@ const operandView = (pieces: ReadonlyArray<StreamBytes>): ByteView => {
 };
 
 /** Reads operations from successive streams with one operand stack, as the streams of a page's Contents array are read. */
-class OperationReader<Data extends StreamBytes> {
+class OperationReader<Data extends MemoryStreamBytes> {
   private readonly maxNesting: number;
   private readonly meter: WorkBudget | undefined;
   private readonly buffer: OperationBuffer<Data> | undefined;
-  private readonly outputImage: (data: StreamBytes) => Data;
+  private readonly outputImage: (data: MemoryStreamBytes) => Data;
   private readonly names: NameSharing;
   private readonly irregularToken: LexContext['irregularToken'];
   private operands: Array<ContentOperand> = [];
@@ -187,7 +187,7 @@ class OperationReader<Data extends StreamBytes> {
     meter: WorkBudget | undefined,
     names: NameSharing,
     storage: OperationStorage,
-    outputImage: (data: StreamBytes) => Data,
+    outputImage: (data: MemoryStreamBytes) => Data,
     irregularToken: LexContext['irregularToken'],
   ) {
     this.outputImage = outputImage;
@@ -402,9 +402,9 @@ export const readContentSpans = (
   content: StreamBytes | ReadonlyArray<StreamBytes>,
   maxNesting: number,
 ): Generator<SpannedContentOperation, ReadonlyArray<ContentOperand>> =>
-  spannedOperations(content, maxNesting, undefined, 'per-stream', 'fresh', contiguousStreamBytes);
+  spannedOperations(content, maxNesting, undefined, 'per-stream', 'fresh', heldContiguousBytes);
 
-const borrowedImage = (data: StreamBytes): StreamBytes => data;
+const borrowedImage = (data: MemoryStreamBytes): MemoryStreamBytes => data;
 
 /**
  * Reads operations with offsets and inline image views in their original spans.
@@ -413,7 +413,7 @@ const borrowedImage = (data: StreamBytes): StreamBytes => data;
 export const readContentByteSpans = (
   content: StreamBytes | ReadonlyArray<StreamBytes>,
   maxNesting: number,
-): Generator<SpannedContentOperation<StreamBytes>, ReadonlyArray<ContentOperand>> =>
+): Generator<SpannedContentOperation<MemoryStreamBytes>, ReadonlyArray<ContentOperand>> =>
   spannedOperations(content, maxNesting, undefined, 'bounded', 'fresh', borrowedImage);
 
 const isStreamList = (content: StreamBytes | ReadonlyArray<StreamBytes>): content is ReadonlyArray<StreamBytes> => Array.isArray(content);
@@ -421,13 +421,13 @@ const isStreamList = (content: StreamBytes | ReadonlyArray<StreamBytes>): conten
 const streamList = (content: StreamBytes | ReadonlyArray<StreamBytes>): ReadonlyArray<StreamBytes> => (isStreamList(content) ? content : [content]);
 
 // Content the interpreter reads is bounded by its maxOperations and maxContentBytes, so readContent and readContentSpans charge no meter.
-const spannedOperations = function* <Data extends StreamBytes>(
+const spannedOperations = function* <Data extends MemoryStreamBytes>(
   content: StreamBytes | ReadonlyArray<StreamBytes>,
   maxNesting: number,
   meter: WorkBudget | undefined,
   names: NameSharing,
   storage: OperationStorage,
-  outputImage: (data: StreamBytes) => Data,
+  outputImage: (data: MemoryStreamBytes) => Data,
   irregularToken?: LexContext['irregularToken'],
   endStream?: EndStream,
 ): Generator<SpannedContentOperation<Data>, ReadonlyArray<ContentOperand>> {
@@ -455,7 +455,7 @@ export const readTransientContent = (
   maxNesting: number,
   irregularToken?: LexContext['irregularToken'],
   endStream?: EndStream,
-): Generator<SpannedContentOperation<StreamBytes>, ReadonlyArray<ContentOperand>> => {
+): Generator<SpannedContentOperation<MemoryStreamBytes>, ReadonlyArray<ContentOperand>> => {
   const first = content[0];
   if (content.length === 1 && first !== undefined) {
     return new OperationReader(maxNesting, undefined, 'bounded', 'reused', borrowedImage, irregularToken).read(first, 0, true);
@@ -464,7 +464,7 @@ export const readTransientContent = (
 };
 
 // Each operation past maxOperations is refused before it is yielded.
-const withoutSpans = function* <Data extends StreamBytes>(
+const withoutSpans = function* <Data extends MemoryStreamBytes>(
   reader: Generator<SpannedContentOperation<Data>, ReadonlyArray<ContentOperand>>,
   maxOperations: number,
 ): Generator<ContentOperation<Data>, ReadonlyArray<ContentOperand>> {
@@ -491,14 +491,14 @@ export const readContent = (
   content: StreamBytes | ReadonlyArray<StreamBytes>,
   maxNesting: number,
 ): Generator<ContentOperation, ReadonlyArray<ContentOperand>> =>
-  withoutSpans(spannedOperations(content, maxNesting, undefined, 'per-stream', 'fresh', contiguousStreamBytes), Number.POSITIVE_INFINITY);
+  withoutSpans(spannedOperations(content, maxNesting, undefined, 'per-stream', 'fresh', heldContiguousBytes), Number.POSITIVE_INFINITY);
 
 /** Reads operations like readContent from content that no interpreter limit bounds, such as a Type 3 glyph procedure read for inspection, charging the values and bytes lexed to `meter`; its readers keep no operand, so it shares the arrays of at most 128 names. */
 export const readMeteredContent = (
   content: StreamBytes,
   maxNesting: number,
   meter: WorkBudget,
-): Generator<ContentOperation<StreamBytes>, ReadonlyArray<ContentOperand>> =>
+): Generator<ContentOperation<MemoryStreamBytes>, ReadonlyArray<ContentOperand>> =>
   withoutSpans(spannedOperations(content, maxNesting, meter, 'bounded', 'fresh', borrowedImage), Number.POSITIVE_INFINITY);
 
 /** Options for `readContentOperations`; a value outside its type throws InvalidArgumentError when it is called. */
@@ -538,7 +538,7 @@ const limit = (value: unknown, fallback: number, name: string): number => {
  * No document is read, so nothing counts toward a document's operation limits.
  */
 export const readContentOperations = (
-  content: StreamBytes | ReadonlyArray<StreamBytes>,
+  content: MemoryStreamBytes | ReadonlyArray<MemoryStreamBytes>,
   options: ReadContentOptions = {},
 ): Generator<ContentOperation, ReadonlyArray<ContentOperand>> => {
   const given: unknown = options;
@@ -558,5 +558,5 @@ export const readContentOperations = (
       throw error;
     }
   }
-  return withoutSpans(spannedOperations(streams, maxNesting, undefined, 'none', 'fresh', contiguousStreamBytes), maxOperations);
+  return withoutSpans(spannedOperations(streams, maxNesting, undefined, 'none', 'fresh', heldContiguousBytes), maxOperations);
 };

@@ -17,11 +17,11 @@ import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { BoundedOutput } from '../filter/boundedOutput.ts';
 import { decodedData as decodedDataRaw } from '../font/fontValues.ts';
-import { createPdfFunction } from '../function/pdfFunction.ts';
+import { pdfFunctionReader } from '../function/pdfFunction.ts';
 import { parseIccProfile } from '../icc/iccProfile.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfName, pdfReference } from '../object/pdfObject.ts';
-import { contiguousStreamBytes } from '../object/streamBytes.ts';
+import { heldContiguousBytes } from '../object/streamBytes.ts';
 import { inOperation, inOperationOf } from '../testing/inOperation.ts';
 import { buildPdf, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 
@@ -157,7 +157,7 @@ const pageText = (document: LoadedDocument, index: number): string => {
   if (entry === undefined) {
     throw new Error('page is missing');
   }
-  return latin1Text(contiguousStreamBytes(combineContentStreams(pageContent(internals, entry).streams)));
+  return latin1Text(heldContiguousBytes(combineContentStreams(pageContent(internals, entry).streams)));
 };
 
 const afterMark = (text: string): string => {
@@ -191,7 +191,7 @@ const functionValue = (document: LoadedDocument, shading: PdfObject | undefined)
     }
     return { kind: 'stream', dictionary: object.dictionary, data };
   };
-  return createPdfFunction(resolve(value), resolve)([0.5]);
+  return pdfFunctionReader(resolve)(resolve(value))([0.5]);
 };
 
 /** Runs `convertToCmyk` on a fresh document from `build` with `intent` and reads the result. */

@@ -1,5 +1,6 @@
 import type { PdfDate } from '../date/pdfDate.ts';
 import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObject.ts';
+import type { PdfObject as PublicPdfObject } from '../object/publicObject.ts';
 
 import { pdfDateObject } from '../date/pdfDate.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
@@ -115,7 +116,7 @@ export interface TextString {
 export type InfoValue =
   | ({ readonly kind: 'text' } & TextString)
   | { readonly kind: 'name'; readonly name: string }
-  | { readonly kind: 'other'; readonly type: PdfObject['kind'] };
+  | { readonly kind: 'other'; readonly type: PublicPdfObject['kind'] };
 
 const isAsciiLetter = (byte: number | undefined): boolean => byte !== undefined && ((byte >= 0x41 && byte <= 0x5a) || (byte >= 0x61 && byte <= 0x7a));
 

@@ -7,7 +7,7 @@ import { describe, expect, it } from 'vitest';
 import { ValidationError } from '../error/validationError.ts';
 import { md5 } from '../hash/md5.ts';
 import { pdfInteger, pdfLiteralString } from '../object/pdfObject.ts';
-import { serializeObject } from '../serialize/serializeObject.ts';
+import { serializeValue } from '../serialize/serializeObject.ts';
 
 import { changesDigest, deriveInstanceId, formatUuid, resolveDocumentId } from './identifiers.ts';
 
@@ -16,7 +16,7 @@ const bytes = (length: number, first = 0): Uint8Array => Uint8Array.from({ lengt
 const hex = (data: Uint8Array): string => [...data].map(byte => byte.toString(16).padStart(2, '0')).join('');
 
 const serialized = ({ value }: { readonly value: PdfObject }): ReadonlyArray<Uint8Array> => {
-  const bytes = serializeObject(value, { fractionDigits: 5 });
+  const bytes = serializeValue(value, { fractionDigits: 5 });
   return [bytes.subarray(0, 1), bytes.subarray(1)];
 };
 

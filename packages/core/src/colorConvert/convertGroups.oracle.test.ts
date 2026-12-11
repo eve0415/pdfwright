@@ -1,5 +1,5 @@
 import type { IccProfile } from '../icc/iccProfile.ts';
-import type { PdfDirectObject } from '../object/pdfObject.ts';
+import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
 import type { GroupConversionReport } from './convertGroups.ts';
 
 import { readFile } from 'node:fs/promises';
@@ -17,7 +17,7 @@ import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { deflateZlib } from '../flate/deflate.ts';
 import { decodedData as decodedDataRaw } from '../font/fontValues.ts';
-import { createPdfFunction } from '../function/pdfFunction.ts';
+import { createPdfFunction, pdfFunctionReader } from '../function/pdfFunction.ts';
 import { parseIccProfile } from '../icc/iccProfile.ts';
 import { pdfInteger, pdfName, pdfReference } from '../object/pdfObject.ts';
 import { inOperationOf } from '../testing/inOperation.ts';
@@ -354,7 +354,7 @@ const maskFunction = (document: ReturnType<typeof loadDocument>) => {
   if (internals === undefined) {
     throw new Error('internals are unavailable');
   }
-  const decoded = (value: ReturnType<typeof document.get>) => {
+  const decoded = (value: PdfObject) => {
     if (value.kind !== 'stream') {
       return value;
     }
@@ -365,13 +365,13 @@ const maskFunction = (document: ReturnType<typeof loadDocument>) => {
     return { kind: 'stream' as const, dictionary: value.dictionary, data };
   };
   const root = decoded(document.get(reference));
-  const evaluate = createPdfFunction(root, child => {
+  const evaluate = pdfFunctionReader(child => {
     const object = internals.objects.deref(child);
     if (object === undefined) {
       throw new Error('gray child function is missing');
     }
     return decoded(object);
-  });
+  })(root);
   return { root, evaluate };
 };
 

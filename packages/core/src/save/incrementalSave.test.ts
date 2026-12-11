@@ -1,5 +1,5 @@
 import type { LoadedDocument } from '../document/loadDocument.ts';
-import type { PdfObject } from '../object/pdfObject.ts';
+import type { PdfObject } from '../object/publicObject.ts';
 import type { TestPdf, TestSection } from '../testing/pdfBuilder.ts';
 
 import fc from 'fast-check';

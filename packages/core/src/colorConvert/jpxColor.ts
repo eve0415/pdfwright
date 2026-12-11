@@ -8,7 +8,7 @@ import { InvalidProfileError } from '../error/invalidProfileError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { parseBorrowedIccProfile } from '../icc/iccProfile.ts';
-import { contiguousStreamBytes } from '../object/streamBytes.ts';
+import { heldContiguousBytes } from '../object/streamBytes.ts';
 
 interface Box {
   readonly type: string;
@@ -70,7 +70,7 @@ const rgbColr = (bytes: ByteView, box: Box, maxProfileBytes: number): boolean =>
   }
   try {
     const payload = byteRange(bytes, box.content + 3, box.end);
-    const source = isUint8Array(payload) ? payload : contiguousStreamBytes(payload, currentMeter());
+    const source = isUint8Array(payload) ? payload : heldContiguousBytes(payload, currentMeter());
     const profile = parseBorrowedIccProfile(source);
     return profile.header.colorSpace === 'RGB';
   } catch (error: unknown) {

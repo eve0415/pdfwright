@@ -13,7 +13,7 @@ import { cutRows } from '../filter/cutRows.ts';
 import { readStreamFilters } from '../filter/decodeStream.ts';
 import { checkedPredictors, streamedChunks } from '../filter/streamedChunks.ts';
 import { pdfName } from '../object/pdfObject.ts';
-import { readStreamBytes, streamSpans } from '../object/streamBytes.ts';
+import { isSourceStreamBytes, readStreamBytes, streamSpans } from '../object/streamBytes.ts';
 
 import { resolveStream } from './loadedStreams.ts';
 import { currentMeter } from './operation.ts';
@@ -141,7 +141,10 @@ export const openImageRows = (objects: EditedObjects, reference: PdfReference, o
     const meter = currentMeter();
     const generated = generate?.();
     const data = readStreamBytes(generated ?? stream.data);
-    streamSpans(data);
+    // Data still in a source read in pages is read a page at a time as the filters ask for it.
+    if (!isSourceStreamBytes(data)) {
+      streamSpans(data);
+    }
     meter.charge(data.byteLength);
     const chunks = streamedChunks(data, filters, { meter, memory: HELD, deref, warn: () => undefined });
     const copied = decodes || (generated !== undefined && isUint8Array(generated)) ? chunks : chargedCopy(chunks, data.byteLength, meter);

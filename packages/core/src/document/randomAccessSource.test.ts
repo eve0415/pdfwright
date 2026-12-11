@@ -1,0 +1,720 @@
+import type { ReadonlyPdfObject } from '../object/publicObject.ts';
+import type { RandomAccessSource } from '../parse/sourcePages.ts';
+import type { RenderPageOptions } from '../render/renderPage.ts';
+import type { TestObject } from '../testing/pdfBuilder.ts';
+import type { LoadOptions, LoadedDocument } from './loadDocument.ts';
+import type { DecodedStream } from './loadedStreams.ts';
+
+import fc from 'fast-check';
+import { describe, expect, it } from 'vitest';
+
+import fograBytes from '../../../../tests/fixtures/icc/fogra28l.icc?icc-bytes';
+import srgbBytes from '../../../../tests/fixtures/icc/sRGB.icm?icc-bytes';
+import { convertToCmyk } from '../colorConvert/convertToCmyk.ts';
+import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
+import { ParseError } from '../error/parseError.ts';
+import { ResourceLimitError } from '../error/resourceLimitError.ts';
+import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
+import { deflateZlib } from '../flate/deflate.ts';
+import { walkPaints } from '../inspect/paints/walkPaints.ts';
+import { pdfReference } from '../object/pdfObject.ts';
+import { renderPage } from '../render/renderPage.ts';
+import { gammaCurveTag, iccProfileBytes, sampledCurveTag } from '../testing/iccProfileBytes.ts';
+import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
+
+import { createBudget } from './budget.ts';
+import { loadDocument } from './loadDocument.ts';
+import { createDocument } from './pdfDocument.ts';
+import { copyPage } from './place/copyPage.ts';
+import { placePage } from './place/placePage.ts';
+
+const PAGE = 4096;
+const SIZE: RenderPageOptions = { size: { kind: 'fit', width: 12, height: 24 } };
+
+// A source over `bytes` that records each read as its offset and length, and runs `before` first, which can make a read fail.
+const sourceOf = (
+  bytes: Uint8Array,
+  reads: Array<readonly [number, number]> = [],
+  before?: (offset: number, target: Uint8Array) => number | undefined,
+): RandomAccessSource => ({
+  byteLength: bytes.length,
+  read(offset, target) {
+    reads.push([offset, target.length]);
+    const result = before?.(offset, target);
+    if (result !== undefined) {
+      return result;
+    }
+    target.set(bytes.subarray(offset, offset + target.length));
+    return target.length;
+  },
+});
+
+const segmentsOf = (bytes: Uint8Array, size: number): Array<Uint8Array> =>
+  Array.from({ length: Math.ceil(bytes.length / size) }, (_, index) => bytes.subarray(index * size, (index + 1) * size));
+
+// Deterministic bytes that do not compress, so that their Flate encoding is about as long as they are.
+const noise = (length: number, seed: number): Uint8Array<ArrayBuffer> => {
+  const bytes = new Uint8Array(length);
+  let state = seed;
+  for (let index = 0; index < length; index++) {
+    state = (Math.imul(state, 1_103_515_245) + 12_345) >>> 0;
+    bytes[index] = state >>> 24;
+  }
+  return bytes;
+};
+
+const hex = (bytes: Uint8Array): string => Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
+
+type ImageEncoding = 'raw' | 'flate' | 'hex-flate';
+
+// A DeviceGray image of 100 columns whose data holds `rows` rows but declares only `height`, encoded as asked.
+const imageBody = (encoding: ImageEncoding, rows: number, height: number, seed: number): string => {
+  const samples = noise(100 * rows, seed);
+  const dictionary = `/Type/XObject/Subtype/Image/Width 100/Height ${String(height)}/ColorSpace/DeviceGray/BitsPerComponent 8`;
+  if (encoding === 'raw') {
+    return streamBody(dictionary, latin1Text(samples));
+  }
+  const flate = deflateZlib(samples);
+  return encoding === 'flate'
+    ? streamBody(`${dictionary}/Filter/FlateDecode`, latin1Text(flate))
+    : streamBody(`${dictionary}/Filter[/ASCIIHexDecode/FlateDecode]`, `${hex(flate)}>`);
+};
+
+// The stream of an ICCBased Gray space whose profile has the tone curve `curve` (ISO 32000-1:2008, 8.6.5.5).
+const grayProfile = (curve: Uint8Array): string =>
+  streamBody('/N 1', latin1Text(iccProfileBytes({ profileClass: 'mntr', colorSpace: 'GRAY', pcs: 'XYZ ', tags: [['kTRC', curve]] })));
+
+// An unfiltered type 0 function of one input and one output, of `size` 8-bit samples of noise (ISO 32000-1:2008, 7.10.2).
+const sampledFunction = (size: number, seed: number): string =>
+  streamBody(`/FunctionType 0/Domain[0 1]/Range[0 1]/Size[${String(size)}]/BitsPerSample 8`, latin1Text(noise(size, seed)));
+
+// Where the data of the file's image starts and ends.
+const dataOf = (bytes: Uint8Array) => {
+  const text = latin1Text(bytes);
+  const start = text.indexOf('stream\n', text.indexOf('/Subtype/Image')) + 'stream\n'.length;
+  return { start, end: text.indexOf('\nendstream', start) };
+};
+
+// Where the data of stream object `number` of a built file starts, and its length.
+const streamDataOf = ({ text, offsets }: { text: string; offsets: ReadonlyMap<number, number> }, number: number) => {
+  const start = text.indexOf('stream\n', offsets.get(number)) + 'stream\n'.length;
+  return [start, text.indexOf('\nendstream', start) - start] as const;
+};
+
+const pageObjects = (contents: ReadonlyArray<string>, image?: string): Array<TestObject> => {
+  const kids = contents.map((_, index) => `${String(3 + 2 * index)} 0 R`).join(' ');
+  const resources = image === undefined ? '<<>>' : `<</XObject<</Im ${String(3 + 2 * contents.length)} 0 R>>>>`;
+  return [
+    { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+    { number: 2, body: `<</Type/Pages/Kids[${kids}]/Count ${String(contents.length)}>>` },
+    ...contents.flatMap((content, index) => [
+      { number: 3 + 2 * index, body: `<</Type/Page/Parent 2 0 R/MediaBox[0 0 10 20]/Contents ${String(4 + 2 * index)} 0 R/Resources ${resources}>>` },
+      { number: 4 + 2 * index, body: streamBody('', content) },
+    ]),
+    ...(image === undefined ? [] : [{ number: 3 + 2 * contents.length, body: image }]),
+  ];
+};
+
+// Content that paints a square of its own colour and, with an image, draws it; `pad` comment bytes put what follows on another page of the source.
+const content = (index: number, pad: number, image: boolean): string =>
+  `${String((index % 3) / 2)} 0 1 rg 0 0 5 5 re f\n%${'p'.repeat(pad)}\n1 0 0 rg 5 15 5 5 re f${image ? ' q 10 0 0 20 0 0 cm /Im Do Q' : ''}`;
+
+const filePdf = (pads: ReadonlyArray<number>, image?: string): Uint8Array<ArrayBuffer> =>
+  buildPdf([
+    {
+      xref: 'classic',
+      trailer: '/Root 1 0 R',
+      objects: pageObjects(
+        pads.map((pad, index) => content(index, pad, image !== undefined)),
+        image,
+      ),
+    },
+  ]).bytes;
+
+// The smallest maxProcessedBytes `load` succeeds under, by bisection.
+const loadCharge = (load: (maxProcessedBytes: number) => LoadedDocument): number => {
+  let low = 0;
+  let high = 1 << 24;
+  while (low < high) {
+    const middle = Math.floor((low + high) / 2);
+    try {
+      load(middle);
+      high = middle;
+    } catch (error: unknown) {
+      if (!(error instanceof ResourceLimitError) || error.reason !== 'max-processed-bytes') {
+        throw error;
+      }
+      low = middle + 1;
+    }
+  }
+  return low;
+};
+
+// What a document gives for every page, rendered twice in turn, so that what the cache keeps from the first pass shows in the charges of the second: its pixels and warnings, the bytes rendering it charges, and the load's warnings.
+const outcome = (document: LoadedDocument) => {
+  const pages = Array.from({ length: 2 * document.pageCount }, (_, pass) => {
+    const index = pass % document.pageCount;
+    const budget = createBudget([document]);
+    const rendered = budget.run(() => renderPage(document, index, SIZE));
+    return { rgba: Array.from(rendered.rgba), warnings: rendered.warnings, charged: budget.processedBytes.spent };
+  });
+  return { pages, warnings: document.warnings };
+};
+
+// What get, read, encodedStream and decodeStream of stream `number` each return, and what each charges.
+const streamReads = (document: LoadedDocument, number: number) => {
+  const stream = pdfReference(number, 0);
+  const calls: ReadonlyArray<() => object> = [
+    () => document.get(stream),
+    () => document.read(stream),
+    () => document.encodedStream(stream),
+    () => document.decodeStream(stream),
+  ];
+  return calls.map(call => {
+    const budget = createBudget([document]);
+    return { value: budget.run(call), charged: budget.processedBytes.spent };
+  });
+};
+
+// What onIndirectRead's read gives, and whether a second call gives the same object, for each follow of a decode of stream 4 that its external file refuses.
+const followed = (document: LoadedDocument): Array<readonly [ReadonlyPdfObject, boolean]> => {
+  const reads: Array<readonly [ReadonlyPdfObject, boolean]> = [];
+  const decode = (): DecodedStream =>
+    document.decodeStream(pdfReference(4, 0), {
+      onIndirectRead: (_reference, read) => {
+        const object = read();
+        reads.push([object, read() === object]);
+      },
+    });
+  expect(decode).toThrow(UnsupportedFeatureError);
+  expect(decode).toThrow(expect.objectContaining({ reason: 'external-stream' }));
+  return reads;
+};
+
+// A cross-reference stream entry of type, 8-byte offset and 2-byte generation, high byte first (ISO 32000-1:2008, 7.5.8.3).
+const entry = (type: number, offset: number, generation: number): string => {
+  let field = '';
+  for (let shift = 7; shift >= 0; shift--) {
+    field += String.fromCodePoint(Math.floor(offset / 256 ** shift) % 256);
+  }
+  return String.fromCodePoint(type) + field + String.fromCodePoint(Math.floor(generation / 256), generation % 256);
+};
+
+describe('loading from a random-access source', () => {
+  it('renders, reads and charges as the same file given as an array of segments of the page size', () => {
+    const bytes = filePdf([5000, 300, 7000]);
+    const paged = loadDocument(sourceOf(bytes), { sourcePageBytes: PAGE, sourceCacheBytes: 2 * PAGE });
+    const segmented = loadDocument(segmentsOf(bytes, PAGE));
+    expect(outcome(paged)).toStrictEqual(outcome(segmented));
+    // The unfiltered content streams 4, 6 and 8 touch two pages, one and three, so they are read as one span per page, as the segments hold them.
+    const read = [4, 6, 8].flatMap(number => streamReads(segmented, number));
+    expect([4, 6, 8].flatMap(number => streamReads(paged, number))).toStrictEqual(read);
+    // Of the 5,046, 348 and 7,046 bytes of data, get charges a copy and, across pages, a wrapper and a view per page; decodeStream charges the data and its copy; read and encodedStream charge nothing.
+    expect(read.map(({ charged }) => charged)).toStrictEqual([5046 + 128 + 2 * 256, 0, 0, 2 * 5046, 348, 0, 0, 2 * 348, 7046 + 128 + 3 * 256, 0, 0, 2 * 7046]);
+    expect(loadCharge(maxProcessedBytes => loadDocument(sourceOf(bytes), { maxProcessedBytes, sourcePageBytes: PAGE }))).toBe(
+      loadCharge(maxProcessedBytes => loadDocument(segmentsOf(bytes, PAGE), { maxProcessedBytes })),
+    );
+  });
+
+  it('charges a render for joining the data of functions and ICC profiles across pages as the segment array does, and for data within a page nothing', () => {
+    // Two Separation spaces whose tint transforms are unfiltered type 0 functions (ISO 32000-1:2008, 8.6.6.4 and 7.10.2) and two ICCBased Gray spaces (8.6.5.5), the first of each within page 0 of the source and the second across pages.
+    const spaces = '/F[/Separation/F/DeviceGray 5 0 R]/G[/Separation/G/DeviceGray 6 0 R]/I[/ICCBased 7 0 R]/J[/ICCBased 8 0 R]';
+    const bytes = buildPdf([
+      {
+        xref: 'classic',
+        trailer: '/Root 1 0 R',
+        objects: [
+          { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+          { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+          { number: 3, body: `<</Type/Page/Parent 2 0 R/MediaBox[0 0 10 20]/Contents 4 0 R/Resources<</ColorSpace<<${spaces}>>>>>>` },
+          { number: 4, body: streamBody('', '/F cs 0.3 scn 0 0 5 5 re f /G cs 0.6 scn 5 0 5 5 re f /I cs 0.2 scn 0 10 5 5 re f /J cs 0.7 scn 5 10 5 5 re f') },
+          { number: 5, body: sampledFunction(16, 1) },
+          { number: 7, body: grayProfile(gammaCurveTag(2.2)) },
+          { number: 6, body: sampledFunction(8192, 2) },
+          { number: 8, body: grayProfile(sampledCurveTag(Array.from({ length: 3000 }, (_, index) => Math.round((index * 65_535) / 2999)))) },
+        ],
+      },
+    ]).bytes;
+    const paged = outcome(loadDocument(sourceOf(bytes), { sourcePageBytes: PAGE, sourceCacheBytes: 2 * PAGE }));
+    expect(paged).toStrictEqual(outcome(loadDocument(segmentsOf(bytes, PAGE))));
+    // The first render joins the data of function 6 and profile 8, which the second finds kept.
+    expect(paged.pages.map(({ warnings, charged }) => [warnings, charged])).toStrictEqual([
+      [[], 38_929],
+      [[], 16_267],
+    ]);
+  });
+
+  it('reconstructs a damaged file through its pages, charged as the reconstruction of the joined file', () => {
+    const { text } = buildPdf([{ xref: 'classic', trailer: '/Root 1 0 R', objects: pageObjects([content(0, 6000, false), content(1, 9000, false)]) }]);
+    const bytes = latin1Bytes(text.replace(/startxref\s+\d+/u, 'startxref 7'));
+    const paged = loadDocument(sourceOf(bytes), { sourcePageBytes: PAGE });
+    expect(paged.warnings.map(({ code }) => code)).toContain('xref-reconstructed');
+    expect(outcome(paged)).toStrictEqual(outcome(loadDocument(segmentsOf(bytes, PAGE))));
+    expect(loadCharge(maxProcessedBytes => loadDocument(sourceOf(bytes), { maxProcessedBytes, sourcePageBytes: PAGE + 1 }))).toBe(
+      loadCharge(maxProcessedBytes => loadDocument(segmentsOf(bytes, PAGE + 1), { maxProcessedBytes })),
+    );
+  });
+
+  it('reads offsets past 4 GiB exactly', () => {
+    // A 5 GiB file of spaces holding a header at its start and, past 5 GiB, a page indexed by a cross-reference stream with 8-byte offsets (ISO 32000-1:2008, 7.5.8.2).
+    const base = 5 * 1024 * 1024 * 1024;
+    const objects = ['<</Type/Catalog/Pages 2 0 R>>', '<</Type/Pages/Kids[3 0 R]/Count 1>>', '<</Type/Page/Parent 2 0 R/MediaBox[0 0 10 20]>>'];
+    let tail = '';
+    const offsets: Array<number> = [];
+    for (const [index, body] of objects.entries()) {
+      offsets.push(base + tail.length);
+      tail += `${String(index + 1)} 0 obj\n${body}\nendobj\n`;
+    }
+    const xref = base + tail.length;
+    const entries = [entry(0, 0, 65_535), ...offsets.map(offset => entry(1, offset, 0)), entry(1, xref, 0)].join('');
+    tail += `4 0 obj\n${streamBody('/Type/XRef/Size 5/W[1 8 2]/Root 1 0 R', entries)}\nendobj\nstartxref\n${String(xref)}\n%%EOF\n`;
+    const header = latin1Bytes('%PDF-1.7\n');
+    const end = latin1Bytes(tail);
+    const source: RandomAccessSource = {
+      byteLength: base + end.length,
+      read(offset, target) {
+        target.fill(0x20);
+        if (offset < header.length) {
+          target.set(header.subarray(offset, offset + target.length));
+        }
+        const from = Math.max(offset, base);
+        if (from < offset + target.length) {
+          target.set(end.subarray(from - base, offset + target.length - base), from - offset);
+        }
+        return target.length;
+      },
+    };
+    const document = loadDocument(source);
+    const rendered = renderPage(document, 0, SIZE);
+    // A truncated offset misses its object, and the reconstruction that follows finds the same objects at the same offsets, so only its warning tells them apart.
+    expect([
+      document.pageCount,
+      document.objectLocation(pdfReference(3, 0)),
+      document.warnings.map(({ code }) => code),
+      rendered.width,
+      rendered.height,
+      rendered.rgba.every(value => value === 255),
+    ]).toStrictEqual([1, { kind: 'file', offset: offsets[2] }, ['resources-missing'], 12, 24, true]);
+  });
+
+  it.each<readonly [ImageEncoding, number]>([
+    ['raw', 40],
+    ['flate', 40],
+    ['hex-flate', 72],
+  ])('reads only the pages of %s image data that the rows drawn need, none from page %i of the data on', (encoding, first) => {
+    // The data holds 2,000 rows of 100 samples, encoded in 49 pages or more, and the image declares the first 20; a filter decodes 64 KiB at a time, 16 pages of Flate data or 32 of hexadecimal digits, and Flate needs a little more input than the 64 KiB it makes from noise.
+    const bytes = filePdf([10], imageBody(encoding, 2000, 20, 7));
+    const { start, end } = dataOf(bytes);
+    const reads: Array<readonly [number, number]> = [];
+    const paged = loadDocument(sourceOf(bytes, reads), { sourcePageBytes: PAGE, sourceCacheBytes: 2 * PAGE });
+    expect(outcome(paged)).toStrictEqual(outcome(loadDocument(segmentsOf(bytes, PAGE))));
+    // Pages `first` to the one before the page that ends the data hold data no row needs; the parse reads the last page to find endstream.
+    const unneeded = [(Math.floor(start / PAGE) + first) * PAGE, (Math.floor(end / PAGE) - 1) * PAGE] as const;
+    expect(unneeded[1] - unneeded[0]).toBeGreaterThanOrEqual(PAGE);
+    expect(reads.filter(([offset, length]) => offset < unneeded[1] && offset + length > unneeded[0])).toStrictEqual([]);
+  });
+
+  it.each<readonly [ImageEncoding, number]>([
+    ['raw', 2],
+    ['flate', 40],
+    ['hex-flate', 72],
+  ])('reads %s image rows a page at a time, none from page %i of the data on, charged as the segment array of the same pages', (encoding, first) => {
+    // As above, 2,000 rows of data of which the image declares 20: the 2,000 bytes of raw rows end in the data's first page or its second, and the encoded data is read as far as for a render, which decodes it through the same chunks.
+    const bytes = filePdf([10], imageBody(encoding, 2000, 20, 7));
+    const { start, end } = dataOf(bytes);
+    const image = pdfReference(5, 0);
+    const rowsOf = (document: LoadedDocument): Array<Array<number>> => Array.from(document.imageRows(image), row => Array.from(row));
+    const reads: Array<readonly [number, number]> = [];
+    const paged = loadDocument(sourceOf(bytes, reads), { sourcePageBytes: PAGE, sourceCacheBytes: 2 * PAGE });
+    const loaded = reads.length;
+    const rows = rowsOf(paged);
+    expect(rows).toStrictEqual(rowsOf(loadDocument(segmentsOf(bytes, PAGE))));
+    expect(rows).toHaveLength(20);
+    const unneeded = [(Math.floor(start / PAGE) + first) * PAGE, (Math.floor(end / PAGE) - 1) * PAGE] as const;
+    expect(unneeded[1] - unneeded[0]).toBeGreaterThanOrEqual(PAGE);
+    expect(reads.slice(loaded).filter(([offset, length]) => offset < unneeded[1] && offset + length > unneeded[0])).toStrictEqual([]);
+    // Each generator has budgets of the document's limits, so the read is measured with the load as the smallest maxProcessedBytes both run under; the read decides it, as it is charged more than the load.
+    const charge = (load: (maxProcessedBytes: number) => LoadedDocument): number =>
+      loadCharge(maxProcessedBytes => {
+        const document = load(maxProcessedBytes);
+        rowsOf(document);
+        return document;
+      });
+    const pagedCharge = charge(maxProcessedBytes => loadDocument(sourceOf(bytes), { maxProcessedBytes, sourcePageBytes: PAGE }));
+    expect(pagedCharge).toBe(charge(maxProcessedBytes => loadDocument(segmentsOf(bytes, PAGE), { maxProcessedBytes })));
+    expect(pagedCharge).toBeGreaterThan(loadCharge(maxProcessedBytes => loadDocument(sourceOf(bytes), { maxProcessedBytes, sourcePageBytes: PAGE })));
+  });
+
+  it('keeps the data of a spare unfiltered object stream counted against the pool, and decodes it again once the pool drops it', () => {
+    // Six object streams, 10 to 15, each with members 20 + i and 30 + i, each shorter than the one before; stream 10 is unfiltered and stream 11 Flate-encoded, and four more pinned after them send both to the spare pool.
+    const streams = [10, 11, 12, 13, 14, 15];
+    const build = (flate: boolean) =>
+      buildPdf([
+        {
+          xref: 'stream',
+          trailer: '/Root 1 0 R',
+          objects: [
+            { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+            { number: 2, body: '<</Type/Pages/Kids[]/Count 0>>' },
+          ],
+          objectStreams: streams.map(number => ({
+            number,
+            encoding: flate && number === 11 ? 'flate' : 'none',
+            members: [
+              { number: number + 10, body: `(${'a'.repeat(320 - number)})` },
+              { number: number + 20, body: String(number) },
+            ],
+          })),
+        },
+      ]);
+    const built = build(true);
+    const [dataStart, dataLength] = streamDataOf(built, 10);
+    // What the pool counts for each of streams 10 and 11: the stream, two members and the data, decoded for stream 11.
+    const pooled = 320 + 2 * 64 + dataLength + 320 + 2 * 64 + streamDataOf(build(false), 11)[1];
+    // The first member of each stream in turn, then the second of stream 11 and of stream 10, from the spare pool; each step's reads of the source and its charge.
+    const steps = [...streams.map(number => number + 10), 31, 30];
+    const run = (parsedObjectCacheBytes: number) => {
+      const reads: Array<readonly [number, number]> = [];
+      const paged = loadDocument(sourceOf(built.bytes, reads), { parsedObjectCacheBytes, sourcePageBytes: PAGE, sourceCacheBytes: 2 * PAGE });
+      const segmented = loadDocument(segmentsOf(built.bytes, PAGE), { parsedObjectCacheBytes });
+      const step = (document: LoadedDocument, number: number) => {
+        const from = reads.length;
+        const budget = createBudget([document]);
+        const value = budget.run(() => document.get(pdfReference(number, 0)));
+        return { value, charged: budget.processedBytes.spent, read: reads.slice(from) };
+      };
+      return { paged: steps.map(number => step(paged, number)), segmented: steps.map(number => step(segmented, number)) };
+    };
+    // Charged as the segment array, whose pool counts the data free, while the pool holds both streams; one byte less drops stream 10, which is read and charged again when used.
+    const charges = [1995, 2297, 1991, 1989, 1987, 1985, 1619, 1345];
+    const kept = run(pooled);
+    expect(kept.segmented.map(({ charged }) => charged)).toStrictEqual(charges);
+    expect(kept.paged.map(({ value, charged }) => ({ value, charged }))).toStrictEqual(kept.segmented.map(({ value, charged }) => ({ value, charged })));
+    expect(kept.paged.slice(-2).map(({ value, read }) => [value, read])).toStrictEqual([
+      [{ kind: 'integer', value: 11 }, []],
+      [{ kind: 'integer', value: 10 }, []],
+    ]);
+    const dropped = run(pooled - 1);
+    expect(dropped.segmented.map(({ value, charged }) => ({ value, charged }))).toStrictEqual(kept.segmented.map(({ value, charged }) => ({ value, charged })));
+    expect(dropped.paged.map(({ charged }) => charged)).toStrictEqual([...charges.slice(0, -1), 1685]);
+    expect(dropped.paged.slice(-2).map(({ value, read }) => [value, read])).toStrictEqual([
+      [{ kind: 'integer', value: 11 }, []],
+      [{ kind: 'integer', value: 10 }, [[dataStart, dataLength]]],
+    ]);
+  });
+
+  it('gives onIndirectRead a followed stream with its data in memory, as the segment array does, the same object at each read', () => {
+    // Stream 4 names stream 5 as its external file (ISO 32000-1:2008, 7.3.8.2, Table 5), whose 9,000 bytes of data touch three pages of the source.
+    const bytes = buildPdf([
+      {
+        xref: 'classic',
+        trailer: '/Root 1 0 R',
+        objects: [
+          { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+          { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+          { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 10 20]>>' },
+          { number: 4, body: streamBody('/F 5 0 R', 'data') },
+          { number: 5, body: streamBody('', latin1Text(noise(9000, 3))) },
+        ],
+      },
+    ]).bytes;
+    const segmented = loadDocument(segmentsOf(bytes, PAGE));
+    const read = segmented.read(pdfReference(5, 0));
+    expect(read.kind === 'stream' && 'spans' in read.data ? read.data.spans.length : 0).toBe(3);
+    expect(followed(loadDocument(sourceOf(bytes), { sourcePageBytes: PAGE }))).toStrictEqual([
+      [read, true],
+      [read, true],
+    ]);
+    expect(followed(segmented)).toStrictEqual([
+      [read, true],
+      [read, true],
+    ]);
+  });
+
+  it('refuses to save, copy or place pages from a paged source before it reads anything', () => {
+    const reads: Array<readonly [number, number]> = [];
+    const document = loadDocument(sourceOf(filePdf([10]), reads), { sourcePageBytes: PAGE });
+    const before = reads.length;
+    expect(() => document.save()).toThrow(InvalidArgumentError);
+    expect(() => document.save({ mode: 'full' })).toThrow(expect.objectContaining({ reason: 'paged-source' }));
+    expect(() => document.save({ mode: 'incremental' })).toThrow(expect.objectContaining({ reason: 'paged-source' }));
+    expect(() => copyPage(createDocument(), document, 0)).toThrow(expect.objectContaining({ reason: 'paged-source' }));
+    expect(() => copyPage(createDocument(), document, 0, { streamData: 'copy' })).toThrow(expect.objectContaining({ reason: 'paged-source' }));
+    expect(() => placePage(createDocument(), document, 0)).toThrow(expect.objectContaining({ reason: 'paged-source' }));
+    expect(reads.length).toBe(before);
+    // The same file held in memory saves.
+    expect(loadDocument(filePdf([10])).save().mode).toBe('incremental');
+  });
+});
+
+describe('a refused read of the source', () => {
+  const bytes = filePdf([5000, 9000]);
+  const paging: LoadOptions = { sourcePageBytes: PAGE, sourceCacheBytes: 2 * PAGE };
+
+  it('throws ResourceLimitError source-read-failed with what was asked for and the thrown value, a ParseError included', () => {
+    const thrown = new ParseError('a read of the store failed', 0);
+    const source = sourceOf(bytes, [], () => {
+      throw thrown;
+    });
+    expect(() => loadDocument(source, paging)).toThrow(ResourceLimitError);
+    expect(() => loadDocument(source, paging)).toThrow(expect.objectContaining({ reason: 'source-read-failed', offset: 0, length: 1024, cause: thrown }));
+  });
+
+  it.each<readonly [string, (target: Uint8Array) => number]>([
+    ['a count one short', target => target.length - 1],
+    ['a count one long', target => target.length + 1],
+    ['a count that is not a number', () => Number.NaN],
+  ])('throws InvalidArgumentError source-read-result for %s', (_name, result) => {
+    const source: RandomAccessSource = {
+      byteLength: bytes.length,
+      read(offset, target) {
+        target.set(bytes.subarray(offset, offset + target.length));
+        return result(target);
+      },
+    };
+    expect(() => loadDocument(source, paging)).toThrow(InvalidArgumentError);
+    expect(() => loadDocument(source, paging)).toThrow(expect.objectContaining({ reason: 'source-read-result' }));
+  });
+
+  it('refuses a read that returns a promise of the count', () => {
+    const source = {
+      byteLength: bytes.length,
+      read: (offset: number, target: Uint8Array): Promise<number> => {
+        target.set(bytes.subarray(offset, offset + target.length));
+        return Promise.resolve(target.length);
+      },
+    };
+    // @ts-expect-error A read that returns a promise, as an async one does, is refused by the declared type and by the load.
+    const load = (): LoadedDocument => loadDocument(source, paging);
+    expect(load).toThrow(InvalidArgumentError);
+    expect(load).toThrow(expect.objectContaining({ reason: 'source-read-result' }));
+  });
+
+  it.each<readonly [string, () => object]>([
+    [
+      'a revoked proxy',
+      () => {
+        const { proxy, revoke } = Proxy.revocable({}, {});
+        revoke();
+        return proxy;
+      },
+    ],
+    [
+      'a proxy whose getPrototypeOf throws a ParseError',
+      () =>
+        new Proxy(
+          {},
+          {
+            getPrototypeOf: () => {
+              throw new ParseError('a trap that throws', 0);
+            },
+          },
+        ),
+    ],
+  ])('refuses a read that returns %s, rather than letting the check of the result throw', (_name, result) => {
+    const source = {
+      byteLength: bytes.length,
+      read: (offset: number, target: Uint8Array): object => {
+        target.set(bytes.subarray(offset, offset + target.length));
+        return result();
+      },
+    };
+    // @ts-expect-error A read that returns an object is refused by the declared type and by the load.
+    const load = (): LoadedDocument => loadDocument(source, paging);
+    expect(load).toThrow(InvalidArgumentError);
+    expect(load).toThrow(expect.objectContaining({ reason: 'source-read-result' }));
+  });
+
+  it('passes a failed read of image data during a render through the image drawing, which would draw a placeholder for damage', () => {
+    const image = filePdf([10], imageBody('raw', 300, 300, 3));
+    const { start, end } = dataOf(image);
+    // Only the image reader reads the pages inside the image data, which hold no object header and no endstream.
+    const document = loadDocument(
+      sourceOf(image, [], (offset, target) => (offset >= start + PAGE && offset < end - PAGE ? target.length - 1 : undefined)),
+      paging,
+    );
+    expect(() => renderPage(document, 0, SIZE)).toThrow(InvalidArgumentError);
+    expect(() => renderPage(document, 0, SIZE)).toThrow(expect.objectContaining({ reason: 'source-read-result' }));
+  });
+
+  it('passes a failed read of Flate image data during a colour conversion through the check of its decoded length, which would report the image as damaged', () => {
+    // A DeviceRGB image of 64 columns and 400 rows of noise, whose Flate data spans about 19 pages of the source.
+    const dictionary = '/Type/XObject/Subtype/Image/Width 64/Height 400/ColorSpace/DeviceRGB/BitsPerComponent 8/Filter/FlateDecode';
+    const image = filePdf([10], streamBody(dictionary, latin1Text(deflateZlib(noise(64 * 3 * 400, 5)))));
+    const { start, end } = dataOf(image);
+    const thrown = new Error('the disk is gone');
+    // Only the image reader reads the pages inside the image data, which hold no object header and no endstream.
+    const source = sourceOf(image, [], offset => {
+      if (offset >= start + PAGE && offset < end - PAGE) {
+        throw thrown;
+      }
+      return undefined;
+    });
+    const convert = () =>
+      convertToCmyk(loadDocument(source, paging), {
+        sourceRgbProfile: srgbBytes,
+        outputProfile: fograBytes,
+        outputIntent: { outputConditionIdentifier: 'FOGRA28' },
+      });
+    expect(convert).toThrow(ResourceLimitError);
+    expect(convert).toThrow(expect.objectContaining({ reason: 'source-read-failed', cause: thrown }));
+  });
+
+  it('passes a refused read during a walk through the reading of how objects are written, which would take them for irregular', () => {
+    // Three ExtGState objects on pages 0, 2 and 4 of the source, which the walk reads again once the visit has run, past the cache of two pages.
+    const pad = streamBody('', 'x'.repeat(10_000));
+    const pdf = buildPdf([
+      {
+        xref: 'classic',
+        trailer: '/Root 1 0 R',
+        objects: [
+          { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+          { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+          { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 10 10]/Contents 4 0 R/Resources<</ExtGState<</A 6 0 R/B 7 0 R/C 8 0 R>>>>>>' },
+          { number: 6, body: '<</CA 1>>' },
+          { number: 9, body: pad },
+          { number: 7, body: '<</CA 1>>' },
+          { number: 10, body: pad },
+          { number: 8, body: '<</CA 1>>' },
+          { number: 4, body: streamBody('', '/A gs /B gs /C gs 0 0 1 rg 0 0 5 5 re f') },
+        ],
+      },
+    ]).bytes;
+    // Once a visit has run, the source answers each read one byte short while `refusing`.
+    let refusing = true;
+    let visited = false;
+    const document = loadDocument(
+      sourceOf(pdf, [], (_offset, target) => (refusing && visited ? target.length - 1 : undefined)),
+      paging,
+    );
+    const walk = () => {
+      visited = false;
+      return walkPaints(document, 0, () => {
+        visited = true;
+        return undefined;
+      });
+    };
+    expect(walk).toThrow(InvalidArgumentError);
+    expect(walk).toThrow(expect.objectContaining({ reason: 'source-read-result' }));
+    refusing = false;
+    // Read again from a source that answers, every object is regular: none was kept as irregular from the refused reads.
+    expect(walk().warnings.filter(warning => warning.code === 'renderers-differ')).toStrictEqual([]);
+  });
+
+  it('refuses a read that reads the document it serves, during a render of a page not in the cache', () => {
+    let document: LoadedDocument | undefined;
+    let reenter = false;
+    const source = sourceOf(bytes, [], () => {
+      if (reenter && document !== undefined) {
+        document.get(pdfReference(1, 0));
+      }
+      return undefined;
+    });
+    document = loadDocument(source, paging);
+    reenter = true;
+    let refusal: unknown;
+    try {
+      renderPage(document, 1, SIZE);
+    } catch (error: unknown) {
+      refusal = error;
+    }
+    expect(refusal).toBeInstanceOf(ResourceLimitError);
+    expect(refusal).toMatchObject({ reason: 'source-read-failed' });
+    const cause = refusal instanceof ResourceLimitError ? refusal.cause : undefined;
+    expect(cause).toBeInstanceOf(InvalidArgumentError);
+    expect(cause).toMatchObject({ reason: 'source-read-reentry' });
+  });
+});
+
+describe('the options and the source', () => {
+  const bytes = filePdf([10]);
+
+  // Each limit at the limit and one past it: a page of at least 4,096 bytes, and a cache of at least two pages, the default page being 1 MiB.
+  it.each<readonly [LoadOptions]>([[{ sourcePageBytes: 4096 }], [{ sourcePageBytes: 4096, sourceCacheBytes: 8192 }], [{ sourceCacheBytes: 2 * 1024 * 1024 }]])(
+    'accepts the paging options %o',
+    options => {
+      expect(loadDocument(sourceOf(bytes), options).pageCount).toBe(1);
+    },
+  );
+
+  it.each<readonly [LoadOptions]>([
+    [{ sourcePageBytes: 4095 }],
+    [{ sourcePageBytes: 4096.5 }],
+    [{ sourcePageBytes: 4096, sourceCacheBytes: 8191 }],
+    [{ sourcePageBytes: 2 ** 53, sourceCacheBytes: 2 ** 54 }],
+    [{ sourceCacheBytes: 2 * 1024 * 1024 - 1 }],
+  ])('refuses the paging options %o', options => {
+    expect(() => loadDocument(sourceOf(bytes), options)).toThrow(InvalidArgumentError);
+    expect(() => loadDocument(sourceOf(bytes), options)).toThrow(expect.objectContaining({ reason: 'source-paging' }));
+  });
+
+  it('ignores the paging options for bytes held in memory', () => {
+    expect([loadDocument(bytes, { sourcePageBytes: 1 }).pageCount, loadDocument([bytes], { sourceCacheBytes: -1 }).pageCount]).toStrictEqual([1, 1]);
+  });
+
+  it.each<readonly [string, unknown]>([
+    ['a negative byteLength', { byteLength: -1, read: () => 0 }],
+    ['a fractional byteLength', { byteLength: 1.5, read: () => 0 }],
+    ['a byteLength past the safe integers', { byteLength: 2 ** 53, read: () => 0 }],
+    ['no byteLength', { read: () => 0 }],
+    ['a read that is not a function', { byteLength: 10, read: 1 }],
+  ])('refuses a source with %s', (_name, source) => {
+    // @ts-expect-error The value is not a RandomAccessSource, which the declared type refuses and the load refuses too.
+    const load = (): LoadedDocument => loadDocument(source);
+    expect(load).toThrow(InvalidArgumentError);
+    expect(load).toThrow(expect.objectContaining({ reason: 'random-access-source' }));
+  });
+
+  it('reads an empty source as a file with no header', () => {
+    expect(() => loadDocument({ byteLength: 0, read: () => 0 })).toThrow(ParseError);
+  });
+});
+
+describe('properties', () => {
+  // Where a page boundary falls: in the header of an object, in its obj keyword, or in the trailer keyword.
+  const cut = fc.constantFrom('header', 'obj', 'trailer');
+
+  it('renders, warns and charges as the segment array of the same page size, intact, damaged, packed or with little cache, with tokens split across pages', () => {
+    fc.assert(
+      fc.property(
+        fc.array(fc.integer({ min: 0, max: 9000 }), { minLength: 1, maxLength: 3 }),
+        fc.option(fc.constantFrom<ImageEncoding>('raw', 'flate', 'hex-flate'), { nil: undefined }),
+        fc.boolean(),
+        fc.constantFrom(0, 3000, 24_000, 8 * 1024 * 1024),
+        cut,
+        fc.integer({ min: 0, max: 12 }),
+        fc.boolean(),
+        (pads, encoding, damaged, parsedObjectCacheBytes, where, back, packed) => {
+          const image = encoding === undefined ? undefined : imageBody(encoding, 70, 70, pads.length);
+          const objects = pageObjects(
+            pads.map((pad, index) => content(index, pad + 4200, image !== undefined)),
+            image,
+          );
+          // Packed, the page tree root is a member of an unfiltered object stream, whose data a decode borrows as it borrows a view of a segment.
+          const built = buildPdf([
+            packed
+              ? {
+                  xref: 'stream',
+                  trailer: '/Root 1 0 R',
+                  objects: objects.filter(({ number }) => number !== 2),
+                  objectStreams: [{ number: 40, members: objects.filter(({ number }) => number === 2) }],
+                }
+              : { xref: 'classic', trailer: '/Root 1 0 R', objects },
+          ]);
+          const text = damaged ? built.text.replace(/startxref\s+\d+/u, 'startxref 5') : built.text;
+          const bytes = latin1Bytes(text);
+          const last = Math.max(...built.offsets.values());
+          const target = where === 'trailer' ? text.lastIndexOf('trailer') : where === 'obj' ? text.indexOf(' obj', last) + 1 : last;
+          const pageBytes = Math.max(PAGE, target + 3 - back);
+          const options: LoadOptions = { parsedObjectCacheBytes, sourcePageBytes: pageBytes, sourceCacheBytes: 2 * pageBytes };
+          const paged = loadDocument(sourceOf(bytes), options);
+          const segmented = loadDocument(segmentsOf(bytes, pageBytes), { parsedObjectCacheBytes });
+          expect(outcome(paged)).toStrictEqual(outcome(segmented));
+          expect(loadCharge(maxProcessedBytes => loadDocument(sourceOf(bytes), { ...options, maxProcessedBytes }))).toBe(
+            loadCharge(maxProcessedBytes => loadDocument(segmentsOf(bytes, pageBytes), { parsedObjectCacheBytes, maxProcessedBytes })),
+          );
+        },
+      ),
+    );
+  });
+});

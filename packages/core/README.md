@@ -484,6 +484,8 @@ An operation is `loadDocument` itself, or one later call that reads the document
 
 A call made inside another call shares the outer call's budgets only when it works on the same document, as `convertToCmyk` does when it writes its output intent. When the budgets it shares count against a [budget](#one-budget-across-several-calls) entered on the document or a [cap](#a-cap-on-one-call) on it, once they, or a cap or budget they count against, have run out of processed bytes, such a call, as from a callback that caught the refusal, is refused with `max-processed-bytes` before it starts. Otherwise such a call starts, and only a charge refuses it, so a read the caches serve or an edit that charges nothing still succeeds, whatever budget or cap runs on another document. A call on another document, such as one made from a content callback (`appendContent`) or a `cmapProvider` of a call on a first document, or a `loadDocument` made there, runs under its own document's limits, and the outer call's budgets resume unchanged after it. `compareDocuments` reads both of its documents under one set of budgets, the smaller of their two limits.
 
+The reads of a `RandomAccessSource`'s pages are not reported: `beforeRead` reports the parses and decodes that read them, whether the pages they read are in the source's cache or not.
+
 ### A cap on one call
 
 `walkPaints`, `extractText`, `listFonts` and `listColorants` take `maxProcessedBytes`, a non-negative safe integer that caps the bytes the whole call processes, counted as the document's `maxProcessedBytes` counts them. An absent or `null` option leaves the call under the document's budget as before. A walk can then run as a cheap, tightly capped check on a document that is placed and saved under a larger budget, without loading a second copy:
@@ -564,6 +566,8 @@ What does not count, and what bounds it instead:
 - Writing a save's output is not counted; the objects it parses and the streams it decodes are.
 - Borrowed payload bytes returned by `encodedStream` are uncharged. Resolving the dictionary and filters and running a converted image's producer still use the operation's budgets.
 - Building an embedded font's objects (`embedFont`) is not counted, since it reads the font, not the document: `maxFontBytes` bounds the font, and each build is linear in it. The first `embedFont` in a loaded document lists the file's fonts as `listFonts` does, and that counts; the append that shows the font reads the page as any append does, and the font's streams count like any other once a later call decodes them.
+
+A document loaded from a `RandomAccessSource` is charged as the same file given as an array of segments of `sourcePageBytes`, so that option changes what it counts: stream data across pages is charged its descriptor, and a parse that crosses the end of a page is charged its larger window, as across segments. The one difference is the spare pool of decoded object streams, which counts the data of an unfiltered object stream that a segment array leaves free as a view, so it can drop such a stream sooner and charge its decode again at its next use. Reading the source's pages charges nothing. A reconstruction of a damaged file is charged as the scan of the joined file, whatever the page size.
 
 ### Image bytes
 
@@ -1243,6 +1247,7 @@ Noto Sans CJK JP (Debian's fonts-noto-cjk 20240730) draws the ordinary glyphs fo
 - `path-points` — Points one path keeps for drawing, at most 1,048,576.
 - `read-refused` — A loaded document's `beforeRead` callback threw before a parse of an object or a decode of an object stream; the thrown value is the error's `cause`.
 - `recursive-form` — A form XObject paints itself through Do operators.
+- `source-read-failed` — The `read` of a loaded document's RandomAccessSource threw; the thrown value is the error's `cause`, and `offset` and `length` say what was asked for.
 - `reference-cycle-steps` — Work spent describing reference cycles during comparison.
 - `reference-depth` — References followed when describing a compared value.
 - `render-dash-steps` — Entries in a dash array or dash steps across a stroke, at most 65,536.
@@ -1316,6 +1321,11 @@ Why an argument was refused, for the refusals reported by `InvalidArgumentError.
 - `budget-callback` — A budget entry's callback is not a function, or returned a value whose work runs when it is consumed: a thenable, an iterator or an async iterable.
 - `read-observer-callback` — A loaded document's `beforeRead` is not a function, or it or a `decodeStream` read's `onIndirectRead` returned a value whose work runs when it is consumed: a thenable, an iterator or an async iterable.
 - `read-observer-reentry` — A loaded document's `beforeRead` callback read an object of the document it observes.
+- `random-access-source` — A load input with a `read` property, which makes it a RandomAccessSource, has no `byteLength` that is a non-negative safe integer, or a `read` that is not a function.
+- `source-paging` — `sourcePageBytes` is not a safe integer of at least 4,096, or `sourceCacheBytes` is not a safe integer of at least twice `sourcePageBytes`.
+- `source-read-result` — The `read` of a loaded document's RandomAccessSource returned something other than the number of bytes asked for, such as a short count or a promise.
+- `source-read-reentry` — The `read` of a loaded document's RandomAccessSource read the document it serves, or the source, again.
+- `paged-source` — `save`, `copyPage` or `placePage` was asked to copy from a document loaded from a RandomAccessSource, which holds no bytes to copy.
 - `render-document` — `renderPage` was given a value `loadDocument` did not return.
 - `render-page-index` — `renderPage` was given a page index that is not the index of a page of the document.
 - `render-options` — `renderPage` was given options that are not an object, or an option outside its domain, which `argument` names.

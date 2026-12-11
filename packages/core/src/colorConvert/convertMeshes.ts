@@ -14,9 +14,10 @@ import { internalsOf } from '../document/documentInternals.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { deflateZlib } from '../flate/deflate.ts';
 import { decodedData } from '../font/fontValues.ts';
-import { createPdfFunctionReader } from '../function/pdfFunction.ts';
+import { pdfFunctionReader } from '../function/pdfFunction.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfName, pdfReal } from '../object/pdfObject.ts';
+import { memoryStreamBytes } from '../object/streamBytes.ts';
 import { walkResources } from '../resourceGraph/walkResources.ts';
 
 import { deleteDiscarded, discardedFunctionObjects } from './discardedObjects.ts';
@@ -210,7 +211,7 @@ const decodedFunction = (scan: MeshScan, value: PdfObject): PdfObject => {
   return { kind: 'stream', dictionary: object.dictionary, data };
 };
 
-const functionReader = (scan: MeshScan): PdfFunctionReader => createPdfFunctionReader(item => decodedFunction(scan, item));
+const functionReader = (scan: MeshScan): PdfFunctionReader => pdfFunctionReader(item => decodedFunction(scan, item));
 
 const functionEvaluator = (scan: MeshScan, value: PdfDirectObject, channels: number): ((input: ReadonlyArray<number>) => Array<number>) => {
   const read = functionReader(scan);
@@ -490,7 +491,7 @@ export const convertMeshShadings = (document: LoadedDocument, options: RewriteCo
     if (plan.background !== undefined) {
       dictionary.set(BACKGROUND, plan.background);
     }
-    document.set(plan.reference, { kind: 'stream', dictionary, data: plan.data });
+    document.set(plan.reference, { kind: 'stream', dictionary, data: memoryStreamBytes(plan.data) });
     discarded.push(...plan.discarded);
   }
   if (scan.plans.size > 0) {

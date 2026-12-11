@@ -20,8 +20,9 @@ import { formatLength } from '../../length/length.ts';
 import { DEFAULT_FRACTION_DIGITS } from '../../number/formatNumber.ts';
 import { PdfDictionaryEntries, parsedDictionaryEntries } from '../../object/pdfDictionaryEntries.ts';
 import { pdfName, pdfReference } from '../../object/pdfObject.ts';
-import { contiguousStreamBytes } from '../../object/streamBytes.ts';
+import { heldContiguousBytes } from '../../object/streamBytes.ts';
 import { VALUE_WEIGHT } from '../../parse/parseObject.ts';
+import { pagedSourceError } from '../../parse/sourcePages.ts';
 import { internalsOf, withDocumentOperation } from '../documentInternals.ts';
 import { fontHostOf } from '../fontRecord.ts';
 import { effectiveBoxes, inherited } from '../loadedPage.ts';
@@ -941,6 +942,9 @@ export const preparePageCopy = <Boxes, T>(
   if (internals === undefined) {
     throw new InvalidArgumentError('copyPage: the source was not read by loadDocument');
   }
+  if (internals.objects.store.source.pages !== undefined) {
+    throw pagedSourceError('copyPage');
+  }
   const fontHost = fontHostOf(target);
   if (fontHost === undefined) {
     throw new InvalidArgumentError('copyPage: the target was not made by createDocument or loadDocument');
@@ -1210,7 +1214,7 @@ const copyObject = (input: {
     meter.charge(bytes.byteLength);
     return { kind: 'stream', dictionary, data: Uint8Array.from(bytes), views: false };
   }
-  return { kind: 'stream', dictionary, data: contiguousStreamBytes(bytes, meter), views: false };
+  return { kind: 'stream', dictionary, data: heldContiguousBytes(bytes, meter), views: false };
 };
 
 // ISO 32000-1:2008, Table 110: the font types, whose dictionaries name the font in BaseFont (Tables 111, 112, 117 and 121).

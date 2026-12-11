@@ -1,5 +1,5 @@
 import type { ByteView } from '../bytes/spanView.ts';
-import type { StreamBytes } from '../object/streamBytes.ts';
+import type { MemoryStreamBytes } from '../object/streamBytes.ts';
 import type { CoefficientScan } from './jpegCoefficients.ts';
 import type { ExifOrientation, IccAssembly, IccChunks } from './jpegMetadata.ts';
 import type { ProgressiveScan, ProgressiveScanComponent } from './jpegProgressive.ts';
@@ -1280,7 +1280,7 @@ const positiveInteger = (value: number | undefined, fallback: number, name: stri
 };
 
 // decodeJpeg and decodeJpegRows: `rowByRow` lifts the bound maxDecodedBytes puts on the output samples, which a caller holding one row at a time does not hold; `scaleOf`, when given, picks the scale in place of `options.scale` once the frame header is read.
-const decodeWith = (input: StreamBytes, options: DecodeJpegOptions, rowByRow: boolean, scaleOf?: JpegScaleChooser): DecodedJpeg => {
+const decodeWith = (input: MemoryStreamBytes, options: DecodeJpegOptions, rowByRow: boolean, scaleOf?: JpegScaleChooser): DecodedJpeg => {
   let data: ByteView;
   if (isUint8Array(input)) {
     // Reading the SOI of a detached contiguous input has always reported a truncated JPEG.
@@ -1401,7 +1401,7 @@ const decodeWith = (input: StreamBytes, options: DecodeJpegOptions, rowByRow: bo
  * Each component is upsampled to the frame's largest factors by replication, the nearest-neighbour rule libjpeg uses with fancy upsampling off where each factor divides the largest one (libjpeg refuses other ratios); libjpeg's default "fancy" upsampling interpolates 2:1 chroma instead, so its samples can differ by a few levels near edges in a subsampled component.
  * Lossless, hierarchical, arithmetic-coded and 12-bit files and frames of 2 or more than 4 components throw UnsupportedFeatureError with a `jpeg-*` reason; malformed files, including an interleaved MCU of more than 10 data units, a Huffman table that a scan selects whose code lengths oversubscribe the tree, a DC Huffman table that a scan selects listing a category above 11, a component coded in no scan, a sequential component coded in two, and a progressive scan out of order, throw ParseError with an `image-*` reason; files past `maxDecodedBytes`, `maxRowBytes`, `maxCoefficientBytes`, `maxScans` or `maxDecodeSteps` throw ResourceLimitError; invalid options throw InvalidArgumentError.
  */
-export const decodeJpeg = (input: StreamBytes, options: DecodeJpegOptions = {}): DecodedJpeg => decodeWith(input, options, false);
+export const decodeJpeg = (input: MemoryStreamBytes, options: DecodeJpegOptions = {}): DecodedJpeg => decodeWith(input, options, false);
 
 /** A JPEG read by decodeJpegRows, the bytes its rows hold while one MCU row is decoded, the row planes of one MCU row and one output row, and the output rows one MCU row gives, which `rows` decodes together before yielding the first of them. */
 export interface RowByRowJpeg {
@@ -1415,7 +1415,7 @@ export interface RowByRowJpeg {
  * A frame of height 0 takes its height from DNL within the 65535-line format limit alone. `scaleOf`, when given, picks the scale from the frame components' sampling factors once the frame header is read, in place of `options.scale`.
  * Data that ends inside the entropy-coded data of a sequential frame in one scan, short of its EOI marker, ends the scan there instead of being refused: `rows` yields the rows of every MCU row decoded before the end and then throws ParseError `image-truncated`, or every row when the data holds the whole scan. A progressive frame, or one in several scans, cut short is refused as decodeJpeg refuses it.
  */
-export const decodeJpegRows = (input: StreamBytes, options: DecodeJpegOptions = {}, scaleOf?: JpegScaleChooser): RowByRowJpeg => {
+export const decodeJpegRows = (input: MemoryStreamBytes, options: DecodeJpegOptions = {}, scaleOf?: JpegScaleChooser): RowByRowJpeg => {
   const jpeg = decodeWith(input, options, true, scaleOf);
   const band = bands.get(jpeg);
   return { jpeg, bandBytes: band?.bytes ?? 0, bandRows: band?.rows ?? 1 };

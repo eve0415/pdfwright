@@ -1,8 +1,9 @@
 import type { WorkMeter } from '../error/workBudget.ts';
 import type { DecodeContext, StreamFilter } from '../filter/decodeStream.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
-import type { PdfDirectObject, PdfObject, PdfReference, ReadonlyPdfObject } from '../object/pdfObject.ts';
-import type { StreamBytes } from '../object/streamBytes.ts';
+import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObject.ts';
+import type { ReadonlyPdfObject } from '../object/publicObject.ts';
+import type { MemoryStreamBytes } from '../object/streamBytes.ts';
 import type { LoadWarning } from '../parse/loadWarning.ts';
 import type { CallbackResult } from './deferredResult.ts';
 import type { EditedObjects } from './editedObjects.ts';
@@ -13,7 +14,8 @@ import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { decodeOwnedStream, readStreamFilters } from '../filter/decodeStream.ts';
 import { cloneDictionary } from '../object/cloneObject.ts';
 import { pdfName } from '../object/pdfObject.ts';
-import { streamSpans } from '../object/streamBytes.ts';
+import { inMemory } from '../object/publicObject.ts';
+import { memoryStreamBytes, streamSpans } from '../object/streamBytes.ts';
 
 import { absorbRejection, deferred } from './deferredResult.ts';
 import { currentMeter } from './operation.ts';
@@ -66,7 +68,7 @@ export interface EncodedStream {
    * An appended prepared image shares its arrays with later saves and every document that attaches the same source.
    * Do not change the arrays or transfer their buffers. A later save that reaches a detached span throws InvalidArgumentError with reason `detached-input`.
    */
-  readonly data: StreamBytes;
+  readonly data: MemoryStreamBytes;
   /** The full filter names in decoding order, paired with copies of their decode parameter dictionaries. */
   readonly filters: ReadonlyArray<StreamFilter>;
 }
@@ -147,9 +149,12 @@ const observedFollow =
       outcome ??= { ok: false, error };
       throw error;
     };
+    // The callback is given the object with its data in memory, read once, as `read` of the document gives it; the decode follows the object itself.
+    let shown: ReadonlyPdfObject | undefined;
+    const readShown = (): ReadonlyPdfObject => (shown ??= inMemory(read()));
     let later: 'thenable' | 'iterator' | undefined;
     try {
-      const result = observe({ kind: 'reference', objectNumber, generation }, read);
+      const result = observe({ kind: 'reference', objectNumber, generation }, readShown);
       later = deferred(result);
       absorbRejection(result);
     } catch (error: unknown) {
@@ -184,8 +189,9 @@ export const resolveStream = (objects: EditedObjects, reference: PdfReference, f
 export const readEncodedStream = (objects: EditedObjects, reference: PdfReference): EncodedStream => {
   const stream = objects.materializeStream(reference.objectNumber, resolveStream(objects, reference));
   const filters = readStreamFilters(stream, value => objects.deref(value));
-  streamSpans(stream.data);
-  return { dictionary: cloneDictionary(stream.dictionary), data: stream.data, filters };
+  const data = memoryStreamBytes(stream.data);
+  streamSpans(data);
+  return { dictionary: cloneDictionary(stream.dictionary), data, filters };
 };
 
 export const readDecodedStream = (objects: EditedObjects, reference: PdfReference, defaultLimit: number, options: unknown = {}): DecodedStream => {

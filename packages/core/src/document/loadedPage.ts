@@ -1,6 +1,7 @@
 import type { PdfDate } from '../date/pdfDate.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObject.ts';
+import type { PdfObject as PublicPdfObject } from '../object/publicObject.ts';
 import type { ContentContext } from './appendContent.ts';
 import type { ContentBuilder } from './contentBuilder.ts';
 import type { ResourceCategory, ResourceObjects } from './pageResources.ts';
@@ -59,20 +60,20 @@ export interface LoadedPage {
    * A stream value is added as a new object that keeps its data, as `LoadedDocument.set` does. Only the page, its own resources object, or new copies of resources other pages share are changed; while another page's Resources does not parse, a category object read from the file is copied once, since that Resources may name it, and later additions change the copy in place.
    * A Resources that does not parse or is not a dictionary throws ParseError before anything changes.
    */
-  addResource: (category: ResourceCategory, value: PdfObject, options?: { prefix?: string }) => Uint8Array<ArrayBuffer>;
+  addResource: (category: ResourceCategory, value: PublicPdfObject, options?: { prefix?: string }) => Uint8Array<ArrayBuffer>;
   /**
    * Adds a content stream after the existing ones, which are never rewritten: raw content bytes, or content drawn with a builder whose resources are added to the page under unused names.
    * With isolate (the default) the existing content is wrapped in q and Q, so the new content starts in the default graphics state.
    * Drawn content that uses a resource on a page whose Resources does not parse or is not a dictionary throws ParseError before anything changes; content that needs no resources is still appended, and that Resources is left as it is.
    */
   appendContent: (content: Uint8Array | ((content: ContentBuilder) => void), options?: { isolate?: boolean }) => void;
-  lastModified: () => PdfObject | undefined;
+  lastModified: () => PublicPdfObject | undefined;
   /**
    * Sets the page's LastModified date, or removes it with undefined; no other edit changes it.
    * Removing it is refused while the page has PieceInfo, which ISO 32000-1:2008, Table 30 says requires it.
    */
   setLastModified: (date: PdfDate | undefined) => void;
-  pieceInfo: () => PdfObject | undefined;
+  pieceInfo: () => PublicPdfObject | undefined;
 }
 
 /** The objects a page reads and changes. */
@@ -399,7 +400,7 @@ const setBox = (objects: PageObjects, entry: PageEntry, [name, corners]: readonl
   objects.set(entry.reference, { kind: 'dictionary', entries: dictionary });
 };
 
-const copied = (value: PdfObject | undefined): PdfObject | undefined => (value === undefined ? undefined : copyObject(value, currentMeter()));
+const copied = (value: PdfObject | undefined): PublicPdfObject | undefined => (value === undefined ? undefined : copyObject(value, currentMeter()));
 
 export const createLoadedPage = (context: ContentContext, entry: PageEntry, index: number): LoadedPage => {
   const resolver = context.objects;

@@ -1,4 +1,5 @@
-import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObject.ts';
+import type { PdfDirectObject, PdfReference } from '../object/pdfObject.ts';
+import type { PdfObject } from '../object/publicObject.ts';
 import type { TestPdf } from '../testing/pdfBuilder.ts';
 import type { SaveHook } from './editedObjects.ts';
 import type { LoadedDocument, LoadOptions } from './loadDocument.ts';

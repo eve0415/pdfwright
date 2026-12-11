@@ -1,7 +1,7 @@
-import type { SegmentedStreamBytes, StreamBytes } from '../object/streamBytes.ts';
+import type { MemoryStreamBytes, SegmentedStreamBytes, StreamBytes } from '../object/streamBytes.ts';
 import type { ByteWriter } from './byteWriter.ts';
 
-import { streamBytesFromSpans, streamSpans } from '../object/streamBytes.ts';
+import { memoryStreamBytes, streamBytesFromSpans, streamSpans } from '../object/streamBytes.ts';
 
 import { checkByteLength } from './fixedBytes.ts';
 import { isUint8Array } from './isUint8Array.ts';
@@ -153,7 +153,7 @@ export class SpanView {
   }
 
   /** Borrows the bytes in a bounded range, preserving its span boundaries. */
-  range(start: number, end: number): StreamBytes {
+  range(start: number, end: number): MemoryStreamBytes {
     this.checkRange(start, end);
     if (start === end) {
       return new Uint8Array();
@@ -203,7 +203,10 @@ export class SpanView {
 
 export type ByteView = Uint8Array | SpanView;
 
-export const byteView = (data: StreamBytes): ByteView => (isUint8Array(data) ? checkByteLength(data) : new SpanView(data));
+export const byteView = (data: StreamBytes): ByteView => {
+  const held = memoryStreamBytes(data);
+  return isUint8Array(held) ? checkByteLength(held) : new SpanView(held);
+};
 
 /** Rechecks a byte reader after control has returned from its caller. */
 export const checkCurrentBytes = (data: ByteView): void => {
@@ -217,7 +220,8 @@ export const checkCurrentBytes = (data: ByteView): void => {
 export const byteAt = (data: ByteView, position: number): number | undefined => (SpanView.is(data) ? data.at(position) : data[position]);
 
 /** Borrows one range of a byte view. */
-export const byteRange = (data: ByteView, start: number, end: number): StreamBytes => (SpanView.is(data) ? data.range(start, end) : data.subarray(start, end));
+export const byteRange = (data: ByteView, start: number, end: number): MemoryStreamBytes =>
+  SpanView.is(data) ? data.range(start, end) : data.subarray(start, end);
 
 /** Appends a bounded range from one or several spans. */
 export const writeByteRange = (writer: ByteWriter, bytes: ByteView, start: number, end: number): void => {

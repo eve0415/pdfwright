@@ -8,7 +8,7 @@ import { pdfInteger, pdfName } from '../object/pdfObject.ts';
 import { writeFooter, writeHeader } from '../save/fileFrame.ts';
 import { packObjects } from '../save/objectStreamWriter.ts';
 import { predictedCoveringStream } from '../save/xrefWriter.ts';
-import { serializeObject, writePdfObject } from '../serialize/serializeObject.ts';
+import { serializeValue, writePdfObject } from '../serialize/serializeObject.ts';
 
 /** A file assembled from the packer's output, and what the packer gave. */
 export interface PackedPdf {
@@ -103,7 +103,7 @@ export const packedPdf = (
   const trailerEntries = new PdfDictionaryEntries(trailer.map(([key, value]) => [pdfName(key).bytes, value]));
   const candidates = [...objects].map(([objectNumber, value]) => ({ objectNumber, generation: 0, value }));
   const firstNumber = [...objects.keys()].reduce((highest, objectNumber) => Math.max(highest, objectNumber), 0) + 1;
-  const packed = packObjects(candidates, { firstNumber, trailer: trailerEntries, serialize: candidate => serializeObject(candidate.value, OPTIONS) });
+  const packed = packObjects(candidates, { firstNumber, trailer: trailerEntries, serialize: candidate => serializeValue(candidate.value, OPTIONS) });
   const layout = { packed, trailer: trailerEntries, highest: firstNumber + packed.streams.length };
   const file = options.length === undefined ? assemble(layout, 0) : padded(layout, options.length);
   if (options.sparse !== 'allow' && layout.highest > Math.floor(file.bytes.length / 3)) {

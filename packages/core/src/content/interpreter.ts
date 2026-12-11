@@ -9,7 +9,7 @@ import type { FontGlyph, FontModel, FontString } from '../font/fontModel.ts';
 import type { PdfStream } from '../font/fontValues.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObject.ts';
-import type { StreamBytes } from '../object/streamBytes.ts';
+import type { MemoryStreamBytes, StreamBytes } from '../object/streamBytes.ts';
 import type { IrregularToken } from '../parse/lexer.ts';
 import type { FillRule } from './clip.ts';
 import type { ContentOperand, ContentOperation, InlineImage, SpannedContentOperation } from './contentOperations.ts';
@@ -469,7 +469,7 @@ export type DrawShape =
   | { readonly kind: 'path'; readonly path: RawPath; readonly rule: FillRule }
   | { readonly kind: 'glyphs'; readonly glyphs: ReadonlyArray<DrawGlyph> }
   | { readonly kind: 'image'; readonly image: PdfStream; readonly reference: PdfReference | undefined }
-  | { readonly kind: 'inline-image'; readonly image: InlineImage<StreamBytes>; readonly parameters: PdfDictionaryEntries }
+  | { readonly kind: 'inline-image'; readonly image: InlineImage<MemoryStreamBytes>; readonly parameters: PdfDictionaryEntries }
   | { readonly kind: 'shading'; readonly shading: PdfObject; readonly reference: PdfReference | undefined };
 
 /**
@@ -1110,7 +1110,7 @@ class Step {
   readonly scope: Scope;
   // The page's read number for the first stream in this run.
   readonly firstRead: number;
-  operation: SpannedContentOperation<StreamBytes> = { operator: '', operands: [], stream: 0, offset: 0, start: 0, endStream: 0, end: 0 };
+  operation: SpannedContentOperation<MemoryStreamBytes> = { operator: '', operands: [], stream: 0, offset: 0, start: 0, endStream: 0, end: 0 };
 
   constructor(scope: Scope, firstRead: number) {
     this.scope = scope;
@@ -3693,7 +3693,7 @@ class Interpreter {
     }
   }
 
-  private painting(operation: ContentOperation<StreamBytes>, values: ReadonlyArray<PdfDirectObject>, step: Step): void {
+  private painting(operation: ContentOperation<MemoryStreamBytes>, values: ReadonlyArray<PdfDirectObject>, step: Step): void {
     const { scope } = step;
     const { operator } = operation;
     const paint = PATH_PAINTS.get(operator);
@@ -3891,7 +3891,7 @@ class Interpreter {
   }
 
   // Whether every renderer ends the data of an inline image where this does (`endsWhereRenderersEnd`). The data is a view of the stream that holds EI.
-  private endsPlainly(step: Step, image: InlineImage<StreamBytes>, space: InlineImageSpace): boolean {
+  private endsPlainly(step: Step, image: InlineImage<MemoryStreamBytes>, space: InlineImageSpace): boolean {
     const position = step.operation.imagePosition;
     if (position === undefined) {
       return false;
@@ -3905,7 +3905,7 @@ class Interpreter {
     });
   }
 
-  private checkInlineImageEnd(step: Step, image: InlineImage<StreamBytes>, space: InlineImageSpace): void {
+  private checkInlineImageEnd(step: Step, image: InlineImage<MemoryStreamBytes>, space: InlineImageSpace): void {
     try {
       if (!this.endsPlainly(step, image, space)) {
         this.ambiguity(`${step.where}: renderers end the data of the inline image in other places`);
@@ -3939,7 +3939,7 @@ class Interpreter {
     return ranges === undefined ? { kind: 'unknown' } : { kind: 'components', count: ranges.length / 2 };
   }
 
-  private inlineImage(step: Step, image: InlineImage<StreamBytes>): void {
+  private inlineImage(step: Step, image: InlineImage<MemoryStreamBytes>): void {
     const { scope } = step;
     const parameter = (keys: ReadonlyArray<string>): ContentOperand | undefined => {
       for (let index = 0; index + 1 < image.parameters.length; index += 2) {
@@ -3995,7 +3995,7 @@ class Interpreter {
 }
 
 // An inline image with its parameters under their full key names (Table 93), copied, since the reader reuses its operand arrays. A key the table does not abbreviate keeps its own bytes, which need not make a name a writer may write (7.3.5, Annex C, Table C.1), so that such a key is ignored as any unknown key is.
-const inlineShape = (image: InlineImage<StreamBytes>): DrawShape => {
+const inlineShape = (image: InlineImage<MemoryStreamBytes>): DrawShape => {
   const entries: Array<readonly [Uint8Array, PdfDirectObject]> = [];
   for (let index = 0; index + 1 < image.parameters.length; index += 2) {
     const key = image.parameters[index];

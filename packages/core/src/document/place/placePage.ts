@@ -25,6 +25,7 @@ import { pdfArray, pdfDictionary, pdfName, pdfReal, pdfReference } from '../../o
 import { streamBytesFromSpans, streamDescriptorBytes, streamSpans } from '../../object/streamBytes.ts';
 import { DEFAULT_COPY_LIMITS, ValueWalk } from '../../object/valueWalk.ts';
 import { VALUE_WEIGHT } from '../../parse/parseObject.ts';
+import { pagedSourceError } from '../../parse/sourcePages.ts';
 import { internalsOf } from '../documentInternals.ts';
 import { formRecordsOf } from '../formRecord.ts';
 import { createInheritedCache, inherited } from '../loadedPage.ts';
@@ -528,6 +529,9 @@ const formRecord = (
  * Throws InvalidArgumentError for an invalid document handle, page index or option. Drawing the returned form in a different target throws ValidationError with reason 'foreign-form'.
  */
 export const placePage = (target: PdfDocument | LoadedDocument, source: LoadedDocument, pageIndex: number, options: PlacePageOptions = {}): PdfForm => {
+  if (internalsOf(source)?.objects.store.source.pages !== undefined) {
+    throw pagedSourceError('placePage');
+  }
   const records = formRecordsOf(target);
   if (records === undefined) {
     throw new InvalidArgumentError('placePage: the target was not made by createDocument or loadDocument');

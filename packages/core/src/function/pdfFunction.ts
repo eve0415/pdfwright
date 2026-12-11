@@ -1,11 +1,13 @@
 import type { PdfDictionaryEntries, PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObject.ts';
+import type { PdfObject as PublicPdfObject } from '../object/publicObject.ts';
+import type { FunctionResolver as PublicFunctionResolver, PdfFunctionReader as PublicPdfFunctionReader } from './publicFunction.ts';
 
 import { optionalCurrentMeter } from '../document/operation.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { entryNamed } from '../object/pdfDictionaryEntries.ts';
-import { contiguousStreamBytes } from '../object/streamBytes.ts';
+import { heldContiguousBytes } from '../object/streamBytes.ts';
 
 import { createCalculatorFunction } from './calculatorFunction.ts';
 import { deterministicExp } from './deterministicMath.ts';
@@ -238,7 +240,7 @@ const buildFunction = (object: PdfObject, resolve: FunctionResolver, recurse: (i
     if (range === undefined) {
       throw new ParseError(`PDF function type ${String(type)} needs a Range`, 0);
     }
-    const data = contiguousStreamBytes(object.data, optionalCurrentMeter());
+    const data = heldContiguousBytes(object.data, optionalCurrentMeter());
     return type === 0 ? evaluateSampled(entries, data, { domain, range }) : createCalculatorFunction(data, domain.length / 2, range.length / 2);
   })();
   const evaluateClipped: Evaluate = input => {
@@ -307,7 +309,7 @@ export type PdfFunctionReader = (value: PdfObject) => PdfFunction;
  * Creates a reader whose functions share every function object they reach, so a function graph costs one build per object.
  * A reader throws ResourceLimitError when its functions nest deeper than 16, refer to themselves, or need more than 65,536 function objects in all.
  */
-export const createPdfFunctionReader = (resolve: FunctionResolver = value => value): PdfFunctionReader => {
+export const pdfFunctionReader = (resolve: FunctionResolver = value => value): PdfFunctionReader => {
   const byReference = new Map<string, Built | typeof BUILDING>();
   const shared = new WeakMap<PdfObject, Built>();
   let count = 0;
@@ -366,5 +368,11 @@ export const createPdfFunctionReader = (resolve: FunctionResolver = value => val
   return value => read(value, 0).fn;
 };
 
+/**
+ * Creates a reader whose functions share every function object they reach, so a function graph costs one build per object.
+ * A reader throws ResourceLimitError when its functions nest deeper than 16, refer to themselves, or need more than 65,536 function objects in all.
+ */
+export const createPdfFunctionReader: (resolve?: PublicFunctionResolver) => PublicPdfFunctionReader = resolve => pdfFunctionReader(resolve);
+
 /** Parses and evaluates a PDF function object, a decoded function stream, or a reference that the resolver turns into one. */
-export const createPdfFunction = (object: PdfObject, resolve: FunctionResolver = value => value): PdfFunction => createPdfFunctionReader(resolve)(object);
+export const createPdfFunction = (object: PublicPdfObject, resolve: PublicFunctionResolver = value => value): PdfFunction => pdfFunctionReader(resolve)(object);

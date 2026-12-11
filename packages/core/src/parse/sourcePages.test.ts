@@ -1,0 +1,95 @@
+import type { RandomAccessSource } from './sourcePages.ts';
+
+import { describe, expect, it } from 'vitest';
+
+import { WorkBudget } from '../error/workBudget.ts';
+import { isSourceStreamBytes, memoryStreamBytes } from '../object/streamBytes.ts';
+import { latin1Bytes } from '../testing/pdfBuilder.ts';
+
+import { ByteSource } from './byteSource.ts';
+
+const sourceOf = (bytes: Uint8Array, reads: Array<readonly [number, number]> = []): RandomAccessSource => ({
+  byteLength: bytes.length,
+  read(offset, target) {
+    reads.push([offset, target.length]);
+    target.set(bytes.subarray(offset, offset + target.length));
+    return target.length;
+  },
+});
+
+const segmentsOf = (bytes: Uint8Array, size: number): Array<Uint8Array> =>
+  Array.from({ length: Math.ceil(bytes.length / size) }, (_, index) => bytes.subarray(index * size, (index + 1) * size));
+
+// 9,000 bytes of `a` with `endstream` from 4,090, across offsets 4,096 and 4,097, white space and a comment from 8,186 to 8,195, across 8,192 and 8,194, and `x` from there to the end.
+const file = latin1Bytes(`${'a'.repeat(4090)}endstream${'a'.repeat(4087)}   %ab\n   ${'x'.repeat(804)}`);
+
+describe('a source read in pages', () => {
+  it.each([4096, 4097])('reads as the segment array of pages of %i bytes', size => {
+    const paged = new ByteSource(sourceOf(file), { pageBytes: size, cacheBytes: 2 * size });
+    const segmented = new ByteSource(segmentsOf(file, size));
+    const endstream = Array.from(latin1Bytes('endstream'));
+    const read = (source: ByteSource) => ({
+      length: source.length,
+      bytes: [size - 1, size, size + 1, 8999, 9000].map(offset => source.byteAt(offset)),
+      indexOf: source.indexOf(endstream, 0),
+      before: source.indexOf(endstream, 0, 4090),
+      lastIndexOf: source.lastIndexOf(endstream),
+      blank: source.blankRun(8186, true, 9000, false),
+      spanned: [source.segmentsSpanned(0, size), source.segmentsSpanned(0, size + 1), source.segmentsSpanned(size - 1, 2 * size + 1)],
+      window: (({ base, bytes, final }) => [base, bytes.length, final])(source.window(size)),
+      last: (({ base, bytes, final }) => [base, bytes.length, final])(source.window(8999)),
+      copy: Array.from(source.copy(4088, 4101).bytes),
+    });
+    expect(read(paged)).toStrictEqual(read(segmented));
+    expect(read(paged)).toStrictEqual({
+      length: 9000,
+      bytes: size === 4096 ? [0x72, 0x65, 0x61, 0x78, undefined] : [0x65, 0x61, 0x6d, 0x78, undefined],
+      indexOf: 4090,
+      before: -1,
+      lastIndexOf: 4090,
+      blank: { end: 8196, comment: false },
+      spanned: [1, 2, 3],
+      window: [size, size, false],
+      last: [2 * size, 9000 - 2 * size, true],
+      copy: Array.from(latin1Bytes('aaendstreamaa')),
+    });
+  });
+
+  it('keeps the pages used last, dropping the one used least recently, and reads a copy past them', () => {
+    const reads: Array<readonly [number, number]> = [];
+    const source = new ByteSource(sourceOf(file, reads), { pageBytes: 4096, cacheBytes: 8192 });
+    // Pages 0, 1, 0 again, then 2, which drops page 1, the one used least recently; reading page 1 again then drops page 0, and the copy is read past the cache.
+    for (const offset of [0, 4096, 1, 8192, 4097, 2]) {
+      source.byteAt(offset);
+    }
+    source.copy(100, 200);
+    source.byteAt(3);
+    expect(reads).toStrictEqual([
+      [0, 4096],
+      [4096, 4096],
+      [8192, 808],
+      [4096, 4096],
+      [0, 4096],
+      [100, 100],
+    ]);
+  });
+
+  it('charges stream data as the views a segment array gives: nothing within a page, a wrapper and a view per page across pages', () => {
+    const source = new ByteSource(sourceOf(file), { pageBytes: 4096, cacheBytes: 8192 });
+    const segmented = new ByteSource(segmentsOf(file, 4096));
+    const meter = new WorkBudget(1_000_000, 'max-processed-bytes', 'test');
+    const inside = source.streamBytes(10, 4096, meter);
+    const charged = meter.used;
+    const across = source.streamBytes(4000, 8200, meter);
+    const reference = new WorkBudget(1_000_000, 'max-processed-bytes', 'test');
+    const views = [segmented.streamBytes(10, 4096, reference), segmented.streamBytes(4000, 8200, reference)];
+    expect([isSourceStreamBytes(inside), isSourceStreamBytes(across), charged, meter.used, reference.used]).toStrictEqual([
+      true,
+      true,
+      0,
+      128 + 256 * 3,
+      128 + 256 * 3,
+    ]);
+    expect([memoryStreamBytes(inside), memoryStreamBytes(across)]).toStrictEqual(views);
+  });
+});

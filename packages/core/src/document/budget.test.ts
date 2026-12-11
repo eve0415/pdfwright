@@ -524,6 +524,18 @@ describe('createBudget', () => {
       },
     );
     expect(refusal(() => createBudget([document], {}).run(() => proxied))).toBe('InvalidArgumentError budget-callback');
+    // A thenable whose getPrototypeOf throws, refused all the same rather than by the trap's error.
+    const unreadable = new Proxy<object>(
+      {},
+      {
+        getPrototypeOf: () => {
+          throw new Error('a trap that throws');
+        },
+        has: (_, property) => property === 'then',
+        get: (_, property) => (property === 'then' ? (): undefined => undefined : undefined),
+      },
+    );
+    expect(refusal(() => createBudget([document], {}).run(() => unreadable))).toBe('InvalidArgumentError budget-callback');
     const wrapped = new Proxy(Promise.resolve(1), {});
     expect(
       refusal(() => {

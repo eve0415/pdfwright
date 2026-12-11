@@ -21,7 +21,7 @@ import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { decodedData as decodedDataRaw } from '../font/fontValues.ts';
-import { createPdfFunction } from '../function/pdfFunction.ts';
+import { createPdfFunction, pdfFunctionReader } from '../function/pdfFunction.ts';
 import { parseIccProfile } from '../icc/iccProfile.ts';
 import { pdfName, pdfReference } from '../object/pdfObject.ts';
 import { comparison } from '../testing/byteComparison.ts';
@@ -584,7 +584,7 @@ const writtenMeshFunction = (document: LoadedDocument): PdfFunction => {
     throw new Error('mesh Function is missing');
   }
   const resolve = (item: PdfDirectObject): PdfObject => decodedObject(document, item.kind === 'reference' ? document.get(item) : item);
-  return createPdfFunction(resolve(value), resolve);
+  return pdfFunctionReader(resolve)(resolve(value));
 };
 
 const shadingPdf = (dictionary: string, data: Uint8Array, objects: ReadonlyArray<{ readonly number: number; readonly body: string }> = []): Uint8Array =>

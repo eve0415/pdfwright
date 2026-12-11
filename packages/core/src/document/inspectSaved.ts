@@ -6,7 +6,7 @@ import type { LoadedDocument } from './loadDocument.ts';
 
 import { inflateZlib } from '../flate/inflate.ts';
 import { pdfName } from '../object/pdfObject.ts';
-import { contiguousStreamBytes } from '../object/streamBytes.ts';
+import { heldContiguousBytes } from '../object/streamBytes.ts';
 import { serializeObject } from '../serialize/serializeObject.ts';
 import { latin1Text } from '../testing/pdfBuilder.ts';
 
@@ -49,11 +49,11 @@ export const streamBytes = (value: PdfObject): Uint8Array => {
   }
   const filter = value.dictionary.get(pdfName('Filter').bytes);
   if (filter === undefined) {
-    return contiguousStreamBytes(value.data);
+    return heldContiguousBytes(value.data);
   }
   // ISO 32000-1:2008, 7.4.4: FlateDecode is the zlib/deflate filter.
   if (filter.kind === 'name' && latin1Text(filter.bytes) === 'FlateDecode') {
-    return inflateZlib(contiguousStreamBytes(value.data)).data;
+    return inflateZlib(heldContiguousBytes(value.data)).data;
   }
   throw new Error(`a stream with Filter ${objectText(filter)} is not FlateDecode`);
 };
