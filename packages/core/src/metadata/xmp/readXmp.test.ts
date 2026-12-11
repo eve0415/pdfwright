@@ -1,7 +1,7 @@
 import type { ResourceLimitReason } from '../../error/resourceLimitError.ts';
 import type { ReadXmp, ReadXmpOptions, XmpFinding, XmpProperty, XmpReadResult, XmpStructField, XmpValue } from './readXmp.ts';
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, onTestFinished } from 'vitest';
 
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
@@ -560,6 +560,17 @@ describe('reading XMP packets', () => {
         },
       ],
     ]);
+  });
+
+  it('keeps a change a caller makes to an opaque value out of every later read', () => {
+    const text = packet(`<rdf:Description rdf:about="" ${DC}><dc:subject rdf:parseType="Literal">a</dc:subject></rdf:Description>`);
+    const value = properties(text)[0]?.value ?? {};
+    // A shared value the change reached is put back, so that a failure here does not spread to other tests.
+    onTestFinished(() => {
+      Reflect.set(value, 'kind', 'opaque');
+    });
+    Reflect.set(value, 'kind', 'text');
+    expect(summary(text)).toStrictEqual([['http://purl.org/dc/elements/1.1/subject', 'element', { kind: 'opaque' }]]);
   });
 });
 

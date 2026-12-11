@@ -331,7 +331,8 @@ const language = (value: string | undefined): string | undefined => (value === '
 const isRdf = (element: XmlElement, localName: string): boolean => element.namespace === RDF_NAMESPACE && element.localName === localName;
 const isBlank = (element: XmlElement): boolean => element.text.every(text => /^[ \t\r\n]*$/u.test(text));
 
-const OPAQUE: XmpValue = { kind: 'opaque' };
+// Frozen, since every opaque value a read returns is this one object.
+const OPAQUE: XmpValue = Object.freeze({ kind: 'opaque' });
 
 // XMP Part 1 7.7: an array is an rdf:Alt, rdf:Seq or rdf:Bag whose items are rdf:li elements.
 const arrayValue = (element: XmlElement): XmpValue => {
