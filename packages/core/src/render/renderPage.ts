@@ -61,8 +61,8 @@ export interface RenderPageOptions {
   readonly size?: RenderSize;
   /** The page boundary drawn, by default `CropBox`. */
   readonly box?: RenderBox;
-  /** `default` (the default) hides the optional content the document's default configuration turns off; `ignore` draws everything. */
-  readonly optionalContent?: 'default' | 'ignore';
+  /** `default` (the default) hides the optional content the document's default configuration turns off; `print` does so too, except that a group whose usage dictionary has a Print PrintState takes that state, as some renderers print it; `ignore` draws everything. */
+  readonly optionalContent?: 'default' | 'ignore' | 'print';
   /** Which annotations' normal appearances are drawn over the page: those displayed on a screen, neither Hidden nor NoView (`view`, the default), those that print (`printable`), or none. */
   readonly annotations?: 'view' | 'printable' | 'none';
   /** `honour` (the default) converts device colours through the document's output intent profile; `ignore` reads none. */
@@ -137,7 +137,7 @@ const renderInterpretation = (keptStateScaleBytes: number): RenderInterpretation
 });
 
 const BOXES: ReadonlySet<unknown> = new Set<RenderBox>(['CropBox', 'MediaBox', 'BleedBox', 'TrimBox', 'ArtBox']);
-const OPTIONAL_CONTENT: ReadonlySet<unknown> = new Set(['default', 'ignore']);
+const OPTIONAL_CONTENT: ReadonlySet<unknown> = new Set(['default', 'ignore', 'print']);
 const ANNOTATIONS: ReadonlySet<unknown> = new Set(['view', 'printable', 'none']);
 const OUTPUT_INTENT: ReadonlySet<unknown> = new Set(['honour', 'ignore']);
 const BACKGROUND: ReadonlySet<unknown> = new Set(['paper', 'transparent']);
@@ -311,7 +311,7 @@ const cmykProfileOf = (value: unknown): IccProfile | undefined => {
 interface Checked {
   readonly size: RenderSize;
   readonly box: RenderBox;
-  readonly optionalContent: 'default' | 'ignore';
+  readonly optionalContent: 'default' | 'ignore' | 'print';
   readonly annotations: 'view' | 'printable' | 'none';
   readonly outputIntent: 'honour' | 'ignore';
   readonly background: 'paper' | 'transparent';
@@ -352,7 +352,7 @@ const contentLimits = (options: RenderPageOptions): ContentLimits => {
 };
 
 const isBox = (value: unknown): value is RenderBox => BOXES.has(value);
-const isOptionalContent = (value: unknown): value is 'default' | 'ignore' => OPTIONAL_CONTENT.has(value);
+const isOptionalContent = (value: unknown): value is 'default' | 'ignore' | 'print' => OPTIONAL_CONTENT.has(value);
 const isAnnotations = (value: unknown): value is 'view' | 'printable' | 'none' => ANNOTATIONS.has(value);
 const isOutputIntent = (value: unknown): value is 'honour' | 'ignore' => OUTPUT_INTENT.has(value);
 const isBackground = (value: unknown): value is 'paper' | 'transparent' => BACKGROUND.has(value);
@@ -537,7 +537,7 @@ const render = (
   try {
     interpretPage(parts, pageIndex, {
       fonts: new FontCache(parts, options.cmapProvider, 'least-recently-used', 'rendering'),
-      optionalContent: settings.optionalContent === 'ignore' ? 'ignore' : new OptionalContent(parts),
+      optionalContent: settings.optionalContent === 'ignore' ? 'ignore' : new OptionalContent(parts, settings.optionalContent),
       annotations: settings.annotations,
       forms: 'every-draw',
       ...settings.content,

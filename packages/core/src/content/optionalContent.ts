@@ -470,7 +470,7 @@ export const optionalContentMode = (caller: string, value: unknown): 'default' |
 };
 
 /**
- * Reads the visibility that optional content groups and membership dictionaries give content (ISO 32000-1:2008, 8.11), under the document's default configuration as a printing application uses it (8.11.4.5).
+ * Reads the visibility that optional content groups and membership dictionaries give content (ISO 32000-1:2008, 8.11), under the document's default configuration as a printing application uses it (8.11.4.5) in mode `default`, and in mode `print` with each group's own PrintState applied over it, as some renderers do when they print.
  * One reader serves one inspection call: its reads are memoised and charged to one budget of `MAX_OPTIONAL_CONTENT_ENTRIES` array entries.
  */
 export class OptionalContent {
@@ -487,10 +487,12 @@ export class OptionalContent {
   private readonly expressions = new Map<string, number>();
   // The expressions being read, by reference, with the depth each was entered at.
   private readonly active = new Map<string, number>();
+  private readonly mode: 'default' | 'print';
 
-  constructor(document: Pick<DocumentInternals, 'objects' | 'structure'>) {
+  constructor(document: Pick<DocumentInternals, 'objects' | 'structure'>, mode: 'default' | 'print' = 'default') {
     this.document = document;
     this.reads = new Reads(document.objects);
+    this.mode = mode;
   }
 
   /**
@@ -618,9 +620,17 @@ export class OptionalContent {
           own.add('unreadable');
         };
         const usage = this.reads.dictionary(entries.get(USAGE), failed);
-        const changes = (categories: ReadonlyArray<string>): boolean => printChanges(this.reads, { usage, categories, state: listed }, failed);
-        if ((named !== undefined && changes(categoriesOf(named))) || changes(PRINT_CATEGORY)) {
-          own.add('print-changed');
+        if (this.mode === 'print') {
+          // Table 102: PrintState is the state the group "shall be set to" when printed. It is applied in both directions without reading AS, as MuPDF 1.25.1 prints; 8.11.4.5 applies usage only through AS, whose Zoom, User and Language categories depend on surroundings a renderer does not have.
+          const printed = recommendation(this.reads, usage, 'Print', failed);
+          if (printed === 'on' || printed === 'off') {
+            state = printed;
+          }
+        } else {
+          const changes = (categories: ReadonlyArray<string>): boolean => printChanges(this.reads, { usage, categories, state: listed }, failed);
+          if ((named !== undefined && changes(categoriesOf(named))) || changes(PRINT_CATEGORY)) {
+            own.add('print-changed');
+          }
         }
       }
     }

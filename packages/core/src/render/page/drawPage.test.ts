@@ -392,6 +392,29 @@ describe('optional content', () => {
   it('draws everything under the default option when the document has no optional content', () => {
     expect(ink(render({ content, resources, objects }))).toStrictEqual([RED, GREEN, BLUE, YELLOW]);
   });
+
+  it('applies the own PrintState of each group over the default configuration when asked to print', () => {
+    // ISO 32000-1:2008, Table 102: the off group prints ON and the on group prints OFF; a third group, on with PrintState ON, paints cyan at column 8 in both modes.
+    const printed: Array<TestObject> = [
+      { number: 100, body: '<</Type/OCG/Name(Off)/Usage<</Print<</PrintState/ON>>>>>>' },
+      { number: 101, body: '<</Type/OCG/Name(On)/Usage<</Print<</PrintState/OFF>>>>>>' },
+      ...objects.slice(2),
+      { number: 104, body: '<</Type/OCG/Name(Kept)/Usage<</Print<</PrintState/ON>>>>>>' },
+    ];
+    const spec = {
+      content: `${content} /OC /Kept BDC 0 1 1 rg 8 5 1 1 re f EMC`,
+      resources: '/Properties<</Off 100 0 R/On 101 0 R/Kept 104 0 R>>/XObject<</Fo 102 0 R/Fn 103 0 R>>',
+      objects: printed,
+      catalog: '/OCProperties<</OCGs[100 0 R 101 0 R 104 0 R]/D<</OFF[100 0 R]>>>>',
+    };
+    const CYAN: Ink = [8, 0, 0, 255, 255, 255];
+    const page = render(spec, { optionalContent: 'print' });
+    expect([ink(render(spec)), ink(page)]).toStrictEqual([
+      [GREEN, YELLOW, CYAN],
+      [RED, BLUE, CYAN],
+    ]);
+    expect(page.warnings).toStrictEqual([]);
+  });
 });
 
 describe('content that cannot be read', () => {
