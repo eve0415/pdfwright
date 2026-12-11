@@ -12,7 +12,7 @@ import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { cutRows } from '../filter/cutRows.ts';
 import { readStreamFilters } from '../filter/decodeStream.ts';
-import { chainPredictors, streamedChunks } from '../filter/streamedChunks.ts';
+import { checkedPredictors, streamedChunks } from '../filter/streamedChunks.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { readStreamBytes, streamSpans } from '../object/streamBytes.ts';
 
@@ -131,7 +131,7 @@ export const openImageRows = (objects: EditedObjects, reference: PdfReference, o
   // ISO 32000-1:2008, 8.9.3: each row starts on a byte boundary.
   const size = Math.ceil((width * components * bitsPerComponent) / 8);
   checkRow(size, 'an image row', maxRowBytes);
-  for (const parameters of chainPredictors(filters, deref)) {
+  for (const parameters of checkedPredictors(filters, deref)) {
     checkRow(Math.ceil((parameters.columns * parameters.colors * parameters.bitsPerComponent) / 8), 'a predictor row', maxRowBytes);
   }
   // A chain of no filter that decodes gives the stream's own bytes, which decodeStream charges once more for the copy it returns, unless they are a single array a conversion generated.

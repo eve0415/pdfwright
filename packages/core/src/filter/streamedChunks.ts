@@ -997,18 +997,30 @@ const plannedChain = (filters: ReadonlyArray<StreamFilter>, deref: Deref): Reado
 };
 
 /**
- * The predictor parameters of each FlateDecode and LZWDecode filter streamedChunks would undo a predictor for (ISO 32000-1:2008, 7.4.4.3, Table 8): those whose Predictor is an integer other than 1 and whose Colors, BitsPerComponent and Columns are integers or absent, with their defaults applied, read through `deref` as streamedChunks reads them, in chain order and up to the first filter it refuses.
- * Throws ResourceLimitError `render-filter-stages` where streamedChunks throws it, and reads nothing but the decode parameters.
+ * Throws, before any data is read, each refusal streamedChunks throws for the chain's decode parameters once it has read the data before the refused filter, reading them through `deref` as streamedChunks reads them, in chain order: ResourceLimitError `render-filter-stages`; ParseError `stream-filter` for a Crypt filter after the first, a Crypt Name that is not a name, or a decode parameter that is not an integer or that ISO 32000-1:2008, 7.4.4.3, Table 8 does not allow for a predictor; UnsupportedFeatureError `crypt-filter` for a Crypt filter that needs decryption, and `stream-filter` for a predictor Table 10 does not define. A filter streamedChunks does not decode is the caller's to refuse.
+ * Returns the parameters of each FlateDecode and LZWDecode predictor streamedChunks undoes, those whose Predictor is not 1, with Table 8's defaults applied.
  */
-export const chainPredictors = (filters: ReadonlyArray<StreamFilter>, deref: Deref): ReadonlyArray<PredictorParameters> =>
-  plannedChain(filters, deref).flatMap(step => {
-    if (step instanceof ParseError || (step.name !== 'FlateDecode' && step.name !== 'LZWDecode')) {
-      return [];
+export const checkedPredictors = (filters: ReadonlyArray<StreamFilter>, deref: Deref): ReadonlyArray<PredictorParameters> => {
+  const predictors: Array<PredictorParameters> = [];
+  for (const step of plannedChain(filters, deref)) {
+    if (step instanceof ParseError) {
+      throw step;
     }
-    const predictor = step.values.get('Predictor');
-    const integers = PREDICTOR_KEYS.every(key => integerOrAbsent(step.values.get(key)));
-    return predictor?.kind === 'integer' && predictor.value !== 1 && integers ? [predictorParameters(step.values)] : [];
-  });
+    if (step.name === 'Crypt') {
+      const error = cryptError(step.values);
+      if (error !== undefined) {
+        throw error;
+      }
+    } else if (step.name === 'FlateDecode' || step.name === 'LZWDecode') {
+      const { parameters } = lzwFlateSettings(step);
+      if (parameters.predictor !== 1) {
+        validatePredictor(parameters);
+        predictors.push(parameters);
+      }
+    }
+  }
+  return predictors;
+};
 
 /**
  * Decodes a stream's data through its filters as a sequence of chunks, stage by stage, each stage reading the chunks of the one before it as they are read: the concatenated chunks are the bytes decodeStream gives for the same stream, and with no limit on their total, since the caller reads rows and keeps none.

@@ -545,6 +545,35 @@ describe('imageRows', () => {
       expect(() => document.imageRows(reference)).toThrow(expect.objectContaining({ reason: 'stream-filter' }));
     });
 
+    const parameters = (entries: Entries) => pdfDictionary(dictionaryOf(entries));
+    const crypt = (name: PdfDirectObject) => ({
+      Filter: pdfArray([pdfName('Crypt'), pdfName('FlateDecode')]),
+      DecodeParms: pdfArray([parameters({ Name: name }), { kind: 'null' }]),
+    });
+
+    it.each<readonly [string, Entries, typeof ParseError | typeof UnsupportedFeatureError, string]>([
+      ['a Columns that is a name', flate({ Columns: pdfName('X') }), ParseError, 'stream-filter'],
+      ['a Predictor that is a name', flate({ Predictor: pdfName('X') }), ParseError, 'stream-filter'],
+      ['a PNG predictor of 3 bits per component', flate({ Predictor: pdfInteger(12), BitsPerComponent: pdfInteger(3) }), ParseError, 'stream-filter'],
+      ['Predictor 5, which Table 10 does not define', flate({ Predictor: pdfInteger(5) }), UnsupportedFeatureError, 'stream-filter'],
+      [
+        'an LZWDecode EarlyChange that is a name',
+        { Filter: pdfName('LZWDecode'), DecodeParms: parameters({ EarlyChange: pdfName('X') }) },
+        ParseError,
+        'stream-filter',
+      ],
+      ['a Crypt filter that needs decryption', crypt(pdfName('StdCF')), UnsupportedFeatureError, 'crypt-filter'],
+      ['a Crypt filter whose Name is not a name', crypt(pdfInteger(5)), ParseError, 'stream-filter'],
+      ['a Crypt filter after the first', { Filter: pdfArray([pdfName('FlateDecode'), pdfName('Crypt')]) }, ParseError, 'stream-filter'],
+    ])('refuses %s from the call, before any data is decoded', (_name, entries, errorClass, reason) => {
+      const document = load();
+      const reference = addImage(document, { ...gray(4, 2), ...entries }, deflateZlib(new Uint8Array(8)));
+      expect(() => document.imageRows(reference)).toThrow(errorClass);
+      expect(() => document.imageRows(reference)).toThrow(expect.objectContaining({ reason }));
+      expect(() => document.decodeStream(reference)).toThrow(errorClass);
+      expect(() => document.decodeStream(reference)).toThrow(expect.objectContaining({ reason }));
+    });
+
     it('refuses a reference that names no stream', () => {
       const document = load();
       const reference = document.object(pdfInteger(1));
