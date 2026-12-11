@@ -2970,9 +2970,14 @@ class Interpreter {
         this.warn('bad-operands', `${step.where}: a TJ element is neither a string nor a number`, true);
       } else {
         adjustment = (adjustment ?? 0) + value;
-        const font = this.state.font?.selection.writingMode ?? 0;
-        const [x, y] = adjustmentDisplacement(value, font, this.state);
-        this.textMatrix = this.translate(this.textMatrix, x, y);
+        // ISO 32000-1:2008, 9.4.3, Table 109: the number moves along the font's writing mode, so a font the reserve released is read again first, as an edit since its selection can have changed it, and one that cannot be read leaves the position unknown, as a string in it does.
+        const use = this.state.font;
+        if (use !== undefined && use.selection.model === undefined && this.fontModel(use) === undefined) {
+          this.positionKnown = false;
+        } else {
+          const [x, y] = adjustmentDisplacement(value, use?.selection.writingMode ?? 0, this.state);
+          this.textMatrix = this.translate(this.textMatrix, x, y);
+        }
       }
     }
   }

@@ -74,10 +74,12 @@ describe('ToUnicode text', () => {
       }),
     ]);
     const [longCharges, shortCharges] = charges;
+    // Each range passes byte 255, a problem whose detail spells the destination in hexadecimal, which walking and extraction read and charge: 4 digits more for each of the 399 further code units.
+    const longerProblem = 4 * 399;
     expect([longCharges?.[0], longCharges?.[1], longCharges?.[2]]).toStrictEqual([
       shortCharges?.[0],
-      shortCharges?.[1],
-      (shortCharges?.[2] ?? 0) + 3 * 2 * 399,
+      (shortCharges?.[1] ?? 0) + longerProblem,
+      (shortCharges?.[2] ?? 0) + longerProblem + 3 * 2 * 399,
     ]);
   });
 });

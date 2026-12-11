@@ -48,6 +48,7 @@ export class WholeCallFonts {
         cmaps: this.cmaps,
         warnings: [],
         includeToUnicodeWarnings: this.includeToUnicodeWarnings,
+        chargesCMapProblems: this.includeToUnicodeWarnings,
         held: nothing,
         counts: false,
         sharesName: this.source.objects.sharesName,

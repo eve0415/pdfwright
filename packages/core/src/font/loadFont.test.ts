@@ -1,7 +1,7 @@
 import type { PdfDirectObject, PdfReference } from '../object/pdfObject.ts';
 import type { TestObject } from '../testing/pdfBuilder.ts';
 import type { CMapProvider } from './cmap/cmapProvider.ts';
-import type { FontGlyph, FontModel, FontString } from './fontModel.ts';
+import type { FontGlyph, FontModel, FontString, FontWarning } from './fontModel.ts';
 import type { TrueTypeGlyphBounds } from './trueType/glyphBounds.ts';
 
 import fc from 'fast-check';
@@ -44,6 +44,9 @@ const fontOf = (font: string, objects: ReadonlyArray<TestObject> = [], provider?
 
 // A string shown with no glyph limit and a codespace check count of its own.
 const shownBy = (font: FontModel, string: Uint8Array): FontString => inOperation(() => font.glyphs(string, Number.POSITIVE_INFINITY, { checks: 0 }));
+
+// A model's warnings, read in an operation, which charges each CMap problem the read walks.
+const warningsOf = (font: FontModel): ReadonlyArray<FontWarning> => inOperation(() => font.warnings);
 
 const glyphsOf = (font: FontModel, string: Uint8Array | string): ReadonlyArray<FontGlyph> => {
   const result = shownBy(font, typeof string === 'string' ? latin1Bytes(string) : string);
@@ -486,7 +489,7 @@ describe('the font cache', () => {
   });
 });
 
-const warningCodes = (font: FontModel): Array<string> => font.warnings.map(warning => warning.code);
+const warningCodes = (font: FontModel): Array<string> => warningsOf(font).map(warning => warning.code);
 
 // A ToUnicode or Encoding CMap stream with one bfchar for each count, mapping codes 0000 onwards to destinations of that many code units.
 const bfcharStream = (...counts: ReadonlyArray<number>): string =>
@@ -663,7 +666,7 @@ describe('simple font encodings and widths', () => {
     );
     const composite = fontOf(identityType0('/Encoding/Identity-H'), []);
     const reads = [simple?.warnings, simple?.warnings, composite.warnings, composite.warnings];
-    expect([reads[0] === reads[1], reads[2] === reads[3], composite.warnings, broken?.warnings, broken?.warnings]).toStrictEqual([
+    expect([reads[0] === reads[1], reads[2] === reads[3], composite.warnings, broken && warningsOf(broken), broken && warningsOf(broken)]).toStrictEqual([
       true,
       true,
       [],
@@ -942,6 +945,28 @@ describe('composite fonts, damaged', () => {
     expect([font.collectionMap, warningCodes(font)]).toStrictEqual([map, warnings]);
   });
 
+  it('notes the CIDSystemInfo and Ordering a descendant names under a predefined CMap that gives its own, and loads the font when that entry cannot be read', () => {
+    // GB-EUC-H gives Adobe-GB1-0, which decides the collection map; the descendant's CIDSystemInfo, object 31, names its Ordering as object 30, and object 32 cannot be parsed.
+    const provider = providerOf({
+      'GB-EUC-H': `/CIDSystemInfo 3 dict dup begin /Registry (Adobe) def /Ordering (GB1) def /Supplement 0 def end def ${CODESPACE_2}`,
+    });
+    const objects = [
+      { number: 30, body: '(GB1)' },
+      { number: 31, body: '<</Registry(Adobe)/Ordering 30 0 R/Supplement 0>>' },
+      { number: 32, body: '<</A [ 1 2' },
+    ];
+    expect(
+      ['31 0 R', '32 0 R', '<</Registry(Adobe)/Ordering 30 0 R/Supplement 0>>'].map(info => {
+        const font = fontOf(type0Font('/GB-EUC-H', `/Type/Font/Subtype/CIDFontType2/BaseFont/Test/CIDSystemInfo ${info}/DW 500`), objects, provider);
+        return [font.collectionMap, warningCodes(font), font.reads?.membership];
+      }),
+    ).toStrictEqual([
+      [{ name: 'Adobe-GB1-UCS2', available: false }, ['cmap-unavailable'], [10, 10, 30, 31]],
+      [{ name: 'Adobe-GB1-UCS2', available: false }, ['cmap-unavailable'], [10, 10, 32, 32]],
+      [{ name: 'Adobe-GB1-UCS2', available: false }, ['cmap-unavailable'], [10, 10, 30, 30]],
+    ]);
+  });
+
   it('does not warn about a missing CID-to-Unicode map when a ToUnicode stream gives the text', () => {
     const toUnicode = streamBody('', `${CODESPACE_2} 1 beginbfchar <0041> <0042> endbfchar`);
     const font = fontOf(`<</Type/Font/Subtype/Type0/BaseFont/Test/Encoding/Identity-H/ToUnicode 12 0 R/DescendantFonts[<<${JAPAN1}>>]>>`, [
@@ -974,7 +999,7 @@ describe('composite fonts, damaged', () => {
     const font = fontOf(type0Font('12 0 R', CID_FONT_TYPE2), [{ number: 12, body: cmap }]);
     expect([
       pick(glyphsOf(font, Uint8Array.of(0, 0x41)), 'cid'),
-      font.warnings.map(warning => [warning.code, warning.detail.startsWith('the Encoding CMap')]),
+      warningsOf(font).map(warning => [warning.code, warning.detail.startsWith('the Encoding CMap')]),
     ]).toStrictEqual([[0x42], [['font-unreadable', true]]]);
   });
 
@@ -983,7 +1008,7 @@ describe('composite fonts, damaged', () => {
       { number: 12, body: streamBody('', `${CODESPACE_2} 1 begincidchar <0041> -1 endcidchar`) },
       { number: 13, body: streamBody('', '1 beginbfchar <0041> <d800> endbfchar') },
     ]);
-    expect(font.warnings).toStrictEqual([
+    expect(warningsOf(font)).toStrictEqual([
       { code: 'to-unicode-unreadable', detail: 'the destination <d800> has an unpaired surrogate' },
       { code: 'font-unreadable', detail: 'the Encoding CMap: a CID mapping at <0041> is malformed' },
       { code: 'font-unreadable', detail: 'the Type 0 font has no descendant CIDFont dictionary' },

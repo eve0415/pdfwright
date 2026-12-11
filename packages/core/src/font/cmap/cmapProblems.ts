@@ -1,4 +1,4 @@
-import { ByteList } from './codeMappings.ts';
+import { GrowingArray } from './codeMappings.ts';
 
 /** Damage a CMap parse found: `damaged` for an entry or token it skipped, `range-overflow` for a bfrange string destination past the bound of 9.10.3. */
 export interface CMapProblem {
@@ -182,7 +182,7 @@ export const NO_CMAP_PROBLEMS: CMapProblems = new CMapProblems(undefined);
 export class ProblemLog {
   private readonly codes: Array<number> = [];
   private readonly values: Array<number> = [];
-  private readonly shown = new ByteList();
+  private readonly shown = new GrowingArray(length => new Uint8Array(length), 16);
   private ending: string | undefined = undefined;
 
   fixed(detail: FixedDetail): void {
@@ -230,6 +230,6 @@ export class ProblemLog {
     if (this.codes.length === 0 && this.ending === undefined) {
       return NO_CMAP_PROBLEMS;
     }
-    return new CMapProblems(new ProblemDetails(Uint8Array.from(this.codes), Uint32Array.from(this.values), this.shown.bytes(), this.ending));
+    return new CMapProblems(new ProblemDetails(Uint8Array.from(this.codes), Uint32Array.from(this.values), this.shown.values(), this.ending));
   }
 }

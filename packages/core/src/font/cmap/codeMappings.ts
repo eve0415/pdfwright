@@ -12,43 +12,40 @@ export interface UnicodeText {
   readonly text: () => string;
 }
 
-/** A list of bytes that grows by doubling, for what a CMap file defines while it is read. */
-export class ByteList {
-  private data = new Uint8Array(16);
-  length = 0;
-
-  push(bytes: ArrayLike<number>): void {
-    while (this.length + bytes.length > this.data.length) {
-      const grown = new Uint8Array(this.data.length * 2);
-      grown.set(this.data);
-      this.data = grown;
-    }
-    this.data.set(bytes, this.length);
-    this.length += bytes.length;
-  }
-
-  bytes(): Uint8Array {
-    return this.data.slice(0, this.length);
-  }
-}
-
-/** A list of code units that grows by doubling, for the destinations of a CMap file while it is read. */
-export class UnitList {
-  private data = new Uint16Array(64);
+/** A typed array that grows by doubling, for what a CMap file defines while it is read. */
+export class GrowingArray<T extends Uint8Array | Uint16Array> {
+  private readonly allocate: (length: number) => T;
+  private data: T;
   length: number = 0;
 
-  push(unit: number): void {
-    if (this.length === this.data.length) {
-      const grown = new Uint16Array(this.data.length * 2);
+  constructor(allocate: (length: number) => T, capacity: number) {
+    this.allocate = allocate;
+    this.data = allocate(capacity);
+  }
+
+  push(values: ArrayLike<number>): void {
+    let capacity = this.data.length;
+    while (this.length + values.length > capacity) {
+      capacity *= 2;
+    }
+    if (capacity > this.data.length) {
+      const grown = this.allocate(capacity);
       grown.set(this.data);
       this.data = grown;
     }
-    this.data[this.length] = unit;
-    this.length++;
+    this.data.set(values, this.length);
+    this.length += values.length;
   }
 
   at(index: number): number {
     return this.data[index] ?? 0;
+  }
+
+  /** The values pushed, in an array of their length. */
+  values(): T {
+    const values = this.allocate(this.length);
+    values.set(this.data.subarray(0, this.length));
+    return values;
   }
 }
 
@@ -129,7 +126,7 @@ export class UnicodeColumns {
   private readonly starts: Array<number> = [];
   private readonly counts: Array<number> = [];
   private readonly strings: Array<number> = [];
-  private readonly units: UnitList = new UnitList();
+  private readonly units: GrowingArray<Uint16Array> = new GrowingArray(length => new Uint16Array(length), 64);
   private entries: number = 0;
 
   /** Each array destination's strings, each other mapping one: the entries a usecmap chain counts. */
@@ -144,9 +141,7 @@ export class UnicodeColumns {
     if (destination.kind === 'string') {
       this.starts.push(this.units.length | (destination.truncated ? TRUNCATED : 0));
       this.counts.push(destination.units.length);
-      for (const unit of destination.units) {
-        this.units.push(unit);
-      }
+      this.units.push(destination.units);
       this.entries++;
       return;
     }
@@ -154,9 +149,7 @@ export class UnicodeColumns {
     this.counts.push(destination.strings.length);
     for (const units of destination.strings) {
       this.strings.push(this.units.length | (units === undefined ? MISSING : 0));
-      for (const unit of units ?? []) {
-        this.units.push(unit);
-      }
+      this.units.push(units ?? []);
     }
     this.strings.push(this.units.length);
     this.entries += destination.strings.length;
