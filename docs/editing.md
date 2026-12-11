@@ -164,7 +164,7 @@ The filter list pairs full filter names with copies of their parameter dictionar
 
 Decoder warnings, such as a repaired Flate checksum, belong to the result. The caller owns `data` and can change it, including when the stream has no filters or the read stops before the first filter.
 
-`onIndirectRead(reference, read)` is called before the read follows each indirect reference after the stream itself: `F`, then `Filter` and its items, then `DecodeParms` and its items, then the decoder values of the filters the read reaches (`Predictor`, `Colors`, `BitsPerComponent`, `Columns` and `EarlyChange`, ISO 32000-1:2008, 7.4.4.3, Table 8, and the Crypt filter's `Name`, 7.4.10, Table 14). Each follow is reported, cache hits and repeats of one reference included, so a caller can cap the objects a decode reaches. `reference` is a fresh copy, and `read()` returns the object the decode resolves, resolving it at most once. When the callback throws or returns a thenable or an iterator before calling `read()`, a later call resolves nothing and throws the error the decode throws. The object is borrowed from the document: leave it, its contents and its byte arrays unchanged, since a change can reach this decode and later reads of the document. An edit of the document from the callback is not refused, and one made while the decode runs can leave it inconsistent. A throw refuses the decode before any filter runs and propagates unchanged.
+`onIndirectRead(reference, read)` is called before the read follows each indirect reference after the stream itself: `F`, then `Filter` and its items, then `DecodeParms` and its items, then the decoder values of the filters the read reaches (`Predictor`, `Colors`, `BitsPerComponent`, `Columns` and `EarlyChange`, ISO 32000-1:2008, 7.4.4.3, Table 8, and the Crypt filter's `Name`, 7.4.10, Table 14). Each follow is reported, cache hits and repeats of one reference included, so a caller can cap the objects a decode reaches. `reference` is a fresh copy, and `read()` returns the object the decode resolves, resolving it at most once. When the callback throws or returns a thenable, an iterator or an async iterable before calling `read()`, a later call resolves nothing and throws the error the decode throws. The object is borrowed from the document: leave it, its contents and its byte arrays unchanged, since a change can reach this decode and later reads of the document. An edit of the document from the callback is not refused, and one made while the decode runs can leave it inconsistent. A throw refuses the decode before any filter runs and propagates unchanged.
 
 An indirect `Length` is read with the stream and is not reported. Neither are the objects the generated data of an image `convertToCmyk` converted is produced from, nor the references the decode does not follow: an image filter's own parameters and any key the decode does not use. A caller that caps JBIG2Decode's `JBIG2Globals` reads it itself. With `'stop'`, the decoder values of the byte filters after the first image filter are followed and reported like those before it, and the parameter dictionaries in `remainingFilters` keep their references unresolved.
 
@@ -178,13 +178,13 @@ In `'stop'` mode the whole chain is checked before any filter is applied. The sa
 
 Both reads refuse external-file streams and require a stream reference.
 
-| Condition                                                   | Error                     | Reason                   |
-| ----------------------------------------------------------- | ------------------------- | ------------------------ |
-| An external-file stream                                     | `UnsupportedFeatureError` | `external-stream`        |
-| A free, absent, deleted or non-stream object                | `InvalidArgumentError`    | `not-a-stream`           |
-| Malformed filter names and parameter dictionary entries     | `ParseError`              | `stream-filter`          |
-| An `onIndirectRead` that is not a function                  | `InvalidArgumentError`    | `stream-options`         |
-| An `onIndirectRead` that returned a thenable or an iterator | `InvalidArgumentError`    | `read-observer-callback` |
+| Condition                                                                      | Error                     | Reason                   |
+| ------------------------------------------------------------------------------ | ------------------------- | ------------------------ |
+| An external-file stream                                                        | `UnsupportedFeatureError` | `external-stream`        |
+| A free, absent, deleted or non-stream object                                   | `InvalidArgumentError`    | `not-a-stream`           |
+| Malformed filter names and parameter dictionary entries                        | `ParseError`              | `stream-filter`          |
+| An `onIndirectRead` that is not a function                                     | `InvalidArgumentError`    | `stream-options`         |
+| An `onIndirectRead` that returned a thenable, an iterator or an async iterable | `InvalidArgumentError`    | `read-observer-callback` |
 
 The chain checks raise these errors:
 
