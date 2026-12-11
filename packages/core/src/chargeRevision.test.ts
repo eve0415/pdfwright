@@ -166,6 +166,7 @@ const expectedInputs = {
   droppedTextSource: '975497f84ab950be02acac9aaed965bdf22462e4308d54d773de02db2b34855c',
   restoredFontsSource: '022fba260031fda18fc70fe3526c7f123e6e9424bdd1de9a88a4c0c69c487ceb',
   sharedCMapProblemsSource: '9baac4661fa5dda8e69fabc915473ce2f6c434508595d8eebd763b962702e141',
+  restoredNumberSource: '5d97d528d5f46c833d36fdef4b4175c20345d4d76f29b48955b4d003da5e3e61',
   editedFontSource: 'a76415e9fcf74ab3b77525b572e4cd693b4e57b61f128be6e769d28ed30b1be1',
   recordAfterEditSource: '0be23c7a50f09d0d467727693740e2418651920dbc518b1bc6a1bc9e72d3b8e7',
   reusedRecordEditedSource: '6937602126f4c36f7f4558aedcac27de3e6b288ae77acfcb8acb1ba8eb1b7a29',
@@ -190,6 +191,7 @@ const expectedInputs = {
   largeCidWidthsSource: '8b60daca41be0b15c385bec450dee388454954cd679a14734d6fa484593cb746',
   largeCidVerticalMetricsSource: '9a0413da156a29e3bf60f663a9ed7c00defd683c4fee4fdbf31567d4042ad564',
   largeCollectionCidSource: '66ebb6c3d9967b8fc6c38521eab4bf80f42d765e5db3fe0fe4d525e49a95b064',
+  predefinedOrderingSource: '5722ab5a8e96bc0dd7c28d54cddb4d05705685a22e21c9f94fdc56bf9455847b',
   longFilterNameSource: 'b909b117a8dbdf2fd7688c94ae0a725fd26b4d79e632cadfc14251955085c21e',
   rowCacheMissesSource: 'b66fc483b4b60fde3d7a943ce0839e9ea67dd833a76fa2cc111583be1d00e78d',
   nonNumberDecodeSource: 'fb565e8b3e7cd5f52f1cd6145e13ba145fd7a84a9c950cccdd7fd897e47cabfd',
@@ -573,11 +575,14 @@ const droppedTextSource = (): Uint8Array<ArrayBuffer> => {
 };
 
 // A page that selects Type 0 font A, then B, C and D each in a saved graphics state of its own, each font counting 0.55 of what the content interpreter's font cache keeps, and shows a glyph after each Q in the font the restored state selected. The cache drops A, B and C while states hold them, and the reserve of dropped fonts that states hold, which keeps 16 MiB counted, releases A and then B to keep C, so that the glyphs shown after the last two Qs read B and A again, each charged its count.
-const restoredFontsSource = (): Uint8Array<ArrayBuffer> => {
+const RESTORED_FONTS_CONTENT =
+  'BT 10 10 Td /A 10 Tf ET q BT /B 10 Tf ET q BT /C 10 Tf ET q BT /D 10 Tf <0001> Tj ET Q BT <0001> Tj ET Q BT <0001> Tj ET Q BT <0001> Tj ET';
+// The same fonts, with only a TJ number after the last Q, which reads A again, charged its count, to find the writing mode it moves along.
+const RESTORED_NUMBER_CONTENT = 'BT 10 10 Td /A 10 Tf ET q BT /B 10 Tf ET q BT /C 10 Tf ET q BT /D 10 Tf <0001> Tj ET Q Q Q BT [-1000] TJ ET';
+const restoredFontsSource = (content: string): Uint8Array<ArrayBuffer> => {
   const names = ['A', 'B', 'C', 'D'];
   const pad = '[]'.repeat(Math.ceil((0.55 * 16 * 1024 * 1024) / 296));
   const resources = `/Font<<${names.map((name, index) => `/${name} ${String(10 + index)} 0 R`).join('')}>>`;
-  const content = 'BT 10 10 Td /A 10 Tf ET q BT /B 10 Tf ET q BT /C 10 Tf ET q BT /D 10 Tf <0001> Tj ET Q BT <0001> Tj ET Q BT <0001> Tj ET Q BT <0001> Tj ET';
   return onePage(resources, content, [
     ...names.map((name, index) => ({
       number: 10 + index,
@@ -2396,6 +2401,27 @@ const cidWidthsSource = (): Uint8Array<ArrayBuffer> =>
     },
   ]);
 
+// A Type 0 font with no program under GB-EUC-H, a predefined CMap that gives its own CIDSystemInfo, whose descendant's CIDSystemInfo is object 31, naming its Ordering, (GB1), as object 30: the font's load reads object 31 and notes object 30, which no read of its text needs.
+const predefinedOrderingSource = (): Uint8Array<ArrayBuffer> =>
+  onePage('/Font<</F1 10 0 R>>', 'BT /F1 10 Tf 10 100 Td <0041> Tj ET', [
+    {
+      number: 10,
+      body: '<</Type/Font/Subtype/Type0/BaseFont/Test/Encoding/GB-EUC-H/DescendantFonts[<</Type/Font/Subtype/CIDFontType2/BaseFont/Test/CIDSystemInfo 31 0 R/DW 1000>>]>>',
+    },
+    { number: 30, body: '(GB1)' },
+    { number: 31, body: '<</Registry(Adobe)/Ordering 30 0 R/Supplement 0>>' },
+  ]);
+
+// GB-EUC-H as a CMap provider serves it for predefinedOrderingSource: its own CIDSystemInfo, Adobe-GB1-0, and each two-byte code mapped to the CID of its value.
+const gbEucProvider = {
+  cmap: (name: string): Uint8Array | undefined =>
+    name === 'GB-EUC-H'
+      ? latin1Bytes(
+          '/CIDSystemInfo 3 dict dup begin /Registry (Adobe) def /Ordering (GB1) def /Supplement 0 def end def /CMapName /GB-EUC-H def 1 begincodespacerange <0000> <FFFF> endcodespacerange 1 begincidrange <0000> <FFFF> 0 endcidrange',
+        )
+      : undefined,
+};
+
 // A Type 0 font whose Encoding and ToUnicode CMaps each name a parent stream through UseCMap: the page shows codes mapped by the child, by the parent, by the parent's notdef range alone and by neither, so lookups search the parent; the Encoding child adds a codespace range and repeats one of its parent's.
 const useCMapChainSource = (): Uint8Array<ArrayBuffer> =>
   onePage('/Font<</F1 10 0 R>>', 'BT /F1 10 Tf 10 100 Td <80010041004290018002> Tj ET', [
@@ -2676,6 +2702,7 @@ const inputs = {
   largeCidWidthsSource: largeCidPage(0),
   largeCidVerticalMetricsSource: largeCidPage(1),
   largeCollectionCidSource: largeCollectionCidPage(),
+  predefinedOrderingSource: predefinedOrderingSource(),
   longFilterNameSource: longFilterNameSource(),
   rowCacheMissesSource: rowCacheMissesSource(),
   nonNumberDecodeSource: nonNumberDecodeSource(),
@@ -2782,7 +2809,8 @@ const inputs = {
   reloadedFontSource: reloadedFontSource(),
   reloadedProgramSource: reloadedProgramSource(),
   droppedTextSource: droppedTextSource(),
-  restoredFontsSource: restoredFontsSource(),
+  restoredFontsSource: restoredFontsSource(RESTORED_FONTS_CONTENT),
+  restoredNumberSource: restoredFontsSource(RESTORED_NUMBER_CONTENT),
   sharedCMapProblemsSource: sharedCMapProblemsSource(),
   editedFontSource: editedFontSource(),
   recordAfterEditSource: recordAfterEditSource(),
@@ -3049,6 +3077,7 @@ const chargeMeasurements = () => {
     'extractText.droppedFontText': () => charged(inputs.droppedTextSource, document => extractText(document, 0)),
     'extractText.restoredFonts': () => charged(inputs.restoredFontsSource, document => extractText(document, 0)),
     'extractText.sharedCMapProblems': () => charged(inputs.sharedCMapProblemsSource, document => extractText(document, 0)),
+    'walkPaints.restoredNumber': () => charged(inputs.restoredNumberSource, document => walkPaints(document, 0, () => undefined)),
     'extractText.droppedFontRecords': () => charged(inputs.droppedRecordsSource, document => extractText(document, 0)),
     'extractText.forgottenFontRecord': () => charged(inputs.forgottenRecordSource, document => extractText(document, 0)),
     'extractText.directFontForm': () => charged(inputs.directFontFormSource, document => extractText(document, 0)),
@@ -3073,6 +3102,11 @@ const chargeMeasurements = () => {
           [5, 'B'],
           [4_294_967_301, null],
         ]);
+      }),
+    'extractText.predefinedOrdering': () =>
+      charged(inputs.predefinedOrderingSource, document => {
+        const { glyphs } = extractText(document, 0, { cmapProvider: gbEucProvider });
+        expect(glyphs.map(glyph => glyph.cid)).toStrictEqual([0x41]);
       }),
     'listColorants.paints': () => charged(paints, document => listColorants(document)),
     'listColorants.keptFonts': () => charged(inputs.reloadedFontSource, document => listColorants(document)),

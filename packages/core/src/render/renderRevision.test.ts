@@ -51,6 +51,7 @@ const expectedInputs = {
   editedReleased: '2d2c0fea6796308227591612ad711b11d93ae3ca19e1e1050ff942e9a5aa57d2',
   editedProviderFlags: '23b9db146405e9b9524b52de238a10dfd01363abf624cad83635892551dffd16',
   editedProviderProgram: '5a6f03eabc1ba704b104a2faf423055523ed97bc6c8dea8534f61c221db6a1cc',
+  editedProviderOrdering: 'e09a462d7cabf5084c9790134c81319918c1803cff47a53efc7df10b6f43a5cd',
   maskPageEdge: '1b0827cbfbf5c441c946da3c010c83b2bf4d74ad6fd23b80a6df7b93c2ac3f89',
   addedPastListed: '133e4606be9c339d766f1289e5811e26f354dd93316cf8d9393375d97ad9c61a',
 };
@@ -622,6 +623,38 @@ const editedProviderProgram = (): Uint8Array<ArrayBuffer> =>
     { number: 13, body: streamBody('', latin1Text(providedBox(300))) },
   ]);
 
+// A predefined CMap, GB-EUC-H, that gives its own CIDSystemInfo, Adobe-GB1-0, and maps each two-byte code to the CID of its value.
+const GB_EUC_H = new TextEncoder().encode(
+  [
+    '/CIDInit /ProcSet findresource begin 12 dict begin begincmap',
+    '/CIDSystemInfo 3 dict dup begin /Registry (Adobe) def /Ordering (GB1) def /Supplement 0 def end def',
+    '/CMapName /GB-EUC-H def /CMapType 1 def',
+    '1 begincodespacerange <0000> <FFFF> endcodespacerange',
+    '1 begincidrange <0000> <FFFF> 0 endcidrange',
+    'endcmap CMapName currentdict /CMap defineresource pop end end',
+  ].join('\n'),
+);
+
+// A CID-keyed CFF program whose CID 5 is a box 500 units wide and `height` units tall.
+const providedCidBox = (height: number): Uint8Array =>
+  syntheticCffTable({
+    name: 'ProvidedCid',
+    characters: [],
+    glyphs: [{ advance: 0 }, { advance: 500, box: [0, 0, 500, height], cid: 5 }],
+    keying: { kind: 'cid', fontDicts: [{}] },
+  }).bytes;
+
+// CID 5 shown from two selections of font 10, a Type 0 font with no program under GB-EUC-H whose descendant's CIDSystemInfo names its Ordering, (GB1), as object 30; the provider sets object 30 to object 31, (Korea1), at its first request and gives a 700-unit box for GB1 and a 300-unit box for any other Ordering, so that the second selection, asked again with Korea1, is drawn 300 units tall.
+const editedProviderOrdering = (): Uint8Array<ArrayBuffer> =>
+  pagePdf('/MediaBox[0 0 60 30]', '/Font<</F 10 0 R>>', '0 0 1 rg BT /F 10 Tf 1 0 0 1 10 11 Tm <0005> Tj /F 10 Tf 1 0 0 1 50 11 Tm <0005> Tj ET', [
+    {
+      number: 10,
+      body: '<</Type/Font/Subtype/Type0/BaseFont/Bar/Encoding/GB-EUC-H/DescendantFonts[<</Type/Font/Subtype/CIDFontType0/BaseFont/Bar/CIDSystemInfo<</Registry(Adobe)/Ordering 30 0 R/Supplement 0>>/DW 500>>]>>',
+    },
+    { number: 30, body: '(GB1)' },
+    { number: 31, body: '(Korea1)' },
+  ]);
+
 const sha256 = async (bytes: Uint8Array<ArrayBuffer> | Uint8ClampedArray<ArrayBuffer>): Promise<string> =>
   new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)).toHex();
 
@@ -663,6 +696,7 @@ it('pins the render revision and the pixels and PNG bytes of fixed pages', async
     editedReleased: editedReleased(),
     editedProviderFlags: editedProviderFlags(),
     editedProviderProgram: editedProviderProgram(),
+    editedProviderOrdering: editedProviderOrdering(),
     maskPageEdge: maskPageEdge(),
     addedPastListed: addedPastListed(),
   };
@@ -681,6 +715,10 @@ it('pins the render revision and the pixels and PNG bytes of fixed pages', async
           document.set({ kind: 'reference', objectNumber: 11, generation: 0 }, document.get({ kind: 'reference', objectNumber: 12, generation: 0 }));
           return providedBox(flags === 32 ? 700 : 300);
         };
+        const editOrdering: FontProvider = ({ ordering }) => {
+          document.set({ kind: 'reference', objectNumber: 30, generation: 0 }, document.get({ kind: 'reference', objectNumber: 31, generation: 0 }));
+          return providedCidBox(ordering === 'GB1' ? 700 : 300);
+        };
         // On addedPastListed, fontProvider adds the Widths array of font 10 at its first request.
         const added: Array<number> = [];
         const addWidths = (): undefined => {
@@ -692,12 +730,16 @@ it('pins the render revision and the pixels and PNG bytes of fixed pages', async
         const provider =
           name === 'editedProviderFlags' || name === 'editedProviderProgram'
             ? editDescriptor
-            : name === 'addedPastListed'
-              ? addWidths
-              : EDITED_FONT_PAGES.has(name)
-                ? fontProvider
-                : undefined;
-        const page = renderPage(document, 0, provider === undefined ? { size: PPI_144 } : { size: PPI_144, fontProvider: provider });
+            : name === 'editedProviderOrdering'
+              ? editOrdering
+              : name === 'addedPastListed'
+                ? addWidths
+                : EDITED_FONT_PAGES.has(name)
+                  ? fontProvider
+                  : undefined;
+        // Only editedProviderOrdering names GB-EUC-H.
+        const cmapProvider = { cmap: (cmap: string): Uint8Array | undefined => (cmap === 'GB-EUC-H' ? GB_EUC_H : undefined) };
+        const page = renderPage(document, 0, provider === undefined ? { size: PPI_144 } : { size: PPI_144, fontProvider: provider, cmapProvider });
         expect({ name, warnings: page.warnings, added }).toStrictEqual({
           name,
           warnings: expectedWarnings.get(name) ?? [],

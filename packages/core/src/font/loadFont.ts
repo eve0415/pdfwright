@@ -63,6 +63,8 @@ const CMAP_NAME = pdfName('CMapName').bytes;
 const WIDTH_ARRAY = pdfName('W').bytes;
 const VERTICAL_ARRAY = pdfName('W2').bytes;
 const DESCENDANT_FONTS = pdfName('DescendantFonts').bytes;
+const CID_SYSTEM_INFO = pdfName('CIDSystemInfo').bytes;
+const ORDERING = pdfName('Ordering').bytes;
 
 // ISO 32000-1:2008, 9.2.4: glyph space units are 1/1000 of text space for every font type but Type 3, whose FontMatrix maps glyph space to text space.
 const THOUSANDTH = [0.001, 0, 0, 0.001, 0, 0] as const satisfies Matrix;
@@ -650,14 +652,32 @@ interface CollectionSources {
   readonly descendant: DescendantFont | undefined;
 }
 
+// ISO 32000-1:2008, 9.7.4.1, Table 117: the descendant's CIDSystemInfo entry, whose Ordering (9.7.3, Table 116) the renderer asks fontProvider with, also when the CMap's own CIDSystemInfo gives the font's text. The entry is read and its Ordering's number goes into the model's ReadSet at load, the Ordering not read, so that an edit of either is an edit of the font.
+const noteOrdering = (context: LoadContext, descendant: DescendantFont | undefined): void => {
+  let info: PdfObject | undefined;
+  try {
+    info = context.source.objects.deref(descendant?.dictionary.get(CID_SYSTEM_INFO));
+  } catch (error: unknown) {
+    // Nothing the model holds is read from the entry; the renderer reads it again when it asks, and asks without an Ordering when the entry cannot be read.
+    if (!unreadable(error)) {
+      throw error;
+    }
+  }
+  const ordering = info?.kind === 'dictionary' ? info.entries.get(ORDERING) : undefined;
+  if (ordering?.kind === 'reference') {
+    context.recording?.reads.add(ordering.objectNumber);
+  }
+};
+
 // 9.10.2: a predefined CMap other than Identity-H and Identity-V, or a descendant in one of the four Adobe collections, gives text through "registry–ordering–UCS2", with the registry and ordering "used by the font’s CMap".
-const collectionMapName = (source: FontSource, { result, encodingName, descendant }: CollectionSources): string | undefined => {
+const collectionMapName = (context: LoadContext, { result, encodingName, descendant }: CollectionSources): string | undefined => {
   const predefined = encodingName !== undefined && encodingName !== 'Identity-H' && encodingName !== 'Identity-V';
   const info = result.kind === 'cmap' && predefined ? result.cmap.cidSystemInfo : undefined;
   if (info?.registry !== undefined && info.ordering !== undefined) {
+    noteOrdering(context, descendant);
     return `${latin1(info.registry)}-${latin1(info.ordering)}-UCS2`;
   }
-  const described = collectionOf(source, descendant?.dictionary);
+  const described = collectionOf(context.source, descendant?.dictionary);
   if (described === undefined || !(predefined || (described.registry === 'Adobe' && STANDARD_ORDERINGS.has(described.ordering)))) {
     return undefined;
   }
@@ -838,7 +858,7 @@ const compositeModel = (context: LoadContext, loaded: Loaded): ModelParts => {
     context.warnings.push({ code: 'font-unreadable', detail: 'the Type 0 font has no descendant CIDFont dictionary' });
   }
   const gids = gidsOf(context, descendant);
-  const mapName = collectionMapName(source, { result, encodingName, descendant });
+  const mapName = collectionMapName(context, { result, encodingName, descendant });
   const ucs2 = mapName === undefined ? undefined : unicodeMapOf(context, mapName, loaded.toUnicodeState);
   let parts: CompositeParts | undefined;
   if (result.kind === 'cmap') {
