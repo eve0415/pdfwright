@@ -340,6 +340,42 @@ describe('setting document metadata', () => {
     ]);
   });
 
+  // XMP Part 1 7.6 and 7.7: a structure, or an array holding anything but simple text, is a form the mapping does not read, however readXmp reads it.
+  it.each([
+    ['Title', 'a structure written with rdf:parseType', '<dc:title rdf:parseType="Resource"><dc:x>T</dc:x></dc:title>'],
+    ['Title', 'a structure in a nested rdf:Description', '<dc:title><rdf:Description dc:x="T"/></dc:title>'],
+    ['Title', 'a structure written as attributes', '<dc:title dc:x="T"/>'],
+    [
+      'Title',
+      'an alternative with a structure after its x-default item',
+      '<dc:title><rdf:Alt><rdf:li xml:lang="x-default">Info value</rdf:li><rdf:li xml:lang="ja" rdf:parseType="Resource"><dc:x>T</dc:x></rdf:li></rdf:Alt></dc:title>',
+    ],
+    ['Author', 'a sequence of structures', '<dc:creator><rdf:Seq><rdf:li rdf:parseType="Resource"><dc:x>A</dc:x></rdf:li></rdf:Seq></dc:creator>'],
+    ['Author', 'a sequence of URIs', '<dc:creator><rdf:Seq><rdf:li rdf:resource="urn:a"/></rdf:Seq></dc:creator>'],
+  ] as const)('leaves a managed %s that is %s as it is, unless the input sets it', (key, _name, property) => {
+    const document = (): LoadedDocument =>
+      load(
+        '/Metadata 4 0 R',
+        [
+          { number: 4, body: streamBody('/Type/Metadata/Subtype/XML', packet(property)) },
+          { number: 5, body: '<</Title(Info value)/Author(Info value)>>' },
+        ],
+        `${ID}/Info 5 0 R`,
+      );
+    const kept = document();
+    const agreement = agreements(kept)[key];
+    const change = setMetadata(kept, { modificationDate: MODIFIED, producer: 'P' });
+    const bytes = latin1Text(kept.save().toBytes());
+    const replaced = setMetadata(document(), { modificationDate: MODIFIED, [key === 'Title' ? 'title' : 'author']: 'New' });
+    expect([agreement, bytes.includes(property), infoText(saved(kept), key), change.findings.map(finding => finding.code), replaced.reconciled]).toStrictEqual([
+      'indeterminate',
+      true,
+      'Info value',
+      ['opaque-property-kept'],
+      [{ key, from: 'input', discarded: property }],
+    ]);
+  });
+
   it('keeps the more precise of two agreeing dates on both sides, without adding precision or a time zone', () => {
     expect([
       creationDates('<</CreationDate(D:20200506)>>', '<xmp:CreateDate>2020-05-06T10:11:12+09:00</xmp:CreateDate>'),

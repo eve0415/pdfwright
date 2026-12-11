@@ -1,3 +1,4 @@
+import type { XmpValue } from './readXmp.ts';
 import type { ManagedValues } from './writeXmp.ts';
 
 import fc from 'fast-check';
@@ -187,6 +188,65 @@ describe('splicing managed properties into an existing packet', () => {
         ['http://ns.adobe.com/pdf/1.3/Producer', { kind: 'text', text: 'New producer', language: undefined }],
       ],
     ]);
+  });
+
+  // A kept property of any kind reads back as itself, compared field by field and item by item, and a changed field or item is caught.
+  describe('a kept structure', () => {
+    const DC = 'http://purl.org/dc/elements/1.1/';
+    const title =
+      '<dc:title xmlns:dc="http://purl.org/dc/elements/1.1/"><rdf:Alt><rdf:li xml:lang="x-default" rdf:parseType="Resource"><dc:x>A</dc:x><dc:y>B</dc:y></rdf:li></rdf:Alt></dc:title>';
+    const read = parseXmp(encode(`<rdf:RDF xmlns:rdf="${RDF}"><rdf:Description rdf:about="">${title}</rdf:Description></rdf:RDF>`));
+    const spliceKept = (value?: XmpValue): ReturnType<typeof splicePacket> | undefined => {
+      if (!read.ok) {
+        return undefined;
+      }
+      const properties = read.packet.properties.map(property => (value === undefined ? property : { ...property, value }));
+      return splicePacket({ ...read.packet, properties }, { ...VALUES, title: undefined }, { kept: new Set(['Title']) });
+    };
+    const item = (y: string): Extract<XmpValue, { kind: 'struct' }> => ({
+      kind: 'struct',
+      fields: [
+        { namespace: DC, localName: 'x', value: { kind: 'text', text: 'A', language: 'x-default' } },
+        { namespace: DC, localName: 'y', value: { kind: 'text', text: y, language: 'x-default' } },
+      ],
+      language: 'x-default',
+    });
+
+    it('is left byte for byte and reads back', () => {
+      const result = spliceKept();
+      expect([new TextDecoder().decode(result?.bytes).includes(title), properties(result?.bytes).filter(([name]) => name.endsWith('title'))]).toStrictEqual([
+        true,
+        [[`${DC}title`, { kind: 'array', type: 'Alt', items: [item('B')] }]],
+      ]);
+    });
+
+    it.each([
+      ['a field of another value', { kind: 'array', type: 'Alt', items: [item('C')] }],
+      ['the language of the structure alone', { kind: 'array', type: 'Alt', items: [{ ...item('B'), language: 'en' }] }],
+      [
+        'a field of another name',
+        { kind: 'array', type: 'Alt', items: [{ ...item('B'), fields: item('B').fields.map(field => ({ ...field, localName: 'x' })) }] },
+      ],
+      [
+        'a field in another namespace',
+        { kind: 'array', type: 'Alt', items: [{ ...item('B'), fields: item('B').fields.map(field => ({ ...field, namespace: 'urn:other' })) }] },
+      ],
+      [
+        'one more field',
+        {
+          kind: 'array',
+          type: 'Alt',
+          items: [
+            { ...item('B'), fields: [...item('B').fields, { namespace: DC, localName: 'z', value: { kind: 'text', text: 'C', language: 'x-default' } }] },
+          ],
+        },
+      ],
+      ['one more item', { kind: 'array', type: 'Alt', items: [item('B'), item('B')] }],
+      ['a structure in place of the array', item('B')],
+    ] satisfies Array<[string, XmpValue]>)('refuses a result whose structure differs from the kept value by %s', (_name, value) => {
+      expect(() => spliceKept(value)).toThrow(ValidationError);
+      expect(() => spliceKept(value)).toThrow(expect.objectContaining({ reason: 'xmp-unreadable' }));
+    });
   });
 
   // The result is read back, so a property the splice did not know of and left in place is caught rather than shipped.
