@@ -24,6 +24,8 @@ import { deflateStreamBytes } from '../flate/deflateStreamBytes.ts';
 import { decodedBytes } from '../font/fontValues.ts';
 import { PdfDictionaryEntries as Entries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfInteger, pdfName, pdfReal } from '../object/pdfObject.ts';
+import { inMemory } from '../object/publicObject.ts';
+import { memoryStreamBytes } from '../object/streamBytes.ts';
 import { walkResources } from '../resourceGraph/walkResources.ts';
 
 import { stencilRow } from './convertImages.ts';
@@ -476,7 +478,9 @@ const planGrayForm = (
   checkCompressedRgbImages(scan, bytes, resources);
   const children = recurse({ bytes, resources, paintGray: walk.paintGray, active: new Set([...walk.active, reference.objectNumber]) });
   const shadings = planGrayShadings(scan, { bytes, resources, paintGray: walk.paintGray });
-  const rewritten = rewriteDeviceRgbLuminosity(bytes, walk.paintGray, image => grayInlineImage(image, walk.paintGray, scan.internals.maxDecodedBytes));
+  const rewritten = rewriteDeviceRgbLuminosity(memoryStreamBytes(bytes), walk.paintGray, image =>
+    grayInlineImage(image, walk.paintGray, scan.internals.maxDecodedBytes),
+  );
   if (rewritten.byteLength > scan.internals.maxDecodedBytes) {
     throw new ResourceLimitError('max-decoded-bytes', 'converted luminosity form exceeds maxDecodedBytes');
   }
@@ -619,7 +623,7 @@ const planAlphaMask = (
     throw new ValidationError(`alpha mask content cannot be read: ${bytes}`, 'color-operator');
   }
   const names = chooseOverprintNames(scan.document, resources);
-  const rewritten = rewriteContentColors(scan.document, bytes, { resources, options: scan.options, overprintNames: names });
+  const rewritten = rewriteContentColors(scan.document, memoryStreamBytes(bytes), { resources, options: scan.options, overprintNames: names });
   if (rewritten.formUses.length > 0) {
     throw new UnsupportedFeatureError('alpha mask contains a nested form');
   }
@@ -684,7 +688,9 @@ const planRgbLuminosityMask = (
     const paintGray = cie ? cieLuminosity(rgbSource.source, scan.options.lut8LabEncoding ?? 'icc') : deviceRgbLuminosity;
     const grayXObjects = planGrayXObjects(scan, { bytes, resources: groupResources, paintGray, active: new Set([groupReference.objectNumber]) });
     const grayShadings = planGrayShadings(scan, { bytes, resources: groupResources, paintGray });
-    const rewritten = rewriteDeviceRgbLuminosity(bytes, paintGray, image => grayInlineImage(image, paintGray, scan.internals.maxDecodedBytes));
+    const rewritten = rewriteDeviceRgbLuminosity(memoryStreamBytes(bytes), paintGray, image =>
+      grayInlineImage(image, paintGray, scan.internals.maxDecodedBytes),
+    );
     if (rewritten.byteLength > scan.internals.maxDecodedBytes) {
       throw new ResourceLimitError('max-decoded-bytes', 'converted luminosity mask exceeds maxDecodedBytes');
     }
@@ -934,7 +940,7 @@ const scanAppearances = (scan: MaskScan, page: PdfReference, resources: PdfDicti
 
 const writeGrayFunction = (scan: MaskScan, plan: GrayFunctionPlan): PdfReference => {
   if (plan.kind === 'sampled') {
-    return scan.document.object(plan.stream);
+    return scan.document.object(inMemory(plan.stream));
   }
   const children = plan.children.map(child => writeGrayFunction(scan, child));
   const dictionary = new Entries(plan.dictionary.entries());
@@ -970,7 +976,7 @@ const grayShadings = (
       dictionary.set(pdfName('Function').bytes, writeGrayFunction(scan, plan.functionPlan));
     }
     const object = plan.data === undefined ? pdfDictionary(dictionary) : { kind: 'stream' as const, dictionary, data: plan.data };
-    shadings.set(plan.name, scan.document.object(object));
+    shadings.set(plan.name, scan.document.object(inMemory(object)));
   }
   const oldCategory = resources.get(SHADING);
   if (oldCategory?.kind === 'reference') {
@@ -1016,9 +1022,9 @@ const grayXObjects = (
       dictionary.set(RESOURCES, pdfDictionary(mapped));
     }
     if (plan.stencil !== undefined) {
-      dictionary.set(COLOR_KEY, scan.document.object(plan.stencil));
+      dictionary.set(COLOR_KEY, scan.document.object(inMemory(plan.stencil)));
     }
-    xobjects.set(plan.name, scan.document.object({ kind: 'stream', dictionary, data: plan.stream.data }));
+    xobjects.set(plan.name, scan.document.object({ kind: 'stream', dictionary, data: memoryStreamBytes(plan.stream.data) }));
   }
   const oldCategory = resources.get(XOBJECT);
   if (oldCategory?.kind === 'reference') {
@@ -1073,9 +1079,9 @@ const applyGroups = (scan: MaskScan, shared: ReadonlySet<number>, discarded: Arr
     }
     const stream: PdfStream = { kind: 'stream', dictionary, data: plan.data };
     if (shared.has(plan.reference.objectNumber)) {
-      copies.set(plan.reference.objectNumber, scan.document.object(stream));
+      copies.set(plan.reference.objectNumber, scan.document.object(inMemory(stream)));
     } else {
-      scan.document.set(plan.reference, stream);
+      scan.document.set(plan.reference, inMemory(stream));
     }
   }
   return copies;

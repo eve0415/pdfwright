@@ -17,6 +17,7 @@ import { deflateStreamBytes } from '../flate/deflateStreamBytes.ts';
 import { decodedBytes } from '../font/fontValues.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfDictionary, pdfName } from '../object/pdfObject.ts';
+import { memoryStreamBytes } from '../object/streamBytes.ts';
 
 import { combineContentStreams } from './combinedContent.ts';
 import { deleteDiscarded } from './discardedObjects.ts';
@@ -391,7 +392,7 @@ class FormWriter {
       dictionary.delete(DECODE_PARMS);
       dictionary.delete(LENGTH);
     }
-    this.document.set(scope.reference, { kind: 'stream', dictionary, data });
+    this.document.set(scope.reference, { kind: 'stream', dictionary, data: memoryStreamBytes(data) });
     return discarded;
   }
 

@@ -3,7 +3,7 @@ import type { PdfDirectObject } from '../object/pdfObject.ts';
 import type { Lexer } from '../parse/lexer.ts';
 
 import { byteAt, byteRange } from '../bytes/spanView.ts';
-import { contiguousStreamBytes } from '../object/streamBytes.ts';
+import { heldContiguousBytes } from '../object/streamBytes.ts';
 import { isWhitespace } from '../parse/characterClass.ts';
 
 /** The value of the first key among `names` in the key and value operands of an inline image. */
@@ -266,7 +266,7 @@ interface InlineImageExtent {
 
 export const inlineImageData = (lexer: Lexer, parameters: ReadonlyArray<PdfDirectObject>, ends: InlineImageEnds): Uint8Array => {
   const { start, end } = inlineImageExtent(lexer, parameters, ends);
-  return contiguousStreamBytes(byteRange(lexer.source, start, end));
+  return heldContiguousBytes(byteRange(lexer.source, start, end));
 };
 
 export const inlineImageExtent = (lexer: Lexer, parameters: ReadonlyArray<PdfDirectObject>, ends: InlineImageEnds): InlineImageExtent => {

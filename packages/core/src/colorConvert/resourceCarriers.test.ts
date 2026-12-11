@@ -15,11 +15,11 @@ import { loadDocument } from '../document/loadDocument.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { decodedData as decodedDataRaw } from '../font/fontValues.ts';
-import { createPdfFunction } from '../function/pdfFunction.ts';
+import { pdfFunctionReader } from '../function/pdfFunction.ts';
 import { parseIccProfile } from '../icc/iccProfile.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfName, pdfReference } from '../object/pdfObject.ts';
-import { contiguousStreamBytes } from '../object/streamBytes.ts';
+import { heldContiguousBytes } from '../object/streamBytes.ts';
 import { inOperation, inOperationOf } from '../testing/inOperation.ts';
 import { buildPdf, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 
@@ -102,7 +102,7 @@ const functionOf = (document: LoadedDocument, value: PdfDirectObject | undefined
     throw new Error('function is missing');
   }
   const resolve = (item: PdfDirectObject): PdfObject => decodedObject(document, item.kind === 'reference' ? document.get(item) : item);
-  return createPdfFunction(resolve(value), resolve);
+  return pdfFunctionReader(resolve)(resolve(value));
 };
 
 const deref = (document: LoadedDocument, value: PdfDirectObject | undefined): PdfObject | undefined =>
@@ -153,7 +153,7 @@ const streamText = (document: LoadedDocument, number: number): string => {
   if (stream.kind !== 'stream') {
     throw new Error('stream is missing');
   }
-  return latin1Text(contiguousStreamBytes(stream.data));
+  return latin1Text(heldContiguousBytes(stream.data));
 };
 
 /** The carriers each pass reaches; `own` is the resource dictionary text the carrier holds and `paint` the operators that use it. */

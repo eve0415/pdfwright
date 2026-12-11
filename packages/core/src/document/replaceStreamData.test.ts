@@ -1,4 +1,4 @@
-import type { PdfObject } from '../object/pdfObject.ts';
+import type { PdfObject } from '../object/publicObject.ts';
 
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';

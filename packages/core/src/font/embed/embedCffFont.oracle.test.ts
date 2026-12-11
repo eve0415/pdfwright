@@ -19,7 +19,7 @@ import { md5 } from '../../hash/md5.ts';
 import { pt } from '../../length/length.ts';
 import { PdfDictionaryEntries } from '../../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfInteger, pdfName, pdfReal, pdfReference } from '../../object/pdfObject.ts';
-import { contiguousStreamBytes } from '../../object/streamBytes.ts';
+import { heldContiguousBytes } from '../../object/streamBytes.ts';
 import { syntheticCff } from '../../testing/syntheticCff.ts';
 import { openTypeInternalsOf } from '../fontFile/openTypeInternals.ts';
 import { parseOpenTypeFont } from '../fontFile/parseOpenTypeFont.ts';
@@ -113,7 +113,7 @@ const decoded = (object: PdfObject): Uint8Array => {
   if (object.kind !== 'stream') {
     throw new Error('the object is not a stream');
   }
-  return inflateZlib(contiguousStreamBytes(object.data)).data;
+  return inflateZlib(heldContiguousBytes(object.data)).data;
 };
 
 /**

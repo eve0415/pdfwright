@@ -1,6 +1,7 @@
 import type { WorkMeter } from '../error/workBudget.ts';
 import type { PdfDictionaryEntries } from './pdfDictionaryEntries.ts';
 import type { PdfDirectObject, PdfObject } from './pdfObject.ts';
+import type { PdfObject as PublicPdfObject } from './publicObject.ts';
 
 import { parsedDictionaryEntries } from './pdfDictionaryEntries.ts';
 import { copyStreamBytes } from './streamBytes.ts';
@@ -184,7 +185,7 @@ export const cloneObject = (value: PdfObject): PdfObject => {
 };
 
 /** Like cloneObject, with a stream's data copied as well, for handing a value to a caller who may change it. */
-export const copyObject = (value: PdfObject, meter: Pick<WorkMeter, 'charge'>): PdfObject => {
+export const copyObject = (value: PdfObject, meter: Pick<WorkMeter, 'charge'>): PublicPdfObject => {
   const copy = cloneObject(value);
   return copy.kind === 'stream' ? { ...copy, data: copyStreamBytes(copy.data, meter) } : copy;
 };

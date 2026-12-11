@@ -15,7 +15,7 @@ import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { PdfDictionaryEntries, pdfReference } from '../object/pdfObject.ts';
-import { contiguousStreamBytes, streamBytesFromSpans, streamDescriptorBytes } from '../object/streamBytes.ts';
+import { heldContiguousBytes, streamBytesFromSpans, streamDescriptorBytes } from '../object/streamBytes.ts';
 import { ByteSource } from '../parse/byteSource.ts';
 import { BLOCK_BYTES } from '../parse/endstreamIndex.ts';
 import { DEFAULT_MAX_TOKEN_BYTES } from '../parse/lexer.ts';
@@ -84,7 +84,7 @@ const storeOf = (objects: ReadonlyArray<TestObject>, options: StoreOptions = {})
 
 const lastSection = (sections: ReadonlyArray<number>): number => sections.at(-1) ?? 0;
 
-const data = (value: PdfObject): string => (value.kind === 'stream' ? new TextDecoder().decode(contiguousStreamBytes(value.data)) : '');
+const data = (value: PdfObject): string => (value.kind === 'stream' ? new TextDecoder().decode(heldContiguousBytes(value.data)) : '');
 
 // Object 1's Length names generation 1 of object 3, a member of object stream 5, and object 2's names generation 1 of object 4, an object of the file; each holds 11, the length of the data.
 const lengthsOfAnotherGeneration = (generationMismatch: 'error' | 'null'): Store => {

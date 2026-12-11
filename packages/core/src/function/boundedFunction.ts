@@ -5,7 +5,7 @@ import type { EntryReader, FunctionResolver } from './pdfFunction.ts';
 
 import { currentMeter } from '../document/operation.ts';
 import { repeatsKeys } from '../object/pdfDictionaryEntries.ts';
-import { contiguousStreamBytes } from '../object/streamBytes.ts';
+import { heldContiguousBytes } from '../object/streamBytes.ts';
 import { calculatorNumber } from '../parse/numberSpelling.ts';
 
 import { readCalculatorProgram } from './calculatorFunction.ts';
@@ -508,7 +508,7 @@ export const createBoundedFunctionReader = (resolve: FunctionResolver): ((value:
     } else if (type === 3) {
       regular = stitching(entry, resolve, domain, read);
     } else if (object.kind === 'stream' && range !== undefined && (type === 0 || type === 4)) {
-      const data = contiguousStreamBytes(object.data, currentMeter());
+      const data = heldContiguousBytes(object.data, currentMeter());
       const evaluate = type === 4 ? calculator(data) : sampled(entry, resolve, data, domain, range);
       regular = evaluate === undefined ? undefined : { evaluate, outputs: range.length / 2 };
     }

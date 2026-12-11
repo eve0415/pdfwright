@@ -1,5 +1,5 @@
 import type { PdfDirectObject } from '../object/pdfObject.ts';
-import type { StreamBytes } from '../object/streamBytes.ts';
+import type { StreamBytes } from '../object/publicObject.ts';
 import type { ContentOperand, ContentOperation, ReadContentOptions, SpannedContentOperation } from './contentOperations.ts';
 
 import fc from 'fast-check';

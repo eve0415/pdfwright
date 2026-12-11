@@ -30,7 +30,8 @@ export type { ExifOrientation } from './jpeg/jpegMetadata.ts';
 export { decodePng, pngToRgba8 } from './png/decodePng.ts';
 export type { DecodePngOptions, DecodedPng, PngBitDepth, PngChromaticities, PngColorType, PngIccProfile, PngRenderingIntent } from './png/decodePng.ts';
 export { createPdfFunction, createPdfFunctionReader } from './function/pdfFunction.ts';
-export type { FunctionResolver, PdfFunction, PdfFunctionReader } from './function/pdfFunction.ts';
+export type { PdfFunction } from './function/pdfFunction.ts';
+export type { FunctionResolver, PdfFunctionReader } from './function/publicFunction.ts';
 export { parseOpenTypeFont } from './font/fontFile/parseOpenTypeFont.ts';
 export type { OpenTypeEmbedding, OpenTypeFont, OpenTypeLineMetrics, ParseOpenTypeFontOptions } from './font/fontFile/parseOpenTypeFont.ts';
 export type { OpenTypeVerticalMetrics } from './font/fontFile/fontMetrics.ts';
@@ -77,17 +78,16 @@ export {
   pdfString,
 } from './object/pdfObject.ts';
 export { contiguousStreamBytes } from './object/streamBytes.ts';
-export type { SegmentedStreamBytes, StreamBytes } from './object/streamBytes.ts';
+export type { SegmentedStreamBytes } from './object/streamBytes.ts';
+export type { PdfObject, ReadonlyPdfObject, StreamBytes } from './object/publicObject.ts';
 export type {
   InvalidObjectReason,
   PdfDirectObject,
   PdfName,
-  PdfObject,
   PdfReference,
   PdfString,
   ReadonlyPdfDictionary,
   ReadonlyPdfDirectObject,
-  ReadonlyPdfObject,
 } from './object/pdfObject.ts';
 export { serializeObject } from './serialize/serializeObject.ts';
 export { createDocument } from './document/pdfDocument.ts';

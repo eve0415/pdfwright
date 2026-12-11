@@ -31,7 +31,7 @@ import { md5 } from '../hash/md5.ts';
 import { streamMd5 } from '../hash/streamMd5.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfName } from '../object/pdfObject.ts';
-import { sameStreamBytes, streamBytesFromSpans, streamSpans } from '../object/streamBytes.ts';
+import { memoryStreamBytes, sameStreamBytes, streamBytesFromSpans, streamSpans } from '../object/streamBytes.ts';
 import { shadingPatternState } from '../resourceGraph/shadingPatternState.ts';
 
 import { combineContentStreams } from './combinedContent.ts';
@@ -1442,7 +1442,7 @@ class PaintScan {
       }
       const { scope } = invocation;
       const content = invocation.kind === 'page' ? pageDiscoveryContent(bytes, this.internals.maxNesting) : bytes;
-      const rewritten = rewriteContentColors(this.document, content, {
+      const rewritten = rewriteContentColors(this.document, memoryStreamBytes(content), {
         skipInlineImages: invocation.kind === 'page',
         resources: scope.entries,
         options: this.options,

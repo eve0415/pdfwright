@@ -1,5 +1,6 @@
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
-import type { PdfObject, PdfReference, ReadonlyPdfObject } from '../object/pdfObject.ts';
+import type { PdfReference } from '../object/pdfObject.ts';
+import type { PdfObject as PublicPdfObject, ReadonlyPdfObject as PublicReadonlyPdfObject } from '../object/publicObject.ts';
 import type { LoadWarning } from '../parse/loadWarning.ts';
 import type { ObjectStreamMode } from '../save/objectStreamWriter.ts';
 import type { SaveWarning } from '../save/saveWarning.ts';
@@ -32,6 +33,7 @@ import { DEFAULT_FRACTION_DIGITS } from '../number/formatNumber.ts';
 import { cloneDirect } from '../object/cloneObject.ts';
 import { cloneDictionaryShallow, parsedDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfInteger, pdfName } from '../object/pdfObject.ts';
+import { inMemory } from '../object/publicObject.ts';
 import { ByteSource } from '../parse/byteSource.ts';
 import { EndstreamIndex } from '../parse/endstreamIndex.ts';
 import { DEFAULT_MAX_TOKEN_BYTES } from '../parse/lexer.ts';
@@ -165,7 +167,7 @@ export interface LoadedDocument {
   /** The page at a 0-based index; InvalidArgumentError when out of range. */
   page: (index: number) => LoadedPage;
   /** Returns a fresh copy of the object, including each span of stream data. Free and absent objects read as null. */
-  get: (reference: PdfReference) => PdfObject;
+  get: (reference: PdfReference) => PublicPdfObject;
   /**
    * Borrows an object from the loaded document or its edits, with stream data as stored and without interpreting `/F`, `/Filter` or `/DecodeParms`.
    * The borrowed value stays valid while the document is in use. Leave the value and all its contents, including byte arrays, unchanged and keep their buffers attached.
@@ -175,7 +177,7 @@ export interface LoadedDocument {
    * Free, absent and deleted references read as null, and a generation mismatch behaves as in `get`.
    * Parsing a stream resolves an indirect `/Length` (ISO 32000-1:2008, 7.3.8.2), which can decode the object stream that holds it; `LoadOptions.beforeRead` reports that before it runs.
    */
-  read: (reference: PdfReference) => ReadonlyPdfObject;
+  read: (reference: PdfReference) => PublicReadonlyPdfObject;
   /**
    * Queries the loaded cross-reference index, including any recovery, without reading objects, decoding streams or spending an operation's budget; works inside or outside an operation.
    * A file offset counts bytes from the start of the input; an object-stream location gives the containing stream's object number and the member's zero-based index.
@@ -212,13 +214,13 @@ export interface LoadedDocument {
    * It copies the object and makes fixed-length views of a stream's spans. It copies a single array in shared or resizable memory.
    * Invalid segmented data throws InvalidArgumentError with reason `invalid-stream-data`.
    */
-  set: (reference: PdfReference, value: PdfObject) => void;
+  set: (reference: PdfReference, value: PublicPdfObject) => void;
   /** Replaces a stream's decoded bytes and writes its data with FlateDecode, keeping its reference and unrelated dictionary entries. */
   replaceStreamData: (reference: PdfReference, data: Uint8Array, options: { readonly filter: 'FlateDecode' }) => void;
   /** Deletes an object in use; saving marks its entry free. It throws InvalidArgumentError when the reference names no object in use, or names an object stream that holds objects in use. Other references to the object are not checked and read as null (ISO 32000-1:2008, 7.3.10), so saving may then throw or write a file that fails to load. */
   delete: (reference: PdfReference) => void;
   /** Adds a new object, numbered above every number the file uses; the value is copied as by set. */
-  object: (value: PdfObject) => PdfReference;
+  object: (value: PublicPdfObject) => PdfReference;
   /** A Separation colour space for content appended to this document's pages. */
   separation: (options: SeparationOptions) => Separation;
   /**
@@ -486,14 +488,14 @@ class LoadedPdf implements LoadedDocument {
     };
   }
 
-  get(reference: PdfReference): PdfObject {
+  get(reference: PdfReference): PublicPdfObject {
     return this.operation(() => this.objects.get(reference));
   }
 
-  read({ objectNumber, generation }: PdfReference): ReadonlyPdfObject {
+  read({ objectNumber, generation }: PdfReference): PublicReadonlyPdfObject {
     return this.operation(() => {
       const value = this.objects.resolve(objectNumber, generation);
-      return value.kind === 'stream' ? this.objects.materializeStream(objectNumber, value) : value;
+      return value.kind === 'stream' ? inMemory(this.objects.materializeStream(objectNumber, value)) : value;
     });
   }
 
@@ -539,7 +541,7 @@ class LoadedPdf implements LoadedDocument {
     return readInSteps(rows, this.limits);
   }
 
-  set(reference: PdfReference, value: PdfObject): void {
+  set(reference: PdfReference, value: PublicPdfObject): void {
     this.operation(() => {
       this.objects.set(reference, value);
     });
@@ -576,7 +578,7 @@ class LoadedPdf implements LoadedDocument {
     });
   }
 
-  object(value: PdfObject): PdfReference {
+  object(value: PublicPdfObject): PdfReference {
     return this.operation(() => this.objects.add(value));
   }
 

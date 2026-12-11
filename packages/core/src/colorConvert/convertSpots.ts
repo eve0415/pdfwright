@@ -15,9 +15,10 @@ import { internalsOf } from '../document/documentInternals.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { decodedData } from '../font/fontValues.ts';
-import { createPdfFunctionReader } from '../function/pdfFunction.ts';
+import { pdfFunctionReader } from '../function/pdfFunction.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfName } from '../object/pdfObject.ts';
+import { memoryStreamBytes } from '../object/streamBytes.ts';
 import { walkResources } from '../resourceGraph/walkResources.ts';
 
 import { deleteDiscarded, discardedFunctionObjects } from './discardedObjects.ts';
@@ -113,7 +114,7 @@ const functionReader = (document: LoadedDocument): PdfFunctionReader => {
   if (internals === undefined) {
     return invalid('document internals are unavailable');
   }
-  return createPdfFunctionReader(value => {
+  return pdfFunctionReader(value => {
     const child = internals.objects.deref(value);
     if (child === undefined) {
       return invalid('tint function is missing');
@@ -456,7 +457,7 @@ const applyCarrier = (document: LoadedDocument, replacement: CarrierReplacement,
 const applyImage = (document: LoadedDocument, plan: ImagePlan): Array<PdfReference> => {
   const dictionary = new PdfDictionaryEntries(plan.image.dictionary.entries());
   dictionary.set(COLOR_SPACE, convertedArray(document, plan.spot));
-  document.set(plan.reference, { kind: 'stream', dictionary, data: plan.image.data });
+  document.set(plan.reference, { kind: 'stream', dictionary, data: memoryStreamBytes(plan.image.data) });
   return [...plan.spot.discarded];
 };
 

@@ -1,5 +1,6 @@
 import type { Length, LoadOptions, ObjectStreamMode, PdfForm, PlacePageOptions } from '../../index.ts';
-import type { PdfDirectObject, PdfObject } from '../../object/pdfObject.ts';
+import type { PdfDirectObject } from '../../object/pdfObject.ts';
+import type { PdfObject } from '../../object/publicObject.ts';
 import type { TestObject } from '../../testing/pdfBuilder.ts';
 import type { LoadedDocument } from '../loadDocument.ts';
 import type { BoxName } from '../loadedPage.ts';

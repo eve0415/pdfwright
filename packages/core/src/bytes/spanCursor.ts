@@ -1,10 +1,15 @@
-import type { SegmentedStreamBytes } from '../object/streamBytes.ts';
+import type { SegmentedStreamBytes, SourceStreamBytes } from '../object/streamBytes.ts';
+
+import { isSourceStreamBytes } from '../object/streamBytes.ts';
 
 import { checkByteLength } from './fixedBytes.ts';
 
-/** A forward cursor over spans, with offsets relative to the whole stream. */
+/** A forward cursor over spans, with offsets relative to the whole stream; data still in a source read in pages is read a page at a time as the cursor reaches it, holding at most the span it reads and the one after it. */
 export class SpanCursor {
   private readonly spans: ReadonlyArray<Uint8Array>;
+  private readonly source: SourceStreamBytes | undefined;
+  // The span of `source` read last, which a look ahead and the move to it share.
+  private fetched: { readonly index: number; readonly span: Uint8Array } | undefined;
   private readonly length: number;
   private index = -1;
   private offset = 0;
@@ -12,8 +17,9 @@ export class SpanCursor {
   private span: Uint8Array | undefined;
   private spanLength = 0;
 
-  constructor(data: SegmentedStreamBytes) {
-    this.spans = data.spans;
+  constructor(data: SegmentedStreamBytes | SourceStreamBytes) {
+    this.spans = isSourceStreamBytes(data) ? [] : data.spans;
+    this.source = isSourceStreamBytes(data) ? data : undefined;
     this.length = data.byteLength;
     this.nextSpan();
   }
@@ -54,6 +60,16 @@ export class SpanCursor {
   }
 
   private spanAt(index: number): Uint8Array | undefined {
+    const { source } = this;
+    if (source !== undefined) {
+      if (index < 0 || index >= source.spanCount) {
+        return undefined;
+      }
+      if (this.fetched?.index !== index) {
+        this.fetched = { index, span: source.span(index) };
+      }
+      return this.fetched.span;
+    }
     const span = this.spans[index];
     return span === undefined ? undefined : checkByteLength(span);
   }

@@ -1,6 +1,7 @@
 import type { CreatedMetadataOptions } from '../metadata/createdMetadata.ts';
 import type { DocumentInfo } from '../metadata/documentInfo.ts';
 import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObject.ts';
+import type { PdfObject as PublicPdfObject } from '../object/publicObject.ts';
 import type { ObjectStreamMode } from '../save/objectStreamWriter.ts';
 import type { BufferedSavedPdf } from '../write/savedPdf.ts';
 import type { IndirectObject } from '../write/writeDocument.ts';
@@ -90,7 +91,7 @@ export interface PdfDocument {
    * Stream arrays in shared or resizable memory are copied. The fixed arrays are borrowed and must stay unchanged.
    * Invalid segmented data throws InvalidArgumentError with reason `invalid-stream-data`.
    */
-  object: (value: PdfObject) => PdfReference;
+  object: (value: PublicPdfObject) => PdfReference;
   pieceInfo: (input: DocumentPieceInfoInput) => void;
   /** Returns buffered chunks and reads only recognised option keys. Throws InvalidArgumentError with reason 'invalid-save-options' for a non-object argument other than undefined, or 'invalid-object-stream-mode' for an unsupported objectStreams value. */
   save: (options?: CreatedSaveOptions) => BufferedSavedPdf;

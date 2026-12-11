@@ -19,7 +19,7 @@ import { loadDocument } from '../document/loadDocument.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { decodedData as decodedDataRaw } from '../font/fontValues.ts';
-import { createPdfFunction } from '../function/pdfFunction.ts';
+import { createPdfFunction, pdfFunctionReader } from '../function/pdfFunction.ts';
 import { parseIccProfile } from '../icc/iccProfile.ts';
 import { pdfName, pdfReference } from '../object/pdfObject.ts';
 import { inOperationOf } from '../testing/inOperation.ts';
@@ -452,7 +452,7 @@ const functionOf = (document: LoadedDocument, value: PdfDirectObject | undefined
     throw new Error('function is missing');
   }
   const resolve = (item: PdfDirectObject): PdfObject => decodedObject(document, item.kind === 'reference' ? document.get(item) : item);
-  return createPdfFunction(resolve(value), resolve);
+  return pdfFunctionReader(resolve)(resolve(value));
 };
 
 const shadingEntry = (document: LoadedDocument, key: string): PdfDirectObject | undefined => {

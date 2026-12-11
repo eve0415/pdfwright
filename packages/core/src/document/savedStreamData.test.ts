@@ -1,4 +1,4 @@
-import type { PdfObject } from '../object/pdfObject.ts';
+import type { PdfObject } from '../object/publicObject.ts';
 import type { SegmentedStreamBytes } from '../object/streamBytes.ts';
 import type { SavedPdf } from '../write/savedPdf.ts';
 import type { LoadedDocument } from './loadDocument.ts';

@@ -1,4 +1,4 @@
-import type { StreamBytes } from '../object/streamBytes.ts';
+import type { StreamBytes } from '../object/publicObject.ts';
 import type { DcImage } from '../testing/jpegFixture.ts';
 import type { DecodeJpegOptions } from './decodeJpeg.ts';
 

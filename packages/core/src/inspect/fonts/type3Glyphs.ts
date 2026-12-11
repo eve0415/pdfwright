@@ -3,7 +3,7 @@ import type { DocumentInternals } from '../../document/documentInternals.ts';
 import type { Type3Parts } from '../../font/fontModel.ts';
 import type { PdfDictionaryEntries } from '../../object/pdfDictionaryEntries.ts';
 import type { PdfDirectObject, PdfObject } from '../../object/pdfObject.ts';
-import type { StreamBytes } from '../../object/streamBytes.ts';
+import type { MemoryStreamBytes } from '../../object/streamBytes.ts';
 
 import { readMeteredContent } from '../../content/contentOperations.ts';
 import { unreadable } from '../../content/unreadable.ts';
@@ -39,7 +39,7 @@ const SPACE_FAMILIES = new Set(['DeviceGray', 'DeviceRGB', 'DeviceCMYK', 'Patter
 // 7.8.3: the operators whose name operands are looked up in a resource dictionary: Tf (Font), Do (XObject), gs (ExtGState), sh (Shading), CS and cs (ColorSpace), SCN and scn (Pattern), BDC and DP (Properties), and an inline image's ColorSpace.
 const isName = (operand: ContentOperand | undefined): boolean => operand?.kind === 'name';
 
-const namesResource = ({ operator, operands, inlineImage }: ContentOperation<StreamBytes>): boolean => {
+const namesResource = ({ operator, operands, inlineImage }: ContentOperation<MemoryStreamBytes>): boolean => {
   const [first, second] = operands;
   if (operator === 'Tf' || operator === 'Do' || operator === 'gs' || operator === 'sh') {
     return true;
@@ -69,7 +69,7 @@ interface Procedure {
 const UNREADABLE: Procedure = { kind: 'unreadable', coloured: false, namesResources: false };
 
 // 8.9.5 and 8.9.7: an image XObject drawn by Do, or an inline image, paints an image.
-const paintsImage = (document: DocumentInternals, operation: ContentOperation<StreamBytes>, resources: PdfDictionaryEntries | undefined): boolean => {
+const paintsImage = (document: DocumentInternals, operation: ContentOperation<MemoryStreamBytes>, resources: PdfDictionaryEntries | undefined): boolean => {
   if (operation.operator === 'BI') {
     return true;
   }

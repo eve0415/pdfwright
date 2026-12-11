@@ -1,4 +1,4 @@
-import type { SegmentedStreamBytes, StreamBytes } from '../object/streamBytes.ts';
+import type { MemoryStreamBytes, SegmentedStreamBytes } from '../object/streamBytes.ts';
 import type { Arbitrary } from 'fast-check';
 
 import fc from 'fast-check';
@@ -15,7 +15,7 @@ export const atEveryCut = function* (data: Uint8Array): Generator<SegmentedStrea
 
 export const cutPositions: Arbitrary<Array<number>> = fc.array(fc.nat(), { minLength: 1, maxLength: 24 });
 
-export const atCuts = (data: Uint8Array, positions: ReadonlyArray<number>): StreamBytes => {
+export const atCuts = (data: Uint8Array, positions: ReadonlyArray<number>): MemoryStreamBytes => {
   if (data.length < 2 || positions.length === 0) {
     return data;
   }

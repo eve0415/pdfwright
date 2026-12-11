@@ -1,5 +1,5 @@
 import type { ContentOperand, InlineImage, SpannedContentOperation } from '../content/contentOperations.ts';
-import type { StreamBytes } from '../object/streamBytes.ts';
+import type { MemoryStreamBytes } from '../object/streamBytes.ts';
 
 import { ByteWriter } from '../bytes/byteWriter.ts';
 import { byteView, writeByteRange } from '../bytes/spanView.ts';
@@ -45,7 +45,7 @@ interface OperationRewrite {
   readonly replacement: string | Uint8Array | undefined;
 }
 
-const rewriteNamedSpace = (operation: SpannedContentOperation<StreamBytes>, state: ColourState): OperationRewrite => {
+const rewriteNamedSpace = (operation: SpannedContentOperation<MemoryStreamBytes>, state: ColourState): OperationRewrite => {
   const family = name(operation.operands[0]);
   if (family === 'DeviceRGB' || family === 'RGB') {
     const stroke = operation.operator === 'CS';
@@ -58,7 +58,7 @@ const rewriteNamedSpace = (operation: SpannedContentOperation<StreamBytes>, stat
 };
 
 const rewriteSample = (
-  operation: SpannedContentOperation<StreamBytes>,
+  operation: SpannedContentOperation<MemoryStreamBytes>,
   state: ColourState,
   rgbToGray: (values: ReadonlyArray<number>) => number,
 ): OperationRewrite => {
@@ -72,9 +72,9 @@ const rewriteSample = (
 };
 
 const rewriteInline = (
-  operation: SpannedContentOperation<StreamBytes>,
+  operation: SpannedContentOperation<MemoryStreamBytes>,
   state: ColourState,
-  convert: ((image: InlineImage<StreamBytes>) => Uint8Array | null) | undefined,
+  convert: ((image: InlineImage<MemoryStreamBytes>) => Uint8Array | null) | undefined,
 ): OperationRewrite => {
   if (operation.inlineImage === undefined || convert === undefined) {
     throw new UnsupportedFeatureError('luminosity mask contains unsupported inline content');
@@ -84,9 +84,9 @@ const rewriteInline = (
 };
 
 const rewriteOperation = (
-  operation: SpannedContentOperation<StreamBytes>,
+  operation: SpannedContentOperation<MemoryStreamBytes>,
   state: ColourState,
-  config: { gray: (values: ReadonlyArray<number>) => number; inline?: ((image: InlineImage<StreamBytes>) => Uint8Array | null) | undefined },
+  config: { gray: (values: ReadonlyArray<number>) => number; inline?: ((image: InlineImage<MemoryStreamBytes>) => Uint8Array | null) | undefined },
 ): OperationRewrite => {
   const { operator } = operation;
   const rgbToGray = config.gray;
@@ -117,10 +117,10 @@ const rewriteOperation = (
 };
 
 /** Rewrites a DeviceRGB luminosity group's colour operators to DeviceGray without changing its geometry. */
-export const rewriteDeviceRgbLuminosity = <Data extends StreamBytes>(
+export const rewriteDeviceRgbLuminosity = <Data extends MemoryStreamBytes>(
   bytes: Data,
   rgbToGray: (values: ReadonlyArray<number>) => number = deviceRgbLuminosity,
-  inline?: (image: InlineImage<StreamBytes>) => Uint8Array | null,
+  inline?: (image: InlineImage<MemoryStreamBytes>) => Uint8Array | null,
 ): Data | Uint8Array => {
   let state: ColourState = { fillRgb: false, strokeRgb: false };
   const stack: Array<ColourState> = [];

@@ -10,7 +10,7 @@ import { ParseError } from '../error/parseError.ts';
 import { decodedData, numberOf } from '../font/fontValues.ts';
 import { boundedReal, createBoundedFunctionReader } from '../function/boundedFunction.ts';
 import { readCalculatorProgram } from '../function/calculatorFunction.ts';
-import { createPdfFunctionReader } from '../function/pdfFunction.ts';
+import { pdfFunctionReader } from '../function/pdfFunction.ts';
 import { forEachEntry } from '../object/pdfDictionaryEntries.ts';
 import { pdfName } from '../object/pdfObject.ts';
 
@@ -353,7 +353,7 @@ export class TintTransforms {
     };
     let built: Built | undefined;
     try {
-      const evaluate = value === undefined ? undefined : createPdfFunctionReader(resolve)(value);
+      const evaluate = value === undefined ? undefined : pdfFunctionReader(resolve)(value);
       if (evaluate !== undefined && value !== undefined) {
         const bounded = createBoundedFunctionReader(resolve)(value);
         const cost = EVALUATION_BYTES + evaluationCost(value, resolve, streams, new Map(), held);

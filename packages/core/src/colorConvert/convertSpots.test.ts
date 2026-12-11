@@ -13,7 +13,7 @@ import { loadDocument } from '../document/loadDocument.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { decodedData as decodedDataRaw } from '../font/fontValues.ts';
-import { createPdfFunction } from '../function/pdfFunction.ts';
+import { pdfFunctionReader } from '../function/pdfFunction.ts';
 import { parseIccProfile } from '../icc/iccProfile.ts';
 import { pdfName, pdfReference } from '../object/pdfObject.ts';
 import { inOperation, inOperationOf } from '../testing/inOperation.ts';
@@ -76,7 +76,7 @@ const functionOf = (document: LoadedDocument, value: PdfDirectObject | undefined
     }
     return { kind: 'stream', dictionary: object.dictionary, data };
   };
-  return createPdfFunction(resolve(value), resolve);
+  return pdfFunctionReader(resolve)(resolve(value));
 };
 
 const pageSpace = (document: LoadedDocument, name: string): ReadonlyArray<PdfDirectObject> => {

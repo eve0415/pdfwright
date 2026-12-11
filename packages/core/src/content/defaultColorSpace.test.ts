@@ -7,7 +7,7 @@ import { describe, expect, it } from 'vitest';
 import { dictionaryOf } from '../font/fontValues.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfName, pdfReference } from '../object/pdfObject.ts';
-import { serializeObject } from '../serialize/serializeObject.ts';
+import { serializeValue } from '../serialize/serializeObject.ts';
 import { inOperation } from '../testing/inOperation.ts';
 import { latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 import { textPdf } from '../testing/textPdf.ts';
@@ -73,7 +73,7 @@ const palettes = (): ((name: string, index: number) => ReadonlyArray<number> | u
 };
 
 // A colour space as PDF syntax, with references kept as written.
-const written = (space: PdfObject | undefined): string => (space === undefined ? 'undefined' : latin1Text(serializeObject(space, { fractionDigits: 5 })));
+const written = (space: PdfObject | undefined): string => (space === undefined ? 'undefined' : latin1Text(serializeValue(space, { fractionDigits: 5 })));
 
 describe('default colour spaces', () => {
   it(

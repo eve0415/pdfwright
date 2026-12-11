@@ -2,7 +2,8 @@ import type { InvalidArgumentReason } from '../error/invalidArgumentError.ts';
 import type { WorkMeter } from '../error/workBudget.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObject.ts';
-import type { StreamBytes } from '../object/streamBytes.ts';
+import type { PdfObject as PublicPdfObject } from '../object/publicObject.ts';
+import type { MemoryStreamBytes } from '../object/streamBytes.ts';
 import type { DecodedObjectStream } from '../xref/objectStream.ts';
 import type { ObjectResolver } from './loadedPage.ts';
 import type { ObjectStore, Spelling } from './objectStore.ts';
@@ -10,6 +11,7 @@ import type { ObjectStore, Spelling } from './objectStore.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { cloneDirect, cloneObject, copyObject } from '../object/cloneObject.ts';
 import { forEachEntry } from '../object/pdfDictionaryEntries.ts';
+import { inMemory } from '../object/publicObject.ts';
 import { retainStreamBytes, streamBytesFromSpans, streamDescriptorBytes } from '../object/streamBytes.ts';
 import { withTrailerChanges } from '../save/trailerCopy.ts';
 import { ABSENT, COMPRESSED, IN_FILE } from '../xref/objectIndex.ts';
@@ -149,7 +151,7 @@ const firstAfter = (revisions: ReadonlyArray<number>, revision: number): number 
 };
 
 // A producer's chunks, the empty ones left out, charging the running meter for each chunk's descriptor.
-const generate = (producer: StreamProducer): StreamBytes<ArrayBuffer> => {
+const generate = (producer: StreamProducer): MemoryStreamBytes<ArrayBuffer> => {
   const chunks: Array<Uint8Array<ArrayBuffer>> = [];
   const meter = currentMeter();
   let length = 0;
@@ -440,12 +442,12 @@ export class EditedObjects implements ObjectResolver {
   }
 
   /** A copy of the object that shares nothing with the document, stream data included; the source object is parsed once and cached, so its warnings are reported once. */
-  get(reference: PdfReference): PdfObject {
+  get(reference: PdfReference): PublicPdfObject {
     const value = this.resolve(reference.objectNumber, reference.generation);
     if (value.kind === 'stream') {
       const stream = this.materializeStream(reference.objectNumber, value);
       if (stream !== value) {
-        return cloneObject(stream);
+        return inMemory(cloneObject(stream));
       }
     }
     return copyObject(value, streamMeter);
@@ -458,12 +460,12 @@ export class EditedObjects implements ObjectResolver {
   }
 
   /** Generates the stream's data when it has a producer. */
-  generateStream(objectNumber: number): StreamBytes<ArrayBuffer> | undefined {
+  generateStream(objectNumber: number): MemoryStreamBytes<ArrayBuffer> | undefined {
     return this.streamGenerator(objectNumber)?.();
   }
 
   /** The stream's producer as it is now, when it has one, which generates its data as generateStream does each time it is called, whatever producer the stream has by then. */
-  streamGenerator(objectNumber: number): (() => StreamBytes<ArrayBuffer>) | undefined {
+  streamGenerator(objectNumber: number): (() => MemoryStreamBytes<ArrayBuffer>) | undefined {
     const producer = this.producedStreams.get(objectNumber);
     return producer === undefined ? undefined : () => generate(producer);
   }

@@ -5,7 +5,7 @@ import type { IccProfile } from '../icc/iccProfile.ts';
 import type { RenderingIntent } from '../icc/iccStructure.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
-import type { StreamBytes } from '../object/streamBytes.ts';
+import type { MemoryStreamBytes, StreamBytes } from '../object/streamBytes.ts';
 import type { ConvertedInlineImage } from './convertInlineImage.ts';
 import type { SourceSpace, SpaceCache } from './sourceSpace.ts';
 
@@ -47,7 +47,7 @@ export interface RewriteColorOptions {
   readonly luminosityGroups?: 'keep' | 'gray';
 }
 
-export interface RewrittenContent<Data extends StreamBytes = Uint8Array> {
+export interface RewrittenContent<Data extends MemoryStreamBytes = Uint8Array> {
   readonly bytes: Data;
   readonly operators: number;
   readonly kOnly: number;
@@ -323,7 +323,7 @@ const sourceFor = (context: RewriteContext, value: PdfDirectObject): SourceSpace
     lookUp: context.cache === undefined ? undefined : context.lookUp,
   });
 
-const setColorSpace = (context: RewriteContext, operation: SpannedContentOperation<StreamBytes>): string | undefined => {
+const setColorSpace = (context: RewriteContext, operation: SpannedContentOperation<MemoryStreamBytes>): string | undefined => {
   const stroke = operation.operator === 'CS';
   const space = sourceFor(context, { kind: 'name', bytes: nameBytes(operation.operands[0]) });
   setSpace(context, stroke, space);
@@ -346,7 +346,7 @@ const setColorSpace = (context: RewriteContext, operation: SpannedContentOperati
   return undefined;
 };
 
-const setComponents = (context: RewriteContext, operation: SpannedContentOperation<StreamBytes>): string | undefined => {
+const setComponents = (context: RewriteContext, operation: SpannedContentOperation<MemoryStreamBytes>): string | undefined => {
   const stroke = operation.operator === operation.operator.toUpperCase();
   const space = selectedSpace(context, stroke);
   if (space.kind === 'rgb' || space.kind === 'gray') {
@@ -364,7 +364,7 @@ const setComponents = (context: RewriteContext, operation: SpannedContentOperati
   return undefined;
 };
 
-const directRgb = (context: RewriteContext, operation: SpannedContentOperation<StreamBytes>): string => {
+const directRgb = (context: RewriteContext, operation: SpannedContentOperation<MemoryStreamBytes>): string => {
   const stroke = operation.operator === 'RG';
   const space = sourceFor(context, pdfName('DeviceRGB'));
   if (space.kind !== 'rgb') {
@@ -377,7 +377,7 @@ const directRgb = (context: RewriteContext, operation: SpannedContentOperation<S
   return formatted(converted, stroke ? 'K' : 'k');
 };
 
-const directGray = (context: RewriteContext, operation: SpannedContentOperation<StreamBytes>): string | undefined => {
+const directGray = (context: RewriteContext, operation: SpannedContentOperation<MemoryStreamBytes>): string | undefined => {
   setSpace(context, operation.operator === 'G', { kind: 'deviceGray' });
   if (context.options.deviceGray !== 'promote-to-cmyk') {
     return undefined;
@@ -404,7 +404,7 @@ const inlineResourceName = (context: RewriteContext): string => {
   }
 };
 
-const updateGraphicsState = (context: RewriteContext, operation: SpannedContentOperation<StreamBytes>): void => {
+const updateGraphicsState = (context: RewriteContext, operation: SpannedContentOperation<MemoryStreamBytes>): void => {
   const { operator } = operation;
   if (operator === 'q') {
     context.stack.push({ state: context.state, intentInherited: context.intentInherited, colors: context.colors });
@@ -471,7 +471,7 @@ const markCodes = (codes: Uint8Array, operand: ContentOperand | undefined): void
 
 // ISO 32000-1:2008, Table 109: Tj, ' and " show the string that is their last operand, and TJ the strings in the array that is.
 // Text shown before any Tf in the content is recorded too, because it shows the font that the content starts with, which differs between the places that paint it.
-const recordText = (context: RewriteContext, operation: SpannedContentOperation<StreamBytes>): void => {
+const recordText = (context: RewriteContext, operation: SpannedContentOperation<MemoryStreamBytes>): void => {
   const { font } = context.state;
   const last = context.textUses.at(-1);
   // Glyphs start in the whole graphics state of the operator that shows them (ISO 32000-1:2008, 9.6.5), so only operators in one state are one use.
@@ -485,7 +485,7 @@ const recordText = (context: RewriteContext, operation: SpannedContentOperation<
   markCodes(use.codes, operation.operands.at(-1));
 };
 
-const objectOperation = (context: RewriteContext, operation: SpannedContentOperation<StreamBytes>): string | undefined => {
+const objectOperation = (context: RewriteContext, operation: SpannedContentOperation<MemoryStreamBytes>): string | undefined => {
   const { operator } = operation;
   if (operator === 'Do') {
     context.formUses.push({
@@ -533,14 +533,14 @@ const objectOperation = (context: RewriteContext, operation: SpannedContentOpera
 const COLOR_OPERATORS = new Set(['rg', 'RG', 'g', 'G', 'k', 'K', 'cs', 'CS', 'sc', 'SC', 'scn', 'SCN']);
 
 // ISO 32000-1:2008, 8.6.8 Table 74: in a Pattern colour space, the last operand of scn and SCN names an entry in the Pattern subdictionary, and every other colour operator sets a colour that is not a pattern.
-const selectPattern = (context: RewriteContext, operation: SpannedContentOperation<StreamBytes>): void => {
+const selectPattern = (context: RewriteContext, operation: SpannedContentOperation<MemoryStreamBytes>): void => {
   const { operator } = operation;
   const last = operation.operands.at(-1);
   const pattern = (operator === 'scn' || operator === 'SCN') && last?.kind === 'name' ? Uint8Array.from(last.bytes) : undefined;
   context.colors = operator === operator.toUpperCase() ? { ...context.colors, stroke: pattern } : { ...context.colors, fill: pattern };
 };
 
-const isImageMask = (operation: SpannedContentOperation<StreamBytes>): boolean => {
+const isImageMask = (operation: SpannedContentOperation<MemoryStreamBytes>): boolean => {
   const parameters = operation.inlineImage?.parameters ?? [];
   for (let index = 0; index + 1 < parameters.length; index += 2) {
     const key = parameters[index];
@@ -563,7 +563,7 @@ const paintWith = (context: RewriteContext, channel: 'fill' | 'stroke'): void =>
 };
 
 // A path paints with the colours it fills and strokes with and an image mask with the nonstroking colour (ISO 32000-1:2008, 8.9.6.2); what an XObject or text paints with depends on what it paints, which a reader of the uses decides from the colours its Do or text-showing operator records.
-const recordPatternPaint = (context: RewriteContext, operation: SpannedContentOperation<StreamBytes>): void => {
+const recordPatternPaint = (context: RewriteContext, operation: SpannedContentOperation<MemoryStreamBytes>): void => {
   const { operator } = operation;
   if (FILL_PATH.has(operator) || BOTH_PATH.has(operator) || (operator === 'BI' && isImageMask(operation))) {
     paintWith(context, 'fill');
@@ -573,7 +573,7 @@ const recordPatternPaint = (context: RewriteContext, operation: SpannedContentOp
   }
 };
 
-const rewriteOperation = (context: RewriteContext, operation: SpannedContentOperation<StreamBytes>): string | undefined => {
+const rewriteOperation = (context: RewriteContext, operation: SpannedContentOperation<MemoryStreamBytes>): string | undefined => {
   const { operator } = operation;
   if (operator === 'q' || operator === 'Q' || operator === 'ri' || operator === 'gs' || operator === 'Tf' || operator === 'Tr') {
     updateGraphicsState(context, operation);
@@ -634,7 +634,7 @@ const neutralise = (context: RewriteContext, start: number, end: number): void =
   context.overprintAdjustments++;
 };
 
-const recordPaint = (context: RewriteContext, operation: SpannedContentOperation<StreamBytes>): void => {
+const recordPaint = (context: RewriteContext, operation: SpannedContentOperation<MemoryStreamBytes>): void => {
   const { operator } = operation;
   if (operator === 'BI' && operation.inlineImage === undefined) {
     throw new UnsupportedFeatureError('malformed inline image cannot be converted');
@@ -750,7 +750,7 @@ export const contentUses = (
 };
 
 /** Rewrites only colour-setting operations; all other bytes are copied directly from the source stream. */
-export const rewriteContentColors = <Data extends StreamBytes>(
+export const rewriteContentColors = <Data extends MemoryStreamBytes>(
   document: LoadedDocument,
   bytes: Data,
   config: ContextConfig,

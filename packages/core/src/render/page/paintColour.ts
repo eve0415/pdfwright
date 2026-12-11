@@ -16,7 +16,7 @@ import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts';
 import { decodeStream } from '../../filter/decodeStream.ts';
 import { dictionaryOf, latin1, numberOf } from '../../font/fontValues.ts';
-import { createPdfFunctionReader } from '../../function/pdfFunction.ts';
+import { pdfFunctionReader } from '../../function/pdfFunction.ts';
 import { pdfName } from '../../object/pdfObject.ts';
 import { functionEvaluationCost } from '../functionEvaluationCost.ts';
 import { DEFAULT_KEPT_STATE_SCALE_BYTES, scaledBound, scaledCount } from '../keptStateScale.ts';
@@ -672,7 +672,7 @@ export class PaintColours {
       // One reader builds every function of the array, so that the limits on function objects bound them together and an object two of them name is read and built once.
       const streams = new WeakMap<PdfObject, Uint8Array>();
       const { resolve, quiet } = readsFrom(streams);
-      const reader = createPdfFunctionReader(resolve);
+      const reader = pdfFunctionReader(resolve);
       const built = (array ? functions.items : [entry]).map(item => ({ evaluate: reader(item), cost: functionEvaluationCost(item, quiet, streams, held) }));
       return { kind: 'built', functions: built, array };
     } catch (error: unknown) {

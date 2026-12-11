@@ -1,5 +1,5 @@
 import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
-import type { SegmentedStreamBytes, StreamBytes } from '../object/streamBytes.ts';
+import type { SegmentedStreamBytes, SourceStreamBytes, StreamBytes } from '../object/streamBytes.ts';
 import type { ByteSource } from '../parse/byteSource.ts';
 import type { FileSource } from '../parse/indirectObject.ts';
 import type { LexContext } from '../parse/lexer.ts';
@@ -18,7 +18,7 @@ import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { isExhausted } from '../error/workBudget.ts';
 import { readDecodeInputs } from '../filter/decodeStream.ts';
 import { pdfName } from '../object/pdfObject.ts';
-import { contiguousStreamBytes, streamDescriptorBytes } from '../object/streamBytes.ts';
+import { heldContiguousBytes, isSourceStreamBytes, streamDescriptorBytes } from '../object/streamBytes.ts';
 import { EndstreamIndex } from '../parse/endstreamIndex.ts';
 import { parseIndirectObject } from '../parse/indirectObject.ts';
 import { Lexer } from '../parse/lexer.ts';
@@ -71,7 +71,7 @@ export const heapEstimate = (syntaxLength: number): number => HEAP_PER_SOURCE_BY
 export const syntaxLength = (span: IndirectSource): number =>
   (span.kind === 'file' ? (span.stream?.dictionaryEnd ?? span.valueEnd) : span.valueEnd) - span.valueStart;
 
-// Borrowed source buffers are free. A segmented value keeps a wrapper and one view per span.
+// Borrowed source buffers are free, as is data within one page of a source read in pages. A segmented value keeps a wrapper and one view per span, and data across pages costs what it would as views of page-sized segments.
 const objectCost = (object: StoredObject, source: ByteSource): number => {
   const { value } = object;
   const syntax = heapEstimate(syntaxLength(object.source));
@@ -79,7 +79,10 @@ const objectCost = (object: StoredObject, source: ByteSource): number => {
     return syntax;
   }
   const { data } = value;
-  return syntax + (isUint8Array(data) ? (source.holds(data) ? 0 : data.byteLength) : streamDescriptorBytes(data.spans.length));
+  if (isUint8Array(data)) {
+    return syntax + (source.holds(data) ? 0 : data.byteLength);
+  }
+  return syntax + streamDescriptorBytes(isSourceStreamBytes(data) ? data.spanCount : data.spans.length);
 };
 
 // Heap bytes per member of a decoded object stream, for its member table; 56 were measured.
@@ -167,7 +170,7 @@ export class ObjectStore {
   private readonly context: StoreContext;
   // Parsed objects and joined stream data, least recently used first, costing at most parsedObjectCacheBytes apart from the object added last, and, after an object is added again by a parse nested in its own parse, apart from those added after its earlier place until the next add.
   private readonly cache = new RecencyMap<number | symbol, Cached>(cacheKey);
-  private readonly streamKeys = new WeakMap<SegmentedStreamBytes, number | symbol>();
+  private readonly streamKeys = new WeakMap<SegmentedStreamBytes | SourceStreamBytes, number | symbol>();
   private cached = 0;
   // Decoded object streams that left the pinned ones, least recently used first, in a pool of their own that costs at most parsedObjectCacheBytes; parsed objects and spare streams never evict each other.
   private readonly spare = new Map<number, CachedStream>();
@@ -303,18 +306,22 @@ export class ObjectStore {
     if (isUint8Array(data)) {
       return data;
     }
+    // Data within one page stands for the view a segment gives, which is neither charged nor kept.
+    if (isSourceStreamBytes(data) && data.spanCount === 1) {
+      return data.bytes();
+    }
     const known = this.streamKeys.get(data);
     const entry = known === undefined ? undefined : this.cache.get(known);
     // Resolving a filter parameter can evict the object or replace it with a fresh parse before its data is needed.
     const parsed = entry !== undefined && 'object' in entry ? entry : undefined;
     if (typeof known === 'number' && (parsed?.object.value.kind !== 'stream' || parsed.object.value.data !== data)) {
-      return contiguousStreamBytes(data, currentMeter());
+      return heldContiguousBytes(data, currentMeter());
     }
     if (entry?.joined !== undefined) {
       this.cache.setNewest(entry);
       return entry.joined;
     }
-    const joined = contiguousStreamBytes(data, currentMeter());
+    const joined = heldContiguousBytes(data, currentMeter());
     const cost = joined.byteLength + (parsed === undefined ? BYTES_PER_JOIN : 0);
     if ((entry?.cost ?? 0) + cost <= this.context.parsedObjectCacheBytes) {
       let added: Cached;

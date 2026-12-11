@@ -1,4 +1,4 @@
-import type { PdfObject } from '../object/pdfObject.ts';
+import type { PdfObject } from '../object/publicObject.ts';
 import type { TestObject, TestSection } from '../testing/pdfBuilder.ts';
 import type { LoadOptions, LoadedDocument, SaveOptions } from './loadDocument.ts';
 

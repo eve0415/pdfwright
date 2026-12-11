@@ -15,6 +15,7 @@ import { deflateStreamBytes } from '../flate/deflateStreamBytes.ts';
 import { decodedBytes } from '../font/fontValues.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfInteger, pdfName, pdfReal } from '../object/pdfObject.ts';
+import { memoryStreamBytes } from '../object/streamBytes.ts';
 
 import { deleteDiscarded } from './discardedObjects.ts';
 import { addInlineXObjects, inlineNameIndex } from './inlineResources.ts';
@@ -159,7 +160,7 @@ const planCurrent = (scan: Scan, carrier: PlannedCarrier, place: { cache: SpaceC
       const category = scan.internals.objects.deref(resources.get(XOBJECT));
       return inlineNameIndex(category?.kind === 'dictionary' ? category.entries : undefined);
     });
-  const rewritten = rewriteContentColors(scan.document, bytes, {
+  const rewritten = rewriteContentColors(scan.document, memoryStreamBytes(bytes), {
     resources,
     options: scan.options,
     initialState: carrier.start,

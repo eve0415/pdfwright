@@ -10,6 +10,7 @@ import { ValidationError } from '../error/validationError.ts';
 import { deflateStreamBytes } from '../flate/deflateStreamBytes.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfDictionary, pdfName } from '../object/pdfObject.ts';
+import { memoryStreamBytes } from '../object/streamBytes.ts';
 
 import { combineContentStreams } from './combinedContent.ts';
 import { deleteDiscarded } from './discardedObjects.ts';
@@ -127,7 +128,7 @@ export const rewritePageColors = (document: LoadedDocument, options: RewriteColo
     const decoded = combineContentStreams(content.streams);
     const resources = document.page(index).resources();
     const names = chooseOverprintNames(document, resources);
-    const rewritten = rewriteContentColors(document, decoded, { resources, options, overprintNames: names });
+    const rewritten = rewriteContentColors(document, memoryStreamBytes(decoded), { resources, options, overprintNames: names });
     if (rewritten.operators === 0 && rewritten.overprintAdjustments === 0) {
       continue;
     }

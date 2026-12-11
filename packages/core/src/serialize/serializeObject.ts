@@ -1,4 +1,5 @@
 import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
+import type { PdfObject as PublicPdfObject } from '../object/publicObject.ts';
 
 import { ByteWriter } from '../bytes/byteWriter.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
@@ -301,7 +302,10 @@ export const writePdfObject = (writer: ByteWriter, object: PdfObject, options: S
  * Other integer values raise InvalidArgumentError. Invalid segmented stream data raises InvalidArgumentError with reason `invalid-stream-data`.
  * An array or dictionary that contains itself raises InvalidArgumentError `cyclic-object`, an array with a hole or an undefined item raises InvalidArgumentError `sparse-array`, and shared arrays and dictionaries that expand past the limits the README gives raise ResourceLimitError `repeated-values`.
  */
-export const serializeObject = (object: PdfObject, options: SerializeOptions): Uint8Array<ArrayBuffer> => serializeNamed(object, options, 'the value');
+export const serializeObject = (object: PublicPdfObject, options: SerializeOptions): Uint8Array<ArrayBuffer> => serializeValue(object, options);
+
+/** As `serializeObject`, also for a value whose stream data is still in a source read in pages. */
+export const serializeValue = (object: PdfObject, options: SerializeOptions): Uint8Array<ArrayBuffer> => serializeNamed(object, options, 'the value');
 
 /** Like serializeObject, with `subject` naming the object in the message of an error its value causes. */
 export const serializeNamed = (object: PdfObject, options: SerializeOptions, subject: string): Uint8Array<ArrayBuffer> => {

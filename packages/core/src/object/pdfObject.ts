@@ -1,4 +1,5 @@
 import type { Length } from '../length/length.ts';
+import type { PdfObject as PublicPdfObject } from './publicObject.ts';
 import type { StreamBytes } from './streamBytes.ts';
 
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
@@ -54,7 +55,7 @@ export type PdfDirectObject =
 export type PdfObject = PdfDirectObject | { kind: 'stream'; dictionary: PdfDictionaryEntries; data: StreamBytes };
 
 /** An object number and generation pair resolved under ISO 32000-1:2008, 7.3.10; `pdfReference` checks their numeric bounds. */
-export type PdfReference = Extract<PdfObject, { kind: 'reference' }>;
+export type PdfReference = Extract<PublicPdfObject, { kind: 'reference' }>;
 
 /** A borrowed PDF dictionary. Leave its keys, values and their bytes unchanged. */
 export interface ReadonlyPdfDictionary {
@@ -140,7 +141,7 @@ export const pdfLiteralString = (text: string): PdfString<ArrayBuffer> => {
  * @param value A safe integer in that range.
  * @throws InvalidArgumentError with no reason for a fractional or out-of-range value.
  */
-export const pdfInteger = (value: number): Extract<PdfObject, { kind: 'integer' }> => {
+export const pdfInteger = (value: number): Extract<PublicPdfObject, { kind: 'integer' }> => {
   formatInteger(value);
   return { kind: 'integer', value };
 };
@@ -151,7 +152,7 @@ export const pdfInteger = (value: number): Extract<PdfObject, { kind: 'integer' 
  * @param value A finite number or a `Length` with a positive denominator.
  * @throws InvalidArgumentError with no reason for a nonfinite number, and with reason `invalid-rational` for a nonpositive denominator.
  */
-export const pdfReal = (value: number | Length): Extract<PdfObject, { kind: 'real' }> => {
+export const pdfReal = (value: number | Length): Extract<PublicPdfObject, { kind: 'real' }> => {
   if (typeof value === 'number' && !Number.isFinite(value)) {
     throw new InvalidArgumentError('real must be finite');
   }
@@ -165,13 +166,13 @@ export const pdfReal = (value: number | Length): Extract<PdfObject, { kind: 'rea
  * Wraps direct PDF values in an array under ISO 32000-1:2008, 7.3.6.
  * @param items Direct values in order; this wrapper adds no default, validation, or length limit.
  */
-export const pdfArray = (items: Array<PdfDirectObject>): Extract<PdfObject, { kind: 'array' }> => ({ kind: 'array', items });
+export const pdfArray = (items: Array<PdfDirectObject>): Extract<PublicPdfObject, { kind: 'array' }> => ({ kind: 'array', items });
 
 /**
  * Wraps PDF dictionary entries, using an empty dictionary by default, under ISO 32000-1:2008, 7.3.7.
  * @param entries Name/value entries; key validation occurs when `PdfDictionaryEntries.set` receives a key.
  */
-export const pdfDictionary = (entries: PdfDictionaryEntries = new PdfDictionaryEntries()): Extract<PdfObject, { kind: 'dictionary' }> => ({
+export const pdfDictionary = (entries: PdfDictionaryEntries = new PdfDictionaryEntries()): Extract<PublicPdfObject, { kind: 'dictionary' }> => ({
   kind: 'dictionary',
   entries,
 });
@@ -192,7 +193,7 @@ const validateReferenceNumbers = (objectNumber: number, generation: number): voi
  * @param generation In-range nonnegative integer.
  * @throws InvalidArgumentError with no reason for either invalid bound.
  */
-export const pdfReference = (objectNumber: number, generation: number): Extract<PdfObject, { kind: 'reference' }> => {
+export const pdfReference = (objectNumber: number, generation: number): Extract<PublicPdfObject, { kind: 'reference' }> => {
   validateReferenceNumbers(objectNumber, generation);
   return { kind: 'reference', objectNumber, generation };
 };

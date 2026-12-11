@@ -9,7 +9,7 @@ import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { deflateZlib } from '../flate/deflate.ts';
 import { decodedData } from '../font/fontValues.ts';
-import { createPdfFunctionReader } from '../function/pdfFunction.ts';
+import { pdfFunctionReader } from '../function/pdfFunction.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfInteger, pdfName, pdfReal } from '../object/pdfObject.ts';
 
@@ -100,7 +100,7 @@ const entriesOf = (value: PdfObject | undefined): PdfDictionaryEntries | undefin
 };
 
 const evaluator = (internals: DocumentInternals, value: PdfDirectObject): ((input: ReadonlyArray<number>) => Array<number>) => {
-  const read = createPdfFunctionReader(item => resolvedFunction(internals, item));
+  const read = pdfFunctionReader(item => resolvedFunction(internals, item));
   if (value.kind !== 'array') {
     return read(value);
   }

@@ -10,6 +10,7 @@ import { internalsOf } from '../document/documentInternals.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfInteger, pdfName, pdfString } from '../object/pdfObject.ts';
+import { memoryStreamBytes } from '../object/streamBytes.ts';
 import { walkResources } from '../resourceGraph/walkResources.ts';
 
 import { deleteDiscarded } from './discardedObjects.ts';
@@ -268,7 +269,7 @@ export const convertIndexedSpaces = (document: LoadedDocument, options: RewriteC
   for (const update of imageUpdates.values()) {
     const dictionary = new PdfDictionaryEntries(update.image.dictionary.entries());
     dictionary.set(COLOR_SPACE, update.colorSpace);
-    document.set(update.reference, { kind: 'stream', dictionary, data: update.image.data });
+    document.set(update.reference, { kind: 'stream', dictionary, data: memoryStreamBytes(update.image.data) });
     if (update.discarded !== undefined) {
       discarded.push(update.discarded);
     }

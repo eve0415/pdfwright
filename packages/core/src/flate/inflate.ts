@@ -1,5 +1,5 @@
 import type { WorkMeter } from '../error/workBudget.ts';
-import type { SegmentedStreamBytes, StreamBytes } from '../object/streamBytes.ts';
+import type { MemoryStreamBytes, SegmentedStreamBytes, SourceStreamBytes, StreamBytes } from '../object/streamBytes.ts';
 
 import { ByteWriter } from '../bytes/byteWriter.ts';
 import { borrowBytes, checkByteLength } from '../bytes/fixedBytes.ts';
@@ -10,6 +10,7 @@ import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { refuseAfter } from '../error/workBudget.ts';
+import { isSourceStreamBytes } from '../object/streamBytes.ts';
 
 import { adler32, updateAdler32 } from './adler32.ts';
 import { BitReader, SpanBitReader } from './bitReader.ts';
@@ -340,7 +341,7 @@ const zlibResult = (data: Uint8Array<ArrayBuffer>, trailerOffset: number, length
 // RFC 1950, 2.2 stores the Adler-32 checksum most-significant byte first.
 const bigEndianWord = (a: number, b: number, c: number, d: number): number => a * 16_777_216 + b * 65_536 + c * 256 + d;
 
-const zlibSpans = (data: SegmentedStreamBytes): SpanCursor => {
+const zlibSpans = (data: SegmentedStreamBytes | SourceStreamBytes): SpanCursor => {
   const cursor = new SpanCursor(data);
   checkZlibHeader(data.byteLength, cursor.read() ?? 0, cursor.read() ?? 0);
   return cursor;
@@ -373,7 +374,7 @@ export const inflateZlibInto = (data: Uint8Array, output: InflateOutput, check: 
 };
 
 /** Decodes a PDF stream's zlib filter over its encoded arrays. */
-export const inflateStreamInto = (data: StreamBytes, output: InflateOutput): InflatedZlibWithEnd =>
+export const inflateStreamInto = (data: MemoryStreamBytes, output: InflateOutput): InflatedZlibWithEnd =>
   isUint8Array(data) ? inflateZlibInto(data, output) : inflateZlibSpans(data, output);
 
 /** Decodes a zlib stream and reports recoverable wrapper warnings. */
@@ -437,11 +438,13 @@ const checkChunkTrailer = (data: StreamBytes, reader: BitReader | SpanBitReader,
 };
 
 const decodeChunks = function* (
-  data: StreamBytes,
+  stream: StreamBytes,
   limit: number,
   warnings?: Array<FlateWarning>,
   output: ChunkedInflateOutput = new ChunkedInflateOutput(limit),
 ): Generator<Uint8Array<ArrayBuffer>> {
+  // Data within one page of a source read in pages is read whole, as the view a segment gives; data across pages is read a page at a time.
+  const data = isSourceStreamBytes(stream) && stream.spanCount === 1 ? stream.bytes() : stream;
   const input = isUint8Array(data) ? data : zlibSpans(data);
   let reader: BitReader | SpanBitReader;
   if (!isUint8Array(input)) {

@@ -7,7 +7,7 @@ import { md5 } from '../hash/md5.ts';
 import { streamMd5 } from '../hash/streamMd5.ts';
 import { seededBytes } from '../testing/seededBytes.ts';
 
-import { contiguousStreamBytes, copyStreamBytes, retainStreamBytes, sameStreamBytes, streamSpans } from './streamBytes.ts';
+import { heldContiguousBytes, copyStreamBytes, retainStreamBytes, sameStreamBytes, streamSpans } from './streamBytes.ts';
 
 const split = (data: Uint8Array) => ({ byteLength: data.length, spans: [data.subarray(0, 2), data.subarray(2)] });
 
@@ -56,11 +56,11 @@ it.each(['contiguous', 'segmented'] as const)('charges an owned %s copy at its b
   expect(over).toThrow(ResourceLimitError);
   expect(over).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
   bytes.fill(0);
-  expect(contiguousStreamBytes(copy)).toStrictEqual(Uint8Array.of(17, 29, 43, 71, 101, 131));
+  expect(heldContiguousBytes(copy)).toStrictEqual(Uint8Array.of(17, 29, 43, 71, 101, 131));
 });
 
 it.each([
-  ['contiguous reader', contiguousStreamBytes],
+  ['contiguous reader', heldContiguousBytes],
   ['message digest', streamMd5],
 ] as const)('refuses detached contiguous stream data in the %s', (_name, inspect) => {
   const input = Uint8Array.of(3, 8, 21);
@@ -94,10 +94,10 @@ describe('segmented stream bytes', () => {
     const retained = retainStreamBytes({ byteLength: 5, spans: [first, span] }, meter);
     memory.resize(6);
     span.set([11, 13, 17, 19], 2);
-    expect(contiguousStreamBytes(retained)).toStrictEqual(Uint8Array.of(1, 2, 3, 5, 11));
+    expect(heldContiguousBytes(retained)).toStrictEqual(Uint8Array.of(1, 2, 3, 5, 11));
     expect(meter.used).toBe(128 + 256 * 2);
     memory.resize(2);
-    const read = () => contiguousStreamBytes(retained);
+    const read = () => heldContiguousBytes(retained);
     expect(read).toThrow(InvalidArgumentError);
     expect(read).toThrow(expect.objectContaining({ reason: 'detached-input' }));
   });

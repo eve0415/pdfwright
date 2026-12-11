@@ -1,6 +1,6 @@
 import type { InlineImage } from '../content/contentOperations.ts';
 import type { PdfDirectObject } from '../object/pdfObject.ts';
-import type { StreamBytes } from '../object/streamBytes.ts';
+import type { MemoryStreamBytes, StreamBytes } from '../object/streamBytes.ts';
 
 import { ByteWriter } from '../bytes/byteWriter.ts';
 import { currentMeter } from '../document/operation.ts';
@@ -15,7 +15,7 @@ import { pdfName } from '../object/pdfObject.ts';
 import { imageByteRows, readImageSample } from './imageRows.ts';
 import { INLINE_FLATE_FILTER, encodeAscii85 } from './inlineAscii85.ts';
 
-const parameters = (image: InlineImage<StreamBytes>): Map<string, PdfDirectObject> => {
+const parameters = (image: InlineImage<MemoryStreamBytes>): Map<string, PdfDirectObject> => {
   const values = new Map<string, PdfDirectObject>();
   if (image.parameters.length % 2 !== 0) {
     throw new ValidationError('luminosity inline image parameters are unpaired', 'color-space');
@@ -109,7 +109,7 @@ const graySamples = (config: {
 
 /** ISO 32000-1:2008, 8.9.7 Table 93 gives inline image entries the same meanings as image dictionary entries. */
 export const grayInlineImage = (
-  image: InlineImage<StreamBytes>,
+  image: InlineImage<MemoryStreamBytes>,
   gray: (values: ReadonlyArray<number>) => number,
   maxDecodedBytes: number,
 ): Uint8Array | null => {

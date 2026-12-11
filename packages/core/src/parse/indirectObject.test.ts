@@ -12,7 +12,7 @@ import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { processedBytesBudget } from '../error/workBudget.ts';
 import { PdfDictionaryEntries, pdfInteger, pdfName } from '../object/pdfObject.ts';
-import { contiguousStreamBytes } from '../object/streamBytes.ts';
+import { heldContiguousBytes } from '../object/streamBytes.ts';
 import { comparison } from '../testing/byteComparison.ts';
 
 import { ByteSource } from './byteSource.ts';
@@ -81,7 +81,7 @@ const parse = (text: string, offset = 0, base = 0, hooks: Hooks = {}, warnings: 
 };
 
 const data = (result: Result): string =>
-  result.object.value.kind === 'stream' ? new TextDecoder('latin1').decode(contiguousStreamBytes(result.object.value.data)) : '';
+  result.object.value.kind === 'stream' ? new TextDecoder('latin1').decode(heldContiguousBytes(result.object.value.data)) : '';
 
 // How a parse reads: from its window alone, from the source, or from the source with an index of its endstream keywords, as a loaded document reads.
 // From its window with an index as well, as a reconstruction reads.
@@ -130,7 +130,7 @@ class CopyCountingSource extends ByteSource {
   }
 }
 
-const dataOf = (object: ParsedIndirectObject): Uint8Array => (object.value.kind === 'stream' ? contiguousStreamBytes(object.value.data) : new Uint8Array());
+const dataOf = (object: ParsedIndirectObject): Uint8Array => (object.value.kind === 'stream' ? heldContiguousBytes(object.value.data) : new Uint8Array());
 
 const splitStreamData = (result: Result) => {
   const { object } = result;
@@ -138,7 +138,7 @@ const splitStreamData = (result: Result) => {
     throw new Error('missing stream');
   }
   const { data, ...stream } = object.value;
-  return { data: contiguousStreamBytes(data), rest: { ...result, object: { ...object, value: stream } } };
+  return { data: heldContiguousBytes(data), rest: { ...result, object: { ...object, value: stream } } };
 };
 
 const lengthEntry = (result: Result): PdfDirectObject | undefined =>
@@ -423,7 +423,7 @@ describe('indirect object parser', () => {
       const { value, source: extent } = parseInSource(source, 0, 'source');
       const data = value.kind === 'stream' ? value.data : undefined;
       expect(data).toStrictEqual({ byteLength: 8, spans: [Uint8Array.of(5, 10, 170), second, Uint8Array.of(4, 71)] });
-      if (data === undefined || isUint8Array(data)) {
+      if (data === undefined || isUint8Array(data) || !('spans' in data)) {
         throw new Error('missing stream spans');
       }
       const buffers = [first.buffer, second.buffer, third.buffer];
