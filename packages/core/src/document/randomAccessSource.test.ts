@@ -6,6 +6,9 @@ import type { LoadOptions, LoadedDocument } from './loadDocument.ts';
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
+import fograBytes from '../../../../tests/fixtures/icc/fogra28l.icc?icc-bytes';
+import srgbBytes from '../../../../tests/fixtures/icc/sRGB.icm?icc-bytes';
+import { convertToCmyk } from '../colorConvert/convertToCmyk.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
@@ -367,6 +370,29 @@ describe('a refused read of the source', () => {
     );
     expect(() => renderPage(document, 0, SIZE)).toThrow(InvalidArgumentError);
     expect(() => renderPage(document, 0, SIZE)).toThrow(expect.objectContaining({ reason: 'source-read-result' }));
+  });
+
+  it('passes a failed read of Flate image data during a colour conversion through the check of its decoded length, which would report the image as damaged', () => {
+    // A DeviceRGB image of 64 columns and 400 rows of noise, whose Flate data spans about 19 pages of the source.
+    const dictionary = '/Type/XObject/Subtype/Image/Width 64/Height 400/ColorSpace/DeviceRGB/BitsPerComponent 8/Filter/FlateDecode';
+    const image = filePdf([10], streamBody(dictionary, latin1Text(deflateZlib(noise(64 * 3 * 400, 5)))));
+    const { start, end } = dataOf(image);
+    const thrown = new Error('the disk is gone');
+    // Only the image reader reads the pages inside the image data, which hold no object header and no endstream.
+    const source = sourceOf(image, [], offset => {
+      if (offset >= start + PAGE && offset < end - PAGE) {
+        throw thrown;
+      }
+      return undefined;
+    });
+    const convert = () =>
+      convertToCmyk(loadDocument(source, paging), {
+        sourceRgbProfile: srgbBytes,
+        outputProfile: fograBytes,
+        outputIntent: { outputConditionIdentifier: 'FOGRA28' },
+      });
+    expect(convert).toThrow(ResourceLimitError);
+    expect(convert).toThrow(expect.objectContaining({ reason: 'source-read-failed', cause: thrown }));
   });
 
   it('passes a refused read during a walk through the reading of how objects are written, which would take them for irregular', () => {

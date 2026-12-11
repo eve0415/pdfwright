@@ -438,7 +438,8 @@ const flateImageChunks = function* (data: StreamBytes, expected: number): Genera
     yield* inflateStreamChunks(data, { maxOutputBytes: expected });
   } catch (error: unknown) {
     // ISO 32000-1:2008, 8.9.3 and 7.4.4.4: the image dimensions and predictor determine the number of bytes in the rows.
-    if (error instanceof ResourceLimitError) {
+    // Only the inflater's output limit means that; a failed or refused read of the source and a spent budget pass through.
+    if (error instanceof ResourceLimitError && error.reason === 'max-output-bytes') {
       invalid('decoded image length does not match its dimensions');
     }
     throw error;
