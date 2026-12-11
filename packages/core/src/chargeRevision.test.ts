@@ -165,6 +165,7 @@ const expectedInputs = {
   reloadedProgramSource: '7d7aa95cf94e555dd7b27606e549272edb65ee459d5af7b3171ac108522733e9',
   droppedTextSource: '975497f84ab950be02acac9aaed965bdf22462e4308d54d773de02db2b34855c',
   restoredFontsSource: '022fba260031fda18fc70fe3526c7f123e6e9424bdd1de9a88a4c0c69c487ceb',
+  sharedCMapProblemsSource: '9baac4661fa5dda8e69fabc915473ce2f6c434508595d8eebd763b962702e141',
   restoredNumberSource: '5d97d528d5f46c833d36fdef4b4175c20345d4d76f29b48955b4d003da5e3e61',
   editedFontSource: 'a76415e9fcf74ab3b77525b572e4cd693b4e57b61f128be6e769d28ed30b1be1',
   recordAfterEditSource: '0be23c7a50f09d0d467727693740e2418651920dbc518b1bc6a1bc9e72d3b8e7',
@@ -588,6 +589,23 @@ const restoredFontsSource = (content: string): Uint8Array<ArrayBuffer> => {
       body: `<</Type/Font/Subtype/Type0/BaseFont/${name}/Encoding/Identity-H/DescendantFonts[20 0 R]/Pad[${pad}]>>`,
     })),
     { number: 20, body: '<</Type/Font/Subtype/CIDFontType0/BaseFont/Restored/CIDSystemInfo<</Registry(Adobe)/Ordering(Identity)/Supplement 0>>/DW 1000>>' },
+  ]);
+};
+
+// A page that shows text in three Type 0 fonts sharing one Encoding CMap and one ToUnicode CMap, each damaged in 2,000 entries, so that each font reads every problem of both again.
+const sharedCMapProblemsSource = (): Uint8Array<ArrayBuffer> => {
+  const names = ['A', 'B', 'C'];
+  const codespace = '1 begincodespacerange <00> <FF> endcodespacerange';
+  const resources = `/Font<<${names.map((name, index) => `/${name} ${String(10 + index)} 0 R`).join('')}>>`;
+  const content = `BT 10 10 Td ${names.map(name => `/${name} 10 Tf <41> Tj`).join(' ')} ET`;
+  return onePage(resources, content, [
+    ...names.map((_, index) => ({
+      number: 10 + index,
+      body: '<</Type/Font/Subtype/Type0/BaseFont/Shared/Encoding 20 0 R/DescendantFonts[21 0 R]/ToUnicode 22 0 R>>',
+    })),
+    { number: 20, body: streamBody('', `${codespace} 1 begincidrange <00> <FF> 0 endcidrange 2000 begincidchar ${'<42> /x '.repeat(2000)}endcidchar`) },
+    { number: 21, body: '<</Type/Font/Subtype/CIDFontType2/BaseFont/Shared/CIDSystemInfo<</Registry(Adobe)/Ordering(Identity)/Supplement 0>>/DW 500>>' },
+    { number: 22, body: streamBody('', `${codespace} 2001 beginbfchar <41> <0041> ${'<42> <D800> '.repeat(2000)}endbfchar`) },
   ]);
 };
 
@@ -2793,6 +2811,7 @@ const inputs = {
   droppedTextSource: droppedTextSource(),
   restoredFontsSource: restoredFontsSource(RESTORED_FONTS_CONTENT),
   restoredNumberSource: restoredFontsSource(RESTORED_NUMBER_CONTENT),
+  sharedCMapProblemsSource: sharedCMapProblemsSource(),
   editedFontSource: editedFontSource(),
   recordAfterEditSource: recordAfterEditSource(),
   reusedRecordEditedSource: reusedRecordEditedSource(),
@@ -3051,11 +3070,13 @@ const chargeMeasurements = () => {
         const document = loadDocument(inputs.inheritedTintSource, { parsedObjectCacheBytes: TINT_CHAIN_CACHE_BYTES });
         return { documents: [document], call: () => walkPaints(document, 0, () => undefined) };
       }),
+    'walkPaints.sharedCMapProblems': () => charged(inputs.sharedCMapProblemsSource, document => walkPaints(document, 0, () => undefined)),
     'extractText.clips': () => charged(text, document => extractText(document, 0)),
     'extractText.reloadedFont': () => charged(inputs.reloadedFontSource, document => extractText(document, 0)),
     'extractText.reloadedProgram': () => charged(inputs.reloadedProgramSource, document => extractText(document, 0)),
     'extractText.droppedFontText': () => charged(inputs.droppedTextSource, document => extractText(document, 0)),
     'extractText.restoredFonts': () => charged(inputs.restoredFontsSource, document => extractText(document, 0)),
+    'extractText.sharedCMapProblems': () => charged(inputs.sharedCMapProblemsSource, document => extractText(document, 0)),
     'walkPaints.restoredNumber': () => charged(inputs.restoredNumberSource, document => walkPaints(document, 0, () => undefined)),
     'extractText.droppedFontRecords': () => charged(inputs.droppedRecordsSource, document => extractText(document, 0)),
     'extractText.forgottenFontRecord': () => charged(inputs.forgottenRecordSource, document => extractText(document, 0)),
@@ -3089,8 +3110,10 @@ const chargeMeasurements = () => {
       }),
     'listColorants.paints': () => charged(paints, document => listColorants(document)),
     'listColorants.keptFonts': () => charged(inputs.reloadedFontSource, document => listColorants(document)),
+    'listColorants.sharedCMapProblems': () => charged(inputs.sharedCMapProblemsSource, document => listColorants(document)),
     'listFonts.text': () => charged(text, document => listFonts(document)),
     'listFonts.keptFonts': () => charged(inputs.reloadedFontSource, document => listFonts(document)),
+    'listFonts.sharedCMapProblems': () => charged(inputs.sharedCMapProblemsSource, document => listFonts(document)),
     'placePage.paints': () => charged(paints, document => placePage(createDocument(), document, 0)),
     'placePage.structureBytes': () => placedStructureBytes(paints),
     'placePage.parts': () => charged(inputs.placeSource, document => placePage(createDocument(), document, 0)),

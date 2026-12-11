@@ -66,6 +66,31 @@ const encodingPage = (): LoadedDocument =>
     { number: 21, body: streamBody('', '1 begincodespacerange <00> <FF> endcodespacerange 3 begincidchar <01> 4 <02> 5 <01> 6 endcidchar') },
   ]);
 
+// A page whose first `count` of fonts 10, 11 and 12, each written as `fontBody`, share CMap 9, written as `cmap`, beside `objects`, each showing code 41.
+const sharing =
+  (fontBody: string, objects: ReadonlyArray<{ readonly number: number; readonly body: string }>) =>
+  (cmap: string, count: number): LoadedDocument => {
+    const fonts = ['A', 'B', 'C'].slice(0, count).map((name, index) => ({ name, number: 10 + index }));
+    return page(
+      `BT 10 100 Td ${fonts.map(({ name }) => `/${name} 12 Tf <41> Tj`).join(' ')} ET`,
+      fonts.map(({ name, number }) => `/${name} ${String(number)} 0 R`).join(''),
+      [{ number: 9, body: streamBody('', cmap) }, ...objects, ...fonts.map(({ number }) => ({ number, body: fontBody }))],
+    );
+  };
+
+// The charges `charges` gives for the page `open` makes with three fonts sharing `cmap`, less those with one, so that what the CMap's parse is charged, once in either, cancels.
+const perFurtherFont = (open: (cmap: string, count: number) => LoadedDocument, cmap: string): [number, number] => {
+  const [renderedOne, extractedOne] = charges(() => open(cmap, 1));
+  const [renderedThree, extractedThree] = charges(() => open(cmap, 3));
+  return [renderedThree - renderedOne, extractedThree - extractedOne];
+};
+
+const codeUnits = (details: ReadonlyArray<string>): number => details.reduce((sum, detail) => sum + detail.length, 0);
+
+// The details fonts 11 and 12 report for `details`, as the content interpreter words them.
+const reportedByFurtherFonts = (details: ReadonlyArray<string>): Array<string> =>
+  [11, 12].flatMap(number => details.map(detail => `font ${String(number)}.0: ${detail}`));
+
 describe('the charges of reading CMaps', () => {
   it('formats a shared ToUnicode destination warning once for extraction and never for rendering', () => {
     const damaged = streamBody('', '1 beginbfchar <41> <D800ABCD> endbfchar');
@@ -93,11 +118,11 @@ describe('the charges of reading CMaps', () => {
     ]);
   });
 
-  it('charges a page of Type 0 fonts with embedded Encoding CMaps, a UseCMap chain and ToUnicode CMaps what it was charged when each mapping was an object, and 16 bytes for the code the chain leaves to the parent', () => {
-    expect(charges(encodingPage)).toStrictEqual([13_561, 13_392]);
+  it('charges a page of Type 0 fonts with embedded Encoding CMaps, a UseCMap chain and a damaged ToUnicode CMap they share what it was charged when each mapping was an object, 16 bytes for the code the chain leaves to the parent, and the problems each font reads', () => {
+    expect(charges(encodingPage)).toStrictEqual([13_561, 13_574]);
   });
 
-  it('charges a page whose fonts share one damaged ToUnicode CMap what it was charged when each font copied its problems', () => {
+  it('charges a page whose fonts share one damaged ToUnicode CMap for the problems each font reads', () => {
     const damaged = streamBody(
       '',
       `1 begincodespacerange <00> <FF> endcodespacerange 3 beginbfchar <41> 5 <42> <D800> <43> endbfchar 1 begincidchar <44> /x endcidchar ${'usecmap '.repeat(50)} (cut`,
@@ -105,7 +130,61 @@ describe('the charges of reading CMaps', () => {
     const fonts = [10, 11, 12].map(number => ({ number, body: '<</Type/Font/Subtype/Type1/BaseFont/Helvetica/ToUnicode 9 0 R>>' }));
     const open = (): LoadedDocument =>
       page('BT /A 12 Tf 10 100 Td (ABC) Tj /B 12 Tf (ABC) Tj /C 12 Tf (ABC) Tj ET', '/A 10 0 R/B 11 0 R/C 12 0 R', [{ number: 9, body: damaged }, ...fonts]);
-    expect(charges(open)).toStrictEqual([5828, 5434]);
+    expect(charges(open)).toStrictEqual([5828, 11_035]);
+  });
+
+  describe('each font that reads the problems of a CMap it shares', () => {
+    it('charges extraction one byte for each code unit of each ToUnicode problem, and rendering, which reads none, nothing', () => {
+      const open = sharing('<</Type/Font/Subtype/Type1/BaseFont/Helvetica/ToUnicode 9 0 R>>', []);
+      const codespace = '1 begincodespacerange <00> <FF> endcodespacerange';
+      const clean = perFurtherFont(open, `${codespace} 1 beginbfchar <41> <0041> endbfchar`);
+      const one = ['the destination <d800> has an unpaired surrogate'];
+      const three = [
+        'the destination <d800> has an unpaired surrogate',
+        'a bfchar entry is not a code and a string',
+        'the destination <dc00abcd> has an unpaired surrogate',
+      ];
+      const oneCMap = `${codespace} 2 beginbfchar <41> <0041> <42> <D800> endbfchar`;
+      const threeCMap = `${codespace} 4 beginbfchar <41> <0041> <42> <D800> <43> 5 <44> <DC00ABCD> endbfchar`;
+      const [renderedOne, extractedOne] = perFurtherFont(open, oneCMap);
+      const [renderedThree, extractedThree] = perFurtherFont(open, threeCMap);
+
+      expect([renderedOne - clean[0], extractedOne - clean[1], renderedThree - clean[0], extractedThree - clean[1]]).toStrictEqual([
+        0,
+        2 * codeUnits(one),
+        0,
+        2 * codeUnits(three),
+      ]);
+      expect(extractText(open(threeCMap, 3), 0).warnings.map(warning => warning.detail)).toStrictEqual(
+        [10, 11, 12].flatMap(number => three.map(detail => `font ${String(number)}.0: ${detail}`)),
+      );
+    });
+
+    it('charges extraction one byte for each code unit of each Encoding CMap problem, and rendering what it charged for each warning it reads', () => {
+      const open = sharing('<</Type/Font/Subtype/Type0/BaseFont/T/Encoding 9 0 R/DescendantFonts[8 0 R]>>', [{ number: 8, body: DESCENDANT }]);
+      const codespace = '1 begincodespacerange <00> <FF> endcodespacerange';
+      const clean = perFurtherFont(open, `${codespace} 1 begincidrange <00> <FF> 0 endcidrange`);
+      const one = ['the Encoding CMap: a CID mapping at <41> is malformed'];
+      const three = [
+        'the Encoding CMap: a CID mapping at <41> is malformed',
+        'the Encoding CMap: a CID mapping at <4243> is malformed',
+        'the Encoding CMap: a CID mapping is incomplete',
+      ];
+      const oneCMap = `${codespace} 1 begincidrange <00> <FF> 0 endcidrange 1 begincidchar <41> /x endcidchar`;
+      const threeCMap = `${codespace} 1 begincidrange <00> <FF> 0 endcidrange 1 begincidchar <41> /x endcidchar 1 begincidrange <4243> <4250> /y endcidrange 1 begincidchar <44> 5 <45> endcidchar`;
+      const [renderedOne, extractedOne] = perFurtherFont(open, oneCMap);
+      const [renderedThree, extractedThree] = perFurtherFont(open, threeCMap);
+
+      expect([renderedOne - clean[0], extractedOne - clean[1], renderedThree - clean[0], extractedThree - clean[1]]).toStrictEqual([
+        codeUnits(reportedByFurtherFonts(one)),
+        2 * codeUnits(one),
+        codeUnits(reportedByFurtherFonts(three)),
+        2 * codeUnits(three),
+      ]);
+      expect(extractText(open(threeCMap, 3), 0).warnings.map(warning => warning.detail)).toStrictEqual(
+        [10, 11, 12].flatMap(number => three.map(detail => `font ${String(number)}.0: ${detail}`)),
+      );
+    });
   });
 
   it("charges a page this library's font embedder wrote, its characters shown out of the order of their code points, what it was charged when each mapping was an object", () => {

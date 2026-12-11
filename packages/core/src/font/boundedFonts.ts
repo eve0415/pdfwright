@@ -223,6 +223,7 @@ export class BoundedFonts implements ReadRecorder {
       cmaps: this.cmaps,
       warnings: [],
       includeToUnicodeWarnings: this.includeToUnicodeWarnings,
+      chargesCMapProblems: this.includeToUnicodeWarnings,
       held,
       counts: true,
       sharesName: this.source.objects.sharesName,

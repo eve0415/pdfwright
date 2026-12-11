@@ -1,7 +1,7 @@
 import type { PdfDirectObject, PdfReference } from '../object/pdfObject.ts';
 import type { TestObject } from '../testing/pdfBuilder.ts';
 import type { CMapProvider } from './cmap/cmapProvider.ts';
-import type { FontGlyph, FontModel, FontString } from './fontModel.ts';
+import type { FontGlyph, FontModel, FontString, FontWarning } from './fontModel.ts';
 import type { TrueTypeGlyphBounds } from './trueType/glyphBounds.ts';
 
 import fc from 'fast-check';
@@ -44,6 +44,9 @@ const fontOf = (font: string, objects: ReadonlyArray<TestObject> = [], provider?
 
 // A string shown with no glyph limit and a codespace check count of its own.
 const shownBy = (font: FontModel, string: Uint8Array): FontString => inOperation(() => font.glyphs(string, Number.POSITIVE_INFINITY, { checks: 0 }));
+
+// A model's warnings, read in an operation, which charges each CMap problem the read walks.
+const warningsOf = (font: FontModel): ReadonlyArray<FontWarning> => inOperation(() => font.warnings);
 
 const glyphsOf = (font: FontModel, string: Uint8Array | string): ReadonlyArray<FontGlyph> => {
   const result = shownBy(font, typeof string === 'string' ? latin1Bytes(string) : string);
@@ -486,7 +489,7 @@ describe('the font cache', () => {
   });
 });
 
-const warningCodes = (font: FontModel): Array<string> => font.warnings.map(warning => warning.code);
+const warningCodes = (font: FontModel): Array<string> => warningsOf(font).map(warning => warning.code);
 
 // A ToUnicode or Encoding CMap stream with one bfchar for each count, mapping codes 0000 onwards to destinations of that many code units.
 const bfcharStream = (...counts: ReadonlyArray<number>): string =>
@@ -663,7 +666,7 @@ describe('simple font encodings and widths', () => {
     );
     const composite = fontOf(identityType0('/Encoding/Identity-H'), []);
     const reads = [simple?.warnings, simple?.warnings, composite.warnings, composite.warnings];
-    expect([reads[0] === reads[1], reads[2] === reads[3], composite.warnings, broken?.warnings, broken?.warnings]).toStrictEqual([
+    expect([reads[0] === reads[1], reads[2] === reads[3], composite.warnings, broken && warningsOf(broken), broken && warningsOf(broken)]).toStrictEqual([
       true,
       true,
       [],
@@ -996,7 +999,7 @@ describe('composite fonts, damaged', () => {
     const font = fontOf(type0Font('12 0 R', CID_FONT_TYPE2), [{ number: 12, body: cmap }]);
     expect([
       pick(glyphsOf(font, Uint8Array.of(0, 0x41)), 'cid'),
-      font.warnings.map(warning => [warning.code, warning.detail.startsWith('the Encoding CMap')]),
+      warningsOf(font).map(warning => [warning.code, warning.detail.startsWith('the Encoding CMap')]),
     ]).toStrictEqual([[0x42], [['font-unreadable', true]]]);
   });
 
@@ -1005,7 +1008,7 @@ describe('composite fonts, damaged', () => {
       { number: 12, body: streamBody('', `${CODESPACE_2} 1 begincidchar <0041> -1 endcidchar`) },
       { number: 13, body: streamBody('', '1 beginbfchar <0041> <d800> endbfchar') },
     ]);
-    expect(font.warnings).toStrictEqual([
+    expect(warningsOf(font)).toStrictEqual([
       { code: 'to-unicode-unreadable', detail: 'the destination <d800> has an unpaired surrogate' },
       { code: 'font-unreadable', detail: 'the Encoding CMap: a CID mapping at <0041> is malformed' },
       { code: 'font-unreadable', detail: 'the Type 0 font has no descendant CIDFont dictionary' },

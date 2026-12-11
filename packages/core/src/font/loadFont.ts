@@ -4,6 +4,7 @@ import type { Found } from '../document/loadedPage.ts';
 import type { PageEntry } from '../document/pageTree.ts';
 import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObject.ts';
 import type { CMap, CodespaceBudget } from './cmap/cmap.ts';
+import type { CMapProblem } from './cmap/cmapProblems.ts';
 import type { CMapResolver, CMapResult } from './cmap/cmapResolver.ts';
 import type { CMapCode } from './cmap/mappingTable.ts';
 import type { EncodingTable } from './encoding/simpleEncodings.ts';
@@ -136,12 +137,25 @@ export const graphicsStateFontOwner = (
 // The warnings of a CMap the font uses, read from the CMap's problems whenever the model's warnings are read, so that fonts sharing a CMap share what it keeps of its damage.
 type CMapWarnings = () => Iterable<FontWarning>;
 
+// A CMap's problems as the warnings of one font, each charged as it is read when `context` charges them (LoadContext `chargesCMapProblems`), so that every read of every font's warnings pays for the problems it walks.
+function* cmapWarnings(context: LoadContext, problems: Iterable<CMapProblem>, warning: (problem: CMapProblem) => FontWarning): Generator<FontWarning> {
+  for (const problem of problems) {
+    const read = warning(problem);
+    if (context.chargesCMapProblems) {
+      currentMeter().charge(read.detail.length);
+    }
+    yield read;
+  }
+}
+
 /** What one load reads with and reports to, from the FontCache that loads the font. */
 export interface LoadContext {
   readonly source: FontSource;
   readonly cmaps: CMapResolver;
   readonly warnings: Array<FontWarning | CMapWarnings>;
   readonly includeToUnicodeWarnings: boolean;
+  // Whether reading the model's warnings charges one byte for each UTF-16 code unit of the warning each CMap problem it reads gives; renderPage's cache does not, since renderPage reads no ToUnicode problem and charges each Encoding CMap problem as the warning it reads it as.
+  readonly chargesCMapProblems: boolean;
   // Reports bytes the model keeps, counted as FontCache describes: at load, and as the model grows.
   readonly held: (bytes: number) => void;
   // Whether the cache reads the counts `held` reports; a whole-call cache, which drops nothing, does not, so the load does not walk the dictionaries for them.
@@ -302,11 +316,12 @@ const readToUnicode = (context: LoadContext, dictionary: PdfDictionaryEntries): 
   }
   const { cmap, problems } = result;
   if (!problems.empty) {
-    context.warnings.push(function* (): Generator<FontWarning> {
-      for (const problem of problems) {
-        yield { code: problem.kind === 'range-overflow' ? 'to-unicode-range-overflow' : 'to-unicode-unreadable', detail: problem.detail };
-      }
-    });
+    context.warnings.push(() =>
+      cmapWarnings(context, problems, problem => ({
+        code: problem.kind === 'range-overflow' ? 'to-unicode-range-overflow' : 'to-unicode-unreadable',
+        detail: problem.detail,
+      })),
+    );
   }
   const { truncated } = cmap;
   if (truncated > 0) {
@@ -610,11 +625,7 @@ const cmapProblems = (context: LoadContext, result: CMapResult): void => {
   if (result.kind === 'cmap') {
     const { cmap, problems } = result;
     if (!problems.empty) {
-      context.warnings.push(function* (): Generator<FontWarning> {
-        for (const problem of problems) {
-          yield { code: 'font-unreadable', detail: `the Encoding CMap: ${problem.detail}` };
-        }
-      });
+      context.warnings.push(() => cmapWarnings(context, problems, problem => ({ code: 'font-unreadable', detail: `the Encoding CMap: ${problem.detail}` })));
     }
     const { unavailableParent } = cmap;
     if (unavailableParent !== undefined) {
