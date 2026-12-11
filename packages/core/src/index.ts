@@ -186,13 +186,13 @@ export type { ScannedPackets } from './metadata/packetScan.ts';
 export { readXmp } from './metadata/xmp/readXmp.ts';
 export type {
   ReadXmpOptions,
-  XmpArrayItem,
   XmpFinding,
   XmpFindingCode,
   XmpPacket,
   XmpProperty,
   XmpReadResult,
   XmpRefusalReason,
+  XmpStructField,
   XmpValue,
 } from './metadata/xmp/readXmp.ts';
 export type { XmlEncoding, XmlSpan } from './metadata/xmp/xmlTokenizer.ts';

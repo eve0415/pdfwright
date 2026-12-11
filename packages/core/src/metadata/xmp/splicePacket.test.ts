@@ -91,8 +91,23 @@ describe('splicing managed properties into an existing packet', () => {
     const source = KEPT_START + REMOVED_ATTRIBUTE + KEPT_MIDDLE + REMOVED_LEGACY + KEPT_HISTORY + REMOVED_TITLE + KEPT_END + TRAILER;
     expect(properties(splice(source)?.bytes)).toStrictEqual([
       ['http://www.aiim.org/pdfa/ns/id/part', { kind: 'text', text: '1', language: 'de' }],
-      ['http://ns.adobe.com/xap/1.0/mm/History', { kind: 'opaque' }],
-      ['http://purl.org/dc/elements/1.1/title', { kind: 'array', type: 'Alt', items: [{ text: 'New title', language: 'x-default' }] }],
+      [
+        'http://ns.adobe.com/xap/1.0/mm/History',
+        {
+          kind: 'array',
+          type: 'Seq',
+          items: [
+            {
+              kind: 'struct',
+              fields: [
+                { namespace: 'http://ns.adobe.com/xap/1.0/sType/ResourceEvent#', localName: 'action', value: { kind: 'text', text: 'saved', language: 'de' } },
+              ],
+              language: 'de',
+            },
+          ],
+        },
+      ],
+      ['http://purl.org/dc/elements/1.1/title', { kind: 'array', type: 'Alt', items: [{ kind: 'text', text: 'New title', language: 'x-default' }] }],
       ['http://ns.adobe.com/pdf/1.3/Producer', { kind: 'text', text: 'New producer', language: undefined }],
       ['http://ns.adobe.com/xap/1.0/ModifyDate', { kind: 'text', text: '2024-01-02T00:00:00Z', language: undefined }],
       ['http://ns.adobe.com/xap/1.0/MetadataDate', { kind: 'text', text: '2024-01-02T00:00:00Z', language: undefined }],
@@ -168,7 +183,7 @@ describe('splicing managed properties into an existing packet', () => {
       true,
       false,
       [
-        ['http://purl.org/dc/elements/1.1/title', { kind: 'array', type: 'Alt', items: [{ text: 'Kept & title', language: 'x-default' }] }],
+        ['http://purl.org/dc/elements/1.1/title', { kind: 'array', type: 'Alt', items: [{ kind: 'text', text: 'Kept & title', language: 'x-default' }] }],
         ['http://ns.adobe.com/pdf/1.3/Producer', { kind: 'text', text: 'New producer', language: undefined }],
       ],
     ]);

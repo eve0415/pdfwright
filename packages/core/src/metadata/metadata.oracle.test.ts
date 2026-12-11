@@ -286,7 +286,7 @@ const creatorsAfterKeywords = async (name: string): Promise<ReadonlyArray<string
   const document = loadDocument(await readFile(path.join(GOVDOCS, name)));
   setMetadata(document, { modificationDate: MODIFIED, keywords: 'keywords' });
   const creator = readMetadata(loadDocument(document.save().chunks)).properties.find(property => property.key === 'Author')?.xmp;
-  return creator?.kind === 'array' ? creator.items.map(item => item.text) : [];
+  return creator?.kind === 'array' ? creator.items.map(item => (item.kind === 'text' ? item.text : item.kind)) : [];
 };
 
 describe('metadata in the corpus', () => {

@@ -148,7 +148,11 @@ describe('metadata in created documents', () => {
       .map(({ namespace, localName, value }) => [
         namespace,
         localName,
-        ...(value.kind === 'text' ? [value.text] : value.kind === 'array' ? value.items.map(item => item.text) : [value.kind]),
+        ...(value.kind === 'text'
+          ? [value.text]
+          : value.kind === 'array'
+            ? value.items.map(item => (item.kind === 'text' ? item.text : item.kind))
+            : [value.kind]),
       ]);
     const others = TEXT_KEYS.filter(([other]) => other !== field);
     expect([metadata.findings, sorted(info), sorted(xmp)]).toStrictEqual([

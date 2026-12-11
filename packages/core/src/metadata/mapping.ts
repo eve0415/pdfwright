@@ -104,15 +104,25 @@ export const MAPPED_ROWS: ReadonlyArray<Row> = [
 const find = (packet: XmpPacket | undefined, namespace: string, name: string): XmpProperty | undefined =>
   packet?.properties.find(property => property.namespace === namespace && property.localName === name);
 
-/** The text a value maps to one Info string: a simple value's text, the x-default or else the first item of an alternative, the first item of any other array; a URI or an opaque value maps to none. */
+type TextValue = Extract<XmpValue, { readonly kind: 'text' }>;
+
+/** The items of an array whose items are all simple text, the only array the mapping reads; undefined for any other value, which, like a URI, a structure or an opaque value, is left as written. */
+export const textItems = (value: XmpValue): ReadonlyArray<TextValue> | undefined =>
+  value.kind === 'array' && value.items.every((item): item is TextValue => item.kind === 'text') ? value.items : undefined;
+
+/** Whether the mapping reads the value: simple text or an array of simple text items. */
+export const isMappable = (value: XmpValue): boolean => value.kind === 'text' || textItems(value) !== undefined;
+
+/** The text a value maps to one Info string: a simple value's text, the x-default or else the first item of an alternative, the first item of any other array of simple text; any other value maps to none. */
 export const comparableText = (value: XmpValue): string | undefined => {
   if (value.kind === 'text') {
     return value.text;
   }
-  if (value.kind === 'opaque' || value.kind === 'uri') {
+  const items = textItems(value);
+  if (items === undefined) {
     return undefined;
   }
-  return (value.type === 'Alt' ? value.items.find(item => item.language === 'x-default') : undefined)?.text ?? value.items[0]?.text;
+  return (value.kind === 'array' && value.type === 'Alt' ? items.find(item => item.language === 'x-default') : undefined)?.text ?? items[0]?.text;
 };
 
 class RowMapper {
@@ -154,7 +164,8 @@ class RowMapper {
 
   // An empty XMP value is unknown, as ISO 32000-1:2008, 14.3.3 has an unknown Info value omitted "rather than included with an empty string as its value".
   xmpValue(row: Row, value: XmpValue | undefined): XmpValue | undefined {
-    const empty = value?.kind === 'text' ? value.text === '' : value?.kind === 'array' && value.items.every(item => item.text === '');
+    const items = value === undefined ? undefined : textItems(value);
+    const empty = value?.kind === 'text' ? value.text === '' : items?.every(item => item.text === '') === true;
     if (!empty) {
       return value;
     }
@@ -194,7 +205,8 @@ class RowMapper {
       return 'agree';
     }
     // Table 20: Author maps to "the first of the creators" or to "a concatenated list of the creators … separated by a standard separator character such as semicolon".
-    if (row.kind === 'creators' && xmp.kind === 'array' && info.split(/\s*;\s*/u).join('\n') === xmp.items.map(item => item.text).join('\n')) {
+    const items = textItems(xmp);
+    if (row.kind === 'creators' && items !== undefined && info.split(/\s*;\s*/u).join('\n') === items.map(item => item.text).join('\n')) {
       return 'agree';
     }
     return 'differ';

@@ -10,17 +10,22 @@ export const RDF_NAMESPACE = 'http://www.w3.org/1999/02/22-rdf-syntax-ns#';
 const XML_NAMESPACE = 'http://www.w3.org/XML/1998/namespace';
 const XMLNS_NAMESPACE = 'http://www.w3.org/2000/xmlns/';
 
-/** One item of an XMP array, with the xml:lang in effect for it. */
-export interface XmpArrayItem {
-  readonly text: string;
-  readonly language: string | undefined;
+/** One field of an XMP structure: its namespace-qualified name and its value (XMP Part 1 6). */
+export interface XmpStructField {
+  readonly namespace: string;
+  readonly localName: string;
+  readonly value: XmpValue;
 }
 
-/** A property value as far as metadata mapping reads it: simple text, a URI, an array of simple items, or anything else, which is never interpreted. */
+/**
+ * A property value: simple text, a URI, an array of values, a structure of namespace-qualified fields in document order, or anything else, which is never interpreted.
+ * Text and a structure carry the xml:lang in effect for them; an array or structure holding a value that is not interpreted is not interpreted either.
+ */
 export type XmpValue =
   | { readonly kind: 'text'; readonly text: string; readonly language: string | undefined }
   | { readonly kind: 'uri'; readonly uri: string }
-  | { readonly kind: 'array'; readonly type: 'Alt' | 'Seq' | 'Bag'; readonly items: ReadonlyArray<XmpArrayItem> }
+  | { readonly kind: 'array'; readonly type: 'Alt' | 'Seq' | 'Bag'; readonly items: ReadonlyArray<XmpValue> }
+  | { readonly kind: 'struct'; readonly fields: ReadonlyArray<XmpStructField>; readonly language: string | undefined }
   | { readonly kind: 'opaque' };
 
 /** A namespace-qualified XMP element or attribute with its source span and interpreted or opaque value under XMP Part 1, 7.9. */
@@ -157,8 +162,8 @@ interface XmlElement {
   readonly children: Array<XmlElement>;
   /** Character data and CDATA directly inside the element, in order. */
   readonly text: Array<string>;
-  /** Array items are collected when each rdf:li closes, so the tree does not retain a node for every item. */
-  arrayItems?: Array<XmpArrayItem>;
+  /** Array items are read when each rdf:li closes, so the tree does not retain a node for every item. */
+  arrayItems?: Array<XmpValue>;
   arrayInvalid?: boolean;
   /** Whether a comment, processing instruction or CDATA section lies directly inside the element. */
   markup?: boolean;
@@ -323,18 +328,106 @@ const openElement = (
 const isDeclaration = (attribute: Attribute): boolean => attribute.namespace === XMLNS_NAMESPACE || attribute.name === 'xmlns';
 const language = (value: string | undefined): string | undefined => (value === '' ? undefined : value);
 
+const isRdf = (element: XmlElement, localName: string): boolean => element.namespace === RDF_NAMESPACE && element.localName === localName;
+const isBlank = (element: XmlElement): boolean => element.text.every(text => /^[ \t\r\n]*$/u.test(text));
+
+const OPAQUE: XmpValue = { kind: 'opaque' };
+
+// XMP Part 1 7.7: an array is an rdf:Alt, rdf:Seq or rdf:Bag whose items are rdf:li elements.
+const arrayValue = (element: XmlElement): XmpValue => {
+  const [array] = element.children;
+  if (array === undefined || element.children.length !== 1 || array.attributes.some(attribute => !isDeclaration(attribute))) {
+    return OPAQUE;
+  }
+  const type = array.localName;
+  if (array.namespace !== RDF_NAMESPACE || (type !== 'Alt' && type !== 'Seq' && type !== 'Bag') || !isBlank(array) || array.arrayInvalid === true) {
+    return OPAQUE;
+  }
+  return { kind: 'array', type, items: array.arrayItems ?? [] };
+};
+
+const isLanguage = (attribute: Attribute): boolean => attribute.namespace === XML_NAMESPACE && attribute.localName === 'lang';
+
+// A field written as an attribute: one in a namespace other than RDF's and XML's (XMP Part 1 7.9.2.2), not a namespace declaration.
+const isFieldAttribute = (attribute: Attribute): boolean =>
+  attribute.namespace !== undefined && attribute.namespace !== RDF_NAMESPACE && attribute.namespace !== XML_NAMESPACE && !isDeclaration(attribute);
+
+// The structure whose fields are `attributes` and the child elements of `holder`, or opaque when one of them is not a field or its value is not read.
+// A field element in the RDF namespace, such as the rdf:value of a qualified value (XMP Part 1 7.8), is not a field.
+const structValue = (holder: XmlElement, attributes: ReadonlyArray<Attribute>, structLanguage: string | undefined): XmpValue => {
+  const fields: Array<XmpStructField> = [];
+  for (const attribute of attributes) {
+    if (!isFieldAttribute(attribute)) {
+      return OPAQUE;
+    }
+    fields.push({
+      namespace: attribute.namespace ?? '',
+      localName: attribute.localName,
+      value: { kind: 'text', text: attribute.value, language: language(holder.language) },
+    });
+  }
+  for (const child of holder.children) {
+    const value = child.namespace === undefined || child.namespace === RDF_NAMESPACE ? OPAQUE : elementValue(child);
+    if (value.kind === 'opaque') {
+      return OPAQUE;
+    }
+    fields.push({ namespace: child.namespace ?? '', localName: child.localName, value });
+  }
+  return { kind: 'struct', fields, language: structLanguage };
+};
+
+// XMP Part 1 7.5: a simple value is the element content, "only character data, entity references, character references, and CDATA sections", and "The element content for an XMP property with a URI simple value shall be empty. The value shall be provided as the value of an rdf:resource attribute".
+// XMP Part 1 7.6: a structure is a nested rdf:Description holding its fields as elements or attributes, or the property element itself with rdf:parseType="Resource" holding them as elements (RDF/XML Syntax 2.11), or an empty property element holding them as attributes (RDF/XML Syntax 2.12).
+// A qualified value (XMP Part 1 7.8), another parseType, nested elements in any other form, or other attributes make the value opaque here.
+const elementValue = (element: XmlElement): XmpValue => {
+  const others = element.attributes.filter(attribute => !isDeclaration(attribute) && !isLanguage(attribute));
+  const [first] = others;
+  const resourceForm = others.length === 1 && first?.namespace === RDF_NAMESPACE && first.localName === 'parseType' && first.value === 'Resource';
+  const itsLanguage = language(element.language);
+  if (resourceForm) {
+    return isBlank(element) ? structValue(element, [], itsLanguage) : OPAQUE;
+  }
+  if (element.children.length > 0) {
+    if (!isBlank(element) || others.length > 0) {
+      return OPAQUE;
+    }
+    const [description] = element.children;
+    if (description !== undefined && element.children.length === 1 && isRdf(description, 'Description')) {
+      return isBlank(description)
+        ? structValue(
+            description,
+            description.attributes.filter(attribute => !isDeclaration(attribute) && !isLanguage(attribute)),
+            itsLanguage,
+          )
+        : OPAQUE;
+    }
+    return arrayValue(element);
+  }
+  if (first === undefined) {
+    return { kind: 'text', text: element.text.join(''), language: itsLanguage };
+  }
+  if (element.text.join('') !== '') {
+    return OPAQUE;
+  }
+  if (others.length === 1 && first.namespace === RDF_NAMESPACE && first.localName === 'resource') {
+    return { kind: 'uri', uri: first.value };
+  }
+  return structValue(element, others, itsLanguage);
+};
+
+// XMP Part 1 7.7: the items of an rdf:Alt, rdf:Seq or rdf:Bag are rdf:li elements, each holding a value of any kind; an item that is not rdf:li, or whose value is not read, leaves the array unread.
 const collectArrayItem = (parent: XmlElement | undefined, item: XmlElement): void => {
   if (parent?.namespace !== RDF_NAMESPACE || !['Alt', 'Seq', 'Bag'].includes(parent.localName)) {
     return;
   }
   parent.children.pop();
-  const qualified = item.attributes.some(attribute => !isDeclaration(attribute) && !(attribute.namespace === XML_NAMESPACE && attribute.localName === 'lang'));
-  if (item.namespace !== RDF_NAMESPACE || item.localName !== 'li' || item.children.length > 0 || qualified) {
+  const value = item.namespace === RDF_NAMESPACE && item.localName === 'li' ? elementValue(item) : OPAQUE;
+  if (value.kind === 'opaque') {
     parent.arrayInvalid = true;
     return;
   }
   parent.arrayItems ??= [];
-  parent.arrayItems.push({ text: item.text.join(''), language: language(item.language) });
+  parent.arrayItems.push(value);
 };
 
 interface BuiltTree {
@@ -387,38 +480,6 @@ const createTreeBuilder = (work: WorkBudget | undefined): BuiltTree => {
     }
   };
   return { rdfs, instructions, packetEnd: () => packetEnd, accept };
-};
-
-const isRdf = (element: XmlElement, localName: string): boolean => element.namespace === RDF_NAMESPACE && element.localName === localName;
-const isBlank = (element: XmlElement): boolean => element.text.every(text => /^[ \t\r\n]*$/u.test(text));
-
-// XMP Part 1 7.7: an array is an rdf:Alt, rdf:Seq or rdf:Bag whose items are rdf:li elements; only items with simple, unqualified values are read.
-const arrayValue = (element: XmlElement): XmpValue => {
-  const [array] = element.children;
-  if (array === undefined || element.children.length !== 1 || array.attributes.some(attribute => !isDeclaration(attribute))) {
-    return { kind: 'opaque' };
-  }
-  const type = array.localName;
-  if (array.namespace !== RDF_NAMESPACE || (type !== 'Alt' && type !== 'Seq' && type !== 'Bag') || !isBlank(array) || array.arrayInvalid === true) {
-    return { kind: 'opaque' };
-  }
-  return { kind: 'array', type, items: array.arrayItems ?? [] };
-};
-
-const isLanguage = (attribute: Attribute): boolean => attribute.namespace === XML_NAMESPACE && attribute.localName === 'lang';
-
-// XMP Part 1 7.5: a simple value is the element content, "only character data, entity references, character references, and CDATA sections", and "The element content for an XMP property with a URI simple value shall be empty. The value shall be provided as the value of an rdf:resource attribute"; a parseType, other qualifiers or nested elements make the value opaque here.
-const elementValue = (element: XmlElement): XmpValue => {
-  if (element.children.length > 0) {
-    return isBlank(element) ? arrayValue(element) : { kind: 'opaque' };
-  }
-  const others = element.attributes.filter(attribute => !isDeclaration(attribute) && !isLanguage(attribute));
-  if (others.length === 0) {
-    return { kind: 'text', text: element.text.join(''), language: language(element.language) };
-  }
-  const [resource] = others;
-  const uri = others.length === 1 && resource?.namespace === RDF_NAMESPACE && resource.localName === 'resource' && element.text.join('') === '';
-  return uri ? { kind: 'uri', uri: resource.value } : { kind: 'opaque' };
 };
 
 interface Subjects {
@@ -615,7 +676,7 @@ const readTree = (text: string, encoding: XmlEncoding, tree: BuiltTree, work: Wo
 
 /**
  * Reads an XMP packet (XMP Part 1 7): the xpacket wrapper if present, the one rdf:RDF element, inside x:xmpmeta or not, and the top-level properties of its rdf:Description elements with their spans.
- * Values that are not simple text or arrays of simple items are reported as opaque and never interpreted.
+ * Values that are not simple text, a URI, an array or a structure (XMP Part 1 7.5–7.7), or that hold such a value, are reported as opaque and never interpreted.
  * `work`, when given, is charged one step for each namespace binding stored in a scope and one for each character of a key hashed to find duplicate properties.
  */
 export const parseXmp = (bytes: Uint8Array, maxTokens: number = DEFAULT_XML_LIMITS.maxTokens, work?: WorkBudget): ReadXmp => {
@@ -648,7 +709,7 @@ const publicProperty = ({ namespace, localName, form, span, value }: ReadPropert
 
 /**
  * Reads one XMP packet from its bytes (XMP Part 1, 7): UTF-8, UTF-16 or UTF-32 by its byte-order mark, UTF-32 without one by the encoding of the first "<" and UTF-16 without one by that of a leading "<?", the xpacket wrapper if present, the one rdf:RDF element, inside x:xmpmeta or not, and the top-level properties of its rdf:Description elements, each with its span in `bytes`.
- * Values that are not simple text, a URI or an array of simple items are reported as opaque and never interpreted, and no DOCTYPE or entity other than the five XML predefines is read.
+ * Values that are not simple text, a URI, an array or a structure (XMP Part 1 7.5–7.7), or that hold such a value, are reported as opaque and never interpreted, and no DOCTYPE or entity other than the five XML predefines is read.
  * A packet that is not XMP is returned with the reason; the work is linear in the length of `bytes`.
  * @throws ResourceLimitError with reason `max-xmp-bytes` past `maxXmpBytes` bytes, before decoding any, `max-xmp-tokens` past `maxXmpTokens` tokens, `xmp-depth` past 64 nested elements with start and end tags (an empty-element tag has no content and may sit one level deeper), or `xmp-attributes` past 256 attributes on one element.
  * @throws InvalidArgumentError when `maxXmpTokens` is not a positive safe integer, or `maxXmpBytes` is not one of at most 536,870,888.
