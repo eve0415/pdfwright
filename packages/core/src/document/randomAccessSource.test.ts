@@ -296,6 +296,37 @@ describe('loading from a random-access source', () => {
     expect(reads.filter(([offset, length]) => offset < unneeded[1] && offset + length > unneeded[0])).toStrictEqual([]);
   });
 
+  it.each<readonly [ImageEncoding, number]>([
+    ['raw', 2],
+    ['flate', 40],
+    ['hex-flate', 72],
+  ])('reads %s image rows a page at a time, none from page %i of the data on, charged as the segment array of the same pages', (encoding, first) => {
+    // As above, 2,000 rows of data of which the image declares 20: the 2,000 bytes of raw rows end in the data's first page or its second, and the encoded data is read as far as for a render, which decodes it through the same chunks.
+    const bytes = filePdf([10], imageBody(encoding, 2000, 20, 7));
+    const { start, end } = dataOf(bytes);
+    const image = pdfReference(5, 0);
+    const rowsOf = (document: LoadedDocument): Array<Array<number>> => Array.from(document.imageRows(image), row => Array.from(row));
+    const reads: Array<readonly [number, number]> = [];
+    const paged = loadDocument(sourceOf(bytes, reads), { sourcePageBytes: PAGE, sourceCacheBytes: 2 * PAGE });
+    const loaded = reads.length;
+    const rows = rowsOf(paged);
+    expect(rows).toStrictEqual(rowsOf(loadDocument(segmentsOf(bytes, PAGE))));
+    expect(rows).toHaveLength(20);
+    const unneeded = [(Math.floor(start / PAGE) + first) * PAGE, (Math.floor(end / PAGE) - 1) * PAGE] as const;
+    expect(unneeded[1] - unneeded[0]).toBeGreaterThanOrEqual(PAGE);
+    expect(reads.slice(loaded).filter(([offset, length]) => offset < unneeded[1] && offset + length > unneeded[0])).toStrictEqual([]);
+    // Each generator has budgets of the document's limits, so the read is measured with the load as the smallest maxProcessedBytes both run under; the read decides it, as it is charged more than the load.
+    const charge = (load: (maxProcessedBytes: number) => LoadedDocument): number =>
+      loadCharge(maxProcessedBytes => {
+        const document = load(maxProcessedBytes);
+        rowsOf(document);
+        return document;
+      });
+    const pagedCharge = charge(maxProcessedBytes => loadDocument(sourceOf(bytes), { maxProcessedBytes, sourcePageBytes: PAGE }));
+    expect(pagedCharge).toBe(charge(maxProcessedBytes => loadDocument(segmentsOf(bytes, PAGE), { maxProcessedBytes })));
+    expect(pagedCharge).toBeGreaterThan(loadCharge(maxProcessedBytes => loadDocument(sourceOf(bytes), { maxProcessedBytes, sourcePageBytes: PAGE })));
+  });
+
   it('keeps the data of a spare unfiltered object stream counted against the pool, and decodes it again once the pool drops it', () => {
     // Six object streams, 10 to 15, each with members 20 + i and 30 + i, each shorter than the one before; stream 10 is unfiltered and stream 11 Flate-encoded, and four more pinned after them send both to the spare pool.
     const streams = [10, 11, 12, 13, 14, 15];
