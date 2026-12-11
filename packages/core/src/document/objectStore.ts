@@ -123,17 +123,45 @@ interface CachedJoin {
 
 const cacheKey = (entry: Cached): number | symbol => ('object' in entry ? entry.object.objectNumber : entry.key);
 
-// A decoded object stream with the span of the stream data it was decoded from.
+// A decoded object stream with the span of the stream data it was decoded from, and, for data that is a range of a source read in pages within one page, where it was read from.
 interface Decoded {
   readonly stream: DecodedObjectStream;
   readonly dataStart: number;
   readonly dataEnd: number;
+  readonly reread?: SourceRange;
 }
 
+// The stream data of a source read in pages that a decoded object stream's data was read from, and where in it that data lies.
+interface SourceRange {
+  readonly range: SourceStreamBytes;
+  readonly offset: number;
+  readonly length: number;
+}
+
+// A spare decoded object stream: kept whole, or, when its cost counts its data free as a range of a source read in pages, kept without its data, which is read again at each use, so that the pool holds no more than it counts.
 interface CachedStream {
-  readonly decoded: Decoded;
+  readonly decoded: Decoded | Stripped;
   readonly cost: number;
 }
+
+// A decoded object stream whose data, emptied, `reread` reads again.
+interface Stripped {
+  readonly stream: DecodedObjectStream;
+  readonly dataStart: number;
+  readonly dataEnd: number;
+  readonly reread: SourceRange;
+  readonly stripped: true;
+}
+
+// The decoded object stream a spare entry stands for, its data read again from the source where the entry does not keep it.
+const spareDecoded = ({ decoded }: CachedStream): Decoded => {
+  if (!('stripped' in decoded)) {
+    return decoded;
+  }
+  const { stream, reread, dataStart, dataEnd } = decoded;
+  const data = reread.range.bytes().subarray(reread.offset, reread.offset + reread.length);
+  return { stream: { ...stream, data }, dataStart, dataEnd, reread };
+};
 
 /** How the source writes an object: whether every renderer reads it as the store does, and whether a literal string in it holds a CARRIAGE RETURN, which they read differently. */
 export interface Spelling {
@@ -372,7 +400,7 @@ export class ObjectStore {
     }
   }
 
-  // Decoded data is free while it is a view of the source, as stream data is; each member costs its entry in the member table, and the stream its own entry, so that no stream is free.
+  // Decoded data is free while it is a view of the source, as stream data is, or a range of a source read in pages that the spare pool reads again rather than keep; each member costs its entry in the member table, and the stream its own entry, so that no stream is free.
   private decodedCost(stream: DecodedObjectStream): number {
     const data = this.source.holds(stream.data) ? 0 : stream.data.byteLength;
     return BYTES_PER_STREAM + data + BYTES_PER_MEMBER * stream.members.length;
@@ -426,7 +454,7 @@ export class ObjectStore {
       this.spare.delete(objectNumber);
       this.spareCost -= spare.cost;
     }
-    const decoded = this.decode(objectNumber, spare?.decoded);
+    const decoded = this.decode(objectNumber, spare);
     // Pinned after decoding, since a decode that resolves a member of another object stream pins that stream first.
     this.pinned.set(objectNumber, decoded);
     for (const [oldestNumber, oldest] of this.pinned) {
@@ -445,7 +473,13 @@ export class ObjectStore {
     if (cost > this.context.parsedObjectCacheBytes) {
       return;
     }
-    this.spare.set(objectNumber, { decoded, cost });
+    const { reread, dataStart, dataEnd } = decoded;
+    if (reread === undefined) {
+      this.spare.set(objectNumber, { decoded, cost });
+    } else {
+      const stream = { ...decoded.stream, data: new Uint8Array() };
+      this.spare.set(objectNumber, { decoded: { stream, dataStart, dataEnd, reread, stripped: true }, cost });
+    }
     this.spareCost += cost;
     for (const [number, oldest] of this.spare) {
       if (this.spareCost <= this.context.parsedObjectCacheBytes) {
@@ -457,7 +491,7 @@ export class ObjectStore {
   }
 
   // Decodes object stream `objectNumber`. Given its decoded form from the spare pool, and when the stream object read now spans the same data, it instead reads only the objects a decode reads, in the same order, so that the parsed objects kept, and every error, are those a decode would leave.
-  private decode(objectNumber: number, spare?: Decoded): Decoded {
+  private decode(objectNumber: number, spare?: CachedStream): Decoded {
     const entry = this.index.get(objectNumber);
     // Table 18, type 2: "The generation number of the object stream shall be implicitly 0."
     if (entry.type !== IN_FILE || entry.generation !== 0) {
@@ -474,9 +508,9 @@ export class ObjectStore {
       const deref = (value: PdfDirectObject | undefined): PdfObject | undefined => this.deref(value);
       // A parse made while the resolution of the stream's Length was in progress ends elsewhere than one made after it.
       const span = object?.source.kind === 'file' ? object.source.stream : undefined;
-      if (spare !== undefined && object?.value.kind === 'stream' && span?.dataStart === spare.dataStart && span.dataEnd === spare.dataEnd) {
+      if (spare !== undefined && object?.value.kind === 'stream' && span?.dataStart === spare.decoded.dataStart && span.dataEnd === spare.decoded.dataEnd) {
         readDecodeInputs(object.value, deref);
-        return spare;
+        return spareDecoded(spare);
       }
       this.announceStream(objectNumber);
       const stream = decodeObjectStream(
@@ -485,7 +519,13 @@ export class ObjectStore {
         { ...this.context, deref, joinIdentity: this.joinStream },
         currentMeter(),
       );
-      return { stream, dataStart: span?.dataStart ?? -1, dataEnd: span?.dataEnd ?? -1 };
+      const decoded = { stream, dataStart: span?.dataStart ?? -1, dataEnd: span?.dataEnd ?? -1 };
+      const raw = object?.value.kind === 'stream' ? object.value.data : undefined;
+      // Data that is the stream's own data, read whole from within one page, which the source counts as its own memory.
+      if (raw !== undefined && isSourceStreamBytes(raw) && this.source.holds(stream.data) && stream.data.buffer.byteLength === raw.byteLength) {
+        return { ...decoded, reread: { range: raw, offset: stream.data.byteOffset, length: stream.data.byteLength } };
+      }
+      return decoded;
     } finally {
       this.decoding.delete(objectNumber);
       this.depth--;
@@ -840,7 +880,8 @@ export class ObjectStore {
 
   // A decoded object stream from where the store keeps it, without moving it there, or decoded for `decoded` alone.
   private decodedStream(streamNumber: number, decoded: Map<number, DecodedObjectStream>): DecodedObjectStream {
-    const kept = this.pinned.get(streamNumber)?.stream ?? this.spare.get(streamNumber)?.decoded.stream ?? decoded.get(streamNumber);
+    const spare = this.spare.get(streamNumber);
+    const kept = this.pinned.get(streamNumber)?.stream ?? (spare === undefined ? undefined : spareDecoded(spare).stream) ?? decoded.get(streamNumber);
     if (kept !== undefined) {
       return kept;
     }

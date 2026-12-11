@@ -233,6 +233,49 @@ describe('loading from a random-access source', () => {
     expect(reads.filter(([offset, length]) => offset < unneeded[1] && offset + length > unneeded[0])).toStrictEqual([]);
   });
 
+  it('reads the data of a spare unfiltered object stream again rather than keep it, a Flate one not, charged as the segment array', () => {
+    // Six object streams, 10 to 15, each with members 20 + i and 30 + i; stream 10 is unfiltered and stream 11 Flate-encoded, and four more pinned after them send both to the spare pool.
+    const streams = [10, 11, 12, 13, 14, 15];
+    const { bytes, text, offsets } = buildPdf([
+      {
+        xref: 'stream',
+        trailer: '/Root 1 0 R',
+        objects: [
+          { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+          { number: 2, body: '<</Type/Pages/Kids[]/Count 0>>' },
+        ],
+        objectStreams: streams.map(number => ({
+          number,
+          encoding: number === 11 ? 'flate' : 'none',
+          members: [
+            { number: number + 10, body: `(${'a'.repeat(300 + number)})` },
+            { number: number + 20, body: String(number) },
+          ],
+        })),
+      },
+    ]);
+    const dataStart = text.indexOf('stream\n', offsets.get(10)) + 'stream\n'.length;
+    const dataLength = text.indexOf('\nendstream', dataStart) - dataStart;
+    const reads: Array<readonly [number, number]> = [];
+    const paged = loadDocument(sourceOf(bytes, reads), { sourcePageBytes: PAGE, sourceCacheBytes: 2 * PAGE });
+    const segmented = loadDocument(segmentsOf(bytes, PAGE));
+    // The first member of each stream in turn, then the second of stream 11 and of stream 10, from the spare pool; each step's reads of the source and its charge.
+    const steps = [...streams.map(number => number + 10), 31, 30];
+    const run = (document: LoadedDocument, from: number, step: number) => {
+      const budget = createBudget([document]);
+      const value = budget.run(() => document.get(pdfReference(step, 0)));
+      const read = reads.slice(from);
+      return { value, charged: budget.processedBytes.spent, read };
+    };
+    const pagedSteps = steps.map(step => run(paged, reads.length, step));
+    const segmentedSteps = steps.map(step => run(segmented, reads.length, step));
+    expect(pagedSteps.map(({ value, charged }) => ({ value, charged }))).toStrictEqual(segmentedSteps.map(({ value, charged }) => ({ value, charged })));
+    expect(pagedSteps.slice(-2).map(({ value, read }) => [value, read])).toStrictEqual([
+      [{ kind: 'integer', value: 11 }, []],
+      [{ kind: 'integer', value: 10 }, [[dataStart, dataLength]]],
+    ]);
+  });
+
   it('refuses to save, copy or place pages from a paged source before it reads anything', () => {
     const reads: Array<readonly [number, number]> = [];
     const document = loadDocument(sourceOf(filePdf([10]), reads), { sourcePageBytes: PAGE });
