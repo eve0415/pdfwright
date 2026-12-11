@@ -614,8 +614,6 @@ export class OptionalContent {
       const used = configuration.intents;
       if (used === 'all' || intents.some(intent => used.has(intent))) {
         state = listed;
-        // 8.11.4.5 has a printing application use D alone, but some renderers apply a group's own PrintState whenever they print, so that is judged apart from the AS dictionaries that name the group.
-        const named = key === undefined ? undefined : configuration.printCategories.get(key);
         const failed = (): void => {
           own.add('unreadable');
         };
@@ -627,6 +625,8 @@ export class OptionalContent {
             state = printed;
           }
         } else {
+          // 8.11.4.5 has a printing application use D alone, but some renderers apply a group's own PrintState whenever they print, so that is judged apart from the AS dictionaries that name the group.
+          const named = key === undefined ? undefined : configuration.printCategories.get(key);
           const changes = (categories: ReadonlyArray<string>): boolean => printChanges(this.reads, { usage, categories, state: listed }, failed);
           if ((named !== undefined && changes(categoriesOf(named))) || changes(PRINT_CATEGORY)) {
             own.add('print-changed');
