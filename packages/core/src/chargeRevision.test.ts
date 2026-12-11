@@ -58,6 +58,7 @@ const expectedInputs = {
   objectsSource: 'e05826ff53b352e2d6e708927aecb951407f58419712a409532ab4c8bfe511bc',
   filtersSource: 'f66274a1ecdf1f63c3e1b85cedf5522c113578d135cad859b07e75baac37375f',
   imageRowsSource: '218218ac1e578240aa34ad6b9ad7c9530062256b83fe6ff43490b093c29f2911',
+  unfilteredImageRowsSource: 'f1255a47dcaa56183b5880fa76c2deed295c6fd167d6d70d22e3ff8879eee398',
   wrongLengthSource: '2df71fd1dfbecc6319bc429506ac5a81cbb527b44730b6b4c121326635dd00b3',
   blankRunSource: '3de8dc4e698c80408d1bf8cba23411e45ad2635bf435bca2ea3bac8fd9e8707d',
   paddedLengthSource: '33133b581574a712bc3e9648191c48c3ded24fcd9a4ae1fcf784d21b7ae2f787',
@@ -802,6 +803,16 @@ const imageRowsSource = (): Uint8Array<ArrayBuffer> =>
       ),
     },
   ]);
+
+// Two DeviceGray images of 128 by 128 samples whose data runs 4,096 bytes past the last row, object 10 unfiltered and object 11 behind the Identity crypt filter alone, which passes the data through unchanged (ISO 32000-1:2008, 7.4.10): a read of their rows decodes nothing, and is charged the copy of the whole data that decodeStream returns.
+const unfilteredImageRowsSource = (): Uint8Array<ArrayBuffer> => {
+  const data = latin1Text(Uint8Array.from({ length: 128 * 128 + 4096 }, (_, index) => (index * 37 + Math.floor(index / 128) * 11) % 256));
+  const image = '/Type/XObject/Subtype/Image/Width 128/Height 128/ColorSpace/DeviceGray/BitsPerComponent 8';
+  return onePage('', FILL, [
+    { number: 10, body: streamBody(image, data) },
+    { number: 11, body: streamBody(`${image}/Filter/Crypt`, data) },
+  ]);
+};
 
 // A page whose content stream says it is 5 bytes long, where its data runs past several blocks of 1,024 bytes to its endstream.
 const wrongLengthSource = (): Uint8Array<ArrayBuffer> => {
@@ -2665,6 +2676,7 @@ const inputs = {
   objectsSource: objectsSource(),
   filtersSource: filtersSource(),
   imageRowsSource: imageRowsSource(),
+  unfilteredImageRowsSource: unfilteredImageRowsSource(),
   wrongLengthSource: wrongLengthSource(),
   blankRunSource: blankRunSource(),
   paddedLengthSource: paddedLengthSource(),
@@ -2972,6 +2984,21 @@ const chargeMeasurements = () => {
       expect(loadCharge(inputs.imageRowsSource), 'Loading must cost less than reading the rows.').toBeLessThan(charge);
       return charge;
     },
+    ...Object.fromEntries(
+      Object.entries({ unfiltered: 10, identityCrypt: 11 }).map(([name, number]) => [
+        `imageRows.${name}`,
+        () => {
+          const charge = smallestLimit(maxProcessedBytes => {
+            const document = loadDocument(inputs.unfilteredImageRowsSource, { maxProcessedBytes });
+            for (const row of document.imageRows(pdfReference(number, 0))) {
+              expect(row.length).toBe(128);
+            }
+          });
+          expect(loadCharge(inputs.unfilteredImageRowsSource), 'Loading must cost less than reading the rows.').toBeLessThan(charge);
+          return charge;
+        },
+      ]),
+    ),
     'walkPaints.everyDraw': () => charged(paints, document => walkPaints(document, 0, () => undefined)),
     'walkPaints.oncePerState': () => charged(paints, document => walkPaints(document, 0, () => undefined, { forms: 'once-per-state' })),
     'walkPaints.keptFormContent': () => chargedFormWalk(inputs.keptFormContentSource),
