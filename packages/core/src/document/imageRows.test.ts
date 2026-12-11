@@ -78,6 +78,9 @@ const sampleRows = (size: number, count: number, seed = 1): Array<Uint8Array<Arr
     Uint8Array.from({ length: size }, (_unused, index) => (index * 37 + row * row * 11 + seed * 101 + ((index * row) % 7) * 29) % 256),
   );
 
+// The device colour space of 1, 3 or 4 components.
+const deviceSpace = (components: number): string => (components === 1 ? 'DeviceGray' : components === 3 ? 'DeviceRGB' : 'DeviceCMYK');
+
 // `data` cut into rows of `size` bytes.
 const sampleRowsOf = (data: Uint8Array, size: number): Array<Uint8Array> =>
   Array.from({ length: Math.ceil(data.length / size) }, (_, row) => data.subarray(row * size, row * size + size));
@@ -348,6 +351,14 @@ describe('imageRows', () => {
       expect(concat(read)).toStrictEqual(document.decodeStream(reference).data);
     });
 
+    it('cuts the same rows from unfiltered data split into two spans at every offset, row ends included', () => {
+      const rows = sampleRows(5, 4, 61);
+      const document = load();
+      for (const data of atEveryCut(concat(rows))) {
+        expect(readRows(document, addImage(document, gray(5, 4), data))).toStrictEqual(rows);
+      }
+    });
+
     it('reads the same rows from data cut into two spans at every offset', () => {
       const rows = sampleRows(15, 3, 17);
       const encoded = deflateZlib(pngEncode(rows, 3, row => row + 2));
@@ -484,7 +495,7 @@ describe('imageRows', () => {
       expect(readUntilError(document, reference)).toStrictEqual({ rows, error: undefined });
     });
 
-    it('does not read a damaged predictor row after the last row, which decodeStream refuses', () => {
+    it('ignores a damaged predictor row after the last row, which decodeStream refuses', () => {
       const document = load();
       // A fifth row tagged 7, which no PNG filter type is.
       const encoded = deflateZlib(concat([pngEncode(rows, 1, () => 1), Uint8Array.of(7, 0, 0, 0, 0, 0, 0)]));
@@ -629,23 +640,35 @@ describe('imageRows', () => {
   });
 
   describe('properties', () => {
-    it('reads the rows decodeStream gives for images past 64 KiB, of any row size and input spans', () => {
+    it('reads the rows decodeStream gives for images past 64 KiB, whatever the offset of a 64 KiB chunk boundary in a row and the input spans', () => {
       const document = load();
       fc.assert(
-        fc.property(fc.integer({ min: 1, max: 700 }), fc.nat(4), cutPositions, (width, firstTag, cuts) => {
-          const size = width * 3;
+        fc.property(fc.integer({ min: 1, max: 2100 }), fc.constantFrom(1, 3, 4), fc.nat(4), cutPositions, (width, components, firstTag, cuts) => {
+          const size = width * components;
           const height = Math.ceil(70_000 / size);
           const rows = sampleRows(size, height, width);
-          const encoded = deflateZlib(pngEncode(rows, 3, row => (row + firstTag) % 5));
+          const encoded = deflateZlib(pngEncode(rows, components, row => (row + firstTag) % 5));
           const reference = addImage(
             document,
-            { ...rgb(width, height), ...flate({ Predictor: pdfInteger(15), Colors: pdfInteger(3), Columns: pdfInteger(width) }) },
+            {
+              ...gray(width, height),
+              ColorSpace: pdfName(deviceSpace(components)),
+              ...flate({ Predictor: pdfInteger(15), Colors: pdfInteger(components), Columns: pdfInteger(width) }),
+            },
             atCuts(encoded, cuts),
           );
           const read = readRows(document, reference);
           expect(read).toStrictEqual(rows);
           expect(concat(read)).toStrictEqual(document.decodeStream(reference).data);
         }),
+        // Rows of 256 bytes end exactly at each 64 KiB boundary, and rows of 255 and 257 bytes straddle it one byte either side.
+        {
+          examples: [
+            [256, 1, 0, [1]],
+            [255, 1, 2, [1]],
+            [257, 1, 4, [1]],
+          ],
+        },
       );
     });
   });
