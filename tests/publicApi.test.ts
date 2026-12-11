@@ -4,6 +4,7 @@ import type {
   ImageRowsOptions,
   ObjectStreamMode,
   PdfObject,
+  RandomAccessSource,
   SaveOptions,
   SegmentedStreamBytes,
   StreamBytes,
@@ -421,6 +422,36 @@ describe('borrowed loaded objects', () => {
 });
 
 describe('@pdfwright/core', () => {
+  it('reads a document from a RandomAccessSource in pages as from the same bytes in memory, and refuses to save it', () => {
+    const { bytes } = buildPdf([
+      {
+        xref: 'classic',
+        trailer: '/Root 1 0 R',
+        objects: [
+          { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+          { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+          { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 10 10]/Contents 4 0 R>>' },
+          { number: 4, body: streamBody('', `0 0 1 rg 0 0 5 5 re f %${'p'.repeat(5000)}`) },
+        ],
+      },
+    ]);
+    const source: RandomAccessSource = {
+      byteLength: bytes.length,
+      read: (offset, target) => {
+        target.set(bytes.subarray(offset, offset + target.length));
+        return target.length;
+      },
+    };
+    const paged = loadDocument(source, { sourcePageBytes: 4096 });
+    const contents = pdfReference(4, 0);
+    expect(paged.decodeStream(contents)).toStrictEqual(loadDocument(bytes).decodeStream(contents));
+    // The data crosses the first page boundary, so it is read as the two spans the same file split into pages of 4,096 bytes gives.
+    const start = latin1Text(bytes).indexOf('stream\n') + 'stream\n'.length;
+    expect(paged.encodedStream(contents).data).toStrictEqual({ byteLength: 5023, spans: [bytes.slice(start, 4096), bytes.slice(4096, start + 5023)] });
+    expect(() => paged.save()).toThrow(InvalidArgumentError);
+    expect(() => paged.save()).toThrow(expect.objectContaining({ reason: 'paged-source' }));
+  });
+
   it('reads the encoded and decoded bytes of a loaded stream', () => {
     const created = createDocument();
     created.addPage({ mediaBox: rect(pt(0), pt(0), pt(10), pt(10)) });
