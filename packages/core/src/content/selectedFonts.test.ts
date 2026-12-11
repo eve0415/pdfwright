@@ -8,10 +8,13 @@ import { describe, expect, it } from 'vitest';
 import { createBudget } from '../document/budget.ts';
 import { internalsOf } from '../document/documentInternals.ts';
 import { loadDocument } from '../document/loadDocument.ts';
+import { currentMeter } from '../document/operation.ts';
 import { MAX_FONT_CACHE_BYTES } from '../font/boundedFonts.ts';
+import { FontCache } from '../font/fontCache.ts';
+import { fontDocument } from '../font/testing/fontDocument.ts';
 import { walkPaints } from '../inspect/paints/walkPaints.ts';
 import { pdfReference } from '../object/pdfObject.ts';
-import { inOperationOf } from '../testing/inOperation.ts';
+import { inOperation, inOperationOf } from '../testing/inOperation.ts';
 import { streamBody } from '../testing/pdfBuilder.ts';
 import { textPdfBytes } from '../testing/textPdf.ts';
 
@@ -118,6 +121,50 @@ const walk = (document: LoadedDocument, forms: 'every-draw' | 'once-per-state' =
   };
 };
 
+// The bytes a font cache counts for font A with `pad` empty arrays when it drops it, read in a document of its own, beside B with the pad of 0.55 of what the cache keeps, which drops it: the count the cache charges as a Tf selects A again.
+const countedAtDrop = (pad: number): number =>
+  inOperation(() => {
+    const cache = new FontCache(
+      fontDocument([
+        { number: 10, body: type3Font(50, 500, pad) },
+        { number: 11, body: type3Font(51, 550, BIG) },
+      ]),
+      undefined,
+      'least-recently-used',
+    );
+    const counts: Array<number> = [];
+    cache.onDrop((_, bytes) => {
+      counts.push(bytes);
+    });
+    cache.font(pdfReference(10, 0), '10.0');
+    cache.font(pdfReference(11, 0), '11.0');
+    return counts.length === 1 ? (counts[0] ?? 0) : -1;
+  });
+
+// The processed bytes parsing object 10 written as `body` charges, in a document of its own, and loading a font from it once parsed.
+const parsedOf = (body: string): number => {
+  const document = fontDocument([{ number: 10, body }]);
+  return inOperation(() => {
+    const meter = currentMeter();
+    const start = meter.used;
+    document.objects.deref(pdfReference(10, 0));
+    return meter.used - start;
+  });
+};
+const loadedOf = (body: string): number => {
+  const document = fontDocument([{ number: 10, body }]);
+  const cache = new FontCache(document, undefined, 'least-recently-used');
+  return inOperation(() => {
+    document.objects.deref(pdfReference(10, 0));
+    const meter = currentMeter();
+    const start = meter.used;
+    cache.font(pdfReference(10, 0), '10.0');
+    return meter.used - start;
+  });
+};
+// Font A with BIG empty arrays.
+const BIG_A = { parsed: parsedOf(type3Font(50, 500, BIG)), loaded: loadedOf(type3Font(50, 500, BIG)) };
+
 // Selects A outside, then B, C and D each in a saved state of its own, so that the cache drops A, B and C while states hold them.
 const NESTED = 'BT /A 1 Tf ET q BT /B 1 Tf ET q BT /C 1 Tf ET q BT /D 1 Tf 0 0 Td (A) Tj ET Q Q Q';
 
@@ -180,6 +227,27 @@ const textInA = (content: string, a: string, pads: Partial<Record<Name, number>>
 // A page that selects A, then five times B and C in a saved state, showing A after it; each gs written as long as the Tf it stands for, since the content's bytes are charged.
 const alternating = (b: string, c: string): string => `BT /A 1 Tf ET ${`q BT ${b} 0 0 Td (A) Tj ${c} (A) Tj ET Q BT 0 0 Td (A) Tj ET `.repeat(5)}`;
 
+// A page that selects A; form Fo, object 27, takes pattern P for fill, whose parent state holds A, selects B and draws form Y, object 28, which takes P for stroke, whose parent state holds B, selects C, and then `steps` times fills and strokes with P, whose cell shows A, and shows A in C. Each of A, B and C counts 0.55 of what the cache keeps, so each read pushes the oldest of the other two out of the reserve.
+const cyclePage = (steps: number, pad: number): LoadedDocument =>
+  documentOf('BT /A 1 Tf ET /Fo Do', pad === 0 ? {} : { A: pad, B: pad, C: pad }, {
+    objects: [
+      {
+        number: 27,
+        body: streamBody(
+          '/Type/XObject/Subtype/Form/BBox[0 0 1000 1000]/Resources<</Pattern<</P 31 0 R>>/Font<</B 11 0 R>>/XObject<</Y 28 0 R>>>>',
+          '/Pattern cs /P scn BT /B 1 Tf ET /Y Do',
+        ),
+      },
+      {
+        number: 28,
+        body: streamBody(
+          '/Type/XObject/Subtype/Form/BBox[0 0 1000 1000]/Resources<</Pattern<</P 31 0 R>>/Font<</C 12 0 R>>>>',
+          `/Pattern CS /P SCN BT /C 1 Tf ET ${'0 0 10 10 re f 0 0 10 10 re S BT 0 0 Td (A) Tj ET '.repeat(steps)}`,
+        ),
+      },
+    ],
+  });
+
 describe('fonts that saved graphics states select', () => {
   it('draws a font the cache dropped from the reserve with no read, however often states alternate with another font', () => {
     const content = `BT /A 1 Tf ET ${'q BT /B 1 Tf 0 0 Td (A) Tj ET Q BT 0 0 Td (A) Tj ET '.repeat(20)}`;
@@ -205,12 +273,17 @@ describe('fonts that saved graphics states select', () => {
     ]);
   });
 
-  it('reads a font the reserve released again at its next use, charged as Tf charges it, and draws it as a fresh load does', () => {
+  it('reads a font the reserve released again at its next use, charged nothing past what the Tf that selected it charged, and draws it as a fresh load does', () => {
     const pads = { A: BIG, B: BIG, C: BIG, D: BIG };
     // Padded to the length of the content that selects A again, since the content's bytes are charged.
     const restored = walk(documentOf(`${NESTED} BT ${' '.repeat(8)}0 0 Td (A) Tj ET`, pads));
     const selected = walk(documentOf(`${NESTED} BT /A 1 Tf 0 0 Td (A) Tj ET`, pads));
-    expect([restored.spent, restored.paints, restored.warnings]).toStrictEqual([selected.spent, selected.paints, []]);
+    // The Tf selecting A again is charged A's count, parsing A's dictionary, which B, C and D pushed out of the document's cache of parsed objects, and loading A; the read again makes the same parse and load, which the Tf that selected A was charged.
+    expect([selected.spent - restored.spent, restored.paints, restored.warnings]).toStrictEqual([
+      countedAtDrop(BIG) + BIG_A.parsed + BIG_A.loaded,
+      selected.paints,
+      [],
+    ]);
     expect(restored.paints).toStrictEqual(walk(documentOf(`${NESTED} BT 0 0 Td (A) Tj ET`, {})).paints);
   });
 
@@ -220,34 +293,67 @@ describe('fonts that saved graphics states select', () => {
     const after = 'q BT /B 1 Tf ET Q BT 0 0 Td (A) Tj ET';
     const restored = walk(documentOf(`${NESTED} BT ${' '.repeat(8)}0 0 Td (A) Tj ET ${after}`, pads));
     const selected = walk(documentOf(`${NESTED} BT /A 1 Tf 0 0 Td (A) Tj ET ${after}`, pads));
-    expect([restored.spent, restored.paints]).toStrictEqual([selected.spent, selected.paints]);
+    expect([selected.spent - restored.spent, restored.paints]).toStrictEqual([countedAtDrop(BIG) + BIG_A.parsed + BIG_A.loaded, selected.paints]);
+  });
+
+  it('charges the first read again of a released font past what the Tf that selected it charged, when another read parsed its dictionary first', () => {
+    const pads = { A: BIG, B: BIG, C: BIG, D: BIG };
+    // gs G parses A's dictionary, object 10, before the Tf that selects A, which is then charged only loading A; the page that writes spaces in place of the gs parses the dictionary at that Tf.
+    const extra = { resources: '/ExtGState<</G 10 0 R>>' };
+    const parsedFirst = walk(documentOf(`/G gs ${NESTED} BT ${' '.repeat(8)}0 0 Td (A) Tj ET`, pads, extra));
+    const parsedAtTf = walk(documentOf(`      ${NESTED} BT ${' '.repeat(8)}0 0 Td (A) Tj ET`, pads, extra));
+    // Each page parses A's dictionary once before the read again; only the read again after gs is charged parsing it again.
+    expect([parsedFirst.spent - parsedAtTf.spent, parsedFirst.paints, parsedFirst.warnings]).toStrictEqual([BIG_A.parsed, parsedAtTf.paints, []]);
+  });
+
+  it('charges each later read of a released font the count Tf charges, so that three selections whose reads push one another out of the reserve cannot read again uncharged', () => {
+    const single = walk(cyclePage(10, BIG));
+    const double = walk(cyclePage(20, BIG));
+    // Each step reads A, B and C again, each charged its count at its drop beside its load: 27,716,752 processed bytes a step.
+    expect([single.spent, double.spent]).toStrictEqual([261_827_334, 538_994_856]);
+    expect([double.paints, double.warnings]).toStrictEqual([walk(cyclePage(20, 0)).paints, []]);
   });
 
   // The font X written directly, as an entry of the page's Font subdictionary written in the page or in object 20, or in the Font array of ExtGState G, object 21; each is selected, then pushed out of the reserve, then shown by the restored state or selected again.
   const directCases = [
-    { name: 'in a Font subdictionary written in the page', select: '/X 1 Tf', extra: (pad: number): Extra => ({ fonts: `/X ${type3Font(50, 500, pad)}` }) },
+    {
+      name: 'in a Font subdictionary written in the page',
+      select: '/X 1 Tf',
+      extra: (pad: number): Extra => ({ fonts: `/X ${type3Font(50, 500, pad)}` }),
+      reparsed: 0,
+    },
     {
       name: 'in a Font subdictionary that is an object',
       select: '/X 1 Tf',
       extra: (pad: number): Extra => ({ fonts: `/X ${type3Font(50, 500, pad)}`, indirectFonts: true }),
+      reparsed: 0,
     },
     {
       name: 'in the Font array of an ExtGState that is an object',
       select: '/G gs',
       extra: (pad: number): Extra => ({ resources: '/ExtGState<</G 21 0 R>>', objects: [{ number: 21, body: `<</Font[${type3Font(50, 500, pad)} 1]>>` }] }),
+      reparsed: parsedOf(`<</Font[${type3Font(50, 500, BIG)} 1]>>`),
     },
   ] as const;
 
-  it.each(directCases)('reads a font written directly $name again where it was found, once the reserve released it', ({ select, extra }) => {
-    const nested = NESTED.replace('/A 1 Tf', select);
-    const pads = { B: BIG, C: BIG, D: BIG };
-    const restored = walk(documentOf(`${nested} BT ${' '.repeat(select.length + 1)}0 0 Td (A) Tj ET`, pads, extra(BIG)));
-    const selected = walk(documentOf(`${nested} BT ${select} 0 0 Td (A) Tj ET`, pads, extra(BIG)));
-    const unpadded = walk(documentOf(`${nested} BT 0 0 Td (A) Tj ET`, {}, extra(0)));
-    expect([restored.spent, restored.paints, restored.warnings]).toStrictEqual([selected.spent, unpadded.paints, []]);
-  });
+  it.each(directCases)(
+    'reads a font written directly $name again where it was found, once the reserve released it, charged nothing past what the selection charged',
+    ({ select, extra, reparsed }) => {
+      const nested = NESTED.replace('/A 1 Tf', select);
+      const pads = { B: BIG, C: BIG, D: BIG };
+      const restored = walk(documentOf(`${nested} BT ${' '.repeat(select.length + 1)}0 0 Td (A) Tj ET`, pads, extra(BIG)));
+      const selected = walk(documentOf(`${nested} BT ${select} 0 0 Td (A) Tj ET`, pads, extra(BIG)));
+      const unpadded = walk(documentOf(`${nested} BT 0 0 Td (A) Tj ET`, {}, extra(0)));
+      // Selecting X again is charged X's count, loading X, and parsing again the ExtGState that is an object, which B, C and D pushed out of the document's cache of parsed objects, where the Font subdictionaries are kept with the page's resources; the read again makes the same parse and load, which the selection was charged.
+      expect([selected.spent - restored.spent, restored.paints, restored.warnings]).toStrictEqual([
+        countedAtDrop(BIG) + BIG_A.loaded + reparsed,
+        unpadded.paints,
+        [],
+      ]);
+    },
+  );
 
-  it('reads a released font whose record the cache forgot again, charged its load alone, as Tf reads it', () => {
+  it('reads a released font whose record the cache forgot again, charged nothing past what the Tf that selected it charged, where Tf reading it again is charged its load', () => {
     // 19,136 fonts of empty dictionaries, each selected once, so that the cache forgets the records of the fonts dropped first.
     const names = Array.from({ length: 19_136 }, (_, index) => `z${index.toString(36).padStart(4, '0')}`);
     const extra = { fonts: names.map(name => `/${name}<<>>`).join('') };
@@ -255,8 +361,8 @@ describe('fonts that saved graphics states select', () => {
     const pads = { A: BIG, B: BIG, C: BIG, D: BIG };
     const restored = walk(documentOf(`${forgetting} BT ${' '.repeat(8)}0 0 Td (A) Tj ET`, pads, extra));
     const selected = walk(documentOf(`${forgetting} BT /A 1 Tf 0 0 Td (A) Tj ET`, pads, extra));
-    expect([restored.spent, restored.paints, restored.warnings]).toStrictEqual([
-      selected.spent,
+    expect([selected.spent - restored.spent, restored.paints, restored.warnings]).toStrictEqual([
+      BIG_A.parsed + BIG_A.loaded,
       walk(documentOf(`${forgetting} BT 0 0 Td (A) Tj ET`, {}, extra)).paints,
       [],
     ]);
@@ -302,8 +408,8 @@ describe('fonts that saved graphics states select', () => {
   it('reads a released Type 3 font again for the next glyph after a procedure of its own pushed it out', () => {
     const content = 'BT /T 1 Tf 0 0 Td (AA) Tj ET';
     const padded = walk(documentOf(content, { T: BIG, B: BIG, C: BIG, D: BIG }));
-    // The charge takes in one read of T again, for the second glyph.
-    expect([padded.paints, padded.warnings, padded.spent]).toStrictEqual([walk(documentOf(content, {})).paints, [], 73_666_146]);
+    // The charge takes in one read of T again, for the second glyph, charged nothing past what the Tf that selected T charged.
+    expect([padded.paints, padded.warnings, padded.spent]).toStrictEqual([walk(documentOf(content, {})).paints, [], 60_370_837]);
   });
 
   it('reads the font a tiling cell inherits from a form again after the reserve released it', () => {

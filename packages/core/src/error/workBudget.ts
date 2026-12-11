@@ -131,6 +131,50 @@ export class NestedBudget extends WorkBudget {
   }
 }
 
+/**
+ * A budget that leaves the first `credit` steps charged to it uncounted and counts every further step against `inner`, and as its own `used`, for work that repeats work `inner` was charged for already, at most that charge.
+ * Its remaining steps are those of `inner` and the credit left, and its refusal, exhaustion and error are those of `inner`, which it lies inside, so that a budget made inside it counts against `inner` in full.
+ */
+export class CreditedBudget extends WorkBudget {
+  private readonly inner: WorkBudget;
+  private credit: number;
+
+  constructor(inner: WorkBudget, credit: number) {
+    super(Number.POSITIVE_INFINITY, 'max-processed-bytes', 'credited work');
+    this.inner = inner;
+    this.credit = credit;
+  }
+
+  override get enclosing(): ReadonlyArray<WorkBudget> {
+    return [this.inner, ...this.inner.enclosing];
+  }
+
+  override get remaining(): number {
+    return this.inner.remaining + this.credit;
+  }
+
+  override charge(steps: number): void {
+    const free = Math.min(steps, this.credit);
+    this.credit -= free;
+    this.used += steps - free;
+    if (steps > free) {
+      this.inner.charge(steps - free);
+    }
+  }
+
+  override refuse(): never {
+    return this.inner.refuse();
+  }
+
+  override exhausted(): WorkBudget | undefined {
+    return this.inner.exhausted();
+  }
+
+  override error(): ResourceLimitError {
+    return this.inner.error();
+  }
+}
+
 // A budget of `limit`, lying inside `enclosing` when it names any budget.
 const budgetWithin = (limit: number, reason: ResourceLimitReason, message: string, enclosing: ReadonlyArray<WorkBudget>): WorkBudget =>
   enclosing.length === 0 ? new WorkBudget(limit, reason, message) : new NestedBudget(limit, reason, message, enclosing);

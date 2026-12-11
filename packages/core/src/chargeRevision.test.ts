@@ -574,10 +574,10 @@ const droppedTextSource = (): Uint8Array<ArrayBuffer> => {
   ]);
 };
 
-// A page that selects Type 0 font A, then B, C and D each in a saved graphics state of its own, each font counting 0.55 of what the content interpreter's font cache keeps, and shows a glyph after each Q in the font the restored state selected. The cache drops A, B and C while states hold them, and the reserve of dropped fonts that states hold, which keeps 16 MiB counted, releases A and then B to keep C, so that the glyphs shown after the last two Qs read B and A again, each charged its count.
+// A page that selects Type 0 font A, then B, C and D each in a saved graphics state of its own, each font counting 0.55 of what the content interpreter's font cache keeps, and shows a glyph after each Q in the font the restored state selected. The cache drops A, B and C while states hold them, and the reserve of dropped fonts that states hold, which keeps 16 MiB counted, releases A and then B to keep C, so that the glyphs shown after the last two Qs read B and A again, each charged nothing past what the Tf that selected it charged, without the count a Tf selecting it again would charge.
 const RESTORED_FONTS_CONTENT =
   'BT 10 10 Td /A 10 Tf ET q BT /B 10 Tf ET q BT /C 10 Tf ET q BT /D 10 Tf <0001> Tj ET Q BT <0001> Tj ET Q BT <0001> Tj ET Q BT <0001> Tj ET';
-// The same fonts, with only a TJ number after the last Q, which reads A again, charged its count, to find the writing mode it moves along.
+// The same fonts, with only a TJ number after the last Q, which reads A again to find the writing mode it moves along, charged nothing past what the Tf that selected it charged.
 const RESTORED_NUMBER_CONTENT = 'BT 10 10 Td /A 10 Tf ET q BT /B 10 Tf ET q BT /C 10 Tf ET q BT /D 10 Tf <0001> Tj ET Q Q Q BT [-1000] TJ ET';
 const restoredFontsSource = (content: string): Uint8Array<ArrayBuffer> => {
   const names = ['A', 'B', 'C', 'D'];

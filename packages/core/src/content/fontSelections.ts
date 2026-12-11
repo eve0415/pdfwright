@@ -21,6 +21,10 @@ export interface FontSelection {
   model: FontModel | undefined;
   /** What draws in the selection can be told apart by: the identity of the model it was made from, and a new object each time the reserve releases it, since a released selection reads its font again and an edit made since can change what that gives. */
   drawnAs: object;
+  /** The processed bytes the Tf or gs that made the selection charged finding and reading its font. */
+  readonly charged: number;
+  /** Whether the font was read again since the reserve first released the selection: the first such read repeats the reads of the Tf or gs that made the selection, and is charged only past `charged`, without the count the font cache charges a dropped font read again; each later one is charged in full, since a read again is itself a load that can push the font of another selection out. */
+  readAgain: boolean;
   /** The graphics state slots holding the selection: the current state, each state q saved and each stream's initial state, in every stream being interpreted. */
   holders: number;
 }
@@ -46,8 +50,8 @@ export class FontSelections {
     return this.reserved;
   }
 
-  /** The selection of a model the font cache gave. */
-  of(model: FontModel): FontSelection {
+  /** The selection of a model the font cache gave, made by a Tf or gs that charged `charged` processed bytes finding and reading the font when the model has none yet. */
+  of(model: FontModel, charged: number): FontSelection {
     const known = this.selections.get(model);
     if (known !== undefined) {
       return known;
@@ -60,6 +64,8 @@ export class FontSelections {
       writingMode: model.writingMode,
       model,
       drawnAs: model.identity,
+      charged,
+      readAgain: false,
       holders: 0,
     };
     this.selections.set(model, selection);

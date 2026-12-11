@@ -14,7 +14,7 @@
  * They also cover rendering two adjacent large CIDs with different W or W2 metrics and extracting text whose collection map only maps the smaller CID.
  * They include walks once per state that build 4,096 and 4,097 resource chains, charging the 4,097th, and an every-draw walk that charges another tint lookup when a form's chain is rebuilt.
  * They include a direct Type 0 font with direct W and W2 arrays whose canonical form is counted and charged when the font is read again.
- * They include a page that shows text in fonts restored by Q after the content interpreter's font cache dropped them, past the 16 MiB of dropped fonts that graphics states keep, so that the oldest is read again.
+ * They include a page that shows text in fonts restored by Q after the content interpreter's font cache dropped them, past the 16 MiB of dropped fonts that graphics states keep, so that the oldest is read again, charged nothing past what the Tf that selected it charged and without the count a Tf selecting it again charges.
  * They include a text clip that fits with 512 reduced Differences items and is refused with `clip-paths` with 513.
  * They include a text clip of 100 glyphs, each shown twice, in a font written directly in the page's resources under a name of 60,000 bytes, whose outlines the default outline cache keeps.
  * They include a walk whose `visit` adds an object to a file whose cross-reference data lists object 2,147,483,647, so that the object takes the number past it that a font's Widths names, and the font selected again is read again, charged its count.
@@ -25,7 +25,7 @@
  * They include a walk whose `visit` sets a font, read from an edit that copied it, to a copy of itself, so that no edit holds the names the font's count took as shared, which its count then takes in and the selection after the edit charges, with a processed byte for each name asked about.
  * They include a walk whose `visit` sets a form to a copy whose direct Type 0 font, kept as a copy without its descendant's W, also holds a dictionary of 20,001 entries, the first an exact real of 10^400 over 10^400, whose numerator and denominator each convert to an infinite double, so that it compares as NaN, so that the font selected again charges each step past 4,096 of the whole walk that writes its canonical form, as a value of the same shape holding a number does.
  * They include `extractText` of a Type 0 font under a predefined CMap that gives its own CIDSystemInfo, whose load reads the descendant's indirect CIDSystemInfo.
- * They include a page that moves the text position by a TJ number alone in a font restored by Q after the reserve of dropped fonts released it, which reads the font again for its writing mode.
+ * They include a page that moves the text position by a TJ number alone in a font restored by Q after the reserve of dropped fonts released it, which reads the font again for its writing mode, charged nothing past what the Tf that selected it charged.
  * They include `extractText`, `listFonts`, `walkPaints` and `listColorants` over three Type 0 fonts sharing an Encoding CMap and a ToUnicode CMap damaged in 2,000 entries each, so that each font's read of their problems is charged.
  */
-export const CHARGE_REVISION: number = 38;
+export const CHARGE_REVISION: number = 39;

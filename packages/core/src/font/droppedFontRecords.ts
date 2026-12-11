@@ -35,11 +35,13 @@ export class DroppedFontRecords {
     this.forgetting = forgetting;
   }
 
-  /** Takes the record of `key` out, charging the running operation its count first; undefined when none is kept. */
-  take(key: string): DroppedRecord | undefined {
+  /** Takes the record of `key` out, charging the running operation its count first unless `charged` is false; undefined when none is kept. */
+  take(key: string, charged: boolean): DroppedRecord | undefined {
     const record = this.records.get(key);
     if (record !== undefined) {
-      currentMeter().charge(record.bytes);
+      if (charged) {
+        currentMeter().charge(record.bytes);
+      }
       this.records.delete(key);
       this.recordBytes -= droppedRecordBytes(key);
     }

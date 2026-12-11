@@ -1,5 +1,5 @@
 {
-  "revision": 38,
+  "revision": 39,
   "nodeCharges": {
     "searchEndstream.unkeptBlock": 1024,
     "decodeStream.unkeptEndstream": 1455,
@@ -68,9 +68,9 @@
     "extractText.reloadedFont": 70220633,
     "extractText.reloadedProgram": 70239360,
     "extractText.droppedFontText": 70215122,
-    "extractText.restoredFonts": 38747647,
+    "extractText.restoredFonts": 16225358,
     "extractText.sharedCMapProblems": 655876,
-    "walkPaints.restoredNumber": 33756818,
+    "walkPaints.restoredNumber": 20468415,
     "extractText.droppedFontRecords": 129208,
     "extractText.forgottenFontRecord": 133540,
     "extractText.directFontForm": 35120724,

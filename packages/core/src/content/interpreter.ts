@@ -2,6 +2,7 @@ import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { InheritedCache } from '../document/loadedPage.ts';
 import type { PageEntry } from '../document/pageTree.ts';
 import type { WorkMeter } from '../error/workBudget.ts';
+import type { FontRead } from '../font/boundedFonts.ts';
 import type { CodespaceBudget } from '../font/cmap/cmap.ts';
 import type { DrawFont } from '../font/drawFont.ts';
 import type { FontGlyph, FontModel, FontString } from '../font/fontModel.ts';
@@ -21,7 +22,7 @@ import type { OptionalContent } from './optionalContent.ts';
 import type { RawPath } from './rawPath.ts';
 
 import { createInheritedCache, inherited } from '../document/loadedPage.ts';
-import { currentMeter } from '../document/operation.ts';
+import { currentMeter, withCredit } from '../document/operation.ts';
 import { ancestorsOf } from '../document/pageTree.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
@@ -1432,12 +1433,12 @@ class Interpreter {
     }
   }
 
-  // The selection of a model the font cache gave, held by the current state that takes it.
-  private selected(model: FontModel | undefined, found: FoundFont | undefined): FontUse | undefined {
+  // The selection of a model the font cache gave, held by the current state that takes it, made by a Tf or gs that charged `charged` finding and reading the font when the model has none yet.
+  private selected(model: FontModel | undefined, found: FoundFont | undefined, charged: number): FontUse | undefined {
     if (model === undefined) {
       return undefined;
     }
-    const selection = this.selections.of(model);
+    const selection = this.selections.of(model, charged);
     this.selections.addHolder(selection);
     return { selection, found };
   }
@@ -1449,11 +1450,20 @@ class Interpreter {
     });
   }
 
-  // The model of a font a state selected: the selection's own, or once the reserve released it, the font read again as the selection found it, through the cache, which charges a dropped font's count as at Tf. A read that fails warns and gives undefined.
+  // The model of a font a state selected: the selection's own, or once the reserve released it, the font read again as the selection found it, through the cache. The first read again repeats the reads of the Tf or gs that made the selection, which the reserve's bound on memory makes in place of keeping the model: it is charged only past what they charged, and without the count the cache charges a dropped font at Tf. Each later read again is charged as a Tf would be. A read that fails warns and gives undefined.
   private fontModel({ selection, found }: FontUse): FontModel | undefined {
     if (selection.model !== undefined) {
       return selection.model;
     }
+    if (selection.readAgain) {
+      return this.readAgain(selection, found, 'selection');
+    }
+    selection.readAgain = true;
+    return withCredit(selection.charged, (use: FontSelection, where: FoundFont | undefined) => this.readAgain(use, where, 'released'), selection, found);
+  }
+
+  // The font of a released selection read again as the selection found it.
+  private readAgain(selection: FontSelection, found: FoundFont | undefined, read: FontRead): FontModel | undefined {
     const { key, reference } = selection;
     // As at Tf, a font that resolves to null or cannot be parsed is no font.
     const resolved = reference === undefined ? undefined : this.quietly(reference);
@@ -1466,7 +1476,7 @@ class Interpreter {
       this.warn('font-unreadable', `font ${key}: ${missing}`, true);
       return undefined;
     }
-    const model = this.font(key, () => this.fonts.font(value, key));
+    const model = this.font(key, () => this.fonts.font(value, key, read));
     if (model !== undefined) {
       // A font read again after an edit can be of another kind, which paints of the states that selected it then report.
       selection.isType3 = model.type3 !== undefined;
@@ -2767,21 +2777,28 @@ class Interpreter {
   }
 
   private namedFont(step: Step, name: Uint8Array): FontUse | undefined {
+    const meter = currentMeter();
+    const start = meter.used;
     const value = this.resource(step, FONT, name);
     if (value === undefined) {
       return undefined;
     }
+    const finding = meter.used - start;
     const { resources, owner } = step.scope;
     const key = fontResourceKey(resources, owner, name, value);
     stopAt(this.handlers.fontKey?.(key));
+    const loading = meter.used;
     const model = this.font(key, () => this.fonts.font(value, key));
-    return this.selected(model, value.kind === 'reference' ? undefined : { resources, owner, category: 'font', name });
+    return this.selected(model, value.kind === 'reference' ? undefined : { resources, owner, category: 'font', name }, finding + meter.used - loading);
   }
 
   // 8.4.5, Table 58: a graphics state parameter dictionary's Font entry is "An array of the form [ font size ]".
   private graphicsStateParameters(step: Step, name: Uint8Array): void {
     const { scope, where } = step;
+    const meter = currentMeter();
+    const start = meter.used;
     const value = this.resource(step, EXT_G_STATE, name);
+    const finding = meter.used - start;
     const object = this.deref(value);
     const parameters = dictionaryOf(object);
     if (parameters !== undefined) {
@@ -2808,8 +2825,13 @@ class Interpreter {
         const key = graphicsStateFontKey(resources, owner, name, value, fontValue);
         this.leaveFont();
         stopAt(this.handlers.fontKey?.(key));
+        const loading = meter.used;
         const model = this.font(key, () => this.fonts.font(fontValue, key));
-        const selected = this.selected(model, fontValue.kind === 'reference' ? undefined : { resources, owner, category: 'graphics-state', name });
+        const selected = this.selected(
+          model,
+          fontValue.kind === 'reference' ? undefined : { resources, owner, category: 'graphics-state', name },
+          finding + meter.used - loading,
+        );
         this.state = { ...this.state, font: selected, fontSize };
       }
     }
