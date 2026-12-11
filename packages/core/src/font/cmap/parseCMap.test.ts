@@ -309,6 +309,10 @@ describe('embedded and ToUnicode CMaps', () => {
     const pastLimit = `5 beginbfrange ${arrays}<4000> <4000> [] endbfrange`;
     expect(() => parse(pastLimit)).toThrow(ResourceLimitError);
     expect(() => parse(pastLimit)).toThrow(expect.objectContaining({ reason: 'cmap-entries' }));
+    // Five ranges and 65,531 strings pass the range count; the fifth range's one string is the 65,537th entry.
+    const longerArray = `5 beginbfrange ${arrays.slice(0, arrays.lastIndexOf('<0041>'))}] <4000> <4000> [<0041>] endbfrange`;
+    expect(() => parse(longerArray)).toThrow(ResourceLimitError);
+    expect(() => parse(longerArray)).toThrow(expect.objectContaining({ reason: 'cmap-entries' }));
   });
 
   it('ignores array destinations beyond the last code in the bfrange', () => {

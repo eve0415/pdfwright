@@ -18,6 +18,9 @@ import { ReadSet } from './readSet.ts';
 /** The counted bytes of fonts a FontCache keeps (see `FontCache`). */
 export const MAX_FONT_CACHE_BYTES: number = 16 * 1024 * 1024;
 
+/** Why a FontCache reads a font: `selection` for a selection by content and every other read, and `released` for the first read of a font again for a selection of the content interpreter after its reserve of dropped fonts let the font go, which the cache charges without the count of the font's record, since it makes again the reads of the Tf or gs that made the selection (see `FontCache`). */
+export type FontRead = 'selection' | 'released';
+
 /** A function a FontCache calls with each model it drops and the bytes the model counted then. */
 export type FontDropListener = (model: FontModel, bytes: number) => void;
 
@@ -180,7 +183,7 @@ export class BoundedFonts implements ReadRecorder {
     }
   }
 
-  font(value: PdfDirectObject, key: string): FontModel {
+  font(value: PdfDirectObject, key: string, read: FontRead): FontModel {
     const kept = this.fonts.get(key);
     let changed = false;
     this.revise(key);
@@ -197,7 +200,7 @@ export class BoundedFonts implements ReadRecorder {
     }
     // Taken before the load's first read, so that an edit made during the load, by a CMap provider, is seen by the next check.
     const checked = this.source.objects.objectRevision;
-    const record = this.records.take(key);
+    const record = this.records.take(key, read === 'selection');
     // A record keeps the ReadSet of its identity but no value: it is the same font only with no edit at all since its model's last check, since the set can grow after the drop through a model the content still draws with, and a direct font only with no edit in the call, since the record keeps no value to compare the selection's dictionary with.
     const same = record !== undefined && record.checked === checked && (value.kind === 'reference' || checked === this.firstRevision);
     const identity = same ? record.identity : {};
@@ -224,6 +227,7 @@ export class BoundedFonts implements ReadRecorder {
       cmaps: this.cmaps,
       warnings: [],
       includeToUnicodeWarnings: this.includeToUnicodeWarnings,
+      chargesCMapProblems: this.includeToUnicodeWarnings,
       held,
       counts: true,
       sharesName: this.source.objects.sharesName,

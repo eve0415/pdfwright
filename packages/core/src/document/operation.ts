@@ -1,6 +1,6 @@
 import type { WorkBudget } from '../error/workBudget.ts';
 
-import { imageBytesBudget, isExhausted, processedBytesBudget } from '../error/workBudget.ts';
+import { CreditedBudget, imageBytesBudget, isExhausted, processedBytesBudget } from '../error/workBudget.ts';
 
 /** Library code read the operation's meter outside any operation: an entry point is missing its scope. Internal; never a result of input. */
 export class OperationScopeError extends Error {
@@ -105,6 +105,15 @@ export const withinBudget = <T>(budget: WorkBudget, run: () => T): T => {
   const meter = jointMeter(budgets.meter, [budget]);
   // The running meter already counts every cap the operation is under, so no cap is added here, not even one on another document of the operation.
   return installed({ owners, budgets: { ...budgets, meter }, base: base === budgets.meter ? meter : jointMeter(base, [budget]), kind }, run, []);
+};
+
+/**
+ * Runs `run` on `args` with the first `credit` processed bytes it charges to the running operation's meter left uncharged (CreditedBudget), for work that repeats work the operation was charged for already.
+ * Its base stays the running operation's, so that a call made inside it under a meter of its own is charged in full.
+ */
+export const withCredit = <A extends ReadonlyArray<unknown>, T>(credit: number, run: (...args: A) => T, ...args: A): T => {
+  const { owners, budgets, base, kind } = running();
+  return installed({ owners, budgets: { ...budgets, meter: new CreditedBudget(budgets.meter, credit) }, base, kind }, () => run(...args), []);
 };
 
 /** The running operation's meter, when a helper can also be called independently of a document. */

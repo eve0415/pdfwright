@@ -4,6 +4,7 @@ import type { Found } from '../document/loadedPage.ts';
 import type { PageEntry } from '../document/pageTree.ts';
 import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObject.ts';
 import type { CMap, CodespaceBudget } from './cmap/cmap.ts';
+import type { CMapProblem } from './cmap/cmapProblems.ts';
 import type { CMapResolver, CMapResult } from './cmap/cmapResolver.ts';
 import type { CMapCode } from './cmap/mappingTable.ts';
 import type { EncodingTable } from './encoding/simpleEncodings.ts';
@@ -62,6 +63,8 @@ const CMAP_NAME = pdfName('CMapName').bytes;
 const WIDTH_ARRAY = pdfName('W').bytes;
 const VERTICAL_ARRAY = pdfName('W2').bytes;
 const DESCENDANT_FONTS = pdfName('DescendantFonts').bytes;
+const CID_SYSTEM_INFO = pdfName('CIDSystemInfo').bytes;
+const ORDERING = pdfName('Ordering').bytes;
 
 // ISO 32000-1:2008, 9.2.4: glyph space units are 1/1000 of text space for every font type but Type 3, whose FontMatrix maps glyph space to text space.
 const THOUSANDTH = [0.001, 0, 0, 0.001, 0, 0] as const satisfies Matrix;
@@ -134,12 +137,25 @@ export const graphicsStateFontOwner = (
 // The warnings of a CMap the font uses, read from the CMap's problems whenever the model's warnings are read, so that fonts sharing a CMap share what it keeps of its damage.
 type CMapWarnings = () => Iterable<FontWarning>;
 
+// A CMap's problems as the warnings of one font, each charged as it is read when `context` charges them (LoadContext `chargesCMapProblems`), so that every read of every font's warnings pays for the problems it walks.
+function* cmapWarnings(context: LoadContext, problems: Iterable<CMapProblem>, warning: (problem: CMapProblem) => FontWarning): Generator<FontWarning> {
+  for (const problem of problems) {
+    const read = warning(problem);
+    if (context.chargesCMapProblems) {
+      currentMeter().charge(read.detail.length);
+    }
+    yield read;
+  }
+}
+
 /** What one load reads with and reports to, from the FontCache that loads the font. */
 export interface LoadContext {
   readonly source: FontSource;
   readonly cmaps: CMapResolver;
   readonly warnings: Array<FontWarning | CMapWarnings>;
   readonly includeToUnicodeWarnings: boolean;
+  // Whether reading the model's warnings charges one byte for each UTF-16 code unit of the warning each CMap problem it reads gives; renderPage's cache does not, since renderPage reads no ToUnicode problem and charges each Encoding CMap problem as the warning it reads it as.
+  readonly chargesCMapProblems: boolean;
   // Reports bytes the model keeps, counted as FontCache describes: at load, and as the model grows.
   readonly held: (bytes: number) => void;
   // Whether the cache reads the counts `held` reports; a whole-call cache, which drops nothing, does not, so the load does not walk the dictionaries for them.
@@ -300,11 +316,12 @@ const readToUnicode = (context: LoadContext, dictionary: PdfDictionaryEntries): 
   }
   const { cmap, problems } = result;
   if (!problems.empty) {
-    context.warnings.push(function* (): Generator<FontWarning> {
-      for (const problem of problems) {
-        yield { code: problem.kind === 'range-overflow' ? 'to-unicode-range-overflow' : 'to-unicode-unreadable', detail: problem.detail };
-      }
-    });
+    context.warnings.push(() =>
+      cmapWarnings(context, problems, problem => ({
+        code: problem.kind === 'range-overflow' ? 'to-unicode-range-overflow' : 'to-unicode-unreadable',
+        detail: problem.detail,
+      })),
+    );
   }
   const { truncated } = cmap;
   if (truncated > 0) {
@@ -608,11 +625,7 @@ const cmapProblems = (context: LoadContext, result: CMapResult): void => {
   if (result.kind === 'cmap') {
     const { cmap, problems } = result;
     if (!problems.empty) {
-      context.warnings.push(function* (): Generator<FontWarning> {
-        for (const problem of problems) {
-          yield { code: 'font-unreadable', detail: `the Encoding CMap: ${problem.detail}` };
-        }
-      });
+      context.warnings.push(() => cmapWarnings(context, problems, problem => ({ code: 'font-unreadable', detail: `the Encoding CMap: ${problem.detail}` })));
     }
     const { unavailableParent } = cmap;
     if (unavailableParent !== undefined) {
@@ -639,14 +652,32 @@ interface CollectionSources {
   readonly descendant: DescendantFont | undefined;
 }
 
+// ISO 32000-1:2008, 9.7.4.1, Table 117: the descendant's CIDSystemInfo entry, whose Ordering (9.7.3, Table 116) the renderer asks fontProvider with, also when the CMap's own CIDSystemInfo gives the font's text. The entry is read and its Ordering's number goes into the model's ReadSet at load, the Ordering not read, so that an edit of either is an edit of the font.
+const noteOrdering = (context: LoadContext, descendant: DescendantFont | undefined): void => {
+  let info: PdfObject | undefined;
+  try {
+    info = context.source.objects.deref(descendant?.dictionary.get(CID_SYSTEM_INFO));
+  } catch (error: unknown) {
+    // Nothing the model holds is read from the entry; the renderer reads it again when it asks, and asks without an Ordering when the entry cannot be read.
+    if (!unreadable(error)) {
+      throw error;
+    }
+  }
+  const ordering = info?.kind === 'dictionary' ? info.entries.get(ORDERING) : undefined;
+  if (ordering?.kind === 'reference') {
+    context.recording?.reads.add(ordering.objectNumber);
+  }
+};
+
 // 9.10.2: a predefined CMap other than Identity-H and Identity-V, or a descendant in one of the four Adobe collections, gives text through "registry–ordering–UCS2", with the registry and ordering "used by the font’s CMap".
-const collectionMapName = (source: FontSource, { result, encodingName, descendant }: CollectionSources): string | undefined => {
+const collectionMapName = (context: LoadContext, { result, encodingName, descendant }: CollectionSources): string | undefined => {
   const predefined = encodingName !== undefined && encodingName !== 'Identity-H' && encodingName !== 'Identity-V';
   const info = result.kind === 'cmap' && predefined ? result.cmap.cidSystemInfo : undefined;
   if (info?.registry !== undefined && info.ordering !== undefined) {
+    noteOrdering(context, descendant);
     return `${latin1(info.registry)}-${latin1(info.ordering)}-UCS2`;
   }
-  const described = collectionOf(source, descendant?.dictionary);
+  const described = collectionOf(context.source, descendant?.dictionary);
   if (described === undefined || !(predefined || (described.registry === 'Adobe' && STANDARD_ORDERINGS.has(described.ordering)))) {
     return undefined;
   }
@@ -827,7 +858,7 @@ const compositeModel = (context: LoadContext, loaded: Loaded): ModelParts => {
     context.warnings.push({ code: 'font-unreadable', detail: 'the Type 0 font has no descendant CIDFont dictionary' });
   }
   const gids = gidsOf(context, descendant);
-  const mapName = collectionMapName(source, { result, encodingName, descendant });
+  const mapName = collectionMapName(context, { result, encodingName, descendant });
   const ucs2 = mapName === undefined ? undefined : unicodeMapOf(context, mapName, loaded.toUnicodeState);
   let parts: CompositeParts | undefined;
   if (result.kind === 'cmap') {

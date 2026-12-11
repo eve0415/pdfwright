@@ -38,7 +38,7 @@ const loaded = (): { readonly models: readonly [FontModel, FontModel, FontModel]
 
 // The selection of a model, held by `holders` state slots.
 const held = (selections: FontSelections, model: FontModel, holders = 1): FontSelection => {
-  const selection = selections.of(model);
+  const selection = selections.of(model, 0);
   for (let index = 0; index < holders; index++) {
     selections.addHolder(selection);
   }
@@ -138,7 +138,7 @@ describe('FontSelections', () => {
     const [other, otherSelection] = released();
     other.rebind(otherSelection, models[2]);
     const [owned, ownedSelection] = released();
-    const own = owned.of(again);
+    const own = owned.of(again, 0);
     owned.rebind(ownedSelection, again);
     const [same, sameSelection] = released();
     same.rebind(sameSelection, again);
@@ -147,9 +147,9 @@ describe('FontSelections', () => {
       again.identity === first.identity,
       otherSelection.model,
       ownedSelection.model,
-      owned.of(again) === own,
+      owned.of(again, 0) === own,
       sameSelection.model === again,
-      same.of(again) === sameSelection,
+      same.of(again, 0) === sameSelection,
     ]).toStrictEqual([false, true, undefined, undefined, true, true, true]);
   });
 });

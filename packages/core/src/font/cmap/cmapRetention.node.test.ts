@@ -170,6 +170,22 @@ describe('what a parsed CMap holds', () => {
     expect(characters).toBeLessThanOrEqual(7 * MANY);
   });
 
+  it.each([
+    { label: '/CMapName def', text: (name: string) => `/CMapName /${name} def`, kept: (parsed: ReturnType<typeof parseCMap>) => parsed.name },
+    { label: 'usecmap', text: (name: string) => `/${name} usecmap`, kept: (parsed: ReturnType<typeof parseCMap>) => parsed.useCMap },
+  ])('holds a name of 65,000 bytes given by $label as a flat string of one byte a character', ({ text, kept }) => {
+    // Bytes 80 to 9F decode differently as windows-1252, which the WHATWG label latin1 names.
+    const name = `#80#9f#ff${'A'.repeat(MANY - 3)}`;
+    const bytes = latin1Bytes(text(name));
+    const before = heldBytes();
+    const parsed = parseCMap(bytes, 32);
+    const held = heldBytes() - before;
+    // Comparing the name's contents can flatten it, so it is read only after the heap is measured.
+    expect(kept(parsed)?.length).toBe(MANY);
+    expect(held).toBeLessThan(2 * MANY);
+    expect(kept(parsed)).toBe(`\u0080\u009fÿ${'A'.repeat(MANY - 3)}`);
+  });
+
   it('shares empty mapping and problem storage across CMaps', () => {
     const text = '1 begincidchar <01> 1 endcidchar';
     const first = parsedAndReady(text);
@@ -270,7 +286,7 @@ describe('what a parsed CMap holds', () => {
       const cache = new FontCache(document, undefined, 'least-recently-used');
       const models = inOperation(() => Array.from({ length: count }, (_, index) => cache.font(pdfReference(10 + index, 0), `${String(10 + index)}.0`)));
       const held = heldBytes() - before;
-      expect([models[0]?.warnings.length, models.at(-1)?.warnings.length]).toStrictEqual([100_000, 100_000]);
+      expect(inOperation(() => [models[0]?.warnings.length, models.at(-1)?.warnings.length])).toStrictEqual([100_000, 100_000]);
       return held;
     };
     fonts(1);

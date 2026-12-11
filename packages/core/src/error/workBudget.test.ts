@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { ResourceLimitError } from './resourceLimitError.ts';
-import { NestedBudget, WorkBudget, isExhausted } from './workBudget.ts';
+import { CreditedBudget, NestedBudget, WorkBudget, isExhausted } from './workBudget.ts';
 
 const atLimit = (): WorkBudget => {
   const budget = new WorkBudget(5, 'max-operations', 'operation budget exhausted');
@@ -134,5 +134,38 @@ describe('NestedBudget', () => {
     const inner = new NestedBudget(10, 'max-decode-steps', 'inner budget exhausted', [middle, outer]);
     inner.charge(3);
     expect([inner.enclosing.length, inner.used, middle.used, outer.used]).toStrictEqual([2, 3, 3, 3]);
+  });
+});
+
+describe('CreditedBudget', () => {
+  it('leaves the charges within its credit uncounted and counts the rest against the budget it lies inside, up to the limit and one step past it', () => {
+    const outer = outerBudget();
+    outer.charge(4);
+    const credited = new CreditedBudget(outer, 3);
+    expect(credited.remaining).toBe(9);
+    credited.charge(2);
+    expect([credited.used, outer.used, credited.remaining]).toStrictEqual([0, 4, 7]);
+    credited.charge(7);
+    expect([credited.used, outer.used, credited.remaining, credited.exhausted()]).toStrictEqual([6, 10, 0, undefined]);
+    const refused = thrown(() => {
+      credited.charge(1);
+    });
+    expect(refused).toBeInstanceOf(ResourceLimitError);
+    expect(refused).toMatchObject({ reason: 'max-operations' });
+    expect([credited.used, outer.used, credited.exhausted()]).toStrictEqual([7, 11, outer]);
+  });
+
+  it('refuses with the error of the budget it lies inside, and lets a budget made inside it count against that budget in full', () => {
+    const outer = outerBudget();
+    const credited = new CreditedBudget(outer, 5);
+    const nested = new NestedBudget(Number.POSITIVE_INFINITY, 'max-decode-steps', 'nested budget exhausted', [credited]);
+    nested.charge(4);
+    expect([nested.enclosing.includes(outer), outer.used, credited.remaining]).toStrictEqual([true, 4, 11]);
+    const refused = thrown(() => {
+      credited.refuse();
+    });
+    expect(refused).toBeInstanceOf(ResourceLimitError);
+    expect(refused).toMatchObject({ reason: 'max-operations' });
+    expect(outer.used).toBe(11);
   });
 });
