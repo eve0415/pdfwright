@@ -22,6 +22,7 @@ import { PdfDictionaryEntries, parsedDictionaryEntries } from '../../object/pdfD
 import { pdfName, pdfReference } from '../../object/pdfObject.ts';
 import { heldContiguousBytes } from '../../object/streamBytes.ts';
 import { VALUE_WEIGHT } from '../../parse/parseObject.ts';
+import { pagedSourceError } from '../../parse/sourcePages.ts';
 import { internalsOf, withDocumentOperation } from '../documentInternals.ts';
 import { fontHostOf } from '../fontRecord.ts';
 import { effectiveBoxes, inherited } from '../loadedPage.ts';
@@ -940,6 +941,9 @@ export const preparePageCopy = <Boxes, T>(
   const internals = internalsOf(source);
   if (internals === undefined) {
     throw new InvalidArgumentError('copyPage: the source was not read by loadDocument');
+  }
+  if (internals.objects.store.source.pages !== undefined) {
+    throw pagedSourceError('copyPage');
   }
   const fontHost = fontHostOf(target);
   if (fontHost === undefined) {

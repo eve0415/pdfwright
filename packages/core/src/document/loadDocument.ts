@@ -39,7 +39,7 @@ import { ByteSource } from '../parse/byteSource.ts';
 import { EndstreamIndex } from '../parse/endstreamIndex.ts';
 import { DEFAULT_MAX_TOKEN_BYTES } from '../parse/lexer.ts';
 import { DEFAULT_MAX_OBJECT_VALUES } from '../parse/parseObject.ts';
-import { isOfferedSource } from '../parse/sourcePages.ts';
+import { isOfferedSource, pagedSourceError } from '../parse/sourcePages.ts';
 import { fullRewrite } from '../save/fullRewrite.ts';
 import { incrementalSave, refuseObjectNumber } from '../save/incrementalSave.ts';
 import { readObjectStreamMode } from '../save/objectStreamWriter.ts';
@@ -683,6 +683,9 @@ class LoadedPdf implements LoadedDocument {
   }
 
   save(options: SaveOptions = {}): SavedPdf {
+    if (this.objects.store.source.pages !== undefined) {
+      throw pagedSourceError('save');
+    }
     return this.operation(() => this.write(options));
   }
 
