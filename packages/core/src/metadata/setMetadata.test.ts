@@ -376,6 +376,35 @@ describe('setting document metadata', () => {
     ]);
   });
 
+  // A managed array is read whatever else its property element carries, so it is rewritten as one written without it is.
+  it.each([
+    ['Title', 'rdf:ID', '<dc:title rdf:ID="t1"><rdf:Alt><rdf:li xml:lang="x-default">Old</rdf:li></rdf:Alt></dc:title>'],
+    ['Author', 'rdf:parseType="Resource"', '<dc:creator rdf:parseType="Resource"><rdf:Seq><rdf:li>Old</rdf:li></rdf:Seq></dc:creator>'],
+  ] as const)('rewrites a managed %s array whose property element carries %s', (key, _name, property) => {
+    const document = (): LoadedDocument =>
+      load(
+        '/Metadata 4 0 R',
+        [
+          { number: 4, body: streamBody('/Type/Metadata/Subtype/XML', packet(property)) },
+          { number: 5, body: '<</Title(Info value)/Author(Info value)>>' },
+        ],
+        `${ID}/Info 5 0 R`,
+      );
+    const kept = document();
+    const agreement = agreements(kept)[key];
+    const change = setMetadata(kept, { modificationDate: MODIFIED, producer: 'P' });
+    const bytes = latin1Text(kept.save().toBytes());
+    const replaced = setMetadata(document(), { modificationDate: MODIFIED, [key === 'Title' ? 'title' : 'author']: 'New' });
+    expect([
+      agreement,
+      bytes.includes(property),
+      infoText(saved(kept), key),
+      change.findings.map(finding => finding.code),
+      change.reconciled,
+      replaced.reconciled,
+    ]).toStrictEqual(['differ', false, 'Info value', [], [{ key, from: 'info', discarded: 'Old' }], [{ key, from: 'input', discarded: 'Old' }]]);
+  });
+
   it('keeps the more precise of two agreeing dates on both sides, without adding precision or a time zone', () => {
     expect([
       creationDates('<</CreationDate(D:20200506)>>', '<xmp:CreateDate>2020-05-06T10:11:12+09:00</xmp:CreateDate>'),

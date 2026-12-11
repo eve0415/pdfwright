@@ -529,9 +529,36 @@ describe('reading XMP packets', () => {
     ['a field attribute on an element with text', '<dc:subject dc:x="a">text</dc:subject>'],
     ['a field in no namespace', '<dc:subject rdf:parseType="Resource"><x>a</x></dc:subject>'],
     ['an attribute in no namespace', '<dc:subject x="a"/>'],
+    ['an array whose container carries an attribute', '<dc:subject><rdf:Bag dc:q="x"><rdf:li>a</rdf:li></rdf:Bag></dc:subject>'],
   ])('keeps %s as opaque', (_name, property) => {
     expect(summary(packet(`<rdf:Description rdf:about="" ${DC}>${property}</rdf:Description>`))).toStrictEqual([
       ['http://purl.org/dc/elements/1.1/subject', 'element', { kind: 'opaque' }],
+    ]);
+  });
+
+  // RDF/XML Syntax 2.17: rdf:ID on a property element names the statement, and xml:space and xml:base describe the content, so the value is still the array.
+  // rdf:parseType="Resource" and a field attribute beside element content are not RDF/XML an XMP writer produces; the array they hold is read, as the metadata mapping reads it.
+  it.each([
+    ['rdf:ID', 'rdf:ID="t1"'],
+    ['rdf:parseType="Resource"', 'rdf:parseType="Resource"'],
+    ['a field attribute', 'dc:q="x"'],
+    ['xml:space', 'xml:space="preserve"'],
+    ['xml:base', 'xml:base="urn:b"'],
+  ])('reads an array whose property element carries %s', (_name, attribute) => {
+    const property = `<dc:subject ${attribute}><rdf:Seq><rdf:li>a</rdf:li><rdf:li xml:lang="fr">b</rdf:li></rdf:Seq></dc:subject>`;
+    expect(summary(packet(`<rdf:Description rdf:about="" ${DC}>${property}</rdf:Description>`))).toStrictEqual([
+      [
+        'http://purl.org/dc/elements/1.1/subject',
+        'element',
+        {
+          kind: 'array',
+          type: 'Seq',
+          items: [
+            { kind: 'text', text: 'a', language: undefined },
+            { kind: 'text', text: 'b', language: 'fr' },
+          ],
+        },
+      ],
     ]);
   });
 });

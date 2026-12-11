@@ -378,8 +378,13 @@ const structValue = (holder: XmlElement, attributes: ReadonlyArray<Attribute>, s
 
 // XMP Part 1 7.5: a simple value is the element content, "only character data, entity references, character references, and CDATA sections", and "The element content for an XMP property with a URI simple value shall be empty. The value shall be provided as the value of an rdf:resource attribute".
 // XMP Part 1 7.6: a structure is a nested rdf:Description holding its fields as elements or attributes, or the property element itself with rdf:parseType="Resource" holding them as elements (RDF/XML Syntax 2.11), or an empty property element holding them as attributes (RDF/XML Syntax 2.12).
-// A qualified value (XMP Part 1 7.8), another parseType, nested elements in any other form, or other attributes make the value opaque here.
+// XMP Part 1 7.7: a property element holding one rdf:Alt, rdf:Seq or rdf:Bag is an array whatever other attributes it carries, which is how the metadata mapping reads and rewrites it.
+// A qualified value (XMP Part 1 7.8), another parseType, nested elements in any other form, or other attributes make any other value opaque here.
 const elementValue = (element: XmlElement): XmpValue => {
+  const [child] = element.children;
+  if (child !== undefined && element.children.length === 1 && child.namespace === RDF_NAMESPACE && ['Alt', 'Seq', 'Bag'].includes(child.localName)) {
+    return isBlank(element) ? arrayValue(element) : OPAQUE;
+  }
   const others = element.attributes.filter(attribute => !isDeclaration(attribute) && !isLanguage(attribute));
   const [first] = others;
   const resourceForm = others.length === 1 && first?.namespace === RDF_NAMESPACE && first.localName === 'parseType' && first.value === 'Resource';
@@ -391,17 +396,16 @@ const elementValue = (element: XmlElement): XmpValue => {
     if (!isBlank(element) || others.length > 0) {
       return OPAQUE;
     }
-    const [description] = element.children;
-    if (description !== undefined && element.children.length === 1 && isRdf(description, 'Description')) {
-      return isBlank(description)
+    if (child !== undefined && element.children.length === 1 && isRdf(child, 'Description')) {
+      return isBlank(child)
         ? structValue(
-            description,
-            description.attributes.filter(attribute => !isDeclaration(attribute) && !isLanguage(attribute)),
+            child,
+            child.attributes.filter(attribute => !isDeclaration(attribute) && !isLanguage(attribute)),
             itsLanguage,
           )
         : OPAQUE;
     }
-    return arrayValue(element);
+    return OPAQUE;
   }
   if (first === undefined) {
     return { kind: 'text', text: element.text.join(''), language: itsLanguage };
