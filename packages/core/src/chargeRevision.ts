@@ -25,5 +25,6 @@
  * They include a walk whose `visit` sets a font, read from an edit that copied it, to a copy of itself, so that no edit holds the names the font's count took as shared, which its count then takes in and the selection after the edit charges, with a processed byte for each name asked about.
  * They include a walk whose `visit` sets a form to a copy whose direct Type 0 font, kept as a copy without its descendant's W, also holds a dictionary of 20,001 entries, the first an exact real of 10^400 over 10^400, whose numerator and denominator each convert to an infinite double, so that it compares as NaN, so that the font selected again charges each step past 4,096 of the whole walk that writes its canonical form, as a value of the same shape holding a number does.
  * They include `extractText` of a Type 0 font under a predefined CMap that gives its own CIDSystemInfo, whose load reads the descendant's indirect CIDSystemInfo.
+ * They include a page that moves the text position by a TJ number alone in a font restored by Q after the reserve of dropped fonts released it, which reads the font again for its writing mode.
  */
-export const CHARGE_REVISION: number = 36;
+export const CHARGE_REVISION: number = 37;

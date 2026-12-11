@@ -135,6 +135,47 @@ const editAtFirstPaint = (document: LoadedDocument, value: 'null' | 'edited'): (
 const SIMPLE_A = '<</Type/Font/Subtype/Type1/BaseFont/Helvetica/FirstChar 65/LastChar 65/Widths[600]>>';
 const EDITED_A: TestObject = { number: 30, body: type3Font(59, 900, 0) };
 const GREEN_FILL = '0 1 0 rg 0 0 1 1 re f';
+// Font A as a Type 0 font over CIDFontType2 object 104, whose glyph <0041> advances 500 thousandths horizontally and the default 1000 vertically, in the writing mode of `cmap`.
+const type0A = (cmap: 'Identity-H' | 'Identity-V', pad: number): string =>
+  `<</Type/Font/Subtype/Type0/BaseFont/Test/Encoding/${cmap}/DescendantFonts[104 0 R]${pad === 0 ? '' : `/Pad[${'[]'.repeat(pad)}]`}>>`;
+const CID_FONT: TestObject = {
+  number: 104,
+  body: '<</Type/Font/Subtype/CIDFontType2/BaseFont/Test/CIDSystemInfo<</Registry(Adobe)/Ordering(Identity)/Supplement 0>>/DW 1000/W[65[500]]>>',
+};
+
+// The writing mode and text matrix of each string shown in font A, object 10, on a page whose A is `a`, editing A to object 30 at the first paint when `edited` is given.
+const textInA = (content: string, a: string, pads: Partial<Record<Name, number>>, edited?: string): ReadonlyArray<string> => {
+  const document = loadDocument(
+    textPdfBytes({
+      pages: [{ content, resources: `/Font<<${FONT_RESOURCES}>>${OTHER_RESOURCES}` }],
+      objects: [
+        ...fontObjects(pads).filter(object => object.number !== 10),
+        { number: 10, body: a },
+        ...FIXED_OBJECTS,
+        CID_FONT,
+        ...(edited === undefined ? [] : [{ number: 30, body: edited }]),
+      ],
+    }),
+  );
+  const parts = internalsOf(document);
+  const shown: Array<string> = [];
+  const edit = editAtFirstPaint(document, 'edited');
+  if (parts !== undefined) {
+    interpretPage(parts, 0, {
+      paint: () => {
+        if (edited !== undefined) {
+          edit();
+        }
+      },
+      text: event => {
+        if (event.font.key === '10.0') {
+          shown.push(`${String(event.font.writingMode)} ${JSON.stringify(event.textMatrix)}`);
+        }
+      },
+    });
+  }
+  return shown;
+};
 
 // A page that selects A, then five times B and C in a saved state, showing A after it; each gs written as long as the Tf it stands for, since the content's bytes are charged.
 const alternating = (b: string, c: string): string => `BT /A 1 Tf ET ${`q BT ${b} 0 0 Td (A) Tj ${c} (A) Tj ET Q BT 0 0 Td (A) Tj ET `.repeat(5)}`;
@@ -407,6 +448,55 @@ describe('fonts that saved graphics states select', () => {
     );
     const everyDraw = walkEdited('every-draw');
     expect([everyDraw, distinct(walkEdited('once-per-state'))]).toStrictEqual([walk(fresh).paints, distinct(everyDraw)]);
+  });
+
+  it.each([
+    { array: '[-1000 <0041>]', expected: ['1 [1,0,0,1,0,1]'] },
+    { array: '[<0041> -1000 <0041>]', expected: ['1 [1,0,0,1,0,0]', '1 [1,0,0,1,0,0]'] },
+  ])('moves by each number of $array along the writing mode of a released font read again after an edit made it vertical', ({ array, expected }) => {
+    const content = `${NESTED} BT 0 0 Td ${array} TJ ET`;
+    const pads = { A: BIG, B: BIG, C: BIG, D: BIG };
+    const released = textInA(content, type0A('Identity-H', BIG), pads, type0A('Identity-V', 0));
+    const horizontal = textInA(content, type0A('Identity-H', 0), {});
+    expect([released, textInA(content, type0A('Identity-V', 0), {})]).toStrictEqual([expected, expected]);
+    expect(horizontal).not.toStrictEqual(expected);
+  });
+
+  it('leaves the text position unknown after a TJ number in a released font that cannot be read again', () => {
+    const document = documentOf(`${NESTED} BT 0 0 Td [-1000] TJ /B 1 Tf (A) Tj ET`, { A: BIG, B: BIG, C: BIG, D: BIG });
+    const parts = internalsOf(document);
+    const known: Array<boolean> = [];
+    const edit = editAtFirstPaint(document, 'null');
+    if (parts !== undefined) {
+      interpretPage(parts, 0, {
+        paint: () => {
+          edit();
+        },
+        text: event => {
+          known.push(event.positionKnown);
+        },
+      });
+    }
+    expect(known).toStrictEqual([true, false]);
+  });
+
+  it('draws a form again once per state when the released font of its state fails to be read again, as on every draw', () => {
+    // Font A is set at the fill to a font whose Widths cannot be parsed; each draw of F reads A again and fails, and a failed read may succeed at the next.
+    const content = `BT /A 1 Tf ET q BT /B 1 Tf ET q BT /C 1 Tf ET q BT /D 1 Tf ET Q Q Q ${GREEN_FILL} /F Do /F Do`;
+    const objects: ReadonlyArray<TestObject> = [
+      { number: 30, body: '<</Type/Font/Subtype/Type1/BaseFont/Helvetica/FirstChar 65/LastChar 65/Widths 150 0 R>>' },
+      { number: 150, body: '[667 (unterminated' },
+    ];
+    const walkFailing = (forms: 'every-draw' | 'once-per-state'): Walk => {
+      const document = documentOf(content, { A: BIG, B: BIG, C: BIG, D: BIG }, { objects });
+      return walk(document, forms, editAtFirstPaint(document, 'edited'));
+    };
+    const everyDraw = walkFailing('every-draw');
+    expect(walkFailing('once-per-state')).toStrictEqual(everyDraw);
+    expect(everyDraw.warnings.filter(warning => warning.startsWith('font-unreadable'))).toStrictEqual([
+      'font-unreadable: font 10.0: unterminated literal string',
+      'font-unreadable: font 10.0: unterminated literal string',
+    ]);
   });
 
   it.each([
