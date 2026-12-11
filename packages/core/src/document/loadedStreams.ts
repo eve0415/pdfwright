@@ -147,14 +147,14 @@ const observedFollow =
       outcome ??= { ok: false, error };
       throw error;
     };
-    let result: CallbackResult;
+    let later: 'thenable' | 'iterator' | undefined;
     try {
-      result = observe({ kind: 'reference', objectNumber, generation }, read);
+      const result = observe({ kind: 'reference', objectNumber, generation }, read);
+      later = deferred(result);
+      absorbRejection(result);
     } catch (error: unknown) {
       return end(error);
     }
-    const later = deferred(result);
-    absorbRejection(result);
     if (later !== undefined) {
       return end(
         new InvalidArgumentError(

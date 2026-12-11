@@ -817,6 +817,17 @@ const thrownBy = (run: (() => object) | undefined): Error | undefined => {
   return undefined;
 };
 
+// A callback result whose inspection throws `failure` from `trap`: reading then, testing for then, or reading the prototype. A get trap runs only for a property the has trap reports, so that result reports every property.
+const failingResult = (trap: 'get' | 'has' | 'getPrototypeOf', failure: Error) => {
+  const fail = (): never => {
+    throw failure;
+  };
+  if (trap === 'get') {
+    return new Proxy({}, { has: () => true, get: fail });
+  }
+  return new Proxy({}, trap === 'has' ? { has: fail } : { getPrototypeOf: fail });
+};
+
 const generator = function* (): Generator<number> {
   yield 1;
 };
@@ -974,6 +985,22 @@ describe('indirect read observer', () => {
     expect(deferredError).toBeInstanceOf(InvalidArgumentError);
     expect(deferredError).toStrictEqual(expect.objectContaining({ reason: 'read-observer-callback' }));
     expect(await late).toBe(deferredError);
+  });
+
+  it('settles a kept read with the error thrown while its result is inspected', () => {
+    for (const trap of ['get', 'has', 'getPrototypeOf'] as const) {
+      const failure = new Error(trap);
+      let kept: (() => ReadonlyPdfObject) | undefined;
+      // Set as a property, since the declared type takes no result.
+      const options = Object.defineProperty({} satisfies DecodeStreamOptions, 'onIndirectRead', {
+        value: (_: Readonly<PdfReference>, read: () => ReadonlyPdfObject) => {
+          kept = read;
+          return failingResult(trap, failure);
+        },
+      });
+      expect(thrownBy(() => predictorChain().decodeStream(reference, options))).toBe(failure);
+      expect(thrownBy(kept)).toBe(failure);
+    }
   });
 
   it('passes the generation of each reference it follows', () => {
