@@ -2,7 +2,7 @@ import type { OperationLimits } from '../document/operation.ts';
 import type { SaveWarning } from '../save/saveWarning.ts';
 
 import { checkByteLength } from '../bytes/fixedBytes.ts';
-import { operationBudgets, withBudgets, withRead } from '../document/operation.ts';
+import { readInSteps, withRead } from '../document/operation.ts';
 
 /**
  * A saved PDF held as ordered chunks with views of the source file, segmented stream spans, contiguous stream data of 16,384 bytes or more, and new buffers.
@@ -83,19 +83,6 @@ export const savedPdf = (input: ReadonlyArray<Uint8Array>, details: SaveDetails 
   };
 };
 
-// One read of a streamed save: its output generated again, each step under the read's own meter, which is installed only while a step runs so that a read left unfinished holds no operation open.
-const metered = function* (produce: () => Generator<Uint8Array>, limits: OperationLimits): Generator<Uint8Array> {
-  const budgets = operationBudgets(limits);
-  const iterator = withBudgets(budgets, produce);
-  for (;;) {
-    const next = withBudgets(budgets, () => iterator.next());
-    if (next.done === true) {
-      return;
-    }
-    yield next.value;
-  }
-};
-
 /** What a streamed save reads with: its document, whose running budget entry a synchronous read charges, and the limits each read has outside one. */
 export interface StreamedReads extends OperationLimits {
   readonly owner: object;
@@ -140,7 +127,7 @@ export const streamedPdf = (generate: () => Generator<Uint8Array>, details: Save
       return bytes;
     },
     toStream: (): ReadableStream<Uint8Array> => {
-      const iterator = metered(generate, limits);
+      const iterator = readInSteps(generate, limits);
       return new ReadableStream<Uint8Array>({
         pull: controller => {
           const next = iterator.next();

@@ -31,7 +31,7 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `invalid-rational` — A rational value has a denominator that is not positive.
  * - `cyclic-object` — An array or dictionary being copied, written, compared or digested contains itself.
  * - `sparse-array` — An array to copy or write has a hole or an undefined item.
- * - `stream-options` — A decoded stream read has invalid options.
+ * - `stream-options` — A decoded stream read or an image row read has invalid options.
  * - `glyph-cluster` — A glyph run or cluster has an invalid structure or an empty source or glyph list.
  * - `glyph-cluster-index` — A cluster offset is outside the run range or is not an integer.
  * - `glyph-cluster-boundary` — A cluster offset or run range splits a surrogate pair.

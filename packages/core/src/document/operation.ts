@@ -279,3 +279,20 @@ export const withRead = <T>(owners: ReadonlyArray<object>, limits: OperationLimi
 
 /** Runs one step of deferred work under `budgets`, which the caller keeps across the steps of one read. */
 export const withBudgets = <T>(budgets: OperationBudgets, run: () => T): T => installed({ owners: [], budgets, kind: 'call' }, run);
+
+/** Runs each step of `produce` under budgets of `limits` that the read keeps, installed only while the step runs, so that a read left unfinished holds no operation open; returning the read returns `produce` under them too. */
+export const readInSteps = function* <T>(produce: () => Generator<T>, limits: OperationLimits): Generator<T> {
+  const budgets = operationBudgets(limits);
+  const iterator = withBudgets(budgets, produce);
+  try {
+    for (;;) {
+      const next = withBudgets(budgets, () => iterator.next());
+      if (next.done === true) {
+        return;
+      }
+      yield next.value;
+    }
+  } finally {
+    withBudgets(budgets, () => iterator.return(undefined));
+  }
+};
