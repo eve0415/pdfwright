@@ -3,6 +3,7 @@ import type { RandomAccessSource } from '../parse/sourcePages.ts';
 import type { RenderPageOptions } from '../render/renderPage.ts';
 import type { TestObject } from '../testing/pdfBuilder.ts';
 import type { LoadOptions, LoadedDocument } from './loadDocument.ts';
+import type { DecodedStream } from './loadedStreams.ts';
 
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
@@ -173,6 +174,21 @@ const streamReads = (document: LoadedDocument, number: number) => {
     const budget = createBudget([document]);
     return { value: budget.run(call), charged: budget.processedBytes.spent };
   });
+};
+
+// What onIndirectRead's read gives, and whether a second call gives the same object, for each follow of a decode of stream 4 that its external file refuses.
+const followed = (document: LoadedDocument): Array<readonly [ReadonlyPdfObject, boolean]> => {
+  const reads: Array<readonly [ReadonlyPdfObject, boolean]> = [];
+  const decode = (): DecodedStream =>
+    document.decodeStream(pdfReference(4, 0), {
+      onIndirectRead: (_reference, read) => {
+        const object = read();
+        reads.push([object, read() === object]);
+      },
+    });
+  expect(decode).toThrow(UnsupportedFeatureError);
+  expect(decode).toThrow(expect.objectContaining({ reason: 'external-stream' }));
+  return reads;
 };
 
 // A cross-reference stream entry of type, 8-byte offset and 2-byte generation, high byte first (ISO 32000-1:2008, 7.5.8.3).
@@ -402,18 +418,6 @@ describe('loading from a random-access source', () => {
         ],
       },
     ]).bytes;
-    const followed = (document: LoadedDocument): Array<readonly [ReadonlyPdfObject, boolean]> => {
-      const reads: Array<readonly [ReadonlyPdfObject, boolean]> = [];
-      const decode = (): unknown =>
-        document.decodeStream(pdfReference(4, 0), {
-          onIndirectRead: (_reference, read) => {
-            reads.push([read(), read() === read()]);
-          },
-        });
-      expect(decode).toThrow(UnsupportedFeatureError);
-      expect(decode).toThrow(expect.objectContaining({ reason: 'external-stream' }));
-      return reads;
-    };
     const segmented = loadDocument(segmentsOf(bytes, PAGE));
     const read = segmented.read(pdfReference(5, 0));
     expect(read.kind === 'stream' && 'spans' in read.data ? read.data.spans.length : 0).toBe(3);
