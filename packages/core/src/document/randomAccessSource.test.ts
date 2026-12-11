@@ -149,6 +149,21 @@ const outcome = (document: LoadedDocument) => {
   return { pages, warnings: document.warnings };
 };
 
+// What get, read, encodedStream and decodeStream of stream `number` each return, and what each charges.
+const streamReads = (document: LoadedDocument, number: number) => {
+  const stream = pdfReference(number, 0);
+  const calls: ReadonlyArray<() => object> = [
+    () => document.get(stream),
+    () => document.read(stream),
+    () => document.encodedStream(stream),
+    () => document.decodeStream(stream),
+  ];
+  return calls.map(call => {
+    const budget = createBudget([document]);
+    return { value: budget.run(call), charged: budget.processedBytes.spent };
+  });
+};
+
 // A cross-reference stream entry of type, 8-byte offset and 2-byte generation, high byte first (ISO 32000-1:2008, 7.5.8.3).
 const entry = (type: number, offset: number, generation: number): string => {
   let field = '';
@@ -164,12 +179,11 @@ describe('loading from a random-access source', () => {
     const paged = loadDocument(sourceOf(bytes), { sourcePageBytes: PAGE, sourceCacheBytes: 2 * PAGE });
     const segmented = loadDocument(segmentsOf(bytes, PAGE));
     expect(outcome(paged)).toStrictEqual(outcome(segmented));
-    // The content stream of the first page crosses a page boundary, so it is read as one span per page, as the segments hold it.
-    const stream = pdfReference(4, 0);
-    expect(paged.get(stream)).toStrictEqual(segmented.get(stream));
-    expect(paged.read(stream)).toStrictEqual(segmented.read(stream));
-    expect(paged.encodedStream(stream)).toStrictEqual(segmented.encodedStream(stream));
-    expect(paged.decodeStream(stream)).toStrictEqual(segmented.decodeStream(stream));
+    // The unfiltered content streams 4, 6 and 8 touch two pages, one and three, so they are read as one span per page, as the segments hold them.
+    const read = [4, 6, 8].flatMap(number => streamReads(segmented, number));
+    expect([4, 6, 8].flatMap(number => streamReads(paged, number))).toStrictEqual(read);
+    // Of the 5,046, 348 and 7,046 bytes of data, get charges a copy and, across pages, a wrapper and a view per page; decodeStream charges the data and its copy; read and encodedStream charge nothing.
+    expect(read.map(({ charged }) => charged)).toStrictEqual([5046 + 128 + 2 * 256, 0, 0, 2 * 5046, 348, 0, 0, 2 * 348, 7046 + 128 + 3 * 256, 0, 0, 2 * 7046]);
     expect(loadCharge(maxProcessedBytes => loadDocument(sourceOf(bytes), { maxProcessedBytes, sourcePageBytes: PAGE }))).toBe(
       loadCharge(maxProcessedBytes => loadDocument(segmentsOf(bytes, PAGE), { maxProcessedBytes })),
     );
