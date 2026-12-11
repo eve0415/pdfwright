@@ -495,7 +495,8 @@ describe('imageRows', () => {
       const { rows: read, error } = readUntilError(document, reference);
       expect(read).toStrictEqual(rows.slice(0, 3));
       expect(error).toBeInstanceOf(ParseError);
-      expect(error).toMatchObject({ reason: undefined });
+      // The deflate data after the 2-byte zlib header runs out at offset 25: the block header of 5 bytes and 20 bytes of the block.
+      expect(error).toMatchObject({ reason: undefined, offset: 25 });
     });
 
     it('yields the predicted rows before a deflate stream cut inside the last row, then the decoder error', () => {
@@ -510,7 +511,8 @@ describe('imageRows', () => {
       const { rows: read, error } = readUntilError(document, reference);
       expect(read).toStrictEqual(rows.slice(0, 3));
       expect(error).toBeInstanceOf(ParseError);
-      expect(error).toMatchObject({ reason: undefined });
+      // The deflate data after the 2-byte zlib header runs out at offset 29: the block header of 5 bytes and 24 bytes of the block.
+      expect(error).toMatchObject({ reason: undefined, offset: 29 });
     });
 
     it.each<readonly [string, Uint8Array]>([
