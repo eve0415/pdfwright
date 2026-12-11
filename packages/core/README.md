@@ -484,6 +484,8 @@ An operation is `loadDocument` itself, or one later call that reads the document
 
 A call made inside another call shares the outer call's budgets only when it works on the same document, as `convertToCmyk` does when it writes its output intent. When the budgets it shares count against a [budget](#one-budget-across-several-calls) entered on the document or a [cap](#a-cap-on-one-call) on it, once they, or a cap or budget they count against, have run out of processed bytes, such a call, as from a callback that caught the refusal, is refused with `max-processed-bytes` before it starts. Otherwise such a call starts, and only a charge refuses it, so a read the caches serve or an edit that charges nothing still succeeds, whatever budget or cap runs on another document. A call on another document, such as one made from a content callback (`appendContent`) or a `cmapProvider` of a call on a first document, or a `loadDocument` made there, runs under its own document's limits, and the outer call's budgets resume unchanged after it. `compareDocuments` reads both of its documents under one set of budgets, the smaller of their two limits.
 
+The reads of a `RandomAccessSource`'s pages are not reported: `beforeRead` reports the parses and decodes that read them, whether the pages they read are in the source's cache or not.
+
 ### A cap on one call
 
 `walkPaints`, `extractText`, `listFonts` and `listColorants` take `maxProcessedBytes`, a non-negative safe integer that caps the bytes the whole call processes, counted as the document's `maxProcessedBytes` counts them. An absent or `null` option leaves the call under the document's budget as before. A walk can then run as a cheap, tightly capped check on a document that is placed and saved under a larger budget, without loading a second copy:
@@ -564,6 +566,8 @@ What does not count, and what bounds it instead:
 - Writing a save's output is not counted; the objects it parses and the streams it decodes are.
 - Borrowed payload bytes returned by `encodedStream` are uncharged. Resolving the dictionary and filters and running a converted image's producer still use the operation's budgets.
 - Building an embedded font's objects (`embedFont`) is not counted, since it reads the font, not the document: `maxFontBytes` bounds the font, and each build is linear in it. The first `embedFont` in a loaded document lists the file's fonts as `listFonts` does, and that counts; the append that shows the font reads the page as any append does, and the font's streams count like any other once a later call decodes them.
+
+A document loaded from a `RandomAccessSource` is charged as the same file given as an array of segments of `sourcePageBytes`, so that option changes what it counts: stream data across pages is charged its descriptor, and a parse that crosses the end of a page is charged its larger window, as across segments. Reading the source's pages charges nothing. A reconstruction of a damaged file is charged as the scan of the joined file, whatever the page size.
 
 ### Image bytes
 

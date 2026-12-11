@@ -341,6 +341,27 @@ export const renderInLittleMemory = (input: Uint8Array, pageIndex: number): Rend
   renderPage(loadDocument(input, smallMemoryLoadOptions), pageIndex, smallMemoryRenderOptions);
 ```
 
+### Reading from a random-access source
+
+A file too large to hold in memory can be given to `loadDocument` as a `RandomAccessSource`: its `byteLength` and a synchronous `read(offset, target)` that fills `target` with the file's bytes from `offset` and returns `target.length`, such as Node's `readSync` on an open file descriptor or a `FileSystemSyncAccessHandle` in a worker. The document reads the file in pages of `sourcePageBytes` (1 MiB by default), keeps at most `sourceCacheBytes` of them (16 MiB by default), and reads the data of a stream only when it is used, a page at a time for most images. Every read of a range must return the same bytes while the document is in use. Such a document cannot be saved, nor its pages copied or placed. [Memory](docs/rendering.md#memory) lists what rendering from one still holds, and [Processed bytes](packages/core/README.md#processed-bytes) how it is charged.
+
+```ts
+import type { RandomAccessSource } from '@pdfwright/core';
+import type { RenderedPage } from '@pdfwright/core/render';
+
+import { loadDocument } from '@pdfwright/core';
+import { renderPage } from '@pdfwright/core/render';
+
+// A positional read that fills `target` from `offset` and returns the number of bytes it read, such as `(target, offset) => readSync(descriptor, target, 0, target.length, offset)` on Node.
+export type ReadAt = (target: Uint8Array, offset: number) => number;
+
+export const renderFromFile = (byteLength: number, readAt: ReadAt, pageIndex: number): RenderedPage => {
+  const source: RandomAccessSource = { byteLength, read: (offset, target) => readAt(target, offset) };
+  const document = loadDocument(source, { sourceCacheBytes: 8_388_608 });
+  return renderPage(document, pageIndex, { size: { kind: 'resolution', pixelsPerInch: 72 } });
+};
+```
+
 ## Setting metadata
 
 `readMetadata` reports the document information dictionary and the catalog's XMP packet side by side, and `setMetadata` writes both from one input, so that they agree. The next example reads Info and XMP, updates both from one input, and checks that two saves of the same edited document produce identical bytes.

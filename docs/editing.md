@@ -87,6 +87,11 @@ Keep borrowed buffers attached and preserve their byte ranges while the document
 
 A view keeps its whole buffer reachable, so a PDF given as a subarray of a larger buffer keeps all of that buffer in memory while the document or a save holding one of its chunks is in use. A copy that outlives later changes comes from `toBytes()`.
 
+### A random-access source
+
+`loadDocument` also takes a `RandomAccessSource`, a `byteLength` and a synchronous `read(offset, target)`, and borrows none of its memory: each page it reads, and each range of stream data it reads for a caller, is a new array that belongs to the document or to the caller. What it borrows is the file itself, so every read of a range must return the same bytes while the document is in use. `get`, `read` and `encodedStream` give stream data in memory, as the same file given as an array of segments of `sourcePageBytes` would: one array for data within a page, else one span per page it touches.
+Edits are kept as for any loaded document, but `save`, `copyPage` and `placePage`, which copy bytes of the source, throw `InvalidArgumentError` with reason `paged-source` before reading anything.
+
 ### Prepared images
 
 Every save that writes a prepared image uses the same encoded bytes, including saves from other documents that attach the source.
