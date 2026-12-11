@@ -80,6 +80,12 @@ const dataOf = (bytes: Uint8Array) => {
   return { start, end: text.indexOf('\nendstream', start) };
 };
 
+// Where the data of stream object `number` of a built file starts, and its length.
+const streamDataOf = ({ text, offsets }: { text: string; offsets: ReadonlyMap<number, number> }, number: number) => {
+  const start = text.indexOf('stream\n', offsets.get(number)) + 'stream\n'.length;
+  return [start, text.indexOf('\nendstream', start) - start] as const;
+};
+
 const pageObjects = (contents: ReadonlyArray<string>, image?: string): Array<TestObject> => {
   const kids = contents.map((_, index) => `${String(3 + 2 * index)} 0 R`).join(' ');
   const resources = image === undefined ? '<<>>' : `<</XObject<</Im ${String(3 + 2 * contents.length)} 0 R>>>>`;
@@ -234,44 +240,59 @@ describe('loading from a random-access source', () => {
     expect(reads.filter(([offset, length]) => offset < unneeded[1] && offset + length > unneeded[0])).toStrictEqual([]);
   });
 
-  it('reads the data of a spare unfiltered object stream again rather than keep it, a Flate one not, charged as the segment array', () => {
-    // Six object streams, 10 to 15, each with members 20 + i and 30 + i; stream 10 is unfiltered and stream 11 Flate-encoded, and four more pinned after them send both to the spare pool.
+  it('keeps the data of a spare unfiltered object stream counted against the pool, and decodes it again once the pool drops it', () => {
+    // Six object streams, 10 to 15, each with members 20 + i and 30 + i, each shorter than the one before; stream 10 is unfiltered and stream 11 Flate-encoded, and four more pinned after them send both to the spare pool.
     const streams = [10, 11, 12, 13, 14, 15];
-    const { bytes, text, offsets } = buildPdf([
-      {
-        xref: 'stream',
-        trailer: '/Root 1 0 R',
-        objects: [
-          { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
-          { number: 2, body: '<</Type/Pages/Kids[]/Count 0>>' },
-        ],
-        objectStreams: streams.map(number => ({
-          number,
-          encoding: number === 11 ? 'flate' : 'none',
-          members: [
-            { number: number + 10, body: `(${'a'.repeat(300 + number)})` },
-            { number: number + 20, body: String(number) },
+    const build = (flate: boolean) =>
+      buildPdf([
+        {
+          xref: 'stream',
+          trailer: '/Root 1 0 R',
+          objects: [
+            { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+            { number: 2, body: '<</Type/Pages/Kids[]/Count 0>>' },
           ],
-        })),
-      },
-    ]);
-    const dataStart = text.indexOf('stream\n', offsets.get(10)) + 'stream\n'.length;
-    const dataLength = text.indexOf('\nendstream', dataStart) - dataStart;
-    const reads: Array<readonly [number, number]> = [];
-    const paged = loadDocument(sourceOf(bytes, reads), { sourcePageBytes: PAGE, sourceCacheBytes: 2 * PAGE });
-    const segmented = loadDocument(segmentsOf(bytes, PAGE));
+          objectStreams: streams.map(number => ({
+            number,
+            encoding: flate && number === 11 ? 'flate' : 'none',
+            members: [
+              { number: number + 10, body: `(${'a'.repeat(320 - number)})` },
+              { number: number + 20, body: String(number) },
+            ],
+          })),
+        },
+      ]);
+    const built = build(true);
+    const [dataStart, dataLength] = streamDataOf(built, 10);
+    // What the pool counts for each of streams 10 and 11: the stream, two members and the data, decoded for stream 11.
+    const pooled = 320 + 2 * 64 + dataLength + 320 + 2 * 64 + streamDataOf(build(false), 11)[1];
     // The first member of each stream in turn, then the second of stream 11 and of stream 10, from the spare pool; each step's reads of the source and its charge.
     const steps = [...streams.map(number => number + 10), 31, 30];
-    const run = (document: LoadedDocument, from: number, step: number) => {
-      const budget = createBudget([document]);
-      const value = budget.run(() => document.get(pdfReference(step, 0)));
-      const read = reads.slice(from);
-      return { value, charged: budget.processedBytes.spent, read };
+    const run = (parsedObjectCacheBytes: number) => {
+      const reads: Array<readonly [number, number]> = [];
+      const paged = loadDocument(sourceOf(built.bytes, reads), { parsedObjectCacheBytes, sourcePageBytes: PAGE, sourceCacheBytes: 2 * PAGE });
+      const segmented = loadDocument(segmentsOf(built.bytes, PAGE), { parsedObjectCacheBytes });
+      const step = (document: LoadedDocument, number: number) => {
+        const from = reads.length;
+        const budget = createBudget([document]);
+        const value = budget.run(() => document.get(pdfReference(number, 0)));
+        return { value, charged: budget.processedBytes.spent, read: reads.slice(from) };
+      };
+      return { paged: steps.map(number => step(paged, number)), segmented: steps.map(number => step(segmented, number)) };
     };
-    const pagedSteps = steps.map(step => run(paged, reads.length, step));
-    const segmentedSteps = steps.map(step => run(segmented, reads.length, step));
-    expect(pagedSteps.map(({ value, charged }) => ({ value, charged }))).toStrictEqual(segmentedSteps.map(({ value, charged }) => ({ value, charged })));
-    expect(pagedSteps.slice(-2).map(({ value, read }) => [value, read])).toStrictEqual([
+    // Charged as the segment array, whose pool counts the data free, while the pool holds both streams; one byte less drops stream 10, which is read and charged again when used.
+    const charges = [1995, 2297, 1991, 1989, 1987, 1985, 1619, 1345];
+    const kept = run(pooled);
+    expect(kept.segmented.map(({ charged }) => charged)).toStrictEqual(charges);
+    expect(kept.paged.map(({ value, charged }) => ({ value, charged }))).toStrictEqual(kept.segmented.map(({ value, charged }) => ({ value, charged })));
+    expect(kept.paged.slice(-2).map(({ value, read }) => [value, read])).toStrictEqual([
+      [{ kind: 'integer', value: 11 }, []],
+      [{ kind: 'integer', value: 10 }, []],
+    ]);
+    const dropped = run(pooled - 1);
+    expect(dropped.segmented.map(({ value, charged }) => ({ value, charged }))).toStrictEqual(kept.segmented.map(({ value, charged }) => ({ value, charged })));
+    expect(dropped.paged.map(({ charged }) => charged)).toStrictEqual([...charges.slice(0, -1), 1685]);
+    expect(dropped.paged.slice(-2).map(({ value, read }) => [value, read])).toStrictEqual([
       [{ kind: 'integer', value: 11 }, []],
       [{ kind: 'integer', value: 10 }, [[dataStart, dataLength]]],
     ]);
