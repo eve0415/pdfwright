@@ -164,6 +164,10 @@ The filter list pairs full filter names with copies of their parameter dictionar
 
 Decoder warnings, such as a repaired Flate checksum, belong to the result. The caller owns `data` and can change it, including when the stream has no filters or the read stops before the first filter.
 
+`onIndirectRead(reference, read)` is called before the read follows each indirect reference after the stream itself: `F`, then `Filter` and its items, then `DecodeParms` and its items, then the decoder values of the filters the read reaches (`Predictor`, `Colors`, `BitsPerComponent`, `Columns` and `EarlyChange`, ISO 32000-1:2008, 7.4.4.3, Table 8, and the Crypt filter's `Name`, 7.4.10, Table 14). Each follow is reported, cache hits and repeats of one reference included, so a caller can cap the objects a decode reaches. `reference` is a fresh copy, and `read()` returns the object the decode resolves, resolving it at most once. The callback observes and cannot substitute an object. A throw refuses the decode before any filter runs and propagates unchanged.
+
+An indirect `Length` is read with the stream and is not reported. Neither are the objects the generated data of an image `convertToCmyk` converted is produced from, nor the references inside the parameter dictionaries of `remainingFilters`, which the decode does not follow: a caller that caps JBIG2Decode's `JBIG2Globals` reads it itself.
+
 ### Image filters and `'stop'` mode
 
 DCTDecode, JPXDecode, CCITTFaxDecode and JBIG2Decode throw `UnsupportedFeatureError` with reason `stream-filter` by default. Pass `{ imageFilters: 'stop' }` to get the bytes before the first image filter, followed in `remainingFilters` by that filter and the rest of the chain with their parameter dictionaries. For example, after stripping ASCII85 from a DCT stream, pass the returned bytes to `decodeJpeg`.
@@ -174,11 +178,13 @@ In `'stop'` mode the whole chain is checked before any filter is applied. The sa
 
 Both reads refuse external-file streams and require a stream reference.
 
-| Condition                                               | Error                     | Reason            |
-| ------------------------------------------------------- | ------------------------- | ----------------- |
-| An external-file stream                                 | `UnsupportedFeatureError` | `external-stream` |
-| A free, absent, deleted or non-stream object            | `InvalidArgumentError`    | `not-a-stream`    |
-| Malformed filter names and parameter dictionary entries | `ParseError`              | `stream-filter`   |
+| Condition                                                   | Error                     | Reason                   |
+| ----------------------------------------------------------- | ------------------------- | ------------------------ |
+| An external-file stream                                     | `UnsupportedFeatureError` | `external-stream`        |
+| A free, absent, deleted or non-stream object                | `InvalidArgumentError`    | `not-a-stream`           |
+| Malformed filter names and parameter dictionary entries     | `ParseError`              | `stream-filter`          |
+| An `onIndirectRead` that is not a function                  | `InvalidArgumentError`    | `stream-options`         |
+| An `onIndirectRead` that returned a thenable or an iterator | `InvalidArgumentError`    | `read-observer-callback` |
 
 The chain checks raise these errors:
 
