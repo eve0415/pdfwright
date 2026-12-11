@@ -217,15 +217,18 @@ Each method is one [document operation](../packages/core/README.md#work-per-oper
 
 It decodes the filters the decoded read decodes, FlateDecode and LZWDecode with their predictors, ASCIIHexDecode, ASCII85Decode, RunLengthDecode and the Identity Crypt filter, each filter reading the output of the one before it in chunks of 64 KiB as the rows are read. A predictor works on rows that its own DecodeParms size, from Colors, BitsPerComponent and Columns (7.4.4.3, Table 8), which can differ from the image's rows, and the read cuts image rows from its output. DCTDecode, JPXDecode, JBIG2Decode, CCITTFaxDecode and filters this library does not implement throw `UnsupportedFeatureError` with reason `stream-filter`.
 
-The call resolves the stream, its filters, its geometry and the decode parameters its filters read, and checks the options and every row size, so each of those refusals is thrown by the call rather than by the first row. The decode itself runs as the generator is read.
+The call resolves the stream, its filters, its geometry and the decode parameters its filters read, and checks the options, those decode parameters and every row size, so each of those refusals is thrown by the call rather than by the first row. The decode itself runs as the generator is read.
 
-| Condition                                                        | Error                     | Reason                 |
-| ---------------------------------------------------------------- | ------------------------- | ---------------------- |
-| An image row, or a predictor's row, past `maxRowBytes`           | `ResourceLimitError`      | `max-row-bytes`        |
-| More than 32 filters that decode                                 | `ResourceLimitError`      | `render-filter-stages` |
-| An image filter or a filter this library does not implement      | `UnsupportedFeatureError` | `stream-filter`        |
-| A Width, Height, BitsPerComponent or ColorSpace with no row size | `ParseError`              | `image-invalid`        |
-| Options that are not an object, or an invalid `maxRowBytes`      | `InvalidArgumentError`    | `stream-options`       |
+| Condition                                                                                                                                          | Error                     | Reason                 |
+| -------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------- | ---------------------- |
+| An image row, or a predictor's row, past `maxRowBytes`                                                                                             | `ResourceLimitError`      | `max-row-bytes`        |
+| More than 32 filters that decode                                                                                                                   | `ResourceLimitError`      | `render-filter-stages` |
+| An image filter or a filter this library does not implement                                                                                        | `UnsupportedFeatureError` | `stream-filter`        |
+| A Predictor that Table 10 does not define                                                                                                          | `UnsupportedFeatureError` | `stream-filter`        |
+| A Crypt filter that needs decryption                                                                                                               | `UnsupportedFeatureError` | `crypt-filter`         |
+| A decode parameter that is not an integer, predictor parameters outside Table 8, a Crypt filter after the first or a Crypt Name that is not a name | `ParseError`              | `stream-filter`        |
+| A Width, Height, BitsPerComponent or ColorSpace with no row size                                                                                   | `ParseError`              | `image-invalid`        |
+| Options that are not an object, or an invalid `maxRowBytes`                                                                                        | `InvalidArgumentError`    | `stream-options`       |
 
 `maxRowBytes` defaults to 4 MiB and bounds the image row and each predictor's row, without a PNG row's tag byte. With it and the limit of 32 filters, what the read holds at once is bounded: at most 288.25 KiB for each filter and 128 KiB for each predictor, besides each predictor's rows and the row being cut.
 
