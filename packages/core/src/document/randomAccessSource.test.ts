@@ -16,6 +16,7 @@ import { deflateZlib } from '../flate/deflate.ts';
 import { walkPaints } from '../inspect/paints/walkPaints.ts';
 import { pdfReference } from '../object/pdfObject.ts';
 import { renderPage } from '../render/renderPage.ts';
+import { gammaCurveTag, iccProfileBytes, sampledCurveTag } from '../testing/iccProfileBytes.ts';
 import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 
 import { createBudget } from './budget.ts';
@@ -75,6 +76,14 @@ const imageBody = (encoding: ImageEncoding, rows: number, height: number, seed: 
     ? streamBody(`${dictionary}/Filter/FlateDecode`, latin1Text(flate))
     : streamBody(`${dictionary}/Filter[/ASCIIHexDecode/FlateDecode]`, `${hex(flate)}>`);
 };
+
+// The stream of an ICCBased Gray space whose profile has the tone curve `curve` (ISO 32000-1:2008, 8.6.5.5).
+const grayProfile = (curve: Uint8Array): string =>
+  streamBody('/N 1', latin1Text(iccProfileBytes({ profileClass: 'mntr', colorSpace: 'GRAY', pcs: 'XYZ ', tags: [['kTRC', curve]] })));
+
+// An unfiltered type 0 function of one input and one output, of `size` 8-bit samples of noise (ISO 32000-1:2008, 7.10.2).
+const sampledFunction = (size: number, seed: number): string =>
+  streamBody(`/FunctionType 0/Domain[0 1]/Range[0 1]/Size[${String(size)}]/BitsPerSample 8`, latin1Text(noise(size, seed)));
 
 // Where the data of the file's image starts and ends.
 const dataOf = (bytes: Uint8Array) => {
@@ -187,6 +196,34 @@ describe('loading from a random-access source', () => {
     expect(loadCharge(maxProcessedBytes => loadDocument(sourceOf(bytes), { maxProcessedBytes, sourcePageBytes: PAGE }))).toBe(
       loadCharge(maxProcessedBytes => loadDocument(segmentsOf(bytes, PAGE), { maxProcessedBytes })),
     );
+  });
+
+  it('charges a render for joining the data of functions and ICC profiles across pages as the segment array does, and for data within a page nothing', () => {
+    // Two Separation spaces whose tint transforms are unfiltered type 0 functions (ISO 32000-1:2008, 8.6.6.4 and 7.10.2) and two ICCBased Gray spaces (8.6.5.5), the first of each within page 0 of the source and the second across pages.
+    const spaces = '/F[/Separation/F/DeviceGray 5 0 R]/G[/Separation/G/DeviceGray 6 0 R]/I[/ICCBased 7 0 R]/J[/ICCBased 8 0 R]';
+    const bytes = buildPdf([
+      {
+        xref: 'classic',
+        trailer: '/Root 1 0 R',
+        objects: [
+          { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+          { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+          { number: 3, body: `<</Type/Page/Parent 2 0 R/MediaBox[0 0 10 20]/Contents 4 0 R/Resources<</ColorSpace<<${spaces}>>>>>>` },
+          { number: 4, body: streamBody('', '/F cs 0.3 scn 0 0 5 5 re f /G cs 0.6 scn 5 0 5 5 re f /I cs 0.2 scn 0 10 5 5 re f /J cs 0.7 scn 5 10 5 5 re f') },
+          { number: 5, body: sampledFunction(16, 1) },
+          { number: 7, body: grayProfile(gammaCurveTag(2.2)) },
+          { number: 6, body: sampledFunction(8192, 2) },
+          { number: 8, body: grayProfile(sampledCurveTag(Array.from({ length: 3000 }, (_, index) => Math.round((index * 65_535) / 2999)))) },
+        ],
+      },
+    ]).bytes;
+    const paged = outcome(loadDocument(sourceOf(bytes), { sourcePageBytes: PAGE, sourceCacheBytes: 2 * PAGE }));
+    expect(paged).toStrictEqual(outcome(loadDocument(segmentsOf(bytes, PAGE))));
+    // The first render joins the data of function 6 and profile 8, which the second finds kept.
+    expect(paged.pages.map(({ warnings, charged }) => [warnings, charged])).toStrictEqual([
+      [[], 38_929],
+      [[], 16_267],
+    ]);
   });
 
   it('reconstructs a damaged file through its pages, charged as the reconstruction of the joined file', () => {
