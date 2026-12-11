@@ -1,9 +1,10 @@
 import type { WorkMeter } from '../error/workBudget.ts';
 import type { DecodeContext, StreamFilter } from '../filter/decodeStream.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
-import type { PdfObject, PdfReference } from '../object/pdfObject.ts';
+import type { PdfDirectObject, PdfObject, PdfReference, ReadonlyPdfObject } from '../object/pdfObject.ts';
 import type { StreamBytes } from '../object/streamBytes.ts';
 import type { LoadWarning } from '../parse/loadWarning.ts';
+import type { CallbackResult } from './deferredResult.ts';
 import type { EditedObjects } from './editedObjects.ts';
 
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
@@ -14,6 +15,7 @@ import { cloneDictionary } from '../object/cloneObject.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { streamSpans } from '../object/streamBytes.ts';
 
+import { absorbRejection, deferred } from './deferredResult.ts';
 import { currentMeter } from './operation.ts';
 
 /** Options for a decoded stream read. An invalid value throws InvalidArgumentError with reason `stream-options`. */
@@ -33,6 +35,14 @@ export interface DecodeStreamOptions {
    * Unknown filters and unsupported predictors throw UnsupportedFeatureError with reason `stream-filter`. A first-position Crypt that needs decryption throws UnsupportedFeatureError with reason `crypt-filter`.
    */
   readonly imageFilters?: 'refuse' | 'stop';
+  /**
+   * Called before the read follows each indirect reference after the stream itself, cache hits included: F, then Filter and its items, then DecodeParms and its items, then the decoder values of the filters the read reaches, which are Predictor, Colors, BitsPerComponent, Columns and EarlyChange (ISO 32000-1:2008, 7.4.4.3, Table 8) and the Crypt filter's Name (7.4.10, Table 14).
+   * 'refuse' reads decoder values up to the first filter it refuses, and 'stop' also reads those of the byte filters after the first image filter. A reference that appears several times is reported each time it is followed.
+   * `reference` is a fresh copy, and `read` returns the object the decode resolves, resolving it at most once: a later call returns the same object or throws the same error.
+   * Not reported: an indirect Length, which is read with the stream, the references inside the parameter dictionaries of `remainingFilters`, JBIG2Decode's JBIG2Globals among them, which the read does not follow, and the objects that the generated data of an image `convertToCmyk` converted is produced from.
+   * A throw refuses the read before any filter runs and propagates unchanged. The callback is synchronous: a result whose work runs when it is consumed, such as the promise of an async callback, a thenable or an iterator, throws InvalidArgumentError with reason `read-observer-callback`.
+   */
+  readonly onIndirectRead?: (reference: Readonly<PdfReference>, read: () => ReadonlyPdfObject) => void;
 }
 
 /** A stream's data after decoding, the bytes produced by its filters, the filters still to apply, and any warnings from the decoders. */
@@ -101,14 +111,57 @@ class FilterOutputMeter implements WorkMeter {
 
 const EXTERNAL_FILE = pdfName('F').bytes;
 
-const resolveStream = (objects: EditedObjects, reference: PdfReference): PdfStream => {
+type Follow = (value: PdfDirectObject | undefined) => PdfObject | undefined;
+
+type IndirectReadObserver = (reference: Readonly<PdfReference>, read: () => ReadonlyPdfObject) => CallbackResult;
+
+// The callback is declared to return nothing, which an async function satisfies, so the read checks whatever it returns.
+const isIndirectReadObserver = (value: unknown): value is IndirectReadObserver => typeof value === 'function';
+
+type ReadOutcome = { readonly ok: true; readonly object: PdfObject } | { readonly ok: false; readonly error: unknown };
+
+// Follows a reference one step as `objects.deref` does, after telling `observe` about it with a `read` that resolves it at most once, keeping a thrown error as well as an object.
+const observedFollow =
+  (objects: EditedObjects, observe: IndirectReadObserver): Follow =>
+  value => {
+    if (value?.kind !== 'reference') {
+      return value;
+    }
+    const { objectNumber, generation } = value;
+    let outcome: ReadOutcome | undefined;
+    const read = (): PdfObject => {
+      if (outcome === undefined) {
+        try {
+          outcome = { ok: true, object: objects.resolve(objectNumber, generation) };
+        } catch (error: unknown) {
+          outcome = { ok: false, error };
+        }
+      }
+      if (!outcome.ok) {
+        throw outcome.error;
+      }
+      return outcome.object;
+    };
+    const result = observe({ kind: 'reference', objectNumber, generation }, read);
+    const later = deferred(result);
+    absorbRejection(result);
+    if (later !== undefined) {
+      throw new InvalidArgumentError(
+        `onIndirectRead returned ${later === 'thenable' ? 'a promise or other thenable' : 'an iterator'}, whose work runs after the read it was asked about; the callback must refuse a read by throwing before it returns`,
+        'read-observer-callback',
+      );
+    }
+    return read();
+  };
+
+const resolveStream = (objects: EditedObjects, reference: PdfReference, follow: Follow = value => objects.deref(value)): PdfStream => {
   const value = objects.resolve(reference.objectNumber, reference.generation);
   if (value.kind !== 'stream') {
     throw new InvalidArgumentError('the reference must name a stream', 'not-a-stream');
   }
   // ISO 32000-1:2008, 7.3.8.2, Table 5: F names an external file and the bytes between stream and endstream are ignored.
   // ISO 32000-1:2008, 7.3.9 and 7.3.10: null is equivalent to an omitted entry, including through an indirect reference.
-  const file = objects.deref(value.dictionary.get(EXTERNAL_FILE));
+  const file = follow(value.dictionary.get(EXTERNAL_FILE));
   if (file !== undefined && file.kind !== 'null') {
     throw new UnsupportedFeatureError('reading an external-file stream is not supported', 'external-stream');
   }
@@ -129,6 +182,7 @@ export const readDecodedStream = (objects: EditedObjects, reference: PdfReferenc
   const byteLimit = 'maxDecodedBytes' in options ? options.maxDecodedBytes : undefined;
   const filterLimit = 'maxFilterOutputBytes' in options ? options.maxFilterOutputBytes : undefined;
   const imagePolicy = 'imageFilters' in options ? options.imageFilters : undefined;
+  const observer = 'onIndirectRead' in options ? options.onIndirectRead : undefined;
   const maxDecodedBytes = byteLimit === undefined ? defaultLimit : byteLimit;
   const imageFilters = imagePolicy === undefined ? 'refuse' : imagePolicy;
   if (typeof maxDecodedBytes !== 'number' || !Number.isSafeInteger(maxDecodedBytes) || maxDecodedBytes < 0) {
@@ -140,8 +194,12 @@ export const readDecodedStream = (objects: EditedObjects, reference: PdfReferenc
   if (imageFilters !== 'refuse' && imageFilters !== 'stop') {
     throw new InvalidArgumentError("imageFilters must be 'refuse' or 'stop'", 'stream-options');
   }
+  if (observer !== undefined && !isIndirectReadObserver(observer)) {
+    throw new InvalidArgumentError('onIndirectRead must be a function', 'stream-options');
+  }
+  const follow: Follow = observer === undefined ? value => objects.deref(value) : observedFollow(objects, observer);
 
-  const stream = resolveStream(objects, reference);
+  const stream = resolveStream(objects, reference, follow);
   const generated = objects.generateStream(reference.objectNumber);
   const warnings: Array<LoadWarning> = [];
   const meter = currentMeter();
@@ -150,7 +208,7 @@ export const readDecodedStream = (objects: EditedObjects, reference: PdfReferenc
     maxDecodedBytes,
     meter,
     outputMeter,
-    deref: value => objects.deref(value),
+    deref: follow,
     warn: warning => {
       warnings.push(warning);
     },

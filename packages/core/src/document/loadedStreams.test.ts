@@ -1,6 +1,7 @@
+import type { PdfReference } from '../object/pdfObject.ts';
 import type { TestObject } from '../testing/pdfBuilder.ts';
 import type { LoadOptions } from './loadDocument.ts';
-import type { DecodeStreamOptions } from './loadedStreams.ts';
+import type { DecodedStream, DecodeStreamOptions } from './loadedStreams.ts';
 
 import { unzlibSync } from 'fflate';
 import { describe, expect, it } from 'vitest';
@@ -784,5 +785,195 @@ describe('split stream reads', () => {
     const over = () => document.decodeStream(reference, { maxFilterOutputBytes: maxFilterOutputBytes - 1, maxDecodedBytes: predicted.length });
     expect(over).toThrow(ResourceLimitError);
     expect(over).toThrow(expect.objectContaining({ reason: 'max-filter-output-bytes' }));
+  });
+});
+
+// The object numbers a decode's observer is told about, in order, and what the decode returned or threw.
+const observe = (decode: (options: DecodeStreamOptions) => DecodedStream): readonly [ReadonlyArray<number>, DecodedStream | Error] => {
+  const numbers: Array<number> = [];
+  const onIndirectRead: DecodeStreamOptions['onIndirectRead'] = followed => {
+    numbers.push(followed.objectNumber);
+  };
+  try {
+    return [numbers, decode({ onIndirectRead })];
+  } catch (error: unknown) {
+    if (error instanceof Error) {
+      return [numbers, error];
+    }
+    throw error;
+  }
+};
+
+const generator = function* (): Generator<number> {
+  yield 1;
+};
+
+describe('indirect read observer', () => {
+  // F, then the Filter array, a Filter item, the DecodeParms array, one dictionary named by both of its items, and the Flate filter's Predictor and Columns; the indirect Length is read with the stream.
+  const predictedHex = hex(deflateZlib(predictorRows));
+  const predictorChain = () =>
+    loadDocument(
+      fixture(`<</F 6 0 R/Filter 7 0 R/DecodeParms 8 0 R/Length 13 0 R>>\nstream\n${latin1Text(predictedHex)}\nendstream`, [
+        { number: 6, body: 'null' },
+        { number: 7, body: '[/AHx 9 0 R]' },
+        { number: 8, body: '[10 0 R 10 0 R]' },
+        { number: 9, body: '/Fl' },
+        { number: 10, body: '<</Predictor 11 0 R/Columns 12 0 R>>' },
+        { number: 11, body: '12' },
+        { number: 12, body: '3' },
+        { number: 13, body: String(predictedHex.length) },
+      ]).bytes,
+    );
+  const predictorFollows = [6, 7, 9, 8, 10, 10, 11, 12];
+  const predictorResult = {
+    data: predicted,
+    filterOutputBytes: deflateZlib(predictorRows).length + predictorRows.length + predicted.length,
+    remainingFilters: [],
+    warnings: [],
+  };
+  it('reports each follow in order, repeats and cache hits included, without changing the result', () => {
+    const document = predictorChain();
+    expect(observe(options => document.decodeStream(reference, options))).toStrictEqual([predictorFollows, predictorResult]);
+    expect(observe(options => document.decodeStream(reference, options))).toStrictEqual([predictorFollows, predictorResult]);
+    expect(predictorChain().decodeStream(reference)).toStrictEqual(predictorResult);
+  });
+
+  it('reports the follows each image-filter policy makes', () => {
+    const document = loadDocument(
+      fixture(streamBody('/F 6 0 R/Filter 7 0 R/DecodeParms 8 0 R', latin1Text(hex(raw))), [
+        { number: 6, body: 'null' },
+        { number: 7, body: '[/AHx 9 0 R/Fl]' },
+        { number: 8, body: '[10 0 R 10 0 R 11 0 R]' },
+        { number: 9, body: '/DCTDecode' },
+        { number: 10, body: '<</ColorTransform 0>>' },
+        { number: 11, body: '<</Predictor 12 0 R/Columns 13 0 R>>' },
+        { number: 12, body: '12' },
+        { number: 13, body: '3' },
+      ]).bytes,
+    );
+    const [refused, error] = observe(options => document.decodeStream(reference, options));
+    expect(refused).toStrictEqual([6, 7, 9, 8, 10, 10, 11]);
+    expect(error).toBeInstanceOf(UnsupportedFeatureError);
+    expect(error).toStrictEqual(expect.objectContaining({ reason: 'stream-filter' }));
+    // 'stop' also reads the decoder values of the Flate filter after DCTDecode.
+    expect(observe(options => document.decodeStream(reference, { ...options, imageFilters: 'stop' }))).toStrictEqual([
+      [6, 7, 9, 8, 10, 10, 11, 12, 13],
+      {
+        data: raw,
+        filterOutputBytes: raw.length,
+        remainingFilters: [
+          { name: 'DCTDecode', parameters: new PdfDictionaryEntries([[pdfName('ColorTransform').bytes, pdfInteger(0)]]) },
+          {
+            name: 'FlateDecode',
+            parameters: new PdfDictionaryEntries([
+              [pdfName('Predictor').bytes, pdfReference(12, 0)],
+              [columns, pdfReference(13, 0)],
+            ]),
+          },
+        ],
+        warnings: [],
+      },
+    ]);
+  });
+
+  it('passes a copy of each reference and a read of the object the decode resolves', () => {
+    const document = predictorChain();
+    const read: Array<unknown> = [];
+    const decoded = document.decodeStream(reference, {
+      onIndirectRead: (followed, object) => {
+        read.push(object());
+        expect(object()).toBe(read.at(-1));
+        // A change to the copy reaches neither this decode nor the stream's dictionary.
+        Object.assign(followed, { objectNumber: 2 });
+      },
+    });
+    expect([decoded, read]).toStrictEqual([predictorResult, predictorFollows.map(number => document.get(pdfReference(number, 0)))]);
+    expect(observe(options => document.decodeStream(reference, options))).toStrictEqual([predictorFollows, predictorResult]);
+  });
+
+  it('decodes up to a cap equal to the follows and throws the observer’s error at one past it', () => {
+    const refusal = new Error('too many objects');
+    const capped = (cap: number) => {
+      let calls = 0;
+      return () =>
+        predictorChain().decodeStream(reference, {
+          onIndirectRead: () => {
+            calls += 1;
+            if (calls > cap) {
+              throw refusal;
+            }
+          },
+        });
+    };
+    expect(capped(predictorFollows.length)()).toStrictEqual(predictorResult);
+    expect(capped(predictorFollows.length - 1)).toThrow(refusal);
+    expect(observe(() => capped(predictorFollows.length - 1)())[1]).toBe(refusal);
+  });
+
+  it('resolves a failing reference once when the observer catches its read', () => {
+    const parses: Array<number> = [];
+    const document = loadDocument(fixture(streamBody('/Filter 6 0 R', latin1Text(raw)), [{ number: 6, body: '<</A' }]).bytes, {
+      beforeRead: source => {
+        parses.push(source.objectNumber);
+      },
+    });
+    parses.length = 0;
+    let caught: unknown;
+    const decode = () =>
+      document.decodeStream(reference, {
+        onIndirectRead: (_, object) => {
+          try {
+            object();
+          } catch (error: unknown) {
+            caught = error;
+          }
+        },
+      });
+    expect(decode).toThrow(ParseError);
+    expect(caught).toBeInstanceOf(ParseError);
+    expect(observe(decode)[1]).toBe(caught);
+    expect(parses).toStrictEqual([4, 6, 6]);
+  });
+
+  it('charges a budget the same with an observer that reads, one that does not, and none', () => {
+    const spent = (options: DecodeStreamOptions): number => {
+      const document = predictorChain();
+      const budget = createBudget([document]);
+      expect(budget.run(() => document.decodeStream(reference, options))).toStrictEqual(predictorResult);
+      return budget.processedBytes.spent;
+    };
+    const without = spent({});
+    expect(without).toBeGreaterThan(predictorResult.filterOutputBytes);
+    expect([spent({ onIndirectRead: (_, object) => void object() }), spent({ onIndirectRead: () => undefined })]).toStrictEqual([without, without]);
+  });
+
+  it.each([17, 'hook', {}, null])('refuses %o as the observer', value => {
+    const document = predictorChain();
+    const options = Object.defineProperty({} satisfies DecodeStreamOptions, 'onIndirectRead', { value });
+    expect(() => document.decodeStream(reference, options)).toThrow(InvalidArgumentError);
+    expect(() => document.decodeStream(reference, options)).toThrow(expect.objectContaining({ reason: 'stream-options' }));
+  });
+
+  const later = {
+    'an async function': async () => {
+      await Promise.resolve();
+    },
+    'a generator function': generator,
+  } satisfies Record<string, () => object>;
+
+  it.each(Object.entries(later))('refuses %s as the observer at the first follow', (_, deferredResult) => {
+    const document = predictorChain();
+    const numbers: Array<number> = [];
+    // Set as a property, since the declared type takes no result.
+    const options = Object.defineProperty({} satisfies DecodeStreamOptions, 'onIndirectRead', {
+      value: (followed: Readonly<PdfReference>) => {
+        numbers.push(followed.objectNumber);
+        return deferredResult();
+      },
+    });
+    const decode = () => document.decodeStream(reference, options);
+    expect(decode).toThrow(InvalidArgumentError);
+    expect(decode).toThrow(expect.objectContaining({ reason: 'read-observer-callback' }));
+    expect(numbers).toStrictEqual([6, 6]);
   });
 });
