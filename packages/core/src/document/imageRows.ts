@@ -2,7 +2,6 @@ import type { WorkMeter } from '../error/workBudget.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObject.ts';
 import type { EditedObjects } from './editedObjects.ts';
-import type { OperationLimits } from './operation.ts';
 
 import { isUint8Array } from '../bytes/isUint8Array.ts';
 import { componentRanges } from '../content/defaultColorSpace.ts';
@@ -17,7 +16,7 @@ import { pdfName } from '../object/pdfObject.ts';
 import { readStreamBytes, streamSpans } from '../object/streamBytes.ts';
 
 import { resolveStream } from './loadedStreams.ts';
-import { currentMeter, operationBudgets, withBudgets } from './operation.ts';
+import { currentMeter } from './operation.ts';
 
 /** Options for reading an image's rows. An invalid value throws InvalidArgumentError with reason `stream-options`. */
 export interface ImageRowsOptions {
@@ -159,22 +158,5 @@ const chargedCopy = function* (chunks: Iterable<Uint8Array>, bytes: number, mete
       charged = true;
     }
     yield chunk;
-  }
-};
-
-/** Runs each step of `produce` under budgets of `limits` that the read keeps, installed only while the step runs, so that a read left unfinished holds no operation open; returning the read returns `produce` under them too. */
-export const readInSteps = function* <T>(produce: () => Generator<T>, limits: OperationLimits): Generator<T> {
-  const budgets = operationBudgets(limits);
-  const iterator = withBudgets(budgets, produce);
-  try {
-    for (;;) {
-      const next = withBudgets(budgets, () => iterator.next());
-      if (next.done === true) {
-        return;
-      }
-      yield next.value;
-    }
-  } finally {
-    withBudgets(budgets, () => iterator.return(undefined));
   }
 };
