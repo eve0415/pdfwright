@@ -38,7 +38,7 @@ export interface DecodeStreamOptions {
   /**
    * Called before the read follows each indirect reference after the stream itself, cache hits included: F, then Filter and its items, then DecodeParms and its items, then the decoder values of the filters the read reaches, which are Predictor, Colors, BitsPerComponent, Columns and EarlyChange (ISO 32000-1:2008, 7.4.4.3, Table 8) and the Crypt filter's Name (7.4.10, Table 14).
    * 'refuse' reads decoder values up to the first filter it refuses, and 'stop' also reads those of the byte filters after the first image filter. A reference that appears several times is reported each time it is followed.
-   * `reference` is a fresh copy, and `read` returns the object the decode resolves, resolving it at most once: a later call returns the same object or throws the same error.
+   * `reference` is a fresh copy, and `read` returns the object the decode resolves, resolving it at most once: a later call returns the same object or throws the same error. When the callback throws or returns a deferred result before calling `read`, `read` resolves nothing and throws the error the decode throws.
    * Not reported: an indirect Length, which is read with the stream, the references inside the parameter dictionaries of `remainingFilters`, JBIG2Decode's JBIG2Globals among them, which the read does not follow, and the objects that the generated data of an image `convertToCmyk` converted is produced from.
    * A throw refuses the read before any filter runs and propagates unchanged. The callback is synchronous: a result whose work runs when it is consumed, such as the promise of an async callback, a thenable or an iterator, throws InvalidArgumentError with reason `read-observer-callback`.
    */
@@ -142,13 +142,25 @@ const observedFollow =
       }
       return outcome.object;
     };
-    const result = observe({ kind: 'reference', objectNumber, generation }, read);
+    // A follow that ends without `read` having run settles it with the error the follow ends with, so a kept `read` never resolves outside the decode.
+    const end = (error: unknown): never => {
+      outcome ??= { ok: false, error };
+      throw error;
+    };
+    let result: CallbackResult;
+    try {
+      result = observe({ kind: 'reference', objectNumber, generation }, read);
+    } catch (error: unknown) {
+      return end(error);
+    }
     const later = deferred(result);
     absorbRejection(result);
     if (later !== undefined) {
-      throw new InvalidArgumentError(
-        `onIndirectRead returned ${later === 'thenable' ? 'a promise or other thenable' : 'an iterator'}, whose work runs after the read it was asked about; the callback must refuse a read by throwing before it returns`,
-        'read-observer-callback',
+      return end(
+        new InvalidArgumentError(
+          `onIndirectRead returned ${later === 'thenable' ? 'a promise or other thenable' : 'an iterator'}, whose work runs after the read it was asked about; the callback must refuse a read by throwing before it returns`,
+          'read-observer-callback',
+        ),
       );
     }
     return read();

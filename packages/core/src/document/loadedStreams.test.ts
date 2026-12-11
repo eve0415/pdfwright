@@ -1,4 +1,4 @@
-import type { PdfReference } from '../object/pdfObject.ts';
+import type { PdfReference, ReadonlyPdfObject } from '../object/pdfObject.ts';
 import type { TestObject } from '../testing/pdfBuilder.ts';
 import type { LoadOptions } from './loadDocument.ts';
 import type { DecodedStream, DecodeStreamOptions } from './loadedStreams.ts';
@@ -804,6 +804,19 @@ const observe = (decode: (options: DecodeStreamOptions) => DecodedStream): reado
   }
 };
 
+// The error `run` throws, or undefined when it returns or is absent.
+const thrownBy = (run: (() => object) | undefined): Error | undefined => {
+  try {
+    run?.();
+  } catch (error: unknown) {
+    if (error instanceof Error) {
+      return error;
+    }
+    throw error;
+  }
+  return undefined;
+};
+
 const generator = function* (): Generator<number> {
   yield 1;
 };
@@ -933,6 +946,34 @@ describe('indirect read observer', () => {
     expect(caught).toBeInstanceOf(ParseError);
     expect(observe(decode)[1]).toBe(caught);
     expect(parses).toStrictEqual([4, 6, 6]);
+  });
+
+  it('settles a read the observer kept without calling with the error its follow ended with', async () => {
+    const document = predictorChain();
+    const refusal = new Error('too many objects');
+    let refusedRead: (() => ReadonlyPdfObject) | undefined;
+    const refused = thrownBy(() =>
+      document.decodeStream(reference, {
+        onIndirectRead: (_, read) => {
+          refusedRead = read;
+          throw refusal;
+        },
+      }),
+    );
+    let late: Promise<Error | undefined> | undefined;
+    // Set as a property, since the declared type takes no result.
+    const options = Object.defineProperty({} satisfies DecodeStreamOptions, 'onIndirectRead', {
+      value: (_: Readonly<PdfReference>, read: () => ReadonlyPdfObject) => {
+        late = Promise.resolve().then(() => thrownBy(read));
+        return late;
+      },
+    });
+    const deferredError = thrownBy(() => document.decodeStream(reference, options));
+    expect(refused).toBe(refusal);
+    expect(thrownBy(refusedRead)).toBe(refusal);
+    expect(deferredError).toBeInstanceOf(InvalidArgumentError);
+    expect(deferredError).toStrictEqual(expect.objectContaining({ reason: 'read-observer-callback' }));
+    expect(await late).toBe(deferredError);
   });
 
   it('charges a budget the same with an observer that reads, one that does not, and none', () => {
