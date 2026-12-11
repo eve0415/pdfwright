@@ -217,13 +217,15 @@ describe('loading from a random-access source', () => {
     };
     const document = loadDocument(source);
     const rendered = renderPage(document, 0, SIZE);
+    // A truncated offset misses its object, and the reconstruction that follows finds the same objects at the same offsets, so only its warning tells them apart.
     expect([
       document.pageCount,
       document.objectLocation(pdfReference(3, 0)),
+      document.warnings.map(({ code }) => code),
       rendered.width,
       rendered.height,
       rendered.rgba.every(value => value === 255),
-    ]).toStrictEqual([1, { kind: 'file', offset: offsets[2] }, 12, 24, true]);
+    ]).toStrictEqual([1, { kind: 'file', offset: offsets[2] }, ['resources-missing'], 12, 24, true]);
   });
 
   it.each<readonly [ImageEncoding, number]>([
