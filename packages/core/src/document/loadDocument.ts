@@ -102,7 +102,7 @@ export interface LoadOptions {
    */
   sourcePageBytes?: number;
   /**
-   * For a RandomAccessSource, the most bytes of its pages kept between reads, the page used least recently dropped first; a safe integer of at least twice `sourcePageBytes`, default 16 MiB. Only the cache's hits and misses depend on it: the bytes read and what is charged do not.
+   * For a RandomAccessSource, the most bytes of its pages kept between reads, the page used least recently dropped first; a safe integer of at least twice `sourcePageBytes`, default 16 MiB. What is charged does not depend on it, but the bytes the document asks the source's read for grow as it shrinks, since each page it has dropped is read again.
    * Ignored, and not checked, for a Uint8Array or an array of them. An invalid value throws InvalidArgumentError with reason `source-paging`.
    */
   sourceCacheBytes?: number;
