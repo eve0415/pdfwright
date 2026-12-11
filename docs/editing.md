@@ -210,3 +210,25 @@ PNG predictors count the sample bytes after stripping row tags. Flate or LZW out
 A raised limit is bounded only by that operation budget, and the read can allocate buffers up to the requested limit plus space for row tags and decoder work.
 
 Each method is one [document operation](../packages/core/README.md#work-per-operation), and a budget from [`createBudget`](../packages/core/README.md#one-budget-across-several-calls) charges several to one allowance. The decoded read charges the stream to `maxProcessedBytes` and the encoded read charges the work of resolving objects. Both reads run any pending conversion that produces the stream.
+
+### Row read
+
+`document.imageRows(reference, options)` returns a generator of an image XObject's rows, top first, so that a large image can be read, for example to downscale it, without holding its decoded data. Each row holds `ceil(Width × components × BitsPerComponent / 8)` bytes of packed samples, each row starting on a byte (ISO 32000-1:2008, 8.9.3), and is a fresh `Uint8Array<ArrayBuffer>` the caller owns and can keep or change. Width, Height, BitsPerComponent and ColorSpace come from the image dictionary (8.9.5.1, Table 89): an image mask has one component of 1 bit, and the colour space family gives the component count, Indexed 1, ICCBased its `N`, DeviceN the number of its colorant names and Lab 3. A value that gives no row size throws `ParseError` with reason `image-invalid`.
+
+It decodes the filters the decoded read decodes, FlateDecode and LZWDecode with their predictors, ASCIIHexDecode, ASCII85Decode, RunLengthDecode and the Identity Crypt filter, each filter reading the output of the one before it in chunks of 64 KiB as the rows are read. A predictor works on rows that its own DecodeParms size, from Colors, BitsPerComponent and Columns (7.4.4.3, Table 8), which can differ from the image's rows, and the read cuts image rows from its output. DCTDecode, JPXDecode, JBIG2Decode, CCITTFaxDecode and filters this library does not implement throw `UnsupportedFeatureError` with reason `stream-filter`.
+
+The call resolves the stream, its filters, its geometry and the decode parameters its filters read, and checks the options and every row size, so each of those refusals is thrown by the call rather than by the first row. The decode itself runs as the generator is read.
+
+| Condition                                                        | Error                     | Reason                 |
+| ---------------------------------------------------------------- | ------------------------- | ---------------------- |
+| An image row, or a predictor's row, past `maxRowBytes`           | `ResourceLimitError`      | `max-row-bytes`        |
+| More than 32 filters that decode                                 | `ResourceLimitError`      | `render-filter-stages` |
+| An image filter or a filter this library does not implement      | `UnsupportedFeatureError` | `stream-filter`        |
+| A Width, Height, BitsPerComponent or ColorSpace with no row size | `ParseError`              | `image-invalid`        |
+| Options that are not an object, or an invalid `maxRowBytes`      | `InvalidArgumentError`    | `stream-options`       |
+
+`maxRowBytes` defaults to 4 MiB and bounds the image row and each predictor's row, without a PNG row's tag byte. With it and the limit of 32 filters, what the read holds at once is bounded: at most 288.25 KiB for each filter and 128 KiB for each predictor, besides each predictor's rows and the row being cut.
+
+When the data ends before Height rows, the generator yields every whole row and then throws `ParseError` with reason `image-truncated`. A filter's own error for damaged data, such as a deflate stream cut short, is thrown once the rows before the damage are yielded, as the decoded read would throw it, unless every row came before it. The read stops at the last row and reads no further chunk, so a missing Flate trailer, bytes after the data or a damaged row past Height do not fail it, and no Flate trailer warning is reported.
+
+Each step of the generator runs under budgets of the document's limits that the read keeps for itself, as a stream from a streamed save's `toStream()` does: a budget from `createBudget` charges the call but not the rows, and a read left unfinished holds no operation open. A read of every row is charged what `decodeStream` charges for the stream, and a read that stops at the last row is charged only the chunks it decoded. A converted image generates its data when the first row is read.
