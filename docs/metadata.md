@@ -61,6 +61,12 @@ It returns `{ ok: true, packet }` with its wrapper, subject, top-level propertie
 
 It refuses a DOCTYPE and every entity but the five XML predefines, so no input expands.
 
+Each property's value is simple text, a URI, an array whose items are values of any kind, or a structure whose fields, each with its namespace and local name, are values of any kind in document order. Text and a structure carry the `xml:lang` in effect for them. A structure is read in each form XMP Part 1 7.6 allows: a nested `rdf:Description`, `rdf:parseType="Resource"`, and fields written as attributes. Only top-level properties carry spans. A qualified value (XMP Part 1 7.8), such as an element with an `rdf:value` child or an `rdf:li` with an attribute other than `xml:lang` and text, is `{ kind: 'opaque' }`, and so is an array or structure that holds one.
+
+Illustrator's `xmp:Thumbnails` reads as an `Alt` of structures whose `xmpGImg:image` field is the base64 JPEG with a line feed after every 76 characters, which a base64 decoder that skips white space reads.
+
+`readMetadata` compares only simple text and arrays of simple text with Info, and `setMetadata` leaves a managed property in any other form as written, with the `opaque-property-kept` finding.
+
 ### Duplicate properties
 
 A `duplicate-property` finding, here and in `readMetadata`, is reported once for each namespace and local name that occurs more than once.
