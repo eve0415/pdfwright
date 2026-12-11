@@ -108,6 +108,26 @@ const charged = (call: (document: LoadedDocument) => void): number => {
   return budget.processedBytes.spent;
 };
 
+// What renderPage charges in a mode on a page whose group 13 is on in D, has a View usage that a usage application with Event Print names and that turns it off, and has a Print usage dictionary 50 padded to 5000 bytes with no PrintState.
+const chargedInMode = (optionalContent: 'default' | 'print'): number => {
+  const document = loadDocument(
+    textPdfBytes({
+      pages: [{ content: '/OC /G BDC 0 0 5 5 re f EMC', mediaBox: '0 0 10 10', resources: '/Properties<</G 13 0 R>>' }],
+      objects: [
+        { number: 13, body: '<</Type/OCG/Name(G)/Usage<</View<</ViewState/OFF>>/Print 50 0 R>>>>' },
+        { number: 50, body: `<</Subtype/Watermark/Pad(${'x'.repeat(5000)})>>` },
+      ],
+      catalog: '/OCProperties<</OCGs[13 0 R]/D<</AS[<</Event/Print/Category[/View]/OCGs[13 0 R]>>]>>>>',
+    }),
+  );
+  const budget = createBudget([document]);
+  budget.run(() => {
+    renderPage(document, 0, { size: { kind: 'fit', width: 10, height: 10 }, optionalContent });
+    return undefined;
+  });
+  return budget.processedBytes.spent;
+};
+
 describe('what reading optional content charges', () => {
   it('charges each entry what it charged when the reader kept parsed records of each reading', () => {
     // Recorded before the reader kept its readings as integers and shared memberships: keeping less changes no charge.
@@ -118,5 +138,10 @@ describe('what reading optional content charges', () => {
       listColorants: charged(document => listColorants(document)),
       renderPage: charged(document => renderPage(document, 0, { size: { kind: 'fit', width: 10, height: 10 } })),
     }).toStrictEqual({ extractText: 120_226, extractTextIgnoring: 59_060, walkPaints: 126_248, listColorants: 126_620, renderPage: 151_689 });
+  });
+
+  it('charges the print mode for the Print usage it reads where the default mode stops at a category that changes the state', () => {
+    // The View usage already changes the state, so the default mode looks no further; the print mode reads dictionary 50, whose missing PrintState leaves the state unchanged.
+    expect({ default: chargedInMode('default'), print: chargedInMode('print') }).toStrictEqual({ default: 2343, print: 8027 });
   });
 });
