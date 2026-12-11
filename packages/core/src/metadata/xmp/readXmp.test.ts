@@ -475,12 +475,14 @@ describe('reading XMP packets', () => {
       '<rdf:Description rdf:about="" xmlns:p="urn:p" xml:lang="de">' +
         '<p:own xml:lang="en" rdf:parseType="Resource"><p:f>a</p:f><p:g xml:lang="fr">b</p:g></p:own>' +
         '<p:inherited p:f="c"/>' +
+        '<p:described xml:lang="en"><rdf:Description xml:lang="fr" p:f="g"/></p:described>' +
         '<p:alt><rdf:Alt><rdf:li xml:lang="x-default" rdf:parseType="Resource"><p:f>d</p:f></rdf:li><rdf:li xml:lang="ja"><rdf:Description p:f="e"/></rdf:li></rdf:Alt></p:alt>' +
         '</rdf:Description>',
     );
     expect(summary(text)).toStrictEqual([
       ['urn:pown', 'element', { kind: 'struct', fields: [textField('urn:p', 'f', 'a', 'en'), textField('urn:p', 'g', 'b', 'fr')], language: 'en' }],
       ['urn:pinherited', 'element', { kind: 'struct', fields: [textField('urn:p', 'f', 'c', 'de')], language: 'de' }],
+      ['urn:pdescribed', 'element', { kind: 'struct', fields: [textField('urn:p', 'f', 'g', 'fr')], language: 'en' }],
       [
         'urn:palt',
         'element',
