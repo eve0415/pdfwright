@@ -65,7 +65,7 @@ Each property's value is simple text, a URI, an array whose items are values of 
 
 Illustrator's `xmp:Thumbnails` reads as an `Alt` of structures whose `xmpGImg:image` field is the base64 JPEG with a line feed after every 76 characters, which a base64 decoder that skips white space reads.
 
-`readMetadata` compares only simple text and arrays of simple text with Info, and `setMetadata` leaves a managed property in any other form as written, with the `opaque-property-kept` finding.
+`readMetadata` compares only simple text and arrays of simple text with Info, and `setMetadata` keeps a managed property in any other form as written, with the `opaque-property-kept` finding, when the input leaves its key out and the packet holds the property once.
 
 ### Duplicate properties
 
