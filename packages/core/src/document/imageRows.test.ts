@@ -536,6 +536,8 @@ describe('imageRows', () => {
       const reference = addImage(document, { ...gray(6, 4), ...flate({ Predictor: pdfInteger(12), Columns: pdfInteger(6) }) }, encoded);
       expect(readUntilError(document, reference)).toStrictEqual({ rows, error: undefined });
       expect(() => document.decodeStream(reference)).toThrow(ParseError);
+      // The predictor's error names the fifth row's tag: four tagged rows of seven bytes come before it.
+      expect(() => document.decodeStream(reference)).toThrow(expect.objectContaining({ reason: undefined, offset: 28 }));
     });
   });
 
