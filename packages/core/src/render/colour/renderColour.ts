@@ -27,6 +27,7 @@ import { parseIccProfile } from '../../icc/iccProfile.ts';
 import { colorSpaceChannels } from '../../icc/iccStructure.ts';
 import { nameIs } from '../../object/nameBytes.ts';
 import { pdfName } from '../../object/pdfObject.ts';
+import { isSourceRefusal } from '../../parse/sourcePages.ts';
 import { functionEvaluationCost } from '../functionEvaluationCost.ts';
 import { DEFAULT_KEPT_STATE_SCALE_BYTES, scaledBound, scaledCount } from '../keptStateScale.ts';
 import { functionStreamBytes, meteredFunctionStream } from '../page/paintColour.ts';
@@ -201,7 +202,8 @@ const packed = (red: number, green: number, blue: number): number => level(red) 
 const clamped = (value: number, minimum: number, maximum: number): number => (value > minimum ? (value < maximum ? value : maximum) : minimum);
 
 // Errors that mean a profile, a colour space dictionary or a function cannot be used as written, as opposed to a limit or a missing operation, which propagate. A profile whose reading passes a limit, such as a damaged tag count over 8,192, therefore ends the conversion rather than falling back to its Alternate: a limit is not damage, and every limit ends the operation that meets it.
-const unusable = (error: unknown): boolean => unreadable(error) || error instanceof InvalidProfileError || error instanceof InvalidArgumentError;
+const unusable = (error: unknown): boolean =>
+  unreadable(error) || error instanceof InvalidProfileError || (error instanceof InvalidArgumentError && !isSourceRefusal(error));
 
 const detailOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 const reasonOf = (error: unknown): string | undefined =>

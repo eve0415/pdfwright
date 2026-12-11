@@ -430,7 +430,8 @@ class Scanner {
 
   constructor(source: ByteSource, context: RecoveryContext) {
     // A reconstruction scans one contiguous buffer; a source held as several segments is joined for it.
-    this.bytes = source.segments.length === 1 ? (source.segments[0] ?? new Uint8Array()) : source.copy(0, source.length).bytes;
+    const segments = source.inMemory();
+    this.bytes = segments?.length === 1 ? (segments[0] ?? new Uint8Array()) : source.copy(0, source.length).bytes;
     this.source = new ByteSource(this.bytes);
     this.endstreams = new EndstreamIndex(this.source, 'uncharged');
     this.context = context;

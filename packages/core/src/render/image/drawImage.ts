@@ -13,6 +13,7 @@ import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { ParseError } from '../../error/parseError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts';
+import { isSourceRefusal } from '../../parse/sourcePages.ts';
 import { rowCacheSlots } from '../colour/renderColour.ts';
 import { inverse, singular } from '../inverseMatrix.ts';
 import { GeometryError } from '../page/pageRender.ts';
@@ -89,7 +90,7 @@ const outcomeOf = (error: unknown, rowsRead: number): Failure | undefined => {
   if (error instanceof ResourceLimitError) {
     return IMAGE_LIMITS.has(error.reason) ? { kind: 'placeholder', warning: 'image-over-limit', why: error.message, reason: error.reason } : undefined;
   }
-  if (error instanceof ParseError || error instanceof UnsupportedFeatureError || error instanceof InvalidArgumentError) {
+  if (error instanceof ParseError || error instanceof UnsupportedFeatureError || (error instanceof InvalidArgumentError && !isSourceRefusal(error))) {
     const reason = reasonOf(error);
     if (rowsRead > 0) {
       return { kind: 'partial', why: error.message, reason };

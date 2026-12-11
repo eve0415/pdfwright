@@ -1,6 +1,7 @@
 import type { WorkBudget } from '../error/workBudget.ts';
 
 import { CreditedBudget, imageBytesBudget, isExhausted, processedBytesBudget } from '../error/workBudget.ts';
+import { isSourceRefusal } from '../parse/sourcePages.ts';
 
 /** Library code read the operation's meter outside any operation: an entry point is missing its scope. Internal; never a result of input. */
 export class OperationScopeError extends Error {
@@ -10,8 +11,8 @@ export class OperationScopeError extends Error {
   }
 }
 
-/** Whether an error must pass through every tolerant reader: an operation's budget running out, a read the document's beforeRead refused, or work running outside an operation. */
-export const mustPropagate = (error: unknown): boolean => error instanceof OperationScopeError || isExhausted(error);
+/** Whether an error must pass through every tolerant reader: an operation's budget running out, a read the document's beforeRead refused, a read of its RandomAccessSource that failed, or work running outside an operation. */
+export const mustPropagate = (error: unknown): boolean => error instanceof OperationScopeError || isExhausted(error) || isSourceRefusal(error);
 
 /** The limits of one operation: bytes processed, and decoded image bytes that colour conversion reads. */
 export interface OperationLimits {

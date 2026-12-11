@@ -2,6 +2,7 @@ import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfReference } from '../object/pdfObject.ts';
 import type { PdfObject as PublicPdfObject, ReadonlyPdfObject as PublicReadonlyPdfObject } from '../object/publicObject.ts';
 import type { LoadWarning } from '../parse/loadWarning.ts';
+import type { RandomAccessSource, SourcePaging } from '../parse/sourcePages.ts';
 import type { ObjectStreamMode } from '../save/objectStreamWriter.ts';
 import type { SaveWarning } from '../save/saveWarning.ts';
 import type { SavedPdf } from '../write/savedPdf.ts';
@@ -38,6 +39,7 @@ import { ByteSource } from '../parse/byteSource.ts';
 import { EndstreamIndex } from '../parse/endstreamIndex.ts';
 import { DEFAULT_MAX_TOKEN_BYTES } from '../parse/lexer.ts';
 import { DEFAULT_MAX_OBJECT_VALUES } from '../parse/parseObject.ts';
+import { isOfferedSource } from '../parse/sourcePages.ts';
 import { fullRewrite } from '../save/fullRewrite.ts';
 import { incrementalSave, refuseObjectNumber } from '../save/incrementalSave.ts';
 import { readObjectStreamMode } from '../save/objectStreamWriter.ts';
@@ -92,8 +94,18 @@ export interface LoadOptions {
    * Soft masks and inline images count as images; an image converted again in another call or another read of a streamed save counts again. Past it, ResourceLimitError with reason `max-image-bytes`.
    */
   maxImageBytes?: number;
-  /** Approximate memory budget, in bytes, of each of two caches kept between reads: parsed objects with any joined stream data, and decoded object streams beyond the four read last; default 8 MiB. Those four stay decoded outside both, each of at most `maxDecodedBytes` of data and `maxObjectStreamMembers` members; 0 turns both caches off. Borrowed input buffers are free. Segmented data costs 128 bytes per wrapper plus 256 per span. */
+  /** Approximate memory budget, in bytes, of each of two caches kept between reads: parsed objects with any joined stream data, and decoded object streams beyond the four read last; default 8 MiB. Those four stay decoded outside both, each of at most `maxDecodedBytes` of data and `maxObjectStreamMembers` members; 0 turns both caches off. Borrowed input buffers are free, as is stream data within one page of a RandomAccessSource. Segmented data costs 128 bytes per wrapper plus 256 per span. */
   parsedObjectCacheBytes?: number;
+  /**
+   * For a RandomAccessSource, the bytes of each page the source is read in, a safe integer of at least 4,096; default 1 MiB. The document reads and charges the source as it would the same file given as an array of segments of this many bytes, so this value changes what `maxProcessedBytes` counts for it.
+   * Ignored, and not checked, for a Uint8Array or an array of them. An invalid value throws InvalidArgumentError with reason `source-paging`.
+   */
+  sourcePageBytes?: number;
+  /**
+   * For a RandomAccessSource, the most bytes of its pages kept between reads, the page used least recently dropped first; a safe integer of at least twice `sourcePageBytes`, default 16 MiB. Only the cache's hits and misses depend on it: the bytes read and what is charged do not.
+   * Ignored, and not checked, for a Uint8Array or an array of them. An invalid value throws InvalidArgumentError with reason `source-paging`.
+   */
+  sourceCacheBytes?: number;
   /** A page tree whose Count disagrees with its leaves: throw ('error', the default) or use the leaves. */
   pageCountMismatch?: 'error' | 'use-leaves';
   /** A reference whose generation differs from its object's in-use entry: throw ('error', the default) or read it as null. */
@@ -263,6 +275,31 @@ const observer = (beforeRead: unknown): ((read: SourceRead) => CallbackResult) |
     throw new InvalidArgumentError('beforeRead must be a function', 'read-observer-callback');
   }
   return beforeRead;
+};
+
+const DEFAULT_SOURCE_PAGE_BYTES = 1024 * 1024;
+const DEFAULT_SOURCE_CACHE_BYTES = 16 * 1024 * 1024;
+// House limit, not a PDF rule: a page holds at least the 4,096 bytes a parse that runs out of its window copies first, and the cache at least two pages, so that a read across a page boundary finds both pages kept.
+const MIN_SOURCE_PAGE_BYTES = 4096;
+
+const sourcePaging = (options: LoadOptions): SourcePaging => {
+  const pageBytes = options.sourcePageBytes ?? DEFAULT_SOURCE_PAGE_BYTES;
+  if (!Number.isSafeInteger(pageBytes) || pageBytes < MIN_SOURCE_PAGE_BYTES) {
+    throw new InvalidArgumentError(
+      `sourcePageBytes ${shownValue(pageBytes)} is not a safe integer of at least 4,096`,
+      'source-paging',
+      'options.sourcePageBytes',
+    );
+  }
+  const cacheBytes = options.sourceCacheBytes ?? DEFAULT_SOURCE_CACHE_BYTES;
+  if (!Number.isSafeInteger(cacheBytes) || cacheBytes < 2 * pageBytes) {
+    throw new InvalidArgumentError(
+      `sourceCacheBytes ${shownValue(cacheBytes)} is not a safe integer of at least twice sourcePageBytes`,
+      'source-paging',
+      'options.sourceCacheBytes',
+    );
+  }
+  return { pageBytes, cacheBytes };
 };
 
 const sessionOptions = (options: LoadOptions, sourceLength: number): LoadSession['options'] => ({
@@ -738,13 +775,15 @@ const resourcesAbsence = (store: ObjectResolver): ((entry: PageEntry) => boolean
 /**
  * Reads a PDF from its bytes, held as one array or as the segments of an earlier save, borrowing segments even in shared or resizable memory at their current lengths. A single array in shared or resizable memory is copied; stream data is read as a view or ordered spans of the input.
  * The document and its saves keep views of the bytes, which keep each whole buffer reachable, so the bytes must not change or be transferred while either is in use. Reading a borrowed buffer that was detached or shrunk below its retained range throws InvalidArgumentError with reason `detached-input`, including when a save reads its chunks.
+ * Given a RandomAccessSource instead, the document reads the file on demand in pages of `sourcePageBytes`, keeping at most `sourceCacheBytes` of them, and reads the bytes of a stream only when they are used; every read of the same range must return the same bytes for as long as the document is in use. Such a document cannot be saved, nor its pages copied or placed: those throw InvalidArgumentError with reason `paged-source`.
+ * An input with a `read` property is read as a RandomAccessSource; one without a `byteLength` that is a non-negative safe integer, or whose `read` is not a function, throws InvalidArgumentError with reason `random-access-source`. A `read` that throws refuses the read with ResourceLimitError reason `source-read-failed`, the thrown value as `cause`; one that returns anything other than the number of bytes asked for, a promise included, throws InvalidArgumentError with reason `source-read-result`; and one that reads the document or the source again is refused with reason `source-read-reentry`, which leaving `read` refuses the read as any other throw does.
  * Objects are normally parsed on demand. Damage of the kinds `LoadWarningCode` names is repaired and reported as a load warning; cross-reference data that does not describe the file is rebuilt by scanning it.
  * A page whose Resources does not parse or is not a dictionary loads, and reading its resources throws ParseError. Content interpretation and inspection report one that does not parse or is neither a dictionary nor a stream on that page, and comparison reports one that does not parse as undecodable, compares no resources on that page, and compares its fonts as if that page had none.
  * Reconstruction skips unreadable objects, object streams and members, reports load warnings, and reads references to absent objects as null; resource limits still throw ResourceLimitError.
  * Encrypted documents throw EncryptedDocumentError.
  */
-export const loadDocument = (input: Uint8Array | ReadonlyArray<Uint8Array>, options: LoadOptions = {}): LoadedDocument => {
-  const source = new ByteSource(input);
+export const loadDocument = (input: Uint8Array | ReadonlyArray<Uint8Array> | RandomAccessSource, options: LoadOptions = {}): LoadedDocument => {
+  const source = new ByteSource(input, isOfferedSource(input) ? sourcePaging(options) : undefined);
   const limits = {
     maxProcessedBytes: count(options.maxProcessedBytes, defaultMaxProcessedBytes(source.length), 'maxProcessedBytes'),
     maxImageBytes: count(options.maxImageBytes, defaultMaxImageBytes(source.length), 'maxImageBytes'),

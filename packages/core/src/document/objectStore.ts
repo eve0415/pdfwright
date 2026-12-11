@@ -205,10 +205,13 @@ export class ObjectStore {
     this.beforeRead = context.beforeRead;
   }
 
-  // Refuses a read of the store's objects made from inside beforeRead, whether a cache would serve it or not.
+  // Refuses a read of the store's objects made from inside beforeRead or from inside the read of a RandomAccessSource, whether a cache would serve it or not.
   private enter(): void {
     if (this.observing) {
       throw new InvalidArgumentError('the beforeRead callback read an object of the document it observes', 'read-observer-reentry');
+    }
+    if (this.source.pages?.busy === true) {
+      throw new InvalidArgumentError("the source's read read an object of the document it serves", 'source-read-reentry');
     }
   }
 

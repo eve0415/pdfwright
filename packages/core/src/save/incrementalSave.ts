@@ -11,6 +11,7 @@ import { ByteWriter } from '../bytes/byteWriter.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { createMd5 } from '../hash/md5.ts';
 import { PdfDictionaryEntries, pdfArray, pdfInteger, pdfName } from '../object/pdfObject.ts';
+import { pagedSourceError } from '../parse/sourcePages.ts';
 import { savedPdf, streamedPdf } from '../write/savedPdf.ts';
 import { FREE } from '../xref/objectIndex.ts';
 import { MAX_OBJECT_NUMBER } from '../xref/xrefSection.ts';
@@ -255,9 +256,13 @@ export const incrementalSave = (input: SaveInput): SavedPdf => {
   const warn = (warning: SaveWarning): void => {
     warnings.push(warning);
   };
+  const segments = store.source.inMemory();
+  if (segments === undefined) {
+    throw pagedSourceError('save');
+  }
   // Without changes the source is the update; a caller who supplies a file identifier gets an update section that carries it.
   if (input.changes.size === 0 && input.trailerChanges.length === 0 && input.fileIdentifier === 'derive') {
-    return savedPdf(store.source.segments, { mode: 'incremental', warnings });
+    return savedPdf(segments, { mode: 'incremental', warnings });
   }
   // The update's cross-reference stream takes the number Size, above every object it writes.
   if (structure.lastSectionKind === 'stream') {
@@ -268,7 +273,7 @@ export const incrementalSave = (input: SaveInput): SavedPdf => {
     warn({ code: 'linearization-invalidated', detail: 'the update makes the file an ordinary PDF; its linearization data no longer applies' });
   }
   const emitter = new PdfEmitter();
-  for (const segment of store.source.segments) {
+  for (const segment of segments) {
     emitter.view(segment);
   }
   const last = store.source.byteAt(store.source.length - 1);
