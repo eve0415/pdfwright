@@ -417,11 +417,13 @@ describe('reading XMP packets', () => {
   });
 
   // XMP Part 1 6: an array item and a field may hold a value of any kind.
-  it('reads arrays and structures nested in each other, and URI items', () => {
+  // An empty rdf:li whose attributes are all fields is a structure, as an empty property element is (RDF/XML Syntax 2.12).
+  it('reads arrays and structures nested in each other, URI items and items of attribute fields', () => {
     const text = packet(
       '<rdf:Description rdf:about="" xmlns:p="urn:p">' +
         '<p:nested rdf:parseType="Resource"><p:list><rdf:Seq><rdf:li>a</rdf:li><rdf:li rdf:resource="urn:b"/></rdf:Seq></p:list><p:inner p:f="c"/></p:nested>' +
         '<p:matrix><rdf:Seq><rdf:li><rdf:Seq><rdf:li>1</rdf:li><rdf:li>2</rdf:li></rdf:Seq></rdf:li><rdf:li><rdf:Bag/></rdf:li></rdf:Seq></p:matrix>' +
+        '<p:fieldItems><rdf:Bag><rdf:li p:q="x"/></rdf:Bag></p:fieldItems>' +
         '</rdf:Description>',
     );
     expect(summary(text)).toStrictEqual([
@@ -467,6 +469,7 @@ describe('reading XMP packets', () => {
           ],
         },
       ],
+      ['urn:pfieldItems', 'element', { kind: 'array', type: 'Bag', items: [{ kind: 'struct', fields: [textField('urn:p', 'q', 'x')], language: undefined }] }],
     ]);
   });
 
