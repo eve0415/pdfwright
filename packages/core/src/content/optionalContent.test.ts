@@ -36,17 +36,28 @@ const C = '12 0 R';
 const properties = (configuration: string, groups = `${A} ${B} ${C}`): string => `/OCProperties<</OCGs[${groups}]/D<<${configuration}>>>>`;
 
 // A reader over a one-page document with the catalog entries and objects given.
-const reader = (catalog: string, objects: ReadonlyArray<TestObject> = []): OptionalContent =>
-  new OptionalContent(textPdf({ pages: [{}], objects: [...GROUPS, ...objects], catalog }));
+const reader = (catalog: string, objects: ReadonlyArray<TestObject> = [], mode: 'default' | 'print' = 'default'): OptionalContent =>
+  new OptionalContent(textPdf({ pages: [{}], objects: [...GROUPS, ...objects], catalog }), mode);
 
 const summary = ({ visibility, warnings, complete }: Membership): string =>
   [visibility, ...warnings.map(warning => warning.code), ...(complete ? [] : ['incomplete'])].join(' ');
 
 // The membership of each object number, read in order by one reader.
-const memberships = (catalog: string, objects: ReadonlyArray<TestObject>, numbers: ReadonlyArray<number>): Array<string> => {
-  const content = reader(catalog, objects);
+const memberships = (
+  catalog: string,
+  objects: ReadonlyArray<TestObject>,
+  numbers: ReadonlyArray<number>,
+  mode: 'default' | 'print' = 'default',
+): Array<string> => {
+  const content = reader(catalog, objects, mode);
   return numbers.map(number => summary(content.membership(pdfReference(number, 0))));
 };
+
+// The memberships of each object number under the default mode, then under the print mode.
+const both = (catalog: string, objects: ReadonlyArray<TestObject>, numbers: ReadonlyArray<number>): Array<Array<string>> => [
+  memberships(catalog, objects, numbers),
+  memberships(catalog, objects, numbers, 'print'),
+];
 
 // Membership dictionaries numbered from 20, one per body.
 const numbered = (bodies: ReadonlyArray<string>): Array<TestObject> => bodies.map((body, index) => ({ number: 20 + index, body }));
@@ -235,6 +246,91 @@ describe('optional content configuration', () => {
       { number: 22, body: '/OCG' },
     ];
     expect(memberships(properties(`/OFF[${A}]`), objects, [20, 21, 22])).toStrictEqual(['none', 'none', 'none']);
+  });
+});
+
+describe('optional content in print mode', () => {
+  it('hides a group the default configuration turns on whose PrintState is OFF, and shows one it turns off whose PrintState is ON', () => {
+    // ISO 32000-1:2008, Table 102: PrintState is the state the group is set to when printed. Group A has no usage and keeps its state in both modes.
+    const objects = [
+      { number: 13, body: '<</Type/OCG/Usage<</Print<</PrintState/OFF>>>>>>' },
+      { number: 14, body: '<</Type/OCG/Usage<</Print<</PrintState/ON>>>>>>' },
+    ];
+    expect(both(properties('/OFF[14 0 R]', `${A} 13 0 R 14 0 R`), objects, [13, 14, 10])).toStrictEqual([
+      ['visible optional-content', 'hidden optional-content', 'visible'],
+      ['hidden', 'visible', 'visible'],
+    ]);
+  });
+
+  it('keeps the default state of groups without usage', () => {
+    expect(both(properties(`/OFF[${B}]`), [], [10, 11, 12])).toStrictEqual([
+      ['visible', 'hidden', 'visible'],
+      ['visible', 'hidden', 'visible'],
+    ]);
+  });
+
+  it('keeps the default state of a group whose Print usage has no PrintState', () => {
+    // Table 103: "If PrintState is not present, the state of the optional content group shall be left unchanged".
+    const objects = [
+      { number: 13, body: '<</Type/OCG/Usage<</Print<</Subtype/Watermark>>/View<</ViewState/OFF>>>>>>' },
+      { number: 14, body: '<</Type/OCG/Usage<</Print<</Subtype/Watermark>>/View<</ViewState/ON>>>>>>' },
+    ];
+    expect(both(properties('/OFF[14 0 R]', '13 0 R 14 0 R'), objects, [13, 14])).toStrictEqual([
+      ['visible', 'hidden'],
+      ['visible', 'hidden'],
+    ]);
+  });
+
+  it('hides a listed group that neither ON nor OFF names whose PrintState is OFF', () => {
+    // Table 101: BaseState ON turns on a group neither array names.
+    const objects = [{ number: 13, body: '<</Type/OCG/Usage<</Print<</PrintState/OFF>>>>>>' }];
+    expect(both(properties(`/ON[${A}]/OFF[${B}]`, `${A} ${B} 13 0 R`), objects, [13, 10, 11])).toStrictEqual([
+      ['visible optional-content', 'visible', 'hidden'],
+      ['hidden', 'visible', 'hidden'],
+    ]);
+  });
+
+  it('gives a group OCProperties OCGs does not list no effect, whatever its PrintState', () => {
+    // Table 100: every group shall be listed in OCGs, so one that is not has no effect in either mode.
+    const objects = [{ number: 13, body: '<</Type/OCG/Usage<</Print<</PrintState/OFF>>>>>>' }];
+    expect(both(properties('', A), objects, [13, 10])).toStrictEqual([
+      ['none optional-content', 'visible'],
+      ['none optional-content', 'visible'],
+    ]);
+  });
+
+  it('gives a group whose intents the configuration does not use no effect, whatever its PrintState', () => {
+    // 8.11.2.3: such a group "shall have no effect on visibility", so its PrintState is not applied.
+    const objects = [{ number: 13, body: '<</Type/OCG/Intent/Design/Usage<</Print<</PrintState/OFF>>>>>>' }];
+    expect(both(properties('', `${A} 13 0 R`), objects, [13, 10])).toStrictEqual([
+      ['none', 'visible'],
+      ['none', 'visible'],
+    ]);
+  });
+
+  it('applies the own PrintState and not the categories a usage application with Event Print names', () => {
+    // The off group's View usage, which the Print application names, would turn it on under 8.11.4.5; its own PrintState of OFF decides.
+    const objects = [
+      { number: 13, body: '<</Type/OCG/Usage<</Print<</PrintState/OFF>>/View<</ViewState/ON>>>>>>' },
+      { number: 14, body: '<</Type/OCG/Usage<</View<</ViewState/OFF>>>>>>' },
+    ];
+    const catalog = properties(`/OFF[13 0 R]/AS[<</Event/Print/Category[/View]/OCGs[13 0 R 14 0 R]>>]`, '13 0 R 14 0 R');
+    expect(both(catalog, objects, [13, 14])).toStrictEqual([
+      ['hidden optional-content', 'visible optional-content'],
+      ['hidden', 'visible'],
+    ]);
+  });
+
+  it('composes the print states of groups through membership dictionaries', () => {
+    // Group 13 is on by D and off by its PrintState, group A is on, group B is off; 8.11.2.2, Table 99 combines their states.
+    const objects = [
+      { number: 13, body: '<</Type/OCG/Usage<</Print<</PrintState/OFF>>>>>>' },
+      ...numbered([`<</Type/OCMD/OCGs[${A} 13 0 R]/P/AllOn>>`, '<</Type/OCMD/VE[/Not 13 0 R]>>', `<</Type/OCMD/VE[/Or ${B} 13 0 R]>>`]),
+    ];
+    expect(both(properties(`/OFF[${B}]`, `${A} ${B} 13 0 R`), objects, [20, 21, 22])).toStrictEqual([
+      ['visible optional-content', 'hidden optional-content', 'visible optional-content'],
+      ['hidden', 'visible', 'hidden'],
+    ]);
   });
 });
 

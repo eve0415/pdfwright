@@ -160,7 +160,7 @@ describe('renderPage option domains', () => {
 
   it.each([
     { name: 'box', cases: ['cropbox', 'Trim', 'ArtBox ', '', 5, null, true, ['CropBox']] },
-    { name: 'optionalContent', cases: ['Default', 'all', 'honour', '', 1, null, false] },
+    { name: 'optionalContent', cases: ['Default', 'all', 'honour', 'Print', 'printed', '', 1, null, false] },
     { name: 'annotations', cases: ['View', 'print', 'all', '', 1, null, true] },
     { name: 'outputIntent', cases: ['Honour', 'honor', 'default', '', 1, null, true] },
     { name: 'background', cases: ['white', 'Paper', 'opaque', '', 1, null, false] },
@@ -242,6 +242,7 @@ describe('renderPage options that are accepted', () => {
       { box: undefined, optionalContent: undefined, annotations: undefined, outputIntent: undefined, background: undefined },
       { box: 'CropBox', optionalContent: 'default', annotations: 'view', outputIntent: 'honour', background: 'paper' },
       { optionalContent: 'ignore', annotations: 'printable', outputIntent: 'ignore' },
+      { optionalContent: 'print' },
       { annotations: 'none' },
     ];
     expect(given.map(options => pixelsOf({ size: PPI_72, ...Object(options) }))).toStrictEqual(given.map(() => RED_SQUARE));
