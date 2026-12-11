@@ -452,6 +452,17 @@ describe('LoadOptions.beforeRead', () => {
         get: (_, property) => (property === 'then' ? (): void => undefined : undefined),
       },
     );
+    // The same thenable with a prototype that cannot be read.
+    const unreadable = new Proxy(
+      {},
+      {
+        getPrototypeOf: () => {
+          throw new Error('a trap that throws');
+        },
+        has: (_, property) => property === 'then',
+        get: (_, property) => (property === 'then' ? (): void => undefined : undefined),
+      },
+    );
     const later = {
       'an async function that rejects': async () => {
         await Promise.resolve();
@@ -461,6 +472,7 @@ describe('LoadOptions.beforeRead', () => {
         await Promise.resolve();
       },
       'a function returning a thenable': () => thenable,
+      'a function returning a thenable whose prototype cannot be read': () => unreadable,
       'a generator function': generator,
     } satisfies Record<string, () => object>;
 

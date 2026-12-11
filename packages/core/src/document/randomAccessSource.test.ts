@@ -362,6 +362,41 @@ describe('a refused read of the source', () => {
     expect(load).toThrow(expect.objectContaining({ reason: 'source-read-result' }));
   });
 
+  it.each<readonly [string, () => object]>([
+    [
+      'a revoked proxy',
+      () => {
+        const { proxy, revoke } = Proxy.revocable({}, {});
+        revoke();
+        return proxy;
+      },
+    ],
+    [
+      'a proxy whose getPrototypeOf throws a ParseError',
+      () =>
+        new Proxy(
+          {},
+          {
+            getPrototypeOf: () => {
+              throw new ParseError('a trap that throws', 0);
+            },
+          },
+        ),
+    ],
+  ])('refuses a read that returns %s, rather than letting the check of the result throw', (_name, result) => {
+    const source = {
+      byteLength: bytes.length,
+      read: (offset: number, target: Uint8Array): object => {
+        target.set(bytes.subarray(offset, offset + target.length));
+        return result();
+      },
+    };
+    // @ts-expect-error A read that returns an object is refused by the declared type and by the load.
+    const load = (): LoadedDocument => loadDocument(source, paging);
+    expect(load).toThrow(InvalidArgumentError);
+    expect(load).toThrow(expect.objectContaining({ reason: 'source-read-result' }));
+  });
+
   it('passes a failed read of image data during a render through the image drawing, which would draw a placeholder for damage', () => {
     const image = filePdf([10], imageBody('raw', 300, 300, 3));
     const { start, end } = dataOf(image);
