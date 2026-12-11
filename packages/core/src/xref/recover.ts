@@ -1,7 +1,7 @@
-import type { WorkBudget } from '../error/workBudget.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfObject } from '../object/pdfObject.ts';
 import type { ParsedIndirectObject } from '../parse/indirectObject.ts';
+import type { LexWindow } from '../parse/lexer.ts';
 import type { LexContext } from '../parse/lexer.ts';
 import type { LoadWarning } from '../parse/loadWarning.ts';
 import type { DecodedObjectStream, ObjectStreamContext } from './objectStream.ts';
@@ -11,6 +11,7 @@ import { currentMeter } from '../document/operation.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
+import { WorkBudget } from '../error/workBudget.ts';
 import { deepEqual } from '../object/deepEqual.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { valueDigest } from '../object/valueDigest.ts';
@@ -21,6 +22,7 @@ import { parseIndirectObject } from '../parse/indirectObject.ts';
 import { Lexer } from '../parse/lexer.ts';
 import { HeldWarnings } from '../parse/loadWarning.ts';
 import { VALUE_WEIGHT, chargeLexer, fileValueLimit, parseObject } from '../parse/parseObject.ts';
+import { WindowEndError } from '../parse/windowEndError.ts';
 
 import { refuseEncryption } from './encryption.ts';
 import { ObjectIndex } from './objectIndex.ts';
@@ -202,31 +204,21 @@ const typeName = (value: PdfObject): string => {
   return text;
 };
 
-const matchesAt = (bytes: Uint8Array, position: number, pattern: ReadonlyArray<number>): boolean =>
-  pattern.every((byte, index) => bytes[position + index] === byte);
-
-const indexOfPattern = (bytes: Uint8Array, pattern: ReadonlyArray<number>, from: number): number => {
-  for (let position = bytes.indexOf(pattern[0] ?? 0, from); position >= 0; position = bytes.indexOf(pattern[0] ?? 0, position + 1)) {
-    if (matchesAt(bytes, position, pattern)) {
-      return position;
-    }
-  }
-  return -1;
-};
-
 const isBoundary = (byte: number | undefined): boolean => byte === undefined || !isRegular(byte);
 
-const skipDigitsBack = (bytes: Uint8Array, end: number): number => {
+const isDigit = (byte: number | undefined): boolean => byte !== undefined && byte >= 0x30 && byte <= 0x39;
+
+const skipDigitsBack = (source: ByteSource, end: number): number => {
   let position = end;
-  while (position > 0 && (bytes[position - 1] ?? 0) >= 0x30 && (bytes[position - 1] ?? 0) <= 0x39) {
+  while (position > 0 && isDigit(source.byteAt(position - 1))) {
     position--;
   }
   return position;
 };
 
-const skipDigitsForward = (bytes: Uint8Array, start: number): number => {
+const skipDigitsForward = (source: ByteSource, start: number): number => {
   let position = start;
-  while ((bytes[position] ?? 0) >= 0x30 && (bytes[position] ?? 0) <= 0x39) {
+  while (isDigit(source.byteAt(position))) {
     position++;
   }
   return position;
@@ -240,33 +232,33 @@ const latin1 = (bytes: Uint8Array): string => {
   return text;
 };
 
-const skipWhitespaceBack = (bytes: Uint8Array, end: number): number => {
+const skipWhitespaceBack = (source: ByteSource, end: number): number => {
   let position = end;
-  while (position > 0 && isWhitespace(bytes[position - 1] ?? 0)) {
+  while (position > 0 && isWhitespace(source.byteAt(position - 1) ?? 0)) {
     position--;
   }
   return position;
 };
 
 // Walks back from the keyword obj over white space, the generation, white space and the object number, which must follow a delimiter, white space or the start of the file.
-const headerStart = (bytes: Uint8Array, keyword: number): number | undefined => {
-  if (!isBoundary(bytes[keyword + 3])) {
+const headerStart = (source: ByteSource, keyword: number): number | undefined => {
+  if (!isBoundary(source.byteAt(keyword + 3))) {
     return undefined;
   }
-  const generationEnd = skipWhitespaceBack(bytes, keyword);
+  const generationEnd = skipWhitespaceBack(source, keyword);
   if (generationEnd === keyword) {
     return undefined;
   }
-  const generationStart = skipDigitsBack(bytes, generationEnd);
+  const generationStart = skipDigitsBack(source, generationEnd);
   if (generationStart === generationEnd) {
     return undefined;
   }
-  const numberEnd = skipWhitespaceBack(bytes, generationStart);
+  const numberEnd = skipWhitespaceBack(source, generationStart);
   if (numberEnd === generationStart) {
     return undefined;
   }
-  const numberStart = skipDigitsBack(bytes, numberEnd);
-  if (numberStart === numberEnd || !isBoundary(bytes[numberStart - 1]) || numberEnd - numberStart > 10) {
+  const numberStart = skipDigitsBack(source, numberEnd);
+  if (numberStart === numberEnd || !isBoundary(source.byteAt(numberStart - 1)) || numberEnd - numberStart > 10) {
     return undefined;
   }
   return numberStart;
@@ -411,9 +403,50 @@ class Replay {
   }
 }
 
+// The bytes a window read from the source first holds when a parse runs out of the segment it started in, as ByteSource.parseAt copies.
+const MIN_WINDOW = 4096;
+
+/**
+ * A budget that holds what one attempt at a parse charges until the attempt is kept, so that an attempt a window cut short is not charged, and charges `outer` once its charges pass what `outer` has left, so that `outer` throws its own error then.
+ */
+class StagedBudget extends WorkBudget {
+  private readonly outer: WorkBudget;
+  private charged = 0;
+
+  constructor(outer: WorkBudget) {
+    super(outer.remaining, 'max-processed-bytes', 'a staged parse passed its budget');
+    this.outer = outer;
+  }
+
+  override charge(steps: number): void {
+    this.used += steps;
+    if (this.used > this.limit) {
+      this.commit();
+    }
+  }
+
+  override refuse(): never {
+    this.commit();
+    return this.outer.refuse();
+  }
+
+  override error(): ResourceLimitError {
+    return this.outer.error();
+  }
+
+  /** Charges `outer` what the attempt has charged since the last commit. */
+  commit(): void {
+    const steps = this.used - this.charged;
+    this.charged = this.used;
+    if (steps > 0) {
+      this.outer.charge(steps);
+    }
+  }
+}
+
 class Scanner {
+  // The file as one segment, or, for a source read in pages, the source itself.
   private readonly source: ByteSource;
-  private readonly bytes: Uint8Array;
   private readonly context: RecoveryContext;
   readonly copies = new CopyTable();
   readonly trailers: Array<PdfDictionaryEntries> = [];
@@ -429,10 +462,10 @@ class Scanner {
   private readonly endstreams: EndstreamIndex;
 
   constructor(source: ByteSource, context: RecoveryContext) {
-    // A reconstruction scans one contiguous buffer; a source held as several segments is joined for it.
+    // A reconstruction of a file held in memory scans one contiguous buffer, a file held as several segments joined for it. A source read in pages is scanned through its pages instead, its objects parsed as parseWhole parses them, so that it is charged as that buffer would be.
     const segments = source.inMemory();
-    this.bytes = segments?.length === 1 ? (segments[0] ?? new Uint8Array()) : source.copy(0, source.length).bytes;
-    this.source = new ByteSource(this.bytes);
+    this.source =
+      segments === undefined ? source : new ByteSource(segments.length === 1 ? (segments[0] ?? new Uint8Array()) : source.copy(0, source.length).bytes);
     this.endstreams = new EndstreamIndex(this.source, 'uncharged');
     this.context = context;
   }
@@ -449,9 +482,40 @@ class Scanner {
     this.recovered++;
   }
 
+  /**
+   * Runs `parse` at `offset` as it runs over the file in one buffer: in the segment that holds it, the whole file when it is held in memory, and, while it reaches the end of a window before the end of the file, again over larger windows read from the source, which it reads, keeps views of and charges as it does that buffer.
+   * Only the attempt that completes, or that fails other than by running out of bytes, is charged, as the one parse over the buffer is; an attempt is cut short at the end of its window only after reading what the buffer's parse reads up to there, so a budget it passes the buffer's parse passes too.
+   */
+  private parseWhole<T>(offset: number, parse: (window: LexWindow, local: number, context: LexContext, meter: WorkBudget) => T): T {
+    const meter = currentMeter();
+    let window = this.source.window(offset);
+    let size = Math.max(MIN_WINDOW, 2 * (window.base + window.bytes.length - offset));
+    for (;;) {
+      const staged = new StagedBudget(meter);
+      try {
+        const result = parse(window, offset - window.base, quiet(this.context.maxTokenBytes), staged);
+        staged.commit();
+        return result;
+      } catch (error: unknown) {
+        if (!(error instanceof WindowEndError) || window.final) {
+          staged.commit();
+          throw error;
+        }
+      }
+      const { bytes, base, final } = this.source.copy(offset, offset + size);
+      window = { bytes, base, final, sourceLength: this.source.length };
+      size *= 2;
+    }
+  }
+
+  // The bytes from `start` to `end`: a view of the buffer that holds the file, or a range read from a source read in pages.
+  private span(start: number, end: number): Uint8Array {
+    return this.source.inMemory() === undefined ? this.source.copy(start, end).bytes : (this.source.views(start, end)[0] ?? new Uint8Array());
+  }
+
   private parseObjectAt(offset: number): ParsedIndirectObject | undefined {
     try {
-      return this.source.parseAt(offset, quiet(this.context.maxTokenBytes), (window, local, context) =>
+      return this.parseWhole(offset, (window, local, context, meter) =>
         parseIndirectObject(
           window,
           local,
@@ -461,7 +525,7 @@ class Scanner {
             maxObjectValues: this.context.maxObjectValues,
             endstreams: this.endstreams,
           },
-          currentMeter(),
+          meter,
         ),
       );
     } catch (error: unknown) {
@@ -474,28 +538,31 @@ class Scanner {
   }
 
   private trailerAt(keyword: number): number {
-    const lexer = new Lexer({ bytes: this.bytes, base: 0, final: true }, keyword + TRAILER.length, quiet(this.context.maxTokenBytes));
-    const meter = currentMeter();
     try {
-      const value = parseObject(lexer, this.context.maxNesting, fileValueLimit(this.context));
-      if (value.kind === 'dictionary') {
-        this.trailers.push(value.entries);
-      }
-      return lexer.position;
+      return this.parseWhole(keyword + TRAILER.length, (window, local, context, meter) => {
+        const lexer = new Lexer(window, local, context);
+        try {
+          const value = parseObject(lexer, this.context.maxNesting, fileValueLimit(this.context));
+          if (value.kind === 'dictionary') {
+            this.trailers.push(value.entries);
+          }
+          return lexer.base + lexer.position;
+        } finally {
+          chargeLexer(meter, lexer);
+        }
+      });
     } catch (error: unknown) {
       if (error instanceof ParseError) {
         return keyword + TRAILER.length;
       }
       throw error;
-    } finally {
-      chargeLexer(meter, lexer);
     }
   }
 
   private object(header: number, keyword: number): number {
     const object = this.parseObjectAt(header);
     if (object === undefined) {
-      const digits = this.bytes.subarray(header, skipDigitsForward(this.bytes, header));
+      const digits = this.span(header, skipDigitsForward(this.source, header));
       this.unreadable.add(Number(latin1(digits)));
       return keyword + OBJ.length;
     }
@@ -533,26 +600,26 @@ class Scanner {
   }
 
   private afterTrailer(keyword: number): number {
-    const isKeyword = isBoundary(this.bytes[keyword - 1]) && isBoundary(this.bytes[keyword + TRAILER.length]);
+    const isKeyword = isBoundary(this.source.byteAt(keyword - 1)) && isBoundary(this.source.byteAt(keyword + TRAILER.length));
     return isKeyword ? this.trailerAt(keyword) : keyword + 1;
   }
 
   private afterObject(keyword: number): number {
-    const header = headerStart(this.bytes, keyword);
+    const header = headerStart(this.source, keyword);
     return header === undefined ? keyword + 1 : this.object(header, keyword);
   }
 
   scan(): void {
-    const { bytes } = this;
-    let nextObj = indexOfPattern(bytes, OBJ, 0);
-    let nextTrailer = indexOfPattern(bytes, TRAILER, 0);
+    const { source } = this;
+    let nextObj = source.indexOf(OBJ, 0);
+    let nextTrailer = source.indexOf(TRAILER, 0);
     while (nextObj >= 0 || nextTrailer >= 0) {
       const position = nextTrailer >= 0 && (nextObj < 0 || nextTrailer < nextObj) ? this.afterTrailer(nextTrailer) : this.afterObject(nextObj);
       if (nextObj >= 0 && nextObj < position) {
-        nextObj = indexOfPattern(bytes, OBJ, position);
+        nextObj = source.indexOf(OBJ, position);
       }
       if (nextTrailer >= 0 && nextTrailer < position) {
-        nextTrailer = indexOfPattern(bytes, TRAILER, position);
+        nextTrailer = source.indexOf(TRAILER, position);
       }
     }
   }
@@ -707,7 +774,7 @@ class Scanner {
         if (
           copy.carrier === TOP_LEVEL &&
           newest.carrier === TOP_LEVEL &&
-          sameBytes(this.bytes.subarray(copy.start, copy.end), this.bytes.subarray(newest.start, newest.end), meter)
+          sameBytes(this.span(copy.start, copy.end), this.span(newest.start, newest.end), meter)
         ) {
           continue;
         }
@@ -858,7 +925,7 @@ class Scanner {
 
   /** A copy's span in the file. */
   fileSpan(copy: Copy): Uint8Array {
-    return this.bytes.subarray(copy.start, copy.end);
+    return this.span(copy.start, copy.end);
   }
 
   private quietContext(): RecoveryContext {
