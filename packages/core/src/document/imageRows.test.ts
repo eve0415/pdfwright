@@ -672,6 +672,22 @@ describe('imageRows', () => {
       expect(rows).toBe(decoded);
     });
 
+    it.each<readonly [string, (data: Uint8Array<ArrayBuffer>) => ReadonlyArray<Uint8Array<ArrayBuffer>>]>([
+      ['one array, which decodeStream returns without a copy', data => [data]],
+      ['two arrays, which decodeStream joins in a copy', data => [data.slice(0, 5), data.slice(5)]],
+    ])('charges a read of every row what decodeStream charges, for an unfiltered generated stream of %s', (_name, split) => {
+      const document = load();
+      const rows = sampleRows(4, 3, 67);
+      const entries = { Type: pdfName('XObject'), Subtype: pdfName('Image'), ...gray(4, 3) };
+      const reference = addImage(document, gray(4, 3), new Uint8Array());
+      internalObjects(document).setProduced(reference, dictionaryOf(entries), function* () {
+        yield* split(concat(rows));
+      });
+      expect(readRows(document, reference)).toStrictEqual(rows);
+      const { decoded, rows: charged } = charges(document, reference);
+      expect(charged).toBe(decoded);
+    });
+
     it('charges only the chunk of decoded data that holds the last row', () => {
       const document = load();
       const encoded = deflateZlib(concat(sampleRows(1000, 200, 47)));

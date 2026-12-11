@@ -134,7 +134,7 @@ export const openImageRows = (objects: EditedObjects, reference: PdfReference, o
   for (const parameters of checkedPredictors(filters, deref)) {
     checkRow(Math.ceil((parameters.columns * parameters.colors * parameters.bitsPerComponent) / 8), 'a predictor row', maxRowBytes);
   }
-  // A chain of no filter that decodes gives the stream's own bytes, which decodeStream charges once more for the copy it returns, unless they are a single array a conversion generated.
+  // A chain of no filter that decodes gives the stream's own bytes, which decodeStream charges once more for the copy it returns, unless they are a single array a producer generated.
   const decodes = filters.some(({ name }) => name !== 'Crypt');
   // The producer is the one the stream has now, so that an edit before the first row, which can drop or replace it, cannot pair its data with these filters and this geometry.
   const generate = objects.streamGenerator(reference.objectNumber);
