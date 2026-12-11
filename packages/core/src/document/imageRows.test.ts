@@ -1,5 +1,5 @@
 import type { PdfDirectObject, PdfReference } from '../object/pdfObject.ts';
-import type { StreamBytes } from '../object/streamBytes.ts';
+import type { StreamBytes } from '../object/publicObject.ts';
 import type { ImageRowsOptions } from './imageRows.ts';
 import type { LoadedDocument, LoadOptions } from './loadDocument.ts';
 
