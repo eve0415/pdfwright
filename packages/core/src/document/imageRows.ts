@@ -136,9 +136,11 @@ export const openImageRows = (objects: EditedObjects, reference: PdfReference, o
   }
   // A chain of no filter that decodes gives the stream's own bytes, which decodeStream charges once more for the copy it returns, unless they are a single array a conversion generated.
   const decodes = filters.some(({ name }) => name !== 'Crypt');
+  // The producer is the one the stream has now, so that an edit before the first row, which can drop or replace it, cannot pair its data with these filters and this geometry.
+  const generate = objects.streamGenerator(reference.objectNumber);
   return function* (): Generator<Uint8Array<ArrayBuffer>> {
     const meter = currentMeter();
-    const generated = objects.generateStream(reference.objectNumber);
+    const generated = generate?.();
     const data = readStreamBytes(generated ?? stream.data);
     streamSpans(data);
     meter.charge(data.byteLength);

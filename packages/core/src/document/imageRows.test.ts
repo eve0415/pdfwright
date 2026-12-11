@@ -232,6 +232,34 @@ const charges = (document: LoadedDocument, reference: PdfReference) => {
   };
 };
 
+// The unconverted rows of the DeviceRGB image, object 5, of the page loadImagePage loads.
+const imagePageRows = sampleRows(6, 3, 59);
+
+// A document whose page draws an unfiltered DeviceRGB image of 2 by 3 samples, object 5.
+const loadImagePage = (): LoadedDocument =>
+  loadDocument(
+    buildPdf([
+      {
+        xref: 'classic',
+        trailer: '/Root 1 0 R',
+        objects: [
+          { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+          { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+          { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 10 10]/Resources<</XObject<</Im 5 0 R>>>>/Contents 4 0 R>>' },
+          { number: 4, body: streamBody('', '/Im Do') },
+          {
+            number: 5,
+            body: streamBody('/Type/XObject/Subtype/Image/Width 2/Height 3/BitsPerComponent 8/ColorSpace/DeviceRGB', latin1Text(concat(imagePageRows))),
+          },
+        ],
+      },
+    ]).bytes,
+  );
+
+const convert = (document: LoadedDocument): void => {
+  convertToCmyk(document, { sourceRgbProfile: srgbBytes, outputProfile: fograBytes, outputIntent: { outputConditionIdentifier: 'FOGRA28' } });
+};
+
 describe('imageRows', () => {
   describe('predictors', () => {
     it.each([
@@ -370,29 +398,33 @@ describe('imageRows', () => {
     });
 
     it('reads the rows of an image a conversion generates, charged as decodeStream charges them', () => {
-      const rows = sampleRows(6, 3, 59);
-      const document = loadDocument(
-        buildPdf([
-          {
-            xref: 'classic',
-            trailer: '/Root 1 0 R',
-            objects: [
-              { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
-              { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
-              { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 10 10]/Resources<</XObject<</Im 5 0 R>>>>/Contents 4 0 R>>' },
-              { number: 4, body: streamBody('', '/Im Do') },
-              { number: 5, body: streamBody('/Type/XObject/Subtype/Image/Width 2/Height 3/BitsPerComponent 8/ColorSpace/DeviceRGB', latin1Text(concat(rows))) },
-            ],
-          },
-        ]).bytes,
-      );
-      convertToCmyk(document, { sourceRgbProfile: srgbBytes, outputProfile: fograBytes, outputIntent: { outputConditionIdentifier: 'FOGRA28' } });
+      const document = loadImagePage();
+      convert(document);
       const reference = pdfReference(5, 0);
       const converted = document.decodeStream(reference).data;
       expect(converted.length).toBe(24);
       expect(readRows(document, reference)).toStrictEqual(sampleRowsOf(converted, 8));
       const { decoded, rows: charged } = charges(document, reference);
       expect(charged).toBe(decoded);
+    });
+
+    it('reads the image as it was at the call when a conversion replaces it before the first row', () => {
+      const document = loadImagePage();
+      const reference = pdfReference(5, 0);
+      const rows = document.imageRows(reference);
+      convert(document);
+      expect(document.decodeStream(reference).data.length).toBe(24);
+      expect([...rows]).toStrictEqual(imagePageRows);
+    });
+
+    it('reads the converted image as it was at the call when an edit replaces it before the first row', () => {
+      const document = loadImagePage();
+      convert(document);
+      const reference = pdfReference(5, 0);
+      const converted = document.decodeStream(reference).data;
+      const rows = document.imageRows(reference);
+      document.set(reference, { kind: 'stream', dictionary: dictionaryOf(gray(1, 1)), data: Uint8Array.of(9) });
+      expect([...rows]).toStrictEqual(sampleRowsOf(converted, 8));
     });
 
     it('gives each row a fresh array the caller owns', () => {

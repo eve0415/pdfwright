@@ -148,6 +148,22 @@ const firstAfter = (revisions: ReadonlyArray<number>, revision: number): number 
   return low;
 };
 
+// A producer's chunks, the empty ones left out, charging the running meter for each chunk's descriptor.
+const generate = (producer: StreamProducer): StreamBytes<ArrayBuffer> => {
+  const chunks: Array<Uint8Array<ArrayBuffer>> = [];
+  const meter = currentMeter();
+  let length = 0;
+  for (const chunk of producer()) {
+    if (chunk.byteLength > 0) {
+      const count = chunks.length;
+      meter.charge(streamDescriptorBytes(count + 1) - streamDescriptorBytes(count));
+      chunks.push(chunk);
+      length += chunk.byteLength;
+    }
+  }
+  return streamBytesFromSpans(chunks, length);
+};
+
 /** The source file's objects with the changes made to them: set, deleted and new objects, which are kept until the document is saved. */
 export class EditedObjects implements ObjectResolver {
   readonly store: ObjectStore;
@@ -443,22 +459,13 @@ export class EditedObjects implements ObjectResolver {
 
   /** Generates the stream's data when it has a producer. */
   generateStream(objectNumber: number): StreamBytes<ArrayBuffer> | undefined {
+    return this.streamGenerator(objectNumber)?.();
+  }
+
+  /** The stream's producer as it is now, when it has one, which generates its data as generateStream does each time it is called, whatever producer the stream has by then. */
+  streamGenerator(objectNumber: number): (() => StreamBytes<ArrayBuffer>) | undefined {
     const producer = this.producedStreams.get(objectNumber);
-    if (producer === undefined) {
-      return undefined;
-    }
-    const chunks: Array<Uint8Array<ArrayBuffer>> = [];
-    const meter = currentMeter();
-    let length = 0;
-    for (const chunk of producer()) {
-      if (chunk.byteLength > 0) {
-        const count = chunks.length;
-        meter.charge(streamDescriptorBytes(count + 1) - streamDescriptorBytes(count));
-        chunks.push(chunk);
-        length += chunk.byteLength;
-      }
-    }
-    return streamBytesFromSpans(chunks, length);
+    return producer === undefined ? undefined : () => generate(producer);
   }
 
   /** Replaces an image with a stream generated on each save and on direct reads. */
