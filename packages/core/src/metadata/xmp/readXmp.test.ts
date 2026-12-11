@@ -530,6 +530,22 @@ describe('reading XMP packets', () => {
     ['a field in no namespace', '<dc:subject rdf:parseType="Resource"><x>a</x></dc:subject>'],
     ['an attribute in no namespace', '<dc:subject x="a"/>'],
     ['an array whose container carries an attribute', '<dc:subject><rdf:Bag dc:q="x"><rdf:li>a</rdf:li></rdf:Bag></dc:subject>'],
+    [
+      'an array item with a qualifier holding an array',
+      '<dc:subject><rdf:Bag><rdf:li dc:q="x"><rdf:Seq><rdf:li>a</rdf:li></rdf:Seq></rdf:li></rdf:Bag></dc:subject>',
+    ],
+    [
+      'a literal array item holding an array',
+      '<dc:subject><rdf:Bag><rdf:li rdf:parseType="Literal"><rdf:Seq><rdf:li>a</rdf:li></rdf:Seq></rdf:li></rdf:Bag></dc:subject>',
+    ],
+    [
+      'an array item with rdf:resource holding an array',
+      '<dc:subject><rdf:Bag><rdf:li rdf:resource="urn:x"><rdf:Seq><rdf:li>a</rdf:li></rdf:Seq></rdf:li></rdf:Bag></dc:subject>',
+    ],
+    [
+      'a structure field with a qualifier holding an array',
+      '<dc:subject rdf:parseType="Resource"><dc:f dc:q="x"><rdf:Seq><rdf:li>a</rdf:li></rdf:Seq></dc:f></dc:subject>',
+    ],
   ])('keeps %s as opaque', (_name, property) => {
     expect(summary(packet(`<rdf:Description rdf:about="" ${DC}>${property}</rdf:Description>`))).toStrictEqual([
       ['http://purl.org/dc/elements/1.1/subject', 'element', { kind: 'opaque' }],

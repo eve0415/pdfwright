@@ -379,13 +379,10 @@ const structValue = (holder: XmlElement, attributes: ReadonlyArray<Attribute>, s
 
 // XMP Part 1 7.5: a simple value is the element content, "only character data, entity references, character references, and CDATA sections", and "The element content for an XMP property with a URI simple value shall be empty. The value shall be provided as the value of an rdf:resource attribute".
 // XMP Part 1 7.6: a structure is a nested rdf:Description holding its fields as elements or attributes, or the property element itself with rdf:parseType="Resource" holding them as elements (RDF/XML Syntax 2.11), or an empty property element holding them as attributes (RDF/XML Syntax 2.12).
-// XMP Part 1 7.7: a property element holding one rdf:Alt, rdf:Seq or rdf:Bag is an array whatever other attributes it carries, which is how the metadata mapping reads and rewrites it.
-// A qualified value (XMP Part 1 7.8), another parseType, nested elements in any other form, or other attributes make any other value opaque here.
+// XMP Part 1 7.7: an array is an rdf:Alt, rdf:Seq or rdf:Bag held by an element with no attribute other than xml:lang.
+// A qualified value (XMP Part 1 7.8), another parseType, nested elements in any other form, or other attributes make the value opaque here.
 const elementValue = (element: XmlElement): XmpValue => {
   const [child] = element.children;
-  if (child !== undefined && element.children.length === 1 && child.namespace === RDF_NAMESPACE && ['Alt', 'Seq', 'Bag'].includes(child.localName)) {
-    return isBlank(element) ? arrayValue(element) : OPAQUE;
-  }
   const others = element.attributes.filter(attribute => !isDeclaration(attribute) && !isLanguage(attribute));
   const [first] = others;
   const resourceForm = others.length === 1 && first?.namespace === RDF_NAMESPACE && first.localName === 'parseType' && first.value === 'Resource';
@@ -406,7 +403,7 @@ const elementValue = (element: XmlElement): XmpValue => {
           )
         : OPAQUE;
     }
-    return OPAQUE;
+    return arrayValue(element);
   }
   if (first === undefined) {
     return { kind: 'text', text: element.text.join(''), language: itsLanguage };
@@ -418,6 +415,15 @@ const elementValue = (element: XmlElement): XmpValue => {
     return { kind: 'uri', uri: first.value };
   }
   return structValue(element, others, itsLanguage);
+};
+
+// A top-level property element holding one rdf:Alt, rdf:Seq or rdf:Bag is an array whatever other attributes it carries, which is how the metadata mapping reads and rewrites it.
+const propertyValue = (element: XmlElement): XmpValue => {
+  const [child] = element.children;
+  if (child !== undefined && element.children.length === 1 && child.namespace === RDF_NAMESPACE && ['Alt', 'Seq', 'Bag'].includes(child.localName)) {
+    return isBlank(element) ? arrayValue(element) : OPAQUE;
+  }
+  return elementValue(element);
 };
 
 // XMP Part 1 7.7: the items of an rdf:Alt, rdf:Seq or rdf:Bag are rdf:li elements, each holding a value of any kind; an item that is not rdf:li, or whose value is not read, leaves the array unread.
@@ -534,7 +540,7 @@ const descriptionProperties = (description: XmlElement, subjects: Subjects): Arr
     });
   }
   for (const child of description.children) {
-    properties.push({ namespace: child.namespace ?? '', localName: child.localName, form: 'element', textSpan: child.span, value: elementValue(child) });
+    properties.push({ namespace: child.namespace ?? '', localName: child.localName, form: 'element', textSpan: child.span, value: propertyValue(child) });
   }
   return properties;
 };
