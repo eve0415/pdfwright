@@ -1,7 +1,8 @@
 import type { WorkMeter } from '../error/workBudget.ts';
 import type { DecodeContext, StreamFilter } from '../filter/decodeStream.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
-import type { PdfDirectObject, PdfObject, PdfReference, ReadonlyPdfObject } from '../object/pdfObject.ts';
+import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObject.ts';
+import type { ReadonlyPdfObject } from '../object/publicObject.ts';
 import type { MemoryStreamBytes } from '../object/streamBytes.ts';
 import type { LoadWarning } from '../parse/loadWarning.ts';
 import type { CallbackResult } from './deferredResult.ts';
@@ -13,6 +14,7 @@ import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { decodeOwnedStream, readStreamFilters } from '../filter/decodeStream.ts';
 import { cloneDictionary } from '../object/cloneObject.ts';
 import { pdfName } from '../object/pdfObject.ts';
+import { inMemory } from '../object/publicObject.ts';
 import { memoryStreamBytes, streamSpans } from '../object/streamBytes.ts';
 
 import { absorbRejection, deferred } from './deferredResult.ts';
@@ -147,9 +149,12 @@ const observedFollow =
       outcome ??= { ok: false, error };
       throw error;
     };
+    // The callback is given the object with its data in memory, read once, as `read` of the document gives it; the decode follows the object itself.
+    let shown: ReadonlyPdfObject | undefined;
+    const readShown = (): ReadonlyPdfObject => (shown ??= inMemory(read()));
     let later: 'thenable' | 'iterator' | undefined;
     try {
-      const result = observe({ kind: 'reference', objectNumber, generation }, read);
+      const result = observe({ kind: 'reference', objectNumber, generation }, readShown);
       later = deferred(result);
       absorbRejection(result);
     } catch (error: unknown) {

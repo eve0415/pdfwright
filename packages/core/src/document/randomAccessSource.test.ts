@@ -1,3 +1,4 @@
+import type { ReadonlyPdfObject } from '../object/publicObject.ts';
 import type { RandomAccessSource } from '../parse/sourcePages.ts';
 import type { RenderPageOptions } from '../render/renderPage.ts';
 import type { TestObject } from '../testing/pdfBuilder.ts';
@@ -12,6 +13,7 @@ import { convertToCmyk } from '../colorConvert/convertToCmyk.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
+import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { deflateZlib } from '../flate/deflate.ts';
 import { walkPaints } from '../inspect/paints/walkPaints.ts';
 import { pdfReference } from '../object/pdfObject.ts';
@@ -382,6 +384,46 @@ describe('loading from a random-access source', () => {
     expect(dropped.paged.slice(-2).map(({ value, read }) => [value, read])).toStrictEqual([
       [{ kind: 'integer', value: 11 }, []],
       [{ kind: 'integer', value: 10 }, [[dataStart, dataLength]]],
+    ]);
+  });
+
+  it('gives onIndirectRead a followed stream with its data in memory, as the segment array does, the same object at each read', () => {
+    // Stream 4 names stream 5 as its external file (ISO 32000-1:2008, 7.3.8.2, Table 5), whose 9,000 bytes of data touch three pages of the source.
+    const bytes = buildPdf([
+      {
+        xref: 'classic',
+        trailer: '/Root 1 0 R',
+        objects: [
+          { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+          { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+          { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 10 20]>>' },
+          { number: 4, body: streamBody('/F 5 0 R', 'data') },
+          { number: 5, body: streamBody('', latin1Text(noise(9000, 3))) },
+        ],
+      },
+    ]).bytes;
+    const followed = (document: LoadedDocument): Array<readonly [ReadonlyPdfObject, boolean]> => {
+      const reads: Array<readonly [ReadonlyPdfObject, boolean]> = [];
+      const decode = (): unknown =>
+        document.decodeStream(pdfReference(4, 0), {
+          onIndirectRead: (_reference, read) => {
+            reads.push([read(), read() === read()]);
+          },
+        });
+      expect(decode).toThrow(UnsupportedFeatureError);
+      expect(decode).toThrow(expect.objectContaining({ reason: 'external-stream' }));
+      return reads;
+    };
+    const segmented = loadDocument(segmentsOf(bytes, PAGE));
+    const read = segmented.read(pdfReference(5, 0));
+    expect(read.kind === 'stream' && 'spans' in read.data ? read.data.spans.length : 0).toBe(3);
+    expect(followed(loadDocument(sourceOf(bytes), { sourcePageBytes: PAGE }))).toStrictEqual([
+      [read, true],
+      [read, true],
+    ]);
+    expect(followed(segmented)).toStrictEqual([
+      [read, true],
+      [read, true],
     ]);
   });
 
