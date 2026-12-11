@@ -624,6 +624,7 @@ describe('imageRows', () => {
         deflateZlib(pngEncode(sampleRowsOf(concat(rows), 8), 1, () => 3)),
       );
       expect(readRows(document, reference, { maxRowBytes: 8 })).toStrictEqual(rows);
+      expect(() => document.imageRows(reference, { maxRowBytes: 7 })).toThrow(ResourceLimitError);
       expect(() => document.imageRows(reference, { maxRowBytes: 7 })).toThrow(expect.objectContaining({ reason: 'max-row-bytes' }));
     });
 
@@ -632,6 +633,7 @@ describe('imageRows', () => {
       const atLimit = addImage(document, gray(4_194_304, 1), new Uint8Array());
       const pastLimit = addImage(document, gray(4_194_305, 1), new Uint8Array());
       expect(() => document.imageRows(atLimit)).not.toThrow();
+      expect(() => document.imageRows(pastLimit)).toThrow(ResourceLimitError);
       expect(() => document.imageRows(pastLimit)).toThrow(expect.objectContaining({ reason: 'max-row-bytes' }));
     });
 
