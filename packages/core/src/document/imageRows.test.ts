@@ -1,0 +1,652 @@
+import type { PdfDirectObject, PdfReference } from '../object/pdfObject.ts';
+import type { StreamBytes } from '../object/streamBytes.ts';
+import type { ImageRowsOptions } from './imageRows.ts';
+import type { LoadedDocument, LoadOptions } from './loadDocument.ts';
+
+import fc from 'fast-check';
+import { describe, expect, it } from 'vitest';
+
+import fograBytes from '../../../../tests/fixtures/icc/fogra28l.icc?icc-bytes';
+import srgbBytes from '../../../../tests/fixtures/icc/sRGB2014.icc?icc-bytes';
+import { convertToCmyk } from '../colorConvert/convertToCmyk.ts';
+import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
+import { ParseError } from '../error/parseError.ts';
+import { ResourceLimitError } from '../error/resourceLimitError.ts';
+import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
+import { adler32 } from '../flate/adler32.ts';
+import { deflateZlib } from '../flate/deflate.ts';
+import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
+import { pdfArray, pdfDictionary, pdfInteger, pdfName, pdfReference, pdfString } from '../object/pdfObject.ts';
+import { buildPdf, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
+import { atCuts, atEveryCut, cutPositions } from '../testing/streamCuts.ts';
+
+import { createBudget } from './budget.ts';
+import { internalsOf, withDocumentOperation } from './documentInternals.ts';
+import { openImageRows } from './imageRows.ts';
+import { loadDocument } from './loadDocument.ts';
+import { readDecodedStream } from './loadedStreams.ts';
+import { operationBudgets, withBudgets } from './operation.ts';
+
+const source = buildPdf([
+  {
+    xref: 'classic',
+    trailer: '/Root 1 0 R',
+    objects: [
+      { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+      { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+      { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 10 10]>>' },
+    ],
+  },
+]).bytes;
+
+const load = (options?: LoadOptions): LoadedDocument => loadDocument(source, options);
+
+type Entries = Readonly<Record<string, PdfDirectObject>>;
+
+const dictionaryOf = (entries: Entries): PdfDictionaryEntries =>
+  new PdfDictionaryEntries(Object.entries(entries).map(([key, value]) => [pdfName(key).bytes, value]));
+
+// An image XObject of `entries`, with Type and Subtype, holding `data`.
+const addImage = (document: LoadedDocument, entries: Entries, data: StreamBytes): PdfReference =>
+  document.object({ kind: 'stream', dictionary: dictionaryOf({ Type: pdfName('XObject'), Subtype: pdfName('Image'), ...entries }), data });
+
+const gray = (width: number, height: number, bits = 8) => ({
+  Width: pdfInteger(width),
+  Height: pdfInteger(height),
+  ColorSpace: pdfName('DeviceGray'),
+  BitsPerComponent: pdfInteger(bits),
+});
+
+const rgb = (width: number, height: number, bits = 8) => ({ ...gray(width, height, bits), ColorSpace: pdfName('DeviceRGB') });
+
+const flate = (parameters?: Entries) =>
+  parameters === undefined ? { Filter: pdfName('FlateDecode') } : { Filter: pdfName('FlateDecode'), DecodeParms: pdfDictionary(dictionaryOf(parameters)) };
+
+const concat = (parts: ReadonlyArray<Uint8Array>): Uint8Array<ArrayBuffer> => {
+  const output = new Uint8Array(parts.reduce((total, part) => total + part.length, 0));
+  let at = 0;
+  for (const part of parts) {
+    output.set(part, at);
+    at += part.length;
+  }
+  return output;
+};
+
+// `count` rows of `size` bytes whose values differ between neighbours along both axes, so that every predictor's left, above and upper-left neighbours differ.
+const sampleRows = (size: number, count: number, seed = 1): Array<Uint8Array<ArrayBuffer>> =>
+  Array.from({ length: count }, (_, row) =>
+    Uint8Array.from({ length: size }, (_unused, index) => (index * 37 + row * row * 11 + seed * 101 + ((index * row) % 7) * 29) % 256),
+  );
+
+// `data` cut into rows of `size` bytes.
+const sampleRowsOf = (data: Uint8Array, size: number): Array<Uint8Array> =>
+  Array.from({ length: Math.ceil(data.length / size) }, (_, row) => data.subarray(row * size, row * size + size));
+
+// ISO 32000-1:2008, 7.4.5: runs of up to 128 bytes copied literally, each led by its length less one, and 128 at the end of the data.
+const runLengthEncode = (data: Uint8Array): Uint8Array<ArrayBuffer> => Uint8Array.of(...sampleRowsOf(data, 128).flatMap(run => [run.length - 1, ...run]), 128);
+
+// The byte 42 run-length encoded `count` times over, and an image of one sample behind as many RunLengthDecode filters.
+const encodedRuns = (count: number): Uint8Array => Array.from({ length: count }).reduce<Uint8Array>(data => runLengthEncode(data), Uint8Array.of(42));
+const runLengthChain = (count: number) => ({ ...gray(1, 1), Filter: pdfArray(Array.from({ length: count }, () => pdfName('RunLengthDecode'))) });
+
+// PNG Third Edition, 9.4: the Paeth predictor, written from the specification rather than shared with the decoder.
+const paethPredictor = (left: number, above: number, upperLeft: number): number => {
+  const estimate = left + above - upperLeft;
+  const toLeft = Math.abs(estimate - left);
+  const toAbove = Math.abs(estimate - above);
+  const toUpperLeft = Math.abs(estimate - upperLeft);
+  if (toLeft <= toAbove && toLeft <= toUpperLeft) {
+    return left;
+  }
+  return toAbove <= toUpperLeft ? above : upperLeft;
+};
+
+// The rows filtered with the PNG filter type `tagOf` gives each row, each led by its tag (ISO 32000-1:2008, 7.4.4.4; PNG Third Edition, 9.2).
+const pngEncode = (rows: ReadonlyArray<Uint8Array>, bytesPerPixel: number, tagOf: (row: number) => number): Uint8Array<ArrayBuffer> => {
+  const output: Array<number> = [];
+  for (const [row, samples] of rows.entries()) {
+    const tag = tagOf(row);
+    const above = rows[row - 1];
+    output.push(tag);
+    for (const [index, sample] of samples.entries()) {
+      const left = index >= bytesPerPixel ? (samples[index - bytesPerPixel] ?? 0) : 0;
+      const up = above?.[index] ?? 0;
+      const upperLeft = index >= bytesPerPixel ? (above?.[index - bytesPerPixel] ?? 0) : 0;
+      const prediction = [0, left, up, Math.floor((left + up) / 2), paethPredictor(left, up, upperLeft)][tag] ?? 0;
+      output.push((sample - prediction + 256) % 256);
+    }
+  }
+  return Uint8Array.from(output);
+};
+
+const componentAt = (row: Uint8Array, index: number, bits: number): number => {
+  if (bits === 16) {
+    return (row[index * 2] ?? 0) * 256 + (row[index * 2 + 1] ?? 0);
+  }
+  const bit = index * bits;
+  return ((row[Math.floor(bit / 8)] ?? 0) >> (8 - bits - (bit % 8))) & ((1 << bits) - 1);
+};
+
+const setComponent = (row: Uint8Array, index: number, bits: number, value: number): void => {
+  if (bits === 16) {
+    row[index * 2] = Math.floor(value / 256);
+    row[index * 2 + 1] = value % 256;
+    return;
+  }
+  const bit = index * bits;
+  const shift = 8 - bits - (bit % 8);
+  const at = Math.floor(bit / 8);
+  row[at] = ((row[at] ?? 0) & ~(((1 << bits) - 1) << shift)) | (value << shift);
+};
+
+// ISO 32000-1:2008, 7.4.4.4, NOTE 1: TIFF Predictor 2 replaces each component, after the first `colors`, with its difference from the same component of the sample to its left, modulo 2^bits.
+const tiffEncode = (rows: ReadonlyArray<Uint8Array>, colors: number, columns: number, bits: number): Uint8Array<ArrayBuffer> =>
+  concat(
+    rows.map(samples => {
+      const output = Uint8Array.from(samples);
+      for (let index = colors; index < colors * columns; index++) {
+        setComponent(output, index, bits, (componentAt(samples, index, bits) - componentAt(samples, index - colors, bits) + 2 ** bits) % 2 ** bits);
+      }
+      return output;
+    }),
+  );
+
+// A zlib stream holding `bytes` in one final stored block (RFC 1950, 2.2; RFC 1951, 3.2.4), whose decoded bytes are its input byte for byte.
+const storedZlib = (bytes: Uint8Array): Uint8Array<ArrayBuffer> => {
+  const length = bytes.length;
+  const check = adler32(bytes);
+  return Uint8Array.of(
+    0x78,
+    0x01,
+    0x01,
+    length & 0xff,
+    length >> 8,
+    ~length & 0xff,
+    (~length >> 8) & 0xff,
+    ...bytes,
+    check >>> 24,
+    (check >>> 16) & 0xff,
+    (check >>> 8) & 0xff,
+    check & 0xff,
+  );
+};
+// The bytes of a stored zlib stream before its block's data.
+const STORED_HEADER = 7;
+
+// Literal LZW codes between Clear and EOD, all 9 bits wide (ISO 32000-1:2008, 7.4.4.2), for data of fewer than 250 bytes.
+const lzwLiterals = (bytes: Uint8Array): Uint8Array<ArrayBuffer> => {
+  const bits = [256, ...bytes, 257].map(code => code.toString(2).padStart(9, '0')).join('');
+  const chunks = bits.match(/.{1,8}/gu) ?? [];
+  return Uint8Array.from(chunks, chunk => Number.parseInt(chunk.padEnd(8, '0'), 2));
+};
+
+const readRows = (document: LoadedDocument, reference: PdfReference, options?: ImageRowsOptions): Array<Uint8Array> => [
+  ...document.imageRows(reference, options),
+];
+
+// The rows read before the read throws, and what it throws.
+const readUntilError = (document: LoadedDocument, reference: PdfReference) => {
+  const rows: Array<Uint8Array> = [];
+  try {
+    for (const row of document.imageRows(reference)) {
+      rows.push(row);
+    }
+  } catch (error: unknown) {
+    return { rows, error };
+  }
+  return { rows, error: undefined };
+};
+
+const internalObjects = (document: LoadedDocument) => {
+  const internals = internalsOf(document);
+  if (internals === undefined) {
+    throw new Error('expected a loaded document');
+  }
+  return internals.objects;
+};
+
+// The processed bytes `run` charges to fresh budgets of its own.
+const chargeOf = (run: () => void): number => {
+  const budgets = operationBudgets({ maxProcessedBytes: Number.MAX_SAFE_INTEGER, maxImageBytes: Number.MAX_SAFE_INTEGER });
+  withBudgets(budgets, run);
+  return budgets.meter.used;
+};
+
+// The processed bytes decoding the stream charges, and those of reading its rows once the call has opened them.
+const charges = (document: LoadedDocument, reference: PdfReference) => {
+  const objects = internalObjects(document);
+  const decoded = chargeOf(() => {
+    readDecodedStream(objects, reference, Number.MAX_SAFE_INTEGER);
+  });
+  const rows = withDocumentOperation(document, () => openImageRows(objects, reference));
+  return {
+    decoded,
+    rows: chargeOf(() => {
+      for (const row of rows()) {
+        expect(row.length).toBeGreaterThan(0);
+      }
+    }),
+  };
+};
+
+describe('imageRows', () => {
+  describe('predictors', () => {
+    it.each([
+      ['None', 0],
+      ['Sub', 1],
+      ['Up', 2],
+      ['Average', 3],
+      ['Paeth', 4],
+    ])('undoes the PNG %s filter on every row as decodeStream does', (_name, tag) => {
+      const document = load();
+      // Five RGB samples a row: three bytes a pixel, so left, above and upper left are different bytes.
+      const rows = sampleRows(15, 4);
+      const reference = addImage(
+        document,
+        { ...rgb(5, 4), ...flate({ Predictor: pdfInteger(15), Colors: pdfInteger(3), Columns: pdfInteger(5) }) },
+        deflateZlib(pngEncode(rows, 3, () => tag)),
+      );
+      const read = readRows(document, reference);
+      expect(read).toStrictEqual(rows);
+      expect(concat(read)).toStrictEqual(document.decodeStream(reference).data);
+    });
+
+    it('undoes 16-bit PNG rows whose filter changes from row to row', () => {
+      const document = load();
+      // Three 16-bit grey samples a row: two bytes a pixel.
+      const rows = sampleRows(6, 10, 3);
+      const reference = addImage(
+        document,
+        { ...gray(3, 10, 16), ...flate({ Predictor: pdfInteger(12), BitsPerComponent: pdfInteger(16), Columns: pdfInteger(3) }) },
+        deflateZlib(pngEncode(rows, 2, row => (row * 3) % 5)),
+      );
+      const read = readRows(document, reference);
+      expect(read).toStrictEqual(rows);
+      expect(concat(read)).toStrictEqual(document.decodeStream(reference).data);
+    });
+
+    it.each([1, 2, 4, 8, 16])('undoes TIFF Predictor 2 at %i bits per component as decodeStream does', bits => {
+      const document = load();
+      // Seven RGB samples a row, which at 1, 2 and 4 bits end inside a byte, padded to it (ISO 32000-1:2008, 8.9.3).
+      const size = Math.ceil((7 * 3 * bits) / 8);
+      const rows = sampleRows(size, 5, bits).map(row => {
+        const padded = Uint8Array.from(row);
+        const used = 7 * 3 * bits;
+        if (used % 8 !== 0) {
+          padded[size - 1] = (padded[size - 1] ?? 0) & (0xff << (8 - (used % 8)));
+        }
+        return padded;
+      });
+      const reference = addImage(
+        document,
+        { ...rgb(7, 5, bits), ...flate({ Predictor: pdfInteger(2), Colors: pdfInteger(3), BitsPerComponent: pdfInteger(bits), Columns: pdfInteger(7) }) },
+        deflateZlib(tiffEncode(rows, 3, 7, bits)),
+      );
+      const read = readRows(document, reference);
+      expect(read).toStrictEqual(rows);
+      expect(concat(read)).toStrictEqual(document.decodeStream(reference).data);
+    });
+
+    it('undoes TIFF Predictor 2 after LZWDecode', () => {
+      const document = load();
+      const rows = sampleRows(12, 6, 9);
+      const reference = addImage(
+        document,
+        {
+          ...rgb(4, 6),
+          Filter: pdfName('LZWDecode'),
+          DecodeParms: pdfDictionary(dictionaryOf({ Predictor: pdfInteger(2), Colors: pdfInteger(3), Columns: pdfInteger(4) })),
+        },
+        lzwLiterals(tiffEncode(rows, 3, 4, 8)),
+      );
+      const read = readRows(document, reference);
+      expect(read).toStrictEqual(rows);
+      expect(concat(read)).toStrictEqual(document.decodeStream(reference).data);
+    });
+
+    it('cuts image rows from predictor rows sized by DecodeParms rather than by the image', () => {
+      const document = load();
+      // Rows of 6 grey samples, predicted as rows of 4: the 24 bytes are 6 predictor rows and 4 image rows.
+      const rows = sampleRows(6, 4, 5);
+      const reference = addImage(
+        document,
+        { ...gray(6, 4), ...flate({ Predictor: pdfInteger(12), Columns: pdfInteger(4) }) },
+        deflateZlib(pngEncode(sampleRowsOf(concat(rows), 4), 1, () => 2)),
+      );
+      expect(readRows(document, reference)).toStrictEqual(rows);
+    });
+
+    it('reads decode parameters given by reference', () => {
+      const document = load();
+      const rows = sampleRows(8, 3, 11);
+      const columns = document.object(pdfInteger(8));
+      const reference = addImage(
+        document,
+        { ...gray(8, 3), ...flate({ Predictor: pdfInteger(12), Columns: columns }) },
+        deflateZlib(pngEncode(rows, 1, () => 4)),
+      );
+      expect(readRows(document, reference)).toStrictEqual(rows);
+    });
+  });
+
+  describe('chains and input', () => {
+    it.each<readonly [string, Entries, (data: Uint8Array) => Uint8Array]>([
+      ['no filter', {}, data => data],
+      [
+        'ASCIIHexDecode then FlateDecode',
+        { Filter: pdfArray([pdfName('ASCIIHexDecode'), pdfName('FlateDecode')]) },
+        data => new TextEncoder().encode(`${deflateZlib(data).toHex()}>`),
+      ],
+      ['RunLengthDecode', { Filter: pdfName('RunLengthDecode') }, runLengthEncode],
+      ['the identity Crypt filter', { Filter: pdfName('Crypt') }, data => data],
+    ])('reads the rows of %s', (_name, entries, encode) => {
+      const document = load();
+      const rows = sampleRows(9, 30, 13);
+      const reference = addImage(document, { ...rgb(3, 30), ...entries }, encode(concat(rows)));
+      const read = readRows(document, reference);
+      expect(read).toStrictEqual(rows);
+      expect(concat(read)).toStrictEqual(document.decodeStream(reference).data);
+    });
+
+    it('reads the same rows from data cut into two spans at every offset', () => {
+      const rows = sampleRows(15, 3, 17);
+      const encoded = deflateZlib(pngEncode(rows, 3, row => row + 2));
+      const document = load();
+      for (const data of atEveryCut(encoded)) {
+        const reference = addImage(document, { ...rgb(5, 3), ...flate({ Predictor: pdfInteger(15), Colors: pdfInteger(3), Columns: pdfInteger(5) }) }, data);
+        expect(readRows(document, reference)).toStrictEqual(rows);
+      }
+    });
+
+    it('reads the rows of an image a conversion generates, charged as decodeStream charges them', () => {
+      const rows = sampleRows(6, 3, 59);
+      const document = loadDocument(
+        buildPdf([
+          {
+            xref: 'classic',
+            trailer: '/Root 1 0 R',
+            objects: [
+              { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+              { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+              { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 10 10]/Resources<</XObject<</Im 5 0 R>>>>/Contents 4 0 R>>' },
+              { number: 4, body: streamBody('', '/Im Do') },
+              { number: 5, body: streamBody('/Type/XObject/Subtype/Image/Width 2/Height 3/BitsPerComponent 8/ColorSpace/DeviceRGB', latin1Text(concat(rows))) },
+            ],
+          },
+        ]).bytes,
+      );
+      convertToCmyk(document, { sourceRgbProfile: srgbBytes, outputProfile: fograBytes, outputIntent: { outputConditionIdentifier: 'FOGRA28' } });
+      const reference = pdfReference(5, 0);
+      const converted = document.decodeStream(reference).data;
+      expect(converted.length).toBe(24);
+      expect(readRows(document, reference)).toStrictEqual(sampleRowsOf(converted, 8));
+      const { decoded, rows: charged } = charges(document, reference);
+      expect(charged).toBe(decoded);
+    });
+
+    it('gives each row a fresh array the caller owns', () => {
+      const document = load();
+      const rows = sampleRows(4, 3, 19);
+      const reference = addImage(document, gray(4, 3), concat(rows));
+      const read = readRows(document, reference);
+      expect(new Set(read.map(row => row.buffer)).size).toBe(3);
+      read[0]?.fill(0);
+      expect(readRows(document, reference)).toStrictEqual(rows);
+    });
+
+    it.each<readonly [string, Entries, number]>([
+      ['an image mask', { Width: pdfInteger(9), Height: pdfInteger(2), ImageMask: { kind: 'boolean', value: true } }, 2],
+      [
+        'an Indexed space of 1 bit',
+        { ...gray(9, 2, 1), ColorSpace: pdfArray([pdfName('Indexed'), pdfName('DeviceRGB'), pdfInteger(1), pdfString(new Uint8Array(6))]) },
+        2,
+      ],
+      [
+        'a DeviceN space of two colorants',
+        { ...gray(3, 2), ColorSpace: pdfArray([pdfName('DeviceN'), pdfArray([pdfName('A'), pdfName('B')]), pdfName('DeviceCMYK'), { kind: 'null' }]) },
+        6,
+      ],
+      [
+        'a Lab space of 16 bits',
+        {
+          ...gray(3, 2, 16),
+          ColorSpace: pdfArray([pdfName('Lab'), pdfDictionary(dictionaryOf({ WhitePoint: pdfArray([pdfInteger(1), pdfInteger(1), pdfInteger(1)]) }))]),
+        },
+        18,
+      ],
+      ['a DeviceCMYK space of 4 bits', { ...gray(3, 2, 4), ColorSpace: pdfName('DeviceCMYK') }, 6],
+    ])('sizes the rows of %s by its components and bits (ISO 32000-1:2008, 8.9.3)', (_name, entries, size) => {
+      const document = load();
+      const rows = sampleRows(size, 2, 23);
+      const reference = addImage(document, entries, concat(rows));
+      expect(readRows(document, reference)).toStrictEqual(rows);
+    });
+
+    it('sizes the rows of an ICCBased space by its N', () => {
+      const document = load();
+      const profile = document.object({ kind: 'stream', dictionary: dictionaryOf({ N: pdfInteger(4) }), data: new Uint8Array() });
+      const rows = sampleRows(12, 2, 29);
+      const reference = addImage(document, { ...gray(3, 2), ColorSpace: pdfArray([pdfName('ICCBased'), profile]) }, concat(rows));
+      expect(readRows(document, reference)).toStrictEqual(rows);
+    });
+  });
+
+  describe('short and long data', () => {
+    const rows = sampleRows(6, 4, 31);
+
+    it.each<readonly [string, Entries, Uint8Array]>([
+      ['unfiltered data', {}, concat(rows.slice(0, 3))],
+      ['a whole zlib stream', flate(), deflateZlib(concat(rows).subarray(0, 20))],
+    ])('yields every whole row and then throws image-truncated when %s ends before the last row', (_name, entries, data) => {
+      const document = load();
+      const reference = addImage(document, { ...gray(6, 4), ...entries }, data);
+      const { rows: read, error } = readUntilError(document, reference);
+      expect(read).toStrictEqual(rows.slice(0, 3));
+      expect(error).toBeInstanceOf(ParseError);
+      expect(error).toMatchObject({ reason: 'image-truncated' });
+    });
+
+    it('yields the rows before a deflate stream cut inside the last row, then the decoder error', () => {
+      const document = load();
+      const reference = addImage(document, { ...gray(6, 4), ...flate() }, storedZlib(concat(rows)).subarray(0, STORED_HEADER + 20));
+      const { rows: read, error } = readUntilError(document, reference);
+      expect(read).toStrictEqual(rows.slice(0, 3));
+      expect(error).toBeInstanceOf(ParseError);
+      expect(error).toMatchObject({ reason: undefined });
+    });
+
+    it('yields the predicted rows before a deflate stream cut inside the last row, then the decoder error', () => {
+      const document = load();
+      const encoded = storedZlib(pngEncode(rows, 1, row => row % 5));
+      // The last row's tag and two of its six samples.
+      const reference = addImage(
+        document,
+        { ...gray(6, 4), ...flate({ Predictor: pdfInteger(12), Columns: pdfInteger(6) }) },
+        encoded.subarray(0, STORED_HEADER + 21 + 3),
+      );
+      const { rows: read, error } = readUntilError(document, reference);
+      expect(read).toStrictEqual(rows.slice(0, 3));
+      expect(error).toBeInstanceOf(ParseError);
+      expect(error).toMatchObject({ reason: undefined });
+    });
+
+    it.each<readonly [string, Uint8Array]>([
+      [
+        'a deflate stream cut after the last row, inside its final block',
+        storedZlib(concat([...rows, Uint8Array.of(1, 2, 3, 4, 5, 6)])).subarray(0, STORED_HEADER + 26),
+      ],
+      ['a zlib stream without its Adler-32 trailer', deflateZlib(concat(rows)).subarray(0, -4)],
+      ['bytes after the zlib stream', concat([deflateZlib(concat(rows)), Uint8Array.of(0x6a, 0x75, 0x6e, 0x6b)])],
+      ['more data than Height rows', deflateZlib(concat([...rows, ...sampleRows(6, 3, 37)]))],
+    ])('yields every row and throws nothing for %s', (_name, data) => {
+      const document = load();
+      const reference = addImage(document, { ...gray(6, 4), ...flate() }, data);
+      expect(readUntilError(document, reference)).toStrictEqual({ rows, error: undefined });
+    });
+
+    it('does not read a damaged predictor row after the last row, which decodeStream refuses', () => {
+      const document = load();
+      // A fifth row tagged 7, which no PNG filter type is.
+      const encoded = deflateZlib(concat([pngEncode(rows, 1, () => 1), Uint8Array.of(7, 0, 0, 0, 0, 0, 0)]));
+      const reference = addImage(document, { ...gray(6, 4), ...flate({ Predictor: pdfInteger(12), Columns: pdfInteger(6) }) }, encoded);
+      expect(readUntilError(document, reference)).toStrictEqual({ rows, error: undefined });
+      expect(() => document.decodeStream(reference)).toThrow(ParseError);
+    });
+  });
+
+  describe('refusals', () => {
+    it.each(['DCTDecode', 'JPXDecode', 'JBIG2Decode', 'CCITTFaxDecode', 'BrotliDecode'])('refuses %s from the call, before any row is read', name => {
+      const document = load();
+      const reference = addImage(document, { ...gray(2, 2), Filter: pdfArray([pdfName('ASCIIHexDecode'), pdfName(name)]) }, Uint8Array.of(0x3e));
+      expect(() => document.imageRows(reference)).toThrow(UnsupportedFeatureError);
+      expect(() => document.imageRows(reference)).toThrow(expect.objectContaining({ reason: 'stream-filter' }));
+    });
+
+    it('refuses a reference that names no stream', () => {
+      const document = load();
+      const reference = document.object(pdfInteger(1));
+      expect(() => document.imageRows(reference)).toThrow(InvalidArgumentError);
+      expect(() => document.imageRows(reference)).toThrow(expect.objectContaining({ reason: 'not-a-stream' }));
+    });
+
+    it.each<readonly [string, Entries]>([
+      ['no Width', { Height: pdfInteger(2), ColorSpace: pdfName('DeviceGray'), BitsPerComponent: pdfInteger(8) }],
+      ['a Height of 0', gray(2, 0)],
+      ['a BitsPerComponent of 3', gray(2, 2, 3)],
+      ['no BitsPerComponent', { Width: pdfInteger(2), Height: pdfInteger(2), ColorSpace: pdfName('DeviceGray') }],
+      ['no ColorSpace', { Width: pdfInteger(2), Height: pdfInteger(2), BitsPerComponent: pdfInteger(8) }],
+      ['a Pattern space', { ...gray(2, 2), ColorSpace: pdfName('Pattern') }],
+      ['an image mask of 8 bits', { ...gray(2, 2), ImageMask: { kind: 'boolean', value: true } }],
+    ])('refuses an image with %s from the call', (_name, entries) => {
+      const document = load();
+      const reference = addImage(document, entries, new Uint8Array(4));
+      expect(() => document.imageRows(reference)).toThrow(ParseError);
+      expect(() => document.imageRows(reference)).toThrow(expect.objectContaining({ reason: 'image-invalid' }));
+    });
+
+    it('reads through 32 filters that decode and refuses 33 from the call', () => {
+      const document = load();
+      expect(readRows(document, addImage(document, runLengthChain(32), encodedRuns(32)))).toStrictEqual([Uint8Array.of(42)]);
+      const refused = addImage(document, runLengthChain(33), encodedRuns(33));
+      expect(() => document.imageRows(refused)).toThrow(ResourceLimitError);
+      expect(() => document.imageRows(refused)).toThrow(expect.objectContaining({ reason: 'render-filter-stages' }));
+    });
+  });
+
+  describe('limits', () => {
+    it('reads an image row of maxRowBytes and refuses one a byte longer from the call', () => {
+      const document = load();
+      const reference = addImage(document, gray(10, 2), new Uint8Array(20));
+      expect(readRows(document, reference, { maxRowBytes: 10 })).toStrictEqual([new Uint8Array(10), new Uint8Array(10)]);
+      expect(() => document.imageRows(reference, { maxRowBytes: 9 })).toThrow(ResourceLimitError);
+      expect(() => document.imageRows(reference, { maxRowBytes: 9 })).toThrow(expect.objectContaining({ reason: 'max-row-bytes' }));
+    });
+
+    it('reads a predictor row of maxRowBytes and refuses one a byte longer, wider than the image row', () => {
+      const document = load();
+      // Image rows of 4 bytes predicted as rows of 8.
+      const rows = sampleRows(4, 4, 41);
+      const reference = addImage(
+        document,
+        { ...gray(4, 4), ...flate({ Predictor: pdfInteger(12), Columns: pdfInteger(8) }) },
+        deflateZlib(pngEncode(sampleRowsOf(concat(rows), 8), 1, () => 3)),
+      );
+      expect(readRows(document, reference, { maxRowBytes: 8 })).toStrictEqual(rows);
+      expect(() => document.imageRows(reference, { maxRowBytes: 7 })).toThrow(expect.objectContaining({ reason: 'max-row-bytes' }));
+    });
+
+    it('refuses by default a row longer than 4 MiB', () => {
+      const document = load();
+      const atLimit = addImage(document, gray(4_194_304, 1), new Uint8Array());
+      const pastLimit = addImage(document, gray(4_194_305, 1), new Uint8Array());
+      expect(() => document.imageRows(atLimit)).not.toThrow();
+      expect(() => document.imageRows(pastLimit)).toThrow(expect.objectContaining({ reason: 'max-row-bytes' }));
+    });
+
+    it.each([null, false, 17, 'options', { maxRowBytes: -1 }, { maxRowBytes: 0.5 }, { maxRowBytes: '8' }])('refuses the options %j', options => {
+      const document = load();
+      const reference = addImage(document, gray(1, 1), Uint8Array.of(1));
+      const objects = internalObjects(document);
+      const open = () => withDocumentOperation(document, () => openImageRows(objects, reference, options));
+      expect(open).toThrow(InvalidArgumentError);
+      expect(open).toThrow(expect.objectContaining({ reason: 'stream-options' }));
+    });
+  });
+
+  describe('charges', () => {
+    it.each<readonly [string, Entries, (rows: ReadonlyArray<Uint8Array>) => StreamBytes]>([
+      ['no filter', {}, rows => concat(rows)],
+      ['no filter on segmented data', {}, rows => atCuts(concat(rows), [5, 40])],
+      ['the identity Crypt filter', { Filter: pdfName('Crypt') }, rows => concat(rows)],
+      [
+        'FlateDecode with a PNG predictor',
+        flate({ Predictor: pdfInteger(15), Colors: pdfInteger(3), Columns: pdfInteger(4) }),
+        rows => deflateZlib(pngEncode(rows, 3, row => row % 5)),
+      ],
+      [
+        'LZWDecode with TIFF Predictor 2',
+        { Filter: pdfName('LZWDecode'), DecodeParms: pdfDictionary(dictionaryOf({ Predictor: pdfInteger(2), Colors: pdfInteger(3), Columns: pdfInteger(4) })) },
+        rows => lzwLiterals(tiffEncode(rows, 3, 4, 8)),
+      ],
+      [
+        'ASCIIHexDecode then FlateDecode',
+        { Filter: pdfArray([pdfName('ASCIIHexDecode'), pdfName('FlateDecode')]) },
+        rows => new TextEncoder().encode(deflateZlib(concat(rows)).toHex()),
+      ],
+    ])('charges a read of every row what decodeStream charges, for %s', (_name, entries, encode) => {
+      const document = load();
+      const reference = addImage(document, { ...rgb(4, 6), ...entries }, encode(sampleRows(12, 6, 43)));
+      const { decoded, rows } = charges(document, reference);
+      expect(rows).toBe(decoded);
+    });
+
+    it('charges only the chunk of decoded data that holds the last row', () => {
+      const document = load();
+      const encoded = deflateZlib(concat(sampleRows(1000, 200, 47)));
+      const reference = addImage(document, { ...gray(100, 1), ...flate() }, encoded);
+      // decodeStream inflates all 200,000 bytes; the read stops after the first 64 KiB chunk, which holds the one row.
+      expect(charges(document, reference)).toStrictEqual({ decoded: encoded.length + 200_000, rows: encoded.length + 65_536 });
+    });
+
+    it('runs each read under budgets of the document limits of its own, which a budget does not charge', () => {
+      const big = sampleRows(3000, 40, 53);
+      const entries = { ...rgb(1000, 40), ...flate({ Predictor: pdfInteger(15), Colors: pdfInteger(3), Columns: pdfInteger(1000) }) };
+      const data = deflateZlib(pngEncode(big, 3, row => row % 5));
+      const measured = load();
+      const { rows: charge } = charges(measured, addImage(measured, entries, data));
+      const document = load({ maxProcessedBytes: charge });
+      const reference = addImage(document, entries, data);
+      // A budget of one byte runs the call, which reads no data, and charges none of the rows.
+      const budget = createBudget([document], { maxProcessedBytes: 1 });
+      expect(budget.run(() => readRows(document, reference))).toStrictEqual(big);
+      expect(readRows(document, reference)).toStrictEqual(big);
+      const short = load({ maxProcessedBytes: charge - 1 });
+      const { rows: read, error } = readUntilError(short, addImage(short, entries, data));
+      expect(read).toStrictEqual(big.slice(0, read.length));
+      expect(error).toBeInstanceOf(ResourceLimitError);
+      expect(error).toMatchObject({ reason: 'max-processed-bytes' });
+    });
+  });
+
+  describe('properties', () => {
+    it('reads the rows decodeStream gives for images past 64 KiB, of any row size and input spans', () => {
+      const document = load();
+      fc.assert(
+        fc.property(fc.integer({ min: 1, max: 700 }), fc.nat(4), cutPositions, (width, firstTag, cuts) => {
+          const size = width * 3;
+          const height = Math.ceil(70_000 / size);
+          const rows = sampleRows(size, height, width);
+          const encoded = deflateZlib(pngEncode(rows, 3, row => (row + firstTag) % 5));
+          const reference = addImage(
+            document,
+            { ...rgb(width, height), ...flate({ Predictor: pdfInteger(15), Colors: pdfInteger(3), Columns: pdfInteger(width) }) },
+            atCuts(encoded, cuts),
+          );
+          const read = readRows(document, reference);
+          expect(read).toStrictEqual(rows);
+          expect(concat(read)).toStrictEqual(document.decodeStream(reference).data);
+        }),
+      );
+    });
+  });
+});

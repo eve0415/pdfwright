@@ -987,6 +987,29 @@ const decoderStage = (step: PlannedFilter, input: StageInput, context: StageCont
   }
 };
 
+// The chain planned as streamedChunks decodes it, refused with ResourceLimitError `render-filter-stages` when more than MAX_FILTER_STAGES of its filters decode.
+const plannedChain = (filters: ReadonlyArray<StreamFilter>, deref: Deref): ReadonlyArray<PlannedFilter | ParseError> => {
+  const planned = planFilters(filters, deref);
+  if (planned.filter(step => step instanceof ParseError || step.name !== 'Crypt').length > MAX_FILTER_STAGES) {
+    throw new ResourceLimitError('render-filter-stages', `A stream decoded as chunks passes through more than ${String(MAX_FILTER_STAGES)} filters.`);
+  }
+  return planned;
+};
+
+/**
+ * The predictor parameters of each FlateDecode and LZWDecode filter streamedChunks would undo a predictor for (ISO 32000-1:2008, 7.4.4.3, Table 8): those whose Predictor is an integer other than 1 and whose Colors, BitsPerComponent and Columns are integers or absent, with their defaults applied, read through `deref` as streamedChunks reads them, in chain order and up to the first filter it refuses.
+ * Throws ResourceLimitError `render-filter-stages` where streamedChunks throws it, and reads nothing but the decode parameters.
+ */
+export const chainPredictors = (filters: ReadonlyArray<StreamFilter>, deref: Deref): ReadonlyArray<PredictorParameters> =>
+  plannedChain(filters, deref).flatMap(step => {
+    if (step instanceof ParseError || (step.name !== 'FlateDecode' && step.name !== 'LZWDecode')) {
+      return [];
+    }
+    const predictor = step.values.get('Predictor');
+    const integers = PREDICTOR_KEYS.every(key => integerOrAbsent(step.values.get(key)));
+    return predictor?.kind === 'integer' && predictor.value !== 1 && integers ? [predictorParameters(step.values)] : [];
+  });
+
 /**
  * Decodes a stream's data through its filters as a sequence of chunks, stage by stage, each stage reading the chunks of the one before it as they are read: the concatenated chunks are the bytes decodeStream gives for the same stream, and with no limit on their total, since the caller reads rows and keeps none.
  * The filters are FlateDecode, LZWDecode with EarlyChange (ISO 32000-1:2008, 7.4.4), each with its own predictor (7.4.4.4, Table 8), RunLengthDecode (7.4.5), ASCIIHexDecode (7.4.2), ASCII85Decode (7.4.3) and the identity Crypt filter (7.4.10); their decode parameters are read through `deref` as decodeStream reads them, before any filter runs. Any other filter, DCTDecode, JPXDecode, JBIG2Decode and CCITTFaxDecode included, throws UnsupportedFeatureError `stream-filter`, and a Crypt filter that needs decryption UnsupportedFeatureError `crypt-filter`.
@@ -1002,10 +1025,7 @@ const decoderStage = (step: PlannedFilter, input: StageInput, context: StageCont
  * Damaged data yields every byte each stage decoded before the damage and then throws the error decodeStream throws for it; a stage reads the rest of its input before it throws, so that the failure of an earlier filter, which decodeStream would meet first, takes precedence. A ResourceLimitError of the meter or of `memory` is thrown at once, without the bytes a stage holds and has not yielded. The FlateDecode trailer warnings go to `warn` as decodeStream reports them, once the stage has read the rest of its input.
  */
 export const streamedChunks = function* (data: StreamBytes, filters: ReadonlyArray<StreamFilter>, options: StreamedChunksOptions): Generator<Uint8Array> {
-  const planned = planFilters(filters, options.deref);
-  if (planned.filter(step => step instanceof ParseError || step.name !== 'Crypt').length > MAX_FILTER_STAGES) {
-    throw new ResourceLimitError('render-filter-stages', `A stream decoded as chunks passes through more than ${String(MAX_FILTER_STAGES)} filters.`);
-  }
+  const planned = plannedChain(filters, options.deref);
   let input: StageInput = { kind: 'raw', data };
   for (const step of planned) {
     if (step instanceof ParseError) {

@@ -98,6 +98,7 @@ export { loadDocument } from './document/loadDocument.ts';
 export type { LoadOptions, LoadedDocument, ObjectLocation, SaveOptions, SourceRead } from './document/loadDocument.ts';
 export { createBudget } from './document/budget.ts';
 export type { Budget, BudgetOptions, BudgetResult, BudgetUse } from './document/budget.ts';
+export type { ImageRowsOptions } from './document/imageRows.ts';
 export type { DecodedStream, DecodeStreamOptions, EncodedStream } from './document/loadedStreams.ts';
 export type { StreamFilter } from './filter/decodeStream.ts';
 export type { DocumentStructure, StructureStatus } from './document/readStructure.ts';

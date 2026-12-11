@@ -166,7 +166,8 @@ const observedFollow =
     return read();
   };
 
-const resolveStream = (objects: EditedObjects, reference: PdfReference, follow: Follow = value => objects.deref(value)): PdfStream => {
+/** The stream a reference names, refused with InvalidArgumentError `not-a-stream` when it names another kind of object and with UnsupportedFeatureError `external-stream` when its data is in an external file. */
+export const resolveStream = (objects: EditedObjects, reference: PdfReference, follow: Follow = value => objects.deref(value)): PdfStream => {
   const value = objects.resolve(reference.objectNumber, reference.generation);
   if (value.kind !== 'stream') {
     throw new InvalidArgumentError('the reference must name a stream', 'not-a-stream');

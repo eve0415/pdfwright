@@ -33,6 +33,8 @@
     "decodeStream.paddedLength": 3435,
     "decodeStream.segments": 2383,
     "decodeStream.converted": 835,
+    "imageRows.flatePngCall": 3395,
+    "imageRows.flatePng": 99225,
     "walkPaints.editedFontEveryDraw": 58727482,
     "walkPaints.editedFontOncePerState": 58716456,
     "walkPaints.recordAfterEdit": 58726541,

@@ -57,6 +57,7 @@ const expectedInputs = {
   textSource: 'e0f14616bf13cc67a923ada6e8193d79341b6af53f21c40b12d179583e70eeea',
   objectsSource: 'e05826ff53b352e2d6e708927aecb951407f58419712a409532ab4c8bfe511bc',
   filtersSource: 'f66274a1ecdf1f63c3e1b85cedf5522c113578d135cad859b07e75baac37375f',
+  imageRowsSource: '218218ac1e578240aa34ad6b9ad7c9530062256b83fe6ff43490b093c29f2911',
   wrongLengthSource: '2df71fd1dfbecc6319bc429506ac5a81cbb527b44730b6b4c121326635dd00b3',
   blankRunSource: '3de8dc4e698c80408d1bf8cba23411e45ad2635bf435bca2ea3bac8fd9e8707d',
   paddedLengthSource: '33133b581574a712bc3e9648191c48c3ded24fcd9a4ae1fcf784d21b7ae2f787',
@@ -788,6 +789,18 @@ const filtersSource = (): Uint8Array<ArrayBuffer> =>
     { number: FILTERS.chain, body: streamBody('/Filter[/ASCIIHexDecode/FlateDecode]', `${deflateZlib(PAYLOAD).toHex()}>`) },
     // ISO 32000-1:2008, 7.4.10: the Identity crypt filter passes the data through unchanged.
     { number: FILTERS.crypt, body: streamBody('/Filter[/Crypt/FlateDecode]/DecodeParms[<</Name/Identity>>null]', latin1Text(deflateZlib(PAYLOAD))) },
+  ]);
+
+// A Flate DeviceRGB image of 128 by 128 samples with a PNG predictor (ISO 32000-1:2008, 7.4.4.4), each row tagged None, whose rows, which decoding charges 98,432 bytes for, cost more to read than loading the file does.
+const imageRowsSource = (): Uint8Array<ArrayBuffer> =>
+  onePage('', FILL, [
+    {
+      number: 10,
+      body: flate(
+        '/Type/XObject/Subtype/Image/Width 128/Height 128/ColorSpace/DeviceRGB/BitsPerComponent 8/DecodeParms<</Predictor 15/Colors 3/Columns 128>>',
+        Uint8Array.from({ length: 128 * 385 }, (_, index) => (index % 385 === 0 ? 0 : (index * 31 + Math.floor(index / 385) * 7) % 256)),
+      ),
+    },
   ]);
 
 // A page whose content stream says it is 5 bytes long, where its data runs past several blocks of 1,024 bytes to its endstream.
@@ -2651,6 +2664,7 @@ const inputs = {
   textSource: textSource(),
   objectsSource: objectsSource(),
   filtersSource: filtersSource(),
+  imageRowsSource: imageRowsSource(),
   wrongLengthSource: wrongLengthSource(),
   blankRunSource: blankRunSource(),
   paddedLengthSource: paddedLengthSource(),
@@ -2943,6 +2957,21 @@ const chargeMeasurements = () => {
           },
         };
       }),
+    'imageRows.flatePngCall': () =>
+      charged(inputs.imageRowsSource, document => {
+        document.imageRows(pdfReference(10, 0));
+      }),
+    'imageRows.flatePng': () => {
+      // Each read of rows runs under budgets of the document's limits, so it is measured as the smallest maxProcessedBytes the read runs under, which only it decides.
+      const charge = smallestLimit(maxProcessedBytes => {
+        const document = loadDocument(inputs.imageRowsSource, { maxProcessedBytes });
+        for (const row of document.imageRows(pdfReference(10, 0))) {
+          expect(row.length).toBe(384);
+        }
+      });
+      expect(loadCharge(inputs.imageRowsSource), 'Loading must cost less than reading the rows.').toBeLessThan(charge);
+      return charge;
+    },
     'walkPaints.everyDraw': () => charged(paints, document => walkPaints(document, 0, () => undefined)),
     'walkPaints.oncePerState': () => charged(paints, document => walkPaints(document, 0, () => undefined, { forms: 'once-per-state' })),
     'walkPaints.keptFormContent': () => chargedFormWalk(inputs.keptFormContentSource),

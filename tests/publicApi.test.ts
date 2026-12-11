@@ -1,4 +1,13 @@
-import type { CreatedSaveOptions, EncodedStream, ObjectStreamMode, PdfObject, SaveOptions, SegmentedStreamBytes, StreamBytes } from '@pdfwright/core';
+import type {
+  CreatedSaveOptions,
+  EncodedStream,
+  ImageRowsOptions,
+  ObjectStreamMode,
+  PdfObject,
+  SaveOptions,
+  SegmentedStreamBytes,
+  StreamBytes,
+} from '@pdfwright/core';
 import type { DecodedPng, FontInventory, PdfName, PdfString, PngIccProfile } from '@pdfwright/core';
 import type { ReadonlyPdfDictionary, ReadonlyPdfDirectObject, ReadonlyPdfObject } from '@pdfwright/core';
 import type { ColorantName, FontProvider, MissingFont, MissingFontReason, RenderPageOptions } from '@pdfwright/core/render';
@@ -27,6 +36,7 @@ import {
   loadDocument,
   parseOpenTypeFont,
   pdfDate,
+  pdfInteger,
   pdfName,
   pdfLiteralString,
   pdfReference,
@@ -428,6 +438,29 @@ describe('@pdfwright/core', () => {
     expect(['encodedStream' in created, 'decodeStream' in created]).toStrictEqual([false, false]);
   });
 
+  it("reads a loaded image's rows with the predictor undone", () => {
+    const created = createDocument();
+    created.addPage({ mediaBox: rect(pt(0), pt(0), pt(10), pt(10)) });
+    const document = loadDocument(created.save().toBytes());
+    const parameters = new PdfDictionaryEntries([
+      [pdfName('Predictor').bytes, pdfInteger(12)],
+      [pdfName('Columns').bytes, pdfInteger(3)],
+    ]);
+    const dictionary = new PdfDictionaryEntries([
+      [pdfName('Width').bytes, pdfInteger(3)],
+      [pdfName('Height').bytes, pdfInteger(2)],
+      [pdfName('ColorSpace').bytes, pdfName('DeviceGray')],
+      [pdfName('BitsPerComponent').bytes, pdfInteger(8)],
+      [pdfName('Filter').bytes, pdfName('FlateDecode')],
+      [pdfName('DecodeParms').bytes, { kind: 'dictionary', entries: parameters }],
+    ]);
+    // Two rows filtered with PNG Sub and Up.
+    const reference = document.object({ kind: 'stream', dictionary, data: deflateZlib(Uint8Array.of(1, 10, 5, 5, 2, 1, 1, 1)) });
+    const options: ImageRowsOptions = { maxRowBytes: 3 };
+    expect([...document.imageRows(reference, options)]).toStrictEqual([Uint8Array.of(10, 15, 20), Uint8Array.of(11, 16, 21)]);
+    expect('imageRows' in created).toBe(false);
+  });
+
   it('saves a created page with an object stream through the main entry', () => {
     const mode: ObjectStreamMode = 'generate';
     const options: CreatedSaveOptions = { objectStreams: mode };
@@ -820,6 +853,7 @@ it('declares newly allocated bytes with ArrayBuffer backing', () => {
     IterableIterator<[Bytes, Exclude<PdfObject, { kind: 'stream' }>]>
   >();
   expectTypeOf<ReturnType<Loaded['decodeStream']>['data']>().toEqualTypeOf<Bytes>();
+  expectTypeOf<ReturnType<Loaded['imageRows']>>().toEqualTypeOf<Generator<Bytes>>();
   expectTypeOf<ReturnType<typeof joinSpans>>().toEqualTypeOf<Bytes>();
   expectTypeOf<ReturnType<Page['addResource']>>().toEqualTypeOf<Bytes>();
   expectTypeOf<Form['placement']['colorants']>().toEqualTypeOf<ReadonlyArray<Bytes>>();

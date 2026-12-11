@@ -1,0 +1,178 @@
+import type { WorkMeter } from '../error/workBudget.ts';
+import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
+import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObject.ts';
+import type { EditedObjects } from './editedObjects.ts';
+import type { OperationLimits } from './operation.ts';
+
+import { isUint8Array } from '../bytes/isUint8Array.ts';
+import { componentRanges } from '../content/defaultColorSpace.ts';
+import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
+import { ParseError } from '../error/parseError.ts';
+import { ResourceLimitError } from '../error/resourceLimitError.ts';
+import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
+import { cutRows } from '../filter/cutRows.ts';
+import { readStreamFilters } from '../filter/decodeStream.ts';
+import { chainPredictors, streamedChunks } from '../filter/streamedChunks.ts';
+import { pdfName } from '../object/pdfObject.ts';
+import { readStreamBytes, streamSpans } from '../object/streamBytes.ts';
+
+import { resolveStream } from './loadedStreams.ts';
+import { currentMeter, operationBudgets, withBudgets } from './operation.ts';
+
+/** Options for reading an image's rows. An invalid value throws InvalidArgumentError with reason `stream-options`. */
+export interface ImageRowsOptions {
+  /**
+   * Largest image row, and largest row of each FlateDecode or LZWDecode predictor in the chain, in bytes; 4,194,304 (4 MiB) by default.
+   * An image row holds Width × components × BitsPerComponent bits rounded up to whole bytes, and a predictor row Columns × Colors × BitsPerComponent bits of its DecodeParms, without a PNG row's tag byte. Past it, the call throws ResourceLimitError with reason `max-row-bytes` before any data is read.
+   */
+  readonly maxRowBytes?: number;
+}
+
+const DEFAULT_MAX_ROW_BYTES = 4_194_304;
+
+const WIDTH = pdfName('Width').bytes;
+const HEIGHT = pdfName('Height').bytes;
+const BITS_PER_COMPONENT = pdfName('BitsPerComponent').bytes;
+const IMAGE_MASK = pdfName('ImageMask').bytes;
+const COLOR_SPACE = pdfName('ColorSpace').bytes;
+
+// ISO 32000-1:2008, 7.4.1, Table 6: the filters a row read decodes, each of which decodes as a stream; DCTDecode, JPXDecode, JBIG2Decode and CCITTFaxDecode decode only to images and are refused, as is any filter this library does not implement.
+const STREAM_FILTERS: ReadonlySet<string> = new Set(['FlateDecode', 'LZWDecode', 'ASCIIHexDecode', 'ASCII85Decode', 'RunLengthDecode', 'Crypt']);
+
+// What the read holds besides the rows it is cutting: each filter's working bytes and a predictor's rows, bounded by MAX_FILTER_STAGES and maxRowBytes, which are checked before the read starts, so nothing is refused here.
+const HELD = { reserve: (): void => undefined, release: (): void => undefined };
+
+const invalid = (detail: string): ParseError => new ParseError(`the image ${detail}`, 0, 'image-invalid');
+
+const readMaxRowBytes = (options: unknown): number => {
+  if (options === null || typeof options !== 'object') {
+    throw new InvalidArgumentError('image row options must be an object', 'stream-options');
+  }
+  const value = 'maxRowBytes' in options ? options.maxRowBytes : undefined;
+  if (value === undefined) {
+    return DEFAULT_MAX_ROW_BYTES;
+  }
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) {
+    throw new InvalidArgumentError('maxRowBytes must be a non-negative safe integer', 'stream-options');
+  }
+  return value;
+};
+
+const checkRow = (bytes: number, what: string, maxRowBytes: number): void => {
+  if (!Number.isSafeInteger(bytes) || bytes > maxRowBytes) {
+    throw new ResourceLimitError('max-row-bytes', `${what} of ${String(bytes)} bytes exceeds maxRowBytes (${String(maxRowBytes)} bytes)`);
+  }
+};
+
+const positiveInteger = (value: PdfObject | undefined, key: string): number => {
+  if (value?.kind !== 'integer' || !Number.isSafeInteger(value.value) || value.value < 1) {
+    throw invalid(`${key} is not a positive integer`);
+  }
+  return value.value;
+};
+
+interface Geometry {
+  readonly width: number;
+  readonly height: number;
+  readonly components: number;
+  readonly bitsPerComponent: number;
+}
+
+// ISO 32000-1:2008, 8.9.5.1, Table 89: Width, Height, BitsPerComponent and ColorSpace; an image mask (ImageMask true) has one component, and its BitsPerComponent, if present, is 1.
+const readGeometry = (objects: EditedObjects, entries: PdfDictionaryEntries): Geometry => {
+  const deref = (value: PdfObject | undefined): PdfObject | undefined => (value?.kind === 'reference' ? objects.deref(value) : value);
+  const width = positiveInteger(deref(entries.get(WIDTH)), 'Width');
+  const height = positiveInteger(deref(entries.get(HEIGHT)), 'Height');
+  const mask = deref(entries.get(IMAGE_MASK));
+  const bits = deref(entries.get(BITS_PER_COMPONENT));
+  if (mask?.kind === 'boolean' && mask.value) {
+    if (bits !== undefined && bits.kind !== 'null' && !(bits.kind === 'integer' && bits.value === 1)) {
+      throw invalid('mask BitsPerComponent is not 1');
+    }
+    return { width, height, components: 1, bitsPerComponent: 1 };
+  }
+  // Table 89: "Valid values are 1, 2, 4, 8, and (PDF 1.5) 16".
+  if (bits?.kind !== 'integer' || ![1, 2, 4, 8, 16].includes(bits.value)) {
+    throw invalid('BitsPerComponent is not 1, 2, 4, 8 or 16');
+  }
+  const space = deref(entries.get(COLOR_SPACE));
+  // componentRanges gives none for a Pattern space, which has no components of its own, or for a space it cannot read.
+  const ranges = componentRanges(deref, space);
+  if (ranges === undefined) {
+    throw invalid('ColorSpace is not a colour space whose components can be counted');
+  }
+  return { width, height, components: ranges.length / 2, bitsPerComponent: bits.value };
+};
+
+/**
+ * Opens the rows of the image XObject `reference` names, inside the running operation: resolves the stream, checks its filters, reads its geometry, checks `options` and every row size against maxRowBytes, and reads the decode parameters its filters read, so that every refusal that needs no data is thrown here.
+ * Returns the reading itself, to run inside the steps of a read: it charges the encoded bytes and each filter's output to the running meter as decodeStream charges them, and yields Height rows of ceil(Width × components × BitsPerComponent / 8) bytes (ISO 32000-1:2008, 8.9.3), each a fresh array, reading no chunk past the last row.
+ */
+export const openImageRows = (objects: EditedObjects, reference: PdfReference, options: unknown = {}): (() => Generator<Uint8Array<ArrayBuffer>>) => {
+  const maxRowBytes = readMaxRowBytes(options);
+  const stream = resolveStream(objects, reference);
+  // Each reference the decode parameters hold is followed once, here, so that the decode reads the values that were checked.
+  const followed = new Map<PdfDirectObject, PdfObject | undefined>();
+  const deref = (value: PdfDirectObject | undefined): PdfObject | undefined => {
+    if (value?.kind !== 'reference') {
+      return value;
+    }
+    if (!followed.has(value)) {
+      followed.set(value, objects.deref(value));
+    }
+    return followed.get(value);
+  };
+  const filters = readStreamFilters(stream, deref);
+  const refused = filters.find(({ name }) => !STREAM_FILTERS.has(name));
+  if (refused !== undefined) {
+    throw new UnsupportedFeatureError(`the ${refused.name} filter is not supported for reading rows`, 'stream-filter');
+  }
+  const { width, height, components, bitsPerComponent } = readGeometry(objects, stream.dictionary);
+  // ISO 32000-1:2008, 8.9.3: each row starts on a byte boundary.
+  const size = Math.ceil((width * components * bitsPerComponent) / 8);
+  checkRow(size, 'an image row', maxRowBytes);
+  for (const parameters of chainPredictors(filters, deref)) {
+    checkRow(Math.ceil((parameters.columns * parameters.colors * parameters.bitsPerComponent) / 8), 'a predictor row', maxRowBytes);
+  }
+  // A chain of no filter that decodes gives the stream's own bytes, which decodeStream charges once more for the copy it returns, unless they are a single array a conversion generated.
+  const decodes = filters.some(({ name }) => name !== 'Crypt');
+  return function* (): Generator<Uint8Array<ArrayBuffer>> {
+    const meter = currentMeter();
+    const generated = objects.generateStream(reference.objectNumber);
+    const data = readStreamBytes(generated ?? stream.data);
+    streamSpans(data);
+    meter.charge(data.byteLength);
+    const chunks = streamedChunks(data, filters, { meter, memory: HELD, deref, warn: () => undefined });
+    const copied = decodes || (generated !== undefined && isUint8Array(generated)) ? chunks : chargedCopy(chunks, data.byteLength, meter);
+    yield* cutRows(copied, size, height);
+  };
+};
+
+// The chunks, with `bytes` charged before the first, which comes after any refusal of the chain.
+const chargedCopy = function* (chunks: Iterable<Uint8Array>, bytes: number, meter: WorkMeter): Generator<Uint8Array> {
+  let charged = false;
+  for (const chunk of chunks) {
+    if (!charged) {
+      meter.charge(bytes);
+      charged = true;
+    }
+    yield chunk;
+  }
+};
+
+/** Runs each step of `produce` under budgets of `limits` that the read keeps, installed only while the step runs, so that a read left unfinished holds no operation open; returning the read returns `produce` under them too. */
+export const readInSteps = function* <T>(produce: () => Generator<T>, limits: OperationLimits): Generator<T> {
+  const budgets = operationBudgets(limits);
+  const iterator = withBudgets(budgets, produce);
+  try {
+    for (;;) {
+      const next = withBudgets(budgets, () => iterator.next());
+      if (next.done === true) {
+        return;
+      }
+      yield next.value;
+    }
+  } finally {
+    withBudgets(budgets, () => iterator.return(undefined));
+  }
+};
