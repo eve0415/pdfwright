@@ -255,22 +255,35 @@ const sampleColour = (plane: Plane, u: number, v: number, axes: Axes, x: number,
   const y1 = Math.min(y0 + 1, window.rows.end - window.rows.start - 1);
   const fx = gx - x0;
   const fy = gy - y0;
+  // The four cells around the position, each weighted by its share and its alpha, summed in this order.
+  const o00 = (y0 * columns + x0) * 4;
+  const o10 = (y0 * columns + x1) * 4;
+  const o01 = (y1 * columns + x0) * 4;
+  const o11 = (y1 * columns + x1) * 4;
+  const w00 = (1 - fx) * (1 - fy) * (cells[o00 + 3] ?? 0);
+  const w10 = fx * (1 - fy) * (cells[o10 + 3] ?? 0);
+  const w01 = (1 - fx) * fy * (cells[o01 + 3] ?? 0);
+  const w11 = fx * fy * (cells[o11 + 3] ?? 0);
   let alpha = 0;
+  alpha += w00;
+  alpha += w10;
+  alpha += w01;
+  alpha += w11;
   let red = 0;
+  red += w00 * (cells[o00] ?? 0);
+  red += w10 * (cells[o10] ?? 0);
+  red += w01 * (cells[o01] ?? 0);
+  red += w11 * (cells[o11] ?? 0);
   let green = 0;
+  green += w00 * (cells[o00 + 1] ?? 0);
+  green += w10 * (cells[o10 + 1] ?? 0);
+  green += w01 * (cells[o01 + 1] ?? 0);
+  green += w11 * (cells[o11 + 1] ?? 0);
   let blue = 0;
-  const take = (column: number, row: number, weight: number): void => {
-    const offset = (row * columns + column) * 4;
-    const weighted = weight * (cells[offset + 3] ?? 0);
-    alpha += weighted;
-    red += weighted * (cells[offset] ?? 0);
-    green += weighted * (cells[offset + 1] ?? 0);
-    blue += weighted * (cells[offset + 2] ?? 0);
-  };
-  take(x0, y0, (1 - fx) * (1 - fy));
-  take(x1, y0, fx * (1 - fy));
-  take(x0, y1, (1 - fx) * fy);
-  take(x1, y1, fx * fy);
+  blue += w00 * (cells[o00 + 2] ?? 0);
+  blue += w10 * (cells[o10 + 2] ?? 0);
+  blue += w01 * (cells[o01 + 2] ?? 0);
+  blue += w11 * (cells[o11 + 2] ?? 0);
   if (alpha > 0) {
     out[at] = Math.floor(red / alpha + 0.5);
     out[at + 1] = Math.floor(green / alpha + 0.5);
