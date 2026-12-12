@@ -65,7 +65,7 @@ const THIRD = '/ExtGState<</Third<</ca 0.3>>>>';
 const THIRD_ROW: ReadonlyArray<Pixel> = [WHITE, [255, 178, 178, 255], [255, 178, 178, 255], [178, 178, 255, 255], [178, 178, 255, 255], WHITE];
 
 const groupDetail = (reference: string): string =>
-  `the transparency group ${reference} is drawn directly, the paints at the folded alpha, without the blend mode, soft mask or knockout`;
+  `the transparency group ${reference} is drawn directly, the paints at the folded alpha, without the soft mask or knockout`;
 
 const unitDetail = (reference: string, items: string): string => `the transparency group ${reference} is composited as a unit at its alpha, ${items}`;
 
@@ -138,23 +138,18 @@ describe('transparency groups below alpha 1', () => {
     expect(page.warnings).toStrictEqual([]);
   });
 
+  // Over white, Multiply gives the source colour (ISO 32000-1:2008, 11.3.5.2), so the group under Multiply draws THIRD_ROW as under Normal, and only the knockout is approximated.
   it.each([
-    ['knockout', '/Third gs', '/Group<</S/Transparency/K true>>', 'as a non-knockout group'],
-    ['the blend mode Multiply', '/Mul gs /Third gs', GROUP, 'under Normal in place of the blend mode Multiply'],
-    [
-      'knockout and the blend mode Multiply',
-      '/Mul gs /Third gs',
-      '/Group<</S/Transparency/K true>>',
-      'as a non-knockout group, under Normal in place of the blend mode Multiply',
-    ],
-  ])('composites a group at ca 0.3 with %s as the unit it is without it, and warns once of what it approximates', (_name, content, group, items) => {
+    ['knockout', '/Third gs'],
+    ['knockout and the blend mode Multiply', '/Mul gs /Third gs'],
+  ])('composites a group at ca 0.3 with %s as the unit it is without knockout, and warns once of that', (_name, content) => {
     const page = render({
       content: `${content} /Fm Do`,
       resources: `/XObject<</Fm 100 0 R>>/ExtGState<</Third<</ca 0.3>>/Mul<</BM/Multiply>>>>`,
-      objects: [form(100, group, RED_THEN_BLUE)],
+      objects: [form(100, '/Group<</S/Transparency/K true>>', RED_THEN_BLUE)],
     });
     expect(pixelsOf(page)).toStrictEqual(THIRD_ROW);
-    expect(page.warnings).toStrictEqual([warned(unitDetail('100 0 R', items))]);
+    expect(page.warnings).toStrictEqual([warned(unitDetail('100 0 R', 'as a non-knockout group'))]);
   });
 
   it('names each group it approximates by its own reference, once however often it is drawn', () => {
@@ -166,14 +161,11 @@ describe('transparency groups below alpha 1', () => {
     expect(page.warnings).toStrictEqual([warned(unitDetail('100 0 R', 'as a non-knockout group')), warned(unitDetail('101 0 R', 'as a non-knockout group'))]);
   });
 
-  it.each([
-    ['the blend mode Multiply', '/Mul gs /Fm Do', GROUP],
-    ['knockout', '/Fm Do', '/Group<</S/Transparency/K true>>'],
-  ])('draws a group at alpha 1 with %s directly, and warns that it is drawn directly', (_name, content, group) => {
+  it('draws a knockout group at alpha 1 directly, and warns that it is drawn directly', () => {
     const page = render({
-      content,
-      resources: '/XObject<</Fm 100 0 R>>/ExtGState<</Mul<</BM/Multiply>>>>',
-      objects: [form(100, group, RED_THEN_BLUE)],
+      content: '/Fm Do',
+      resources: '/XObject<</Fm 100 0 R>>',
+      objects: [form(100, '/Group<</S/Transparency/K true>>', RED_THEN_BLUE)],
     });
     expect(pixelsOf(page)).toStrictEqual([WHITE, RED, RED, BLUE, BLUE, WHITE]);
     expect(page.warnings).toStrictEqual([warned(groupDetail('100 0 R'))]);

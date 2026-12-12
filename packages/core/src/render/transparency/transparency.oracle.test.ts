@@ -440,6 +440,69 @@ describe('transparency groups', () => {
   });
 });
 
+// The standard blend modes (ISO 32000-1:2008, 11.3.5, Tables 136 and 137), each with B(cb, cs) for the backdrop cb = (0.8, 0.4, 0.2) and the source cs = (0.4, 0.2, 0.6), as sRGB levels computed by hand from the tables' formulas and rounded.
+const BLENDS: ReadonlyArray<readonly [mode: string, blended: Rgb]> = [
+  ['Normal', [102, 51, 153]],
+  ['Multiply', [81.6, 20.4, 30.6]],
+  ['Screen', [224.4, 132.6, 173.4]],
+  ['Overlay', [193.8, 40.8, 61.2]],
+  ['Darken', [102, 51, 51]],
+  ['Lighten', [204, 102, 153]],
+  ['ColorDodge', [255, 127.5, 127.5]],
+  ['ColorBurn', [127.5, 0, 0]],
+  ['HardLight', [163.2, 40.8, 91.8]],
+  ['SoftLight', [195.84, 65.28, 63.65]],
+  ['Difference', [102, 51, 102]],
+  ['Exclusion', [142.8, 112.2, 142.8]],
+  ['Hue', [163.71, 87.21, 240.21]],
+  ['Saturation', [178.33, 110.33, 76.33]],
+  ['Color', [151.47, 100.47, 202.47]],
+  ['Luminosity', [154.53, 52.53, 1.53]],
+];
+
+// What blending cs with the white paper itself would give, the nearest wrong reading of the page group over the paper, for the modes where it differs from cs; Normal, Multiply and Darken give cs either way.
+const blendedWithWhite = new Map<string, Rgb>([
+  ['Screen', [255, 255, 255]],
+  ['Overlay', [255, 255, 255]],
+  ['Lighten', [255, 255, 255]],
+  ['ColorDodge', [255, 255, 255]],
+  ['ColorBurn', [255, 255, 255]],
+  ['HardLight', [204, 102, 255]],
+  ['SoftLight', [255, 255, 255]],
+  ['Difference', [153, 204, 102]],
+  ['Exclusion', [153, 204, 102]],
+  ['Hue', [255, 255, 255]],
+  ['Saturation', [255, 255, 255]],
+  ['Color', [255, 255, 255]],
+  ['Luminosity', [77.52, 77.52, 77.52]],
+]);
+
+// Each mode fills a block 7 points wide from x = 4 + 7i, from y 10 to 50, over a band of cb from y 30 to 50 and over nothing below it: over cb the block is B(cb, cs), and below it, where the isolated page group holds nothing, cs, which the page group then composites onto the paper (11.3.6, 11.4.7).
+const blendPage = (): Fixture => ({
+  name: 'the standard blend modes',
+  pdf: page(() => ({
+    content: [
+      '0.8 0.4 0.2 rg 0 30 120 20 re f 0.4 0.2 0.6 rg',
+      ...BLENDS.map((_, index) => `/B${String(index)} gs ${String(4 + 7 * index)} 10 7 40 re f`),
+    ].join(' '),
+    resources: `/ExtGState<<${BLENDS.map(([mode], index) => `/B${String(index)}<</BM/${mode}>>`).join('')}>>`,
+  })),
+  samples: BLENDS.flatMap(([mode, blended], index): Array<Sample> => {
+    const paper: Sample = { label: `${mode} over the paper`, at: [7.5 + 7 * index, 20], hand: [102, 51, 153], engines: ENGINES };
+    const wrong = blendedWithWhite.get(mode);
+    return [
+      { label: `${mode} over the backdrop`, at: [7.5 + 7 * index, 40], hand: blended, engines: ENGINES },
+      wrong === undefined ? paper : { ...paper, wrong },
+    ];
+  }),
+});
+
+describe('blend modes', () => {
+  it('blends each standard mode with the page group within 2 levels of every renderer and 1 of the hand computation', async () => {
+    expect(await misses(blendPage(), DEVICE)).toStrictEqual(NO_MISSES);
+  });
+});
+
 interface MaskedPageSpec {
   readonly mask: string;
   readonly bbox?: string;

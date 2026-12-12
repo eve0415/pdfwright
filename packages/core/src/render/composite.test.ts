@@ -18,6 +18,7 @@ import {
   compositeKnockoutIn,
   compositeLayer,
   compositeNonIsolated,
+  compositeOntoPaper,
   compositeSpan,
   luminosityByte,
   underlayBackdrop,
@@ -798,5 +799,14 @@ describe('blended kernels', () => {
         }),
       );
     });
+  });
+});
+
+describe('compositeOntoPaper', () => {
+  // ISO 32000-1:2008, 11.4.7: (C × a + 255 × (255 − a)) / 255 at alpha 255. (51, 153, 102) at 214 gives 83.8, 169.4 and 126.6; at 0 the paper; at 255 the colour as it is.
+  it('composites each pixel onto opaque white and leaves an opaque pixel as it is', () => {
+    const rgba = Uint8ClampedArray.of(51, 153, 102, 214, 9, 9, 9, 0, 12, 34, 56, 255);
+    compositeOntoPaper(rgba);
+    expect([...rgba]).toStrictEqual([84, 169, 127, 255, 255, 255, 255, 255, 12, 34, 56, 255]);
   });
 });

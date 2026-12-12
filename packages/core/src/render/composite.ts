@@ -689,3 +689,18 @@ export const compositeNonIsolated = (
     }
   }
 };
+
+/** Composites a straight-alpha RGBA8 buffer, the page group's, Normal source-over onto opaque white paper in place (ISO 32000-1:2008, 11.3.6, 11.4.7): a pixel of colour C and alpha a becomes (C × a + 255 × (255 − a)) / 255, rounded half up, at alpha 255, as compositeSpan composites it onto white at full coverage. */
+export const compositeOntoPaper = (rgba: Uint8ClampedArray): void => {
+  for (let at = 0; at < rgba.length; at += 4) {
+    const alpha = rgba[at + 3] ?? 0;
+    if (alpha === BYTE) {
+      continue;
+    }
+    const paper = BYTE * (BYTE - alpha);
+    rgba[at] = roundByte(((rgba[at] ?? 0) * alpha + paper) / BYTE);
+    rgba[at + 1] = roundByte(((rgba[at + 1] ?? 0) * alpha + paper) / BYTE);
+    rgba[at + 2] = roundByte(((rgba[at + 2] ?? 0) * alpha + paper) / BYTE);
+    rgba[at + 3] = BYTE;
+  }
+};

@@ -1,14 +1,21 @@
 import type { SoftMask } from '../../content/interpreter.ts';
+import type { BlendMode } from '../blend.ts';
 import type { ColourMode, NamedColorants, RenderColours } from '../colour/renderColour.ts';
-import type { CoverageMask, Raster } from '../composite.ts';
+import type { Blending, CoverageMask, Raster } from '../composite.ts';
 import type { CompositeTarget } from '../page/pageRender.ts';
 import type { RenderCharges } from '../page/renderCharges.ts';
+import type { RenderWarningKind } from '../page/renderWarnings.ts';
 import type { Bounds } from '../path.ts';
 import type { RenderMemory } from '../renderMemory.ts';
 import type { SoftMasks } from './softMasks.ts';
 
 import { currentMeter } from '../../document/operation.ts';
+import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import {
+  blendBandIn,
+  blendColoursIn,
+  blendKnockoutIn,
+  blendLayer,
   compositeArea,
   compositeBand,
   compositeBandIn,
@@ -17,6 +24,8 @@ import {
   compositeKnockout,
   compositeKnockoutIn,
   compositeLayer,
+  compositeNonIsolated,
+  underlayBackdrop,
 } from '../composite.ts';
 import { bandPixels, FLAT_SUBPATH_BYTES, HELD_SEGMENT_BYTES, SUBPATH_POINT_BYTES, SUBPATH_RECORD_BYTES } from '../path.ts';
 
@@ -27,6 +36,9 @@ export const BUFFER_RECORD_BYTES = 1024;
 
 /** The processed bytes charged for its record, its reservation and its clip's lookup for each frame pushed for a soft mask begun outside discarded content, and for a transparency group drawn below alpha 1 or through a soft mask that is built, granted a buffer or not: charged before the lookup, it is paid too when the clip fails, the box is empty, the mask fails or the buffer would pass maxRenderBytes. A group hidden, discarded, at alpha 0, or at alpha 1 with no mask built is charged nothing. */
 export const FRAME_CHARGE_BYTES = 256;
+
+/** The bytes each pixel of a non-isolated group's buffer reserves for its group alpha once the buffer takes in its backdrop: one 32-bit float. */
+export const GROUP_ALPHA_BYTES = 4;
 
 /** The bytes a pixel a fill holds while it is scanned, its coverage byte and the eight bytes a cell the accumulating scan reserves, which a buffer is granted only with free beside it over its whole box, with FILL_RECORD_BYTES more. */
 export const FILL_HEADROOM_BYTES = 9;
@@ -44,8 +56,8 @@ export const clampAlpha = (alpha: number): number => (alpha > 0 ? Math.min(alpha
 export const alphaByte = (alpha: number): number => Math.round(clampAlpha(alpha) * 255);
 
 /**
- * A straight-alpha 8-bit sRGB buffer paints are composited into, in the page's pixel coordinates over `raster.box`: the page's own, a transparency group's composited onto the frame below it at `alpha` when the group ends (ISO 32000-1:2008, 11.4), or a soft mask's group's.
- * `dirty` is the union of the areas written, which is all that compositing the buffer back has to read, and `reserved` the bytes the buffer and its record hold on the render memory, 0 for the page's.
+ * A straight-alpha 8-bit sRGB buffer paints are composited into, in the page's pixel coordinates over `raster.box`: the page's own, a transparency group's composited onto the frame below it at `alpha` under `blendMode` when the group ends (ISO 32000-1:2008, 11.4), or a soft mask's group's.
+ * `dirty` is the union of the areas painted, which is all that compositing the buffer back has to read, and `reserved` the bytes the buffer and its record hold on the render memory, 0 for the page's.
  */
 export interface BufferFrame {
   readonly kind: 'page' | 'group' | 'mask';
@@ -53,6 +65,14 @@ export interface BufferFrame {
   dirty: Bounds | undefined;
   /** The alpha, from 0 to 255, the buffer is composited back at. */
   readonly alpha: number;
+  /** The blend mode the buffer is composited back under. */
+  readonly blendMode: BlendMode;
+  /** Whether the frame is a group's whose content is composited against a transparent backdrop (ISO 32000-1:2008, 11.4.5); true for the page's and a soft mask's, which hold their own backdrop from the start. */
+  readonly isolated: boolean;
+  /** The group alpha αg of a non-isolated group's buffer once it holds the group's backdrop (11.4.8), one number from 0 to 1 a pixel of its box, and undefined before then and for every other frame, whose own alpha is that. */
+  groupAlpha: Float32Array | undefined;
+  /** Whether the render memory refused the buffer its group alpha, so that it never takes in its backdrop. */
+  backdropRefused: boolean;
   readonly reserved: number;
   /** The colour mode the content inside the frame is resolved in. */
   readonly colourMode: ColourMode;
@@ -114,7 +134,16 @@ export interface FrameParts {
   readonly masks: SoftMasks;
   /** The page box in device space, whose right and bottom sides can lie inside the buffer's last column and row. */
   readonly pageBox: Bounds;
+  /** The call's warning sink. */
+  readonly warn: (kind: RenderWarningKind, subject: string, detail: string, reason?: string) => void;
 }
+
+// The bytes a frame's group alpha holds on the render memory.
+const groupAlphaBytes = (frame: BufferFrame): number => (frame.groupAlpha === undefined ? 0 : GROUP_ALPHA_BYTES * frame.groupAlpha.length);
+
+// Whether a frame is a non-isolated group's buffer that does not yet hold its backdrop.
+const needsBackdrop = (frame: BufferFrame | undefined): boolean =>
+  frame !== undefined && frame.kind === 'group' && !frame.isolated && frame.groupAlpha === undefined;
 
 const union = (a: Bounds | undefined, b: Bounds): Bounds =>
   a === undefined
@@ -135,6 +164,8 @@ export class Frames {
   /** The soft masks kept, which `release` releases with the frames. */
   readonly masks: SoftMasks;
   paintMask: CoverageMask | undefined;
+  /** The blend mode the paint being composited is blended with (ISO 32000-1:2008, 11.3.5), Normal outside a paint. */
+  paintBlend: BlendMode = 'Normal';
   private readonly page: BufferFrame;
   private readonly pageBox: Bounds;
   private readonly levels: Array<Level> = [];
@@ -142,8 +173,10 @@ export class Frames {
   private readonly memory: RenderMemory;
   private readonly charges: RenderCharges;
   private readonly colours: Pick<RenderColours, 'mode' | 'paintColorants'>;
+  private readonly warn: FrameParts['warn'];
 
-  constructor({ rgba, width, height, memory, charges, colours, masks, pageBox }: FrameParts) {
+  constructor({ rgba, width, height, memory, charges, colours, masks, pageBox, warn }: FrameParts) {
+    this.warn = warn;
     this.pageBox = pageBox;
     this.memory = memory;
     this.charges = charges;
@@ -155,6 +188,10 @@ export class Frames {
       raster: { rgba, box },
       dirty: undefined,
       alpha: 255,
+      blendMode: 'Normal',
+      isolated: true,
+      groupAlpha: undefined,
+      backdropRefused: false,
       reserved: 0,
       colourMode: colours.mode,
       colorants: colours.paintColorants,
@@ -191,10 +228,14 @@ export class Frames {
   }
 
   /**
-   * A group's buffer over `box`, composited back at `alpha` from 0 to 255: granted only when its four bytes a pixel and its record fit on the render memory with FILL_HEADROOM_BYTES a pixel and FILL_RECORD_BYTES still free beside them, then reserved, its pixels charged as composited, and allocated fully transparent.
-   * Throws ResourceLimitError `max-render-bytes` when the memory refuses, having reserved nothing, and releases its reservation when anything after it throws.
+   * A group's buffer over `box`, composited back at `alpha` from 0 to 255 under `blendMode`: granted only when its four bytes a pixel and its record fit on the render memory with FILL_HEADROOM_BYTES a pixel and FILL_RECORD_BYTES still free beside them, then reserved, its pixels charged as composited, and allocated fully transparent. A non-isolated group's buffer takes in its backdrop only once something is blended into it (`readyBackdrop`).
+   * Under a blend mode other than Normal the innermost frame is first made to hold its own backdrop (`readyBackdrop`), since the group's result is blended with all that lies below it.
+   * Throws ResourceLimitError `max-render-bytes` when the memory refuses, having reserved nothing for the group, and releases its reservation when anything after it throws.
    */
-  groupEntry(box: Bounds, alpha: number, mask?: CoverageMask): FrameEntry {
+  groupEntry(box: Bounds, alpha: number, mask?: CoverageMask, blendMode: BlendMode = 'Normal', isolated = false): FrameEntry {
+    if (blendMode !== 'Normal') {
+      this.readyBackdrop();
+    }
     const pixels = bandPixels(box);
     const reserved = 4 * pixels + BUFFER_RECORD_BYTES;
     this.memory.ensure(reserved + FILL_HEADROOM_BYTES * pixels + FILL_RECORD_BYTES);
@@ -203,7 +244,24 @@ export class Frames {
       this.charges.cells(pixels);
       const raster = { rgba: new Uint8ClampedArray(4 * pixels), box };
       const { colourMode, colorants } = this.frame;
-      return { kind: 'buffer', frame: { kind: 'group', raster, dirty: undefined, alpha, reserved, colourMode, colorants, mask, build: undefined } };
+      return {
+        kind: 'buffer',
+        frame: {
+          kind: 'group',
+          raster,
+          dirty: undefined,
+          alpha,
+          blendMode,
+          isolated,
+          groupAlpha: undefined,
+          backdropRefused: false,
+          reserved,
+          colourMode,
+          colorants,
+          mask,
+          build: undefined,
+        },
+      };
     } catch (error: unknown) {
       this.memory.release(reserved);
       throw error;
@@ -240,6 +298,10 @@ export class Frames {
           raster: { rgba, box },
           dirty: undefined,
           alpha: 255,
+          blendMode: 'Normal',
+          isolated: true,
+          groupAlpha: undefined,
+          backdropRefused: false,
           reserved,
           colourMode: build.colourMode,
           colorants: 'drawn',
@@ -269,7 +331,7 @@ export class Frames {
   }
 
   /**
-   * Pops the innermost entry: a group's buffer is composited back onto the frame below, over its dirty area, charged as composited first, Normal source-over at its alpha through its soft mask (ISO 32000-1:2008, 11.3.6, 11.4.8, 11.6.4.3); a soft mask's buffer is reduced to the mask's bytes and kept with the soft masks, charged first as composited and KEPT_MASK_CHARGE_BYTES for the mask kept; the buffer's reservation is released whether or not that throws. Nothing is popped below the page.
+   * Pops the innermost entry: a group's buffer is composited back onto the frame below, over its dirty area, charged as composited first, at its alpha through its soft mask under its blend mode, its backdrop removed first when it took it in (ISO 32000-1:2008, 11.3.5, 11.3.6, 11.4.8, 11.6.4.3), its dirty area charged once more for a blend mode other than Normal and once more for a buffer that took in its backdrop; a soft mask's buffer is reduced to the mask's bytes and kept with the soft masks, charged first as composited and KEPT_MASK_CHARGE_BYTES for the mask kept; the buffer's reservation is released whether or not that throws. Nothing is popped below the page.
    */
   pop(): void {
     const level = this.levels.pop();
@@ -292,7 +354,7 @@ export class Frames {
         this.keep(frame.raster, frame.build);
       }
     } finally {
-      this.memory.release(frame.reserved);
+      this.memory.release(frame.reserved + groupAlphaBytes(frame));
       this.colours.mode = this.frame.colourMode;
       this.colours.paintColorants = this.frame.colorants;
     }
@@ -302,11 +364,12 @@ export class Frames {
   release(): void {
     for (let level = this.levels.pop(); level !== undefined; level = this.levels.pop()) {
       if (level.entry.kind === 'buffer') {
-        this.memory.release(level.entry.frame.reserved);
+        this.memory.release(level.entry.frame.reserved + groupAlphaBytes(level.entry.frame));
       }
     }
     this.discards = 0;
     this.paintMask = undefined;
+    this.paintBlend = 'Normal';
     this.colours.mode = this.page.colourMode;
     this.colours.paintColorants = this.page.colorants;
     this.masks.release();
@@ -328,8 +391,66 @@ export class Frames {
     if (mask !== undefined) {
       this.charges.cells(pixels);
     }
-    compositeLayer(parent.raster, frame.raster, area, frame.alpha, mask);
+    const blending: Blending = { mode: frame.blendMode, groupAlpha: parent.groupAlpha };
+    if (frame.groupAlpha !== undefined) {
+      this.charges.cells(pixels);
+      compositeNonIsolated(parent.raster, frame.raster, frame.groupAlpha, area, frame.alpha, mask, blending);
+    } else if (frame.blendMode !== 'Normal' || parent.groupAlpha !== undefined) {
+      if (frame.blendMode !== 'Normal') {
+        this.charges.cells(pixels);
+      }
+      blendLayer(parent.raster, frame.raster, area, frame.alpha, mask, blending);
+    } else {
+      compositeLayer(parent.raster, frame.raster, area, frame.alpha, mask);
+    }
     parent.dirty = union(parent.dirty, area);
+  }
+
+  /**
+   * Makes the innermost frame hold its backdrop when it is the buffer of a non-isolated group that does not yet (ISO 32000-1:2008, 11.4.8), so that what is blended into it is blended with all that lies below the group: the enclosing frames are readied first, outermost first, and each such buffer is composited onto the frame below it as underlayBackdrop composites it, its group alpha reserved on the render memory at GROUP_ALPHA_BYTES a pixel before it is allocated, granted only with FILL_HEADROOM_BYTES a pixel and FILL_RECORD_BYTES still free beside it so that a fill over the group's whole box still fits, and its pixels charged as composited.
+   * A frame that already holds its backdrop, an isolated group's, a soft mask's and the page's are left as they are. Where the render memory refuses a group alpha, that frame and those inside it keep blending with their own content alone, never asking again, with one `transparency-approximated` warning for the page under the subject `backdrop` whose reason is `max-render-bytes`.
+   */
+  readyBackdrop(): void {
+    const frames = [this.page, ...this.levels.flatMap(level => (level.entry.kind === 'buffer' ? [level.entry.frame] : []))];
+    let first = frames.length - 1;
+    while (first > 0 && needsBackdrop(frames[first])) {
+      first--;
+    }
+    for (let index = first + 1; index < frames.length; index++) {
+      const frame = frames[index];
+      const below = frames[index - 1];
+      if (frame === undefined || below === undefined) {
+        return;
+      }
+      const pixels = bandPixels(frame.raster.box);
+      try {
+        this.memory.ensure((GROUP_ALPHA_BYTES + FILL_HEADROOM_BYTES) * pixels + FILL_RECORD_BYTES);
+      } catch (error: unknown) {
+        if (!(error instanceof ResourceLimitError)) {
+          throw error;
+        }
+        for (const inside of frames.slice(index)) {
+          inside.backdropRefused = true;
+        }
+        this.warn(
+          'transparency-approximated',
+          'backdrop',
+          "the paints in a non-isolated transparency group are blended with the group's own content alone, not with what lies below the group, since its buffer would pass maxRenderBytes with the group alpha it takes in its backdrop with",
+          error.reason,
+        );
+        return;
+      }
+      this.memory.reserve(GROUP_ALPHA_BYTES * pixels);
+      try {
+        this.charges.cells(pixels);
+        const groupAlpha = new Float32Array(pixels);
+        underlayBackdrop(frame.raster, below.raster, groupAlpha);
+        frame.groupAlpha = groupAlpha;
+      } catch (error: unknown) {
+        this.memory.release(GROUP_ALPHA_BYTES * pixels);
+        throw error;
+      }
+    }
   }
 
   private keep({ rgba, box }: Raster, build: MaskBuild): void {
@@ -344,8 +465,13 @@ export class Frames {
   private targetOf(rgba: Uint8ClampedArray, width: number, height: number, masked: boolean): CompositeTarget {
     const boxOf = (): Bounds => this.box;
     const partialPageOf = (): Bounds | undefined => ((this.levels.at(-1)?.masking ?? false) ? this.pageBox : undefined);
-    const route = (band: Bounds, onPage: () => void, inFrame: (raster: Raster, mask: CoverageMask | undefined) => void): void => {
-      this.route(masked ? this.paintMask : undefined, band, onPage, inFrame);
+    const route = (
+      band: Bounds,
+      onPage: () => void,
+      inFrame: (raster: Raster, mask: CoverageMask | undefined) => void,
+      blended: (raster: Raster, mask: CoverageMask | undefined, blending: Blending) => void,
+    ): void => {
+      this.route(masked ? this.paintMask : undefined, band, onPage, inFrame, blended);
     };
     return {
       width,
@@ -365,6 +491,9 @@ export class Frames {
           (raster, mask) => {
             compositeBandIn(raster, band, coverage, colour, mask);
           },
+          (raster, mask, blending) => {
+            blendBandIn(raster, band, coverage, colour, mask, blending);
+          },
         );
       },
       knockout: (fill, stroke) => {
@@ -377,6 +506,9 @@ export class Frames {
           (raster, mask) => {
             compositeKnockoutIn(raster, fill, stroke, mask);
           },
+          (raster, mask, blending) => {
+            blendKnockoutIn(raster, fill, stroke, mask, blending);
+          },
         );
       },
       compositeColours: (band, coverage, colours, alpha) => {
@@ -388,15 +520,25 @@ export class Frames {
           (raster, mask) => {
             compositeColoursIn(raster, band, coverage, colours, alpha, mask);
           },
+          (raster, mask, blending) => {
+            blendColoursIn(raster, band, coverage, colours, alpha, mask, blending);
+          },
         );
       },
     };
   }
 
-  // Composites one band: into the page through the page kernels when the page is the innermost buffer and no mask applies, else into the innermost buffer over the band cut to its box, and to the mask's box where the mask is 0 outside it, extending the buffer's dirty area.
-  private route(mask: CoverageMask | undefined, band: Bounds, onPage: () => void, inFrame: (raster: Raster, mask: CoverageMask | undefined) => void): void {
-    const { frame } = this;
-    if (frame.kind === 'page' && mask === undefined) {
+  // Composites one band: into the page through the page kernels when the page is the innermost buffer, no mask applies and the paint is Normal, else into the innermost buffer over the band cut to its box, and to the mask's box where the mask is 0 outside it, extending the buffer's dirty area.
+  // A paint under a blend mode other than Normal is blended with the buffer, which is first made to hold its backdrop, each pixel charged once more as composited; a Normal paint into a buffer that keeps a group alpha is composited through the blending kernels too, which keep it.
+  private route(
+    mask: CoverageMask | undefined,
+    band: Bounds,
+    onPage: () => void,
+    inFrame: (raster: Raster, mask: CoverageMask | undefined) => void,
+    blended: (raster: Raster, mask: CoverageMask | undefined, blending: Blending) => void,
+  ): void {
+    const { frame, paintBlend } = this;
+    if (frame.kind === 'page' && mask === undefined && paintBlend === 'Normal') {
       onPage();
       return;
     }
@@ -408,7 +550,15 @@ export class Frames {
     if (mask !== undefined) {
       this.charges.cells(pixels);
     }
-    inFrame(frame.raster, mask);
+    if (paintBlend !== 'Normal') {
+      this.readyBackdrop();
+      this.charges.cells(pixels);
+    }
+    if (paintBlend === 'Normal' && frame.groupAlpha === undefined) {
+      inFrame(frame.raster, mask);
+    } else {
+      blended(frame.raster, mask, { mode: paintBlend, groupAlpha: frame.groupAlpha });
+    }
     frame.dirty = union(frame.dirty, area);
   }
 }

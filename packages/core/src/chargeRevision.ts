@@ -28,5 +28,6 @@
  * They include `extractText` of a Type 0 font under a predefined CMap that gives its own CIDSystemInfo, whose load reads the descendant's indirect CIDSystemInfo.
  * They include a page that moves the text position by a TJ number alone in a font restored by Q after the reserve of dropped fonts released it, which reads the font again for its writing mode, charged nothing past what the Tf that selected it charged.
  * They include `extractText`, `listFonts`, `walkPaints` and `listColorants` over three Type 0 fonts sharing an Encoding CMap and a ToUnicode CMap damaged in 2,000 entries each, so that each font's read of their problems is charged.
+ * They include `renderPage` of a fill under Multiply over another, a transparency group drawn at alpha 1 under Multiply, an isolated transparency group drawn at alpha 1, and a non-isolated transparency group at ca 0.5 that takes in its backdrop for a fill under Multiply.
  */
-export const CHARGE_REVISION: number = 40;
+export const CHARGE_REVISION: number = 41;
