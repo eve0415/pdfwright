@@ -67,7 +67,7 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `max-operations` — Content operations executed per page by the interpreter, or read by `readContentOperations`, bounded by maxOperations.
  * - `max-output-bytes` — Bytes emitted by the flate inflater, bounded by maxOutputBytes.
  * - `max-page-tree-depth` — Page tree levels, bounded by maxPageTreeDepth.
- * - `max-processed-bytes` — Stream bytes decoded, file syntax parsed and clip tests made by one operation, bounded by maxProcessedBytes.
+ * - `max-processed-bytes` — Stream bytes decoded, file syntax parsed and clip tests made by one operation, bounded by maxProcessedBytes, or by maxLoadProcessedBytes while loading.
  * - `max-recovered-objects` — Readable copies of objects that a reconstruction of a damaged file finds, bounded by maxRecoveredObjects.
  * - `max-render-bytes` — Live bytes in render scratch buffers and clip masks, 32 MiB by default.
  * - `max-render-pixels` — Pixels in a render buffer, 2,097,152 by default.

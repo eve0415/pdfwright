@@ -887,18 +887,23 @@ const loadOutcome = (bytes: Uint8Array): string => {
 };
 
 describe('options and arguments', () => {
-  it.each(['maxDecodedBytes', 'maxNesting', 'maxObjectStreamMembers', 'maxRecoveredObjects', 'parsedObjectCacheBytes', 'maxPageTreeDepth'] as const)(
-    'refuses a %s that is not a non-negative safe integer',
-    option => {
-      expect(
-        [-1, 1.5, Number.NaN, 2 ** 53, Number.MAX_SAFE_INTEGER].map(value =>
-          attempt(() => {
-            loadDocument(base.bytes, { [option]: value });
-          }),
-        ),
-      ).toStrictEqual(['InvalidArgumentError', 'InvalidArgumentError', 'InvalidArgumentError', 'InvalidArgumentError', 'accepted']);
-    },
-  );
+  it.each([
+    'maxDecodedBytes',
+    'maxNesting',
+    'maxObjectStreamMembers',
+    'maxRecoveredObjects',
+    'parsedObjectCacheBytes',
+    'maxPageTreeDepth',
+    'maxLoadProcessedBytes',
+  ] as const)('refuses a %s that is not a non-negative safe integer', option => {
+    expect(
+      [-1, 1.5, Number.NaN, 2 ** 53, Number.MAX_SAFE_INTEGER].map(value =>
+        attempt(() => {
+          loadDocument(base.bytes, { [option]: value });
+        }),
+      ),
+    ).toStrictEqual(['InvalidArgumentError', 'InvalidArgumentError', 'InvalidArgumentError', 'InvalidArgumentError', 'accepted']);
+  });
 
   it.each(['maxTableGapEntries', 'maxGeneratedXrefEntries'] as const)('refuses a negative %s when saving', option => {
     const document = loadDocument(base.bytes);
@@ -1686,6 +1691,71 @@ describe('the warnings of a loaded document', () => {
         ['duplicate-key', `duplicate dictionary key /A${'K'.repeat(255)}…`, undefined],
         ['invalid-token', `kept the token k${'K'.repeat(255)}… as raw bytes (unknown-keyword)`, undefined],
       ],
+    );
+  });
+});
+
+// A page and a 65,536-byte unfiltered stream that loading never reads, so that decoding it charges far more than the load.
+const allowanceSource = buildPdf([
+  {
+    xref: 'classic',
+    objects: [catalog, ...onePageTree, { number: 4, body: streamBody('', 'A'.repeat(65_536)) }],
+    trailer: '/Root 1 0 R',
+  },
+]);
+const allowanceFiles = {
+  intact: allowanceSource.bytes,
+  // ISO 32000-1:2008, 7.5.5: a startxref that points at no cross-reference section, so that loading rebuilds the index by scanning the file.
+  reconstructed: latin1Bytes(withStartxref(allowanceSource.text, 1)),
+} as const;
+const LARGE_ALLOWANCE = 1024 * 1024 * 1024;
+
+// The smallest allowance, at most 2^20, under which `load` succeeds.
+const smallestAllowance = (load: (allowance: number) => void): number => {
+  let low = 0;
+  let high = 1024 * 1024;
+  while (low < high) {
+    const middle = Math.floor((low + high) / 2);
+    const outcome = attempt(() => {
+      load(middle);
+    });
+    if (outcome === 'accepted') {
+      high = middle;
+    } else {
+      low = middle + 1;
+    }
+  }
+  return low;
+};
+
+describe('the load allowance', () => {
+  it.each(['intact', 'reconstructed'] as const)(
+    'charges the load of the %s file to maxLoadProcessedBytes and leaves every later call the whole maxProcessedBytes',
+    status => {
+      const bytes = allowanceFiles[status];
+      // What the load charges, measured as the smallest maxProcessedBytes it runs under with no load allowance of its own.
+      const charge = smallestAllowance(allowance => loadDocument(bytes, { maxProcessedBytes: allowance }));
+      expect(() => loadDocument(bytes, { maxProcessedBytes: LARGE_ALLOWANCE, maxLoadProcessedBytes: charge - 1 })).toThrow(
+        expect.objectContaining({ constructor: ResourceLimitError, reason: 'max-processed-bytes' }),
+      );
+      const document = loadDocument(bytes, { maxProcessedBytes: LARGE_ALLOWANCE, maxLoadProcessedBytes: charge });
+      expect(summary(document)).toStrictEqual(status === 'intact' ? ['intact', []] : ['reconstructed', ['xref-reconstructed']]);
+      const budget = createBudget([document], { maxProcessedBytes: LARGE_ALLOWANCE });
+      const data = budget.run(() => document.decodeStream(pdfReference(4, 0)).data);
+      expect([latin1Text(data), budget.processedBytes.limit, budget.processedBytes.spent > charge]).toStrictEqual(['A'.repeat(65_536), LARGE_ALLOWANCE, true]);
+    },
+  );
+
+  it('lets the load spend more than maxProcessedBytes, which still caps every later call', () => {
+    const bytes = allowanceFiles.reconstructed;
+    const charge = smallestAllowance(allowance => loadDocument(bytes, { maxProcessedBytes: allowance }));
+    expect(() => loadDocument(bytes, { maxProcessedBytes: charge - 1 })).toThrow(
+      expect.objectContaining({ constructor: ResourceLimitError, reason: 'max-processed-bytes' }),
+    );
+    const document = loadDocument(bytes, { maxProcessedBytes: charge - 1, maxLoadProcessedBytes: charge });
+    expect([document.structure.status, createBudget([document]).processedBytes.limit]).toStrictEqual(['reconstructed', charge - 1]);
+    expect(() => document.decodeStream(pdfReference(4, 0))).toThrow(
+      expect.objectContaining({ constructor: ResourceLimitError, reason: 'max-processed-bytes' }),
     );
   });
 });
