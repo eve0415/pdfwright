@@ -794,8 +794,10 @@ export const loadDocument = (input: Uint8Array | ReadonlyArray<Uint8Array> | Ran
     maxImageBytes: count(options.maxImageBytes, defaultMaxImageBytes(source.length), 'maxImageBytes'),
   };
   const maxLoadProcessedBytes = count(options.maxLoadProcessedBytes, limits.maxProcessedBytes, 'maxLoadProcessedBytes');
+  // The exhaustion message names the option that set the load's allowance, so it names maxProcessedBytes when maxLoadProcessedBytes defaulted to it.
+  const processedBytesOption = options.maxLoadProcessedBytes === undefined ? 'maxProcessedBytes' : 'maxLoadProcessedBytes';
   // The source stands for the document until it exists, so a load made inside another document's operation has its own budget. The load spends its own allowance, and the document keeps `limits` for every later call.
-  return withOperation([source], { ...limits, maxProcessedBytes: maxLoadProcessedBytes }, () => load(source, { options, limits }));
+  return withOperation([source], { ...limits, maxProcessedBytes: maxLoadProcessedBytes, processedBytesOption }, () => load(source, { options, limits }));
 };
 
 const load = (source: ByteSource, { options, limits }: { options: LoadOptions; limits: OperationLimits }): LoadedDocument => {

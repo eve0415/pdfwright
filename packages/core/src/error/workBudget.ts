@@ -179,9 +179,15 @@ export class CreditedBudget extends WorkBudget {
 const budgetWithin = (limit: number, reason: ResourceLimitReason, message: string, enclosing: ReadonlyArray<WorkBudget>): WorkBudget =>
   enclosing.length === 0 ? new WorkBudget(limit, reason, message) : new NestedBudget(limit, reason, message, enclosing);
 
+/** The option that sets a processed-bytes budget, which its exhaustion message names. */
+export type ProcessedBytesOption = 'maxProcessedBytes' | 'maxLoadProcessedBytes';
+
 /** A budget of the bytes one operation processes: stream bytes read and produced by decoders, and file syntax parsed; it lies inside `enclosing` when that names any budget. */
-export const processedBytesBudget = (limit: number, enclosing: ReadonlyArray<WorkBudget> = []): WorkBudget =>
-  budgetWithin(limit, 'max-processed-bytes', `the operation processes more than maxProcessedBytes (${String(limit)} bytes)`, enclosing);
+export const processedBytesBudget = (
+  limit: number,
+  enclosing: ReadonlyArray<WorkBudget> = [],
+  option: ProcessedBytesOption = 'maxProcessedBytes',
+): WorkBudget => budgetWithin(limit, 'max-processed-bytes', `the operation processes more than ${option} (${String(limit)} bytes)`, enclosing);
 
 /** A budget of the decoded image bytes that colour conversion reads in one operation; it lies inside `enclosing` when that names any budget. */
 export const imageBytesBudget = (limit: number, enclosing: ReadonlyArray<WorkBudget> = []): WorkBudget =>
