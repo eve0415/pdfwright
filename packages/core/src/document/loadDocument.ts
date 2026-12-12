@@ -86,9 +86,11 @@ export interface LoadOptions {
   maxObjectStreamMembers?: number;
   /**
    * Most bytes one operation may process, counting every stream's raw bytes and the bytes each of its filters produces (failed decodes included), plus 128 per value or dictionary key, 1 per byte of file syntax parsed and 1 per byte read finding where a stream whose Length does not hold ends, a search that reads each block of the file at most once for keywords and once for white space however many streams and calls need it, and the clip tests of `extractText` by the paths and edges they visit. Stream copies count by byte length, and segmented data costs 128 bytes per wrapper plus 256 per span. The default is 1 GiB or 64 times the file's length, whichever is larger.
-   * Loading is one operation, and so is each later call that reads the document, such as `get`, a page method, `save`, `convertToCmyk` or `compareDocuments`; each read of a streamed save is its own operation. `createBudget` makes a budget that charges several calls to one allowance no larger than this. Past it, ResourceLimitError with reason `max-processed-bytes`.
+   * Each call that reads the document, such as `get`, a page method, `save`, `convertToCmyk` or `compareDocuments`, is one operation; each read of a streamed save is its own operation. Loading is one operation too, under `maxLoadProcessedBytes`. `createBudget` makes a budget that charges several calls to one allowance no larger than this. Past it, ResourceLimitError with reason `max-processed-bytes`.
    */
   maxProcessedBytes?: number;
+  /** Most bytes loading may process, counted as `maxProcessedBytes` counts them, a reconstruction of a damaged file's index included. It may be smaller or larger than `maxProcessedBytes`, which still bounds every later call and budget; default `maxProcessedBytes`. Past it, ResourceLimitError with reason `max-processed-bytes`. */
+  maxLoadProcessedBytes?: number;
   /**
    * Most decoded image bytes that colour conversion may read in one operation, each image counted once at its declared size (rows times row bytes) before any of it is decoded, however many times the conversion reads its rows; default 4 GiB or 64 times the file's length, whichever is larger.
    * Soft masks and inline images count as images; an image converted again in another call or another read of a streamed save counts again. Past it, ResourceLimitError with reason `max-image-bytes`.
@@ -118,7 +120,7 @@ export interface LoadOptions {
   colorantPolicy?: { asciiOnly?: boolean };
   /**
    * Called before the document parses an object of the source and before it decodes an object stream, from the first read of the catalog during loading through every later call, however deep in a resolution: a stream's indirect Length, Filter, DecodeParms and decoder values, the object stream that holds a member, and the reads a walk or a save makes again to check how objects are written or to copy their syntax verbatim. A member read reports the member, then the object stream's own object when it is parsed, then the object stream's decode, so a refusal at the member comes before anything of the object stream is read.
-   * Reads the caches serve are not reported, so which calls report what depends on what the caches hold, as charges do. Reading an object's syntax again, to check how it is written or to copy it verbatim, is reported only when the cache does not hold its parsed object: a re-read of the syntax of an object the cache holds builds no object and is not reported, though any object-stream decode it needs is. Reading the cross-reference data and the scan that reconstructs a damaged file's index, which run before the index exists and are bounded by `maxRecoveredObjects` and `maxProcessedBytes`, are not reported.
+   * Reads the caches serve are not reported, so which calls report what depends on what the caches hold, as charges do. Reading an object's syntax again, to check how it is written or to copy it verbatim, is reported only when the cache does not hold its parsed object: a re-read of the syntax of an object the cache holds builds no object and is not reported, though any object-stream decode it needs is. Reading the cross-reference data and the scan that reconstructs a damaged file's index, which run before the index exists and are bounded by `maxRecoveredObjects` and `maxLoadProcessedBytes`, are not reported.
    * Throwing refuses the read: nothing of it has been parsed or decoded, and the call throws ResourceLimitError with reason `read-refused` and the thrown value as its `cause`, which every reader that tolerates damage lets through as it lets an exhausted budget through.
    * The callback must not read or change the document it observes. A read of its objects from inside the callback, served from a cache or not, throws InvalidArgumentError with reason `read-observer-reentry`, and that error leaving the callback refuses the read as any other throw does. `objectLocation`, which reads only the index, may be called. An edit is not refused, and one made while a read is in progress can leave that read inconsistent.
    * The callback is synchronous: it refuses a read by throwing before it returns. A result whose work runs when it is consumed, such as the promise of an async callback, a thenable or an iterator, would refuse nothing, so it throws InvalidArgumentError with reason `read-observer-callback` at that read, as does a value that is not a function when the document is loaded.
@@ -792,8 +794,11 @@ export const loadDocument = (input: Uint8Array | ReadonlyArray<Uint8Array> | Ran
     maxProcessedBytes: count(options.maxProcessedBytes, defaultMaxProcessedBytes(source.length), 'maxProcessedBytes'),
     maxImageBytes: count(options.maxImageBytes, defaultMaxImageBytes(source.length), 'maxImageBytes'),
   };
-  // The source stands for the document until it exists, so a load made inside another document's operation has its own budget.
-  return withOperation([source], limits, () => load(source, { options, limits }));
+  const maxLoadProcessedBytes = count(options.maxLoadProcessedBytes, limits.maxProcessedBytes, 'maxLoadProcessedBytes');
+  // The exhaustion message names the option that set the load's allowance, so it names maxProcessedBytes when maxLoadProcessedBytes defaulted to it.
+  const processedBytesOption = options.maxLoadProcessedBytes === undefined ? 'maxProcessedBytes' : 'maxLoadProcessedBytes';
+  // The source stands for the document until it exists, so a load made inside another document's operation has its own budget. The load spends its own allowance, and the document keeps `limits` for every later call.
+  return withOperation([source], { ...limits, maxProcessedBytes: maxLoadProcessedBytes, processedBytesOption }, () => load(source, { options, limits }));
 };
 
 const load = (source: ByteSource, { options, limits }: { options: LoadOptions; limits: OperationLimits }): LoadedDocument => {
