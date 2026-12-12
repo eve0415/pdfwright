@@ -101,12 +101,19 @@ export interface MaskBuild {
   readonly colourMode: ColourMode;
 }
 
+/** An isolated transparency group drawn directly because the render memory refused its buffer: the subject it is warned of under, the words that name it, and the reason of the refusal. */
+export interface DirectIsolatedGroup {
+  readonly subject: string;
+  readonly group: string;
+  readonly reason: string | undefined;
+}
+
 /**
- * What a begin event pushes: a frame with its own buffer, a group drawn directly into the frame below with its alpha folded into its paints, or content that is discarded, as a tiling cell's or a group that draws nothing.
+ * What a begin event pushes: a frame with its own buffer, a group drawn directly into the frame below with its alpha folded into its paints, an isolated group's among them when its buffer was refused, or content that is discarded, as a tiling cell's or a group that draws nothing.
  */
 export type FrameEntry =
   | { readonly kind: 'buffer'; readonly frame: BufferFrame }
-  | { readonly kind: 'direct'; readonly alpha: number }
+  | { readonly kind: 'direct'; readonly alpha: number; readonly isolated?: DirectIsolatedGroup | undefined }
   | { readonly kind: 'discard' };
 
 /** The entry of content that draws nothing. */
@@ -215,6 +222,24 @@ export class Frames {
   /** Whether the innermost entries include one whose content is discarded. */
   get discarding(): boolean {
     return this.discards > 0;
+  }
+
+  /**
+   * The isolated groups drawn directly that what is composited now would blend with what lies below, innermost first: those entered since the innermost buffer that holds its own backdrop, an isolated group's, a soft mask's or the page's, through the buffers of non-isolated groups between, whose backdrops lie below them (ISO 32000-1:2008, 11.4.5, 11.4.8).
+   */
+  directIsolated(): Array<DirectIsolatedGroup> {
+    const found: Array<DirectIsolatedGroup> = [];
+    for (let index = this.levels.length - 1; index >= 0; index--) {
+      const entry = this.levels[index]?.entry;
+      if (entry?.kind === 'buffer') {
+        if (entry.frame.kind !== 'group' || entry.frame.isolated) {
+          break;
+        }
+      } else if (entry?.kind === 'direct' && entry.isolated !== undefined) {
+        found.push(entry.isolated);
+      }
+    }
+    return found;
   }
 
   /** The entries pushed and not yet popped. */

@@ -965,7 +965,7 @@ describe('limits', () => {
     ['knockout', KNOCKOUT, '', ', as a non-knockout group'],
     ['the blend mode Multiply', GROUP, '/Mul gs ', ', under Normal in place of the blend mode Multiply'],
     ['knockout and the blend mode Multiply', KNOCKOUT, '/Mul gs ', ', as a non-knockout group, under Normal in place of the blend mode Multiply'],
-    ['isolation', '/Group<</S/Transparency/I true>>', '', ', as a non-isolated group'],
+    ['isolation, which nothing blended inside it shows', '/Group<</S/Transparency/I true>>', '', ''],
   ])('names %s of a group it draws directly in the warning, as it names it of a group composited as a unit', (_name, group, before, items) => {
     const scene = rendered(pair(group, before), { size: PPI_72, maxRenderBytes: 15_311 });
     const page = scene.render();

@@ -298,6 +298,9 @@ export class PageDrawer {
       }
       return { kind: 'direct', alpha };
     }
+    if (blendMode !== 'Normal' && !lost) {
+      this.isolationLost();
+    }
     currentMeter().charge(FRAME_CHARGE_BYTES);
     let clip: Clip | 'failed';
     try {
@@ -333,22 +336,18 @@ export class PageDrawer {
       if (skip === undefined) {
         throw error;
       }
-      // Drawn directly, the group's alpha folded into its paints: Normal source-over is associative, so only overlaps inside the group, the group's own blend mode and, for an isolated group, its paints' blending with what lies below it differ.
+      // Drawn directly, the group's alpha folded into its paints: Normal source-over is associative, so only overlaps inside the group below alpha 1, its soft mask and its own blend mode differ, and for an isolated group what is blended inside it, which is warned of where it is blended (isolationLost).
       const [subject, group] = groupNames(event);
-      const also = [
-        ...this.groupApproximations(event, false),
-        ...(blendMode === 'Normal' ? [] : [`under Normal in place of the blend mode ${blendMode}`]),
-        ...(event.isolated ? ['as a non-isolated group'] : []),
-      ]
-        .map(words => `, ${words}`)
-        .join('');
-      warn(
-        'transparency-approximated',
-        `${subject}:buffer`,
-        `${group} drawn directly at the folded alpha${event.softMask === undefined ? '' : ', unmasked'}, since its buffer would pass maxRenderBytes${also}`,
-        skip.reason,
-      );
-      return { kind: 'direct', alpha };
+      const also = [...this.groupApproximations(event, false), ...(blendMode === 'Normal' ? [] : [`under Normal in place of the blend mode ${blendMode}`])];
+      if (alpha !== 1 || mask !== undefined || also.length > 0) {
+        warn(
+          'transparency-approximated',
+          `${subject}:buffer`,
+          `${group} drawn directly at the folded alpha${event.softMask === undefined ? '' : ', unmasked'}, since its buffer would pass maxRenderBytes${also.map(words => `, ${words}`).join('')}`,
+          skip.reason,
+        );
+      }
+      return { kind: 'direct', alpha, isolated: event.isolated ? { subject, group, reason: skip.reason } : undefined };
     }
     const approximated = this.groupApproximations(event, maskState === undefined);
     if (approximated.length > 0) {
@@ -356,6 +355,18 @@ export class PageDrawer {
       warn('transparency-approximated', subject, `${group} composited as a unit at its alpha, ${approximated.join(', ')}`);
     }
     return entry;
+  }
+
+  // One warning for each isolated group drawn directly that what is blended now blends with what lies below, since its buffer was refused (ISO 32000-1:2008, 11.4.5).
+  private isolationLost(): void {
+    for (const { subject, group, reason } of this.parts.frames.directIsolated()) {
+      this.parts.warn(
+        'transparency-approximated',
+        `${subject}:isolated`,
+        `${group} drawn directly, since its buffer would pass maxRenderBytes, so what is blended inside it is blended with what lies below it`,
+        reason,
+      );
+    }
   }
 
   // What drawing a group composited as a unit approximates: a knockout group drawn as a non-knockout one (11.4.6) and a soft mask that was never begun, as one whose G is not a stream.
@@ -619,6 +630,7 @@ export class PageDrawer {
       frames.paintBlend = blendModeOf(event.state.blendMode);
       try {
         if (frames.paintBlend !== 'Normal') {
+          this.isolationLost();
           frames.readyBackdrop();
         }
         this.glyphs.enter(event, joinable, frames.paintMask);

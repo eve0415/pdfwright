@@ -254,6 +254,34 @@ describe('blend modes in transparency groups', () => {
     },
   );
 
+  // An isolated group at alpha 1 under Normal takes a buffer, granted at 13 × 32 + 2,312 = 2,728 bytes for the page's 32 pixels (11.4.5). One byte less draws it directly, which gives the same pixels while nothing inside it blends, so nothing is warned of; a Multiply fill inside it then blends with cb below the group, (82, 20, 31) where the group's own transparent backdrop leaves cs, with one warning.
+  it.each([
+    ['a Normal fill', `${SOURCE} ${square(3)}`, 2728, [102, 51, 153, 255], []],
+    ['a Normal fill', `${SOURCE} ${square(3)}`, 2727, [102, 51, 153, 255], []],
+    ['a Multiply fill', `/M1 gs ${SOURCE} ${square(3)}`, 2728, [102, 51, 153, 255], []],
+    [
+      'a Multiply fill',
+      `/M1 gs ${SOURCE} ${square(3)}`,
+      2727,
+      [82, 20, 31, 255],
+      [
+        {
+          kind: 'transparency-approximated',
+          detail:
+            'the transparency group 100 0 R is drawn directly, since its buffer would pass maxRenderBytes, so what is blended inside it is blended with what lies below it',
+          reason: 'max-render-bytes',
+        },
+      ],
+    ],
+  ] as const)('draws an isolated group at alpha 1 holding %s at maxRenderBytes %d', (_name, content, maxRenderBytes, expected, warnings) => {
+    const page = render(
+      `${BACKDROP} 0 0 16 2 re f /G Do`,
+      { resources: `${STATES}/XObject<</G 100 0 R>>`, objects: [groupForm('/I true', content, `/Resources<<${STATES}>>`)] },
+      { maxRenderBytes },
+    );
+    expect([row(page, 0)[3], page.warnings]).toStrictEqual([expected, warnings]);
+  });
+
   // A group drawn under Multiply at alpha 1 is composited as a unit, its Normal fill cs blended with cb: (82, 20, 31), where drawing it directly would give cs.
   it.each(['/I false', '/I true'])('blends a group drawn at alpha 1 under Multiply as a unit (%s)', isolation => {
     const page = render(`${BACKDROP} 0 0 16 2 re f /M1 gs /G Do`, {
