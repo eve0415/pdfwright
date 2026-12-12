@@ -19,7 +19,7 @@ export class Huffman {
     let maxBits = 0;
     for (const length of codeLengths) {
       if (length < 0 || length > 15) {
-        throw new ParseError('invalid Huffman code length', offset);
+        throw new ParseError('invalid Huffman code length', offset, 'stream-data');
       }
       if (length > 0) {
         counts[length] = (counts[length] ?? 0) + 1;
@@ -30,7 +30,7 @@ export class Huffman {
     for (let bits = 1; bits <= 15; bits++) {
       space = space * 2 - (counts[bits] ?? 0);
       if (space < 0) {
-        throw new ParseError('oversubscribed Huffman tree', offset);
+        throw new ParseError('oversubscribed Huffman tree', offset, 'stream-data');
       }
     }
     this.maxBits = maxBits;

@@ -114,7 +114,7 @@ export class InflateOutput {
 
   copy(distance: number, length: number, offset: number): void {
     if (distance < 1 || distance > this.bytes.length || distance > 32_768) {
-      throw new ParseError('invalid backward distance', offset);
+      throw new ParseError('invalid backward distance', offset, 'stream-data');
     }
     this.reserve(length);
     this.bytes.copyBack(distance, length);
@@ -133,7 +133,7 @@ type TreeKind = 'code-length' | 'literal/length' | 'distance';
 // zlib's inftrees.c refuses an incomplete code other than a single one-bit code, which RFC 1951, 3.2.7 gives for a block that uses one distance code, and accepts a code with no codes at all, which RFC 1951, 3.2.7 gives for a distance code in a block of literals only. For the code-length code it also refuses a single one-bit code and reads an empty one as all-zero lengths, but such a code gives every literal/length code length one value, or opens with a repeat of nothing, so the block is refused here too: its literal/length code is then oversubscribed, incomplete or without the end-of-block code.
 const checkTree = (tree: Huffman, check: TreeCheck, kind: TreeKind, offset: number): Huffman => {
   if (check === 'zlib' && tree.shape === 'incomplete') {
-    throw new ParseError(`incomplete ${kind} Huffman tree`, offset);
+    throw new ParseError(`incomplete ${kind} Huffman tree`, offset, 'stream-data');
   }
   return tree;
 };
@@ -162,10 +162,10 @@ export const dynamicTrees = (reader: DeflateBits, check: TreeCheck): [Huffman, H
   // RFC 1951, 3.2.7 gives HLIT the range "(257 - 286)". Its HDIST range is "(1 - 32)", but 3.2.6 says "distance codes 30-31 cannot occur in the compressed data", and zlib's inflate rejects more than 30 distance codes, so this decoder does too.
   const headerOffset = Math.ceil(reader.bitPosition / 8);
   if (literalCount > 286) {
-    throw new ParseError(`dynamic block declares ${String(literalCount)} literal/length codes; at most 286 are allowed`, headerOffset);
+    throw new ParseError(`dynamic block declares ${String(literalCount)} literal/length codes; at most 286 are allowed`, headerOffset, 'stream-data');
   }
   if (distanceCount > 30) {
-    throw new ParseError(`dynamic block declares ${String(distanceCount)} distance codes; at most 30 are allowed`, headerOffset);
+    throw new ParseError(`dynamic block declares ${String(distanceCount)} distance codes; at most 30 are allowed`, headerOffset, 'stream-data');
   }
   const codeCount = reader.readBits(4) + 4;
   const codeLengths = Array.from({ length: 19 }, () => 0);
@@ -182,7 +182,7 @@ export const dynamicTrees = (reader: DeflateBits, check: TreeCheck): [Huffman, H
       lengths.push(symbol);
     } else {
       if (symbol === 16 && lengths.length === 0) {
-        throw new ParseError('missing previous code length', Math.ceil(reader.bitPosition / 8));
+        throw new ParseError('missing previous code length', Math.ceil(reader.bitPosition / 8), 'stream-data');
       }
       const repeated = symbol === 16 ? (lengths.at(-1) ?? 0) : 0;
       const count = repeatCount(symbol, reader);
@@ -191,11 +191,11 @@ export const dynamicTrees = (reader: DeflateBits, check: TreeCheck): [Huffman, H
       }
     }
     if (lengths.length > total) {
-      throw new ParseError('too many code lengths', Math.ceil(reader.bitPosition / 8));
+      throw new ParseError('too many code lengths', Math.ceil(reader.bitPosition / 8), 'stream-data');
     }
   }
   if (lengths[256] === 0) {
-    throw new ParseError('missing end-of-block code', Math.ceil(reader.bitPosition / 8));
+    throw new ParseError('missing end-of-block code', Math.ceil(reader.bitPosition / 8), 'stream-data');
   }
   const offset = Math.ceil(reader.bitPosition / 8);
   return [
@@ -216,17 +216,17 @@ const decodeCompressed = (reader: BitReader | SpanBitReader, output: InflateOutp
       const index = symbol - 257;
       const base = LENGTH_BASE[index];
       if (base === undefined) {
-        throw new ParseError('invalid length code', Math.ceil(reader.bitPosition / 8));
+        throw new ParseError('invalid length code', Math.ceil(reader.bitPosition / 8), 'stream-data');
       }
       const length = base + reader.readBits(LENGTH_EXTRA[index] ?? 0);
       // RFC 1951, 3.2.7: "One distance code of zero bits means that there are no distance codes used at all (the data is all literals)."
       if (trees[1].empty) {
-        throw new ParseError('distance code used with an empty distance tree', Math.ceil(reader.bitPosition / 8));
+        throw new ParseError('distance code used with an empty distance tree', Math.ceil(reader.bitPosition / 8), 'stream-data');
       }
       const distanceCode = trees[1].read(reader);
       const distanceBase = DISTANCE_BASE[distanceCode];
       if (distanceBase === undefined) {
-        throw new ParseError('invalid distance code', Math.ceil(reader.bitPosition / 8));
+        throw new ParseError('invalid distance code', Math.ceil(reader.bitPosition / 8), 'stream-data');
       }
       const distance = distanceBase + reader.readBits(DISTANCE_EXTRA[distanceCode] ?? 0);
       output.copy(distance, length, Math.ceil(reader.bitPosition / 8));
@@ -267,14 +267,14 @@ const decodeRaw = (data: Uint8Array, output: InflateOutput, check: TreeCheck): D
       const length = reader.readBits(16);
       const complement = reader.readBits(16);
       if (((length ^ complement) & 0xff_ff) !== 0xff_ff) {
-        throw new ParseError('invalid stored block length', Math.ceil(reader.bitPosition / 8));
+        throw new ParseError('invalid stored block length', Math.ceil(reader.bitPosition / 8), 'stream-data');
       }
       copyStored(reader, output, length);
     } else if (blockType === 1 || blockType === 2) {
       const trees = blockType === 1 ? FIXED : dynamicTrees(reader, check);
       decodeCompressed(reader, output, trees);
     } else {
-      throw new ParseError('reserved deflate block type', Math.ceil(reader.bitPosition / 8));
+      throw new ParseError('reserved deflate block type', Math.ceil(reader.bitPosition / 8), 'stream-data');
     }
   }
   return { data: output.toUint8Array(), bytesConsumed: Math.ceil(reader.bitPosition / 8) };
@@ -291,14 +291,14 @@ const decodeRawSpans = (reader: SpanBitReader, output: InflateOutput): DecodedRa
       const length = reader.readBits(16);
       const complement = reader.readBits(16);
       if (((length ^ complement) & 0xff_ff) !== 0xff_ff) {
-        throw new ParseError('invalid stored block length', Math.ceil(reader.bitPosition / 8));
+        throw new ParseError('invalid stored block length', Math.ceil(reader.bitPosition / 8), 'stream-data');
       }
       copyStoredSpans(reader, output, length);
     } else if (blockType === 1 || blockType === 2) {
       const trees = blockType === 1 ? FIXED : dynamicTrees(reader, 'oversubscribed');
       decodeCompressed(reader, output, trees);
     } else {
-      throw new ParseError('reserved deflate block type', Math.ceil(reader.bitPosition / 8));
+      throw new ParseError('reserved deflate block type', Math.ceil(reader.bitPosition / 8), 'stream-data');
     }
   }
   return { data: output.toUint8Array(), bytesConsumed: Math.ceil(reader.bitPosition / 8) };
@@ -311,10 +311,10 @@ export const inflateRaw = (data: Uint8Array, options?: InflateOptions): Uint8Arr
 // RFC 1950, 2.2 requires CM=8, CINFO≤7, a header divisible by 31, and a preset dictionary marker when FDICT is set.
 const checkZlibHeader = (length: number, cmf: number, flg: number): void => {
   if (length < 2) {
-    throw new ParseError('truncated zlib header', length);
+    throw new ParseError('truncated zlib header', length, 'stream-data');
   }
   if ((cmf & 15) !== 8 || cmf >>> 4 > 7 || (cmf * 256 + flg) % 31 !== 0) {
-    throw new ParseError('invalid zlib header', 0);
+    throw new ParseError('invalid zlib header', 0, 'stream-data');
   }
   if ((flg & 0x20) !== 0) {
     throw new UnsupportedFeatureError('preset dictionaries are unsupported');
@@ -400,16 +400,16 @@ export const decodeCompressedChunks = function* (
       const index = symbol - 257;
       const base = LENGTH_BASE[index];
       if (base === undefined) {
-        throw new ParseError('invalid length code', Math.ceil(reader.bitPosition / 8));
+        throw new ParseError('invalid length code', Math.ceil(reader.bitPosition / 8), 'stream-data');
       }
       const length = base + reader.readBits(LENGTH_EXTRA[index] ?? 0);
       if (trees[1].empty) {
-        throw new ParseError('distance code used with an empty distance tree', Math.ceil(reader.bitPosition / 8));
+        throw new ParseError('distance code used with an empty distance tree', Math.ceil(reader.bitPosition / 8), 'stream-data');
       }
       const distanceCode = trees[1].read(reader);
       const distanceBase = DISTANCE_BASE[distanceCode];
       if (distanceBase === undefined) {
-        throw new ParseError('invalid distance code', Math.ceil(reader.bitPosition / 8));
+        throw new ParseError('invalid distance code', Math.ceil(reader.bitPosition / 8), 'stream-data');
       }
       output.copy(distanceBase + reader.readBits(DISTANCE_EXTRA[distanceCode] ?? 0), length, Math.ceil(reader.bitPosition / 8));
     }
@@ -471,7 +471,7 @@ const decodeChunks = function* (
       const length = reader.readBits(16);
       const complement = reader.readBits(16);
       if (((length ^ complement) & 0xff_ff) !== 0xff_ff) {
-        throw new ParseError('invalid stored block length', Math.ceil(reader.bitPosition / 8));
+        throw new ParseError('invalid stored block length', Math.ceil(reader.bitPosition / 8), 'stream-data');
       }
       if ('readSpan' in reader) {
         copyStoredSpans(reader, output, length);
@@ -493,7 +493,7 @@ const decodeChunks = function* (
         checkInput();
       }
     } else {
-      throw new ParseError('reserved deflate block type', Math.ceil(reader.bitPosition / 8));
+      throw new ParseError('reserved deflate block type', Math.ceil(reader.bitPosition / 8), 'stream-data');
     }
   }
   const rest = output.finish();
