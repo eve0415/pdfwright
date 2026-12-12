@@ -324,6 +324,23 @@ export const effectivePlacementBoxes = (resolver: ObjectResolver, entry: PageEnt
   };
 };
 
+// A box that shares nothing with the one read from the source: its rectangle and the reference to the node it is inherited from are new.
+export const ownBox = (box: EffectiveBox): EffectiveBox => {
+  const rect: EffectiveBox['rect'] = [box.rect[0], box.rect[1], box.rect[2], box.rect[3]];
+  const from = box.inheritedFrom;
+  return from === undefined
+    ? { rect, explicit: box.explicit }
+    : { rect, explicit: box.explicit, inheritedFrom: { kind: 'reference', objectNumber: from.objectNumber, generation: from.generation } };
+};
+
+/** The boxes, Rotate and UserUnit a placement by `box` reads, with nothing shared with the source's page tree. */
+export const readPlacementBoxes =
+  (box: BoxName) =>
+  (resolver: ObjectResolver, entry: PageEntry): PlacementBoxes => {
+    const read = effectivePlacementBoxes(resolver, entry, box);
+    return { box: ownBox(read.box), mediaBox: ownBox(read.mediaBox), rotate: read.rotate, userUnit: read.userUnit };
+  };
+
 export const effectiveBoxes = (resolver: ObjectResolver, entry: PageEntry, cache?: InheritedCache): EffectiveBoxes => {
   const mediaBox = mediaBoxOf(resolver, entry, cache);
   const cropBox = cropBoxOf(resolver, entry, mediaBox, cache);

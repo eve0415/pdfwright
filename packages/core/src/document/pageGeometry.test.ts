@@ -1,5 +1,5 @@
 import type { EffectiveBox, PlacementBoxes } from './loadedPage.ts';
-import type { PageGeometry } from './pageGeometry.ts';
+import type { PagePlacement } from './pageGeometry.ts';
 
 import { describe, expect, it } from 'vitest';
 
@@ -37,7 +37,7 @@ describe('pageGeometry', () => {
       width: size[0],
       height: size[1],
       matrix,
-    } satisfies PageGeometry);
+    } satisfies PagePlacement);
   });
 
   it('scales the size and the matrix by a UserUnit of 2 and by nothing at 1', () => {
@@ -48,7 +48,7 @@ describe('pageGeometry', () => {
       width: 160,
       height: 84,
       matrix: [2, 0, 0, 2, -20, -34],
-    } satisfies PageGeometry);
+    } satisfies PagePlacement);
     expect(pageGeometry(boxes([10, 17, 90, 59]), 'CropBox')).toStrictEqual({
       bbox: [10, 17, 90, 59],
       rotate: 0,
@@ -56,7 +56,7 @@ describe('pageGeometry', () => {
       width: 80,
       height: 42,
       matrix: [1, 0, 0, 1, -10, -17],
-    } satisfies PageGeometry);
+    } satisfies PagePlacement);
   });
 
   it.each([
@@ -97,7 +97,7 @@ describe('pageGeometry', () => {
       ['edges that only meet the MediaBox at the bottom', [0, -50, 140, 0]],
       ['no overlap with the MediaBox', [150, 1, 200, 90]],
     ] as const)('refuses a box with %s', (_, box) => {
-      const refuse = (): PageGeometry => pageGeometry(boxes(box), 'BleedBox');
+      const refuse = (): PagePlacement => pageGeometry(boxes(box), 'BleedBox');
       expect(refuse).toThrow(ValidationError);
       expect(refuse).toThrow(expect.objectContaining({ reason: 'page-box-empty' }));
       expect(refuse).toThrow(/BleedBox/u);
@@ -118,7 +118,7 @@ describe('pageGeometry', () => {
 
   describe('Rotate', () => {
     it.each([1, 45, 46, 89, 91, 90.5, 180.25, -45, 360.5, Number.NaN, Infinity])('refuses Rotate %s', rotate => {
-      const refuse = (): PageGeometry => pageGeometry(boxes([10, 17, 90, 59], { rotate }), 'CropBox');
+      const refuse = (): PagePlacement => pageGeometry(boxes([10, 17, 90, 59], { rotate }), 'CropBox');
       expect(refuse).toThrow(ParseError);
       expect(refuse).toThrow(expect.objectContaining({ offset: 0, reason: 'page-rotate' }));
     });
@@ -126,7 +126,7 @@ describe('pageGeometry', () => {
 
   describe('UserUnit', () => {
     it.each([0, -1, -0.5, Number.NaN, Infinity, Number.MAX_VALUE])('refuses a UserUnit of %s', userUnit => {
-      const refuse = (): PageGeometry => pageGeometry(boxes([10, 17, 90, 59], { userUnit }), 'CropBox');
+      const refuse = (): PagePlacement => pageGeometry(boxes([10, 17, 90, 59], { userUnit }), 'CropBox');
       expect(refuse).toThrow(ParseError);
       expect(refuse).toThrow(expect.objectContaining({ offset: 0 }));
       expect(refuse).toThrow(/UserUnit/u);
