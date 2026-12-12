@@ -69,8 +69,8 @@ const invertBySearch = (curve: Curve, inversion: Inversion): number => {
   return (low + high) / 2;
 };
 
-// The buckets a table's range of samples is split into for its inversion, each holding where the search for a value in it starts.
-const BUCKETS = 256;
+// The buckets a table's range of samples is split into for its inversion, each holding where the search for a value in it starts: 2,050 bytes for each table curve inverted, constant-size scratch that is not counted against any limit.
+const BUCKETS = 1024;
 
 // The inverse of a sampled curve whose direction, ends and top inversion are computed once. A target below the top value inverts on the segment from the highest sample at or below it, found by bisection; on a table whose samples never fall once multiplied by `direction`, that sample is the same wherever the bisection starts, so it starts from the bounds of the target's bucket when they hold the target between them, and from the whole table otherwise. Each segment's arithmetic is the one written here for every table.
 const tableInverse = (values: Uint8Array | Uint16Array, direction: 1 | -1, bottom: number, top: number): ((output: number) => number) => {

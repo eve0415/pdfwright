@@ -232,7 +232,7 @@ describe('properties', () => {
     );
   });
 
-  // Tables whose samples are multiples of 255 from 0 to 256 × 255, sorted up or down with repeats, so that the 256 equal parts of their range end on sample values; targets are a sample's value and the doubles next to it.
+  // Tables whose samples are multiples of 255 from 0 to 256 × 255, sorted up or down with repeats, so that splitting their range into any multiple of 256 equal parts puts boundaries on sample values; targets are a sample's value and the doubles next to it.
   const edgeTable = fc
     .tuple(fc.array(fc.integer({ min: 0, max: 256 }), { maxLength: 40 }), fc.boolean())
     .map(([steps, increasing]) => [0, ...steps, 256].map(step => step * 255).toSorted((left, right) => (increasing ? left - right : right - left)));
