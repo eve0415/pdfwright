@@ -714,7 +714,7 @@ describe('@pdfwright/core/render', () => {
     ];
     const rgb = rows.flatMap(row => row.flat());
     const rgba = rows.flatMap(row => row.flatMap(pixel => [...pixel, 255]));
-    expect({ ...page, rgba: [...page.rgba] }).toStrictEqual({ width: 3, height: 2, rgba, warnings: [] });
+    expect({ ...page, rgba: [...page.rgba] }).toStrictEqual({ width: 3, height: 2, pageWidth: 3, pageHeight: 2, rgba, warnings: [] });
 
     const png = decodePng(encodePng(page));
     expect([png.width, png.height, png.colorType, png.bitDepth, [...png.samples]]).toStrictEqual([3, 2, 'rgb', 8, rgb]);

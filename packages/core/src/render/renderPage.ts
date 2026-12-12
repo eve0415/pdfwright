@@ -108,6 +108,10 @@ export interface RenderPageOptions {
 export interface RenderedPage {
   readonly width: number;
   readonly height: number;
+  /** The width of the rotated box drawn, in points: default user space units multiplied by the UserUnit (ISO 32000-1:2008, 7.7.3.3, Table 30), as `LoadedPage.geometry` gives it. */
+  readonly pageWidth: number;
+  /** The height of the rotated box drawn, in points, as `LoadedPage.geometry` gives it. */
+  readonly pageHeight: number;
   readonly rgba: Uint8ClampedArray<ArrayBuffer>;
   readonly warnings: ReadonlyArray<RenderWarning>;
 }
@@ -569,7 +573,7 @@ const render = (
   for (const { reason, detail } of missing.warnings()) {
     warnings.addForwarded('annotation-not-drawn', reason, detail, reason);
   }
-  return { width, height, rgba, warnings: warnings.list() };
+  return { width, height, pageWidth: geometry.width, pageHeight: geometry.height, rgba, warnings: warnings.list() };
 };
 
 /**
