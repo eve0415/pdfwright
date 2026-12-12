@@ -515,16 +515,18 @@ describe('imageRows', () => {
   describe('short and long data', () => {
     const rows = sampleRows(6, 4, 31);
 
-    it.each<readonly [string, Entries, Uint8Array]>([
-      ['unfiltered data', {}, concat(rows.slice(0, 3))],
-      ['a whole zlib stream', flate(), deflateZlib(concat(rows).subarray(0, 20))],
-    ])('yields every whole row and then throws image-truncated when %s ends before the last row', (_name, entries, data) => {
+    // The offset is the length of the decoded data: on a row's end, and 2 or 5 bytes into the fourth row of 6.
+    it.each<readonly [string, Entries, Uint8Array, number]>([
+      ['unfiltered data', {}, concat(rows.slice(0, 3)), 18],
+      ['unfiltered data inside a row', {}, concat(rows).subarray(0, 23), 23],
+      ['a whole zlib stream', flate(), deflateZlib(concat(rows).subarray(0, 20)), 20],
+    ])('yields every whole row and then throws image-truncated at the end of the data when %s ends before the last row', (_name, entries, data, offset) => {
       const document = load();
       const reference = addImage(document, { ...gray(6, 4), ...entries }, data);
       const { rows: read, error } = readUntilError(document, reference);
       expect(read).toStrictEqual(rows.slice(0, 3));
       expect(error).toBeInstanceOf(ParseError);
-      expect(error).toMatchObject({ reason: 'image-truncated' });
+      expect(error).toMatchObject({ reason: 'image-truncated', offset });
     });
 
     it('yields the rows before a deflate stream cut inside the last row, then the decoder error', () => {
