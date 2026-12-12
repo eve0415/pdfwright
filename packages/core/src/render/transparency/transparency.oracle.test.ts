@@ -497,10 +497,39 @@ const blendPage = (): Fixture => ({
   }),
 });
 
+// ColorDodge of white over a black backdrop and ColorBurn of black over a white one: ISO 32000-2:2020, 11.3.5.2 gives 0 and 1, which Ghostscript and MuPDF draw, where ISO 32000-1:2008's formulas give 1 and 0, which Poppler draws.
+const blendEdges = (): Fixture => ({
+  name: 'ColorDodge and ColorBurn at their edges',
+  pdf: page(() => ({
+    content: '0 g 0 0 60 60 re f 1 g 60 0 60 60 re f /D gs 1 g 0 0 60 60 re f /B gs 0 g 60 0 60 60 re f',
+    resources: '/ExtGState<</D<</BM/ColorDodge>>/B<</BM/ColorBurn>>>>',
+  })),
+  samples: [
+    { label: 'ColorDodge of 1 over 0', at: [30, 30], hand: BLACK, engines: ['gs', 'mutool'], wrong: WHITE, observed: { pdftoppm: WHITE } },
+    { label: 'ColorBurn of 0 over 1', at: [90, 30], hand: WHITE, engines: ['gs', 'mutool'], wrong: BLACK, observed: { pdftoppm: BLACK } },
+  ],
+});
+
+// A non-isolated group at ca 0.5 over the backdrop cb holding cs under Multiply (11.4.8): the group's buffer takes in cb, so the fill gives cb × cs, and the group composited at 0.5 gives 0.5 cb + 0.5 cb × cs, where an isolated group's Multiply over its transparent backdrop leaves cs and gives 0.5 cb + 0.5 cs.
+const nonIsolatedBlend = (): Fixture => ({
+  name: 'a Multiply fill in a non-isolated group',
+  pdf: page(add => ({
+    content: '0.8 0.4 0.2 rg 0 0 120 60 re f /H gs /F Do',
+    resources: `/ExtGState<</H<</ca 0.5>>>>/XObject<</F ${form(add, { group: transparencyGroup(undefined, '/I false'), resources: '/ExtGState<</M<</BM/Multiply>>>>', content: '/M gs 0.4 0.2 0.6 rg 20 10 80 40 re f' })}>>`,
+  })),
+  samples: [
+    { label: 'inside the group', at: [60, 30], hand: [142.8, 61.2, 40.8], engines: ENGINES, wrong: [153, 76.5, 102] },
+    { label: 'outside the fill', at: [10, 30], hand: [204, 102, 51], engines: ENGINES },
+  ],
+});
+
 describe('blend modes', () => {
-  it('blends each standard mode with the page group within 2 levels of every renderer and 1 of the hand computation', async () => {
-    expect(await misses(blendPage(), DEVICE)).toStrictEqual(NO_MISSES);
-  });
+  it.each([blendPage(), blendEdges(), nonIsolatedBlend()])(
+    'blends $name within 2 levels of the renderers named and 1 of the hand computation',
+    async fixture => {
+      expect(await misses(fixture, DEVICE)).toStrictEqual(NO_MISSES);
+    },
+  );
 });
 
 interface MaskedPageSpec {
