@@ -5,7 +5,7 @@ import type { Matrix3 } from '../icc/iccTags.ts';
 import { InvalidProfileError } from '../error/invalidProfileError.ts';
 import { colorSpaceChannels } from '../icc/iccStructure.ts';
 
-import { evaluateCurve, invertCurve } from './curve.ts';
+import { compileInverse, evaluateCurve } from './curve.ts';
 import { applyMatrix, compileLut } from './lutPipeline.ts';
 import { D50, decodePcs, encodePcs, labToXyz, xyzToLab } from './pcs.ts';
 
@@ -132,9 +132,12 @@ export const destinationEvaluator = (profile: IccProfile, intent: RenderingInten
       return missing('ICC RGB TRCs are missing');
     }
     const matrix = invertMatrix3(colorantsMatrix(profile));
+    const red = compileInverse(trc.red);
+    const green = compileInverse(trc.green);
+    const blue = compileInverse(trc.blue);
     return input => {
       const channels = applyMatrix(inPcs(input, 'XYZ'), matrix);
-      return [invertCurve(trc.red, channels[0] ?? 0), invertCurve(trc.green, channels[1] ?? 0), invertCurve(trc.blue, channels[2] ?? 0)];
+      return [red(channels[0] ?? 0), green(channels[1] ?? 0), blue(channels[2] ?? 0)];
     };
   }
   if (profile.header.colorSpace === 'Gray') {
@@ -143,11 +146,12 @@ export const destinationEvaluator = (profile: IccProfile, intent: RenderingInten
       return missing('ICC gray TRC is missing');
     }
     const space = pcs(profile);
+    const gray = compileInverse(trc.gray);
     // ICC.1:2022, F.2: the inverse gray TRC reads the achromatic channel of the profile's own PCS, L* for PCSLAB and Y for PCSXYZ, normalized to its white.
     if (space === 'Lab') {
-      return input => [invertCurve(trc.gray, (inPcs(input, space)[0] ?? 0) / 100)];
+      return input => [gray((inPcs(input, space)[0] ?? 0) / 100)];
     }
-    return input => [invertCurve(trc.gray, (inPcs(input, space)[1] ?? 0) / D50.y)];
+    return input => [gray((inPcs(input, space)[1] ?? 0) / D50.y)];
   }
   return missing(`ICC ${String(colorSpaceChannels(profile.header.colorSpace))}-channel PCS-to-device direction is missing`);
 };

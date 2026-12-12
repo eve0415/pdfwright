@@ -190,6 +190,29 @@ describe('recorded inversions', () => {
   });
 });
 
+// The double `step` places from a positive `value`, by its IEEE 754 bit pattern.
+const adjacent = (value: number, step: -1 | 0 | 1): number => {
+  const view = new DataView(new ArrayBuffer(8));
+  view.setFloat64(0, value);
+  view.setBigInt64(0, view.getBigInt64(0) + BigInt(step));
+  return view.getFloat64(0);
+};
+
+// ICC.1:2022, Annex F.1, by a scan of every sample: the segment from the highest sample at or below the target, or, at the top value, the segment ending at the lowest sample that reaches it.
+const scanned = (samples: ReadonlyArray<number>, output: number): number => {
+  const last = samples.length - 1;
+  const direction = (samples[last] ?? 0) < (samples[0] ?? 0) ? -1 : 1;
+  const at = (index: number): number => (direction * (samples[index] ?? 0)) / 65_535;
+  const top = direction * evaluateCurve(table(samples), 1);
+  const target = Math.min(top, Math.max(direction * evaluateCurve(table(samples), 0), direction * output));
+  if (target >= top) {
+    const reaching = samples.findIndex((_, index) => at(index) >= top);
+    return reaching === 0 ? 0 : (reaching - 1 + (top - at(reaching - 1)) / (at(reaching) - at(reaching - 1))) / last;
+  }
+  const below = samples.findLastIndex((_, index) => index < last && at(index) <= target);
+  return (below + (target - at(below)) / (at(below + 1) - at(below))) / last;
+};
+
 describe('properties', () => {
   // Strictly monotonic tables: distinct 16-bit samples, sorted up or down.
   const strictTable = fc
@@ -205,6 +228,19 @@ describe('properties', () => {
         const high = Math.max(evaluateCurve(curve, 0), evaluateCurve(curve, 1));
         const target = low + position * (high - low);
         expect(evaluateCurve(curve, invertCurve(curve, target))).toBeCloseTo(target, 9);
+      }),
+    );
+  });
+
+  // Tables whose samples are multiples of 255 from 0 to 256 × 255, sorted up or down with repeats, so that the 256 equal parts of their range end on sample values; targets are a sample's value and the doubles next to it.
+  const edgeTable = fc
+    .tuple(fc.array(fc.integer({ min: 0, max: 256 }), { maxLength: 40 }), fc.boolean())
+    .map(([steps, increasing]) => [0, ...steps, 256].map(step => step * 255).toSorted((left, right) => (increasing ? left - right : right - left)));
+  it('inverts a monotonic table to the doubles a scan of every sample gives, at and beside each sample value', () => {
+    fc.assert(
+      fc.property(edgeTable, fc.nat(), fc.constantFrom(-1, 0, 1), (samples, pick, step: -1 | 0 | 1) => {
+        const output = adjacent((samples[pick % samples.length] ?? 0) / 65_535, step);
+        expect(invertCurve(table(samples), output)).toBe(scanned(samples, output));
       }),
     );
   });
