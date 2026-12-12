@@ -117,6 +117,79 @@ describe('icc curve inversion', () => {
   });
 });
 
+// Sample k of a 1,024-sample table rising in uneven steps, (k² / 1023 + k) × 32.03 rounded down.
+const INCREASING = Array.from({ length: 1024 }, (_, index) => Math.floor(((index * index) / 1023 + index) * 32.03));
+
+// The doubles inversion returned, recorded when it searched each table afresh on every call, at sample values, between them, at and past both ends, on flat stretches and on a table that is not monotonic; a change to the order of its arithmetic or to the segment it picks moves some of them.
+const RECORDED: ReadonlyArray<{ name: string; curve: Curve; outputs: ReadonlyArray<number>; expected: ReadonlyArray<number> }> = [
+  {
+    name: 'an increasing 1,024-sample table',
+    curve: table(INCREASING),
+    outputs: [
+      0,
+      0.001,
+      0.25,
+      0.5,
+      (INCREASING[700] ?? 0) / 65_535,
+      ((INCREASING[700] ?? 0) + 1) / 65_535,
+      0.999,
+      (INCREASING[1023] ?? 0) / 65_535,
+      1,
+      1.5,
+      -0.5,
+    ],
+    expected: [0, 0.002001924486803519, 0.3660408811618489, 0.6180555555555556, 0.6842619745845552, 0.6842748366517467, 0.9993530567774519, 1, 1, 1, 0],
+  },
+  {
+    name: 'a decreasing 1,024-sample table',
+    curve: table(INCREASING.toReversed()),
+    outputs: [0, 0.001, 0.25, 0.5, (INCREASING[700] ?? 0) / 65_535, 0.999, (INCREASING[1023] ?? 0) / 65_535, 1, -0.5],
+    expected: [1, 0.9979980755131965, 0.633959118838151, 0.3819444444444445, 0.31573802541544477, 0.0006469432225480643, 0, 0, 1],
+  },
+  {
+    name: 'a table with interior and final flat stretches',
+    curve: table([0, 1000, 20_000, 20_000, 20_000, 40_000, 65_535, 65_535, 65_535]),
+    outputs: [0, 20_000 / 65_535, 30_000 / 65_535, 40_000 / 65_535, 1, 0.9],
+    expected: [0, 0.5, 0.5625, 0.625, 0.75, 0.7179190327002154],
+  },
+  {
+    name: 'a table with an initial flat stretch below its top',
+    curve: table([0, 0, 0, 30_000, 65_000]),
+    outputs: [0, 0.2, 65_000 / 65_535, 1],
+    expected: [0.5, 0.609225, 1, 1],
+  },
+  {
+    name: 'a decreasing table with flat stretches',
+    curve: table([65_535, 65_535, 30_000, 30_000, 0, 0]),
+    outputs: [0, 30_000 / 65_535, 0.75, 1, 0.2],
+    expected: [0.8, 0.6, 0.29221190375685946, 0.2, 0.71262],
+  },
+  {
+    name: 'a table that is not monotonic',
+    curve: table([0, 50_000, 10_000, 40_000, 30_000, 65_535]),
+    outputs: [0, 0.1, 0.3, 0.5, 0.7, 1],
+    expected: [0, 0.026214000000000005, 0.4644033333333333, 0.5517833333333333, 0.8893457154917688, 1],
+  },
+  {
+    name: 'a two-sample table',
+    curve: table([1000, 64_000]),
+    outputs: [0, 0.5, 1],
+    expected: [0, 0.5042460317460318, 1],
+  },
+  {
+    name: 'an 8-bit table',
+    curve: { kind: 'table', values: Uint8Array.of(0, 3, 40, 41, 41, 200, 255) },
+    outputs: [0, 41 / 255, 0.5, 1, 0.01],
+    expected: [0, 0.6666666666666666, 0.7573375262054508, 1, 0.14166666666666666],
+  },
+];
+
+describe('recorded inversions', () => {
+  it.each(RECORDED)('returns the recorded doubles for $name', ({ curve, outputs, expected }) => {
+    expect(outputs.map(output => invertCurve(curve, output))).toStrictEqual(expected);
+  });
+});
+
 describe('properties', () => {
   // Strictly monotonic tables: distinct 16-bit samples, sorted up or down.
   const strictTable = fc
