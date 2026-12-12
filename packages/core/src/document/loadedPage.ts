@@ -1,6 +1,6 @@
 import type { PdfDate } from '../date/pdfDate.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
-import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObject.ts';
+import type { PdfDirectObject, PdfObject, PdfReference, ReadonlyPdfDirectObject } from '../object/pdfObject.ts';
 import type { PdfObject as PublicPdfObject } from '../object/publicObject.ts';
 import type { ContentContext } from './appendContent.ts';
 import type { ContentBuilder } from './contentBuilder.ts';
@@ -45,6 +45,14 @@ export interface EffectiveBox {
 /** The five effective page boxes plus rotation and user-unit scaling after inheritance and defaults under ISO 32000-1:2008, 7.7.3.3–7.7.3.4. */
 export type EffectiveBoxes = Readonly<Record<BoxName, EffectiveBox>> & { readonly rotate: number; readonly userUnit: number };
 
+/** A page's Resources entry as written and the page tree node it is inherited from (ISO 32000-1:2008, 7.7.3.4, Table 30). */
+export interface ResourcesEntry {
+  /** The entry, borrowed: a reference for an indirect Resources, and the dictionary the document holds for a direct one. Undefined when neither the page nor an ancestor has one; an entry that is null or refers to a missing object counts as absent (7.3.7 and 7.3.10). */
+  readonly value: ReadonlyPdfDirectObject | undefined;
+  /** The page tree node the entry is inherited from, absent when the page holds it. */
+  readonly inheritedFrom?: PdfReference;
+}
+
 /** Reads effective page boxes and resources and edits boxes, content, date, and page-piece data; changed boxes must have nonzero area inside MediaBox when saved, or save raises ValidationError under the writer's policy for ISO 32000-1:2008, 7.7.3.3, Table 30 boundaries. */
 export interface LoadedPage {
   readonly index: number;
@@ -62,6 +70,8 @@ export interface LoadedPage {
   geometry: (box?: BoxName) => PageGeometry;
   /** The effective resource dictionary, own or inherited, as a fresh copy; a Resources that does not parse or is not a dictionary throws ParseError. */
   resources: () => PdfDictionaryEntries;
+  /** The page's Resources entry as written, own or inherited, with the page tree node it is inherited from; the value is borrowed, as `LoadedDocument.read` returns objects, and is not checked to be a dictionary, while a reference to an object that does not parse throws ParseError, since whether it names null decides whether the entry is present (ISO 32000-1:2008, 7.3.10). */
+  resourcesEntry: () => ResourcesEntry;
   /**
    * Sets one of the page's own boxes, or removes it with undefined so that the inherited value or the ISO 32000-1:2008, Table 30 default applies.
    * Only the page object changes, never an ancestor it inherits from; save validates changed boxes at its fractionDigits, requiring non-zero area inside the written MediaBox.
@@ -442,6 +452,14 @@ export const createLoadedPage = (context: ContentContext, entry: PageEntry, inde
     geometry: (box = 'CropBox') => {
       const { bbox, rotate, userUnit, width, height } = pageGeometry(effectivePlacementBoxes(resolver, entry, box), box);
       return { bbox, rotate, userUnit, width, height };
+    },
+    resourcesEntry: () => {
+      const found = inherited(resolver, entry, { key: RESOURCES });
+      if (found === undefined) {
+        return { value: undefined };
+      }
+      const { value, from } = found;
+      return from === undefined ? { value } : { value, inheritedFrom: { kind: 'reference', objectNumber: from.objectNumber, generation: from.generation } };
     },
     resources: () => {
       const resources = effectiveResources(resolver, entry);

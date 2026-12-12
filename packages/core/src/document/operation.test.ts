@@ -557,6 +557,16 @@ describe('every public entry point that takes a document', () => {
       exempt: 'reads the page and its Resources, which loading read',
       rereads: { read: page => page.resources(), gives: '<</Font 15 0 R/ColorSpace 16 0 R>>' },
     },
+    resourcesEntry: {
+      exempt: 'reads the page and its Resources, which loading read',
+      rereads: {
+        read: page => {
+          const { value } = page.resourcesEntry();
+          return value?.kind === 'reference' ? pdfReference(value.objectNumber, value.generation) : undefined;
+        },
+        gives: '4 0 R',
+      },
+    },
     setBox: {
       exhausts: page => {
         page.setBox('MediaBox', undefined);

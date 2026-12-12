@@ -1,5 +1,7 @@
+import type { ReadonlyPdfDirectObject } from '../object/pdfObject.ts';
 import type { TestObject } from '../testing/pdfBuilder.ts';
 import type { LoadedDocument, LoadOptions } from './loadDocument.ts';
+import type { ResourcesEntry } from './loadedPage.ts';
 
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
@@ -9,7 +11,7 @@ import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { mm } from '../length/length.ts';
-import { pdfInteger, pdfName } from '../object/pdfObject.ts';
+import { pdfInteger, pdfName, pdfReference } from '../object/pdfObject.ts';
 import { buildPdf, streamBody } from '../testing/pdfBuilder.ts';
 
 import { objectText } from './inspectSaved.ts';
@@ -404,6 +406,99 @@ describe('page resources', () => {
       pages,
       [2, 2, 1],
     ]);
+  });
+});
+
+// A page 3 under the page tree node 4, under the root 2, which holds Resources 9 0 R; node 4 holds `middle` and the page `page`; objects 5 and 9 are resource dictionaries.
+const twoLevels = (middle: string, page: string): LoadedDocument =>
+  loadDocument(
+    buildPdf([
+      {
+        xref: 'classic',
+        objects: [
+          { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+          { number: 2, body: '<</Type/Pages/Kids[4 0 R]/Count 1/MediaBox[0 0 10 10]/Resources 9 0 R>>' },
+          { number: 4, body: `<</Type/Pages/Parent 2 0 R/Kids[3 0 R]/Count 1${middle}>>` },
+          { number: 3, body: `<</Type/Page/Parent 4 0 R${page}>>` },
+          { number: 5, body: '<</Font<<>>>>' },
+          { number: 9, body: '<</XObject<<>>>>' },
+        ],
+        trailer: '/Root 1 0 R',
+      },
+    ]).bytes,
+  );
+
+const keysOf = (value: ReadonlyPdfDirectObject | undefined): ReadonlyArray<string> | undefined =>
+  value?.kind === 'dictionary' ? [...value.entries.entries()].map(([key]) => new TextDecoder().decode(key)) : undefined;
+
+// ISO 32000-1:2008, 7.7.3.4 and Table 30: Resources is inherited from the nearest page tree node that holds it.
+describe('the Resources entry of a page', () => {
+  it.each([
+    ['the nearest page tree node', '/Resources 5 0 R', '', { value: pdfReference(5, 0), inheritedFrom: pdfReference(4, 0) }],
+    ['the root, past a node without one', '', '', { value: pdfReference(9, 0), inheritedFrom: pdfReference(2, 0) }],
+    [
+      'the nearest node, past a page Resources that refers to a missing object',
+      '/Resources 5 0 R',
+      '/Resources 8 0 R',
+      { value: pdfReference(5, 0), inheritedFrom: pdfReference(4, 0) },
+    ],
+    ['the page itself, as an indirect object', '/Resources 5 0 R', '/Resources 9 0 R', { value: pdfReference(9, 0) }],
+    ['the page itself, as an integer the entry should not be', '/Resources 5 0 R', '/Resources 7', { value: pdfInteger(7) }],
+  ])('reads the entry as written when it comes from %s', (_, middle, page, expected) => {
+    expect(twoLevels(middle, page).page(0).resourcesEntry()).toStrictEqual(expected);
+  });
+
+  it('reads a direct Resources of the page itself as the dictionary written there', () => {
+    const entry = twoLevels('/Resources 5 0 R', '/Resources<</ColorSpace<<>>>>').page(0).resourcesEntry();
+    expect([Object.keys(entry), keysOf(entry.value)]).toStrictEqual([['value'], ['ColorSpace']]);
+  });
+
+  it('reads no value for a page with no Resources on itself or an ancestor', () => {
+    expect(withResources('', '', []).page(0).resourcesEntry()).toStrictEqual({ value: undefined });
+  });
+
+  // ISO 32000-1:2008, 7.3.10: whether a reference names null decides whether the entry is present, so the object it names is parsed, and an object that does not parse is refused where it lies.
+  it.each([
+    ['its own', '', '/Resources 9 0 R'],
+    ['an inherited', '/Resources 9 0 R', ''],
+  ])('refuses %s Resources that refers to an object that does not parse, at that object', (_, parent, page) => {
+    const pdf = buildPdf([
+      {
+        xref: 'classic',
+        objects: [
+          { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+          { number: 2, body: `<</Type/Pages/Kids[3 0 R]/Count 1${parent}>>` },
+          { number: 3, body: `<</Type/Page/Parent 2 0 R/MediaBox[0 0 10 10]${page}>>` },
+          { number: 9, body: '<</A [ 1 2' },
+          { number: 10, body: 'null' },
+        ],
+        trailer: '/Root 1 0 R',
+      },
+    ]);
+    const read = (): ResourcesEntry => loadDocument(pdf.bytes).page(0).resourcesEntry();
+    expect(read).toThrow(ParseError);
+    // The offset lies in object 9, from its first byte up to object 10.
+    const offset = ((): number | undefined => {
+      try {
+        read();
+      } catch (error: unknown) {
+        return error instanceof ParseError ? error.offset : undefined;
+      }
+      return undefined;
+    })();
+    expect([offset !== undefined && offset >= (pdf.offsets.get(9) ?? 0), offset !== undefined && offset < (pdf.offsets.get(10) ?? 0)]).toStrictEqual([
+      true,
+      true,
+    ]);
+  });
+
+  it('returns a fresh reference to the node it is inherited from', () => {
+    const page = twoLevels('/Resources 5 0 R', '').page(0);
+    const first = page.resourcesEntry().inheritedFrom;
+    if (first !== undefined) {
+      first.objectNumber = 9;
+    }
+    expect(page.resourcesEntry().inheritedFrom).toStrictEqual(pdfReference(4, 0));
   });
 });
 

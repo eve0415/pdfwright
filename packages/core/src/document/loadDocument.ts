@@ -516,6 +516,7 @@ class LoadedPdf implements LoadedDocument {
         return this.operation(() => page.geometry(box));
       },
       resources: () => this.operation(() => page.resources()),
+      resourcesEntry: () => this.operation(() => page.resourcesEntry()),
       setBox: (box, rect) => {
         this.operation(() => {
           page.setBox(box, rect);

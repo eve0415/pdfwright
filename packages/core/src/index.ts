@@ -103,7 +103,7 @@ export type { ImageRowsOptions } from './document/imageRows.ts';
 export type { DecodedStream, DecodeStreamOptions, EncodedStream } from './document/loadedStreams.ts';
 export type { StreamFilter } from './filter/decodeStream.ts';
 export type { DocumentStructure, StructureStatus } from './document/readStructure.ts';
-export type { BoxName, EffectiveBox, EffectiveBoxes, LoadedPage } from './document/loadedPage.ts';
+export type { BoxName, EffectiveBox, EffectiveBoxes, LoadedPage, ResourcesEntry } from './document/loadedPage.ts';
 export type { PageGeometry } from './document/pageGeometry.ts';
 export type { ResourceCategory } from './document/pageResources.ts';
 export type { SaveWarning, SaveWarningCode } from './save/saveWarning.ts';
