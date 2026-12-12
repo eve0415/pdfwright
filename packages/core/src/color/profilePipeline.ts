@@ -6,7 +6,7 @@ import { InvalidProfileError } from '../error/invalidProfileError.ts';
 import { colorSpaceChannels } from '../icc/iccStructure.ts';
 
 import { evaluateCurve, invertCurve } from './curve.ts';
-import { applyMatrix, evaluateLut } from './lutPipeline.ts';
+import { applyMatrix, compileLut } from './lutPipeline.ts';
 import { D50, decodePcs, encodePcs, labToXyz, xyzToLab } from './pcs.ts';
 
 export interface PcsValue {
@@ -84,7 +84,8 @@ export const sourceEvaluator = (
   const tag = selected(profile, 'deviceToPcs', intent);
   if (tag !== undefined) {
     const space = pcs(profile);
-    return input => ({ space, values: decodePcs(evaluateLut(tag, input, 'tetrahedral'), space, { tag, option }) });
+    const evaluate = compileLut(tag, 'tetrahedral');
+    return input => ({ space, values: decodePcs(evaluate(input), space, { tag, option }) });
   }
   if (profile.header.colorSpace === 'RGB') {
     const { trc } = profile;
@@ -122,7 +123,8 @@ export const destinationEvaluator = (profile: IccProfile, intent: RenderingInten
   const tag = selected(profile, 'pcsToDevice', intent);
   if (tag !== undefined) {
     const space = pcs(profile);
-    return input => evaluateLut(tag, encodePcs(inPcs(input, space), space, { tag, option }), space === 'Lab' ? 'trilinear' : 'tetrahedral');
+    const evaluate = compileLut(tag, space === 'Lab' ? 'trilinear' : 'tetrahedral');
+    return input => evaluate(encodePcs(inPcs(input, space), space, { tag, option }));
   }
   if (profile.header.colorSpace === 'RGB') {
     const { trc } = profile;
