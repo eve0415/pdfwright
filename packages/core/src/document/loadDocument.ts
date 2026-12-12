@@ -55,7 +55,7 @@ import { EditedObjects } from './editedObjects.ts';
 import { registerFontHost, undoUnitsOnFailure } from './fontRecord.ts';
 import { registerFormRecords } from './formRecord.ts';
 import { openImageRows } from './imageRows.ts';
-import { createInheritedCache, createLoadedPage, inherited } from './loadedPage.ts';
+import { createInheritedCache, createLoadedPage, inherited, isBoxName } from './loadedPage.ts';
 import { readDecodedStream, readEncodedStream } from './loadedStreams.ts';
 import { LoadLog } from './loadLog.ts';
 import { defaultMaxImageBytes, defaultMaxProcessedBytes, readInSteps, withOperation } from './operation.ts';
@@ -504,6 +504,17 @@ class LoadedPdf implements LoadedDocument {
       boxes: () => this.operation(() => page.boxes()),
       box: name => this.operation(() => page.box(name)),
       userUnit: () => this.operation(() => page.userUnit()),
+      // A caller without type checking can pass any value, and the page dictionary would answer for an arbitrary key.
+      geometry: (box: unknown = 'CropBox') => {
+        if (!isBoxName(box)) {
+          throw new InvalidArgumentError(
+            `geometry: box ${typeof box === 'string' ? JSON.stringify(box) : typeof box} is not one of MediaBox, CropBox, BleedBox, TrimBox, ArtBox`,
+            'page-box-name',
+            'box',
+          );
+        }
+        return this.operation(() => page.geometry(box));
+      },
       resources: () => this.operation(() => page.resources()),
       setBox: (box, rect) => {
         this.operation(() => {

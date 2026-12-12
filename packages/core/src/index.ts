@@ -104,6 +104,7 @@ export type { DecodedStream, DecodeStreamOptions, EncodedStream } from './docume
 export type { StreamFilter } from './filter/decodeStream.ts';
 export type { DocumentStructure, StructureStatus } from './document/readStructure.ts';
 export type { BoxName, EffectiveBox, EffectiveBoxes, LoadedPage } from './document/loadedPage.ts';
+export type { PageGeometry } from './document/pageGeometry.ts';
 export type { ResourceCategory } from './document/pageResources.ts';
 export type { SaveWarning, SaveWarningCode } from './save/saveWarning.ts';
 export { compareDocuments } from './compare/compareDocuments.ts';

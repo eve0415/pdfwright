@@ -3211,6 +3211,17 @@ const chargeMeasurements = () => {
           },
         };
       }),
+    // The second page of `placeSource` inherits its MediaBox from the page tree root, which with no parsed-object cache is parsed again at each call.
+    'page.geometry': () =>
+      chargedOn(() => {
+        const document = loadDocument(inputs.placeSource, { parsedObjectCacheBytes: 0 });
+        return {
+          documents: [document],
+          call: () => {
+            document.page(1).geometry();
+          },
+        };
+      }),
     'prepareFlateImage.png': () =>
       smallestLimit(maxProcessedBytes =>
         prepareFlateImage(

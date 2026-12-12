@@ -4,6 +4,7 @@ import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObje
 import type { PdfObject as PublicPdfObject } from '../object/publicObject.ts';
 import type { ContentContext } from './appendContent.ts';
 import type { ContentBuilder } from './contentBuilder.ts';
+import type { PageGeometry } from './pageGeometry.ts';
 import type { ResourceCategory, ResourceObjects } from './pageResources.ts';
 import type { PageEntry, TreeNode } from './pageTree.ts';
 import type { PdfRect } from './rect.ts';
@@ -19,11 +20,17 @@ import { pdfArray, pdfName, pdfReal } from '../object/pdfObject.ts';
 
 import { appendPageContent } from './appendContent.ts';
 import { currentMeter } from './operation.ts';
+import { pageGeometry } from './pageGeometry.ts';
 import { addPageResource } from './pageResources.ts';
 import { rect } from './rect.ts';
 
 /** One of the five page boundaries defined by ISO 32000-1:2008, 7.7.3.3, Table 30. */
 export type BoxName = 'MediaBox' | 'CropBox' | 'BleedBox' | 'TrimBox' | 'ArtBox';
+
+const BOX_NAMES: ReadonlySet<unknown> = new Set<BoxName>(['MediaBox', 'CropBox', 'BleedBox', 'TrimBox', 'ArtBox']);
+
+/** Whether a value a caller without type checking passed is one of the five page boundaries (ISO 32000-1:2008, 14.11.2). */
+export const isBoxName = (value: unknown): value is BoxName => BOX_NAMES.has(value);
 
 /** A normalized page boundary with its explicit or inherited origin; inherited CropBox, BleedBox, TrimBox, and ArtBox values use ISO 32000-1:2008, 7.7.3.3, Table 30 defaults. */
 export interface EffectiveBox {
@@ -48,6 +55,11 @@ export interface LoadedPage {
   box: (name: BoxName) => EffectiveBox;
   /** The page's UserUnit, 1 by default (ISO 32000-1:2008, 7.7.3.4, Table 30). */
   userUnit: () => number;
+  /**
+   * The page as shown by `box`, the CropBox by default as `renderPage` shows it: the box clipped to the MediaBox (ISO 32000-1:2008, 14.11.2), the page's Rotate and UserUnit, and the size of the rotated box in points (7.7.3.3, Table 30). It reads only that box, the boxes it defaults to, the MediaBox, Rotate and UserUnit, so a malformed box it does not need is never read.
+   * A box with no area inside the MediaBox throws ValidationError with reason `page-box-empty`, a Rotate that is not a multiple of 90 ParseError with reason `page-rotate`, and a box, Rotate or UserUnit that cannot be read, or a UserUnit that gives no finite positive size, ParseError. A `box` that is not one of the five boxes throws InvalidArgumentError with reason `page-box-name` before anything is read.
+   */
+  geometry: (box?: BoxName) => PageGeometry;
   /** The effective resource dictionary, own or inherited, as a fresh copy; a Resources that does not parse or is not a dictionary throws ParseError. */
   resources: () => PdfDictionaryEntries;
   /**
@@ -427,6 +439,10 @@ export const createLoadedPage = (context: ContentContext, entry: PageEntry, inde
     boxes: () => effectiveBoxes(resolver, entry),
     box: name => effectivePageBox(resolver, entry, name),
     userUnit: () => userUnitOf(resolver, entry),
+    geometry: (box = 'CropBox') => {
+      const { bbox, rotate, userUnit, width, height } = pageGeometry(effectivePlacementBoxes(resolver, entry, box), box);
+      return { bbox, rotate, userUnit, width, height };
+    },
     resources: () => {
       const resources = effectiveResources(resolver, entry);
       return parsedDictionaryEntries(resources === undefined ? [] : [...resources.entries()].map(([key, value]) => [key, cloneDirect(value)] as const));

@@ -5,6 +5,7 @@ import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { isUint8Array } from '../bytes/isUint8Array.ts';
 import { GenerationMismatchError } from '../error/generationMismatchError.ts';
+import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { mm } from '../length/length.ts';
@@ -265,6 +266,76 @@ describe('one page box', () => {
 
   it('refuses a UserUnit that is no number', () => {
     expect(() => boxedPage('/UserUnit(x)').userUnit()).toThrow(ParseError);
+  });
+});
+
+// A one-page document whose page tree root holds `tree` beside a MediaBox of 0 0 140 100, and whose page holds `page`.
+const inTree = (tree: string, page: string): LoadedDocument =>
+  loadDocument(
+    buildPdf([
+      {
+        xref: 'classic',
+        objects: [
+          { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+          { number: 2, body: `<</Type/Pages/Kids[3 0 R]/Count 1/MediaBox[0 0 140 100]${tree}>>` },
+          { number: 3, body: `<</Type/Page/Parent 2 0 R/Resources<<>>${page}>>` },
+        ],
+        trailer: '/Root 1 0 R',
+      },
+    ]).bytes,
+  );
+
+describe('page geometry', () => {
+  // ISO 32000-1:2008, 14.11.2: the CropBox is clipped to the MediaBox; 7.7.3.4: Rotate is inherited from the page tree; Table 30: UserUnit scales the size.
+  it('reads the CropBox clipped to the MediaBox, Rotate inherited from the page tree and the UserUnit, without reading a malformed ArtBox or TrimBox', () => {
+    const page = inTree('/Rotate 90', '/CropBox[-5 9 100 88]/ArtBox[0 0 x]/TrimBox 5/UserUnit 2').page(0);
+    const expected = { bbox: [0, 9, 100, 88], rotate: 90, userUnit: 2, width: 158, height: 200 };
+    expect([page.geometry(), page.geometry('CropBox')]).toStrictEqual([expected, expected]);
+    expect(() => page.boxes()).toThrow(ParseError);
+  });
+
+  it.each([
+    ['MediaBox', { bbox: [0, 0, 140, 100], rotate: 0, userUnit: 1, width: 140, height: 100 }],
+    ['TrimBox', { bbox: [3, 4, 97, 66], rotate: 0, userUnit: 1, width: 94, height: 62 }],
+    ['BleedBox', { bbox: [1, 2, 99, 68], rotate: 0, userUnit: 1, width: 98, height: 66 }],
+  ] as const)('reads the %s', (box, expected) => {
+    expect(inTree('', '/CropBox[1 2 99 68]/TrimBox[3 4 97 66]/ArtBox[0 0 x]').page(0).geometry(box)).toStrictEqual(expected);
+  });
+
+  it.each([
+    [-90, [270, 100, 140]],
+    [450, [90, 100, 140]],
+    [180, [180, 140, 100]],
+  ])('normalises Rotate %i to a clockwise turn within one revolution', (rotate, expected) => {
+    const geometry = inTree(`/Rotate ${String(rotate)}`, '')
+      .page(0)
+      .geometry();
+    expect([geometry.rotate, geometry.width, geometry.height]).toStrictEqual(expected);
+  });
+
+  it.each([45, 91])('refuses Rotate %i, which is not a multiple of 90', rotate => {
+    const page = inTree(`/Rotate ${String(rotate)}`, '').page(0);
+    expect(() => page.geometry()).toThrow(ParseError);
+    expect(() => page.geometry()).toThrow(expect.objectContaining({ reason: 'page-rotate' }));
+  });
+
+  // An unknown name would otherwise read whatever the page dictionary holds under that key, here a box of its own.
+  it('refuses a box that is not one of the five page boundaries and reads the ArtBox', () => {
+    const page = inTree('', '/CropBox[1 2 99 68]/ArtBox[2 3 98 67]/CroupBox[1 1 5 5]').page(0);
+    const croup = () =>
+      // @ts-expect-error -- a caller without type checking can pass any value.
+      page.geometry('CroupBox');
+    expect(croup).toThrow(InvalidArgumentError);
+    expect(croup).toThrow(expect.objectContaining({ reason: 'page-box-name', argument: 'box' }));
+    expect(page.geometry('ArtBox')).toStrictEqual({ bbox: [2, 3, 98, 67], rotate: 0, userUnit: 1, width: 96, height: 64 });
+  });
+
+  // The CropBox meets the MediaBox along its right side at x 140, so it has no area inside it; one point further in, it has.
+  it('refuses a CropBox with no area inside the MediaBox and reads one a point wide', () => {
+    const refused = inTree('', '/CropBox[140 0 200 50]').page(0);
+    expect(() => refused.geometry()).toThrow(ValidationError);
+    expect(() => refused.geometry()).toThrow(expect.objectContaining({ reason: 'page-box-empty' }));
+    expect(inTree('', '/CropBox[139 0 200 50]').page(0).geometry()).toStrictEqual({ bbox: [139, 0, 140, 50], rotate: 0, userUnit: 1, width: 1, height: 50 });
   });
 });
 

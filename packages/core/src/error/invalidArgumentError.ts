@@ -63,6 +63,7 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `render-options` — `renderPage` was given options that are not an object, or an option outside its domain, which `argument` names.
  * - `png-page` — `encodePng` was given a page that is not an object, or whose `width`, `height` or `rgba` no PNG can be encoded from, which `argument` names.
  * - `png-options` — `encodePng` was given options that are not an object, or an option outside its domain, which `argument` names.
+ * - `page-box-name` — `LoadedPage.geometry` was given a box that is not MediaBox, CropBox, BleedBox, TrimBox or ArtBox.
  */
 export type InvalidArgumentReason =
   | 'metadata-history'
@@ -124,7 +125,8 @@ export type InvalidArgumentReason =
   | 'render-page-index'
   | 'render-options'
   | 'png-page'
-  | 'png-options';
+  | 'png-options'
+  | 'page-box-name';
 
 /** A caller supplied an argument or save mode this operation does not accept. */
 export class InvalidArgumentError extends PdfwrightError {
