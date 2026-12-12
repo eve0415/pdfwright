@@ -120,8 +120,7 @@ describe('pageGeometry', () => {
     it.each([1, 45, 46, 89, 91, 90.5, 180.25, -45, 360.5, Number.NaN, Infinity])('refuses Rotate %s', rotate => {
       const refuse = (): PageGeometry => pageGeometry(boxes([10, 17, 90, 59], { rotate }), 'CropBox');
       expect(refuse).toThrow(ParseError);
-      expect(refuse).toThrow(expect.objectContaining({ offset: 0 }));
-      expect(refuse).toThrow(/Rotate/u);
+      expect(refuse).toThrow(expect.objectContaining({ offset: 0, reason: 'page-rotate' }));
     });
   });
 

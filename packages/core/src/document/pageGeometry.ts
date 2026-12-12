@@ -34,7 +34,7 @@ export const pageGeometry = (boxes: PlacementBoxes, box: BoxName): PageGeometry 
   // ISO 32000-1:2008, Table 30: Rotate is clockwise in multiples of 90, and UserUnit is a positive number of PDF points.
   const rotate = ((boxes.rotate % 360) + 360) % 360;
   if (rotate !== 0 && rotate !== 90 && rotate !== 180 && rotate !== 270) {
-    throw new ParseError('page Rotate is not a multiple of 90', 0);
+    throw new ParseError('page Rotate is not a multiple of 90', 0, 'page-rotate');
   }
   const { userUnit } = boxes;
   const width = (x1 - x0) * userUnit;
