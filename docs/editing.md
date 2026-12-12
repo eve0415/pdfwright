@@ -144,6 +144,8 @@ The ten-page peak measured 110.3 MB against a 120 MB ceiling, and a smaller file
 
 `document.read(reference)` returns a `ReadonlyPdfObject` from the loaded document or its edits. Free, absent and deleted references return a PDF null object, and generation mismatches follow the same policy as `get`.
 
+`document.read(reference, { streamData: 'omit' })` returns a stream's dictionary without its data, reading none of the data from a `RandomAccessSource` and generating none for a converted image; every other object reads as it does without the option.
+
 The borrowed value stays valid while the document is in use. Keep the value and its contents unchanged, including dictionary keys and byte arrays, and keep their buffers attached. A repeat read reuses the same parsed object while it is cached. After eviction another read parses it again.
 
 Changing a cached value can make later reads and inspections silently wrong, even when a full save still copies the object's untouched source bytes.

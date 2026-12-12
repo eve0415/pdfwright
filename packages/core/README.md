@@ -350,6 +350,8 @@ The read-only types allow some values taken from a borrowed object to be assigne
 
 For streams, `read` returns the dictionary and stored bytes without interpreting `/F`, `/Filter` or `/DecodeParms`. It can return streams that `encodedStream` refuses because of those entries. Parsing still resolves an indirect `/Length`, which can require decoding an object stream. A converted image generates fresh stream bytes on each read.
 
+`read(reference, { streamData: 'omit' })` returns a stream as its dictionary alone, a `ReadonlyPdfObjectWithoutData` with no `data`, so that a caller can learn a stream's `/Subtype` or `/Length` without reading its data (ISO 32000-1:2008, 7.3.8.1): from a `RandomAccessSource` none of the data's pages are read, and a converted image's bytes are not generated. Other objects, and free, absent, deleted and mismatched references, read as they do without the option. `streamData: 'memory'` is the default. Options that are not an object, or another `streamData`, throw `InvalidArgumentError` with reason `stream-options`.
+
 `decodeStream(reference).data` is a `Uint8Array<ArrayBuffer>` owned by the caller. `encodedStream(reference).data` can share the document’s backing buffers. `contiguousStreamBytes` preserves the backing type of a contiguous input and allocates an `ArrayBuffer` when joining spans.
 
 `LoadedDocument.encodedStream(reference)` returns the stream dictionary, stored bytes and filter chain. It follows references to the filter names and parameter dictionaries one step per entry. The returned dictionary and filter parameter dictionaries are copies. The dictionary holds the entries as written, including edits, so `Length` may differ from `data.byteLength`. Each read checks the retained spans before returning them, including when the stream is cached.
@@ -1299,7 +1301,7 @@ Why an argument was refused, for the refusals reported by `InvalidArgumentError.
 - `invalid-rational` — A rational value has a denominator that is not positive.
 - `cyclic-object` — An array or dictionary being copied, written, compared or digested contains itself.
 - `sparse-array` — An array to copy or write has a hole or an undefined item.
-- `stream-options` — A decoded stream read or an image row read has invalid options.
+- `stream-options` — An object read, a decoded stream read or an image row read has invalid options.
 - `glyph-cluster` — A glyph run or cluster has an invalid structure or an empty source or glyph list.
 - `glyph-cluster-index` — A cluster offset is outside the run range or is not an integer.
 - `glyph-cluster-boundary` — A cluster offset or run range splits a surrogate pair.

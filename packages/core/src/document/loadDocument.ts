@@ -1,6 +1,6 @@
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfReference } from '../object/pdfObject.ts';
-import type { PdfObject as PublicPdfObject, ReadonlyPdfObject as PublicReadonlyPdfObject } from '../object/publicObject.ts';
+import type { PdfObject as PublicPdfObject, ReadonlyPdfObject as PublicReadonlyPdfObject, ReadonlyPdfObjectWithoutData } from '../object/publicObject.ts';
 import type { LoadWarning } from '../parse/loadWarning.ts';
 import type { RandomAccessSource, SourcePaging } from '../parse/sourcePages.ts';
 import type { ObjectStreamMode } from '../save/objectStreamWriter.ts';
@@ -172,6 +172,15 @@ export type ObjectLocation =
   | { readonly kind: 'absent' };
 
 /** Reads and edits pages and indirect objects, then saves incrementally or in full; `page` is zero-based, decoded streams default to a 16 MiB cap, invalid calls raise InvalidArgumentError, and ISO 32000-1:2008, 7.3, 7.5, and 7.7 define its PDF objects. */
+/** Options for `read`. An invalid value throws InvalidArgumentError with reason `stream-options`. */
+export interface ReadOptions {
+  /**
+   * How a stream's data is read: 'memory', the default, reads it into memory as `read` describes; 'omit' reads the stream's dictionary alone and none of its data (ISO 32000-1:2008, 7.3.8.1), whose extent the dictionary's Length gives (7.3.8.2, Table 5).
+   * With 'omit', a stream from a source read in pages has none of its data's pages read, and a converted image's bytes are not generated; free, absent, deleted and mismatched references read as without the option, and other objects are read as they are.
+   */
+  readonly streamData?: 'memory' | 'omit';
+}
+
 export interface LoadedDocument {
   /** A copy of the structure, so that changing it cannot change what a save writes. */
   readonly structure: DocumentStructure;
@@ -190,8 +199,13 @@ export interface LoadedDocument {
    * Reading the same reference again is a cache hit while the object is still cached. After eviction the next read parses the object again. A converted image generates fresh stream bytes on each read.
    * Free, absent and deleted references read as null, and a generation mismatch behaves as in `get`.
    * Parsing a stream resolves an indirect `/Length` (ISO 32000-1:2008, 7.3.8.2), which can decode the object stream that holds it; `LoadOptions.beforeRead` reports that before it runs.
+   * With `streamData: 'omit'`, a stream is read as its dictionary alone, as `ReadOptions` describes.
    */
-  read: (reference: PdfReference) => PublicReadonlyPdfObject;
+  read: {
+    (reference: PdfReference, options?: ReadOptions & { readonly streamData?: 'memory' }): PublicReadonlyPdfObject;
+    (reference: PdfReference, options: ReadOptions & { readonly streamData: 'omit' }): ReadonlyPdfObjectWithoutData;
+    (reference: PdfReference, options?: ReadOptions): ReadonlyPdfObjectWithoutData;
+  };
   /**
    * Queries the loaded cross-reference index, including any recovery, without reading objects, decoding streams or spending an operation's budget; works inside or outside an operation.
    * A file offset counts bytes from the start of the input; an object-stream location gives the containing stream's object number and the member's zero-based index.
@@ -267,6 +281,17 @@ const count = (value: number | undefined, fallback: number, name: string): numbe
 };
 
 // The callback is declared to return nothing, which an async function satisfies, so the store checks whatever it returns.
+const readStreamData = (options: unknown): 'memory' | 'omit' => {
+  if (options === null || typeof options !== 'object') {
+    throw new InvalidArgumentError('read options must be an object', 'stream-options');
+  }
+  const streamData = 'streamData' in options ? options.streamData : undefined;
+  if (streamData === undefined || streamData === 'memory' || streamData === 'omit') {
+    return streamData ?? 'memory';
+  }
+  throw new InvalidArgumentError("streamData must be 'memory' or 'omit'", 'stream-options');
+};
+
 const isObserver = (value: unknown): value is (read: SourceRead) => CallbackResult => typeof value === 'function';
 
 const observer = (beforeRead: unknown): ((read: SourceRead) => CallbackResult) | undefined => {
@@ -531,10 +556,18 @@ class LoadedPdf implements LoadedDocument {
     return this.operation(() => this.objects.get(reference));
   }
 
-  read({ objectNumber, generation }: PdfReference): PublicReadonlyPdfObject {
+  read(reference: PdfReference, options?: ReadOptions & { readonly streamData?: 'memory' }): PublicReadonlyPdfObject;
+  read(reference: PdfReference, options: ReadOptions & { readonly streamData: 'omit' }): ReadonlyPdfObjectWithoutData;
+  read(reference: PdfReference, options?: ReadOptions): ReadonlyPdfObjectWithoutData;
+  read({ objectNumber, generation }: PdfReference, options: unknown = {}): ReadonlyPdfObjectWithoutData {
+    const streamData = readStreamData(options);
     return this.operation(() => {
       const value = this.objects.resolve(objectNumber, generation);
-      return value.kind === 'stream' ? inMemory(this.objects.materializeStream(objectNumber, value)) : value;
+      if (value.kind !== 'stream') {
+        return value;
+      }
+      // ISO 32000-1:2008, 7.3.8.1: a stream's dictionary describes its data, so it is read without the data.
+      return streamData === 'omit' ? { kind: 'stream', dictionary: value.dictionary } : inMemory(this.objects.materializeStream(objectNumber, value));
     });
   }
 

@@ -176,6 +176,12 @@ const streamReads = (document: LoadedDocument, number: number) => {
   });
 };
 
+// What a read of the dictionary of object 5 alone gives, and what it charges.
+const dictionaryOf = (document: LoadedDocument) => {
+  const budget = createBudget([document]);
+  return { value: budget.run(() => document.read(pdfReference(5, 0), { streamData: 'omit' })), charged: budget.processedBytes.spent };
+};
+
 // What onIndirectRead's read gives, and whether a second call gives the same object, for each follow of a decode of stream 4 that its external file refuses.
 const followed = (document: LoadedDocument): Array<readonly [ReadonlyPdfObject, boolean]> => {
   const reads: Array<readonly [ReadonlyPdfObject, boolean]> = [];
@@ -214,6 +220,21 @@ describe('loading from a random-access source', () => {
     expect(loadCharge(maxProcessedBytes => loadDocument(sourceOf(bytes), { maxProcessedBytes, sourcePageBytes: PAGE }))).toBe(
       loadCharge(maxProcessedBytes => loadDocument(segmentsOf(bytes, PAGE), { maxProcessedBytes })),
     );
+  });
+
+  it("reads an image's dictionary without its data, reading none of the pages that hold only data and charging as the segment array does", () => {
+    // The image's 40,000 bytes of data run across about ten pages.
+    const bytes = filePdf([10], imageBody('raw', 400, 400, 1));
+    const { start, end } = dataOf(bytes);
+    const reads: Array<readonly [number, number]> = [];
+    const paged = loadDocument(sourceOf(bytes, reads), { sourcePageBytes: PAGE, sourceCacheBytes: 2 * PAGE });
+    reads.length = 0;
+    const read = dictionaryOf(paged);
+    const interior = [Math.ceil(start / PAGE) * PAGE, Math.floor(end / PAGE) * PAGE] as const;
+    expect(interior[1] - interior[0]).toBeGreaterThanOrEqual(8 * PAGE);
+    expect(reads.filter(([offset, length]) => offset < interior[1] && offset + length > interior[0])).toStrictEqual([]);
+    expect(read).toStrictEqual(dictionaryOf(loadDocument(segmentsOf(bytes, PAGE))));
+    expect(read.value).not.toHaveProperty('data');
   });
 
   it('charges a render for joining the data of functions and ICC profiles across pages as the segment array does, and for data within a page nothing', () => {
