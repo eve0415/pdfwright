@@ -176,8 +176,8 @@ export type ObjectLocation =
 /** Options for `read`. An invalid value throws InvalidArgumentError with reason `stream-options`. */
 export interface ReadOptions {
   /**
-   * How a stream's data is read: 'memory', the default, reads it into memory as `read` describes; 'omit' reads the stream's dictionary alone and none of its data (ISO 32000-1:2008, 7.3.8.1), whose extent the dictionary's Length gives (7.3.8.2, Table 5).
-   * With 'omit', a stream from a source read in pages has none of its data's pages read, and a converted image's bytes are not generated; free, absent, deleted and mismatched references read as without the option, and other objects are read as they are.
+   * How a stream's data is read: 'memory', the default, reads it into memory as `read` describes; 'omit' returns the stream's dictionary alone, as written, without its data (ISO 32000-1:2008, 7.3.8.1).
+   * With 'omit', a stream from a source read in pages whose Length holds has no page read that holds only its data, though parsing reads the page where its data ends to find `endstream`; a stream whose Length does not hold is parsed as any read parses it, searching its data for `endstream`. A converted image's bytes are not generated. Free, absent, deleted and mismatched references read as without the option, and other objects are read as they are.
    */
   readonly streamData?: 'memory' | 'omit';
 }
