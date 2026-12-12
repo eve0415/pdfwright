@@ -176,6 +176,44 @@ const storedZlib = (bytes: Uint8Array): Uint8Array<ArrayBuffer> => {
 // The bytes of a stored zlib stream before its block's data.
 const STORED_HEADER = 7;
 
+// A zlib stream holding `bytes` as literals in one final fixed Huffman block (RFC 1950, 2.2; RFC 1951, 3.2.6), whose codes are packed from their most significant bit.
+const fixedLiteralsZlib = (bytes: Uint8Array): Uint8Array<ArrayBuffer> => {
+  const output: Array<number> = [];
+  let buffer = 0;
+  let count = 0;
+  const put = (value: number, length: number): void => {
+    for (let bit = 0; bit < length; bit++) {
+      buffer |= ((value >>> bit) & 1) << count;
+      count++;
+      if (count === 8) {
+        output.push(buffer);
+        buffer = 0;
+        count = 0;
+      }
+    }
+  };
+  const code = (value: number, length: number): void => {
+    for (let bit = length - 1; bit >= 0; bit--) {
+      put((value >>> bit) & 1, 1);
+    }
+  };
+  put(1, 1);
+  put(1, 2);
+  for (const byte of bytes) {
+    if (byte < 144) {
+      code(0b0011_0000 + byte, 8);
+    } else {
+      code(0b1_1001_0000 + byte - 144, 9);
+    }
+  }
+  code(0, 7);
+  if (count > 0) {
+    output.push(buffer);
+  }
+  const check = adler32(bytes);
+  return Uint8Array.of(0x78, 0x01, ...output, check >>> 24, (check >>> 16) & 0xff, (check >>> 8) & 0xff, check & 0xff);
+};
+
 // Literal LZW codes between Clear and EOD, all 9 bits wide (ISO 32000-1:2008, 7.4.4.2), for data of fewer than 250 bytes.
 const lzwLiterals = (bytes: Uint8Array): Uint8Array<ArrayBuffer> => {
   const bits = [256, ...bytes, 257].map(code => code.toString(2).padStart(9, '0')).join('');
@@ -496,7 +534,7 @@ describe('imageRows', () => {
       expect(read).toStrictEqual(rows.slice(0, 3));
       expect(error).toBeInstanceOf(ParseError);
       // The deflate data after the 2-byte zlib header runs out at offset 25: the block header of 5 bytes and 20 bytes of the block.
-      expect(error).toMatchObject({ reason: undefined, offset: 25 });
+      expect(error).toMatchObject({ reason: 'stream-data', offset: 25 });
     });
 
     it('yields the predicted rows before a deflate stream cut inside the last row, then the decoder error', () => {
@@ -512,7 +550,20 @@ describe('imageRows', () => {
       expect(read).toStrictEqual(rows.slice(0, 3));
       expect(error).toBeInstanceOf(ParseError);
       // The deflate data after the 2-byte zlib header runs out at offset 29: the block header of 5 bytes and 24 bytes of the block.
-      expect(error).toMatchObject({ reason: undefined, offset: 29 });
+      expect(error).toMatchObject({ reason: 'stream-data', offset: 29 });
+    });
+
+    it('yields the rows before a compressed block cut inside a Huffman code, then the decoder error, as decodeStream throws it', () => {
+      const document = load();
+      // The block's 3 header bits and 8- and 9-bit literal codes put the first three rows in its first 153 bits, and the code of the 21st byte, from bit 171 to 180, is the one the cut at 176 bits leaves short.
+      const literals = Uint8Array.from({ length: 24 }, (_, index) => (index * 37 + 11) % 256);
+      const fixed = fixedLiteralsZlib(literals);
+      const reference = addImage(document, { ...gray(6, 4), ...flate() }, fixed.subarray(0, 2 + 22));
+      const { rows: read, error } = readUntilError(document, reference);
+      expect(read).toStrictEqual([literals.slice(0, 6), literals.slice(6, 12), literals.slice(12, 18)]);
+      expect(error).toBeInstanceOf(ParseError);
+      expect(error).toMatchObject({ reason: 'stream-data', offset: 22 });
+      expect(() => document.decodeStream(reference)).toThrow(expect.objectContaining({ reason: 'stream-data', offset: 22 }));
     });
 
     it.each<readonly [string, Uint8Array]>([
@@ -537,7 +588,7 @@ describe('imageRows', () => {
       expect(readUntilError(document, reference)).toStrictEqual({ rows, error: undefined });
       expect(() => document.decodeStream(reference)).toThrow(ParseError);
       // The predictor's error names the fifth row's tag: four tagged rows of seven bytes come before it.
-      expect(() => document.decodeStream(reference)).toThrow(expect.objectContaining({ reason: undefined, offset: 28 }));
+      expect(() => document.decodeStream(reference)).toThrow(expect.objectContaining({ reason: 'stream-data', offset: 28 }));
     });
   });
 

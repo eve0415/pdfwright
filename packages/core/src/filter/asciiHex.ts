@@ -44,7 +44,7 @@ export const decodeAsciiHex = (data: StreamBytes, output: BoundedOutput): Uint8A
       }
       const value = hexValue(byte);
       if (value < 0) {
-        throw new ParseError('ASCIIHexDecode data holds a character that is not a hexadecimal digit', base + offset);
+        throw new ParseError('ASCIIHexDecode data holds a character that is not a hexadecimal digit', base + offset, 'stream-data');
       }
       if (high < 0) {
         high = value;

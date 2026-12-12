@@ -53,7 +53,7 @@ export const decodeLzwWithEnd = (data: StreamBytes, options: { readonly earlyCha
         if (entry === undefined) {
           // The code being defined by this step: the previous sequence followed by its own first byte.
           if (code !== table.length || previous === undefined) {
-            throw new ParseError('LZWDecode data holds a code that is not in the table', base + offset);
+            throw new ParseError('LZWDecode data holds a code that is not in the table', base + offset, 'stream-data');
           }
           entry = Uint8Array.of(...previous, previous[0] ?? 0);
         }

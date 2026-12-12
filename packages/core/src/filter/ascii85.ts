@@ -40,20 +40,20 @@ export const decodeAscii85 = (data: StreamBytes, output: BoundedOutput): Uint8Ar
       if (byte === 0x7a) {
         // "A z character occurs in the middle of a group" shall never occur.
         if (digits !== 0) {
-          throw new ParseError('ASCII85Decode data holds z inside a group', base + offset);
+          throw new ParseError('ASCII85Decode data holds z inside a group', base + offset, 'stream-data');
         }
         writeGroup(output, 0, 4);
         continue;
       }
       if (byte < 0x21 || byte > 0x75) {
-        throw new ParseError('ASCII85Decode data holds a character outside ! to u', base + offset);
+        throw new ParseError('ASCII85Decode data holds a character outside ! to u', base + offset, 'stream-data');
       }
       value = value * 85 + (byte - 0x21);
       digits++;
       if (digits === 5) {
         // "The value represented by a group of 5 characters is greater than 2^32 - 1" shall never occur.
         if (value > 0xff_ff_ff_ff) {
-          throw new ParseError('an ASCII85Decode group exceeds 2^32 - 1', base + offset);
+          throw new ParseError('an ASCII85Decode group exceeds 2^32 - 1', base + offset, 'stream-data');
         }
         writeGroup(output, value, 4);
         value = 0;
@@ -63,7 +63,7 @@ export const decodeAscii85 = (data: StreamBytes, output: BoundedOutput): Uint8Ar
     base += span.length;
   }
   if (digits === 1) {
-    throw new ParseError('the final ASCII85Decode group holds only one character', data.byteLength);
+    throw new ParseError('the final ASCII85Decode group holds only one character', data.byteLength, 'stream-data');
   }
   if (digits > 1) {
     // A final group of n + 1 characters stands for n bytes; the encoder padded it with zero bytes, so the decoder pads with u, the highest digit.
@@ -72,7 +72,7 @@ export const decodeAscii85 = (data: StreamBytes, output: BoundedOutput): Uint8Ar
     }
     // The padded group is a group of 5 characters too, so its value cannot exceed 2^32 - 1 either.
     if (value > 0xff_ff_ff_ff) {
-      throw new ParseError('the final ASCII85Decode group exceeds 2^32 - 1', data.byteLength);
+      throw new ParseError('the final ASCII85Decode group exceeds 2^32 - 1', data.byteLength, 'stream-data');
     }
     writeGroup(output, value, digits - 1);
   }

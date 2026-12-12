@@ -187,7 +187,7 @@ describe('damaged data', () => {
     const data = Uint8Array.from([0x78, 0x01, 0x01, 24, 0, 255 - 24, 255, ...SAMPLES.subarray(0, 13)]);
     const page = drawRows('/Filter/FlateDecode', data);
     expect([...page.rgba]).toStrictEqual(rgbaRows(...ROWS.slice(0, 2).map(pixelsOf), [CLEAR, CLEAR], [CLEAR, CLEAR]));
-    expect(page.warnings).toStrictEqual([damagedWarning('partial')]);
+    expect(page.warnings).toStrictEqual([damagedWarning('partial', 'stream-data')]);
   });
 
   it.each([
@@ -203,7 +203,7 @@ describe('damaged data', () => {
   ] as const)('draws the two rows %s decodes before its data fails inside the third, and leaves the rest undrawn', (_name, filter, data) => {
     const page = drawRows(filter, data);
     expect([...page.rgba]).toStrictEqual(rgbaRows(...ROWS.slice(0, 2).map(pixelsOf), [CLEAR, CLEAR], [CLEAR, CLEAR]));
-    expect(page.warnings).toStrictEqual([damagedWarning('partial')]);
+    expect(page.warnings).toStrictEqual([damagedWarning('partial', 'stream-data')]);
   });
 
   describe('DCTDecode', () => {
@@ -253,6 +253,6 @@ describe('damaged data', () => {
   it('draws the placeholder for FlateDecode data that is not a zlib stream', () => {
     const page = drawRows('/Filter/FlateDecode', text('zzzz'));
     expect([...page.rgba]).toStrictEqual(rgbaRows(...ROWS.map(() => [PLACEHOLDER, PLACEHOLDER])));
-    expect(page.warnings).toStrictEqual([damagedWarning('placeholder')]);
+    expect(page.warnings).toStrictEqual([damagedWarning('placeholder', 'stream-data')]);
   });
 });

@@ -28,6 +28,7 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `native-spot-operands` — An Illustrator RGB spot paint has malformed operands.
  * - `native-spot-range` — An Illustrator RGB spot component or tint is out of range.
  * - `native-zstandard` — An Illustrator native Zstandard frame could not be decoded to the expected bytes.
+ * - `stream-data` — A filter's or predictor's encoded data, or deflate data given to an inflate function, is damaged or cut short so that it cannot be decoded (ISO 32000-1:2008, 7.4; RFC 1950; RFC 1951).
  * - `stream-filter` — A stream's filter chain or its decoder parameters are malformed (ISO 32000-1:2008, 7.3.8.2, Table 5), including a Crypt filter after the first filter.
  */
 export type ParseReason =
@@ -56,6 +57,7 @@ export type ParseReason =
   | 'native-spot-operands'
   | 'native-spot-range'
   | 'native-zstandard'
+  | 'stream-data'
   | 'stream-filter';
 
 /** PDF, image, font or compressed data could not be parsed at the reported offset. */
