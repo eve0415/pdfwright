@@ -651,6 +651,30 @@ describe('imageRows', () => {
       expect(() => document.imageRows(reference)).toThrow(expect.objectContaining({ reason: 'image-invalid' }));
     });
 
+    it('refuses an image whose ColorSpace names a colour space resource of the page that draws it', () => {
+      // ISO 32000-1:2008, 8.9.5.1, Table 89: an image XObject's ColorSpace is a colour space; only an inline image may name a ColorSpace resource (8.9.7).
+      const document = loadDocument(
+        buildPdf([
+          {
+            xref: 'classic',
+            trailer: '/Root 1 0 R',
+            objects: [
+              { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+              { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+              {
+                number: 3,
+                body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 10 10]/Resources<</ColorSpace<</CS0/DeviceGray>>/XObject<</Im 5 0 R>>>>/Contents 4 0 R>>',
+              },
+              { number: 4, body: streamBody('', '/Im Do') },
+              { number: 5, body: streamBody('/Type/XObject/Subtype/Image/Width 2/Height 2/BitsPerComponent 8/ColorSpace/CS0', '\u0000\u0040\u0080\u00ff') },
+            ],
+          },
+        ]).bytes,
+      );
+      expect(() => document.imageRows(pdfReference(5, 0))).toThrow(ParseError);
+      expect(() => document.imageRows(pdfReference(5, 0))).toThrow(expect.objectContaining({ reason: 'image-invalid' }));
+    });
+
     it('reads through 32 filters that decode and refuses 33 from the call', () => {
       const document = load();
       expect(readRows(document, addImage(document, runLengthChain(32), encodedRuns(32)))).toStrictEqual([Uint8Array.of(42)]);
