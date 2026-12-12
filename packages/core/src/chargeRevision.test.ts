@@ -241,6 +241,7 @@ const expectedInputs = {
   tintBuildRoutesSource: '6fd70ca1ad965fe7fcd9bd7ff806bd0bea4d1ce2b2adf4a255c8dd84c4e5cb8e',
   refusedReparsedSource: '887a19ffcb78fa4a0f85973524779a546d668a5a86b8f1e5ab15b27393195dc5',
   refusedReparsedShadingSource: 'a0749d4fa9e16d09879277f398ae41a571ee6fb407f36f1f1a277289d7b10e2e',
+  pagedStreamSource: '69f598d370e0135c96e8e07232fb0650da75b266e15675c47c8b40b7aa0475cc',
 };
 
 // A one-page PDF: catalog 1, page tree 2, page 3 with content stream 4, then `objects`.
@@ -823,6 +824,10 @@ const wrongLengthSource = (): Uint8Array<ArrayBuffer> => {
 // A page whose content stream says it is 5 bytes long, where its data holds an endstream keyword in a comment followed by 2,000 spaces, which the search reads to see whether endobj follows, before the endstream that ends it.
 const blankRunSource = (): Uint8Array<ArrayBuffer> =>
   onePage('', '', [{ number: 4, body: `<</Length 5>>\nstream\n0 0 1 rg % endstream${' '.repeat(2000)}\n0 0 1 1 re f\nendstream` }]);
+
+// A page beside an unfiltered stream 22 of 10,000 bytes, whose data runs across three pages of a source read in pages of 4,096 bytes.
+const pagedStreamSource = (): Uint8Array<ArrayBuffer> =>
+  onePage('', FILL, [{ number: 22, body: streamBody('/Kind/Data', 'paged data '.repeat(1000).slice(0, 10_000)) }]);
 
 // `objectsSource` with the Length of its cross-reference stream, which loading reads, replaced by the power of ten with as many digits, so that loading searches for its endstream.
 const xrefLengthSource = (): Uint8Array<ArrayBuffer> => {
@@ -2868,7 +2873,35 @@ const inputs = {
   keptChainsSource: keptChainsSource(4096),
   chargedChainSource: keptChainsSource(4097),
   inheritedTintSource: inheritedTintSource(4096, 'after'),
+  pagedStreamSource: pagedStreamSource(),
 };
+
+// `pagedStreamSource` as a RandomAccessSource read in pages of 4,096 bytes.
+const pagedStream = (): LoadedDocument => {
+  const bytes = inputs.pagedStreamSource;
+  return loadDocument(
+    {
+      byteLength: bytes.length,
+      read: (offset, target) => {
+        target.set(bytes.subarray(offset, offset + target.length));
+        return target.length;
+      },
+    },
+    { sourcePageBytes: 4096 },
+  );
+};
+
+// The processed bytes `call` charges a budget on `pagedStream` freshly loaded.
+const chargedPaged = (call: (document: LoadedDocument) => void): number =>
+  chargedOn(() => {
+    const document = pagedStream();
+    return {
+      documents: [document],
+      call: () => {
+        call(document);
+      },
+    };
+  });
 
 it('pins the charge revision and the inputs of the pinned charges', async () => {
   expect(CHARGE_REVISION, 'Set expected.revision to CHARGE_REVISION and record the charges for it.').toBe(expected.revision);
@@ -2933,6 +2966,9 @@ const chargeMeasurements = () => {
     'read.stream': () => charged(inputs.objectsSource, document => document.read(pdfReference(22, 0))),
     'get.segments': () => charged(segments, document => document.get(pdfReference(22, 0))),
     'get.compressedSegments': () => charged(segments, document => document.get(pdfReference(20, 0))),
+    'read.pagedStream': () => chargedPaged(document => document.read(pdfReference(22, 0))),
+    'read.pagedStreamDictionary': () => chargedPaged(document => document.read(pdfReference(22, 0), { streamData: 'omit' })),
+    'encodedStream.pagedStream': () => chargedPaged(document => document.encodedStream(pdfReference(22, 0))),
     'set.segments': () =>
       charged(inputs.objectsSource, document => {
         document.set(pdfReference(22, 0), {

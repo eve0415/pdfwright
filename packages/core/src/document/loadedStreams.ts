@@ -15,7 +15,7 @@ import { decodeOwnedStream, readStreamFilters } from '../filter/decodeStream.ts'
 import { cloneDictionary } from '../object/cloneObject.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { inMemory } from '../object/publicObject.ts';
-import { memoryStreamBytes, streamSpans } from '../object/streamBytes.ts';
+import { chargeSourceCopy, memoryStreamBytes, streamSpans } from '../object/streamBytes.ts';
 
 import { absorbRejection, deferred } from './deferredResult.ts';
 import { currentMeter } from './operation.ts';
@@ -40,7 +40,7 @@ export interface DecodeStreamOptions {
   /**
    * Called before the read follows each indirect reference after the stream itself, cache hits included: F, then Filter and its items, then DecodeParms and its items, then the decoder values of the filters the read reaches, which are Predictor, Colors, BitsPerComponent, Columns and EarlyChange (ISO 32000-1:2008, 7.4.4.3, Table 8) and the Crypt filter's Name (7.4.10, Table 14).
    * 'refuse' reads decoder values up to the first filter it refuses, and 'stop' also reads those of the byte filters after the first image filter. A reference that appears several times is reported each time it is followed.
-   * `reference` is a fresh copy, and `read` returns the object the decode resolves, resolving it at most once: a later call returns the same object or throws the same error. When the callback throws or returns a deferred result before calling `read`, `read` resolves nothing and throws the error the decode throws. The object is borrowed from the document: leave it, its contents and its byte arrays unchanged, since a change can reach this decode and later reads of the document. An edit of the document from the callback is not refused, and one made while the decode runs can leave it inconsistent.
+   * `reference` is a fresh copy, and `read` returns the object the decode resolves, resolving it at most once: a later call returns the same object or throws the same error. When the callback throws or returns a deferred result before calling `read`, `read` resolves nothing and throws the error the decode throws. The object is borrowed from the document: leave it, its contents and its byte arrays unchanged, since a change can reach this decode and later reads of the document. An edit of the document from the callback is not refused, and one made while the decode runs can leave it inconsistent. From a RandomAccessSource, the data `read` gives of a stream across pages is read into new arrays without charging that copy, unlike `read` of the document, so that a callback that calls `read` charges the decode as one that does not.
    * Not reported: an indirect Length, which is read with the stream, and the objects that the generated data of an image `convertToCmyk` converted is produced from. Neither followed nor reported: an image filter's own parameters, JBIG2Decode's JBIG2Globals among them, and any key the read does not use. The parameter dictionaries in `remainingFilters` keep their references unresolved, those whose decoder values 'stop' followed included.
    * A throw refuses the read before any filter runs and propagates unchanged. The callback is synchronous: a result whose work runs when it is consumed, such as the promise of an async callback, a thenable, an iterator or an async iterable, throws InvalidArgumentError with reason `read-observer-callback`.
    */
@@ -189,6 +189,8 @@ export const resolveStream = (objects: EditedObjects, reference: PdfReference, f
 export const readEncodedStream = (objects: EditedObjects, reference: PdfReference): EncodedStream => {
   const stream = objects.materializeStream(reference.objectNumber, resolveStream(objects, reference));
   const filters = readStreamFilters(stream, value => objects.deref(value));
+  // CWE-770: the copy of data across a paged source's pages is charged before it is allocated.
+  chargeSourceCopy(stream.data, currentMeter());
   const data = memoryStreamBytes(stream.data);
   streamSpans(data);
   return { dictionary: cloneDictionary(stream.dictionary), data, filters };

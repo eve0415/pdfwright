@@ -207,16 +207,32 @@ const entry = (type: number, offset: number, generation: number): string => {
 };
 
 describe('loading from a random-access source', () => {
-  it('renders, reads and charges as the same file given as an array of segments of the page size', () => {
+  it('renders, reads and charges as the same file given as an array of segments of the page size, but for the copies read and encodedStream make of data across pages', () => {
     const bytes = filePdf([5000, 300, 7000]);
     const paged = loadDocument(sourceOf(bytes), { sourcePageBytes: PAGE, sourceCacheBytes: 2 * PAGE });
     const segmented = loadDocument(segmentsOf(bytes, PAGE));
     expect(outcome(paged)).toStrictEqual(outcome(segmented));
     // The unfiltered content streams 4, 6 and 8 touch two pages, one and three, so they are read as one span per page, as the segments hold them.
     const read = [4, 6, 8].flatMap(number => streamReads(segmented, number));
-    expect([4, 6, 8].flatMap(number => streamReads(paged, number))).toStrictEqual(read);
-    // Of the 5,046, 348 and 7,046 bytes of data, get charges a copy and, across pages, a wrapper and a view per page; decodeStream charges the data and its copy; read and encodedStream charge nothing.
+    const pagedRead = [4, 6, 8].flatMap(number => streamReads(paged, number));
+    expect(pagedRead.map(({ value }) => value)).toStrictEqual(read.map(({ value }) => value));
+    // Of the 5,046, 348 and 7,046 bytes of data, get charges a copy and, across pages, a wrapper and a view per page; decodeStream charges the data and its copy; read and encodedStream charge nothing, borrowing the segments.
     expect(read.map(({ charged }) => charged)).toStrictEqual([5046 + 128 + 2 * 256, 0, 0, 2 * 5046, 348, 0, 0, 2 * 348, 7046 + 128 + 3 * 256, 0, 0, 2 * 7046]);
+    // From the source, read and encodedStream copy data across pages into new arrays and charge it; data within a page stands for a view and is free.
+    expect(pagedRead.map(({ charged }) => charged)).toStrictEqual([
+      5046 + 128 + 2 * 256,
+      5046,
+      5046,
+      2 * 5046,
+      348,
+      0,
+      0,
+      2 * 348,
+      7046 + 128 + 3 * 256,
+      7046,
+      7046,
+      2 * 7046,
+    ]);
     expect(loadCharge(maxProcessedBytes => loadDocument(sourceOf(bytes), { maxProcessedBytes, sourcePageBytes: PAGE }))).toBe(
       loadCharge(maxProcessedBytes => loadDocument(segmentsOf(bytes, PAGE), { maxProcessedBytes })),
     );
@@ -235,6 +251,47 @@ describe('loading from a random-access source', () => {
     expect(reads.filter(([offset, length]) => offset < interior[1] && offset + length > interior[0])).toStrictEqual([]);
     expect(read).toStrictEqual(dictionaryOf(loadDocument(segmentsOf(bytes, PAGE))));
     expect(read.value).not.toHaveProperty('data');
+  });
+
+  it('charges read and encodedStream the copy of data that ends one byte into the next page, and nothing for data that ends at the end of its page', () => {
+    // The image's 5,000 bytes of data end at `end`, which with pages of `end` bytes is the end of page 0 and with one byte fewer the first byte of page 1.
+    const bytes = filePdf([10], imageBody('raw', 50, 50, 1));
+    const { start, end } = dataOf(bytes);
+    const extra = (sourcePageBytes: number) =>
+      (['read', 'encodedStream'] as const).map(method => {
+        const spent = (document: LoadedDocument): number => {
+          const budget = createBudget([document]);
+          budget.run(() => (method === 'read' ? document.read(pdfReference(5, 0)) : document.encodedStream(pdfReference(5, 0))));
+          return budget.processedBytes.spent;
+        };
+        return (
+          spent(loadDocument(sourceOf(bytes), { sourcePageBytes, sourceCacheBytes: 2 * sourcePageBytes })) -
+          spent(loadDocument(segmentsOf(bytes, sourcePageBytes)))
+        );
+      });
+    expect([start < PAGE, end - start, extra(end), extra(end - 1)]).toStrictEqual([true, 5000, [0, 0], [5000, 5000]]);
+  });
+
+  it.each(['read', 'encodedStream'] as const)('refuses %s of data across pages before reading any of it when the budget cannot charge its copy', method => {
+    // The image's 40,000 bytes of data run across about ten pages.
+    const bytes = filePdf([10], imageBody('raw', 400, 400, 1));
+    const { start, end } = dataOf(bytes);
+    const options: LoadOptions = { sourcePageBytes: PAGE, sourceCacheBytes: 2 * PAGE };
+    const call = (document: LoadedDocument): object => (method === 'read' ? document.read(pdfReference(5, 0)) : document.encodedStream(pdfReference(5, 0)));
+    const segmented = loadDocument(segmentsOf(bytes, PAGE));
+    const borrowed = createBudget([segmented]);
+    borrowed.run(() => call(segmented));
+    const under = (maxProcessedBytes: number, reads: Array<readonly [number, number]> = []) => {
+      const document = loadDocument(sourceOf(bytes, reads), options);
+      reads.length = 0;
+      return () => createBudget([document], { maxProcessedBytes }).run(() => call(document));
+    };
+    const reads: Array<readonly [number, number]> = [];
+    const refused = under(borrowed.processedBytes.spent + end - start - 1, reads);
+    expect(refused).toThrow(ResourceLimitError);
+    expect(reads.filter(([offset, length]) => offset < Math.floor(end / PAGE) * PAGE && offset + length > Math.ceil(start / PAGE) * PAGE)).toStrictEqual([]);
+    expect(under(borrowed.processedBytes.spent + end - start - 1)).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
+    expect(under(borrowed.processedBytes.spent + end - start)()).toStrictEqual(call(loadDocument(segmentsOf(bytes, PAGE))));
   });
 
   it('charges a render for joining the data of functions and ICC profiles across pages as the segment array does, and for data within a page nothing', () => {

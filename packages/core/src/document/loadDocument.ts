@@ -35,6 +35,7 @@ import { cloneDirect } from '../object/cloneObject.ts';
 import { cloneDictionaryShallow, parsedDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfInteger, pdfName } from '../object/pdfObject.ts';
 import { inMemory } from '../object/publicObject.ts';
+import { chargeSourceCopy } from '../object/streamBytes.ts';
 import { ByteSource } from '../parse/byteSource.ts';
 import { EndstreamIndex } from '../parse/endstreamIndex.ts';
 import { DEFAULT_MAX_TOKEN_BYTES } from '../parse/lexer.ts';
@@ -58,7 +59,7 @@ import { openImageRows } from './imageRows.ts';
 import { createInheritedCache, createLoadedPage, inherited } from './loadedPage.ts';
 import { readDecodedStream, readEncodedStream } from './loadedStreams.ts';
 import { LoadLog } from './loadLog.ts';
-import { defaultMaxImageBytes, defaultMaxProcessedBytes, readInSteps, withOperation } from './operation.ts';
+import { currentMeter, defaultMaxImageBytes, defaultMaxProcessedBytes, readInSteps, withOperation } from './operation.ts';
 import { enumeratePages } from './pageTree.ts';
 import { readFromChain, reconstruct, versionNumber } from './readStructure.ts';
 import { validateSavedPageBoxes } from './savedPageBoxes.ts';
@@ -99,7 +100,7 @@ export interface LoadOptions {
   /** Approximate memory budget, in bytes, of each of two caches kept between reads: parsed objects with any joined stream data, and decoded object streams beyond the four read last; default 8 MiB. Those four stay decoded outside both, each of at most `maxDecodedBytes` of data and `maxObjectStreamMembers` members; 0 turns both caches off. Borrowed input buffers are free, as is stream data within one page of a RandomAccessSource. Segmented data costs 128 bytes per wrapper plus 256 per span. */
   parsedObjectCacheBytes?: number;
   /**
-   * For a RandomAccessSource, the bytes of each page the source is read in, a safe integer of at least 4,096; default 1 MiB. The document reads and charges the source as it would the same file given as an array of segments of this many bytes, so this value changes what `maxProcessedBytes` counts for it.
+   * For a RandomAccessSource, the bytes of each page the source is read in, a safe integer of at least 4,096; default 1 MiB. The document reads and charges the source as it would the same file given as an array of segments of this many bytes, so this value changes what `maxProcessedBytes` counts for it, except that `read` and `encodedStream` charge the copy they make of stream data across pages by its length before reading it, where segments lend views for free.
    * Ignored, and not checked, for a Uint8Array or an array of them. An invalid value throws InvalidArgumentError with reason `source-paging`.
    */
   sourcePageBytes?: number;
@@ -200,6 +201,7 @@ export interface LoadedDocument {
    * Free, absent and deleted references read as null, and a generation mismatch behaves as in `get`.
    * Parsing a stream resolves an indirect `/Length` (ISO 32000-1:2008, 7.3.8.2), which can decode the object stream that holds it; `LoadOptions.beforeRead` reports that before it runs.
    * With `streamData: 'omit'`, a stream is read as its dictionary alone, as `ReadOptions` describes.
+   * From a RandomAccessSource, stream data across pages is read into one new array per page, which is charged by its length before any of it is read; data within one page is free, as the view a segment gives.
    */
   read: {
     (reference: PdfReference, options?: ReadOptions & { readonly streamData?: 'memory' }): PublicReadonlyPdfObject;
@@ -225,6 +227,7 @@ export interface LoadedDocument {
   decodeStream: (reference: PdfReference, options?: DecodeStreamOptions) => DecodedStream;
   /**
    * Reads a stream's encoded bytes and filter chain.
+   * From a RandomAccessSource, data across pages is read into one new array per page, which is charged by its length before any of it is read, as `read` charges it.
    * The spans of an appended prepared image share memory with saves and with other documents that attach the same source. Keep the spans unchanged and their buffers attached.
    * A mismatched generation in the source throws a ParseError whose name is 'GenerationMismatchError' under the default policy; the subclass is not exported. With generationMismatch set to 'null', it is treated as absent, as is a mismatch on an edited object.
    * A free, absent, deleted or non-stream object throws InvalidArgumentError with reason `not-a-stream`.
@@ -567,7 +570,13 @@ class LoadedPdf implements LoadedDocument {
         return value;
       }
       // ISO 32000-1:2008, 7.3.8.1: a stream's dictionary describes its data, so it is read without the data.
-      return streamData === 'omit' ? { kind: 'stream', dictionary: value.dictionary } : inMemory(this.objects.materializeStream(objectNumber, value));
+      if (streamData === 'omit') {
+        return { kind: 'stream', dictionary: value.dictionary };
+      }
+      const stream = this.objects.materializeStream(objectNumber, value);
+      // CWE-770: the copy of data across a paged source's pages is charged before it is allocated.
+      chargeSourceCopy(stream.data, currentMeter());
+      return inMemory(stream);
     });
   }
 
