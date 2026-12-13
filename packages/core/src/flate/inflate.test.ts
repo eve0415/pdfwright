@@ -3,8 +3,8 @@ import type { Run } from './dynamicBlockFixture.ts';
 import type { FlateWarning } from './inflate.ts';
 
 import fc from 'fast-check';
-import { zlibSync as compressFflate } from 'fflate';
-import { deflate } from 'pako';
+import { zlibSync as compressFflate, unzlibSync as inflateFflate } from 'fflate';
+import { deflate, inflate as inflatePako, Z_DEFAULT_STRATEGY, Z_FILTERED, Z_FIXED, Z_HUFFMAN_ONLY, Z_RLE } from 'pako';
 import { describe, expect, it } from 'vitest';
 
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
@@ -709,6 +709,33 @@ describe('properties', () => {
           'value' in pieces && 'value' in whole ? { ...pieces, value: { ...pieces.value, data: comparison(pieces.value.data, whole.value.data) } } : pieces;
         const expected = 'value' in whole ? { ...whole, value: { ...whole.value, data: [whole.value.data.byteLength, -1] } } : whole;
         expect(actual).toStrictEqual(expected);
+      }),
+    );
+  });
+
+  it('inflates what pako and fflate write to the bytes they inflate it to, whole and in chunks', () => {
+    // A pattern of up to eight bytes repeated over up to 140,000 gives overlapping copies at short distances, the longest matches and copies across the 64 KiB chunks.
+    const repeated = fc
+      .tuple(fc.uint8Array({ minLength: 1, maxLength: 8 }), fc.integer({ min: 0, max: 140_000 }))
+      .map(([pattern, length]) => Uint8Array.from({ length }, (_, index) => pattern[index % pattern.length] ?? 0));
+    const level = fc.constantFrom(0, 1, 2, 3, 4, 5, 6, 7, 8, 9);
+    const compress = fc.oneof(
+      fc.tuple(level, fc.constantFrom(Z_DEFAULT_STRATEGY, Z_FILTERED, Z_HUFFMAN_ONLY, Z_RLE, Z_FIXED)).map(
+        ([chosen, strategy]) =>
+          (data: Uint8Array) =>
+            deflate(data, { level: chosen, strategy }),
+      ),
+      level.map(chosen => (data: Uint8Array) => compressFflate(data, { level: chosen })),
+    );
+    fc.assert(
+      fc.property(fc.oneof(seededInput(4096), seededInput(4096, 3), repeated), compress, (data, write) => {
+        const stream = write(data);
+        const byPako = inflatePako(stream);
+        const byFflate = inflateFflate(stream);
+        expect([comparison(inflateZlib(stream).data, byPako), comparison(concat([...inflateChunks(stream)]), byFflate)]).toStrictEqual([
+          [byPako.length, -1],
+          [byFflate.length, -1],
+        ]);
       }),
     );
   });
