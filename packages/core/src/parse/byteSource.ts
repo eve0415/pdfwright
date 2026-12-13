@@ -321,18 +321,24 @@ export class ByteSource {
   }
 
   /**
-   * Where the next copied window of a parse at `offset` that ran out of `window` ends: `offset + size`, held to the most bytes one read of a source read in pages may ask for while that still holds more than `window`, so that a parse of no more bytes than that is never refused.
-   * Once `window` reaches that far, the larger read is asked for and refused with ResourceLimitError reason `max-read-bytes`.
+   * Where the next copied window of a parse at `offset` that ran out of `window` ends: `offset + size`, held to the most bytes one read of a source read in pages may ask for while that still holds more than `window`, so that a parse of no more bytes than that is never refused, and to one byte more than `meter` has left.
+   * Once `window` reaches the read's limit, the larger read is asked for and refused with ResourceLimitError reason `max-read-bytes`; once it reaches one byte past what `meter` has left, `meter` refuses before any read (CWE-770).
+   * The parse must charge `meter`, by the time it ends, at least each byte of the source it reads from `offset` on, so that a parse that runs out of a window holding one byte more than `meter` has left would be refused when it ends.
    */
-  nextWindowEnd(offset: number, size: number, window: LexWindow): number {
+  nextWindowEnd(offset: number, size: number, window: LexWindow, meter: WorkMeter): number {
+    const room = offset + meter.remaining + 1;
+    const end = window.base + window.bytes.length;
+    if (room <= end) {
+      meter.refuse();
+    }
     const held = offset + (this.pages?.maxReadBytes ?? Number.POSITIVE_INFINITY);
-    return held > window.base + window.bytes.length ? Math.min(offset + size, held) : offset + size;
+    return Math.min(held > end ? Math.min(offset + size, held) : offset + size, room);
   }
 
   /**
    * Runs `parse` at `offset` in the segment that holds it, and again over larger copied windows while it reaches the end of a window before the end of the source.
    * The warnings of an attempt are held as HeldWarnings holds them and replayed once it returns; those of an attempt that ran out of bytes are dropped, so each is reported once.
-   * `parse` must charge `meter`, by the time it ends, at least each byte of the source it reads from `offset` on, so that a parse that runs out of a window holding one byte more than the meter has left is refused when it ends; a copied window holds no more than that, and a parse that runs out of one is refused with the meter's error before a larger window is copied (CWE-770).
+   * Each copied window ends where nextWindowEnd says, so `parse` must charge `meter` as nextWindowEnd requires.
    */
   parseAt<T>(offset: number, context: LexContext, meter: WorkMeter, parse: (window: LexWindow, local: number, context: LexContext) => T): T {
     let window = this.window(offset);
@@ -356,11 +362,7 @@ export class ByteSource {
           throw error;
         }
       }
-      const room = offset + meter.remaining + 1;
-      if (room <= window.base + window.bytes.length) {
-        meter.refuse();
-      }
-      window = this.copy(offset, Math.min(this.nextWindowEnd(offset, size, window), room));
+      window = this.copy(offset, this.nextWindowEnd(offset, size, window, meter));
       size *= 2;
     }
   }

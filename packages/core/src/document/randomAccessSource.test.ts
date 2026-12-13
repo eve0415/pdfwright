@@ -293,6 +293,24 @@ const literals = {
   'after endstream, unterminated': `${streamBody('', 'hello')}\n(${'A'.repeat(262_144)}`,
 } as const;
 
+// A damaged file, whose startxref points into its header, with a literal string of `length` bytes in object 4's dictionary or in a trailer before object 4, which only a reconstruction reads.
+const damagedWithString = (place: 'object' | 'trailer', length: number): Uint8Array => {
+  const pad = `/Pad (${'A'.repeat(length)})`;
+  const { text } = buildPdf([
+    {
+      xref: 'classic',
+      trailer: '/Root 1 0 R',
+      objects: [
+        { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+        { number: 2, body: '<</Type/Pages/Kids[]/Count 0>>' },
+        { number: 4, body: `<<${place === 'object' ? pad : ''}>>` },
+      ],
+    },
+  ]);
+  const damaged = text.replace(/startxref\s+\d+/u, 'startxref 7');
+  return latin1Bytes(place === 'object' ? damaged : damaged.replace('4 0 obj', `trailer\n<<${pad}>>\n4 0 obj`));
+};
+
 // A read of object 4 under `maxProcessedBytes`, from a source that records the length of each read in `reads`.
 const readUnder = (body: string, maxProcessedBytes: number, reads: Array<readonly [number, number]> = []) => {
   const document = loadDocument(sourceOf(objectFile(body), reads), { sourcePageBytes: PAGE, sourceCacheBytes: 2 * PAGE });
@@ -494,6 +512,33 @@ describe('loading from a random-access source', () => {
   ] as const)('reads a literal string %s under the %i processed bytes it is charged, and refuses it with one byte fewer', (shape, charged, read) => {
     expect([outcomeOf(readUnder(literals[shape], charged)), outcomeOf(readUnder(literals[shape], charged - 1))]).toStrictEqual([read, 'max-processed-bytes']);
   });
+
+  it.each(['object', 'trailer'] as const)(
+    'refuses, in a reconstruction, a literal string in the %s that runs across pages before reading a window of more than one byte past the processed bytes left',
+    place => {
+      const reads: Array<readonly [number, number]> = [];
+      expect(
+        refusedBy(() => loadDocument(sourceOf(damagedWithString(place, 262_144), reads), { maxLoadProcessedBytes: 13_000, sourcePageBytes: PAGE })),
+      ).toStrictEqual(expect.objectContaining({ reason: 'max-processed-bytes' }));
+      expect(reads.filter(([, length]) => length > 13_001)).toStrictEqual([]);
+    },
+  );
+
+  it.each([
+    ['object', 27_401],
+    ['trailer', 27_554],
+  ] as const)(
+    'reconstructs a file with a literal string in the %s across pages under the %i processed bytes the same file in one array needs, and refuses it with one byte fewer',
+    (place, charged) => {
+      const bytes = damagedWithString(place, 20_000);
+      const paged = (maxLoadProcessedBytes: number) => refusedBy(() => loadDocument(sourceOf(bytes), { maxLoadProcessedBytes, sourcePageBytes: PAGE }))?.reason;
+      expect([loadCharge(maxLoadProcessedBytes => loadDocument(bytes, { maxLoadProcessedBytes })), paged(charged), paged(charged - 1)]).toStrictEqual([
+        charged,
+        undefined,
+        'max-processed-bytes',
+      ]);
+    },
+  );
 
   it('reconstructs a stream of 64 pages through its pages, reading no more than two pages at once, and renders, warns and charges as the same file in segments', () => {
     const { text } = buildPdf([{ xref: 'classic', trailer: '/Root 1 0 R', objects: pageObjects([content(0, 64 * PAGE, false)]) }]);

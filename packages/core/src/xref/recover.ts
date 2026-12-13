@@ -537,6 +537,7 @@ class Scanner {
   /**
    * Runs `parse` at `offset` in the segment or page that holds it, and, while it reaches the end of a window before the end of the file, again over larger windows copied from the source; stream data is read from the source, so a window holds an object only up to its data.
    * Only the attempt that completes, or that fails other than by running out of bytes, is charged, as one parse over the whole file would be; an attempt is cut short at the end of its window only after reading what that parse reads up to there, so a budget it passes that parse passes too.
+   * Each copied window ends where ByteSource.nextWindowEnd says for the running operation's meter, which the attempts cut short leave as it was.
    */
   private parseWhole<T>(offset: number, parse: (window: LexWindow, local: number, context: LexContext, meter: WorkBudget) => T): T {
     const meter = currentMeter();
@@ -554,7 +555,7 @@ class Scanner {
           throw error;
         }
       }
-      const { bytes, base, final } = this.source.copy(offset, this.source.nextWindowEnd(offset, size, window));
+      const { bytes, base, final } = this.source.copy(offset, this.source.nextWindowEnd(offset, size, window, meter));
       window = { bytes, base, final, sourceLength: this.source.length };
       size *= 2;
     }
