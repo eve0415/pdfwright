@@ -108,6 +108,31 @@ describe('graphics states kept for later gs operators', () => {
     expect(run.strokes).toStrictEqual(strokes(bytes, 4, { maxKeptGraphicsStates: 0 }).strokes);
   });
 
+  // With two kept, G0 selected again before G2 is the one selected most recently, so G2 drops G1 and G0 is still kept, where dropping the one kept first would drop G0.
+  it('drops the state selected least recently, not the one kept first', () => {
+    const bytes = statesPage(STATES.slice(0, 3), ['G0', 'G1', 'G0', 'G2', 'G0'].map(name => `/${name} gs ${STROKE}`).join(' '));
+    const run = strokes(bytes, 3, { maxKeptGraphicsStates: 2 });
+    expect(run.reads).toStrictEqual([1, 1, 1]);
+    expect(run.strokes).toStrictEqual(strokes(bytes, 3, { maxKeptGraphicsStates: 0 }).strokes);
+  });
+
+  // ISO 32000-1:2008, Annex C, Table C.1 limits a name to 127 bytes; a state selected by a longer name is read at each selection.
+  it.each([
+    [127, 1],
+    [128, 2],
+  ])('reads a state selected by a name of %i bytes %i times when selected twice', (length, reads) => {
+    const name = 'N'.repeat(length);
+    const bytes = textPdfBytes({
+      pages: [{ content: `/${name} gs ${STROKE} /G1 gs ${STROKE} /${name} gs ${STROKE}`, resources: `/ExtGState<</${name} 100 0 R/G1 101 0 R>>` }],
+      objects: [
+        { number: 100, body: '<</LW 2>>' },
+        { number: 101, body: '<</LW 3>>' },
+      ],
+    });
+    const run = strokes(bytes, 2);
+    expect({ reads: run.reads, widths: run.strokes.map(([width]) => width) }).toStrictEqual({ reads: [reads, 1], widths: [2, 3, 2] });
+  });
+
   // 7.3.7: a dictionary "should" not repeat a key, and the document warns at each parse of one that does, so a state whose object repeats one is read, and parsed, at each selection, as when no state is kept.
   it('reads a state whose object repeats a key at each selection', () => {
     // G1 also repeats a key, so that neither state is kept and each gs parses its object as it does when none is.
@@ -221,6 +246,16 @@ describe('a state applied again at a later gs', () => {
     });
   });
 
+  // Table 58, SMask: a state whose SMask is a dictionary sets its mask again after another state removed it, so it is read at each selection.
+  it('sets its soft mask dictionary again after another state removed it', () => {
+    const bytes = statesPage(['<</SMask/None>>', '<</SMask<</S/Alpha/G 301 0 R>>>>'], `/G1 gs ${STROKE} /G0 gs ${STROKE} /G1 gs ${STROKE}`, [FORM_GROUP]);
+    const run = handled(bytes, 2, 'stroke');
+    expect({ reads: run.reads, masked: run.painted.map(({ state }) => state.softMask !== undefined) }).toStrictEqual({
+      reads: [1, 2],
+      masked: [true, false, true],
+    });
+  });
+
   // Table 58, Font: the state selects its font as Tf does, after a Tf selected another.
   it('selects its font again', () => {
     const text = 'BT 10 10 Td (A) Tj ET';
@@ -248,6 +283,30 @@ describe('a state applied again at a later gs', () => {
       reads: [1, 1],
       ambiguities: [expect.stringContaining('BM names no blend mode while Multiply is current')],
       blendModes: ['Normal', 'Multiply', 'Normal'],
+    });
+  });
+});
+
+// 7.8.3 reads a form without Resources in the page's resources, and renderers read it in the stream drawing it; walkPaints reports a resource that differs between the two at each gs that selects it, kept or not.
+describe('a form without resources of its own', () => {
+  it('reads a state again where the stream drawing it names another', () => {
+    const bytes = textPdfBytes({
+      pages: [{ content: '/F Do /X Do', resources: '/ExtGState<</G0 100 0 R>>/XObject<</F 200 0 R/X 201 0 R>>' }],
+      objects: [
+        { number: 100, body: '<</LW 2>>' },
+        { number: 101, body: '<</LW 3>>' },
+        { number: 200, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 600 800]', `/G0 gs ${STROKE}`) },
+        { number: 201, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 600 800]/Resources<</ExtGState<</G0 101 0 R>>/XObject<</F 200 0 R>>>>', '/F Do') },
+      ],
+    });
+    let paints = 0;
+    const result = walkPaints(loadDocument(bytes), 0, () => {
+      paints++;
+      return undefined;
+    });
+    expect({ paints, differs: result.warnings.filter(({ code }) => code === 'renderers-differ').map(({ detail }) => detail) }).toStrictEqual({
+      paints: 2,
+      differs: [expect.stringContaining('the ExtGState resource G0 differs in the stream drawing this one')],
     });
   });
 });
