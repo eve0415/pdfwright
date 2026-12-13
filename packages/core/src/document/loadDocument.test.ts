@@ -2,10 +2,10 @@ import type { PdfDirectObject, PdfReference } from '../object/pdfObject.ts';
 import type { PdfObject, ReadonlyPdfObject, ReadonlyPdfObjectWithoutData } from '../object/publicObject.ts';
 import type { RandomAccessSource } from '../parse/sourcePages.ts';
 import type { TestObject, TestSection } from '../testing/pdfBuilder.ts';
-import type { LoadOptions, LoadedDocument, SaveOptions } from './loadDocument.ts';
+import type { DocumentLimits, LoadOptions, LoadedDocument, SaveOptions } from './loadDocument.ts';
 
 import fc from 'fast-check';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, expectTypeOf, it } from 'vitest';
 
 import { compareDocuments } from '../compare/compareDocuments.ts';
 import { EncryptedDocumentError } from '../error/encryptedDocumentError.ts';
@@ -995,6 +995,8 @@ describe('document limits', () => {
       maxSourceReadBytes: 1011,
       maxRecoveredObjects: 1012,
     });
+    // A limit option added to LoadOptions without a field here fails type checking.
+    expectTypeOf<keyof DocumentLimits>().toEqualTypeOf<Extract<keyof LoadOptions, `max${string}`>>();
   });
 
   it('reports the default of each limit option left out of a small file', () => {
