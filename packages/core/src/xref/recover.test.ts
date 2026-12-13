@@ -316,6 +316,29 @@ describe('cross-reference reconstruction', () => {
     expect(reconstruct(text).reconstruction.ambiguous).toStrictEqual([12]);
   });
 
+  it('asks the operation whether to stop each time its charges reach a multiple of 65,536 bytes, while it scans, parses an object and compares copies', () => {
+    // The stop checks the reconstruction asks, once when the operation starts and then as it charges, and the asks due: one when it starts and one for each multiple of 65,536 that its charges reach.
+    const asks = (text: string): [number, number] => {
+      let count = 0;
+      const stops = [
+        (): void => {
+          count++;
+        },
+      ];
+      return withOperation([], { maxProcessedBytes: Number.MAX_SAFE_INTEGER, maxImageBytes: Number.MAX_SAFE_INTEGER, stops }, () => {
+        reconstructIndexRaw(new ByteSource(latin1Bytes(text)), contextOf([]));
+        return [count, 1 + Math.floor(currentMeter().used / 65_536)];
+      });
+    };
+    // A stream of 400,000 bytes whose end the parse that finds its object searches for, alone and with a second copy, which the ranking compares with it byte by byte.
+    const stream = indirectLength(`q ${'1 '.repeat(200_000)}Q`);
+    expect([asks(padded(300_000)), asks(stream), asks(stream + stream.slice('%PDF-1.7\n'.length))]).toStrictEqual([
+      [5, 5],
+      [7, 7],
+      [19, 19],
+    ]);
+  });
+
   it('charges each block of the file its scan searches, once', () => {
     expect([chargedBy(padded(5 * 1024)) - chargedBy(padded(4 * 1024)), chargedBy(padded(4 * 1024 + 1)) - chargedBy(padded(4 * 1024))]).toStrictEqual([1024, 1]);
   });
