@@ -1,5 +1,5 @@
 {
-  "revision": 43,
+  "revision": 44,
   "nodeCharges": {
     "searchEndstream.unkeptBlock": 1024,
     "decodeStream.unkeptEndstream": 1455,
@@ -41,6 +41,7 @@
     "imageRows.flatePngInBudget": 102620,
     "imageRows.unfiltered": 40960,
     "imageRows.identityCrypt": 40960,
+    "imageRows.failedPredictor": 135246,
     "walkPaints.editedFontEveryDraw": 58727482,
     "walkPaints.editedFontOncePerState": 58716456,
     "walkPaints.recordAfterEdit": 58726541,
@@ -115,6 +116,7 @@
     "budget.firstEntry": 36008,
     "budget.bothEntries": 66453,
     "budget.refusedInside": 2197,
+    "renderPage.failedPredictorChain": 149533,
     "renderPage.rectangleFill": 826,
     "renderPage.largeCidWidths": 6012,
     "renderPage.useCMapChain": 8646,
