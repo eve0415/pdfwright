@@ -44,24 +44,6 @@ const charged = (bytes: Uint8Array<ArrayBuffer>): Charged => {
   return { processed: budget.processedBytes.spent, image: budget.imageBytes.spent, warnings: warnings.length };
 };
 
-interface Refused {
-  readonly reason: string;
-  readonly spent: number;
-}
-
-// The reason of the ResourceLimitError `run` throws, or 'none' when it returns.
-const refusal = (run: () => void): string => {
-  try {
-    run();
-  } catch (error: unknown) {
-    if (error instanceof ResourceLimitError) {
-      return error.reason;
-    }
-    throw error;
-  }
-  return 'none';
-};
-
 interface PlacedImage {
   readonly object: TestObject;
   readonly line: string;
@@ -313,59 +295,34 @@ describe('the charges of images', () => {
     });
   });
 
-  it('charges each row a TIFF predictor undoes before undoing it', () => {
+  it('charges the output of a TIFF predictor as its stage yields it, as decoding the stream whole charges it', () => {
     // Predictor 2 of one sample a row predicts nothing from the left, so the data is the same as with Predictor 1, and so is every byte of the object.
     const unpredicted = predicted(1, [0x20, 0x90, 0xe0]);
     const tiff = predicted(2, [0x20, 0x90, 0xe0]);
-    // Each of its 3 rows is charged PREDICTOR_ROW_BYTES, 8, and undoing it charges its 1 byte of output: 3 × (8 + 1) = 27.
+    // The predictor's stage yields its 3 bytes of output as one chunk, charged as it is yielded: 3.
     expect({ warnings: tiff.warnings, more: [tiff.processed - unpredicted.processed, tiff.image - unpredicted.image] }).toStrictEqual({
       warnings: 0,
-      more: [27, 0],
+      more: [3, 0],
     });
   });
 
-  it('charges the first row a TIFF predictor undoes before undoing it', () => {
-    // The image of 1 by 3 samples behind FlateDecode with Predictor 2 spends 11,825 bytes before its first row is charged PREDICTOR_ROW_BYTES, 8, and undoing that row then charges its 1 byte of output. One byte under 11,833 the call is refused at the row's charge, before the row is undone; at 11,833 it is refused at the output of undoing it.
-    const bytes = imagesPage([
-      placed(
-        1000,
-        '/Width 1/Height 3/ColorSpace/DeviceGray/BitsPerComponent 8/Filter/FlateDecode/DecodeParms<</Predictor 2/Columns 1>>',
-        deflateZlib(Uint8Array.of(0x20, 0x90, 0xe0), { level: 0 }),
-        '1 0 0 3 10 10',
-      ),
-    ]);
-    const spentUnder = (maxProcessedBytes: number): Refused => {
-      const document = loadDocument(bytes);
-      const budget = createBudget([document], { maxProcessedBytes });
-      const thrown = refusal(() => {
-        budget.run(() => renderPage(document, 0, { size: PPI_72 }));
-      });
-      return { reason: thrown, spent: budget.processedBytes.spent };
-    };
-    expect([spentUnder(11_832), spentUnder(11_833)]).toStrictEqual([
-      { reason: 'max-processed-bytes', spent: 11_833 },
-      { reason: 'max-processed-bytes', spent: 11_834 },
-    ]);
-  });
-
-  it('charges each row a PNG predictor undoes before undoing it', () => {
+  it('charges the output of a PNG predictor as its stage yields it, as decoding the stream whole charges it', () => {
     // Predictor 12, PNG Up on every row: each row is a tag byte 2 and its sample less the one above, 0x20, 0x90 - 0x20 = 0x70 and 0xE0 - 0x90 = 0x50.
     const unpredicted = predicted(1, [0x20, 0x90, 0xe0]);
     const png = predicted(12, [2, 0x20, 2, 0x70, 2, 0x50]);
     // Against Predictor 1:
     // - its object scans one byte more, 12 against 1, and its Length of 6 + 11 = 17 has as many digits as 14: +1;
     // - its encoded data is 3 bytes longer: +3, and inflating it charges its 3 tag bytes of output more: +3;
-    // - each of its 3 rows is charged PREDICTOR_ROW_BYTES, 8: +24;
-    // - each row is undone as the second record of a pair of 2 tagged rows of 1 sample, 4 bytes, whose output of 4 - 2 = 2 bytes is charged: +6.
-    // 1 + 3 + 3 + 24 + 6 = 37; the declared samples are 3 bytes either way.
+    // - the predictor's stage yields its 3 bytes of output as one chunk, charged as it is yielded: +3.
+    // 1 + 3 + 3 + 3 = 10; the declared samples are 3 bytes either way.
     expect({ warnings: png.warnings, more: [png.processed - unpredicted.processed, png.image - unpredicted.image] }).toStrictEqual({
       warnings: 0,
-      more: [37, 0],
+      more: [10, 0],
     });
   });
 
-  it('charges the first row a PNG predictor undoes before undoing it, when undoing it fails', () => {
-    // A DeviceGray image of 1 by 3 samples behind FlateDecode with Predictor 12 of one column, whose first row is tagged 7, which is no PNG filter type, stored uncompressed: with Colors 0, which ISO 32000-1:2008, 7.4.4.4, Table 8 does not allow, the parameters are refused before anything is inflated; with Colors 1 the first row is inflated and undone, and its tag fails it. Either image is drawn as the placeholder with one warning, and the two objects are the same length.
+  it('charges the data inflated before a PNG predictor fails at its first tag', () => {
+    // A DeviceGray image of 1 by 3 samples behind FlateDecode with Predictor 12 of one column, whose first row is tagged 7, which is no PNG filter type, stored uncompressed: with Colors 0, which ISO 32000-1:2008, 7.4.4.4, Table 8 does not allow, the parameters are refused before anything is inflated; with Colors 1 the data is inflated and the first tag fails it. Either image is drawn as the placeholder with one warning, and the two objects are the same length.
     const rows = [7, 0x20, 2, 0x70, 2, 0x50];
     const page = (colors: number): Charged =>
       charged(
@@ -380,10 +337,10 @@ describe('the charges of images', () => {
       );
     const refused = page(0);
     const failed = page(1);
-    // Against the refused parameters, the failed row charges the 6 bytes inflated, PREDICTOR_ROW_BYTES 8, and the output of the pair of tagged rows of 1 sample it is undone in, 4 - 2 = 2, before its tag fails: 16.
+    // Against the refused parameters, the failed image charges the 6 bytes inflated, which its predictor reads as they arrive, and no output, since its first tag fails.
     expect({ warnings: [refused.warnings, failed.warnings], more: [failed.processed - refused.processed, failed.image - refused.image] }).toStrictEqual({
       warnings: [1, 1],
-      more: [16, 0],
+      more: [6, 0],
     });
   });
 

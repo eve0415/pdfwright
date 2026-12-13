@@ -1,5 +1,5 @@
 {
-  "revision": 49,
+  "revision": 50,
   "nodeCharges": {
     "searchEndstream.unkeptBlock": 1024,
     "decodeStream.unkeptEndstream": 1455,
@@ -50,6 +50,7 @@
     "imageRows.flatePngInBudget": 102620,
     "imageRows.unfiltered": 40960,
     "imageRows.identityCrypt": 40960,
+    "imageRows.longPredictorRow": 136841,
     "imageRows.failedPredictor": 135246,
     "imageRows.failedMiddleFilter": 200535,
     "imageRows.colorSpaceRangeCall": 5554,
@@ -170,8 +171,10 @@
     "renderPage.reducedGrayImage": 10827,
     "renderPage.reducedGrayImageBytes": 72,
     "renderPage.oneBitImage": 2873,
-    "renderPage.predictorImage": 12265,
-    "renderPage.tiffPredictorImage": 4727,
+    "renderPage.predictorImage": 12209,
+    "renderPage.tiffPredictorImage": 4703,
+    "renderPage.predictorRowShapes": 25974,
+    "renderPage.longPredictorRow": 157932,
     "renderPage.cmykImage": 5630,
     "renderPage.jpegScans": 6265,
     "renderPage.jpegScansImageBytes": 384,
