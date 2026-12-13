@@ -198,15 +198,13 @@ export const openSampleRows = (document: DocumentInternals, stream: SampleStream
     return { ...shape, rows: cutRows(imageByteRows(stream.data, size), size, height) };
   }
   const [first] = filters;
-  // ISO 32000-1:2008, 7.4.4.3, Table 8: Predictor defaults to 1, no prediction, and 7.3.9: a null value is the same as omitting the entry.
-  const predictor = deref(first?.parameters?.get(PREDICTOR));
-  if (
-    filters.length === 1 &&
-    first?.name === 'FlateDecode' &&
-    (predictor === undefined || predictor.kind === 'null' || (predictor.kind === 'integer' && predictor.value === 1))
-  ) {
-    const chunks = inflateStreamChunksOnce(stream.data, { maxOutputBytes: Number.MAX_SAFE_INTEGER, meter: currentMeter() });
-    return { ...shape, rows: cutRows(chunks, size, height) };
+  if (filters.length === 1 && first?.name === 'FlateDecode') {
+    // ISO 32000-1:2008, 7.4.4.3, Table 8: Predictor defaults to 1, no prediction, and 7.3.9: a null value is the same as omitting the entry. Only FlateDecode and LZWDecode read it, so no other chain resolves it.
+    const predictor = deref(first.parameters?.get(PREDICTOR));
+    if (predictor === undefined || predictor.kind === 'null' || (predictor.kind === 'integer' && predictor.value === 1)) {
+      const chunks = inflateStreamChunksOnce(stream.data, { maxOutputBytes: Number.MAX_SAFE_INTEGER, meter: currentMeter() });
+      return { ...shape, rows: cutRows(chunks, size, height) };
+    }
   }
   const chunks = streamedChunks(stream.data, filters, {
     meter: currentMeter(),

@@ -1,5 +1,6 @@
 import type { DocumentInternals } from '../../document/documentInternals.ts';
 import type { LoadOptions } from '../../document/loadDocument.ts';
+import type { TestObject } from '../../testing/pdfBuilder.ts';
 import type { SampleStream } from './imageDescription.ts';
 import type { SampleRows, SampleRowsOptions } from './sampleRows.ts';
 
@@ -35,12 +36,12 @@ interface Loaded {
   readonly streams: ReadonlyArray<SampleStream>;
 }
 
-// A document whose objects from 100 are the images, and their sample streams, read outside the operations the tests measure so that parsing them is not counted there.
-const load = (images: ReadonlyArray<TestImage>, options?: LoadOptions): Loaded => {
+// A document whose objects from 100 are the images, beside `others`, and their sample streams, read outside the operations the tests measure so that parsing them is not counted there.
+const load = (images: ReadonlyArray<TestImage>, options?: LoadOptions, others: ReadonlyArray<TestObject> = []): Loaded => {
   const document = loadDocument(
     textPdfBytes({
       pages: [{ content: '' }],
-      objects: images.map((image, index) => ({ number: 100 + index, body: streamBody(image.dictionary, latin1Text(image.data)) })),
+      objects: [...images.map((image, index) => ({ number: 100 + index, body: streamBody(image.dictionary, latin1Text(image.data)) })), ...others],
     }),
     options,
   );
@@ -339,6 +340,23 @@ describe('openSampleRows', () => {
       expect(whole.processed).toBe(rows.processed);
     });
 
+    it.each([
+      ['an indirect 1', '/DecodeParms<</Predictor 99 0 R>>'],
+      ['null', '/DecodeParms<</Predictor null>>'],
+    ])('inflates once, reserving nothing against the memory, a stream whose Predictor is %s, as one without a predictor', (_case, parameters) => {
+      // The streamed chain would reserve its stages' buffers, which a memory with no room refuses.
+      const { internals, streams } = load(
+        [{ dictionary: `/Width 4/Height 3/BitsPerComponent 8/Filter/FlateDecode${parameters}`, data: flate(SAMPLES) }],
+        undefined,
+        [{ number: 99, body: '1' }],
+      );
+      const memory = new RenderMemory({ maxRenderBytes: 0 });
+      const rows = measured(() =>
+        drain(rowsOf(openSampleRows(internals, at(streams, 0), optionsOf({ width: 4, height: 3, channels: 1, bits: 8 }, { memory })))),
+      );
+      expect(rows.result).toStrictEqual([SAMPLES.slice(0, 4), SAMPLES.slice(4, 8), SAMPLES.slice(8)]);
+    });
+
     it('charges each inflated chunk as the rows reach it, so reading the first row of a long stream does not charge the rest', () => {
       // Three rows of 40,000 samples inflate to more than one chunk.
       const samples = Array.from({ length: 120_000 }, (_, index) => (index * 7) % 251);
@@ -595,6 +613,40 @@ describe('openSampleRows', () => {
       expect(short.result.error).toBeInstanceOf(ParseError);
       expect(short.result.error).toStrictEqual(expect.objectContaining({ reason: 'image-truncated' }));
     });
+
+    it.each([
+      [
+        'refused by beforeRead',
+        '1',
+        {
+          beforeRead: read => {
+            if (read.kind === 'object' && read.objectNumber === 99) {
+              throw new Error('refused');
+            }
+          },
+        },
+      ],
+      ['that does not parse', '<</A', {}],
+    ] satisfies Array<[string, string, LoadOptions]>)(
+      'reads the rows of an ASCIIHexDecode stream whose unused DecodeParms Predictor is an indirect object %s without reading it',
+      (_case, body, options) => {
+        const { internals, streams } = load(
+          [
+            {
+              dictionary: '/Width 2/Height 2/BitsPerComponent 8/Filter/ASCIIHexDecode/DecodeParms<</Predictor 99 0 R>>',
+              data: hex(Uint8Array.of(9, 80, 160, 3)),
+            },
+          ],
+          options,
+          [{ number: 99, body }],
+        );
+        const rows = measured(() => drain(rowsOf(openSampleRows(internals, at(streams, 0), optionsOf({ width: 2, height: 2, channels: 1, bits: 8 })))));
+        expect(rows.result).toStrictEqual([
+          [9, 80],
+          [160, 3],
+        ]);
+      },
+    );
   });
 
   describe('DCTDecode', () => {
