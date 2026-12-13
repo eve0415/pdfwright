@@ -3,7 +3,7 @@ import type { LoadWarning } from '../parse/loadWarning.ts';
 import type { TestObject, TestPdf } from '../testing/pdfBuilder.ts';
 import type { DecodedObjectStream } from '../xref/objectStream.ts';
 import type { XrefEntry } from '../xref/xrefSection.ts';
-import type { SourceRead } from './loadDocument.ts';
+import type { LoadOptions, SourceRead } from './loadDocument.ts';
 
 import fc from 'fast-check';
 import { describe, expect, it, vi } from 'vitest';
@@ -43,6 +43,7 @@ interface Store {
 interface StoreOptions {
   readonly generationMismatch?: 'error' | 'null';
   readonly parsedObjectCacheBytes?: number;
+  readonly maxPinnedObjectStreamBytes?: number;
   readonly source?: ByteSource;
 }
 
@@ -58,6 +59,7 @@ const contextOf = (warnings: Array<LoadWarning>, options: StoreOptions = {}) => 
   maxObjectStreamMembers: 1000,
   generationMismatch: options.generationMismatch ?? 'error',
   parsedObjectCacheBytes: options.parsedObjectCacheBytes ?? 1_048_576,
+  maxPinnedObjectStreamBytes: options.maxPinnedObjectStreamBytes ?? Number.MAX_SAFE_INTEGER,
 });
 
 const storeFrom = (bytes: Uint8Array, startxref: number, options: StoreOptions = {}): Store => {
@@ -165,7 +167,7 @@ interface CountingStore {
 }
 
 // A store over `pdf` that counts its decodes and its lookups of object 7.
-const countingStoreOf = (pdf: TestPdf, parsedObjectCacheBytes: number): CountingStore => {
+const countingStoreOf = (pdf: TestPdf, parsedObjectCacheBytes: number, maxPinnedObjectStreamBytes?: number): CountingStore => {
   const decoded = new Set<DecodedObjectStream>();
   let lookups = 0;
   class DecodeCountingStore extends ObjectStore {
@@ -183,7 +185,10 @@ const countingStoreOf = (pdf: TestPdf, parsedObjectCacheBytes: number): Counting
     }
   }
   const warnings: Array<LoadWarning> = [];
-  const context = contextOf(warnings, { parsedObjectCacheBytes });
+  const context = contextOf(
+    warnings,
+    maxPinnedObjectStreamBytes === undefined ? { parsedObjectCacheBytes } : { parsedObjectCacheBytes, maxPinnedObjectStreamBytes },
+  );
   const source = new ByteSource(pdf.bytes);
   const chain = readSectionChain(source, { startxref: lastSection(pdf.sections), shift: 0 }, context);
   return { store: new DecodeCountingStore(source, ObjectIndex.fromSections(searchOrder(chain)), context), decodes: () => decoded.size, lookups: () => lookups };
@@ -340,6 +345,7 @@ describe('object store', () => {
       maxObjectStreamMembers: 1000,
       generationMismatch: 'error' as const,
       parsedObjectCacheBytes: 1_048_576,
+      maxPinnedObjectStreamBytes: Number.MAX_SAFE_INTEGER,
     };
     const source = new ByteSource(pdf.bytes);
     const store = new ObjectStore(source, ObjectIndex.fromEntries(entries), context);
@@ -1456,6 +1462,110 @@ const mixedChain = (n: number, tail: boolean): TestPdf =>
   ]);
 
 const depthExceeded: unknown = expect.objectContaining({ name: 'ResourceLimitError', reason: 'stream-resolution-depth' });
+
+// A catalog and an empty page tree, and Flate object streams 10 + k each holding one member 20 + k, a literal string of letter k, whose decoded data is `dataLengths[k]` bytes: the 5-byte header naming member 20 + k at offset 0, a newline, the string and a newline.
+const pinnedStreams = (dataLengths: ReadonlyArray<number>): TestPdf =>
+  buildPdf([
+    {
+      xref: 'stream',
+      trailer: '/Root 1 0 R',
+      objects: [
+        { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+        { number: 2, body: '<</Type/Pages/Kids[]/Count 0>>' },
+      ],
+      objectStreams: dataLengths.map((length, k) => ({
+        number: 10 + k,
+        members: [{ number: 20 + k, body: `(${String.fromCodePoint(0x61 + k).repeat(length - 9)})` }],
+        encoding: 'flate' as const,
+      })),
+    },
+  ]);
+
+// The object streams decoded while members `members` are read in turn from a document loaded with `options` and no caches, and the members' string bytes.
+const pinnedReads = (pdf: TestPdf, members: ReadonlyArray<number>, options: LoadOptions = {}) => {
+  const decoded: Array<number> = [];
+  const document = loadDocument(pdf.bytes, {
+    ...options,
+    parsedObjectCacheBytes: 0,
+    beforeRead: read => {
+      if (read.kind === 'object-stream') {
+        decoded.push(read.objectNumber);
+      }
+    },
+  });
+  const values = members.map(number => {
+    const value = document.get(pdfReference(number, 0));
+    return value.kind === 'string' ? new TextDecoder().decode(value.bytes) : value;
+  });
+  return { decoded, values };
+};
+
+describe('pinned object streams', () => {
+  // Streams 10 and 12 decode to 100 bytes and stream 11 to 300, so with one member each they cost 320 + 100 + 64 = 484, 684 and 484: 1,652 together.
+  const threeStreams = pinnedStreams([100, 300, 100]);
+  const strings = ['a'.repeat(91), 'b'.repeat(291), 'c'.repeat(91), 'a'.repeat(91)];
+
+  it.each([
+    ['the default', {}, [10, 11, 12]],
+    ['a bound of their combined cost', { maxPinnedObjectStreamBytes: 1652 }, [10, 11, 12]],
+    // At 1,651, decoding stream 12 moves stream 10, read least recently, out of the pinned ones rather than the larger stream 11; reading stream 10 again decodes it and moves 11 out.
+    ['a bound one byte under it', { maxPinnedObjectStreamBytes: 1651 }, [10, 11, 12, 10]],
+  ])('keeps the object streams read last decoded while they fit %s, dropping the least recently read first', (_, options, decoded) => {
+    expect(pinnedReads(threeStreams, [20, 21, 22, 20], options)).toStrictEqual({ decoded, values: strings });
+  });
+
+  it('defaults the bound to four streams of maxDecodedBytes of data and maxObjectStreamMembers members each', () => {
+    // Four streams of one member that decode to exactly maxDecodedBytes cost 320 + 400 + 64 each, so the default bound holds all four and one byte less does not.
+    const fourStreams = pinnedStreams([400, 400, 400, 400]);
+    const options = { maxDecodedBytes: 400, maxObjectStreamMembers: 1 };
+    const sequence = [20, 21, 22, 23, 20];
+    expect([
+      pinnedReads(fourStreams, sequence, options).decoded,
+      pinnedReads(fourStreams, sequence, { ...options, maxPinnedObjectStreamBytes: 4 * (320 + 400 + 64) - 1 }).decoded,
+    ]).toStrictEqual([
+      [10, 11, 12, 13],
+      [10, 11, 12, 13, 10],
+    ]);
+  });
+
+  it('keeps the stream read last decoded at a bound of 0, whatever its cost', () => {
+    const pdf = pinnedStreams([100, 300]);
+    const decodes = (sequence: ReadonlyArray<number>): number => {
+      const { store, decodes: count } = countingStoreOf(pdf, 0, 0);
+      inOperation(() => {
+        for (const number of sequence) {
+          store.objectStream(number);
+        }
+      });
+      return count();
+    };
+    expect([decodes([10, 10, 11, 11]), decodes([10, 11, 10, 11])]).toStrictEqual([2, 4]);
+  });
+
+  it('moves a stream that leaves the pinned ones by its cost to the spare pool, which serves it without decoding it again', () => {
+    const pdf = pinnedStreams([100, 300]);
+    const decodes = (parsedObjectCacheBytes: number): number => {
+      const { store, decodes: count } = countingStoreOf(pdf, parsedObjectCacheBytes, 0);
+      inOperation(() => {
+        for (const number of [10, 11, 10]) {
+          store.objectStream(number);
+        }
+      });
+      return count();
+    };
+    // Stream 10 costs 484, which a spare pool of 484 bytes holds and one of 483 does not.
+    expect([decodes(484), decodes(483)]).toStrictEqual([2, 3]);
+  });
+
+  it('loads with the largest maxDecodedBytes, whose default bound is not a safe integer before it is capped', () => {
+    expect(pinnedReads(threeStreams, [20], { maxDecodedBytes: Number.MAX_SAFE_INTEGER })).toStrictEqual({ decoded: [10], values: [strings[0]] });
+  });
+
+  it.each([-1, 0.5, Number.MAX_SAFE_INTEGER + 1])('refuses a bound of %d, which is not a non-negative safe integer', bound => {
+    expect(() => loadDocument(threeStreams.bytes, { maxPinnedObjectStreamBytes: bound })).toThrow(InvalidArgumentError);
+    expect(() => loadDocument(threeStreams.bytes, { maxPinnedObjectStreamBytes: bound })).toThrow(/maxPinnedObjectStreamBytes/u);
+  });
+});
 
 describe('nested resolution', () => {
   // The self-reference reads the stream object again before naming its own member, which at a cache budget of 0 parses it again inside its own decode.
