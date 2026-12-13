@@ -11,6 +11,7 @@ import { describe, expect, it } from 'vitest';
 import fograBytes from '../../../../tests/fixtures/icc/fogra28l.icc?icc-bytes';
 import srgbBytes from '../../../../tests/fixtures/icc/sRGB.icm?icc-bytes';
 import { convertToCmyk } from '../colorConvert/convertToCmyk.ts';
+import { compareDocuments } from '../compare/compareDocuments.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
@@ -1027,6 +1028,14 @@ describe('the bytes an operation asks the source for', () => {
     return { document, reads };
   };
 
+  // Two documents loaded from sources of the same file that record their reads in one list, the loads' reads cleared.
+  const pair = () => {
+    const reads: Array<readonly [number, number]> = [];
+    const [a, b] = [loadDocument(sourceOf(bytes, reads), paging), loadDocument(sourceOf(bytes, reads), paging)];
+    reads.length = 0;
+    return { a, b, reads };
+  };
+
   it('charges a budget every byte its entry asks the source for, pages the cache dropped and read again included, and the processed bytes the segment array charges', () => {
     const { document, reads } = loaded();
     const budget = createBudget([document]);
@@ -1074,6 +1083,7 @@ describe('the bytes an operation asks the source for', () => {
     const load = (maxSourceReadBytes: number) => (): LoadedDocument => loadDocument(sourceOf(bytes), { ...paging, maxSourceReadBytes });
     expect(load(43_455)).toThrow(ResourceLimitError);
     expect(load(43_455)).toThrow(expect.objectContaining({ reason: 'max-source-read-bytes' }));
+    expect(load(43_456)().pageCount).toBe(1);
     const bounded = load(renderBytes)();
     // Each render reads its pages again, which the cache dropped, under an allowance of its own.
     expect(renderPage(bounded, 0, SIZE).rgba).toStrictEqual(renderPage(document, 0, SIZE).rgba);
@@ -1092,6 +1102,63 @@ describe('the bytes an operation asks the source for', () => {
     expect(budget.sourceReadBytes.spent).toBe(88_888);
     expect(() => budget.run(() => renderPage(document, 0, SIZE))).toThrow(expect.objectContaining({ reason: 'max-source-read-bytes' }));
     expect(budget.run(() => document.pageCount)).toBe(1);
+  });
+
+  it('charges an entry made inside an entry of another budget against both allowances', () => {
+    const fits = loaded();
+    roundRobin(fits.document);
+    expect(total(fits.reads)).toBe(262_355);
+    const { document, reads } = loaded();
+    const outer = createBudget([document], { maxSourceReadBytes: 262_354 });
+    const inner = createBudget([document]);
+    const run = (): void => {
+      outer.run(() => {
+        inner.run(() => {
+          roundRobin(document);
+        });
+      });
+    };
+    expect(run).toThrow(ResourceLimitError);
+    expect(reads).toStrictEqual(fits.reads.slice(0, -1));
+    expect(run).toThrow(expect.objectContaining({ reason: 'max-source-read-bytes' }));
+  });
+
+  it('charges compareDocuments on a listed and an unlisted document to the budget, both sources read included', () => {
+    const measured = pair();
+    const budget = createBudget([measured.a]);
+    budget.run(() => compareDocuments(measured.a, measured.b));
+    expect(budget.sourceReadBytes.spent).toBe(total(measured.reads));
+    const tight = pair();
+    expect(() => createBudget([tight.a], { maxSourceReadBytes: total(measured.reads) - 1 }).run(() => compareDocuments(tight.a, tight.b))).toThrow(
+      expect.objectContaining({ reason: 'max-source-read-bytes' }),
+    );
+    expect(tight.reads).toStrictEqual(measured.reads.slice(0, -1));
+  });
+
+  it("charges the rows of an image a generator reads inside a budget's entry to the budget", () => {
+    // 30,000 bytes of raw rows, each byte of which the generator asks the source for once.
+    const image = filePdf([10], imageBody('raw', 300, 300, 3));
+    const imagePaging: LoadOptions = { sourcePageBytes: PAGE, sourceCacheBytes: 2 * PAGE };
+    // A generator of the image's rows on a document freshly loaded, with the reads that loading and making it made cleared.
+    const open = (reads: Array<readonly [number, number]> = []) => {
+      const document = loadDocument(sourceOf(image, reads), imagePaging);
+      const rows = document.imageRows(pdfReference(5, 0));
+      reads.length = 0;
+      return { document, rows, reads };
+    };
+    const measured = open();
+    expect(Array.from(measured.rows)).toHaveLength(300);
+    const spent = total(measured.reads);
+    expect(spent).toBe(30_000);
+    const fits = open();
+    const budget = createBudget([fits.document], { maxSourceReadBytes: spent });
+    expect(budget.run(() => Array.from(fits.rows).length)).toBe(300);
+    expect(budget.sourceReadBytes.spent).toBe(spent);
+    const tight = open();
+    expect(() => createBudget([tight.document], { maxSourceReadBytes: spent - 1 }).run(() => Array.from(tight.rows).length)).toThrow(
+      expect.objectContaining({ reason: 'max-source-read-bytes' }),
+    );
+    expect(tight.reads).toStrictEqual(measured.reads.slice(0, -1));
   });
 
   it('passes a read past the allowance during a walk through the reading of how objects are written, which would take them for irregular', () => {
