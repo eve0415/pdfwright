@@ -3,7 +3,7 @@ import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfObject, PdfReference } from '../object/pdfObject.ts';
 import type { ReadonlyPdfObject } from '../object/publicObject.ts';
 import type { EditedObjects } from './editedObjects.ts';
-import type { Follow } from './loadedStreams.ts';
+import type { Follow, ShowObject } from './loadedStreams.ts';
 
 import { isUint8Array } from '../bytes/isUint8Array.ts';
 import { componentCount } from '../content/defaultColorSpace.ts';
@@ -15,6 +15,7 @@ import { cutRows } from '../filter/cutRows.ts';
 import { readStreamFilters } from '../filter/decodeStream.ts';
 import { checkedPredictors, streamedChunks } from '../filter/streamedChunks.ts';
 import { pdfName } from '../object/pdfObject.ts';
+import { inMemory } from '../object/publicObject.ts';
 import { isSourceStreamBytes, readStreamBytes, streamSpans } from '../object/streamBytes.ts';
 
 import { FilterOutputMeter, isIndirectReadObserver, observedFollow, resolveStream } from './loadedStreams.ts';
@@ -40,7 +41,7 @@ export interface ImageRowsOptions {
   /**
    * Called by the call, before it follows each indirect reference after the stream itself, cache hits included: F, then Filter and its items, then DecodeParms and its items (ISO 32000-1:2008, 7.3.8.2, Table 5), then Width, Height, ImageMask, BitsPerComponent and, unless ImageMask is true, ColorSpace and what counting its components reads (8.9.5.1, Table 89): the family name, an ICCBased stream and its N, a DeviceN names array or an Indexed hival, but not a Range or a Lab dictionary, then the decoder values of every filter, which are Predictor, Colors, BitsPerComponent, Columns and EarlyChange (7.4.4.3, Table 8) and the Crypt filter's Name (7.4.10, Table 14).
    * A reference that appears several times is reported each time it is followed, and `read` then returns the object the call resolved the first time. Reading the rows follows nothing more and reports nothing. Not reported: an indirect Length, which is read with the stream, and the objects that the generated data of an image `convertToCmyk` converted is produced from.
-   * `reference` is a fresh copy, and `read` returns the object the call resolves, resolving it at most once: a later call returns the same object or throws the same error. When the callback throws or returns a deferred result before calling `read`, `read` resolves nothing and throws the error the call throws. The object is borrowed from the document: leave it, its contents and its byte arrays unchanged, since a change can reach this read and later reads of the document. An edit of the document from the callback is not refused, and one made while the call runs can leave it inconsistent. From a RandomAccessSource, the data `read` gives of a stream across pages, such as an ICCBased profile, is read into new arrays without charging that copy, so that a callback that calls `read` charges the call as one that does not.
+   * `reference` is a fresh copy, and `read` returns the object the call resolves, resolving it at most once: a later call returns the same object or throws the same error. When the callback throws or returns a deferred result before calling `read`, `read` resolves nothing and throws the error the call throws. The object is borrowed from the document: leave it, its contents and its byte arrays unchanged, since a change can reach this read and later reads of the document. An edit of the document from the callback is not refused, and one made while the call runs can leave it inconsistent. From a RandomAccessSource, the data `read` gives of a stream across pages, such as an ICCBased profile, is read into new arrays without charging that copy, so that a callback that calls `read` charges the call as one that does not; a first call after the call returns reads it in an operation of its own, as `read` of the document does.
    * A throw refuses the call before it returns and propagates unchanged. The callback is synchronous: a result whose work runs when it is consumed, such as the promise of an async callback, a thenable, an iterator or an async iterable, throws InvalidArgumentError with reason `read-observer-callback`, and a value that is not a function throws InvalidArgumentError with reason `stream-options`.
    */
   readonly onIndirectRead?: (reference: Readonly<PdfReference>, read: () => ReadonlyPdfObject) => void;
@@ -148,6 +149,7 @@ export const openImageRows = (
   reference: PdfReference,
   maxDecodedBytes: number,
   options: unknown = {},
+  show: ShowObject = inMemory,
 ): (() => Generator<Uint8Array<ArrayBuffer>>) => {
   const maxRowBytes = readCount(options, 'maxRowBytes') ?? DEFAULT_MAX_ROW_BYTES;
   const maxFilterOutputBytes = readCount(options, 'maxFilterOutputBytes');
@@ -167,7 +169,7 @@ export const openImageRows = (
     return object;
   };
   const deref: Follow = value => (value?.kind === 'reference' ? resolve(value) : value);
-  const follow = observer === undefined ? deref : observedFollow(resolve, observer);
+  const follow = observer === undefined ? deref : observedFollow(resolve, observer, show);
   const stream = resolveStream(objects, reference, follow);
   const filters = readStreamFilters(stream, follow);
   const refused = filters.find(({ name }) => !STREAM_FILTERS.has(name));

@@ -1,5 +1,5 @@
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
-import type { PdfReference } from '../object/pdfObject.ts';
+import type { PdfObject, PdfReference } from '../object/pdfObject.ts';
 import type { PdfObject as PublicPdfObject, ReadonlyPdfObject as PublicReadonlyPdfObject, ReadonlyPdfObjectWithoutData } from '../object/publicObject.ts';
 import type { LoadWarning } from '../parse/loadWarning.ts';
 import type { RandomAccessSource, SourcePaging } from '../parse/sourcePages.ts';
@@ -514,6 +514,9 @@ class LoadedPdf implements LoadedDocument {
     });
   }
 
+  // The object a `read` given to onIndirectRead returns, copied inside an operation on the document, which a call it runs in joins, so that a `read` kept past the call still reads a paged source.
+  private readonly shown = (object: PdfObject): PublicReadonlyPdfObject => this.operation(() => inMemory(object), 'defer');
+
   private materializeFonts(): void {
     materializeFonts({
       objects: this.objects,
@@ -676,7 +679,7 @@ class LoadedPdf implements LoadedDocument {
   }
 
   decodeStream(reference: PdfReference, options?: DecodeStreamOptions): DecodedStream {
-    return this.operation(() => readDecodedStream(this.objects, reference, this.maxDecodedBytes, options));
+    return this.operation(() => readDecodedStream(this.objects, reference, this.maxDecodedBytes, options, this.shown));
   }
 
   encodedStream(reference: PdfReference): EncodedStream {
@@ -686,7 +689,7 @@ class LoadedPdf implements LoadedDocument {
   imageRows(reference: PdfReference, options?: ImageRowsOptions): Generator<Uint8Array<ArrayBuffer>> {
     const { maxProcessedBytes, rows } = this.operation(() => ({
       maxProcessedBytes: imageRowsMaxProcessedBytes(this.operationLimits.maxProcessedBytes, options),
-      rows: openImageRows(this.objects, reference, this.maxDecodedBytes, options),
+      rows: openImageRows(this.objects, reference, this.maxDecodedBytes, options, this.shown),
     }));
     return readInSteps(rows, [this], { ...this.operationLimits, maxProcessedBytes });
   }
