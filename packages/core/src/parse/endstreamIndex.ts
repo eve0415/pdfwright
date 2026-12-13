@@ -1,8 +1,6 @@
 import type { WorkMeter } from '../error/workBudget.ts';
 import type { BlankRun, ByteSource } from './byteSource.ts';
 
-import { processedBytesBudget } from '../error/workBudget.ts';
-
 const ENDSTREAM = [0x65, 0x6e, 0x64, 0x73, 0x74, 0x72, 0x65, 0x61, 0x6d];
 const ENDOBJ = [0x65, 0x6e, 0x64, 0x6f, 0x62, 0x6a];
 
@@ -58,9 +56,6 @@ export interface BlankReach {
   readonly end: number;
   readonly read: number;
 }
-
-/** Whether the index charges the meter of a search for what it reads, or reads without a charge, as a reconstruction does. */
-export type IndexReads = 'charged' | 'uncharged';
 
 interface BlockLinks {
   get(block: number): number;
@@ -122,7 +117,6 @@ export const follow = (blocks: BlockLinks, start: number): number => {
  */
 export class EndstreamIndex {
   readonly source: ByteSource;
-  private readonly reads: IndexReads;
   private readonly maxKeptBytes: number;
   private kept = 0;
   private readonly reserve = (bytes: number): boolean => {
@@ -148,9 +142,8 @@ export class EndstreamIndex {
   // Each offset holds a completed end or the progress of a refused read.
   private readonly comments = new Map<number, number | BlankRun>();
 
-  constructor(source: ByteSource, reads: IndexReads = 'charged', maxKeptBytes: number = reads === 'charged' ? MAX_KEPT_BYTES : Number.POSITIVE_INFINITY) {
+  constructor(source: ByteSource, maxKeptBytes: number = MAX_KEPT_BYTES) {
     this.source = source;
-    this.reads = reads;
     this.maxKeptBytes = maxKeptBytes;
   }
 
@@ -163,23 +156,14 @@ export class EndstreamIndex {
     return Math.ceil(this.source.length / BLOCK);
   }
 
-  private meterOf(meter: WorkMeter): WorkMeter {
-    return this.reads === 'charged' ? meter : processedBytesBudget(Number.POSITIVE_INFINITY);
-  }
-
-  private reach(end: number, read: number): BlankReach {
-    return { end, read: this.reads === 'charged' ? read : 0 };
-  }
-
   /**
    * Finds the endstream keyword that ends stream data starting at the absolute offset `dataStart`, for a stream whose Length does not hold; undefined when no endstream follows.
    * Data can contain the bytes "endstream", so of the first two occurrences from `dataStart` on, the one followed by endobj after white space is preferred, else the first, as readers recover such a stream.
    */
   search(dataStart: number, meter: WorkMeter): number | undefined {
-    const charged = this.meterOf(meter);
     const search = this.pendingSearch?.from === dataStart ? this.pendingSearch : { from: dataStart };
     this.pendingSearch = search;
-    const found = this.searchFrom(search, charged);
+    const found = this.searchFrom(search, meter);
     this.pendingSearch = undefined;
     return found;
   }
@@ -207,7 +191,7 @@ export class EndstreamIndex {
   blankEnd(offset: number, meter: WorkMeter): BlankReach {
     const scan = this.pendingBlank?.from === offset ? this.pendingBlank : { from: offset };
     this.pendingBlank = scan;
-    const reach = this.blankFrom(offset, this.meterOf(meter), scan);
+    const reach = this.blankFrom(offset, meter, scan);
     this.pendingBlank = undefined;
     return reach;
   }
@@ -218,7 +202,7 @@ export class EndstreamIndex {
     if (scan.block === undefined) {
       const end = source.blankEnd(offset, false, plain);
       if (end < plain || end >= source.length) {
-        return this.reach(end, 0);
+        return { end, read: 0 };
       }
     }
     const blocks = this.blankBlocks;
@@ -239,7 +223,7 @@ export class EndstreamIndex {
       }
     }
     scan.block = undefined;
-    return this.reach(end, read);
+    return { end, read };
   }
 
   /** The first byte from `offset` on that is neither white space nor part of a comment (ISO 32000-1:2008, 7.2.3), with the bytes this scan charges to `meter`. */
@@ -248,22 +232,21 @@ export class EndstreamIndex {
     if (typeof known === 'number') {
       return { end: known, read: 0 };
     }
-    const charged = this.meterOf(meter);
     const { length } = this.source;
     const from = known ?? { end: offset, comment: false };
     // The byte that ends the read is looked at without a charge, so the room holds one byte more than the meter has left.
-    const room = Math.min(length, from.end + charged.remaining + 1);
+    const room = Math.min(length, from.end + meter.remaining + 1);
     const run = this.source.blankRun(from.end, true, room, from.comment);
     const keep = known !== undefined || this.reserve(COMMENT_ENTRY_BYTES);
     if (keep && run.end === room) {
       // A run that fills the available room can be refused by the charge, in which case a later read can resume from here.
       this.comments.set(offset, run);
     }
-    charged.charge(run.end - from.end);
+    meter.charge(run.end - from.end);
     if (keep) {
       this.comments.set(offset, run.end);
     }
-    return this.reach(run.end, run.end - from.end);
+    return { end: run.end, read: run.end - from.end };
   }
 
   // CWE-400: the backward read is charged block by block, so that a long end of the source after the last keyword is refused at the budget rather than read whole.

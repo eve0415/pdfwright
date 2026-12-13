@@ -466,7 +466,7 @@ class Scanner {
     const segments = source.inMemory();
     this.source =
       segments === undefined ? source : new ByteSource(segments.length === 1 ? (segments[0] ?? new Uint8Array()) : source.copy(0, source.length).bytes);
-    this.endstreams = new EndstreamIndex(this.source, 'charged', Number.POSITIVE_INFINITY);
+    this.endstreams = new EndstreamIndex(this.source, Number.POSITIVE_INFINITY);
     this.context = context;
   }
 
