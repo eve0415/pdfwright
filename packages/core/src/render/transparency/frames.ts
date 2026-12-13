@@ -34,7 +34,7 @@ import { KEPT_MASK_CHARGE_BYTES, KEPT_MASK_RECORD_BYTES, reduceMask } from './so
 /** The bytes a buffered frame's record is reserved at beside its pixels: the frame, its raster, its box, the wrapper of its pixel array without the pixels, the entry and level that hold it, and for a soft mask's frame what it is reduced with. Measured at 430 to 500 bytes of heap on Node for a group's, and about 50 more for a soft mask's. */
 export const BUFFER_RECORD_BYTES = 1024;
 
-/** The processed bytes charged for its record, its reservation and its clip's lookup for each frame pushed for a soft mask begun outside discarded content, and for a transparency group drawn below alpha 1 or through a soft mask that is built, granted a buffer or not: charged before the lookup, it is paid too when the clip fails, the box is empty, the mask fails or the buffer would pass maxRenderBytes. A group hidden, discarded, at alpha 0, or at alpha 1 with no mask built is charged nothing. */
+/** The processed bytes charged for its record, its reservation and its clip's lookup for each frame pushed for a soft mask begun outside discarded content, and for a transparency group drawn below alpha 1, through a soft mask that is built, under a blend mode other than Normal or isolated, granted a buffer or not: charged before the lookup, it is paid too when the clip fails, the box is empty, the mask fails or the buffer would pass maxRenderBytes. A group hidden, discarded, at alpha 0, or non-isolated at alpha 1 under Normal with no mask built is charged nothing. */
 export const FRAME_CHARGE_BYTES = 256;
 
 /** The bytes each pixel of a non-isolated group's buffer reserves for its group alpha once the buffer takes in its backdrop: one 32-bit float. */
@@ -356,7 +356,7 @@ export class Frames {
   }
 
   /**
-   * Pops the innermost entry: a group's buffer is composited back onto the frame below, over its dirty area, charged as composited first, at its alpha through its soft mask under its blend mode, its backdrop removed first when it took it in (ISO 32000-1:2008, 11.3.5, 11.3.6, 11.4.8, 11.6.4.3), its dirty area charged once more for a blend mode other than Normal and once more for a buffer that took in its backdrop; a soft mask's buffer is reduced to the mask's bytes and kept with the soft masks, charged first as composited and KEPT_MASK_CHARGE_BYTES for the mask kept; the buffer's reservation is released whether or not that throws. Nothing is popped below the page.
+   * Pops the innermost entry: a group's buffer is composited back onto the frame below, over its dirty area, charged as composited first, at its alpha through its soft mask under its blend mode, its backdrop removed first when it took it in (ISO 32000-1:2008, 11.3.5, 11.3.6, 11.4.8, 11.6.4.3), its dirty area charged once more for a blend mode other than Normal or a buffer that took in its backdrop; a soft mask's buffer is reduced to the mask's bytes and kept with the soft masks, charged first as composited and KEPT_MASK_CHARGE_BYTES for the mask kept; the buffer's reservation is released whether or not that throws. Nothing is popped below the page.
    */
   pop(): void {
     const level = this.levels.pop();
