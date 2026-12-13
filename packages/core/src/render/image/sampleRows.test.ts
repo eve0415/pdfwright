@@ -66,6 +66,7 @@ const optionsOf = (
 ): SampleRowsOptions => ({
   ...grid,
   maxCoefficientBytes: 1 << 30,
+  predictorRows: 'within-image-row',
   cells: undefined,
   declared: Math.ceil((grid.width * grid.channels * grid.bits) / 8) * grid.height,
   memory: new RenderMemory(),
@@ -462,7 +463,7 @@ describe('openSampleRows', () => {
       ]);
     });
 
-    it('decodes a TIFF predictor row longer than the image row only as far as the chunk that holds the image row', () => {
+    it('decodes a TIFF predictor row longer than the image row only as far as the chunk that holds the image row, under predictorRows any', () => {
       // A DeviceGray image of 3,509 by 1 samples whose TIFF predictor rows are 4,194,304 samples of 1 bit, 524,288 bytes: the first inflated chunk of 64 KiB is undone as it arrives and fills the predictor's first chunk, which holds the image row.
       const data = Uint8Array.from({ length: 524_288 }, (_, index) => (index * 37 + 11) % 256);
       const encoded = deflateZlib(data);
@@ -483,7 +484,7 @@ describe('openSampleRows', () => {
         return decoded;
       });
       const grid = { width: 3509, height: 1, channels: 1, bits: 8 } as const;
-      const rows = measured(() => drain(rowsOf(openSampleRows(internals, at(streams, 0), optionsOf(grid)))));
+      const rows = measured(() => drain(rowsOf(openSampleRows(internals, at(streams, 0), optionsOf(grid, { predictorRows: 'any' })))));
       expect(rows).toStrictEqual({ result: [expected], processed: encoded.length + 65_536 + 65_536, images: 3509 });
     });
 
@@ -511,19 +512,28 @@ describe('openSampleRows', () => {
       ['Predictor 15/Colors 1000000000/Columns 99999999', 'PNG rows of 99,999,999,000,000,000 bytes', [0, 0]],
       ['Predictor 2/Colors 1000000000/Columns 99999999', 'TIFF rows of as many', [2, 0]],
       ['Predictor 15/Colors 10000000/Columns 100000000/BitsPerComponent 16', 'rows of 2,000,000,000,000,000 bytes', [0, 0]],
-    ])('decodes the bytes that arrive of a predictor of %s, %s, holding only them', (parameters, _rows, firstRow) => {
-      // The 6 bytes 2 0 0 2 0 0 are the start of a first predictor row: tagged Up from a row of zeros under a PNG predictor, and the first sample under TIFF Predictor 2, so either way they decode to themselves less a PNG tag.
-      const dictionary = `/Width 2/Height 2/BitsPerComponent 8/Filter/FlateDecode/DecodeParms<</${parameters}>>`;
-      const { internals, streams } = load([{ dictionary, data: flate([2, 0, 0, 2, 0, 0]) }]);
-      const memory = new RenderMemory();
-      const read = measured(() => {
-        const rows = rowsOf(openSampleRows(internals, at(streams, 0), optionsOf({ width: 2, height: 2, channels: 1, bits: 8 }, { memory })));
-        const first = take(rows, 1);
-        rows.return?.(undefined);
-        return first;
-      });
-      expect({ first: read.result, after: memory.usedBytes }).toStrictEqual({ first: [firstRow], after: 0 });
-    });
+    ])(
+      'refuses a predictor of %s, %s, with ResourceLimitError predictor-row-bytes before reserving its row, and under predictorRows any decodes the bytes that arrive',
+      (parameters, _rows, firstRow) => {
+        // The 6 bytes 2 0 0 2 0 0 are the start of a first predictor row: tagged Up from a row of zeros under a PNG predictor, and the first sample under TIFF Predictor 2, so either way they decode to themselves less a PNG tag.
+        const dictionary = `/Width 2/Height 2/BitsPerComponent 8/Filter/FlateDecode/DecodeParms<</${parameters}>>`;
+        const { internals, streams } = load([{ dictionary, data: flate([2, 0, 0, 2, 0, 0]) }]);
+        const grid = { width: 2, height: 2, channels: 1, bits: 8 } as const;
+        const memory = new RenderMemory();
+        const first = (): Array<Array<number>> =>
+          measured(() => take(rowsOf(openSampleRows(internals, at(streams, 0), optionsOf(grid, { memory }))), 1)).result;
+        expect(first).toThrow(ResourceLimitError);
+        expect(first).toThrow(expect.objectContaining({ reason: 'predictor-row-bytes' }));
+        expect(memory.usedBytes).toBe(0);
+        const any = measured(() => {
+          const rows = rowsOf(openSampleRows(internals, at(streams, 0), optionsOf(grid, { memory, predictorRows: 'any' })));
+          const read = take(rows, 1);
+          rows.return?.(undefined);
+          return read;
+        });
+        expect({ first: any.result, after: memory.usedBytes }).toStrictEqual({ first: [firstRow], after: 0 });
+      },
+    );
   });
 
   describe('other chains of stream filters, streamed', () => {

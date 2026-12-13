@@ -98,7 +98,7 @@ const decodeWhole = (stream: PdfStream, maxDecodedBytes = Number.MAX_SAFE_INTEGE
 // Every chunk streamedChunks yields, copied as it arrives, the error it ends with, what it charged and the warnings it reported.
 const decodeStreamed = (
   stream: PdfStream,
-  options: { readonly memory?: RenderMemory; readonly limit?: number; readonly maxDecodedBytes?: number } = {},
+  options: { readonly memory?: RenderMemory; readonly limit?: number; readonly maxDecodedBytes?: number; readonly maxPredictorRowBytes?: number } = {},
 ): Decoded => {
   const meter = processedBytesBudget(options.limit ?? Number.MAX_SAFE_INTEGER);
   const chunks: Array<Uint8Array> = [];
@@ -113,6 +113,7 @@ const decodeStreamed = (
       deref,
       warn,
       maxDecodedBytes: options.maxDecodedBytes ?? Number.MAX_SAFE_INTEGER,
+      maxPredictorRowBytes: options.maxPredictorRowBytes ?? Number.POSITIVE_INFINITY,
     })) {
       chunks.push(Uint8Array.from(chunk));
     }
@@ -678,6 +679,23 @@ describe('streamedChunks', () => {
       }
     });
 
+    it('refuses a predictor row longer than maxPredictorRowBytes with ResourceLimitError predictor-row-bytes before reading its input, and reads one at it', () => {
+      // PNG Up rows of four columns, after ASCIIHexDecode, whose stage would charge its output if the predictor read it.
+      const stream = streamOf(new TextEncoder().encode(`${deflateZlib(Uint8Array.from(upRows)).toHex()}>`), [
+        { name: 'AHx' },
+        { name: 'Fl', parameters: pdfReference(20, 0) },
+      ]);
+      const atLimit = decodeStreamed(stream, { maxPredictorRowBytes: 4 });
+      const past = decodeStreamed(stream, { maxPredictorRowBytes: 3 });
+      expect(atLimit.bytes).toStrictEqual(Uint8Array.from(upDecoded));
+      expect(past.error).toBeInstanceOf(ResourceLimitError);
+      expect({ error: failure(past.error), bytes: past.bytes, charged: past.charged }).toStrictEqual({
+        error: { type: 'ResourceLimitError', reason: 'predictor-row-bytes' },
+        bytes: new Uint8Array(),
+        charged: 0,
+      });
+    });
+
     it('refuses predictor 3 with UnsupportedFeatureError stream-filter after the data decodes, and Colors 0 with a PNG predictor with ParseError stream-filter', () => {
       const data = deflateZlib(Uint8Array.of(1, 2));
       const three = streamOf(data, [{ name: 'Fl', parameters: [['Predictor', pdfInteger(3)]] }]);
@@ -1027,6 +1045,7 @@ describe('streamedChunks', () => {
           expect.unreachable();
         },
         maxDecodedBytes: Number.MAX_SAFE_INTEGER,
+        maxPredictorRowBytes: Number.POSITIVE_INFINITY,
       })) {
         yielded += chunk.byteLength;
         charged.push([yielded, meter.used]);
@@ -1142,6 +1161,7 @@ describe('streamedChunks', () => {
           expect.unreachable();
         },
         maxDecodedBytes: Number.MAX_SAFE_INTEGER,
+        maxPredictorRowBytes: Number.POSITIVE_INFINITY,
       });
       const first = chunks.next();
       expect(first.done).toBe(false);

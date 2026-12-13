@@ -49,6 +49,7 @@ const IMAGE_LIMITS: ReadonlySet<string> = new Set([
   'max-scans',
   'max-render-bytes',
   'render-filter-stages',
+  'predictor-row-bytes',
 ]);
 
 /** The slots of a row converter's cache of two to four components for each processed byte building it is charged, for the cache it allocates and fills: 1,024 bytes for the 65,536 slots of the largest. */
@@ -433,6 +434,7 @@ const open = (
     channels,
     bits,
     maxCoefficientBytes: page.maxCoefficientBytes,
+    predictorRows: page.predictorRows,
     cells: eighthAllowed ? jpegCellsOf(stream, fromDevice, width, height) : undefined,
     declared: rowBytes(width, channels, bits) * height,
     memory: page.memory,

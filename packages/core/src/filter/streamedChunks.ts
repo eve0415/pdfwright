@@ -40,6 +40,8 @@ export interface StreamedChunksOptions {
   readonly warn: (warning: LoadWarning) => void;
   /** The most bytes decodeStream lets a filter output, which bounds how far a stage reads the output of the one before it once it has ended or failed. */
   readonly maxDecodedBytes: number;
+  /** The longest row a FlateDecode or LZWDecode predictor may have, in bytes without a PNG row's tag; a predictor whose row is longer throws ResourceLimitError `predictor-row-bytes` before its stage reads any of its input. */
+  readonly maxPredictorRowBytes: number;
 }
 
 const CHUNK = 65_536;
@@ -235,6 +237,7 @@ interface StageContext {
   readonly memory: ChunkMemory;
   readonly warn: (warning: LoadWarning) => void;
   readonly maxDecodedBytes: number;
+  readonly maxPredictorRowBytes: number;
   readonly drain: ChainDrain;
 }
 
@@ -814,9 +817,16 @@ const tiffRows = function* (source: ByteSource, writer: ChunkWriter, parameters:
 };
 
 // ISO 32000-1:2008, 7.4.4.4, Table 10: predictor 2 is TIFF and 10 or more PNG; decodeStream checks the parameters of any other predictor after decoding the filter's data, so the decoded data is read first.
-const predicted = function* (source: ByteSource, writer: ChunkWriter, parameters: PredictorParameters, memory: ChunkMemory): Generator<Uint8Array> {
+const predicted = function* (source: ByteSource, writer: ChunkWriter, parameters: PredictorParameters, context: StageContext): Generator<Uint8Array> {
   validatePredictor(parameters);
-  yield* parameters.predictor === 2 ? tiffRows(source, writer, parameters, memory) : pngRows(source, writer, parameters, memory);
+  const size = predictorRowBytes(parameters);
+  if (size > context.maxPredictorRowBytes) {
+    throw new ResourceLimitError(
+      'predictor-row-bytes',
+      `A predictor row of ${String(size)} bytes is longer than the ${String(context.maxPredictorRowBytes)} bytes its rows may hold.`,
+    );
+  }
+  yield* parameters.predictor === 2 ? tiffRows(source, writer, parameters, context.memory) : pngRows(source, writer, parameters, context.memory);
 };
 
 // The decode parameters each filter reads, in the order it reads them: ISO 32000-1:2008, 7.4.4.3, Table 8 for FlateDecode and LZWDecode, and 7.4.10, Table 14 for Crypt; decodeStream reads the same.
@@ -1000,7 +1010,7 @@ const decoderStage = (step: PlannedFilter, input: StageInput, context: StageCont
           const { parameters } = lzwFlateSettings(step);
           // decodeStream limits the output of a filter whose predictor it undoes to what can decode to maxDecodedBytes, with the tag that begins each PNG row (ISO 32000-1:2008, 7.4.4.4).
           source.limit = predictorInputLimit(parameters, context.maxDecodedBytes);
-          return predicted(source, writer, parameters, context.memory);
+          return predicted(source, writer, parameters, context);
         }),
       };
     }
@@ -1068,6 +1078,7 @@ export const streamedChunks = function* (data: StreamBytes, filters: ReadonlyArr
     memory: options.memory,
     warn: options.warn,
     maxDecodedBytes: options.maxDecodedBytes,
+    maxPredictorRowBytes: options.maxPredictorRowBytes,
     drain: { depth: 0 },
   };
   let input: StageInput = { kind: 'raw', data };

@@ -507,23 +507,56 @@ describe('the filters of one image', () => {
   });
 });
 
+// A DeviceGray image of 2 by 2 samples, 64 and 192 over 128 and 32, behind FlateDecode with PNG predictor rows of `columns` samples, each tagged None, drawn over a 2 by 2 page.
+const predictedPage = (columns: number, render: RenderPageOptions = {}) =>
+  renderImagePage({
+    width: 2,
+    height: 2,
+    content: '2 0 0 2 0 0 cm /Im1 Do',
+    objects: [
+      imageObject(
+        100,
+        `/Width 2/Height 2/ColorSpace/DeviceGray/BitsPerComponent 8/Filter/FlateDecode/DecodeParms<</Predictor 15/Columns ${String(columns)}>>`,
+        deflateZlib(Uint8Array.from(columns === 2 ? [0, 64, 192, 0, 128, 32] : [0, 64, 192, 128, 0, 32])),
+      ),
+    ],
+    render,
+  });
+
+// A DeviceGray image of 2 by 2 samples behind FlateDecode with PNG rows of 10^9 × 99,999,999 bytes, of which the data holds the tag and 5 bytes of the first, tagged Up from a row of zeros: the samples 0 0 over 2 0, drawn beside a red fill.
+const vastPredictorPage = (render: RenderPageOptions = {}) =>
+  renderImagePage({
+    width: 3,
+    height: 2,
+    content: 'q 2 0 0 2 0 0 cm /Im1 Do Q 1 0 0 rg 2 0 1 2 re f',
+    objects: [
+      imageObject(
+        100,
+        '/Width 2/Height 2/ColorSpace/DeviceGray/BitsPerComponent 8/Filter/FlateDecode/DecodeParms<</Predictor 15/Colors 1000000000/Columns 99999999>>',
+        deflateZlib(Uint8Array.of(2, 0, 0, 2, 0, 0)),
+      ),
+    ],
+    render,
+  });
+
 describe('the rows of a lone FlateDecode predictor', () => {
-  it('draws the bytes the data holds of an image whose predictor rows, sized by their Colors and Columns, pass 2^53 bytes, then the rest of the page', () => {
-    // Rows of 10^9 × 99,999,999 bytes, of which the data holds the tag and 5 bytes of the first, tagged Up from a row of zeros: the samples 0 0 over 2 0.
-    const page = renderImagePage({
-      width: 3,
-      height: 2,
-      content: 'q 2 0 0 2 0 0 cm /Im1 Do Q 1 0 0 rg 2 0 1 2 re f',
-      objects: [
-        imageObject(
-          100,
-          '/Width 2/Height 2/ColorSpace/DeviceGray/BitsPerComponent 8/Filter/FlateDecode/DecodeParms<</Predictor 15/Colors 1000000000/Columns 99999999>>',
-          deflateZlib(Uint8Array.of(2, 0, 0, 2, 0, 0)),
-        ),
-      ],
-    });
-    expect([...page.rgba]).toStrictEqual(rgbaRows([grey(0), grey(0), [255, 0, 0, 255]], [grey(2), grey(0), [255, 0, 0, 255]]));
-    expect(page.warnings).toStrictEqual([]);
+  it('draws an image whose predictor rows are as long as its rows, and the placeholder for one whose rows are a byte longer, unless predictorRows is any', () => {
+    const image = rgbaRows([grey(64), grey(192)], [grey(128), grey(32)]);
+    const equal = predictedPage(2);
+    const longer = predictedPage(3);
+    const any = predictedPage(3, { predictorRows: 'any' });
+    expect([[...equal.rgba], [...longer.rgba], [...any.rgba]]).toStrictEqual([image, filled(2, 2, PLACEHOLDER), image]);
+    expect([equal.warnings, longer.warnings, any.warnings]).toStrictEqual([[], [overLimit('predictor-row-bytes')], []]);
+  });
+
+  it('draws the placeholder for an image whose predictor rows, sized by their Colors and Columns, pass 2^53 bytes, then the rest of the page, and under predictorRows any the bytes its data holds', () => {
+    const refused = vastPredictorPage();
+    const any = vastPredictorPage({ predictorRows: 'any' });
+    expect([[...refused.rgba], [...any.rgba]]).toStrictEqual([
+      rgbaRows([PLACEHOLDER, PLACEHOLDER, [255, 0, 0, 255]], [PLACEHOLDER, PLACEHOLDER, [255, 0, 0, 255]]),
+      rgbaRows([grey(0), grey(0), [255, 0, 0, 255]], [grey(2), grey(0), [255, 0, 0, 255]]),
+    ]);
+    expect([refused.warnings, any.warnings]).toStrictEqual([[overLimit('predictor-row-bytes')], []]);
   });
 });
 
