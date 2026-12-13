@@ -127,6 +127,9 @@ export const MAX_CONTENT_BYTES = 268_435_456;
 /** The decoded content kept for later draws by inspection and by rendering at its default keptStateScaleBytes: 4 MiB. */
 export const DEFAULT_KEPT_CONTENT_BYTES = 4_194_304;
 
+/** The default for `InterpretOptions.maxKeptGraphicsStates`, and its figure in rendering at the default keptStateScaleBytes: 4,096. */
+export const KEPT_GRAPHICS_STATES = 4096;
+
 /** Page inspections bound kept content and tracked streams independently. */
 export const INSPECTION_KEPT_CONTENT_LIMITS: Required<Pick<InterpretOptions, 'maxKeptContentBytes' | 'maxKeptContentRecords'>> = {
   maxKeptContentBytes: DEFAULT_KEPT_CONTENT_BYTES,
@@ -294,6 +297,40 @@ export interface LineStyle {
 
 type DashStyle = Pick<LineStyle, 'dash' | 'dashPhase'>;
 const EMPTY_DASH: ReadonlyArray<number> = Object.freeze([]);
+
+// The line parameters a graphics state parameter dictionary sets (8.4.5, Table 58), each undefined where it sets none.
+interface LineReading {
+  readonly width: number | undefined;
+  readonly cap: number | undefined;
+  readonly join: number | undefined;
+  readonly miterLimit: number | undefined;
+  readonly dash: DashStyle | undefined;
+}
+
+// The transparency parameters a graphics state parameter dictionary sets (8.4.5, Table 58), the blend mode as recognised, and whether its SMask is a dictionary.
+interface TransparencyReading {
+  readonly fillAlpha: number | undefined;
+  readonly strokeAlpha: number | undefined;
+  readonly blendMode: string | undefined;
+  readonly unnamedBlend: boolean;
+  readonly removesMask: boolean;
+  readonly maskDictionary: boolean;
+}
+
+// What gs read of an indirect graphics state parameter dictionary with no warning (8.4.5, Table 58), which a later gs selecting the same resource applies without reading it: numbers, names and references only, no parsed dictionary, and a dash array the interpreter keeps for the dictionary's reference anyway. A dictionary whose SMask is a dictionary, whose transfer function is written directly or whose Font array holds a font written directly is not kept.
+interface KeptGraphicsState {
+  readonly value: PdfReference;
+  readonly transfer: PdfReference | 'absent' | undefined;
+  readonly line: LineReading | undefined;
+  readonly fillAlpha: number | undefined;
+  readonly strokeAlpha: number | undefined;
+  readonly blendMode: string | undefined;
+  // Whether BM names no blend mode and is not an array, which renderers read differently when a blend mode other than Normal is current.
+  readonly unnamedBlend: boolean;
+  // Whether SMask is a name, which removes the soft mask.
+  readonly removesMask: boolean;
+  readonly font: { readonly value: PdfReference; readonly size: number } | undefined;
+}
 
 /**
  * A glyph a text paint draws or a text clip adds: what the renderer reads of its font (DrawFont), which holds no font model, the glyph as the font model reads the code, and the matrix that maps its glyph space, scaled by the font matrix to text space units, to page space: the text rendering matrix Trm = [Tfs × Th, 0, 0, Tfs, 0, Trise] × Tm × CTM (ISO 32000-1:2008, 9.4.4).
@@ -593,6 +630,10 @@ export interface InterpretOptions extends InterpretHandlers {
   readonly maxKeptContentBytes?: number;
   /** The number of streams tracked for keeping from their first decode until the page ends or an edit drops the records. A stream first decoded past the count is decoded and charged again at each draw. Defaults to `maxKeptContentBytes / 512`, rounded down, or the draws the operations allow when no byte bound is set. */
   readonly maxKeptContentRecords?: number;
+  /**
+   * The graphics state parameter dictionaries the page keeps as gs read them, for later gs operators that select the same resource, from that read until the call ends or an edit of the document's objects drops them, the one selected least recently dropped past the count and read again at its next selection. Default KEPT_GRAPHICS_STATES; 0 keeps none.
+   */
+  readonly maxKeptGraphicsStates?: number;
   /** The glyphs the page may show, counting the text of a form, tiling pattern cell, Type 3 glyph procedure, soft-mask group or annotation appearance each time it runs, although text-show events do not deliver the text of a glyph procedure; past it ResourceLimitError `max-glyphs` is thrown. Default 1,000,000. */
   readonly maxGlyphs?: number;
   /** The reader that decides which optional content is hidden, shared between the pages of one inspection; `ignore`, the default, hides nothing, as a reader without optional content support draws everything (ISO 32000-1:2008, 8.11.3.1, NOTE 5). */
@@ -1305,12 +1346,24 @@ class Interpreter {
   private drawsPastBounds = 0;
   // The reads of content streams begun, which number each read for the memo.
   private reads = 0;
+  // The graphics states gs read, by the ExtGState resource dictionary that names them and the name, least recently selected first, as they resolve at `keptStatesRevision`; an edit of the document's objects drops them. A direct ExtGState dictionary is told apart by a number given to its parsed entries.
+  private keptStates = new Map<string, KeptGraphicsState>();
+  private keptStatesRevision: number;
+  private readonly maxKeptStates: number;
+  private readonly stateDictionaries = new WeakMap<PdfDictionaryEntries, number>();
+  private numberedDictionaries = 0;
+  // The references followed while gs reads a graphics state, undefined outside such a read.
+  private following: Array<PdfReference> | undefined = undefined;
+  // The warnings and ambiguities reported and the reads that failed, which tell a read of a graphics state that met one, so that it is not kept.
+  private noted = 0;
 
   constructor(document: DocumentInternals, options: InterpretOptions, fonts: FontCache) {
     this.document = document;
     this.handlers = options;
     this.fonts = fonts;
     this.keptRevision = document.objects.objectRevision;
+    this.keptStatesRevision = this.keptRevision;
+    this.maxKeptStates = optionalLimit('maxKeptGraphicsStates', options.maxKeptGraphicsStates) ?? KEPT_GRAPHICS_STATES;
     this.optionalContent = options.optionalContent === 'ignore' ? undefined : options.optionalContent;
     this.memo = options.forms === 'once-per-state' ? new FormMemo() : undefined;
     this.resourceChains = options.resourceChains ?? 'bounded';
@@ -1543,6 +1596,7 @@ class Interpreter {
 
   // Sends every warning to the handler or keeps the first reports and counts the rest.
   private report(code: InspectWarningCode, detail: string): void {
+    this.noted++;
     const { warning: handler } = this.handlers;
     if (handler !== undefined) {
       handler({ code, detail });
@@ -1588,6 +1642,7 @@ class Interpreter {
   }
 
   private deref(value: PdfDirectObject | undefined): PdfObject | undefined {
+    this.follow(value);
     try {
       const object = this.document.objects.deref(value);
       this.repeatedKeys(object);
@@ -1794,6 +1849,7 @@ class Interpreter {
 
   // Content renderers draw differently, reported to a handler that asks for it.
   private ambiguity(detail: string): void {
+    this.noted++;
     stopAt(this.handlers.ambiguous?.(detail));
   }
 
@@ -1895,12 +1951,14 @@ class Interpreter {
 
   // An object read only to compare readings for a handler that asks: one that cannot be read is undefined here and reported where content uses it.
   quietly(value: PdfDirectObject | undefined): PdfObject | undefined {
+    this.follow(value);
     try {
       return this.document.objects.deref(value);
     } catch (error: unknown) {
       if (!unreadable(error)) {
         throw error;
       }
+      this.noted++;
       return undefined;
     }
   }
@@ -2629,7 +2687,7 @@ class Interpreter {
   }
 
   // Table 58: LW, LC, LJ, ML and D set the line parameters as w, J, j, M and d do; a value Table 58 or Table 52 does not allow is ignored.
-  private lineParameters(parameters: PdfDictionaryEntries, resource: PdfDirectObject | undefined): void {
+  private lineParameters(parameters: PdfDictionaryEntries, resource: PdfDirectObject | undefined): LineReading {
     const read = (value: PdfDirectObject | undefined): PdfObject | undefined => this.deref(value);
     const accepted = (key: Uint8Array, check: (value: PdfObject | undefined) => boolean): PdfObject | undefined => {
       const value = read(parameters.get(key));
@@ -2639,7 +2697,12 @@ class Interpreter {
     const cap = style(accepted(LINE_CAP, value => style(value) !== undefined));
     const join = style(accepted(LINE_JOIN, value => style(value) !== undefined));
     const miterLimit = numberOf(accepted(MITER_LIMIT, value => PARAMETER_CHECKS.get('ML')?.(value, read) === true));
-    const dash = this.dashParameters(parameters, resource);
+    const reading = { width, cap, join, miterLimit, dash: this.dashParameters(parameters, resource) };
+    this.applyLine(reading);
+    return reading;
+  }
+
+  private applyLine({ width, cap, join, miterLimit, dash }: LineReading): void {
     let { line } = this.state;
     if (width !== undefined || cap !== undefined || join !== undefined || miterLimit !== undefined) {
       line = { ...line, width: width ?? line.width, cap: cap ?? line.cap, join: join ?? line.join, miterLimit: miterLimit ?? line.miterLimit };
@@ -2653,7 +2716,7 @@ class Interpreter {
     }
   }
 
-  // A wholly direct pattern belongs to its parsed dictionary. Other patterns repeat their reads in order so that edits, warnings and charges stay visible.
+  // A wholly direct pattern belongs to its parsed dictionary. Other patterns repeat their reads in order at each read of the dictionary so that edits, warnings and charges stay visible.
   private dashParameters(parameters: PdfDictionaryEntries, resource: PdfDirectObject | undefined): DashStyle | undefined {
     const known = this.dashes.get(parameters);
     if (known?.direct === true) {
@@ -2793,8 +2856,40 @@ class Interpreter {
   }
 
   // 8.4.5, Table 58: a graphics state parameter dictionary's Font entry is "An array of the form [ font size ]".
+  // The ExtGState and Font array are read at each gs, as the document holds them then, unless a read kept for the resource gives them (keptStateKey).
   private graphicsStateParameters(step: Step, name: Uint8Array): void {
-    const { scope, where } = step;
+    const key = this.keptStateKey(step, name);
+    const kept = key === undefined ? undefined : this.keptStates.get(key);
+    if (key !== undefined && kept !== undefined) {
+      this.keptStates.delete(key);
+      this.keptStates.set(key, kept);
+      this.applyKeptState(step, name, kept);
+      return;
+    }
+    const outer = this.following;
+    const following: Array<PdfReference> = [];
+    const noted = this.noted;
+    this.following = following;
+    let read: KeptGraphicsState | undefined;
+    try {
+      read = this.readGraphicsState(step, name);
+    } finally {
+      this.following = outer;
+    }
+    if (key !== undefined && read !== undefined && this.noted === noted && this.settled(following)) {
+      if (this.keptStates.size >= this.maxKeptStates) {
+        const [oldest] = this.keptStates.keys();
+        if (oldest !== undefined) {
+          this.keptStates.delete(oldest);
+        }
+      }
+      this.keptStates.set(key, read);
+    }
+  }
+
+  // Reads and applies the graphics state parameter dictionary `name` selects, giving what a later gs can apply again without reading it, or undefined where it cannot.
+  private readGraphicsState(step: Step, name: Uint8Array): KeptGraphicsState | undefined {
+    const { where } = step;
     const meter = currentMeter();
     const start = meter.used;
     const value = this.resource(step, EXT_G_STATE, name);
@@ -2807,34 +2902,135 @@ class Interpreter {
     if (value !== undefined && parameters === undefined) {
       this.warn('resource-missing', `${where}: the ExtGState resource ${latin1(name)} is not a dictionary`, true);
     }
+    let transfer: PdfDirectObject | 'absent' | undefined = 'absent';
+    let line: LineReading | undefined;
+    let transparency: TransparencyReading | undefined;
     if (parameters !== undefined) {
-      this.transferFunction(parameters);
+      transfer = this.transferOf(parameters);
+      this.applyTransfer(transfer);
       if (this.draw !== undefined) {
-        this.lineParameters(parameters, value);
+        line = this.lineParameters(parameters, value);
       }
-      this.transparency(parameters, step);
+      transparency = this.transparency(parameters, step);
     }
     const font = this.deref(parameters?.get(FONT));
+    let selected: KeptGraphicsState['font'];
+    let directFont = false;
     if (font?.kind === 'array') {
       const [fontValue, size] = font.items;
       const fontSize = numberOf(this.deref(size));
       if (fontValue === undefined || fontSize === undefined) {
         this.warn('bad-operands', `${where}: the Font entry is not [font size]`, true);
       } else {
-        const { resources, owner } = scope;
-        const key = graphicsStateFontKey(resources, owner, name, value, fontValue);
-        this.leaveFont();
-        stopAt(this.handlers.fontKey?.(key));
-        const loading = meter.used;
-        const model = this.font(key, () => this.fonts.font(fontValue, key));
-        const selected = this.selected(
-          model,
-          fontValue.kind === 'reference' ? undefined : { resources, owner, category: 'graphics-state', name },
-          finding + meter.used - loading,
-        );
-        this.state = { ...this.state, font: selected, fontSize };
+        this.selectStateFont(step, name, value, fontValue, fontSize, finding);
+        if (fontValue.kind === 'reference') {
+          selected = { value: fontValue, size: fontSize };
+        } else {
+          directFont = true;
+        }
       }
     }
+    if (value?.kind !== 'reference' || transparency === undefined || transparency.maskDictionary || directFont) {
+      return undefined;
+    }
+    if (transfer !== 'absent' && transfer !== undefined && transfer.kind !== 'reference') {
+      return undefined;
+    }
+    return {
+      value,
+      transfer,
+      line,
+      fillAlpha: transparency.fillAlpha,
+      strokeAlpha: transparency.strokeAlpha,
+      blendMode: transparency.blendMode,
+      unnamedBlend: transparency.unnamedBlend,
+      removesMask: transparency.removesMask,
+      font: selected,
+    };
+  }
+
+  // Applies a graphics state gs read before, in the order a read applies it, with the ambiguity a blend mode the current state holds raises; nothing is read but the font, through the font cache, which finds it as a read would.
+  private applyKeptState(step: Step, name: Uint8Array, kept: KeptGraphicsState): void {
+    this.applyTransfer(kept.transfer);
+    if (kept.line !== undefined) {
+      this.applyLine(kept.line);
+    }
+    this.blendAmbiguity(step, kept.unnamedBlend);
+    this.setTransparency(kept.fillAlpha, kept.strokeAlpha, kept.blendMode, kept.removesMask ? undefined : this.state.softMask);
+    if (kept.font !== undefined) {
+      this.selectStateFont(step, name, kept.value, kept.font.value, kept.font.size, 0);
+    }
+  }
+
+  /**
+   * The key under which a read of the graphics state parameter dictionary `name` selects is kept, or undefined where none is: the reference of the ExtGState dictionary in the current resources, or a number given to that dictionary's parsed entries where it is direct, and the name, of at most 127 bytes.
+   * ISO 32000-1:2008, 7.8.3 and Table 33 name a resource by its dictionary and name, and 8.4.5, Table 58 gives its parameters, so with no edit a later gs of the same name in the same dictionary selects the same parameters. Kept reads are dropped when the document's object revision changes. A handler that asks for ambiguities, in a stream that reads resources other than those of the stream drawing it, compares the two at each gs, so nothing is kept there.
+   */
+  private keptStateKey({ scope }: Step, name: Uint8Array): string | undefined {
+    const { resources } = scope;
+    if (this.maxKeptStates === 0 || resources === undefined || name.length > 127 || (this.handlers.ambiguous !== undefined && scope.inherited !== resources)) {
+      return undefined;
+    }
+    const category = resources.get(EXT_G_STATE);
+    let owner: string;
+    if (category?.kind === 'reference') {
+      owner = referenceKey(category);
+    } else if (category?.kind === 'dictionary') {
+      let number = this.stateDictionaries.get(category.entries);
+      if (number === undefined) {
+        number = this.numberedDictionaries++;
+        this.stateDictionaries.set(category.entries, number);
+      }
+      owner = `d${String(number)}`;
+    } else {
+      return undefined;
+    }
+    const revision = this.document.objects.objectRevision;
+    if (revision !== this.keptStatesRevision) {
+      this.keptStatesRevision = revision;
+      this.keptStates = new Map();
+    }
+    return `${owner}/${latin1(name)}`;
+  }
+
+  // Whether every reference a read of a graphics state followed names an object in use with its generation that no edit set or added, at the revision the kept reads hold, so that reading it again gives what it gave, with no warning of the document.
+  private settled(following: ReadonlyArray<PdfReference>): boolean {
+    const { objects } = this.document;
+    return (
+      objects.objectRevision === this.keptStatesRevision &&
+      following.every(({ objectNumber, generation }) => !objects.changes.has(objectNumber) && objects.generationOf(objectNumber) === generation)
+    );
+  }
+
+  // Notes a reference followed while gs reads a graphics state.
+  private follow(value: PdfDirectObject | undefined): void {
+    if (value?.kind === 'reference') {
+      this.following?.push(value);
+    }
+  }
+
+  // 8.4.5, Table 58: an ExtGState's Font entry selects the font as Tf does.
+  private selectStateFont(
+    step: Step,
+    name: Uint8Array,
+    value: PdfDirectObject | undefined,
+    fontValue: PdfDirectObject,
+    fontSize: number,
+    finding: number,
+  ): void {
+    const { resources, owner } = step.scope;
+    const meter = currentMeter();
+    const key = graphicsStateFontKey(resources, owner, name, value, fontValue);
+    this.leaveFont();
+    stopAt(this.handlers.fontKey?.(key));
+    const loading = meter.used;
+    const model = this.font(key, () => this.fonts.font(fontValue, key));
+    const selected = this.selected(
+      model,
+      fontValue.kind === 'reference' ? undefined : { resources, owner, category: 'graphics-state', name },
+      finding + meter.used - loading,
+    );
+    this.state = { ...this.state, font: selected, fontSize };
   }
 
   // 8.4.5, Table 58: TR2 is "Same as TR except that the value may also be the name Default, denoting the transfer function that was in effect at the start of the page. If both TR and TR2 are present in the same graphics state parameter dictionary, TR2 shall take precedence"; for TR, "The name Identity may be used to represent the identity function".
@@ -2843,12 +3039,14 @@ class Interpreter {
     for (const key of [TRANSFER_2, TRANSFER]) {
       const value = parameters.get(key);
       let resolved: PdfObject | undefined;
+      this.follow(value);
       try {
         resolved = this.document.objects.deref(value);
       } catch (error: unknown) {
         if (!unreadable(error)) {
           throw error;
         }
+        this.noted++;
       }
       if (value !== undefined && resolved?.kind !== 'null') {
         const name = resolved?.kind === 'name' ? latin1(resolved.bytes) : undefined;
@@ -2858,24 +3056,21 @@ class Interpreter {
     return 'absent';
   }
 
-  private transferFunction(parameters: PdfDictionaryEntries): void {
-    const transfer = this.transferOf(parameters);
+  private applyTransfer(transfer: PdfDirectObject | 'absent' | undefined): void {
     if (transfer !== 'absent') {
       this.state = { ...this.state, transfer };
     }
   }
 
   // 8.4.5, Table 58: ca, CA, BM and SMask. 11.7.4.2: "The Compatible blend mode shall be treated as equivalent to Normal".
-  private transparency(parameters: PdfDictionaryEntries, step: Step): void {
+  private transparency(parameters: PdfDictionaryEntries, step: Step): TransparencyReading {
     const fillAlpha = numberOf(this.deref(parameters.get(FILL_ALPHA)));
     const strokeAlpha = numberOf(this.deref(parameters.get(STROKE_ALPHA)));
     const blend = this.deref(parameters.get(BLEND_MODE));
     const names = blend?.kind === 'array' ? blend.items.map(item => this.deref(item)) : [blend];
     const known = names.map(name => (name?.kind === 'name' ? latin1(name.bytes) : '')).find(name => BLEND_MODES.has(name));
-    // 11.3.5 reads an array with no blend mode a reader recognises as Normal; for any other value it gives none, and Ghostscript 10.05.1 and Poppler 25.03 keep the current blend mode where MuPDF 1.25.1 sets Normal.
-    if (blend !== undefined && known === undefined && blend.kind !== 'array' && this.state.blendMode !== 'Normal') {
-      this.ambiguity(`${step.where}: BM names no blend mode while ${this.state.blendMode} is current`);
-    }
+    const unnamedBlend = blend !== undefined && known === undefined && blend.kind !== 'array';
+    this.blendAmbiguity(step, unnamedBlend);
     const recognised = blend === undefined ? undefined : (known ?? 'Normal');
     const mask = this.deref(parameters.get(SOFT_MASK));
     const maskDictionary = dictionaryOf(mask);
@@ -2895,6 +3090,22 @@ class Interpreter {
         ctm: this.state.ctm,
       };
     }
+    this.setTransparency(fillAlpha, strokeAlpha, recognised, softMask);
+    if (maskDictionary !== undefined && softMask !== undefined) {
+      this.softMaskGroup(step, softMask, maskDictionary.get(MASK_GROUP));
+    }
+    return { fillAlpha, strokeAlpha, blendMode: recognised, unnamedBlend, removesMask: mask?.kind === 'name', maskDictionary: maskDictionary !== undefined };
+  }
+
+  // 11.3.5 reads an array with no blend mode a reader recognises as Normal; for any other value it gives none, and Ghostscript 10.05.1 and Poppler 25.03 keep the current blend mode where MuPDF 1.25.1 sets Normal.
+  private blendAmbiguity(step: Step, unnamedBlend: boolean): void {
+    if (unnamedBlend && this.state.blendMode !== 'Normal') {
+      this.ambiguity(`${step.where}: BM names no blend mode while ${this.state.blendMode} is current`);
+    }
+  }
+
+  private setTransparency(fillAlpha: number | undefined, strokeAlpha: number | undefined, blendMode: string | undefined, softMask: SoftMask | undefined): void {
+    const replaced = this.state.softMask;
     // Table 58, SMask: gs "completely replaces the old value with the new one", so the replaced mask is dropped, before its successor is drawn, unless the nearest saved state holds it: the states holding a mask are the current one and a run of those saved last, outside the stream as well, where `enclosing` stands for them.
     if (this.draw !== undefined && softMask !== replaced && (this.stack.at(-1) ?? this.enclosing)?.softMask !== replaced) {
       this.dropMask(replaced);
@@ -2903,12 +3114,9 @@ class Interpreter {
       ...this.state,
       fillAlpha: fillAlpha ?? this.state.fillAlpha,
       strokeAlpha: strokeAlpha ?? this.state.strokeAlpha,
-      blendMode: recognised === 'Compatible' ? 'Normal' : (recognised ?? this.state.blendMode),
+      blendMode: blendMode === 'Compatible' ? 'Normal' : (blendMode ?? this.state.blendMode),
       softMask,
     };
-    if (maskDictionary !== undefined && softMask !== undefined) {
-      this.softMaskGroup(step, softMask, maskDictionary.get(MASK_GROUP));
-    }
   }
 
   // 11.6.5.2: the group is drawn with the CTM "at the moment the soft mask is established in the graphics state with the gs operator", as a context of its own.

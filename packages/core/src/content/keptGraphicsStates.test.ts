@@ -1,0 +1,298 @@
+import type { LoadedDocument } from '../document/loadDocument.ts';
+import type { TestObject } from '../testing/pdfBuilder.ts';
+import type { DrawEvent, InterpretOptions, PaintEvent } from './interpreter.ts';
+
+import { describe, expect, it } from 'vitest';
+
+import { internalsOf } from '../document/documentInternals.ts';
+import { loadDocument } from '../document/loadDocument.ts';
+import { withOperation } from '../document/operation.ts';
+import { walkPaints } from '../inspect/paints/walkPaints.ts';
+import { extractText } from '../inspect/text/extractText.ts';
+import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
+import { pdfDictionary, pdfInteger, pdfName, pdfReference } from '../object/pdfObject.ts';
+import { renderPage } from '../render/renderPage.ts';
+import { streamBody } from '../testing/pdfBuilder.ts';
+import { textPdfBytes } from '../testing/textPdf.ts';
+
+import { interpretPage } from './interpreter.ts';
+
+const FIRST_STATE = 100;
+const STROKE = '0 400 m 600 400 l S';
+
+// A page whose ExtGState resources G0, G1 and so on are the indirect objects `states`, numbered from 100, and whose content is `content`.
+const statesPage = (states: ReadonlyArray<string>, content: string, objects: ReadonlyArray<TestObject> = []): Uint8Array =>
+  textPdfBytes({
+    pages: [{ content, resources: `/ExtGState<<${states.map((_, index) => `/G${String(index)} ${String(FIRST_STATE + index)} 0 R`).join('')}>>` }],
+    objects: [...states.map((body, index) => ({ number: FIRST_STATE + index, body })), ...objects],
+  });
+
+// Selects each of `count` states in turn, `rounds` times, with `after` following each gs.
+const rounds = (count: number, times: number, after = ''): string =>
+  Array.from({ length: times }, () => Array.from({ length: count }, (_, index) => `/G${String(index)} gs ${after}`).join('')).join('');
+
+// A document that keeps no parsed object, so that every read of an object parses it again, which beforeRead counts.
+const counted = (bytes: Uint8Array) => {
+  const reads = new Map<number, number>();
+  const document = loadDocument(bytes, {
+    parsedObjectCacheBytes: 0,
+    beforeRead: read => {
+      if (read.kind === 'object') {
+        reads.set(read.objectNumber, (reads.get(read.objectNumber) ?? 0) + 1);
+      }
+    },
+  });
+  return { document, reads };
+};
+
+const stateReads = (reads: ReadonlyMap<number, number>, count: number): Array<number> =>
+  Array.from({ length: count }, (_, index) => reads.get(FIRST_STATE + index) ?? 0);
+
+// Interprets page 0 with a draw handler, giving the line width, cap, dash, stroke alpha and blend mode of each stroke and the reads of each state.
+const strokes = (bytes: Uint8Array, count: number, options: InterpretOptions = {}, onPaint?: (document: LoadedDocument, paint: number) => void) => {
+  const { document, reads } = counted(bytes);
+  const parts = internalsOf(document);
+  if (parts === undefined) {
+    throw new Error('the document has no internals');
+  }
+  const painted: Array<DrawEvent> = [];
+  const result = withOperation([document], parts, () =>
+    interpretPage(parts, 0, {
+      ...options,
+      draw: event => {
+        if (event.kind === 'paint') {
+          painted.push(event);
+          onPaint?.(document, painted.length);
+        }
+      },
+    }),
+  );
+  return {
+    reads: stateReads(reads, count),
+    strokes: painted.flatMap(event =>
+      event.kind === 'paint'
+        ? [[event.event.state.line.width, event.event.state.line.cap, event.event.state.line.dash, event.event.state.strokeAlpha, event.event.state.blendMode]]
+        : [],
+    ),
+    warnings: result.warnings,
+  };
+};
+
+// G0 sets the line width alone, G1 the stroke alpha and blend mode alone, and G2 the width, cap, dash and stroke alpha, so that each selection keeps what the others set; G3 sets another width.
+const STATES = ['<</LW 2>>', '<</CA 0.25/BM/Multiply>>', '<</LW 5/LC 1/D[[3 1]0]/CA 0.75>>', '<</LW 7>>'];
+
+describe('graphics states kept for later gs operators', () => {
+  // ISO 32000-1:2008, 7.8.3 and Table 33: a gs operand names a resource of the ExtGState dictionary; 8.4.5, Table 58: its entries set the parameters, and those it omits keep their values.
+  it('reads each indirect state once and applies it at each later selection', () => {
+    const run = strokes(statesPage(STATES.slice(0, 3), rounds(3, 3, STROKE)), 3, { maxKeptGraphicsStates: 3 });
+    const repeated = [
+      [2, 1, [3, 1], 0.75, 'Multiply'],
+      [2, 1, [3, 1], 0.25, 'Multiply'],
+      [5, 1, [3, 1], 0.75, 'Multiply'],
+    ];
+    expect(run).toStrictEqual({
+      reads: [1, 1, 1],
+      strokes: [[2, 0, [], 1, 'Normal'], [2, 0, [], 0.25, 'Multiply'], [5, 1, [3, 1], 0.75, 'Multiply'], ...repeated, ...repeated],
+      warnings: [],
+    });
+  });
+
+  it.each([
+    [4, [1, 1, 1, 1]],
+    [3, [3, 3, 3, 3]],
+    [0, [3, 3, 3, 3]],
+  ])('keeping %i states reads four states selected in turn %j times', (maxKeptGraphicsStates, reads) => {
+    const bytes = statesPage(STATES, rounds(4, 3, STROKE));
+    const run = strokes(bytes, 4, { maxKeptGraphicsStates });
+    expect(run.reads).toStrictEqual(reads);
+    expect(run.strokes).toStrictEqual(strokes(bytes, 4, { maxKeptGraphicsStates: 0 }).strokes);
+  });
+
+  it('reads a state again after an edit of it made during the call', () => {
+    const bytes = statesPage(STATES.slice(0, 2), `/G0 gs ${STROKE} /G1 gs ${STROKE} /G0 gs ${STROKE}`);
+    const run = strokes(bytes, 2, {}, (document, paint) => {
+      if (paint === 1) {
+        document.set(pdfReference(FIRST_STATE, 0), pdfDictionary(new PdfDictionaryEntries([[pdfName('LW').bytes, pdfInteger(9)]])));
+      }
+    });
+    expect(run.strokes.map(([width, , , alpha]) => [width, alpha])).toStrictEqual([
+      [2, 1],
+      [2, 0.25],
+      [9, 0.25],
+    ]);
+  });
+
+  it('reads a state again after an edit of an object its entries name', () => {
+    const bytes = statesPage(['<</LW 300 0 R>>', '<</LW 4>>'], `/G0 gs ${STROKE} /G1 gs ${STROKE} /G0 gs ${STROKE}`, [{ number: 300, body: '3' }]);
+    const run = strokes(bytes, 2, {}, (document, paint) => {
+      if (paint === 1) {
+        document.set(pdfReference(300, 0), pdfInteger(8));
+      }
+    });
+    expect(run.strokes.map(([width]) => width)).toStrictEqual([3, 4, 8]);
+  });
+
+  it('reads a state whose reading warns at each selection, and warns each time', () => {
+    // Reading LW parses object 301 after G0, so that the document's cache, which keeps the object parsed last, does not keep G0.
+    const run = strokes(statesPage(['<</LW 301 0 R/Font[300 0 R]>>', '<</LW 3>>'], rounds(2, 3, STROKE), [{ number: 301, body: '2' }]), 2);
+    expect({ reads: run.reads, warnings: run.warnings.map(({ code }) => code) }).toStrictEqual({
+      reads: [3, 1],
+      warnings: ['bad-operands', 'bad-operands', 'bad-operands'],
+    });
+  });
+});
+
+// Interprets page 0 of a document that keeps no parsed object with draw, ambiguous and fontKey handlers, giving the paints of `kind`, the ambiguities, the font keys asked about and the reads of each state.
+const handled = (bytes: Uint8Array, count: number, kind: PaintEvent['kind'], options: InterpretOptions = {}) => {
+  const { document, reads } = counted(bytes);
+  const parts = internalsOf(document);
+  if (parts === undefined) {
+    throw new Error('the document has no internals');
+  }
+  const painted: Array<PaintEvent> = [];
+  const ambiguities: Array<string> = [];
+  const fontKeys: Array<string> = [];
+  withOperation([document], parts, () =>
+    interpretPage(parts, 0, {
+      ...options,
+      draw: event => {
+        if (event.kind === 'paint' && event.event.kind === kind) {
+          painted.push(event.event);
+        }
+      },
+      ambiguous: detail => {
+        ambiguities.push(detail);
+        return undefined;
+      },
+      fontKey: key => {
+        fontKeys.push(key);
+        return undefined;
+      },
+    }),
+  );
+  return { reads: stateReads(reads, count), painted, ambiguities, fontKeys };
+};
+
+const FORM_GROUP: TestObject = {
+  number: 301,
+  body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 10 10]/Group<</S/Transparency>>', '0 g 0 0 5 5 re f'),
+};
+
+describe('a state applied again at a later gs', () => {
+  // 8.4.5, Table 58, TR: the transfer function set by the first state stays its reference when the state is applied again after another sets Identity.
+  it('sets its transfer function again', () => {
+    const bytes = statesPage(['<</TR 300 0 R>>', '<</TR/Identity>>'], `/G0 gs ${STROKE} /G1 gs ${STROKE} /G0 gs ${STROKE}`, [
+      { number: 300, body: '<</FunctionType 2/Domain[0 1]/C0[1]/C1[0]/N 1>>' },
+    ]);
+    const run = handled(bytes, 2, 'stroke');
+    expect({
+      reads: run.reads,
+      transfers: run.painted.map(({ state }) => (state.transfer?.kind === 'reference' ? state.transfer.objectNumber : state.transfer)),
+    }).toStrictEqual({
+      reads: [1, 1],
+      transfers: [300, undefined, 300],
+    });
+  });
+
+  // Table 58, SMask: the name None removes the soft mask a later state set.
+  it('removes the soft mask again', () => {
+    const bytes = statesPage(['<</SMask/None>>', '<</SMask<</S/Alpha/G 301 0 R>>>>'], `/G0 gs ${STROKE} /G1 gs ${STROKE} /G0 gs ${STROKE}`, [FORM_GROUP]);
+    const run = handled(bytes, 2, 'stroke');
+    expect({ reads: run.reads[0], masked: run.painted.map(({ state }) => state.softMask !== undefined) }).toStrictEqual({
+      reads: 1,
+      masked: [false, true, false],
+    });
+  });
+
+  // Table 58, Font: the state selects its font as Tf does, after a Tf selected another.
+  it('selects its font again', () => {
+    const text = 'BT 10 10 Td (A) Tj ET';
+    const bytes = textPdfBytes({
+      pages: [{ content: `/G0 gs ${text} /F2 9 Tf ${text} /G0 gs ${text}`, resources: '/ExtGState<</G0 100 0 R>>/Font<</F2 111 0 R>>' }],
+      objects: [
+        { number: 100, body: '<</Font[110 0 R 12]>>' },
+        { number: 110, body: '<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>' },
+        { number: 111, body: '<</Type/Font/Subtype/Type1/BaseFont/Courier>>' },
+      ],
+    });
+    const run = handled(bytes, 1, 'text');
+    expect({ reads: run.reads, fontKeys: run.fontKeys, sizes: run.painted.map(({ state }) => state.fontSize) }).toStrictEqual({
+      reads: [1],
+      fontKeys: ['110.0', '111.0', '110.0'],
+      sizes: [12, 9, 12],
+    });
+  });
+
+  // 11.3.5: a BM that names no blend mode is read differently by renderers while a blend mode other than Normal is current.
+  it('reports a blend mode it names none of against the current one', () => {
+    const bytes = statesPage(['<</BM/Unknown>>', '<</BM/Multiply>>'], `/G0 gs ${STROKE} /G1 gs ${STROKE} /G0 gs ${STROKE}`);
+    const run = handled(bytes, 2, 'stroke');
+    expect({ reads: run.reads, ambiguities: run.ambiguities, blendModes: run.painted.map(({ state }) => state.blendMode) }).toStrictEqual({
+      reads: [1, 1],
+      ambiguities: [expect.stringContaining('BM names no blend mode while Multiply is current')],
+      blendModes: ['Normal', 'Multiply', 'Normal'],
+    });
+  });
+});
+
+const widths = (count: number): Array<string> => Array.from({ length: count }, (_, index) => `<</LW ${String(index + 1)}>>`);
+
+describe('the states each call keeps', () => {
+  // Each call gives the reads of the states made while the page's content is interpreted: walkPaints reads every object it read again after the walk, so its reads are taken at the stroke, which follows every gs.
+  it.each([
+    [
+      'renderPage',
+      (document: LoadedDocument, reads: ReadonlyMap<number, number>) => {
+        renderPage(document, 0, { size: { kind: 'fit', width: 8, height: 8 } });
+        return new Map(reads);
+      },
+    ],
+    [
+      'walkPaints',
+      (document: LoadedDocument, reads: ReadonlyMap<number, number>) => {
+        let atStroke = new Map<number, number>();
+        walkPaints(document, 0, () => {
+          atStroke = new Map(reads);
+          return undefined;
+        });
+        return atStroke;
+      },
+    ],
+    [
+      'extractText',
+      (document: LoadedDocument, reads: ReadonlyMap<number, number>) => {
+        extractText(document, 0);
+        return new Map(reads);
+      },
+    ],
+  ])(
+    '%s keeps 4,096 states and reads the 4,097th again',
+    (_name, call) => {
+      for (const { count, read } of [
+        { count: 4096, read: 1 },
+        { count: 4097, read: 2 },
+      ]) {
+        const { document, reads } = counted(statesPage(widths(count), `${rounds(count, 2)}${STROKE}`));
+        expect(new Set(stateReads(call(document, reads), count))).toStrictEqual(new Set([read]));
+      }
+    },
+    60_000,
+  );
+
+  // scaledCount(4096, keptStateScaleBytes) is 4 at 32,768 and 3 at 24,576.
+  it('renderPage keeps the states keptStateScaleBytes scales and draws the same pixels past them', () => {
+    const bytes = statesPage(STATES, rounds(4, 3, STROKE));
+    const rendered = (keptStateScaleBytes: number) => {
+      const { document, reads } = counted(bytes);
+      const { rgba } = renderPage(document, 0, { size: { kind: 'fit', width: 20, height: 20 }, keptStateScaleBytes });
+      return { reads: stateReads(reads, 4), rgba };
+    };
+    const kept = rendered(32_768);
+    const past = rendered(24_576);
+    expect([kept.reads, past.reads]).toStrictEqual([
+      [1, 1, 1, 1],
+      [3, 3, 3, 3],
+    ]);
+    expect(kept.rgba).toStrictEqual(past.rgba);
+  });
+});

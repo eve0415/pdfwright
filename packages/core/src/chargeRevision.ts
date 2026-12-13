@@ -29,5 +29,6 @@
  * They include a page that moves the text position by a TJ number alone in a font restored by Q after the reserve of dropped fonts released it, which reads the font again for its writing mode, charged nothing past what the Tf that selected it charged.
  * They include `read` with its data and without it, and `encodedStream`, of an unfiltered stream whose data runs across three pages of a RandomAccessSource read in pages of 4,096 bytes.
  * They include `extractText`, `listFonts`, `walkPaints` and `listColorants` over three Type 0 fonts sharing an Encoding CMap and a ToUnicode CMap damaged in 2,000 entries each, so that each font's read of their problems is charged.
+ * They include `renderPage` of a page that selects 64 indirect ExtGStates in turn four times on a document that keeps no parsed object, which the page reads once each and applies again at later selections.
  */
-export const CHARGE_REVISION: number = 41;
+export const CHARGE_REVISION: number = 42;
