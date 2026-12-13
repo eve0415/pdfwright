@@ -1183,12 +1183,13 @@ describe('imageRows', () => {
           expect(read).toStrictEqual(rows);
           expect(concat(read)).toStrictEqual(document.decodeStream(reference).data);
         }),
-        // Rows of 256 bytes end exactly at each 64 KiB boundary, and rows of 255 and 257 bytes straddle it one byte either side.
+        // The read chunks both the inflated data, where each row is led by its tag, and the predictor's output. Rows of 256 bytes, or 64 CMYK samples, end exactly at the first 64 KiB boundary of the predictor's output and one byte before it in the inflated data; rows of 255 bytes, or 85 RGB samples, end exactly at it in the inflated data and one byte before it in the predictor's output.
         {
           examples: [
             [256, 1, 0, [1]],
+            [64, 4, 1, [1]],
             [255, 1, 2, [1]],
-            [257, 1, 4, [1]],
+            [85, 3, 4, [1]],
           ],
         },
       );
