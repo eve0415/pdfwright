@@ -777,6 +777,20 @@ const straddling = (length: number, damaged: boolean) => {
   return { bytes, start: built.offsets.get(4) ?? 0 };
 };
 
+// A damaged file, its startxref naming no cross-reference table, whose object 4 is a stream with Length `declared` and the data `data`, followed by twenty objects of about 1 KB, so that a load reconstructs it and its stream starts in the first page.
+const lengthOverData = (declared: number, data: string) => {
+  const objects: Array<TestObject> = [
+    { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+    { number: 2, body: '<</Type/Pages/Kids[]/Count 0>>' },
+    { number: 4, body: `<</Length ${String(declared)}>>\nstream\n${data}\nendstream` },
+  ];
+  for (let number = 5; number < 25; number++) {
+    objects.push({ number, body: `(${'p'.repeat(1000)})` });
+  }
+  const built = buildPdf([{ xref: 'classic', trailer: '/Root 1 0 R', objects }]);
+  return { bytes: latin1Bytes(built.text.replace(/startxref\s+\d+/u, 'startxref 7')), start: built.offsets.get(4) ?? 0 };
+};
+
 describe('a read of the source too long to hold', () => {
   // 2^50 bytes, past the length of any ArrayBuffer an engine allocates, so the array for a read of all of it cannot be created (ECMA-262 16th edition (ES2025), 6.2.9.1).
   const HUGE = 2 ** 50;
@@ -865,6 +879,26 @@ describe('a read of the source too long to hold', () => {
     ['damaged', true],
   ])('refuses an object one byte longer than maxReadBytes across a page boundary, %s, with max-read-bytes', (_name, damaged) => {
     const { bytes, start } = straddling(PAGE + 1, damaged);
+    const reads: Array<readonly [number, number]> = [];
+    const read = () => loadDocument({ ...sourceOf(bytes, reads), maxReadBytes: PAGE }, { sourcePageBytes: PAGE }).get(pdfReference(4, 0));
+    expect(read).toThrow(ResourceLimitError);
+    expect(read).toThrow(expect.objectContaining({ reason: 'max-read-bytes', offset: start }));
+    expect(reads.filter(([, length]) => length > PAGE)).toStrictEqual([]);
+  });
+
+  // A reconstruction reads the declared end of the data through the source, so a Length that points past maxReadBytes makes it search for endstream rather than ask for a window that long (ISO 32000-1:2008, 7.3.8.2, Table 5, Length).
+  it('reconstructs a short stream whose Length points past maxReadBytes as without the bound', () => {
+    const { bytes, start } = lengthOverData(5000, 'hello');
+    expect(start + 5000).toBeGreaterThan(PAGE);
+    const reads: Array<readonly [number, number]> = [];
+    const document = loadDocument({ ...sourceOf(bytes, reads), maxReadBytes: PAGE }, { sourcePageBytes: PAGE });
+    expect(document.get(pdfReference(4, 0))).toStrictEqual(loadDocument(sourceOf(bytes), { sourcePageBytes: PAGE }).get(pdfReference(4, 0)));
+    expect(latin1Text(document.decodeStream(pdfReference(4, 0)).data)).toBe('hello');
+    expect(reads.filter(([, length]) => length > PAGE)).toStrictEqual([]);
+  });
+
+  it('refuses a reconstructed stream whose Length is short but whose endstream lies past maxReadBytes with max-read-bytes', () => {
+    const { bytes, start } = lengthOverData(5, 'x'.repeat(PAGE));
     const reads: Array<readonly [number, number]> = [];
     const read = () => loadDocument({ ...sourceOf(bytes, reads), maxReadBytes: PAGE }, { sourcePageBytes: PAGE }).get(pdfReference(4, 0));
     expect(read).toThrow(ResourceLimitError);
