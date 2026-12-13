@@ -1,4 +1,5 @@
-import type { PdfObject, ReadonlyPdfObjectWithoutData } from '../object/publicObject.ts';
+import type { PdfDirectObject, PdfReference } from '../object/pdfObject.ts';
+import type { PdfObject, ReadonlyPdfObject, ReadonlyPdfObjectWithoutData } from '../object/publicObject.ts';
 import type { TestObject, TestSection } from '../testing/pdfBuilder.ts';
 import type { LoadOptions, LoadedDocument, SaveOptions } from './loadDocument.ts';
 
@@ -14,6 +15,7 @@ import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { pt } from '../length/length.ts';
 import { readMetadata } from '../metadata/readMetadata.ts';
 import { PdfDictionaryEntries, pdfArray, pdfInteger, pdfName, pdfReference } from '../object/pdfObject.ts';
+import { ownedCopy } from '../object/publicObject.ts';
 import { contiguousStreamBytes } from '../object/streamBytes.ts';
 import { Lexer } from '../parse/lexer.ts';
 import { serializeObject } from '../serialize/serializeObject.ts';
@@ -1013,6 +1015,102 @@ describe('copies handed out', () => {
     const [section] = document.structure.sections;
     Reflect.set(section ?? {}, 'offset', 1);
     expect(document.structure.sections).toStrictEqual([{ kind: 'classic', offset: base.sections[0] }]);
+  });
+});
+
+const directValue = (value: PdfObject): PdfDirectObject => {
+  if (value.kind === 'stream') {
+    throw new Error('the fixture holds no streams');
+  }
+  return value;
+};
+
+describe('edits made with borrowed values', () => {
+  const values = buildPdf([
+    {
+      xref: 'classic',
+      trailer: '/Root 1 0 R',
+      objects: [
+        catalog,
+        pages,
+        { number: 3, body: '2.5' },
+        { number: 4, body: '(s)' },
+        { number: 5, body: '<</N <</A 1>> /B [1 (t)]>>' },
+        { number: 6, body: '[1 2.5 (s) /N <</A 1>>]' },
+      ],
+    },
+  ]);
+  const [real, string, nested, array] = [3, 4, 5, 6].map(number => pdfReference(number, 0));
+  if (real === undefined || string === undefined || nested === undefined || array === undefined) {
+    throw new Error('the fixture names four objects');
+  }
+
+  it('saves values from read given to set and object as it saves the same values from get', () => {
+    const edited = (take: (document: LoadedDocument, reference: PdfReference) => PdfObject | ReadonlyPdfObject): Uint8Array => {
+      const document = loadDocument(values.bytes);
+      // Each object takes another's value, so an edit that kept the old value would save different bytes.
+      const moves = [
+        [real, array],
+        [string, nested],
+        [nested, string],
+        [array, real],
+      ] as const;
+      document.object(take(document, nested));
+      const taken = moves.map(([, from]) => take(document, from));
+      moves.forEach(([to], index) => {
+        const value = taken[index];
+        if (value !== undefined) {
+          document.set(to, value);
+        }
+      });
+      return document.save({ mode: 'full' }).toBytes();
+    };
+    const fromRead = edited((document, reference) => document.read(reference));
+    const reloaded = loadDocument(fromRead);
+    expect(fromRead).toStrictEqual(edited((document, reference) => document.get(reference)));
+    expect([real, string, nested, array, pdfReference(7, 0)].map(reference => written(reloaded.get(reference)))).toStrictEqual([
+      '[1 2.5 (s) /N <</A 1>>]',
+      '<</N<</A 1>>/B[1 (t)]>>',
+      '(s)',
+      '2.5',
+      '<</N<</A 1>>/B[1 (t)]>>',
+    ]);
+  });
+
+  it('saves borrowed values placed in a dictionary through ownedCopy as it saves the same values from get', () => {
+    const edited = (take: (document: LoadedDocument, reference: PdfReference) => PdfObject): Uint8Array => {
+      const document = loadDocument(values.bytes);
+      const dictionary = take(document, nested);
+      if (dictionary.kind !== 'dictionary') {
+        throw new Error('the fixture must hold a dictionary');
+      }
+      dictionary.entries.set(pdfName('R').bytes, directValue(take(document, real)));
+      dictionary.entries.set(pdfName('S').bytes, directValue(take(document, string)));
+      dictionary.entries.set(pdfName('C').bytes, directValue(take(document, array)));
+      document.set(nested, dictionary);
+      return document.save({ mode: 'full' }).toBytes();
+    };
+    const fromRead = edited((document, reference) => ownedCopy(document.read(reference)));
+    expect(fromRead).toStrictEqual(edited((document, reference) => document.get(reference)));
+    expect(written(loadDocument(fromRead).get(nested))).toBe('<</N<</A 1>>/B[1 (t)]/R 2.5/S(s)/C[1 2.5 (s) /N <</A 1>>]>>');
+  });
+
+  it('leaves the borrowed value unchanged when its owned copy is changed', () => {
+    const document = loadDocument(values.bytes);
+    const copy = ownedCopy(document.read(array));
+    if (copy.kind !== 'array') {
+      throw new Error('the fixture must hold an array');
+    }
+    const [first, , text, , inner] = copy.items;
+    if (first?.kind !== 'integer' || text?.kind !== 'string' || inner?.kind !== 'dictionary') {
+      throw new Error('the fixture must hold an integer, a string and a dictionary');
+    }
+    first.value = 9;
+    text.bytes.fill(0x78);
+    inner.entries.set(pdfName('A').bytes, pdfInteger(2));
+    copy.items.push(pdfInteger(3));
+    expect(written(document.get(array))).toBe('[1 2.5 (s) /N <</A 1>>]');
+    expect(written(copy)).toBe('[9 2.5 (x) /N <</A 2>> 3]');
   });
 });
 

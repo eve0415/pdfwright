@@ -1,12 +1,11 @@
-import type { PdfDictionaryEntries } from './pdfDictionaryEntries.ts';
-import type { PdfDirectObject } from './pdfObject.ts';
+import type { PdfDirectObject, ReadonlyPdfDictionary, ReadonlyPdfDirectObject } from './pdfObject.ts';
 
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 
 import { nullEntriesOf } from './pdfDictionaryEntries.ts';
 
-type Container = Extract<PdfDirectObject, { kind: 'array' | 'dictionary' }>;
+type Container = Extract<ReadonlyPdfDirectObject, { kind: 'array' | 'dictionary' }>;
 
 /** When a walk of one value starts checking identities, and how far it may repeat itself. */
 export interface WalkLimits {
@@ -31,7 +30,7 @@ export const DEFAULT_WALK_LIMITS: WalkLimits = { recursionDepth: 256, trackAfter
  */
 export const DEFAULT_COPY_LIMITS: WalkLimits = { recursionDepth: 256, trackAfterValues: 1_000_000, maxRepeatedValues: 65_536 };
 
-const heldBy = (container: Container): ReadonlyArray<PdfDirectObject | undefined> | PdfDictionaryEntries =>
+const heldBy = (container: Container): ReadonlyArray<ReadonlyPdfDirectObject | undefined> | ReadonlyPdfDictionary =>
   container.kind === 'array' ? container.items : container.entries;
 
 /**
@@ -48,7 +47,7 @@ export class ValueWalk {
   private readonly subject: string;
   private repeated: number;
   // True while the walk is inside the container; created when the first container is entered.
-  private seen: Map<ReadonlyArray<PdfDirectObject | undefined> | PdfDictionaryEntries, boolean> | undefined;
+  private seen: Map<ReadonlyArray<ReadonlyPdfDirectObject | undefined> | ReadonlyPdfDictionary, boolean> | undefined;
 
   // Fields are assigned here rather than by initializers, which run as a separate function on every construction.
   constructor(subject: string, limits: WalkLimits) {
@@ -71,7 +70,8 @@ export class ValueWalk {
     this.tracking = true;
   }
 
-  enter(container: Container): void {
+  /** Checks a container's identity; `size` is the number of items or pairs the walk meets in it, which for a dictionary the library did not build is the count its `entries()` yields, since its own `size` need not match. */
+  enter(container: Container, size: number = container.kind === 'array' ? container.items.length : container.entries.size): void {
     const held = heldBy(container);
     this.seen ??= new Map();
     const inside = this.seen.get(held);
@@ -80,7 +80,7 @@ export class ValueWalk {
     }
     if (inside === false) {
       // A dictionary's null entries are walked past without being written or copied, which is work all the same.
-      this.repeated += container.kind === 'array' ? container.items.length : container.entries.size + nullEntriesOf(container.entries);
+      this.repeated += container.kind === 'array' ? size : size + nullEntriesOf(container.entries);
       if (this.repeated > this.limits.maxRepeatedValues) {
         throw new ResourceLimitError(
           'repeated-values',
