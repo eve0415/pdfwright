@@ -551,6 +551,8 @@ export type DrawEvent =
       readonly reference: PdfReference | undefined;
       /** The `sequence` of the draw event of the paint the cell is drawn for; undefined when that paint has no draw event, as for a Type 3 glyph's paint or a path paint with no path. */
       readonly paint: number | undefined;
+      /** The index of the paint's own colour space whose pattern the cell is, 0 for a fill and the index of the stroke space for a stroke. */
+      readonly space: number;
       /** The alpha constant of the paint's fill or stroke, not folded into any enclosing group's, which the cell's result is composited with (11.6.7). */
       readonly alpha: number;
       readonly coloured: boolean;
@@ -2220,7 +2222,7 @@ class Interpreter {
     if (parent !== undefined) {
       cells.push((paint, drawn) => {
         this.counted({ paint, space }, () => {
-          this.tilingCell(step, { value: parent.reference ?? value, stream: value, base, parent, group, hidden, drawn, alpha });
+          this.tilingCell(step, { value: parent.reference ?? value, stream: value, base, parent, group, hidden, drawn, space, alpha });
         });
       });
     }
@@ -2239,6 +2241,7 @@ class Interpreter {
       group,
       hidden,
       drawn,
+      space,
       alpha,
     }: {
       value: PdfObject;
@@ -2248,6 +2251,7 @@ class Interpreter {
       group: GroupCompositing;
       hidden: Hiding;
       drawn: number | undefined;
+      space: number;
       alpha: number;
     },
   ): void {
@@ -2266,7 +2270,7 @@ class Interpreter {
     const data = this.decoded(stream, step.where, undefined, reference);
     if (data !== undefined) {
       this.drawnBetween(
-        () => ({ kind: 'begin-tiling', pattern: stream, reference, paint: drawn, alpha, coloured: base === undefined, state, hidden: hidden !== false }),
+        () => ({ kind: 'begin-tiling', pattern: stream, reference, paint: drawn, space, alpha, coloured: base === undefined, state, hidden: hidden !== false }),
         'end-tiling',
         () => {
           this.nested(step.where, { value: reference, data, scope, markedContent: 'inherit', boxClip });
