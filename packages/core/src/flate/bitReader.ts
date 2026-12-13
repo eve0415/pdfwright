@@ -9,12 +9,17 @@ const huffmanError = (position: number, available: number, length: number): Pars
   new ParseError(available === 0 || length > available ? 'truncated Huffman code' : 'invalid Huffman code', Math.ceil(position / 8), 'stream-data');
 
 // RFC 1951, 3.1.1: "Data elements are packed into bytes in order of increasing bit number within the byte, i.e., starting with the least-significant bit of the byte."
+// The reader keeps the 32-bit word that starts at the byte holding bufferStart and refills it once a read would run past it, with zeros past the end of the data.
 export class BitReader {
   private position = 0;
   private readonly data: Uint8Array;
+  private readonly bitLength: number;
+  private buffer = 0;
+  private bufferStart = -32;
 
   constructor(data: Uint8Array) {
     this.data = data;
+    this.bitLength = data.length * 8;
   }
 
   get bitPosition(): number {
@@ -22,31 +27,48 @@ export class BitReader {
   }
 
   get availableBits(): number {
-    return this.data.length * 8 - this.position;
+    return this.bitLength - this.position;
   }
 
-  peekBits(count: number): number {
+  private refill(): number {
     // The position is a double, so the byte offset is an exact division rather than a 32-bit shift, which wraps at 2^32 bits; the low three bits that `& 7` keeps survive that wrap.
     const shift = this.position & 7;
-    const offset = (this.position - shift) / 8;
-    let value = (this.data[offset] ?? 0) >>> shift;
-    if (count > 8 - shift) {
-      value |= (this.data[offset + 1] ?? 0) << (8 - shift);
+    this.bufferStart = this.position - shift;
+    const offset = this.bufferStart / 8;
+    const data = this.data;
+    this.buffer = (data[offset] ?? 0) | ((data[offset + 1] ?? 0) << 8) | ((data[offset + 2] ?? 0) << 16) | ((data[offset + 3] ?? 0) << 24);
+    return shift;
+  }
+
+  /** The next `count` bits, at most 25, without moving; bits past the end of the data read as zeros. */
+  peekBits(count: number): number {
+    let shift = this.position - this.bufferStart;
+    if (shift + count > 32) {
+      shift = this.refill();
     }
-    if (count > 16 - shift) {
-      value |= (this.data[offset + 2] ?? 0) << (16 - shift);
-    }
-    return value & ((1 << count) - 1);
+    return (this.buffer >>> shift) & ((1 << count) - 1);
   }
 
   readCode(table: Uint32Array, rootBits: number, width: number): number {
-    const available = Math.min(width, this.availableBits);
-    const entry = huffmanEntry(table, rootBits, this.peekBits(available));
-    const length = entry >>> HUFFMAN_SYMBOL_BITS;
-    if (available === 0 || length === 0 || length > available) {
-      throw huffmanError(this.position, available, length);
+    const remaining = this.bitLength - this.position;
+    if (remaining < width) {
+      const entry = huffmanEntry(table, rootBits, this.peekBits(remaining));
+      const length = entry >>> HUFFMAN_SYMBOL_BITS;
+      if (remaining === 0 || length === 0 || length > remaining) {
+        throw huffmanError(this.position, remaining, length);
+      }
+      this.position += length;
+      return entry & HUFFMAN_SYMBOL_MASK;
     }
-    this.position += length;
+    let shift = this.position - this.bufferStart;
+    if (shift + width > 32) {
+      shift = this.refill();
+    }
+    const entry = huffmanEntry(table, rootBits, this.buffer >>> shift);
+    if (entry === 0) {
+      throw huffmanError(this.position, width, 0);
+    }
+    this.position += entry >>> HUFFMAN_SYMBOL_BITS;
     return entry & HUFFMAN_SYMBOL_MASK;
   }
 

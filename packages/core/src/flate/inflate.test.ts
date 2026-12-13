@@ -843,6 +843,7 @@ describe('stored block copies', () => {
     expect(() => inflateRaw(invalid)).toThrow(ParseError);
     expect(() => inflateRaw(invalid)).toThrow(expect.objectContaining({ reason: 'stream-data', offset: 5 }));
 
+    // The reader fetches a 32-bit word at a time: one at the block header, which covers LEN, and one at NLEN, which reaches two payload bytes. Reading the payload byte by byte would add four more.
     let indexedReads = 0;
     const counted = new Proxy(raw, {
       get(target, property): number | undefined | ((start: number, end: number) => Uint8Array) {
@@ -860,7 +861,7 @@ describe('stored block copies', () => {
       },
     });
     expect(inflateRaw(counted)).toStrictEqual(payload);
-    expect(indexedReads).toBe(6);
+    expect(indexedReads).toBe(8);
   });
 });
 
