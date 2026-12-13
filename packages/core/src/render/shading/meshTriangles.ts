@@ -14,11 +14,33 @@ export const MESH_COLOUR_BYTES = 32;
 /** The processed bytes each triangle a mesh draws is charged beside the pixels of its box it tests, and each point of a patch's grid evaluated. */
 export const MESH_TRIANGLE_BYTES = 16;
 
-/** The most cells a patch is divided into along u and along v. */
+/** The most cells a patch is divided into along u and along v, a power of two. */
 export const MAX_PATCH_STEPS = 32;
 
 /** The device pixels a patch cell spans at most along the larger side of its control points' box, below MAX_PATCH_STEPS cells a side. */
 export const PATCH_STEP_PIXELS = 4;
+
+// The cells a patch, or one of its edges, is divided into: the least power of two that leaves each at most PATCH_STEP_PIXELS across the larger side of the box of `points`, x and y at 2 i and 2 i + 1, and at most MAX_PATCH_STEPS. A power of two lets a patch divided finely meet one divided coarsely along the edge they share.
+const stepsOver = (points: ReadonlyArray<number>): number => {
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (let index = 0; index + 1 < points.length; index += 2) {
+    const x = points[index] ?? 0;
+    const y = points[index + 1] ?? 0;
+    minX = Math.min(minX, x);
+    maxX = Math.max(maxX, x);
+    minY = Math.min(minY, y);
+    maxY = Math.max(maxY, y);
+  }
+  const needed = Math.ceil(Math.max(maxX - minX, maxY - minY) / PATCH_STEP_PIXELS);
+  let steps = 1;
+  while (steps < needed && steps * 2 <= MAX_PATCH_STEPS) {
+    steps *= 2;
+  }
+  return steps;
+};
 
 // A vertex held while a mesh is read: its device x and y, and three values, a parametric value t normalised to 0 to 1 in its first with a Function, and sRGB from 0 to 255 without.
 const VERTEX = 5;
@@ -338,9 +360,11 @@ class MeshDrawer {
     return grid;
   }
 
-  // Draws a patch as a grid of cells, each two triangles, its points the surface S(u, v) = Σ pij Bi(u) Bj(v) and its values the bilinear interpolation of its corner values, c1 at (0, 0), c2 at (0, 1), c3 at (1, 1) and c4 at (1, 0) (ISO 32000-1:2008, 8.7.4.5.7 and 8.7.4.5.8). The grid is finer for a patch larger on the page, at most MAX_PATCH_STEPS cells a side, and its rows are drawn in order of increasing v, each in order of increasing u, so that where a patch folds over itself the larger v, and then the larger u, is drawn over the smaller. A patch whose control points' box misses the band draws nothing.
+  // Draws a patch as a grid of cells, each two triangles, its points the surface S(u, v) = Σ pij Bi(u) Bj(v) and its values the bilinear interpolation of its corner values, c1 at (0, 0), c2 at (0, 1), c3 at (1, 1) and c4 at (1, 0) (ISO 32000-1:2008, 8.7.4.5.7 and 8.7.4.5.8). The grid is finer for a patch larger on the page (stepsOver), and its rows are drawn in order of increasing v, each in order of increasing u, so that where a patch folds over itself the larger v, and then the larger u, is drawn over the smaller. A patch whose control points' box misses the band draws nothing.
+  // Each side of the grid follows the polyline of its own edge, the edge's curve at as many even steps as the edge's four control points call for (stepsOver), the grid's points between them on the polyline's segments, so that two patches sharing an edge meet along the same polyline and leave no pixel between them, however differently they are divided inside.
   private patch(points: Float64Array, corners: Float64Array): void {
     const grid = this.grid(points);
+    const { band } = this;
     let minX = Infinity;
     let minY = Infinity;
     let maxX = -Infinity;
@@ -353,11 +377,14 @@ class MeshDrawer {
       minY = Math.min(minY, y);
       maxY = Math.max(maxY, y);
     }
-    const { band } = this;
     if (!(maxX - minX < Infinity && maxY - minY < Infinity) || maxX < band.left || minX > band.right || maxY < band.top || minY > band.bottom) {
       return;
     }
-    const steps = Math.min(MAX_PATCH_STEPS, Math.max(1, Math.ceil(Math.max(maxX - minX, maxY - minY) / PATCH_STEP_PIXELS)));
+    const steps = stepsOver(grid);
+    // The control points of the edges v = 0, v = 1, u = 0 and u = 1, x and y of each.
+    const edge = (at: (index: number) => number): Array<number> => [0, 1, 2, 3].flatMap(index => [grid[at(index) * 2] ?? 0, grid[at(index) * 2 + 1] ?? 0]);
+    const edges = [edge(i => i * 4), edge(i => i * 4 + 3), edge(j => j), edge(j => 12 + j)];
+    const edgeSteps = edges.map(stepsOver);
     const row = slot(steps + 1);
     // Two rows of the grid's points, the row below at 0 and the row being made after it.
     const rows = new Float64Array(row * 2);
@@ -370,19 +397,26 @@ class MeshDrawer {
       const at = j === 0 ? 0 : row;
       for (let i = 0; i <= steps; i++) {
         const u = i / steps;
-        bernstein(u, bu);
-        let x = 0;
-        let y = 0;
-        for (let k = 0; k < 4; k++) {
-          for (let l = 0; l < 4; l++) {
-            const weight = (bu[k] ?? 0) * (bv[l] ?? 0);
-            x += weight * (grid[(k * 4 + l) * 2] ?? 0);
-            y += weight * (grid[(k * 4 + l) * 2 + 1] ?? 0);
-          }
-        }
         const point = at + slot(i);
-        rows[point] = x;
-        rows[point + 1] = y;
+        // The side the point lies on, if any, and its place along that side.
+        const side = j === 0 ? 0 : j === steps ? 1 : i === 0 ? 2 : i === steps ? 3 : -1;
+        const sideEdge = edges[side];
+        if (sideEdge === undefined) {
+          bernstein(u, bu);
+          let x = 0;
+          let y = 0;
+          for (let k = 0; k < 4; k++) {
+            for (let l = 0; l < 4; l++) {
+              const weight = (bu[k] ?? 0) * (bv[l] ?? 0);
+              x += weight * (grid[(k * 4 + l) * 2] ?? 0);
+              y += weight * (grid[(k * 4 + l) * 2 + 1] ?? 0);
+            }
+          }
+          rows[point] = x;
+          rows[point + 1] = y;
+        } else {
+          onEdge(sideEdge, edgeSteps[side] ?? 1, steps, side < 2 ? i : j, rows, point);
+        }
         for (let value = 0; value < 3; value++) {
           rows[point + 2 + value] =
             (1 - u) * (1 - v) * corner(0, value) + (1 - u) * v * corner(1, value) + u * v * corner(2, value) + u * (1 - v) * corner(3, value);
@@ -400,6 +434,36 @@ class MeshDrawer {
     }
   }
 }
+
+// The point of a cubic curve, of control points x and y at 2 m and 2 m + 1 of `controls`, at `t`.
+const curvePoint = (controls: ReadonlyArray<number>, t: number): readonly [number, number] => {
+  const weights = new Float64Array(4);
+  bernstein(t, weights);
+  let x = 0;
+  let y = 0;
+  for (let m = 0; m < 4; m++) {
+    x += (weights[m] ?? 0) * (controls[m * 2] ?? 0);
+    y += (weights[m] ?? 0) * (controls[m * 2 + 1] ?? 0);
+  }
+  return [x, y];
+};
+
+// Writes into `out` at `at` the point `index` of `steps` along the polyline of an edge's curve at `edgeSteps` even steps, `steps` a multiple of `edgeSteps`: a point of the curve where `index` falls on one of its steps, and else the point between the two around it.
+const onEdge = (controls: ReadonlyArray<number>, edgeSteps: number, steps: number, index: number, out: Float64Array, at: number): void => {
+  const ratio = steps / edgeSteps;
+  const step = Math.floor(index / ratio);
+  const [x0, y0] = curvePoint(controls, step / edgeSteps);
+  const within = index - step * ratio;
+  if (within === 0) {
+    out[at] = x0;
+    out[at + 1] = y0;
+    return;
+  }
+  const [x1, y1] = curvePoint(controls, (step + 1) / edgeSteps);
+  const f = within / ratio;
+  out[at] = x0 + (x1 - x0) * f;
+  out[at + 1] = y0 + (y1 - y0) * f;
+};
 
 // The cubic Bernstein polynomials at `t`, (1 − t)³, 3 t (1 − t)², 3 t² (1 − t) and t³, written into `out`.
 const bernstein = (t: number, out: Float64Array): void => {

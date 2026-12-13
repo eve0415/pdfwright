@@ -328,6 +328,19 @@ describe('mesh shadings in detail', () => {
     },
   );
 
+  it('leaves no pixel uncovered along a curved edge two patches of different sizes share', () => {
+    // A black Coons patch from x 0 to 130 whose right edge bows left to about x 115, its inner controls at x 110, then one with flag 2 that takes that edge and reaches x 152: the first divides into more cells than the second, and both together cover the page.
+    const first = [0, 0, 0, 0, 10, 0, 20, 0, 30, 43, 30, 87, 30, 130, 30, 110, 20, 110, 10, 130, 0, 87, 0, 43, 0, 0, 0, 0, 0];
+    const second = [2, 137, 0, 145, 0, 152, 0, 152, 10, 152, 20, 152, 30, 145, 30, 137, 30, 0, 0];
+    const page = drawn(152, 30, '/Shading<</Sh 10 0 R>>', '/Sh sh', [
+      {
+        number: 10,
+        body: mesh('/ShadingType 6/ColorSpace/DeviceGray/BitsPerCoordinate 8/BitsPerComponent 8/BitsPerFlag 8/Decode[0 255 0 255 0 1]', [first, second]),
+      },
+    ]);
+    expect(pixels(page)).toStrictEqual(Array.from({ length: 152 * 30 }, () => [0, 0, 0, 255]));
+  });
+
   it('reads a free-form vertex flag by its two least significant bits, 5 as 1', () => {
     // ISO 32000-1:2008, Table 82: only the least significant 2 bits of a flag are used.
     const page = drawn(16, 4, '/Shading<</Sh 10 0 R>>', '/Sh sh', [
