@@ -173,8 +173,11 @@ export class ByteSource {
       if (start + segment.length <= begin) {
         break;
       }
+      // CWE-407: the search reads only the bytes from `begin` to `end`, so that searching a file block by block reads each byte once.
       const low = Math.max(begin - start, 0);
-      for (let local = segment.lastIndexOf(first, end - 1 - start); local >= low; local = local === 0 ? -1 : segment.lastIndexOf(first, local - 1)) {
+      const candidates = segment.subarray(low, end - start);
+      for (let at = candidates.lastIndexOf(first); at !== -1; at = at === 0 ? -1 : candidates.lastIndexOf(first, at - 1)) {
+        const local = low + at;
         const inside = local + pattern.length <= segment.length;
         if (pattern.every((byte, offset) => (inside ? segment[local + offset] : this.byteAt(start + local + offset)) === byte)) {
           return start + local;
