@@ -29,7 +29,7 @@ import { openSampleRows } from './sampleRows.ts';
 import { alphaRow, colourKeyRow, rowBytes, unblendRow, unpackRow } from './samples.ts';
 
 /**
- * An image a paint draws: the paint event, its image or inline image shape, the matrix from the image's unit square to device space (the CTM followed by the device matrix, ISO 32000-1:2008, 8.9.4), the paint's fill alpha folded with the enclosing groups' from 0 to 255, and for a stencil mask the fill colour it paints in sRGB (8.9.6.2), a pattern's flat colour included, undefined where the fill paints nothing and for every image that is not a stencil mask.
+ * An image a paint draws: the paint event, its image or inline image shape, the matrix from the image's unit square to device space (the CTM followed by the device matrix, ISO 32000-1:2008, 8.9.4), the paint's fill alpha folded with the enclosing groups' from 0 to 255, for a stencil mask the fill colour it paints in sRGB (8.9.6.2), a pattern's flat colour included, undefined where the fill paints nothing and for every image that is not a stencil mask, and what readies the frame it is composited into for its blend mode, called once the image is known to draw and before its coverage is reserved.
  */
 export interface ImagePaint {
   readonly paint: PaintEvent;
@@ -37,6 +37,7 @@ export interface ImagePaint {
   readonly toDevice: Matrix;
   readonly alpha: number;
   readonly fill: Srgb | undefined;
+  readonly ready: () => void;
 }
 
 // The limits that bound one image's decoding and buffers: past one, the image is drawn as the placeholder with `image-over-limit`.
@@ -62,7 +63,8 @@ export const ROW_BYTES = 8;
 const corner = ([a, b, c, d, e, f]: Matrix, x: number, y: number): Point => ({ x: a * x + c * y + e, y: b * x + d * y + f });
 
 // Draws the grey placeholder over the pixels the image covers, at the paint's alpha.
-const placeholder = (page: PageRender, toDevice: Matrix, alpha: number): void => {
+const placeholder = (page: PageRender, { toDevice, alpha, ready }: ImagePaint): void => {
+  ready();
   withImageCoverage(page, toDevice, part => {
     if (part !== undefined) {
       page.target.composite(part.band, part.coverage, [MIDDLE_GREY[0], MIDDLE_GREY[1], MIDDLE_GREY[2], alpha]);
@@ -255,22 +257,35 @@ const sampleColour = (plane: Plane, u: number, v: number, axes: Axes, x: number,
   const y1 = Math.min(y0 + 1, window.rows.end - window.rows.start - 1);
   const fx = gx - x0;
   const fy = gy - y0;
+  // The four cells around the position, each weighted by its share and its alpha, summed in this order.
+  const o00 = (y0 * columns + x0) * 4;
+  const o10 = (y0 * columns + x1) * 4;
+  const o01 = (y1 * columns + x0) * 4;
+  const o11 = (y1 * columns + x1) * 4;
+  const w00 = (1 - fx) * (1 - fy) * (cells[o00 + 3] ?? 0);
+  const w10 = fx * (1 - fy) * (cells[o10 + 3] ?? 0);
+  const w01 = (1 - fx) * fy * (cells[o01 + 3] ?? 0);
+  const w11 = fx * fy * (cells[o11 + 3] ?? 0);
   let alpha = 0;
+  alpha += w00;
+  alpha += w10;
+  alpha += w01;
+  alpha += w11;
   let red = 0;
+  red += w00 * (cells[o00] ?? 0);
+  red += w10 * (cells[o10] ?? 0);
+  red += w01 * (cells[o01] ?? 0);
+  red += w11 * (cells[o11] ?? 0);
   let green = 0;
+  green += w00 * (cells[o00 + 1] ?? 0);
+  green += w10 * (cells[o10 + 1] ?? 0);
+  green += w01 * (cells[o01 + 1] ?? 0);
+  green += w11 * (cells[o11 + 1] ?? 0);
   let blue = 0;
-  const take = (column: number, row: number, weight: number): void => {
-    const offset = (row * columns + column) * 4;
-    const weighted = weight * (cells[offset + 3] ?? 0);
-    alpha += weighted;
-    red += weighted * (cells[offset] ?? 0);
-    green += weighted * (cells[offset + 1] ?? 0);
-    blue += weighted * (cells[offset + 2] ?? 0);
-  };
-  take(x0, y0, (1 - fx) * (1 - fy));
-  take(x1, y0, fx * (1 - fy));
-  take(x0, y1, (1 - fx) * fy);
-  take(x1, y1, fx * fy);
+  blue += w00 * (cells[o00 + 2] ?? 0);
+  blue += w10 * (cells[o10 + 2] ?? 0);
+  blue += w01 * (cells[o01 + 2] ?? 0);
+  blue += w11 * (cells[o11 + 2] ?? 0);
   if (alpha > 0) {
     out[at] = Math.floor(red / alpha + 0.5);
     out[at + 1] = Math.floor(green / alpha + 0.5);
@@ -503,7 +518,7 @@ export const drawImage = (page: PageRender, image: ImagePaint): void => {
     } else {
       warn(reading.warning, reading.why, reading.reason);
     }
-    placeholder(page, toDevice, alpha);
+    placeholder(page, image);
     return;
   }
   let description: ImageDescription;
@@ -514,7 +529,7 @@ export const drawImage = (page: PageRender, image: ImagePaint): void => {
       throw error;
     }
     warn('image-damaged', error.message, error.reason);
-    placeholder(page, toDevice, alpha);
+    placeholder(page, image);
     return;
   }
   // The colour space is resolved outside the image's own limits: a limit met reading it, such as a profile past maxDecodedBytes, ends the page as it does for any paint.
@@ -523,7 +538,7 @@ export const drawImage = (page: PageRender, image: ImagePaint): void => {
     const resolved = page.paints.spaceOf(paint, 0);
     if (resolved === undefined) {
       warn('image-damaged', 'it has no colour space');
-      placeholder(page, toDevice, alpha);
+      placeholder(page, image);
       return;
     }
     // A space that cannot be read is warned of by the resolver; a None Separation paints nothing (8.6.6.4), nor does a space whose colorants are left out or a Pattern space, which no image may use.
@@ -544,14 +559,15 @@ export const drawImage = (page: PageRender, image: ImagePaint): void => {
   });
   if (!maskGrey) {
     warn('image-damaged', "its soft mask's ColorSpace is not DeviceGray or another space of one colour component (11.6.5.3)", 'image-invalid');
-    placeholder(page, toDevice, alpha);
+    placeholder(page, image);
     return;
   }
   if ('warning' in plan) {
     warn(plan.warning, plan.why);
-    placeholder(page, toDevice, alpha);
+    placeholder(page, image);
     return;
   }
+  image.ready();
   const report = (failure: Failure): void => {
     const entry = failure.mask === true ? 'mask-data' : undefined;
     if (failure.kind === 'partial') {

@@ -1,5 +1,5 @@
 import type { BoxName } from '../document/loadedPage.ts';
-import type { PageGeometry } from '../document/pageGeometry.ts';
+import type { PagePlacement } from '../document/pageGeometry.ts';
 
 import { describe, expect, it } from 'vitest';
 
@@ -25,7 +25,7 @@ const makePdf = (page = '', tree = ''): Uint8Array =>
     },
   ]).bytes;
 
-const read = (bytes: Uint8Array, box: BoxName, pageIndex = 0): PageGeometry => {
+const read = (bytes: Uint8Array, box: BoxName, pageIndex = 0): PagePlacement => {
   const document = loadDocument(bytes);
   return withDocumentOperation(document, () => readPageGeometry(document, pageIndex, box));
 };
@@ -45,7 +45,7 @@ describe('readPageGeometry', () => {
       width: size[0],
       height: size[1],
       matrix,
-    } satisfies PageGeometry);
+    } satisfies PagePlacement);
   });
 
   it.each([

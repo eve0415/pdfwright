@@ -1,4 +1,4 @@
-import type { PageGeometry } from '../../document/pageGeometry.ts';
+import type { PagePlacement } from '../../document/pageGeometry.ts';
 import type { RenderedPage } from '../renderPage.ts';
 import type { RenderSize } from './deviceSpace.ts';
 
@@ -21,10 +21,10 @@ const geometryOf = (
   rotate = 0,
   userUnit = 1,
   media: readonly [number, number, number, number] = MEDIA,
-): PageGeometry => pageGeometry({ box: { rect, explicit: true }, mediaBox: { rect: media, explicit: true }, rotate, userUnit }, 'CropBox');
+): PagePlacement => pageGeometry({ box: { rect, explicit: true }, mediaBox: { rect: media, explicit: true }, rotate, userUnit }, 'CropBox');
 
 // The device space with each matrix entry's zero sign dropped, since a product of 0 and a negative number is -0 and the sign of a zero moves no pixel.
-const spaceOf = (geometry: PageGeometry, size: RenderSize, memory = new RenderMemory()) => {
+const spaceOf = (geometry: PagePlacement, size: RenderSize, memory = new RenderMemory()) => {
   const space = deviceSpace(geometry, size, memory);
   return { ...space, matrix: space.matrix.map(value => value + 0) };
 };

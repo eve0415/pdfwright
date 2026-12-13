@@ -1,6 +1,6 @@
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfReference } from '../object/pdfObject.ts';
-import type { PdfObject as PublicPdfObject, ReadonlyPdfObject as PublicReadonlyPdfObject } from '../object/publicObject.ts';
+import type { PdfObject as PublicPdfObject, ReadonlyPdfObject as PublicReadonlyPdfObject, ReadonlyPdfObjectWithoutData } from '../object/publicObject.ts';
 import type { LoadWarning } from '../parse/loadWarning.ts';
 import type { RandomAccessSource, SourcePaging } from '../parse/sourcePages.ts';
 import type { ObjectStreamMode } from '../save/objectStreamWriter.ts';
@@ -35,6 +35,7 @@ import { cloneDirect } from '../object/cloneObject.ts';
 import { cloneDictionaryShallow, parsedDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfInteger, pdfName } from '../object/pdfObject.ts';
 import { inMemory } from '../object/publicObject.ts';
+import { chargeSourceCopy } from '../object/streamBytes.ts';
 import { ByteSource } from '../parse/byteSource.ts';
 import { EndstreamIndex } from '../parse/endstreamIndex.ts';
 import { DEFAULT_MAX_TOKEN_BYTES } from '../parse/lexer.ts';
@@ -55,10 +56,10 @@ import { EditedObjects } from './editedObjects.ts';
 import { registerFontHost, undoUnitsOnFailure } from './fontRecord.ts';
 import { registerFormRecords } from './formRecord.ts';
 import { imageRowsMaxProcessedBytes, openImageRows } from './imageRows.ts';
-import { createInheritedCache, createLoadedPage, inherited } from './loadedPage.ts';
+import { createInheritedCache, createLoadedPage, inherited, isBoxName } from './loadedPage.ts';
 import { readDecodedStream, readEncodedStream } from './loadedStreams.ts';
 import { LoadLog } from './loadLog.ts';
-import { defaultMaxImageBytes, defaultMaxProcessedBytes, readInSteps, withOperation } from './operation.ts';
+import { currentMeter, defaultMaxImageBytes, defaultMaxProcessedBytes, readInSteps, withOperation } from './operation.ts';
 import { enumeratePages } from './pageTree.ts';
 import { readFromChain, reconstruct, versionNumber } from './readStructure.ts';
 import { validateSavedPageBoxes } from './savedPageBoxes.ts';
@@ -99,7 +100,7 @@ export interface LoadOptions {
   /** Approximate memory budget, in bytes, of each of two caches kept between reads: parsed objects with any joined stream data, and decoded object streams beyond the four read last; default 8 MiB. Those four stay decoded outside both, each of at most `maxDecodedBytes` of data and `maxObjectStreamMembers` members; 0 turns both caches off. Borrowed input buffers are free, as is stream data within one page of a RandomAccessSource. Segmented data costs 128 bytes per wrapper plus 256 per span. */
   parsedObjectCacheBytes?: number;
   /**
-   * For a RandomAccessSource, the bytes of each page the source is read in, a safe integer of at least 4,096; default 1 MiB. The document reads and charges the source as it would the same file given as an array of segments of this many bytes, so this value changes what `maxProcessedBytes` counts for it.
+   * For a RandomAccessSource, the bytes of each page the source is read in, a safe integer of at least 4,096; default 1 MiB. The document reads and charges the source as it would the same file given as an array of segments of this many bytes, so this value changes what `maxProcessedBytes` counts for it, except that `read` and `encodedStream` charge the copy they make of stream data across pages by its length before reading it, where segments lend views for free.
    * Ignored, and not checked, for a Uint8Array or an array of them. An invalid value throws InvalidArgumentError with reason `source-paging`.
    */
   sourcePageBytes?: number;
@@ -171,6 +172,17 @@ export type ObjectLocation =
   | { readonly kind: 'free' }
   | { readonly kind: 'absent' };
 
+/** Options for `read`. An invalid value throws InvalidArgumentError with reason `stream-options`. */
+export interface ReadOptions {
+  /**
+   * How a stream's data is read: 'memory', the default, reads it into memory as `read` describes; 'omit' returns the stream's dictionary alone, as written, without its data (ISO 32000-1:2008, 7.3.8.1).
+   * With 'omit', from a source read in pages, a stream whose Length holds and whose object lies in one page from its object number through the `stream` keyword has no page read that holds only its data, though parsing reads the page where its data ends to find `endstream`.
+   * An object that runs past that page before its data is parsed from copies of the source from its start that double in length until one holds the dictionary, so the last copy can reach into pages that hold only data, though no further from the object's start than twice the length from there to the data.
+   * A stream whose Length does not hold is parsed as any read parses it, searching its data for `endstream`. A converted image's bytes are not generated. Free, absent, deleted and mismatched references read as without the option, and other objects are read as they are.
+   */
+  readonly streamData?: 'memory' | 'omit';
+}
+
 /** Reads and edits pages and indirect objects, then saves incrementally or in full; `page` is zero-based, decoded streams default to a 16 MiB cap, invalid calls raise InvalidArgumentError, and ISO 32000-1:2008, 7.3, 7.5, and 7.7 define its PDF objects. */
 export interface LoadedDocument {
   /** A copy of the structure, so that changing it cannot change what a save writes. */
@@ -190,8 +202,14 @@ export interface LoadedDocument {
    * Reading the same reference again is a cache hit while the object is still cached. After eviction the next read parses the object again. A converted image generates fresh stream bytes on each read.
    * Free, absent and deleted references read as null, and a generation mismatch behaves as in `get`.
    * Parsing a stream resolves an indirect `/Length` (ISO 32000-1:2008, 7.3.8.2), which can decode the object stream that holds it; `LoadOptions.beforeRead` reports that before it runs.
+   * With `streamData: 'omit'`, a stream is read as its dictionary alone, as `ReadOptions` describes.
+   * From a RandomAccessSource, stream data across pages is read into one new array per page, which is charged by its length before any of it is read; data within one page is free, as the view a segment gives.
    */
-  read: (reference: PdfReference) => PublicReadonlyPdfObject;
+  read: {
+    (reference: PdfReference, options?: ReadOptions & { readonly streamData?: 'memory' }): PublicReadonlyPdfObject;
+    (reference: PdfReference, options: ReadOptions & { readonly streamData: 'omit' }): ReadonlyPdfObjectWithoutData;
+    (reference: PdfReference, options?: ReadOptions): ReadonlyPdfObjectWithoutData;
+  };
   /**
    * Queries the loaded cross-reference index, including any recovery, without reading objects, decoding streams or spending an operation's budget; works inside or outside an operation.
    * A file offset counts bytes from the start of the input; an object-stream location gives the containing stream's object number and the member's zero-based index.
@@ -212,6 +230,7 @@ export interface LoadedDocument {
   decodeStream: (reference: PdfReference, options?: DecodeStreamOptions) => DecodedStream;
   /**
    * Reads a stream's encoded bytes and filter chain.
+   * From a RandomAccessSource, data across pages is read into one new array per page, which is charged by its length before any of it is read, as `read` charges it.
    * The spans of an appended prepared image share memory with saves and with other documents that attach the same source. Keep the spans unchanged and their buffers attached.
    * A mismatched generation in the source throws a ParseError whose name is 'GenerationMismatchError' under the default policy; the subclass is not exported. With generationMismatch set to 'null', it is treated as absent, as is a mismatch on an edited object.
    * A free, absent, deleted or non-stream object throws InvalidArgumentError with reason `not-a-stream`.
@@ -265,6 +284,17 @@ const count = (value: number | undefined, fallback: number, name: string): numbe
     throw new InvalidArgumentError(`${name} must be a non-negative integer`);
   }
   return result;
+};
+
+const readStreamData = (options: unknown): 'memory' | 'omit' => {
+  if (options === null || typeof options !== 'object') {
+    throw new InvalidArgumentError('read options must be an object', 'stream-options');
+  }
+  const streamData = 'streamData' in options ? options.streamData : undefined;
+  if (streamData === undefined || streamData === 'memory' || streamData === 'omit') {
+    return streamData ?? 'memory';
+  }
+  throw new InvalidArgumentError("streamData must be 'memory' or 'omit'", 'stream-options');
 };
 
 // The callback is declared to return nothing, which an async function satisfies, so the store checks whatever it returns.
@@ -504,7 +534,19 @@ class LoadedPdf implements LoadedDocument {
       boxes: () => this.operation(() => page.boxes()),
       box: name => this.operation(() => page.box(name)),
       userUnit: () => this.operation(() => page.userUnit()),
+      // A caller without type checking can pass any value, and the page dictionary would answer for an arbitrary key.
+      geometry: (box: unknown = 'CropBox') => {
+        if (!isBoxName(box)) {
+          throw new InvalidArgumentError(
+            `geometry: box ${typeof box === 'string' ? JSON.stringify(box) : typeof box} is not one of MediaBox, CropBox, BleedBox, TrimBox, ArtBox`,
+            'page-box-name',
+            'box',
+          );
+        }
+        return this.operation(() => page.geometry(box));
+      },
       resources: () => this.operation(() => page.resources()),
+      resourcesEntry: () => this.operation(() => page.resourcesEntry()),
       setBox: (box, rect) => {
         this.operation(() => {
           page.setBox(box, rect);
@@ -532,10 +574,24 @@ class LoadedPdf implements LoadedDocument {
     return this.operation(() => this.objects.get(reference));
   }
 
-  read({ objectNumber, generation }: PdfReference): PublicReadonlyPdfObject {
+  read(reference: PdfReference, options?: ReadOptions & { readonly streamData?: 'memory' }): PublicReadonlyPdfObject;
+  read(reference: PdfReference, options: ReadOptions & { readonly streamData: 'omit' }): ReadonlyPdfObjectWithoutData;
+  read(reference: PdfReference, options?: ReadOptions): ReadonlyPdfObjectWithoutData;
+  read({ objectNumber, generation }: PdfReference, options: unknown = {}): ReadonlyPdfObjectWithoutData {
+    const streamData = readStreamData(options);
     return this.operation(() => {
       const value = this.objects.resolve(objectNumber, generation);
-      return value.kind === 'stream' ? inMemory(this.objects.materializeStream(objectNumber, value)) : value;
+      if (value.kind !== 'stream') {
+        return value;
+      }
+      // ISO 32000-1:2008, 7.3.8.1: a stream's dictionary describes its data, so it is read without the data.
+      if (streamData === 'omit') {
+        return { kind: 'stream', dictionary: value.dictionary };
+      }
+      const stream = this.objects.materializeStream(objectNumber, value);
+      // CWE-770: the copy of data across a paged source's pages is charged before it is allocated.
+      chargeSourceCopy(stream.data, currentMeter());
+      return inMemory(stream);
     });
   }
 

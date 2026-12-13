@@ -27,6 +27,8 @@
  * They include a walk whose `visit` sets a form to a copy whose direct Type 0 font, kept as a copy without its descendant's W, also holds a dictionary of 20,001 entries, the first an exact real of 10^400 over 10^400, whose numerator and denominator each convert to an infinite double, so that it compares as NaN, so that the font selected again charges each step past 4,096 of the whole walk that writes its canonical form, as a value of the same shape holding a number does.
  * They include `extractText` of a Type 0 font under a predefined CMap that gives its own CIDSystemInfo, whose load reads the descendant's indirect CIDSystemInfo.
  * They include a page that moves the text position by a TJ number alone in a font restored by Q after the reserve of dropped fonts released it, which reads the font again for its writing mode, charged nothing past what the Tf that selected it charged.
+ * They include `read` with its data and without it, and `encodedStream`, of an unfiltered stream whose data runs across three pages of a RandomAccessSource read in pages of 4,096 bytes.
  * They include `extractText`, `listFonts`, `walkPaints` and `listColorants` over three Type 0 fonts sharing an Encoding CMap and a ToUnicode CMap damaged in 2,000 entries each, so that each font's read of their problems is charged.
+ * They include `renderPage` of a fill under Multiply over another, a transparency group drawn at alpha 1 under Multiply, an isolated transparency group drawn at alpha 1, and a non-isolated transparency group at ca 0.5 that takes in its backdrop for a fill under Multiply.
  */
-export const CHARGE_REVISION: number = 41;
+export const CHARGE_REVISION: number = 43;

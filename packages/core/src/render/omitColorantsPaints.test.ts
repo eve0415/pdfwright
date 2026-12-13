@@ -395,8 +395,8 @@ describe('paints in a d1 glyph shown in a pattern', () => {
 });
 
 describe('the warnings of a paint left out', () => {
-  // M is a blend mode the renderer approximates, and K a soft mask with no group, which cannot be applied; drawn, each raises a transparency-approximated warning.
-  const states = '/ExtGState<</M<</BM/Multiply>>/K<</SMask<</S/Luminosity>>>>>>';
+  // K is a soft mask with no group, which cannot be applied; drawn, a paint under it raises a transparency-approximated warning.
+  const states = '/ExtGState<</K<</SMask<</S/Luminosity>>>>>>';
   const resources = `/ColorSpace<<${COLOUR_SPACES}>>${states}/Font<</F1 140 0 R>>/XObject<</I 110 0 R/K 111 0 R>>/Shading<</Sh 112 0 R>>`;
   const objects = [
     image(110, '100 0 R'),
@@ -411,18 +411,16 @@ describe('the warnings of a paint left out', () => {
     ['a stencil mask', `/S cs 1 scn ${placed('K', 1)}`],
     ['an image', placed('I', 1)],
     ['a shading', '/Sh sh'],
-  ] as const)('raises none for %s under a blend mode or a soft mask that cannot be applied', (_paint, paint) => {
-    for (const state of ['/M gs', '/K gs']) {
-      expect(drawnBoth({ content: `${GROUND} ${state} ${paint}`, resources, objects }, ['Spot'])).toStrictEqual(
-        asTwin({ content: `${GROUND} ${state}`, resources, objects }),
-      );
-    }
+  ] as const)('raises none for %s under a soft mask that cannot be applied', (_paint, paint) => {
+    expect(drawnBoth({ content: `${GROUND} /K gs ${paint}`, resources, objects }, ['Spot'])).toStrictEqual(
+      asTwin({ content: `${GROUND} /K gs`, resources, objects }),
+    );
   });
 });
 
 describe('paints decided from their pattern, their own space or the text they are shown in', () => {
-  // M sets Multiply, a blend mode the renderer approximates, which a paint drawn, or decided only as its space is resolved, warns of with transparency-approximated; a paint whose every part is left out before it is drawn warns of nothing. U is a Pattern space over Spot written in it.
-  const resources = `/ColorSpace<<${COLOUR_SPACES}/U[/Pattern ${SPOT}]>>/ExtGState<</M<</BM/Multiply>>>>/Font<</T0 160 0 R>>/Pattern<</T 110 0 R/H 111 0 R>>`;
+  // M sets a soft mask with no group, which cannot be applied and which a paint drawn, or decided only as its space is resolved, warns of with transparency-approximated; a paint whose every part is left out before it is drawn warns of nothing. U is a Pattern space over Spot written in it.
+  const resources = `/ColorSpace<<${COLOUR_SPACES}/U[/Pattern ${SPOT}]>>/ExtGState<</M<</SMask<</S/Luminosity>>>>>>/Font<</T0 160 0 R>>/Pattern<</T 110 0 R/H 111 0 R>>`;
   const objects = [
     ...type3(160, '400 0 0 0 400 400 d1 0 0 400 400 re f', ''),
     tiling(110),
@@ -437,7 +435,7 @@ describe('paints decided from their pattern, their own space or the text they ar
     ['a stroke in a named Separation', '/S CS 1 SCN 1 w 1 1 3 4 re S'],
     ['a fill in an uncoloured tiling pattern painted in a named Separation', '/U cs 1 /T scn 1 1 3 4 re f'],
     ["a d1 glyph shown in a shading pattern whose shading's ColorSpace is a named Separation", shownType3('T0', '/Pattern cs /H scn', 1)],
-  ] as const)('leaves out %s before it is drawn, warning of nothing under a blend mode', (_paint, paint) => {
+  ] as const)('leaves out %s before it is drawn, warning of nothing under a soft mask that cannot be applied', (_paint, paint) => {
     expect(outcome({ content: `${GROUND} /M gs ${paint}`, resources, objects }, ['Spot'])).toStrictEqual(NOTHING);
     expect(outcome({ content: `${GROUND} /M gs ${paint}`, resources, objects }).warnings.map(warning => warning.kind)).toContain('transparency-approximated');
   });
@@ -640,7 +638,7 @@ describe('paints decided as their colour space is resolved', () => {
     { number: 114, body: '<</PatternType 2/Shading 112 0 R>>' },
     { number: 150, body: '<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>' },
   ];
-  const resources = `/ColorSpace<<${COLOUR_SPACES}/X 102 0 R/P[/Pattern 102 0 R]/Q[103 0 R 100 0 R]>>/XObject<</M 110 0 R/I 111 0 R>>/Shading<</Sh 112 0 R>>/Pattern<</T 113 0 R/H 114 0 R>>/Font<</F 150 0 R>>/ExtGState<</Mul<</BM/Multiply>>>>`;
+  const resources = `/ColorSpace<<${COLOUR_SPACES}/X 102 0 R/P[/Pattern 102 0 R]/Q[103 0 R 100 0 R]>>/XObject<</M 110 0 R/I 111 0 R>>/Shading<</Sh 112 0 R>>/Pattern<</T 113 0 R/H 114 0 R>>/Font<</F 150 0 R>>/ExtGState<</Sm<</SMask<</S/Luminosity>>>>>>`;
 
   it.each([
     ['a fill', '/X cs 1 scn 1 1 3 4 re f', []],
@@ -661,12 +659,12 @@ describe('paints decided as their colour space is resolved', () => {
     );
   });
 
-  // The kinds of the warnings `paint`, under the blend mode Multiply, raises with Spot named.
+  // The kinds of the warnings `paint`, under a soft mask with no group, which cannot be applied, raises with Spot named.
   const kinds = (paint: string): Array<string> =>
-    outcome({ content: `${GROUND} /Mul gs ${paint}`, resources, objects: indirect }, ['Spot']).warnings.map(warning => warning.kind);
+    outcome({ content: `${GROUND} /Sm gs ${paint}`, resources, objects: indirect }, ['Spot']).warnings.map(warning => warning.kind);
 
-  it('raises the warning of a blend mode for a paint decided as its space is resolved, and none for one decided before it is drawn', () => {
-    // A blend mode is warned of before the paint's colour space is resolved; S, object 100, names Spot in the space itself, so its fill is decided before anything of it is looked up.
+  it('raises the warning of a soft mask that cannot be applied for a paint decided as its space is resolved, and none for one decided before it is drawn', () => {
+    // A soft mask that cannot be applied is warned of before the paint's colour space is resolved; S, object 100, names Spot in the space itself, so its fill is decided before anything of it is looked up.
     expect(kinds('/X cs 1 scn 1 1 3 4 re f')).toStrictEqual(['transparency-approximated']);
     expect(kinds('/S cs 1 scn 1 1 3 4 re f')).toStrictEqual([]);
   });

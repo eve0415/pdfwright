@@ -1,14 +1,17 @@
+import type { ReadonlyPdfDirectObject } from '../object/pdfObject.ts';
 import type { TestObject } from '../testing/pdfBuilder.ts';
 import type { LoadedDocument, LoadOptions } from './loadDocument.ts';
+import type { ResourcesEntry } from './loadedPage.ts';
 
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { isUint8Array } from '../bytes/isUint8Array.ts';
 import { GenerationMismatchError } from '../error/generationMismatchError.ts';
+import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { mm } from '../length/length.ts';
-import { pdfInteger, pdfName } from '../object/pdfObject.ts';
+import { pdfInteger, pdfName, pdfReference } from '../object/pdfObject.ts';
 import { buildPdf, streamBody } from '../testing/pdfBuilder.ts';
 
 import { objectText } from './inspectSaved.ts';
@@ -268,6 +271,76 @@ describe('one page box', () => {
   });
 });
 
+// A one-page document whose page tree root holds `tree` beside a MediaBox of 0 0 140 100, and whose page holds `page`.
+const inTree = (tree: string, page: string): LoadedDocument =>
+  loadDocument(
+    buildPdf([
+      {
+        xref: 'classic',
+        objects: [
+          { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+          { number: 2, body: `<</Type/Pages/Kids[3 0 R]/Count 1/MediaBox[0 0 140 100]${tree}>>` },
+          { number: 3, body: `<</Type/Page/Parent 2 0 R/Resources<<>>${page}>>` },
+        ],
+        trailer: '/Root 1 0 R',
+      },
+    ]).bytes,
+  );
+
+describe('page geometry', () => {
+  // ISO 32000-1:2008, 14.11.2: the CropBox is clipped to the MediaBox; 7.7.3.4: Rotate is inherited from the page tree; Table 30: UserUnit scales the size.
+  it('reads the CropBox clipped to the MediaBox, Rotate inherited from the page tree and the UserUnit, without reading a malformed ArtBox or TrimBox', () => {
+    const page = inTree('/Rotate 90', '/CropBox[-5 9 100 88]/ArtBox[0 0 x]/TrimBox 5/UserUnit 2').page(0);
+    const expected = { bbox: [0, 9, 100, 88], rotate: 90, userUnit: 2, width: 158, height: 200 };
+    expect([page.geometry(), page.geometry('CropBox')]).toStrictEqual([expected, expected]);
+    expect(() => page.boxes()).toThrow(ParseError);
+  });
+
+  it.each([
+    ['MediaBox', { bbox: [0, 0, 140, 100], rotate: 0, userUnit: 1, width: 140, height: 100 }],
+    ['TrimBox', { bbox: [3, 4, 97, 66], rotate: 0, userUnit: 1, width: 94, height: 62 }],
+    ['BleedBox', { bbox: [1, 2, 99, 68], rotate: 0, userUnit: 1, width: 98, height: 66 }],
+  ] as const)('reads the %s', (box, expected) => {
+    expect(inTree('', '/CropBox[1 2 99 68]/TrimBox[3 4 97 66]/ArtBox[0 0 x]').page(0).geometry(box)).toStrictEqual(expected);
+  });
+
+  it.each([
+    [-90, [270, 100, 140]],
+    [450, [90, 100, 140]],
+    [180, [180, 140, 100]],
+  ])('normalises Rotate %i to a clockwise turn within one revolution', (rotate, expected) => {
+    const geometry = inTree(`/Rotate ${String(rotate)}`, '')
+      .page(0)
+      .geometry();
+    expect([geometry.rotate, geometry.width, geometry.height]).toStrictEqual(expected);
+  });
+
+  it.each([45, 91])('refuses Rotate %i, which is not a multiple of 90', rotate => {
+    const page = inTree(`/Rotate ${String(rotate)}`, '').page(0);
+    expect(() => page.geometry()).toThrow(ParseError);
+    expect(() => page.geometry()).toThrow(expect.objectContaining({ reason: 'page-rotate' }));
+  });
+
+  // An unknown name would otherwise read whatever the page dictionary holds under that key, here a box of its own.
+  it('refuses a box that is not one of the five page boundaries and reads the ArtBox', () => {
+    const page = inTree('', '/CropBox[1 2 99 68]/ArtBox[2 3 98 67]/CroupBox[1 1 5 5]').page(0);
+    const croup = () =>
+      // @ts-expect-error -- a caller without type checking can pass any value.
+      page.geometry('CroupBox');
+    expect(croup).toThrow(InvalidArgumentError);
+    expect(croup).toThrow(expect.objectContaining({ reason: 'page-box-name', argument: 'box' }));
+    expect(page.geometry('ArtBox')).toStrictEqual({ bbox: [2, 3, 98, 67], rotate: 0, userUnit: 1, width: 96, height: 64 });
+  });
+
+  // The CropBox meets the MediaBox along its right side at x 140, so it has no area inside it; one point further in, it has.
+  it('refuses a CropBox with no area inside the MediaBox and reads one a point wide', () => {
+    const refused = inTree('', '/CropBox[140 0 200 50]').page(0);
+    expect(() => refused.geometry()).toThrow(ValidationError);
+    expect(() => refused.geometry()).toThrow(expect.objectContaining({ reason: 'page-box-empty' }));
+    expect(inTree('', '/CropBox[139 0 200 50]').page(0).geometry()).toStrictEqual({ bbox: [139, 0, 140, 50], rotate: 0, userUnit: 1, width: 1, height: 50 });
+  });
+});
+
 describe('page resources', () => {
   // ISO 32000-1:2008, 7.7.3.3, Table 30: Resources is a dictionary. A page whose Resources is damaged loads, and reading its resources throws.
   it.each([
@@ -333,6 +406,99 @@ describe('page resources', () => {
       pages,
       [2, 2, 1],
     ]);
+  });
+});
+
+// A page 3 under the page tree node 4, under the root 2, which holds Resources 9 0 R; node 4 holds `middle` and the page `page`; objects 5 and 9 are resource dictionaries.
+const twoLevels = (middle: string, page: string): LoadedDocument =>
+  loadDocument(
+    buildPdf([
+      {
+        xref: 'classic',
+        objects: [
+          { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+          { number: 2, body: '<</Type/Pages/Kids[4 0 R]/Count 1/MediaBox[0 0 10 10]/Resources 9 0 R>>' },
+          { number: 4, body: `<</Type/Pages/Parent 2 0 R/Kids[3 0 R]/Count 1${middle}>>` },
+          { number: 3, body: `<</Type/Page/Parent 4 0 R${page}>>` },
+          { number: 5, body: '<</Font<<>>>>' },
+          { number: 9, body: '<</XObject<<>>>>' },
+        ],
+        trailer: '/Root 1 0 R',
+      },
+    ]).bytes,
+  );
+
+const keysOf = (value: ReadonlyPdfDirectObject | undefined): ReadonlyArray<string> | undefined =>
+  value?.kind === 'dictionary' ? [...value.entries.entries()].map(([key]) => new TextDecoder().decode(key)) : undefined;
+
+// ISO 32000-1:2008, 7.7.3.4 and Table 30: Resources is inherited from the nearest page tree node that holds it.
+describe('the Resources entry of a page', () => {
+  it.each([
+    ['the nearest page tree node', '/Resources 5 0 R', '', { value: pdfReference(5, 0), inheritedFrom: pdfReference(4, 0) }],
+    ['the root, past a node without one', '', '', { value: pdfReference(9, 0), inheritedFrom: pdfReference(2, 0) }],
+    [
+      'the nearest node, past a page Resources that refers to a missing object',
+      '/Resources 5 0 R',
+      '/Resources 8 0 R',
+      { value: pdfReference(5, 0), inheritedFrom: pdfReference(4, 0) },
+    ],
+    ['the page itself, as an indirect object', '/Resources 5 0 R', '/Resources 9 0 R', { value: pdfReference(9, 0) }],
+    ['the page itself, as an integer the entry should not be', '/Resources 5 0 R', '/Resources 7', { value: pdfInteger(7) }],
+  ])('reads the entry as written when it comes from %s', (_, middle, page, expected) => {
+    expect(twoLevels(middle, page).page(0).resourcesEntry()).toStrictEqual(expected);
+  });
+
+  it('reads a direct Resources of the page itself as the dictionary written there', () => {
+    const entry = twoLevels('/Resources 5 0 R', '/Resources<</ColorSpace<<>>>>').page(0).resourcesEntry();
+    expect([Object.keys(entry), keysOf(entry.value)]).toStrictEqual([['value'], ['ColorSpace']]);
+  });
+
+  it('reads no value for a page with no Resources on itself or an ancestor', () => {
+    expect(withResources('', '', []).page(0).resourcesEntry()).toStrictEqual({ value: undefined });
+  });
+
+  // ISO 32000-1:2008, 7.3.10: whether a reference names null decides whether the entry is present, so the object it names is parsed, and an object that does not parse is refused where it lies.
+  it.each([
+    ['its own', '', '/Resources 9 0 R'],
+    ['an inherited', '/Resources 9 0 R', ''],
+  ])('refuses %s Resources that refers to an object that does not parse, at that object', (_, parent, page) => {
+    const pdf = buildPdf([
+      {
+        xref: 'classic',
+        objects: [
+          { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+          { number: 2, body: `<</Type/Pages/Kids[3 0 R]/Count 1${parent}>>` },
+          { number: 3, body: `<</Type/Page/Parent 2 0 R/MediaBox[0 0 10 10]${page}>>` },
+          { number: 9, body: '<</A [ 1 2' },
+          { number: 10, body: 'null' },
+        ],
+        trailer: '/Root 1 0 R',
+      },
+    ]);
+    const read = (): ResourcesEntry => loadDocument(pdf.bytes).page(0).resourcesEntry();
+    expect(read).toThrow(ParseError);
+    // The offset lies in object 9, from its first byte up to object 10.
+    const offset = ((): number | undefined => {
+      try {
+        read();
+      } catch (error: unknown) {
+        return error instanceof ParseError ? error.offset : undefined;
+      }
+      return undefined;
+    })();
+    expect([offset !== undefined && offset >= (pdf.offsets.get(9) ?? 0), offset !== undefined && offset < (pdf.offsets.get(10) ?? 0)]).toStrictEqual([
+      true,
+      true,
+    ]);
+  });
+
+  it('returns a fresh reference to the node it is inherited from', () => {
+    const page = twoLevels('/Resources 5 0 R', '').page(0);
+    const first = page.resourcesEntry().inheritedFrom;
+    if (first !== undefined) {
+      first.objectNumber = 9;
+    }
+    expect(page.resourcesEntry().inheritedFrom).toStrictEqual(pdfReference(4, 0));
   });
 });
 

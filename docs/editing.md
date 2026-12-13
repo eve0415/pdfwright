@@ -10,6 +10,7 @@ The [README](../README.md#editing-an-existing-file) shows an edit that adds a pl
 
 A page whose `Resources` cannot be parsed or is not a dictionary still loads, and `page(index).resources()` throws `ParseError`. The other operations treat such a page as follows:
 
+- `resourcesEntry` returns a `Resources` entry that is not a dictionary as written, and throws `ParseError` for one that refers to an object that cannot be parsed.
 - `appendContent` still adds content that needs no resources to the page and leaves its `Resources` as it is.
 - `addResource` and drawn content that uses a resource throw `ParseError` before anything changes.
 - `listFonts`, `listColorants` and `extractText` report a `Resources` entry that cannot be parsed or is neither a dictionary nor a stream on that page.
@@ -57,6 +58,7 @@ A save returns views of the input plus the new bytes, and the entry points liste
 | Stream data that one chunk holds, in a save loaded again                                                                                       | Read as a view of it                             |                                                                                  |
 | Stream data split across input segments                                                                                                        | Read as ordered spans that borrow those segments | A full rewrite emits each span as a view, whatever its size                      |
 | `read(reference)`                                                                                                                              | Borrows the object and any stored stream data    | The value and its contents must stay unchanged                                   |
+| A loaded page's `resourcesEntry().value`                                                                                                       | Borrowed                                         | The value and its contents must stay unchanged                                   |
 | `get(reference)`                                                                                                                               | Copies the object and each stream span           |                                                                                  |
 | `decodeStream(reference)`                                                                                                                      | Returns an owned contiguous array                |                                                                                  |
 | Byte arrays passed to `loadDocument`, a loaded document's `set` and `object`, a loaded page's `addResource`, and a created document's `object` | Borrowed                                         | Fixed-length views over the original buffers for segmented input and stream data |
@@ -89,7 +91,7 @@ A view keeps its whole buffer reachable, so a PDF given as a subarray of a large
 
 ### A random-access source
 
-`loadDocument` also takes a `RandomAccessSource`, a `byteLength` and a synchronous `read(offset, target)`, and borrows none of its memory: each page it reads, and each range of stream data it reads for a caller, is a new array that belongs to the document or to the caller. What it borrows is the file itself, so every read of a range must return the same bytes while the document is in use. `get`, `read`, `encodedStream` and the `read` that `decodeStream` passes to `onIndirectRead` give stream data in memory, as the same file given as an array of segments of `sourcePageBytes` would: one array for data within a page, else one span per page it touches.
+`loadDocument` also takes a `RandomAccessSource`, a `byteLength` and a synchronous `read(offset, target)`, and borrows none of its memory: each page it reads, and each range of stream data it reads for a caller, is a new array that belongs to the document or to the caller. What it borrows is the file itself, so every read of a range must return the same bytes while the document is in use. `get`, `read`, `encodedStream` and the `read` that `decodeStream` passes to `onIndirectRead` give stream data in memory, as the same file given as an array of segments of `sourcePageBytes` would: one array for data within a page, else one span per page it touches. Where segments would lend views of data across pages, `read` and `encodedStream` read it into new arrays and charge that copy by its length before reading it; the `read` given to `onIndirectRead` makes the copy uncharged.
 Edits are kept as for any loaded document, but `save`, `copyPage` and `placePage`, which copy bytes of the source, throw `InvalidArgumentError` with reason `paged-source` before reading anything.
 
 ### Prepared images
@@ -143,6 +145,8 @@ The ten-page peak measured 110.3 MB against a 120 MB ceiling, and a smaller file
 ### Borrowed objects
 
 `document.read(reference)` returns a `ReadonlyPdfObject` from the loaded document or its edits. Free, absent and deleted references return a PDF null object, and generation mismatches follow the same policy as `get`.
+
+`document.read(reference, { streamData: 'omit' })` returns a stream's dictionary without its data, reading from a `RandomAccessSource` no page that holds only the data of a stream whose Length holds when the object lies in one page up to its data, though an object that runs past that page is parsed from copies that can reach into its data, and generating none for a converted image; every other object reads as it does without the option.
 
 The borrowed value stays valid while the document is in use. Keep the value and its contents unchanged, including dictionary keys and byte arrays, and keep their buffers attached. A repeat read reuses the same parsed object while it is cached. After eviction another read parses it again.
 

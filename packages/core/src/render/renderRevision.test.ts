@@ -54,6 +54,8 @@ const expectedInputs = {
   editedProviderOrdering: 'e09a462d7cabf5084c9790134c81319918c1803cff47a53efc7df10b6f43a5cd',
   maskPageEdge: '1b0827cbfbf5c441c946da3c010c83b2bf4d74ad6fd23b80a6df7b93c2ac3f89',
   addedPastListed: '133e4606be9c339d766f1289e5811e26f354dd93316cf8d9393375d97ad9c61a',
+  blendModes: 'ee9d7d83d0f8b4bbd80d100e882aa6557684ec64d2c1d38fecfb033451a2f5f9',
+  nonIsolatedBlend: '22b69ea6cc562911b87940f92b28628092c5efe0256e8d8f96196b6ae5109ecc',
 };
 
 // Drawn at 144 pixels per inch, each point is two pixels; curves, slanted edges and coordinates off the half point fall inside pixels and are anti-aliased.
@@ -583,6 +585,57 @@ const editedProviderFlags = (): Uint8Array<ArrayBuffer> =>
   ]);
 
 // A page that shows A in font 10, a TrueType font whose Widths names object 2,147,483,648, past every number the cross-reference stream lists, then A in font 11, for which fontProvider is asked and adds an array that gives A a width of 1000, and AA in font 10 again: the stream lists object 2,147,483,647, so the array takes 2,147,483,648, font 10 is read again, and the second A of AA is drawn 10 points after the first.
+// The standard blend modes of ISO 32000-1:2008, 11.3.5, Tables 136 and 137, in table order.
+const BLEND_MODES = [
+  'Normal',
+  'Multiply',
+  'Screen',
+  'Overlay',
+  'Darken',
+  'Lighten',
+  'ColorDodge',
+  'ColorBurn',
+  'HardLight',
+  'SoftLight',
+  'Difference',
+  'Exclusion',
+  'Hue',
+  'Saturation',
+  'Color',
+  'Luminosity',
+] as const;
+
+// A bar for each standard blend mode, off the pixel grid, across an orange and a blue stripe and the white page above them, alternately at ca 1 and ca 0.7, then a fill and stroke painted together under Hue (11.3.5, 11.3.6, 11.7.4.4).
+const blendModes = (): Uint8Array<ArrayBuffer> =>
+  pagePdf(
+    '/MediaBox[0 0 42 24]',
+    `/ExtGState<<${BLEND_MODES.map((mode, index) => `/B${String(index)}<</BM/${mode}/ca ${index % 2 === 0 ? '1' : '0.7'}>>`).join('')}>>`,
+    [
+      '0.8 0.4 0.2 rg 0 0 42 8 re f 0.1 0.6 0.9 rg 0 8 42 8 re f 0.4 0.2 0.6 rg',
+      ...BLEND_MODES.map((_, index) => `/B${String(index)} gs ${(0.7 + index * 2.55).toFixed(2)} 1.3 1.9 20.4 re f`),
+      '/B12 gs 0.9 0.8 0.1 rg 0.2 0.5 0.2 RG 1.5 w 6 5 30 12 re B',
+    ].join(' '),
+  );
+
+// A non-isolated group at ca 0.6 holding a curve under Multiply and a non-isolated group drawn under Screen at ca 0.5 that holds a fill under Difference, and an isolated group under Multiply holding a fill under ColorBurn, over two stripes (11.4.5, 11.4.8).
+const nonIsolatedBlend = (): Uint8Array<ArrayBuffer> =>
+  pagePdf(
+    '/MediaBox[0 0 40 24]',
+    '/ExtGState<</Outer<</ca 0.6>>/Mul<</BM/Multiply>>>>/XObject<</Fm 10 0 R/Iso 12 0 R>>',
+    '0.9 0.8 0.2 rg 0 4 40 8 re f 0.2 0.3 0.8 rg 0 14 40 8 re f q /Outer gs /Fm Do Q /Mul gs /Iso Do',
+    [
+      groupForm(
+        10,
+        '0 0 40 24',
+        '/Mul gs 0.8 0.1 0.1 rg 2 2 m 30 2 l 18 22 l h f /Scr gs /Inner Do',
+        '/I false',
+        '/Resources<</ExtGState<</Mul<</BM/Multiply>>/Scr<</BM/Screen/ca 0.5>>>>/XObject<</Inner 11 0 R>>>>',
+      ),
+      groupForm(11, '10 6 36 24', '/Dif gs 0.1 0.6 0.3 rg 10.5 6.5 16 12 re f', '', '/Resources<</ExtGState<</Dif<</BM/Difference>>>>>>'),
+      groupForm(12, '20 0 40 24', '/Burn gs 0.5 0.1 0.7 rg 22.3 1.6 15 20 re f', '/I true', '/Resources<</ExtGState<</Burn<</BM/ColorBurn>>>>>>'),
+    ],
+  );
+
 const addedPastListed = (): Uint8Array<ArrayBuffer> =>
   buildPdf([
     {
@@ -699,6 +752,8 @@ it('pins the render revision and the pixels and PNG bytes of fixed pages', async
     editedProviderOrdering: editedProviderOrdering(),
     maskPageEdge: maskPageEdge(),
     addedPastListed: addedPastListed(),
+    blendModes: blendModes(),
+    nonIsolatedBlend: nonIsolatedBlend(),
   };
   const inputHashes = Object.fromEntries(await Promise.all(Object.entries(inputs).map(async ([name, bytes]) => [name, await sha256(bytes)] as const)));
   assert.deepEqual(inputHashes, expectedInputs, 'An input fixture changed. Record its new hash and the resulting hashes at the same RENDER_REVISION.');

@@ -87,6 +87,13 @@ export const memoryStreamBytes = (bytes: StreamBytes): MemoryStreamBytes => {
   );
 };
 
+/** Charges the meter the copy `memoryStreamBytes` makes of data in a paged source across pages, before any of it is read; data within one page stands for the view a segment gives and is free, as in `heldContiguousBytes`. */
+export const chargeSourceCopy = (bytes: StreamBytes, meter: CopyMeter): void => {
+  if (isSourceStreamBytes(bytes) && bytes.spanCount > 1) {
+    meter.charge(bytes.byteLength);
+  }
+};
+
 type ContiguousBytes<Data extends MemoryStreamBytes> = Data extends Uint8Array<infer Backing> ? Uint8Array<Backing> : ReturnType<typeof joinStreamSpans>;
 
 /** Returns the original array for contiguous data or copies the spans in order into one new array, charging the copy to the supplied meter when present. */

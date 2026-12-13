@@ -33,7 +33,7 @@ const page = (content: string, resources = '', objects: ReadonlyArray<TestObject
   loadDocument(textPdfBytes({ pages: [{ content, resources, mediaBox: '0 0 1 1' }], objects }));
 
 const render = (document: LoadedDocument) => renderPage(document, 0, { size: { kind: 'resolution', pixelsPerInch: 72 } });
-const pixel = { width: 1, height: 1, rgba: new Uint8ClampedArray([255, 0, 0, 255]), warnings: [] };
+const pixel = { width: 1, height: 1, pageWidth: 1, pageHeight: 1, rgba: new Uint8ClampedArray([255, 0, 0, 255]), warnings: [] };
 
 const refused = (run: () => void): void => {
   let refusal: unknown;

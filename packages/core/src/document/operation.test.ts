@@ -552,9 +552,20 @@ describe('every public entry point that takes a document', () => {
     boxes: { exhausts: page => page.boxes() },
     box: { exhausts: page => page.box('TrimBox') },
     userUnit: { exempt: 'reads only the page, which loading read' },
+    geometry: { exhausts: page => page.geometry() },
     resources: {
       exempt: 'reads the page and its Resources, which loading read',
       rereads: { read: page => page.resources(), gives: '<</Font 15 0 R/ColorSpace 16 0 R>>' },
+    },
+    resourcesEntry: {
+      exempt: 'reads the page and its Resources, which loading read',
+      rereads: {
+        read: page => {
+          const { value } = page.resourcesEntry();
+          return value?.kind === 'reference' ? pdfReference(value.objectNumber, value.generation) : undefined;
+        },
+        gives: '4 0 R',
+      },
     },
     setBox: {
       exhausts: page => {
