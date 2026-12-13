@@ -407,7 +407,7 @@ class LoadedPdf implements LoadedDocument {
   private readonly fontBuilds: ContentContext['fontBuilds'] = new Map();
   private readonly base: SaveBase | undefined;
   private readonly maxDecodedBytes: number;
-  private readonly limits: OperationLimits & { readonly maxSourceReadBytes: number };
+  private readonly operationLimits: OperationLimits & { readonly maxSourceReadBytes: number };
   private pdfx4Version = false;
   private pdfx4CatalogLowered = false;
 
@@ -415,7 +415,7 @@ class LoadedPdf implements LoadedDocument {
     this.handles = createDocumentHandles({ fractionDigits: DEFAULT_FRACTION_DIGITS, asciiOnlyColorants: parts.asciiOnlyColorants });
     this.base = parts.read.base;
     this.maxDecodedBytes = parts.maxDecodedBytes;
-    this.limits = parts.limits;
+    this.operationLimits = parts.limits;
     this.sourceStructure = parts.read.structure;
     this.objects = new EditedObjects(parts.read.store);
     this.log = parts.log;
@@ -477,7 +477,7 @@ class LoadedPdf implements LoadedDocument {
 
   // Each public call that can read the source is one operation under the document's processed-bytes budget. Every one but appending content may read the objects of the fonts appended content shows, so it builds those that changed first, as part of the same operation.
   private operation<T>(run: () => T, fonts: 'materialize' | 'defer' = 'materialize'): T {
-    return withOperation([this], this.limits, () => {
+    return withOperation([this], this.operationLimits, () => {
       if (fonts === 'materialize') {
         this.materializeFonts();
       }
@@ -656,10 +656,10 @@ class LoadedPdf implements LoadedDocument {
 
   imageRows(reference: PdfReference, options?: ImageRowsOptions): Generator<Uint8Array<ArrayBuffer>> {
     const { maxProcessedBytes, rows } = this.operation(() => ({
-      maxProcessedBytes: imageRowsMaxProcessedBytes(this.limits.maxProcessedBytes, options),
+      maxProcessedBytes: imageRowsMaxProcessedBytes(this.operationLimits.maxProcessedBytes, options),
       rows: openImageRows(this.objects, reference, this.maxDecodedBytes, options),
     }));
-    return readInSteps(rows, [this], { ...this.limits, maxProcessedBytes });
+    return readInSteps(rows, [this], { ...this.operationLimits, maxProcessedBytes });
   }
 
   set(reference: PdfReference, value: PublicPdfObject | PublicReadonlyPdfObject): void {
@@ -837,7 +837,7 @@ class LoadedPdf implements LoadedDocument {
       maxGeneratedXrefEntries: count(options.maxGeneratedXrefEntries, 10_000_000, 'maxGeneratedXrefEntries'),
       fileIdentifier: options.fileIdentifier ?? 'derive',
       warnings,
-      ...this.limits,
+      ...this.operationLimits,
       owner: this,
     };
     return mode === 'full' ? fullRewrite(input, generate) : incrementalSave(input);
