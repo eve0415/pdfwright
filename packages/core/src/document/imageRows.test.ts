@@ -1100,7 +1100,9 @@ describe('imageRows', () => {
       const reference = addImage(document, { ...gray(100, 1), ...flate() }, deflateZlib(concat(rows)));
       // The read decodes one chunk of 65,536 bytes, which holds the one row; decodeStream inflates all 200,000.
       expect(readRows(document, reference, { maxFilterOutputBytes: 65_536 })).toStrictEqual([rows[0]]);
+      expect(() => readRows(document, reference, { maxFilterOutputBytes: 65_535 })).toThrow(ResourceLimitError);
       expect(() => readRows(document, reference, { maxFilterOutputBytes: 65_535 })).toThrow(expect.objectContaining({ reason: 'max-filter-output-bytes' }));
+      expect(() => document.decodeStream(reference, { maxFilterOutputBytes: 65_536 })).toThrow(ResourceLimitError);
       expect(() => document.decodeStream(reference, { maxFilterOutputBytes: 65_536 })).toThrow(expect.objectContaining({ reason: 'max-filter-output-bytes' }));
     });
 
@@ -1109,9 +1111,11 @@ describe('imageRows', () => {
       const reference = addImage(document, whitespaceChain, whitespaceEncoded);
       // The read of rows also charges maxProcessedBytes the encoded data, which no filter produces.
       const maxProcessedBytes = whitespaceEncoded.length + whitespaceOutput - 1;
+      expect(() => readRows(document, reference, { maxProcessedBytes, maxFilterOutputBytes: whitespaceOutput - 1 })).toThrow(ResourceLimitError);
       expect(() => readRows(document, reference, { maxProcessedBytes, maxFilterOutputBytes: whitespaceOutput - 1 })).toThrow(
         expect.objectContaining({ reason: 'max-processed-bytes' }),
       );
+      expect(() => readRows(document, reference, { maxProcessedBytes, maxFilterOutputBytes: whitespaceOutput - 2 })).toThrow(ResourceLimitError);
       expect(() => readRows(document, reference, { maxProcessedBytes, maxFilterOutputBytes: whitespaceOutput - 2 })).toThrow(
         expect.objectContaining({ reason: 'max-filter-output-bytes' }),
       );
