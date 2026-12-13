@@ -143,6 +143,26 @@ export interface LoadOptions {
   beforeRead?: (read: SourceRead) => void;
 }
 
+/**
+ * The limits a document was loaded with: each `max` option of LoadOptions as given, or the default it took, the defaults that grow with the file's length included. A caller that wants a per-call option only to tighten a limit, such as `decodeStream`'s `maxDecodedBytes`, which may also raise it, passes the smaller of its value and the one here.
+ * The cache and paging sizes and the policies of LoadOptions are not limits and are not listed.
+ */
+export interface DocumentLimits {
+  readonly maxDecodedBytes: number;
+  readonly maxNesting: number;
+  readonly maxCarrierScanSteps: number;
+  readonly maxPageTreeDepth: number;
+  readonly maxObjectValues: number;
+  readonly maxTokenBytes: number;
+  readonly maxObjectStreamMembers: number;
+  readonly maxProcessedBytes: number;
+  readonly maxLoadProcessedBytes: number;
+  readonly maxImageBytes: number;
+  /** `Infinity` when the option was absent or null, which leaves the allowance unbounded. */
+  readonly maxSourceReadBytes: number;
+  readonly maxRecoveredObjects: number;
+}
+
 /** A read of the source a loaded document is about to make: the parse of object `objectNumber` where the index locates it, or the decode of object stream `objectNumber`, whose object is at `offset` in the file. A read the caches serve is not made, so it is not reported. */
 export type SourceRead =
   | { readonly kind: 'object'; readonly objectNumber: number; readonly location: Extract<ObjectLocation, { readonly kind: 'file' | 'object-stream' }> }
@@ -203,6 +223,8 @@ export interface LoadedDocument {
   readonly structure: DocumentStructure;
   /** The warnings so far, in the order they were reported; objects read after loading can add more. The first 1,024 are kept, and one final `warnings-truncated` warning counts the rest, repeats included. */
   readonly warnings: ReadonlyArray<LoadWarning>;
+  /** The limits the document was loaded with, frozen. */
+  readonly limits: DocumentLimits;
   readonly pageCount: number;
   /** The page at a 0-based index; InvalidArgumentError when out of range. */
   page: (index: number) => LoadedPage;
@@ -386,6 +408,7 @@ interface LoadedParts {
   readonly limits: OperationLimits & { readonly maxSourceReadBytes: number };
   readonly maxCarrierScanSteps: number;
   readonly asciiOnlyColorants: boolean;
+  readonly documentLimits: DocumentLimits;
 }
 
 const VERSION = pdfName('Version').bytes;
@@ -408,6 +431,7 @@ class LoadedPdf implements LoadedDocument {
   private readonly base: SaveBase | undefined;
   private readonly maxDecodedBytes: number;
   private readonly operationLimits: OperationLimits & { readonly maxSourceReadBytes: number };
+  private readonly documentLimits: DocumentLimits;
   private pdfx4Version = false;
   private pdfx4CatalogLowered = false;
 
@@ -416,6 +440,7 @@ class LoadedPdf implements LoadedDocument {
     this.base = parts.read.base;
     this.maxDecodedBytes = parts.maxDecodedBytes;
     this.operationLimits = parts.limits;
+    this.documentLimits = parts.documentLimits;
     this.sourceStructure = parts.read.structure;
     this.objects = new EditedObjects(parts.read.store);
     this.log = parts.log;
@@ -457,6 +482,10 @@ class LoadedPdf implements LoadedDocument {
 
   get warnings(): ReadonlyArray<LoadWarning> {
     return this.log.warnings;
+  }
+
+  get limits(): DocumentLimits {
+    return this.documentLimits;
   }
 
   separation(options: SeparationOptions): Separation {
@@ -896,10 +925,15 @@ export const loadDocument = (input: Uint8Array | ReadonlyArray<Uint8Array> | Ran
   // The exhaustion message names the option that set the load's allowance, so it names maxProcessedBytes when maxLoadProcessedBytes defaulted to it.
   const processedBytesOption = options.maxLoadProcessedBytes === undefined ? 'maxProcessedBytes' : 'maxLoadProcessedBytes';
   // The source stands for the document until it exists, so a load made inside another document's operation has its own budget. The load spends its own allowance, and the document keeps `limits` for every later call.
-  return withOperation([source], { ...limits, maxProcessedBytes: maxLoadProcessedBytes, processedBytesOption }, () => load(source, { options, limits }));
+  return withOperation([source], { ...limits, maxProcessedBytes: maxLoadProcessedBytes, processedBytesOption }, () =>
+    load(source, { options, limits, maxLoadProcessedBytes }),
+  );
 };
 
-const load = (source: ByteSource, { options, limits }: { options: LoadOptions; limits: LoadedParts['limits'] }): LoadedDocument => {
+const load = (
+  source: ByteSource,
+  { options, limits, maxLoadProcessedBytes }: { options: LoadOptions; limits: LoadedParts['limits']; maxLoadProcessedBytes: number },
+): LoadedDocument => {
   // One index of the source's endstream keywords and runs of white space serves the cross-reference streams and the document's reads.
   const endstreams = new EndstreamIndex(source);
   const session: LoadSession = {
@@ -909,6 +943,7 @@ const load = (source: ByteSource, { options, limits }: { options: LoadOptions; l
     names: new Map(),
   };
   const { log } = session;
+  const maxPageTreeDepth = count(options.maxPageTreeDepth, 256, 'maxPageTreeDepth');
   const header = locateHeader(session.source);
   if (header !== undefined && header.offset > 0) {
     log.warn({ code: 'junk-before-header', detail: `${String(header.offset)} bytes precede the header`, offset: 0 });
@@ -922,7 +957,7 @@ const load = (source: ByteSource, { options, limits }: { options: LoadOptions; l
     }
     const pages = enumeratePages(store, catalog.entries.get(PAGES), {
       pageCountMismatch: options.pageCountMismatch ?? 'error',
-      maxPageTreeDepth: count(options.maxPageTreeDepth, 256, 'maxPageTreeDepth'),
+      maxPageTreeDepth,
       warn,
     });
     const absent = resourcesAbsence(store);
@@ -986,6 +1021,7 @@ const load = (source: ByteSource, { options, limits }: { options: LoadOptions; l
   if (status === 'intact' && log.tolerated) {
     status = 'tolerated';
   }
+  const maxCarrierScanSteps = count(options.maxCarrierScanSteps, 16 * 1024 * 1024, 'maxCarrierScanSteps');
   return new LoadedPdf({
     read: { ...read, structure: { ...read.structure, status } },
     log,
@@ -993,7 +1029,21 @@ const load = (source: ByteSource, { options, limits }: { options: LoadOptions; l
     maxNesting: session.options.maxNesting,
     maxDecodedBytes: session.options.maxDecodedBytes,
     limits,
-    maxCarrierScanSteps: count(options.maxCarrierScanSteps, 16 * 1024 * 1024, 'maxCarrierScanSteps'),
+    maxCarrierScanSteps,
     asciiOnlyColorants: options.colorantPolicy?.asciiOnly === true,
+    documentLimits: Object.freeze({
+      maxDecodedBytes: session.options.maxDecodedBytes,
+      maxNesting: session.options.maxNesting,
+      maxCarrierScanSteps,
+      maxPageTreeDepth,
+      maxObjectValues: session.options.maxObjectValues,
+      maxTokenBytes: session.options.maxTokenBytes,
+      maxObjectStreamMembers: session.options.maxObjectStreamMembers,
+      maxProcessedBytes: limits.maxProcessedBytes,
+      maxLoadProcessedBytes,
+      maxImageBytes: limits.maxImageBytes,
+      maxSourceReadBytes: limits.maxSourceReadBytes,
+      maxRecoveredObjects: session.options.maxRecoveredObjects,
+    }),
   });
 };
