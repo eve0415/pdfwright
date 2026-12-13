@@ -103,3 +103,84 @@ describe('chunked inflate output', () => {
     expect(collect(output)).toStrictEqual([byteAt(0), ...Array.from({ length: 6 }, () => byteAt(1))]);
   });
 });
+
+// The bytes `count` pushes write, then each copy applied a byte at a time, as RFC 1951, 3.2.3 defines it.
+const modelled = (count: number, copies: ReadonlyArray<readonly [distance: number, length: number]>): Array<number> => {
+  const bytes = Array.from({ length: count }, (_, position) => byteAt(position));
+  for (const [distance, length] of copies) {
+    for (let index = 0; index < length; index++) {
+      bytes.push(bytes[bytes.length - distance] ?? 0);
+    }
+  }
+  return bytes;
+};
+
+describe('bulk copies', () => {
+  // Short copies are written a byte at a time and longer ones in bulk: without overlap, as a fill at distance 1, and by doubling the run when the copy overlaps itself.
+  it.each([
+    [1, 258],
+    [2, 258],
+    [3, 7],
+    [3, 100],
+    [4, 33],
+    [32, 32],
+    [40, 33],
+    [258, 258],
+  ])('copies at distance %i for %i bytes as byte-at-a-time copying does', (distance, length) => {
+    const output = pushed(300);
+    output.copy(distance, length, 0);
+    expect(collect(output)).toStrictEqual(modelled(300, [[distance, length]]));
+  });
+
+  it.each([1, 3, 1000])('hands out the chunk a copy at distance %i fills and keeps the rest of the copy', distance => {
+    const output = pushed(65_536 - 10);
+    output.copy(distance, 258, 0);
+    const chunk = output.take();
+    const expected = modelled(65_536 - 10, [[distance, 258]]);
+    expect([chunk === undefined ? undefined : [...chunk.subarray(65_526)], chunk?.length, output.take(), [...output.finish()]]).toStrictEqual([
+      expected.slice(65_526, 65_536),
+      65_536,
+      undefined,
+      expected.slice(65_536),
+    ]);
+  });
+
+  it('copies from the chunk before once it has been handed out, through the history kept with the next', () => {
+    // After 70,000 bytes the first chunk, bytes 0 to 65,535, has been handed out; both copies read from it.
+    const output = pushed(70_000);
+    output.copy(32_768, 258, 0);
+    output.copy(10_000, 40, 0);
+    expect(collect(output)).toStrictEqual(
+      modelled(70_000, [
+        [32_768, 258],
+        [10_000, 40],
+      ]),
+    );
+  });
+
+  it.each([
+    ['at the end of a chunk, which it hands out before refusing the rest', 65_536, true],
+    ['one byte past the end of a chunk', 65_537, true],
+    ['at the end of the copy, without refusing it', 65_536 - 100 + 258, false],
+  ])('stops a copy at a limit %s', (_, limit, refuses) => {
+    const output = pushed(65_536 - 100, limit);
+    let refusal: string | undefined;
+    try {
+      output.copy(3, 258, 0);
+    } catch (error: unknown) {
+      refusal = error instanceof ResourceLimitError ? error.reason : String(error);
+    }
+    expect(refusal).toBe(refuses ? 'max-output-bytes' : undefined);
+    const chunk = output.take();
+    expect([chunk?.length, output.take(), [...output.finish()]]).toStrictEqual([65_536, undefined, modelled(65_536 - 100, [[3, 258]]).slice(65_536, limit)]);
+    expect(chunk === undefined ? undefined : [...chunk.subarray(65_536 - 100)]).toStrictEqual(modelled(65_536 - 100, [[3, 258]]).slice(65_536 - 100, 65_536));
+  });
+
+  it('refuses any copy once the limit is reached, writing nothing', () => {
+    const output = pushed(5, 5);
+    expect(() => {
+      output.copy(2, 3, 0);
+    }).toThrow(ResourceLimitError);
+    expect(collect(output)).toStrictEqual(modelled(5, []));
+  });
+});
