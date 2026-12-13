@@ -121,7 +121,9 @@ describe('shouldStop', () => {
   it.each([['stop'], [null], [{}]])('refuses %o as the callback', given => {
     const bytes = pdf('');
     // @ts-expect-error a value that is not a function
-    expect(() => loadDocument(bytes, { shouldStop: given })).toThrow(InvalidArgumentError);
+    expect(() => loadDocument(bytes, { shouldStop: given })).toThrow(
+      expect.objectContaining({ constructor: InvalidArgumentError, argument: 'options.shouldStop' }),
+    );
     // @ts-expect-error a value that is not a function
     expect(() => createBudget([loadDocument(bytes)], { shouldStop: given })).toThrow(expect.objectContaining({ reason: 'budget-options' }));
   });
