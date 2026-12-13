@@ -16,6 +16,7 @@
     "read.stream": 962,
     "get.segments": 2543,
     "get.compressedSegments": 8743,
+    "get.compressedPastPinnedBound": 22094,
     "read.pagedStream": 11586,
     "read.pagedStreamDictionary": 1586,
     "encodedStream.pagedStream": 11586,
