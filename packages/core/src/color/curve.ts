@@ -69,8 +69,11 @@ const invertBySearch = (curve: Curve, inversion: Inversion): number => {
   return (low + high) / 2;
 };
 
-// The buckets a table's range of samples is split into for its inversion, each holding where the search for a value in it starts: 2,050 bytes for each table curve inverted, constant-size scratch that is not counted against any limit.
+// The buckets a table's range of samples is split into for its inversion, each holding where the search for a value in it starts: 2,050 bytes for each table curve object inverted, constant-size scratch that is not counted against any limit.
 const BUCKETS = 1024;
+
+// Each curve's compiled inverse, computed once per curve object and shared by every evaluator built from it: the inverse holds no mutable state, and a profile's curves are read-only, so a table changed in place after its first inversion keeps the buckets computed before the change.
+const inverses = new WeakMap<Curve, (output: number) => number>();
 
 // The inverse of a sampled curve whose direction, ends and top inversion are computed once. A target below the top value inverts on the segment from the highest sample at or below it, found by bisection; on a table whose samples never fall once multiplied by `direction`, that sample is the same wherever the bisection starts, so it starts from the bounds of the target's bucket when they hold the target between them, and from the whole table otherwise. Each segment's arithmetic is the one written here for every table.
 const tableInverse = (values: Uint8Array | Uint16Array, direction: 1 | -1, bottom: number, top: number): ((output: number) => number) => {
@@ -137,8 +140,7 @@ const tableInverse = (values: Uint8Array | Uint16Array, direction: 1 | -1, botto
   };
 };
 
-/** Compiles the inverse of `curve` once: identity and gamma curves invert directly, and table and parametric curves with their direction and ends computed once. */
-export const compileInverse = (curve: Curve): ((output: number) => number) => {
+const compile = (curve: Curve): ((output: number) => number) => {
   if (curve.kind === 'identity') {
     return output => output;
   }
@@ -157,6 +159,16 @@ export const compileInverse = (curve: Curve): ((output: number) => number) => {
     return tableInverse(curve.values, direction, bottom, top);
   }
   return output => invertBySearch(curve, { direction, target: Math.min(top, Math.max(bottom, direction * output)), top });
+};
+
+/** Compiles the inverse of `curve` once per curve object: identity and gamma curves invert directly, and table and parametric curves with their direction and ends computed once. */
+export const compileInverse = (curve: Curve): ((output: number) => number) => {
+  let inverse = inverses.get(curve);
+  if (inverse === undefined) {
+    inverse = compile(curve);
+    inverses.set(curve, inverse);
+  }
+  return inverse;
 };
 
 export const invertCurve = (curve: Curve, output: number): number => compileInverse(curve)(output);
