@@ -166,8 +166,11 @@ export class ObjectIndex {
 
   /** Whether the in-file entry of `objectNumber` needs no check against its object's header: it was checked, or checks are not deferred. */
   headerChecked(objectNumber: number): boolean {
+    if (this.checkedHeaders === undefined) {
+      return true;
+    }
     const slot = this.slot(objectNumber);
-    return this.checkedHeaders === undefined || slot < 0 || this.checkedHeaders[slot] === 1;
+    return slot < 0 || this.checkedHeaders[slot] === 1;
   }
 
   markHeaderChecked(objectNumber: number): void {
@@ -266,7 +269,11 @@ export const validateHeaders = (
   }
   for (const objectNumber of index.inUse()) {
     const entry = index.get(objectNumber);
-    if (entry.type !== IN_FILE || validation.skip.get(objectNumber) === entry.location) {
+    if (entry.type !== IN_FILE) {
+      continue;
+    }
+    if (validation.skip.get(objectNumber) === entry.location) {
+      index.markHeaderChecked(objectNumber);
       continue;
     }
     // An offset within the source is read only with its object; one of 0 or past the end needs no read to be refused.
