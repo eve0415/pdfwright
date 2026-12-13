@@ -852,6 +852,30 @@ describe('imageRows', () => {
       expect(charges(document, reference)).toStrictEqual({ decoded: encoded.length + 200_000, rows: encoded.length + 65_536 });
     });
 
+    // A DeviceGray image of 3,509 by 1 samples of 8 bits whose predictor rows are 4,194,304 samples of 1 bit, 524,288 bytes.
+    it.each<readonly [string, number, (row: Uint8Array) => Uint8Array, number]>([
+      // The first inflated chunk of 64 KiB is undone as it arrives and fills the predictor's first chunk, which holds the image row.
+      ['TIFF Predictor 2', 2, row => row, 65_536 + 65_536],
+      // The first inflated chunk holds the tag and 65,535 bytes, so the second is inflated to fill the predictor's first chunk.
+      ['a PNG predictor', 15, row => concat([Uint8Array.of(1), row]), 131_072 + 65_536],
+    ])('decodes a predictor row of %s longer than the image row only as far as the chunk that holds the image row', (_name, predictor, encode, decoded) => {
+      const document = load();
+      const encoded = deflateZlib(encode(concat(sampleRows(4096, 128, 89))));
+      const reference = addImage(
+        document,
+        { ...gray(3509, 1), ...flate({ Predictor: pdfInteger(predictor), BitsPerComponent: pdfInteger(1), Columns: pdfInteger(4_194_304) }) },
+        encoded,
+      );
+      const expected = document.decodeStream(reference).data.slice(0, 3509);
+      const objects = internalObjects(document);
+      const rows = withDocumentOperation(document, () => openImageRows(objects, reference, Number.MAX_SAFE_INTEGER));
+      const read: Array<Uint8Array> = [];
+      const charged = chargeOf(() => {
+        read.push(...rows());
+      });
+      expect({ read, charged }).toStrictEqual({ read: [expected], charged: encoded.length + decoded });
+    });
+
     // A file whose page draws object 10, a FlateDecode DeviceGray image of 1,000 by 200 samples: 200,000 decoded bytes, which a read decodes in chunks of up to 64 KiB, the first holding rows 0 to 64 and the fourth rows 196 to 199.
     const tallRows = sampleRows(1000, 200, 71);
     const tallEncoded = deflateZlib(concat(tallRows));

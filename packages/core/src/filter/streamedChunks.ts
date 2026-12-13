@@ -18,7 +18,7 @@ import { pdfName } from '../object/pdfObject.ts';
 import { isSourceStreamBytes, streamSpans } from '../object/streamBytes.ts';
 import { isWhitespace } from '../parse/characterClass.ts';
 
-import { paeth, predictorInputLimit, validatePredictor } from './predictor.ts';
+import { paeth, predictorInputLimit, predictorRowBytes, undoTiffComponents, validatePredictor, wholeTiffComponents } from './predictor.ts';
 
 type Deref = (value: PdfDirectObject | undefined) => PdfObject | undefined;
 
@@ -665,8 +665,6 @@ const inflate = function* (source: ByteSource, warnings: Array<LoadWarning>): Ge
   readTrailer(reader, checksum, warnings);
 };
 
-const rowSize = ({ colors, bitsPerComponent, columns }: PredictorParameters): number => Math.ceil((colors * bitsPerComponent * columns) / 8);
-
 const reserveRows = (memory: ChunkMemory, bytes: number): void => {
   if (!Number.isSafeInteger(bytes)) {
     throw new ResourceLimitError('max-render-bytes', 'The live render buffers exceed the render byte limit.');
@@ -709,25 +707,25 @@ class RowBuffer {
 
 /**
  * ISO 32000-1:2008, 7.4.4.4: each PNG-predicted row begins with its algorithm tag, and the PNG filter types predict each byte from the byte one pixel to the left, the byte above and the byte above that one, all 0 outside the image.
- * A row is undone in place in the tagged row, from the row above; a partial last row is undone as far as it goes, as decodeStream's predictor does, and its tag is checked even when no byte follows it.
+ * Each byte is undone in place in the tagged row as it arrives, from the bytes before it and the row above, and written, so that the work done is proportional to the bytes read, however long the row; a partial last row is undone as far as it goes, as decodeStream's predictor does, and a tag is checked as soon as it arrives, even when no byte follows it.
  * The tagged row grows as its bytes arrive and the row above is kept from the end of the first whole row, so that a long row of which only part arrives holds only that part.
  */
 const pngRows = function* (source: ByteSource, writer: ChunkWriter, parameters: PredictorParameters, memory: ChunkMemory): Generator<Uint8Array> {
-  const size = rowSize(parameters);
+  const size = predictorRowBytes(parameters);
   const bytesPerPixel = Math.max(1, Math.ceil((parameters.colors * parameters.bitsPerComponent) / 8));
   const taggedRow = new RowBuffer(memory, size + 1);
   const aboveRow = new RowBuffer(memory, size);
   try {
     let start = 0;
-    // Undoes the first `width` bytes after the tag, in place.
-    const undo = (width: number): void => {
+    // Undoes the bytes `from` to `to` after the tag, in place, given that those before `from` are undone.
+    const undo = (from: number, to: number): void => {
       const tagged = taggedRow.bytes;
       const above = aboveRow.bytes;
       const tag = tagged[0] ?? 0;
       if (tag > 4) {
         throw new ParseError(`unknown PNG predictor tag ${String(tag)}`, start, 'stream-data');
       }
-      for (let index = 0; index < width; index++) {
+      for (let index = from; index < to; index++) {
         const left = index >= bytesPerPixel ? (tagged[1 + index - bytesPerPixel] ?? 0) : 0;
         const up = above[index] ?? 0;
         let prediction = 0;
@@ -744,6 +742,7 @@ const pngRows = function* (source: ByteSource, writer: ChunkWriter, parameters: 
       }
     };
     let filled = 0;
+    let undone = 0;
     for (;;) {
       taggedRow.hold(filled + 1);
       const read = source.read(taggedRow.bytes, filled, taggedRow.bytes.length - filled);
@@ -751,28 +750,21 @@ const pngRows = function* (source: ByteSource, writer: ChunkWriter, parameters: 
         break;
       }
       filled += read;
-      if (filled === size + 1) {
-        undo(size);
-        // A row is written a chunk at a time, so that a row longer than a chunk is not gathered twice.
-        for (let at = 1; at <= size; at += CHUNK) {
-          writer.write(taggedRow.bytes, at, Math.min(size + 1, at + CHUNK));
-          if (writer.pending) {
-            yield* writer.ready();
-          }
-        }
-        aboveRow.hold(size);
-        copyRange(aboveRow.bytes, 0, taggedRow.bytes, 1, size);
-        start += size + 1;
-        filled = 0;
-      }
-    }
-    if (filled > 0) {
-      undo(filled - 1);
-      for (let at = 1; at < filled; at += CHUNK) {
+      undo(undone, filled - 1);
+      // The bytes undone are written a chunk at a time, so that a row longer than a chunk is not gathered twice.
+      for (let at = 1 + undone; at < filled; at += CHUNK) {
         writer.write(taggedRow.bytes, at, Math.min(filled, at + CHUNK));
         if (writer.pending) {
           yield* writer.ready();
         }
+      }
+      undone = filled - 1;
+      if (filled === size + 1) {
+        aboveRow.hold(size);
+        copyRange(aboveRow.bytes, 0, taggedRow.bytes, 1, size);
+        start += size + 1;
+        filled = 0;
+        undone = 0;
       }
     }
   } finally {
@@ -781,65 +773,39 @@ const pngRows = function* (source: ByteSource, writer: ChunkWriter, parameters: 
   }
 };
 
-// The components of a row, packed from the high-order bit (ISO 32000-1:2008, 7.4.4.4), read and written as decodeStream's predictor does.
-const readComponent = (row: Uint8Array, index: number, bits: number): number => {
-  if (bits === 8) {
-    return row[index] ?? 0;
-  }
-  if (bits === 16) {
-    return (row[index * 2] ?? 0) * 256 + (row[index * 2 + 1] ?? 0);
-  }
-  const bit = index * bits;
-  const shift = 8 - bits - (bit % 8);
-  return ((row[Math.floor(bit / 8)] ?? 0) >>> shift) & ((1 << bits) - 1);
-};
-
-const writeComponent = (row: Uint8Array, index: number, bits: number, value: number): void => {
-  if (bits === 8) {
-    row[index] = value;
-  } else if (bits === 16) {
-    row[index * 2] = Math.floor(value / 256);
-    row[index * 2 + 1] = value % 256;
-  } else {
-    const bit = index * bits;
-    const shift = 8 - bits - (bit % 8);
-    const byte = Math.floor(bit / 8);
-    const mask = ((1 << bits) - 1) << shift;
-    row[byte] = ((row[byte] ?? 0) & ~mask) | (value << shift);
-  }
-};
-
-// ISO 32000-1:2008, 7.4.4.4, NOTE 1: TIFF Predictor 2 predicts each colour component from the same component of the sample to its left. A trailing partial row is passed through unchanged, as decodeStream's predictor does; the row grows as its bytes arrive.
+// ISO 32000-1:2008, 7.4.4.4, NOTE 1: TIFF Predictor 2 predicts each colour component from the same component of the sample to its left. Each component is undone as its last bit arrives and written, so that the work done is proportional to the bytes read, however long the row; a partial last row is undone as far as its whole components go, as decodeStream's predictor does, and the bytes of a row grow as they arrive.
 const tiffRows = function* (source: ByteSource, writer: ChunkWriter, parameters: PredictorParameters, memory: ChunkMemory): Generator<Uint8Array> {
-  const { colors, bitsPerComponent: bits, columns } = parameters;
-  const size = rowSize(parameters);
+  const { colors, bitsPerComponent: bits } = parameters;
+  const size = predictorRowBytes(parameters);
   const buffer = new RowBuffer(memory, size);
   try {
-    const modulus = bits === 16 ? 65_536 : 1 << bits;
     let filled = 0;
+    let undone = 0;
+    let written = 0;
     for (;;) {
       buffer.hold(filled + 1);
       const row = buffer.bytes;
       const read = source.read(row, filled, row.length - filled);
       filled += read;
-      const whole = filled === size;
-      if (whole) {
-        for (let index = colors; index < colors * columns; index++) {
-          writeComponent(row, index, bits, (readComponent(row, index, bits) + readComponent(row, index - colors, bits)) % modulus);
+      const whole = wholeTiffComponents(parameters, filled);
+      undoTiffComponents(row, colors, bits, undone, whole);
+      undone = whole;
+      // The bytes of the components undone, and at the end of a row or of the data every byte read, the bits after the last component included.
+      const end = filled === size || read === 0 ? filled : Math.floor((whole * bits) / 8);
+      for (let at = written; at < end; at += CHUNK) {
+        writer.write(row, at, Math.min(end, at + CHUNK));
+        if (writer.pending) {
+          yield* writer.ready();
         }
       }
-      if (whole || read === 0) {
-        // A row, or the partial row at the end, is written a chunk at a time, so that a row longer than a chunk is not gathered twice.
-        for (let at = 0; at < filled; at += CHUNK) {
-          writer.write(row, at, Math.min(filled, at + CHUNK));
-          if (writer.pending) {
-            yield* writer.ready();
-          }
-        }
-        filled = 0;
-      }
+      written = end;
       if (read === 0) {
         return;
+      }
+      if (filled === size) {
+        filled = 0;
+        undone = 0;
+        written = 0;
       }
     }
   } finally {

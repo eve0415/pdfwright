@@ -323,15 +323,16 @@ const setComponent = (row: Uint8Array, index: number, bits: number, value: numbe
   row[byte] = current - (Math.floor(current / 2 ** shift) % 2 ** bits) * 2 ** shift + value * 2 ** shift;
 };
 
-// A test-side TIFF Predictor 2 encoder (ISO 32000-1:2008, 7.4.4.4, NOTE 1): each component of a whole row less the same component of the sample to its left; a trailing partial row is left as it is.
+// A test-side TIFF Predictor 2 encoder (ISO 32000-1:2008, 7.4.4.4, NOTE 1): each component of a row less the same component of the sample to its left; a trailing partial row is encoded as far as its whole components go, and the part of a 16-bit component after them is left as it is.
 const tiffEncode = (data: Uint8Array, predictor: Predictor): Uint8Array => {
   const size = predictorRowBytes(predictor);
   const output = Uint8Array.from(data);
   const { colors, bits, columns } = predictor;
-  for (let start = 0; start + size <= data.length; start += size) {
+  for (let start = 0; start < data.length; start += size) {
     const original = data.subarray(start, start + size);
     const row = output.subarray(start, start + size);
-    for (let index = colors; index < colors * columns; index++) {
+    const components = Math.min(colors * columns, Math.floor((original.length * 8) / bits));
+    for (let index = colors; index < components; index++) {
       setComponent(row, index, bits, (2 ** bits + componentOf(original, index, bits) - componentOf(original, index - colors, bits)) % 2 ** bits);
     }
   }
@@ -666,16 +667,14 @@ describe('streamedChunks', () => {
       }
     });
 
-    it('undoes TIFF Predictor 2 for each bit depth and passes a trailing partial row through', () => {
+    it('undoes TIFF Predictor 2 for each bit depth, and a trailing partial row as far as its whole components go, as decodeStream does', () => {
+      // 1,001 bytes end in a partial row for each depth: of 35 bytes at 16 bits, 17 whole components and a byte.
       const data = sampleData(1001, 13);
       for (const bits of [1, 2, 4, 8, 16]) {
         const predictor = { predictor: 2, colors: 3, bits, columns: 7 };
-        const encoded = tiffEncode(data, predictor);
-        const stream = streamOf(lzwEncode(encoded, 1), [{ name: 'LZW', parameters: predictorParameters(predictor) }]);
+        const stream = streamOf(lzwEncode(tiffEncode(data, predictor), 1), [{ name: 'LZW', parameters: predictorParameters(predictor) }]);
         expect(decodeStreamed(stream).bytes).toStrictEqual(data);
-        expect(decodeStreamed(stream).bytes.subarray(1001 - (1001 % predictorRowBytes(predictor)))).toStrictEqual(
-          encoded.subarray(1001 - (1001 % predictorRowBytes(predictor))),
-        );
+        expect(decodeWhole(stream).bytes).toStrictEqual(data);
       }
     });
 
