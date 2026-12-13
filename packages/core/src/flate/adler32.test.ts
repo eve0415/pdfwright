@@ -34,7 +34,7 @@ describe('adler checksum', () => {
       reference(data),
     ]);
   });
-  // The largest sums, 65,520 each, followed by bytes of 255 give the largest sums a step can reach: within 2^31 − 1 for a step of 3,854 bytes, and past it for 3,855.
+  // The largest sums, 65,520 each, followed by bytes of 255 reach the largest values a step of 3,854 bytes can hold, on both sides of one and two steps.
   it.each([3853, 3854, 3855, 7708, 7709])('continues the largest checksum over %i bytes of 255 as the reference does', length => {
     const largest = 65_520 * 65_536 + 65_520;
     const data = new Uint8Array(length).fill(255);
