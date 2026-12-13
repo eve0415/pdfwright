@@ -1,4 +1,4 @@
-import type { PdfDirectObject } from './pdfObject.ts';
+import type { PdfDirectObject, ReadonlyPdfDictionary } from './pdfObject.ts';
 
 import { assertNameBytes } from './nameBytes.ts';
 
@@ -26,7 +26,7 @@ let valueNamed: (entries: PdfDictionaryEntries, name: string) => PdfDirectObject
 let visitEntries: (entries: PdfDictionaryEntries, visit: (nameBytes: Uint8Array, value: PdfDirectObject) => void) => void = () => undefined;
 
 // Whether a value is an instance of the class, proxies excepted, found without running any code of the value's own.
-let isEntries: (value: unknown) => boolean = () => false;
+let isEntries: (value: unknown) => value is PdfDictionaryEntries;
 
 // The class's prototype and its own get and entries, as the class defined them, so that a change made later to the prototype is not mistaken for them.
 let ownPrototype: object | undefined;
@@ -69,7 +69,7 @@ export class PdfDictionaryEntries {
         }
       }
     };
-    isEntries = value => typeof value === 'object' && value !== null && #nulls in value;
+    isEntries = (value): value is PdfDictionaryEntries => typeof value === 'object' && value !== null && #nulls in value;
     ownPrototype = this.prototype;
     ownGet = Object.getOwnPropertyDescriptor(this.prototype, 'get')?.value;
     ownEntries = Object.getOwnPropertyDescriptor(this.prototype, 'entries')?.value;
@@ -135,8 +135,8 @@ export class PdfDictionaryEntries {
 /** Whether an entry is stored under the name with a null value, which reads as absent. Internal: not exported from the package. */
 export const storesNull = (entries: PdfDictionaryEntries, nameBytes: Uint8Array): boolean => nullAt(entries, nameBytes);
 
-/** The number of entries stored with a null value, which read as absent and which `entries()` walks past without yielding. Internal: not exported from the package. */
-export const nullEntriesOf = (entries: PdfDictionaryEntries): number => nullCount(entries);
+/** The number of entries stored with a null value, which read as absent and which `entries()` walks past without yielding; a dictionary that is not an instance of the class stores none that its `entries()` does not yield. Internal: not exported from the package. */
+export const nullEntriesOf = (entries: ReadonlyPdfDictionary): number => (isEntries(entries) ? nullCount(entries) : 0);
 
 /** Builds entries from keys a parser read, without the validation and copying that keys from callers get; a later key replaces an earlier equal one. */
 export const parsedDictionaryEntries = (entries: ReadonlyArray<readonly [Uint8Array, PdfDirectObject]>): PdfDictionaryEntries => {
@@ -151,6 +151,10 @@ export const parsedDictionaryEntries = (entries: ReadonlyArray<readonly [Uint8Ar
     parsedKeys = false;
   }
 };
+
+/** Builds the entries of a copy from the pairs `source.entries()` yielded. The names an instance of the class yields are kept as given, as the class's own `entries()` yields fresh copies of names `set` already checked; the names of any other dictionary are checked and copied as `set` checks and copies them (ISO 32000-1:2008, 7.3.5). Internal: not exported from the package. */
+export const copiedDictionaryEntries = (source: ReadonlyPdfDictionary, entries: ReadonlyArray<readonly [Uint8Array, PdfDirectObject]>): PdfDictionaryEntries =>
+  isEntries(source) ? parsedDictionaryEntries(entries) : new PdfDictionaryEntries(entries);
 
 /** Whether a parsed dictionary wrote a key more than once; 7.3.7 says no two entries "should have the same key", and the last value is kept. Internal: not exported from the package. */
 export const repeatsKeys = (entries: PdfDictionaryEntries): boolean => repeated.has(entries);
