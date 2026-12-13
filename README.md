@@ -200,7 +200,7 @@ export const addVarnishPlate = (input: Uint8Array): VarnishEdit => {
 
 `document.read(reference)` borrows a loaded object and its stored stream bytes for inspection.
 Changing a cached value can make later reads and inspections silently wrong, even when a full save still copies the object's untouched source bytes.
-The read-only types allow some values taken from a borrowed object to be assigned to mutable types, so use `document.get(reference)` or `ownedCopy(value)` for a copy you can change.
+The read-only types allow some values taken from a borrowed object to be assigned to mutable types, so use `document.get(reference)` or `ownedCopy(value)` for a copy you can change. `document.set` and `document.object` take a borrowed value as it is, since they copy what they are given.
 
 [Editing an existing file](docs/editing.md) covers save modes, buffer ownership, object streams, comparison, memory use and reading objects and streams.
 

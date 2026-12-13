@@ -439,9 +439,9 @@ describe('borrowed loaded objects', () => {
     expectTypeOf<typeof borrowedStream.dictionary.set>().toExtend<unknown>();
     // @ts-expect-error Borrowed arrays do not expose push.
     expectTypeOf<typeof array.items.push>().toExtend<unknown>();
+    expectTypeOf(borrowed).toExtend<Parameters<typeof document.set>[1]>();
+    expectTypeOf(borrowed).toExtend<Parameters<typeof document.object>[0]>();
     expectTypeOf(() => {
-      // @ts-expect-error Replacing an object requires a mutable PDF value.
-      document.set(dictionary, borrowed);
       // @ts-expect-error Borrowed integer fields are read-only.
       integer.value = 1;
     }).toEqualTypeOf<() => void>();
