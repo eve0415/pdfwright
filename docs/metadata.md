@@ -132,7 +132,7 @@ When the catalog's metadata stream can be read and no other object shares it, th
 - Every managed and legacy property is removed wherever it occurs.
 - One `rdf:Description` holding the managed values is inserted before the `rdf:RDF` end tag.
 - The rest of the packet is kept apart from the white space before each removed property.
-- A second packet after the trailer, one that starts with its own `<?xpacket begin=` header, is dropped, and any other data after the trailer is kept as written.
+- When a `<?xpacket begin=` header follows the trailer, everything after the trailer is dropped, so that the stream holds one packet; otherwise data after the trailer is kept as written.
 
 Dates are written to each side at its own precision.
 
