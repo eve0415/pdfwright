@@ -181,13 +181,14 @@ describe('the charges of images', () => {
     // - the content stream's object, `<</Length 30999>>`: 3 values and the 32 bytes from `4 0 obj` to `stream`, 416, and its end, 7;
     // - the content stream's data, 1,000 lines of 30 bytes and 999 line feeds, 30,999;
     // - the Separation space, object 5: 25 values and the 109 bytes from `5 0 obj` to `endobj`, 3,309, and building its tint transform, 1, and the 16 values of that direct Type 2 function, which the image paint that resolves the space charges for the build, 16.
-    // For each image, 3,266.5 bytes:
+    // For each image, 3,270.5 bytes:
     // - its object: 15 values and the 111 bytes from `1000 0 obj` to `stream`, 2,031, and its end, 7;
     // - its encoded data, 1 byte, and its one row, ROW_BYTES, 8;
     // - its row converter's table of 2^1 codes at CONVERSION_BYTES each, 64, and the two tint transform evaluations that build it, each 192 bytes and 96 for each of the four outputs, 1,152;
-    // - 14 cells at one byte for every 4: the 4 pixels whose centres its coverage tests, the 4 pixels the clip is multiplied into, the 2 samples of its row and the 4 pixels the final pass samples, 3.5.
-    // 34,748 + 1,000 × 3,266.5 = 3,301,248. Each image declares 1 byte of samples to the image budget.
-    expect(charged(imagesPage(images, [space]))).toStrictEqual({ processed: 3_301_248, image: 1000, warnings: 0 });
+    // - 14 cells at one byte for every 4: the 4 pixels whose centres its coverage tests, the 4 pixels the clip is multiplied into, the 2 samples of its row and the 4 pixels the final pass samples, 3.5;
+    // - a byte for each of those 4 pixels, at which the final pass samples its one plane, 4.
+    // 34,748 + 1,000 × 3,270.5 = 3,305,248. Each image declares 1 byte of samples to the image budget.
+    expect(charged(imagesPage(images, [space]))).toStrictEqual({ processed: 3_305_248, image: 1000, warnings: 0 });
   });
 
   it('converts the 2^n codes of one component drawn unreduced as its row converter is built', () => {
@@ -606,5 +607,51 @@ describe('the charges of the colour space of a soft mask, resolved before its sa
       { number: 14, body: '[0]' },
     ]);
     expect(charges.slice(-9)).toStrictEqual([2660, 15, 1859, 9, 275, 2, 1861, 9, 1]);
+  });
+});
+
+// The 2 by 2 RGB image, Interpolate true, and the 2 by 2 stencil mask that it and its /ImageMask variant draw over the whole page, with a 1 by 2 soft mask, image 1001, beside them; and a full-page fill.
+const RGB = Uint8Array.of(255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 255);
+const FULL_PAGE_SHAPES = {
+  rgb: placed(1000, '/Width 2/Height 2/ColorSpace/DeviceRGB/BitsPerComponent 8/Interpolate true', RGB, '100 0 0 70 0 0'),
+  stencil: placed(1000, '/Width 2/Height 2/ImageMask true/BitsPerComponent 1/Interpolate true', Uint8Array.of(0x40, 0x80), '100 0 0 70 0 0'),
+  softMasked: placed(1000, '/Width 2/Height 2/ColorSpace/DeviceRGB/BitsPerComponent 8/Interpolate true/SMask 1001 0 R', RGB, '100 0 0 70 0 0'),
+  fill: { object: { number: 1000, body: '<<>>' }, line: 'q 0 0 100 70 re f Q' },
+} as const satisfies Record<string, PlacedImage>;
+const SOFT_MASK: TestObject = {
+  number: 1001,
+  body: streamBody('/Type/XObject/Subtype/Image/Width 1/Height 2/ColorSpace/DeviceGray/BitsPerComponent 8', latin1Text(Uint8Array.of(0x40, 0xc0))),
+};
+
+// A page that draws `shape` `draws` times.
+const drawnPage = (shape: PlacedImage, draws: number): Uint8Array<ArrayBuffer> =>
+  pagePdf(`/XObject<</I1000 1000 0 R>>`, Array.from({ length: draws }, () => shape.line).join('\n'), [shape.object, SOFT_MASK]);
+
+describe('the charges of the pixels an image draw composites', () => {
+  it('charges each pixel of a draw one byte for each plane it samples there, its colours and its soft mask, beside the cells a fill charges', () => {
+    // The page is 100 by 70 pixels at 72 pixels per inch, 7,000. Beside its line of content, its rows and samples, and the cells of its coverage and its compositing, which come to 5,442 bytes for the image, 5,301 for the stencil mask and 5,460 for the image with a soft mask, a draw beyond the first charges a byte for each plane it samples at each pixel it composites: 7,000 for the image and the stencil mask, and 14,000 for the image with a soft mask. The fill samples no plane and charges 3,657 bytes.
+    const perDraw = Object.values(FULL_PAGE_SHAPES).map(shape => charged(drawnPage(shape, 3)).processed - charged(drawnPage(shape, 2)).processed);
+    expect(perDraw).toStrictEqual([12_442, 12_301, 19_460, 3657]);
+  });
+
+  it('ends a page of 20,000 draws at maxProcessedBytes after exactly the draws the limit holds', () => {
+    // The limit that a page of 7 draws charges lets 7 draws of the shape through and refuses the 8th, however many the page holds.
+    const outcomes = [FULL_PAGE_SHAPES.rgb, FULL_PAGE_SHAPES.stencil].map(shape => {
+      const maxProcessedBytes = charged(drawnPage(shape, 7)).processed;
+      const ended = (draws: number): string => {
+        const document = loadDocument(drawnPage(shape, draws), { maxProcessedBytes });
+        try {
+          renderPage(document, 0, { size: PPI_72 });
+          return 'done';
+        } catch (error: unknown) {
+          return error instanceof ResourceLimitError ? error.reason : String(error);
+        }
+      };
+      return [ended(7), ended(8), ended(20_000)];
+    });
+    expect(outcomes).toStrictEqual([
+      ['done', 'max-processed-bytes', 'max-processed-bytes'],
+      ['done', 'max-processed-bytes', 'max-processed-bytes'],
+    ]);
   });
 });

@@ -22,6 +22,9 @@ export const CELLS_PER_BYTE = 4;
 /** The sample-edge visits of the overlapping scan mode that count as one processed byte, beside the cells it sweeps. */
 export const VISITS_PER_BYTE = 2;
 
+/** The processed bytes an image draw is charged for each pixel it composites and each plane it samples there, its colours and its soft mask, beside the cell of compositing it: sampling a plane at a pixel through the inverse of the image matrix costs about what a fill spends on 4 cells. */
+export const PLANE_SAMPLE_BYTES = 1;
+
 /**
  * Charges rendering work to the running operation's processed-bytes meter, carrying the fraction of a byte that cells and visits leave over from one charge to the next, so that many small paths are charged their total rather than each rounding to nothing.
  * It retains one number, the remainder below one byte, for the call that made it.
@@ -42,6 +45,11 @@ export class RenderCharges {
   /** Charges `count` cells swept or pixels composited or intersected. */
   cells(count: number): void {
     this.fraction(count / CELLS_PER_BYTE);
+  }
+
+  /** Charges `count` samples of an image's planes at the pixels it composites. */
+  planeSamples(count: number): void {
+    currentMeter().charge(count * PLANE_SAMPLE_BYTES);
   }
 
   /** Charges `count` sample-edge visits of the overlapping scan mode. */

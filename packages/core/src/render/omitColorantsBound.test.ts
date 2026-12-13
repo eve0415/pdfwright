@@ -143,7 +143,7 @@ describe('names the page does not use, under a cache of parsed objects that evic
         resources: '/ColorSpace<</C 110 0 R>>/XObject<</G 130 0 R>>',
         objects: [...outer(OTHER), grey],
       },
-      32_394,
+      32_406,
     ],
     [
       'fills in a DeviceN space whose names are an indirect object',
@@ -152,7 +152,7 @@ describe('names the page does not use, under a cache of parsed objects that evic
         resources: '/ColorSpace<</D 112 0 R>>/XObject<</G 130 0 R>>',
         objects: [{ number: 112, body: `[/DeviceN 113 0 R/DeviceGray ${FUNCTION}]` }, { number: 113, body: '[/Outer]' }, grey],
       },
-      29_418,
+      29_430,
     ],
     [
       'fills in an uncoloured tiling pattern over a Separation space',
@@ -165,7 +165,7 @@ describe('names the page does not use, under a cache of parsed objects that evic
           grey,
         ],
       },
-      47_861,
+      47_873,
     ],
     [
       'images outside the page in a Separation space whose alternate is an indirect object',
@@ -174,7 +174,7 @@ describe('names the page does not use, under a cache of parsed objects that evic
         resources: '/XObject<</Im 111 0 R/G 130 0 R>>',
         objects: [...outer(OTHER), image(''), grey],
       },
-      34_088,
+      34_100,
     ],
   ] as const)('charges %s as without the option', (_name, spec, processed) => {
     const unset = charged(spec, undefined, {}, SMALL_CACHE);

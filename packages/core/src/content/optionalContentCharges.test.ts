@@ -137,7 +137,7 @@ describe('what reading optional content charges', () => {
       walkPaints: charged(document => walkPaints(document, 0, () => undefined)),
       listColorants: charged(document => listColorants(document)),
       renderPage: charged(document => renderPage(document, 0, { size: { kind: 'fit', width: 10, height: 10 } })),
-    }).toStrictEqual({ extractText: 120_226, extractTextIgnoring: 59_060, walkPaints: 126_248, listColorants: 126_620, renderPage: 151_689 });
+    }).toStrictEqual({ extractText: 120_226, extractTextIgnoring: 59_060, walkPaints: 126_248, listColorants: 126_620, renderPage: 151_691 });
   });
 
   it('charges the print mode for the Print usage it reads where the default mode stops at a category that changes the state', () => {

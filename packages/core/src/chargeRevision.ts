@@ -40,4 +40,4 @@
  * They include `renderPage` in `optionalContent: 'print'` of a group whose View usage, named by a usage application dictionary with Event Print, is read to note the state that dictionary would give.
  * They include the `imageRows` call on an image in an ICCBased space whose profile's Range is indirect and on one in a Lab space whose dictionary is indirect, neither of which counting the components reads.
  */
-export const CHARGE_REVISION: number = 50;
+export const CHARGE_REVISION: number = 51;

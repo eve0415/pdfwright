@@ -317,7 +317,7 @@ const sampleAlpha = (plane: Plane, u: number, v: number, axes: Axes, x: number, 
  */
 export const ownMaskOverrides = (plan: Pick<ImagePlan, 'mask'>): boolean => plan.mask !== undefined && !plan.mask.stencil;
 
-// Samples the planes at each pixel centre of the coverage band through the inverse of the image matrix and composites each row at the paint's alpha through the coverage, charging the band's pixels first as cells, into `target`; a stencil mask's colour is `fill`.
+// Samples the planes at each pixel centre of the coverage band through the inverse of the image matrix and composites each row at the paint's alpha through the coverage, charging the band's pixels first as cells and PLANE_SAMPLE_BYTES for each plane at each of them, into `target`; a stencil mask's colour is `fill`.
 const composite = (
   page: PageRender,
   target: CompositeTarget,
@@ -331,7 +331,9 @@ const composite = (
 ): void => {
   const { band, coverage } = part;
   const width = band.right - band.left;
-  page.charges.cells(width * (band.bottom - band.top));
+  const pixels = width * (band.bottom - band.top);
+  page.charges.cells(pixels);
+  page.charges.planeSamples(mask === undefined ? pixels : 2 * pixels);
   page.memory.withBytes(width * 4, () => {
     const colours = new Uint8Array(width * 4);
     const [a, b, c, d, e, f] = fromDevice;
