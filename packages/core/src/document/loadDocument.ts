@@ -884,10 +884,13 @@ const resourcesAbsence = (store: ObjectResolver): ((entry: PageEntry) => boolean
  */
 export const loadDocument = (input: Uint8Array | ReadonlyArray<Uint8Array> | RandomAccessSource, options: LoadOptions = {}): LoadedDocument => {
   const source = new ByteSource(input, isOfferedSource(input) ? sourcePaging(options) : undefined);
+  // A null from an untyped caller leaves the allowance unbounded, as a null leaves every other limit at its default.
+  const sourceReadBytes: unknown = options.maxSourceReadBytes;
   const limits = {
     maxProcessedBytes: count(options.maxProcessedBytes, defaultMaxProcessedBytes(source.length), 'maxProcessedBytes'),
     maxImageBytes: count(options.maxImageBytes, defaultMaxImageBytes(source.length), 'maxImageBytes'),
-    maxSourceReadBytes: options.maxSourceReadBytes === undefined ? Number.POSITIVE_INFINITY : count(options.maxSourceReadBytes, 0, 'maxSourceReadBytes'),
+    maxSourceReadBytes:
+      sourceReadBytes === undefined || sourceReadBytes === null ? Number.POSITIVE_INFINITY : count(options.maxSourceReadBytes, 0, 'maxSourceReadBytes'),
   };
   const maxLoadProcessedBytes = count(options.maxLoadProcessedBytes, limits.maxProcessedBytes, 'maxLoadProcessedBytes');
   // The exhaustion message names the option that set the load's allowance, so it names maxProcessedBytes when maxLoadProcessedBytes defaulted to it.
