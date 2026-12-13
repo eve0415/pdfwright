@@ -303,7 +303,7 @@ const tokenAt = (source: ByteSource, window: LexWindow, offset: number, context:
       }
     }
   }
-  return source.parseAt(offset, context, read);
+  return source.parseAt(offset, context, meter, read);
 };
 
 // The end of the white space and comments from `offset` on, each byte of which is read once and charged once.

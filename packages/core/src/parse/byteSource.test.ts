@@ -1,3 +1,4 @@
+import type { WorkBudget } from '../error/workBudget.ts';
 import type { PdfDirectObject } from '../object/pdfObject.ts';
 import type { LoadWarning } from './loadWarning.ts';
 
@@ -8,6 +9,7 @@ import { isUint8Array } from '../bytes/isUint8Array.ts';
 import { byteRange, byteView } from '../bytes/spanView.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ParseError } from '../error/parseError.ts';
+import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { processedBytesBudget } from '../error/workBudget.ts';
 import { contiguousStreamBytes } from '../object/streamBytes.ts';
 import { segmentReads } from '../testing/segmentReads.ts';
@@ -18,6 +20,9 @@ import { parseObject } from './parseObject.ts';
 import { WindowEndError } from './windowEndError.ts';
 
 const encode = (text: string): Uint8Array => Uint8Array.from(text, character => character.codePointAt(0) ?? 0);
+
+// A meter that never runs out, for parses that charge nothing.
+const unlimitedMeter = (): WorkBudget => processedBytesBudget(Number.POSITIVE_INFINITY);
 
 const chunked = (bytes: Uint8Array, size: number): Array<Uint8Array> => {
   const chunks: Array<Uint8Array> = [];
@@ -31,7 +36,7 @@ const parsed = (source: ByteSource, offset: number, warnings: Array<LoadWarning>
   const warn = (warning: LoadWarning): void => {
     warnings.push(warning);
   };
-  return source.parseAt(offset, { warn, maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES, names: new Map() }, (window, local, context) =>
+  return source.parseAt(offset, { warn, maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES, names: new Map() }, unlimitedMeter(), (window, local, context) =>
     parseObject(new Lexer(window, local, context), 256),
   );
 };
@@ -61,6 +66,33 @@ const given = (count: number): Array<LoadWarning> => {
 
 const ignore = (): void => {
   // Warnings are not under test here.
+};
+
+// A source of 20,000 bytes in segments of 10, so that the segment that holds offset 5 has 5 bytes from it.
+const longSource = (): ByteSource => new ByteSource(chunked(new Uint8Array(20_000).fill(0x41), 10));
+
+// How a parse at offset 5 ends under a budget of `limit`, the reason of a ResourceLimitError or 'parsed', and the bytes from the offset each attempt sees, for a parse that reads a token of `needed` - 1 bytes and the byte that ends it and charges the token only when it reads it whole, as a token read after endstream is charged only by the read that succeeds.
+const unchargedAttempts = (limit: number, needed: number) => {
+  const meter = processedBytesBudget(limit);
+  const seen: Array<number> = [];
+  const parse = (): string => {
+    try {
+      longSource().parseAt(5, { warn: ignore, maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES }, meter, (window, local) => {
+        seen.push(window.bytes.length - local);
+        if (seen.length > 5) {
+          throw new Error('retried past a refusal');
+        }
+        if (window.bytes.length - local < needed) {
+          throw new WindowEndError();
+        }
+        meter.charge(needed - 1);
+      });
+      return 'parsed';
+    } catch (error: unknown) {
+      return error instanceof ResourceLimitError ? error.reason : String(error);
+    }
+  };
+  return { outcome: parse(), seen };
 };
 
 const joined = (views: ReadonlyArray<Uint8Array>): string => views.map(view => new TextDecoder('latin1').decode(view)).join('');
@@ -224,7 +256,7 @@ describe('segmented byte source', () => {
 
   it.each([true, false])('gives the parse a context that keeps keyword spellings when the caller asks: %s', keywordSpelling => {
     const source = new ByteSource(chunked(encode('true '), 2));
-    const token = source.parseAt(0, { warn: ignore, maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES, keywordSpelling }, (window, local, context) =>
+    const token = source.parseAt(0, { warn: ignore, maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES, keywordSpelling }, unlimitedMeter(), (window, local, context) =>
       new Lexer(window, local, context).next(),
     );
     expect(token).toStrictEqual(
@@ -250,7 +282,7 @@ describe('segmented byte source', () => {
       const pending = given(count);
       // The first attempt runs out of bytes after giving every warning, so that only the second attempt's are passed on.
       let attempts = 0;
-      source.parseAt(0, { warn: collect(warnings), maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES }, (_window, _local, context) => {
+      source.parseAt(0, { warn: collect(warnings), maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES }, unlimitedMeter(), (_window, _local, context) => {
         attempts++;
         for (const warning of pending) {
           context.warn(warning);
@@ -266,7 +298,7 @@ describe('segmented byte source', () => {
   it('passes on a warning past the first 1,024 with its detail and key as a loaded document keeps them', () => {
     const warnings: Array<LoadWarning> = [];
     const long = { code: 'duplicate-key', detail: 'k'.repeat(600), key: new Uint8Array(257) } as const;
-    new ByteSource(bytes).parseAt(0, { warn: collect(warnings), maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES }, (_window, _local, context) => {
+    new ByteSource(bytes).parseAt(0, { warn: collect(warnings), maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES }, unlimitedMeter(), (_window, _local, context) => {
       for (const warning of [...given(1024), long]) {
         context.warn(warning);
       }
@@ -278,7 +310,7 @@ describe('segmented byte source', () => {
     let calls = 0;
     const source = new ByteSource(chunked(bytes, 10));
     const run = (): void => {
-      source.parseAt(0, { warn: ignore, maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES, names: new Map() }, () => {
+      source.parseAt(0, { warn: ignore, maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES, names: new Map() }, unlimitedMeter(), () => {
         calls++;
         throw new ParseError('refused', 0);
       });
@@ -291,7 +323,7 @@ describe('segmented byte source', () => {
     let calls = 0;
     const source = new ByteSource(chunked(bytes, 10));
     const run = (): void => {
-      source.parseAt(0, { warn: ignore, maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES, names: new Map() }, () => {
+      source.parseAt(0, { warn: ignore, maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES, names: new Map() }, unlimitedMeter(), () => {
         calls++;
         // A cap keeps a parseAt that retries forever from hanging the run.
         throw calls > 5 ? new Error('retried past the end of the source') : new WindowEndError();
@@ -299,6 +331,38 @@ describe('segmented byte source', () => {
     };
     expect(run).toThrow(WindowEndError);
     expect(calls).toBe(2);
+  });
+
+  it.each([
+    { needed: 101, seen: [5, 101], outcome: 'parsed' },
+    { needed: 102, seen: [5, 101], outcome: 'max-processed-bytes' },
+  ])(
+    'copies a window of one byte more than the budget has left, and refuses a parse that runs out of it: $needed bytes needed of 100 left',
+    ({ needed, seen, outcome }) => {
+      expect(unchargedAttempts(100, needed)).toStrictEqual({ outcome, seen });
+    },
+  );
+
+  it.each([
+    { left: 4, seen: [5] },
+    { left: 5, seen: [5, 6] },
+  ])('refuses before copying a window when the parse ran out of more bytes than the budget has left: $left left', ({ left, seen }) => {
+    expect(unchargedAttempts(left, 1000)).toStrictEqual({ outcome: 'max-processed-bytes', seen });
+  });
+
+  it('sizes each copied window by what the budget has left after the attempts before it charged', () => {
+    const meter = processedBytesBudget(10_000);
+    const seen: Array<number> = [];
+    const run = (): void => {
+      longSource().parseAt(5, { warn: ignore, maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES }, meter, (window, local) => {
+        seen.push(window.bytes.length - local);
+        // Each attempt is charged the bytes it read, as a parse of an indirect object is charged when it ends.
+        meter.charge(window.bytes.length - local);
+        throw new WindowEndError();
+      });
+    };
+    expect(run).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
+    expect(seen).toStrictEqual([5, 4096, 5900]);
   });
 });
 

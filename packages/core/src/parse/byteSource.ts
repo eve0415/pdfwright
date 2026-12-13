@@ -295,8 +295,9 @@ export class ByteSource {
   /**
    * Runs `parse` at `offset` in the segment that holds it, and again over larger copied windows while it reaches the end of a window before the end of the source.
    * The warnings of an attempt are held as HeldWarnings holds them and replayed once it returns; those of an attempt that ran out of bytes are dropped, so each is reported once.
+   * `parse` must charge `meter`, by the time it ends, at least each byte of the source it reads from `offset` on, so that a parse that runs out of a window holding one byte more than the meter has left is refused when it ends; a copied window holds no more than that, and a parse that runs out of one is refused with the meter's error before a larger window is copied (CWE-770).
    */
-  parseAt<T>(offset: number, context: LexContext, parse: (window: LexWindow, local: number, context: LexContext) => T): T {
+  parseAt<T>(offset: number, context: LexContext, meter: WorkMeter, parse: (window: LexWindow, local: number, context: LexContext) => T): T {
     let window = this.window(offset);
     let size = Math.max(MIN_COPY, 2 * (window.base + window.bytes.length - offset));
     for (;;) {
@@ -318,7 +319,11 @@ export class ByteSource {
           throw error;
         }
       }
-      window = this.copy(offset, offset + size);
+      const room = offset + meter.remaining + 1;
+      if (room <= window.base + window.bytes.length) {
+        meter.refuse();
+      }
+      window = this.copy(offset, Math.min(offset + size, room));
       size *= 2;
     }
   }

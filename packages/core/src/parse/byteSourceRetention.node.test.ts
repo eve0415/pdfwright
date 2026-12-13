@@ -3,6 +3,8 @@ import type { LoadWarning } from './loadWarning.ts';
 
 import { expect, it } from 'vitest';
 
+import { processedBytesBudget } from '../error/workBudget.ts';
+
 import { ByteSource } from './byteSource.ts';
 import { DEFAULT_MAX_TOKEN_BYTES } from './lexer.ts';
 
@@ -45,6 +47,7 @@ it('lets go of the warnings of a parse past the first 1,024 and the first of the
       },
       maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES,
     },
+    processedBytesBudget(Number.POSITIVE_INFINITY),
     (_window, _local, context) => {
       give(context, pending);
       collector()();

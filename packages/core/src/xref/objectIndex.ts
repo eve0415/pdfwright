@@ -187,8 +187,9 @@ const quiet = (maxTokenBytes: number): LexContext => ({
 });
 
 const headerMatches = (source: ByteSource, offset: number, expected: { objectNumber: number; generation: number }, maxTokenBytes: number): boolean => {
+  const meter = currentMeter();
   try {
-    return source.parseAt(offset, quiet(maxTokenBytes), (window, local, context) => {
+    return source.parseAt(offset, quiet(maxTokenBytes), meter, (window, local, context) => {
       const lexer = new Lexer(window, local, context);
       try {
         const number = lexer.next();
@@ -203,7 +204,7 @@ const headerMatches = (source: ByteSource, offset: number, expected: { objectNum
           keyword.keyword === 'obj'
         );
       } finally {
-        chargeLexer(currentMeter(), lexer);
+        chargeLexer(meter, lexer);
       }
     });
   } catch (error: unknown) {

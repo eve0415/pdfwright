@@ -567,7 +567,7 @@ export class ObjectStore {
           this.context.warn(warning);
         },
       };
-      const parsed = this.source.parseAt(entry.location, context, (window, local, lexContext) =>
+      const parsed = this.source.parseAt(entry.location, context, meter, (window, local, lexContext) =>
         parseIndirectObject(
           window,
           local,
@@ -688,7 +688,7 @@ export class ObjectStore {
       },
     };
     const meter = currentMeter();
-    const parsed = this.source.parseAt(entry.location, context, (window, local, lexContext) =>
+    const parsed = this.source.parseAt(entry.location, context, meter, (window, local, lexContext) =>
       parseIndirectObject(
         window,
         local,
@@ -739,7 +739,7 @@ export class ObjectStore {
       },
     };
     const meter = currentMeter();
-    this.source.parseAt(source.valueStart, context, (window, local, lexContext) => {
+    this.source.parseAt(source.valueStart, context, meter, (window, local, lexContext) => {
       const lexer = new Lexer(window, local, lexContext);
       try {
         for (let token = lexer.peek(); token.kind !== 'eof' && window.base + token.start < end; token = lexer.peek()) {
