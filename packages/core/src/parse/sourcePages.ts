@@ -12,6 +12,8 @@ export interface RandomAccessSource {
   readonly byteLength: number;
   /** Fills all of `target` with the file's bytes from `offset`, synchronously, and returns the number of bytes written, which must equal `target.length`. */
   read(offset: number, target: Uint8Array): number;
+  /** The most bytes one read may ask for, read once when the document is loaded: a safe integer of at least `sourcePageBytes`. A longer read is refused with ResourceLimitError reason `max-read-bytes` before its array is allocated, and a parse copies windows no longer than this while that still holds more. Absent, reads of any length are made. */
+  readonly maxReadBytes?: number;
 }
 
 /** Whether an error is a RandomAccessSource's read returning what it must not, which every tolerant reader lets through as it lets an exhausted budget through. */
@@ -21,10 +23,11 @@ export const isSourceRefusal = (error: unknown): boolean => error instanceof Inv
 export const pagedSourceError = (what: string): InvalidArgumentError =>
   new InvalidArgumentError(`${what} copies bytes of the source, which a document loaded from a RandomAccessSource does not hold`, 'paged-source');
 
-/** How a source read on demand is held: pages of `pageBytes`, at most `cacheBytes` of them kept between reads. */
+/** How a source read on demand is held: pages of `pageBytes`, at most `cacheBytes` of them kept between reads, each read's length given to `chargeRead`, when present, before its array is allocated. */
 export interface SourcePaging {
   readonly pageBytes: number;
   readonly cacheBytes: number;
+  readonly chargeRead?: (length: number) => void;
 }
 
 /** Whether a load input is offered as a RandomAccessSource: an object with a `read` property, which the load then checks. */
@@ -44,7 +47,10 @@ export class SourcePages implements RangeReader {
   readonly count: number;
   private readonly owner: object;
   private readonly reader: (offset: number, target: Uint8Array) => CallbackResult;
+  /** The most bytes one read may ask for: the source's maxReadBytes, or infinity. */
+  readonly maxReadBytes: number;
   private readonly maxPages: number;
+  private readonly chargeRead: ((length: number) => void) | undefined;
   // The pages kept, least recently used first.
   private readonly pages = new Map<number, Uint8Array<ArrayBuffer>>();
   // The buffers of ranges that stand for views of the source, which cost what a view costs.
@@ -67,12 +73,22 @@ export class SourcePages implements RangeReader {
     if (!isReader(read)) {
       throw new InvalidArgumentError("the source's read is not a function", 'random-access-source', 'input.read');
     }
+    const maxReadBytes = 'maxReadBytes' in input ? input.maxReadBytes : undefined;
+    if (maxReadBytes !== undefined && (typeof maxReadBytes !== 'number' || !Number.isSafeInteger(maxReadBytes) || maxReadBytes < paging.pageBytes)) {
+      throw new InvalidArgumentError(
+        `the source's maxReadBytes ${shownValue(maxReadBytes)} is not a safe integer of at least sourcePageBytes (${String(paging.pageBytes)})`,
+        'random-access-source',
+        'input.maxReadBytes',
+      );
+    }
     this.owner = input;
     this.reader = read;
     this.length = byteLength;
     this.pageBytes = paging.pageBytes;
     this.count = Math.ceil(byteLength / paging.pageBytes);
     this.maxPages = Math.floor(paging.cacheBytes / paging.pageBytes);
+    this.maxReadBytes = maxReadBytes ?? Number.POSITIVE_INFINITY;
+    this.chargeRead = paging.chargeRead;
   }
 
   /** Whether the source's read is running, during which the document it serves may not be read. */
@@ -113,14 +129,39 @@ export class SourcePages implements RangeReader {
     return this.held.has(bytes.buffer);
   }
 
-  // Reads `length` bytes from `offset` into a new array through the source's read, refusing a read made while one runs, any result other than the count asked for, and a throw.
+  // Reads `length` bytes from `offset` into a new array through the source's read, refusing a read made while one runs, one longer than the source accepts, one its charge refuses, an array that cannot be allocated, any result other than the count asked for, and a throw.
   private fill(offset: number, length: number): Uint8Array<ArrayBuffer> {
-    const target = new Uint8Array(length);
     if (length === 0) {
-      return target;
+      return new Uint8Array(0);
     }
     if (this.reading) {
       throw new InvalidArgumentError("the source's read read the document it serves", 'source-read-reentry');
+    }
+    // CWE-770: the length the source accepts is checked before the array is allocated.
+    if (length > this.maxReadBytes) {
+      throw new ResourceLimitError(
+        'max-read-bytes',
+        `the read of ${String(length)} bytes at offset ${String(offset)} is longer than the source's maxReadBytes (${String(this.maxReadBytes)} bytes)`,
+        offset,
+        { length },
+      );
+    }
+    // CWE-400: every read is charged, a page the cache dropped read again included, before its array is allocated.
+    this.chargeRead?.(length);
+    let target: Uint8Array<ArrayBuffer>;
+    try {
+      target = new Uint8Array(length);
+    } catch (error: unknown) {
+      // ECMA-262 16th edition (ES2025), 6.2.9.1: CreateByteDataBlock throws a RangeError when it cannot allocate the block. A RangeError from anywhere else is not caught here.
+      if (error instanceof RangeError) {
+        throw new ResourceLimitError(
+          'source-read-allocation-failed',
+          `the array for the source's read of ${String(length)} bytes at offset ${String(offset)} could not be allocated`,
+          offset,
+          { cause: error, length },
+        );
+      }
+      throw error;
     }
     let result: CallbackResult;
     this.reading = true;

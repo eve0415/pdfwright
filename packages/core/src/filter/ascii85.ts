@@ -4,7 +4,7 @@ import type { BoundedOutput } from './boundedOutput.ts';
 
 import { byteAt, SpanView } from '../bytes/spanView.ts';
 import { ParseError } from '../error/parseError.ts';
-import { streamSpans } from '../object/streamBytes.ts';
+import { eachStreamSpan } from '../object/streamBytes.ts';
 import { isWhitespace } from '../parse/characterClass.ts';
 
 const writeGroup = (output: BoundedOutput, value: number, count: number): void => {
@@ -28,7 +28,7 @@ export const decodeAscii85 = (data: StreamBytes, output: BoundedOutput): Uint8Ar
   let value = 0;
   let digits = 0;
   let base = 0;
-  spans: for (const span of streamSpans(data)) {
+  spans: for (const span of eachStreamSpan(data)) {
     for (let offset = 0; offset < span.length; offset++) {
       const byte = span[offset] ?? 0;
       if (byte === 0x7e) {

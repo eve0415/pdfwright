@@ -1,3 +1,4 @@
+import type { InspectWarning } from '../../content/inspectWarning.ts';
 import type { LoadedDocument } from '../../document/loadDocument.ts';
 import type { CMapProvider } from '../../font/cmap/cmapProvider.ts';
 import type { TestObject } from '../../testing/pdfBuilder.ts';
@@ -1488,6 +1489,13 @@ describe('text extraction', () => {
 // Whether each glyph is visible, why not, whether it is covered and how much of its core box is hidden.
 const flags = (page: PageText): Array<unknown> => page.glyphs.map(glyph => [glyph.visible, glyph.invisibleBecause, glyph.covered, glyph.coreHidden]);
 
+// Each warning as its code, then, for a note on an optional content group or membership dictionary, the object and whether printing could change its state or OCGs does not list it.
+const groupNotes = (warnings: ReadonlyArray<InspectWarning>): Array<string> =>
+  warnings.map(({ code, detail }) => {
+    const note = /^the (?:optional content group|membership dictionary) (\d+ \d+ R) .*(printing could change|does not list)/u.exec(detail);
+    return note === null ? `${code} ${detail}` : `${code} ${note[1] ?? ''} ${note[2] ?? ''}`;
+  });
+
 describe('optional content', () => {
   // Group On (object 120) is on and group Off (object 121) off in the default configuration.
   const CATALOG = '/OCProperties<</OCGs[120 0 R 121 0 R]/D<</OFF[121 0 R]>>>>';
@@ -1606,9 +1614,104 @@ describe('optional content', () => {
   });
 
   it('refuses an optionalContent mode outside its type', () => {
-    const options: ExtractTextOptions = {};
-    Reflect.set(options, 'optionalContent', 'on');
-    expect(() => read('', [], options)).toThrow(InvalidArgumentError);
+    for (const mode of ['on', 'Print']) {
+      const options: ExtractTextOptions = {};
+      Reflect.set(options, 'optionalContent', mode);
+      expect(() => read('', [], options)).toThrow(InvalidArgumentError);
+    }
+  });
+
+  it('applies the own PrintState of each listed group over the default configuration in print mode', () => {
+    // ISO 32000-1:2008, Table 102: group 130 is on by D and prints OFF, 131 is off by D and prints ON, 132 has no usage; 133 prints OFF but OCGs does not list it, so it has no effect (Table 100).
+    const objects: ReadonlyArray<TestObject> = [
+      { number: 130, body: '<</Type/OCG/Name(PrintOff)/Usage<</Print<</PrintState/OFF>>>>>>' },
+      { number: 131, body: '<</Type/OCG/Name(PrintOn)/Usage<</Print<</PrintState/ON>>>>>>' },
+      { number: 132, body: '<</Type/OCG/Name(Plain)>>' },
+      { number: 133, body: '<</Type/OCG/Name(Unlisted)/Usage<</Print<</PrintState/OFF>>>>>>' },
+    ];
+    const bytes = textPdfBytes({
+      pages: [
+        {
+          content: 'BT /F1 10 Tf /OC /A BDC (A) Tj EMC /OC /B BDC (B) Tj EMC /OC /C BDC (A) Tj EMC /OC /D BDC (B) Tj EMC ET',
+          resources: `${FONT_RESOURCES}/Properties<</A 130 0 R/B 131 0 R/C 132 0 R/D 133 0 R>>`,
+        },
+      ],
+      objects: [...FONTS, ...objects],
+      catalog: '/OCProperties<</OCGs[130 0 R 131 0 R 132 0 R]/D<</OFF[131 0 R]>>>>',
+    });
+    const page = (optionalContent: 'default' | 'print'): PageText => extractText(loadDocument(bytes), 0, { optionalContent });
+    const [defaults, printed] = [page('default'), page('print')];
+    expect([flags(defaults), flags(printed)]).toStrictEqual([
+      [
+        [true, undefined, false, 'none'],
+        [false, 'optional-content', false, 'none'],
+        [true, undefined, false, 'none'],
+        [true, undefined, false, 'none'],
+      ],
+      [
+        [false, 'optional-content', false, 'none'],
+        [true, undefined, false, 'none'],
+        [true, undefined, false, 'none'],
+        [true, undefined, false, 'none'],
+      ],
+    ]);
+    // The default mode notes the two groups whose state printing could change; the print mode applies that state, and notes the group it turns on, which renderers that apply only a PrintState of OFF leave off.
+    expect([groupNotes(defaults.warnings), groupNotes(printed.warnings)]).toStrictEqual([
+      ['optional-content 130 0 R printing could change', 'optional-content 131 0 R printing could change', 'optional-content 133 0 R does not list'],
+      ['optional-content 131 0 R printing could change', 'optional-content 133 0 R does not list'],
+    ]);
+  });
+
+  it('notes what print mode reads through a PrintState of ON over an OFF of the default configuration or a usage application dictionary', () => {
+    // Group 130 is off by D and prints ON, which Ghostscript 10.05.1 with -dPrinted and pdf.js leave off; 131 is on by D and prints ON, 132 on by D and prints OFF, 133 on by D with a View usage OFF that a usage application dictionary with Event Print names (ISO 32000-1:2008, 8.11.4.5); the second such dictionary names 131 and 132 for Print, which agrees with their PrintState.
+    const objects: ReadonlyArray<TestObject> = [
+      { number: 130, body: '<</Type/OCG/Name(PrintOn)/Usage<</Print<</PrintState/ON>>>>>>' },
+      { number: 131, body: '<</Type/OCG/Name(AlreadyOn)/Usage<</Print<</PrintState/ON>>>>>>' },
+      { number: 132, body: '<</Type/OCG/Name(PrintOff)/Usage<</Print<</PrintState/OFF>>>>>>' },
+      { number: 133, body: '<</Type/OCG/Name(ViewOff)/Usage<</View<</ViewState/OFF>>>>>>' },
+      { number: 140, body: '<</Type/OCMD/OCGs[130 0 R]/P/AllOff>>' },
+      { number: 141, body: '<</Type/OCMD/OCGs[131 0 R]/P/AllOff>>' },
+      { number: 142, body: '<</Type/OCMD/OCGs[132 0 R]>>' },
+    ];
+    const bytes = textPdfBytes({
+      pages: [
+        {
+          content: 'BT /F1 10 Tf /OC /A BDC (A) Tj EMC /OC /B BDC (B) Tj EMC /OC /C BDC (A) Tj EMC /OC /G BDC (B) Tj EMC /OC /V BDC (A) Tj EMC ET',
+          resources: `${FONT_RESOURCES}/Properties<</A 140 0 R/B 141 0 R/C 142 0 R/G 130 0 R/V 133 0 R>>`,
+        },
+      ],
+      objects: [...FONTS, ...objects],
+      catalog:
+        '/OCProperties<</OCGs[130 0 R 131 0 R 132 0 R 133 0 R]/D<</OFF[130 0 R]/AS[<</Event/Print/Category[/View]/OCGs[133 0 R]>><</Event/Print/Category[/Print]/OCGs[131 0 R 132 0 R]>>]>>>>',
+    });
+    const page = (optionalContent: 'default' | 'print'): PageText => extractText(loadDocument(bytes), 0, { optionalContent });
+    const [defaults, printed] = [page('default'), page('print')];
+    expect([flags(defaults), flags(printed)]).toStrictEqual([
+      [
+        [true, undefined, false, 'none'],
+        [false, 'optional-content', false, 'none'],
+        [true, undefined, false, 'none'],
+        [false, 'optional-content', false, 'none'],
+        [true, undefined, false, 'none'],
+      ],
+      [
+        [false, 'optional-content', false, 'none'],
+        [false, 'optional-content', false, 'none'],
+        [false, 'optional-content', false, 'none'],
+        [true, undefined, false, 'none'],
+        [true, undefined, false, 'none'],
+      ],
+    ]);
+    // Print mode notes the group a renderer printing could leave off and the group the usage application dictionary turns off, but not the groups whose state every reading that applies PrintState shares.
+    expect([groupNotes(defaults.warnings), groupNotes(printed.warnings)]).toStrictEqual([
+      [
+        'optional-content 140 0 R printing could change',
+        'optional-content 142 0 R printing could change',
+        'optional-content 130 0 R printing could change',
+        'optional-content 133 0 R printing could change',
+      ],
+      ['optional-content 140 0 R printing could change', 'optional-content 130 0 R printing could change', 'optional-content 133 0 R printing could change'],
+    ]);
   });
 });
 

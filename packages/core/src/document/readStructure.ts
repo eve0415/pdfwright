@@ -2,6 +2,7 @@ import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { ByteSource } from '../parse/byteSource.ts';
 import type { LoadWarning } from '../parse/loadWarning.ts';
 import type { HeaderLocation } from '../xref/locate.ts';
+import type { HeaderMismatch } from '../xref/objectIndex.ts';
 import type { SectionChain } from '../xref/sectionChain.ts';
 import type { AttemptLog, LoadLog } from './loadLog.ts';
 import type { StoreContext } from './objectStore.ts';
@@ -21,7 +22,7 @@ import { ObjectStore } from './objectStore.ts';
 /**
  * How the file's structure was read. `intact`: as written, with no load warnings other than `dangling-reference`, `resources-missing`, `generation-mismatch`, `page-count-mismatch` and `xref-entry-length` for 19-byte entries, and `warnings-truncated` when there are more than 1,024 of them.
  * `tolerated`: as written, with at least one other load warning, whether or not it is among the 1,024 kept. `reconstructed`: the cross-reference data was rebuilt by scanning the file.
- * It describes the cross-reference data and the objects read while loading, the catalog and the page tree; a deviation found in an object read later is added to the warnings without changing it.
+ * It describes the cross-reference data and the objects read while loading, the catalog and the page tree; a deviation found in an object read later is added to the warnings without changing it. Under `headerValidation: 'on-read'` it describes the entries of the objects read while loading, and an entry found later not to hold its object throws at that read without changing it.
  */
 export type StructureStatus = 'intact' | 'tolerated' | 'reconstructed';
 
@@ -42,7 +43,11 @@ export interface DocumentStructure {
 export interface LoadSession {
   readonly source: ByteSource;
   readonly log: LoadLog;
-  readonly options: Omit<StoreContext, 'warn' | 'names'> & { readonly recovery: 'refuse-ambiguous' | 'latest'; readonly maxRecoveredObjects: number };
+  readonly options: Omit<StoreContext, 'warn' | 'names'> & {
+    readonly recovery: 'refuse-ambiguous' | 'latest';
+    readonly maxRecoveredObjects: number;
+    readonly headerValidation: 'all' | 'on-read';
+  };
   readonly names: Map<string, Uint8Array>;
 }
 
@@ -152,8 +157,14 @@ interface ShiftAttempt {
   readonly shift: number;
 }
 
+/** Reads, with any warnings discarded, what loading reads of a store past the catalog, so that a reading whose header checks wait for the reads is refused when one of those reads finds an entry that does not hold its object. */
+export type LoadPathProbe = (store: ObjectStore, trailer: PdfDictionaryEntries) => void;
+
+const mismatchError = (mismatch: HeaderMismatch): ParseError =>
+  new ParseError(`object ${String(mismatch.objectNumber)} is not at its cross-reference offset`, mismatch.offset);
+
 // One reading of the section chain, with every offset the file gives moved by `shift`; a ParseError means this reading does not describe the file.
-const readWithShift = (session: LoadSession, attempt: ShiftAttempt, log: AttemptLog): ReadStructure => {
+const readWithShift = (session: LoadSession, attempt: ShiftAttempt, log: AttemptLog, probe: LoadPathProbe | undefined): ReadStructure => {
   const { header, shift } = attempt;
   const { warn } = log;
   const chain = readSectionChain(session.source, { startxref: attempt.startxref, shift }, contextOf(session, warn));
@@ -185,11 +196,12 @@ const readWithShift = (session: LoadSession, attempt: ShiftAttempt, log: Attempt
       offsetZero: objectNumber => {
         warn({ code: 'xref-entry-offset-zero', detail: `the in-use entry of object ${String(objectNumber)} has offset 0 and is read as free`, objectNumber });
       },
+      headers: session.options.headerValidation,
     },
     session.options.maxTokenBytes,
   );
   if (mismatch !== undefined) {
-    throw new ParseError(`object ${String(mismatch.objectNumber)} is not at its cross-reference offset`, mismatch.offset);
+    throw mismatchError(mismatch);
   }
   const [newest] = chain.sections;
   const trailer = newest?.section.trailer;
@@ -213,15 +225,20 @@ const readWithShift = (session: LoadSession, attempt: ShiftAttempt, log: Attempt
     linearized: linearized(store),
     trailer,
   };
+  probe?.(store, trailer);
+  // Under headerValidation 'on-read', an entry that a read of the load found not to hold its object refuses this reading, as the full check would have.
+  if (store.headerMismatch !== undefined) {
+    throw mismatchError(store.headerMismatch);
+  }
   const base = newest === undefined ? undefined : { trailerStart: newest.section.trailerStart, trailerEnd: newest.section.trailerEnd, shift, xrefStreams };
   return base === undefined ? { store, structure } : { store, structure, base };
 };
 
 /**
  * Reads the cross-reference sections as written; a ParseError from here means they must be reconstructed.
- * Offsets in a file with bytes before its header are read relative to the header first, then as absolute offsets, and each reading must describe the whole file.
+ * Offsets in a file with bytes before its header are read relative to the header first, then as absolute offsets, and each reading must describe the whole file, or under headerValidation 'on-read' every object the load reads: the catalog, the first object, and what `probe` reads.
  */
-export const readFromChain = (session: LoadSession, header: HeaderLocation): ReadStructure => {
+export const readFromChain = (session: LoadSession, header: HeaderLocation, probe?: LoadPathProbe): ReadStructure => {
   const startxref = locateStartxref(session.source, session.options.maxTokenBytes);
   if (startxref === undefined) {
     throw new ParseError('no startxref', session.source.length);
@@ -230,7 +247,7 @@ export const readFromChain = (session: LoadSession, header: HeaderLocation): Rea
   const shifts = header.offset > 0 ? [header.offset, 0] : [0];
   for (const [position, shift] of shifts.entries()) {
     try {
-      const read = session.log.attempt(log => readWithShift(session, { header, startxref: startxref.offset, shift }, log));
+      const read = session.log.attempt(log => readWithShift(session, { header, startxref: startxref.offset, shift }, log, probe));
       if (eofEnd === undefined) {
         session.log.warn({ code: 'missing-eof', detail: 'the located startxref has no %%EOF marker', offset: startxref.keyword });
       } else if (session.source.blankEnd(eofEnd, false) < session.source.length) {

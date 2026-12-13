@@ -13,7 +13,7 @@ import { borrowBytes } from '../bytes/fixedBytes.ts';
 import { isUint8Array } from '../bytes/isUint8Array.ts';
 import { createColorTransform } from '../color/createColorTransform.ts';
 import { srgbColorSource } from '../color/srgbSource.ts';
-import { DEFAULT_KEPT_CONTENT_BYTES, interpretPage } from '../content/interpreter.ts';
+import { DEFAULT_KEPT_CONTENT_BYTES, interpretPage, KEPT_GRAPHICS_STATES } from '../content/interpreter.ts';
 import { OptionalContent } from '../content/optionalContent.ts';
 import { internalsOf, processedBytesCap, withCappedDocumentOperation } from '../document/documentInternals.ts';
 import { inherited } from '../document/loadedPage.ts';
@@ -28,6 +28,7 @@ import { pdfName } from '../object/pdfObject.ts';
 
 import { MAX_COLORANT_NAME_BYTES, MAX_OMITTED_COLORANTS, OmittedColorants } from './colour/omittedColorants.ts';
 import { RenderColours } from './colour/renderColour.ts';
+import { compositeOntoPaper } from './composite.ts';
 import { ImageReads } from './image/imageReads.ts';
 import { DEFAULT_KEPT_STATE_SCALE_BYTES, scaledBound, scaledCount } from './keptStateScale.ts';
 import { ClipChain } from './page/clipChain.ts';
@@ -69,7 +70,7 @@ export interface RenderPageOptions {
   readonly outputIntent?: 'honour' | 'ignore';
   /** A CMYK ICC profile that converts DeviceCMYK where neither a DefaultCMYK space nor an honoured output intent applies, in place of the built-in default CMYK profile. */
   readonly defaultCmykProfile?: Uint8Array;
-  /** `paper` (the default) draws on opaque white; `transparent` on transparent black. */
+  /** `paper` (the default) composites the page onto opaque white, as the page group is composited onto the paper (ISO 32000-1:2008, 11.4.7); `transparent` leaves it on transparent black. */
   readonly background?: 'paper' | 'transparent';
   /** Colorants whose paints are left out, as if the page did not paint them, at most 256 names of at most 127 bytes each, compared with the names of Separation and DeviceN spaces exactly, byte for byte: a paint in a Separation space whose colorant is named, or in a DeviceN space all of whose colorants other than None are named, is not drawn, and a DeviceN space only some of whose colorants are named is drawn with their tints at 0, as docs/rendering.md describes. Paints drawn while a soft mask's group is drawn, the forms, groups and soft masks inside it included, are drawn as without the option, since ISO 32000-1:2008, 11.7.3 makes no spot colorant available there. Process colours are never left out, whatever the names, so naming Cyan leaves out a Separation space named Cyan and not DeviceCMYK's cyan. A string must be well formed, without a lone surrogate. Empty, the default, leaves out nothing. */
   readonly omitColorants?: ReadonlyArray<ColorantName>;
@@ -97,7 +98,7 @@ export interface RenderPageOptions {
    */
   readonly maxCoefficientBytes?: number;
   /**
-   * The scale, in bytes, of the bounds on the state a call keeps across paints, by default 33,554,432 (32 MiB), a non-negative safe integer: it bounds nothing itself, and the byte bounds it scales add up to 36.5 MiB at the default; every bound it scales is multiplied by `keptStateScaleBytes / 33,554,432` and rounded down, a count of entries kept at least 1, so that at the default every bound is the one docs/rendering.md gives. It scales the colour resolver's 16 MiB of kept spaces, which is also the most one colour space may count before it is refused with a `colour-space-unreadable` warning whose reason is `color-space-bytes`, and its 256 spaces, 1,024 converted colours and 32,768 key characters; the 4 MiB of kept shading colours in 64 shadings, which is also the most building one shading's Functions or one soft mask's transfer function may count before it is refused with `shading-function-bytes`; the 4 MiB of kept transfer tables in 256; the 4 MiB glyph outline cache; the 4 MiB of decoded form, soft-mask group and annotation appearance content kept for later draws, which track at most 8,192 streams for keeping, each counted at 512 bytes of records; the entries of 1,024 fonts, the readings of 1,024 image dictionaries and the field types of 1,024 parent fields kept; and the 8,192 clipping paths a page keeps at once and the 4,718,592 bytes their paths, text clip glyphs and the fonts of those glyphs may count, past which ResourceLimitError `clip-paths` ends the page.
+   * The scale, in bytes, of the bounds on the state a call keeps across paints, by default 33,554,432 (32 MiB), a non-negative safe integer: it bounds nothing itself, and the byte bounds it scales add up to 36.5 MiB at the default; every bound it scales is multiplied by `keptStateScaleBytes / 33,554,432` and rounded down, a count of entries kept at least 1, so that at the default every bound is the one docs/rendering.md gives. It scales the colour resolver's 16 MiB of kept spaces, which is also the most one colour space may count before it is refused with a `colour-space-unreadable` warning whose reason is `color-space-bytes`, and its 256 spaces, 1,024 converted colours and 32,768 key characters; the 4 MiB of kept shading colours in 64 shadings, which is also the most building one shading's Functions or one soft mask's transfer function may count before it is refused with `shading-function-bytes`; the 4 MiB of kept transfer tables in 256; the 4 MiB glyph outline cache; the 4 MiB of decoded form, soft-mask group and annotation appearance content kept for later draws, which track at most 8,192 streams for keeping, each counted at 512 bytes of records; the entries of 1,024 fonts, the readings of 1,024 image dictionaries and the field types of 1,024 parent fields kept; the 4,096 graphics states `gs` read that are kept; and the 8,192 clipping paths a page keeps at once and the 4,718,592 bytes their paths, text clip glyphs and the fonts of those glyphs may count, past which ResourceLimitError `clip-paths` ends the page.
    * A lower value makes the caches drop and read again sooner, at their charge, and refuses a colour space, a shading's Functions or a transfer function that counts more than its scaled bound, and ends a page that keeps more clipping paths than their scaled bounds, as each does past its default, and can make the colour resolver, which keeps a space by its object but warns under the name the space was first met by (its resource name, the family name an inline image or a shading gives it, or none for a transparency group's colour space), warn again for a space it dropped and reads again under another name, and can make an image XObject that the document's parsed-object cache drops and parses again count against the document's `maxImageBytes` again, so that near that limit a page can end with `max-image-bytes` at one value and not at another; whether a colour space is drawn or refused never depends on the spaces resolved before it; at 0 every byte bound is 0, so that no colour space but a device space given as a name and replaced by no Default space, or the Pattern space given as a name, is drawn, no shading Function or transfer function is built, nothing is kept in the byte-bounded caches, and a page that keeps a clipping path, the BBox of a form drawn among them, ends with `clip-paths`.
    * A value above the default raises each bound in proportion, and the memory it holds with it, so that at the largest safe integer the state kept is bounded in practice only by `maxProcessedBytes`, `maxOperations` and the content; the colour resolver's 1,024 warnings, the page's warnings and the content interpreter's 16 MiB of fonts keep their bounds at every value.
    */
@@ -128,16 +129,17 @@ const RENDER_CLIP_PATHS = 8192;
 /** The limits a render gives the content interpretation beside the document's own. */
 export type RenderInterpretation = Pick<
   InterpretOptions,
-  'maxClipPaths' | 'maxClipPathBytes' | 'maxDrawnClipSegments' | 'maxDrawnPathSegments' | 'maxKeptContentBytes'
+  'maxClipPaths' | 'maxClipPathBytes' | 'maxDrawnClipSegments' | 'maxDrawnPathSegments' | 'maxKeptContentBytes' | 'maxKeptGraphicsStates'
 >;
 
-// The limits renderPage gives the content interpretation under `keptStateScaleBytes`, which scales the clipping paths kept, their bytes and the content kept.
+// The limits renderPage gives the content interpretation under `keptStateScaleBytes`, which scales the clipping paths kept, their bytes, the content kept and the graphics states kept.
 const renderInterpretation = (keptStateScaleBytes: number): RenderInterpretation => ({
   maxClipPaths: scaledCount(RENDER_CLIP_PATHS, keptStateScaleBytes),
   maxClipPathBytes: scaledBound(RENDER_CLIP_PATH_BYTES, keptStateScaleBytes),
   maxDrawnClipSegments: MAX_PATH_SEGMENTS,
   maxDrawnPathSegments: MAX_PATH_SEGMENTS,
   maxKeptContentBytes: scaledBound(DEFAULT_KEPT_CONTENT_BYTES, keptStateScaleBytes),
+  maxKeptGraphicsStates: scaledCount(KEPT_GRAPHICS_STATES, keptStateScaleBytes),
 });
 
 const BOXES: ReadonlySet<unknown> = new Set<RenderBox>(['CropBox', 'MediaBox', 'BleedBox', 'TrimBox', 'ArtBox']);
@@ -498,16 +500,14 @@ const render = (
   const device = deviceSpace(geometry, settings.size, memory);
   const { width, height } = device;
   const rgba = new Uint8ClampedArray(width * height * 4);
-  if (settings.background === 'paper') {
-    rgba.fill(255);
-  }
+  // ISO 32000-1:2008, 11.4.7: the page group is an isolated group composited onto the paper, so the page is drawn onto a transparent buffer, which a page on paper is composited onto opaque white at the end; a paint blended with what lies below it sees the page's own content there, never the paper.
   const warnings = new RenderWarnings();
   const warn = warnings.add.bind(warnings);
   const { outputIntent, defaultCmykProfile } = settings;
   const omitColorants = settings.omitColorants === undefined ? undefined : new OmittedColorants(settings.omitColorants, parts);
   const colours = new RenderColours(parts, { outputIntent, defaultCmykProfile, omitColorants, keptStateScaleBytes });
   const charges = new RenderCharges();
-  const frames = new Frames({ rgba, width, height, memory, charges, colours, masks: new SoftMasks(memory), pageBox: device.page });
+  const frames = new Frames({ rgba, width, height, memory, charges, colours, masks: new SoftMasks(memory), pageBox: device.page, warn });
   const surface = {
     target: frames.target,
     memory,
@@ -568,6 +568,9 @@ const render = (
       chain.release();
     }
   }
+  if (settings.background === 'paper') {
+    compositeOntoPaper(rgba);
+  }
   paints.drain();
   pending.addTo(warnings);
   for (const { reason, detail } of missing.warnings()) {
@@ -579,7 +582,7 @@ const render = (
 /**
  * Renders page `pageIndex` of `document` to 8-bit sRGB pixels with straight alpha, rows top to bottom, inside one document operation: the page box chosen by `box`, rotated by the page's Rotate and scaled by its UserUnit (ISO 32000-1:2008, 14.11.2, Table 30), at the size `size` gives, with the content interpreted as the page's content streams and the chosen annotations' appearances describe it.
  * Paints in the colorants `omitColorants` names are left out, as if the page did not paint them, except inside a soft mask's group (ISO 32000-1:2008, 11.7.3).
- * Paths, text and clips are drawn with anti-aliasing; a transparency group below alpha 1 or under a soft mask is composited as a unit under Normal and soft masks a graphics state sets are applied (ISO 32000-1:2008, 11.4, 11.6), while knockout groups, blend modes other than Normal, shadings and patterns are approximated, images are decoded and drawn over the pixels whose centres they cover, enlarged by the nearest sample unless they request interpolation and reduced by box averaging, those that cannot be decoded as grey placeholders, and a font whose program cannot be drawn is drawn from `fontProvider` or as grey boxes, each with a warning.
+ * Paths, text and clips are drawn with anti-aliasing; paints and transparency groups are blended under their blend modes (ISO 32000-1:2008, 11.3.5) in sRGB, a transparency group below alpha 1, under a soft mask, under a blend mode other than Normal or isolated is composited as a unit, and soft masks a graphics state sets are applied (ISO 32000-1:2008, 11.4, 11.6), while knockout groups, shadings and patterns are approximated, images are decoded and drawn over the pixels whose centres they cover, enlarged by the nearest sample unless they request interpolation and reduced by box averaging, those that cannot be decoded as grey placeholders, and a font whose program cannot be drawn is drawn from `fontProvider` or as grey boxes, each with a warning.
  * Each page can hold at most 65,536 dash and colour values in arrays of more than 4 values created by content across its current and saved graphics states in all open streams, with shared arrays counted once. Past that it throws ResourceLimitError `graphics-state-operands`.
  * Throws InvalidArgumentError with reason `render-document` for a document this library did not load, `render-page-index` for a page index that is not a page, and `render-options` for options that are not an object (an array included) and an option outside its domain, a limit option of `null` among them, and `detached-input` for an `omitColorants` item whose buffer is detached or that is out of bounds of a shrunk resizable buffer, its `argument` naming the page index, the option or the item, such as `options.size.width`; ResourceLimitError `max-render-pixels` before anything is allocated for a page past `maxPixels`, and for the processed-bytes meter, the interpreter's limits and the colour resolver's; and what `fontProvider` throws, unchanged. An object past a limit that bounds one object, or that cannot be read, is skipped with a `paint-not-drawn` warning, except that a transparency group whose buffer would pass `maxRenderBytes` is drawn directly, and unmasked when it has a soft mask, and a soft mask past such a limit or that cannot be read is not applied and the paints under it are drawn unmasked, each with a `transparency-approximated` warning; a soft mask whose clip in force at its gs fails so as the mask begins is warned of with `paint-not-drawn` instead, and nothing under that clip is drawn.
  */

@@ -13,6 +13,8 @@ export interface BudgetOptions {
   readonly maxProcessedBytes?: number;
   /** Most decoded image bytes colour conversion may read in total across the calls inside the budget's entries, counted as `LoadOptions.maxImageBytes` counts them for one call. Past it, ResourceLimitError with reason `max-image-bytes`. */
   readonly maxImageBytes?: number;
+  /** Most bytes the calls inside the budget's entries may ask the RandomAccessSource's `read` of their documents for in total, counted as `LoadOptions.maxSourceReadBytes` counts them for one call. `Infinity`, which `LoadedDocument.limits` reports for an unbounded allowance, is accepted and caps nothing. Past it, ResourceLimitError with reason `max-source-read-bytes`. */
+  readonly maxSourceReadBytes?: number;
 }
 
 /** How much of one limit a budget has used, read when it is asked for. */
@@ -37,9 +39,11 @@ export interface Budget {
   readonly processedBytes: BudgetUse;
   /** The decoded image bytes the entries have charged, against `BudgetOptions.maxImageBytes`. */
   readonly imageBytes: BudgetUse;
+  /** The bytes the entries have asked the documents' RandomAccessSource reads for, against `BudgetOptions.maxSourceReadBytes`. */
+  readonly sourceReadBytes: BudgetUse;
   /**
    * Runs `run` with every call on the budget's documents made while it runs charged to the budget, and returns what `run` returns.
-   * Once the budget's processed bytes have run out, every later entry throws ResourceLimitError with reason `max-processed-bytes` before `run` starts. An image refusal leaves later entries running, and refuses only their image work.
+   * Once the budget's processed bytes have run out, every later entry throws ResourceLimitError with reason `max-processed-bytes` before `run` starts. An image or source-read refusal leaves later entries running, and refuses only their image work or their reads of the source.
    * `run` must do its work before it returns. A result whose work runs when it is consumed, a promise or other thenable, an iterator such as a generator, or an async iterable such as an async generator or a stream, throws InvalidArgumentError with reason `budget-callback` once `run` returns, as does a `run` that is not a function.
    */
   run<T>(run: () => BudgetResult<T>): T;
@@ -80,12 +84,12 @@ const use = (budget: WorkBudget): BudgetUse => ({ limit: budget.limit, spent: bu
 
 /**
  * Makes a budget of `options` over `documents`, whose `run` charges every call on them to one set of budgets, so that a job of several calls cannot process more than `options` allows in total, even when it runs in several entries separated by `await`s.
- * Each call inside an entry is charged as it would be on its own: `LoadedDocument` and `LoadedPage` methods, `save`, the functions that take a document, such as `walkPaints`, `extractText` or `placePage`, and synchronous reads of a streamed save of one of the documents, including such a call made from a callback of a call on another document. Each call still returns its own warnings, and exhaustion throws ResourceLimitError from the call that ran the budget out.
+ * Each call inside an entry is charged as it would be on its own: `LoadedDocument` and `LoadedPage` methods, `save`, the functions that take a document, such as `walkPaints`, `extractText` or `placePage`, synchronous reads of a streamed save of one of the documents and the rows an `imageRows` generator on one of them reads, including such a call made from a callback of a call on another document. Each call still returns its own warnings, and exhaustion throws ResourceLimitError from the call that ran the budget out.
  * The list is read once, here: changing the array afterwards changes nothing.
  * Work is counted, not calls: a read served from a document's caches costs nothing. Work that a function taking no document does inside an entry and charges to the running operation, such as `createPdfFunction` joining segmented sample data, also counts against the budget. A call on a document not listed runs under its own budgets, as does `loadDocument` and anything that loads a document internally. A `toStream` stream of a streamed save, and any read of one outside an entry, has budgets of its own.
  * An entry made inside a running call or entry on any of its documents, of this budget or another, lies inside the nearest such call or entry on each of them: every charge counts against the budget and the outer one at once, so the entry never spends more than the outer has left, and an entry of this budget inside another entry of it charges the budget once.
  * Two promise chains that enter one budget share its allowance: whichever entry runs it out throws, and every later entry of either chain is refused.
- * Throws InvalidArgumentError with reason `budget-documents` for an empty list or a value `loadDocument` did not return, and `budget-options` for options that are not a plain object or a limit that is not a non-negative safe integer.
+ * Throws InvalidArgumentError with reason `budget-documents` for an empty list or a value `loadDocument` did not return, and `budget-options` for options that are not a plain object or a limit that is not a non-negative safe integer, `Infinity` aside for `maxSourceReadBytes`.
  */
 export const createBudget = (documents: ReadonlyArray<LoadedDocument>, options: BudgetOptions = {}): Budget => {
   const given: unknown = documents;
@@ -100,6 +104,8 @@ export const createBudget = (documents: ReadonlyArray<LoadedDocument>, options: 
   }
   let maxProcessedBytes = limit(options.maxProcessedBytes, 'maxProcessedBytes');
   let maxImageBytes = limit(options.maxImageBytes, 'maxImageBytes');
+  let maxSourceReadBytes =
+    options.maxSourceReadBytes === Number.POSITIVE_INFINITY ? Number.POSITIVE_INFINITY : limit(options.maxSourceReadBytes, 'maxSourceReadBytes');
   for (const document of listed) {
     const parts = internalsOf(document);
     if (parts === undefined) {
@@ -107,14 +113,18 @@ export const createBudget = (documents: ReadonlyArray<LoadedDocument>, options: 
     }
     maxProcessedBytes = Math.min(maxProcessedBytes, parts.maxProcessedBytes);
     maxImageBytes = Math.min(maxImageBytes, parts.maxImageBytes);
+    maxSourceReadBytes = Math.min(maxSourceReadBytes, parts.maxSourceReadBytes);
   }
-  const held = operationBudgets({ maxProcessedBytes, maxImageBytes });
+  const held = operationBudgets({ maxProcessedBytes, maxImageBytes, maxSourceReadBytes });
   return {
     get processedBytes(): BudgetUse {
       return use(held.meter);
     },
     get imageBytes(): BudgetUse {
       return use(held.images);
+    },
+    get sourceReadBytes(): BudgetUse {
+      return use(held.sourceReads);
     },
     run: <T>(run: () => BudgetResult<T>): T => {
       const callback: unknown = run;

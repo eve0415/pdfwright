@@ -6,6 +6,7 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `metadata-history` — An incremental save would keep superseded metadata in an earlier revision.
  * - `signed-document` — The requested edit or save mode would invalidate signatures without permission.
  * - `color-conversion` — An incremental save cannot carry the colour conversion.
+ * - `xref-entry-offset` — An incremental save of a document loaded with `headerValidation: 'on-read'` would keep a cross-reference entry whose offset does not hold its object.
  * - `invalid-save-options` — The save options are not an object or name an invalid save mode.
  * - `invalid-image-options` — Image input mixes raw, encoded or prepared fields, names an invalid filter or supplies invalid limits.
  * - `image-data-length` — Flate image data does not fill the declared row layout.
@@ -51,9 +52,9 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `budget-documents` — `createBudget` was given no document, or a value `loadDocument` did not return.
  * - `budget-options` — `createBudget` was given options that are not a plain object or that name a limit that is not a non-negative safe integer.
  * - `budget-callback` — A budget entry's callback is not a function, or returned a value whose work runs when it is consumed: a thenable, an iterator or an async iterable.
- * - `read-observer-callback` — A loaded document's `beforeRead` is not a function, or it or a `decodeStream` read's `onIndirectRead` returned a value whose work runs when it is consumed: a thenable, an iterator or an async iterable.
+ * - `read-observer-callback` — A loaded document's `beforeRead` is not a function, or it or the `onIndirectRead` of a `decodeStream` or `imageRows` read returned a value whose work runs when it is consumed: a thenable, an iterator or an async iterable.
  * - `read-observer-reentry` — A loaded document's `beforeRead` callback read an object of the document it observes.
- * - `random-access-source` — A load input with a `read` property, which makes it a RandomAccessSource, has no `byteLength` that is a non-negative safe integer, or a `read` that is not a function.
+ * - `random-access-source` — A load input with a `read` property, which makes it a RandomAccessSource, has no `byteLength` that is a non-negative safe integer, has a `read` that is not a function, or has a `maxReadBytes` that is not a safe integer of at least `sourcePageBytes`.
  * - `source-paging` — `sourcePageBytes` is not a safe integer of at least 4,096, or `sourceCacheBytes` is not a safe integer of at least twice `sourcePageBytes`.
  * - `source-read-result` — The `read` of a loaded document's RandomAccessSource returned something other than the number of bytes asked for, such as a short count or a promise.
  * - `source-read-reentry` — The `read` of a loaded document's RandomAccessSource read the document it serves, or the source, again.
@@ -69,6 +70,7 @@ export type InvalidArgumentReason =
   | 'metadata-history'
   | 'signed-document'
   | 'color-conversion'
+  | 'xref-entry-offset'
   | 'invalid-save-options'
   | 'invalid-image-options'
   | 'image-data-length'

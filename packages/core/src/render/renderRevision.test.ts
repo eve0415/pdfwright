@@ -3,7 +3,7 @@ import type { TestObject } from '@pdfwright/core/testing';
 
 import { deflateZlib, loadDocument } from '@pdfwright/core';
 import { RENDER_REVISION, encodePng, renderPage } from '@pdfwright/core/render';
-import { buildPdf, latin1Text, streamBody } from '@pdfwright/core/testing';
+import { buildPdf, latin1Bytes, latin1Text, streamBody } from '@pdfwright/core/testing';
 import { assert, expect, it } from 'vitest';
 
 import displayP3Bytes from '../../../../tests/fixtures/icc/DisplayP3-v4.icc?icc-bytes';
@@ -54,6 +54,12 @@ const expectedInputs = {
   editedProviderOrdering: 'e09a462d7cabf5084c9790134c81319918c1803cff47a53efc7df10b6f43a5cd',
   maskPageEdge: '1b0827cbfbf5c441c946da3c010c83b2bf4d74ad6fd23b80a6df7b93c2ac3f89',
   addedPastListed: '133e4606be9c339d766f1289e5811e26f354dd93316cf8d9393375d97ad9c61a',
+  blendModes: 'ee9d7d83d0f8b4bbd80d100e882aa6557684ec64d2c1d38fecfb033451a2f5f9',
+  nonIsolatedBlend: '22b69ea6cc562911b87940f92b28628092c5efe0256e8d8f96196b6ae5109ecc',
+  ascii85PastLimit: 'd317eb499177712c8e17a732f2cd7c5fde1d8e3ab139c709ac58b192670ea815',
+  shadings: 'd807cf0dd2ce0624bab02a58b5b91ed03014b1738b916c6127216cb2277900ab',
+  meshShadings: '261f374c1e11f325e164d48cc34a3fc79c4d2676d1532d6eb01a18582c349ba8',
+  shadingPatterns: '70c8a59e9e169877d88f59514a5ea54997486fca85b7dd41ae62a6e5daf56b45',
 };
 
 // Drawn at 144 pixels per inch, each point is two pixels; curves, slanted edges and coordinates off the half point fall inside pixels and are anti-aliased.
@@ -344,6 +350,16 @@ const jpegImage = (): Uint8Array<ArrayBuffer> =>
     ),
   ]);
 
+// A DeviceGray image of one sample behind ASCIIHexDecode and ASCII85Decode, over a light fill: the hexadecimal text gives !!~>, a final ASCII85 group of one byte, 0, and its end, then 200 spaces and G, which is not a hexadecimal digit (ISO 32000-1:2008, 7.4.2 and 7.4.3). Drawn under a maxDecodedBytes of 100, which the ASCIIHexDecode output passes before its error.
+const ascii85PastLimit = (): Uint8Array<ArrayBuffer> =>
+  pagePdf('/MediaBox[0 0 12 12]', '/XObject<</Im 10 0 R>>', '0.8 g 0 0 12 12 re f q 8 0 0 8 2 2 cm /Im Do Q', [
+    imageObject(
+      10,
+      '/Width 1/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8/Filter[/ASCIIHexDecode/ASCII85Decode]',
+      latin1Bytes(`${[...latin1Bytes(`!!~>${' '.repeat(200)}`)].map(byte => byte.toString(16)).join('')}G`),
+    ),
+  ]);
+
 // A transparency group form numbered `number` over `box`, drawing `content`, with the further group entries `group` and form entries `entries`.
 const groupForm = (number: number, box: string, content: string, group = '', entries = ''): TestObject => ({
   number,
@@ -502,7 +518,7 @@ const maskPageEdge = (): Uint8Array<ArrayBuffer> =>
     [groupForm(10, '0 0 40.3 28.3', '0.4 g 0 0 20 28.3 re f 1 g 20 0 20.3 28.3 re f', '/CS/DeviceGray')],
   );
 
-// The warnings a pinned page raises: none but those of the two large CID pages, which draw boxes for a font with no program, and of defaultSpaceForms, the fallback of the Default space it refuses for the Indexed space's base.
+// The warnings a pinned page raises: none but those of the two large CID pages, which draw boxes for a font with no program, of defaultSpaceForms, the fallback of the Default space it refuses for the Indexed space's base, and of shadingPatterns, the shading pattern it fills and strokes a path with as one object.
 const largeCidWarnings = [{ kind: 'font-not-drawn', detail: 'X: not-embedded: the font embeds no program' }];
 const EDITED_FONT_PAGES = new Set(['editedPlain', 'editedPlainAgain', 'editedSaved', 'editedSavedAgain', 'editedReleased']);
 const EDITED_FONT_WARNINGS = [{ kind: 'font-not-drawn', detail: 'Helvetica: not-embedded: the font embeds no program; fontProvider gave no program' }];
@@ -519,6 +535,15 @@ const expectedWarnings = new Map([
         reason: 'color-space-bytes',
       },
       { kind: 'default-space-unusable', detail: 'colour space /DefaultGray (6 0 R): the Default space for DeviceGray is not a colour space of 1 components' },
+    ],
+  ],
+  [
+    'shadingPatterns',
+    [
+      {
+        kind: 'shading-approximated',
+        detail: 'the shading pattern /Ax (11 0 R) is drawn in one flat colour where a path is filled and stroked with it as one object',
+      },
     ],
   ],
 ]);
@@ -583,6 +608,146 @@ const editedProviderFlags = (): Uint8Array<ArrayBuffer> =>
   ]);
 
 // A page that shows A in font 10, a TrueType font whose Widths names object 2,147,483,648, past every number the cross-reference stream lists, then A in font 11, for which fontProvider is asked and adds an array that gives A a width of 1000, and AA in font 10 again: the stream lists object 2,147,483,647, so the array takes 2,147,483,648, font 10 is read again, and the second A of AA is drawn 10 points after the first.
+// The standard blend modes of ISO 32000-1:2008, 11.3.5, Tables 136 and 137, in table order.
+const BLEND_MODES = [
+  'Normal',
+  'Multiply',
+  'Screen',
+  'Overlay',
+  'Darken',
+  'Lighten',
+  'ColorDodge',
+  'ColorBurn',
+  'HardLight',
+  'SoftLight',
+  'Difference',
+  'Exclusion',
+  'Hue',
+  'Saturation',
+  'Color',
+  'Luminosity',
+] as const;
+
+// A bar for each standard blend mode, off the pixel grid, across an orange and a blue stripe and the white page above them, alternately at ca 1 and ca 0.7, then a fill and stroke painted together under Hue (11.3.5, 11.3.6, 11.7.4.4).
+const blendModes = (): Uint8Array<ArrayBuffer> =>
+  pagePdf(
+    '/MediaBox[0 0 42 24]',
+    `/ExtGState<<${BLEND_MODES.map((mode, index) => `/B${String(index)}<</BM/${mode}/ca ${index % 2 === 0 ? '1' : '0.7'}>>`).join('')}>>`,
+    [
+      '0.8 0.4 0.2 rg 0 0 42 8 re f 0.1 0.6 0.9 rg 0 8 42 8 re f 0.4 0.2 0.6 rg',
+      ...BLEND_MODES.map((_, index) => `/B${String(index)} gs ${(0.7 + index * 2.55).toFixed(2)} 1.3 1.9 20.4 re f`),
+      '/B12 gs 0.9 0.8 0.1 rg 0.2 0.5 0.2 RG 1.5 w 6 5 30 12 re B',
+    ].join(' '),
+  );
+
+// A non-isolated group at ca 0.6 holding a curve under Multiply and a non-isolated group drawn under Screen at ca 0.5 that holds a fill under Difference, and an isolated group under Multiply holding a fill under ColorBurn, over two stripes (11.4.5, 11.4.8).
+const nonIsolatedBlend = (): Uint8Array<ArrayBuffer> =>
+  pagePdf(
+    '/MediaBox[0 0 40 24]',
+    '/ExtGState<</Outer<</ca 0.6>>/Mul<</BM/Multiply>>>>/XObject<</Fm 10 0 R/Iso 12 0 R>>',
+    '0.9 0.8 0.2 rg 0 4 40 8 re f 0.2 0.3 0.8 rg 0 14 40 8 re f q /Outer gs /Fm Do Q /Mul gs /Iso Do',
+    [
+      groupForm(
+        10,
+        '0 0 40 24',
+        '/Mul gs 0.8 0.1 0.1 rg 2 2 m 30 2 l 18 22 l h f /Scr gs /Inner Do',
+        '/I false',
+        '/Resources<</ExtGState<</Mul<</BM/Multiply>>/Scr<</BM/Screen/ca 0.5>>>>/XObject<</Inner 11 0 R>>>>',
+      ),
+      groupForm(11, '10 6 36 24', '/Dif gs 0.1 0.6 0.3 rg 10.5 6.5 16 12 re f', '', '/Resources<</ExtGState<</Dif<</BM/Difference>>>>>>'),
+      groupForm(12, '20 0 40 24', '/Burn gs 0.5 0.1 0.7 rg 22.3 1.6 15 20 re f', '/I true', '/Resources<</ExtGState<</Burn<</BM/ColorBurn>>>>>>'),
+    ],
+  );
+
+// An axial shading extended at its start, a radial shading whose circles cross, so that points take the larger s, extended at both ends, and a function-based shading under a rotating Matrix, each painted with sh inside its own clip, and an axial shading under ca 0.6 over the radial one (8.7.4.5.2 to 8.7.4.5.4).
+const shadings = (): Uint8Array<ArrayBuffer> =>
+  pagePdf(
+    '/MediaBox[0 0 40 30]',
+    '/ExtGState<</A<</ca 0.6>>>>/Shading<</Ax 10 0 R/Ra 11 0 R/Fn 12 0 R>>',
+    'q 0.5 0.5 19 14 re W n /Ax sh Q q 20.5 0.5 19 14 re W n /Ra sh Q q 0.5 15.5 39 14 re W n /Fn sh Q q 20 2 18 26 re W n /A gs 0 1 -1 0 40 0 cm /Ax sh Q',
+    [
+      {
+        number: 10,
+        body: '<</ShadingType 2/ColorSpace/DeviceRGB/Coords[4 2 16 10]/Extend[true false]/Function<</FunctionType 2/Domain[0 1]/C0[0.9 0.2 0.1]/C1[0.1 0.3 0.9]/N 1.6>>>>',
+      },
+      {
+        number: 11,
+        body: '<</ShadingType 3/ColorSpace/DeviceCMYK/Coords[26 6 5 34 8 1.5]/Extend[true true]/Function[<</FunctionType 2/Domain[0 1]/C0[0]/C1[0.8]/N 1>> <</FunctionType 2/Domain[0 1]/C0[0.7]/C1[0.1]/N 1>> <</FunctionType 2/Domain[0 1]/C0[0.1]/C1[0.5]/N 1>> <</FunctionType 2/Domain[0 1]/C0[0]/C1[0.2]/N 2>>]>>',
+      },
+      { number: 12, body: '<</ShadingType 1/ColorSpace/DeviceRGB/Domain[-1 1 -1 1]/Matrix[14 7 -3.5 7 20 22.5]/Function 13 0 R>>' },
+      {
+        number: 13,
+        body: streamBody(
+          '/FunctionType 4/Domain[-1 1 -1 1]/Range[0 1 0 1 0 1]',
+          '{ 2 copy mul abs 3 1 roll dup mul exch dup mul add sqrt 1 exch sub dup 0 lt { pop 0 } if dup 0.5 mul }',
+        ),
+      },
+    ],
+  );
+
+// A 8-bit field string of `bytes`.
+const meshData = (bytes: ReadonlyArray<number>): string => bytes.map(byte => String.fromCodePoint(byte)).join('');
+
+// A free-form mesh of three triangles, two formed by flags 1 and 2, a lattice of two rows of three vertices with a Function of t, a Coons patch with curved sides and a tensor-product patch whose interior points pull its surface, each painted with sh (8.7.4.5.5 to 8.7.4.5.8).
+const meshShadings = (): Uint8Array<ArrayBuffer> =>
+  pagePdf('/MediaBox[0 0 40 30]', '/Shading<</Free 10 0 R/Lat 11 0 R/Coons 12 0 R/Tensor 13 0 R>>', '/Free sh /Lat sh /Coons sh /Tensor sh', [
+    {
+      number: 10,
+      body: streamBody(
+        '/ShadingType 4/ColorSpace/DeviceRGB/BitsPerCoordinate 8/BitsPerComponent 8/BitsPerFlag 8/Decode[0 40 0 30 0 1 0 1 0 1]',
+        meshData([0, 6, 3, 230, 40, 20, 0, 120, 10, 20, 200, 40, 0, 30, 110, 40, 60, 220, 1, 140, 100, 250, 240, 60, 2, 70, 125, 160, 30, 200]),
+      ),
+    },
+    {
+      number: 11,
+      body: streamBody(
+        '/ShadingType 5/ColorSpace/DeviceGray/BitsPerCoordinate 8/BitsPerComponent 8/VerticesPerRow 3/Decode[0 40 0 30 0 1]/Function<</FunctionType 2/Domain[0 1]/C0[0.95]/C1[0.15]/N 0.5>>',
+        meshData([135, 10, 0, 185, 25, 128, 245, 5, 255, 150, 115, 200, 200, 120, 90, 250, 125, 30]),
+      ),
+    },
+    {
+      number: 12,
+      body: streamBody(
+        '/ShadingType 6/ColorSpace/DeviceRGB/BitsPerCoordinate 8/BitsPerComponent 8/BitsPerFlag 8/Decode[0 40 0 30 0 1 0 1 0 1]',
+        meshData([
+          0, 20, 150, 10, 190, 30, 220, 25, 250, 60, 255, 90, 230, 125, 245, 120, 210, 130, 180, 125, 150, 90, 160, 55, 140, 255, 40, 40, 255, 230, 40, 40, 80,
+          255, 230, 230, 60,
+        ]),
+      ),
+    },
+    {
+      number: 13,
+      body: streamBody(
+        '/ShadingType 7/ColorSpace/DeviceRGB/BitsPerCoordinate 8/BitsPerComponent 8/BitsPerFlag 8/Decode[0 40 0 30 0 1 0 1 0 1]',
+        meshData(
+          [
+            [0, 150, 160, 150, 195, 150, 225, 150, 250, 185, 250, 215, 250, 250, 250, 250, 215, 250, 185, 250, 160, 215, 160, 185, 160],
+            [220, 240, 175, 235, 170, 200, 230, 180],
+            [30, 30, 120, 250, 250, 250, 240, 120, 30, 60, 200, 90],
+          ].flat(),
+        ),
+      ),
+    },
+  ]);
+
+// A rectangle filled through a radial shading pattern placed by its Matrix after a cm the pattern ignores, with a Background and a BBox, and a path filled and stroked with an axial shading pattern, which is drawn in its flat colour (8.7.2, 8.7.4.1, Table 78).
+const shadingPatterns = (): Uint8Array<ArrayBuffer> =>
+  pagePdf(
+    '/MediaBox[0 0 40 30]',
+    '/Pattern<</Ra 10 0 R/Ax 11 0 R>>',
+    'q 0.8 0 0 0.8 3 2 cm /Pattern cs /Ra scn 1 1 30 20 re f Q /Pattern cs /Ax scn /Pattern CS /Ax SCN 2 w 26 4 11 10 re B',
+    [
+      {
+        number: 10,
+        body: '<</PatternType 2/Matrix[1.5 0.3 -0.2 1.2 4 1]/Shading<</ShadingType 3/ColorSpace/DeviceRGB/Coords[6 6 1 10 8 9]/Background[0.95 0.85 0.3]/BBox[0 0 18 15]/Function<</FunctionType 2/Domain[0 1]/C0[0.2 0.1 0.6]/C1[0.9 0.7 0.7]/N 1>>>>>>',
+      },
+      {
+        number: 11,
+        body: '<</PatternType 2/Shading<</ShadingType 2/ColorSpace/DeviceRGB/Coords[26 0 37 0]/Function<</FunctionType 2/Domain[0 1]/C0[0 0.5 0.2]/C1[0.6 0.1 0.9]/N 1>>>>>>',
+      },
+    ],
+  );
+
 const addedPastListed = (): Uint8Array<ArrayBuffer> =>
   buildPdf([
     {
@@ -699,13 +864,19 @@ it('pins the render revision and the pixels and PNG bytes of fixed pages', async
     editedProviderOrdering: editedProviderOrdering(),
     maskPageEdge: maskPageEdge(),
     addedPastListed: addedPastListed(),
+    blendModes: blendModes(),
+    nonIsolatedBlend: nonIsolatedBlend(),
+    ascii85PastLimit: ascii85PastLimit(),
+    shadings: shadings(),
+    meshShadings: meshShadings(),
+    shadingPatterns: shadingPatterns(),
   };
   const inputHashes = Object.fromEntries(await Promise.all(Object.entries(inputs).map(async ([name, bytes]) => [name, await sha256(bytes)] as const)));
   assert.deepEqual(inputHashes, expectedInputs, 'An input fixture changed. Record its new hash and the resulting hashes at the same RENDER_REVISION.');
   const outputs = Object.fromEntries(
     await Promise.all(
       Object.entries(inputs).map(async ([name, bytes]) => {
-        const document = loadDocument(bytes);
+        const document = loadDocument(bytes, name === 'ascii85PastLimit' ? { maxDecodedBytes: 100 } : {});
         // On the edited font pages, fontProvider sets font 10 to font 12.
         const fontProvider = (): undefined => {
           document.set({ kind: 'reference', objectNumber: 10, generation: 0 }, document.get({ kind: 'reference', objectNumber: 12, generation: 0 }));

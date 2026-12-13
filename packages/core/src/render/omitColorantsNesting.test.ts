@@ -244,10 +244,10 @@ const glyphPage = (levels: number): Spec => ({
   objects: [tiling(110), ...D1_FONT],
 });
 
-// A fill under the blend mode Multiply in a shading pattern whose shading's ColorSpace nests Spot `levels` Indexed levels below it.
+// A fill under a soft mask with no group, which cannot be applied, in a shading pattern whose shading's ColorSpace nests Spot `levels` Indexed levels below it.
 const shadingPage = (levels: number): Spec => ({
   content: '/M gs /Pattern cs /H scn 0 0 10 6 re f',
-  resources: '/Pattern<</H 110 0 R>>/ExtGState<</M<</BM/Multiply>>>>',
+  resources: '/Pattern<</H 110 0 R>>/ExtGState<</M<</SMask<</S/Luminosity>>>>>>',
   objects: [
     {
       number: 110,
@@ -279,7 +279,7 @@ describe('Pattern spaces whose underlying space nests Indexed bases', () => {
   });
 
   it("decides a shading pattern by its shading's ColorSpace at the level of a paint's own space, before the paint is drawn", () => {
-    // The shading's ColorSpace is resolved as a space of its own, so a named Separation 32 levels below it leaves the fill out, before the blend mode Multiply is warned of; 33 levels end the call with the option as without it.
+    // The shading's ColorSpace is resolved as a space of its own, so a named Separation 32 levels below it leaves the fill out, before the soft mask that cannot be applied is warned of; 33 levels end the call with the option as without it.
     expect(drawn(shadingPage(32), ['Spot'])).toStrictEqual(NOTHING);
     expect(limitMet(shadingPage(32))).toBe('color-space-depth');
     expect(limitMet(shadingPage(33), ['Spot'])).toBe('color-space-depth');

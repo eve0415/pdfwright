@@ -520,6 +520,7 @@ describe('every public entry point that takes a document', () => {
   const documentRows = {
     structure: { exempt: 'a copy of the structure loading read' },
     warnings: { exempt: 'a copy of the warnings so far' },
+    limits: { exempt: 'the limits fixed when the document was loaded' },
     pageCount: { exempt: 'the number of pages loading enumerated' },
     page: { exempt: 'a handle on a page loading enumerated, which reads nothing until one of its methods is called' },
     get: { exhausts: document => document.get(pdfReference(18, 0)) },
@@ -663,6 +664,7 @@ describe('every public entry point that takes a document', () => {
     'multiply',
     'negate',
     'orderGlyphs',
+    'ownedCopy',
     'parseIccProfile',
     'parsePdfDate',
     'parseOpenTypeFont',

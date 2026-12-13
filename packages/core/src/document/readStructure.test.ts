@@ -53,9 +53,11 @@ describe('cross-reference structure', () => {
           maxObjectValues: 100_000,
           maxObjectStreamMembers: 100_000,
           parsedObjectCacheBytes: 1_048_576,
+          maxPinnedObjectStreamBytes: Number.MAX_SAFE_INTEGER,
           generationMismatch: 'error',
           recovery: 'refuse-ambiguous',
           maxRecoveredObjects: 1000,
+          headerValidation: 'all',
         } as const,
       };
       let caught: unknown;

@@ -179,7 +179,7 @@ interface MaskContent {
 // The mask's group of BBox `bbox` drawing `drawn`, and the objects it names.
 const maskOf = (bbox: string, drawn: MaskContent): ReadonlyArray<TestObject> => [maskGroup(bbox, drawn.content, drawn.resources), ...(drawn.objects ?? [])];
 
-// The shapes a mask over the whole page takes: a filled rectangle, a gradient or an image on the page box, as flat, gradient and raster mask art over a page is written, each in grey 0 or 1, with the warnings each raises and the resolutions it is drawn at. A shading is drawn in one flat colour, with `shading-approximated`; an image covers the pixels whose centres it covers, so it is drawn where no pixel centre lies on the page side, at 72 and 144 ppi and not at 300, where the pages' last row is half on them.
+// The shapes a mask over the whole page takes: a filled rectangle, a gradient or an image on the page box, as flat, gradient and raster mask art over a page is written, each in grey 0 or 1, with the warnings each raises and the resolutions it is drawn at. An image covers the pixels whose centres it covers, so it is drawn where no pixel centre lies on the page side, at 72 and 144 ppi and not at 300, where the pages' last row is half on them.
 const MASK_CONTENTS = [
   {
     name: 'a fill of the page box',
@@ -195,7 +195,7 @@ const MASK_CONTENTS = [
   },
   {
     name: 'a shading inside a clip of the page box',
-    warnings: ['shading-approximated'],
+    warnings: [],
     resolutions: [72, 144, 300],
     of: (page: EdgePage, grey: 0 | 1): MaskContent => ({
       content: `${page.rect} re W n /Sh sh`,
@@ -365,7 +365,7 @@ const FULL_PAINTS = [
   },
   {
     kind: 'a shading',
-    warnings: ['shading-approximated'],
+    warnings: [],
     of: (): MaskContent => ({
       content: '/Sh sh',
       resources:

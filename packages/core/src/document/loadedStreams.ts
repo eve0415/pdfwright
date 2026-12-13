@@ -40,7 +40,7 @@ export interface DecodeStreamOptions {
   /**
    * Called before the read follows each indirect reference after the stream itself, cache hits included: F, then Filter and its items, then DecodeParms and its items, then the decoder values of the filters the read reaches, which are Predictor, Colors, BitsPerComponent, Columns and EarlyChange (ISO 32000-1:2008, 7.4.4.3, Table 8) and the Crypt filter's Name (7.4.10, Table 14).
    * 'refuse' reads decoder values up to the first filter it refuses, and 'stop' also reads those of the byte filters after the first image filter. A reference that appears several times is reported each time it is followed.
-   * `reference` is a fresh copy, and `read` returns the object the decode resolves, resolving it at most once: a later call returns the same object or throws the same error. When the callback throws or returns a deferred result before calling `read`, `read` resolves nothing and throws the error the decode throws. The object is borrowed from the document: leave it, its contents and its byte arrays unchanged, since a change can reach this decode and later reads of the document. An edit of the document from the callback is not refused, and one made while the decode runs can leave it inconsistent. From a RandomAccessSource, the data `read` gives of a stream across pages is read into new arrays without charging that copy, unlike `read` of the document, so that a callback that calls `read` charges the decode as one that does not.
+   * `reference` is a fresh copy, and `read` returns the object the decode resolves, resolving it at most once: a later call returns the same object or throws the same error. When the callback throws or returns a deferred result before calling `read`, `read` resolves nothing and throws the error the decode throws. The object is borrowed from the document: leave it, its contents and its byte arrays unchanged, since a change can reach this decode and later reads of the document. An edit of the document from the callback is not refused, and one made while the decode runs can leave it inconsistent. From a RandomAccessSource, the data `read` gives of a stream across pages is read into new arrays without charging that copy, unlike `read` of the document, so that a callback that calls `read` charges the decode as one that does not; a first call after the decode returns reads it in an operation of its own, as `read` of the document does.
    * Not reported: an indirect Length, which is read with the stream, and the objects that the generated data of an image `convertToCmyk` converted is produced from. Neither followed nor reported: an image filter's own parameters, JBIG2Decode's JBIG2Globals among them, and any key the read does not use. The parameter dictionaries in `remainingFilters` keep their references unresolved, those whose decoder values 'stop' followed included.
    * A throw refuses the read before any filter runs and propagates unchanged. The callback is synchronous: a result whose work runs when it is consumed, such as the promise of an async callback, a thenable, an iterator or an async iterable, throws InvalidArgumentError with reason `read-observer-callback`.
    */
@@ -76,7 +76,7 @@ export interface EncodedStream {
 type PdfStream = Extract<PdfObject, { kind: 'stream' }>;
 
 // Charges output to the stream and the operation, keeping the operation's error when its remaining budget is smaller or equal.
-class FilterOutputMeter implements WorkMeter {
+export class FilterOutputMeter implements WorkMeter {
   used = 0;
   private readonly limit: number;
   private readonly operation: WorkMeter;
@@ -113,18 +113,21 @@ class FilterOutputMeter implements WorkMeter {
 
 const EXTERNAL_FILE = pdfName('F').bytes;
 
-type Follow = (value: PdfDirectObject | undefined) => PdfObject | undefined;
+export type Follow = (value: PdfDirectObject | undefined) => PdfObject | undefined;
 
 type IndirectReadObserver = (reference: Readonly<PdfReference>, read: () => ReadonlyPdfObject) => CallbackResult;
 
-// The callback is declared to return nothing, which an async function satisfies, so the read checks whatever it returns.
-const isIndirectReadObserver = (value: unknown): value is IndirectReadObserver => typeof value === 'function';
+/** Whether `value` can be an `onIndirectRead` callback. The callback is declared to return nothing, which an async function satisfies, so the read checks whatever it returns. */
+export const isIndirectReadObserver = (value: unknown): value is IndirectReadObserver => typeof value === 'function';
 
 type ReadOutcome = { readonly ok: true; readonly object: PdfObject } | { readonly ok: false; readonly error: unknown };
 
-// Follows a reference one step as `objects.deref` does, after telling `observe` about it with a `read` that resolves it at most once, keeping a thrown error as well as an object.
-const observedFollow =
-  (objects: EditedObjects, observe: IndirectReadObserver): Follow =>
+/** Gives a resolved object as a callback reads it, with its data in memory; the document's copy enters an operation on the document, so that a `read` kept past the call still reads a paged source. */
+export type ShowObject = (object: PdfObject) => ReadonlyPdfObject;
+
+/** Follows a reference one step through `resolve`, after telling `observe` about it with a `read` that resolves it at most once, keeping a thrown error as well as an object, and gives the object through `show`. */
+export const observedFollow =
+  (resolve: (reference: PdfReference) => PdfObject, observe: IndirectReadObserver, show: ShowObject): Follow =>
   value => {
     if (value?.kind !== 'reference') {
       return value;
@@ -134,7 +137,7 @@ const observedFollow =
     const read = (): PdfObject => {
       if (outcome === undefined) {
         try {
-          outcome = { ok: true, object: objects.resolve(objectNumber, generation) };
+          outcome = { ok: true, object: resolve(value) };
         } catch (error: unknown) {
           outcome = { ok: false, error };
         }
@@ -151,7 +154,7 @@ const observedFollow =
     };
     // The callback is given the object with its data in memory, read once, as `read` of the document gives it; the decode follows the object itself.
     let shown: ReadonlyPdfObject | undefined;
-    const readShown = (): ReadonlyPdfObject => (shown ??= inMemory(read()));
+    const readShown = (): ReadonlyPdfObject => (shown ??= show(read()));
     let later: 'thenable' | 'iterator' | undefined;
     try {
       const result = observe({ kind: 'reference', objectNumber, generation }, readShown);
@@ -196,7 +199,13 @@ export const readEncodedStream = (objects: EditedObjects, reference: PdfReferenc
   return { dictionary: cloneDictionary(stream.dictionary), data, filters };
 };
 
-export const readDecodedStream = (objects: EditedObjects, reference: PdfReference, defaultLimit: number, options: unknown = {}): DecodedStream => {
+export const readDecodedStream = (
+  objects: EditedObjects,
+  reference: PdfReference,
+  defaultLimit: number,
+  options: unknown = {},
+  show: ShowObject = inMemory,
+): DecodedStream => {
   if (options === null || typeof options !== 'object') {
     throw new InvalidArgumentError('stream decode options must be an object', 'stream-options');
   }
@@ -218,7 +227,10 @@ export const readDecodedStream = (objects: EditedObjects, reference: PdfReferenc
   if (observer !== undefined && !isIndirectReadObserver(observer)) {
     throw new InvalidArgumentError('onIndirectRead must be a function', 'stream-options');
   }
-  const follow: Follow = observer === undefined ? value => objects.deref(value) : observedFollow(objects, observer);
+  const follow: Follow =
+    observer === undefined
+      ? value => objects.deref(value)
+      : observedFollow(followed => objects.resolve(followed.objectNumber, followed.generation), observer, show);
 
   const stream = resolveStream(objects, reference, follow);
   const generated = objects.generateStream(reference.objectNumber);

@@ -45,6 +45,7 @@ Each paint says what it marks: `none`, `colour` or `unknown`.
   - a membership dictionary with a visibility expression, the `AllOn` policy, an unknown policy, or an `OCGs` entry that is not an array of groups, which 8.11.2.2 reads as this does
   - a repeated key in an optional content dictionary
   - an annotation's `OC` entry, which Ghostscript ignores when printing
+  - in `optionalContent: 'print'`, a membership dictionary that hides it through a group the default configuration turns off and its own `PrintState` turns on, which Ghostscript and pdf.js leave off
 - a colour that cannot be resolved, among them:
   - an Indexed index past `hival` or below -1, which renderers paint differently
   - an Indexed lookup shorter than `hival` asks, which Poppler refuses
@@ -71,6 +72,7 @@ What it shares with other paints is frozen, so the walk allocates one object a p
 ## Optional content
 
 Optional content is read as `listColorants` reads it, apart from what it hides only in a reading renderers differ on, which is unknown.
+`optionalContent: 'print'` also applies each group's own `PrintState`, as it does there.
 `optionalContent: 'ignore'` reads every paint as visible.
 
 ## Walking a form once for each state
@@ -184,6 +186,7 @@ Each page can keep up to 4 MiB (4,194,304 bytes) of decoded form, soft-mask grou
 A tracked stream keeps its place for the page interpretation unless an edit to the document's objects drops the records.
 A stream first decoded past the count, or whose content would take the total past 4 MiB, is decoded and charged again at each draw that is walked.
 A new decode can also parse and charge the objects named by `Filter` and `DecodeParms` again if the document's cache has dropped them.
+The walk also keeps what `gs` read of up to 4,096 indirect ExtGStates per page, so a later `gs` of a kept ExtGState neither parses nor charges it again until an edit of the document's objects drops them ([Rendering pages](rendering.md#memory)).
 
 ### Tint transform charges
 

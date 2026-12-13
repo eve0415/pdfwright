@@ -193,15 +193,22 @@ export const processedBytesBudget = (
 export const imageBytesBudget = (limit: number, enclosing: ReadonlyArray<WorkBudget> = []): WorkBudget =>
   budgetWithin(limit, 'max-image-bytes', `the operation converts images of more than maxImageBytes (${String(limit)} bytes) decoded`, enclosing);
 
+/** A budget of the bytes one operation asks a RandomAccessSource's read for; it lies inside `enclosing` when that names any budget. */
+export const sourceReadBytesBudget = (limit: number, enclosing: ReadonlyArray<WorkBudget> = []): WorkBudget =>
+  budgetWithin(limit, 'max-source-read-bytes', `the operation reads more than maxSourceReadBytes (${String(limit)} bytes) of the source`, enclosing);
+
 /** A budget of the bytes one placement processes reading source objects it does not copy. */
 export const structureBytesBudget = (limit: number): WorkBudget =>
   new WorkBudget(limit, 'max-structure-bytes', `the placement processes more than maxStructureBytes (${String(limit)} bytes) reading objects it does not copy`);
 
-/** Whether an error is one of an operation's budgets running out, a placement's structure budget included, a read the document's `beforeRead` callback refused, or a read of its RandomAccessSource that threw, which every tolerant reader must let through. */
+/** Whether an error is one of an operation's budgets running out, a placement's structure budget included, a read the document's `beforeRead` callback refused, or a read of its RandomAccessSource that threw, was longer than the source accepts, past the operation's `maxSourceReadBytes` or whose array could not be allocated, which every tolerant reader must let through. */
 export const isExhausted = (error: unknown): error is ResourceLimitError =>
   error instanceof ResourceLimitError &&
   (error.reason === 'max-processed-bytes' ||
     error.reason === 'max-image-bytes' ||
     error.reason === 'max-structure-bytes' ||
     error.reason === 'read-refused' ||
-    error.reason === 'source-read-failed');
+    error.reason === 'max-read-bytes' ||
+    error.reason === 'max-source-read-bytes' ||
+    error.reason === 'source-read-failed' ||
+    error.reason === 'source-read-allocation-failed');

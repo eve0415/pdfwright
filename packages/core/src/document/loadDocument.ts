@@ -1,5 +1,5 @@
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
-import type { PdfReference } from '../object/pdfObject.ts';
+import type { PdfObject, PdfReference } from '../object/pdfObject.ts';
 import type { PdfObject as PublicPdfObject, ReadonlyPdfObject as PublicReadonlyPdfObject, ReadonlyPdfObjectWithoutData } from '../object/publicObject.ts';
 import type { LoadWarning } from '../parse/loadWarning.ts';
 import type { RandomAccessSource, SourcePaging } from '../parse/sourcePages.ts';
@@ -17,9 +17,10 @@ import type { ImageOptions, ImageSourceOptions, PdfImage } from './image.ts';
 import type { ImageRowsOptions } from './imageRows.ts';
 import type { LoadedPage, ObjectResolver } from './loadedPage.ts';
 import type { DecodedStream, DecodeStreamOptions, EncodedStream } from './loadedStreams.ts';
+import type { ObjectStore } from './objectStore.ts';
 import type { OperationLimits } from './operation.ts';
 import type { PageEntry } from './pageTree.ts';
-import type { DocumentStructure, LoadSession, ReadStructure, SaveBase } from './readStructure.ts';
+import type { DocumentStructure, LoadPathProbe, LoadSession, ReadStructure, SaveBase } from './readStructure.ts';
 import type { ResourceNumbers } from './resourceRecord.ts';
 import type { Separation, SeparationOptions } from './separation.ts';
 
@@ -39,6 +40,7 @@ import { chargeSourceCopy } from '../object/streamBytes.ts';
 import { ByteSource } from '../parse/byteSource.ts';
 import { EndstreamIndex } from '../parse/endstreamIndex.ts';
 import { DEFAULT_MAX_TOKEN_BYTES } from '../parse/lexer.ts';
+import { HeldWarnings } from '../parse/loadWarning.ts';
 import { DEFAULT_MAX_OBJECT_VALUES } from '../parse/parseObject.ts';
 import { isOfferedSource, pagedSourceError } from '../parse/sourcePages.ts';
 import { fullRewrite } from '../save/fullRewrite.ts';
@@ -55,11 +57,12 @@ import { registerInternals } from './documentInternals.ts';
 import { EditedObjects } from './editedObjects.ts';
 import { registerFontHost, undoUnitsOnFailure } from './fontRecord.ts';
 import { registerFormRecords } from './formRecord.ts';
-import { openImageRows } from './imageRows.ts';
+import { imageRowsMaxProcessedBytes, openImageRows } from './imageRows.ts';
 import { createInheritedCache, createLoadedPage, inherited, isBoxName } from './loadedPage.ts';
 import { readDecodedStream, readEncodedStream } from './loadedStreams.ts';
 import { LoadLog } from './loadLog.ts';
-import { currentMeter, defaultMaxImageBytes, defaultMaxProcessedBytes, readInSteps, withOperation } from './operation.ts';
+import { defaultMaxPinnedObjectStreamBytes } from './objectStore.ts';
+import { chargeSourceRead, currentMeter, defaultMaxImageBytes, defaultMaxProcessedBytes, readInSteps, withOperation } from './operation.ts';
 import { enumeratePages } from './pageTree.ts';
 import { readFromChain, reconstruct, versionNumber } from './readStructure.ts';
 import { validateSavedPageBoxes } from './savedPageBoxes.ts';
@@ -86,7 +89,7 @@ export interface LoadOptions {
   /** Most members one object stream may declare; default 100,000. */
   maxObjectStreamMembers?: number;
   /**
-   * Most bytes one operation may process, counting every stream's raw bytes and the bytes each of its filters produces (failed decodes included), plus 128 per value or dictionary key, 1 per byte of file syntax parsed and 1 per byte read finding where a stream whose Length does not hold ends, a search that reads each block of the file at most once for keywords and once for white space however many streams and calls need it, and the clip tests of `extractText` by the paths and edges they visit. Stream copies count by byte length, and segmented data costs 128 bytes per wrapper plus 256 per span. The default is 1 GiB or 64 times the file's length, whichever is larger.
+   * Most bytes one operation may process, counting every stream's raw bytes and the bytes each of its filters produces (failed decodes included), plus 128 per value or dictionary key, 1 per byte of file syntax parsed and 1 per byte read finding where a stream whose Length does not hold ends, a search that reads each block of the file at most once for keywords and once for white space however many streams and calls need it, 1 per byte searched for the header past the first 1,024 bytes, for `startxref` before the last 4,096 and, in a reconstruction, for objects and trailers, and the clip tests of `extractText` by the paths and edges they visit. Stream copies count by byte length, and segmented data costs 128 bytes per wrapper plus 256 per span. The default is 1 GiB or 64 times the file's length, whichever is larger.
    * Each call that reads the document, such as `get`, a page method, `save`, `convertToCmyk` or `compareDocuments`, is one operation; each read of a streamed save is its own operation. Loading is one operation too, under `maxLoadProcessedBytes`. `createBudget` makes a budget that charges several calls to one allowance no larger than this. Past it, ResourceLimitError with reason `max-processed-bytes`.
    */
   maxProcessedBytes?: number;
@@ -97,25 +100,42 @@ export interface LoadOptions {
    * Soft masks and inline images count as images; an image converted again in another call or another read of a streamed save counts again. Past it, ResourceLimitError with reason `max-image-bytes`.
    */
   maxImageBytes?: number;
-  /** Approximate memory budget, in bytes, of each of two caches kept between reads: parsed objects with any joined stream data, and decoded object streams beyond the four read last; default 8 MiB. Those four stay decoded outside both, each of at most `maxDecodedBytes` of data and `maxObjectStreamMembers` members; 0 turns both caches off. Borrowed input buffers are free, as is stream data within one page of a RandomAccessSource. Segmented data costs 128 bytes per wrapper plus 256 per span. */
+  /** Approximate memory budget, in bytes, of each of two caches kept between reads: parsed objects with any joined stream data, and decoded object streams that left those read last; default 8 MiB. Up to four object streams read last stay decoded outside both, within `maxPinnedObjectStreamBytes`; 0 turns both caches off. Borrowed input buffers are free, as is stream data within one page of a RandomAccessSource. Segmented data costs 128 bytes per wrapper plus 256 per span. */
   parsedObjectCacheBytes?: number;
+  /**
+   * Approximate memory budget, in bytes, of the decoded object streams kept between reads outside `parsedObjectCacheBytes`: up to four of those read last, counted as the cache of decoded object streams counts them, at 320 bytes each, plus their decoded bytes unless those are a view of the file, plus 64 per member. Those read least recently leave the four while together they cost more, for the cache of decoded object streams, and the stream read last stays whatever it costs.
+   * The default, four times 320 bytes plus `maxDecodedBytes` plus 64 per member of `maxObjectStreamMembers`, keeps the four read last whatever their size: about 88 MiB at the other defaults. A stream that left them and its cache is decoded again when next read, which counts toward `maxProcessedBytes` again.
+   */
+  maxPinnedObjectStreamBytes?: number;
   /**
    * For a RandomAccessSource, the bytes of each page the source is read in, a safe integer of at least 4,096; default 1 MiB. The document reads and charges the source as it would the same file given as an array of segments of this many bytes, so this value changes what `maxProcessedBytes` counts for it, except that `read` and `encodedStream` charge the copy they make of stream data across pages by its length before reading it, where segments lend views for free.
    * Ignored, and not checked, for a Uint8Array or an array of them. An invalid value throws InvalidArgumentError with reason `source-paging`.
    */
   sourcePageBytes?: number;
   /**
-   * For a RandomAccessSource, the most bytes of its pages kept between reads, the page used least recently dropped first; a safe integer of at least twice `sourcePageBytes`, default 16 MiB. What is charged does not depend on it, but the bytes the document asks the source's read for grow as it shrinks, since each page it has dropped is read again.
+   * For a RandomAccessSource, the most bytes of its pages kept between reads, the page used least recently dropped first; a safe integer of at least twice `sourcePageBytes`, default 16 MiB. What `maxProcessedBytes` counts does not depend on it, but the bytes the document asks the source's read for, which `maxSourceReadBytes` counts, grow as it shrinks, since each page it has dropped is read again.
    * Ignored, and not checked, for a Uint8Array or an array of them. An invalid value throws InvalidArgumentError with reason `source-paging`.
    */
   sourceCacheBytes?: number;
+  /**
+   * For a RandomAccessSource, the most bytes one operation may ask the source's `read` for, each page counted by its length every time it is read, a page the cache dropped and read again included, and each range read whole by its length; loading is one operation too. Unbounded by default and when `Infinity`, the value `limits` reports for an unbounded allowance.
+   * Unlike what `maxProcessedBytes` counts, what this counts depends on `sourceCacheBytes` and on the pages earlier calls left in the cache, so the call it refuses does too. `createBudget` makes a budget that charges several calls to one allowance no larger than this. Past it, ResourceLimitError with reason `max-source-read-bytes`, before the read's array is allocated or the source is asked.
+   * Never reached for a Uint8Array or an array of them, which are not read; a value other than a non-negative safe integer or `Infinity` throws InvalidArgumentError for any input.
+   */
+  maxSourceReadBytes?: number;
   /** A page tree whose Count disagrees with its leaves: throw ('error', the default) or use the leaves. */
   pageCountMismatch?: 'error' | 'use-leaves';
   /** A reference whose generation differs from its object's in-use entry: throw ('error', the default) or read it as null. */
   generationMismatch?: 'error' | 'null';
   /** A reconstruction that finds differing copies of one object: throw ('refuse-ambiguous', the default) or use the latest copy. */
   recovery?: 'refuse-ambiguous' | 'latest';
-  /** Most readable copies of objects, top-level objects and object-stream members alike, that a reconstruction of a damaged file may find, counting an object written twice as two copies; default 1,000,000 or one per 9 bytes of the file, whichever is larger. Past it, ResourceLimitError with reason `max-recovered-objects`. */
+  /**
+   * Which in-file cross-reference entries loading checks against the header "n g obj" of their object (ISO 32000-1:2008, 7.3.10 and 7.5.4): 'all' (the default) reads the header at every entry, reconstructing the file when one does not hold its object.
+   * 'on-read' reads at load only the headers of the objects loading reads, which are the catalog, the page tree with each page's Resources and the first object in the file, and those of the entries for the numbers of cross-reference streams, and reconstructs the file when one of them does not hold its object, as 'all' does; an entry of offset 0 or past the end of the file is handled at load as 'all' handles it. Every other entry is checked when its object is first read, so that loading from a RandomAccessSource reads no page that holds only objects it does not read.
+   * An entry found then not to hold its object throws ParseError with reason `xref-entry-offset` and the entry's offset at each read of it, and leaves `structure.status` and the warnings as they were. A save that is not full first checks every entry not yet checked, reporting none of those reads to `beforeRead`, as the check at load reports none. When one does not hold its object, 'auto' rewrites the file, which reads every object it keeps and so throws that ParseError unless the object was deleted, and 'incremental' throws InvalidArgumentError with reason `xref-entry-offset`. Any other value throws InvalidArgumentError.
+   */
+  headerValidation?: 'all' | 'on-read';
+  /** Most readable copies of objects, top-level objects and object-stream members alike, that a reconstruction of a damaged file may find, counting an object written twice as two copies; default 1,000,000 or one per 9 bytes of the file, whichever is larger. Past it, ResourceLimitError with reason `max-recovered-objects`. A reconstruction holds about 150 to 200 bytes at its peak for each readable copy, measured in Node 26 on files of one-line objects, and is charged at least about 160 processed bytes for each, so `maxLoadProcessedBytes` bounds its memory too: about 600 MiB for 4,000,000 copies, which a file of 60 MiB holds. */
   maxRecoveredObjects?: number;
   /** Whether newly added colorant names must use ASCII bytes 0x21 through 0x7E, excluding spaces. */
   colorantPolicy?: { asciiOnly?: boolean };
@@ -129,6 +149,27 @@ export interface LoadOptions {
   beforeRead?: (read: SourceRead) => void;
 }
 
+/**
+ * The limits a document was loaded with: each `max` option of LoadOptions as given, or the default it took, the defaults that grow with the file's length included. A caller that wants a per-call option only to tighten a limit, such as `decodeStream`'s `maxDecodedBytes`, which may also raise it, passes the smaller of its value and the one here.
+ * `maxPinnedObjectStreamBytes` bounds the decoded object streams kept between reads and is listed as a limit; the other cache and paging sizes, `parsedObjectCacheBytes`, `sourcePageBytes` and `sourceCacheBytes`, and the policies of LoadOptions are not limits and are not listed.
+ */
+export interface DocumentLimits {
+  readonly maxDecodedBytes: number;
+  readonly maxNesting: number;
+  readonly maxCarrierScanSteps: number;
+  readonly maxPageTreeDepth: number;
+  readonly maxObjectValues: number;
+  readonly maxTokenBytes: number;
+  readonly maxObjectStreamMembers: number;
+  readonly maxPinnedObjectStreamBytes: number;
+  readonly maxProcessedBytes: number;
+  readonly maxLoadProcessedBytes: number;
+  readonly maxImageBytes: number;
+  /** `Infinity` when the option was absent, null or `Infinity`, which leaves the allowance unbounded; the option accepts it back. */
+  readonly maxSourceReadBytes: number;
+  readonly maxRecoveredObjects: number;
+}
+
 /** A read of the source a loaded document is about to make: the parse of object `objectNumber` where the index locates it, or the decode of object stream `objectNumber`, whose object is at `offset` in the file. A read the caches serve is not made, so it is not reported. */
 export type SourceRead =
   | { readonly kind: 'object'; readonly objectNumber: number; readonly location: Extract<ObjectLocation, { readonly kind: 'file' | 'object-stream' }> }
@@ -136,7 +177,7 @@ export type SourceRead =
 
 /** Selects auto, incremental, or full save, defaulting to auto and five real fraction digits; table gaps are limited to 100,000 entries and generated cross-reference entries to ten million, with ResourceLimitError for overflow, InvalidArgumentError reason `signed-document` for a protected full rewrite, and `color-conversion` for an incremental save after colour conversion under ISO 32000-1:2008, 7.5.6–7.5.8, and reason `object-number-limit` for a save that would number an object above 2,147,483,647. */
 export interface SaveOptions {
-  /** 'auto' (the default) appends an update to an intact file and rewrites any other or any whose edits require it; 'incremental' and 'full' choose one. Any other value throws InvalidArgumentError with reason 'invalid-save-options'. */
+  /** 'auto' (the default) appends an update to an intact file and rewrites any other, any whose edits require it and any loaded with `headerValidation: 'on-read'` with an entry that does not hold its object; 'incremental' and 'full' choose one. Any other value throws InvalidArgumentError with reason 'invalid-save-options'. */
   mode?: 'auto' | 'incremental' | 'full';
   /** Defaults to 'preserve'. 'generate' packs eligible objects in a full rewrite, forces 'auto' to rewrite, and refuses 'incremental' with InvalidArgumentError reason 'object-streams-incremental'. A packed file whose highest object number exceeds one third of its byte length, rounded down, is written with 'preserve' and the warning 'object-streams-skipped'. */
   objectStreams?: ObjectStreamMode;
@@ -189,6 +230,8 @@ export interface LoadedDocument {
   readonly structure: DocumentStructure;
   /** The warnings so far, in the order they were reported; objects read after loading can add more. The first 1,024 are kept, and one final `warnings-truncated` warning counts the rest, repeats included. */
   readonly warnings: ReadonlyArray<LoadWarning>;
+  /** The limits the document was loaded with, frozen. */
+  readonly limits: DocumentLimits;
   readonly pageCount: number;
   /** The page at a 0-based index; InvalidArgumentError when out of range. */
   page: (index: number) => LoadedPage;
@@ -198,7 +241,7 @@ export interface LoadedDocument {
    * Borrows an object from the loaded document or its edits, with stream data as stored and without interpreting `/F`, `/Filter` or `/DecodeParms`.
    * The borrowed value stays valid while the document is in use. Leave the value and all its contents, including byte arrays, unchanged and keep their buffers attached.
    * Changing a cached value can make later reads and inspections silently wrong, even when a full save still copies the object's untouched source bytes.
-   * The read-only types allow some values taken from a borrowed object to be assigned to mutable types, so use `get(reference)` for a copy you can change.
+   * The read-only types allow some values taken from a borrowed object to be assigned to mutable types, so use `get(reference)` or `ownedCopy(value)` for a copy you can change. `set` and `object` take a borrowed value as it is, since they copy what they are given.
    * Reading the same reference again is a cache hit while the object is still cached. After eviction the next read parses the object again. A converted image generates fresh stream bytes on each read.
    * Free, absent and deleted references read as null, and a generation mismatch behaves as in `get`.
    * Parsing a stream resolves an indirect `/Length` (ISO 32000-1:2008, 7.3.8.2), which can decode the object stream that holds it; `LoadOptions.beforeRead` reports that before it runs.
@@ -238,23 +281,23 @@ export interface LoadedDocument {
   encodedStream: (reference: PdfReference) => EncodedStream;
   /**
    * Reads an image XObject's rows one at a time, top first, each `ceil(Width × components × BitsPerComponent / 8)` bytes of packed samples (ISO 32000-1:2008, 8.9.3), with the filters and their predictors undone, holding one row and each filter's working bytes rather than the decoded image, and for a converted image the whole encoded data the read generates. Each row is a fresh array the caller owns.
-   * The call resolves the stream, its filters, its geometry and the decode parameters its filters read, and checks `options`, those decode parameters and every row size, throwing what any of them refuses, as `decodeStream` would refuse the decode parameters, before it returns. Rows are decoded as the generator is read: each step runs under budgets of the document's limits that the read keeps for itself, as a stream from a streamed save's `toStream()` does, so a budget from `createBudget` does not charge them. Through a filter that decodes, the read is charged the encoded data and every byte of each chunk of up to 64 KiB that a filter or predictor decodes, and decodes no chunk past the one that holds the last row, so a read of every row is charged less than `decodeStream` only when the decoded data runs past that chunk; with no filter or the Identity crypt filter alone, the copy of the whole data is charged, as `decodeStream` charges it.
-   * Data that ends before Height rows yields every whole row and then throws ParseError with reason `image-truncated` whose offset is the length of the decoded data; a filter's own error for damaged data, such as a deflate stream cut short, ParseError with reason `stream-data` at the offset `decodeStream` reports, is thrown once the rows before it are yielded, unless every row came first. No chunk past the one that holds the last row is decoded, and damage after the last row is not reported.
+   * The call resolves the stream, its filters, its geometry and the decode parameters its filters read, telling `options.onIndirectRead` of each indirect reference it follows, and checks `options`, those decode parameters and every row size, throwing what any of them refuses, as `decodeStream` would refuse the decode parameters, before it returns. Rows are decoded as the generator is read: each step runs under budgets of the document's limits, with `options.maxProcessedBytes` when it is lower, that the read keeps for itself across its steps, and a step run inside an entry of a budget from `createBudget` on the document charges that budget too, the image bytes of a conversion that generates the data included, which, once it has run out, refuses a step inside its entry before it decodes anything. A step run while a call on the document capped by its `maxProcessedBytes` option runs counts against that cap too. Through a filter that decodes, the read is charged the encoded data and every byte of each chunk of up to 64 KiB that a filter or predictor decodes, and decodes no chunk past the one that holds the last row, so a read of every row is charged less than `decodeStream` only when the decoded data runs past that chunk; with no filter or the Identity crypt filter alone, the copy of the whole data is charged, as `decodeStream` charges it.
+   * Data that ends before Height rows yields every whole row and then throws ParseError with reason `image-truncated` whose offset is the length of the decoded data; a filter's own error for damaged data, such as a deflate stream cut short, ParseError with reason `stream-data` at the offset `decodeStream` reports, is thrown once the rows before it are yielded, unless every row came first. A filter that ends or fails reads on through the output of the filters before it, so that an earlier filter's error takes precedence as in `decodeStream`, but only while each of those outputs is within the document's `maxDecodedBytes`, past which `decodeStream` throws `max-decoded-bytes`; there the read throws the error of the filter that read on, or ends without one after that filter's end of data, and the rows it yielded stand, so it can yield rows `decodeStream` refuses. No chunk past the one that holds the last row is decoded, and damage after the last row is not reported.
    * DCTDecode, JPXDecode, JBIG2Decode, CCITTFaxDecode and any filter this library does not implement throw UnsupportedFeatureError with reason `stream-filter` from the call.
    */
   imageRows: (reference: PdfReference, options?: ImageRowsOptions) => Generator<Uint8Array<ArrayBuffer>>;
   /**
    * Replaces an object in use, keeping its number and generation.
-   * It copies the object and makes fixed-length views of a stream's spans. It copies a single array in shared or resizable memory.
+   * It copies the object, which can be a value borrowed from `read`, and makes fixed-length views of a stream's spans. It copies a single array in shared or resizable memory.
    * Invalid segmented data throws InvalidArgumentError with reason `invalid-stream-data`.
    */
-  set: (reference: PdfReference, value: PublicPdfObject) => void;
+  set: (reference: PdfReference, value: PublicPdfObject | PublicReadonlyPdfObject) => void;
   /** Replaces a stream's decoded bytes and writes its data with FlateDecode, keeping its reference and unrelated dictionary entries. */
   replaceStreamData: (reference: PdfReference, data: Uint8Array, options: { readonly filter: 'FlateDecode' }) => void;
   /** Deletes an object in use; saving marks its entry free. It throws InvalidArgumentError when the reference names no object in use, or names an object stream that holds objects in use. Other references to the object are not checked and read as null (ISO 32000-1:2008, 7.3.10), so saving may then throw or write a file that fails to load. */
   delete: (reference: PdfReference) => void;
-  /** Adds a new object, numbered above every number the file uses; the value is copied as by set. */
-  object: (value: PublicPdfObject) => PdfReference;
+  /** Adds a new object, numbered above every number the file uses; the value, which can be borrowed from `read`, is copied as by set. */
+  object: (value: PublicPdfObject | PublicReadonlyPdfObject) => PdfReference;
   /** A Separation colour space for content appended to this document's pages. */
   separation: (options: SeparationOptions) => Separation;
   /**
@@ -284,6 +327,13 @@ const count = (value: number | undefined, fallback: number, name: string): numbe
     throw new InvalidArgumentError(`${name} must be a non-negative integer`);
   }
   return result;
+};
+
+const headerValidation = (value: unknown): 'all' | 'on-read' => {
+  if (value === undefined || value === 'all' || value === 'on-read') {
+    return value ?? 'all';
+  }
+  throw new InvalidArgumentError("headerValidation must be 'all' or 'on-read'", undefined, 'options.headerValidation');
 };
 
 const readStreamData = (options: unknown): 'memory' | 'omit' => {
@@ -332,21 +382,26 @@ const sourcePaging = (options: LoadOptions): SourcePaging => {
       'options.sourceCacheBytes',
     );
   }
-  return { pageBytes, cacheBytes };
+  return { pageBytes, cacheBytes, chargeRead: chargeSourceRead };
 };
 
-const sessionOptions = (options: LoadOptions, sourceLength: number): LoadSession['options'] => ({
-  maxDecodedBytes: count(options.maxDecodedBytes, 16 * 1024 * 1024, 'maxDecodedBytes'),
-  maxNesting: count(options.maxNesting, 256, 'maxNesting'),
-  maxObjectValues: count(options.maxObjectValues, DEFAULT_MAX_OBJECT_VALUES, 'maxObjectValues'),
-  maxTokenBytes: count(options.maxTokenBytes, DEFAULT_MAX_TOKEN_BYTES, 'maxTokenBytes'),
-  maxObjectStreamMembers: count(options.maxObjectStreamMembers, 100_000, 'maxObjectStreamMembers'),
-  parsedObjectCacheBytes: count(options.parsedObjectCacheBytes, 8 * 1024 * 1024, 'parsedObjectCacheBytes'),
-  generationMismatch: options.generationMismatch ?? 'error',
-  recovery: options.recovery ?? 'refuse-ambiguous',
-  maxRecoveredObjects: count(options.maxRecoveredObjects, defaultMaxRecoveredObjects(sourceLength), 'maxRecoveredObjects'),
-  beforeRead: observer(options.beforeRead),
-});
+const sessionOptions = (options: LoadOptions, sourceLength: number): LoadSession['options'] => {
+  const limits = {
+    maxDecodedBytes: count(options.maxDecodedBytes, 16 * 1024 * 1024, 'maxDecodedBytes'),
+    maxNesting: count(options.maxNesting, 256, 'maxNesting'),
+    maxObjectValues: count(options.maxObjectValues, DEFAULT_MAX_OBJECT_VALUES, 'maxObjectValues'),
+    maxTokenBytes: count(options.maxTokenBytes, DEFAULT_MAX_TOKEN_BYTES, 'maxTokenBytes'),
+    maxObjectStreamMembers: count(options.maxObjectStreamMembers, 100_000, 'maxObjectStreamMembers'),
+    parsedObjectCacheBytes: count(options.parsedObjectCacheBytes, 8 * 1024 * 1024, 'parsedObjectCacheBytes'),
+    generationMismatch: options.generationMismatch ?? 'error',
+    recovery: options.recovery ?? 'refuse-ambiguous',
+    maxRecoveredObjects: count(options.maxRecoveredObjects, defaultMaxRecoveredObjects(sourceLength), 'maxRecoveredObjects'),
+    headerValidation: headerValidation(options.headerValidation),
+    beforeRead: observer(options.beforeRead),
+  };
+  const pinnedDefault = defaultMaxPinnedObjectStreamBytes(limits.maxDecodedBytes, limits.maxObjectStreamMembers);
+  return { ...limits, maxPinnedObjectStreamBytes: count(options.maxPinnedObjectStreamBytes, pinnedDefault, 'maxPinnedObjectStreamBytes') };
+};
 
 const recoverySaveWarnings = (log: LoadLog): Array<SaveWarning> =>
   log.unreadableObjects.map(objectNumber => ({
@@ -361,9 +416,10 @@ interface LoadedParts {
   readonly pages: ReadonlyArray<PageEntry>;
   readonly maxNesting: number;
   readonly maxDecodedBytes: number;
-  readonly limits: OperationLimits;
+  readonly limits: OperationLimits & { readonly maxSourceReadBytes: number };
   readonly maxCarrierScanSteps: number;
   readonly asciiOnlyColorants: boolean;
+  readonly documentLimits: DocumentLimits;
 }
 
 const VERSION = pdfName('Version').bytes;
@@ -385,7 +441,8 @@ class LoadedPdf implements LoadedDocument {
   private readonly fontBuilds: ContentContext['fontBuilds'] = new Map();
   private readonly base: SaveBase | undefined;
   private readonly maxDecodedBytes: number;
-  private readonly limits: OperationLimits;
+  private readonly operationLimits: OperationLimits & { readonly maxSourceReadBytes: number };
+  private readonly documentLimits: DocumentLimits;
   private pdfx4Version = false;
   private pdfx4CatalogLowered = false;
 
@@ -393,7 +450,8 @@ class LoadedPdf implements LoadedDocument {
     this.handles = createDocumentHandles({ fractionDigits: DEFAULT_FRACTION_DIGITS, asciiOnlyColorants: parts.asciiOnlyColorants });
     this.base = parts.read.base;
     this.maxDecodedBytes = parts.maxDecodedBytes;
-    this.limits = parts.limits;
+    this.operationLimits = parts.limits;
+    this.documentLimits = parts.documentLimits;
     this.sourceStructure = parts.read.structure;
     this.objects = new EditedObjects(parts.read.store);
     this.log = parts.log;
@@ -437,6 +495,10 @@ class LoadedPdf implements LoadedDocument {
     return this.log.warnings;
   }
 
+  get limits(): DocumentLimits {
+    return this.documentLimits;
+  }
+
   separation(options: SeparationOptions): Separation {
     return this.handles.separation(options);
   }
@@ -455,13 +517,16 @@ class LoadedPdf implements LoadedDocument {
 
   // Each public call that can read the source is one operation under the document's processed-bytes budget. Every one but appending content may read the objects of the fonts appended content shows, so it builds those that changed first, as part of the same operation.
   private operation<T>(run: () => T, fonts: 'materialize' | 'defer' = 'materialize'): T {
-    return withOperation([this], this.limits, () => {
+    return withOperation([this], this.operationLimits, () => {
       if (fonts === 'materialize') {
         this.materializeFonts();
       }
       return run();
     });
   }
+
+  // The object a `read` given to onIndirectRead returns, copied inside an operation on the document, which a call it runs in joins, so that a `read` kept past the call still reads a paged source.
+  private readonly shown = (object: PdfObject): PublicReadonlyPdfObject => this.operation(() => inMemory(object), 'defer');
 
   private materializeFonts(): void {
     materializeFonts({
@@ -625,7 +690,7 @@ class LoadedPdf implements LoadedDocument {
   }
 
   decodeStream(reference: PdfReference, options?: DecodeStreamOptions): DecodedStream {
-    return this.operation(() => readDecodedStream(this.objects, reference, this.maxDecodedBytes, options));
+    return this.operation(() => readDecodedStream(this.objects, reference, this.maxDecodedBytes, options, this.shown));
   }
 
   encodedStream(reference: PdfReference): EncodedStream {
@@ -633,11 +698,14 @@ class LoadedPdf implements LoadedDocument {
   }
 
   imageRows(reference: PdfReference, options?: ImageRowsOptions): Generator<Uint8Array<ArrayBuffer>> {
-    const rows = this.operation(() => openImageRows(this.objects, reference, options));
-    return readInSteps(rows, this.limits);
+    const { maxProcessedBytes, rows } = this.operation(() => ({
+      maxProcessedBytes: imageRowsMaxProcessedBytes(this.operationLimits.maxProcessedBytes, options),
+      rows: openImageRows(this.objects, reference, this.maxDecodedBytes, options, this.shown),
+    }));
+    return readInSteps(rows, [this], { ...this.operationLimits, maxProcessedBytes });
   }
 
-  set(reference: PdfReference, value: PublicPdfObject): void {
+  set(reference: PdfReference, value: PublicPdfObject | PublicReadonlyPdfObject): void {
     this.operation(() => {
       this.objects.set(reference, value);
     });
@@ -674,7 +742,7 @@ class LoadedPdf implements LoadedDocument {
     });
   }
 
-  object(value: PublicPdfObject): PdfReference {
+  object(value: PublicPdfObject | PublicReadonlyPdfObject): PdfReference {
     return this.operation(() => this.objects.add(value));
   }
 
@@ -762,8 +830,21 @@ class LoadedPdf implements LoadedDocument {
         rewriteReason,
       );
     }
+    // ISO 32000-1:2008, 7.5.6: an update keeps the sections it follows, so every entry that headerValidation 'on-read' left to its object's read is checked first.
+    if (mode === 'incremental') {
+      const mismatch = this.objects.store.checkHeaders();
+      if (mismatch !== undefined) {
+        throw new InvalidArgumentError(
+          `object ${String(mismatch.objectNumber)} is not at its cross-reference offset; an incremental update would keep cross-reference data that does not describe the file`,
+          'xref-entry-offset',
+        );
+      }
+    }
     if (mode === 'auto') {
-      mode = !generate && this.sourceStructure.status === 'intact' && rewriteReason === undefined ? 'incremental' : 'full';
+      mode =
+        !generate && this.sourceStructure.status === 'intact' && rewriteReason === undefined && this.objects.store.checkHeaders() === undefined
+          ? 'incremental'
+          : 'full';
     }
     if (mode === 'full' && options.invalidateSignatures !== true) {
       if (
@@ -799,7 +880,7 @@ class LoadedPdf implements LoadedDocument {
       maxGeneratedXrefEntries: count(options.maxGeneratedXrefEntries, 10_000_000, 'maxGeneratedXrefEntries'),
       fileIdentifier: options.fileIdentifier ?? 'derive',
       warnings,
-      ...this.limits,
+      ...this.operationLimits,
       owner: this,
     };
     return mode === 'full' ? fullRewrite(input, generate) : incrementalSave(input);
@@ -838,26 +919,37 @@ const resourcesAbsence = (store: ObjectResolver): ((entry: PageEntry) => boolean
  * Reads a PDF from its bytes, held as one array or as the segments of an earlier save, borrowing segments even in shared or resizable memory at their current lengths. A single array in shared or resizable memory is copied; stream data is read as a view or ordered spans of the input.
  * The document and its saves keep views of the bytes, which keep each whole buffer reachable, so the bytes must not change or be transferred while either is in use. Reading a borrowed buffer that was detached or shrunk below its retained range throws InvalidArgumentError with reason `detached-input`, including when a save reads its chunks.
  * Given a RandomAccessSource instead, the document reads the file on demand in pages of `sourcePageBytes`, keeping at most `sourceCacheBytes` of them, and reads the bytes of a stream only when they are used; every read of the same range must return the same bytes for as long as the document is in use. Such a document cannot be saved, nor its pages copied or placed: those throw InvalidArgumentError with reason `paged-source`.
- * An input with a `read` property is read as a RandomAccessSource; one without a `byteLength` that is a non-negative safe integer, or whose `read` is not a function, throws InvalidArgumentError with reason `random-access-source`. A `read` that throws refuses the read with ResourceLimitError reason `source-read-failed`, the thrown value as `cause`; one that returns anything other than the number of bytes asked for, a promise included, throws InvalidArgumentError with reason `source-read-result`; and one that reads the document or the source again is refused with reason `source-read-reentry`, which leaving `read` refuses the read as any other throw does.
- * Objects are normally parsed on demand. Damage of the kinds `LoadWarningCode` names is repaired and reported as a load warning; cross-reference data that does not describe the file is rebuilt by scanning it.
+ * An input with a `read` property is read as a RandomAccessSource; one without a `byteLength` that is a non-negative safe integer, whose `read` is not a function, or whose `maxReadBytes` is not a safe integer of at least `sourcePageBytes`, throws InvalidArgumentError with reason `random-access-source`. A `read` that throws refuses the read with ResourceLimitError reason `source-read-failed`, the thrown value as `cause`; one that returns anything other than the number of bytes asked for, a promise included, throws InvalidArgumentError with reason `source-read-result`; and one that reads the document or the source again is refused with reason `source-read-reentry`, which leaving `read` refuses the read as any other throw does. A read past the operation's `maxSourceReadBytes` is refused before its array is allocated, with ResourceLimitError reason `max-source-read-bytes`. A read whose array cannot be allocated is refused before the source is asked, with ResourceLimitError reason `source-read-allocation-failed` and the engine's RangeError as `cause`; one longer than the source's `maxReadBytes` is refused before that, with reason `max-read-bytes`.
+ * Objects are normally parsed on demand. Damage of the kinds `LoadWarningCode` names is repaired and reported as a load warning; cross-reference data that does not describe the file is rebuilt by scanning it, as far as `headerValidation` checks it at load.
  * A page whose Resources does not parse or is not a dictionary loads, and reading its resources throws ParseError. Content interpretation and inspection report one that does not parse or is neither a dictionary nor a stream on that page, and comparison reports one that does not parse as undecodable, compares no resources on that page, and compares its fonts as if that page had none.
  * Reconstruction skips unreadable objects, object streams and members, reports load warnings, and reads references to absent objects as null; resource limits still throw ResourceLimitError.
  * Encrypted documents throw EncryptedDocumentError.
  */
 export const loadDocument = (input: Uint8Array | ReadonlyArray<Uint8Array> | RandomAccessSource, options: LoadOptions = {}): LoadedDocument => {
   const source = new ByteSource(input, isOfferedSource(input) ? sourcePaging(options) : undefined);
+  // A null from an untyped caller leaves the allowance unbounded, as a null leaves every other limit at its default, and so does the Infinity that `limits` reports for it.
+  const sourceReadBytes: unknown = options.maxSourceReadBytes;
   const limits = {
     maxProcessedBytes: count(options.maxProcessedBytes, defaultMaxProcessedBytes(source.length), 'maxProcessedBytes'),
     maxImageBytes: count(options.maxImageBytes, defaultMaxImageBytes(source.length), 'maxImageBytes'),
+    maxSourceReadBytes:
+      sourceReadBytes === undefined || sourceReadBytes === null || sourceReadBytes === Number.POSITIVE_INFINITY
+        ? Number.POSITIVE_INFINITY
+        : count(options.maxSourceReadBytes, 0, 'maxSourceReadBytes'),
   };
   const maxLoadProcessedBytes = count(options.maxLoadProcessedBytes, limits.maxProcessedBytes, 'maxLoadProcessedBytes');
   // The exhaustion message names the option that set the load's allowance, so it names maxProcessedBytes when maxLoadProcessedBytes defaulted to it.
   const processedBytesOption = options.maxLoadProcessedBytes === undefined ? 'maxProcessedBytes' : 'maxLoadProcessedBytes';
   // The source stands for the document until it exists, so a load made inside another document's operation has its own budget. The load spends its own allowance, and the document keeps `limits` for every later call.
-  return withOperation([source], { ...limits, maxProcessedBytes: maxLoadProcessedBytes, processedBytesOption }, () => load(source, { options, limits }));
+  return withOperation([source], { ...limits, maxProcessedBytes: maxLoadProcessedBytes, processedBytesOption }, () =>
+    load(source, { options, limits, maxLoadProcessedBytes }),
+  );
 };
 
-const load = (source: ByteSource, { options, limits }: { options: LoadOptions; limits: OperationLimits }): LoadedDocument => {
+const load = (
+  source: ByteSource,
+  { options, limits, maxLoadProcessedBytes }: { options: LoadOptions; limits: LoadedParts['limits']; maxLoadProcessedBytes: number },
+): LoadedDocument => {
   // One index of the source's endstream keywords and runs of white space serves the cross-reference streams and the document's reads.
   const endstreams = new EndstreamIndex(source);
   const session: LoadSession = {
@@ -867,15 +959,62 @@ const load = (source: ByteSource, { options, limits }: { options: LoadOptions; l
     names: new Map(),
   };
   const { log } = session;
+  const maxPageTreeDepth = count(options.maxPageTreeDepth, 256, 'maxPageTreeDepth');
   const header = locateHeader(session.source);
   if (header !== undefined && header.offset > 0) {
     log.warn({ code: 'junk-before-header', detail: `${String(header.offset)} bytes precede the header`, offset: 0 });
   }
+  // What loading reads past the catalog: the page tree and each page's Resources.
+  const readPages = (store: ObjectStore, trailer: PdfDictionaryEntries, warn: (warning: LoadWarning) => void): Array<PageEntry> => {
+    const root = trailer.get(ROOT);
+    const catalog = root?.kind === 'reference' ? store.resolve(root.objectNumber, root.generation) : undefined;
+    if (catalog?.kind !== 'dictionary') {
+      throw new ParseError('the document catalog is not a dictionary', 0);
+    }
+    const pages = enumeratePages(store, catalog.entries.get(PAGES), {
+      pageCountMismatch: options.pageCountMismatch ?? 'error',
+      maxPageTreeDepth,
+      warn,
+    });
+    const absent = resourcesAbsence(store);
+    for (const entry of pages) {
+      // ISO 32000-1:2008, Table 30, Resources: "(Required; inheritable)"; many writers omit it for pages that need no resources, which reads as an empty dictionary.
+      if (absent(entry)) {
+        warn({
+          code: 'resources-missing',
+          detail: `page ${String(entry.reference.objectNumber)} has no Resources, on itself or on an ancestor`,
+          objectNumber: entry.reference.objectNumber,
+        });
+      }
+    }
+    return pages;
+  };
+  // Under headerValidation 'on-read', the reading of the cross-reference data reads the pages of each store it builds, so that an entry they read that does not hold its object refuses that reading; the load keeps what the reads of the store it uses gave, and reports their warnings, held as HeldWarnings holds them, and damage once it has that store.
+  let probed:
+    | { readonly store: ObjectStore; readonly warnings: HeldWarnings; readonly pages: Array<PageEntry> | undefined; readonly error?: ParseError }
+    | undefined;
+  const probe: LoadPathProbe = (store, trailer) => {
+    const warnings = new HeldWarnings();
+    try {
+      probed = {
+        store,
+        warnings,
+        pages: readPages(store, trailer, warning => {
+          warnings.add(warning);
+        }),
+      };
+    } catch (error: unknown) {
+      if (!(error instanceof ParseError)) {
+        throw error;
+      }
+      probed = { store, warnings, pages: undefined, error };
+    }
+  };
   let read: ReadStructure | undefined;
   let reason = 'no header';
   if (header !== undefined) {
     try {
-      read = readFromChain(session, header);
+      read = readFromChain(session, header, session.options.headerValidation === 'on-read' ? probe : undefined);
     } catch (error: unknown) {
       // Only damage leads to a reconstruction; pdfwright propagates encryption, resource limits, unsupported features and generation mismatches.
       if (!(error instanceof ParseError) || error instanceof GenerationMismatchError) {
@@ -885,35 +1024,20 @@ const load = (source: ByteSource, { options, limits }: { options: LoadOptions; l
     }
   }
   read ??= reconstruct(session, reason, header ?? { offset: 0, version: '' });
-  const { store } = read;
   const warn = (warning: LoadWarning): void => {
     log.warn(warning);
   };
-  const root = read.structure.trailer.get(ROOT);
-  const catalog = root?.kind === 'reference' ? store.resolve(root.objectNumber, root.generation) : undefined;
-  if (catalog?.kind !== 'dictionary') {
-    throw new ParseError('the document catalog is not a dictionary', 0);
+  const kept = probed?.store === read.store ? probed : undefined;
+  kept?.warnings.replay(warn);
+  if (kept?.error !== undefined) {
+    throw kept.error;
   }
-  const pages = enumeratePages(store, catalog.entries.get(PAGES), {
-    pageCountMismatch: options.pageCountMismatch ?? 'error',
-    maxPageTreeDepth: count(options.maxPageTreeDepth, 256, 'maxPageTreeDepth'),
-    warn,
-  });
-  const absent = resourcesAbsence(store);
-  for (const entry of pages) {
-    // ISO 32000-1:2008, Table 30, Resources: "(Required; inheritable)"; many writers omit it for pages that need no resources, which reads as an empty dictionary.
-    if (absent(entry)) {
-      warn({
-        code: 'resources-missing',
-        detail: `page ${String(entry.reference.objectNumber)} has no Resources, on itself or on an ancestor`,
-        objectNumber: entry.reference.objectNumber,
-      });
-    }
-  }
+  const pages = kept?.pages ?? readPages(read.store, read.structure.trailer, warn);
   let { status } = read.structure;
   if (status === 'intact' && log.tolerated) {
     status = 'tolerated';
   }
+  const maxCarrierScanSteps = count(options.maxCarrierScanSteps, 16 * 1024 * 1024, 'maxCarrierScanSteps');
   return new LoadedPdf({
     read: { ...read, structure: { ...read.structure, status } },
     log,
@@ -921,7 +1045,22 @@ const load = (source: ByteSource, { options, limits }: { options: LoadOptions; l
     maxNesting: session.options.maxNesting,
     maxDecodedBytes: session.options.maxDecodedBytes,
     limits,
-    maxCarrierScanSteps: count(options.maxCarrierScanSteps, 16 * 1024 * 1024, 'maxCarrierScanSteps'),
+    maxCarrierScanSteps,
     asciiOnlyColorants: options.colorantPolicy?.asciiOnly === true,
+    documentLimits: Object.freeze({
+      maxDecodedBytes: session.options.maxDecodedBytes,
+      maxNesting: session.options.maxNesting,
+      maxCarrierScanSteps,
+      maxPageTreeDepth,
+      maxObjectValues: session.options.maxObjectValues,
+      maxTokenBytes: session.options.maxTokenBytes,
+      maxObjectStreamMembers: session.options.maxObjectStreamMembers,
+      maxPinnedObjectStreamBytes: session.options.maxPinnedObjectStreamBytes,
+      maxProcessedBytes: limits.maxProcessedBytes,
+      maxLoadProcessedBytes,
+      maxImageBytes: limits.maxImageBytes,
+      maxSourceReadBytes: limits.maxSourceReadBytes,
+      maxRecoveredObjects: session.options.maxRecoveredObjects,
+    }),
   });
 };

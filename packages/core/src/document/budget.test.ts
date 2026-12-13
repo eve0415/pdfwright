@@ -284,6 +284,14 @@ describe('createBudget', () => {
     expect([inCallback(checksumCost + trailerCost), inCallback(checksumCost + trailerCost - 1)]).toStrictEqual(['done', 'max-processed-bytes']);
   });
 
+  it("accepts the Infinity a document reports for an unbounded maxSourceReadBytes, capped at the documents' own allowance", () => {
+    const unbounded = load();
+    const bounded = loadDocument(bytes, { maxSourceReadBytes: 88_888 });
+    expect(
+      [unbounded, bounded].map(document => createBudget([document], { maxSourceReadBytes: unbounded.limits.maxSourceReadBytes }).sourceReadBytes.limit),
+    ).toStrictEqual([Number.POSITIVE_INFINITY, 88_888]);
+  });
+
   it('refuses an empty list, a value loadDocument did not return, options that are not a plain object, and limits that are not non-negative safe integers', () => {
     const document = load();
     expect(
@@ -309,6 +317,13 @@ describe('createBudget', () => {
         void createBudget([document], { maxImageBytes: -1 }).run(() => 0);
       }),
     ).toBe('InvalidArgumentError budget-options');
+    for (const maxSourceReadBytes of [-1, 1.5, Number.NEGATIVE_INFINITY, Number.NaN]) {
+      expect(
+        refusal(() => {
+          void createBudget([document], { maxSourceReadBytes }).run(() => 0);
+        }),
+      ).toBe('InvalidArgumentError budget-options');
+    }
     expect(
       refusal(() => {
         // @ts-expect-error -- options must be an object

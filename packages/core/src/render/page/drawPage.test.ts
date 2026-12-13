@@ -56,9 +56,10 @@ const form = (number: number, dictionary: string, content: string): TestObject =
 });
 
 const GROUP = '/Group<</S/Transparency>>';
+const KNOCKOUT = '/Group<</S/Transparency/K true>>';
 
 const groupDetail = (reference: string): string =>
-  `the transparency group ${reference} is drawn directly, the paints at the folded alpha, without the blend mode, soft mask or knockout`;
+  `the transparency group ${reference} is drawn directly, the paints at the folded alpha, without the soft mask or knockout`;
 
 const approximated = (count: number, text: string): Array<{ readonly kind: string; readonly detail: unknown }> => {
   const detail: unknown = expect.stringContaining(text);
@@ -81,24 +82,21 @@ describe('transparency groups', () => {
     expect(page.warnings).toStrictEqual([]);
   });
 
-  it.each([
-    ['a blend mode', '/Mul gs /Fm Do', GROUP, [255, 0, 0]],
-    ['knockout', '/Fm Do', '/Group<</S/Transparency/K true>>', [255, 0, 0]],
-  ] as const)('warns once for a group drawn with %s, and draws its paints directly', (_name, content, group, colour) => {
+  it('warns once for a knockout group drawn at alpha 1, and draws its paints directly', () => {
     const page = render({
-      content,
-      resources: '/XObject<</Fm 100 0 R>>/ExtGState<</Half<</ca 0.5>>/Mul<</BM/Multiply>>>>',
-      objects: [form(100, group, '1 0 0 rg 1 4 2 2 re f')],
+      content: '/Fm Do',
+      resources: '/XObject<</Fm 100 0 R>>',
+      objects: [form(100, KNOCKOUT, '1 0 0 rg 1 4 2 2 re f')],
     });
-    expect(ink(page)).toStrictEqual(block(1, 0, 2, 2, colour));
+    expect(ink(page)).toStrictEqual(block(1, 0, 2, 2, [255, 0, 0]));
     expect(page.warnings).toStrictEqual(approximated(1, 'transparency group'));
   });
 
   it('names each transparency group by its reference', () => {
     const page = render({
-      content: '/Mul gs /Fm Do /Fm2 Do /Fm Do',
-      resources: '/XObject<</Fm 100 0 R/Fm2 101 0 R>>/ExtGState<</Mul<</BM/Multiply>>>>',
-      objects: [form(100, GROUP, '1 0 0 rg 1 4 2 2 re f'), form(101, GROUP, '1 0 0 rg 5 4 2 2 re f')],
+      content: '/Fm Do /Fm2 Do /Fm Do',
+      resources: '/XObject<</Fm 100 0 R/Fm2 101 0 R>>',
+      objects: [form(100, KNOCKOUT, '1 0 0 rg 1 4 2 2 re f'), form(101, KNOCKOUT, '1 0 0 rg 5 4 2 2 re f')],
     });
     expect(page.warnings).toStrictEqual([
       { kind: 'transparency-approximated', detail: groupDetail('100 0 R') },
@@ -252,29 +250,30 @@ describe('soft masks and blend modes', () => {
     expect([ink(page), page.warnings]).toStrictEqual([[], []]);
   });
 
-  it('draws Multiply as Normal with a warning, at the paint alpha', () => {
-    // Over green, red at ca 0.3 (77 of 255) as Normal is red 255 × 77 / 255 = 77, green 255 × 178 / 255 = 178 and blue 0: (77, 178, 0).
-    // Multiply would give a black or darker pixel instead.
+  it('blends Multiply with the backdrop at the paint alpha, with no warning', () => {
+    // ISO 32000-1:2008, 11.3.6: over green, red at ca 0.3 (77 of 255) under Multiply is 0.7 × green + 0.3 × (green × red), and green × red is black: (0, 178, 0), where Normal gives (77, 178, 0).
     const page = render({
       content: '0 1 0 rg 1 4 2 2 re f /Mul gs 1 0 0 rg 1 4 2 2 re f',
       resources: '/ExtGState<</Mul<</BM/Multiply/ca 0.3>>>>',
     });
-    expect(ink(page)).toStrictEqual(block(1, 0, 2, 2, [77, 178, 0]));
-    expect(page.warnings).toStrictEqual(approximated(1, 'Multiply'));
+    expect(ink(page)).toStrictEqual(block(1, 0, 2, 2, [0, 178, 0]));
+    expect(page.warnings).toStrictEqual([]);
   });
 
-  it('warns once for each blend mode other than Normal, however often it is used', () => {
+  it('blends each paint with the page group, not the paper, with no warning', () => {
+    // ISO 32000-1:2008, 11.4.7: the page group is isolated and composited onto the paper afterwards, so red under Multiply or Screen where nothing was painted before it has no backdrop to blend with and is red, where blending with the white paper would make Screen white. Over green, Screen gives yellow and Multiply black.
     const page = render({
-      content: '/Mul gs 1 0 0 rg 1 5 1 1 re f 3 5 1 1 re f /Scr gs 5 5 1 1 re f /Mul gs 7 5 1 1 re f',
+      content: '0 1 0 rg 1 4 1 1 re f 5 4 1 1 re f /Mul gs 1 0 0 rg 1 5 1 1 re f 1 4 1 1 re f 3 5 1 1 re f /Scr gs 5 5 1 1 re f 5 4 1 1 re f',
       resources: '/ExtGState<</Mul<</BM/Multiply>>/Scr<</BM/Screen>>>>',
     });
     expect(ink(page)).toStrictEqual([
       ...block(1, 0, 1, 1, [255, 0, 0]),
       ...block(3, 0, 1, 1, [255, 0, 0]),
       ...block(5, 0, 1, 1, [255, 0, 0]),
-      ...block(7, 0, 1, 1, [255, 0, 0]),
+      ...block(1, 1, 1, 1, [0, 0, 0]),
+      ...block(5, 1, 1, 1, [255, 255, 0]),
     ]);
-    expect(page.warnings).toStrictEqual([...approximated(1, 'Multiply'), ...approximated(1, 'Screen')]);
+    expect(page.warnings).toStrictEqual([]);
   });
 
   it.each(['Normal', 'Compatible'])('draws the blend mode %s with no warning', mode => {

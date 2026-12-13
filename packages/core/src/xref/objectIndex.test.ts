@@ -22,13 +22,14 @@ interface Validation {
 
 const offsetOf = (offsets: ReadonlyMap<number, number>, objectNumber: number): number => offsets.get(objectNumber) ?? 0;
 
-const validate = (text: string, index: ObjectIndex): Validation => {
+const validate = (text: string, index: ObjectIndex, headers: 'all' | 'on-read' = 'all'): Validation => {
   const freed: Array<number> = [];
   const mismatch = validateHeaders(new ByteSource(latin1Bytes(text)), index, {
     skip: new Map([[99, 7]]),
     offsetZero: number => {
       freed.push(number);
     },
+    headers,
   });
   return { mismatch, freed };
 };
@@ -155,6 +156,31 @@ describe('object index', () => {
     expect([validate(pdf.text, stream), stream.get(99).type]).toStrictEqual([{ mismatch: undefined, freed: [] }, FREE]);
     // An entry with offset 0 for a cross-reference stream's number is dropped as pointing elsewhere, not reported as an offset of 0.
     expect([validate(pdf.text, zero), zero.get(99).type]).toStrictEqual([{ mismatch: undefined, freed: [] }, FREE]);
+  });
+
+  it('with on-read headers, reads only the entries for cross-reference stream numbers, leaving the others within the file to their reads', () => {
+    const pdf = buildPdf([
+      {
+        xref: 'classic',
+        objects: [
+          { number: 1, body: '<<>>' },
+          { number: 2, body: '5' },
+        ],
+      },
+    ]);
+    const wrong = offsetOf(pdf.offsets, 1) + 1;
+    const entries = [entry(1, 'file', [wrong, 0]), entry(2, 'file', [offsetOf(pdf.offsets, 2), 0]), entry(3, 'file', [0, 0]), entry(99, 'file', [wrong, 0])];
+    const index = ObjectIndex.fromEntries(entries);
+    // Object 99's entry is dropped, which needs its header read; those of objects 1 and 2 are left unchecked, the wrong one included.
+    expect([validate(pdf.text, index, 'on-read'), [index.headerChecked(1), index.headerChecked(2)], index.get(3).type, index.get(99).type]).toStrictEqual([
+      { mismatch: undefined, freed: [3] },
+      [false, false],
+      FREE,
+      FREE,
+    ]);
+    expect(validate(pdf.text, ObjectIndex.fromEntries(entries), 'all').mismatch).toStrictEqual({ objectNumber: 1, offset: wrong });
+    const end = ObjectIndex.fromEntries([...entries, entry(4, 'file', [pdf.text.length, 0]), entry(5, 'file', [pdf.text.length - 1, 0])]);
+    expect(validate(pdf.text, end, 'on-read').mismatch).toStrictEqual({ objectNumber: 4, offset: pdf.text.length });
   });
 
   it('lets an entry from an earlier section win and shifts in-file entries only', () => {

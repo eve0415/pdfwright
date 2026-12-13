@@ -256,9 +256,29 @@ describe('optional content in print mode', () => {
       { number: 13, body: '<</Type/OCG/Usage<</Print<</PrintState/OFF>>>>>>' },
       { number: 14, body: '<</Type/OCG/Usage<</Print<</PrintState/ON>>>>>>' },
     ];
+    // Print mode notes group 14, which renderers that apply only a PrintState of OFF leave off.
     expect(both(properties('/OFF[14 0 R]', `${A} 13 0 R 14 0 R`), objects, [13, 14, 10])).toStrictEqual([
       ['visible optional-content', 'hidden optional-content', 'visible'],
-      ['hidden', 'visible', 'visible'],
+      ['hidden', 'visible optional-content', 'visible'],
+    ]);
+  });
+
+  it('marks as contested what a membership dictionary hides through a group whose PrintState ON overrides an OFF of the default configuration', () => {
+    // Ghostscript 10.05.1 with -dPrinted and pdf.js leave group 14 off, so they draw what AllOff hides through it; group 15 is on in both readings, and 13 off in every reading that applies PrintState.
+    const objects = [
+      { number: 13, body: '<</Type/OCG/Usage<</Print<</PrintState/OFF>>>>>>' },
+      { number: 14, body: '<</Type/OCG/Usage<</Print<</PrintState/ON>>>>>>' },
+      { number: 15, body: '<</Type/OCG/Usage<</Print<</PrintState/ON>>>>>>' },
+      ...numbered(['<</Type/OCMD/OCGs[14 0 R]/P/AllOff>>', '<</Type/OCMD/OCGs[15 0 R]/P/AllOff>>', '<</Type/OCMD/OCGs[13 0 R]>>']),
+    ];
+    const content = reader(properties('/OFF[14 0 R]', '13 0 R 14 0 R 15 0 R'), objects, 'print');
+    expect(
+      [20, 21, 22, 14].map(number => content.membership(pdfReference(number, 0))).map(({ visibility, contested }) => [visibility, contested]),
+    ).toStrictEqual([
+      ['hidden', true],
+      ['hidden', false],
+      ['hidden', false],
+      ['visible', true],
     ]);
   });
 
@@ -309,7 +329,7 @@ describe('optional content in print mode', () => {
   });
 
   it('applies the own PrintState and not the categories a usage application with Event Print names', () => {
-    // The off group's View usage, which the Print application names, would turn it on under 8.11.4.5; its own PrintState of OFF decides.
+    // The off group's View usage, which the Print application names, would turn it on under 8.11.4.5; its own PrintState of OFF decides. Both groups are noted, since such an application would give each the other state.
     const objects = [
       { number: 13, body: '<</Type/OCG/Usage<</Print<</PrintState/OFF>>/View<</ViewState/ON>>>>>>' },
       { number: 14, body: '<</Type/OCG/Usage<</View<</ViewState/OFF>>>>>>' },
@@ -317,7 +337,7 @@ describe('optional content in print mode', () => {
     const catalog = properties(`/OFF[13 0 R]/AS[<</Event/Print/Category[/View]/OCGs[13 0 R 14 0 R]>>]`, '13 0 R 14 0 R');
     expect(both(catalog, objects, [13, 14])).toStrictEqual([
       ['hidden optional-content', 'visible optional-content'],
-      ['hidden', 'visible'],
+      ['hidden optional-content', 'visible optional-content'],
     ]);
   });
 

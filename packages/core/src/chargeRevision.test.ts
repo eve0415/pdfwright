@@ -4,6 +4,7 @@ import type { TestObject } from '@pdfwright/core/testing';
 
 import {
   CHARGE_REVISION,
+  ParseError,
   PdfDictionaryEntries,
   ResourceLimitError,
   checkPdfX4,
@@ -56,11 +57,17 @@ const expectedInputs = {
   formContentPastBoundSource: '2d38e6d5a76fd1aaa3d5986208c026dd91f79576f674e868a8f2bbbb3d5a22d5',
   textSource: 'e0f14616bf13cc67a923ada6e8193d79341b6af53f21c40b12d179583e70eeea',
   objectsSource: 'e05826ff53b352e2d6e708927aecb951407f58419712a409532ab4c8bfe511bc',
+  twoObjectStreamsSource: 'f3de15ed1191d56a09ce62e5a463f06f0696a3c2e98241b1e12aa6a6bae944d6',
   filtersSource: 'f66274a1ecdf1f63c3e1b85cedf5522c113578d135cad859b07e75baac37375f',
   imageRowsSource: '218218ac1e578240aa34ad6b9ad7c9530062256b83fe6ff43490b093c29f2911',
   unfilteredImageRowsSource: 'f1255a47dcaa56183b5880fa76c2deed295c6fd167d6d70d22e3ff8879eee398',
+  failedPredictorImageSource: '165d6062cccf1dfc11346a97e6bce781cdb2d7b362b44987c508b995eab7d0fd',
+  colorSpaceRangeImageSource: '20e409c2d75eaee8fdf8be259f937ebdb62db5fe1ecd4a4cff6359ab9309dc2e',
   wrongLengthSource: '2df71fd1dfbecc6319bc429506ac5a81cbb527b44730b6b4c121326635dd00b3',
   blankRunSource: '3de8dc4e698c80408d1bf8cba23411e45ad2635bf435bca2ea3bac8fd9e8707d',
+  afterLastEndstreamSource: '78eb8f7486421b35255daf30999b9c55d78e8c8137e6e0af48357c8e4c5c4912',
+  junkBeforeHeaderSource: '23ccaaa794e560435de81abadb5dc6c1836f91e35134c27b9787fa841fd6e56e',
+  startxrefBeforeTailSource: '1e6307f9f8161fbf71b3901d914a220723438736008a0b2c6b138d3409d0e731',
   paddedLengthSource: '33133b581574a712bc3e9648191c48c3ded24fcd9a4ae1fcf784d21b7ae2f787',
   tintsSource: '6d384fbdf5fbf7b1d207bf44acd57ef79cbc4a733f8cf3ab80f0628145ad7f47',
   longNamesSource: 'dffadf002ce19ebf684fc35c42758bd255b22ab9e62e28ae75a062eb38064512',
@@ -100,6 +107,14 @@ const expectedInputs = {
   providedFontSource: 'fae13bae3c4dbc39c03064181331309d9ab2faad6cab140f7c3a2b8f66c90294',
   tintSource: '09bacf40d6684c1a8d5912d1a1e00378d5529fd1b3829fab965e1fc60015a0ff',
   shadingSource: '0045f661863b7f6b88d0ff239b54b055fe553137e14d70b662a626c3128a6648',
+  radialShadingSource: '618cf2ffdc3271fc02416ea997fc511a586100825f91dc777fa54be8e7bc7d54',
+  functionShadingSource: 'c92c391c488e512e0b2593b60a9bc1575a649333bf1120f9c98c9797f64322ae',
+  freeFormMeshSource: 'fd22233b1952d9ce2489e90453e5eae017bd1656af0ae2806cc79ea5f6b6b813',
+  latticeMeshSource: '4f00fa7a9339ee191d4b4c13294692a596a4a8bb2e5fdc93b63fde8663409bc2',
+  patchMeshSource: 'c171bb00da11514da5735a4f5e3d292bfad01ee8276e78b9a4f93ae9a717be0e',
+  unequalPatchMeshSource: '678cee94b8b6b040a07a6ae789f68b222943b1d9159519f47601353b1237b336',
+  mismatchedShadingSource: 'dcfe6d6eec9fc6036875bce1c13fbf633d03634405d675f99a489f3bc0243272',
+  shadingPatternSource: '07eacad0d1d72d5ea9295beea1a8ba9d841688f45e15f04f8657fc8b9106ce73',
   repeatedShadingSource: 'd2893fcb33c5b9349dc95bc72b47d0c02477e687d1b73fe221d5301784b47387',
   clipPathsGlyphsSource: '25d9b98e3bf952b68e7c736945f29fccd22f7af8e5e2c0f1898b6ab42b8c4259',
   clipPathsNodeSource: '5f49002782b08ab5eede526bf9d56c3068cd0b3d151d95feaa234e4260e4e02b',
@@ -204,8 +219,13 @@ const expectedInputs = {
   uncoveredImageSource: '88e9d4eace5be66f789479d55233f8205e52dffb04fbcc91e1952cb9ae19337b',
   tintTransformBuildsSource: '86cde3488089d3ec77e4a4852e67b9378c2d2baa07988ae0911e7e11004617ea',
   groupBufferSource: '672b40e2efaaac92f77d037d06db9a37d3727bb094e3c44dccbb777b76644272',
+  blendPaintSource: '0ebada0fe8eaa8327d52c8ab13ceb0dbe2ec04ab5c04a1e63a3b0c05d08e56c0',
+  blendGroupSource: '79c778201b9608865edb716563c524747a624d229f07cdd77096e19677e02ecd',
+  isolatedGroupSource: '0583909563288df099fdcdcdcb8b9a15c6e48c6a27c8d9e4550f362d21e20b10',
+  nonIsolatedBackdropSource: '5638b6c5d400b4a63805f1f441c840f9a26c6b89f7f6047c71fd4b61a3d1a341',
   maskedGroupSource: '5e5b431d245fb9d7fbd8910d8daf15185bdac894249373f85ea5bc40490d2a39',
   alphaMaskSource: '3925c949e6fa0595778861605f86e1ac8f3116a54efe48b05d1917672abd4453',
+  printUsageApplicationSource: '8b38bb89831ea357dd44e2cadf8671d23dcabc3aae3909f57b8b4ac2477f4dee',
   maskedKnockoutSource: 'c6946d1c514be283c4e4519fc877eaf8a4c863e05da841572752f4923e4ec913',
   emptyMaskSource: 'd3db0345fb007873b10c58f21a0a24df5518ad7600efb4b1e2f58291be9c02b6',
   luminosityMaskSource: 'a1636099ddaf5014276af4f16e09606ac92adaa3e374887651191fbe158d3a6e',
@@ -241,7 +261,9 @@ const expectedInputs = {
   tintBuildRoutesSource: '6fd70ca1ad965fe7fcd9bd7ff806bd0bea4d1ce2b2adf4a255c8dd84c4e5cb8e',
   refusedReparsedSource: '887a19ffcb78fa4a0f85973524779a546d668a5a86b8f1e5ab15b27393195dc5',
   refusedReparsedShadingSource: 'a0749d4fa9e16d09879277f398ae41a571ee6fb407f36f1f1a277289d7b10e2e',
+  keptGraphicsStatesSource: '112f9f2cce9f8b2a30a0bfaed13d3d5b45fe3ef082f2b0370f66687cfb0b453c',
   pagedStreamSource: '69f598d370e0135c96e8e07232fb0650da75b266e15675c47c8b40b7aa0475cc',
+  pagedFilteredSource: 'a36ab79a0a0bb9dd789fb0cb3f3709ce4041f45770c67f61caa87b0b446036c9',
 };
 
 // A one-page PDF: catalog 1, page tree 2, page 3 with content stream 4, then `objects`.
@@ -728,6 +750,24 @@ const objectsSource = (): Uint8Array<ArrayBuffer> =>
     { number: 21, body: '<</Kind/Other/Next 20 0 R>>' },
   ]);
 
+// A file with a cross-reference stream whose Flate object streams 90 and 91 hold objects 20 and 21, each a dictionary of 40 integers.
+const twoObjectStreamsSource = (): Uint8Array<ArrayBuffer> =>
+  buildPdf([
+    {
+      xref: 'stream',
+      trailer: '/Root 1 0 R',
+      objects: [
+        { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+        { number: 2, body: '<</Type/Pages/Kids[]/Count 0>>' },
+      ],
+      objectStreams: [90, 91].map((number, index) => ({
+        number,
+        members: [{ number: 20 + index, body: `<</Values[${Array.from({ length: 40 }, (_, value) => String(value * (index + 2))).join(' ')}]>>` }],
+        encoding: 'flate' as const,
+      })),
+    },
+  ]).bytes;
+
 // ISO 32000-1:2008, 7.4.4: LZW codes of 9 bits, one literal per byte after a clear code, ended by EOD.
 const lzwLiterals = (bytes: Uint8Array): Uint8Array => {
   const codes = [256, ...bytes, 257];
@@ -815,11 +855,59 @@ const unfilteredImageRowsSource = (): Uint8Array<ArrayBuffer> => {
   ]);
 };
 
+// A page that draws object 11, and two DeviceGray images of 100 by 100 samples whose PNG predictor (ISO 32000-1:2008, 7.4.4.4) meets a first row tagged 5, which no PNG filter type is, before 1 MiB of zeros: object 10 behind FlateDecode, and object 11 behind two FlateDecode filters, the predictor on the second.
+// Object 12 is a DeviceGray image of one sample behind FlateDecode and two ASCIIHexDecode filters, the middle of which outputs a chunk of 65,536 bytes that the last fails on at its first byte, G, and then reads a MiB of spaces before its own error.
+const failedPredictorImageSource = (): Uint8Array<ArrayBuffer> => {
+  const inflated = new Uint8Array(1_048_577);
+  inflated[0] = 5;
+  const image = '/Type/XObject/Subtype/Image/Width 100/Height 100/ColorSpace/DeviceGray/BitsPerComponent 8';
+  return onePage('/XObject<</Im 11 0 R>>', 'q 100 0 0 100 0 0 cm /Im Do Q', [
+    { number: 10, body: flate(`${image}/DecodeParms<</Predictor 12/Columns 100>>`, inflated) },
+    {
+      number: 11,
+      body: streamBody(
+        `${image}/Filter[/FlateDecode/FlateDecode]/DecodeParms[null<</Predictor 12/Columns 100>>]`,
+        latin1Text(deflateZlib(deflateZlib(inflated))),
+      ),
+    },
+    {
+      number: 12,
+      body: streamBody(
+        '/Type/XObject/Subtype/Image/Width 1/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8/Filter[/FlateDecode/ASCIIHexDecode/ASCIIHexDecode]',
+        latin1Text(deflateZlib(latin1Bytes(`47${'30'.repeat(65_535)}${' '.repeat(1_048_576)}G`))),
+      ),
+    },
+  ]);
+};
+
+// An unfiltered image of 2 by 2 samples of 3 components in `space`.
+const rgbImage = (space: string) =>
+  streamBody(`/Type/XObject/Subtype/Image/Width 2/Height 2/BitsPerComponent 8/ColorSpace${space}`, latin1Text(new Uint8Array(12)));
+
+// Object 10 is a DeviceRGB-sized image of 2 by 2 samples in an ICCBased space whose profile, object 11, has N 3 and a Range, object 12, with an indirect item, object 13; object 14 is one in a Lab space whose dictionary, object 15, has a Range, object 16. Counting their components reads neither Range nor the Lab dictionary (ISO 32000-1:2008, 8.6.5.4, Table 65 and 8.6.5.5, Table 66).
+const colorSpaceRangeImageSource = (): Uint8Array<ArrayBuffer> =>
+  onePage('', FILL, [
+    { number: 10, body: rgbImage('[/ICCBased 11 0 R]') },
+    { number: 11, body: streamBody('/N 3/Range 12 0 R', '') },
+    { number: 12, body: '[0 1 13 0 R 1 0 1]' },
+    { number: 13, body: '0' },
+    { number: 14, body: rgbImage('[/Lab 15 0 R]') },
+    { number: 15, body: '<</WhitePoint[0.9505 1 1.089]/Range 16 0 R>>' },
+    { number: 16, body: '[-50 50 -20 80]' },
+  ]);
+
 // A page whose content stream says it is 5 bytes long, where its data runs past several blocks of 1,024 bytes to its endstream.
 const wrongLengthSource = (): Uint8Array<ArrayBuffer> => {
   const content = `0 0 1 rg ${'0 0 1 1 re f\n'.repeat(300)}`;
   return onePage('', '', [{ number: 4, body: `<</Length 5>>\nstream\n${content}\nendstream` }]);
 };
+
+// A page whose content stream says it is 5 bytes long, followed by object 5, a string of 3,000 bytes after the last endstream keyword, which the first search for that keyword reads backward from the end of the file.
+const afterLastEndstreamSource = (): Uint8Array<ArrayBuffer> =>
+  onePage('', '', [
+    { number: 4, body: '<</Length 5>>\nstream\n0 0 1 rg 0 0 1 1 re f\nendstream' },
+    { number: 5, body: `(${'x'.repeat(3000)})` },
+  ]);
 
 // A page whose content stream says it is 5 bytes long, where its data holds an endstream keyword in a comment followed by 2,000 spaces, which the search reads to see whether endobj follows, before the endstream that ends it.
 const blankRunSource = (): Uint8Array<ArrayBuffer> =>
@@ -828,6 +916,16 @@ const blankRunSource = (): Uint8Array<ArrayBuffer> =>
 // A page beside an unfiltered stream 22 of 10,000 bytes, whose data runs across three pages of a source read in pages of 4,096 bytes.
 const pagedStreamSource = (): Uint8Array<ArrayBuffer> =>
   onePage('', FILL, [{ number: 22, body: streamBody('/Kind/Data', 'paged data '.repeat(1000).slice(0, 10_000)) }]);
+
+// `paintsSource` after 3,000 bytes of junk, so that loading searches for its header past the first 1,024 bytes.
+const junkBeforeHeaderSource = (): Uint8Array<ArrayBuffer> => latin1Bytes(`${'x'.repeat(3000)}${latin1Text(paintsSource())}`);
+
+// `paintsSource` followed by a comment of 5,000 bytes, so that loading searches for startxref before the last 4,096 bytes.
+const startxrefBeforeTailSource = (): Uint8Array<ArrayBuffer> => latin1Bytes(`${latin1Text(paintsSource())}%${'x'.repeat(4999)}`);
+
+// A page beside stream 22, whose ASCIIHexDecode data, the hexadecimal digits of 5,000 bytes and its EOD marker, runs across three pages of a source read in pages of 4,096 bytes.
+const pagedFilteredSource = (): Uint8Array<ArrayBuffer> =>
+  onePage('', FILL, [{ number: 22, body: streamBody('/Filter/ASCIIHexDecode', `${'7061676564'.repeat(1000)}>`) }]);
 
 // `objectsSource` with the Length of its cross-reference stream, which loading reads, replaced by the power of ten with as many digits, so that loading searches for its endstream.
 const xrefLengthSource = (): Uint8Array<ArrayBuffer> => {
@@ -1434,6 +1532,16 @@ const refusedReparsedShadingSource = (): Uint8Array<ArrayBuffer> =>
     REFUSED_SPACE,
   );
 
+// 64 indirect ExtGStates, each setting its own line width and stroke alpha, selected in turn four times with a stroke after each, which a document that keeps no parsed object parses again at each gs unless the page keeps what gs read of them.
+const keptGraphicsStatesSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource(
+    `/ExtGState<<${Array.from({ length: 64 }, (_, index) => `/G${String(index)} ${String(10 + index)} 0 R`).join('')}>>`,
+    Array.from({ length: 64 }, (_, index) => `/G${String(index)} gs 0 ${String(index % 30)} m 40 ${String(index % 30)} l S `)
+      .join('')
+      .repeat(4),
+    Array.from({ length: 64 }, (_, index) => ({ number: 10 + index, body: `<</LW ${String(1 + (index % 5))}/CA ${String((index % 4) / 4 + 0.25)}>>` })),
+  );
+
 // Fills in T, an ICCBased space over the sRGB profile, F and G, a CalRGB and a CalGray space, B, an ICCBased space on the same profile whose array holds 300 zeros, I, an Indexed space over B, Z, a CalRGB space whose array holds 580 zeros, and I again: at a keptStateScaleBytes of 393,216, where three colour spaces are kept, B finds the profile kept and keeping it drops the kept spaces, I finds B kept and Z is kept beside B and I, so the second I finds I kept unless I counts from B more than B counts alone.
 const keptOverDroppedBaseSource = (): Uint8Array<ArrayBuffer> =>
   renderSource(
@@ -1937,9 +2045,52 @@ const ALPHA_MASK_FORM: TestObject = {
 // The group drawn at ca 0.5, composited as a unit: its frame charged 256 bytes, its buffer over the BBox's 600 pixels charged as composited as it is allocated, and its dirty box, the fill's 70 pixels, as it is composited back.
 const groupBufferSource = (): Uint8Array<ArrayBuffer> => renderSource('/ExtGState<</Half<</ca 0.5>>>>/XObject<</Fm 10 0 R>>', '/Half gs /Fm Do', [GROUP_FORM]);
 
+// A fill of 17 by 9 under Multiply over a red fill, each of its 153 pixels charged once more as composited for its blend (ISO 32000-1:2008, 11.3.5).
+const blendPaintSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource('/ExtGState<</Mul<</BM/Multiply>>>>', '1 0 0 rg 0 0 40 30 re f /Mul gs 0 0 1 rg 4 5 17 9 re f');
+
+// The group of `groupBufferSource` drawn at alpha 1 under Multiply, which buffers it as at ca 0.5, its dirty box charged once more for its blend as it is composited back.
+const blendGroupSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource('/ExtGState<</Mul<</BM/Multiply>>>>/XObject<</Fm 10 0 R>>', '/Mul gs /Fm Do', [GROUP_FORM]);
+
+// The group of `groupBufferSource` made isolated and drawn at alpha 1, which buffers it as at ca 0.5 (11.4.5).
+const isolatedGroupSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource('/XObject<</Fm 10 0 R>>', '/Fm Do', [
+    { number: 10, body: streamBody('/Type/XObject/Subtype/Form/BBox[2 3 32 23]/Group<</S/Transparency/I true>>', '0 0 1 rg 5 6 10 7 re f') },
+  ]);
+
+// The non-isolated group of `groupBufferSource` at ca 0.5, its fill under Multiply: the buffer's 600 pixels charged once more as it takes in its backdrop and 2,400 bytes of group alpha reserved, the fill's 70 pixels once more for its blend, and its dirty box once more as its backdrop is removed when it is composited back (11.4.8).
+const nonIsolatedBackdropSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource('/ExtGState<</Half<</ca 0.5>>>>/XObject<</Fm 10 0 R>>', '1 0 0 rg 0 0 40 30 re f /Half gs /Fm Do', [
+    {
+      number: 10,
+      body: streamBody(
+        '/Type/XObject/Subtype/Form/BBox[2 3 32 23]/Group<</S/Transparency>>/Resources<</ExtGState<</Mul<</BM/Multiply>>>>>>',
+        '/Mul gs 0 0 1 rg 5 6 10 7 re f',
+      ),
+    },
+  ]);
+
 // The group drawn at alpha 1 under the alpha mask, which buffers it: the charges of `groupBufferSource` and of the mask in `alphaMaskSource`, and the dirty box charged a second time as it is composited back, for its multiplication by the mask.
 const maskedGroupSource = (): Uint8Array<ArrayBuffer> =>
   renderSource(`/ExtGState<<${ALPHA_MASK}>>/XObject<</Fm 10 0 R>>`, '/Sm gs /Fm Do', [GROUP_FORM, ALPHA_MASK_FORM]);
+
+// A fill of 17 by 9 in group 13, which D turns on, whose View usage, object 51, turns it off and is named by a usage application dictionary with Event Print: the print mode reads object 51 to note the state that application would give, which it does not apply (ISO 32000-1:2008, 8.11.4.5).
+const printUsageApplicationSource = (): Uint8Array<ArrayBuffer> =>
+  buildPdf([
+    {
+      xref: 'classic',
+      trailer: '/Root 1 0 R',
+      objects: [
+        { number: 1, body: '<</Type/Catalog/Pages 2 0 R/OCProperties<</OCGs[13 0 R]/D<</AS[<</Event/Print/Category[/View]/OCGs[13 0 R]>>]>>>>>>' },
+        { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+        { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 40 30]/Resources<</Properties<</G 13 0 R>>>>/Contents 4 0 R>>' },
+        { number: 4, body: streamBody('', '/OC /G BDC 0 0 1 rg 4 5 17 9 re f EMC') },
+        { number: 13, body: '<</Type/OCG/Name(G)/Usage<</View 51 0 R>>>>' },
+        { number: 51, body: `<</ViewState/OFF/Pad(${'x'.repeat(3000)})>>` },
+      ],
+    },
+  ]).bytes;
 
 // A fill of 17 by 9 under the alpha mask: the mask's frame charged 256 bytes, its buffer of 900 pixels charged as composited as it is allocated and again as it is reduced to bytes, 256 bytes for the mask kept, and the fill's band of 153 pixels charged once more for its multiplication by the mask.
 const alphaMaskSource = (): Uint8Array<ArrayBuffer> => renderSource(`/ExtGState<<${ALPHA_MASK}>>`, '/Sm gs 0 0 1 rg 4 5 17 9 re f', [ALPHA_MASK_FORM]);
@@ -2484,11 +2635,102 @@ const useCMapChainSource = (): Uint8Array<ArrayBuffer> =>
     { number: 15, body: streamBody('', '1 begincodespacerange <0000> <FFFF> endcodespacerange 1 beginbfrange <0000> <00FF> <0000> endbfrange') },
   ]);
 
-// An axial shading painted with sh inside a rectangular clip, whose Function is evaluated once for the one colour it is drawn in.
+// An axial shading painted with sh inside a rectangular clip, whose Function is evaluated at 257 values of t, and each pixel of the clip charged as it is shaded.
 const shadingSource = (): Uint8Array<ArrayBuffer> =>
   renderSource(
     '/Shading<</Sh<</ShadingType 2/ColorSpace/DeviceRGB/Coords[0 0 40 0]/Function<</FunctionType 2/Domain[0 1]/C0[0.1 0.8 0.3]/C1[0.9 0.4 0.2]/N 1>>>>>>',
     'q 3 4 30 20 re W n /Sh sh Q',
+  );
+
+// A radial shading extended at both ends, painted with sh inside a rectangular clip, whose Function is evaluated at 257 values of t.
+const radialShadingSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource(
+    '/Shading<</Sh<</ShadingType 3/ColorSpace/DeviceRGB/Coords[10 15 2 30 15 12]/Extend[true true]/Function<</FunctionType 2/Domain[0 1]/C0[0.1 0.8 0.3]/C1[0.9 0.4 0.2]/N 1>>>>>>',
+    'q 3 4 30 20 re W n /Sh sh Q',
+  );
+
+// A function-based shading painted with sh inside a rectangular clip, whose calculator Function, giving x, y and x y, is evaluated at 33 by 33 points of its Domain.
+const functionShadingSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource('/Shading<</Sh 10 0 R>>', 'q 3 4 30 20 re W n /Sh sh Q', [
+    { number: 10, body: '<</ShadingType 1/ColorSpace/DeviceRGB/Matrix[40 0 0 30 0 0]/Function 11 0 R>>' },
+    { number: 11, body: streamBody('/FunctionType 4/Domain[0 1 0 1]/Range[0 1 0 1 0 1]', '{ 2 copy mul 3 1 roll }') },
+  ]);
+
+// The latin1 string of `bytes`.
+const latin1Of = (bytes: ReadonlyArray<number>): string => bytes.map(byte => String.fromCodePoint(byte)).join('');
+const MESH_FIELDS = '/ColorSpace/DeviceRGB/BitsPerCoordinate 8/BitsPerComponent 8/BitsPerFlag 8/Decode[0 40 0 30 0 1 0 1 0 1]';
+
+// A free-form mesh painted with sh: two triangles across the page, the second formed by a vertex with flag 1, each vertex read and converted, each triangle drawn and each pixel of its box tested.
+const freeFormMeshSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource('/Shading<</Sh 10 0 R>>', '/Sh sh', [
+    {
+      number: 10,
+      body: streamBody(`/ShadingType 4${MESH_FIELDS}`, latin1Of([0, 0, 0, 255, 0, 0, 0, 255, 0, 0, 255, 0, 0, 0, 255, 0, 0, 255, 1, 255, 255, 255, 255, 255])),
+    },
+  ]);
+
+// A lattice-form mesh of two rows of three vertices painted with sh, its four cells drawn as eight triangles.
+const latticeMeshSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource('/Shading<</Sh 10 0 R>>', '/Sh sh', [
+    {
+      number: 10,
+      body: streamBody(
+        `/ShadingType 5/VerticesPerRow 3${MESH_FIELDS.replace('/BitsPerFlag 8', '')}`,
+        latin1Of([0, 0, 255, 0, 0, 128, 0, 0, 255, 0, 255, 0, 0, 0, 255, 0, 255, 255, 255, 0, 128, 255, 0, 255, 255, 255, 255, 255, 255, 255]),
+      ),
+    },
+  ]);
+
+// A Coons patch mesh painted with sh: a patch over the left half of the page, and one with flag 2 that continues it over the right half, each subdivided into a grid of triangles.
+const patchMeshSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource('/Shading<</Sh 10 0 R>>', '/Sh sh', [
+    {
+      number: 10,
+      body: streamBody(
+        `/ShadingType 6${MESH_FIELDS}`,
+        latin1Of(
+          [
+            [0, 0, 0, 0, 85, 0, 170, 0, 255, 43, 255, 85, 255, 128, 255, 128, 170, 128, 85, 128, 0, 85, 0, 43, 0],
+            [0, 0, 0, 0, 0, 255, 255, 0, 255, 255, 0, 0],
+            [2, 170, 0, 213, 0, 255, 0, 255, 85, 255, 170, 255, 255, 213, 255, 170, 255],
+            [0, 255, 0, 255, 255, 255],
+          ].flat(),
+        ),
+      ),
+    },
+  ]);
+
+// A Coons patch mesh painted with sh: a patch 130 pixels wide whose right edge bows left, divided into 32 cells a side, and one 22 pixels wide that continues it through flag 6, read as 2, divided into 16, each side along its edge's own steps.
+const unequalPatchMeshSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource(
+    '/Shading<</Sh 10 0 R>>',
+    '/Sh sh',
+    [
+      {
+        number: 10,
+        body: streamBody(
+          '/ShadingType 6/ColorSpace/DeviceGray/BitsPerCoordinate 8/BitsPerComponent 8/BitsPerFlag 8/Decode[0 255 0 255 0 1]',
+          latin1Of(
+            [
+              [0, 0, 0, 0, 10, 0, 20, 0, 30, 43, 30, 87, 30, 130, 30, 110, 20, 110, 10, 130, 0, 87, 0, 43, 0, 0, 85, 170, 255],
+              [6, 137, 0, 145, 0, 152, 0, 152, 10, 152, 20, 152, 30, 145, 30, 137, 30, 0, 128],
+            ].flat(),
+          ),
+        ),
+      },
+    ],
+    '0 0 152 30',
+  );
+
+// An axial shading in DeviceRGB painted with sh whose Function gives one output, which its first evaluation finds and the paint is skipped.
+const mismatchedShadingSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource('/Shading<</Sh<</ShadingType 2/ColorSpace/DeviceRGB/Coords[0 0 40 0]/Function<</FunctionType 2/Domain[0 1]/C0[0]/C1[1]/N 1>>>>>>', '/Sh sh');
+
+// A path filled through a radial shading pattern whose Background paints where the shading does not and whose BBox clips both.
+const shadingPatternSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource(
+    '/Pattern<</P<</PatternType 2/Matrix[1 0 0 1 2 0]/Shading<</ShadingType 3/ColorSpace/DeviceRGB/Coords[10 15 2 20 15 8]/Background[0 0.5 0]/BBox[0 0 32 28]/Function<</FunctionType 2/Domain[0 1]/C0[0.1 0.8 0.3]/C1[0.9 0.4 0.2]/N 1>>>>>>>>',
+    '/Pattern cs /P scn 1 1 38 28 re f',
   );
 
 const sha256 = async (bytes: Uint8Array<ArrayBuffer>): Promise<string> => new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)).toHex();
@@ -2679,11 +2921,17 @@ const inputs = {
   formContentPastBoundSource: Uint8Array.from(keptFormContentPage(2_097_152, 2_097_153)),
   textSource: textSource(),
   objectsSource: objectsSource(),
+  twoObjectStreamsSource: twoObjectStreamsSource(),
   filtersSource: filtersSource(),
   imageRowsSource: imageRowsSource(),
   unfilteredImageRowsSource: unfilteredImageRowsSource(),
+  failedPredictorImageSource: failedPredictorImageSource(),
+  colorSpaceRangeImageSource: colorSpaceRangeImageSource(),
   wrongLengthSource: wrongLengthSource(),
   blankRunSource: blankRunSource(),
+  afterLastEndstreamSource: afterLastEndstreamSource(),
+  junkBeforeHeaderSource: junkBeforeHeaderSource(),
+  startxrefBeforeTailSource: startxrefBeforeTailSource(),
   paddedLengthSource: paddedLengthSource(),
   tintsSource: tintsSource(),
   longNamesSource: longNamesSource(),
@@ -2732,10 +2980,19 @@ const inputs = {
   tintBuildRoutesSource: tintBuildRoutesSource(),
   refusedReparsedSource: refusedReparsedSource(),
   refusedReparsedShadingSource: refusedReparsedShadingSource(),
+  keptGraphicsStatesSource: keptGraphicsStatesSource(),
   cffTextSource: cffTextSource(cffProgram()),
   providedFontSource: providedFontSource(),
   tintSource: tintSource(),
   shadingSource: shadingSource(),
+  radialShadingSource: radialShadingSource(),
+  functionShadingSource: functionShadingSource(),
+  freeFormMeshSource: freeFormMeshSource(),
+  latticeMeshSource: latticeMeshSource(),
+  patchMeshSource: patchMeshSource(),
+  unequalPatchMeshSource: unequalPatchMeshSource(),
+  mismatchedShadingSource: mismatchedShadingSource(),
+  shadingPatternSource: shadingPatternSource(),
   repeatedShadingSource: repeatedShadingSource(),
   keptFontEntriesSource: keptFontEntriesSource(),
   cidWidthsSource: cidWidthsSource(),
@@ -2752,8 +3009,13 @@ const inputs = {
   uncoveredImageSource: uncoveredImageSource(),
   tintTransformBuildsSource: tintTransformBuildsSource(),
   groupBufferSource: groupBufferSource(),
+  blendPaintSource: blendPaintSource(),
+  blendGroupSource: blendGroupSource(),
+  isolatedGroupSource: isolatedGroupSource(),
+  nonIsolatedBackdropSource: nonIsolatedBackdropSource(),
   maskedGroupSource: maskedGroupSource(),
   alphaMaskSource: alphaMaskSource(),
+  printUsageApplicationSource: printUsageApplicationSource(),
   maskedKnockoutSource: maskedKnockoutSource(),
   emptyMaskSource: emptyMaskSource(),
   luminosityMaskSource: luminosityMaskSource('/DeviceRGB'),
@@ -2874,22 +3136,22 @@ const inputs = {
   chargedChainSource: keptChainsSource(4097),
   inheritedTintSource: inheritedTintSource(4096, 'after'),
   pagedStreamSource: pagedStreamSource(),
+  pagedFilteredSource: pagedFilteredSource(),
 };
 
-// `pagedStreamSource` as a RandomAccessSource read in pages of 4,096 bytes.
-const pagedStream = (): LoadedDocument => {
-  const bytes = inputs.pagedStreamSource;
-  return loadDocument(
+// `bytes`, `pagedStreamSource` unless given, as a RandomAccessSource read in pages of 4,096 bytes, whose read runs `before` with its offset first.
+const pagedStream = (bytes = inputs.pagedStreamSource, before?: (offset: number) => void): LoadedDocument =>
+  loadDocument(
     {
       byteLength: bytes.length,
       read: (offset, target) => {
+        before?.(offset);
         target.set(bytes.subarray(offset, offset + target.length));
         return target.length;
       },
     },
     { sourcePageBytes: 4096 },
   );
-};
 
 // The processed bytes `call` charges a budget on `pagedStream` freshly loaded.
 const chargedPaged = (call: (document: LoadedDocument) => void): number =>
@@ -2913,6 +3175,11 @@ it('pins the charge revision and the inputs of the pinned charges', async () => 
 }, 60_000);
 
 const paints = inputs.paintsSource;
+
+// `recoverySource` in segments of 256 bytes, so that its objects and stream data cross segments.
+const recoverySegments = Array.from({ length: Math.ceil(inputs.recoverySource.length / 256) }, (_, index) =>
+  inputs.recoverySource.subarray(index * 256, (index + 1) * 256),
+);
 // The objects file cut inside its page's content stream and inside the dictionary and the data of stream 22, object stream 90 and its cross-reference stream, and the paints file cut inside its content stream.
 const segments = segmentsAt(inputs.objectsSource, [
   ['0 0 10 10 re f', -9],
@@ -2944,6 +3211,54 @@ const refusedInside = (): number => {
   return budget.processedBytes.spent;
 };
 
+// A budget whose entry holds an entry of a second budget whose maxSourceReadBytes is one byte short of what decoding stream 22 of `pagedFilteredSource` asks the source for, which refuses the read of the data's last page after the filter has decoded the pages before it, and charges the first budget the encoded data and the bytes decoded.
+const refusedPagedRead = (): number => {
+  const asking = pagedStream(inputs.pagedFilteredSource);
+  const asked = createBudget([asking]);
+  asked.run(() => asking.decodeStream(pdfReference(22, 0)));
+  const document = pagedStream(inputs.pagedFilteredSource);
+  const budget = createBudget([document]);
+  let refusal: unknown;
+  budget.run(() => {
+    try {
+      createBudget([document], { maxSourceReadBytes: asked.sourceReadBytes.spent - 1 }).run(() => document.decodeStream(pdfReference(22, 0)));
+    } catch (error: unknown) {
+      refusal = error;
+    }
+  });
+  expect(refusal, 'The inner budget must refuse the read of the last page.').toBeInstanceOf(ResourceLimitError);
+  expect(refusal).toMatchObject({ reason: 'max-source-read-bytes' });
+  return budget.processedBytes.spent;
+};
+
+// The processed bytes of decoding stream 22 of `pagedFilteredSource` read in pages of 4,096 bytes under a budget whose maxProcessedBytes falls 2,500 bytes short of what that decode and a decode of stream 22 of `pagedStreamSource` in memory charge, each on a freshly loaded document, when the source's read of the second page of the first stream's data makes the second decode: the first decode is refused once its output passes the room the second left, one byte past the limit, rather than at the end of its data.
+const spentDuringPagedRead = (): number => {
+  const stream = pdfReference(22, 0);
+  const measured = loadDocument(inputs.pagedStreamSource);
+  const otherBudget = createBudget([measured]);
+  otherBudget.run(() => measured.decodeStream(stream));
+  const other = loadDocument(inputs.pagedStreamSource);
+  const alone = pagedStream(inputs.pagedFilteredSource);
+  alone.read(stream, { streamData: 'omit' });
+  const aloneBudget = createBudget([alone]);
+  aloneBudget.run(() => alone.decodeStream(stream));
+  const text = latin1Text(inputs.pagedFilteredSource);
+  const secondPage = (Math.floor((text.indexOf('stream\n', text.indexOf('/ASCIIHexDecode')) + 7) / 4096) + 1) * 4096;
+  let armed = false;
+  const document = pagedStream(inputs.pagedFilteredSource, offset => {
+    if (armed && offset === secondPage) {
+      armed = false;
+      other.decodeStream(stream);
+    }
+  });
+  document.read(stream, { streamData: 'omit' });
+  const budget = createBudget([document, other], { maxProcessedBytes: aloneBudget.processedBytes.spent + otherBudget.processedBytes.spent - 2500 });
+  armed = true;
+  const refused = refusedForBytes(() => budget.run(() => document.decodeStream(stream)));
+  expect([refused, armed], 'The budget must refuse the decode after the read of the second page.').toStrictEqual([true, false]);
+  return budget.processedBytes.spent;
+};
+
 // The structure bytes of placing the first page of `input` into a new document, measured in the budgeted call that `charged` makes.
 const placedStructureBytes = (input: Input): number => {
   let structureBytes = 0;
@@ -2960,15 +3275,43 @@ const chargeMeasurements = () => {
     'loadDocument.objectStreams': () => loadCharge(inputs.objectsSource),
     'loadDocument.wrongLength': () => loadCharge(inputs.xrefLengthSource),
     'loadDocument.recovered': () => loadCharge(inputs.recoverySource, recoveryOptions),
+    'loadDocument.recoveredSegments': () => loadCharge(recoverySegments, recoveryOptions),
+    'loadDocument.junkBeforeHeader': () => loadCharge(inputs.junkBeforeHeaderSource),
+    'loadDocument.startxrefBeforeTail': () => loadCharge(inputs.startxrefBeforeTailSource),
     'loadDocument.segments': () => loadCharge(segments),
+    'loadDocument.headersOnRead': () => loadCharge(inputs.objectsSource, { headerValidation: 'on-read' }),
     'get.stream': () => charged(inputs.objectsSource, document => document.get(pdfReference(22, 0))),
+    'get.streamHeaderOnRead': () =>
+      chargedOn(() => {
+        const document = loadDocument(inputs.objectsSource, { headerValidation: 'on-read' });
+        return {
+          documents: [document],
+          call: () => {
+            document.get(pdfReference(22, 0));
+          },
+        };
+      }),
     'get.compressed': () => charged(inputs.objectsSource, document => document.get(pdfReference(20, 0))),
     'read.stream': () => charged(inputs.objectsSource, document => document.read(pdfReference(22, 0))),
     'get.segments': () => charged(segments, document => document.get(pdfReference(22, 0))),
     'get.compressedSegments': () => charged(segments, document => document.get(pdfReference(20, 0))),
+    'get.compressedPastPinnedBound': () =>
+      chargedOn(() => {
+        const document = loadDocument(inputs.twoObjectStreamsSource, { parsedObjectCacheBytes: 0, maxPinnedObjectStreamBytes: 0 });
+        return {
+          documents: [document],
+          call: () => {
+            for (const number of [20, 21, 20]) {
+              document.get(pdfReference(number, 0));
+            }
+          },
+        };
+      }),
     'read.pagedStream': () => chargedPaged(document => document.read(pdfReference(22, 0))),
     'read.pagedStreamDictionary': () => chargedPaged(document => document.read(pdfReference(22, 0), { streamData: 'omit' })),
     'encodedStream.pagedStream': () => chargedPaged(document => document.encodedStream(pdfReference(22, 0))),
+    'decodeStream.pagedReadRefused': refusedPagedRead,
+    'decodeStream.pagedReadSpent': spentDuringPagedRead,
     'set.segments': () =>
       charged(inputs.objectsSource, document => {
         document.set(pdfReference(22, 0), {
@@ -2992,6 +3335,7 @@ const chargeMeasurements = () => {
     ),
     'decodeStream.wrongLength': () => charged(inputs.wrongLengthSource, document => document.decodeStream(pdfReference(4, 0))),
     'decodeStream.blankRun': () => charged(inputs.blankRunSource, document => document.decodeStream(pdfReference(4, 0))),
+    'decodeStream.afterLastEndstream': () => charged(inputs.afterLastEndstreamSource, document => document.decodeStream(pdfReference(4, 0))),
     'decodeStream.paddedLength': () => charged(inputs.paddedLengthSource, document => document.decodeStream(pdfReference(4, 0))),
     'decodeStream.segments': () => charged(segments, document => document.decodeStream(pdfReference(22, 0))),
     'decodeStream.converted': () =>
@@ -3020,6 +3364,12 @@ const chargeMeasurements = () => {
       expect(loadCharge(inputs.imageRowsSource), 'Loading must cost less than reading the rows.').toBeLessThan(charge);
       return charge;
     },
+    'imageRows.flatePngInBudget': () =>
+      charged(inputs.imageRowsSource, document => {
+        for (const row of document.imageRows(pdfReference(10, 0))) {
+          expect(row.length).toBe(384);
+        }
+      }),
     ...Object.fromEntries(
       Object.entries({ unfiltered: 10, identityCrypt: 11 }).map(([name, number]) => [
         `imageRows.${name}`,
@@ -3035,6 +3385,60 @@ const chargeMeasurements = () => {
         },
       ]),
     ),
+    // Under a maxDecodedBytes of 64,887, the predictor's failure ends the reading of the FlateDecode output it reads from once it has read past 64,887 bytes and a tag for each of its rows, which the first chunk of 65,536 bytes does not pass.
+    'imageRows.failedPredictor': () =>
+      chargedOn(() => {
+        const document = loadDocument(inputs.failedPredictorImageSource, { maxDecodedBytes: 64_887 });
+        return {
+          documents: [document],
+          call: () => {
+            try {
+              Array.from(document.imageRows(pdfReference(10, 0)));
+            } catch (error: unknown) {
+              if (!(error instanceof ParseError)) {
+                throw error;
+              }
+              return;
+            }
+            expect.unreachable('The predictor must refuse the first tag.');
+          },
+        };
+      }),
+    // Under a maxDecodedBytes of 131,071, the failure of the last filter ends the reading of the FlateDecode output once the middle filter has read past it, which it has when the last fails.
+    'imageRows.failedMiddleFilter': () =>
+      chargedOn(() => {
+        const document = loadDocument(inputs.failedPredictorImageSource, { maxDecodedBytes: 131_071 });
+        return {
+          documents: [document],
+          call: () => {
+            try {
+              Array.from(document.imageRows(pdfReference(12, 0)));
+            } catch (error: unknown) {
+              if (!(error instanceof ParseError)) {
+                throw error;
+              }
+              expect(error).toMatchObject({ reason: 'stream-data', offset: 0 });
+              return;
+            }
+            expect.unreachable('The last ASCIIHexDecode filter must refuse its first byte.');
+          },
+        };
+      }),
+    'imageRows.colorSpaceRangeCall': () =>
+      charged(inputs.colorSpaceRangeImageSource, document => {
+        document.imageRows(pdfReference(10, 0));
+        document.imageRows(pdfReference(14, 0));
+      }),
+    'renderPage.failedPredictorChain': () =>
+      chargedOn(() => {
+        const document = loadDocument(inputs.failedPredictorImageSource, { maxDecodedBytes: 64_887 });
+        return {
+          documents: [document],
+          call: () => {
+            expect(renderPage(document, 0, { size: PPI_72 }).warnings.map(({ kind }) => kind)).toStrictEqual(['image-damaged']);
+          },
+        };
+      }),
     'walkPaints.everyDraw': () => charged(paints, document => walkPaints(document, 0, () => undefined)),
     'walkPaints.oncePerState': () => charged(paints, document => walkPaints(document, 0, () => undefined, { forms: 'once-per-state' })),
     'walkPaints.keptFormContent': () => chargedFormWalk(inputs.keptFormContentSource),
@@ -3235,6 +3639,16 @@ const chargeMeasurements = () => {
     'save.full': () => charged(paints, document => edited(document).save({ mode: 'full' }).toBytes()),
     'save.fullPacked': () => charged(paints, document => edited(document).save({ mode: 'full', objectStreams: 'generate' }).toBytes()),
     'save.incremental': () => charged(paints, document => edited(document).save({ mode: 'incremental' }).toBytes()),
+    'save.incrementalHeadersOnRead': () =>
+      chargedOn(() => {
+        const document = loadDocument(paints, { headerValidation: 'on-read' });
+        return {
+          documents: [document],
+          call: () => {
+            edited(document).save({ mode: 'incremental' }).toBytes();
+          },
+        };
+      }),
     'checkPdfX4.paints': () => charged(paints, document => checkPdfX4(document)),
     'compareDocuments.pages': () =>
       chargedOn(() => {
@@ -3299,6 +3713,14 @@ const chargeMeasurements = () => {
     'renderPage.providedFont': () => rendered(inputs.providedFontSource, { fontProvider: () => inputs.trueTypeProgram }),
     'renderPage.tintTransforms': () => rendered(inputs.tintSource),
     'renderPage.shading': () => rendered(inputs.shadingSource),
+    'renderPage.radialShading': () => drawn(inputs.radialShadingSource),
+    'renderPage.functionShading': () => drawn(inputs.functionShadingSource),
+    'renderPage.freeFormMesh': () => drawn(inputs.freeFormMeshSource),
+    'renderPage.latticeMesh': () => drawn(inputs.latticeMeshSource),
+    'renderPage.patchMesh': () => drawn(inputs.patchMeshSource),
+    'renderPage.unequalPatchMesh': () => drawn(inputs.unequalPatchMeshSource),
+    'renderPage.mismatchedShading': () => rendered(inputs.mismatchedShadingSource),
+    'renderPage.shadingPattern': () => drawn(inputs.shadingPatternSource),
     'renderPage.repeatedShading': () => rendered(inputs.repeatedShadingSource),
     'renderPage.clipPathsGlyphs': () => renderedUntil(inputs.clipPathsGlyphsSource, 'clip-paths'),
     'renderPage.clipPathsNode': () => renderedUntil(inputs.clipPathsNodeSource, 'clip-paths'),
@@ -3382,8 +3804,13 @@ const chargeMeasurements = () => {
     'renderPage.uncoveredImage': () => drawn(inputs.uncoveredImageSource),
     'renderPage.tintTransformBuilds': () => rendered(inputs.tintTransformBuildsSource),
     'renderPage.groupBuffer': () => drawn(inputs.groupBufferSource),
+    'renderPage.blendPaint': () => drawn(inputs.blendPaintSource),
+    'renderPage.blendGroup': () => drawn(inputs.blendGroupSource),
+    'renderPage.isolatedGroup': () => drawn(inputs.isolatedGroupSource),
+    'renderPage.nonIsolatedBackdrop': () => drawn(inputs.nonIsolatedBackdropSource),
     'renderPage.maskedGroup': () => drawn(inputs.maskedGroupSource),
     'renderPage.alphaMask': () => drawn(inputs.alphaMaskSource),
+    'renderPage.printUsageApplication': () => drawn(inputs.printUsageApplicationSource, { optionalContent: 'print' }),
     'renderPage.maskedKnockout': () => drawn(inputs.maskedKnockoutSource),
     'renderPage.emptyMask': () => drawn(inputs.emptyMaskSource),
     'renderPage.luminosityMask': () => drawn(inputs.luminosityMaskSource),
@@ -3527,6 +3954,11 @@ const chargeMeasurements = () => {
       chargedOn(() => {
         const document = loadDocument(inputs.refusedReparsedShadingSource, { parsedObjectCacheBytes: 0 });
         return { documents: [document], call: () => renderPage(document, 0, { size: PPI_72, keptStateScaleBytes: 524_288 }) };
+      }),
+    'renderPage.keptGraphicsStates': () =>
+      chargedOn(() => {
+        const document = loadDocument(inputs.keptGraphicsStatesSource, { parsedObjectCacheBytes: 0 });
+        return { documents: [document], call: () => renderPage(document, 0, { size: PPI_72 }) };
       }),
   } satisfies Record<string, () => number>;
   return new Map(Object.entries(charges));

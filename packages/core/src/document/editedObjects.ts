@@ -1,7 +1,7 @@
 import type { InvalidArgumentReason } from '../error/invalidArgumentError.ts';
 import type { WorkMeter } from '../error/workBudget.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
-import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObject.ts';
+import type { PdfDirectObject, PdfObject, PdfReference, ReadonlyPdfObject } from '../object/pdfObject.ts';
 import type { PdfObject as PublicPdfObject } from '../object/publicObject.ts';
 import type { MemoryStreamBytes } from '../object/streamBytes.ts';
 import type { DecodedObjectStream } from '../xref/objectStream.ts';
@@ -58,7 +58,7 @@ const WRITER_KEYS = new Set(['Size', 'Prev', 'XRefStm', 'ID']);
 const SUPERSEDED = -1;
 
 // A copy of a value an edit gives, borrowing a stream's spans or copying a single array in shared or resizable memory.
-const keptObject = (value: PdfObject): PdfObject => {
+const keptObject = (value: ReadonlyPdfObject): PdfObject => {
   const copy = cloneObject(value);
   return copy.kind === 'stream' ? { ...copy, data: retainStreamBytes(copy.data, streamMeter) } : copy;
 };
@@ -508,7 +508,7 @@ export class EditedObjects implements ObjectResolver {
   }
 
   // ISO 32000-1:2008, 7.5.6, EXAMPLE: a changed object "retains the same object number and generation number as before".
-  set(reference: PdfReference, value: PdfObject): void {
+  set(reference: PdfReference, value: ReadonlyPdfObject): void {
     this.current(reference);
     this.record(reference, keptObject(value));
   }
@@ -646,7 +646,7 @@ export class EditedObjects implements ObjectResolver {
     }
   }
 
-  add(value: PdfObject): PdfReference {
+  add(value: ReadonlyPdfObject): PdfReference {
     const copy = keptObject(value);
     const objectNumber = this.next++;
     this.change(objectNumber, { generation: 0, value: copy });

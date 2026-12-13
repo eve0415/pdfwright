@@ -1,6 +1,6 @@
-import type { ProcessedBytesOption, WorkBudget } from '../error/workBudget.ts';
+import type { ProcessedBytesOption, WorkBudget, WorkMeter } from '../error/workBudget.ts';
 
-import { CreditedBudget, imageBytesBudget, isExhausted, processedBytesBudget } from '../error/workBudget.ts';
+import { CreditedBudget, imageBytesBudget, isExhausted, processedBytesBudget, sourceReadBytesBudget } from '../error/workBudget.ts';
 import { isSourceRefusal } from '../parse/sourcePages.ts';
 
 /** Library code read the operation's meter outside any operation: an entry point is missing its scope. Internal; never a result of input. */
@@ -14,10 +14,12 @@ export class OperationScopeError extends Error {
 /** Whether an error must pass through every tolerant reader: an operation's budget running out, a read the document's beforeRead refused, a read of its RandomAccessSource that failed, or work running outside an operation. */
 export const mustPropagate = (error: unknown): boolean => error instanceof OperationScopeError || isExhausted(error) || isSourceRefusal(error);
 
-/** The limits of one operation: bytes processed, and decoded image bytes that colour conversion reads. */
+/** The limits of one operation: bytes processed, decoded image bytes that colour conversion reads, and bytes asked of a RandomAccessSource's read. */
 export interface OperationLimits {
   readonly maxProcessedBytes: number;
   readonly maxImageBytes: number;
+  // Unbounded when absent.
+  readonly maxSourceReadBytes?: number;
   // The option `maxProcessedBytes` was read from, which the exhaustion message names; `maxProcessedBytes` when absent.
   readonly processedBytesOption?: ProcessedBytesOption;
 }
@@ -26,6 +28,7 @@ export interface OperationLimits {
 export interface OperationBudgets {
   readonly meter: WorkBudget;
   readonly images: WorkBudget;
+  readonly sourceReads: WorkBudget;
   // The images whose conversion has been charged in this operation.
   readonly charged: WeakSet<WeakKey>;
 }
@@ -86,6 +89,7 @@ export const defaultMaxImageBytes = (sourceLength: number): number => Math.max(4
 export const operationBudgets = (limits: OperationLimits): OperationBudgets => ({
   meter: processedBytesBudget(limits.maxProcessedBytes, [], limits.processedBytesOption),
   images: imageBytesBudget(limits.maxImageBytes),
+  sourceReads: sourceReadBytesBudget(limits.maxSourceReadBytes ?? Number.POSITIVE_INFINITY),
   charged: new WeakSet(),
 });
 
@@ -117,6 +121,18 @@ export const withinBudget = <T>(budget: WorkBudget, run: () => T): T => {
 export const withCredit = <A extends ReadonlyArray<unknown>, T>(credit: number, run: (...args: A) => T, ...args: A): T => {
   const { owners, budgets, base, kind } = running();
   return installed({ owners, budgets: { ...budgets, meter: new CreditedBudget(budgets.meter, credit) }, base, kind }, () => run(...args), []);
+};
+
+/**
+ * Charges `length` bytes that a read of a RandomAccessSource is about to ask for to the running operation's source-read budget, refusing the read before its array is allocated when they do not fit.
+ * CWE-770: the bytes are counted before the read allocates them.
+ */
+export const chargeSourceRead = (length: number): void => {
+  const { sourceReads } = running().budgets;
+  if (length > sourceReads.remaining) {
+    sourceReads.refuse();
+  }
+  sourceReads.charge(length);
 };
 
 /** The running operation's meter, when a helper can also be called independently of a document. */
@@ -183,6 +199,10 @@ const nestedBudgets = (limits: OperationLimits, enclosing: ReadonlyArray<Operati
     limits.maxImageBytes,
     enclosing.map(operation => operation.budgets.images),
   ),
+  sourceReads: sourceReadBytesBudget(
+    limits.maxSourceReadBytes ?? Number.POSITIVE_INFINITY,
+    enclosing.map(operation => operation.budgets.sourceReads),
+  ),
   charged: new WeakSet(),
 });
 
@@ -195,7 +215,7 @@ const withinScopes = <T>(owners: ReadonlyArray<object>, limits: OperationLimits,
     scope === undefined
       ? operationBudgets(limits)
       : scopes.length === 1 && owners.every(owner => scope.owners.includes(owner))
-        ? { meter: scope.budgets.meter, images: scope.budgets.images, charged: new WeakSet() }
+        ? { meter: scope.budgets.meter, images: scope.budgets.images, sourceReads: scope.budgets.sourceReads, charged: new WeakSet() }
         : nestedBudgets(limits, scopes);
   // A scope it would charge, a budget that scope lies inside, or a running cap on its documents that has run out of processed bytes refuses the call before it starts, even when the call is reached through a call on another document. An image budget that has run out is left to refuse the next image charge itself, so a call that converts no image still runs.
   const meter = capped(owners, budgets.meter);
@@ -248,8 +268,8 @@ export const withCap = <T>(owners: ReadonlyArray<object>, limit: number, run: ()
   return result;
 };
 
-/** The budgets a budget scope keeps across its entries: the processed bytes and the image bytes every entry charges. */
-export type HeldBudgets = Pick<OperationBudgets, 'meter' | 'images'>;
+/** The budgets a budget scope keeps across its entries: the processed bytes, the image bytes and the source-read bytes every entry charges. */
+export type HeldBudgets = Pick<OperationBudgets, 'meter' | 'images' | 'sourceReads'>;
 
 /**
  * Runs `run` as one entry of a budget scope over `owners` that charges `held`, which the caller keeps across entries.
@@ -262,10 +282,11 @@ export const withScope = <T>(owners: ReadonlyArray<object>, held: HeldBudgets, r
   // A joint meter lists `held` first, so that on a tie its own error is thrown, and charges it once however often it is reached, as when an entry runs inside another entry of the same scope.
   const budgets =
     enclosing.length === 0
-      ? { meter: held.meter, images: held.images, charged: new WeakSet() }
+      ? { meter: held.meter, images: held.images, sourceReads: held.sourceReads, charged: new WeakSet() }
       : {
           meter: processedBytesBudget(Number.POSITIVE_INFINITY, [held.meter, ...enclosing.map(operation => operation.base)]),
           images: imageBytesBudget(Number.POSITIVE_INFINITY, [held.images, ...enclosing.map(operation => operation.budgets.images)]),
+          sourceReads: sourceReadBytesBudget(Number.POSITIVE_INFINITY, [held.sourceReads, ...enclosing.map(operation => operation.budgets.sourceReads)]),
           charged: new WeakSet(),
         };
   // The entry is refused by the meter it would charge, `held` first: a cap running on a document it does not list cannot refuse it.
@@ -284,19 +305,57 @@ export const withRead = <T>(owners: ReadonlyArray<object>, limits: OperationLimi
 /** Runs one step of deferred work under `budgets`, which the caller keeps across the steps of one read. */
 export const withBudgets = <T>(budgets: OperationBudgets, run: () => T): T => installed({ owners: [], budgets, kind: 'call' }, run);
 
-/** Runs each step of `produce` under budgets of `limits` that the read keeps, installed only while the step runs, so that a read left unfinished holds no operation open; returning the read returns `produce` under them too. */
-export const readInSteps = function* <T>(produce: () => Generator<T>, limits: OperationLimits): Generator<T> {
-  const budgets = operationBudgets(limits);
-  const iterator = withBudgets(budgets, produce);
+/**
+ * Runs each step of `produce`, deferred work on `owners`, under budgets of `limits` that the read keeps, installed only while the step runs, so that a read left unfinished holds no operation open; returning the read returns `produce` under them too.
+ * A step run inside a budget scope on any of `owners`, or inside a running cap on them, also charges that scope or cap, as `withRead` does, so that the read spends no more than its own budgets and those have left; the scope throws on a tie. Once any of them has run out, a step that reads is refused before it starts, as a call is.
+ */
+export const readInSteps = function* <T>(produce: () => Generator<T>, owners: ReadonlyArray<object>, limits: OperationLimits): Generator<T> {
+  const kept = operationBudgets(limits);
+  // The budgets of the last steps run inside scopes, kept while the steps after them run inside the same scopes, as the rows of one entry do.
+  let joined: { readonly scopes: ReadonlyArray<Operation>; readonly budgets: OperationBudgets } | undefined;
+  const step = <R>(run: () => R, refuse: boolean): R => {
+    const scopes = nearestOwners(owners, operation => operation.kind === 'scope');
+    if (scopes.length > 0 && (joined?.scopes.length !== scopes.length || scopes.some((scope, index) => joined?.scopes[index] !== scope))) {
+      // Listed first, the scopes' budgets throw their own errors on a tie with the read's.
+      joined = {
+        scopes,
+        budgets: {
+          meter: processedBytesBudget(Number.POSITIVE_INFINITY, [...scopes.map(scope => scope.budgets.meter), kept.meter]),
+          images: imageBytesBudget(Number.POSITIVE_INFINITY, [...scopes.map(scope => scope.budgets.images), kept.images]),
+          sourceReads: sourceReadBytesBudget(Number.POSITIVE_INFINITY, [...scopes.map(scope => scope.budgets.sourceReads), kept.sourceReads]),
+          charged: kept.charged,
+        },
+      };
+    }
+    const budgets = scopes.length === 0 || joined === undefined ? kept : joined.budgets;
+    const meter = capped(owners, budgets.meter);
+    const exhausted = refuse ? meter.exhausted() : undefined;
+    if (exhausted !== undefined) {
+      throw exhausted.error();
+    }
+    return installed({ owners, budgets: { ...budgets, meter }, kind: 'call' }, run, []);
+  };
+  const iterator = step(produce, false);
   try {
     for (;;) {
-      const next = withBudgets(budgets, () => iterator.next());
+      const next = step(() => iterator.next(), true);
       if (next.done === true) {
         return;
       }
       yield next.value;
     }
   } finally {
-    withBudgets(budgets, () => iterator.return(undefined));
+    step(() => iterator.return(undefined), false);
   }
+};
+
+/** A meter that charges, refuses and reports the room of the running operation's meter at each use, for work that keeps one meter across steps run under different budgets. */
+export const runningMeter: WorkMeter = {
+  get remaining(): number {
+    return currentMeter().remaining;
+  },
+  charge: (steps: number): void => {
+    currentMeter().charge(steps);
+  },
+  refuse: (): never => currentMeter().refuse(),
 };

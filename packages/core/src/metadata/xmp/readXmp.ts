@@ -39,7 +39,7 @@ export interface XmpProperty {
   readonly value: XmpValue;
 }
 
-/** Typed packet findings for encoding, rdf:about, duplicates, and extra packets under XMP Part 1, 7.3–7.4; these are reported values, not thrown errors. */
+/** Typed packet findings for encoding, rdf:about, duplicates, and data after the packet trailer under XMP Part 1, 7.3–7.4; these are reported values, not thrown errors. */
 export type XmpFindingCode = 'xmp-not-utf8' | 'rdf-about-unprefixed' | 'rdf-about-mismatch' | 'duplicate-property' | 'extra-xmp-packet';
 
 /** A typed XMP packet finding with a human-readable detail under XMP Part 1, 7.3–7.4. */
@@ -583,6 +583,19 @@ const wrapper = (instructions: ReadonlyArray<string>): XmpPacket['wrapper'] => {
   return { begin: instructions.some(content => content.startsWith('begin=')), end: end === 'r' || end === 'w' ? end : undefined };
 };
 
+// XMP Part 1 7.3.2 ends a wrapped packet at its trailer and XMP Part 3 1.6.1 embeds one packet in a metadata stream, so after the trailer only padding is expected: XML white space (XML 1.0 2.3) or the NUL bytes some writers pad with.
+const isPadding = (code: number): boolean => code === 0x20 || code === 0x09 || code === 0x0d || code === 0x0a || code === 0x00;
+
+// The text offset of the first character after the trailer that is not padding, or undefined when there is none.
+const trailingData = (text: string, from: number): number | undefined => {
+  for (let index = from; index < text.length; index++) {
+    if (!isPadding(text.charCodeAt(index))) {
+      return index;
+    }
+  }
+  return undefined;
+};
+
 // The longest name a finding's detail shows, in UTF-16 code units.
 const SHOWN_NAME = 256;
 
@@ -667,8 +680,12 @@ const readTree = (text: string, encoding: XmlEncoding, tree: BuiltTree, work: Wo
   }
   const packetEnd = tree.packetEnd();
   const findings = findingsOf(encoding, subjects, properties, work);
-  if (packetEnd !== undefined && text.slice(packetEnd).includes('<?xpacket begin=')) {
-    findings.push({ code: 'extra-xmp-packet', detail: 'another XMP packet follows the document packet trailer' });
+  const trailing = packetEnd === undefined ? undefined : trailingData(text, packetEnd);
+  if (trailing !== undefined) {
+    findings.push({
+      code: 'extra-xmp-packet',
+      detail: `data other than white space or NUL padding follows the packet trailer, at byte ${String(byteOffsets(text, encoding, [trailing]).get(trailing) ?? 0)}`,
+    });
   }
   return {
     encoding,

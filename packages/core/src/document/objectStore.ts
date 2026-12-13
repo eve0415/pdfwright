@@ -5,7 +5,7 @@ import type { FileSource } from '../parse/indirectObject.ts';
 import type { LexContext } from '../parse/lexer.ts';
 import type { LoadWarning } from '../parse/loadWarning.ts';
 import type { FileParseLimits } from '../parse/parseObject.ts';
-import type { ObjectIndex } from '../xref/objectIndex.ts';
+import type { HeaderMismatch, ObjectIndex } from '../xref/objectIndex.ts';
 import type { DecodedObjectStream, ObjectStreamContext } from '../xref/objectStream.ts';
 import type { CallbackResult } from './deferredResult.ts';
 import type { SourceRead } from './loadDocument.ts';
@@ -23,7 +23,7 @@ import { parseIndirectObject } from '../parse/indirectObject.ts';
 import { Lexer } from '../parse/lexer.ts';
 import { MAX_LOAD_WARNINGS } from '../parse/loadWarning.ts';
 import { chargeLexer } from '../parse/parseObject.ts';
-import { ABSENT, COMPRESSED, IN_FILE } from '../xref/objectIndex.ts';
+import { ABSENT, COMPRESSED, IN_FILE, headerMatches } from '../xref/objectIndex.ts';
 import { decodeObjectStream, parseMember } from '../xref/objectStream.ts';
 
 import { absorbRejection, deferred } from './deferredResult.ts';
@@ -35,8 +35,10 @@ export type Aside = <R>(read: () => R) => R;
 
 export interface StoreContext extends ObjectStreamContext {
   readonly generationMismatch: 'error' | 'null';
-  /** Approximate budget, in bytes, of each of the cache of parsed objects and the pool of spare decoded object streams; the four object streams used last are kept decoded outside both. */
+  /** Approximate budget, in bytes, of each of the cache of parsed objects and the pool of spare decoded object streams; the object streams used last are kept decoded outside both. */
   readonly parsedObjectCacheBytes: number;
+  /** Approximate budget, in bytes, of the at most four decoded object streams used last, counted as the spare pool counts them; the stream used last is kept whatever its cost. */
+  readonly maxPinnedObjectStreamBytes: number;
   /** Called before each parse of an object of the source and each decode of an object stream; a throw refuses the read. */
   readonly beforeRead?: ((read: SourceRead) => CallbackResult) | undefined;
 }
@@ -93,8 +95,12 @@ const BYTES_PER_STREAM = 320;
 // Overhead of a joined array kept without a parsed object, including its cache entry.
 const BYTES_PER_JOIN = 256;
 
-// Decoded object streams always kept, the most recently used, whatever their size and outside parsedObjectCacheBytes.
+// Decoded object streams kept, the most recently used, outside parsedObjectCacheBytes and within maxPinnedObjectStreamBytes.
 const PINNED_STREAMS = 4;
+
+/** The default of `maxPinnedObjectStreamBytes`: four object streams of `maxDecodedBytes` of data and `maxObjectStreamMembers` members each, which keeps the four used last whatever their size, capped at the largest safe integer. */
+export const defaultMaxPinnedObjectStreamBytes = (maxDecodedBytes: number, maxObjectStreamMembers: number): number =>
+  Math.min(PINNED_STREAMS * (BYTES_PER_STREAM + maxDecodedBytes + BYTES_PER_MEMBER * maxObjectStreamMembers), Number.MAX_SAFE_INTEGER);
 
 // House limit, not a PDF rule: parses of in-file objects and decodes of object streams nested in one another, as resolving a stream's Length, Filter or DecodeParms nests them, at most this many deep, so that a chain of such references cannot exhaust the call stack.
 const MAX_RESOLUTION_DEPTH = 32;
@@ -174,8 +180,9 @@ export class ObjectStore {
   // Decoded object streams that left the pinned ones, least recently used first, in a pool of their own that costs at most parsedObjectCacheBytes; parsed objects and spare streams never evict each other.
   private readonly spare = new Map<number, CachedStream>();
   private spareCost = 0;
-  // The PINNED_STREAMS decoded object streams used last, least recently used first, kept outside the cache and its budget so that reading members of up to that many streams in turn decodes each once.
-  private readonly pinned = new Map<number, Decoded>();
+  // At most PINNED_STREAMS decoded object streams used last, least recently used first, kept outside the cache and its budget so that reading members of up to that many streams in turn decodes each once, costing at most maxPinnedObjectStreamBytes apart from the stream used last.
+  private readonly pinned = new Map<number, CachedStream>();
+  private pinnedCost = 0;
   // In-file objects being parsed.
   private readonly resolving = new Set<number>();
   // Object streams being decoded, from the end of the stream object's parse until the decode returns; a parse nested in the decode does not clear it.
@@ -195,6 +202,8 @@ export class ObjectStore {
   private readonly beforeRead: ((read: SourceRead) => CallbackResult) | undefined;
   // Whether beforeRead is running, during which no object of the store may be read.
   private observing = false;
+  /** The first in-file entry found, when its object was read, not to hold its object's header; only an index whose checks were deferred to the reads can have one. */
+  headerMismatch: HeaderMismatch | undefined = undefined;
 
   constructor(source: ByteSource, index: ObjectIndex, context: StoreContext) {
     this.source = source;
@@ -212,6 +221,32 @@ export class ObjectStore {
     if (this.source.pages?.busy === true) {
       throw new InvalidArgumentError("the source's read read an object of the document it serves", 'source-read-reentry');
     }
+  }
+
+  // Whether the in-file entry of `objectNumber` holds its object's header where its check was deferred to the object's first read, recording the first entry that does not.
+  private headerHolds(objectNumber: number, location: number, generation: number): boolean {
+    if (this.index.headerChecked(objectNumber)) {
+      return true;
+    }
+    if (!headerMatches(this.source, location, { objectNumber, generation }, this.context.maxTokenBytes)) {
+      this.headerMismatch ??= { objectNumber, offset: location };
+      return false;
+    }
+    this.index.markHeaderChecked(objectNumber);
+    return true;
+  }
+
+  /** Checks every in-file entry whose check was deferred to its object's read, and returns the first entry found not to hold its object's header, by a read or by this check. */
+  checkHeaders(): HeaderMismatch | undefined {
+    if (this.index.headerChecksDeferred) {
+      for (const objectNumber of this.index.inUse()) {
+        const entry = this.index.get(objectNumber);
+        if (entry.type === IN_FILE) {
+          this.headerHolds(objectNumber, entry.location, entry.generation);
+        }
+      }
+    }
+    return this.headerMismatch;
   }
 
   // Reports to beforeRead the parse of object `objectNumber` where the index locates it, before the parse starts; nothing for an object the index does not locate.
@@ -408,9 +443,9 @@ export class ObjectStore {
   }
 
   /**
-   * The decoded object stream `objectNumber`. The four streams used last stay decoded outside the cache, whatever their size, and do not count against parsedObjectCacheBytes.
-   * A stream that leaves those four joins a spare pool of its own, bounded by the same number of bytes as the parsed objects, and is read from there without decoding it again.
-   * Warnings from decoding a stream are reported when it is decoded, so a stream read again from the four or from the spare pool reports none of them again.
+   * The decoded object stream `objectNumber`. Up to four streams used last stay decoded outside the cache and do not count against parsedObjectCacheBytes; those used least recently leave them while they cost more than maxPinnedObjectStreamBytes together, and the stream used last stays whatever its cost.
+   * A stream that leaves the pinned ones joins a spare pool of its own, bounded by the same number of bytes as the parsed objects, and is read from there without decoding it again.
+   * Warnings from decoding a stream are reported when it is decoded, so a stream read again from the pinned ones or from the spare pool reports none of them again.
    */
   objectStream(objectNumber: number): DecodedObjectStream {
     // Reached only through parse and memberSyntax, which refuse a read made from inside beforeRead.
@@ -418,7 +453,7 @@ export class ObjectStore {
     if (pinned !== undefined) {
       this.pinned.delete(objectNumber);
       this.pinned.set(objectNumber, pinned);
-      return pinned.stream;
+      return pinned.decoded.stream;
     }
     const spare = this.spare.get(objectNumber);
     if (spare !== undefined) {
@@ -427,25 +462,28 @@ export class ObjectStore {
     }
     const decoded = this.decode(objectNumber, spare?.decoded);
     // Pinned after decoding, since a decode that resolves a member of another object stream pins that stream first.
-    this.pinned.set(objectNumber, decoded);
+    const cost = this.decodedCost(decoded.stream);
+    this.pinned.set(objectNumber, { decoded, cost });
+    this.pinnedCost += cost;
+    // CWE-770: ISO 32000-1:2008, 7.5.7 sets no bound on an object stream's decoded size, so the streams kept are bounded by their cost as well as their number.
     for (const [oldestNumber, oldest] of this.pinned) {
-      if (this.pinned.size <= PINNED_STREAMS) {
+      if (oldestNumber === objectNumber || (this.pinned.size <= PINNED_STREAMS && this.pinnedCost <= this.context.maxPinnedObjectStreamBytes)) {
         break;
       }
       this.pinned.delete(oldestNumber);
+      this.pinnedCost -= oldest.cost;
       this.keepSpare(oldestNumber, oldest);
     }
     return decoded.stream;
   }
 
   // Adds a stream that left the pinned ones to the spare pool, then evicts the other spare streams, least recently used first, until the pool is within its budget. A stream costing more than the whole budget is dropped instead, so that it does not empty the pool.
-  private keepSpare(objectNumber: number, decoded: Decoded): void {
-    const cost = this.decodedCost(decoded.stream);
-    if (cost > this.context.parsedObjectCacheBytes) {
+  private keepSpare(objectNumber: number, stream: CachedStream): void {
+    if (stream.cost > this.context.parsedObjectCacheBytes) {
       return;
     }
-    this.spare.set(objectNumber, { decoded, cost });
-    this.spareCost += cost;
+    this.spare.set(objectNumber, stream);
+    this.spareCost += stream.cost;
     for (const [number, oldest] of this.spare) {
       if (this.spareCost <= this.context.parsedObjectCacheBytes) {
         return;
@@ -556,6 +594,10 @@ export class ObjectStore {
       return undefined;
     }
     this.announceObject(objectNumber);
+    // ISO 32000-1:2008, 7.5.4: an in-use entry gives the offset of "the beginning of the object", its header "n g obj" (7.3.10).
+    if (!this.headerHolds(objectNumber, entry.location, entry.generation)) {
+      throw new ParseError(`object ${String(objectNumber)} is not at its cross-reference offset`, entry.location, 'xref-entry-offset');
+    }
     this.nest();
     this.resolving.add(objectNumber);
     try {
@@ -839,7 +881,7 @@ export class ObjectStore {
 
   // A decoded object stream from where the store keeps it, without moving it there, or decoded for `decoded` alone.
   private decodedStream(streamNumber: number, decoded: Map<number, DecodedObjectStream>): DecodedObjectStream {
-    const kept = this.pinned.get(streamNumber)?.stream ?? this.spare.get(streamNumber)?.decoded.stream ?? decoded.get(streamNumber);
+    const kept = this.pinned.get(streamNumber)?.decoded.stream ?? this.spare.get(streamNumber)?.decoded.stream ?? decoded.get(streamNumber);
     if (kept !== undefined) {
       return kept;
     }

@@ -1,5 +1,6 @@
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfObject } from '../object/pdfObject.ts';
+import type { ByteSource } from '../parse/byteSource.ts';
 import type { ParsedIndirectObject } from '../parse/indirectObject.ts';
 import type { LexWindow } from '../parse/lexer.ts';
 import type { LexContext } from '../parse/lexer.ts';
@@ -15,9 +16,8 @@ import { WorkBudget } from '../error/workBudget.ts';
 import { deepEqual } from '../object/deepEqual.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { valueDigest } from '../object/valueDigest.ts';
-import { ByteSource } from '../parse/byteSource.ts';
 import { isRegular, isWhitespace } from '../parse/characterClass.ts';
-import { EndstreamIndex } from '../parse/endstreamIndex.ts';
+import { BLOCK_BYTES, EndstreamIndex } from '../parse/endstreamIndex.ts';
 import { parseIndirectObject } from '../parse/indirectObject.ts';
 import { Lexer } from '../parse/lexer.ts';
 import { HeldWarnings } from '../parse/loadWarning.ts';
@@ -172,6 +172,29 @@ class CopyTable {
   }
 }
 
+/** The next occurrence of one keyword at or after a position that only moves forward, searched for no further than the bytes the scan has charged. */
+class KeywordCursor {
+  private readonly pattern: ReadonlyArray<number>;
+  // The first occurrence found at or after the last position asked for, or -1 when none starts before `searched`.
+  private found = -1;
+  private searched = 0;
+
+  constructor(pattern: ReadonlyArray<number>) {
+    this.pattern = pattern;
+  }
+
+  /** The first occurrence that starts at `position` or later and before `limit`, or -1; `limit` never decreases between calls. */
+  next(source: ByteSource, position: number, limit: number): number {
+    if (this.found >= position) {
+      return this.found;
+    }
+    const from = this.found === -1 ? Math.max(position, this.searched) : position;
+    this.found = source.indexOf(this.pattern, from, limit);
+    this.searched = limit;
+    return this.found;
+  }
+}
+
 const OBJ = [0x6f, 0x62, 0x6a];
 const TRAILER = [0x74, 0x72, 0x61, 0x69, 0x6c, 0x65, 0x72];
 const TYPE = pdfName('Type').bytes;
@@ -264,18 +287,45 @@ const headerStart = (source: ByteSource, keyword: number): number | undefined =>
   return numberStart;
 };
 
-// Compares two copies' bytes, charging each byte compared to `meter`.
-const sameBytes = (left: Uint8Array, right: Uint8Array, meter: WorkBudget): boolean => {
-  if (left.length !== right.length) {
-    return false;
-  }
+// The offset of the first byte at which two runs of chunks differ, or the length of the shorter run.
+const firstDifference = (left: Iterable<Uint8Array>, right: Iterable<Uint8Array>): number => {
+  const others = right[Symbol.iterator]();
+  let other: Uint8Array = new Uint8Array();
+  let at = 0;
   let index = 0;
-  while (index < left.length && left[index] === right[index]) {
-    index++;
+  for (const chunk of left) {
+    for (let start = 0; start < chunk.length;) {
+      if (at === other.length) {
+        const next = others.next();
+        if (next.done === true) {
+          return index;
+        }
+        other = next.value;
+        at = 0;
+        continue;
+      }
+      const length = Math.min(chunk.length - start, other.length - at);
+      for (let offset = 0; offset < length; offset++) {
+        if (chunk[start + offset] !== other[at + offset]) {
+          return index + offset;
+        }
+      }
+      start += length;
+      at += length;
+      index += length;
+    }
   }
-  meter.charge(Math.min(index + 1, left.length));
-  return index === left.length;
+  return index;
 };
+
+// Compares the bytes of two copies, `length` bytes each, a chunk at a time, so that a span of a source read in pages is never copied whole; each byte compared is charged to `meter`.
+const sameBytes = (left: Iterable<Uint8Array>, right: Iterable<Uint8Array>, length: number, meter: WorkBudget): boolean => {
+  const index = firstDifference(left, right);
+  meter.charge(Math.min(index + 1, length));
+  return index === length;
+};
+
+const spanLength = (copy: Copy): number => copy.end - copy.start;
 
 /** A member span of one object stream as recovery read it: the digest of its value or undefined when it does not parse, and the warnings its parse gave, as HeldWarnings holds them. */
 interface SpanReading {
@@ -370,8 +420,12 @@ class Replay {
   // Whether two copies hold equal values: equal when their bytes are, and otherwise when their values are.
   equal(copy: Copy, newest: Copy): boolean {
     const meter = currentMeter();
-    // Top-level copies had their bytes compared before their digests.
-    if ((copy.carrier !== TOP_LEVEL || newest.carrier !== TOP_LEVEL) && sameBytes(this.spanBytes(copy), this.spanBytes(newest), meter)) {
+    // Top-level copies had their bytes compared before their digests, and spans of different lengths hold different bytes.
+    if (
+      (copy.carrier !== TOP_LEVEL || newest.carrier !== TOP_LEVEL) &&
+      spanLength(copy) === spanLength(newest) &&
+      sameBytes(this.spanChunks(copy), this.spanChunks(newest), spanLength(copy), meter)
+    ) {
       return true;
     }
     this.copyValue = this.value(copy, this.copyValue);
@@ -379,10 +433,11 @@ class Replay {
     return deepEqual(this.copyValue.value, this.latestValue.value, 'strict', meter);
   }
 
-  private spanBytes(copy: Copy): Uint8Array {
-    if (copy.carrier === TOP_LEVEL) {
-      return this.scanner.fileSpan(copy);
-    }
+  private spanChunks(copy: Copy): Iterable<Uint8Array> {
+    return copy.carrier === TOP_LEVEL ? this.scanner.fileChunks(copy) : [this.memberBytes(copy)];
+  }
+
+  private memberBytes(copy: Copy): Uint8Array {
     if (this.current?.carrier === copy.carrier) {
       return this.current.data.subarray(copy.start, copy.end);
     }
@@ -398,7 +453,7 @@ class Replay {
     if (last?.carrier === copy.carrier && last.start === copy.start) {
       return last;
     }
-    const value = copy.carrier === TOP_LEVEL ? this.scanner.parseAgain(copy) : this.scanner.parseSpan(this.spanBytes(copy));
+    const value = copy.carrier === TOP_LEVEL ? this.scanner.parseAgain(copy) : this.scanner.parseSpan(this.memberBytes(copy));
     return { carrier: copy.carrier, start: copy.start, value };
   }
 }
@@ -445,7 +500,6 @@ class StagedBudget extends WorkBudget {
 }
 
 class Scanner {
-  // The file as one segment, or, for a source read in pages, the source itself.
   private readonly source: ByteSource;
   private readonly context: RecoveryContext;
   readonly copies = new CopyTable();
@@ -458,15 +512,13 @@ class Scanner {
   // Readable copies found so far.
   private recovered = 0;
 
-  // Where each stream whose Length does not hold ends, from an index of the reconstruction's own. A reconstruction cannot resolve an indirect Length, so it reads its index uncharged, each block at most once, as it reads the whole buffer for headers and trailers.
+  // Where each stream whose Length does not hold ends, from an index of the reconstruction's own, which charges what it reads as the document's index does and keeps every entry until the reconstruction ends, so that it reads each block at most once.
   private readonly endstreams: EndstreamIndex;
 
   constructor(source: ByteSource, context: RecoveryContext) {
-    // A reconstruction of a file held in memory scans one contiguous buffer, a file held as several segments joined for it. A source read in pages is scanned through its pages instead, its objects parsed as parseWhole parses them, so that it is charged as that buffer would be.
-    const segments = source.inMemory();
-    this.source =
-      segments === undefined ? source : new ByteSource(segments.length === 1 ? (segments[0] ?? new Uint8Array()) : source.copy(0, source.length).bytes);
-    this.endstreams = new EndstreamIndex(this.source, 'uncharged');
+    // The file is scanned as it is held, one buffer, segments or pages, and stream data is taken from it as a range, so that no copy of the file or of a stream is made.
+    this.source = source;
+    this.endstreams = new EndstreamIndex(this.source, Number.POSITIVE_INFINITY);
     this.context = context;
   }
 
@@ -483,8 +535,8 @@ class Scanner {
   }
 
   /**
-   * Runs `parse` at `offset` as it runs over the file in one buffer: in the segment that holds it, the whole file when it is held in memory, and, while it reaches the end of a window before the end of the file, again over larger windows read from the source, which it reads, keeps views of and charges as it does that buffer.
-   * Only the attempt that completes, or that fails other than by running out of bytes, is charged, as the one parse over the buffer is; an attempt is cut short at the end of its window only after reading what the buffer's parse reads up to there, so a budget it passes the buffer's parse passes too.
+   * Runs `parse` at `offset` in the segment or page that holds it, and, while it reaches the end of a window before the end of the file, again over larger windows copied from the source; stream data is read from the source, so a window holds an object only up to its data.
+   * Only the attempt that completes, or that fails other than by running out of bytes, is charged, as one parse over the whole file would be; an attempt is cut short at the end of its window only after reading what that parse reads up to there, so a budget it passes that parse passes too.
    */
   private parseWhole<T>(offset: number, parse: (window: LexWindow, local: number, context: LexContext, meter: WorkBudget) => T): T {
     const meter = currentMeter();
@@ -502,15 +554,10 @@ class Scanner {
           throw error;
         }
       }
-      const { bytes, base, final } = this.source.copy(offset, offset + size);
+      const { bytes, base, final } = this.source.copy(offset, this.source.nextWindowEnd(offset, size, window));
       window = { bytes, base, final, sourceLength: this.source.length };
       size *= 2;
     }
-  }
-
-  // The bytes from `start` to `end`: a view of the buffer that holds the file, or a range read from a source read in pages.
-  private span(start: number, end: number): Uint8Array {
-    return this.source.inMemory() === undefined ? this.source.copy(start, end).bytes : (this.source.views(start, end)[0] ?? new Uint8Array());
   }
 
   private parseObjectAt(offset: number): ParsedIndirectObject | undefined {
@@ -524,6 +571,7 @@ class Scanner {
             maxNesting: this.context.maxNesting,
             maxObjectValues: this.context.maxObjectValues,
             endstreams: this.endstreams,
+            source: this.source,
           },
           meter,
         ),
@@ -562,7 +610,7 @@ class Scanner {
   private object(header: number, keyword: number): number {
     const object = this.parseObjectAt(header);
     if (object === undefined) {
-      const digits = this.span(header, skipDigitsForward(this.source, header));
+      const digits = this.source.copy(header, skipDigitsForward(this.source, header)).bytes;
       this.unreadable.add(Number(latin1(digits)));
       return keyword + OBJ.length;
     }
@@ -609,17 +657,28 @@ class Scanner {
     return header === undefined ? keyword + 1 : this.object(header, keyword);
   }
 
+  /**
+   * Walks the file once for the keywords obj and trailer, charging each block of 1,024 bytes before it is searched, so that the scan is refused at the budget rather than after reading the file (CWE-400).
+   * The bytes of an object or trailer that a parse read past the blocks searched so far are not searched or charged again, since the scan resumes after them.
+   */
   scan(): void {
     const { source } = this;
-    let nextObj = source.indexOf(OBJ, 0);
-    let nextTrailer = source.indexOf(TRAILER, 0);
-    while (nextObj >= 0 || nextTrailer >= 0) {
-      const position = nextTrailer >= 0 && (nextObj < 0 || nextTrailer < nextObj) ? this.afterTrailer(nextTrailer) : this.afterObject(nextObj);
-      if (nextObj >= 0 && nextObj < position) {
-        nextObj = source.indexOf(OBJ, position);
+    const meter = currentMeter();
+    const objects = new KeywordCursor(OBJ);
+    const trailers = new KeywordCursor(TRAILER);
+    let position = 0;
+    let searched = 0;
+    while (position < source.length) {
+      if (position >= searched) {
+        searched = Math.min(position + BLOCK_BYTES, source.length);
+        meter.charge(searched - position);
       }
-      if (nextTrailer >= 0 && nextTrailer < position) {
-        nextTrailer = source.indexOf(TRAILER, position);
+      const nextObj = objects.next(source, position, searched);
+      const nextTrailer = trailers.next(source, position, searched);
+      if (nextObj < 0 && nextTrailer < 0) {
+        position = searched;
+      } else {
+        position = nextTrailer >= 0 && (nextObj < 0 || nextTrailer < nextObj) ? this.afterTrailer(nextTrailer) : this.afterObject(nextObj);
       }
     }
   }
@@ -770,11 +829,12 @@ class Scanner {
         if (row === latestRow || (copy.carrier === newest.carrier && copy.start === newest.start)) {
           continue;
         }
-        // Top-level copies are compared by their bytes in the file first, which the scan keeps.
+        // Top-level copies are compared by their bytes in the file first, which the scan keeps; spans of different lengths hold different bytes.
         if (
           copy.carrier === TOP_LEVEL &&
           newest.carrier === TOP_LEVEL &&
-          sameBytes(this.span(copy.start, copy.end), this.span(newest.start, newest.end), meter)
+          spanLength(copy) === spanLength(newest) &&
+          sameBytes(this.fileChunks(copy), this.fileChunks(newest), spanLength(copy), meter)
         ) {
           continue;
         }
@@ -923,9 +983,9 @@ class Scanner {
     }
   }
 
-  /** A copy's span in the file. */
-  fileSpan(copy: Copy): Uint8Array {
-    return this.span(copy.start, copy.end);
+  /** A copy's span in the file, a segment or page at a time. */
+  fileChunks(copy: Copy): Iterable<Uint8Array> {
+    return this.source.chunks(copy.start, copy.end);
   }
 
   private quietContext(): RecoveryContext {

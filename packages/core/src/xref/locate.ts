@@ -7,6 +7,7 @@ import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { isRegular, isWhitespace } from '../parse/characterClass.ts';
+import { BLOCK_BYTES } from '../parse/endstreamIndex.ts';
 import { DEFAULT_MAX_TOKEN_BYTES, Lexer, isTokenLimit } from '../parse/lexer.ts';
 import { chargeLexer, DEFAULT_MAX_OBJECT_VALUES, fileValueLimit, parseObject } from '../parse/parseObject.ts';
 
@@ -68,13 +69,43 @@ const lastIndexOf = (bytes: Uint8Array, pattern: ReadonlyArray<number>): number 
 
 const isDigit = (byte: number | undefined): boolean => byte !== undefined && byte >= 0x30 && byte <= 0x39;
 
+// CWE-400: a search past the fixed head or tail of the file charges each block of 1,024 bytes to the running operation before it reads it, so that it is refused at the budget rather than after reading the file.
+// The first occurrence of `pattern` that starts at `from` or later.
+const chargedIndexOf = (source: ByteSource, pattern: ReadonlyArray<number>, from: number): number => {
+  const meter = currentMeter();
+  for (let start = Math.max(from, 0); start < source.length; start += BLOCK_BYTES) {
+    const end = Math.min(start + BLOCK_BYTES, source.length);
+    meter.charge(end - start);
+    const found = source.indexOf(pattern, start, end);
+    if (found >= 0) {
+      return found;
+    }
+  }
+  return -1;
+};
+
+// The last occurrence of `pattern` that starts before `to`.
+const chargedLastIndexOf = (source: ByteSource, pattern: ReadonlyArray<number>, to: number): number => {
+  const meter = currentMeter();
+  for (let end = Math.min(to, source.length); end > 0; end -= BLOCK_BYTES) {
+    const start = Math.max(end - BLOCK_BYTES, 0);
+    meter.charge(end - start);
+    const found = source.lastIndexOf(pattern, start, end);
+    if (found >= 0) {
+      return found;
+    }
+  }
+  return -1;
+};
+
 // ISO 32000-1:2008, 7.5.2: "The first line of a PDF file shall be a header consisting of the 5 characters %PDF– followed by a version number of the form 1.N, where N is a digit between 0 and 7." PDF 2.0 headers share the form, so any digit.digit version is read.
-// Readers also accept a header after leading bytes, so the first 1,024 bytes and then the whole file are searched, a segment or a page at a time.
+// Readers also accept a header after leading bytes, so the first 1,024 bytes and then the rest of the file are searched, the rest a block at a time and charged.
 export const locateHeader = (source: ByteSource): HeaderLocation | undefined => {
   const head = source.copy(0, HEADER_SEARCH);
   let position = indexOf(head.bytes, HEADER, 0);
   if (position < 0) {
-    position = source.indexOf(HEADER, 0);
+    // A header that starts in the head but ends past it is found by the rest of the search.
+    position = chargedIndexOf(source, HEADER, HEADER_SEARCH - HEADER.length + 1);
   }
   if (position < 0) {
     return undefined;
@@ -110,8 +141,8 @@ const readStartxref = (source: ByteSource, keyword: number, maxTokenBytes: numbe
 export const locateStartxref = (source: ByteSource, maxTokenBytes: number = DEFAULT_MAX_TOKEN_BYTES): StartxrefLocation | undefined => {
   const tail = source.copy(source.length - TRAILER_SEARCH, source.length);
   const position = lastIndexOf(tail.bytes, STARTXREF);
-  // Past the last 4,096 bytes, the rest of the source is searched from its end, across every segment.
-  const keyword = position < 0 ? source.lastIndexOf(STARTXREF) : tail.base + position;
+  // Before the last 4,096 bytes, the rest of the source is searched backward a block at a time and charged, including a keyword that ends in those bytes.
+  const keyword = position < 0 ? chargedLastIndexOf(source, STARTXREF, tail.base) : tail.base + position;
   return keyword < 0 ? undefined : readStartxref(source, keyword, maxTokenBytes);
 };
 
