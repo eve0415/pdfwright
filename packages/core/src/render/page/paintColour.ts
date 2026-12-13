@@ -646,7 +646,7 @@ export class PaintColours {
         0,
       );
     }
-    const { outputs, width } = this.evaluate(key, entry, inputs);
+    const { outputs, width } = this.evaluate(key, entry, inputs, space.components);
     const table = new Uint8Array(inputs.length * 3);
     for (let index = 0; index < inputs.length; index++) {
       const [red, green, blue] = this.convert(space, Array.from(outputs.subarray(index * width, index * width + width)));
@@ -677,11 +677,13 @@ export class PaintColours {
     return values.every(item => item !== undefined && Number.isFinite(item)) ? values.map(item => item ?? 0) : undefined;
   }
 
-  // The outputs of the Function of a shading at each of `inputs`, `width` numbers for each. The first paint builds the functions, evaluates them at each input, charging what the content interpreter charges for one evaluation of each function it holds, and keeps only what they gave, or the error of a build or an evaluation that fails, so that a shading painted again repeats none of that work and charges one evaluation of each function; `key` names the entry and adds what holding it takes.
+  // The outputs of the Function of a shading at each of `inputs`, `components` numbers for each. The first paint builds the functions, evaluates them at each input, charging what the content interpreter charges for one evaluation of each function it holds, and keeps only what they gave, or the error of a build or an evaluation that fails, so that a shading painted again repeats none of that work and charges one evaluation of each function; `key` names the entry and adds what holding it takes.
+  // An evaluation that gives other than `components` outputs fails with a ParseError (ISO 32000-1:2008, 8.7.4.5.2 to 8.7.4.5.5, Tables 79 to 81 and 84: the Function gives one output for each colour component), and outputs that would count more than the build bound, 8 bytes each, fail with `shading-function-bytes` before they are made.
   private evaluate(
     key: { readonly shading: PdfDictionaryEntries | string; readonly bytes: number },
     entry: PdfDirectObject,
     inputs: ReadonlyArray<ReadonlyArray<number>>,
+    components: number,
   ): SampledOutputs {
     if (this.document.objects.objectRevision !== this.revision) {
       this.revision = this.document.objects.objectRevision;
@@ -712,7 +714,7 @@ export class PaintColours {
       throw built.error;
     }
     let outputs: Float64Array | undefined;
-    let width = 0;
+    const width = components;
     try {
       for (const [index, input] of inputs.entries()) {
         const each = built.functions.map(({ evaluate, cost }) => {
@@ -721,11 +723,16 @@ export class PaintColours {
         });
         // An array holds one function of one output for each component.
         const sample = built.array ? each.map(output => output[0] ?? 0) : (each[0] ?? []);
+        if (sample.length !== width) {
+          throw new ParseError(`the shading's Function gives ${String(sample.length)} outputs for ${String(width)} colour components`, 0);
+        }
         if (outputs === undefined) {
-          width = sample.length;
+          if (NUMBER_BYTES * inputs.length * width > this.maxBytes) {
+            throw new ResourceLimitError('shading-function-bytes', `the outputs of the shading's Function count more than ${String(this.maxBytes)} bytes`);
+          }
           outputs = new Float64Array(inputs.length * width);
         }
-        outputs.set(sample.slice(0, width), index * width);
+        outputs.set(sample, index * width);
       }
     } catch (error: unknown) {
       if (!isFunctionFailure(error)) {

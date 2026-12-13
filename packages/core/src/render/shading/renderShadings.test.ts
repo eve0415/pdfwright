@@ -457,3 +457,41 @@ describe('what stays flat', () => {
     ]);
   });
 });
+
+describe('shading Functions', () => {
+  // An axial shading sh paints across a page of 16 by 2, in `space`, whose Function goes from C0 to C1.
+  const axial = (space: string, c0: string, c1: string, keptStateScaleBytes?: number): RenderedPage =>
+    renderPage(
+      loadDocument(
+        textPdfBytes({
+          pages: [{ mediaBox: '0 0 16 2', resources: '/Shading<</Sh 10 0 R>>', content: '/Sh sh' }],
+          objects: [{ number: 10, body: `<</ShadingType 2/ColorSpace/${space}/Coords[0 0 16 0]/Function ${linear(c0, c1)}>>` }],
+        }),
+      ),
+      0,
+      { size: PPI_72, ...(keptStateScaleBytes === undefined ? {} : { keptStateScaleBytes }) },
+    );
+  const outcome = (
+    page: RenderedPage,
+  ): { readonly drawn: boolean; readonly warnings: ReadonlyArray<{ readonly kind: string; readonly reason: string | undefined }> } => ({
+    drawn: !pixels(page).every(pixel => pixel.every(value => value === 255)),
+    warnings: page.warnings.map(({ kind, reason }) => ({ kind, reason })),
+  });
+
+  it('skips a shading whose Function gives other than one output for each colour component', () => {
+    // ISO 32000-1:2008, 8.7.4.5.3, Table 80: the Function of an axial shading gives one output for each colour component of its ColorSpace.
+    expect([outcome(axial('DeviceGray', '0', '1')), outcome(axial('DeviceGray', '0 0', '1 1')), outcome(axial('DeviceRGB', '0', '1'))]).toStrictEqual([
+      { drawn: true, warnings: [] },
+      { drawn: false, warnings: [{ kind: 'paint-not-drawn', reason: undefined }] },
+      { drawn: false, warnings: [{ kind: 'paint-not-drawn', reason: undefined }] },
+    ]);
+  });
+
+  it('refuses the outputs of a shading that would count more than the build bound before they are made', () => {
+    // 257 samples of 3 outputs, 8 bytes each, count 6,168 bytes: the build bound is 6,168 at a keptStateScaleBytes of 49,344, an eighth of it scaling 4 MiB, and 6,167 at 49,343.
+    expect([outcome(axial('DeviceRGB', '1 0 0', '0 0 1', 49_344)), outcome(axial('DeviceRGB', '1 0 0', '0 0 1', 49_343))]).toStrictEqual([
+      { drawn: true, warnings: [] },
+      { drawn: false, warnings: [{ kind: 'paint-not-drawn', reason: 'shading-function-bytes' }] },
+    ]);
+  });
+});
