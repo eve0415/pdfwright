@@ -290,17 +290,22 @@ export const withBudgets = <T>(budgets: OperationBudgets, run: () => T): T => in
  */
 export const readInSteps = function* <T>(produce: () => Generator<T>, owners: ReadonlyArray<object>, limits: OperationLimits): Generator<T> {
   const kept = operationBudgets(limits);
+  // The budgets of the last steps run inside scopes, kept while the steps after them run inside the same scopes, as the rows of one entry do.
+  let joined: { readonly scopes: ReadonlyArray<Operation>; readonly budgets: OperationBudgets } | undefined;
   const step = <R>(run: () => R, refuse: boolean): R => {
     const scopes = nearestOwners(owners, operation => operation.kind === 'scope');
-    // Listed first, the scopes' budgets throw their own errors on a tie with the read's.
-    const budgets =
-      scopes.length === 0
-        ? kept
-        : {
-            meter: processedBytesBudget(Number.POSITIVE_INFINITY, [...scopes.map(scope => scope.budgets.meter), kept.meter]),
-            images: imageBytesBudget(Number.POSITIVE_INFINITY, [...scopes.map(scope => scope.budgets.images), kept.images]),
-            charged: kept.charged,
-          };
+    if (scopes.length > 0 && (joined?.scopes.length !== scopes.length || scopes.some((scope, index) => joined?.scopes[index] !== scope))) {
+      // Listed first, the scopes' budgets throw their own errors on a tie with the read's.
+      joined = {
+        scopes,
+        budgets: {
+          meter: processedBytesBudget(Number.POSITIVE_INFINITY, [...scopes.map(scope => scope.budgets.meter), kept.meter]),
+          images: imageBytesBudget(Number.POSITIVE_INFINITY, [...scopes.map(scope => scope.budgets.images), kept.images]),
+          charged: kept.charged,
+        },
+      };
+    }
+    const budgets = scopes.length === 0 || joined === undefined ? kept : joined.budgets;
     const meter = capped(owners, budgets.meter);
     const exhausted = refuse ? meter.exhausted() : undefined;
     if (exhausted !== undefined) {
