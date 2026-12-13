@@ -23,10 +23,11 @@ export const isSourceRefusal = (error: unknown): boolean => error instanceof Inv
 export const pagedSourceError = (what: string): InvalidArgumentError =>
   new InvalidArgumentError(`${what} copies bytes of the source, which a document loaded from a RandomAccessSource does not hold`, 'paged-source');
 
-/** How a source read on demand is held: pages of `pageBytes`, at most `cacheBytes` of them kept between reads. */
+/** How a source read on demand is held: pages of `pageBytes`, at most `cacheBytes` of them kept between reads, each read's length given to `chargeRead`, when present, before its array is allocated. */
 export interface SourcePaging {
   readonly pageBytes: number;
   readonly cacheBytes: number;
+  readonly chargeRead?: (length: number) => void;
 }
 
 /** Whether a load input is offered as a RandomAccessSource: an object with a `read` property, which the load then checks. */
@@ -49,6 +50,7 @@ export class SourcePages implements RangeReader {
   /** The most bytes one read may ask for: the source's maxReadBytes, or infinity. */
   readonly maxReadBytes: number;
   private readonly maxPages: number;
+  private readonly chargeRead: ((length: number) => void) | undefined;
   // The pages kept, least recently used first.
   private readonly pages = new Map<number, Uint8Array<ArrayBuffer>>();
   // The buffers of ranges that stand for views of the source, which cost what a view costs.
@@ -86,6 +88,7 @@ export class SourcePages implements RangeReader {
     this.count = Math.ceil(byteLength / paging.pageBytes);
     this.maxPages = Math.floor(paging.cacheBytes / paging.pageBytes);
     this.maxReadBytes = maxReadBytes ?? Number.POSITIVE_INFINITY;
+    this.chargeRead = paging.chargeRead;
   }
 
   /** Whether the source's read is running, during which the document it serves may not be read. */
@@ -126,7 +129,7 @@ export class SourcePages implements RangeReader {
     return this.held.has(bytes.buffer);
   }
 
-  // Reads `length` bytes from `offset` into a new array through the source's read, refusing a read made while one runs, one longer than the source accepts, an array that cannot be allocated, any result other than the count asked for, and a throw.
+  // Reads `length` bytes from `offset` into a new array through the source's read, refusing a read made while one runs, one longer than the source accepts, one its charge refuses, an array that cannot be allocated, any result other than the count asked for, and a throw.
   private fill(offset: number, length: number): Uint8Array<ArrayBuffer> {
     if (length === 0) {
       return new Uint8Array(0);
@@ -143,6 +146,8 @@ export class SourcePages implements RangeReader {
         { length },
       );
     }
+    // CWE-400: every read is charged, a page the cache dropped read again included, before its array is allocated.
+    this.chargeRead?.(length);
     let target: Uint8Array<ArrayBuffer>;
     try {
       target = new Uint8Array(length);

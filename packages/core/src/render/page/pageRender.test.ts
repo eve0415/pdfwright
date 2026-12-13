@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { loadDocument } from '../../document/loadDocument.ts';
 import { withBudgets } from '../../document/operation.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
-import { imageBytesBudget, processedBytesBudget, structureBytesBudget } from '../../error/workBudget.ts';
+import { imageBytesBudget, processedBytesBudget, sourceReadBytesBudget, structureBytesBudget } from '../../error/workBudget.ts';
 import { textPdfBytes } from '../../testing/textPdf.ts';
 import { compositeBand } from '../composite.ts';
 import { DashPattern } from '../dash.ts';
@@ -104,7 +104,7 @@ describe('withWork', () => {
     const meter = processedBytesBudget(31 * 16 + 8, [outer]);
     let thrown: unknown;
     try {
-      withBudgets({ meter, images: imageBytesBudget(0), charged: new WeakSet() }, () =>
+      withBudgets({ meter, images: imageBytesBudget(0), sourceReads: sourceReadBytesBudget(0), charged: new WeakSet() }, () =>
         withWork(new RenderCharges(), work => strokePath(dot, { width: 2, cap: 'round' }, work)),
       );
     } catch (error: unknown) {
