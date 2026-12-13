@@ -101,10 +101,10 @@ export interface ListColorantsOptions {
    */
   readonly maxProcessedBytes?: number;
   /**
-   * `default` reads the optional content that the document's default configuration turns off as hidden, as a printing application does (ISO 32000-1:2008, 8.11.4.5); `ignore` reads every paint as a reader without optional content support draws it (8.11.3.1, NOTE 5), which is what some renderers and RIPs print.
+   * `default` reads the optional content that the document's default configuration turns off as hidden, as a printing application does (ISO 32000-1:2008, 8.11.4.5); `print` does so too, except that a group OCProperties OCGs lists whose usage dictionary has a Print entry with a PrintState takes that state, ON or OFF (Table 102), as MuPDF 1.25.1 prints and `renderPage`'s `print` mode draws, where Ghostscript 10.05.1 with `-dPrinted` and pdf.js apply only OFF; `ignore` reads every paint as a reader without optional content support draws it (8.11.3.1, NOTE 5), which is what some renderers and RIPs print.
    * Default `default`, also when `null`.
    */
-  readonly optionalContent?: 'default' | 'ignore';
+  readonly optionalContent?: 'default' | 'ignore' | 'print';
 }
 
 const PAINTED_ORDER: ReadonlyArray<PaintedBy> = [
@@ -621,7 +621,7 @@ const pagesOf = (document: DocumentInternals, pages: unknown): Array<number> => 
 
 /**
  * Lists the colorants of each page: those painting operators reach in content, forms, patterns, Type 3 glyphs, images, shadings and annotation appearances (`painted`), those executed content selects without a visible mark (`selected`), and those named without being executed (`declared`), each with every reason that applies.
- * Optional content is read under the document's default configuration: a paint it hides counts as `hidden-optional-content`, not painted, while a colour space selected in hidden marked content is still selected, since it is still set, unless the selection is in a form, image, annotation, tiling cell or Type 3 glyph procedure that optional content hides whole; `optionalContent: 'ignore'` reads the page as a reader without optional content support draws it.
+ * Optional content is read under the document's default configuration: a paint it hides counts as `hidden-optional-content`, not painted, while a colour space selected in hidden marked content is still selected, since it is still set, unless the selection is in a form, image, annotation, tiling cell or Type 3 glyph procedure that optional content hides whole; `optionalContent: 'print'` also applies each listed group's own PrintState, and `optionalContent: 'ignore'` reads the page as a reader without optional content support draws it.
  * Each page can hold at most 65,536 colour values in arrays of more than 4 values created by content across its current and saved graphics states in all open streams, with shared arrays counted once. Past that it throws ResourceLimitError `graphics-state-operands`.
  * Tints and geometry are not considered: a colorant painted at tint 0, outside the crop box or wholly clipped away is painted. Damaged content becomes warnings and `complete: false`; a page index that is not a page, a `pages` that is not an array, an `optionalContent` outside its type, or a `maxOperations`, `maxContentBytes` or `maxProcessedBytes` that is not a non-negative safe integer throws InvalidArgumentError, and content past `maxOperations`, `maxContentBytes`, `maxProcessedBytes`, the interpreter's fixed limits, among them 1,000,000 glyphs shown per page, text inside Type 3 glyph procedures included, or the limits on reading optional content, or more than 65,536 reads of Colorants entries for a page, throws ResourceLimitError.
  */
@@ -634,7 +634,7 @@ export const listColorants = (document: LoadedDocument, options: ListColorantsOp
     const pages = pagesOf(parts, options.pages);
     const limits = interpreterLimits('listColorants', options);
     const mode = optionalContentMode('listColorants', options.optionalContent);
-    const optionalContent = mode === 'ignore' ? 'ignore' : new OptionalContent(parts);
+    const optionalContent = mode === 'ignore' ? 'ignore' : new OptionalContent(parts, mode);
     const context: Scan = { document: parts, fonts: new FontCache(parts, undefined, 'whole-call'), cache: createInheritedCache(), limits, optionalContent };
     let warningsLeft = MAX_INSPECT_WARNINGS;
     return pages.map(index => {

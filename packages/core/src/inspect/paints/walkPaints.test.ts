@@ -1,3 +1,4 @@
+import type { InspectWarning } from '../../content/inspectWarning.ts';
 import type { LoadedDocument, LoadOptions } from '../../document/loadDocument.ts';
 import type { TestObject } from '../../testing/pdfBuilder.ts';
 import type { TestPage } from '../../testing/textPdf.ts';
@@ -272,6 +273,17 @@ describe('Default colour spaces', () => {
   });
 });
 
+// Each warning as its code, then, for a note on an optional content group, the group and whether printing could change its state or OCGs does not list it.
+const groupNotes = (warnings: ReadonlyArray<InspectWarning>): Array<string> =>
+  warnings.map(({ code, detail }) => {
+    const note = /^the optional content group (\d+ \d+ R) .*(printing could change|does not list)/u.exec(detail);
+    return note === null ? `${code} ${detail}` : `${code} ${note[1] ?? ''} ${note[2] ?? ''}`;
+  });
+
+// Each paint as describePaint gives it, with the visibility of each marked-content sequence open at it.
+const markedPaints = ({ paints }: Walked): Array<[string, Array<string | undefined>]> =>
+  paints.map(paint => [describePaint(paint), paint.markedContent.map(sequence => sequence.optionalContent)]);
+
 describe('paints that leave no mark', () => {
   it.each([
     ['in hidden optional content', `/OC /Off BDC 1 0 0 rg ${FILL} EMC`, 'fill none optional-content'],
@@ -338,6 +350,42 @@ describe('paints that leave no mark', () => {
   it('reads hidden content as visible when optional content is ignored', () => {
     expect(described({ content: `/OC /Off BDC 1 0 0 rg ${FILL} EMC`, resources: PROPERTIES }, [], { optionalContent: 'ignore' })).toStrictEqual([
       'fill DeviceRGB 1 0 0',
+    ]);
+  });
+
+  it('applies the own PrintState of each listed group over the default configuration in print mode', () => {
+    // ISO 32000-1:2008, Table 102: group 130 is on by D and prints OFF, 131 is off by D and prints ON, 132 has no usage; 133 prints OFF but OCGs does not list it, so it has no effect (Table 100).
+    const objects: ReadonlyArray<TestObject> = [
+      { number: 130, body: '<</Type/OCG/Name(PrintOff)/Usage<</Print<</PrintState/OFF>>>>>>' },
+      { number: 131, body: '<</Type/OCG/Name(PrintOn)/Usage<</Print<</PrintState/ON>>>>>>' },
+      { number: 132, body: '<</Type/OCG/Name(Plain)>>' },
+      { number: 133, body: '<</Type/OCG/Name(Unlisted)/Usage<</Print<</PrintState/OFF>>>>>>' },
+    ];
+    const page: TestPage = {
+      content: `/OC /A BDC 1 0 0 rg ${FILL} EMC /OC /B BDC 0 1 0 rg ${FILL} EMC /OC /C BDC 0 0 1 rg ${FILL} EMC /OC /D BDC 1 1 0 rg ${FILL} EMC`,
+      resources: '/Properties<</A 130 0 R/B 131 0 R/C 132 0 R/D 133 0 R>>',
+    };
+    const catalog = '/OCProperties<</OCGs[130 0 R 131 0 R 132 0 R]/D<</OFF[131 0 R]>>>>';
+    const walked = (optionalContent: 'default' | 'print'): Walked => walk(page, objects, { optionalContent }, catalog);
+    const [defaults, printed] = [walked('default'), walked('print')];
+    expect([markedPaints(defaults), markedPaints(printed)]).toStrictEqual([
+      [
+        ['fill DeviceRGB 1 0 0', ['visible']],
+        ['fill none optional-content', ['hidden']],
+        ['fill DeviceRGB 0 0 1', ['visible']],
+        ['fill DeviceRGB 1 1 0', [undefined]],
+      ],
+      [
+        ['fill none optional-content', ['hidden']],
+        ['fill DeviceRGB 0 1 0', ['visible']],
+        ['fill DeviceRGB 0 0 1', ['visible']],
+        ['fill DeviceRGB 1 1 0', [undefined]],
+      ],
+    ]);
+    // The default mode notes the two groups whose state printing could change; the print mode applies that state, so only the unlisted group is noted.
+    expect([groupNotes(defaults.walk.warnings), groupNotes(printed.walk.warnings)]).toStrictEqual([
+      ['optional-content 130 0 R printing could change', 'optional-content 131 0 R printing could change', 'optional-content 133 0 R does not list'],
+      ['optional-content 133 0 R does not list'],
     ]);
   });
 
@@ -1424,6 +1472,7 @@ describe('options and limits', () => {
     // @ts-expect-error -- a caller without type checking can pass a callback that is not a function.
     expect(() => walkPaints(loaded, 0, null)).toThrow(InvalidArgumentError);
     expect(bad({ optionalContent: 'hidden' })).toThrow(InvalidArgumentError);
+    expect(bad({ optionalContent: 'Print' })).toThrow(InvalidArgumentError);
     expect(bad({ annotations: 'some' })).toThrow(InvalidArgumentError);
     expect(bad({ maxGlyphs: -1 })).toThrow(InvalidArgumentError);
     expect(bad({ maxOperations: 1.5 })).toThrow(InvalidArgumentError);

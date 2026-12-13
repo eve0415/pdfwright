@@ -460,13 +460,13 @@ const expressionLimit = (): ResourceLimitError =>
 
 const MALFORMED: ExpressionRead = { value: 'malformed', height: 0, notes: 0, reached: Infinity };
 
-/** An inspection entry's `optionalContent` option, `default` when absent or null; any other mode outside the type, as a caller without type checking can pass, is refused rather than read as one of the two. */
-export const optionalContentMode = (caller: string, value: unknown): 'default' | 'ignore' => {
+/** An inspection entry's `optionalContent` option, `default` when absent or null; any other mode outside the type, as a caller without type checking can pass, is refused rather than read as one of the three. */
+export const optionalContentMode = (caller: string, value: unknown): 'default' | 'ignore' | 'print' => {
   const mode = value ?? 'default';
-  if (mode === 'default' || mode === 'ignore') {
+  if (mode === 'default' || mode === 'ignore' || mode === 'print') {
     return mode;
   }
-  throw new InvalidArgumentError(`${caller}: optionalContent ${shownValue(mode)} is not one of default, ignore`);
+  throw new InvalidArgumentError(`${caller}: optionalContent ${shownValue(mode)} is not one of default, ignore, print`);
 };
 
 /**

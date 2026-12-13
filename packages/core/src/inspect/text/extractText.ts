@@ -186,10 +186,10 @@ export interface ExtractTextOptions {
    */
   readonly maxProcessedBytes?: number;
   /**
-   * `default` hides the optional content that the document's default configuration turns off, as a printing application does (ISO 32000-1:2008, 8.11.4.5); `ignore` reads every glyph as a reader without optional content support draws it (8.11.3.1, NOTE 5), which is what some renderers and RIPs print.
+   * `default` hides the optional content that the document's default configuration turns off, as a printing application does (ISO 32000-1:2008, 8.11.4.5); `print` does so too, except that a group OCProperties OCGs lists whose usage dictionary has a Print entry with a PrintState takes that state, ON or OFF (Table 102), as MuPDF 1.25.1 prints and `renderPage`'s `print` mode draws, where Ghostscript 10.05.1 with `-dPrinted` and pdf.js apply only OFF; `ignore` reads every glyph as a reader without optional content support draws it (8.11.3.1, NOTE 5), which is what some renderers and RIPs print.
    * Default `default`, also when `null`.
    */
-  readonly optionalContent?: 'default' | 'ignore';
+  readonly optionalContent?: 'default' | 'ignore' | 'print';
 }
 
 /** The default for `ExtractTextOptions.maxGlyphs`. */
@@ -712,7 +712,7 @@ const boxesOf = (document: DocumentInternals, pageIndex: number, warnings: PageW
 
 /**
  * The glyphs a page shows, in content order, each with its code, font, text layers and advance box in the page's default user space.
- * Text that optional content hides under the document's default configuration is listed with `visible: false` and `invisibleBecause: 'optional-content'`, and a fill it hides covers nothing; `optionalContent: 'ignore'` reads the page as a reader without optional content support draws it.
+ * Text that optional content hides under the document's default configuration is listed with `visible: false` and `invisibleBecause: 'optional-content'`, and a fill it hides covers nothing; `optionalContent: 'print'` also applies each listed group's own PrintState, and `optionalContent: 'ignore'` reads the page as a reader without optional content support draws it.
  * Each page can hold at most 65,536 colour values in arrays of more than 4 values created by content across its current and saved graphics states in all open streams, with shared arrays counted once. Past that it throws ResourceLimitError `graphics-state-operands`.
  * Damaged content never throws: it becomes warnings and `complete: false`. A page index that is not a page, or an `annotations`, `optionalContent`, `maxGlyphs`, `maxOperations`, `maxContentBytes` or `maxProcessedBytes` value outside its type, throws InvalidArgumentError, and content past `maxOperations`, `maxContentBytes`, `maxGlyphs`, `maxProcessedBytes`, the interpreter's fixed limits or the limits on reading optional content throws ResourceLimitError, as do tests of glyphs and fills against the clipping path past the processed bytes of the call, which they charge by the paths and edges they visit.
  */
@@ -739,7 +739,7 @@ export const extractText = (document: LoadedDocument, pageIndex: number, options
         ...limits,
         ...INSPECTION_KEPT_CONTENT_LIMITS,
         annotations: options.annotations ?? 'none',
-        optionalContent: optionalContent === 'ignore' ? 'ignore' : new OptionalContent(parts),
+        optionalContent: optionalContent === 'ignore' ? 'ignore' : new OptionalContent(parts, optionalContent),
         text: event => {
           collector.add(event);
         },
