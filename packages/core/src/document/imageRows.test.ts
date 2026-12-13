@@ -227,10 +227,10 @@ const readRows = (document: LoadedDocument, reference: PdfReference, options?: I
 ];
 
 // The rows read before the read throws, and what it throws.
-const readUntilError = (document: LoadedDocument, reference: PdfReference) => {
+const rowsUntilError = (generator: Iterable<Uint8Array>) => {
   const rows: Array<Uint8Array> = [];
   try {
-    for (const row of document.imageRows(reference)) {
+    for (const row of generator) {
       rows.push(row);
     }
   } catch (error: unknown) {
@@ -238,6 +238,8 @@ const readUntilError = (document: LoadedDocument, reference: PdfReference) => {
   }
   return { rows, error: undefined };
 };
+
+const readUntilError = (document: LoadedDocument, reference: PdfReference) => rowsUntilError(document.imageRows(reference));
 
 // What `run` returns, or what it throws.
 const outcome = <T>(run: () => T): { readonly value: T } | { readonly error: unknown } => {
@@ -935,6 +937,40 @@ describe('imageRows', () => {
       expect(short.error).toBeInstanceOf(ResourceLimitError);
       expect(short.error).toMatchObject({ reason: 'max-processed-bytes' });
       expect(short.spent).toBe(call);
+    });
+
+    // Every row of the image read under the option maxProcessedBytes `option`, on a document of `documentLimit`, inside an entry of a budget with room when `inEntry` holds; the rows read and what the read throws.
+    const readUnderOption = (option: number, documentLimit: number, inEntry: boolean) => {
+      const document = loadDocument(tallSource, { maxProcessedBytes: documentLimit });
+      const generator = document.imageRows(tall, { maxProcessedBytes: option });
+      const read = () => rowsUntilError(generator);
+      return inEntry ? createBudget([document]).run(read) : read();
+    };
+
+    it.each([
+      ['outside any entry', false],
+      ['inside an entry with room', true],
+    ])('bounds a read %s by the option maxProcessedBytes, at the limit and one byte past it', (_name, inEntry) => {
+      expect(readUnderOption(tallRowsCharge, Number.MAX_SAFE_INTEGER, inEntry)).toStrictEqual({ rows: tallRows, error: undefined });
+      const short = readUnderOption(tallRowsCharge - 1, Number.MAX_SAFE_INTEGER, inEntry);
+      expect(short.rows).toStrictEqual(tallRows.slice(0, 196));
+      expect(short.error).toBeInstanceOf(ResourceLimitError);
+      expect(short.error).toMatchObject({ reason: 'max-processed-bytes' });
+    });
+
+    it('cannot raise the document limit with the option maxProcessedBytes', () => {
+      const short = readUnderOption(Number.MAX_SAFE_INTEGER, tallRowsCharge - 1, false);
+      expect(short.rows).toStrictEqual(tallRows.slice(0, 196));
+      expect(short.error).toBeInstanceOf(ResourceLimitError);
+      expect(short.error).toMatchObject({ reason: 'max-processed-bytes' });
+    });
+
+    it.each([-1, 0.5, '8', null, Number.MAX_SAFE_INTEGER + 1])('refuses the option maxProcessedBytes %j from the call', value => {
+      const document = loadDocument(tallSource);
+      // @ts-expect-error -- a caller without type checking can pass any value.
+      const open = () => document.imageRows(tall, { maxProcessedBytes: value });
+      expect(open).toThrow(InvalidArgumentError);
+      expect(open).toThrow(expect.objectContaining({ reason: 'stream-options' }));
     });
   });
 

@@ -54,7 +54,7 @@ import { registerInternals } from './documentInternals.ts';
 import { EditedObjects } from './editedObjects.ts';
 import { registerFontHost, undoUnitsOnFailure } from './fontRecord.ts';
 import { registerFormRecords } from './formRecord.ts';
-import { openImageRows } from './imageRows.ts';
+import { imageRowsMaxProcessedBytes, openImageRows } from './imageRows.ts';
 import { createInheritedCache, createLoadedPage, inherited } from './loadedPage.ts';
 import { readDecodedStream, readEncodedStream } from './loadedStreams.ts';
 import { LoadLog } from './loadLog.ts';
@@ -219,7 +219,7 @@ export interface LoadedDocument {
   encodedStream: (reference: PdfReference) => EncodedStream;
   /**
    * Reads an image XObject's rows one at a time, top first, each `ceil(Width × components × BitsPerComponent / 8)` bytes of packed samples (ISO 32000-1:2008, 8.9.3), with the filters and their predictors undone, holding one row and each filter's working bytes rather than the decoded image, and for a converted image the whole encoded data the read generates. Each row is a fresh array the caller owns.
-   * The call resolves the stream, its filters, its geometry and the decode parameters its filters read, and checks `options`, those decode parameters and every row size, throwing what any of them refuses, as `decodeStream` would refuse the decode parameters, before it returns. Rows are decoded as the generator is read: each step runs under budgets of the document's limits that the read keeps for itself across its steps, and a step run inside an entry of a budget from `createBudget` on the document charges that budget too, which, once it has run out, refuses a step inside its entry before it decodes anything. Through a filter that decodes, the read is charged the encoded data and every byte of each chunk of up to 64 KiB that a filter or predictor decodes, and decodes no chunk past the one that holds the last row, so a read of every row is charged less than `decodeStream` only when the decoded data runs past that chunk; with no filter or the Identity crypt filter alone, the copy of the whole data is charged, as `decodeStream` charges it.
+   * The call resolves the stream, its filters, its geometry and the decode parameters its filters read, and checks `options`, those decode parameters and every row size, throwing what any of them refuses, as `decodeStream` would refuse the decode parameters, before it returns. Rows are decoded as the generator is read: each step runs under budgets of the document's limits, with `options.maxProcessedBytes` when it is lower, that the read keeps for itself across its steps, and a step run inside an entry of a budget from `createBudget` on the document charges that budget too, which, once it has run out, refuses a step inside its entry before it decodes anything. Through a filter that decodes, the read is charged the encoded data and every byte of each chunk of up to 64 KiB that a filter or predictor decodes, and decodes no chunk past the one that holds the last row, so a read of every row is charged less than `decodeStream` only when the decoded data runs past that chunk; with no filter or the Identity crypt filter alone, the copy of the whole data is charged, as `decodeStream` charges it.
    * Data that ends before Height rows yields every whole row and then throws ParseError with reason `image-truncated` whose offset is the length of the decoded data; a filter's own error for damaged data, such as a deflate stream cut short, ParseError with reason `stream-data` at the offset `decodeStream` reports, is thrown once the rows before it are yielded, unless every row came first. No chunk past the one that holds the last row is decoded, and damage after the last row is not reported.
    * DCTDecode, JPXDecode, JBIG2Decode, CCITTFaxDecode and any filter this library does not implement throw UnsupportedFeatureError with reason `stream-filter` from the call.
    */
@@ -577,8 +577,11 @@ class LoadedPdf implements LoadedDocument {
   }
 
   imageRows(reference: PdfReference, options?: ImageRowsOptions): Generator<Uint8Array<ArrayBuffer>> {
-    const rows = this.operation(() => openImageRows(this.objects, reference, options));
-    return readInSteps(rows, [this], this.limits);
+    const { rows, maxProcessedBytes } = this.operation(() => ({
+      rows: openImageRows(this.objects, reference, options),
+      maxProcessedBytes: imageRowsMaxProcessedBytes(this.limits.maxProcessedBytes, options),
+    }));
+    return readInSteps(rows, [this], { ...this.limits, maxProcessedBytes });
   }
 
   set(reference: PdfReference, value: PublicPdfObject): void {
