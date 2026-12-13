@@ -152,7 +152,7 @@ export const parsedDictionaryEntries = (entries: ReadonlyArray<readonly [Uint8Ar
   }
 };
 
-/** Builds the entries of a copy from the pairs `source.entries()` yielded. An instance of the class yields fresh copies of names it already checked, which are kept as given; the names of any other dictionary are checked and copied as `set` checks and copies them (ISO 32000-1:2008, 7.3.5). Internal: not exported from the package. */
+/** Builds the entries of a copy from the pairs `source.entries()` yielded. The names an instance of the class yields are kept as given, as the class's own `entries()` yields fresh copies of names `set` already checked; the names of any other dictionary are checked and copied as `set` checks and copies them (ISO 32000-1:2008, 7.3.5). Internal: not exported from the package. */
 export const copiedDictionaryEntries = (source: ReadonlyPdfDictionary, entries: ReadonlyArray<readonly [Uint8Array, PdfDirectObject]>): PdfDictionaryEntries =>
   isEntries(source) ? parsedDictionaryEntries(entries) : new PdfDictionaryEntries(entries);
 
