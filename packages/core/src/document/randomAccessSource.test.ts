@@ -176,6 +176,12 @@ const streamReads = (document: LoadedDocument, number: number) => {
   });
 };
 
+// What a read of the dictionary of object 5 alone gives, and what it charges.
+const dictionaryOf = (document: LoadedDocument) => {
+  const budget = createBudget([document]);
+  return { value: budget.run(() => document.read(pdfReference(5, 0), { streamData: 'omit' })), charged: budget.processedBytes.spent };
+};
+
 // What onIndirectRead's read gives, and whether a second call gives the same object, for each follow of a decode of stream 4 that its external file refuses.
 const followed = (document: LoadedDocument): Array<readonly [ReadonlyPdfObject, boolean]> => {
   const reads: Array<readonly [ReadonlyPdfObject, boolean]> = [];
@@ -201,19 +207,110 @@ const entry = (type: number, offset: number, generation: number): string => {
 };
 
 describe('loading from a random-access source', () => {
-  it('renders, reads and charges as the same file given as an array of segments of the page size', () => {
+  it('renders, reads and charges as the same file given as an array of segments of the page size, but for the copies read and encodedStream make of data across pages', () => {
     const bytes = filePdf([5000, 300, 7000]);
     const paged = loadDocument(sourceOf(bytes), { sourcePageBytes: PAGE, sourceCacheBytes: 2 * PAGE });
     const segmented = loadDocument(segmentsOf(bytes, PAGE));
     expect(outcome(paged)).toStrictEqual(outcome(segmented));
     // The unfiltered content streams 4, 6 and 8 touch two pages, one and three, so they are read as one span per page, as the segments hold them.
     const read = [4, 6, 8].flatMap(number => streamReads(segmented, number));
-    expect([4, 6, 8].flatMap(number => streamReads(paged, number))).toStrictEqual(read);
-    // Of the 5,046, 348 and 7,046 bytes of data, get charges a copy and, across pages, a wrapper and a view per page; decodeStream charges the data and its copy; read and encodedStream charge nothing.
+    const pagedRead = [4, 6, 8].flatMap(number => streamReads(paged, number));
+    expect(pagedRead.map(({ value }) => value)).toStrictEqual(read.map(({ value }) => value));
+    // Of the 5,046, 348 and 7,046 bytes of data, get charges a copy and, across pages, a wrapper and a view per page; decodeStream charges the data and its copy; read and encodedStream charge nothing, borrowing the segments.
     expect(read.map(({ charged }) => charged)).toStrictEqual([5046 + 128 + 2 * 256, 0, 0, 2 * 5046, 348, 0, 0, 2 * 348, 7046 + 128 + 3 * 256, 0, 0, 2 * 7046]);
+    // From the source, read and encodedStream copy data across pages into new arrays and charge it; data within a page stands for a view and is free.
+    expect(pagedRead.map(({ charged }) => charged)).toStrictEqual([
+      5046 + 128 + 2 * 256,
+      5046,
+      5046,
+      2 * 5046,
+      348,
+      0,
+      0,
+      2 * 348,
+      7046 + 128 + 3 * 256,
+      7046,
+      7046,
+      2 * 7046,
+    ]);
     expect(loadCharge(maxProcessedBytes => loadDocument(sourceOf(bytes), { maxProcessedBytes, sourcePageBytes: PAGE }))).toBe(
       loadCharge(maxProcessedBytes => loadDocument(segmentsOf(bytes, PAGE), { maxProcessedBytes })),
     );
+  });
+
+  it("reads an image's dictionary without its data, reading none of the pages that hold only data and charging as the segment array does", () => {
+    // The image's 40,000 bytes of data run across about ten pages.
+    const bytes = filePdf([10], imageBody('raw', 400, 400, 1));
+    const { start, end } = dataOf(bytes);
+    const reads: Array<readonly [number, number]> = [];
+    const paged = loadDocument(sourceOf(bytes, reads), { sourcePageBytes: PAGE, sourceCacheBytes: 2 * PAGE });
+    reads.length = 0;
+    const read = dictionaryOf(paged);
+    const interior = [Math.ceil(start / PAGE) * PAGE, Math.floor(end / PAGE) * PAGE] as const;
+    expect(interior[1] - interior[0]).toBeGreaterThanOrEqual(8 * PAGE);
+    expect(reads.filter(([offset, length]) => offset < interior[1] && offset + length > interior[0])).toStrictEqual([]);
+    expect(read).toStrictEqual(dictionaryOf(loadDocument(segmentsOf(bytes, PAGE))));
+    expect(read.value).not.toHaveProperty('data');
+  });
+
+  it("reads a dictionary that runs across pages without its data, reading no page of data past twice the object's length to its data", () => {
+    // The dictionary's 10,000-byte string runs across about three pages, past the first copy that parsing makes of the object and within the second, which is twice as long; the image's 100,000 bytes of data run across about twenty-five more.
+    const samples = noise(100_000, 3);
+    const dictionary = `/Type/XObject/Subtype/Image/Width 100/Height 1000/ColorSpace/DeviceGray/BitsPerComponent 8/Note (${'n'.repeat(10_000)})`;
+    const bytes = filePdf([10], streamBody(dictionary, latin1Text(samples)));
+    const { start, end } = dataOf(bytes);
+    const text = latin1Text(bytes);
+    const object = text.lastIndexOf('5 0 obj', text.indexOf('/Subtype/Image'));
+    const reads: Array<readonly [number, number]> = [];
+    const paged = loadDocument(sourceOf(bytes, reads), { sourcePageBytes: PAGE, sourceCacheBytes: 2 * PAGE });
+    reads.length = 0;
+    const read = dictionaryOf(paged);
+    const beyond = [Math.ceil((object + 2 * (start - object)) / PAGE) * PAGE, Math.floor(end / PAGE) * PAGE] as const;
+    expect([start - object > 2 * PAGE, end - start, beyond[1] - beyond[0] >= 8 * PAGE]).toStrictEqual([true, 100_000, true]);
+    expect(reads.filter(([offset, length]) => offset < beyond[1] && offset + length > beyond[0])).toStrictEqual([]);
+    expect(read).toStrictEqual(dictionaryOf(loadDocument(segmentsOf(bytes, PAGE))));
+    expect(read.value).not.toHaveProperty('data');
+  });
+
+  it('charges read and encodedStream the copy of data that ends one byte into the next page, and nothing for data that ends at the end of its page', () => {
+    // The image's 5,000 bytes of data end at `end`, which with pages of `end` bytes is the end of page 0 and with one byte fewer the first byte of page 1.
+    const bytes = filePdf([10], imageBody('raw', 50, 50, 1));
+    const { start, end } = dataOf(bytes);
+    const extra = (sourcePageBytes: number) =>
+      (['read', 'encodedStream'] as const).map(method => {
+        const spent = (document: LoadedDocument): number => {
+          const budget = createBudget([document]);
+          budget.run(() => (method === 'read' ? document.read(pdfReference(5, 0)) : document.encodedStream(pdfReference(5, 0))));
+          return budget.processedBytes.spent;
+        };
+        return (
+          spent(loadDocument(sourceOf(bytes), { sourcePageBytes, sourceCacheBytes: 2 * sourcePageBytes })) -
+          spent(loadDocument(segmentsOf(bytes, sourcePageBytes)))
+        );
+      });
+    expect([start < PAGE, end - start, extra(end), extra(end - 1)]).toStrictEqual([true, 5000, [0, 0], [5000, 5000]]);
+  });
+
+  it.each(['read', 'encodedStream'] as const)('refuses %s of data across pages before reading any of it when the budget cannot charge its copy', method => {
+    // The image's 40,000 bytes of data run across about ten pages.
+    const bytes = filePdf([10], imageBody('raw', 400, 400, 1));
+    const { start, end } = dataOf(bytes);
+    const options: LoadOptions = { sourcePageBytes: PAGE, sourceCacheBytes: 2 * PAGE };
+    const call = (document: LoadedDocument): object => (method === 'read' ? document.read(pdfReference(5, 0)) : document.encodedStream(pdfReference(5, 0)));
+    const segmented = loadDocument(segmentsOf(bytes, PAGE));
+    const borrowed = createBudget([segmented]);
+    borrowed.run(() => call(segmented));
+    const under = (maxProcessedBytes: number, reads: Array<readonly [number, number]> = []) => {
+      const document = loadDocument(sourceOf(bytes, reads), options);
+      reads.length = 0;
+      return () => createBudget([document], { maxProcessedBytes }).run(() => call(document));
+    };
+    const reads: Array<readonly [number, number]> = [];
+    const refused = under(borrowed.processedBytes.spent + end - start - 1, reads);
+    expect(refused).toThrow(ResourceLimitError);
+    expect(reads.filter(([offset, length]) => offset < Math.floor(end / PAGE) * PAGE && offset + length > Math.ceil(start / PAGE) * PAGE)).toStrictEqual([]);
+    expect(under(borrowed.processedBytes.spent + end - start - 1)).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
+    expect(under(borrowed.processedBytes.spent + end - start)()).toStrictEqual(call(loadDocument(segmentsOf(bytes, PAGE))));
   });
 
   it('charges a render for joining the data of functions and ICC profiles across pages as the segment array does, and for data within a page nothing', () => {

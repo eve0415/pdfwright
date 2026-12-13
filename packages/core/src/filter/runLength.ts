@@ -41,13 +41,13 @@ const decodeRunLengthArray = (data: Uint8Array, output: BoundedOutput): Uint8Arr
     }
     if (length < 128) {
       if (position + 1 + length + 1 > data.length) {
-        throw new ParseError('RunLengthDecode data ends inside a literal run', position);
+        throw new ParseError('RunLengthDecode data ends inside a literal run', position, 'stream-data');
       }
       output.pushBytes(data.subarray(position + 1, position + 2 + length));
       position += length + 2;
     } else {
       if (position + 1 >= data.length) {
-        throw new ParseError('RunLengthDecode data ends inside a repeated run', position);
+        throw new ParseError('RunLengthDecode data ends inside a repeated run', position, 'stream-data');
       }
       const byte = data[position + 1] ?? 0;
       output.pushRepeated(byte, 257 - length);
@@ -76,7 +76,7 @@ const readRunLengthSpans = (data: SegmentedStreamBytes, output: BoundedOutput): 
           output.pushBytes(span.subarray(position, end));
         } else {
           if (end - span.length > cursor.remaining) {
-            throw new ParseError('RunLengthDecode data ends inside a literal run', base + position - 1);
+            throw new ParseError('RunLengthDecode data ends inside a literal run', base + position - 1, 'stream-data');
           }
           output.pushSpans(span.subarray(position), cursor, length);
         }
@@ -84,7 +84,7 @@ const readRunLengthSpans = (data: SegmentedStreamBytes, output: BoundedOutput): 
       } else {
         const byte = position === span.length ? cursor.read() : span[position];
         if (byte === undefined) {
-          throw new ParseError('RunLengthDecode data ends inside a repeated run', base + position - 1);
+          throw new ParseError('RunLengthDecode data ends inside a repeated run', base + position - 1, 'stream-data');
         }
         output.pushRepeated(byte, 257 - header);
         position++;

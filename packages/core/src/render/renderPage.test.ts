@@ -20,6 +20,13 @@ describe('renderPage', () => {
     expect([page.width, page.height, page.warnings]).toStrictEqual([4, 3, []]);
     expect([...page.rgba]).toStrictEqual([...W, ...W, ...W, ...W, ...W, ...R, ...R, ...W, ...W, ...W, ...W, ...W]);
   });
+
+  // ISO 32000-1:2008, Table 30: the CropBox of 4 by 3 units turned a quarter by Rotate 90 and scaled by a UserUnit of 2 is 6 by 8 points, drawn at 144 pixels per inch as 12 by 16 pixels.
+  it('reports the size of the rotated box in points beside its size in pixels', () => {
+    const document = loadDocument(textPdfBytes({ pages: [{ content: '', entries: '/CropBox[0 0 4 3]/Rotate 90/UserUnit 2' }] }));
+    const page = renderPage(document, 0, { size: { kind: 'resolution', pixelsPerInch: 144 } });
+    expect([page.width, page.height, page.pageWidth, page.pageHeight]).toStrictEqual([12, 16, 6, 8]);
+  });
 });
 
 // The processed bytes renderPage charges for a page that shows a in font A, then in six fonts of 90,000 values each, which together count more than the content interpreter's font cache keeps, and then in font `last`.

@@ -157,6 +157,7 @@ describe('stream filters', () => {
   it('rejects the ASCII85Decode sequences 7.4.3 says never occur', () => {
     for (const text of ['9jzqo~>', 's8W-"~>', '9~>', '9jqo{~>']) {
       expect(() => decodeAscii85(latin1Bytes(text), LIMIT)).toThrow(ParseError);
+      expect(() => decodeAscii85(latin1Bytes(text), LIMIT)).toThrow(expect.objectContaining({ reason: 'stream-data' }));
     }
   });
 
@@ -201,7 +202,9 @@ describe('ASCIIHexDecode', () => {
 
   // The characters on either side of 0-9, A-F and a-f.
   it.each(['/', ':', '@', 'G', '`', 'g'])('refuses %s at its offset', character => {
-    expect(() => decodeAsciiHex(latin1Bytes(`12${character}4>`), LIMIT)).toThrow(expect.objectContaining({ name: 'ParseError', offset: 2 }));
+    expect(() => decodeAsciiHex(latin1Bytes(`12${character}4>`), LIMIT)).toThrow(
+      expect.objectContaining({ name: 'ParseError', reason: 'stream-data', offset: 2 }),
+    );
   });
 
   it.each([
@@ -243,7 +246,7 @@ describe('ASCII85Decode', () => {
     ['the control character U+0001', '9jqo^\u0001~>', 5],
     ['the space-like but not white-space U+00A0', '9j qo~>', 2],
   ])('refuses %s at its offset', (_, text, offset) => {
-    expect(() => decodeAscii85(latin1Bytes(text), LIMIT)).toThrow(expect.objectContaining({ name: 'ParseError', offset }));
+    expect(() => decodeAscii85(latin1Bytes(text), LIMIT)).toThrow(expect.objectContaining({ name: 'ParseError', reason: 'stream-data', offset }));
   });
 
   // ISO 32000-1:2008, 7.4.3: a group whose value exceeds 2^32 - 1 never occurs, and a final partial group, padded with u, is one such group. Each pair is the highest accepted final group of its length and the next one up.
@@ -258,6 +261,7 @@ describe('ASCII85Decode', () => {
   it.each(['s8~>', 's8W~>', 's8W-~>'])('refuses the final partial group %s, whose padded value exceeds 2^32 - 1', text => {
     expect(() => decodeAscii85(latin1Bytes(text), LIMIT)).toThrow(ParseError);
     expect(() => decodeAscii85(latin1Bytes(text), LIMIT)).toThrow(/2\^32/u);
+    expect(() => decodeAscii85(latin1Bytes(text), LIMIT)).toThrow(expect.objectContaining({ reason: 'stream-data' }));
   });
 
   it('accepts output up to maxOutputBytes and refuses a byte more', () => {
@@ -290,7 +294,7 @@ describe('RunLengthDecode', () => {
     ['a repeated run with no byte to repeat', [200], 0],
     ['a literal run one byte short', [1, 1, 2, 3, 4, 5, 6], 3],
   ])('refuses %s at its offset', (_, data, offset) => {
-    expect(() => decodeRunLength(Uint8Array.from(data), LIMIT)).toThrow(expect.objectContaining({ name: 'ParseError', offset }));
+    expect(() => decodeRunLength(Uint8Array.from(data), LIMIT)).toThrow(expect.objectContaining({ name: 'ParseError', reason: 'stream-data', offset }));
   });
 
   it('accepts a literal run up to maxOutputBytes and refuses a byte more', () => {
@@ -302,15 +306,14 @@ describe('RunLengthDecode', () => {
 
 describe('LZWDecode', () => {
   it('refuses a code equal to the next table entry right after a clear, where there is no previous sequence to extend', () => {
-    expect(() =>
-      decodeLzw(
-        packCodes([
-          [CLEAR, 9],
-          [258, 9],
-        ]),
-        { earlyChange: 1, maxOutputBytes: LIMIT },
-      ),
-    ).toThrow(ParseError);
+    const data = packCodes([
+      [CLEAR, 9],
+      [258, 9],
+    ]);
+    const decode = (): Uint8Array => decodeLzw(data, { earlyChange: 1, maxOutputBytes: LIMIT });
+    expect(decode).toThrow(ParseError);
+    // The second code ends in the third byte, 18 bits in.
+    expect(decode).toThrow(expect.objectContaining({ reason: 'stream-data', offset: 2 }));
   });
 
   // Tables one entry short of each boundary and at it, for both EarlyChange values; the code after the literals is EOD at the width the boundary calls for. A clear leaves 258 entries and every literal after the first adds one, so n literals leave 257 + n.

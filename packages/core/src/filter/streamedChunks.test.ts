@@ -433,6 +433,42 @@ describe('streamedChunks', () => {
     });
   });
 
+  describe('damaged data', () => {
+    // One input for each way a filter's data can be damaged, with the offset decodeStream reports for it; the zlib header 78 01 comes before each deflate block, and FlateDecode offsets count from the byte after it.
+    it.each<readonly [string, ReadonlyArray<Link>, Uint8Array, number]>([
+      ['an ASCIIHexDecode character that is not a digit', [{ name: 'AHx' }], latin1Bytes('12G4>'), 2],
+      ['an ASCII85Decode z inside a group', [{ name: 'A85' }], latin1Bytes('9jzqo~>'), 2],
+      ['an ASCII85Decode character outside ! to u', [{ name: 'A85' }], latin1Bytes('9jqo^v~>'), 5],
+      ['an ASCII85Decode group past 2^32 - 1', [{ name: 'A85' }], latin1Bytes('s8W-"~>'), 4],
+      ['a final ASCII85Decode group of one character', [{ name: 'A85' }], latin1Bytes('9~>'), 3],
+      ['a final ASCII85Decode group past 2^32 - 1', [{ name: 'A85' }], latin1Bytes('s8~>'), 4],
+      ['RunLengthDecode data that ends inside a literal run', [{ name: 'RL' }], Uint8Array.of(1, 9), 0],
+      ['RunLengthDecode data that ends inside a repeated run', [{ name: 'RL' }], Uint8Array.of(200), 0],
+      // The 9-bit codes 256, a clear, and 300, which names no entry of the table.
+      ['an LZWDecode code that is not in the table', [{ name: 'LZW' }], Uint8Array.of(0x80, 0x4b, 0x00), 2],
+      ['a zlib header of one byte', [{ name: 'Fl' }], Uint8Array.of(0x78), 1],
+      ['a zlib header whose compression method is 9', [{ name: 'Fl' }], Uint8Array.of(0x79, 0x18, 0x03, 0x00), 0],
+      ['the reserved block type 11', [{ name: 'Fl' }], Uint8Array.of(0x78, 0x01, 0x07), 1],
+      ['a stored block whose NLEN is not the complement of LEN', [{ name: 'Fl' }], Uint8Array.of(0x78, 0x01, 0x01, 0x03, 0x00, 0xfd, 0xff, 1, 2, 3), 5],
+      ['a stored block holding 3 of its 10 bytes', [{ name: 'Fl' }], Uint8Array.of(0x78, 0x01, 0x01, 0x0a, 0x00, 0xf5, 0xff, 1, 2, 3), 8],
+      // A fixed block's header and five of the eight bits of the code for the literal 0 (RFC 1951, 3.2.6).
+      ['a fixed Huffman code cut short', [{ name: 'Fl' }], Uint8Array.of(0x78, 0x01, 0x63), 1],
+      // A fixed block whose first code is the length 3 at distance 1, before any byte is output.
+      ['a match before any output', [{ name: 'Fl' }], Uint8Array.of(0x78, 0x01, 0x03, 0x02, 0x00), 2],
+      [
+        'an unknown PNG predictor tag',
+        [{ name: 'Fl', parameters: predictorParameters({ predictor: 12, colors: 1, bits: 8, columns: 2 }) }],
+        deflateZlib(Uint8Array.of(7, 0, 0)),
+        0,
+      ],
+    ])('throws ParseError stream-data at the offset decodeStream gives for %s', (_name, links, data, offset) => {
+      const stream = streamOf(data, links);
+      const expected = { type: 'ParseError', reason: 'stream-data', offset };
+      expect(failure(decodeWhole(stream).error)).toStrictEqual(expected);
+      expect(failure(decodeStreamed(stream).error)).toStrictEqual(expected);
+    });
+  });
+
   describe('chunk boundaries', () => {
     const data = sampleData(200_003, 7);
     const chains: ReadonlyArray<readonly [string, ReadonlyArray<Link>, Uint8Array]> = [

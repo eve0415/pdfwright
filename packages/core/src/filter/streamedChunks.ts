@@ -269,7 +269,7 @@ const asciiHex = function* (source: ByteSource, writer: ChunkWriter): Generator<
     }
     const value = hexValue(byte);
     if (value < 0) {
-      throw new ParseError('ASCIIHexDecode data holds a character that is not a hexadecimal digit', source.consumed - 1);
+      throw new ParseError('ASCIIHexDecode data holds a character that is not a hexadecimal digit', source.consumed - 1, 'stream-data');
     }
     if (high < 0) {
       high = value;
@@ -304,18 +304,18 @@ const ascii85 = function* (source: ByteSource, writer: ChunkWriter): Generator<U
     }
     if (byte === 0x7a) {
       if (digits !== 0) {
-        throw new ParseError('ASCII85Decode data holds z inside a group', source.consumed - 1);
+        throw new ParseError('ASCII85Decode data holds z inside a group', source.consumed - 1, 'stream-data');
       }
       writeGroup(writer, 0, 4);
     } else {
       if (byte < 0x21 || byte > 0x75) {
-        throw new ParseError('ASCII85Decode data holds a character outside ! to u', source.consumed - 1);
+        throw new ParseError('ASCII85Decode data holds a character outside ! to u', source.consumed - 1, 'stream-data');
       }
       value = value * 85 + (byte - 0x21);
       digits++;
       if (digits === 5) {
         if (value > 0xff_ff_ff_ff) {
-          throw new ParseError('an ASCII85Decode group exceeds 2^32 - 1', source.consumed - 1);
+          throw new ParseError('an ASCII85Decode group exceeds 2^32 - 1', source.consumed - 1, 'stream-data');
         }
         writeGroup(writer, value, 4);
         value = 0;
@@ -332,14 +332,14 @@ const ascii85 = function* (source: ByteSource, writer: ChunkWriter): Generator<U
   // decodeStream gives the length of the whole input as the offset of an error in the final group.
   source.drain();
   if (digits === 1) {
-    throw new ParseError('the final ASCII85Decode group holds only one character', source.consumed);
+    throw new ParseError('the final ASCII85Decode group holds only one character', source.consumed, 'stream-data');
   }
   // A final group of n + 1 characters stands for n bytes, padded with u, the highest digit.
   for (let index = digits; index < 5; index++) {
     value = value * 85 + 84;
   }
   if (value > 0xff_ff_ff_ff) {
-    throw new ParseError('the final ASCII85Decode group exceeds 2^32 - 1', source.consumed);
+    throw new ParseError('the final ASCII85Decode group exceeds 2^32 - 1', source.consumed, 'stream-data');
   }
   writeGroup(writer, value, digits - 1);
 };
@@ -358,7 +358,7 @@ const runLength = function* (source: ByteSource, writer: ChunkWriter): Generator
       while (have <= length) {
         const read = source.read(literal, have, length + 1 - have);
         if (read === 0) {
-          throw new ParseError('RunLengthDecode data ends inside a literal run', header);
+          throw new ParseError('RunLengthDecode data ends inside a literal run', header, 'stream-data');
         }
         have += read;
       }
@@ -366,7 +366,7 @@ const runLength = function* (source: ByteSource, writer: ChunkWriter): Generator
     } else {
       const byte = source.byte();
       if (byte === undefined) {
-        throw new ParseError('RunLengthDecode data ends inside a repeated run', header);
+        throw new ParseError('RunLengthDecode data ends inside a repeated run', header, 'stream-data');
       }
       for (let count = 257 - length; count > 0; count--) {
         writer.push(byte);
@@ -422,7 +422,7 @@ const lzw = function* (source: ByteSource, writer: ChunkWriter, earlyChange: num
       }
       // A code one past the table is the one this step defines: the previous entry followed by its own first byte.
       if (code > size || (code === size && previous < 0)) {
-        throw new ParseError('LZWDecode data holds a code that is not in the table', source.consumed - 1);
+        throw new ParseError('LZWDecode data holds a code that is not in the table', source.consumed - 1, 'stream-data');
       }
       if (previous >= 0 && size < LZW_CODES) {
         prefix[size] = previous;
@@ -479,7 +479,7 @@ class SourceBits {
   readBits(count: number): number {
     this.fill(count);
     if (this.count < count) {
-      throw new ParseError('truncated deflate stream', Math.ceil(this.bitPosition / 8));
+      throw new ParseError('truncated deflate stream', Math.ceil(this.bitPosition / 8), 'stream-data');
     }
     const value = this.buffer & ((1 << count) - 1);
     this.buffer >>>= count;
@@ -493,7 +493,11 @@ class SourceBits {
     const entry = table[this.buffer & ((1 << available) - 1)] ?? 0;
     const length = entry >>> HUFFMAN_SYMBOL_BITS;
     if (available === 0 || length === 0 || length > available) {
-      throw new ParseError(available === 0 || length > available ? 'truncated Huffman code' : 'invalid Huffman code', Math.ceil(this.bitPosition / 8));
+      throw new ParseError(
+        available === 0 || length > available ? 'truncated Huffman code' : 'invalid Huffman code',
+        Math.ceil(this.bitPosition / 8),
+        'stream-data',
+      );
     }
     this.buffer >>>= length;
     this.count -= length;
@@ -556,10 +560,10 @@ const inflate = function* (source: ByteSource, warnings: Array<LoadWarning>): Ge
   const cmf = source.byte();
   const flg = source.byte();
   if (cmf === undefined || flg === undefined) {
-    throw new ParseError('truncated zlib header', source.consumed);
+    throw new ParseError('truncated zlib header', source.consumed, 'stream-data');
   }
   if ((cmf & 15) !== 8 || cmf >>> 4 > 7 || (cmf * 256 + flg) % 31 !== 0) {
-    throw new ParseError('invalid zlib header', 0);
+    throw new ParseError('invalid zlib header', 0, 'stream-data');
   }
   if ((flg & 0x20) !== 0) {
     throw new UnsupportedFeatureError('preset dictionaries are unsupported');
@@ -578,7 +582,7 @@ const inflate = function* (source: ByteSource, warnings: Array<LoadWarning>): Ge
         const length = reader.readBits(16);
         const complement = reader.readBits(16);
         if (((length ^ complement) & 0xff_ff) !== 0xff_ff) {
-          throw new ParseError('invalid stored block length', Math.ceil(reader.bitPosition / 8));
+          throw new ParseError('invalid stored block length', Math.ceil(reader.bitPosition / 8), 'stream-data');
         }
         // The bit buffer is empty after NLEN: it holds at most 16 bits after aligning, and filling it reads no byte past the bits a read needs.
         let remaining = length;
@@ -600,7 +604,7 @@ const inflate = function* (source: ByteSource, warnings: Array<LoadWarning>): Ge
           yield chunk;
         }
       } else {
-        throw new ParseError('reserved deflate block type', Math.ceil(reader.bitPosition / 8));
+        throw new ParseError('reserved deflate block type', Math.ceil(reader.bitPosition / 8), 'stream-data');
       }
     }
   } catch (error: unknown) {
@@ -684,7 +688,7 @@ const pngRows = function* (source: ByteSource, writer: ChunkWriter, parameters: 
       const above = aboveRow.bytes;
       const tag = tagged[0] ?? 0;
       if (tag > 4) {
-        throw new ParseError(`unknown PNG predictor tag ${String(tag)}`, start);
+        throw new ParseError(`unknown PNG predictor tag ${String(tag)}`, start, 'stream-data');
       }
       for (let index = 0; index < width; index++) {
         const left = index >= bytesPerPixel ? (tagged[1 + index - bytesPerPixel] ?? 0) : 0;

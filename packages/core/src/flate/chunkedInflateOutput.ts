@@ -51,7 +51,7 @@ export class ChunkedInflateOutput {
 
   copy(distance: number, length: number, offset: number): void {
     if (distance < 1 || distance > this.total || distance > 32_768) {
-      throw new ParseError('invalid backward distance', offset);
+      throw new ParseError('invalid backward distance', offset, 'stream-data');
     }
     for (let index = 0; index < length; index++) {
       this.push(this.window[(this.total - distance) & 32_767] ?? 0);

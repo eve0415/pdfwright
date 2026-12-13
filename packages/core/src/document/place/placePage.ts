@@ -28,9 +28,9 @@ import { VALUE_WEIGHT } from '../../parse/parseObject.ts';
 import { pagedSourceError } from '../../parse/sourcePages.ts';
 import { internalsOf } from '../documentInternals.ts';
 import { formRecordsOf } from '../formRecord.ts';
-import { createInheritedCache, inherited } from '../loadedPage.ts';
+import { createInheritedCache, inherited, readPlacementBoxes } from '../loadedPage.ts';
 import { currentMeter, withinBudget } from '../operation.ts';
-import { pageGeometry, readPlacementBoxes } from '../pageGeometry.ts';
+import { pageGeometry } from '../pageGeometry.ts';
 import { versionNumber } from '../readStructure.ts';
 
 import { preparePageCopy } from './copyPage.ts';

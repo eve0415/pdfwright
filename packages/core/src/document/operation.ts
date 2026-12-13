@@ -1,4 +1,4 @@
-import type { WorkBudget } from '../error/workBudget.ts';
+import type { ProcessedBytesOption, WorkBudget } from '../error/workBudget.ts';
 
 import { CreditedBudget, imageBytesBudget, isExhausted, processedBytesBudget } from '../error/workBudget.ts';
 import { isSourceRefusal } from '../parse/sourcePages.ts';
@@ -18,6 +18,8 @@ export const mustPropagate = (error: unknown): boolean => error instanceof Opera
 export interface OperationLimits {
   readonly maxProcessedBytes: number;
   readonly maxImageBytes: number;
+  // The option `maxProcessedBytes` was read from, which the exhaustion message names; `maxProcessedBytes` when absent.
+  readonly processedBytesOption?: ProcessedBytesOption;
 }
 
 /** The budgets one operation, or one read of a streamed save, spends. */
@@ -82,7 +84,7 @@ export const defaultMaxImageBytes = (sourceLength: number): number => Math.max(4
 
 /** Fresh budgets for one operation or one read of a streamed save. */
 export const operationBudgets = (limits: OperationLimits): OperationBudgets => ({
-  meter: processedBytesBudget(limits.maxProcessedBytes),
+  meter: processedBytesBudget(limits.maxProcessedBytes, [], limits.processedBytesOption),
   images: imageBytesBudget(limits.maxImageBytes),
   charged: new WeakSet(),
 });
@@ -175,6 +177,7 @@ const nestedBudgets = (limits: OperationLimits, enclosing: ReadonlyArray<Operati
   meter: processedBytesBudget(
     limits.maxProcessedBytes,
     enclosing.map(operation => operation.base),
+    limits.processedBytesOption,
   ),
   images: imageBytesBudget(
     limits.maxImageBytes,

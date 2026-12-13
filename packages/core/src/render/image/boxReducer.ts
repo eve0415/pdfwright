@@ -14,15 +14,6 @@ export interface CellGrid {
 /** Receives one finished row of cells: `codes`, `channels` bytes for each cell of the window's columns, and `alpha`, one byte for each. The arrays are reused for the next row. */
 export type CellRowSink = (row: number, codes: Uint8Array, alpha: Uint8Array) => void;
 
-// The first and one past the last cell of a grid of `cells` cells over `samples` samples that sample `index` overlaps, in units where a sample is `cells` long and a cell `samples` long.
-const cellsOf = (index: number, samples: number, cells: number): Span => ({
-  start: Math.floor((index * cells) / samples),
-  end: Math.ceil(((index + 1) * cells) / samples),
-});
-
-// The length both intervals share.
-const overlap = (aStart: number, aEnd: number, bStart: number, bEnd: number): number => Math.min(aEnd, bEnd) - Math.max(aStart, bStart);
-
 /**
  * Resamples rows of samples onto a grid of cells with box-filter weights: each sample covers 1 / width of the unit square across and 1 / height down, each cell 1 / columns and 1 / rows, and a cell takes each sample weighted by the area they share, so a grid smaller than the samples averages them and a larger one repeats them.
  * The weights are integers, in units of 1 / (width × columns) across and 1 / (height × rows) down, so a cell lying over whole samples takes their exact mean.
@@ -105,31 +96,47 @@ export class BoxReducer {
     across.fill(0);
     const first = window.columns.start;
     const last = window.columns.end;
-    // The horizontal pass: each sample into the cells it overlaps, weighted by the length they share.
+    // The horizontal pass: each sample into the cells it overlaps, weighted by the length they share. A sample spans [sample × columns, (sample + 1) × columns) and a cell [cell × width, (cell + 1) × width) in units where a sample is `columns` long and a cell `width` long, so the cells it overlaps run from floor(sample × columns / width) up to ceil((sample + 1) × columns / width).
     for (let sample = this.columns.start; sample < this.columns.end; sample++) {
       const at = sample - this.columns.start;
       const opacity = alpha === undefined ? 255 : (alpha[at] ?? 0);
       if (opacity === 0) {
         continue;
       }
-      const reach = cellsOf(sample, width, cellColumns);
-      const from = Math.max(reach.start, first);
-      const to = Math.min(reach.end, last);
+      const sampleStart = sample * cellColumns;
+      const sampleEnd = (sample + 1) * cellColumns;
+      const from = Math.max(Math.floor(sampleStart / width), first);
+      const to = Math.min(Math.ceil(sampleEnd / width), last);
+      const source = at * channels;
       for (let cell = from; cell < to; cell++) {
-        const weight = overlap(sample * cellColumns, (sample + 1) * cellColumns, cell * width, (cell + 1) * width) * opacity;
+        const weight = (Math.min(sampleEnd, (cell + 1) * width) - Math.max(sampleStart, cell * width)) * opacity;
         const offset = (cell - first) * stride;
-        for (let channel = 0; channel < channels; channel++) {
-          across[offset + channel] = (across[offset + channel] ?? 0) + weight * (codes[at * channels + channel] ?? 0);
+        if (channels === 1) {
+          across[offset] = (across[offset] ?? 0) + weight * (codes[source] ?? 0);
+        } else if (channels === 3) {
+          across[offset] = (across[offset] ?? 0) + weight * (codes[source] ?? 0);
+          across[offset + 1] = (across[offset + 1] ?? 0) + weight * (codes[source + 1] ?? 0);
+          across[offset + 2] = (across[offset + 2] ?? 0) + weight * (codes[source + 2] ?? 0);
+        } else if (channels === 4) {
+          across[offset] = (across[offset] ?? 0) + weight * (codes[source] ?? 0);
+          across[offset + 1] = (across[offset + 1] ?? 0) + weight * (codes[source + 1] ?? 0);
+          across[offset + 2] = (across[offset + 2] ?? 0) + weight * (codes[source + 2] ?? 0);
+          across[offset + 3] = (across[offset + 3] ?? 0) + weight * (codes[source + 3] ?? 0);
+        } else {
+          for (let channel = 0; channel < channels; channel++) {
+            across[offset + channel] = (across[offset + channel] ?? 0) + weight * (codes[source + channel] ?? 0);
+          }
         }
         across[offset + channels] = (across[offset + channels] ?? 0) + weight;
       }
     }
     // The vertical pass: the row's sums into each cell row it overlaps, weighted by the height they share.
-    const reach = cellsOf(row, height, cellRows);
-    const from = Math.max(reach.start, window.rows.start);
-    const to = Math.min(reach.end, window.rows.end);
+    const rowStart = row * cellRows;
+    const rowEnd = (row + 1) * cellRows;
+    const from = Math.max(Math.floor(rowStart / height), window.rows.start);
+    const to = Math.min(Math.ceil(rowEnd / height), window.rows.end);
     for (let cellRow = from; cellRow < to; cellRow++) {
-      const weight = overlap(row * cellRows, (row + 1) * cellRows, cellRow * height, (cellRow + 1) * height);
+      const weight = Math.min(rowEnd, (cellRow + 1) * height) - Math.max(rowStart, cellRow * height);
       const sums = this.#sums(cellRow);
       for (let index = 0; index < sums.length; index++) {
         sums[index] = (sums[index] ?? 0) + weight * (across[index] ?? 0);
@@ -150,9 +157,10 @@ export class BoxReducer {
   }
 
   #sums(cellRow: number): Float64Array {
-    const open = this.#open.find(entry => entry.row === cellRow);
-    if (open !== undefined) {
-      return open.sums;
+    for (const open of this.#open) {
+      if (open.row === cellRow) {
+        return open.sums;
+      }
     }
     const sums = this.#spare.pop() ?? new Float64Array(this.#across.length);
     sums.fill(0);
@@ -163,8 +171,11 @@ export class BoxReducer {
   #emit(cellRow: number): void {
     const channels = this.#channels;
     const stride = this.#stride;
-    const index = this.#open.findIndex(entry => entry.row === cellRow);
-    const sums = index < 0 ? undefined : this.#open[index]?.sums;
+    let index = 0;
+    while (index < this.#open.length && this.#open[index]?.row !== cellRow) {
+      index++;
+    }
+    const sums = this.#open[index]?.sums;
     // A whole cell weighs width × height units of the horizontal pass times the 255 of an opaque sample.
     const whole = this.#width * this.#height * 255;
     const codes = this.#codes;
