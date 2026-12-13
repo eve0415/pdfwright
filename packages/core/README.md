@@ -1294,7 +1294,7 @@ Noto Sans CJK JP (Debian's fonts-noto-cjk 20240730) draws the ordinary glyphs fo
 
 Why an argument was refused, for the refusals reported by `InvalidArgumentError.reason`.
 
-`InvalidArgumentError.argument` names the argument refused where the refusal names one: a parameter's name, followed by the path to the option or field within it, such as `options.size.width`. The `render-options`, `render-page-index`, `png-page` and `png-options` refusals carry it.
+`InvalidArgumentError.argument` names the argument refused where the refusal names one: a parameter's name, followed by the path to the option or field within it, such as `options.size.width`. The `render-options`, `render-page-index`, `png-page` and `png-options` refusals carry it. So does the refusal of a `headerValidation` other than `'all'` and `'on-read'` in `loadDocument`'s options, which has no reason.
 
 - `metadata-history` — An incremental save would keep superseded metadata in an earlier revision.
 - `signed-document` — The requested edit or save mode would invalidate signatures without permission.

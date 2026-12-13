@@ -30,7 +30,7 @@ Edits change only the objects they touch: [the README example](../README.md#edit
 
 ### Save modes
 
-`save()` appends the changes to an intact file as an incremental update. It rewrites the whole file when its structure had to be repaired or an edit such as colour conversion requires it. The `mode` option (`'auto'`, `'incremental'` or `'full'`) chooses one, and `'incremental'` throws `InvalidArgumentError` for an edit that requires a rewrite. Either way it returns views of the input plus the new bytes, so the input is never copied.
+`save()` appends the changes to an intact file as an incremental update. It rewrites the whole file when its structure had to be repaired, when a cross-reference entry of a document loaded with `headerValidation: 'on-read'` does not hold its object, or when an edit such as colour conversion requires it. The `mode` option (`'auto'`, `'incremental'` or `'full'`) chooses one, and `'incremental'` throws `InvalidArgumentError` for an edit that requires a rewrite. Either way it returns views of the input plus the new bytes, so the input is never copied.
 
 ### Object number limit
 

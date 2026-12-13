@@ -143,7 +143,7 @@ export type SourceRead =
 
 /** Selects auto, incremental, or full save, defaulting to auto and five real fraction digits; table gaps are limited to 100,000 entries and generated cross-reference entries to ten million, with ResourceLimitError for overflow, InvalidArgumentError reason `signed-document` for a protected full rewrite, and `color-conversion` for an incremental save after colour conversion under ISO 32000-1:2008, 7.5.6–7.5.8, and reason `object-number-limit` for a save that would number an object above 2,147,483,647. */
 export interface SaveOptions {
-  /** 'auto' (the default) appends an update to an intact file and rewrites any other or any whose edits require it; 'incremental' and 'full' choose one. Any other value throws InvalidArgumentError with reason 'invalid-save-options'. */
+  /** 'auto' (the default) appends an update to an intact file and rewrites any other, any whose edits require it and any loaded with `headerValidation: 'on-read'` with an entry that does not hold its object; 'incremental' and 'full' choose one. Any other value throws InvalidArgumentError with reason 'invalid-save-options'. */
   mode?: 'auto' | 'incremental' | 'full';
   /** Defaults to 'preserve'. 'generate' packs eligible objects in a full rewrite, forces 'auto' to rewrite, and refuses 'incremental' with InvalidArgumentError reason 'object-streams-incremental'. A packed file whose highest object number exceeds one third of its byte length, rounded down, is written with 'preserve' and the warning 'object-streams-skipped'. */
   objectStreams?: ObjectStreamMode;
