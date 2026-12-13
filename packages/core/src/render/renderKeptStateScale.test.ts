@@ -181,10 +181,7 @@ const shadingView = (samples: number, keptStateScaleBytes: number): Pick<Charged
 describe("a shading's Functions past the scaled build bound", () => {
   // 4,194,304 × 524,288 / 2^25 = 65,536 bytes, which the build counts with 59,922 samples. No other bound binds: the page keeps no clip, and its colours are device colours by name.
   const atBound = 65_536 - SAMPLED_BUILD;
-  const drawn = {
-    rgba: [0, 0, 0, 255, 0, 0, 0, 255],
-    warnings: [{ kind: 'shading-approximated', detail: 'the shading /Sh (100 0 R) is drawn in one flat colour' }],
-  };
+  const drawn = { rgba: [0, 0, 0, 255, 0, 0, 0, 255], warnings: [] };
 
   it('builds Functions that count 65,536 bytes at 524,288 and skips the paint of one that counts a byte more, or of the same at 524,287, which the default draws', () => {
     // 4,194,304 × 524,287 / 2^25 = 65,535.875, rounded down to 65,535.
@@ -666,7 +663,7 @@ describe('pages rendered under falling keptStateScaleBytes', () => {
       device: ['', ...same, 'same'],
       // The Separation space counts more than the 0 bytes the colour resolver keeps at 0.
       separation: ['', ...same, 'colour-space-unreadable color-space-bytes'],
-      shading: ['shading-approximated -', ...same.slice(1), 'paint-not-drawn shading-function-bytes', 'paint-not-drawn shading-function-bytes'],
+      shading: ['', ...same.slice(1), 'paint-not-drawn shading-function-bytes', 'paint-not-drawn shading-function-bytes'],
       // At 0 the mask group's BBox is a clipping path of 69 bytes, past the 0 bytes the clips may count.
       'soft mask with TR': ['', ...same.slice(1), 'transparency-approximated shading-function-bytes', 'throws clip-paths'],
       text: ['', ...same, 'same'],

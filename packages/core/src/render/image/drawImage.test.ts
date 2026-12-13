@@ -290,13 +290,12 @@ describe('stencil mask fill colour', () => {
     });
 
     it.each([
-      ['Unreadable', '111 0 R', 'the ShadingType is not 1 to 7', undefined],
-      ['Cyclic', '113 0 R', 'PDF function refers to itself', 'function-cycle'],
-    ] as const)('draws nothing, with the resolver warnings alone, under the %s pattern, whose colour cannot be resolved', (pattern, reference, why, reason) => {
+      ['Unreadable', 'the ShadingType is not 1 to 7', undefined],
+      ['Cyclic', 'PDF function refers to itself', 'function-cycle'],
+    ] as const)('draws nothing, with the resolver warnings alone, under the %s pattern, whose colour cannot be resolved', (pattern, why, reason) => {
       const page = renderStencil(`/Pattern cs /${pattern} scn q 2 0 0 3 3 1 cm ${draw} Q`);
       expect([...page.rgba]).toStrictEqual(grid('........', '........', '........', '........', '........', '........'));
       expect(page.warnings).toStrictEqual([
-        { kind: 'shading-approximated', detail: `the shading pattern /${pattern} (${reference}) is drawn in one flat colour` },
         reason === undefined
           ? { kind: 'paint-not-drawn', detail: `paint 0 is not drawn: ${why}` }
           : { kind: 'paint-not-drawn', detail: `paint 0 is not drawn: ${why}`, reason },

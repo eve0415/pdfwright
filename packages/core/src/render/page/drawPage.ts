@@ -14,8 +14,8 @@ import type { MaskState, SoftMasks } from '../transparency/softMasks.ts';
 import type { TransferReading, TransferTables } from '../transparency/transfer.ts';
 import type { ClipChain } from './clipChain.ts';
 import type { TextDrawer } from './drawText.ts';
-import type { FillSurface, PageRender } from './pageRender.ts';
-import type { PaintColour, PaintColours, Srgb } from './paintColour.ts';
+import type { CompositeTarget, FillSurface, PageRender } from './pageRender.ts';
+import type { PaintColour, PaintColours, ShadingPaint, Srgb } from './paintColour.ts';
 import type { RenderWarningKind } from './renderWarnings.ts';
 
 import { FILLING_MODES, STROKING_MODES, ownPaintAlpha } from '../../content/interpreter.ts';
@@ -32,6 +32,7 @@ import { luminosityByte } from '../composite.ts';
 import { drawImage } from '../image/drawImage.ts';
 import { inverse } from '../inverseMatrix.ts';
 import { bandPixels, intersectBounds, pixelBounds } from '../path.ts';
+import { shadeBand } from '../shading/shadeBand.ts';
 import { DISCARD, FRAME_CHARGE_BYTES, alphaByte, clampAlpha } from '../transparency/frames.ts';
 import { KEPT_MASK_CHARGE_BYTES, KEPT_MASK_RECORD_BYTES } from '../transparency/softMasks.ts';
 
@@ -40,7 +41,7 @@ import { chargeOutlinePoints, glyphSubpaths, shapePath } from './drawText.ts';
 import { GlyphUnion } from './glyphUnion.ts';
 import { GeometryError, fillDevicePath } from './pageRender.ts';
 import { FUNCTION_LIMITS, paintStream } from './paintColour.ts';
-import { namedReference, referenceSubject, resourceName } from './warningSubject.ts';
+import { referenceSubject } from './warningSubject.ts';
 
 /** The limits that bound one object: an object past one is skipped with `paint-not-drawn` and the page goes on. */
 const OBJECT_LIMITS: ReadonlySet<string> = new Set([
@@ -105,10 +106,11 @@ const groupNames = (event: Extract<DrawEvent, { readonly kind: 'begin-group' }>)
     ? ['group', 'transparency groups with no object number are']
     : [referenceSubject(event.reference), `the transparency group ${referenceSubject(event.reference)} is`];
 
-// A colour and its alpha from 0 to 255.
+// A colour and its alpha from 0 to 255, and the shading of a shading pattern the part is painted in, whose colour where it is drawn flat `colour` is.
 interface Part {
   readonly colour: Srgb;
   readonly alpha: number;
+  readonly shading?: ShadingPaint | undefined;
 }
 
 // The subject a soft mask is warned of under, its group's reference.
@@ -118,7 +120,11 @@ const maskSubject = (mask: SoftMask): string => (mask.group === undefined ? 'sof
 const maskWords = (mask: SoftMask): string => (mask.group === undefined ? 'a soft mask' : `the soft mask whose group is ${referenceSubject(mask.group)}`);
 
 const part = (colour: PaintColour, alpha: number): Part | undefined =>
-  colour === undefined || colour === 'omitted' ? undefined : { colour, alpha: alphaByte(alpha) };
+  colour === undefined || colour === 'omitted'
+    ? undefined
+    : 'kind' in colour
+      ? { colour: colour.flat, alpha: alphaByte(alpha), shading: colour }
+      : { colour, alpha: alphaByte(alpha) };
 
 // The parts of a paint drawn, either of them undefined when the paint does not draw it, and whether the colorants `omitColorants` names leave out every part the paint draws.
 interface PaintParts {
@@ -127,8 +133,9 @@ interface PaintParts {
   readonly leftOut: boolean;
 }
 
-// What every glyph of one text paint is drawn with: the fill and stroke colours the render mode paints and that resolve, each with its alpha from 0 to 255, the inverse of the CTM, and the matrix from user space to device space.
+// What every glyph of one text paint is drawn with: the fill and stroke colours the render mode paints and that resolve, each with its alpha from 0 to 255, the surface its outlines are drawn into, the inverse of the CTM, and the matrix from user space to device space.
 interface GlyphPaint {
+  readonly outlines: FillSurface;
   readonly fill: Part | undefined;
   readonly stroke: Part | undefined;
   readonly userFromPage: Matrix | undefined;
@@ -704,13 +711,14 @@ export class PageDrawer {
       case 'path': {
         // ISO 32000-1:2008, 8.5.3.1 and 11.7.4.4: B and its variants fill and stroke the path as one object.
         const strokeIndex = event.kind === 'stroke' ? 0 : event.kind === 'fill-stroke' ? 1 : undefined;
-        const { fill, stroke, leftOut } = this.partsOf(event, event.kind === 'fill' || event.kind === 'fill-stroke', strokeIndex);
-        if (leftOut) {
+        const parts = this.partsOf(event, event.kind === 'fill' || event.kind === 'fill-stroke', strokeIndex);
+        if (parts.leftOut) {
           return;
         }
+        const [fill, stroke] = this.oneObject(parts.fill, parts.stroke, 'a path is filled and stroked with it as one object');
         this.readyBlend();
         paintRawPath(
-          surface,
+          this.shaded(surface, fill?.shading ?? stroke?.shading, state.ctm),
           clip,
           shape.path,
           device,
@@ -727,10 +735,12 @@ export class PageDrawer {
         // ISO 32000-1:2008, 8.9.6.2: a stencil mask paints the fill colour, a pattern included; it is resolved only for the two mask kinds, and a stencil mask whose fill colour is left out is not read.
         const toDevice = multiply(state.ctm, device);
         const alpha = alphaByte(this.alphaOf(event, 0));
-        const fill = event.kind === 'image-mask' || event.kind === 'inline-image-mask' ? paints.colourOf(event, 0) : undefined;
-        if (fill === 'omitted') {
+        const colour = event.kind === 'image-mask' || event.kind === 'inline-image-mask' ? paints.colourOf(event, 0) : undefined;
+        if (colour === 'omitted') {
           return;
         }
+        // A stencil mask painted in a shading pattern is drawn in the pattern's flat colour.
+        const fill = colour !== undefined && 'kind' in colour ? this.flat(colour, 'it fills a stencil mask') : colour;
         drawImage(this.page, {
           paint: event,
           shape,
@@ -745,8 +755,8 @@ export class PageDrawer {
       }
       case 'shading': {
         const use = event.colorSpaces[0];
-        const colour = use === undefined ? undefined : paints.shadingColour(shape.shading, use, event.resources, false, shape.reference, event);
-        if (colour === undefined || colour === 'omitted') {
+        const shading = use === undefined ? undefined : paints.shadingPaint(shape.shading, use, event.resources, undefined, shape.reference, event);
+        if (shading === undefined || shading === 'omitted') {
           return;
         }
         this.readyBlend();
@@ -754,28 +764,78 @@ export class PageDrawer {
         const box = paints.shadingBox(shape.shading);
         const { width, height } = surface.target;
         const area = box === undefined ? quad([1, 0, 0, 1, 0, 0], [0, 0, width, height]) : quad(multiply(state.ctm, device), box);
-        this.shadingWarning(event, shape);
-        fillDevicePath(surface, area, undefined, clip, colour, alphaByte(this.alphaOf(event, 0)));
+        fillDevicePath(this.shaded(surface, shading, state.ctm), area, undefined, clip, shading.flat, alphaByte(this.alphaOf(event, 0)));
         return;
       }
     }
   }
 
-  // A shading sh paints is named by its Shading resource name and reference; one that is not an indirect object is keyed by the stream that holds it, so that its warning is one for that stream, and named by the first one's resource name.
-  private shadingWarning(event: PaintEvent, shape: Extract<DrawShape, { readonly kind: 'shading' }>): void {
-    const { warn, document } = this.parts;
-    if (shape.reference !== undefined) {
-      warn(
-        'shading-approximated',
-        referenceSubject(shape.reference),
-        `the shading ${namedReference(document, event.resources, 'Shading', shape.reference)} is drawn in one flat colour`,
-      );
-      return;
+  /**
+   * The surface a paint in `shading` is drawn into, `surface` itself where there is none: each coverage the paint composites is composited with the shading's colour at each of its pixels (shadeBand), placed by the shading pattern's matrix or, for a shading `sh` paints, by `ctm`, rather than in one colour.
+   * The colours of a band, four bytes a pixel, are reserved with the render memory before they are made and released once composited.
+   */
+  private shaded(surface: FillSurface, shading: ShadingPaint | undefined, ctm: Matrix): FillSurface {
+    if (shading === undefined) {
+      return surface;
     }
-    const stream = paintStream(document, event);
-    const name = resourceName(document, event.resources, 'Shading', shape.shading);
-    const first = name === undefined ? '' : `, the first /${name},`;
-    warn('shading-approximated', `shading:${stream.key}`, `the shadings with no object number in ${stream.description}${first} are drawn in one flat colour`);
+    const toDevice = multiply(shading.toPage ?? ctm, this.parts.device);
+    const { target, memory, charges } = surface;
+    const work = {
+      charge: (bytes: number): void => {
+        currentMeter().charge(bytes);
+      },
+      cells: (count: number): void => {
+        charges.cells(count);
+      },
+      withBytes: <T>(bytes: number, use: () => T): T => memory.withBytes(bytes, use),
+    };
+    const shadedTarget: CompositeTarget = {
+      get width() {
+        return target.width;
+      },
+      get height() {
+        return target.height;
+      },
+      get box() {
+        return target.box;
+      },
+      get partialPage() {
+        return target.partialPage;
+      },
+      composite: (band, coverage, colour) => {
+        const pixels = bandPixels(band);
+        memory.withBytes(pixels * 4, () => {
+          const colours = new Uint8Array(pixels * 4);
+          shadeBand(shading.plan, toDevice, band, colours, shading.options, work);
+          target.compositeColours(band, coverage, colours, colour[3]);
+        });
+      },
+      knockout: (fill, stroke) => {
+        target.knockout(fill, stroke);
+      },
+      compositeColours: (band, coverage, colours, alpha) => {
+        target.compositeColours(band, coverage, colours, alpha);
+      },
+    };
+    return { ...surface, target: shadedTarget };
+  }
+
+  // The colour a shading pattern is drawn in where it cannot be drawn point by point, warned of with `shading-approximated` under the pattern's subject, `where` saying what it paints there.
+  private flat(shading: ShadingPaint, where: string): Srgb {
+    const { named } = shading;
+    if (named !== undefined) {
+      this.parts.warn('shading-approximated', named.subject, `${named.object} is drawn in one flat colour where ${where}`);
+    }
+    return shading.flat;
+  }
+
+  // The fill and stroke of one paint, a part in a shading pattern drawn flat (`flat`) when the paint both fills and strokes, since the two are composited as one object (ISO 32000-1:2008, 11.7.4.4), each in one colour.
+  private oneObject(fill: Part | undefined, stroke: Part | undefined, where: string): readonly [Part | undefined, Part | undefined] {
+    if (fill === undefined || stroke === undefined) {
+      return [fill, stroke];
+    }
+    const flatPart = (part: Part): Part => (part.shading === undefined ? part : { colour: this.flat(part.shading, where), alpha: part.alpha });
+    return [flatPart(fill), flatPart(stroke)];
   }
 
   // The filling and stroking parts of a paint, each its colour and its alpha from 0 to 255, or undefined where the paint does not fill or stroke or the space paints nothing; the fill space is at index 0 and the stroke space at `strokeIndex`, undefined for a paint that does not stroke.
@@ -811,13 +871,15 @@ export class PageDrawer {
     text.refresh();
     const filling = FILLING_MODES.has(state.renderMode);
     const stroking = STROKING_MODES.has(state.renderMode);
-    const { fill, stroke, leftOut } = this.partsOf(event, filling, stroking ? (filling ? 1 : 0) : undefined);
+    const parts = this.partsOf(event, filling, stroking ? (filling ? 1 : 0) : undefined);
     // Text whose every part is left out is not shaped, so its font is not read for it.
-    if (leftOut) {
+    if (parts.leftOut) {
       return;
     }
+    const [fill, stroke] = this.oneObject(parts.fill, parts.stroke, 'text is filled and stroked with it as one object');
     this.readyBlend();
     const paint: GlyphPaint = {
+      outlines: this.shaded(this.surface, fill?.shading ?? stroke?.shading, state.ctm),
       fill,
       stroke,
       userFromPage: inverse(state.ctm),
@@ -877,7 +939,7 @@ export class PageDrawer {
     }
     chargeOutlinePoints(shape.path);
     paintParts(
-      surface,
+      paint.outlines,
       clip,
       fill === undefined ? undefined : { path: shapePath(shape, multiply(toGlyph, device)), mode: shape.mode, colour: fill.colour, alpha: fill.alpha },
       stroke === undefined || userFromPage === undefined

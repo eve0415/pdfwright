@@ -140,7 +140,7 @@ describe('the bytes building the functions of one shading may count', () => {
   });
 });
 
-// What the kept colours of shadings are counted as holding after the shadings numbered `painted` are drawn flat in turn from a document of `objects` in `use`, each by its reference, or by its parsed dictionary where it is listed in `direct`; and an edit of object 999, which no shading reads, before each shading listed in `edits`; the shading colours kept under renderPage's keptStateScaleBytes `kept`, the colour resolver's at the default.
+// What the kept colours of shadings are counted as holding after the shadings numbered `painted` are drawn in turn from a document of `objects` in `use`, each by its reference, or by its parsed dictionary where it is listed in `direct`; and an edit of object 999, which no shading reads, before each shading listed in `edits`; the shading colours kept under renderPage's keptStateScaleBytes `kept`, the colour resolver's at the default.
 const keptBytes = (
   objects: ReadonlyArray<TestObject>,
   painted: ReadonlyArray<number>,
@@ -164,7 +164,7 @@ const keptBytes = (
       }
       const shading = direct.includes(number) ? internals.objects.deref(pdfReference(number, 0)) : pdfReference(number, 0);
       try {
-        paints.shadingColour(shading, use, undefined, false);
+        paints.shadingPaint(shading, use, undefined, undefined);
       } catch {
         // A shading that fails is kept as failed.
       }
@@ -177,8 +177,8 @@ const exponential = (number: number, entries = ''): Array<TestObject> => [
   { number, body: `<</ShadingType 2/ColorSpace/DeviceGray/Coords[0 0 1 0]/Function ${String(number + 1)} 0 R${entries}>>` },
   { number: number + 1, body: '<</FunctionType 2/Domain[0 1]/N 1>>' },
 ];
-// One output and one function: 256 + 8 × 2.
-const ONE_OUTPUT = 272;
+// One output at each of 257 samples and one function: 512 + 8 × 258.
+const ONE_OUTPUT = 2576;
 
 // Shading 120 in DeviceRGB whose Function entry is `functionEntry`.
 const rgb = (functionEntry: string): TestObject => ({ number: 120, body: `<</ShadingType 2/ColorSpace/DeviceRGB/Coords[0 0 1 0]/Function ${functionEntry}>>` });
@@ -210,12 +210,12 @@ describe('what the kept colours of shadings are counted as holding', () => {
   it('counts the outputs and the functions of each shading, and a failed one at 256 bytes', () => {
     expect([
       keptBytes(exponential(100), [100]),
-      // Three outputs of one function: 256 + 8 × 4; three functions of one output each: 256 + 8 × 6.
+      // Three outputs of one function at each of 257 samples: 512 + 8 × (771 + 1); three functions of one output each: 512 + 8 × (771 + 3).
       keptBytes([rgb('<</FunctionType 2/Domain[0 1]/C0[0 0 0]/C1[1 1 1]/N 1>>')], [120], { use: RGB }),
       keptBytes([rgb('[<</FunctionType 2/Domain[0 1]/N 1>> <</FunctionType 2/Domain[0 1]/N 1>> <</FunctionType 2/Domain[0 1]/N 1>>]')], [120], { use: RGB }),
       keptBytes(CYCLIC, [130]),
       keptBytes([...exponential(100), ...CYCLIC], [100, 130]),
-    ]).toStrictEqual([ONE_OUTPUT, 288, 304, 256, ONE_OUTPUT + 256]);
+    ]).toStrictEqual([ONE_OUTPUT, 6688, 6704, 256, ONE_OUTPUT + 256]);
   });
 
   it('counts a shading that is not an indirect object with its dictionary, and keeps none that alone counts more than 4 MiB', () => {
@@ -275,7 +275,7 @@ describe('what painting a kept shading again charges', () => {
   });
 });
 
-// The reason of the ResourceLimitError that drawing shading 100 of `objects` flat throws with the shading colours kept under renderPage's keptStateScaleBytes `kept`, the colour resolver's at the default, or 'none' when it gives a colour, and the processed bytes the drawing charged.
+// The reason of the ResourceLimitError that drawing shading 100 of `objects` throws with the shading colours kept under renderPage's keptStateScaleBytes `kept`, the colour resolver's at the default, or `none` when it draws, and the processed bytes the drawing charged.
 const refusalAt = (objects: ReadonlyArray<TestObject>, kept: number): { readonly reason: string; readonly bytes: number } =>
   inOperation(() => {
     const internals = internalsOf(loadDocument(textPdfBytes({ pages: [{ content: '' }], objects })));
@@ -285,7 +285,7 @@ const refusalAt = (objects: ReadonlyArray<TestObject>, kept: number): { readonly
     const paints = new PaintColours(new RenderColours(internals), internals, () => undefined, kept);
     const before = currentMeter().used;
     try {
-      paints.shadingColour(pdfReference(100, 0), GRAY, undefined, false);
+      paints.shadingPaint(pdfReference(100, 0), GRAY, undefined, undefined);
     } catch (error: unknown) {
       if (error instanceof ResourceLimitError) {
         return { reason: error.reason, bytes: currentMeter().used - before };
@@ -321,21 +321,21 @@ describe('the bounds keptStateScaleBytes scales', () => {
   });
 
   it('keeps the scaled count of shadings, dropping the oldest to keep one more', () => {
-    // Each entry counts ONE_OUTPUT, 272 bytes, far below the scaled bound on bytes, so the count binds: 9 shadings keep 8.
-    expect([keptBytes(shadings(8), numbers(8), { kept }), keptBytes(shadings(9), numbers(9), { kept })]).toStrictEqual([8 * 272, 8 * 272]);
+    // Each entry counts ONE_OUTPUT, 2,576 bytes, far below the scaled bound on bytes, so the count binds: 9 shadings keep 8.
+    expect([keptBytes(shadings(8), numbers(8), { kept }), keptBytes(shadings(9), numbers(9), { kept })]).toStrictEqual([8 * 2576, 8 * 2576]);
   });
 
   it('drops the kept colours a build needs room for once the kept colours and the build would pass the scaled bound', () => {
-    // Two shadings kept, 544 bytes, and a third whose build counts the bound less those, or one byte more, which drops the first painted.
+    // Two shadings kept, 5,152 bytes, and a third whose build counts the bound less those, or one byte more, which drops the first painted.
     const room = bound - 2 * ONE_OUTPUT;
     expect([keptBytes(roomFor(room, 0), [120, 130, 110], { kept }), keptBytes(roomFor(room + 1, 0), [120, 130, 110], { kept })]).toStrictEqual([
-      3 * 272,
-      2 * 272,
+      3 * 2576,
+      2 * 2576,
     ]);
   });
 
   it('keeps no shading whose entry alone counts more than the scaled bound', () => {
-    // A shading whose P array holds one number counts 2,639 bytes for its dictionary, 272 for its outputs and a byte for each character of its string.
+    // A shading whose P array holds one number counts 2,639 bytes for its dictionary, 2,576 for its outputs and a byte for each character of its string.
     const characters = bound - ONE_OUTPUT - directCount(1, 0);
     expect([directKept(1, characters, undefined, kept), directKept(1, characters + 1, undefined, kept)]).toStrictEqual([524_288, 0]);
   });

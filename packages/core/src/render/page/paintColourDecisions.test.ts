@@ -25,7 +25,7 @@ const keptBytes = (objects: ReadonlyArray<TestObject>, painted: ReadonlyArray<nu
     const paints = new PaintColours(new RenderColours(internals), internals, () => undefined);
     for (const number of painted) {
       try {
-        paints.shadingColour(pdfReference(number, 0), GRAY, undefined, false);
+        paints.shadingPaint(pdfReference(number, 0), GRAY, undefined, undefined);
       } catch {
         // kept as failed
       }
