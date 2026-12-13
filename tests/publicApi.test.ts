@@ -3,6 +3,7 @@ import type {
   EncodedStream,
   ImageRowsOptions,
   ObjectStreamMode,
+  PdfDirectObject,
   PdfObject,
   RandomAccessSource,
   SaveOptions,
@@ -35,6 +36,7 @@ import {
   listFontFaces,
   listFonts,
   loadDocument,
+  ownedCopy,
   parseOpenTypeFont,
   pdfDate,
   pdfInteger,
@@ -164,6 +166,7 @@ describe('public API', () => {
         'multiply',
         'negate',
         'orderGlyphs',
+        'ownedCopy',
         'parseIccProfile',
         'parseOpenTypeFont',
         'parsePdfDate',
@@ -263,6 +266,30 @@ describe('borrowed loaded objects', () => {
       throw new Error('expected dictionaries');
     }
     expect(copy.entries.get(values)).not.toBe(borrowed.entries.get(values));
+  });
+
+  it('edits owned copies of borrowed values, sharing only stream data', () => {
+    const document = loadDocument(file.bytes);
+    const borrowed = document.read(dictionary);
+    const borrowedStream = document.read(stream);
+    const copy = ownedCopy(borrowed);
+    const streamCopy = ownedCopy(borrowedStream);
+    if (copy.kind !== 'dictionary' || streamCopy.kind !== 'stream' || borrowedStream.kind !== 'stream') {
+      throw new Error('expected a dictionary and a stream');
+    }
+    const added = document.object(streamCopy);
+    copy.entries.set(pdfName('Stream').bytes, added);
+    document.set(dictionary, copy);
+    expect(streamCopy.data).toBe(borrowedStream.data);
+    expect(streamCopy.dictionary).not.toBe(borrowedStream.dictionary);
+    const valuesEntry: readonly [Uint8Array, PdfDirectObject] = [values, { kind: 'array', items: [pdfInteger(2), pdfInteger(5)] }];
+    expect(borrowed).toStrictEqual({ kind: 'dictionary', entries: new PdfDictionaryEntries([valuesEntry]) });
+    const saved = loadDocument(document.save({ mode: 'full' }).toBytes());
+    expect(saved.get(dictionary)).toStrictEqual({
+      kind: 'dictionary',
+      entries: new PdfDictionaryEntries([valuesEntry, [pdfName('Stream').bytes, added]]),
+    });
+    expect(saved.encodedStream(added).data).toStrictEqual(latin1Bytes('J'.repeat(1024 * 1024)));
   });
 
   it('parses a distinct value after eviction and keeps the earlier value readable', () => {

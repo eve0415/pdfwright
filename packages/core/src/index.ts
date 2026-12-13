@@ -79,6 +79,7 @@ export {
 } from './object/pdfObject.ts';
 export { contiguousStreamBytes } from './object/streamBytes.ts';
 export type { SegmentedStreamBytes } from './object/streamBytes.ts';
+export { ownedCopy } from './object/publicObject.ts';
 export type { PdfObject, ReadonlyPdfObject, StreamBytes } from './object/publicObject.ts';
 export type {
   InvalidObjectReason,

@@ -1,12 +1,11 @@
-import type { PdfDictionaryEntries } from './pdfDictionaryEntries.ts';
-import type { PdfDirectObject } from './pdfObject.ts';
+import type { PdfDirectObject, ReadonlyPdfDictionary, ReadonlyPdfDirectObject } from './pdfObject.ts';
 
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 
 import { nullEntriesOf } from './pdfDictionaryEntries.ts';
 
-type Container = Extract<PdfDirectObject, { kind: 'array' | 'dictionary' }>;
+type Container = Extract<ReadonlyPdfDirectObject, { kind: 'array' | 'dictionary' }>;
 
 /** When a walk of one value starts checking identities, and how far it may repeat itself. */
 export interface WalkLimits {
@@ -31,7 +30,7 @@ export const DEFAULT_WALK_LIMITS: WalkLimits = { recursionDepth: 256, trackAfter
  */
 export const DEFAULT_COPY_LIMITS: WalkLimits = { recursionDepth: 256, trackAfterValues: 1_000_000, maxRepeatedValues: 65_536 };
 
-const heldBy = (container: Container): ReadonlyArray<PdfDirectObject | undefined> | PdfDictionaryEntries =>
+const heldBy = (container: Container): ReadonlyArray<ReadonlyPdfDirectObject | undefined> | ReadonlyPdfDictionary =>
   container.kind === 'array' ? container.items : container.entries;
 
 /**
@@ -48,7 +47,7 @@ export class ValueWalk {
   private readonly subject: string;
   private repeated: number;
   // True while the walk is inside the container; created when the first container is entered.
-  private seen: Map<ReadonlyArray<PdfDirectObject | undefined> | PdfDictionaryEntries, boolean> | undefined;
+  private seen: Map<ReadonlyArray<ReadonlyPdfDirectObject | undefined> | ReadonlyPdfDictionary, boolean> | undefined;
 
   // Fields are assigned here rather than by initializers, which run as a separate function on every construction.
   constructor(subject: string, limits: WalkLimits) {
