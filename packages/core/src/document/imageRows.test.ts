@@ -458,6 +458,27 @@ describe('imageRows', () => {
       expect(charged).toBe(decoded);
     });
 
+    it('charges a budget the conversion that generates the image, image bytes included, as decodeStream does, only for rows read inside its entry', () => {
+      // The processed and image bytes a budget is charged for the call made inside an entry and every row read inside another entry or after it.
+      const spent = (inEntry: boolean) => {
+        const document = loadImagePage();
+        convert(document);
+        const budget = createBudget([document]);
+        const generator = budget.run(() => [document.imageRows(pdfReference(5, 0))])[0];
+        const read = () => [...(generator ?? [])];
+        expect(inEntry ? budget.run(read) : read()).toHaveLength(3);
+        return { processed: budget.processedBytes.spent, image: budget.imageBytes.spent };
+      };
+      const decoded = loadImagePage();
+      convert(decoded);
+      const budget = createBudget([decoded]);
+      budget.run(() => decoded.decodeStream(pdfReference(5, 0)));
+      expect(budget.imageBytes.spent).toBeGreaterThan(0);
+      expect(spent(true)).toStrictEqual({ processed: budget.processedBytes.spent, image: budget.imageBytes.spent });
+      // The call reads only the conversion's edited objects, which cost nothing to read.
+      expect(spent(false)).toStrictEqual({ processed: 0, image: 0 });
+    });
+
     it('reads the image as it was at the call when a conversion replaces it before the first row', () => {
       const document = loadImagePage();
       const reference = pdfReference(5, 0);
