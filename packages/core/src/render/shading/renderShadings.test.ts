@@ -4,6 +4,7 @@ import type { RenderedPage } from '../renderPage.ts';
 import { describe, expect, it } from 'vitest';
 
 import { loadDocument } from '../../document/loadDocument.ts';
+import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { streamBody } from '../../testing/pdfBuilder.ts';
 import { textPdfBytes } from '../../testing/textPdf.ts';
 import { renderPage } from '../renderPage.ts';
@@ -380,6 +381,34 @@ describe('mesh shadings in detail', () => {
       true,
       ['paint-not-drawn'],
     ]);
+  });
+
+  it("ends the page when a mesh's stream decodes past the document's maxDecodedBytes", () => {
+    // Three vertices of 4 bytes each: 12 bytes of data.
+    const meshed = (maxDecodedBytes: number): RenderedPage =>
+      renderPage(
+        loadDocument(
+          textPdfBytes({
+            pages: [{ mediaBox: '0 0 16 4', resources: '/Shading<</Sh 10 0 R>>', content: '/Sh sh' }],
+            objects: [
+              {
+                number: 10,
+                body: mesh('/ShadingType 4/ColorSpace/DeviceGray/BitsPerCoordinate 8/BitsPerComponent 8/BitsPerFlag 8/Decode[0 255 0 255 0 1]', [
+                  [0, 0, 0, 0],
+                  [0, 16, 0, 0],
+                  [0, 0, 4, 0],
+                ]),
+              },
+            ],
+          }),
+          { maxDecodedBytes },
+        ),
+        0,
+        { size: PPI_72 },
+      );
+    expect(meshed(12).warnings).toStrictEqual([]);
+    expect(() => meshed(11)).toThrow(ResourceLimitError);
+    expect(() => meshed(11)).toThrow(expect.objectContaining({ reason: 'max-decoded-bytes' }));
   });
 
   it('skips a lattice whose two rows the render memory cannot hold', () => {
