@@ -438,39 +438,91 @@ describe('openSampleRows', () => {
       ]);
     });
 
-    it("reserves five predictor rows and three bytes while the rows are read, refused past the memory's room and released when the iterator is returned", () => {
-      // A predictor row of 2 RGB samples is 6 bytes, so 5 × 6 + 3 = 33 bytes are held.
+    it('cuts image rows from predictor rows shorter than them, undoing a partial last predictor row as far as it goes, as decodeStream does', () => {
+      // DeviceGray images of 9 by 3 and 6 by 3 samples, 27 and 18 bytes, predicted in rows of 4 bytes: the last predictor row holds 3 bytes and 2.
+      const samples = [12, 250, 7, 99, 0, 31, 64, 200, 3, 77, 141, 18, 5, 66, 190, 240, 1, 33, 120, 9, 44, 202, 17, 88, 230, 61, 150];
+      const predictorRows = (count: number): Array<Array<number>> =>
+        Array.from({ length: Math.ceil(count / 4) }, (_, row) => samples.slice(row * 4, Math.min(count, row * 4 + 4)));
+      // PNG Up (2): each byte less the byte above it.
+      const up = predictorRows(27).flatMap((row, index) => [
+        2,
+        ...row.map((byte, column) => (byte - (index === 0 ? 0 : (samples[(index - 1) * 4 + column] ?? 0)) + 256) % 256),
+      ]);
+      // TIFF Predictor 2: each byte after the first of a row less the byte to its left.
+      const tiff = predictorRows(18).flatMap(row => row.map((byte, column) => (column === 0 ? byte : (byte - (row[column - 1] ?? 0) + 256) % 256)));
+      const { internals, streams } = load([
+        { dictionary: '/Width 9/Height 3/BitsPerComponent 8/Filter/FlateDecode/DecodeParms<</Predictor 12/Columns 4>>', data: flate(up) },
+        { dictionary: '/Width 6/Height 3/BitsPerComponent 8/Filter/FlateDecode/DecodeParms<</Predictor 2/Columns 4>>', data: flate(tiff) },
+      ]);
+      const png = measured(() => drain(rowsOf(openSampleRows(internals, at(streams, 0), optionsOf({ width: 9, height: 3, channels: 1, bits: 8 })))));
+      const tiffRows = measured(() => drain(rowsOf(openSampleRows(internals, at(streams, 1), optionsOf({ width: 6, height: 3, channels: 1, bits: 8 })))));
+      expect([png.result, tiffRows.result]).toStrictEqual([
+        [samples.slice(0, 9), samples.slice(9, 18), samples.slice(18, 27)],
+        [samples.slice(0, 6), samples.slice(6, 12), samples.slice(12, 18)],
+      ]);
+    });
+
+    it('decodes a TIFF predictor row longer than the image row only as far as the chunk that holds the image row', () => {
+      // A DeviceGray image of 3,509 by 1 samples whose TIFF predictor rows are 4,194,304 samples of 1 bit, 524,288 bytes: the first inflated chunk of 64 KiB is undone as it arrives and fills the predictor's first chunk, which holds the image row.
+      const data = Uint8Array.from({ length: 524_288 }, (_, index) => (index * 37 + 11) % 256);
+      const encoded = deflateZlib(data);
+      const { internals, streams } = load([
+        {
+          dictionary: '/Width 3509/Height 1/BitsPerComponent 8/Filter/FlateDecode/DecodeParms<</Predictor 2/BitsPerComponent 1/Columns 4194304>>',
+          data: encoded,
+        },
+      ]);
+      // Each bit of the row is its encoded bit plus the bit before it, modulo 2 (ISO 32000-1:2008, 7.4.4.4, NOTE 1).
+      let bit = 0;
+      const expected = [...data.subarray(0, 3509)].map(byte => {
+        let decoded = 0;
+        for (let shift = 7; shift >= 0; shift--) {
+          bit ^= (byte >> shift) & 1;
+          decoded |= bit << shift;
+        }
+        return decoded;
+      });
+      const grid = { width: 3509, height: 1, channels: 1, bits: 8 } as const;
+      const rows = measured(() => drain(rowsOf(openSampleRows(internals, at(streams, 0), optionsOf(grid)))));
+      expect(rows).toStrictEqual({ result: [expected], processed: encoded.length + 65_536 + 65_536, images: 3509 });
+    });
+
+    it("reserves the stages' buffers and the predictor's row while the rows are read, refused past the memory's room and released when the iterator is returned", () => {
+      // The FlateDecode stage holds 2 × 64 KiB of chunks, its 32 KiB window and 128.25 KiB of Huffman tables, 295,168 bytes; the predictor's stage 2 × 64 KiB, 131,072 bytes; and its row of 2 RGB samples 6 bytes: 426,246 bytes.
       const dictionary = '/Width 2/Height 2/BitsPerComponent 8/Filter/FlateDecode/DecodeParms<</Predictor 2/Colors 3/Columns 2>>';
       const { internals, streams } = load([{ dictionary, data: flate([10, 20, 30, 5, 5, 5, 200, 100, 50, 246, 20, 246]) }]);
       const grid = { width: 2, height: 2, channels: 3, bits: 8 } as const;
-      const memory = new RenderMemory({ maxRenderBytes: 33 });
+      const memory = new RenderMemory({ maxRenderBytes: 426_246 });
       const held = measured(() => {
         const rows = rowsOf(openSampleRows(internals, at(streams, 0), optionsOf(grid, { memory })));
         const first = take(rows, 1);
-        const during = memory.usedBytes;
         rows.return?.(undefined);
-        return { first, during, after: memory.usedBytes };
+        return { first, peak: memory.peakBytes, after: memory.usedBytes };
       });
-      expect(held.result).toStrictEqual({ first: [[10, 20, 30, 15, 25, 35]], during: 33, after: 0 });
-      const tight = new RenderMemory({ maxRenderBytes: 32 });
+      expect(held.result).toStrictEqual({ first: [[10, 20, 30, 15, 25, 35]], peak: 426_246, after: 0 });
+      const tight = new RenderMemory({ maxRenderBytes: 426_245 });
       expect(() => measured(() => take(rowsOf(openSampleRows(internals, at(streams, 0), optionsOf(grid, { memory: tight }))), 1))).toThrow(
         expect.objectContaining({ reason: 'max-render-bytes' }),
       );
       expect(tight.usedBytes).toBe(0);
     });
+
     it.each([
-      ['Predictor 15/Colors 1000000000/Columns 99999999', 'PNG rows of 99,999,999,000,000,000 bytes'],
-      ['Predictor 2/Colors 1000000000/Columns 99999999', 'TIFF rows of as many'],
-      ['Predictor 15/Colors 10000000/Columns 100000000/BitsPerComponent 16', 'rows of 2,000,000,000,000,000 bytes, five of them 10^16'],
-    ])('refuses a predictor of %s, %s, which pass 2^53 held, with ResourceLimitError max-render-bytes before reserving', parameters => {
+      ['Predictor 15/Colors 1000000000/Columns 99999999', 'PNG rows of 99,999,999,000,000,000 bytes', [0, 0]],
+      ['Predictor 2/Colors 1000000000/Columns 99999999', 'TIFF rows of as many', [2, 0]],
+      ['Predictor 15/Colors 10000000/Columns 100000000/BitsPerComponent 16', 'rows of 2,000,000,000,000,000 bytes', [0, 0]],
+    ])('decodes the bytes that arrive of a predictor of %s, %s, holding only them', (parameters, _rows, firstRow) => {
+      // The 6 bytes 2 0 0 2 0 0 are the start of a first predictor row: tagged Up from a row of zeros under a PNG predictor, and the first sample under TIFF Predictor 2, so either way they decode to themselves less a PNG tag.
       const dictionary = `/Width 2/Height 2/BitsPerComponent 8/Filter/FlateDecode/DecodeParms<</${parameters}>>`;
       const { internals, streams } = load([{ dictionary, data: flate([2, 0, 0, 2, 0, 0]) }]);
       const memory = new RenderMemory();
-      const first = (): Array<Array<number>> =>
-        measured(() => take(rowsOf(openSampleRows(internals, at(streams, 0), optionsOf({ width: 2, height: 2, channels: 1, bits: 8 }, { memory }))), 1)).result;
-      expect(first).toThrow(ResourceLimitError);
-      expect(first).toThrow(expect.objectContaining({ reason: 'max-render-bytes' }));
-      expect(memory.usedBytes).toBe(0);
+      const read = measured(() => {
+        const rows = rowsOf(openSampleRows(internals, at(streams, 0), optionsOf({ width: 2, height: 2, channels: 1, bits: 8 }, { memory })));
+        const first = take(rows, 1);
+        rows.return?.(undefined);
+        return first;
+      });
+      expect({ first: read.result, after: memory.usedBytes }).toStrictEqual({ first: [firstRow], after: 0 });
     });
   });
 

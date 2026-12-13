@@ -1673,7 +1673,7 @@ const oneBitImageSource = (): Uint8Array<ArrayBuffer> =>
     imageObject('/Width 8/Height 3/ColorSpace/DeviceGray/BitsPerComponent 1', Uint8Array.of(0b1100_1010, 0b0111_0001, 0b1000_0110)),
   ]);
 
-// A Flate DeviceGray image of 6 by 4 samples whose rows carry the PNG Up predictor (ISO 32000-1:2008, 7.4.4.4), each row charged before it is undone, beside the output undoing it charges.
+// A Flate DeviceGray image of 6 by 4 samples whose rows carry the PNG Up predictor (ISO 32000-1:2008, 7.4.4.4), undone as its bytes arrive and charged its output as the predictor yields it.
 const predictorImageSource = (): Uint8Array<ArrayBuffer> => {
   const rows = [
     [2, 40, 90, 15, 200, 7, 120],
@@ -1692,7 +1692,7 @@ const predictorImageSource = (): Uint8Array<ArrayBuffer> => {
   ]);
 };
 
-// A Flate DeviceRGB image of 4 by 3 samples whose rows carry the TIFF predictor, each component a difference from the one to its left (ISO 32000-1:2008, 7.4.4.4), each row charged before it is undone, beside the output undoing it charges.
+// A Flate DeviceRGB image of 4 by 3 samples whose rows carry the TIFF predictor, each component a difference from the one to its left (ISO 32000-1:2008, 7.4.4.4), undone as its bytes arrive and charged its output as the predictor yields it.
 const tiffPredictorImageSource = (): Uint8Array<ArrayBuffer> => {
   const samples = Array.from({ length: 36 }, (_, index) => (index * 41 + 17) % 256);
   const differences = samples.map((sample, index) => (index % 12 < 3 ? sample : (sample - (samples[index - 3] ?? 0) + 256) % 256));

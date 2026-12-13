@@ -508,8 +508,8 @@ describe('the filters of one image', () => {
 });
 
 describe('the rows of a lone FlateDecode predictor', () => {
-  it('draws the placeholder for an image whose predictor rows, sized by their Colors and Columns, pass 2^53 bytes held, then the rest of the page', () => {
-    // Rows of 10^9 × 99,999,999 bytes, five of them held, pass 2^53 − 1 whatever maxRenderBytes is.
+  it('draws the bytes the data holds of an image whose predictor rows, sized by their Colors and Columns, pass 2^53 bytes, then the rest of the page', () => {
+    // Rows of 10^9 × 99,999,999 bytes, of which the data holds the tag and 5 bytes of the first, tagged Up from a row of zeros: the samples 0 0 over 2 0.
     const page = renderImagePage({
       width: 3,
       height: 2,
@@ -522,8 +522,8 @@ describe('the rows of a lone FlateDecode predictor', () => {
         ),
       ],
     });
-    expect([...page.rgba]).toStrictEqual(rgbaRows([PLACEHOLDER, PLACEHOLDER, [255, 0, 0, 255]], [PLACEHOLDER, PLACEHOLDER, [255, 0, 0, 255]]));
-    expect(page.warnings).toStrictEqual([overLimit('max-render-bytes')]);
+    expect([...page.rgba]).toStrictEqual(rgbaRows([grey(0), grey(0), [255, 0, 0, 255]], [grey(2), grey(0), [255, 0, 0, 255]]));
+    expect(page.warnings).toStrictEqual([]);
   });
 });
 
