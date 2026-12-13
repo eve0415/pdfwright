@@ -17,6 +17,7 @@ import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { deflateZlib } from '../flate/deflate.ts';
 import { walkPaints } from '../inspect/paints/walkPaints.ts';
+import { readMetadata } from '../metadata/readMetadata.ts';
 import { pdfReference } from '../object/pdfObject.ts';
 import { renderPage } from '../render/renderPage.ts';
 import { gammaCurveTag, iccProfileBytes, sampledCurveTag } from '../testing/iccProfileBytes.ts';
@@ -720,6 +721,89 @@ describe('a refused read of the source', () => {
     const cause = refusal instanceof ResourceLimitError ? refusal.cause : undefined;
     expect(cause).toBeInstanceOf(InvalidArgumentError);
     expect(cause).toMatchObject({ reason: 'source-read-reentry' });
+  });
+});
+
+// A file whose catalog's Metadata, object 3, is an unfiltered stream of `length` spaces, read from a source that holds only the bytes around that data, with the cross-reference table after it (ISO 32000-1:2008, 7.5.4); `reads` records each read as its offset and length.
+const longStreamFile = (length: number, reads: Array<readonly [number, number]> = []) => {
+  let objects = '%PDF-1.7\n';
+  const offsets: Array<number> = [];
+  for (const body of ['<</Type/Catalog/Pages 2 0 R/Metadata 3 0 R>>', '<</Type/Pages/Kids[]/Count 0>>']) {
+    offsets.push(objects.length);
+    objects += `${String(offsets.length)} 0 obj\n${body}\nendobj\n`;
+  }
+  offsets.push(objects.length);
+  const front = latin1Bytes(`${objects}3 0 obj\n<</Type/Metadata/Subtype/XML/Length ${String(length)}>>\nstream\n`);
+  const start = front.length;
+  const end = start + length;
+  const afterData = '\nendstream\nendobj\n';
+  const rows = offsets.map(offset => `${String(offset).padStart(10, '0')} 00000 n \n`).join('');
+  const back = latin1Bytes(
+    `${afterData}xref\n0 4\n0000000000 65535 f \n${rows}trailer\n<</Size 4/Root 1 0 R>>\nstartxref\n${String(end + afterData.length)}\n%%EOF\n`,
+  );
+  const source: RandomAccessSource = {
+    byteLength: end + back.length,
+    read(offset, target) {
+      reads.push([offset, target.length]);
+      target.fill(0x20);
+      if (offset < start) {
+        target.set(front.subarray(offset, offset + target.length));
+      }
+      const from = Math.max(offset, end);
+      if (from < offset + target.length) {
+        target.set(back.subarray(from - end, offset + target.length - end), from - offset);
+      }
+      return target.length;
+    },
+  };
+  return { source, start };
+};
+
+describe('a read of the source too long to hold', () => {
+  // 2^50 bytes, past the length of any ArrayBuffer an engine allocates, so the array for a read of all of it cannot be created (ECMA-262 16th edition (ES2025), 6.2.9.1).
+  const HUGE = 2 ** 50;
+  const room: LoadOptions = { sourcePageBytes: PAGE, maxProcessedBytes: 2 ** 52, maxDecodedBytes: 2 ** 52, maxImageBytes: 2 ** 52 };
+
+  it('throws ResourceLimitError source-read-allocation-failed with what was asked for, before asking the source', () => {
+    const reads: Array<readonly [number, number]> = [];
+    const { source, start } = longStreamFile(HUGE, reads);
+    const document = loadDocument(source, room);
+    let refusal: unknown;
+    try {
+      document.decodeStream(pdfReference(3, 0));
+    } catch (error: unknown) {
+      refusal = error;
+    }
+    expect(refusal).toBeInstanceOf(ResourceLimitError);
+    expect(refusal).toMatchObject({ reason: 'source-read-allocation-failed', offset: start, length: HUGE });
+    expect(refusal instanceof ResourceLimitError ? refusal.cause : undefined).toBeInstanceOf(RangeError);
+    expect(reads.filter(([, length]) => length > PAGE)).toStrictEqual([]);
+  });
+
+  it('passes the refusal through readMetadata, which would report a stream it cannot decode', () => {
+    const document = loadDocument(longStreamFile(HUGE).source, room);
+    // The catalog scope reads the document packet and scans no bytes of the file.
+    const read = () => readMetadata(document, { scope: 'catalog' });
+    expect(read).toThrow(ResourceLimitError);
+    expect(read).toThrow(expect.objectContaining({ reason: 'source-read-allocation-failed' }));
+  });
+
+  it("keeps a RangeError the source's read throws as source-read-failed, its cause", () => {
+    const { source, start } = longStreamFile(10_000);
+    const thrown = new RangeError('the store refuses the range');
+    // The source throws for the one read longer than a page, of the stream's data.
+    const failing: RandomAccessSource = {
+      byteLength: source.byteLength,
+      read(offset, target) {
+        if (target.length > PAGE) {
+          throw thrown;
+        }
+        return source.read(offset, target);
+      },
+    };
+    const decode = () => loadDocument(failing, { sourcePageBytes: PAGE }).decodeStream(pdfReference(3, 0));
+    expect(decode).toThrow(ResourceLimitError);
+    expect(decode).toThrow(expect.objectContaining({ reason: 'source-read-failed', offset: start, length: 10_000, cause: thrown }));
   });
 });
 

@@ -113,14 +113,28 @@ export class SourcePages implements RangeReader {
     return this.held.has(bytes.buffer);
   }
 
-  // Reads `length` bytes from `offset` into a new array through the source's read, refusing a read made while one runs, any result other than the count asked for, and a throw.
+  // Reads `length` bytes from `offset` into a new array through the source's read, refusing a read made while one runs, an array that cannot be allocated, any result other than the count asked for, and a throw.
   private fill(offset: number, length: number): Uint8Array<ArrayBuffer> {
-    const target = new Uint8Array(length);
     if (length === 0) {
-      return target;
+      return new Uint8Array(0);
     }
     if (this.reading) {
       throw new InvalidArgumentError("the source's read read the document it serves", 'source-read-reentry');
+    }
+    let target: Uint8Array<ArrayBuffer>;
+    try {
+      target = new Uint8Array(length);
+    } catch (error: unknown) {
+      // ECMA-262 16th edition (ES2025), 6.2.9.1: CreateByteDataBlock throws a RangeError when it cannot allocate the block. A RangeError from anywhere else is not caught here.
+      if (error instanceof RangeError) {
+        throw new ResourceLimitError(
+          'source-read-allocation-failed',
+          `the array for the source's read of ${String(length)} bytes at offset ${String(offset)} could not be allocated`,
+          offset,
+          { cause: error, length },
+        );
+      }
+      throw error;
     }
     let result: CallbackResult;
     this.reading = true;

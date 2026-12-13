@@ -89,6 +89,7 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `read-refused` — A loaded document's `beforeRead` callback threw before a parse of an object or a decode of an object stream; the thrown value is the error's `cause`.
  * - `recursive-form` — A form XObject paints itself through Do operators.
  * - `source-read-failed` — The `read` of a loaded document's RandomAccessSource threw; the thrown value is the error's `cause`, and `offset` and `length` say what was asked for.
+ * - `source-read-allocation-failed` — The array for a read of a loaded document's RandomAccessSource could not be allocated, so the source was not asked; the engine's RangeError is the error's `cause`, and `offset` and `length` say what was asked for.
  * - `reference-cycle-steps` — Work spent describing reference cycles during comparison.
  * - `reference-depth` — References followed when describing a compared value.
  * - `render-dash-steps` — Entries in a dash array or dash steps across a stroke, at most 65,536.
@@ -191,6 +192,7 @@ export type ResourceLimitReason =
   | 'read-refused'
   | 'recursive-form'
   | 'source-read-failed'
+  | 'source-read-allocation-failed'
   | 'reference-cycle-steps'
   | 'reference-depth'
   | 'render-dash-steps'
@@ -211,9 +213,9 @@ export class ResourceLimitError extends PdfwrightError {
   override readonly code = 'resource-limit' as const;
 
   readonly reason: ResourceLimitReason;
-  /** The byte offset where the limit was exceeded, when the reader has one; for `source-read-failed`, where the refused read started. */
+  /** The byte offset where the limit was exceeded, when the reader has one; for `source-read-failed` and `source-read-allocation-failed`, where the refused read started. */
   declare readonly offset?: number;
-  /** For `source-read-failed`, the number of bytes the refused read asked for. */
+  /** For `source-read-failed` and `source-read-allocation-failed`, the number of bytes the refused read asked for. */
   declare readonly length?: number;
 
   constructor(reason: ResourceLimitReason, message: string, offset?: number, options?: ErrorOptions & { readonly length?: number }) {
