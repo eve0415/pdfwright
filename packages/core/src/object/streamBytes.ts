@@ -68,6 +68,24 @@ export class SourceStreamBytes {
   owned(): Uint8Array<ArrayBuffer> {
     return this.reader.readRange(this.start, this.end, false);
   }
+
+  /** The same data, with `around` run before and after each read of the source. */
+  readAround(around: () => void): SourceStreamBytes {
+    const { reader } = this;
+    return new SourceStreamBytes(
+      {
+        pageBytes: reader.pageBytes,
+        readRange: (start, end, held) => {
+          around();
+          const bytes = reader.readRange(start, end, held);
+          around();
+          return bytes;
+        },
+      },
+      this.start,
+      this.end,
+    );
+  }
 }
 
 /** The bytes of one stream, in a single array or in ordered spans, or, inside the library, still in a source read in pages. */
@@ -154,6 +172,21 @@ export const streamSpans = (bytes: StreamBytes): ReadonlyArray<Uint8Array> => {
 };
 
 const retained = new WeakSet<SegmentedStreamBytes>();
+
+/** The arrays holding the encoded bytes in stream order, as `streamSpans` gives them, but with data in a paged source read a page at a time as the iteration reaches it, so that a reader that drops each array after it holds one page of it. */
+export const eachStreamSpan = function* (bytes: StreamBytes): Generator<Uint8Array, undefined, undefined> {
+  if (!isSourceStreamBytes(bytes)) {
+    yield* streamSpans(bytes);
+    return undefined;
+  }
+  for (let index = 0; index < bytes.spanCount; index++) {
+    yield bytes.span(index);
+  }
+  return undefined;
+};
+
+/** Stream data for a decoder that reads it in order: data in a paged source within one page read into one array, as `memoryStreamBytes` reads it, and data across pages left in the source, for the decoder to read a page at a time. */
+export const decoderStreamBytes = (bytes: StreamBytes): StreamBytes => (isSourceStreamBytes(bytes) && bytes.spanCount === 1 ? bytes.bytes() : bytes);
 
 /** Uses an internal span descriptor or snapshots a descriptor supplied by the caller. */
 export const readStreamBytes = (bytes: StreamBytes): StreamBytes =>

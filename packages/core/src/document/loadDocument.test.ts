@@ -1,10 +1,11 @@
 import type { PdfDirectObject, PdfReference } from '../object/pdfObject.ts';
 import type { PdfObject, ReadonlyPdfObject, ReadonlyPdfObjectWithoutData } from '../object/publicObject.ts';
+import type { RandomAccessSource } from '../parse/sourcePages.ts';
 import type { TestObject, TestSection } from '../testing/pdfBuilder.ts';
-import type { LoadOptions, LoadedDocument, SaveOptions } from './loadDocument.ts';
+import type { DocumentLimits, LoadOptions, LoadedDocument, SaveOptions } from './loadDocument.ts';
 
 import fc from 'fast-check';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, expectTypeOf, it } from 'vitest';
 
 import { compareDocuments } from '../compare/compareDocuments.ts';
 import { EncryptedDocumentError } from '../error/encryptedDocumentError.ts';
@@ -897,6 +898,7 @@ describe('options and arguments', () => {
     'parsedObjectCacheBytes',
     'maxPageTreeDepth',
     'maxLoadProcessedBytes',
+    'maxSourceReadBytes',
   ] as const)('refuses a %s that is not a non-negative safe integer', option => {
     expect(
       [-1, 1.5, Number.NaN, 2 ** 53, Number.MAX_SAFE_INTEGER].map(value =>
@@ -931,6 +933,127 @@ describe('options and arguments', () => {
         document.page({ __proto__: null });
       }),
     ).toBe('InvalidArgumentError');
+  });
+});
+
+// A file of `start` bytes of a header and spaces, then the catalog, an empty page tree and a classic cross-reference table (ISO 32000-1:2008, 7.5.4), read on demand so that its length costs no memory.
+const paddedSource = (start: number): RandomAccessSource => {
+  const header = latin1Bytes('%PDF-1.7\n');
+  let tail = '';
+  const offsets: Array<number> = [];
+  for (const { number, body } of [catalog, pages]) {
+    offsets.push(start + tail.length);
+    tail += `${String(number)} 0 obj\n${body}\nendobj\n`;
+  }
+  const xref = start + tail.length;
+  const entries = offsets.map(offset => `${String(offset).padStart(10, '0')} 00000 n\r\n`).join('');
+  tail += `xref\n0 3\n0000000000 65535 f\r\n${entries}trailer\n<</Size 3/Root 1 0 R>>\nstartxref\n${String(xref)}\n%%EOF\n`;
+  const end = latin1Bytes(tail);
+  return {
+    byteLength: start + end.length,
+    read(offset, target) {
+      target.fill(0x20);
+      if (offset < header.length) {
+        target.set(header.subarray(offset, offset + target.length));
+      }
+      const from = Math.max(offset, start);
+      if (from < offset + target.length) {
+        target.set(end.subarray(from - start, offset + target.length - start), from - offset);
+      }
+      return target.length;
+    },
+  };
+};
+
+describe('document limits', () => {
+  it('reports every limit option it was loaded with', () => {
+    const document = loadDocument(base.bytes, {
+      maxDecodedBytes: 1001,
+      maxNesting: 1002,
+      maxCarrierScanSteps: 1003,
+      maxPageTreeDepth: 1004,
+      maxObjectValues: 1005,
+      maxTokenBytes: 1006,
+      maxObjectStreamMembers: 1007,
+      maxProcessedBytes: 100_008,
+      maxLoadProcessedBytes: 100_009,
+      maxImageBytes: 1010,
+      maxSourceReadBytes: 1011,
+      maxRecoveredObjects: 1012,
+    });
+    expect(document.limits).toStrictEqual({
+      maxDecodedBytes: 1001,
+      maxNesting: 1002,
+      maxCarrierScanSteps: 1003,
+      maxPageTreeDepth: 1004,
+      maxObjectValues: 1005,
+      maxTokenBytes: 1006,
+      maxObjectStreamMembers: 1007,
+      maxProcessedBytes: 100_008,
+      maxLoadProcessedBytes: 100_009,
+      maxImageBytes: 1010,
+      maxSourceReadBytes: 1011,
+      maxRecoveredObjects: 1012,
+    });
+    // A limit option added to LoadOptions without a field here fails type checking.
+    expectTypeOf<keyof DocumentLimits>().toEqualTypeOf<Extract<keyof LoadOptions, `max${string}`>>();
+  });
+
+  it('reports the default of each limit option left out of a small file', () => {
+    expect(loadDocument(base.bytes).limits).toStrictEqual({
+      maxDecodedBytes: 16_777_216,
+      maxNesting: 256,
+      maxCarrierScanSteps: 16_777_216,
+      maxPageTreeDepth: 256,
+      maxObjectValues: 100_000,
+      maxTokenBytes: 65_536,
+      maxObjectStreamMembers: 100_000,
+      maxProcessedBytes: 1_073_741_824,
+      maxLoadProcessedBytes: 1_073_741_824,
+      maxImageBytes: 4_294_967_296,
+      maxSourceReadBytes: Number.POSITIVE_INFINITY,
+      maxRecoveredObjects: 1_000_000,
+    });
+  });
+
+  it('reports the defaults that grow with a long file', () => {
+    // 100 MiB of padding: 64 times the length passes both 1 GiB and 4 GiB, and one object per 9 bytes passes 1,000,000.
+    const source = paddedSource(104_857_600);
+    const { limits } = loadDocument(source);
+    expect([source.byteLength, limits.maxProcessedBytes, limits.maxLoadProcessedBytes, limits.maxImageBytes, limits.maxRecoveredObjects]).toStrictEqual([
+      104_857_817, 6_710_900_288, 6_710_900_288, 6_710_900_288, 11_650_868,
+    ]);
+  });
+
+  it('defaults maxLoadProcessedBytes to maxProcessedBytes, and reads an absent or null maxSourceReadBytes as unbounded', () => {
+    const options: LoadOptions = { maxProcessedBytes: 100_008 };
+    const loaded = loadDocument(base.bytes, options).limits;
+    // @ts-expect-error -- a caller without type checking can pass null, which leaves the allowance unbounded.
+    const nulled = loadDocument(base.bytes, { maxSourceReadBytes: null }).limits;
+    expect([loaded.maxProcessedBytes, loaded.maxLoadProcessedBytes, loaded.maxSourceReadBytes, nulled.maxSourceReadBytes]).toStrictEqual([
+      100_008,
+      100_008,
+      Number.POSITIVE_INFINITY,
+      Number.POSITIVE_INFINITY,
+    ]);
+  });
+
+  it('is frozen, so a caller cannot change what it reports', () => {
+    const document = loadDocument(base.bytes, { maxDecodedBytes: 1001 });
+    expect(Object.isFrozen(document.limits)).toBe(true);
+    expect(() => {
+      // @ts-expect-error -- every field is read-only; a caller without type checking can still try to assign one.
+      document.limits.maxDecodedBytes = 2002;
+    }).toThrow(TypeError);
+    expect(document.limits.maxDecodedBytes).toBe(1001);
+  });
+
+  it('takes its limits back as options, the Infinity of an unbounded maxSourceReadBytes included, and still refuses a negative Infinity', () => {
+    const bounded = loadDocument(base.bytes, { maxDecodedBytes: 1001, maxSourceReadBytes: 1011 }).limits;
+    const unbounded = loadDocument(base.bytes).limits;
+    expect([loadDocument(base.bytes, { ...bounded }).limits, loadDocument(base.bytes, { ...unbounded }).limits]).toStrictEqual([bounded, unbounded]);
+    expect(unbounded.maxSourceReadBytes).toBe(Number.POSITIVE_INFINITY);
+    expect(() => loadDocument(base.bytes, { maxSourceReadBytes: Number.NEGATIVE_INFINITY })).toThrow(InvalidArgumentError);
   });
 });
 

@@ -2,7 +2,7 @@ import type { StreamBytes } from '../object/streamBytes.ts';
 import type { BoundedOutput } from './boundedOutput.ts';
 
 import { ParseError } from '../error/parseError.ts';
-import { streamSpans } from '../object/streamBytes.ts';
+import { eachStreamSpan } from '../object/streamBytes.ts';
 
 const CLEAR = 256;
 const EOD = 257;
@@ -30,7 +30,7 @@ export const decodeLzwWithEnd = (data: StreamBytes, options: { readonly earlyCha
   let bits = 0;
   let previous: Uint8Array | undefined;
   let base = 0;
-  for (const span of streamSpans(data)) {
+  for (const span of eachStreamSpan(data)) {
     for (let offset = 0; offset < span.length; offset++) {
       const byte = span[offset] ?? 0;
       buffer = buffer * 256 + byte;

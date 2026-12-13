@@ -197,6 +197,25 @@ describe('reading XMP packets', () => {
     expect(findings(`${first}${packet('<rdf:Description rdf:about=""/>')}`)).toStrictEqual(['extra-xmp-packet']);
   });
 
+  it('reports anything after the packet trailer other than white space or NUL padding, at its byte offset', () => {
+    // é and the byte-order mark in the header take more bytes in UTF-8 than code units in the decoded text, so a text offset would differ.
+    const first = packet(`<rdf:Description rdf:about="" ${PDF} pdf:Producer="é"/>`);
+    const trailerEnd = new TextEncoder().encode(first).length;
+    const trailing = (residue: string): ReadonlyArray<readonly [string, ReadonlyArray<string> | null]> | string => {
+      const result = read(`${first}${residue}`);
+      return result.ok ? result.packet.findings.map(finding => [finding.code, finding.detail.match(/\d+/gu)] as const) : result.reason;
+    };
+    const bare = `<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF ${RDF}><rdf:Description rdf:about="" ${PDF} pdf:Producer="B"/></rdf:RDF></x:xmpmeta>`;
+    expect([trailing(''), trailing(' \t\r\n\u{0}\u{0}'), trailing('\u{C}'), trailing('\u{A0}'), trailing(' \u{0}\nx'), trailing(`\n${bare}`)]).toStrictEqual([
+      [],
+      [],
+      [['extra-xmp-packet', [String(trailerEnd)]]],
+      [['extra-xmp-packet', [String(trailerEnd)]]],
+      [['extra-xmp-packet', [String(trailerEnd + 3)]]],
+      [['extra-xmp-packet', [String(trailerEnd + 1)]]],
+    ]);
+  });
+
   it('accepts a missing, empty, unprefixed or mixed about and reports the subject', () => {
     expect([
       subject(descriptions('')),

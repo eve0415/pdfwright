@@ -12,7 +12,7 @@ import { refuseAfter } from '../error/workBudget.ts';
 export class BoundedOutput {
   private readonly writer = new ByteWriter();
   private readonly limit: number;
-  private readonly cap: number;
+  private cap: number;
   private readonly meter: WorkMeter | undefined;
   private readonly filter: string;
   private charged = 0;
@@ -32,6 +32,17 @@ export class BoundedOutput {
   /** Bytes written and not yet charged to the meter. */
   get uncharged(): number {
     return this.writer.length - this.charged;
+  }
+
+  /** Charges the bytes written and not yet charged, and takes the meter's room again, for a decoder whose meter other work can charge while it runs. */
+  settle(): void {
+    if (this.meter === undefined) {
+      return;
+    }
+    const produced = this.uncharged;
+    this.charged = this.writer.length;
+    this.meter.charge(produced);
+    this.cap = Math.min(this.limit, this.charged + this.meter.remaining);
   }
 
   private refuse(count: number): never {
