@@ -599,6 +599,34 @@ describe('loading from a random-access source', () => {
     ]);
   });
 
+  it('gives a read that onIndirectRead keeps uncalled past the call the followed stream, the same object at each later read', () => {
+    // Stream 4 names stream 5 as its external file (ISO 32000-1:2008, 7.3.8.2, Table 5), and image 6 names it as its ICCBased profile (8.6.5.5); its 9,000 bytes of data touch three pages of the source.
+    const bytes = buildPdf([
+      {
+        xref: 'classic',
+        trailer: '/Root 1 0 R',
+        objects: [
+          { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+          { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+          { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 10 20]>>' },
+          { number: 4, body: streamBody('/F 5 0 R', 'data') },
+          { number: 5, body: streamBody('/N 1', latin1Text(noise(9000, 3))) },
+          { number: 6, body: streamBody('/Type/XObject/Subtype/Image/Width 2/Height 1/BitsPerComponent 8/ColorSpace[/ICCBased 5 0 R]', 'ab') },
+        ],
+      },
+    ]).bytes;
+    const document = loadDocument(sourceOf(bytes), { sourcePageBytes: PAGE });
+    const kept: Array<() => ReadonlyPdfObject> = [];
+    const keep = { onIndirectRead: (_reference: unknown, read: () => ReadonlyPdfObject) => void kept.push(read) };
+    expect(() => document.decodeStream(pdfReference(4, 0), keep)).toThrow(expect.objectContaining({ reason: 'external-stream' }));
+    expect([...document.imageRows(pdfReference(6, 0), keep)]).toStrictEqual([latin1Bytes('ab')]);
+    const profile = loadDocument(segmentsOf(bytes, PAGE)).read(pdfReference(5, 0));
+    expect(profile.kind === 'stream' && 'spans' in profile.data ? profile.data.spans.length : 0).toBe(3);
+    const later = kept.map(read => read());
+    expect(later).toStrictEqual([profile, profile]);
+    expect(kept.map((read, index) => read() === later[index])).toStrictEqual([true, true]);
+  });
+
   it('refuses to save, copy or place pages from a paged source before it reads anything', () => {
     const reads: Array<readonly [number, number]> = [];
     const document = loadDocument(sourceOf(filePdf([10]), reads), { sourcePageBytes: PAGE });
