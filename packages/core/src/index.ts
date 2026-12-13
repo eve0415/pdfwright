@@ -79,7 +79,7 @@ export {
 } from './object/pdfObject.ts';
 export { contiguousStreamBytes } from './object/streamBytes.ts';
 export type { SegmentedStreamBytes } from './object/streamBytes.ts';
-export type { PdfObject, ReadonlyPdfObject, StreamBytes } from './object/publicObject.ts';
+export type { PdfObject, ReadonlyPdfObject, ReadonlyPdfObjectWithoutData, StreamBytes } from './object/publicObject.ts';
 export type {
   InvalidObjectReason,
   PdfDirectObject,
@@ -95,7 +95,7 @@ export { placePage } from './document/place/placePage.ts';
 export type { PlacePageOptions } from './document/place/placePage.ts';
 export type { PdfForm, PlacementReport } from './document/formRecord.ts';
 export { loadDocument } from './document/loadDocument.ts';
-export type { LoadOptions, LoadedDocument, ObjectLocation, SaveOptions, SourceRead } from './document/loadDocument.ts';
+export type { LoadOptions, LoadedDocument, ObjectLocation, ReadOptions, SaveOptions, SourceRead } from './document/loadDocument.ts';
 export type { RandomAccessSource } from './parse/sourcePages.ts';
 export { createBudget } from './document/budget.ts';
 export type { Budget, BudgetOptions, BudgetResult, BudgetUse } from './document/budget.ts';
@@ -103,7 +103,8 @@ export type { ImageRowsOptions } from './document/imageRows.ts';
 export type { DecodedStream, DecodeStreamOptions, EncodedStream } from './document/loadedStreams.ts';
 export type { StreamFilter } from './filter/decodeStream.ts';
 export type { DocumentStructure, StructureStatus } from './document/readStructure.ts';
-export type { BoxName, EffectiveBox, EffectiveBoxes, LoadedPage } from './document/loadedPage.ts';
+export type { BoxName, EffectiveBox, EffectiveBoxes, LoadedPage, ResourcesEntry } from './document/loadedPage.ts';
+export type { PageGeometry } from './document/pageGeometry.ts';
 export type { ResourceCategory } from './document/pageResources.ts';
 export type { SaveWarning, SaveWarningCode } from './save/saveWarning.ts';
 export { compareDocuments } from './compare/compareDocuments.ts';

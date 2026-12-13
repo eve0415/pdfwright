@@ -190,13 +190,13 @@ describe('soft masks', () => {
       'an SMask of its size whose FlateDecode data is damaged before its first row',
       '/SMask 101 0 R',
       softMask(101, '/Width 2/Height 2/BitsPerComponent 8/Filter/FlateDecode', Uint8Array.of(0x70, 0x01, 0, 0)),
-      { detail: 'image /Im1 (100 0 R) is damaged: its soft mask: invalid zlib header' },
+      { detail: 'image /Im1 (100 0 R) is damaged: its soft mask: invalid zlib header', reason: 'stream-data' },
     ],
     [
       'an SMask of another size whose FlateDecode data is damaged before its first row',
       '/SMask 101 0 R',
       softMask(101, '/Width 4/Height 4/BitsPerComponent 8/Filter/FlateDecode', Uint8Array.of(0x70, 0x01, 0, 0)),
-      { detail: 'image /Im1 (100 0 R) is damaged: its soft mask: invalid zlib header' },
+      { detail: 'image /Im1 (100 0 R) is damaged: its soft mask: invalid zlib header', reason: 'stream-data' },
     ],
     // A stencil Mask stream of another size: its first row needs one byte and the data holds none.
     [

@@ -176,6 +176,44 @@ const storedZlib = (bytes: Uint8Array): Uint8Array<ArrayBuffer> => {
 // The bytes of a stored zlib stream before its block's data.
 const STORED_HEADER = 7;
 
+// A zlib stream holding `bytes` as literals in one final fixed Huffman block (RFC 1950, 2.2; RFC 1951, 3.2.6), whose codes are packed from their most significant bit.
+const fixedLiteralsZlib = (bytes: Uint8Array): Uint8Array<ArrayBuffer> => {
+  const output: Array<number> = [];
+  let buffer = 0;
+  let count = 0;
+  const put = (value: number, length: number): void => {
+    for (let bit = 0; bit < length; bit++) {
+      buffer |= ((value >>> bit) & 1) << count;
+      count++;
+      if (count === 8) {
+        output.push(buffer);
+        buffer = 0;
+        count = 0;
+      }
+    }
+  };
+  const code = (value: number, length: number): void => {
+    for (let bit = length - 1; bit >= 0; bit--) {
+      put((value >>> bit) & 1, 1);
+    }
+  };
+  put(1, 1);
+  put(1, 2);
+  for (const byte of bytes) {
+    if (byte < 144) {
+      code(0b0011_0000 + byte, 8);
+    } else {
+      code(0b1_1001_0000 + byte - 144, 9);
+    }
+  }
+  code(0, 7);
+  if (count > 0) {
+    output.push(buffer);
+  }
+  const check = adler32(bytes);
+  return Uint8Array.of(0x78, 0x01, ...output, check >>> 24, (check >>> 16) & 0xff, (check >>> 8) & 0xff, check & 0xff);
+};
+
 // Literal LZW codes between Clear and EOD, all 9 bits wide (ISO 32000-1:2008, 7.4.4.2), for data of fewer than 250 bytes.
 const lzwLiterals = (bytes: Uint8Array): Uint8Array<ArrayBuffer> => {
   const bits = [256, ...bytes, 257].map(code => code.toString(2).padStart(9, '0')).join('');
@@ -477,16 +515,18 @@ describe('imageRows', () => {
   describe('short and long data', () => {
     const rows = sampleRows(6, 4, 31);
 
-    it.each<readonly [string, Entries, Uint8Array]>([
-      ['unfiltered data', {}, concat(rows.slice(0, 3))],
-      ['a whole zlib stream', flate(), deflateZlib(concat(rows).subarray(0, 20))],
-    ])('yields every whole row and then throws image-truncated when %s ends before the last row', (_name, entries, data) => {
+    // The offset is the length of the decoded data: on a row's end, and 2 or 5 bytes into the fourth row of 6.
+    it.each<readonly [string, Entries, Uint8Array, number]>([
+      ['unfiltered data', {}, concat(rows.slice(0, 3)), 18],
+      ['unfiltered data inside a row', {}, concat(rows).subarray(0, 23), 23],
+      ['a whole zlib stream', flate(), deflateZlib(concat(rows).subarray(0, 20)), 20],
+    ])('yields every whole row and then throws image-truncated at the end of the data when %s ends before the last row', (_name, entries, data, offset) => {
       const document = load();
       const reference = addImage(document, { ...gray(6, 4), ...entries }, data);
       const { rows: read, error } = readUntilError(document, reference);
       expect(read).toStrictEqual(rows.slice(0, 3));
       expect(error).toBeInstanceOf(ParseError);
-      expect(error).toMatchObject({ reason: 'image-truncated' });
+      expect(error).toMatchObject({ reason: 'image-truncated', offset });
     });
 
     it('yields the rows before a deflate stream cut inside the last row, then the decoder error', () => {
@@ -496,7 +536,7 @@ describe('imageRows', () => {
       expect(read).toStrictEqual(rows.slice(0, 3));
       expect(error).toBeInstanceOf(ParseError);
       // The deflate data after the 2-byte zlib header runs out at offset 25: the block header of 5 bytes and 20 bytes of the block.
-      expect(error).toMatchObject({ reason: undefined, offset: 25 });
+      expect(error).toMatchObject({ reason: 'stream-data', offset: 25 });
     });
 
     it('yields the predicted rows before a deflate stream cut inside the last row, then the decoder error', () => {
@@ -512,7 +552,20 @@ describe('imageRows', () => {
       expect(read).toStrictEqual(rows.slice(0, 3));
       expect(error).toBeInstanceOf(ParseError);
       // The deflate data after the 2-byte zlib header runs out at offset 29: the block header of 5 bytes and 24 bytes of the block.
-      expect(error).toMatchObject({ reason: undefined, offset: 29 });
+      expect(error).toMatchObject({ reason: 'stream-data', offset: 29 });
+    });
+
+    it('yields the rows before a compressed block cut inside a Huffman code, then the decoder error, as decodeStream throws it', () => {
+      const document = load();
+      // The block's 3 header bits and 8- and 9-bit literal codes put the first three rows in its first 153 bits, and the code of the 21st byte, from bit 171 to 180, is the one the cut at 176 bits leaves short.
+      const literals = Uint8Array.from({ length: 24 }, (_, index) => (index * 37 + 11) % 256);
+      const fixed = fixedLiteralsZlib(literals);
+      const reference = addImage(document, { ...gray(6, 4), ...flate() }, fixed.subarray(0, 2 + 22));
+      const { rows: read, error } = readUntilError(document, reference);
+      expect(read).toStrictEqual([literals.slice(0, 6), literals.slice(6, 12), literals.slice(12, 18)]);
+      expect(error).toBeInstanceOf(ParseError);
+      expect(error).toMatchObject({ reason: 'stream-data', offset: 22 });
+      expect(() => document.decodeStream(reference)).toThrow(expect.objectContaining({ reason: 'stream-data', offset: 22 }));
     });
 
     it.each<readonly [string, Uint8Array]>([
@@ -537,7 +590,7 @@ describe('imageRows', () => {
       expect(readUntilError(document, reference)).toStrictEqual({ rows, error: undefined });
       expect(() => document.decodeStream(reference)).toThrow(ParseError);
       // The predictor's error names the fifth row's tag: four tagged rows of seven bytes come before it.
-      expect(() => document.decodeStream(reference)).toThrow(expect.objectContaining({ reason: undefined, offset: 28 }));
+      expect(() => document.decodeStream(reference)).toThrow(expect.objectContaining({ reason: 'stream-data', offset: 28 }));
     });
   });
 
@@ -598,6 +651,30 @@ describe('imageRows', () => {
       const reference = addImage(document, entries, new Uint8Array(4));
       expect(() => document.imageRows(reference)).toThrow(ParseError);
       expect(() => document.imageRows(reference)).toThrow(expect.objectContaining({ reason: 'image-invalid' }));
+    });
+
+    it('refuses an image whose ColorSpace names a colour space resource of the page that draws it', () => {
+      // ISO 32000-1:2008, 8.9.5.1, Table 89: an image XObject's ColorSpace is a colour space; only an inline image may name a ColorSpace resource (8.9.7).
+      const document = loadDocument(
+        buildPdf([
+          {
+            xref: 'classic',
+            trailer: '/Root 1 0 R',
+            objects: [
+              { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+              { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+              {
+                number: 3,
+                body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 10 10]/Resources<</ColorSpace<</CS0/DeviceGray>>/XObject<</Im 5 0 R>>>>/Contents 4 0 R>>',
+              },
+              { number: 4, body: streamBody('', '/Im Do') },
+              { number: 5, body: streamBody('/Type/XObject/Subtype/Image/Width 2/Height 2/BitsPerComponent 8/ColorSpace/CS0', '\u0000\u0040\u0080\u00ff') },
+            ],
+          },
+        ]).bytes,
+      );
+      expect(() => document.imageRows(pdfReference(5, 0))).toThrow(ParseError);
+      expect(() => document.imageRows(pdfReference(5, 0))).toThrow(expect.objectContaining({ reason: 'image-invalid' }));
     });
 
     it('reads through 32 filters that decode and refuses 33 from the call', () => {

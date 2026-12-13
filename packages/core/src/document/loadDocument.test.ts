@@ -1,4 +1,4 @@
-import type { PdfObject } from '../object/publicObject.ts';
+import type { PdfObject, ReadonlyPdfObjectWithoutData } from '../object/publicObject.ts';
 import type { TestObject, TestSection } from '../testing/pdfBuilder.ts';
 import type { LoadOptions, LoadedDocument, SaveOptions } from './loadDocument.ts';
 
@@ -887,18 +887,23 @@ const loadOutcome = (bytes: Uint8Array): string => {
 };
 
 describe('options and arguments', () => {
-  it.each(['maxDecodedBytes', 'maxNesting', 'maxObjectStreamMembers', 'maxRecoveredObjects', 'parsedObjectCacheBytes', 'maxPageTreeDepth'] as const)(
-    'refuses a %s that is not a non-negative safe integer',
-    option => {
-      expect(
-        [-1, 1.5, Number.NaN, 2 ** 53, Number.MAX_SAFE_INTEGER].map(value =>
-          attempt(() => {
-            loadDocument(base.bytes, { [option]: value });
-          }),
-        ),
-      ).toStrictEqual(['InvalidArgumentError', 'InvalidArgumentError', 'InvalidArgumentError', 'InvalidArgumentError', 'accepted']);
-    },
-  );
+  it.each([
+    'maxDecodedBytes',
+    'maxNesting',
+    'maxObjectStreamMembers',
+    'maxRecoveredObjects',
+    'parsedObjectCacheBytes',
+    'maxPageTreeDepth',
+    'maxLoadProcessedBytes',
+  ] as const)('refuses a %s that is not a non-negative safe integer', option => {
+    expect(
+      [-1, 1.5, Number.NaN, 2 ** 53, Number.MAX_SAFE_INTEGER].map(value =>
+        attempt(() => {
+          loadDocument(base.bytes, { [option]: value });
+        }),
+      ),
+    ).toStrictEqual(['InvalidArgumentError', 'InvalidArgumentError', 'InvalidArgumentError', 'InvalidArgumentError', 'accepted']);
+  });
 
   it.each(['maxTableGapEntries', 'maxGeneratedXrefEntries'] as const)('refuses a negative %s when saving', option => {
     const document = loadDocument(base.bytes);
@@ -1033,6 +1038,94 @@ describe('generation mismatches', () => {
     const lenient = loadDocument(pdf.bytes, { generationMismatch: 'null' });
     expect([lenient.get(pdfReference(3, 1)), summary(lenient)]).toStrictEqual([{ kind: 'null' }, ['intact', ['generation-mismatch']]]);
     expect(() => loadDocument(pdf.bytes).get(pdfReference(3, 1))).toThrow(GenerationMismatchError);
+  });
+});
+
+describe('reading a stream without its data', () => {
+  // Object 3 is an image stream, 4 a dictionary, 5 a free entry of generation 1 and 6 a number the file does not use.
+  const pdf = buildPdf([
+    {
+      xref: 'classic',
+      objects: [
+        catalog,
+        pages,
+        { number: 3, body: streamBody('/Type/XObject/Subtype/Image/Width 4/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8', 'abcd') },
+        { number: 4, body: '<</A 1>>' },
+      ],
+      free: [{ number: 5, generation: 1 }],
+      trailer: '/Root 1 0 R',
+    },
+  ]);
+
+  type ReadOutcome =
+    | { readonly value: ReadonlyPdfObjectWithoutData; readonly warnings: ReturnType<typeof summary> }
+    | { readonly error: readonly [string, string | undefined]; readonly warnings: ReturnType<typeof summary> };
+
+  // What a read of object `number` on a freshly loaded document, after `prepare`, returns or throws, and the warnings it leaves.
+  const outcome = (
+    options: LoadOptions,
+    [number, generation]: readonly [number, number],
+    streamData?: 'omit' | 'memory',
+    prepare?: (document: LoadedDocument) => void,
+  ): ReadOutcome => {
+    const document = loadDocument(pdf.bytes, options);
+    prepare?.(document);
+    const reference = pdfReference(number, generation);
+    try {
+      return { value: streamData === undefined ? document.read(reference) : document.read(reference, { streamData }), warnings: summary(document) };
+    } catch (error: unknown) {
+      if (!(error instanceof Error)) {
+        throw error;
+      }
+      return { error: [error.name, 'reason' in error && typeof error.reason === 'string' ? error.reason : undefined], warnings: summary(document) };
+    }
+  };
+
+  it("gives a stream's dictionary alone", () => {
+    const document = loadDocument(pdf.bytes);
+    const stream = document.read(pdfReference(3, 0));
+    if (stream.kind !== 'stream') {
+      throw new Error('expected a stream');
+    }
+    expect(document.read(pdfReference(3, 0), { streamData: 'omit' })).toStrictEqual({ kind: 'stream', dictionary: stream.dictionary });
+  });
+
+  it.each<readonly [string, number, ((document: LoadedDocument) => void) | undefined]>([
+    ['a dictionary', 4, undefined],
+    ['a free object', 5, undefined],
+    ['a number the file does not use', 6, undefined],
+    [
+      'a deleted object',
+      4,
+      document => {
+        document.delete(pdfReference(4, 0));
+      },
+    ],
+  ])('reads %s as read does', (_name, number, prepare) => {
+    const read = outcome({}, [number, 0], undefined, prepare);
+    expect([outcome({}, [number, 0], 'omit', prepare), outcome({}, [number, 0], 'memory', prepare)]).toStrictEqual([read, read]);
+  });
+
+  it.each(['error', 'null'] as const)('reads a mismatched generation under the %s policy as read does', generationMismatch => {
+    expect(outcome({ generationMismatch }, [3, 1], 'omit')).toStrictEqual(outcome({ generationMismatch }, [3, 1]));
+  });
+
+  it("reads a stream's data with streamData 'memory' as read does by default", () => {
+    expect(outcome({}, [3, 0], 'memory')).toStrictEqual(outcome({}, [3, 0]));
+  });
+
+  it.each<readonly [string, unknown]>([
+    ['options that are not an object', 'omit'],
+    ['null options', null],
+    ['a streamData the read does not know', { streamData: 'source' }],
+  ])('refuses %s', (_name, options) => {
+    const document = loadDocument(pdf.bytes);
+    const read = (): void => {
+      // @ts-expect-error The value is not ReadOptions, which the declared type refuses and the read refuses too.
+      document.read(pdfReference(3, 0), options);
+    };
+    expect(read).toThrow(InvalidArgumentError);
+    expect(read).toThrow(expect.objectContaining({ reason: 'stream-options' }));
   });
 });
 
@@ -1686,6 +1779,71 @@ describe('the warnings of a loaded document', () => {
         ['duplicate-key', `duplicate dictionary key /A${'K'.repeat(255)}…`, undefined],
         ['invalid-token', `kept the token k${'K'.repeat(255)}… as raw bytes (unknown-keyword)`, undefined],
       ],
+    );
+  });
+});
+
+// A page and a 65,536-byte unfiltered stream that loading never reads, so that decoding it charges far more than the load.
+const allowanceSource = buildPdf([
+  {
+    xref: 'classic',
+    objects: [catalog, ...onePageTree, { number: 4, body: streamBody('', 'A'.repeat(65_536)) }],
+    trailer: '/Root 1 0 R',
+  },
+]);
+const allowanceFiles = {
+  intact: allowanceSource.bytes,
+  // ISO 32000-1:2008, 7.5.5: a startxref that points at no cross-reference section, so that loading rebuilds the index by scanning the file.
+  reconstructed: latin1Bytes(withStartxref(allowanceSource.text, 1)),
+} as const;
+const LARGE_ALLOWANCE = 1024 * 1024 * 1024;
+
+// The smallest allowance, at most 2^20, under which `load` succeeds.
+const smallestAllowance = (load: (allowance: number) => void): number => {
+  let low = 0;
+  let high = 1024 * 1024;
+  while (low < high) {
+    const middle = Math.floor((low + high) / 2);
+    const outcome = attempt(() => {
+      load(middle);
+    });
+    if (outcome === 'accepted') {
+      high = middle;
+    } else {
+      low = middle + 1;
+    }
+  }
+  return low;
+};
+
+describe('the load allowance', () => {
+  it.each(['intact', 'reconstructed'] as const)(
+    'charges the load of the %s file to maxLoadProcessedBytes and leaves every later call the whole maxProcessedBytes',
+    status => {
+      const bytes = allowanceFiles[status];
+      // What the load charges, measured as the smallest maxProcessedBytes it runs under with no load allowance of its own.
+      const charge = smallestAllowance(allowance => loadDocument(bytes, { maxProcessedBytes: allowance }));
+      expect(() => loadDocument(bytes, { maxProcessedBytes: LARGE_ALLOWANCE, maxLoadProcessedBytes: charge - 1 })).toThrow(
+        expect.objectContaining({ constructor: ResourceLimitError, reason: 'max-processed-bytes' }),
+      );
+      const document = loadDocument(bytes, { maxProcessedBytes: LARGE_ALLOWANCE, maxLoadProcessedBytes: charge });
+      expect(summary(document)).toStrictEqual(status === 'intact' ? ['intact', []] : ['reconstructed', ['xref-reconstructed']]);
+      const budget = createBudget([document], { maxProcessedBytes: LARGE_ALLOWANCE });
+      const data = budget.run(() => document.decodeStream(pdfReference(4, 0)).data);
+      expect([latin1Text(data), budget.processedBytes.limit, budget.processedBytes.spent > charge]).toStrictEqual(['A'.repeat(65_536), LARGE_ALLOWANCE, true]);
+    },
+  );
+
+  it('lets the load spend more than maxProcessedBytes, which still caps every later call', () => {
+    const bytes = allowanceFiles.reconstructed;
+    const charge = smallestAllowance(allowance => loadDocument(bytes, { maxProcessedBytes: allowance }));
+    expect(() => loadDocument(bytes, { maxProcessedBytes: charge - 1 })).toThrow(
+      expect.objectContaining({ constructor: ResourceLimitError, reason: 'max-processed-bytes' }),
+    );
+    const document = loadDocument(bytes, { maxProcessedBytes: charge - 1, maxLoadProcessedBytes: charge });
+    expect([document.structure.status, createBudget([document]).processedBytes.limit]).toStrictEqual(['reconstructed', charge - 1]);
+    expect(() => document.decodeStream(pdfReference(4, 0))).toThrow(
+      expect.objectContaining({ constructor: ResourceLimitError, reason: 'max-processed-bytes' }),
     );
   });
 });
