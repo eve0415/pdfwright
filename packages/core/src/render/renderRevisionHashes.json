@@ -1,5 +1,5 @@
 {
-  "revision": 15,
+  "revision": 16,
   "hashes": {
     "fillRules": {
       "rgba": "756b6b689ef7e12723e8c9378e5c440e97861002b81227f10de026c3c8397b9d",
@@ -14,12 +14,12 @@
       "png": "87cbfe4b8d73b2698a74ca1ae2a8bbd61a5cf6c4f3a1e53ad0603ed58a67856a"
     },
     "clips": {
-      "rgba": "56c1dbbdbbfe46d3e7c58ccd897ed58f5fbbfaf5ee19abbe20a24463cbe02ff5",
-      "png": "49c55f0c56a9534cde849c4782d13f5476057f23402eecc0c9dc8c6feeeba768"
+      "rgba": "5e3c659a78e6d348190587de9989f2557ed3b051e39791a00a6bafd4e6b145e1",
+      "png": "0832849af026a757ddbadd168881e2c5ef0f6811d2eee6584fa6d9235fd10f37"
     },
     "trueTypeText": {
-      "rgba": "bf508ad3e47339ae40f5be04d28969a515b0f460a937127dd3559045d765d32a",
-      "png": "f6a53ec08cd8b23f124f839056505e1b053ab94cfd68a7a9f6cfb2de91071588"
+      "rgba": "3cc8d5e14d3693638054e4c8270b781180f02d04881b91d2687d50fa9753a710",
+      "png": "105dc7530a1949ceb24ef32159f754bdeb55524a8a88d66df9c7c6fa621b9b1a"
     },
     "pastCidWidths": {
       "rgba": "001f54862463961c517ce5e8220029cdf3fed946616cb3c60f18bc44dfda3d0e",
@@ -46,8 +46,8 @@
       "png": "22cad883661fe47699698214286dc9b0f579b4c87ba5be121773dbab7656f86d"
     },
     "constantAlpha": {
-      "rgba": "8c26507617ee7c557ad97c14073a0cc9ded9be20dca70fdb1fef0196cf638ee7",
-      "png": "7c205007d7ef9fc278bbfc3127d8e3f8ee52c240579ba690866b935bfe08f0b8"
+      "rgba": "e83363c1b5e53d985ec59b34916073dd90cbee567fc5fa6ab951cbf52ee90624",
+      "png": "2913e6fb31092ec88a13ec52d4e9c51be48dc4cc57cad2e976b16bbe07aeb650"
     },
     "rotatedPage": {
       "rgba": "04c7ffbe9a91deef95496e0ca826f0b1e648b02f5531aa1d68918f037d31ad4f",
@@ -82,24 +82,24 @@
       "png": "92892d11d4bc1f548b57785853fe11b5d2459025be44be8d13aa8c5be88dd8f3"
     },
     "groupAlpha": {
-      "rgba": "bb92aaa9d17f1f6419cf96847ab27ce275c52f649ab09e7be5d1554f554f60c4",
-      "png": "eca7d9257e768435a1b7e0b451f2a374b4f5a1026c674c24ac30443e66b6ced1"
+      "rgba": "1931d760d6ddf786d279f3673406521b49d2230fb94fa5516087d68385219278",
+      "png": "15370c080e2f70dbd7c90272b1730673f8914775b676cd7100ca14cb74307c00"
     },
     "nestedGroups": {
-      "rgba": "c71a85044e465004168afe2ca4c8f0d998a0f16a3640a52d99864dbb5ff1477c",
-      "png": "6d12626962d4f1a435009ccaaff8280048705f4e37d36c7fefc9d2f889ea4b50"
+      "rgba": "26a8f25ae1e5764eb4104ada4ce5bfac8a4864460d7382c3b4728a7fa1103902",
+      "png": "d576d8b268afc4d258c9d6b08c7a6a84f14a73f026ac998d4483e6a354e6155f"
     },
     "luminosityMask": {
       "rgba": "5a5e3c604b5c6e7fb0ed50f6dd7487e59fe4e8c6b405ca893420703243f2f569",
       "png": "e1206c2b81d4c0618b006a6127f1c34029ca5ad4d7e3a1fce8cc33d0a308a47e"
     },
     "alphaMask": {
-      "rgba": "c764f1fe73fc2accdb274e7b2087625c46aeec413e2804392c37a7c44dba99cf",
-      "png": "347dfd1e0beccd52accc3a55df79b5c835552f610c394b5670cd3a95efe8f1f0"
+      "rgba": "3d5f59d869cdc68aa19f446da0e1a21d459040e95b4be3ba7ae4da46c78ae89f",
+      "png": "ca9f2f9715068262708a647892fbf42bd878df5af8c36c86b8e7a01808f83c30"
     },
     "maskedImages": {
-      "rgba": "33e1436bf15cbf23f2480a426870c622500de73fcb389db45093e895b3c4fbb8",
-      "png": "09c69886bd6e1712922d64b25f290004744592731e5745f32ad4c1f0cfd96855"
+      "rgba": "e0247d5855d39b9a2dde99a6f1451c1786b0df95144b97cb009f6e9dcbe934e6",
+      "png": "8e6d5abbc9963cf9b2df1ff3fa82c525dd1a291dc806f041d249db90beca9a9d"
     },
     "textClipOutlines": {
       "rgba": "ff34be9bb2fcdc8cf936b3344df2c69fb537251c2a1ce07c7b64855c801c0acc",
@@ -121,18 +121,6 @@
       "rgba": "adf399c06c2ceaaf4d2e1e99c004138605c312640b4a37e2917e5dfc6524fc6e",
       "png": "a9696b1b11552290b38510a4424f0f12e7af4aaf29e596b68af1a1789ce1782d"
     },
-    "editedProviderFlags": {
-      "rgba": "47898594fc821fe67ff7add0f91cb6cc5fcf7080d743bc3cbc87a480e6995cb4",
-      "png": "e6b2abdcbd2799169941b57e968a73cca30482714e0ca6cc217532b96ddb666c"
-    },
-    "editedProviderOrdering": {
-      "rgba": "73f1d9d350af7cfa4ef810aba6767c42e7117589b9a1eff029de80beb3a356ef",
-      "png": "53a1c7b29d4a46966bf0e3a2fc7832209716b459519c2368a50b8af250eea8ac"
-    },
-    "editedProviderProgram": {
-      "rgba": "47898594fc821fe67ff7add0f91cb6cc5fcf7080d743bc3cbc87a480e6995cb4",
-      "png": "e6b2abdcbd2799169941b57e968a73cca30482714e0ca6cc217532b96ddb666c"
-    },
     "editedSaved": {
       "rgba": "b34dc26a88c391049b4d8b5768d3dafa4434f96eb5c6d9adcd8cf8680e6cc46b",
       "png": "0bc31cd1506a8093445ef13b98b76ce0602b2adb5604edcc164d198b7065a9a3"
@@ -145,13 +133,33 @@
       "rgba": "913b1f94e6989a55499c229c83ae987c67fd4a6fb268aa5bf193342115249594",
       "png": "e6d9978266b1a6c2abc5593e24d14adfa587040412aa5cd58557179662fe2afa"
     },
+    "editedProviderFlags": {
+      "rgba": "47898594fc821fe67ff7add0f91cb6cc5fcf7080d743bc3cbc87a480e6995cb4",
+      "png": "e6b2abdcbd2799169941b57e968a73cca30482714e0ca6cc217532b96ddb666c"
+    },
+    "editedProviderProgram": {
+      "rgba": "47898594fc821fe67ff7add0f91cb6cc5fcf7080d743bc3cbc87a480e6995cb4",
+      "png": "e6b2abdcbd2799169941b57e968a73cca30482714e0ca6cc217532b96ddb666c"
+    },
+    "editedProviderOrdering": {
+      "rgba": "73f1d9d350af7cfa4ef810aba6767c42e7117589b9a1eff029de80beb3a356ef",
+      "png": "53a1c7b29d4a46966bf0e3a2fc7832209716b459519c2368a50b8af250eea8ac"
+    },
+    "maskPageEdge": {
+      "rgba": "d25ae7da6e570cf52f385f6d9327e73654b204830af180c08f8abd70d5f6102f",
+      "png": "6ce79e9853e93a700aa7e5385ea10df3b5106f320d2b557212f6f070a6f79809"
+    },
     "addedPastListed": {
       "rgba": "02a3d966f634463ff8e787fe3a18bb3295dc14f728348841e028fe6874a27bcc",
       "png": "63ba4d3c68d1f33b9d1f8d6ef7b90a1b28d5bc14b3ba25cad49bef13b1a1ca01"
     },
-    "maskPageEdge": {
-      "rgba": "3aba152a5082454c46a121bc855963c1388a67bdcd8e58c86246b621a2a42957",
-      "png": "43642a3a159190fa24bddbb977e20cdcee34a6605b2761669402883f9a7dcd02"
+    "blendModes": {
+      "rgba": "a3bcb6494d85d1999778330467e79468f12c4bf537865935582a4aa91801a168",
+      "png": "cee99d91d6f81422bbf8a8f6fd870c186bdb695e92e04f3fa7e80efd2bd32bcf"
+    },
+    "nonIsolatedBlend": {
+      "rgba": "4712887dd2b2ff4ff6047a54dfa7e37bae797bba9244be4990e232d44a38c5bf",
+      "png": "959ed33bea3aa28b676a12fc1216eb093ceea4123b16676ebc6d6181ba0cd12c"
     }
   }
 }

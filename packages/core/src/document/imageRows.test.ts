@@ -15,6 +15,7 @@ import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { adler32 } from '../flate/adler32.ts';
 import { deflateZlib } from '../flate/deflate.ts';
+import { walkPaints } from '../inspect/paints/walkPaints.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfInteger, pdfName, pdfReference, pdfString } from '../object/pdfObject.ts';
 import { buildPdf, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
@@ -226,16 +227,27 @@ const readRows = (document: LoadedDocument, reference: PdfReference, options?: I
 ];
 
 // The rows read before the read throws, and what it throws.
-const readUntilError = (document: LoadedDocument, reference: PdfReference) => {
+const rowsUntilError = (generator: Iterable<Uint8Array>) => {
   const rows: Array<Uint8Array> = [];
   try {
-    for (const row of document.imageRows(reference)) {
+    for (const row of generator) {
       rows.push(row);
     }
   } catch (error: unknown) {
     return { rows, error };
   }
   return { rows, error: undefined };
+};
+
+const readUntilError = (document: LoadedDocument, reference: PdfReference) => rowsUntilError(document.imageRows(reference));
+
+// What `run` returns, or what it throws.
+const outcome = <T>(run: () => T): { readonly value: T } | { readonly error: unknown } => {
+  try {
+    return { value: run() };
+  } catch (error: unknown) {
+    return { error };
+  }
 };
 
 const internalObjects = (document: LoadedDocument) => {
@@ -444,6 +456,27 @@ describe('imageRows', () => {
       expect(readRows(document, reference)).toStrictEqual(sampleRowsOf(converted, 8));
       const { decoded, rows: charged } = charges(document, reference);
       expect(charged).toBe(decoded);
+    });
+
+    it('charges a budget the conversion that generates the image, image bytes included, as decodeStream does, only for rows read inside its entry', () => {
+      // The processed and image bytes a budget is charged for the call made inside an entry and every row read inside another entry or after it.
+      const spent = (inEntry: boolean) => {
+        const document = loadImagePage();
+        convert(document);
+        const budget = createBudget([document]);
+        const generator = budget.run(() => [document.imageRows(pdfReference(5, 0))])[0];
+        const read = () => [...(generator ?? [])];
+        expect(inEntry ? budget.run(read) : read()).toHaveLength(3);
+        return { processed: budget.processedBytes.spent, image: budget.imageBytes.spent };
+      };
+      const decoded = loadImagePage();
+      convert(decoded);
+      const budget = createBudget([decoded]);
+      budget.run(() => decoded.decodeStream(pdfReference(5, 0)));
+      expect(budget.imageBytes.spent).toBeGreaterThan(0);
+      expect(spent(true)).toStrictEqual({ processed: budget.processedBytes.spent, image: budget.imageBytes.spent });
+      // The call reads only the conversion's edited objects, which cost nothing to read.
+      expect(spent(false)).toStrictEqual({ processed: 0, image: 0 });
     });
 
     it('reads the image as it was at the call when a conversion replaces it before the first row', () => {
@@ -779,24 +812,193 @@ describe('imageRows', () => {
       expect(charges(document, reference)).toStrictEqual({ decoded: encoded.length + 200_000, rows: encoded.length + 65_536 });
     });
 
-    it('runs each read under budgets of the document limits of its own, which a budget does not charge', () => {
-      const big = sampleRows(3000, 40, 53);
-      const entries = { ...rgb(1000, 40), ...flate({ Predictor: pdfInteger(15), Colors: pdfInteger(3), Columns: pdfInteger(1000) }) };
-      const data = deflateZlib(pngEncode(big, 3, row => row % 5));
-      const measured = load();
-      const { rows: charge } = charges(measured, addImage(measured, entries, data));
-      const document = load({ maxProcessedBytes: charge });
-      const reference = addImage(document, entries, data);
-      // A budget of one byte runs the call, which reads no data, and charges none of the rows.
-      const budget = createBudget([document], { maxProcessedBytes: 1 });
-      expect(budget.run(() => readRows(document, reference))).toStrictEqual(big);
-      expect(readRows(document, reference)).toStrictEqual(big);
-      const short = load({ maxProcessedBytes: charge - 1 });
-      const { rows: read, error } = readUntilError(short, addImage(short, entries, data));
-      expect(read).toStrictEqual(big.slice(0, read.length));
+    // A file whose page draws object 10, a FlateDecode DeviceGray image of 1,000 by 200 samples: 200,000 decoded bytes, which a read decodes in chunks of up to 64 KiB, the first holding rows 0 to 64 and the fourth rows 196 to 199.
+    const tallRows = sampleRows(1000, 200, 71);
+    const tallEncoded = deflateZlib(concat(tallRows));
+    const tallSource = buildPdf([
+      {
+        xref: 'classic',
+        trailer: '/Root 1 0 R',
+        objects: [
+          { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+          { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+          { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 10 10]/Resources<</XObject<</Im 10 0 R>>>>/Contents 4 0 R>>' },
+          { number: 4, body: streamBody('', '/Im Do') },
+          {
+            number: 10,
+            body: streamBody(
+              '/Type/XObject/Subtype/Image/Width 1000/Height 200/ColorSpace/DeviceGray/BitsPerComponent 8/Filter/FlateDecode',
+              latin1Text(tallEncoded),
+            ),
+          },
+        ],
+      },
+    ]).bytes;
+    const tall = pdfReference(10, 0);
+    // What reading every row charges once the call has opened them: the encoded data and every decoded chunk.
+    const tallRowsCharge = tallEncoded.length + 200_000;
+    // What the call alone charges a budget, on a fresh document.
+    const tallCallCharge = (): number => {
+      const document = loadDocument(tallSource);
+      const budget = createBudget([document]);
+      budget.run(() => {
+        document.imageRows(tall);
+      });
+      return budget.processedBytes.spent;
+    };
+
+    // Every row of the image read after the entry that made the generator returns, on a document of `maxProcessedBytes`, and what the budget of that entry spent.
+    const readAfterEntry = (maxProcessedBytes: number) => {
+      const document = loadDocument(tallSource, { maxProcessedBytes });
+      const budget = createBudget([document]);
+      const generator = budget.run(() => [document.imageRows(tall)])[0];
+      const rows: Array<Uint8Array> = [];
+      try {
+        for (const row of generator ?? []) {
+          rows.push(row);
+        }
+      } catch (error: unknown) {
+        return { rows, error, spent: budget.processedBytes.spent };
+      }
+      return { rows, error: undefined, spent: budget.processedBytes.spent };
+    };
+
+    // The rows a walk of the page reads in its visit, capped at what the walk alone charges and `rowsRoom` bytes, and what it throws.
+    const cappedWalk = (rowsRoom: number) => {
+      // The walk is measured after the call, which leaves the image's object parsed for the walk to read.
+      const measured = loadDocument(tallSource);
+      measured.imageRows(tall);
+      const budget = createBudget([measured]);
+      budget.run(() => walkPaints(measured, 0, () => undefined));
+      const document = loadDocument(tallSource);
+      const generator = document.imageRows(tall);
+      const rows: Array<Uint8Array> = [];
+      const visited = outcome(() =>
+        walkPaints(
+          document,
+          0,
+          () => {
+            for (const row of generator) {
+              rows.push(row);
+            }
+            return undefined;
+          },
+          { maxProcessedBytes: budget.processedBytes.spent + rowsRoom },
+        ),
+      );
+      return { rows, outcome: 'error' in visited ? visited.error : undefined };
+    };
+
+    it('charges a budget the call and every row read inside its entry, refusing a row step one byte past its limit', () => {
+      expect(charges(loadDocument(tallSource), tall).rows).toBe(tallRowsCharge);
+      const call = tallCallCharge();
+      const atLimit = loadDocument(tallSource);
+      const fits = createBudget([atLimit], { maxProcessedBytes: call + tallRowsCharge });
+      expect(fits.run(() => readRows(atLimit, tall))).toStrictEqual(tallRows);
+      expect(fits.processedBytes.spent).toBe(call + tallRowsCharge);
+      const pastLimit = loadDocument(tallSource);
+      const short = createBudget([pastLimit], { maxProcessedBytes: call + tallRowsCharge - 1 });
+      // The document's own limits leave the read room, so only the budget can refuse the fourth chunk, after the 196 rows the first three hold.
+      const { rows, error } = short.run(() => readUntilError(pastLimit, tall));
+      expect(rows).toStrictEqual(tallRows.slice(0, 196));
       expect(error).toBeInstanceOf(ResourceLimitError);
       expect(error).toMatchObject({ reason: 'max-processed-bytes' });
+      expect(short.processedBytes.spent).toBe(call + tallRowsCharge);
     });
+
+    it('charges a budget only the row steps run inside its entries, wherever the generator was made', () => {
+      const call = tallCallCharge();
+      const firstInside = loadDocument(tallSource);
+      const first = createBudget([firstInside]);
+      const rows = first.run(() => {
+        const generator = firstInside.imageRows(tall);
+        return { generator, first: generator.next() };
+      });
+      expect(rows.first).toStrictEqual({ done: false, value: tallRows[0] });
+      expect([...rows.generator]).toStrictEqual(tallRows.slice(1));
+      // The first step reads the encoded data and decodes the first chunk; the steps after the entry decode the other three.
+      expect(first.processedBytes.spent).toBe(call + tallEncoded.length + 65_536);
+      const restInside = loadDocument(tallSource);
+      const rest = createBudget([restInside]);
+      const generator = rest.run(() => [restInside.imageRows(tall)])[0];
+      expect(generator?.next()).toStrictEqual({ done: false, value: tallRows[0] });
+      expect(rest.run(() => [...(generator ?? [])])).toStrictEqual(tallRows.slice(1));
+      expect(rest.processedBytes.spent).toBe(call + 200_000 - 65_536);
+    });
+
+    it('refuses a row read inside an entry once the budget has run out, though its chunk is decoded already', () => {
+      const document = loadDocument(tallSource);
+      const budget = createBudget([document], { maxProcessedBytes: tallCallCharge() + tallEncoded.length + 65_536 });
+      const [first, decode, second] = budget.run(() => {
+        const generator = document.imageRows(tall);
+        // The first read decodes the first chunk, which holds the second row too, and the decode then runs the budget out.
+        return [outcome(() => generator.next()), outcome(() => document.decodeStream(tall)), outcome(() => generator.next())];
+      });
+      expect(first).toStrictEqual({ value: { done: false, value: tallRows[0] } });
+      for (const refused of [decode, second]) {
+        expect('error' in refused ? refused.error : refused).toBeInstanceOf(ResourceLimitError);
+        expect(refused).toMatchObject({ error: { reason: 'max-processed-bytes' } });
+      }
+    });
+
+    it('charges the rows read from a callback of a call capped by its maxProcessedBytes to that cap', () => {
+      expect(cappedWalk(tallRowsCharge)).toStrictEqual({ rows: tallRows, outcome: undefined });
+      // The walk charges a little after its visit returns, so the cap one byte short refuses that rather than a row.
+      const short = cappedWalk(tallRowsCharge - 1);
+      expect(short.rows).toStrictEqual(tallRows);
+      expect(short.outcome).toBeInstanceOf(ResourceLimitError);
+      expect(short.outcome).toMatchObject({ reason: 'max-processed-bytes' });
+    });
+
+    it('runs the row steps outside any entry under budgets of the document limits that the read keeps, for a generator made inside an entry', () => {
+      const call = tallCallCharge();
+      expect(readAfterEntry(tallRowsCharge)).toStrictEqual({ rows: tallRows, error: undefined, spent: call });
+      const short = readAfterEntry(tallRowsCharge - 1);
+      expect(short.rows).toStrictEqual(tallRows.slice(0, 196));
+      expect(short.error).toBeInstanceOf(ResourceLimitError);
+      expect(short.error).toMatchObject({ reason: 'max-processed-bytes' });
+      expect(short.spent).toBe(call);
+    });
+
+    // Every row of the image read under the option maxProcessedBytes `option`, on a document of `documentLimit`, inside an entry of a budget with room when `inEntry` holds; the rows read and what the read throws.
+    const readUnderOption = (option: number, documentLimit: number, inEntry: boolean) => {
+      const document = loadDocument(tallSource, { maxProcessedBytes: documentLimit });
+      const generator = document.imageRows(tall, { maxProcessedBytes: option });
+      const read = () => rowsUntilError(generator);
+      return inEntry ? createBudget([document]).run(read) : read();
+    };
+
+    it.each([
+      ['outside any entry', false],
+      ['inside an entry with room', true],
+    ])('bounds a read %s by the option maxProcessedBytes, at the limit and one byte past it', (_name, inEntry) => {
+      expect(readUnderOption(tallRowsCharge, Number.MAX_SAFE_INTEGER, inEntry)).toStrictEqual({ rows: tallRows, error: undefined });
+      const short = readUnderOption(tallRowsCharge - 1, Number.MAX_SAFE_INTEGER, inEntry);
+      expect(short.rows).toStrictEqual(tallRows.slice(0, 196));
+      expect(short.error).toBeInstanceOf(ResourceLimitError);
+      expect(short.error).toMatchObject({ reason: 'max-processed-bytes' });
+    });
+
+    it('cannot raise the document limit with the option maxProcessedBytes', () => {
+      const short = readUnderOption(Number.MAX_SAFE_INTEGER, tallRowsCharge - 1, false);
+      expect(short.rows).toStrictEqual(tallRows.slice(0, 196));
+      expect(short.error).toBeInstanceOf(ResourceLimitError);
+      expect(short.error).toMatchObject({ reason: 'max-processed-bytes' });
+    });
+
+    it.each([-1, 0.5, '8', null, Number.MAX_SAFE_INTEGER + 1])(
+      'refuses the option maxProcessedBytes %j from the call, before it resolves the stream',
+      value => {
+        const document = loadDocument(tallSource);
+        // Object 3 is a page, which the call would refuse as not-a-stream once it resolved it.
+        for (const reference of [tall, pdfReference(3, 0)]) {
+          // @ts-expect-error -- a caller without type checking can pass any value.
+          const open = () => document.imageRows(reference, { maxProcessedBytes: value });
+          expect(open).toThrow(InvalidArgumentError);
+          expect(open).toThrow(expect.objectContaining({ reason: 'stream-options' }));
+        }
+      },
+    );
   });
 
   describe('properties', () => {
