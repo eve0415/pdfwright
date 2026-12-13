@@ -66,7 +66,7 @@ const maxOutputBytes = (options?: InflateOptions): number => {
 export class InflateOutput {
   private readonly bytes = new ByteWriter();
   private readonly limit: number;
-  private readonly cap: number;
+  private cap: number;
   private readonly meter: WorkMeter | undefined;
   private charged = 0;
 
@@ -74,6 +74,17 @@ export class InflateOutput {
     this.limit = limit;
     this.meter = meter;
     this.cap = meter === undefined ? limit : Math.min(limit, meter.remaining);
+  }
+
+  /** Charges the bytes inflated and not yet charged, and takes the meter's room again, for an inflate whose meter other work can charge while it runs. */
+  settle(): void {
+    if (this.meter === undefined) {
+      return;
+    }
+    const produced = this.uncharged;
+    this.charged = this.bytes.length;
+    this.meter.charge(produced);
+    this.cap = Math.min(this.limit, this.charged + this.meter.remaining);
   }
 
   /** Bytes inflated so far. */

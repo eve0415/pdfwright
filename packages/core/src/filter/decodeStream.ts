@@ -283,11 +283,19 @@ export interface FilterOutput {
   readonly end: number | undefined;
 }
 
+// CWE-400: a read of a source read in pages runs the source's code, which can charge the meter a decoder writes against, as by decoding another document under the same budget, so the decoder's output charges what it wrote before each read and takes the meter's room again after it.
+const settledReads = (data: StreamBytes, output: { settle(): void }): StreamBytes =>
+  isSourceStreamBytes(data)
+    ? data.readAround(() => {
+        output.settle();
+      })
+    : data;
+
 const inflate = (data: StreamBytes, context: DecodeContext, limit: number): FilterOutput => {
   const output = new InflateOutput(limit, context.meter);
   const inflated = ((): ReturnType<typeof inflateStreamInto> => {
     try {
-      return inflateStreamInto(data, output);
+      return inflateStreamInto(settledReads(data, output), output);
     } catch (error: unknown) {
       // The inflater's output limit comes from maxDecodedBytes. The meter running out keeps its own reason.
       if (error instanceof ResourceLimitError && error.reason === 'max-output-bytes') {
@@ -309,12 +317,13 @@ const inflate = (data: StreamBytes, context: DecodeContext, limit: number): Filt
 const bounded = (
   name: string,
   context: DecodeContext,
-  decode: (output: BoundedOutput) => Uint8Array<ArrayBuffer>,
+  data: StreamBytes,
+  decode: (data: StreamBytes, output: BoundedOutput) => Uint8Array<ArrayBuffer>,
   limit = context.maxDecodedBytes,
 ): Uint8Array<ArrayBuffer> => {
   const output = new BoundedOutput(limit, name, context.meter);
   try {
-    return decode(output);
+    return decode(settledReads(data, output), output);
   } finally {
     context.meter.charge(output.uncharged);
   }
@@ -342,8 +351,9 @@ const applyFilter = ({ name, values }: DecoderStep, data: StreamBytes, context: 
       const decoded = bounded(
         name,
         context,
-        output => {
-          const lzw = decodeLzwWithEnd(data, { earlyChange, output });
+        data,
+        (read, output) => {
+          const lzw = decodeLzwWithEnd(read, { earlyChange, output });
           end = lzw.end;
           return lzw.data;
         },
@@ -352,13 +362,13 @@ const applyFilter = ({ name, values }: DecoderStep, data: StreamBytes, context: 
       return { data: undoPredictor(decoded, parameters, context.meter), end };
     }
     case 'ASCIIHexDecode': {
-      return { data: bounded(name, context, output => decodeAsciiHex(data, output)), end: readEnd ? asciiHexEnd(byteView(data)) : undefined };
+      return { data: bounded(name, context, data, (read, output) => decodeAsciiHex(read, output)), end: readEnd ? asciiHexEnd(byteView(data)) : undefined };
     }
     case 'ASCII85Decode': {
-      return { data: bounded(name, context, output => decodeAscii85(data, output)), end: readEnd ? ascii85End(byteView(data)) : undefined };
+      return { data: bounded(name, context, data, (read, output) => decodeAscii85(read, output)), end: readEnd ? ascii85End(byteView(data)) : undefined };
     }
     case 'RunLengthDecode': {
-      return { data: bounded(name, context, output => decodeRunLength(data, output)), end: readEnd ? runLengthEnd(byteView(data)) : undefined };
+      return { data: bounded(name, context, data, (read, output) => decodeRunLength(read, output)), end: readEnd ? runLengthEnd(byteView(data)) : undefined };
     }
     default: {
       throw unsupportedFilter(name);

@@ -68,6 +68,24 @@ export class SourceStreamBytes {
   owned(): Uint8Array<ArrayBuffer> {
     return this.reader.readRange(this.start, this.end, false);
   }
+
+  /** The same data, with `around` run before and after each read of the source. */
+  readAround(around: () => void): SourceStreamBytes {
+    const { reader } = this;
+    return new SourceStreamBytes(
+      {
+        pageBytes: reader.pageBytes,
+        readRange: (start, end, held) => {
+          around();
+          const bytes = reader.readRange(start, end, held);
+          around();
+          return bytes;
+        },
+      },
+      this.start,
+      this.end,
+    );
+  }
 }
 
 /** The bytes of one stream, in a single array or in ordered spans, or, inside the library, still in a source read in pages. */

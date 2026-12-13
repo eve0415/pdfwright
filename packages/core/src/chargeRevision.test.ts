@@ -3082,12 +3082,13 @@ const inputs = {
   pagedFilteredSource: pagedFilteredSource(),
 };
 
-// `bytes`, `pagedStreamSource` unless given, as a RandomAccessSource read in pages of 4,096 bytes.
-const pagedStream = (bytes = inputs.pagedStreamSource): LoadedDocument =>
+// `bytes`, `pagedStreamSource` unless given, as a RandomAccessSource read in pages of 4,096 bytes, whose read runs `before` with its offset first.
+const pagedStream = (bytes = inputs.pagedStreamSource, before?: (offset: number) => void): LoadedDocument =>
   loadDocument(
     {
       byteLength: bytes.length,
       read: (offset, target) => {
+        before?.(offset);
         target.set(bytes.subarray(offset, offset + target.length));
         return target.length;
       },
@@ -3168,6 +3169,34 @@ const refusedPagedRead = (): number => {
   return budget.processedBytes.spent;
 };
 
+// The processed bytes of decoding stream 22 of `pagedFilteredSource` read in pages of 4,096 bytes under a budget whose maxProcessedBytes falls 2,500 bytes short of what that decode and a decode of stream 22 of `pagedStreamSource` in memory charge, each on a freshly loaded document, when the source's read of the second page of the first stream's data makes the second decode: the first decode is refused once its output passes the room the second left, one byte past the limit, rather than at the end of its data.
+const spentDuringPagedRead = (): number => {
+  const stream = pdfReference(22, 0);
+  const measured = loadDocument(inputs.pagedStreamSource);
+  const otherBudget = createBudget([measured]);
+  otherBudget.run(() => measured.decodeStream(stream));
+  const other = loadDocument(inputs.pagedStreamSource);
+  const alone = pagedStream(inputs.pagedFilteredSource);
+  alone.read(stream, { streamData: 'omit' });
+  const aloneBudget = createBudget([alone]);
+  aloneBudget.run(() => alone.decodeStream(stream));
+  const text = latin1Text(inputs.pagedFilteredSource);
+  const secondPage = (Math.floor((text.indexOf('stream\n', text.indexOf('/ASCIIHexDecode')) + 7) / 4096) + 1) * 4096;
+  let armed = false;
+  const document = pagedStream(inputs.pagedFilteredSource, offset => {
+    if (armed && offset === secondPage) {
+      armed = false;
+      other.decodeStream(stream);
+    }
+  });
+  document.read(stream, { streamData: 'omit' });
+  const budget = createBudget([document, other], { maxProcessedBytes: aloneBudget.processedBytes.spent + otherBudget.processedBytes.spent - 2500 });
+  armed = true;
+  const refused = refusedForBytes(() => budget.run(() => document.decodeStream(stream)));
+  expect([refused, armed], 'The budget must refuse the decode after the read of the second page.').toStrictEqual([true, false]);
+  return budget.processedBytes.spent;
+};
+
 // The structure bytes of placing the first page of `input` into a new document, measured in the budgeted call that `charged` makes.
 const placedStructureBytes = (input: Input): number => {
   let structureBytes = 0;
@@ -3205,6 +3234,7 @@ const chargeMeasurements = () => {
     'read.pagedStreamDictionary': () => chargedPaged(document => document.read(pdfReference(22, 0), { streamData: 'omit' })),
     'encodedStream.pagedStream': () => chargedPaged(document => document.encodedStream(pdfReference(22, 0))),
     'decodeStream.pagedReadRefused': refusedPagedRead,
+    'decodeStream.pagedReadSpent': spentDuringPagedRead,
     'set.segments': () =>
       charged(inputs.objectsSource, document => {
         document.set(pdfReference(22, 0), {

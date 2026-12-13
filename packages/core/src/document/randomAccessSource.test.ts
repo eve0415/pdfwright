@@ -1381,6 +1381,41 @@ describe('decoding a filtered stream from the source', () => {
     expect(reads).toStrictEqual([...spans.slice(0, 2), ...spans.slice(0, 2)]);
   });
 
+  it.each(encodings)('refuses %s output past the room a read of the source left, when the read charges the same budget', (filter, encode) => {
+    const { bytes, spans } = filteredFile(filter, () => encode(noise(2 * PAGE, 13)));
+    const spent = (document: LoadedDocument) => {
+      const budget = createBudget([document]);
+      budget.run(() => document.decodeStream(STREAM));
+      return budget.processedBytes.spent;
+    };
+    const paged = loadDocument(sourceOf(bytes), { sourcePageBytes: PAGE });
+    paged.read(STREAM, { streamData: 'omit' });
+    // The limit leaves the decode from the source half a page less than it charges once a decode of the same file in memory has charged the budget, which the source's read of the second span of the data makes.
+    const limit = spent(paged) + spent(loadDocument(bytes)) - PAGE / 2;
+    const other = loadDocument(bytes);
+    let armed = false;
+    const document = loadDocument(
+      sourceOf(bytes, [], offset => {
+        if (armed && offset === spans[1]?.[0]) {
+          armed = false;
+          other.decodeStream(STREAM);
+        }
+        return undefined;
+      }),
+      { sourcePageBytes: PAGE },
+    );
+    document.read(STREAM, { streamData: 'omit' });
+    const budget = createBudget([document, other], { maxProcessedBytes: limit });
+    armed = true;
+    const refusal = refusedBy(() => budget.run(() => document.decodeStream(STREAM)));
+    expect(refusal).toBeInstanceOf(ResourceLimitError);
+    expect({ reason: refusal?.reason, armed, spent: budget.processedBytes.spent }).toStrictEqual({
+      reason: 'max-processed-bytes',
+      armed: false,
+      spent: limit + 1,
+    });
+  });
+
   it('renders a page whose content stream ends early as the segment array does, reading only the span of its data that holds its end', () => {
     const operations = '0 0 1 rg 0 0 5 5 re f 1 0 0 rg 5 15 5 5 re f';
     const { bytes, start, spans } = filteredFile('ASCIIHexDecode', () => latin1Bytes(`${hex(latin1Bytes(operations))}>`));
