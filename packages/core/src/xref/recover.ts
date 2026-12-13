@@ -17,7 +17,7 @@ import { pdfName } from '../object/pdfObject.ts';
 import { valueDigest } from '../object/valueDigest.ts';
 import { ByteSource } from '../parse/byteSource.ts';
 import { isRegular, isWhitespace } from '../parse/characterClass.ts';
-import { EndstreamIndex } from '../parse/endstreamIndex.ts';
+import { BLOCK_BYTES, EndstreamIndex } from '../parse/endstreamIndex.ts';
 import { parseIndirectObject } from '../parse/indirectObject.ts';
 import { Lexer } from '../parse/lexer.ts';
 import { HeldWarnings } from '../parse/loadWarning.ts';
@@ -169,6 +169,29 @@ class CopyTable {
       end: this.ends[row] ?? 0,
       digest: this.digests[row] ?? 0,
     };
+  }
+}
+
+/** The next occurrence of one keyword at or after a position that only moves forward, searched for no further than the bytes the scan has charged. */
+class KeywordCursor {
+  private readonly pattern: ReadonlyArray<number>;
+  // The first occurrence found at or after the last position asked for, or -1 when none starts before `searched`.
+  private found = -1;
+  private searched = 0;
+
+  constructor(pattern: ReadonlyArray<number>) {
+    this.pattern = pattern;
+  }
+
+  /** The first occurrence that starts at `position` or later and before `limit`, or -1; `limit` never decreases between calls. */
+  next(source: ByteSource, position: number, limit: number): number {
+    if (this.found >= position) {
+      return this.found;
+    }
+    const from = this.found === -1 ? Math.max(position, this.searched) : position;
+    this.found = source.indexOf(this.pattern, from, limit);
+    this.searched = limit;
+    return this.found;
   }
 }
 
@@ -609,17 +632,28 @@ class Scanner {
     return header === undefined ? keyword + 1 : this.object(header, keyword);
   }
 
+  /**
+   * Walks the file once for the keywords obj and trailer, charging each block of 1,024 bytes before it is searched, so that the scan is refused at the budget rather than after reading the file (CWE-400).
+   * The bytes of an object or trailer that a parse read past the blocks searched so far are not searched or charged again, since the scan resumes after them.
+   */
   scan(): void {
     const { source } = this;
-    let nextObj = source.indexOf(OBJ, 0);
-    let nextTrailer = source.indexOf(TRAILER, 0);
-    while (nextObj >= 0 || nextTrailer >= 0) {
-      const position = nextTrailer >= 0 && (nextObj < 0 || nextTrailer < nextObj) ? this.afterTrailer(nextTrailer) : this.afterObject(nextObj);
-      if (nextObj >= 0 && nextObj < position) {
-        nextObj = source.indexOf(OBJ, position);
+    const meter = currentMeter();
+    const objects = new KeywordCursor(OBJ);
+    const trailers = new KeywordCursor(TRAILER);
+    let position = 0;
+    let searched = 0;
+    while (position < source.length) {
+      if (position >= searched) {
+        searched = Math.min(position + BLOCK_BYTES, source.length);
+        meter.charge(searched - position);
       }
-      if (nextTrailer >= 0 && nextTrailer < position) {
-        nextTrailer = source.indexOf(TRAILER, position);
+      const nextObj = objects.next(source, position, searched);
+      const nextTrailer = trailers.next(source, position, searched);
+      if (nextObj < 0 && nextTrailer < 0) {
+        position = searched;
+      } else {
+        position = nextTrailer >= 0 && (nextObj < 0 || nextTrailer < nextObj) ? this.afterTrailer(nextTrailer) : this.afterObject(nextObj);
       }
     }
   }

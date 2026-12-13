@@ -64,6 +64,8 @@ const expectedInputs = {
   wrongLengthSource: '2df71fd1dfbecc6319bc429506ac5a81cbb527b44730b6b4c121326635dd00b3',
   blankRunSource: '3de8dc4e698c80408d1bf8cba23411e45ad2635bf435bca2ea3bac8fd9e8707d',
   afterLastEndstreamSource: '78eb8f7486421b35255daf30999b9c55d78e8c8137e6e0af48357c8e4c5c4912',
+  junkBeforeHeaderSource: '23ccaaa794e560435de81abadb5dc6c1836f91e35134c27b9787fa841fd6e56e',
+  startxrefBeforeTailSource: '1e6307f9f8161fbf71b3901d914a220723438736008a0b2c6b138d3409d0e731',
   paddedLengthSource: '33133b581574a712bc3e9648191c48c3ded24fcd9a4ae1fcf784d21b7ae2f787',
   tintsSource: '6d384fbdf5fbf7b1d207bf44acd57ef79cbc4a733f8cf3ab80f0628145ad7f47',
   longNamesSource: 'dffadf002ce19ebf684fc35c42758bd255b22ab9e62e28ae75a062eb38064512',
@@ -877,6 +879,12 @@ const blankRunSource = (): Uint8Array<ArrayBuffer> =>
 // A page beside an unfiltered stream 22 of 10,000 bytes, whose data runs across three pages of a source read in pages of 4,096 bytes.
 const pagedStreamSource = (): Uint8Array<ArrayBuffer> =>
   onePage('', FILL, [{ number: 22, body: streamBody('/Kind/Data', 'paged data '.repeat(1000).slice(0, 10_000)) }]);
+
+// `paintsSource` after 3,000 bytes of junk, so that loading searches for its header past the first 1,024 bytes.
+const junkBeforeHeaderSource = (): Uint8Array<ArrayBuffer> => latin1Bytes(`${'x'.repeat(3000)}${latin1Text(paintsSource())}`);
+
+// `paintsSource` followed by a comment of 5,000 bytes, so that loading searches for startxref before the last 4,096 bytes.
+const startxrefBeforeTailSource = (): Uint8Array<ArrayBuffer> => latin1Bytes(`${latin1Text(paintsSource())}%${'x'.repeat(4999)}`);
 
 // `objectsSource` with the Length of its cross-reference stream, which loading reads, replaced by the power of ten with as many digits, so that loading searches for its endstream.
 const xrefLengthSource = (): Uint8Array<ArrayBuffer> => {
@@ -2879,6 +2887,8 @@ const inputs = {
   wrongLengthSource: wrongLengthSource(),
   blankRunSource: blankRunSource(),
   afterLastEndstreamSource: afterLastEndstreamSource(),
+  junkBeforeHeaderSource: junkBeforeHeaderSource(),
+  startxrefBeforeTailSource: startxrefBeforeTailSource(),
   paddedLengthSource: paddedLengthSource(),
   tintsSource: tintsSource(),
   longNamesSource: longNamesSource(),
@@ -3169,6 +3179,8 @@ const chargeMeasurements = () => {
     'loadDocument.objectStreams': () => loadCharge(inputs.objectsSource),
     'loadDocument.wrongLength': () => loadCharge(inputs.xrefLengthSource),
     'loadDocument.recovered': () => loadCharge(inputs.recoverySource, recoveryOptions),
+    'loadDocument.junkBeforeHeader': () => loadCharge(inputs.junkBeforeHeaderSource),
+    'loadDocument.startxrefBeforeTail': () => loadCharge(inputs.startxrefBeforeTailSource),
     'loadDocument.segments': () => loadCharge(segments),
     'loadDocument.headersOnRead': () => loadCharge(inputs.objectsSource, { headerValidation: 'on-read' }),
     'get.stream': () => charged(inputs.objectsSource, document => document.get(pdfReference(22, 0))),

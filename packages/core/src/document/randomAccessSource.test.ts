@@ -402,6 +402,23 @@ describe('loading from a random-access source', () => {
     );
   });
 
+  it("charges a reconstruction's scan of every page to maxLoadProcessedBytes, refusing it after reading no more than the allowance, a page and the head and tail of the file", () => {
+    // The objects, `pages` pages of NUL bytes and a trailer whose startxref points past the end of the file.
+    const padded = (pages: number): Uint8Array =>
+      latin1Bytes(
+        `%PDF-1.7\n1 0 obj\n<</Type/Catalog/Pages 2 0 R>>\nendobj\n2 0 obj\n<</Type/Pages/Kids[]/Count 0>>\nendobj\n${'\0'.repeat(pages * PAGE)}trailer\n<</Root 1 0 R/Size 3>>\nstartxref\n999999999\n%%EOF\n`,
+      );
+    const charge = (pages: number): number =>
+      loadCharge(maxLoadProcessedBytes => loadDocument(sourceOf(padded(pages)), { maxLoadProcessedBytes, sourcePageBytes: PAGE }));
+    expect(charge(17) - charge(16)).toBe(PAGE);
+    const reads: Array<readonly [number, number]> = [];
+    const allowance = 8 * PAGE;
+    expect(refusedBy(() => loadDocument(sourceOf(padded(64), reads), { maxLoadProcessedBytes: allowance, sourcePageBytes: PAGE }))).toStrictEqual(
+      expect.objectContaining({ reason: 'max-processed-bytes' }),
+    );
+    expect(total(reads)).toBeLessThanOrEqual(allowance + PAGE + 1024 + 4096);
+  });
+
   it('reads offsets past 4 GiB exactly', () => {
     // A 5 GiB file of spaces holding a header at its start and, past 5 GiB, a page indexed by a cross-reference stream with 8-byte offsets (ISO 32000-1:2008, 7.5.8.2).
     const base = 5 * 1024 * 1024 * 1024;
