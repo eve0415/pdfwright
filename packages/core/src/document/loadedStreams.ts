@@ -76,7 +76,7 @@ export interface EncodedStream {
 type PdfStream = Extract<PdfObject, { kind: 'stream' }>;
 
 // Charges output to the stream and the operation, keeping the operation's error when its remaining budget is smaller or equal.
-class FilterOutputMeter implements WorkMeter {
+export class FilterOutputMeter implements WorkMeter {
   used = 0;
   private readonly limit: number;
   private readonly operation: WorkMeter;

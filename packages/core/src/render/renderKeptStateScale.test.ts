@@ -174,26 +174,35 @@ const skipped = (bound: number): Pick<Charged, 'rgba' | 'warnings'> => ({
   ],
 });
 
+// The pixels and warning of the page whose shading's paint is skipped as its outputs, with its functions, would pass `bound`.
+const skippedOutputs = (bound: number): Pick<Charged, 'rgba' | 'warnings'> => ({
+  rgba: [255, 0, 0, 255, 255, 255, 255, 255],
+  warnings: [
+    {
+      kind: 'paint-not-drawn',
+      detail: `paint 1 is not drawn: the functions of the shading and their outputs count more than ${String(bound)} bytes`,
+      reason: 'shading-function-bytes',
+    },
+  ],
+});
+
 // The pixels and warnings of `shading(samples)` at `keptStateScaleBytes`.
 const shadingView = (samples: number, keptStateScaleBytes: number): Pick<Charged, 'rgba' | 'warnings'> =>
   viewOf(charged(shading(samples), { keptStateScaleBytes }));
 
 describe("a shading's Functions past the scaled build bound", () => {
-  // 4,194,304 × 524,288 / 2^25 = 65,536 bytes, which the build counts with 59,922 samples. No other bound binds: the page keeps no clip, and its colours are device colours by name.
-  const atBound = 65_536 - SAMPLED_BUILD;
-  const drawn = {
-    rgba: [0, 0, 0, 255, 0, 0, 0, 255],
-    warnings: [{ kind: 'shading-approximated', detail: 'the shading /Sh (100 0 R) is drawn in one flat colour' }],
-  };
+  // 4,194,304 × 524,288 / 2^25 = 65,536 bytes, which the build counts with 57,866 samples beside the 257 outputs it makes, 8 bytes each. No other bound binds: the page keeps no clip, and its colours are device colours by name.
+  const atBound = 65_536 - SAMPLED_BUILD - 2056;
+  const drawn = { rgba: [0, 0, 0, 255, 0, 0, 0, 255], warnings: [] };
 
-  it('builds Functions that count 65,536 bytes at 524,288 and skips the paint of one that counts a byte more, or of the same at 524,287, which the default draws', () => {
+  it('builds Functions that count 65,536 bytes with their outputs at 524,288 and skips the paint of one that counts a byte more, or of the same at 524,287, which the default draws', () => {
     // 4,194,304 × 524,287 / 2^25 = 65,535.875, rounded down to 65,535.
     expect([
       shadingView(atBound, 524_288),
       shadingView(atBound + 1, 524_288),
       shadingView(atBound, 524_287),
       shadingView(atBound + 1, 33_554_432),
-    ]).toStrictEqual([drawn, skipped(65_536), skipped(65_535), drawn]);
+    ]).toStrictEqual([drawn, skippedOutputs(65_536), skippedOutputs(65_535), drawn]);
   });
 });
 
@@ -666,7 +675,7 @@ describe('pages rendered under falling keptStateScaleBytes', () => {
       device: ['', ...same, 'same'],
       // The Separation space counts more than the 0 bytes the colour resolver keeps at 0.
       separation: ['', ...same, 'colour-space-unreadable color-space-bytes'],
-      shading: ['shading-approximated -', ...same.slice(1), 'paint-not-drawn shading-function-bytes', 'paint-not-drawn shading-function-bytes'],
+      shading: ['', ...same.slice(1), 'paint-not-drawn shading-function-bytes', 'paint-not-drawn shading-function-bytes'],
       // At 0 the mask group's BBox is a clipping path of 69 bytes, past the 0 bytes the clips may count.
       'soft mask with TR': ['', ...same.slice(1), 'transparency-approximated shading-function-bytes', 'throws clip-paths'],
       text: ['', ...same, 'same'],
@@ -734,8 +743,8 @@ describe('counts of entries that scale to 0, kept at 1', () => {
     );
 
   it('keeps the colours of one shading at 524,287, where 64 shadings scale to 0, and builds it again once another is painted after it', () => {
-    // 64 × 524,287 / 2^25 = 0.99, kept at 1; the kept bytes there, 65,535, hold an entry of one output. A painted again is found kept; after B it is built again, which charges one byte for reading its function.
-    expect([chargedBeyond(shadingsPainted(['A', 'A']), 524_287), chargedBeyond(shadingsPainted(['A', 'B', 'A']), 524_287)]).toStrictEqual([0, 1]);
+    // 64 × 524,287 / 2^25 = 0.99, kept at 1; the kept bytes there, 65,535, hold an entry of 257 outputs. A painted again is found kept; after B it is built again, which charges one byte for reading its function and its evaluations at 256 samples more than a kept paint charges, 288 bytes each.
+    expect([chargedBeyond(shadingsPainted(['A', 'A']), 524_287), chargedBeyond(shadingsPainted(['A', 'B', 'A']), 524_287)]).toStrictEqual([0, 1 + 256 * 288]);
   });
 });
 

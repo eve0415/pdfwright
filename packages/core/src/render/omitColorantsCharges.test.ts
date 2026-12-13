@@ -114,7 +114,7 @@ describe('names the page does not use', () => {
     ['bytes of no colorant on the page', [Uint8Array.of(0x53, 0x70, 0x6f), new Uint8Array(0)]],
   ])('draws, warns of and charges the page with %s as without the option', (_name, names) => {
     const unset = charged(bytes);
-    expect(unset.warnings.map(warning => warning.kind)).toStrictEqual(['shading-approximated', 'pattern-approximated']);
+    expect(unset.warnings.map(warning => warning.kind)).toStrictEqual(['pattern-approximated']);
     expect(charged(bytes, { omitColorants: names })).toStrictEqual(unset);
   });
 });

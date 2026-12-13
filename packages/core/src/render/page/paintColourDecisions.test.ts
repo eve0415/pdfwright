@@ -25,7 +25,7 @@ const keptBytes = (objects: ReadonlyArray<TestObject>, painted: ReadonlyArray<nu
     const paints = new PaintColours(new RenderColours(internals), internals, () => undefined);
     for (const number of painted) {
       try {
-        paints.shadingColour(pdfReference(number, 0), GRAY, undefined, false);
+        paints.shadingPaint(pdfReference(number, 0), GRAY, undefined, undefined);
       } catch {
         // kept as failed
       }
@@ -69,11 +69,11 @@ const viewed = (pad: number): Array<TestObject> => [
   { number: 101, body: streamBody('/FunctionType 0/Domain[0 1]/Range[0 1]/Size[2]/BitsPerSample 8/Filter[]', '\u0000\u0000') },
   { number: 102, body: `(${'x'.repeat(pad)})` },
 ];
-// Building it counts the stream's dictionary, 2,772 (352, its 7 keys at 64 and a byte for each of their 52 bytes, and 160 for each of its 12 values, each number in an array and the Filter array included), and 3,072 for the function object built, beside the length of the file.
-const BEYOND_FILE = 2772 + 3072;
+// Building it counts the stream's dictionary, 2,772 (352, its 7 keys at 64 and a byte for each of their 52 bytes, and 160 for each of its 12 values, each number in an array and the Filter array included), and 3,072 for the function object built, beside the length of the file; its outputs at 257 samples, 8 bytes each, count 2,056 with it.
+const BEYOND_FILE = 2772 + 3072 + 2056;
 
 describe("the bytes a shading's sampled function is counted as holding", () => {
-  it('counts a stream whose Filter leaves its data a view of the whole file at the length of the file, drawing the shading at 4 MiB and skipping it one byte more', () => {
+  it('counts a stream whose Filter leaves its data a view of the whole file at the length of the file, drawing the shading at 4 MiB with its outputs and skipping it one byte more', () => {
     // A file of this size writes its offsets in as many digits as the one that counts 4 MiB does, so the padding that brings the count to 4 MiB is the difference from this one.
     const near = CAP - 10_000;
     const pad = near + CAP - BEYOND_FILE - pdf(viewed(near)).length;

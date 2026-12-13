@@ -102,6 +102,14 @@ const expectedInputs = {
   providedFontSource: 'fae13bae3c4dbc39c03064181331309d9ab2faad6cab140f7c3a2b8f66c90294',
   tintSource: '09bacf40d6684c1a8d5912d1a1e00378d5529fd1b3829fab965e1fc60015a0ff',
   shadingSource: '0045f661863b7f6b88d0ff239b54b055fe553137e14d70b662a626c3128a6648',
+  radialShadingSource: '618cf2ffdc3271fc02416ea997fc511a586100825f91dc777fa54be8e7bc7d54',
+  functionShadingSource: 'c92c391c488e512e0b2593b60a9bc1575a649333bf1120f9c98c9797f64322ae',
+  freeFormMeshSource: 'fd22233b1952d9ce2489e90453e5eae017bd1656af0ae2806cc79ea5f6b6b813',
+  latticeMeshSource: '4f00fa7a9339ee191d4b4c13294692a596a4a8bb2e5fdc93b63fde8663409bc2',
+  patchMeshSource: 'c171bb00da11514da5735a4f5e3d292bfad01ee8276e78b9a4f93ae9a717be0e',
+  unequalPatchMeshSource: '678cee94b8b6b040a07a6ae789f68b222943b1d9159519f47601353b1237b336',
+  mismatchedShadingSource: 'dcfe6d6eec9fc6036875bce1c13fbf633d03634405d675f99a489f3bc0243272',
+  shadingPatternSource: '07eacad0d1d72d5ea9295beea1a8ba9d841688f45e15f04f8657fc8b9106ce73',
   repeatedShadingSource: 'd2893fcb33c5b9349dc95bc72b47d0c02477e687d1b73fe221d5301784b47387',
   clipPathsGlyphsSource: '25d9b98e3bf952b68e7c736945f29fccd22f7af8e5e2c0f1898b6ab42b8c4259',
   clipPathsNodeSource: '5f49002782b08ab5eede526bf9d56c3068cd0b3d151d95feaa234e4260e4e02b',
@@ -2570,11 +2578,102 @@ const useCMapChainSource = (): Uint8Array<ArrayBuffer> =>
     { number: 15, body: streamBody('', '1 begincodespacerange <0000> <FFFF> endcodespacerange 1 beginbfrange <0000> <00FF> <0000> endbfrange') },
   ]);
 
-// An axial shading painted with sh inside a rectangular clip, whose Function is evaluated once for the one colour it is drawn in.
+// An axial shading painted with sh inside a rectangular clip, whose Function is evaluated at 257 values of t, and each pixel of the clip charged as it is shaded.
 const shadingSource = (): Uint8Array<ArrayBuffer> =>
   renderSource(
     '/Shading<</Sh<</ShadingType 2/ColorSpace/DeviceRGB/Coords[0 0 40 0]/Function<</FunctionType 2/Domain[0 1]/C0[0.1 0.8 0.3]/C1[0.9 0.4 0.2]/N 1>>>>>>',
     'q 3 4 30 20 re W n /Sh sh Q',
+  );
+
+// A radial shading extended at both ends, painted with sh inside a rectangular clip, whose Function is evaluated at 257 values of t.
+const radialShadingSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource(
+    '/Shading<</Sh<</ShadingType 3/ColorSpace/DeviceRGB/Coords[10 15 2 30 15 12]/Extend[true true]/Function<</FunctionType 2/Domain[0 1]/C0[0.1 0.8 0.3]/C1[0.9 0.4 0.2]/N 1>>>>>>',
+    'q 3 4 30 20 re W n /Sh sh Q',
+  );
+
+// A function-based shading painted with sh inside a rectangular clip, whose calculator Function, giving x, y and x y, is evaluated at 33 by 33 points of its Domain.
+const functionShadingSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource('/Shading<</Sh 10 0 R>>', 'q 3 4 30 20 re W n /Sh sh Q', [
+    { number: 10, body: '<</ShadingType 1/ColorSpace/DeviceRGB/Matrix[40 0 0 30 0 0]/Function 11 0 R>>' },
+    { number: 11, body: streamBody('/FunctionType 4/Domain[0 1 0 1]/Range[0 1 0 1 0 1]', '{ 2 copy mul 3 1 roll }') },
+  ]);
+
+// The latin1 string of `bytes`.
+const latin1Of = (bytes: ReadonlyArray<number>): string => bytes.map(byte => String.fromCodePoint(byte)).join('');
+const MESH_FIELDS = '/ColorSpace/DeviceRGB/BitsPerCoordinate 8/BitsPerComponent 8/BitsPerFlag 8/Decode[0 40 0 30 0 1 0 1 0 1]';
+
+// A free-form mesh painted with sh: two triangles across the page, the second formed by a vertex with flag 1, each vertex read and converted, each triangle drawn and each pixel of its box tested.
+const freeFormMeshSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource('/Shading<</Sh 10 0 R>>', '/Sh sh', [
+    {
+      number: 10,
+      body: streamBody(`/ShadingType 4${MESH_FIELDS}`, latin1Of([0, 0, 0, 255, 0, 0, 0, 255, 0, 0, 255, 0, 0, 0, 255, 0, 0, 255, 1, 255, 255, 255, 255, 255])),
+    },
+  ]);
+
+// A lattice-form mesh of two rows of three vertices painted with sh, its four cells drawn as eight triangles.
+const latticeMeshSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource('/Shading<</Sh 10 0 R>>', '/Sh sh', [
+    {
+      number: 10,
+      body: streamBody(
+        `/ShadingType 5/VerticesPerRow 3${MESH_FIELDS.replace('/BitsPerFlag 8', '')}`,
+        latin1Of([0, 0, 255, 0, 0, 128, 0, 0, 255, 0, 255, 0, 0, 0, 255, 0, 255, 255, 255, 0, 128, 255, 0, 255, 255, 255, 255, 255, 255, 255]),
+      ),
+    },
+  ]);
+
+// A Coons patch mesh painted with sh: a patch over the left half of the page, and one with flag 2 that continues it over the right half, each subdivided into a grid of triangles.
+const patchMeshSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource('/Shading<</Sh 10 0 R>>', '/Sh sh', [
+    {
+      number: 10,
+      body: streamBody(
+        `/ShadingType 6${MESH_FIELDS}`,
+        latin1Of(
+          [
+            [0, 0, 0, 0, 85, 0, 170, 0, 255, 43, 255, 85, 255, 128, 255, 128, 170, 128, 85, 128, 0, 85, 0, 43, 0],
+            [0, 0, 0, 0, 0, 255, 255, 0, 255, 255, 0, 0],
+            [2, 170, 0, 213, 0, 255, 0, 255, 85, 255, 170, 255, 255, 213, 255, 170, 255],
+            [0, 255, 0, 255, 255, 255],
+          ].flat(),
+        ),
+      ),
+    },
+  ]);
+
+// A Coons patch mesh painted with sh: a patch 130 pixels wide whose right edge bows left, divided into 32 cells a side, and one 22 pixels wide that continues it through flag 6, read as 2, divided into 16, each side along its edge's own steps.
+const unequalPatchMeshSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource(
+    '/Shading<</Sh 10 0 R>>',
+    '/Sh sh',
+    [
+      {
+        number: 10,
+        body: streamBody(
+          '/ShadingType 6/ColorSpace/DeviceGray/BitsPerCoordinate 8/BitsPerComponent 8/BitsPerFlag 8/Decode[0 255 0 255 0 1]',
+          latin1Of(
+            [
+              [0, 0, 0, 0, 10, 0, 20, 0, 30, 43, 30, 87, 30, 130, 30, 110, 20, 110, 10, 130, 0, 87, 0, 43, 0, 0, 85, 170, 255],
+              [6, 137, 0, 145, 0, 152, 0, 152, 10, 152, 20, 152, 30, 145, 30, 137, 30, 0, 128],
+            ].flat(),
+          ),
+        ),
+      },
+    ],
+    '0 0 152 30',
+  );
+
+// An axial shading in DeviceRGB painted with sh whose Function gives one output, which its first evaluation finds and the paint is skipped.
+const mismatchedShadingSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource('/Shading<</Sh<</ShadingType 2/ColorSpace/DeviceRGB/Coords[0 0 40 0]/Function<</FunctionType 2/Domain[0 1]/C0[0]/C1[1]/N 1>>>>>>', '/Sh sh');
+
+// A path filled through a radial shading pattern whose Background paints where the shading does not and whose BBox clips both.
+const shadingPatternSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource(
+    '/Pattern<</P<</PatternType 2/Matrix[1 0 0 1 2 0]/Shading<</ShadingType 3/ColorSpace/DeviceRGB/Coords[10 15 2 20 15 8]/Background[0 0.5 0]/BBox[0 0 32 28]/Function<</FunctionType 2/Domain[0 1]/C0[0.1 0.8 0.3]/C1[0.9 0.4 0.2]/N 1>>>>>>>>',
+    '/Pattern cs /P scn 1 1 38 28 re f',
   );
 
 const sha256 = async (bytes: Uint8Array<ArrayBuffer>): Promise<string> => new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)).toHex();
@@ -2824,6 +2923,14 @@ const inputs = {
   providedFontSource: providedFontSource(),
   tintSource: tintSource(),
   shadingSource: shadingSource(),
+  radialShadingSource: radialShadingSource(),
+  functionShadingSource: functionShadingSource(),
+  freeFormMeshSource: freeFormMeshSource(),
+  latticeMeshSource: latticeMeshSource(),
+  patchMeshSource: patchMeshSource(),
+  unequalPatchMeshSource: unequalPatchMeshSource(),
+  mismatchedShadingSource: mismatchedShadingSource(),
+  shadingPatternSource: shadingPatternSource(),
   repeatedShadingSource: repeatedShadingSource(),
   keptFontEntriesSource: keptFontEntriesSource(),
   cidWidthsSource: cidWidthsSource(),
@@ -3468,6 +3575,14 @@ const chargeMeasurements = () => {
     'renderPage.providedFont': () => rendered(inputs.providedFontSource, { fontProvider: () => inputs.trueTypeProgram }),
     'renderPage.tintTransforms': () => rendered(inputs.tintSource),
     'renderPage.shading': () => rendered(inputs.shadingSource),
+    'renderPage.radialShading': () => drawn(inputs.radialShadingSource),
+    'renderPage.functionShading': () => drawn(inputs.functionShadingSource),
+    'renderPage.freeFormMesh': () => drawn(inputs.freeFormMeshSource),
+    'renderPage.latticeMesh': () => drawn(inputs.latticeMeshSource),
+    'renderPage.patchMesh': () => drawn(inputs.patchMeshSource),
+    'renderPage.unequalPatchMesh': () => drawn(inputs.unequalPatchMeshSource),
+    'renderPage.mismatchedShading': () => rendered(inputs.mismatchedShadingSource),
+    'renderPage.shadingPattern': () => drawn(inputs.shadingPatternSource),
     'renderPage.repeatedShading': () => rendered(inputs.repeatedShadingSource),
     'renderPage.clipPathsGlyphs': () => renderedUntil(inputs.clipPathsGlyphsSource, 'clip-paths'),
     'renderPage.clipPathsNode': () => renderedUntil(inputs.clipPathsNodeSource, 'clip-paths'),

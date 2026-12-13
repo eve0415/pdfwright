@@ -259,8 +259,8 @@ describe('text', () => {
       const resources = '/Font<</T0 160 0 R/T1 170 0 R>>';
       const spec = { content: `${GROUND} ${shownType3('T0', '/S cs 1 scn', 1)} ${shownType3('T1', '/O cs 1 scn', 6)}`, resources, objects };
       const twin = { content: `${GROUND} ${shownType3('T1', '/O cs 1 scn', 6)}`, resources, objects };
-      expect(outcome(spec).warnings.map(kindAndObject)).toStrictEqual(['image-damaged (162 0 R)', 'shading-approximated (112 0 R)', 'image-damaged (172 0 R)']);
-      expect(outcome(twin).warnings.map(kindAndObject)).toStrictEqual(['image-damaged (172 0 R)', 'shading-approximated (112 0 R)']);
+      expect(outcome(spec).warnings.map(kindAndObject)).toStrictEqual(['image-damaged (162 0 R)', 'image-damaged (172 0 R)']);
+      expect(outcome(twin).warnings.map(kindAndObject)).toStrictEqual(['image-damaged (172 0 R)']);
       expect(drawnBoth(spec, ['Spot'])).toStrictEqual(asTwin(twin));
     });
 
@@ -646,10 +646,10 @@ describe('paints decided as their colour space is resolved', () => {
     ['text, which is not shaped, so its font is not read', 'BT /F 4 Tf /X cs 1 scn 1 1 Td (A) Tj ET', ['font-not-drawn ']],
     ['a stencil mask', `/X cs 1 scn ${placed('M', 1)}`, []],
     ['an image, whose data is not read', placed('I', 1), ['image-damaged (111 0 R)']],
-    ['a shading', '/Sh sh', ['shading-approximated (112 0 R)']],
+    ['a shading', '/Sh sh', []],
     ['an uncoloured tiling pattern', '/P cs 1 /T scn 1 1 3 4 re f', ['pattern-approximated (113 0 R)']],
     ['an uncoloured tiling pattern in a Pattern space whose family is an indirect object', '/Q cs 1 /T scn 1 1 3 4 re f', ['pattern-approximated (113 0 R)']],
-    ['a shading pattern', '/Pattern cs /H scn 1 1 3 4 re f', ['shading-approximated (114 0 R)']],
+    ['a shading pattern', '/Pattern cs /H scn 1 1 3 4 re f', []],
   ] as const)('leaves out %s, raising none of its own warnings', (_paint, paint, warned) => {
     const unset = outcome({ content: `${GROUND} ${paint}`, resources, objects: indirect });
     expect(unset.warnings.map(kindAndObject)).toStrictEqual(warned);
