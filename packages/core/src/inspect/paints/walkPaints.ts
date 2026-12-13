@@ -56,8 +56,8 @@ const colorantText = (bytes: Uint8Array): string | undefined => {
 export interface WalkPaintsOptions {
   /** Whose normal appearances are walked after the page content: those that print (ISO 32000-1:2008, 12.5.3, Table 165), all, or none, the default. */
   readonly annotations?: 'printable' | 'none' | 'all';
-  /** `default` reads optional content under the document's default configuration, as a printing application does (8.11.4.5); `ignore` reads every paint as visible, as a reader without optional content support draws it. Default `default`. */
-  readonly optionalContent?: 'default' | 'ignore';
+  /** `default` reads optional content under the document's default configuration, as a printing application does (8.11.4.5); `print` does so too, except that a group OCProperties OCGs lists whose usage dictionary has a Print entry with a PrintState takes that state, ON or OFF (Table 102), as MuPDF 1.25.1 prints and `renderPage`'s `print` mode draws, where Ghostscript 10.05.1 with `-dPrinted` and pdf.js apply only OFF; `ignore` reads every paint as visible, as a reader without optional content support draws it. Default `default`. */
+  readonly optionalContent?: 'default' | 'ignore' | 'print';
   /** The content operations the page may execute, counting a form's operations each time it is drawn and walked (see `forms`); past it ResourceLimitError is thrown. Default 10,000,000. */
   readonly maxOperations?: number;
   /** The decoded content bytes the page may lex, counting a form's stream each time it is drawn and walked (see `forms`); past it ResourceLimitError is thrown. Default 268,435,456 (256 MiB). */
@@ -941,7 +941,7 @@ export const walkPaints = (
           ...INSPECTION_KEPT_CONTENT_LIMITS,
           maxGlyphs: options.maxGlyphs ?? MAX_GLYPHS,
           annotations: options.annotations ?? 'none',
-          optionalContent: mode === 'ignore' ? 'ignore' : new OptionalContent(parts),
+          optionalContent: mode === 'ignore' ? 'ignore' : new OptionalContent(parts, mode),
           forms,
           // A form walked once for each state keys its state by the resource chain's identity.
           resourceChains: forms === 'once-per-state' ? 'all' : 'bounded',

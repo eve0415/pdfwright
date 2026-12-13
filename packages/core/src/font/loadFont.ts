@@ -230,7 +230,8 @@ const WIDTH_BYTES = 12;
 const NAME_BYTES = 32;
 const SIMPLE_GLYPH_BYTES = 448;
 const GLYPH_STORE_BYTES = 256;
-const COMPOSITE_GLYPH_BYTES = 576;
+// A composite glyph's count also covers the layout in which V8 keeps a CompositeGlyph's fields in a property array apart from the object, which a process can reach depending on what it ran before: there each glyph held up to 587 bytes once its text was read, against up to 552 with its fields in the object.
+const COMPOSITE_GLYPH_BYTES = 624;
 const PROCEDURE_BYTES = 256;
 
 // Counts the direct values under `roots`, each dictionary walked once and no reference followed, leaving out the entries of `skipped` with the given keys.
@@ -706,7 +707,7 @@ const cidOf = (cmap: CMap, code: CMapCode, valid: boolean): number | undefined =
 };
 
 // A composite font's glyph. The text a collection map gives its CID (9.10.2) is built when first read, which rendering never does, and kept with the glyph; until then the glyph holds the map, not the font's other parts.
-// The getter is on the prototype, so that every glyph has the same fields in the same order: an accessor of each glyph's own took about 2.5 times the bytes COMPOSITE_GLYPH_BYTES counts.
+// The getter is on the prototype, so that every glyph has the same fields in the same order: an accessor of each glyph's own took about 2.3 times the bytes COMPOSITE_GLYPH_BYTES counts.
 class CompositeGlyph implements FontGlyph {
   readonly bytes: Uint8Array;
   readonly code: number;

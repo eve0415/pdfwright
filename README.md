@@ -214,6 +214,8 @@ These functions read a loaded document without changing it. Damaged content neve
 - `extractText` returns the glyphs a page shows with their text, position and visibility.
 - `matchText` compares the text a page shows with an intended text.
 
+`listColorants`, `walkPaints` and `extractText` read optional content under the document's default configuration, as a printing application does; `optionalContent: 'print'` also applies each listed group's own PrintState, as `renderPage` does in that mode and [Rendering pages](docs/rendering.md#what-is-ignored) describes, and `optionalContent: 'ignore'` reads everything as visible.
+
 [Inspecting a file](docs/inspecting.md) gives their limits and rules, and [Walking paints](docs/paints.md) covers `walkPaints`.
 
 ### Paints
