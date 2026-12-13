@@ -52,6 +52,8 @@ let copyLeaf: CopyLeaf = copyScalar;
 let deepest = DEFAULT_COPY_LIMITS.recursionDepth;
 let quiet = DEFAULT_COPY_LIMITS.trackAfterValues;
 
+const NO_PAIRS: ReadonlyArray<readonly [Uint8Array, ReadonlyPdfDirectObject]> = [];
+
 const copyEntry = ([key, item]: readonly [Uint8Array, ReadonlyPdfDirectObject]): readonly [Uint8Array, PdfDirectObject] => [key, copyValue(item)];
 
 // Shaped as the plain recursive copy it replaces, passed straight to map with no closure, so a value that never reaches the walk's thresholds costs no more than that copy did.
@@ -62,10 +64,19 @@ const copyValue = (value: ReadonlyPdfDirectObject): PdfDirectObject => {
   if (depth >= deepest) {
     return copyDeep(value, walk);
   }
-  walk.values += value.kind === 'array' ? value.items.length : value.entries.size;
+  // A dictionary is counted by the pairs its entries() yields, which for one the library did not build need not match its size.
+  let pairs: ReadonlyArray<readonly [Uint8Array, ReadonlyPdfDirectObject]> = NO_PAIRS;
+  let size: number;
+  if (value.kind === 'array') {
+    size = value.items.length;
+  } else {
+    pairs = [...value.entries.entries()];
+    size = pairs.length;
+  }
+  walk.values += size;
   const tracked = walk.tracking || walk.values > quiet;
   if (tracked) {
-    walk.enter(value);
+    walk.enter(value, size);
   }
   depth++;
   let copy: PdfArray | PdfDictionary;
@@ -77,7 +88,7 @@ const copyValue = (value: ReadonlyPdfDirectObject): PdfDirectObject => {
     }
     copy = { kind: 'array', items: value.items.map(copyValue) };
   } else {
-    copy = { kind: 'dictionary', entries: copiedDictionaryEntries(value.entries, [...value.entries.entries()].map(copyEntry)) };
+    copy = { kind: 'dictionary', entries: copiedDictionaryEntries(value.entries, pairs.map(copyEntry)) };
   }
   depth--;
   if (tracked) {
@@ -91,11 +102,16 @@ const copyDeep = (value: SourceArray | SourceDictionary, deepWalk: ValueWalk): P
   // The containers that hold the one being copied, outermost first.
   const holders: Array<Open> = [];
   const enter = (container: SourceArray | SourceDictionary): Open => {
-    deepWalk.count(container.kind === 'array' ? container.items.length : container.entries.size);
-    deepWalk.enter(container);
-    return container.kind === 'array'
-      ? { source: container, items: [], index: 0 }
-      : { source: container, entries: container.entries.entries(), copied: [], key: new Uint8Array() };
+    if (container.kind === 'array') {
+      deepWalk.count(container.items.length);
+      deepWalk.enter(container);
+      return { source: container, items: [], index: 0 };
+    }
+    // Counted by the pairs its entries() yields, as copyValue counts them.
+    const pairs = [...container.entries.entries()];
+    deepWalk.count(pairs.length);
+    deepWalk.enter(container, pairs.length);
+    return { source: container, entries: pairs.values(), copied: [], key: new Uint8Array() };
   };
   // Stores a finished copy in the container that holds it.
   const place = (holder: Open, copy: PdfDirectObject): void => {

@@ -21,6 +21,12 @@ const plainDictionary = (pairs: ReadonlyArray<readonly [Uint8Array, ReadonlyPdfD
   entries: plainEntries(pairs),
 });
 
+// A dictionary a caller built for itself, whose `size` is `size` whatever its `count` pairs, each named by its index and holding an integer.
+const sizedDictionary = (count: number, size: number): ReadonlyPdfDirectObject => {
+  const pairs = Array.from({ length: count }, (_, index) => [new TextEncoder().encode(`K${String(index)}`), pdfInteger(index)] as const);
+  return { kind: 'dictionary', entries: { ...plainEntries(pairs), size } };
+};
+
 const entriesOf = (value: ReturnType<typeof ownedCopy>): Array<readonly [Uint8Array, ReadonlyPdfDirectObject]> => {
   if (value.kind !== 'dictionary') {
     throw new Error('expected a dictionary');
@@ -33,6 +39,15 @@ const repeatedTwice = (size: number): ReadonlyPdfDirectObject => {
   const shared = pdfArray(Array.from({ length: size }, () => pdfInteger(1)));
   // Past that depth every container is tracked, so the second occurrence counts its items as repeated.
   let value: ReadonlyPdfDirectObject = pdfArray([shared, shared]);
+  for (let level = 0; level < 300; level++) {
+    value = { kind: 'array', items: [value] };
+  }
+  return value;
+};
+
+// A value held twice by an array nested past the depth the call stack serves.
+const heldTwiceDeep = (shared: ReadonlyPdfDirectObject): ReadonlyPdfDirectObject => {
+  let value: ReadonlyPdfDirectObject = { kind: 'array', items: [shared, shared] };
   for (let level = 0; level < 300; level++) {
     value = { kind: 'array', items: [value] };
   }
@@ -98,6 +113,22 @@ describe('ownedCopy', () => {
     expect(copy.kind === 'array' ? copy.items.map(item => (item.kind === 'array' ? item.items.length : -1)) : []).toStrictEqual([65_536, 65_536]);
     expect(() => ownedCopy(repeatedTwice(65_537))).toThrow(ResourceLimitError);
     expect(() => ownedCopy(repeatedTwice(65_537))).toThrow(expect.objectContaining({ reason: 'repeated-values' }));
+  });
+
+  it('counts the pairs a dictionary that is not a PdfDictionaryEntries yields, not its size, toward the repeated-values limit', () => {
+    // 999,997 values and the root's three items reach 1,000,000, the copy limits' threshold for checking identities, so the shared dictionary's own pairs decide whether it is checked.
+    const before = pdfArray(Array.from({ length: 999_997 }, () => pdfInteger(1)));
+    const twice = (shared: ReadonlyPdfDirectObject): ReadonlyPdfDirectObject => ({ kind: 'array', items: [before, shared, shared] });
+    for (const shape of [twice, heldTwiceDeep]) {
+      expect(() => ownedCopy(shape(sizedDictionary(65_537, 0)))).toThrow(expect.objectContaining({ reason: 'repeated-values' }));
+      expect(() => ownedCopy(shape(sizedDictionary(65_537, 0)))).toThrow(ResourceLimitError);
+      let copy = ownedCopy(shape(sizedDictionary(65_536, 65_537)));
+      while (copy.kind === 'array' && copy.items.length === 1 && copy.items[0] !== undefined) {
+        copy = copy.items[0];
+      }
+      const shared = copy.kind === 'array' ? copy.items.slice(-2) : [];
+      expect(shared.map(item => (item.kind === 'dictionary' ? item.entries.size : -1))).toStrictEqual([65_536, 65_536]);
+    }
   });
 
   it('refuses an array that contains itself and an array with a hole', () => {

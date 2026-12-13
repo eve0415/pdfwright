@@ -70,7 +70,8 @@ export class ValueWalk {
     this.tracking = true;
   }
 
-  enter(container: Container): void {
+  /** Checks a container's identity; `size` is the number of items or pairs the walk meets in it, which for a dictionary the library did not build is the count its `entries()` yields, since its own `size` need not match. */
+  enter(container: Container, size: number = container.kind === 'array' ? container.items.length : container.entries.size): void {
     const held = heldBy(container);
     this.seen ??= new Map();
     const inside = this.seen.get(held);
@@ -79,7 +80,7 @@ export class ValueWalk {
     }
     if (inside === false) {
       // A dictionary's null entries are walked past without being written or copied, which is work all the same.
-      this.repeated += container.kind === 'array' ? container.items.length : container.entries.size + nullEntriesOf(container.entries);
+      this.repeated += container.kind === 'array' ? size : size + nullEntriesOf(container.entries);
       if (this.repeated > this.limits.maxRepeatedValues) {
         throw new ResourceLimitError(
           'repeated-values',
