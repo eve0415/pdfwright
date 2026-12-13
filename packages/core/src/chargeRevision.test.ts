@@ -245,6 +245,7 @@ const expectedInputs = {
   tintBuildRoutesSource: '6fd70ca1ad965fe7fcd9bd7ff806bd0bea4d1ce2b2adf4a255c8dd84c4e5cb8e',
   refusedReparsedSource: '887a19ffcb78fa4a0f85973524779a546d668a5a86b8f1e5ab15b27393195dc5',
   refusedReparsedShadingSource: 'a0749d4fa9e16d09879277f398ae41a571ee6fb407f36f1f1a277289d7b10e2e',
+  keptGraphicsStatesSource: '112f9f2cce9f8b2a30a0bfaed13d3d5b45fe3ef082f2b0370f66687cfb0b453c',
   pagedStreamSource: '69f598d370e0135c96e8e07232fb0650da75b266e15675c47c8b40b7aa0475cc',
 };
 
@@ -1436,6 +1437,16 @@ const refusedReparsedShadingSource = (): Uint8Array<ArrayBuffer> =>
     '/ColorSpace<</R 10 0 R>>/Shading<</Sh<</ShadingType 2/ColorSpace 10 0 R/Coords[0 0 40 0]/Function<</FunctionType 2/Domain[0 1]/C0[0]/C1[1]/N 1>>>>>>',
     `${REFUSED_FILLS} /Sh sh`,
     REFUSED_SPACE,
+  );
+
+// 64 indirect ExtGStates, each setting its own line width and stroke alpha, selected in turn four times with a stroke after each, which a document that keeps no parsed object parses again at each gs unless the page keeps what gs read of them.
+const keptGraphicsStatesSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource(
+    `/ExtGState<<${Array.from({ length: 64 }, (_, index) => `/G${String(index)} ${String(10 + index)} 0 R`).join('')}>>`,
+    Array.from({ length: 64 }, (_, index) => `/G${String(index)} gs 0 ${String(index % 30)} m 40 ${String(index % 30)} l S `)
+      .join('')
+      .repeat(4),
+    Array.from({ length: 64 }, (_, index) => ({ number: 10 + index, body: `<</LW ${String(1 + (index % 5))}/CA ${String((index % 4) / 4 + 0.25)}>>` })),
   );
 
 // Fills in T, an ICCBased space over the sRGB profile, F and G, a CalRGB and a CalGray space, B, an ICCBased space on the same profile whose array holds 300 zeros, I, an Indexed space over B, Z, a CalRGB space whose array holds 580 zeros, and I again: at a keptStateScaleBytes of 393,216, where three colour spaces are kept, B finds the profile kept and keeping it drops the kept spaces, I finds B kept and Z is kept beside B and I, so the second I finds I kept unless I counts from B more than B counts alone.
@@ -2762,6 +2773,7 @@ const inputs = {
   tintBuildRoutesSource: tintBuildRoutesSource(),
   refusedReparsedSource: refusedReparsedSource(),
   refusedReparsedShadingSource: refusedReparsedShadingSource(),
+  keptGraphicsStatesSource: keptGraphicsStatesSource(),
   cffTextSource: cffTextSource(cffProgram()),
   providedFontSource: providedFontSource(),
   tintSource: tintSource(),
@@ -3571,6 +3583,11 @@ const chargeMeasurements = () => {
       chargedOn(() => {
         const document = loadDocument(inputs.refusedReparsedShadingSource, { parsedObjectCacheBytes: 0 });
         return { documents: [document], call: () => renderPage(document, 0, { size: PPI_72, keptStateScaleBytes: 524_288 }) };
+      }),
+    'renderPage.keptGraphicsStates': () =>
+      chargedOn(() => {
+        const document = loadDocument(inputs.keptGraphicsStatesSource, { parsedObjectCacheBytes: 0 });
+        return { documents: [document], call: () => renderPage(document, 0, { size: PPI_72 }) };
       }),
   } satisfies Record<string, () => number>;
   return new Map(Object.entries(charges));
