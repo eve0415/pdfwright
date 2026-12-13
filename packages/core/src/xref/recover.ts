@@ -458,7 +458,7 @@ class Scanner {
   // Readable copies found so far.
   private recovered = 0;
 
-  // Where each stream whose Length does not hold ends, from an index of the reconstruction's own. A reconstruction cannot resolve an indirect Length, so it reads its index uncharged, each block at most once, as it reads the whole buffer for headers and trailers.
+  // Where each stream whose Length does not hold ends, from an index of the reconstruction's own, which charges what it reads as the document's index does and keeps every entry until the reconstruction ends, so that it reads each block at most once.
   private readonly endstreams: EndstreamIndex;
 
   constructor(source: ByteSource, context: RecoveryContext) {
@@ -466,7 +466,7 @@ class Scanner {
     const segments = source.inMemory();
     this.source =
       segments === undefined ? source : new ByteSource(segments.length === 1 ? (segments[0] ?? new Uint8Array()) : source.copy(0, source.length).bytes);
-    this.endstreams = new EndstreamIndex(this.source, 'uncharged');
+    this.endstreams = new EndstreamIndex(this.source, 'charged', Number.POSITIVE_INFINITY);
     this.context = context;
   }
 

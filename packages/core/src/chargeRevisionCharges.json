@@ -9,7 +9,7 @@
     "loadDocument.paints": 26238,
     "loadDocument.objectStreams": 12606,
     "loadDocument.wrongLength": 13456,
-    "loadDocument.recovered": 333412,
+    "loadDocument.recovered": 337005,
     "loadDocument.segments": 14147,
     "loadDocument.headersOnRead": 12583,
     "get.stream": 986,

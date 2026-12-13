@@ -118,7 +118,7 @@ export const follow = (blocks: BlockLinks, start: number): number => {
  * Within the 16 MiB bound on accounted entries, later reads reuse blocks and comment runs, including progress from a refused comment read.
  * Outside that bound, one unkept keyword block can be reused between searches and one refused search and one direct white-space scan can be resumed.
  * Other reads that cannot be kept are charged again when another search needs them.
- * Reconstruction uses a temporary uncharged index and keeps its entries until it finishes.
+ * Reconstruction uses a temporary index, charged as this one is, that keeps its entries until it finishes.
  */
 export class EndstreamIndex {
   readonly source: ByteSource;

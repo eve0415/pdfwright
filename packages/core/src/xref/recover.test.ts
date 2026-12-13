@@ -313,14 +313,16 @@ describe('cross-reference reconstruction', () => {
     expect(reconstruct(text).reconstruction.ambiguous).toStrictEqual([12]);
   });
 
-  it('charges nothing for finding where a stream whose Length it cannot resolve ends, however long the stream', () => {
+  it('charges each byte it reads finding where a stream whose Length it cannot resolve ends', () => {
     const short = indirectLength('q 1 Q');
     const long = indirectLength(`q ${'1 '.repeat(50_000)}Q`);
-    expect([reconstruct(long).reconstruction.objects, chargedBy(long) - chargedBy(short)]).toStrictEqual([2, 0]);
+    // The search reads each block from the one that holds the data to the end of the file once: forward to the keyword, and backward from the end to it.
+    expect([reconstruct(long).reconstruction.objects, chargedBy(long) - chargedBy(short)]).toStrictEqual([2, long.length - short.length]);
   });
 
   it('charges the white space after a searched endstream on each parse of the object', () => {
-    expect(chargedBy(searchedObjectStream(5000)) - chargedBy(searchedObjectStream(0))).toBe(2 * 5000);
+    // Each of the two parses lexes the spaces, and the backward read for the last keyword reads them once more.
+    expect(chargedBy(searchedObjectStream(5000)) - chargedBy(searchedObjectStream(0))).toBe(3 * 5000);
   });
 
   it('charges the bytes it compares between two copies up to the first byte that differs', () => {
