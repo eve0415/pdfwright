@@ -11,6 +11,7 @@ import { describe, expect, it } from 'vitest';
 import fograBytes from '../../../../tests/fixtures/icc/fogra28l.icc?icc-bytes';
 import srgbBytes from '../../../../tests/fixtures/icc/sRGB.icm?icc-bytes';
 import { convertToCmyk } from '../colorConvert/convertToCmyk.ts';
+import { encodeAscii85 } from '../colorConvert/inlineAscii85.ts';
 import { compareDocuments } from '../compare/compareDocuments.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ParseError } from '../error/parseError.ts';
@@ -82,6 +83,26 @@ const noise = (length: number, seed: number): Uint8Array<ArrayBuffer> => {
 };
 
 const hex = (bytes: Uint8Array): string => Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
+
+// LZW data of one literal code per byte, all at 9 bits, a clear code before every 200 so that the table never needs a tenth bit, ended by EOD (ISO 32000-1:2008, 7.4.4.2).
+const lzwLiterals = (bytes: Uint8Array): Uint8Array => {
+  let bits = '';
+  for (const [index, byte] of bytes.entries()) {
+    bits += (index % 200 === 0 ? '100000000' : '') + byte.toString(2).padStart(9, '0');
+  }
+  bits = `${bits}100000001`.padEnd(Math.ceil((bits.length + 9) / 8) * 8, '0');
+  return Uint8Array.from({ length: bits.length / 8 }, (_, index) => Number.parseInt(bits.slice(8 * index, 8 * index + 8), 2));
+};
+
+// RunLengthDecode data of literal runs of at most 128 bytes, ended by the EOD byte 128 (ISO 32000-1:2008, 7.4.5).
+const literalRuns = (bytes: Uint8Array): Uint8Array => {
+  const runs: Array<number> = [];
+  for (let offset = 0; offset < bytes.length; offset += 128) {
+    const run = bytes.subarray(offset, offset + 128);
+    runs.push(run.length - 1, ...run);
+  }
+  return Uint8Array.from([...runs, 128]);
+};
 
 type ImageEncoding = 'raw' | 'flate' | 'hex-flate';
 
@@ -1250,6 +1271,127 @@ describe('the bytes an operation asks the source for', () => {
         .run(() => walkPaints(document, 0, () => undefined))
         .warnings.filter(warning => warning.code === 'renderers-differ'),
     ).toStrictEqual([]);
+  });
+});
+
+describe('decoding a filtered stream from the source', () => {
+  const STREAM = pdfReference(4, 0);
+  // The data of object 4 runs across six pages, its last page holding only spaces and endstream.
+  const LENGTH = 6 * PAGE;
+
+  // A file of one page whose content stream, object 4, holds LENGTH bytes through `filter`: `encode(first)` and then spaces, where `first` is the length of the data's first span, from its start to the end of its page.
+  const filteredFile = (filter: string, encode: (first: number) => Uint8Array) => {
+    const build = (data: Uint8Array) =>
+      buildPdf([
+        {
+          xref: 'classic',
+          trailer: '/Root 1 0 R',
+          objects: [
+            { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+            { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+            { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 10 20]/Contents 4 0 R/Resources<<>>>>' },
+            { number: 4, body: streamBody(`/Filter/${filter}`, latin1Text(data)) },
+          ],
+        },
+      ]);
+    const [start] = streamDataOf(build(new Uint8Array(LENGTH)), 4);
+    const data = new Uint8Array(LENGTH).fill(0x20);
+    data.set(encode(PAGE - (start % PAGE)));
+    // Each span of the data as a read of the source asks for it, the first from the data's start to the end of its page and each other a page or what is left of the data.
+    const spans = Array.from({ length: 7 }, (_, index) => {
+      const offset = index === 0 ? start : (Math.floor(start / PAGE) + index) * PAGE;
+      return [offset, Math.min(PAGE * (Math.floor(offset / PAGE) + 1), start + LENGTH) - offset];
+    });
+    return { bytes: build(data).bytes, start, spans };
+  };
+
+  // The decoded data of object 4, and the reads of the source a decode makes after a read of the object without its data has parsed it.
+  const decodeFrom = (bytes: Uint8Array) => {
+    const reads: Array<readonly [number, number]> = [];
+    const document = loadDocument(sourceOf(bytes, reads), { sourcePageBytes: PAGE });
+    document.read(STREAM, { streamData: 'omit' });
+    reads.length = 0;
+    return { data: document.decodeStream(STREAM).data, reads };
+  };
+
+  // Each filter with data of `length` bytes of noise encoded through it. ASCIIHexDecode, ASCII85Decode and LZWDecode read their data a span at a time, and FlateDecode and RunLengthDecode through a cursor that reads the span after the one it reads.
+  const encodings: ReadonlyArray<readonly [string, (payload: Uint8Array) => Uint8Array, number]> = [
+    ['ASCIIHexDecode', payload => latin1Bytes(`${hex(payload)}>`), 2],
+    ['ASCII85Decode', encodeAscii85, 2],
+    ['LZWDecode', lzwLiterals, 2],
+    ['FlateDecode', deflateZlib, 3],
+    ['RunLengthDecode', literalRuns, 3],
+  ];
+
+  it.each(encodings)(
+    'decodes %s data from the source a page at a time, reading no page after the one where its data ends but the one a cursor reads ahead',
+    (filter, encode, read) => {
+      let payload = new Uint8Array();
+      const { bytes, spans } = filteredFile(filter, first => {
+        // The encoded data ends about half a page into its second span, whatever the encoding's overhead.
+        for (let length = 64; ; length += 64) {
+          payload = noise(length, 7);
+          const encoded = encode(payload);
+          if (encoded.length > first + PAGE / 2) {
+            return encoded;
+          }
+        }
+      });
+      expect(decodeFrom(bytes)).toStrictEqual({ data: payload, reads: spans.slice(0, read) });
+      expect(loadDocument(segmentsOf(bytes, PAGE)).decodeStream(STREAM).data).toStrictEqual(payload);
+    },
+  );
+
+  // The limit at the limit and one past it: an end of data in the last byte of a span and in the first byte of the next.
+  it.each<readonly [string, number, number]>([
+    ['the last byte of the second span', -1, 2],
+    ['the first byte of the third span', 0, 3],
+  ])('reads ASCIIHexDecode data whose end-of-data marker is %s through the span that holds it', (_name, shift, read) => {
+    const payload = noise(32, 9);
+    const { bytes, spans } = filteredFile('ASCIIHexDecode', first => latin1Bytes(`${' '.repeat(first + PAGE + shift - 64)}${hex(payload)}>`));
+    expect(decodeFrom(bytes)).toStrictEqual({ data: payload, reads: spans.slice(0, read) });
+  });
+
+  it.each<readonly [string, number, number]>([
+    ['the last byte of the second span', -1, 3],
+    ['the first byte of the third span', 0, 4],
+  ])('reads RunLengthDecode data whose end-of-data byte is %s through the span after the one that holds it', (_name, shift, read) => {
+    let payload = new Uint8Array();
+    const { bytes, spans } = filteredFile('RunLengthDecode', first => {
+      // Runs of 2 bytes, each repeating one byte twice, after a literal run of 1 or 2 bytes, so that the EOD byte lands where asked.
+      const length = first + PAGE + shift;
+      const lead = length % 2 === 0 ? [0, 0x41] : [1, 0x41, 0x42];
+      const runs = Array.from({ length: (length - lead.length) / 2 }, (_, index) => [255, index % 256]).flat();
+      payload = Uint8Array.from([...lead.slice(1), ...runs.flatMap((value, index) => (index % 2 === 1 ? [value, value] : []))]);
+      return Uint8Array.from([...lead, ...runs, 128]);
+    });
+    expect(decodeFrom(bytes)).toStrictEqual({ data: payload, reads: spans.slice(0, read) });
+  });
+
+  it('reads none of the pages after the one where the output passes maxDecodedBytes', () => {
+    const { bytes, spans } = filteredFile('ASCIIHexDecode', () => latin1Bytes(`${hex(noise(2 * PAGE, 11))}>`));
+    const reads: Array<readonly [number, number]> = [];
+    const document = loadDocument(sourceOf(bytes, reads), { sourcePageBytes: PAGE });
+    document.read(STREAM, { streamData: 'omit' });
+    reads.length = 0;
+    // The first span of two hexadecimal digits a byte decodes to fewer than PAGE / 2 bytes, so a limit of PAGE / 2 is passed in the second.
+    const decode = () => document.decodeStream(STREAM, { maxDecodedBytes: PAGE / 2 });
+    expect(decode).toThrow(ResourceLimitError);
+    expect(decode).toThrow(expect.objectContaining({ reason: 'max-decoded-bytes' }));
+    expect(reads).toStrictEqual([...spans.slice(0, 2), ...spans.slice(0, 2)]);
+  });
+
+  it('renders a page whose content stream ends early as the segment array does, reading only the span of its data that holds its end', () => {
+    const operations = '0 0 1 rg 0 0 5 5 re f 1 0 0 rg 5 15 5 5 re f';
+    const { bytes, start, spans } = filteredFile('ASCIIHexDecode', () => latin1Bytes(`${hex(latin1Bytes(operations))}>`));
+    const reads: Array<readonly [number, number]> = [];
+    const paged = loadDocument(sourceOf(bytes, reads), { sourcePageBytes: PAGE });
+    paged.read(STREAM, { streamData: 'omit' });
+    reads.length = 0;
+    const pixels = Array.from(renderPage(paged, 0, SIZE).rgba);
+    expect(pixels).toStrictEqual(Array.from(renderPage(loadDocument(segmentsOf(bytes, PAGE)), 0, SIZE).rgba));
+    // The encoded content ends in the first span, and none of the pages of spaces after it is read.
+    expect(reads.filter(([offset]) => offset >= start && offset < start + LENGTH)).toStrictEqual(spans.slice(0, 1));
   });
 });
 

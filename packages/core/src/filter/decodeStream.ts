@@ -17,6 +17,7 @@ import { pdfName } from '../object/pdfObject.ts';
 import {
   contiguousStreamBytes,
   copyContiguousStreamBytes,
+  decoderStreamBytes,
   heldContiguousBytes,
   memoryStreamBytes,
   readStreamBytes,
@@ -282,7 +283,7 @@ export interface FilterOutput {
   readonly end: number | undefined;
 }
 
-const inflate = (data: MemoryStreamBytes, context: DecodeContext, limit: number): FilterOutput => {
+const inflate = (data: StreamBytes, context: DecodeContext, limit: number): FilterOutput => {
   const output = new InflateOutput(limit, context.meter);
   const inflated = ((): ReturnType<typeof inflateStreamInto> => {
     try {
@@ -325,7 +326,7 @@ const checkDecodedLength = (length: number, limit: number): void => {
   }
 };
 
-const applyFilter = ({ name, values }: DecoderStep, data: MemoryStreamBytes, context: DecodeContext, readEnd = false): FilterOutput => {
+const applyFilter = ({ name, values }: DecoderStep, data: StreamBytes, context: DecodeContext, readEnd = false): FilterOutput => {
   switch (name) {
     case 'FlateDecode': {
       const parameters = predictorParameters(values);
@@ -368,8 +369,6 @@ const applyFilter = ({ name, values }: DecoderStep, data: MemoryStreamBytes, con
 const applyFilters = (input: StreamBytes, filters: ReadonlyArray<PlannedFilter>, context: DecodeContext): Uint8Array<ArrayBuffer> | undefined => {
   const outputContext = context.outputMeter === undefined ? context : { ...context, meter: context.outputMeter };
   let decoded: Uint8Array<ArrayBuffer> | undefined;
-  // Filters read data in memory: data still in a source read in pages is read once, before the first filter that decodes.
-  let held: MemoryStreamBytes | undefined;
   for (const step of filters) {
     if (step instanceof ParseError) {
       throw step;
@@ -378,8 +377,8 @@ const applyFilters = (input: StreamBytes, filters: ReadonlyArray<PlannedFilter>,
       validateCrypt(step.values);
       checkDecodedLength((decoded ?? input).byteLength, context.maxDecodedBytes);
     } else {
-      held ??= memoryStreamBytes(input);
-      decoded = applyFilter(step, decoded ?? held, outputContext).data;
+      // CWE-770: the first filter that decodes reads data still in a source read in pages a page at a time as it reaches it, so the whole encoded data is never held, and a decode that fails, or ends at its filter's end of data (ISO 32000-1:2008, 7.4.2 to 7.4.5; RFC 1951, 3.2.3, BFINAL), reads no page past where it stops.
+      decoded = applyFilter(step, decoded ?? decoderStreamBytes(input), outputContext).data;
     }
   }
   checkDecodedLength((decoded ?? input).byteLength, context.maxDecodedBytes);

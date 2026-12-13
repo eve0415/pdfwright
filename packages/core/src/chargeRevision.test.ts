@@ -258,6 +258,7 @@ const expectedInputs = {
   refusedReparsedShadingSource: 'a0749d4fa9e16d09879277f398ae41a571ee6fb407f36f1f1a277289d7b10e2e',
   keptGraphicsStatesSource: '112f9f2cce9f8b2a30a0bfaed13d3d5b45fe3ef082f2b0370f66687cfb0b453c',
   pagedStreamSource: '69f598d370e0135c96e8e07232fb0650da75b266e15675c47c8b40b7aa0475cc',
+  pagedFilteredSource: 'a36ab79a0a0bb9dd789fb0cb3f3709ce4041f45770c67f61caa87b0b446036c9',
 };
 
 // A one-page PDF: catalog 1, page tree 2, page 3 with content stream 4, then `objects`.
@@ -869,6 +870,10 @@ const blankRunSource = (): Uint8Array<ArrayBuffer> =>
 // A page beside an unfiltered stream 22 of 10,000 bytes, whose data runs across three pages of a source read in pages of 4,096 bytes.
 const pagedStreamSource = (): Uint8Array<ArrayBuffer> =>
   onePage('', FILL, [{ number: 22, body: streamBody('/Kind/Data', 'paged data '.repeat(1000).slice(0, 10_000)) }]);
+
+// A page beside stream 22, whose ASCIIHexDecode data, the hexadecimal digits of 5,000 bytes and its EOD marker, runs across three pages of a source read in pages of 4,096 bytes.
+const pagedFilteredSource = (): Uint8Array<ArrayBuffer> =>
+  onePage('', FILL, [{ number: 22, body: streamBody('/Filter/ASCIIHexDecode', `${'7061676564'.repeat(1000)}>`) }]);
 
 // `objectsSource` with the Length of its cross-reference stream, which loading reads, replaced by the power of ten with as many digits, so that loading searches for its endstream.
 const xrefLengthSource = (): Uint8Array<ArrayBuffer> => {
@@ -3074,12 +3079,12 @@ const inputs = {
   chargedChainSource: keptChainsSource(4097),
   inheritedTintSource: inheritedTintSource(4096, 'after'),
   pagedStreamSource: pagedStreamSource(),
+  pagedFilteredSource: pagedFilteredSource(),
 };
 
-// `pagedStreamSource` as a RandomAccessSource read in pages of 4,096 bytes.
-const pagedStream = (): LoadedDocument => {
-  const bytes = inputs.pagedStreamSource;
-  return loadDocument(
+// `bytes`, `pagedStreamSource` unless given, as a RandomAccessSource read in pages of 4,096 bytes.
+const pagedStream = (bytes = inputs.pagedStreamSource): LoadedDocument =>
+  loadDocument(
     {
       byteLength: bytes.length,
       read: (offset, target) => {
@@ -3089,7 +3094,6 @@ const pagedStream = (): LoadedDocument => {
     },
     { sourcePageBytes: 4096 },
   );
-};
 
 // The processed bytes `call` charges a budget on `pagedStream` freshly loaded.
 const chargedPaged = (call: (document: LoadedDocument) => void): number =>
@@ -3144,6 +3148,26 @@ const refusedInside = (): number => {
   return budget.processedBytes.spent;
 };
 
+// A budget whose entry holds an entry of a second budget whose maxSourceReadBytes is one byte short of what decoding stream 22 of `pagedFilteredSource` asks the source for, which refuses the read of the data's last page after the filter has decoded the pages before it, and charges the first budget the encoded data and the bytes decoded.
+const refusedPagedRead = (): number => {
+  const asking = pagedStream(inputs.pagedFilteredSource);
+  const asked = createBudget([asking]);
+  asked.run(() => asking.decodeStream(pdfReference(22, 0)));
+  const document = pagedStream(inputs.pagedFilteredSource);
+  const budget = createBudget([document]);
+  let refusal: unknown;
+  budget.run(() => {
+    try {
+      createBudget([document], { maxSourceReadBytes: asked.sourceReadBytes.spent - 1 }).run(() => document.decodeStream(pdfReference(22, 0)));
+    } catch (error: unknown) {
+      refusal = error;
+    }
+  });
+  expect(refusal, 'The inner budget must refuse the read of the last page.').toBeInstanceOf(ResourceLimitError);
+  expect(refusal).toMatchObject({ reason: 'max-source-read-bytes' });
+  return budget.processedBytes.spent;
+};
+
 // The structure bytes of placing the first page of `input` into a new document, measured in the budgeted call that `charged` makes.
 const placedStructureBytes = (input: Input): number => {
   let structureBytes = 0;
@@ -3180,6 +3204,7 @@ const chargeMeasurements = () => {
     'read.pagedStream': () => chargedPaged(document => document.read(pdfReference(22, 0))),
     'read.pagedStreamDictionary': () => chargedPaged(document => document.read(pdfReference(22, 0), { streamData: 'omit' })),
     'encodedStream.pagedStream': () => chargedPaged(document => document.encodedStream(pdfReference(22, 0))),
+    'decodeStream.pagedReadRefused': refusedPagedRead,
     'set.segments': () =>
       charged(inputs.objectsSource, document => {
         document.set(pdfReference(22, 0), {

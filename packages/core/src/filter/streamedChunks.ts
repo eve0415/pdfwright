@@ -949,7 +949,7 @@ const rawChunks = function* (data: StreamBytes): Generator<Uint8Array> {
   }
 };
 
-// The stream's own data is read whole by decodeStream whatever its length, and the output of a stage is read up to the limit decodeStream sets on it.
+// decodeStream reads the stream's own data with no limit on its length, and the output of a stage up to the limit decodeStream sets on it.
 const sourceOf = (input: StageInput, context: StageContext): ByteSource =>
   input.kind === 'raw'
     ? new ByteSource(rawChunks(input.data), Number.POSITIVE_INFINITY, context.drain)
