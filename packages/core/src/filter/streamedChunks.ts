@@ -11,6 +11,7 @@ import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { updateAdler32 } from '../flate/adler32.ts';
 import { ChunkedInflateOutput } from '../flate/chunkedInflateOutput.ts';
+import { huffmanEntry } from '../flate/huffman.ts';
 import { decodeCompressedChunks, dynamicTrees, FIXED, inflateStreamChunksOnce } from '../flate/inflate.ts';
 import { HUFFMAN_SYMBOL_BITS, HUFFMAN_SYMBOL_MASK } from '../flate/tables.ts';
 import { nameIs } from '../object/nameBytes.ts';
@@ -47,7 +48,7 @@ const CHUNK = 65_536;
 export const MAX_FILTER_STAGES = 32;
 // What every decoding stage holds: the chunk it writes into and the full one the next stage is reading.
 const STAGE_BYTES = 2 * CHUNK;
-// FlateDecode: the 32 KiB window, and a dynamic block's literal/length and distance tables of at most 2^15 two-byte entries each and its code-length table of at most 2^7 (RFC 1951, 3.2.7).
+// FlateDecode: the 32 KiB window, and 128.25 KiB that covers the room for one longest match past the inflater's chunk (RFC 1951, 3.2.5) and a dynamic block's literal/length, distance and code-length tables (3.2.7) of at most 918, 662 and 128 four-byte entries.
 const FLATE_BYTES = STAGE_BYTES + 32_768 + 2 * 65_536 + 256;
 // LZWDecode: prefix codes and lengths of two bytes, appended and first bytes of one, for 4,096 entries, and an entry of at most 4,096 bytes.
 const LZW_BYTES = STAGE_BYTES + 4096 * 6 + 4096;
@@ -524,10 +525,10 @@ class SourceBits {
     return value;
   }
 
-  readCode(table: Uint16Array, width: number): number {
+  readCode(table: Uint32Array, rootBits: number, width: number): number {
     this.fill(width);
     const available = Math.min(width, this.count);
-    const entry = table[this.buffer & ((1 << available) - 1)] ?? 0;
+    const entry = huffmanEntry(table, rootBits, this.buffer & ((1 << available) - 1));
     const length = entry >>> HUFFMAN_SYMBOL_BITS;
     if (available === 0 || length === 0 || length > available) {
       throw new ParseError(
@@ -1085,7 +1086,7 @@ export const checkedPredictors = (filters: ReadonlyArray<StreamFilter>, deref: D
  * A chain of more than MAX_FILTER_STAGES filters that decode throws ResourceLimitError `render-filter-stages` before anything is read, where decodeStream decodes it.
  * Each stage reserves against `memory`, from the first chunk asked for until the generator ends or is returned, the bytes it holds:
  * - every stage, its 64 KiB output chunk and the full one the next stage is reading, 128 KiB;
- * - FlateDecode, whose inflater's chunk is the stage's output chunk, besides them its 32 KiB window and the Huffman tables of a dynamic block, at most 128.25 KiB, 288.25 KiB in all;
+ * - FlateDecode, whose inflater's chunk is the stage's output chunk, besides them its 32 KiB window and a further 128.25 KiB, which covers room for one 258-byte match past the chunk and a dynamic block's Huffman tables of at most 6.7 KiB, 288.25 KiB in all;
  * - LZWDecode, its table of 4,096 entries in typed arrays (24 KiB) and a 4 KiB entry, 156 KiB in all;
  * - RunLengthDecode, one literal run of at most 128 bytes; ASCIIHexDecode and ASCII85Decode hold no more than a digit or a group;
  * - a predictor, a stage of its own, also the rows it keeps: a PNG predictor's tagged row of rowBytes + 1 and, from the end of the first whole row, the row above, of rowBytes, and TIFF Predictor 2 one row, where rowBytes comes from the predictor's Colors, BitsPerComponent and Columns; a row grows from 256 bytes, doubling as its bytes arrive, so a long row of which only part arrives holds at most twice that part.
