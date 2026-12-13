@@ -537,6 +537,7 @@ describe('@pdfwright/core', () => {
       TrimBox: { explicit: true, rect: [10, 20, 190, 90] },
       BleedBox: { explicit: false, rect: [0, 0, 200, 100] },
     });
+    expect(loaded.page(0).geometry('TrimBox')).toStrictEqual({ bbox: [10, 20, 190, 90], rotate: 0, userUnit: 1, width: 180, height: 70 });
     const colorants = listColorants(loaded).flatMap(({ colorants: list }) =>
       list.map(({ name, kind, painted }) => ({ name: new TextDecoder().decode(name), kind, painted })),
     );
@@ -713,7 +714,7 @@ describe('@pdfwright/core/render', () => {
     ];
     const rgb = rows.flatMap(row => row.flat());
     const rgba = rows.flatMap(row => row.flatMap(pixel => [...pixel, 255]));
-    expect({ ...page, rgba: [...page.rgba] }).toStrictEqual({ width: 3, height: 2, rgba, warnings: [] });
+    expect({ ...page, rgba: [...page.rgba] }).toStrictEqual({ width: 3, height: 2, pageWidth: 3, pageHeight: 2, rgba, warnings: [] });
 
     const png = decodePng(encodePng(page));
     expect([png.width, png.height, png.colorType, png.bitDepth, [...png.samples]]).toStrictEqual([3, 2, 'rgb', 8, rgb]);

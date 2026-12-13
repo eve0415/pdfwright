@@ -10,6 +10,7 @@ The [README](../README.md#editing-an-existing-file) shows an edit that adds a pl
 
 A page whose `Resources` cannot be parsed or is not a dictionary still loads, and `page(index).resources()` throws `ParseError`. The other operations treat such a page as follows:
 
+- `resourcesEntry` returns a `Resources` entry that is not a dictionary as written, and throws `ParseError` for one that refers to an object that cannot be parsed.
 - `appendContent` still adds content that needs no resources to the page and leaves its `Resources` as it is.
 - `addResource` and drawn content that uses a resource throw `ParseError` before anything changes.
 - `listFonts`, `listColorants` and `extractText` report a `Resources` entry that cannot be parsed or is neither a dictionary nor a stream on that page.
@@ -57,6 +58,7 @@ A save returns views of the input plus the new bytes, and the entry points liste
 | Stream data that one chunk holds, in a save loaded again                                                                                       | Read as a view of it                             |                                                                                  |
 | Stream data split across input segments                                                                                                        | Read as ordered spans that borrow those segments | A full rewrite emits each span as a view, whatever its size                      |
 | `read(reference)`                                                                                                                              | Borrows the object and any stored stream data    | The value and its contents must stay unchanged                                   |
+| A loaded page's `resourcesEntry().value`                                                                                                       | Borrowed                                         | The value and its contents must stay unchanged                                   |
 | `get(reference)`                                                                                                                               | Copies the object and each stream span           |                                                                                  |
 | `decodeStream(reference)`                                                                                                                      | Returns an owned contiguous array                |                                                                                  |
 | Byte arrays passed to `loadDocument`, a loaded document's `set` and `object`, a loaded page's `addResource`, and a created document's `object` | Borrowed                                         | Fixed-length views over the original buffers for segmented input and stream data |

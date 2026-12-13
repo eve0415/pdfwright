@@ -25,10 +25,9 @@ import { VALUE_WEIGHT } from '../../parse/parseObject.ts';
 import { pagedSourceError } from '../../parse/sourcePages.ts';
 import { internalsOf, withDocumentOperation } from '../documentInternals.ts';
 import { fontHostOf } from '../fontRecord.ts';
-import { effectiveBoxes, inherited } from '../loadedPage.ts';
+import { effectiveBoxes, inherited, ownBox } from '../loadedPage.ts';
 import { heapEstimate, syntaxLength } from '../objectStore.ts';
 import { currentMeter, withinBudget } from '../operation.ts';
-import { ownBox } from '../pageGeometry.ts';
 
 import { copyLookup, placementHostFor, placementHostOf } from './placementHost.ts';
 

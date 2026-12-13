@@ -1,5 +1,5 @@
 import type { Matrix } from '../../content/matrix.ts';
-import type { PageGeometry } from '../../document/pageGeometry.ts';
+import type { PagePlacement } from '../../document/pageGeometry.ts';
 import type { Bounds } from '../path.ts';
 import type { RenderMemory } from '../renderMemory.ts';
 
@@ -26,7 +26,7 @@ export interface DeviceSpace {
  * The device space of a page of `geometry` at `size`: scaled uniformly by `pixelsPerInch / 72`, or for `fit` by the largest scale at which the rotated box fits, its buffer max(1, floor(w × scale + 0.5)) by max(1, floor(h × scale + 0.5)) pixels for the rotated box's w by h in points, the content not stretched to the rounded size.
  * Checks the buffer's area with `memory` before anything is allocated, throwing ResourceLimitError `max-render-pixels` past `maxPixels`, and for an area that is not a finite safe integer.
  */
-export const deviceSpace = (geometry: PageGeometry, size: RenderSize, memory: RenderMemory): DeviceSpace => {
+export const deviceSpace = (geometry: PagePlacement, size: RenderSize, memory: RenderMemory): DeviceSpace => {
   const { width: w, height: h } = geometry;
   const scale = size.kind === 'resolution' ? size.pixelsPerInch / 72 : Math.min(size.width / w, size.height / h);
   const deviceWidth = w * scale;

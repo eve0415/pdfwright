@@ -1,9 +1,10 @@
 import type { LoadedDocument } from '../document/loadDocument.ts';
 import type { BoxName } from '../document/loadedPage.ts';
-import type { PageGeometry } from '../document/pageGeometry.ts';
+import type { PagePlacement } from '../document/pageGeometry.ts';
 
 import { internalsOf } from '../document/documentInternals.ts';
-import { pageGeometry, readPlacementBoxes } from '../document/pageGeometry.ts';
+import { readPlacementBoxes } from '../document/loadedPage.ts';
+import { pageGeometry } from '../document/pageGeometry.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { shownValue } from '../error/shownValue.ts';
 
@@ -12,7 +13,7 @@ import { shownValue } from '../error/shownValue.ts';
  * Runs inside the operation of the caller, which pays for the reads.
  * Throws InvalidArgumentError for a document this library did not load or a page index out of range, ParseError for an unreadable box, Rotate or UserUnit, and what pageGeometry throws.
  */
-export const readPageGeometry = (document: LoadedDocument, pageIndex: number, box: BoxName): PageGeometry => {
+export const readPageGeometry = (document: LoadedDocument, pageIndex: number, box: BoxName): PagePlacement => {
   const internals = internalsOf(document);
   if (internals === undefined) {
     throw new InvalidArgumentError('the document was not read by loadDocument');

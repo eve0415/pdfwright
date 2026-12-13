@@ -2,7 +2,7 @@
 
 `@pdfwright/core/render` exports `renderPage`, `encodePng` and `RENDER_REVISION`, with the types `RenderPageOptions`, `ColorantName`, `RenderSize`, `RenderBox`, `RenderedPage`, `RenderWarning`, `RenderWarningKind`, `FontProvider`, `MissingFont`, `MissingFontReason` and `EncodePngOptions`.
 
-`renderPage(document, pageIndex, options?)` draws one page of a document `loadDocument` loaded and returns `{ width, height, rgba, warnings }`: `width` by `height` pixels of 8-bit sRGB with straight alpha, four bytes a pixel, rows top to bottom, and what was drawn otherwise than the page describes. It is synchronous and runs inside one document operation, as `extractText` does. `encodePng(page, options?)` encodes such pixels as a PNG.
+`renderPage(document, pageIndex, options?)` draws one page of a document `loadDocument` loaded and returns `{ width, height, pageWidth, pageHeight, rgba, warnings }`: `width` by `height` pixels of 8-bit sRGB with straight alpha, four bytes a pixel, rows top to bottom, the size of the rotated box drawn in points, multiplied by the UserUnit, as `LoadedPage.geometry` gives it, and what was drawn otherwise than the page describes. It is synchronous and runs inside one document operation, as `extractText` does. `encodePng(page, options?)` encodes such pixels as a PNG.
 
 ## What is drawn
 
@@ -186,7 +186,7 @@ A colour space that counts more than 16,777,216 bytes (16 MiB) with the profiles
 
 When a clip node a paint needs cannot be built, that paint is skipped with `paint-not-drawn`, and the node is never built again in the call: every later paint under it, or under a clip inside it, is skipped without building anything and without a further warning, so a failed node raises one warning, whatever the paints do in between. A transparency group composited as a unit whose clip node cannot be built draws nothing, with `paint-not-drawn` whose subject is the group's draw sequence and whose detail starts `group <sequence> is not drawn: `, and one under a node that failed before draws nothing without a warning. A soft mask whose clip in force at its `gs` cannot be built as the mask begins fails with the reason the clip failed with, raising `paint-not-drawn` whose subject is the mask's draw sequence and whose detail starts `soft mask <sequence> is not built, and nothing under the clip in force where it is set is drawn: `, and nothing under that clip is drawn; a group under such a mask raises neither the failed mask's warning nor a warning for how it is composited. A mask whose clip at its `gs` failed before it fails with that clip's reason, the warning raised when that clip first failed being the only one. A mask whose group's own clip cannot be built fails, and the paints and groups under it are drawn unmasked with the failed mask's warning ([What is approximated](#what-is-approximated)).
 
-A page box with no area inside the MediaBox throws `ValidationError` `page-box-empty`, and a box, Rotate or UserUnit that cannot be read throws `ParseError`.
+A page box with no area inside the MediaBox throws `ValidationError` `page-box-empty`, a Rotate that is not a multiple of 90 throws `ParseError` `page-rotate`, and a box, Rotate or UserUnit that cannot be read throws `ParseError`.
 
 ## Memory
 

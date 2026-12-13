@@ -20,7 +20,11 @@ Pass glyphs from `extractText` to `groupGlyphs(glyphs, layout)` to get one group
 
 `LoadedPage.boxes()` and `LoadedPage.box(name)` return fresh box objects, rectangle arrays and ancestor references. Changing a returned value does not change another returned box or the document; use `setBox` to edit a page boundary.
 
+`LoadedPage.geometry(box?)` returns the page as `renderPage` shows it by that box, the CropBox by default: the box clipped to the MediaBox (ISO 32000-1:2008, 14.11.2) as `bbox`, the Rotate, own or inherited, normalised to 0, 90, 180 or 270, the UserUnit, and the `width` and `height` of the rotated box in points. Like `box(name)`, it reads only that box, the boxes it defaults to, the MediaBox, Rotate and UserUnit, so a malformed box it does not need never fails it. A box with no area inside the MediaBox throws `ValidationError` `page-box-empty`, and a Rotate that is not a multiple of 90 throws `ParseError` `page-rotate`. A `box` that is not one of the five boxes throws `InvalidArgumentError` `page-box-name` before anything is read, as `renderPage` refuses one. `RenderedPage` carries the same size as `pageWidth` and `pageHeight` beside its size in pixels.
+
 `LoadedPage.reference` is a copy of the page's indirect reference. `LoadedPage.resources()`, `LoadedPage.lastModified()` and `LoadedPage.pieceInfo()` return copies of the values they read, including the bytes of any stream they return.
+
+`LoadedPage.resourcesEntry()` returns the page's Resources entry as written, own or inherited (ISO 32000-1:2008, 7.7.3.4), as `value`, so an indirect Resources comes back as its reference, with `inheritedFrom` naming the page tree node it is inherited from. `value` is undefined when neither the page nor an ancestor has one, and is borrowed as `read(reference)` borrows objects, so keep it unchanged. An entry that is not a dictionary comes back as written, and one that refers to an object that cannot be parsed throws `ParseError`.
 
 ## Saving a created document
 
@@ -702,6 +706,8 @@ Each call has its own budgets, so a caller that loops over streams sets any comb
 | `save.incremental`                   | An incremental save after the same edits.                                                                                                                                                                                                                                                                                                                                                                                           |
 | `checkPdfX4.paints`                  | `checkPdfX4` of the `walkPaints` file.                                                                                                                                                                                                                                                                                                                                                                                              |
 | `compareDocuments.pages`             | `compareDocuments` of two two-page files whose first pages divide the same content between two streams differently and whose second pages and catalogs differ.                                                                                                                                                                                                                                                                      |
+| `page.geometry`                      | `LoadedPage.geometry` of the second page of the `placePage.parts` file, loaded with no parsed-object cache, which inherits its MediaBox from the page tree root.                                                                                                                                                                                                                                                                    |
+| `page.resourcesEntry`                | `LoadedPage.resourcesEntry` of the same page, which inherits its Resources, an object of its own, from the page tree root.                                                                                                                                                                                                                                                                                                          |
 | `prepareFlateImage.png`              | `prepareFlateImage` of a Flate image with a PNG predictor.                                                                                                                                                                                                                                                                                                                                                                          |
 | `prepareJpegImage.rgb`               | `prepareJpegImage` of a baseline three-component JPEG.                                                                                                                                                                                                                                                                                                                                                                              |
 | `budget.firstEntry`                  | A budget entered once for `walkPaints` of the `walkPaints` page.                                                                                                                                                                                                                                                                                                                                                                    |
@@ -1331,6 +1337,7 @@ Why an argument was refused, for the refusals reported by `InvalidArgumentError.
 - `render-options` — `renderPage` was given options that are not an object, or an option outside its domain, which `argument` names.
 - `png-page` — `encodePng` was given a page that is not an object, or whose `width`, `height` or `rgba` no PNG can be encoded from, which `argument` names.
 - `png-options` — `encodePng` was given options that are not an object, or an option outside its domain, which `argument` names.
+- `page-box-name` — `LoadedPage.geometry` was given a box that is not MediaBox, CropBox, BleedBox, TrimBox or ArtBox.
 
 ### `InvalidProfileReason`
 
@@ -1381,6 +1388,7 @@ Why an argument was refused, for the refusals reported by `InvalidArgumentError.
 - `native-spot-operands` — An Illustrator RGB spot paint has malformed operands.
 - `native-spot-range` — An Illustrator RGB spot component or tint is out of range.
 - `native-zstandard` — An Illustrator native Zstandard frame could not be decoded to the expected bytes.
+- `page-rotate` — A page's Rotate is not a multiple of 90 (ISO 32000-1:2008, 7.7.3.3, Table 30).
 - `stream-data` — A filter's or predictor's encoded data, or deflate data given to an inflate function, is damaged or cut short so that it cannot be decoded (ISO 32000-1:2008, 7.4; RFC 1950; RFC 1951).
 - `stream-filter` — A stream's filter chain or its decoder parameters are malformed (ISO 32000-1:2008, 7.3.8.2, Table 5), including a Crypt filter after the first filter.
 
