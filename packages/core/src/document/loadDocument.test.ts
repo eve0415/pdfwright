@@ -773,20 +773,22 @@ const triesToRead = (bytes: Uint8Array, budget: number, tries: number): number |
 
 describe('streams whose Lengths do not hold, under a budget smaller than the file', () => {
   it('reads on under the same budget past white space after a found endstream that runs to the end of the file', () => {
-    // At these sizes a refused read of the spaces ends exactly at the end of the file; the next try reads on from there.
-    expect([2978, 4979].map(spaces => triesToRead(spacesToTheEnd(spaces), 2000, 60))).toStrictEqual([3, 4]);
+    // At these sizes a refused read of the spaces ends exactly at the end of the file, in the fourth and the seventh try, after the backward read for the last keyword has read the spaces once for keywords; the next try reads on from there.
+    expect([2978, 4979].map(spaces => triesToRead(spacesToTheEnd(spaces), 2000, 60))).toStrictEqual([5, 8]);
   });
 
   it('reads on under the same budget past white space after a found endstream that one call cannot charge', () => {
     const bytes = spacesAfterEndstream(1);
     const tries = triesUnder(bytes, 8192, 20);
-    // Eight tries are refused, each charged the budget and the rest of the object's parse, which is counted when it ends; each reads on where the last stopped, and the ninth reads the object.
+    // Nine tries are refused reading backward from the end of the file for the last keyword, each charged what the parse charges before it searches, eight blocks, the last of which it is refused at, and the rest of the parse, which is counted when it ends; the first also reads the 298 bytes of the last block. Eight more are refused reading the spaces after endstream, each charged the budget and the rest of the parse. Each reads on where the last stopped, and the eighteenth reads the object.
     expect(tries.map(([outcome, charged]) => [outcome, charged])).toStrictEqual([
+      ['max-processed-bytes', 9010 + 298],
+      ...Array.from({ length: 8 }, () => ['max-processed-bytes', 9010]),
       ...Array.from({ length: 8 }, () => ['max-processed-bytes', 8605]),
       ['read', 5092],
     ]);
-    // The first try also reads backward from the end of the file to the last keyword, once and without a charge, and so looks at every segment; each later try looks at no more segments than hold the bytes it charges and the window of 4,096 bytes the parse copies.
-    expect([tries[0]?.[2], tries.slice(1).every(([, , looked]) => looked <= Math.ceil(8605 / 64) + 4096 / 64)]).toStrictEqual([segmentsOf(bytes).length, true]);
+    // Each try looks at no more segments than hold the bytes it charges and the window of 4,096 bytes the parse copies.
+    expect(tries.filter(([, charged, looked]) => looked > Math.ceil(charged / 64) + 4096 / 64)).toStrictEqual([]);
   });
 
   it('reads each at about the cost of its own data, whatever was searched before', () => {

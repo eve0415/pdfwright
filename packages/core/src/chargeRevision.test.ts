@@ -63,6 +63,7 @@ const expectedInputs = {
   failedPredictorImageSource: '165d6062cccf1dfc11346a97e6bce781cdb2d7b362b44987c508b995eab7d0fd',
   wrongLengthSource: '2df71fd1dfbecc6319bc429506ac5a81cbb527b44730b6b4c121326635dd00b3',
   blankRunSource: '3de8dc4e698c80408d1bf8cba23411e45ad2635bf435bca2ea3bac8fd9e8707d',
+  afterLastEndstreamSource: '78eb8f7486421b35255daf30999b9c55d78e8c8137e6e0af48357c8e4c5c4912',
   paddedLengthSource: '33133b581574a712bc3e9648191c48c3ded24fcd9a4ae1fcf784d21b7ae2f787',
   tintsSource: '6d384fbdf5fbf7b1d207bf44acd57ef79cbc4a733f8cf3ab80f0628145ad7f47',
   longNamesSource: 'dffadf002ce19ebf684fc35c42758bd255b22ab9e62e28ae75a062eb38064512',
@@ -861,6 +862,13 @@ const wrongLengthSource = (): Uint8Array<ArrayBuffer> => {
   const content = `0 0 1 rg ${'0 0 1 1 re f\n'.repeat(300)}`;
   return onePage('', '', [{ number: 4, body: `<</Length 5>>\nstream\n${content}\nendstream` }]);
 };
+
+// A page whose content stream says it is 5 bytes long, followed by object 5, a string of 3,000 bytes after the last endstream keyword, which the first search for that keyword reads backward from the end of the file.
+const afterLastEndstreamSource = (): Uint8Array<ArrayBuffer> =>
+  onePage('', '', [
+    { number: 4, body: '<</Length 5>>\nstream\n0 0 1 rg 0 0 1 1 re f\nendstream' },
+    { number: 5, body: `(${'x'.repeat(3000)})` },
+  ]);
 
 // A page whose content stream says it is 5 bytes long, where its data holds an endstream keyword in a comment followed by 2,000 spaces, which the search reads to see whether endobj follows, before the endstream that ends it.
 const blankRunSource = (): Uint8Array<ArrayBuffer> =>
@@ -2870,6 +2878,7 @@ const inputs = {
   failedPredictorImageSource: failedPredictorImageSource(),
   wrongLengthSource: wrongLengthSource(),
   blankRunSource: blankRunSource(),
+  afterLastEndstreamSource: afterLastEndstreamSource(),
   paddedLengthSource: paddedLengthSource(),
   tintsSource: tintsSource(),
   longNamesSource: longNamesSource(),
@@ -3203,6 +3212,7 @@ const chargeMeasurements = () => {
     ),
     'decodeStream.wrongLength': () => charged(inputs.wrongLengthSource, document => document.decodeStream(pdfReference(4, 0))),
     'decodeStream.blankRun': () => charged(inputs.blankRunSource, document => document.decodeStream(pdfReference(4, 0))),
+    'decodeStream.afterLastEndstream': () => charged(inputs.afterLastEndstreamSource, document => document.decodeStream(pdfReference(4, 0))),
     'decodeStream.paddedLength': () => charged(inputs.paddedLengthSource, document => document.decodeStream(pdfReference(4, 0))),
     'decodeStream.segments': () => charged(segments, document => document.decodeStream(pdfReference(22, 0))),
     'decodeStream.converted': () =>

@@ -1,5 +1,5 @@
 {
-  "revision": 46,
+  "revision": 47,
   "nodeCharges": {
     "searchEndstream.unkeptBlock": 1024,
     "decodeStream.unkeptEndstream": 1455,
@@ -35,6 +35,7 @@
     "decodeStream.crypt": 3364,
     "decodeStream.wrongLength": 12606,
     "decodeStream.blankRun": 8258,
+    "decodeStream.afterLastEndstream": 3980,
     "decodeStream.paddedLength": 3435,
     "decodeStream.segments": 2383,
     "decodeStream.converted": 835,

@@ -113,7 +113,7 @@ export const follow = (blocks: BlockLinks, start: number): number => {
 /**
  * The endstream keywords and the runs of white space of one source, for every stream of a document whose Length does not hold.
  * A search reads the source forward in blocks from the stream's data to the keyword that decides it, including white space after the first keyword unless it is the last one, and after the second only when endobj does not follow the first.
- * The first search also reads backward from the end of the source to the last keyword, once and without a charge, so that a stream that starts after it fails without a forward read.
+ * The first search also reads backward from the end of the source, a block at a time, to the block that holds the last keyword, once, so that a stream that starts after it fails without a forward read; each block it reads is charged and kept as a forward read charges and keeps it, so a forward read does not charge it again, and a read refused by its charge goes on from the block it was refused at.
  * A keyword block is charged before it is read, and each read of white space or comments is limited by the meter, apart from up to 64 bytes read directly and direct reads at the ends of a block-based white space run.
  * Within the 16 MiB bound on accounted entries, later reads reuse blocks and comment runs, including progress from a refused comment read.
  * Outside that bound, one unkept keyword block can be reused between searches and one refused search and one direct white-space scan can be resumed.
@@ -135,6 +135,8 @@ export class EndstreamIndex {
 
   // The offset of the last keyword in the source, -1 when there is none, once read.
   private last: number | undefined;
+  // The block the backward read for the last keyword reads next.
+  private backward: number | undefined;
   private readonly emptyKeywordBlocks = new BlockPages(this.reserve);
   // Three times the offset within the block plus the state of the search for endobj, in increasing offset order.
   private readonly keywords = new Map<number, Uint16Array>();
@@ -183,7 +185,7 @@ export class EndstreamIndex {
   }
 
   private searchFrom(search: Search, meter: WorkMeter): number | undefined {
-    const last = this.lastKeyword();
+    const last = this.lastKeyword(meter);
     // A stream that starts after the last keyword fails without a forward read.
     if (search.from > last) {
       return undefined;
@@ -264,9 +266,34 @@ export class EndstreamIndex {
     return this.reach(run.end, run.end - from.end);
   }
 
-  private lastKeyword(): number {
-    this.last ??= this.source.lastIndexOf(ENDSTREAM);
+  // CWE-400: the backward read is charged block by block, so that a long end of the source after the last keyword is refused at the budget rather than read whole.
+  private lastKeyword(meter: WorkMeter): number {
+    if (this.last !== undefined) {
+      return this.last;
+    }
+    for (let block = this.backward ?? this.blocks - 1; block >= 0; block--) {
+      this.backward = block;
+      const entries = this.keywordsOf(block, meter);
+      const entry = entries.at(-1);
+      if (entry !== undefined) {
+        this.last = block * BLOCK + Math.floor(entry / 3);
+        return this.last;
+      }
+    }
+    this.last = -1;
     return this.last;
+  }
+
+  // The keywords that start in a block, read and charged unless they were kept.
+  private keywordsOf(block: number, meter: WorkMeter): Uint16Array {
+    const start = block * BLOCK;
+    if (this.lastUnkept?.start === start) {
+      return this.lastUnkept.entries;
+    }
+    if (this.emptyKeywordBlocks.get(block) > 0) {
+      return EMPTY_KEYWORDS;
+    }
+    return this.keywords.get(block) ?? this.readKeywords(block, start, meter);
   }
 
   // Whether endobj follows a keyword after white space, memoized in the keyword's entry.
@@ -288,8 +315,7 @@ export class EndstreamIndex {
     for (let block = follow(blocks, scan.block ?? Math.floor(from / BLOCK)); block < this.blocks; block = follow(blocks, block + 1)) {
       scan.block = block;
       const start = block * BLOCK;
-      const recent = this.lastUnkept;
-      const entries = recent?.start === start ? recent.entries : (this.keywords.get(block) ?? this.readKeywords(block, start, meter));
+      const entries = this.keywordsOf(block, meter);
       const index = entries.findIndex(entry => entry >= 3 * (from - start));
       if (index !== -1) {
         scan.block = undefined;
