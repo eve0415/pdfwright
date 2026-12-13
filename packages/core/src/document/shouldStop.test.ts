@@ -273,6 +273,37 @@ describe('shouldStop', () => {
     expect([compare('a'), compare('b'), compare(undefined)]).toStrictEqual(['stopped', 'stopped', 'done']);
   });
 
+  it('asks while a full save with generated object streams reads the objects it rewrites again', () => {
+    // Streams whose Length is wrong are written again from their syntax.
+    const streams = Array.from({ length: 200 }, (_, index) => ({ number: 10 + index, body: `<</Length 5>>\nstream\n${'x'.repeat(1000)}\nendstream` }));
+    const bytes = buildPdf([
+      {
+        xref: 'classic',
+        objects: [
+          { number: 1, body: `<</Type/Catalog/Pages 2 0 R/Fill[${streams.map(stream => `${String(stream.number)} 0 R`).join(' ')}]>>` },
+          { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+          { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 10 10]>>' },
+          ...streams,
+        ],
+        trailer: '/Root 1 0 R',
+      },
+    ]).bytes;
+    let saving = false;
+    const reads = new Map<number, number>();
+    const document = loadDocument(bytes, {
+      parsedObjectCacheBytes: 0,
+      beforeRead: read => {
+        if (saving) {
+          reads.set(read.objectNumber, (reads.get(read.objectNumber) ?? 0) + 1);
+        }
+      },
+      // The save reads each stream twice while it packs the others and twice more while it writes it, so this asks to stop only once that writing has started.
+      shouldStop: () => (reads.get(10) ?? 0) > 2,
+    });
+    saving = true;
+    expect(outcome(() => document.save({ objectStreams: 'generate' }))).toBe('stopped');
+  });
+
   it('asks the shouldStop of a saved document at each read of its streamed save', () => {
     const side = 8;
     const created = createDocument();
