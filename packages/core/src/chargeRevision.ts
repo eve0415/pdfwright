@@ -37,5 +37,6 @@
  * They include `renderPage` of a page that selects 64 indirect ExtGStates in turn four times on a document that keeps no parsed object, which the page reads once each and applies again at later selections.
  * They include `imageRows` and `renderPage`, under a `maxDecodedBytes` of 64,887 bytes, of images whose PNG predictor refuses the first row's tag before 1 MiB of FlateDecode output, behind one FlateDecode filter and behind two, and `imageRows`, under a `maxDecodedBytes` of 131,071 bytes, of an image whose last of three filters fails on its first byte while the one before it reads a MiB of FlateDecode output that it outputs nothing for.
  * They include `renderPage` in `optionalContent: 'print'` of a group whose View usage, named by a usage application dictionary with Event Print, is read to note the state that dictionary would give.
+ * They include the `imageRows` call on an image in an ICCBased space whose profile's Range is indirect and on one in a Lab space whose dictionary is indirect, neither of which counting the components reads.
  */
-export const CHARGE_REVISION: number = 48;
+export const CHARGE_REVISION: number = 49;

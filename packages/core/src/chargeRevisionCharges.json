@@ -1,5 +1,5 @@
 {
-  "revision": 48,
+  "revision": 49,
   "nodeCharges": {
     "searchEndstream.unkeptBlock": 1024,
     "decodeStream.unkeptEndstream": 1455,
@@ -21,6 +21,7 @@
     "read.stream": 962,
     "get.segments": 2543,
     "get.compressedSegments": 8743,
+    "get.compressedPastPinnedBound": 22094,
     "read.pagedStream": 11586,
     "read.pagedStreamDictionary": 1586,
     "encodedStream.pagedStream": 11586,
@@ -51,6 +52,7 @@
     "imageRows.identityCrypt": 40960,
     "imageRows.failedPredictor": 135246,
     "imageRows.failedMiddleFilter": 200535,
+    "imageRows.colorSpaceRangeCall": 5554,
     "walkPaints.editedFontEveryDraw": 58727482,
     "walkPaints.editedFontOncePerState": 58716456,
     "walkPaints.recordAfterEdit": 58726637,
