@@ -216,7 +216,7 @@ The two reads treat filter parameters differently.
 
 ### Limits
 
-`decodeStream` defaults to the document's `maxDecodedBytes` (16 MiB by default). An explicit limit can be higher or lower. The limit applies to every filter's output and to the returned bytes, with `ResourceLimitError` reason `max-decoded-bytes` past it.
+`decodeStream` defaults to the document's `maxDecodedBytes` (16 MiB by default). An explicit limit can be higher or lower; a caller that means only to lower it passes the smaller of its value and the document's `limits.maxDecodedBytes`. The limit applies to every filter's output and to the returned bytes, with `ResourceLimitError` reason `max-decoded-bytes` past it.
 
 PNG predictors count the sample bytes after stripping row tags. Flate or LZW output before prediction is separately capped at the sample limit plus the possible row tags. Both stages count against `maxProcessedBytes`.
 
