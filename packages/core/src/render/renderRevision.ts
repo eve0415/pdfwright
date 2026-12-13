@@ -33,7 +33,8 @@
  * - `addedPastListed` shows a glyph of a TrueType font whose Widths names the number past the highest the cross-reference stream lists, which fontProvider adds an object at, and shows it twice more after the content interpreter's font cache reads the font again with that width.
  * - `blendModes` fills a bar under each standard blend mode, alternately at alpha 1 and 0.7, across two stripes and the empty page above them, and fills and strokes a rectangle together under Hue.
  * - `nonIsolatedBlend` draws a non-isolated group at ca 0.6 holding a Multiply fill and a non-isolated group drawn under Screen at ca 0.5 that holds a Difference fill, and an isolated group drawn under Multiply that holds a ColorBurn fill, over two stripes.
+ * - `ascii85PastLimit` draws, under a `maxDecodedBytes` of 100, a DeviceGray image of one sample behind ASCIIHexDecode and ASCII85Decode whose ASCII85 data ends in a final group of one byte while the ASCIIHexDecode data runs past 100 bytes of output to an error, which the row read no longer reaches.
  *
  * Raise this revision whenever identical input and options produce different pixels or PNG bytes, including when correcting the output.
  */
-export const RENDER_REVISION: number = 16;
+export const RENDER_REVISION: number = 17;

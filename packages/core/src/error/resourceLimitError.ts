@@ -68,6 +68,7 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `max-output-bytes` — Bytes emitted by the flate inflater, bounded by maxOutputBytes.
  * - `max-page-tree-depth` — Page tree levels, bounded by maxPageTreeDepth.
  * - `max-processed-bytes` — Stream bytes decoded, file syntax parsed and clip tests made by one operation, bounded by maxProcessedBytes, or by maxLoadProcessedBytes while loading.
+ * - `max-read-bytes` — Bytes one read of a loaded document's RandomAccessSource asks for, bounded by the source's maxReadBytes; `offset` and `length` say what was asked for.
  * - `max-recovered-objects` — Readable copies of objects that a reconstruction of a damaged file finds, bounded by maxRecoveredObjects.
  * - `max-render-bytes` — Live bytes in render scratch buffers and clip masks, 32 MiB by default.
  * - `max-render-pixels` — Pixels in a render buffer, 2,097,152 by default.
@@ -89,6 +90,7 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `read-refused` — A loaded document's `beforeRead` callback threw before a parse of an object or a decode of an object stream; the thrown value is the error's `cause`.
  * - `recursive-form` — A form XObject paints itself through Do operators.
  * - `source-read-failed` — The `read` of a loaded document's RandomAccessSource threw; the thrown value is the error's `cause`, and `offset` and `length` say what was asked for.
+ * - `source-read-allocation-failed` — The array for a read of a loaded document's RandomAccessSource could not be allocated, so the source was not asked; the engine's RangeError is the error's `cause`, and `offset` and `length` say what was asked for.
  * - `reference-cycle-steps` — Work spent describing reference cycles during comparison.
  * - `reference-depth` — References followed when describing a compared value.
  * - `render-dash-steps` — Entries in a dash array or dash steps across a stroke, at most 65,536.
@@ -170,6 +172,7 @@ export type ResourceLimitReason =
   | 'max-output-bytes'
   | 'max-page-tree-depth'
   | 'max-processed-bytes'
+  | 'max-read-bytes'
   | 'max-recovered-objects'
   | 'max-render-bytes'
   | 'max-render-pixels'
@@ -191,6 +194,7 @@ export type ResourceLimitReason =
   | 'read-refused'
   | 'recursive-form'
   | 'source-read-failed'
+  | 'source-read-allocation-failed'
   | 'reference-cycle-steps'
   | 'reference-depth'
   | 'render-dash-steps'
@@ -211,9 +215,9 @@ export class ResourceLimitError extends PdfwrightError {
   override readonly code = 'resource-limit' as const;
 
   readonly reason: ResourceLimitReason;
-  /** The byte offset where the limit was exceeded, when the reader has one; for `source-read-failed`, where the refused read started. */
+  /** The byte offset where the limit was exceeded, when the reader has one; for `max-read-bytes`, `source-read-failed` and `source-read-allocation-failed`, where the refused read started. */
   declare readonly offset?: number;
-  /** For `source-read-failed`, the number of bytes the refused read asked for. */
+  /** For `max-read-bytes`, `source-read-failed` and `source-read-allocation-failed`, the number of bytes the refused read asked for. */
   declare readonly length?: number;
 
   constructor(reason: ResourceLimitReason, message: string, offset?: number, options?: ErrorOptions & { readonly length?: number }) {

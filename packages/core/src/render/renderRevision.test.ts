@@ -3,7 +3,7 @@ import type { TestObject } from '@pdfwright/core/testing';
 
 import { deflateZlib, loadDocument } from '@pdfwright/core';
 import { RENDER_REVISION, encodePng, renderPage } from '@pdfwright/core/render';
-import { buildPdf, latin1Text, streamBody } from '@pdfwright/core/testing';
+import { buildPdf, latin1Bytes, latin1Text, streamBody } from '@pdfwright/core/testing';
 import { assert, expect, it } from 'vitest';
 
 import displayP3Bytes from '../../../../tests/fixtures/icc/DisplayP3-v4.icc?icc-bytes';
@@ -56,6 +56,7 @@ const expectedInputs = {
   addedPastListed: '133e4606be9c339d766f1289e5811e26f354dd93316cf8d9393375d97ad9c61a',
   blendModes: 'ee9d7d83d0f8b4bbd80d100e882aa6557684ec64d2c1d38fecfb033451a2f5f9',
   nonIsolatedBlend: '22b69ea6cc562911b87940f92b28628092c5efe0256e8d8f96196b6ae5109ecc',
+  ascii85PastLimit: 'd317eb499177712c8e17a732f2cd7c5fde1d8e3ab139c709ac58b192670ea815',
 };
 
 // Drawn at 144 pixels per inch, each point is two pixels; curves, slanted edges and coordinates off the half point fall inside pixels and are anti-aliased.
@@ -343,6 +344,16 @@ const jpegImage = (): Uint8Array<ArrayBuffer> =>
       10,
       '/Width 24/Height 16/ColorSpace/DeviceGray/BitsPerComponent 8/Filter/DCTDecode',
       dcJpeg({ width: 24, height: 16, differences: [20, -35, 12, 30, -50, 9] }),
+    ),
+  ]);
+
+// A DeviceGray image of one sample behind ASCIIHexDecode and ASCII85Decode, over a light fill: the hexadecimal text gives !!~>, a final ASCII85 group of one byte, 0, and its end, then 200 spaces and G, which is not a hexadecimal digit (ISO 32000-1:2008, 7.4.2 and 7.4.3). Drawn under a maxDecodedBytes of 100, which the ASCIIHexDecode output passes before its error.
+const ascii85PastLimit = (): Uint8Array<ArrayBuffer> =>
+  pagePdf('/MediaBox[0 0 12 12]', '/XObject<</Im 10 0 R>>', '0.8 g 0 0 12 12 re f q 8 0 0 8 2 2 cm /Im Do Q', [
+    imageObject(
+      10,
+      '/Width 1/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8/Filter[/ASCIIHexDecode/ASCII85Decode]',
+      latin1Bytes(`${[...latin1Bytes(`!!~>${' '.repeat(200)}`)].map(byte => byte.toString(16)).join('')}G`),
     ),
   ]);
 
@@ -754,13 +765,14 @@ it('pins the render revision and the pixels and PNG bytes of fixed pages', async
     addedPastListed: addedPastListed(),
     blendModes: blendModes(),
     nonIsolatedBlend: nonIsolatedBlend(),
+    ascii85PastLimit: ascii85PastLimit(),
   };
   const inputHashes = Object.fromEntries(await Promise.all(Object.entries(inputs).map(async ([name, bytes]) => [name, await sha256(bytes)] as const)));
   assert.deepEqual(inputHashes, expectedInputs, 'An input fixture changed. Record its new hash and the resulting hashes at the same RENDER_REVISION.');
   const outputs = Object.fromEntries(
     await Promise.all(
       Object.entries(inputs).map(async ([name, bytes]) => {
-        const document = loadDocument(bytes);
+        const document = loadDocument(bytes, name === 'ascii85PastLimit' ? { maxDecodedBytes: 100 } : {});
         // On the edited font pages, fontProvider sets font 10 to font 12.
         const fontProvider = (): undefined => {
           document.set({ kind: 'reference', objectNumber: 10, generation: 0 }, document.get({ kind: 'reference', objectNumber: 12, generation: 0 }));

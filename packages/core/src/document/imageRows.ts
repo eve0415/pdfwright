@@ -123,8 +123,14 @@ const readGeometry = (objects: EditedObjects, entries: PdfDictionaryEntries): Ge
 /**
  * Opens the rows of the image XObject `reference` names, inside the running operation: resolves the stream, checks its filters, reads its geometry, checks `options` and every row size against maxRowBytes, and reads the decode parameters its filters read, so that every refusal that needs no data is thrown here.
  * Returns the reading itself, to run inside the steps of a read: it charges the encoded bytes and each filter's output to the running meter as decodeStream charges them, and yields Height rows of ceil(Width × components × BitsPerComponent / 8) bytes (ISO 32000-1:2008, 8.9.3), each a fresh array, reading no chunk past the last row.
+ * A filter that ends or fails reads the output of the filters before it on only while each is within `maxDecodedBytes`, the document's limit on a filter's output, as streamedChunks describes.
  */
-export const openImageRows = (objects: EditedObjects, reference: PdfReference, options: unknown = {}): (() => Generator<Uint8Array<ArrayBuffer>>) => {
+export const openImageRows = (
+  objects: EditedObjects,
+  reference: PdfReference,
+  maxDecodedBytes: number,
+  options: unknown = {},
+): (() => Generator<Uint8Array<ArrayBuffer>>) => {
   const maxRowBytes = readCount(options, 'maxRowBytes') ?? DEFAULT_MAX_ROW_BYTES;
   const stream = resolveStream(objects, reference);
   // Each reference the decode parameters hold is followed once, here, so that the decode reads the values that were checked.
@@ -164,7 +170,7 @@ export const openImageRows = (objects: EditedObjects, reference: PdfReference, o
       streamSpans(data);
     }
     meter.charge(data.byteLength);
-    const chunks = streamedChunks(data, filters, { meter, memory: HELD, deref, warn: () => undefined });
+    const chunks = streamedChunks(data, filters, { meter, memory: HELD, deref, warn: () => undefined, maxDecodedBytes });
     const copied = decodes || (generated !== undefined && isUint8Array(generated)) ? chunks : chargedCopy(chunks, data.byteLength, meter);
     yield* cutRows(copied, size, height);
   };

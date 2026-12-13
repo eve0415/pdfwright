@@ -186,6 +186,7 @@ Each page can keep up to 4 MiB (4,194,304 bytes) of decoded form, soft-mask grou
 A tracked stream keeps its place for the page interpretation unless an edit to the document's objects drops the records.
 A stream first decoded past the count, or whose content would take the total past 4 MiB, is decoded and charged again at each draw that is walked.
 A new decode can also parse and charge the objects named by `Filter` and `DecodeParms` again if the document's cache has dropped them.
+The walk also keeps what `gs` read of up to 4,096 indirect ExtGStates per page, so a later `gs` of a kept ExtGState neither parses nor charges it again until an edit of the document's objects drops them ([Rendering pages](rendering.md#memory)).
 
 ### Tint transform charges
 

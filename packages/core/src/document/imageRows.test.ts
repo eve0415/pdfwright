@@ -271,7 +271,7 @@ const charges = (document: LoadedDocument, reference: PdfReference) => {
   const decoded = chargeOf(() => {
     readDecodedStream(objects, reference, Number.MAX_SAFE_INTEGER);
   });
-  const rows = withDocumentOperation(document, () => openImageRows(objects, reference));
+  const rows = withDocumentOperation(document, () => openImageRows(objects, reference, Number.MAX_SAFE_INTEGER));
   return {
     decoded,
     rows: chargeOf(() => {
@@ -627,6 +627,46 @@ describe('imageRows', () => {
     });
   });
 
+  describe('the filter before a failed predictor', () => {
+    // A file whose object 10 is a FlateDecode DeviceGray image of 100 by 100 samples with a PNG predictor, whose first row is tagged 5, which no PNG filter type is, and followed by 1 MiB of zeros.
+    const inflated = new Uint8Array(1_048_577);
+    inflated[0] = 5;
+    const encoded = deflateZlib(inflated);
+    const bombSource = buildPdf([
+      {
+        xref: 'classic',
+        trailer: '/Root 1 0 R',
+        objects: [
+          { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+          { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+          { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 10 10]>>' },
+          {
+            number: 10,
+            body: streamBody(
+              '/Type/XObject/Subtype/Image/Width 100/Height 100/ColorSpace/DeviceGray/BitsPerComponent 8/Filter/FlateDecode/DecodeParms<</Predictor 12/Columns 100>>',
+              latin1Text(encoded),
+            ),
+          },
+        ],
+      },
+    ]).bytes;
+    // The rows read from that image on a document whose maxDecodedBytes is 64,887, under the option `maxProcessedBytes`, and what the read throws.
+    const read = (maxProcessedBytes: number) =>
+      rowsUntilError(loadDocument(bombSource, { maxDecodedBytes: 64_887 }).imageRows(pdfReference(10, 0), { maxProcessedBytes }));
+
+    it('inflates past the failed tag only up to the chunk that passes maxDecodedBytes and a tag for each row, and is refused one byte below that charge', () => {
+      // The encoded data, and two chunks of 65,536 inflated bytes: the predictor may read 64,887 bytes and a tag for each of its 649 rows, which the first chunk does not pass and the second does.
+      const charge = encoded.length + 131_072;
+      const fits = read(charge);
+      expect(fits.rows).toStrictEqual([]);
+      expect(fits.error).toBeInstanceOf(ParseError);
+      expect(fits.error).toMatchObject({ reason: 'stream-data', offset: 0 });
+      const short = read(charge - 1);
+      expect(short.error).toBeInstanceOf(ResourceLimitError);
+      expect(short.error).toMatchObject({ reason: 'max-processed-bytes' });
+    });
+  });
+
   describe('refusals', () => {
     it.each(['DCTDecode', 'JPXDecode', 'JBIG2Decode', 'CCITTFaxDecode', 'BrotliDecode'])('refuses %s from the call, before any row is read', name => {
       const document = load();
@@ -755,7 +795,7 @@ describe('imageRows', () => {
       const document = load();
       const reference = addImage(document, gray(1, 1), Uint8Array.of(1));
       const objects = internalObjects(document);
-      const open = () => withDocumentOperation(document, () => openImageRows(objects, reference, options));
+      const open = () => withDocumentOperation(document, () => openImageRows(objects, reference, Number.MAX_SAFE_INTEGER, options));
       expect(open).toThrow(InvalidArgumentError);
       expect(open).toThrow(expect.objectContaining({ reason: 'stream-options' }));
     });
