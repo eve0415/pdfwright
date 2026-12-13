@@ -1503,15 +1503,15 @@ const pinnedReads = (pdf: TestPdf, members: ReadonlyArray<number>, options: Load
 describe('pinned object streams', () => {
   // Streams 10 and 12 decode to 100 bytes and stream 11 to 300, so with one member each they cost 320 + 100 + 64 = 484, 684 and 484: 1,652 together.
   const threeStreams = pinnedStreams([100, 300, 100]);
-  const strings = ['a'.repeat(91), 'b'.repeat(291), 'c'.repeat(91), 'a'.repeat(91)];
+  const strings = ['a'.repeat(91), 'b'.repeat(291), 'c'.repeat(91), 'b'.repeat(291), 'a'.repeat(91)];
 
   it.each([
     ['the default', {}, [10, 11, 12]],
     ['a bound of their combined cost', { maxPinnedObjectStreamBytes: 1652 }, [10, 11, 12]],
-    // At 1,651, decoding stream 12 moves stream 10, read least recently, out of the pinned ones rather than the larger stream 11; reading stream 10 again decodes it and moves 11 out.
+    // At 1,651, decoding stream 12 moves stream 10, read least recently, out of the pinned ones, and no more: stream 11, though larger, is read again without a decode. Reading stream 10 again decodes it and moves 12 out.
     ['a bound one byte under it', { maxPinnedObjectStreamBytes: 1651 }, [10, 11, 12, 10]],
   ])('keeps the object streams read last decoded while they fit %s, dropping the least recently read first', (_, options, decoded) => {
-    expect(pinnedReads(threeStreams, [20, 21, 22, 20], options)).toStrictEqual({ decoded, values: strings });
+    expect(pinnedReads(threeStreams, [20, 21, 22, 21, 20], options)).toStrictEqual({ decoded, values: strings });
   });
 
   it('defaults the bound to four streams of maxDecodedBytes of data and maxObjectStreamMembers members each', () => {
