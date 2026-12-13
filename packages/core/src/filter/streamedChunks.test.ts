@@ -915,18 +915,27 @@ describe('streamedChunks', () => {
       expect(failure(decodeWhole(stream, 10).error)).toStrictEqual({ type: 'ParseError', reason: 'stream-data', offset: 300 });
     });
 
-    it('reads at most the chunk past maxDecodedBytes of a FlateDecode output whose PNG predictor fails on its first tag, and charges no more', () => {
-      // A first row tagged 5, which no PNG filter type is, and 1 MiB of zeros after it.
+    describe('a FlateDecode output whose PNG predictor fails on its first tag', () => {
+      // A first row tagged 5, which no PNG filter type is, and 1 MiB of zeros after it, in rows of 100 bytes.
       const inflated = new Uint8Array(1_048_577);
       inflated[0] = 5;
       const stream = streamOf(deflateZlib(inflated), [{ name: 'Fl', parameters: predictorParameters({ predictor: 12, colors: 1, bits: 8, columns: 100 }) }]);
-      // The predictor may read 65,536 bytes and a tag for each of its 655 whole rows and the partial one after them (ISO 32000-1:2008, 7.4.4.4), which the first chunk of 65,536 bytes does not pass and the second does.
-      const capped = decodeStreamed(stream, { maxDecodedBytes: 65_536 });
-      expect(failure(capped.error)).toStrictEqual({ type: 'ParseError', reason: 'stream-data', offset: 0 });
-      expect(capped.charged).toBe(131_072);
-      const whole = decodeStreamed(stream);
-      expect(failure(whole.error)).toStrictEqual({ type: 'ParseError', reason: 'stream-data', offset: 0 });
-      expect(whole.charged).toBe(1_048_577);
+
+      // The predictor may read maxDecodedBytes and a tag for each of its whole rows and the partial one after them (ISO 32000-1:2008, 7.4.4.4): 64,886 + 648 + 1 bytes, which the first chunk of 65,536 bytes passes, and 64,887 + 648 + 1, which it does not, though it passes 64,887 alone.
+      it.each([
+        [64_886, 65_536],
+        [64_887, 131_072],
+      ])('reads it under a maxDecodedBytes of %i only up to the chunk that passes that allowance, charging %i', (maxDecodedBytes, charged) => {
+        const capped = decodeStreamed(stream, { maxDecodedBytes });
+        expect(failure(capped.error)).toStrictEqual({ type: 'ParseError', reason: 'stream-data', offset: 0 });
+        expect(capped.charged).toBe(charged);
+      });
+
+      it('reads it whole without a limit', () => {
+        const whole = decodeStreamed(stream);
+        expect(failure(whole.error)).toStrictEqual({ type: 'ParseError', reason: 'stream-data', offset: 0 });
+        expect(whole.charged).toBe(1_048_577);
+      });
     });
   });
 

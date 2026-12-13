@@ -3095,10 +3095,10 @@ const chargeMeasurements = () => {
         },
       ]),
     ),
-    // Under a maxDecodedBytes of 64 KiB, the predictor's failure ends the reading of the FlateDecode output it reads from once it has read past 65,536 bytes and a tag for each of its rows.
+    // Under a maxDecodedBytes of 64,887, the predictor's failure ends the reading of the FlateDecode output it reads from once it has read past 64,887 bytes and a tag for each of its rows, which the first chunk of 65,536 bytes does not pass.
     'imageRows.failedPredictor': () =>
       chargedOn(() => {
-        const document = loadDocument(inputs.failedPredictorImageSource, { maxDecodedBytes: 65_536 });
+        const document = loadDocument(inputs.failedPredictorImageSource, { maxDecodedBytes: 64_887 });
         return {
           documents: [document],
           call: () => {
@@ -3116,7 +3116,7 @@ const chargeMeasurements = () => {
       }),
     'renderPage.failedPredictorChain': () =>
       chargedOn(() => {
-        const document = loadDocument(inputs.failedPredictorImageSource, { maxDecodedBytes: 65_536 });
+        const document = loadDocument(inputs.failedPredictorImageSource, { maxDecodedBytes: 64_887 });
         return {
           documents: [document],
           call: () => {

@@ -650,12 +650,12 @@ describe('imageRows', () => {
         ],
       },
     ]).bytes;
-    // The rows read from that image on a document whose maxDecodedBytes is 65,536, under the option `maxProcessedBytes`, and what the read throws.
+    // The rows read from that image on a document whose maxDecodedBytes is 64,887, under the option `maxProcessedBytes`, and what the read throws.
     const read = (maxProcessedBytes: number) =>
-      rowsUntilError(loadDocument(bombSource, { maxDecodedBytes: 65_536 }).imageRows(pdfReference(10, 0), { maxProcessedBytes }));
+      rowsUntilError(loadDocument(bombSource, { maxDecodedBytes: 64_887 }).imageRows(pdfReference(10, 0), { maxProcessedBytes }));
 
-    it('inflates past the failed tag only up to the chunk past maxDecodedBytes, and is refused one byte below that charge', () => {
-      // The encoded data, and two chunks of 65,536 inflated bytes: the predictor may read 65,536 bytes and a tag for each of its 656 rows, which the second chunk passes.
+    it('inflates past the failed tag only up to the chunk that passes maxDecodedBytes and a tag for each row, and is refused one byte below that charge', () => {
+      // The encoded data, and two chunks of 65,536 inflated bytes: the predictor may read 64,887 bytes and a tag for each of its 649 rows, which the first chunk does not pass and the second does.
       const charge = encoded.length + 131_072;
       const fits = read(charge);
       expect(fits.rows).toStrictEqual([]);
