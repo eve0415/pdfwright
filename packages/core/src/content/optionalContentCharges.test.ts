@@ -108,8 +108,8 @@ const charged = (call: (document: LoadedDocument) => void): number => {
   return budget.processedBytes.spent;
 };
 
-// What renderPage charges in a mode on a page whose group 13 is on in D, has a View usage that a usage application with Event Print names and that turns it off, and has a Print usage dictionary 50 padded to 5000 bytes with no PrintState.
-const chargedInMode = (optionalContent: 'default' | 'print'): number => {
+// What an entry charges in a mode on a page whose group 13 is on in D, has a View usage that a usage application with Event Print names and that turns it off, and has a Print usage dictionary 50 padded to 5000 bytes with no PrintState.
+const chargedInMode = (call: (document: LoadedDocument, optionalContent: 'default' | 'print') => void, optionalContent: 'default' | 'print'): number => {
   const document = loadDocument(
     textPdfBytes({
       pages: [{ content: '/OC /G BDC 0 0 5 5 re f EMC', mediaBox: '0 0 10 10', resources: '/Properties<</G 13 0 R>>' }],
@@ -122,7 +122,7 @@ const chargedInMode = (optionalContent: 'default' | 'print'): number => {
   );
   const budget = createBudget([document]);
   budget.run(() => {
-    renderPage(document, 0, { size: { kind: 'fit', width: 10, height: 10 }, optionalContent });
+    call(document, optionalContent);
     return undefined;
   });
   return budget.processedBytes.spent;
@@ -142,6 +142,29 @@ describe('what reading optional content charges', () => {
 
   it('charges the print mode for the Print usage it reads where the default mode stops at a category that changes the state', () => {
     // The View usage already changes the state, so the default mode looks no further; the print mode reads dictionary 50, whose missing PrintState leaves the state unchanged.
-    expect({ default: chargedInMode('default'), print: chargedInMode('print') }).toStrictEqual({ default: 2343, print: 8027 });
+    const entries = {
+      renderPage: (document: LoadedDocument, optionalContent: 'default' | 'print') => {
+        renderPage(document, 0, { size: { kind: 'fit', width: 10, height: 10 }, optionalContent });
+      },
+      extractText: (document: LoadedDocument, optionalContent: 'default' | 'print') => {
+        extractText(document, 0, { optionalContent });
+      },
+      walkPaints: (document: LoadedDocument, optionalContent: 'default' | 'print') => {
+        walkPaints(document, 0, () => undefined, { optionalContent });
+      },
+      listColorants: (document: LoadedDocument, optionalContent: 'default' | 'print') => {
+        listColorants(document, { optionalContent });
+      },
+    };
+    expect(
+      Object.fromEntries(
+        Object.entries(entries).map(([name, call]) => [name, { default: chargedInMode(call, 'default'), print: chargedInMode(call, 'print') }]),
+      ),
+    ).toStrictEqual({
+      renderPage: { default: 2343, print: 8027 },
+      extractText: { default: 2194, print: 7878 },
+      walkPaints: { default: 2561, print: 13_280 },
+      listColorants: { default: 2194, print: 7878 },
+    });
   });
 });

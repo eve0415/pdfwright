@@ -1,10 +1,11 @@
 import type { PdfDirectObject, PdfReference } from '../object/pdfObject.ts';
 import type { PdfObject, ReadonlyPdfObject, ReadonlyPdfObjectWithoutData } from '../object/publicObject.ts';
+import type { RandomAccessSource } from '../parse/sourcePages.ts';
 import type { TestObject, TestSection } from '../testing/pdfBuilder.ts';
-import type { LoadOptions, LoadedDocument, SaveOptions } from './loadDocument.ts';
+import type { DocumentLimits, LoadOptions, LoadedDocument, SaveOptions } from './loadDocument.ts';
 
 import fc from 'fast-check';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, expectTypeOf, it } from 'vitest';
 
 import { compareDocuments } from '../compare/compareDocuments.ts';
 import { EncryptedDocumentError } from '../error/encryptedDocumentError.ts';
@@ -897,6 +898,7 @@ describe('options and arguments', () => {
     'parsedObjectCacheBytes',
     'maxPageTreeDepth',
     'maxLoadProcessedBytes',
+    'maxSourceReadBytes',
   ] as const)('refuses a %s that is not a non-negative safe integer', option => {
     expect(
       [-1, 1.5, Number.NaN, 2 ** 53, Number.MAX_SAFE_INTEGER].map(value =>
@@ -931,6 +933,130 @@ describe('options and arguments', () => {
         document.page({ __proto__: null });
       }),
     ).toBe('InvalidArgumentError');
+  });
+});
+
+// A file of `start` bytes of a header and spaces, then the catalog, an empty page tree and a classic cross-reference table (ISO 32000-1:2008, 7.5.4), read on demand so that its length costs no memory.
+const paddedSource = (start: number): RandomAccessSource => {
+  const header = latin1Bytes('%PDF-1.7\n');
+  let tail = '';
+  const offsets: Array<number> = [];
+  for (const { number, body } of [catalog, pages]) {
+    offsets.push(start + tail.length);
+    tail += `${String(number)} 0 obj\n${body}\nendobj\n`;
+  }
+  const xref = start + tail.length;
+  const entries = offsets.map(offset => `${String(offset).padStart(10, '0')} 00000 n\r\n`).join('');
+  tail += `xref\n0 3\n0000000000 65535 f\r\n${entries}trailer\n<</Size 3/Root 1 0 R>>\nstartxref\n${String(xref)}\n%%EOF\n`;
+  const end = latin1Bytes(tail);
+  return {
+    byteLength: start + end.length,
+    read(offset, target) {
+      target.fill(0x20);
+      if (offset < header.length) {
+        target.set(header.subarray(offset, offset + target.length));
+      }
+      const from = Math.max(offset, start);
+      if (from < offset + target.length) {
+        target.set(end.subarray(from - start, offset + target.length - start), from - offset);
+      }
+      return target.length;
+    },
+  };
+};
+
+describe('document limits', () => {
+  it('reports every limit option it was loaded with', () => {
+    const document = loadDocument(base.bytes, {
+      maxDecodedBytes: 1001,
+      maxNesting: 1002,
+      maxCarrierScanSteps: 1003,
+      maxPageTreeDepth: 1004,
+      maxObjectValues: 1005,
+      maxTokenBytes: 1006,
+      maxObjectStreamMembers: 1007,
+      maxPinnedObjectStreamBytes: 1013,
+      maxProcessedBytes: 100_008,
+      maxLoadProcessedBytes: 100_009,
+      maxImageBytes: 1010,
+      maxSourceReadBytes: 1011,
+      maxRecoveredObjects: 1012,
+    });
+    expect(document.limits).toStrictEqual({
+      maxDecodedBytes: 1001,
+      maxNesting: 1002,
+      maxCarrierScanSteps: 1003,
+      maxPageTreeDepth: 1004,
+      maxObjectValues: 1005,
+      maxTokenBytes: 1006,
+      maxObjectStreamMembers: 1007,
+      maxPinnedObjectStreamBytes: 1013,
+      maxProcessedBytes: 100_008,
+      maxLoadProcessedBytes: 100_009,
+      maxImageBytes: 1010,
+      maxSourceReadBytes: 1011,
+      maxRecoveredObjects: 1012,
+    });
+    // A limit option added to LoadOptions without a field here fails type checking.
+    expectTypeOf<keyof DocumentLimits>().toEqualTypeOf<Extract<keyof LoadOptions, `max${string}`>>();
+  });
+
+  it('reports the default of each limit option left out of a small file', () => {
+    expect(loadDocument(base.bytes).limits).toStrictEqual({
+      maxDecodedBytes: 16_777_216,
+      maxNesting: 256,
+      maxCarrierScanSteps: 16_777_216,
+      maxPageTreeDepth: 256,
+      maxObjectValues: 100_000,
+      maxTokenBytes: 65_536,
+      maxObjectStreamMembers: 100_000,
+      maxPinnedObjectStreamBytes: 92_710_144,
+      maxProcessedBytes: 1_073_741_824,
+      maxLoadProcessedBytes: 1_073_741_824,
+      maxImageBytes: 4_294_967_296,
+      maxSourceReadBytes: Number.POSITIVE_INFINITY,
+      maxRecoveredObjects: 1_000_000,
+    });
+  });
+
+  it('reports the defaults that grow with a long file', () => {
+    // 100 MiB of padding: 64 times the length passes both 1 GiB and 4 GiB, and one object per 9 bytes passes 1,000,000.
+    const source = paddedSource(104_857_600);
+    const { limits } = loadDocument(source);
+    expect([source.byteLength, limits.maxProcessedBytes, limits.maxLoadProcessedBytes, limits.maxImageBytes, limits.maxRecoveredObjects]).toStrictEqual([
+      104_857_817, 6_710_900_288, 6_710_900_288, 6_710_900_288, 11_650_868,
+    ]);
+  });
+
+  it('defaults maxLoadProcessedBytes to maxProcessedBytes, and reads an absent or null maxSourceReadBytes as unbounded', () => {
+    const options: LoadOptions = { maxProcessedBytes: 100_008 };
+    const loaded = loadDocument(base.bytes, options).limits;
+    // @ts-expect-error -- a caller without type checking can pass null, which leaves the allowance unbounded.
+    const nulled = loadDocument(base.bytes, { maxSourceReadBytes: null }).limits;
+    expect([loaded.maxProcessedBytes, loaded.maxLoadProcessedBytes, loaded.maxSourceReadBytes, nulled.maxSourceReadBytes]).toStrictEqual([
+      100_008,
+      100_008,
+      Number.POSITIVE_INFINITY,
+      Number.POSITIVE_INFINITY,
+    ]);
+  });
+
+  it('is frozen, so a caller cannot change what it reports', () => {
+    const document = loadDocument(base.bytes, { maxDecodedBytes: 1001 });
+    expect(Object.isFrozen(document.limits)).toBe(true);
+    expect(() => {
+      // @ts-expect-error -- every field is read-only; a caller without type checking can still try to assign one.
+      document.limits.maxDecodedBytes = 2002;
+    }).toThrow(TypeError);
+    expect(document.limits.maxDecodedBytes).toBe(1001);
+  });
+
+  it('takes its limits back as options, the Infinity of an unbounded maxSourceReadBytes included, and still refuses a negative Infinity', () => {
+    const bounded = loadDocument(base.bytes, { maxDecodedBytes: 1001, maxSourceReadBytes: 1011 }).limits;
+    const unbounded = loadDocument(base.bytes).limits;
+    expect([loadDocument(base.bytes, { ...bounded }).limits, loadDocument(base.bytes, { ...unbounded }).limits]).toStrictEqual([bounded, unbounded]);
+    expect(unbounded.maxSourceReadBytes).toBe(Number.POSITIVE_INFINITY);
+    expect(() => loadDocument(base.bytes, { maxSourceReadBytes: Number.NEGATIVE_INFINITY })).toThrow(InvalidArgumentError);
   });
 });
 
@@ -1943,5 +2069,182 @@ describe('the load allowance', () => {
     expect(() => document.decodeStream(pdfReference(4, 0))).toThrow(
       expect.objectContaining({ constructor: ResourceLimitError, reason: 'max-processed-bytes' }),
     );
+  });
+});
+
+// A dictionary whose one entry Off is `value`.
+const off = (value: number): PdfObject => ({ kind: 'dictionary', entries: new PdfDictionaryEntries([[pdfName('Off').bytes, pdfInteger(value)]]) });
+
+// The status and warnings of a document, and its object 5.
+const fifth = (document: LoadedDocument): Array<unknown> => [summary(document), document.get(pdfReference(5, 0))];
+
+describe('header validation on read', () => {
+  const onRead = { headerValidation: 'on-read' } as const satisfies LoadOptions;
+  // Object 7 is written first and is on no path the page tree takes, so that at load only the probe for a linearization dictionary reads it; objects 5 and 6 are read by nothing at load.
+  const lazy = buildPdf([
+    {
+      xref: 'classic',
+      objects: [
+        { number: 7, body: '<</First 7>>' },
+        catalog,
+        { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+        { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 10 10]/Resources 4 0 R>>' },
+        { number: 4, body: '<</ProcSet[/PDF]>>' },
+        { number: 5, body: '<</Off 5>>' },
+        { number: 6, body: '<</Off 6>>' },
+      ],
+      trailer: '/Root 1 0 R',
+    },
+  ]);
+  const lazyOffset = (objectNumber: number): number => lazy.offsets.get(objectNumber) ?? 0;
+  // The file with the entry of `objectNumber` pointing at `offset`.
+  const pointed = (objectNumber: number, offset: number): string => edited(lazy.text, entryLine(lazyOffset(objectNumber)), entryLine(offset));
+
+  it.each([
+    { target: "object 6's header", offset: () => lazyOffset(6) },
+    { target: 'the byte after its own offset', offset: () => lazyOffset(5) + 1 },
+  ])('checks an entry no load path reads, here pointing at $target, only when its object is read, and refuses that read', ({ offset }) => {
+    const text = pointed(5, offset());
+    const eager = load(text);
+    expect([summary(eager), eager.get(pdfReference(5, 0))]).toStrictEqual([['reconstructed', ['xref-reconstructed']], off(5)]);
+    const document = load(text, onRead);
+    expect([summary(document), document.get(pdfReference(6, 0))]).toStrictEqual([['intact', []], off(6)]);
+    expect(() => document.get(pdfReference(5, 0))).toThrow(expect.objectContaining({ constructor: ParseError, reason: 'xref-entry-offset', offset: offset() }));
+  });
+
+  it.each([
+    { objectNumber: 1, read: 'the catalog' },
+    { objectNumber: 2, read: 'the root of the page tree' },
+    { objectNumber: 3, read: 'a page' },
+    { objectNumber: 4, read: "a page's Resources" },
+    { objectNumber: 7, read: 'the first object, probed for a linearization dictionary' },
+  ])('reconstructs a file whose entry for $read, which the load reads, points one byte past its object', ({ objectNumber }) => {
+    const document = load(pointed(objectNumber, lazyOffset(objectNumber) + 1), onRead);
+    expect(summary(document)).toStrictEqual(['reconstructed', ['xref-reconstructed']]);
+    expect(document.get(pdfReference(objectNumber, 0))).toStrictEqual(load(lazy.text).get(pdfReference(objectNumber, 0)));
+  });
+
+  // The object numbers of the parses loading `lazy` makes, with no cache.
+  const parses = (options: LoadOptions): Array<number> => {
+    const numbers: Array<number> = [];
+    load(lazy.text, {
+      ...options,
+      parsedObjectCacheBytes: 0,
+      beforeRead: read => {
+        numbers.push(read.objectNumber);
+      },
+    });
+    return numbers;
+  };
+
+  it('parses each object the load reads as often as the full check does, with no cache to keep them', () => {
+    expect([parses(onRead), parses({})]).toStrictEqual([
+      [1, 7, 1, 2, 3, 4],
+      [1, 7, 1, 2, 3, 4],
+    ]);
+  });
+
+  it('chooses between header-relative and absolute offsets after leading bytes by the objects the load reads', () => {
+    const absolute = loadDocument(
+      buildPdf([{ xref: 'classic', objects: [catalog, pages], trailer: '/Root 1 0 R' }], { prefix: 'JUNKJUNKJUNKJUN' }).bytes,
+      onRead,
+    );
+    const relative = load(`JUNK${base.text}`, onRead);
+    expect([summary(absolute), absolute.catalog().size, summary(relative), relative.structure.headerOffset, relative.catalog().size]).toStrictEqual([
+      ['tolerated', ['junk-before-header']],
+      2,
+      ['tolerated', ['junk-before-header']],
+      4,
+      2,
+    ]);
+  });
+
+  it('frees an in-use entry with offset 0 at load, as the full check does', () => {
+    const text = pointed(5, 0);
+    expect(fifth(load(text, onRead))).toStrictEqual([['tolerated', ['xref-entry-offset-zero']], { kind: 'null' }]);
+    expect(fifth(load(text, onRead))).toStrictEqual(fifth(load(text)));
+  });
+
+  it('reconstructs at load a file with an entry at its length, and checks one at the last byte when its object is read', () => {
+    const length = lazy.bytes.length;
+    expect(summary(load(pointed(5, length), onRead))).toStrictEqual(['reconstructed', ['xref-reconstructed']]);
+    const last = load(pointed(5, length - 1), onRead);
+    expect(summary(last)).toStrictEqual(['intact', []]);
+    expect(() => last.get(pdfReference(5, 0))).toThrow(expect.objectContaining({ constructor: ParseError, reason: 'xref-entry-offset', offset: length - 1 }));
+  });
+
+  it('saves an intact file as the full check does, appending an update', () => {
+    const saved = (options?: LoadOptions): Uint8Array => {
+      const document = load(lazy.text, options);
+      document.set(pdfReference(5, 0), off(8));
+      return document.save().toBytes();
+    };
+    const bytes = saved(onRead);
+    expect([bytes, latin1Text(bytes.subarray(0, lazy.bytes.length)) === lazy.text]).toStrictEqual([saved(), true]);
+  });
+
+  it('checks every remaining entry before saving, refusing an incremental save and rewriting the file in auto mode, which reads every object it keeps', () => {
+    const at = lazyOffset(6);
+    const text = pointed(5, at);
+    const document = load(text, onRead);
+    expect(() => document.save({ mode: 'incremental' })).toThrow(expect.objectContaining({ constructor: InvalidArgumentError, reason: 'xref-entry-offset' }));
+    // A full rewrite reads every object, so it refuses the one it cannot read.
+    expect(() => document.save()).toThrow(expect.objectContaining({ constructor: ParseError, reason: 'xref-entry-offset', offset: at }));
+    document.delete(pdfReference(5, 0));
+    const saved = loadDocument(document.save().toBytes());
+    expect([saved.structure.status, saved.structure.sections.length, saved.get(pdfReference(5, 0)), saved.get(pdfReference(6, 0))]).toStrictEqual([
+      'intact',
+      1,
+      { kind: 'null' },
+      off(6),
+    ]);
+  });
+
+  // A file of `count` pages, objects 3 onward, none with Resources, so that the load reads the pages and warns once for each.
+  const bare = (count: number): Uint8Array => {
+    const numbers = Array.from({ length: count }, (_, index) => index + 3);
+    const kids = numbers.map(number => `${String(number)} 0 R`).join(' ');
+    return buildPdf([
+      {
+        xref: 'classic',
+        objects: [
+          catalog,
+          { number: 2, body: `<</Type/Pages/Kids[${kids}]/Count ${String(count)}>>` },
+          ...numbers.map(number => ({ number, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 10 10]>>' })),
+        ],
+        trailer: '/Root 1 0 R',
+      },
+    ]).bytes;
+  };
+
+  it.each([
+    { count: 1024, dropped: 0 },
+    { count: 1025, dropped: 1 },
+    { count: 1027, dropped: 3 },
+  ])('keeps the first 1024 of $count page warnings and counts $dropped more, as the full check does', ({ count, dropped }) => {
+    const bytes = bare(count);
+    const kept = Array.from({ length: 1024 }, (_, index) => index + 3).map(number => ({
+      code: 'resources-missing',
+      detail: `page ${String(number)} has no Resources, on itself or on an ancestor`,
+      objectNumber: number,
+    }));
+    const expected =
+      dropped === 0 ? kept : [...kept, { code: 'warnings-truncated', detail: `${String(dropped)} further warnings were not kept past the first 1024` }];
+    const onReadDocument = loadDocument(bytes, onRead);
+    const full = loadDocument(bytes);
+    expect([onReadDocument.structure.status, onReadDocument.warnings, full.structure.status, full.warnings]).toStrictEqual([
+      'intact',
+      expected,
+      'intact',
+      expected,
+    ]);
+  });
+
+  it('refuses a value other than all and on-read', () => {
+    // @ts-expect-error -- a caller without type checking can pass any value.
+    expect(() => load(base.text, { headerValidation: 'lazy' })).toThrow(
+      expect.objectContaining({ constructor: InvalidArgumentError, argument: 'options.headerValidation' }),
+    );
+    expect(summary(load(base.text, { headerValidation: 'all' }))).toStrictEqual(['intact', []]);
   });
 });

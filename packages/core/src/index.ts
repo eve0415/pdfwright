@@ -96,7 +96,7 @@ export { placePage } from './document/place/placePage.ts';
 export type { PlacePageOptions } from './document/place/placePage.ts';
 export type { PdfForm, PlacementReport } from './document/formRecord.ts';
 export { loadDocument } from './document/loadDocument.ts';
-export type { LoadOptions, LoadedDocument, ObjectLocation, ReadOptions, SaveOptions, SourceRead } from './document/loadDocument.ts';
+export type { DocumentLimits, LoadOptions, LoadedDocument, ObjectLocation, ReadOptions, SaveOptions, SourceRead } from './document/loadDocument.ts';
 export type { RandomAccessSource } from './parse/sourcePages.ts';
 export { createBudget } from './document/budget.ts';
 export type { Budget, BudgetOptions, BudgetResult, BudgetUse } from './document/budget.ts';

@@ -74,6 +74,7 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `max-render-pixels` — Pixels in a render buffer, 2,097,152 by default.
  * - `max-row-bytes` — Working bytes for one JPEG MCU row, or one image row or predictor row that `imageRows` reads, bounded by maxRowBytes.
  * - `max-scans` — Scans read from a JPEG, bounded by maxScans.
+ * - `max-source-read-bytes` — Bytes one operation asks the `read` of a loaded document's RandomAccessSource for, bounded by maxSourceReadBytes.
  * - `max-structure-bytes` — Bytes one placement processes reading source objects it does not copy, bounded by maxStructureBytes.
  * - `max-table-gap-entries` — Entries for unused object numbers in a classic cross-reference table, bounded by maxTableGapEntries.
  * - `max-token-bytes` — Source bytes of a name, number or keyword, bounded by maxTokenBytes.
@@ -99,7 +100,7 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `render-path-segments` — Line and close segments in a flattened path or stroke outline, at most 65,536.
  * - `repeated-values` — Values copied or written again because an array or dictionary occurs more than once in one value, at most 16,777,216 for a write once the value has passed 4,194,304 values, or 65,536 for a copy once it has passed 1,000,000.
  * - `sampled-function-entries` — Entries in the sample table of a PDF function.
- * - `shading-function-bytes` — Bytes renderPage counts the Functions of one shading as holding while it builds them to find the shading's flat colour, or the transfer function of one soft mask while it builds it, at most 4 MiB.
+ * - `shading-function-bytes` — Bytes renderPage counts the Functions of one shading as holding while it builds them to sample them, with the outputs of their samples, or the transfer function of one soft mask while it builds it, at most 4 MiB.
  * - `stream-resolution-depth` — Parses and object-stream decodes nested in one another while resolving streams' Length, Filter or DecodeParms, at most 32.
  * - `type3-glyph-read-steps` — Type 3 glyph procedure read steps during PDF/X page preparation, with maxDecodedBytes as the step limit.
  * - `visibility-expression-depth` — Nested arrays of one optional content visibility expression.
@@ -178,6 +179,7 @@ export type ResourceLimitReason =
   | 'max-render-pixels'
   | 'max-row-bytes'
   | 'max-scans'
+  | 'max-source-read-bytes'
   | 'max-structure-bytes'
   | 'max-table-gap-entries'
   | 'max-token-bytes'

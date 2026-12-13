@@ -13,7 +13,7 @@ import { borrowBytes } from '../bytes/fixedBytes.ts';
 import { isUint8Array } from '../bytes/isUint8Array.ts';
 import { createColorTransform } from '../color/createColorTransform.ts';
 import { srgbColorSource } from '../color/srgbSource.ts';
-import { DEFAULT_KEPT_CONTENT_BYTES, interpretPage } from '../content/interpreter.ts';
+import { DEFAULT_KEPT_CONTENT_BYTES, interpretPage, KEPT_GRAPHICS_STATES } from '../content/interpreter.ts';
 import { OptionalContent } from '../content/optionalContent.ts';
 import { internalsOf, processedBytesCap, withCappedDocumentOperation } from '../document/documentInternals.ts';
 import { inherited } from '../document/loadedPage.ts';
@@ -98,7 +98,7 @@ export interface RenderPageOptions {
    */
   readonly maxCoefficientBytes?: number;
   /**
-   * The scale, in bytes, of the bounds on the state a call keeps across paints, by default 33,554,432 (32 MiB), a non-negative safe integer: it bounds nothing itself, and the byte bounds it scales add up to 36.5 MiB at the default; every bound it scales is multiplied by `keptStateScaleBytes / 33,554,432` and rounded down, a count of entries kept at least 1, so that at the default every bound is the one docs/rendering.md gives. It scales the colour resolver's 16 MiB of kept spaces, which is also the most one colour space may count before it is refused with a `colour-space-unreadable` warning whose reason is `color-space-bytes`, and its 256 spaces, 1,024 converted colours and 32,768 key characters; the 4 MiB of kept shading colours in 64 shadings, which is also the most building one shading's Functions or one soft mask's transfer function may count before it is refused with `shading-function-bytes`; the 4 MiB of kept transfer tables in 256; the 4 MiB glyph outline cache; the 4 MiB of decoded form, soft-mask group and annotation appearance content kept for later draws, which track at most 8,192 streams for keeping, each counted at 512 bytes of records; the entries of 1,024 fonts, the readings of 1,024 image dictionaries and the field types of 1,024 parent fields kept; and the 8,192 clipping paths a page keeps at once and the 4,718,592 bytes their paths, text clip glyphs and the fonts of those glyphs may count, past which ResourceLimitError `clip-paths` ends the page.
+   * The scale, in bytes, of the bounds on the state a call keeps across paints, by default 33,554,432 (32 MiB), a non-negative safe integer: it bounds nothing itself, and the byte bounds it scales add up to 36.5 MiB at the default; every bound it scales is multiplied by `keptStateScaleBytes / 33,554,432` and rounded down, a count of entries kept at least 1, so that at the default every bound is the one docs/rendering.md gives. It scales the colour resolver's 16 MiB of kept spaces, which is also the most one colour space may count before it is refused with a `colour-space-unreadable` warning whose reason is `color-space-bytes`, and its 256 spaces, 1,024 converted colours and 32,768 key characters; the 4 MiB of kept shading colours in 64 shadings, which is also the most building one shading's Functions or one soft mask's transfer function may count before it is refused with `shading-function-bytes`; the 4 MiB of kept transfer tables in 256; the 4 MiB glyph outline cache; the 4 MiB of decoded form, soft-mask group and annotation appearance content kept for later draws, which track at most 8,192 streams for keeping, each counted at 512 bytes of records; the entries of 1,024 fonts, the readings of 1,024 image dictionaries and the field types of 1,024 parent fields kept; the 4,096 graphics states `gs` read that are kept; and the 8,192 clipping paths a page keeps at once and the 4,718,592 bytes their paths, text clip glyphs and the fonts of those glyphs may count, past which ResourceLimitError `clip-paths` ends the page.
    * A lower value makes the caches drop and read again sooner, at their charge, and refuses a colour space, a shading's Functions or a transfer function that counts more than its scaled bound, and ends a page that keeps more clipping paths than their scaled bounds, as each does past its default, and can make the colour resolver, which keeps a space by its object but warns under the name the space was first met by (its resource name, the family name an inline image or a shading gives it, or none for a transparency group's colour space), warn again for a space it dropped and reads again under another name, and can make an image XObject that the document's parsed-object cache drops and parses again count against the document's `maxImageBytes` again, so that near that limit a page can end with `max-image-bytes` at one value and not at another; whether a colour space is drawn or refused never depends on the spaces resolved before it; at 0 every byte bound is 0, so that no colour space but a device space given as a name and replaced by no Default space, or the Pattern space given as a name, is drawn, no shading Function or transfer function is built, nothing is kept in the byte-bounded caches, and a page that keeps a clipping path, the BBox of a form drawn among them, ends with `clip-paths`.
    * A value above the default raises each bound in proportion, and the memory it holds with it, so that at the largest safe integer the state kept is bounded in practice only by `maxProcessedBytes`, `maxOperations` and the content; the colour resolver's 1,024 warnings, the page's warnings and the content interpreter's 16 MiB of fonts keep their bounds at every value.
    */
@@ -129,16 +129,17 @@ const RENDER_CLIP_PATHS = 8192;
 /** The limits a render gives the content interpretation beside the document's own. */
 export type RenderInterpretation = Pick<
   InterpretOptions,
-  'maxClipPaths' | 'maxClipPathBytes' | 'maxDrawnClipSegments' | 'maxDrawnPathSegments' | 'maxKeptContentBytes'
+  'maxClipPaths' | 'maxClipPathBytes' | 'maxDrawnClipSegments' | 'maxDrawnPathSegments' | 'maxKeptContentBytes' | 'maxKeptGraphicsStates'
 >;
 
-// The limits renderPage gives the content interpretation under `keptStateScaleBytes`, which scales the clipping paths kept, their bytes and the content kept.
+// The limits renderPage gives the content interpretation under `keptStateScaleBytes`, which scales the clipping paths kept, their bytes, the content kept and the graphics states kept.
 const renderInterpretation = (keptStateScaleBytes: number): RenderInterpretation => ({
   maxClipPaths: scaledCount(RENDER_CLIP_PATHS, keptStateScaleBytes),
   maxClipPathBytes: scaledBound(RENDER_CLIP_PATH_BYTES, keptStateScaleBytes),
   maxDrawnClipSegments: MAX_PATH_SEGMENTS,
   maxDrawnPathSegments: MAX_PATH_SEGMENTS,
   maxKeptContentBytes: scaledBound(DEFAULT_KEPT_CONTENT_BYTES, keptStateScaleBytes),
+  maxKeptGraphicsStates: scaledCount(KEPT_GRAPHICS_STATES, keptStateScaleBytes),
 });
 
 const BOXES: ReadonlySet<unknown> = new Set<RenderBox>(['CropBox', 'MediaBox', 'BleedBox', 'TrimBox', 'ArtBox']);

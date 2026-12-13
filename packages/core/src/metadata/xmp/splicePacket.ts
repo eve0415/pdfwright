@@ -189,10 +189,9 @@ export const splicePacket = (
       return (expected.has(name) && !keptNames.has(name)) || LEGACY.has(name);
     })
     .toSorted((left, right) => left.textSpan.start - right.textSpan.start);
+  // When a second packet header follows the trailer, everything after the trailer is dropped so that the stream holds one packet; otherwise data after the trailer is kept as written.
   const text =
-    packet.packetEnd !== undefined && packet.findings.some(finding => finding.code === 'extra-xmp-packet')
-      ? packet.text.slice(0, packet.packetEnd)
-      : packet.text;
+    packet.packetEnd !== undefined && packet.text.includes('<?xpacket begin=', packet.packetEnd) ? packet.text.slice(0, packet.packetEnd) : packet.text;
   // A description's range covers the properties inside it, which the loop then skips.
   const ranges = [
     ...emptiedDescriptions(packet, text, removed),

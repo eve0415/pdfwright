@@ -374,6 +374,16 @@ class OperationReader<Data extends MemoryStreamBytes> {
     return last ? yield* this.finish() : [];
   }
 
+  // Ends content whose streams were each read as one that more may follow: an operand still open is parsed as resume parses it in the last stream, so it throws as it would there.
+  *end(): Generator<SpannedContentOperation<Data>, ReadonlyArray<ContentOperand>> {
+    const { open } = this;
+    if (open !== undefined) {
+      this.open = undefined;
+      this.append(this.parseOpen(open, quiet(this.names, this.irregularToken)), open.stream, open.offset);
+    }
+    return yield* this.finish();
+  }
+
   // A BI still waiting for its ID when the content ends is reported without an image; the operands left over are returned.
   private *finish(): Generator<SpannedContentOperation<Data>, ReadonlyArray<ContentOperand>> {
     const { image } = this;
@@ -517,9 +527,39 @@ const limit = (value: unknown, fallback: number, name: string): number => {
   return result;
 };
 
+const retainedStream = (bytes: unknown): StreamBytes => {
+  try {
+    return retainStreamBytes(bytes);
+  } catch (error: unknown) {
+    if (error instanceof InvalidArgumentError && error.reason === 'invalid-stream-data') {
+      throw new InvalidArgumentError('readContentOperations: content must be a Uint8Array, segmented stream bytes or an iterable of those values');
+    }
+    throw error;
+  }
+};
+
+const isStreamArray = (content: MemoryStreamBytes | Iterable<MemoryStreamBytes>): content is ReadonlyArray<MemoryStreamBytes> => Array.isArray(content);
+
+// A typed array is iterable too, but of numbers rather than streams, so every typed array is read as one stream's bytes, which refuses all but a Uint8Array when the function is called.
+const isStreamIterable = (content: MemoryStreamBytes | Iterable<MemoryStreamBytes>): content is Iterable<MemoryStreamBytes> => {
+  const given: unknown = content;
+  return typeof given === 'object' && given !== null && !ArrayBuffer.isView(given) && Symbol.iterator in given && typeof given[Symbol.iterator] === 'function';
+};
+
+// Each stream is pulled once the one before it is read, so none is known to be the last until the iterator is done, and the reader ends the content then.
+// ECMA-262 16th edition (ES2025), 14.7.5.7 ForIn/OfBodyEvaluation: for-of calls IteratorClose when reading stops early or throws, and not when the iterator's own next throws.
+const pulledOperations = function* (streams: Iterable<unknown>, maxNesting: number): Generator<SpannedContentOperation, ReadonlyArray<ContentOperand>> {
+  const reader = new OperationReader(maxNesting, undefined, 'none', 'fresh', heldContiguousBytes, undefined);
+  let index = 0;
+  for (const bytes of streams) {
+    yield* reader.read(retainedStream(bytes), index++, false);
+  }
+  return yield* reader.end();
+};
+
 /**
  * Reads the operations of decoded content (ISO 32000-1:2008, 7.8.2) with their parsed operands, one operation each time the generator is asked for one.
- * `content` is one content stream's decoded data or, for a page whose Contents is an array, the decoded data of each of its streams in order, read with one operand stack (7.7.3.3, Table 30), so that an operation, an array or dictionary operand, or an inline image's parameters may continue into the next stream; an inline image's ID, data and EI are read from one stream.
+ * `content` is one content stream's decoded data or, for a page whose Contents is an array, the decoded data of each of its streams in order, as an array or any other iterable, read with one operand stack (7.7.3.3, Table 30), so that an operation, an array or dictionary operand, or an inline image's parameters may continue into the next stream; an inline image's ID, data and EI are read from one stream.
  *
  * Operators are not judged: BX and EX, which bracket a compatibility section (7.8.2), operators that Annex A does not define, and operators with the wrong operands are yielded like any other.
  * BI is yielded once with its inline image (8.9.7); ID and EI are consumed with it. Comments and white space are skipped.
@@ -531,14 +571,15 @@ const limit = (value: unknown, fallback: number, name: string): number => {
  * Limits throw ResourceLimitError: `max-nesting` past `maxNesting`, `max-operations` past `maxOperations`, `content-operands` for more than 16,384 operands before one operator, `object-values` for more than 16,384 values in one array or dictionary operand, itself included and dictionary keys not, and `max-token-bytes` for a name, number or operator of more than 65,536 source bytes.
  * Operands nested more than 256 levels deep are parsed on a stack of the reader's own rather than the call stack, so reading honours a raised `maxNesting`. `compareDocuments` still walks operands one call per level, so comparing content nested thousands of levels deep can exhaust the runtime's call stack and throw the runtime's RangeError.
  * The options are checked when the function is called: a limit that is undefined or null takes its default, as `LoadOptions` limits do, and one that is not a non-negative integer, or content that does not hold valid stream bytes, throws InvalidArgumentError.
+ * Streams from an iterable that is not an array are pulled one at a time, each only once the stream before it is read, so a caller can decode each stream when it is asked for; such a stream is checked when it is pulled, and one that is not valid stream bytes throws InvalidArgumentError then, after the operations before it. The iterator is closed when the caller stops early or reading throws, and nothing is pulled after that.
  *
- * One stream can be held by an array of bytes or by a `SegmentedStreamBytes` value; an array of stream values represents distinct streams. Each offset counts bytes from the first span of its stream, and tokens may cross spans.
+ * One stream can be held by an array of bytes or by a `SegmentedStreamBytes` value; an iterable of stream values represents distinct streams. Each offset counts bytes from the first span of its stream, and tokens may cross spans.
  * The reader borrows the input and indexes its spans. A name, number or operator crossing a span boundary can use a temporary buffer up to the token cap. Inline images can require tables for finding their ends, at most a quarter of the stream's length. Stopping early reads nothing further.
- * Inline image data in the public result borrows one span when it fits and is copied into one array when it spans several. Keep input bytes intact while the reader is active and while a borrowed view is in use. A stream supplied as a single array in shared or resizable memory is copied when the function is called. A detached or shortened span throws InvalidArgumentError with reason `detached-input`. Each other parsed value belongs to its operation.
+ * Inline image data in the public result borrows one span when it fits and is copied into one array when it spans several. Keep input bytes intact while the reader is active and while a borrowed view is in use, including the streams an iterable has already supplied, since an operand that continues into later streams holds the earlier ones' bytes. A stream supplied as a single array in shared or resizable memory is copied when the function is called, or when it is pulled from an iterable that is not an array. A detached or shortened span throws InvalidArgumentError with reason `detached-input`. Each other parsed value belongs to its operation.
  * No document is read, so nothing counts toward a document's operation limits.
  */
 export const readContentOperations = (
-  content: MemoryStreamBytes | ReadonlyArray<MemoryStreamBytes>,
+  content: MemoryStreamBytes | Iterable<MemoryStreamBytes>,
   options: ReadContentOptions = {},
 ): Generator<ContentOperation, ReadonlyArray<ContentOperand>> => {
   const given: unknown = options;
@@ -547,16 +588,10 @@ export const readContentOperations = (
   }
   const maxNesting = limit(options.maxNesting, DEFAULT_MAX_NESTING, 'maxNesting');
   const maxOperations = limit(options.maxOperations, MAX_OPERATIONS, 'maxOperations');
-  const streams: Array<StreamBytes> = [];
-  for (const bytes of streamList(content)) {
-    try {
-      streams.push(retainStreamBytes(bytes));
-    } catch (error: unknown) {
-      if (error instanceof InvalidArgumentError && error.reason === 'invalid-stream-data') {
-        throw new InvalidArgumentError('readContentOperations: content must be a Uint8Array, segmented stream bytes or an array of those values');
-      }
-      throw error;
-    }
+  // An array's streams are checked and copied when the function is called, and another iterable's while the content is read.
+  if (!isStreamArray(content) && isStreamIterable(content)) {
+    return withoutSpans(pulledOperations(content, maxNesting), maxOperations);
   }
+  const streams = isStreamArray(content) ? Array.from(content, retainedStream) : [retainedStream(content)];
   return withoutSpans(spannedOperations(streams, maxNesting, undefined, 'none', 'fresh', heldContiguousBytes), maxOperations);
 };

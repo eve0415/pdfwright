@@ -292,13 +292,14 @@ class Comparison {
  * Compares two loaded documents by what they show and carry, never by object numbers: page count, boxes, content, resources, fonts, page-piece data and the remaining page and document entries.
  * Page content is read across spans, with a line feed between distinct streams so their division acts as white space. Differing content is lexed with the content reader's limits of 16,384 pending operands and 16,384 values in one operand; exceeding either throws ResourceLimitError.
  * Each difference means the documents differ there; a caller decides which kinds an edit was allowed to produce.
- * Both documents are read under one processed-bytes budget, the smaller of their two maxProcessedBytes.
+ * Both documents are read under one processed-bytes budget, the smaller of their two maxProcessedBytes, and one source-read budget, the smaller of their two maxSourceReadBytes.
  */
 export const compareDocuments = (a: LoadedDocument, b: LoadedDocument, options: CompareOptions = {}): DocumentComparison => {
   const sides: Sides = { a: internals(a, 'a'), b: internals(b, 'b') };
   const limits = {
     maxProcessedBytes: Math.min(sides.a.maxProcessedBytes, sides.b.maxProcessedBytes),
     maxImageBytes: Math.min(sides.a.maxImageBytes, sides.b.maxImageBytes),
+    maxSourceReadBytes: Math.min(sides.a.maxSourceReadBytes, sides.b.maxSourceReadBytes),
   };
   return withOperation([a, b], limits, () => {
     sides.a.materializeFonts();

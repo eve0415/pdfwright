@@ -183,17 +183,17 @@ describe('names the page does not use, under a cache of parsed objects that evic
   });
 });
 
-describe('names the page does not use, for a pattern whose space warns or fails after its pattern warning', () => {
-  // The pattern's shading-approximated warning comes first, then what resolving the shading's space or building its Function raises: an ICCBased profile that cannot be parsed, or a Function of FunctionType 99, which cannot be built.
+describe('names the page does not use, for a shading pattern whose space warns or fails', () => {
+  // Resolving the shading's space or building its Function raises a warning: an ICCBased profile that cannot be parsed, or a Function of FunctionType 99, which cannot be built.
   it.each([
     [
       'a shading whose ICCBased profile cannot be parsed',
       '[/ICCBased 131 0 R]',
       '<</FunctionType 2/Domain[0 1]/C0[0 0 0]/C1[1 1 1]/N 1>>',
-      ['shading-approximated', 'icc-profile-unusable'],
+      ['icc-profile-unusable'],
     ],
-    ['a shading whose Function cannot be built', '/DeviceGray', '<</FunctionType 99>>', ['shading-approximated', 'paint-not-drawn']],
-  ] as const)('warns of %s in the order and with the charge it has without the option', (_name, space, fn, kinds) => {
+    ['a shading whose Function cannot be built', '/DeviceGray', '<</FunctionType 99>>', ['paint-not-drawn']],
+  ] as const)('warns of %s with the charge it has without the option', (_name, space, fn, kinds) => {
     const spec: Spec = {
       content: '/Pattern cs /H scn 1 1 3 4 re f',
       resources: '/Pattern<</H 132 0 R>>',

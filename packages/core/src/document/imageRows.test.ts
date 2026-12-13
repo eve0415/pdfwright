@@ -271,7 +271,7 @@ const charges = (document: LoadedDocument, reference: PdfReference) => {
   const decoded = chargeOf(() => {
     readDecodedStream(objects, reference, Number.MAX_SAFE_INTEGER);
   });
-  const rows = withDocumentOperation(document, () => openImageRows(objects, reference));
+  const rows = withDocumentOperation(document, () => openImageRows(objects, reference, Number.MAX_SAFE_INTEGER));
   return {
     decoded,
     rows: chargeOf(() => {
@@ -627,6 +627,46 @@ describe('imageRows', () => {
     });
   });
 
+  describe('the filter before a failed predictor', () => {
+    // A file whose object 10 is a FlateDecode DeviceGray image of 100 by 100 samples with a PNG predictor, whose first row is tagged 5, which no PNG filter type is, and followed by 1 MiB of zeros.
+    const inflated = new Uint8Array(1_048_577);
+    inflated[0] = 5;
+    const encoded = deflateZlib(inflated);
+    const bombSource = buildPdf([
+      {
+        xref: 'classic',
+        trailer: '/Root 1 0 R',
+        objects: [
+          { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+          { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+          { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 10 10]>>' },
+          {
+            number: 10,
+            body: streamBody(
+              '/Type/XObject/Subtype/Image/Width 100/Height 100/ColorSpace/DeviceGray/BitsPerComponent 8/Filter/FlateDecode/DecodeParms<</Predictor 12/Columns 100>>',
+              latin1Text(encoded),
+            ),
+          },
+        ],
+      },
+    ]).bytes;
+    // The rows read from that image on a document whose maxDecodedBytes is 64,887, under the option `maxProcessedBytes`, and what the read throws.
+    const read = (maxProcessedBytes: number) =>
+      rowsUntilError(loadDocument(bombSource, { maxDecodedBytes: 64_887 }).imageRows(pdfReference(10, 0), { maxProcessedBytes }));
+
+    it('inflates past the failed tag only up to the chunk that passes maxDecodedBytes and a tag for each row, and is refused one byte below that charge', () => {
+      // The encoded data, and two chunks of 65,536 inflated bytes: the predictor may read 64,887 bytes and a tag for each of its 649 rows, which the first chunk does not pass and the second does.
+      const charge = encoded.length + 131_072;
+      const fits = read(charge);
+      expect(fits.rows).toStrictEqual([]);
+      expect(fits.error).toBeInstanceOf(ParseError);
+      expect(fits.error).toMatchObject({ reason: 'stream-data', offset: 0 });
+      const short = read(charge - 1);
+      expect(short.error).toBeInstanceOf(ResourceLimitError);
+      expect(short.error).toMatchObject({ reason: 'max-processed-bytes' });
+    });
+  });
+
   describe('refusals', () => {
     it.each(['DCTDecode', 'JPXDecode', 'JBIG2Decode', 'CCITTFaxDecode', 'BrotliDecode'])('refuses %s from the call, before any row is read', name => {
       const document = load();
@@ -755,7 +795,7 @@ describe('imageRows', () => {
       const document = load();
       const reference = addImage(document, gray(1, 1), Uint8Array.of(1));
       const objects = internalObjects(document);
-      const open = () => withDocumentOperation(document, () => openImageRows(objects, reference, options));
+      const open = () => withDocumentOperation(document, () => openImageRows(objects, reference, Number.MAX_SAFE_INTEGER, options));
       expect(open).toThrow(InvalidArgumentError);
       expect(open).toThrow(expect.objectContaining({ reason: 'stream-options' }));
     });
@@ -1001,6 +1041,179 @@ describe('imageRows', () => {
     );
   });
 
+  describe('maxFilterOutputBytes', () => {
+    // A DeviceGray image of 4 by 3 samples behind FlateDecode then ASCIIHexDecode, whose inflated data is 300,000 spaces, which ASCIIHexDecode ignores (ISO 32000-1:2008, 7.4.2), then the samples in hexadecimal and the EOD marker.
+    const whitespaceRows = sampleRows(4, 3, 79);
+    const whitespaceEncoded = deflateZlib(new TextEncoder().encode(`${' '.repeat(300_000)}${concat(whitespaceRows).toHex()}>`));
+    const whitespaceChain = { ...gray(4, 3), Filter: pdfArray([pdfName('FlateDecode'), pdfName('ASCIIHexDecode')]) };
+    // What the filters produce: the 300,025 inflated bytes and the 12 samples.
+    const whitespaceOutput = 300_037;
+
+    it('reads a chain whose filters produce maxFilterOutputBytes in all, and refuses one whose filters produce a byte more', () => {
+      const document = load();
+      const reference = addImage(document, whitespaceChain, whitespaceEncoded);
+      expect(document.decodeStream(reference).filterOutputBytes).toBe(whitespaceOutput);
+      expect(rowsUntilError(document.imageRows(reference, { maxFilterOutputBytes: whitespaceOutput }))).toStrictEqual({
+        rows: whitespaceRows,
+        error: undefined,
+      });
+      const short = rowsUntilError(document.imageRows(reference, { maxFilterOutputBytes: whitespaceOutput - 1 }));
+      expect(short.rows).toStrictEqual([]);
+      expect(short.error).toBeInstanceOf(ResourceLimitError);
+      expect(short.error).toMatchObject({ reason: 'max-filter-output-bytes' });
+    });
+
+    it('counts the output of each filter and predictor of an ordinary chain, as decodeStream counts it', () => {
+      const document = load();
+      const rows = sampleRows(4, 6, 83);
+      const deflated = deflateZlib(pngEncode(rows, 1, row => row % 5));
+      const reference = addImage(
+        document,
+        {
+          ...gray(4, 6),
+          Filter: pdfArray([pdfName('ASCIIHexDecode'), pdfName('FlateDecode')]),
+          DecodeParms: pdfArray([{ kind: 'null' }, pdfDictionary(dictionaryOf({ Predictor: pdfInteger(12), Columns: pdfInteger(4) }))]),
+        },
+        new TextEncoder().encode(`${deflated.toHex()}>`),
+      );
+      // ASCIIHexDecode's output is the deflated data, FlateDecode's the 6 tagged rows of 5 bytes and the predictor's the 24 samples.
+      const total = deflated.length + 30 + 24;
+      expect(document.decodeStream(reference).filterOutputBytes).toBe(total);
+      expect(readRows(document, reference, { maxFilterOutputBytes: total })).toStrictEqual(rows);
+      expect(() => readRows(document, reference, { maxFilterOutputBytes: total - 1 })).toThrow(ResourceLimitError);
+      expect(() => readRows(document, reference, { maxFilterOutputBytes: total - 1 })).toThrow(expect.objectContaining({ reason: 'max-filter-output-bytes' }));
+    });
+
+    it.each<readonly [string, Entries]>([
+      ['no filter', {}],
+      ['the identity Crypt filter', { Filter: pdfName('Crypt') }],
+    ])('counts nothing for %s, whose copy of the data no filter produces', (_name, entries) => {
+      const document = load();
+      const rows = sampleRows(4, 3, 89);
+      const reference = addImage(document, { ...gray(4, 3), ...entries }, concat(rows));
+      expect(readRows(document, reference, { maxFilterOutputBytes: 0 })).toStrictEqual(rows);
+    });
+
+    it('counts the output up to the chunk that holds the last row, so it reads data whose output past the last row decodeStream refuses', () => {
+      const document = load();
+      const rows = sampleRows(100, 2000, 97);
+      const reference = addImage(document, { ...gray(100, 1), ...flate() }, deflateZlib(concat(rows)));
+      // The read decodes one chunk of 65,536 bytes, which holds the one row; decodeStream inflates all 200,000.
+      expect(readRows(document, reference, { maxFilterOutputBytes: 65_536 })).toStrictEqual([rows[0]]);
+      expect(() => readRows(document, reference, { maxFilterOutputBytes: 65_535 })).toThrow(ResourceLimitError);
+      expect(() => readRows(document, reference, { maxFilterOutputBytes: 65_535 })).toThrow(expect.objectContaining({ reason: 'max-filter-output-bytes' }));
+      expect(() => document.decodeStream(reference, { maxFilterOutputBytes: 65_536 })).toThrow(ResourceLimitError);
+      expect(() => document.decodeStream(reference, { maxFilterOutputBytes: 65_536 })).toThrow(expect.objectContaining({ reason: 'max-filter-output-bytes' }));
+    });
+
+    it('throws max-processed-bytes in place of max-filter-output-bytes when both have the same bytes left', () => {
+      const document = load();
+      const reference = addImage(document, whitespaceChain, whitespaceEncoded);
+      // The read of rows also charges maxProcessedBytes the encoded data, which no filter produces.
+      const maxProcessedBytes = whitespaceEncoded.length + whitespaceOutput - 1;
+      expect(() => readRows(document, reference, { maxProcessedBytes, maxFilterOutputBytes: whitespaceOutput - 1 })).toThrow(ResourceLimitError);
+      expect(() => readRows(document, reference, { maxProcessedBytes, maxFilterOutputBytes: whitespaceOutput - 1 })).toThrow(
+        expect.objectContaining({ reason: 'max-processed-bytes' }),
+      );
+      expect(() => readRows(document, reference, { maxProcessedBytes, maxFilterOutputBytes: whitespaceOutput - 2 })).toThrow(ResourceLimitError);
+      expect(() => readRows(document, reference, { maxProcessedBytes, maxFilterOutputBytes: whitespaceOutput - 2 })).toThrow(
+        expect.objectContaining({ reason: 'max-filter-output-bytes' }),
+      );
+    });
+
+    // A DeviceGray image of 1,000 by 200 samples behind FlateDecode, which a read decodes in chunks of up to 64 KiB, the first holding rows 0 to 64 and the fourth rows 196 to 199.
+    const tallRows = sampleRows(1000, 200, 101);
+    const tallEncoded = deflateZlib(concat(tallRows));
+
+    // The first row read outside any entry and the rest inside an entry of a budget, under `maxFilterOutputBytes`; the rows read, what the read throws and what the budget spent.
+    const readAcrossEntry = (maxFilterOutputBytes: number) => {
+      const document = load();
+      const reference = addImage(document, { ...gray(1000, 200), ...flate() }, tallEncoded);
+      const generator = document.imageRows(reference, { maxFilterOutputBytes });
+      const first = generator.next();
+      const budget = createBudget([document]);
+      const rest = budget.run(() => rowsUntilError(generator));
+      return { rows: first.done === true ? rest.rows : [first.value, ...rest.rows], error: rest.error, spent: budget.processedBytes.spent };
+    };
+
+    it('bounds the output of every step of one read together, inside an entry of a budget or not, and charges the entry the chunks read in it', () => {
+      // The first step decodes the first chunk of 65,536 bytes outside the entry, and the steps inside it the other 134,464.
+      expect(readAcrossEntry(200_000)).toStrictEqual({ rows: tallRows, error: undefined, spent: 134_464 });
+      const short = readAcrossEntry(199_999);
+      expect(short.rows).toStrictEqual(tallRows.slice(0, 196));
+      expect(short.error).toBeInstanceOf(ResourceLimitError);
+      expect(short.error).toMatchObject({ reason: 'max-filter-output-bytes' });
+    });
+
+    it.each([-1, 0.5, '8', null, Number.MAX_SAFE_INTEGER + 1])(
+      'refuses the option maxFilterOutputBytes %j from the call, before it resolves the stream',
+      value => {
+        const document = load();
+        const reference = addImage(document, gray(1, 1), Uint8Array.of(1));
+        // Object 3 is a page, which the call would refuse as not-a-stream once it resolved it.
+        for (const target of [reference, pdfReference(3, 0)]) {
+          // @ts-expect-error -- a caller without type checking can pass any value.
+          const open = () => document.imageRows(target, { maxFilterOutputBytes: value });
+          expect(open).toThrow(InvalidArgumentError);
+          expect(open).toThrow(expect.objectContaining({ reason: 'stream-options' }));
+        }
+      },
+    );
+  });
+
+  describe('64 KiB chunks', () => {
+    // A FlateDecode image of `width` by `height` samples of `components` components and `bits` bits, with no predictor, PNG Predictor 15 whose rows cycle through the five filter types, or TIFF Predictor 2 (ISO 32000-1:2008, 7.4.4.4). The read decodes the inflated data and the predictor's output in chunks of 65,536 bytes; a PNG row is led by its tag in the inflated data only. A row whose samples end inside a byte has the bits after them cleared, since a reader ignores them (ISO 32000-1:2008, 8.9.3).
+    it.each<readonly [string, number, number, number, number, 'none' | 'png' | 'tiff']>([
+      ['256 rows of 256 bytes with no DecodeParms, which end at the end of the one chunk', 256, 256, 1, 8, 'none'],
+      ['65,537 rows of 1 byte with no DecodeParms, the last alone in a second chunk', 1, 65_537, 1, 8, 'none'],
+      ['a row of 65,537 bytes with no DecodeParms, cut across two chunks', 65_537, 1, 1, 8, 'none'],
+      ['3 rows of 43,691 bytes with no DecodeParms, whose last byte alone is in a third chunk', 43_691, 3, 1, 8, 'none'],
+      ['300 rows of 256 bytes of 1-bit samples with no DecodeParms, the last sample of each padded', 2047, 300, 1, 1, 'none'],
+      ['600 rows of 256 bytes of 4-bit samples with no DecodeParms, the last sample of each padded', 511, 600, 1, 4, 'none'],
+      ['256 PNG rows of 255 bytes, which with their tags end at the end of the one inflated chunk', 255, 256, 1, 8, 'png'],
+      ['256 PNG rows of 256 bytes, which end at the end of the one chunk of predictor output', 256, 256, 1, 8, 'png'],
+      ['3 PNG rows of 43,691 bytes, whose last byte alone is in a third chunk of predictor output', 43_691, 3, 1, 8, 'png'],
+      ['3 PNG rows of 43,690 bytes, which with their tags end one byte into a third inflated chunk', 43_690, 3, 1, 8, 'png'],
+      ['3 PNG rows of 70,000 bytes, each longer than a chunk', 70_000, 3, 1, 8, 'png'],
+      ['300 PNG rows of 900 RGB bytes over 5 chunks', 300, 300, 3, 8, 'png'],
+      ['100 PNG rows of 1,530 bytes of 16-bit RGB samples', 255, 100, 3, 16, 'png'],
+      ['300 PNG rows of 256 bytes of 1-bit samples', 2047, 300, 1, 1, 'png'],
+      ['600 PNG rows of 256 bytes of 4-bit samples', 511, 600, 1, 4, 'png'],
+      ['256 TIFF rows of 256 bytes, which end at the end of the one chunk', 256, 256, 1, 8, 'tiff'],
+      ['3 TIFF rows of 43,691 bytes, whose last byte alone is in a third chunk', 43_691, 3, 1, 8, 'tiff'],
+      ['3 TIFF rows of 90,000 RGB bytes, each longer than a chunk', 30_000, 3, 3, 8, 'tiff'],
+      ['40 TIFF rows of 4,004 CMYK bytes over 3 chunks', 1001, 40, 4, 8, 'tiff'],
+      ['100 TIFF rows of 1,530 bytes of 16-bit RGB samples', 255, 100, 3, 16, 'tiff'],
+      ['300 TIFF rows of 256 bytes of 1-bit samples', 2047, 300, 1, 1, 'tiff'],
+      ['600 TIFF rows of 256 bytes of 4-bit samples', 511, 600, 1, 4, 'tiff'],
+    ])('reads %s', (_name, width, height, components, bits, predictor) => {
+      const document = load();
+      const used = width * components * bits;
+      const rows = sampleRows(Math.ceil(used / 8), height, width).map(row => {
+        if (used % 8 !== 0) {
+          row[row.length - 1] = (row.at(-1) ?? 0) & (0xff << (8 - (used % 8)));
+        }
+        return row;
+      });
+      const parameters = { Colors: pdfInteger(components), BitsPerComponent: pdfInteger(bits), Columns: pdfInteger(width) };
+      const encoded = {
+        none: () => concat(rows),
+        png: () => pngEncode(rows, Math.ceil((components * bits) / 8), row => row % 5),
+        tiff: () => tiffEncode(rows, components, width, bits),
+      }[predictor]();
+      const reference = addImage(
+        document,
+        {
+          ...gray(width, height, bits),
+          ColorSpace: pdfName(deviceSpace(components)),
+          ...(predictor === 'none' ? flate() : flate({ Predictor: pdfInteger(predictor === 'png' ? 15 : 2), ...parameters })),
+        },
+        deflateZlib(encoded),
+      );
+      expect(readRows(document, reference)).toStrictEqual(rows);
+    });
+  });
+
   describe('properties', () => {
     it('reads the rows decodeStream gives for images past 64 KiB, whatever the offset of a 64 KiB chunk boundary in a row and the input spans', () => {
       const document = load();
@@ -1023,12 +1236,13 @@ describe('imageRows', () => {
           expect(read).toStrictEqual(rows);
           expect(concat(read)).toStrictEqual(document.decodeStream(reference).data);
         }),
-        // Rows of 256 bytes end exactly at each 64 KiB boundary, and rows of 255 and 257 bytes straddle it one byte either side.
+        // The read chunks both the inflated data, where each row is led by its tag, and the predictor's output. Rows of 256 bytes, or 64 CMYK samples, end exactly at the first 64 KiB boundary of the predictor's output and one byte before it in the inflated data; rows of 255 bytes, or 85 RGB samples, end exactly at it in the inflated data and one byte before it in the predictor's output.
         {
           examples: [
             [256, 1, 0, [1]],
+            [64, 4, 1, [1]],
             [255, 1, 2, [1]],
-            [257, 1, 4, [1]],
+            [85, 3, 4, [1]],
           ],
         },
       );
