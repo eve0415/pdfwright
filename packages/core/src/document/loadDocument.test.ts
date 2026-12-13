@@ -897,6 +897,7 @@ describe('options and arguments', () => {
     'parsedObjectCacheBytes',
     'maxPageTreeDepth',
     'maxLoadProcessedBytes',
+    'maxSourceReadBytes',
   ] as const)('refuses a %s that is not a non-negative safe integer', option => {
     expect(
       [-1, 1.5, Number.NaN, 2 ** 53, Number.MAX_SAFE_INTEGER].map(value =>

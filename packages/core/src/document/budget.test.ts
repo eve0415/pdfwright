@@ -309,6 +309,13 @@ describe('createBudget', () => {
         void createBudget([document], { maxImageBytes: -1 }).run(() => 0);
       }),
     ).toBe('InvalidArgumentError budget-options');
+    for (const maxSourceReadBytes of [-1, 1.5]) {
+      expect(
+        refusal(() => {
+          void createBudget([document], { maxSourceReadBytes }).run(() => 0);
+        }),
+      ).toBe('InvalidArgumentError budget-options');
+    }
     expect(
       refusal(() => {
         // @ts-expect-error -- options must be an object
