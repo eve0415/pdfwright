@@ -44,7 +44,10 @@ const largest = (bits: number): number => {
   return value - 1;
 };
 
-// Reads one value of `bits` bits and maps it into the Decode range [low, high] (ISO 32000-1:2008, 8.7.4.5.5, Table 84: Decode maps 0 to Dmin and 2^bits − 1 to Dmax).
+// Reads an edge flag of `bits` bits, of which only the least significant two are used (ISO 32000-1:2008, 8.7.4.5.5, Table 82, and 8.7.4.5.7, Table 84).
+const edgeFlag = (reader: MeshBitReader, bits: number): number => reader.read(bits) % 4;
+
+// Reads one value of `bits` bits and maps it into the Decode range [low, high] (ISO 32000-1:2008, 8.7.4.5.5, Table 82: Decode maps 0 to Dmin and 2^bits − 1 to Dmax).
 const decoded = (reader: MeshBitReader, bits: number, low: number, high: number): number => low + (reader.read(bits) * (high - low)) / largest(bits);
 
 /**
@@ -73,7 +76,7 @@ class MeshDrawer {
     if (plan.type === 4 || plan.type >= 6) {
       validateMeshBits(plan.flagBits);
     }
-    // Table 84: Decode holds a range for x, for y and for each value a vertex carries.
+    // Table 82: Decode holds a range for x, for y and for each value a vertex carries.
     if (plan.decode.length < 4 + 2 * plan.values) {
       throw new ParseError('the mesh shading has too few Decode values', 0);
     }
@@ -193,14 +196,14 @@ class MeshDrawer {
     }
   }
 
-  // ISO 32000-1:2008, 8.7.4.5.5: each vertex begins at a byte boundary, and a vertex's flag says whether it starts a triangle (0), or forms one with the last two vertices of the previous triangle (1, vb vc vd) or with its first and last (2, va vc vd). A flag of 1 or 2 with no previous triangle starts one, and data too short for a vertex ends the mesh.
+  // ISO 32000-1:2008, 8.7.4.5.5: each vertex begins at a byte boundary, and a vertex's flag, its least significant two bits, says whether it starts a triangle (0), or forms one with the last two vertices of the previous triangle (1, vb vc vd) or with its first and last (2, va vc vd). A flag of 1 or 2 with no previous triangle starts one, and data too short for a vertex ends the mesh.
   freeForm(): void {
     const { reader, plan } = this;
     // Three vertices of the triangle being read or drawn last.
     const held = new Float64Array(slot(4));
     let count = 0;
     while (reader.remainingBits >= this.vertexBits) {
-      const flag = reader.read(plan.flagBits);
+      const flag = edgeFlag(reader, plan.flagBits);
       if (count === 3 && flag !== 0) {
         if (flag !== 1 && flag !== 2) {
           throw new ParseError(`a free-form mesh vertex has the edge flag ${String(flag)}`, 0);
@@ -266,7 +269,7 @@ class MeshDrawer {
     this.triangle(cell, slot(1), slot(2), slot(3));
   }
 
-  // ISO 32000-1:2008, 8.7.4.5.7 and 8.7.4.5.8: each patch begins at a byte boundary with its flag; a flag of 0 reads 12 boundary points (16 points for type 7) and 4 corner colours, and a flag of 1, 2 or 3 takes the previous patch's edge D2, C2 or D1, its 4 points and 2 colours, as its first, and reads the rest. A flag of 1 to 3 with no previous patch, and data too short for a patch, end the mesh.
+  // ISO 32000-1:2008, 8.7.4.5.7 and 8.7.4.5.8: each patch begins at a byte boundary with its flag, of which the least significant two bits are used; a flag of 0 reads 12 boundary points (16 points for type 7) and 4 corner colours, and a flag of 1, 2 or 3 takes the previous patch's edge D2, C2 or D1, its 4 points and 2 colours, as its first, and reads the rest. A flag of 1 to 3 with no previous patch, and data too short for a patch, end the mesh.
   patches(): void {
     const { reader, plan } = this;
     const count = plan.type === 6 ? 12 : 16;
@@ -277,10 +280,7 @@ class MeshDrawer {
     const colourBits = plan.values * plan.componentBits;
     while (reader.remainingBits >= plan.flagBits) {
       const before = reader.remainingBits;
-      const flag = reader.read(plan.flagBits);
-      if (flag > 3) {
-        throw new ParseError(`a patch mesh patch has the edge flag ${String(flag)}`, 0);
-      }
+      const flag = edgeFlag(reader, plan.flagBits);
       const shared = started && flag !== 0;
       const readPoints = shared ? count - 4 : count;
       const readColours = shared ? 2 : 4;
@@ -413,7 +413,7 @@ const bernstein = (t: number, out: Float64Array): void => {
 /**
  * Reads the mesh `plan` gives and draws its triangles, or its patches as triangles, into `colours`, four bytes for each pixel of `band`, with `toDevice` mapping shading space to the band's pixels; where `boxTest` is given, only pixels whose centres lie inside its BBox are drawn.
  * It charges through `work` MESH_POINT_BYTES for each point read, MESH_COLOUR_BYTES for each vertex's or corner's values, MESH_TRIANGLE_BYTES for each triangle drawn and each point of a patch's grid, and a cell for each pixel of a triangle's box inside the band; the mesh's data is held against the render memory while it is read, and a lattice's two rows of vertices beside it.
- * A ParseError is thrown for a bit width other than 1 to 32, a Decode array too short for the values a vertex carries, an edge flag past 2 in a free-form mesh or past 3 in a patch mesh, and a lattice whose VerticesPerRow is below 2.
+ * A ParseError is thrown for a bit width other than 1 to 32, a Decode array too short for the values a vertex carries, an edge flag whose least significant two bits are 3 in a free-form mesh, and a lattice whose VerticesPerRow is below 2.
  */
 export const rasteriseMesh = (plan: MeshPlan, toDevice: Matrix, band: Bounds, colours: Uint8Array, work: MeshWork, boxTest: BoxTest | undefined): void => {
   const data = plan.data();

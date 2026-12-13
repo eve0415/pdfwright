@@ -312,17 +312,36 @@ describe('mesh shadings in detail', () => {
     );
   });
 
-  it('continues a patch from the edge of the one before that its flag names, taking two of its corner colours', () => {
-    // A patch from x 0 to 4, then one with flag 2 that takes the first's edge p33 p32 p31 p30 at x 4 and its colours c3 and c4, and reads the rest to x 12, so that both draw the rectangle whose red is x / 12 and whose blue is y / 4. Decode maps the 8-bit coordinates onto 0 to 85, a third of their value.
-    const first = [0, ...boundary.flatMap(([i, j]) => [4 * i, 4 * j]), 0, 0, 0, 0, 0, 255, 85, 0, 255, 85, 0, 0];
-    const second = [2, 20, 0, 28, 0, 36, 0, 36, 4, 36, 8, 36, 12, 28, 12, 20, 12, 255, 0, 0, 255, 0, 255];
-    const page = drawn(12, 4, '/Shading<</Sh 10 0 R>>', '/Sh sh', [
+  it.each([2, 6])(
+    'continues a patch from the edge of the one before that its flag %i names by its two least significant bits, taking two of its corner colours',
+    flag => {
+      // A patch from x 0 to 4, then one with flag 2 that takes the first's edge p33 p32 p31 p30 at x 4 and its colours c3 and c4, and reads the rest to x 12, so that both draw the rectangle whose red is x / 12 and whose blue is y / 4. Decode maps the 8-bit coordinates onto 0 to 85, a third of their value. ISO 32000-1:2008, Table 84: only the least significant 2 bits of a flag are used, so 6 is read as 2.
+      const first = [0, ...boundary.flatMap(([i, j]) => [4 * i, 4 * j]), 0, 0, 0, 0, 0, 255, 85, 0, 255, 85, 0, 0];
+      const second = [flag, 20, 0, 28, 0, 36, 0, 36, 4, 36, 8, 36, 12, 28, 12, 20, 12, 255, 0, 0, 255, 0, 255];
+      const page = drawn(12, 4, '/Shading<</Sh 10 0 R>>', '/Sh sh', [
+        {
+          number: 10,
+          body: mesh('/ShadingType 6/ColorSpace/DeviceRGB/BitsPerCoordinate 8/BitsPerComponent 8/BitsPerFlag 8/Decode[0 85 0 85 0 1 0 1 0 1]', [first, second]),
+        },
+      ]);
+      expect([pixels(page), page.warnings]).toStrictEqual([expectedPixels(12, 4, rectangle), []]);
+    },
+  );
+
+  it('reads a free-form vertex flag by its two least significant bits, 5 as 1', () => {
+    // ISO 32000-1:2008, Table 82: only the least significant 2 bits of a flag are used.
+    const page = drawn(16, 4, '/Shading<</Sh 10 0 R>>', '/Sh sh', [
       {
         number: 10,
-        body: mesh('/ShadingType 6/ColorSpace/DeviceRGB/BitsPerCoordinate 8/BitsPerComponent 8/BitsPerFlag 8/Decode[0 85 0 85 0 1 0 1 0 1]', [first, second]),
+        body: mesh('/ShadingType 4/ColorSpace/DeviceRGB/BitsPerCoordinate 8/BitsPerComponent 8/BitsPerFlag 8/Decode[0 255 0 255 0 1 0 1 0 1]', [
+          [0, 0, 0, 255, 0, 0],
+          [0, 16, 0, 0, 255, 0],
+          [0, 0, 4, 0, 0, 255],
+          [5, 16, 4, 255, 255, 255],
+        ]),
       },
     ]);
-    expect(pixels(page)).toStrictEqual(expectedPixels(12, 4, rectangle));
+    expect([pixels(page), page.warnings]).toStrictEqual([expectedPixels(16, 4, twoTriangles), []]);
   });
 
   it('draws the triangles of a free-form mesh whose data ends inside a vertex, with no warning', () => {
@@ -350,6 +369,16 @@ describe('mesh shadings in detail', () => {
         [0, 16, 0, 0],
         [0, 0, 4, 0],
         [3, 16, 4, 0],
+      ],
+    ],
+    [
+      'a free-form vertex whose edge flag is 7, 3 in its two least significant bits',
+      '/ShadingType 4/BitsPerFlag 8',
+      [
+        [0, 0, 0, 0],
+        [0, 16, 0, 0],
+        [0, 0, 4, 0],
+        [7, 16, 4, 0],
       ],
     ],
     [

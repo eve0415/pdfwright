@@ -551,7 +551,7 @@ export class PaintColours {
         throw new ParseError('the mesh shading is not a stream', 0);
       }
       const decode = this.numbers(dictionary.get(DECODE)) ?? [];
-      // ISO 32000-1:2008, 8.7.4.5.5, Table 84: with a Function each vertex carries one parametric value t, whose Decode range is the Function's input.
+      // ISO 32000-1:2008, 8.7.4.5.5, Table 82: with a Function each vertex carries one parametric value t, whose Decode range is the Function's input.
       const line = entry === undefined ? undefined : this.line(key, entry, space, [decode[4] ?? 0, decode[5] ?? 1]);
       const bits = (name: Uint8Array): number => numberOf(this.read(dictionary.get(name))) ?? 0;
       const plan: ShadingPlan = {
@@ -629,7 +629,7 @@ export class PaintColours {
     );
   }
 
-  // The sRGB bytes, three a sample, of a shading's Function at each of `inputs`, converted by `space`, after checking that a Function array holds one function for each colour component (ISO 32000-1:2008, 8.7.4.5.2 to 8.7.4.5.5, Tables 79 to 81 and 84) before any is built.
+  // The sRGB bytes, three a sample, of a shading's Function at each of `inputs`, converted by `space`, after checking that a Function array holds one function for each colour component (ISO 32000-1:2008, 8.7.4.5.2 to 8.7.4.5.7, Tables 79 to 84) before any is built.
   private sampled(
     key: { readonly shading: PdfDictionaryEntries | string; readonly bytes: number },
     entry: PdfDirectObject,
@@ -678,7 +678,7 @@ export class PaintColours {
   }
 
   // The outputs of the Function of a shading at each of `inputs`, `components` numbers for each. The first paint builds the functions, evaluates them at each input, charging what the content interpreter charges for one evaluation of each function it holds, and keeps only what they gave, or the error of a build or an evaluation that fails, so that a shading painted again repeats none of that work and charges one evaluation of each function; `key` names the entry and adds what holding it takes.
-  // An evaluation that gives other than `components` outputs fails with a ParseError (ISO 32000-1:2008, 8.7.4.5.2 to 8.7.4.5.5, Tables 79 to 81 and 84: the Function gives one output for each colour component), and outputs that would count more than the build bound, 8 bytes each, fail with `shading-function-bytes` before they are made.
+  // An evaluation that gives other than `components` outputs fails with a ParseError (ISO 32000-1:2008, 8.7.4.5.2 to 8.7.4.5.7, Tables 79 to 84: the Function gives one output for each colour component), and outputs that would count more than the build bound, 8 bytes each, fail with `shading-function-bytes` before they are made.
   private evaluate(
     key: { readonly shading: PdfDictionaryEntries | string; readonly bytes: number },
     entry: PdfDirectObject,
