@@ -1,18 +1,18 @@
 import type { DocumentInternals } from '../document/documentInternals.ts';
-import type { PdfObject } from '../object/pdfObject.ts';
+import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
 import type { TestObject } from '../testing/pdfBuilder.ts';
 
 import { describe, expect, it } from 'vitest';
 
 import { dictionaryOf } from '../font/fontValues.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
-import { pdfName, pdfReference } from '../object/pdfObject.ts';
+import { pdfArray, pdfDictionary, pdfInteger, pdfName, pdfReal, pdfReference } from '../object/pdfObject.ts';
 import { serializeValue } from '../serialize/serializeObject.ts';
 import { inOperation } from '../testing/inOperation.ts';
 import { latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 import { textPdf } from '../testing/textPdf.ts';
 
-import { componentRanges, DefaultColorSpaces, IndexedPalettes } from './defaultColorSpace.ts';
+import { componentCount, componentRanges, DefaultColorSpaces, IndexedPalettes } from './defaultColorSpace.ts';
 
 // Object 100 is a page resource dictionary whose ColorSpace entry names spaces S0 to S9 and the defaults for DeviceGray and DeviceRGB, not DeviceCMYK.
 const SPACES: ReadonlyArray<TestObject> = [
@@ -142,6 +142,69 @@ describe('component ranges', () => {
         componentRanges(read, space('S9')),
         componentRanges(read, pdfName('Pattern')),
       ]).toStrictEqual([[0, 1, 0, 1, 0, 1, 0, 1], [0, 1], [0, 1], [0, 1, -0.5, 0.5, 0, 2], undefined]);
+    }),
+  );
+});
+
+// A PDF array of the numbers, integers where they are whole.
+const numbers = (values: ReadonlyArray<number>) => pdfArray(values.map(value => (Number.isInteger(value) ? pdfInteger(value) : pdfReal(value))));
+// A dictionary of the entries, keyed by name.
+const dictionary = (entries: Readonly<Record<string, PdfDirectObject>>) =>
+  new PdfDictionaryEntries(Object.entries(entries).map(([key, value]) => [pdfName(key).bytes, value]));
+
+describe('component count', () => {
+  // Objects 4 and 2 are ICCBased profiles of 4 and 2 components, each with a Range.
+  const profile = (components: number): PdfObject => ({
+    kind: 'stream',
+    dictionary: dictionary({ N: pdfInteger(components), Range: numbers([0, 1, -0.5, 0.5, 0, 2, 0, 1].slice(0, components * 2)) }),
+    data: new Uint8Array(),
+  });
+  const profiles = new Map([4, 2].map(components => [components, profile(components)]));
+  const read = (value: PdfObject | undefined): PdfObject | undefined => (value?.kind === 'reference' ? profiles.get(value.objectNumber) : value);
+  const white = { WhitePoint: numbers([0.9505, 1, 1.089]) };
+  // Spaces each giving a different count or none.
+  const spaces: ReadonlyArray<PdfObject> = [
+    pdfName('DeviceGray'),
+    pdfArray([pdfName('CalRGB'), pdfDictionary(dictionary(white))]),
+    pdfName('DeviceCMYK'),
+    pdfArray([pdfName('Separation'), pdfName('Spot'), pdfName('DeviceGray'), pdfDictionary(dictionary({}))]),
+    pdfArray([pdfName('DeviceN'), pdfArray([pdfName('A'), pdfName('B')]), pdfName('DeviceRGB'), pdfDictionary(dictionary({}))]),
+    pdfArray([pdfName('DeviceN'), pdfArray([]), pdfName('DeviceRGB'), pdfDictionary(dictionary({}))]),
+    pdfArray([pdfName('Lab'), pdfDictionary(dictionary({ ...white, Range: numbers([-50, 50, -20, 80]) }))]),
+    pdfArray([pdfName('Lab')]),
+    pdfArray([pdfName('ICCBased'), pdfReference(4, 0)]),
+    pdfArray([pdfName('ICCBased'), pdfReference(2, 0)]),
+    pdfArray([pdfName('Indexed'), pdfName('DeviceRGB'), pdfInteger(3), pdfName('X')]),
+    pdfArray([pdfName('Indexed'), pdfName('DeviceRGB'), pdfInteger(-1), pdfName('X')]),
+    pdfName('Pattern'),
+    pdfName('Unknown'),
+  ];
+
+  it('counts the components componentRanges gives each space', () => {
+    const counts = spaces.map(space => componentCount(read, space));
+    expect(counts).toStrictEqual([1, 3, 4, 1, 2, undefined, 3, 3, 4, undefined, 1, undefined, undefined, undefined]);
+    expect(counts).toStrictEqual(spaces.map(space => componentRanges(read, space)?.length).map(length => (length === undefined ? undefined : length / 2)));
+  });
+
+  it(
+    'reads neither the Range of an ICCBased space nor the dictionary of a Lab space',
+    inside(() => {
+      const document = fixture();
+      const followed: Array<PdfObject | undefined> = [];
+      const reading = (value: PdfObject | undefined): PdfObject | undefined => {
+        followed.push(value);
+        return document.read(value);
+      };
+      // S9 is [/ICCBased 104 0 R], whose profile has N 3 and a Range, and object 101 an array, which a Lab dictionary would refuse.
+      expect([componentCount(reading, document.space('S9')), followed.map(value => (value === undefined ? 'undefined' : written(value)))]).toStrictEqual([
+        3,
+        ['/ICCBased', '104 0 R', '3'],
+      ]);
+      followed.length = 0;
+      expect([
+        componentCount(reading, pdfArray([pdfName('Lab'), pdfReference(101, 0)])),
+        followed.map(value => (value === undefined ? 'undefined' : written(value))),
+      ]).toStrictEqual([3, ['/Lab']]);
     }),
   );
 });

@@ -1,21 +1,25 @@
 import type { WorkMeter } from '../error/workBudget.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
-import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObject.ts';
+import type { PdfObject, PdfReference } from '../object/pdfObject.ts';
+import type { ReadonlyPdfObject } from '../object/publicObject.ts';
 import type { EditedObjects } from './editedObjects.ts';
+import type { Follow, ShowObject } from './loadedStreams.ts';
 
 import { isUint8Array } from '../bytes/isUint8Array.ts';
-import { componentRanges } from '../content/defaultColorSpace.ts';
+import { componentCount } from '../content/defaultColorSpace.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { cutRows } from '../filter/cutRows.ts';
 import { readStreamFilters } from '../filter/decodeStream.ts';
+import { predictorRowBytes } from '../filter/predictor.ts';
 import { checkedPredictors, streamedChunks } from '../filter/streamedChunks.ts';
 import { pdfName } from '../object/pdfObject.ts';
+import { inMemory } from '../object/publicObject.ts';
 import { isSourceStreamBytes, readStreamBytes, streamSpans } from '../object/streamBytes.ts';
 
-import { FilterOutputMeter, resolveStream } from './loadedStreams.ts';
+import { FilterOutputMeter, isIndirectReadObserver, observedFollow, resolveStream } from './loadedStreams.ts';
 import { runningMeter } from './operation.ts';
 
 /** Options for reading an image's rows. An invalid value throws InvalidArgumentError with reason `stream-options`. */
@@ -35,6 +39,18 @@ export interface ImageRowsOptions {
    * It bounds every row the generator reads, inside a budget's entry or not. Past it, reading a row throws ResourceLimitError with reason `max-filter-output-bytes`, unless `maxProcessedBytes` has the same bytes left or fewer, which then throws its own error.
    */
   readonly maxFilterOutputBytes?: number;
+  /**
+   * Which FlateDecode or LZWDecode predictor rows the read accepts: `within-image-row`, the default, those no longer than the image row, for every predictor in the chain, refusing a longer one with ResourceLimitError `predictor-row-bytes` before any data is read; `any`, every row maxRowBytes allows.
+   * ISO 32000-1:2008, 7.4.4.3, Table 8 gives a predictor its own Colors, BitsPerComponent and Columns, so its rows can differ from the image's; a shorter row is read in either mode.
+   */
+  readonly predictorRows?: 'within-image-row' | 'any';
+  /**
+   * Called by the call, before it follows each indirect reference after the stream itself, cache hits included: F, then Filter and its items, then DecodeParms and its items (ISO 32000-1:2008, 7.3.8.2, Table 5), then Width, Height, ImageMask, BitsPerComponent and, unless ImageMask is true, ColorSpace and what counting its components reads (8.9.5.1, Table 89): the family name, an ICCBased stream and its N, a DeviceN names array or an Indexed hival, but not a Range or a Lab dictionary, then the decoder values of every filter, which are Predictor, Colors, BitsPerComponent, Columns and EarlyChange (7.4.4.3, Table 8) and the Crypt filter's Name (7.4.10, Table 14).
+   * A reference that appears several times is reported each time it is followed, and each `read` returns the object its own follow resolves, so two references to one object can give two equal objects, as when the document keeps no parsed object. Reading the rows follows nothing more and reports nothing. Not reported: an indirect Length, which is read with the stream, and the objects that the generated data of an image `convertToCmyk` converted is produced from.
+   * `reference` is a fresh copy, and `read` returns the object the call resolves, resolving it at most once: a later call returns the same object or throws the same error. When the callback throws or returns a deferred result before calling `read`, `read` resolves nothing and throws the error the call throws. The object is borrowed from the document: leave it, its contents and its byte arrays unchanged, since a change can reach this read and later reads of the document. An edit of the document from the callback is not refused, and one made while the call runs can leave it inconsistent. From a RandomAccessSource, the data `read` gives of a stream across pages, such as an ICCBased profile, is read into new arrays without charging that copy, so that a callback that calls `read` charges the call as one that does not; a first call after the call returns reads it in an operation of its own, as `read` of the document does.
+   * A throw refuses the call before it returns and propagates unchanged. The callback is synchronous: a result whose work runs when it is consumed, such as the promise of an async callback, a thenable, an iterator or an async iterable, throws InvalidArgumentError with reason `read-observer-callback`, and a value that is not a function throws InvalidArgumentError with reason `stream-options`.
+   */
+  readonly onIndirectRead?: (reference: Readonly<PdfReference>, read: () => ReadonlyPdfObject) => void;
 }
 
 const DEFAULT_MAX_ROW_BYTES = 4_194_304;
@@ -79,6 +95,15 @@ const readCount = (options: unknown, name: 'maxRowBytes' | 'maxProcessedBytes' |
   return value;
 };
 
+// The option predictorRows of `options`, which readCount has checked are an object, `within-image-row` when absent.
+const readPredictorRows = (options: unknown): 'within-image-row' | 'any' => {
+  const value = typeof options === 'object' && options !== null && 'predictorRows' in options ? options.predictorRows : undefined;
+  if (value === undefined || value === 'within-image-row' || value === 'any') {
+    return value ?? 'within-image-row';
+  }
+  throw new InvalidArgumentError('predictorRows must be within-image-row or any', 'stream-options');
+};
+
 /** The processed bytes a read of rows may charge its own budgets under `options`, for a document whose own limit is `documentLimit`: the smaller of the two, or the document's when `options` sets none. Invalid options throw InvalidArgumentError with reason `stream-options`. */
 export const imageRowsMaxProcessedBytes = (documentLimit: number, options: unknown = {}): number =>
   Math.min(readCount(options, 'maxProcessedBytes') ?? documentLimit, documentLimit);
@@ -104,8 +129,8 @@ interface Geometry {
 }
 
 // ISO 32000-1:2008, 8.9.5.1, Table 89: Width, Height, BitsPerComponent and ColorSpace; an image mask (ImageMask true) has one component, and its BitsPerComponent, if present, is 1.
-const readGeometry = (objects: EditedObjects, entries: PdfDictionaryEntries): Geometry => {
-  const deref = (value: PdfObject | undefined): PdfObject | undefined => (value?.kind === 'reference' ? objects.deref(value) : value);
+const readGeometry = (follow: Follow, entries: PdfDictionaryEntries): Geometry => {
+  const deref = (value: PdfObject | undefined): PdfObject | undefined => (value?.kind === 'reference' ? follow(value) : value);
   const width = positiveInteger(deref(entries.get(WIDTH)), 'Width');
   const height = positiveInteger(deref(entries.get(HEIGHT)), 'Height');
   const mask = deref(entries.get(IMAGE_MASK));
@@ -121,16 +146,16 @@ const readGeometry = (objects: EditedObjects, entries: PdfDictionaryEntries): Ge
     throw invalid('BitsPerComponent is not 1, 2, 4, 8 or 16');
   }
   const space = deref(entries.get(COLOR_SPACE));
-  // componentRanges gives none for a Pattern space, which has no components of its own, or for a space it cannot read.
-  const ranges = componentRanges(deref, space);
-  if (ranges === undefined) {
+  // componentCount gives none for a Pattern space, which has no components of its own, or for a space it cannot read.
+  const components = componentCount(deref, space);
+  if (components === undefined) {
     throw invalid('ColorSpace is not a colour space whose components can be counted');
   }
-  return { width, height, components: ranges.length / 2, bitsPerComponent: bits.value };
+  return { width, height, components, bitsPerComponent: bits.value };
 };
 
 /**
- * Opens the rows of the image XObject `reference` names, inside the running operation: resolves the stream, checks its filters, reads its geometry, checks `options` and every row size against maxRowBytes, and reads the decode parameters its filters read, so that every refusal that needs no data is thrown here.
+ * Opens the rows of the image XObject `reference` names, inside the running operation: resolves the stream, checks its filters, reads its geometry, checks `options` and every row size against maxRowBytes, and reads the decode parameters its filters read, telling `options.onIndirectRead` of each follow, so that every refusal that needs no data is thrown here.
  * Returns the reading itself, to run inside the steps of a read: it charges the encoded bytes and each filter's output to the running meter as decodeStream charges them, and yields Height rows of ceil(Width × components × BitsPerComponent / 8) bytes (ISO 32000-1:2008, 8.9.3), each a fresh array, reading no chunk past the last row.
  * A filter that ends or fails reads the output of the filters before it on only while each is within `maxDecodedBytes`, the document's limit on a filter's output, as streamedChunks describes.
  */
@@ -139,32 +164,48 @@ export const openImageRows = (
   reference: PdfReference,
   maxDecodedBytes: number,
   options: unknown = {},
+  show: ShowObject = inMemory,
 ): (() => Generator<Uint8Array<ArrayBuffer>>) => {
   const maxRowBytes = readCount(options, 'maxRowBytes') ?? DEFAULT_MAX_ROW_BYTES;
+  const predictorRows = readPredictorRows(options);
   const maxFilterOutputBytes = readCount(options, 'maxFilterOutputBytes');
-  const stream = resolveStream(objects, reference);
-  // Each reference the decode parameters hold is followed once, here, so that the decode reads the values that were checked.
-  const followed = new Map<PdfDirectObject, PdfObject | undefined>();
-  const deref = (value: PdfDirectObject | undefined): PdfObject | undefined => {
-    if (value?.kind !== 'reference') {
-      return value;
+  const observer = typeof options === 'object' && options !== null && 'onIndirectRead' in options ? options.onIndirectRead : undefined;
+  if (observer !== undefined && !isIndirectReadObserver(observer)) {
+    throw new InvalidArgumentError('onIndirectRead must be a function', 'stream-options');
+  }
+  // Each reference the call meets is resolved once, here, so that the decode, which meets the same references, reads the values that were checked; two references to one object are resolved apart, as decodeStream resolves them. The observer is told of every follow the call makes, one of a reference already resolved included, and the decode's own lookups are not followed again.
+  const followed = new Map<PdfReference, PdfObject>();
+  const resolve = (value: PdfReference): PdfObject => {
+    const known = followed.get(value);
+    if (known !== undefined) {
+      return known;
     }
-    if (!followed.has(value)) {
-      followed.set(value, objects.deref(value));
-    }
-    return followed.get(value);
+    const object = objects.resolve(value.objectNumber, value.generation);
+    followed.set(value, object);
+    return object;
   };
-  const filters = readStreamFilters(stream, deref);
+  const deref: Follow = value => (value?.kind === 'reference' ? resolve(value) : value);
+  const follow = observer === undefined ? deref : observedFollow(resolve, observer, show);
+  const stream = resolveStream(objects, reference, follow);
+  const filters = readStreamFilters(stream, follow);
   const refused = filters.find(({ name }) => !STREAM_FILTERS.has(name));
   if (refused !== undefined) {
     throw new UnsupportedFeatureError(`the ${refused.name} filter is not supported for reading rows`, 'stream-filter');
   }
-  const { width, height, components, bitsPerComponent } = readGeometry(objects, stream.dictionary);
+  const { width, height, components, bitsPerComponent } = readGeometry(follow, stream.dictionary);
   // ISO 32000-1:2008, 8.9.3: each row starts on a byte boundary.
   const size = Math.ceil((width * components * bitsPerComponent) / 8);
   checkRow(size, 'an image row', maxRowBytes);
-  for (const parameters of checkedPredictors(filters, deref)) {
-    checkRow(Math.ceil((parameters.columns * parameters.colors * parameters.bitsPerComponent) / 8), 'a predictor row', maxRowBytes);
+  // ISO 32000-1:2008, 7.4.4.3, Table 8 gives each predictor its own Colors, BitsPerComponent and Columns. A predictor row longer than the image row is refused unless asked for, before any data is read, so that the image's own row bounds the decoded bytes one predictor row spans (CWE-400); a shorter one is read either way.
+  for (const parameters of checkedPredictors(filters, follow)) {
+    const predictorRow = predictorRowBytes(parameters);
+    checkRow(predictorRow, 'a predictor row', maxRowBytes);
+    if (predictorRows === 'within-image-row' && predictorRow > size) {
+      throw new ResourceLimitError(
+        'predictor-row-bytes',
+        `a predictor row of ${String(predictorRow)} bytes is longer than the image row of ${String(size)} bytes`,
+      );
+    }
   }
   // A chain of no filter that decodes gives the stream's own bytes, which decodeStream charges once more for the copy it returns, unless they are a single array a producer generated.
   const decodes = filters.some(({ name }) => name !== 'Crypt');
@@ -182,7 +223,15 @@ export const openImageRows = (
     meter.charge(data.byteLength);
     // CWE-409: the filters' output, which a whitespace-padded ASCIIHexDecode input (ISO 32000-1:2008, 7.4.2) can make far larger than the rows, is bounded across every step of the read when maxFilterOutputBytes is set; the encoded data and a copy no filter produces are charged only to the step's budgets, as decodeStream counts them.
     const outputMeter = maxFilterOutputBytes === undefined ? meter : new FilterOutputMeter(maxFilterOutputBytes, meter);
-    const chunks = streamedChunks(data, filters, { meter: outputMeter, memory: HELD, deref, warn: () => undefined, maxDecodedBytes });
+    // The predictor rows were checked against the image row when the read was opened.
+    const chunks = streamedChunks(data, filters, {
+      meter: outputMeter,
+      memory: HELD,
+      deref,
+      warn: () => undefined,
+      maxDecodedBytes,
+      maxPredictorRowBytes: Number.POSITIVE_INFINITY,
+    });
     const copied = decodes || (generated !== undefined && isUint8Array(generated)) ? chunks : chargedCopy(chunks, data.byteLength, meter);
     yield* cutRows(copied, size, height);
   };

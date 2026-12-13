@@ -153,19 +153,34 @@ export class ByteSource {
     return found;
   }
 
-  /** Last occurrence of a byte pattern, including one crossing segment boundaries. */
-  lastIndexOf(pattern: ReadonlyArray<number>): number {
-    if (pattern.length === 0) {
-      return this.length;
+  /**
+   * The last occurrence of a byte pattern that starts at `from` or later and before `to`, including one crossing segment boundaries; -1 when there is none, and `to` or the source's length, whichever is smaller, for an empty pattern.
+   * Bytes from `to` on are read only to complete a match that starts before it.
+   */
+  lastIndexOf(pattern: ReadonlyArray<number>, from = 0, to: number = this.length): number {
+    const [first] = pattern;
+    const begin = Math.max(from, 0);
+    const end = Math.min(to, this.length);
+    if (first === undefined) {
+      return end;
     }
-    let base = this.length;
-    for (let index = this.segmentCount - 1; index >= 0; index--) {
+    if (begin >= end) {
+      return -1;
+    }
+    for (let index = this.segmentIndex(end - 1); index >= 0; index--) {
+      const start = this.start(index);
       const segment = this.segment(index);
-      base -= segment.length;
-      for (let local = segment.lastIndexOf(pattern[0] ?? 0); local >= 0; local = local === 0 ? -1 : segment.lastIndexOf(pattern[0] ?? 0, local - 1)) {
-        const candidate = base + local;
-        if (pattern.every((byte, offset) => this.byteAt(candidate + offset) === byte)) {
-          return candidate;
+      if (start + segment.length <= begin) {
+        break;
+      }
+      // CWE-407: the search reads only the bytes from `begin` to `end`, so that searching a file block by block reads each byte once.
+      const low = Math.max(begin - start, 0);
+      const candidates = segment.subarray(low, end - start);
+      for (let at = candidates.lastIndexOf(first); at !== -1; at = at === 0 ? -1 : candidates.lastIndexOf(first, at - 1)) {
+        const local = low + at;
+        const inside = local + pattern.length <= segment.length;
+        if (pattern.every((byte, offset) => (inside ? segment[local + offset] : this.byteAt(start + local + offset)) === byte)) {
+          return start + local;
         }
       }
     }
@@ -205,6 +220,19 @@ export class ByteSource {
       return 0;
     }
     return this.segmentIndex(last) - this.segmentIndex(first) + 1;
+  }
+
+  /** Views of the segments covering `start` to `end`, one at a time, so that a reader of a source read in pages holds only the page it reads. */
+  *chunks(start: number, end: number): Generator<Uint8Array, void, undefined> {
+    const to = Math.min(end, this.length);
+    for (let index = this.segmentIndex(Math.max(start, 0)); start < to && index < this.segmentCount; index++) {
+      const base = this.start(index);
+      if (base >= to) {
+        break;
+      }
+      const segment = this.segment(index);
+      yield segment.subarray(Math.max(start - base, 0), Math.min(to - base, segment.length));
+    }
   }
 
   /** Views of the original segments covering `start` to `end`. */

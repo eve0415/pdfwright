@@ -52,7 +52,7 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `budget-documents` — `createBudget` was given no document, or a value `loadDocument` did not return.
  * - `budget-options` — `createBudget` was given options that are not a plain object, that name a limit that is not a non-negative safe integer, or whose `shouldStop` is not a function.
  * - `budget-callback` — A budget entry's callback is not a function, or returned a value whose work runs when it is consumed: a thenable, an iterator or an async iterable.
- * - `read-observer-callback` — A loaded document's `beforeRead` is not a function, or it or a `decodeStream` read's `onIndirectRead` returned a value whose work runs when it is consumed: a thenable, an iterator or an async iterable.
+ * - `read-observer-callback` — A loaded document's `beforeRead` is not a function, or it or the `onIndirectRead` of a `decodeStream` or `imageRows` read returned a value whose work runs when it is consumed: a thenable, an iterator or an async iterable.
  * - `read-observer-reentry` — A loaded document's `beforeRead` callback read an object of the document it observes.
  * - `random-access-source` — A load input with a `read` property, which makes it a RandomAccessSource, has no `byteLength` that is a non-negative safe integer, has a `read` that is not a function, or has a `maxReadBytes` that is not a safe integer of at least `sourcePageBytes`.
  * - `source-paging` — `sourcePageBytes` is not a safe integer of at least 4,096, or `sourceCacheBytes` is not a safe integer of at least twice `sourcePageBytes`.

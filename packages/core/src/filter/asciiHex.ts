@@ -4,7 +4,7 @@ import type { BoundedOutput } from './boundedOutput.ts';
 
 import { SpanView } from '../bytes/spanView.ts';
 import { ParseError } from '../error/parseError.ts';
-import { streamSpans } from '../object/streamBytes.ts';
+import { eachStreamSpan } from '../object/streamBytes.ts';
 import { isWhitespace } from '../parse/characterClass.ts';
 
 const hexValue = (byte: number): number => {
@@ -33,7 +33,7 @@ export const asciiHexEnd = (data: ByteView): number | undefined => {
 export const decodeAsciiHex = (data: StreamBytes, output: BoundedOutput): Uint8Array<ArrayBuffer> => {
   let high = -1;
   let base = 0;
-  spans: for (const span of streamSpans(data)) {
+  spans: for (const span of eachStreamSpan(data)) {
     for (let offset = 0; offset < span.length; offset++) {
       const byte = span[offset] ?? 0;
       if (byte === 0x3e) {

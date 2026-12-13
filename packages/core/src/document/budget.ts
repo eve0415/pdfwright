@@ -13,7 +13,7 @@ export interface BudgetOptions {
   readonly maxProcessedBytes?: number;
   /** Most decoded image bytes colour conversion may read in total across the calls inside the budget's entries, counted as `LoadOptions.maxImageBytes` counts them for one call. Past it, ResourceLimitError with reason `max-image-bytes`. */
   readonly maxImageBytes?: number;
-  /** Most bytes the calls inside the budget's entries may ask the RandomAccessSource's `read` of their documents for in total, counted as `LoadOptions.maxSourceReadBytes` counts them for one call. Past it, ResourceLimitError with reason `max-source-read-bytes`. */
+  /** Most bytes the calls inside the budget's entries may ask the RandomAccessSource's `read` of their documents for in total, counted as `LoadOptions.maxSourceReadBytes` counts them for one call. `Infinity`, which `LoadedDocument.limits` reports for an unbounded allowance, is accepted and caps nothing. Past it, ResourceLimitError with reason `max-source-read-bytes`. */
   readonly maxSourceReadBytes?: number;
   /**
    * Asked whether to stop the work under way inside the budget's entries, as `LoadOptions.shouldStop` is asked inside one call: when an entry, and each call inside it, starts, and as the work goes on. The `shouldStop` of each of the budget's documents is asked too.
@@ -94,7 +94,7 @@ const use = (budget: WorkBudget): BudgetUse => ({ limit: budget.limit, spent: bu
  * Work is counted, not calls: a read served from a document's caches costs nothing. Work that a function taking no document does inside an entry and charges to the running operation, such as `createPdfFunction` joining segmented sample data, also counts against the budget. A call on a document not listed runs under its own budgets, as does `loadDocument` and anything that loads a document internally. A `toStream` stream of a streamed save, and any read of one outside an entry, has budgets of its own.
  * An entry made inside a running call or entry on any of its documents, of this budget or another, lies inside the nearest such call or entry on each of them: every charge counts against the budget and the outer one at once, so the entry never spends more than the outer has left, and an entry of this budget inside another entry of it charges the budget once.
  * Two promise chains that enter one budget share its allowance: whichever entry runs it out throws, and every later entry of either chain is refused.
- * Throws InvalidArgumentError with reason `budget-documents` for an empty list or a value `loadDocument` did not return, and `budget-options` for options that are not a plain object or a limit that is not a non-negative safe integer.
+ * Throws InvalidArgumentError with reason `budget-documents` for an empty list or a value `loadDocument` did not return, and `budget-options` for options that are not a plain object or a limit that is not a non-negative safe integer, `Infinity` aside for `maxSourceReadBytes`.
  */
 export const createBudget = (documents: ReadonlyArray<LoadedDocument>, options: BudgetOptions = {}): Budget => {
   const given: unknown = documents;
@@ -109,7 +109,8 @@ export const createBudget = (documents: ReadonlyArray<LoadedDocument>, options: 
   }
   let maxProcessedBytes = limit(options.maxProcessedBytes, 'maxProcessedBytes');
   let maxImageBytes = limit(options.maxImageBytes, 'maxImageBytes');
-  let maxSourceReadBytes = limit(options.maxSourceReadBytes, 'maxSourceReadBytes');
+  let maxSourceReadBytes =
+    options.maxSourceReadBytes === Number.POSITIVE_INFINITY ? Number.POSITIVE_INFINITY : limit(options.maxSourceReadBytes, 'maxSourceReadBytes');
   for (const document of listed) {
     const parts = internalsOf(document);
     if (parts === undefined) {

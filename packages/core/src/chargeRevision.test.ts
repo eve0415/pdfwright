@@ -57,12 +57,17 @@ const expectedInputs = {
   formContentPastBoundSource: '2d38e6d5a76fd1aaa3d5986208c026dd91f79576f674e868a8f2bbbb3d5a22d5',
   textSource: 'e0f14616bf13cc67a923ada6e8193d79341b6af53f21c40b12d179583e70eeea',
   objectsSource: 'e05826ff53b352e2d6e708927aecb951407f58419712a409532ab4c8bfe511bc',
+  twoObjectStreamsSource: 'f3de15ed1191d56a09ce62e5a463f06f0696a3c2e98241b1e12aa6a6bae944d6',
   filtersSource: 'f66274a1ecdf1f63c3e1b85cedf5522c113578d135cad859b07e75baac37375f',
   imageRowsSource: '218218ac1e578240aa34ad6b9ad7c9530062256b83fe6ff43490b093c29f2911',
   unfilteredImageRowsSource: 'f1255a47dcaa56183b5880fa76c2deed295c6fd167d6d70d22e3ff8879eee398',
   failedPredictorImageSource: '165d6062cccf1dfc11346a97e6bce781cdb2d7b362b44987c508b995eab7d0fd',
+  colorSpaceRangeImageSource: '20e409c2d75eaee8fdf8be259f937ebdb62db5fe1ecd4a4cff6359ab9309dc2e',
   wrongLengthSource: '2df71fd1dfbecc6319bc429506ac5a81cbb527b44730b6b4c121326635dd00b3',
   blankRunSource: '3de8dc4e698c80408d1bf8cba23411e45ad2635bf435bca2ea3bac8fd9e8707d',
+  afterLastEndstreamSource: '78eb8f7486421b35255daf30999b9c55d78e8c8137e6e0af48357c8e4c5c4912',
+  junkBeforeHeaderSource: '23ccaaa794e560435de81abadb5dc6c1836f91e35134c27b9787fa841fd6e56e',
+  startxrefBeforeTailSource: '1e6307f9f8161fbf71b3901d914a220723438736008a0b2c6b138d3409d0e731',
   paddedLengthSource: '33133b581574a712bc3e9648191c48c3ded24fcd9a4ae1fcf784d21b7ae2f787',
   tintsSource: '6d384fbdf5fbf7b1d207bf44acd57ef79cbc4a733f8cf3ab80f0628145ad7f47',
   longNamesSource: 'dffadf002ce19ebf684fc35c42758bd255b22ab9e62e28ae75a062eb38064512',
@@ -129,6 +134,7 @@ const expectedInputs = {
   oneBitImageSource: 'd017a581f52e6dcbe5542582c9e8023f4a77405433d32072d64e8f42aaeb85ac',
   predictorImageSource: '480662faef9a953cceecb8c40241b696fddfdc974d4d39e190728c0fb12a3846',
   tiffPredictorImageSource: 'b6e1ea5baa194e59a1635ae12aa13942af56114e4dc56c814843ecca8d51c592',
+  predictorRowShapesSource: '6ba5e766e0cc6e99949aa564d5d8ed856b8cb424260d31db0f35cc7b62e857e8',
   cmykImageSource: 'd518671a4766f0f9508663a4ad8533da851553e094b7c7208f0497a75824db05',
   jpegScansSource: 'cbdcd438e931c5f7a8ff199d6001816e4559f5720a75e0ed553969cb65001e21',
   chainedJpegSource: '8deab366c2240ef75cb9686c1c0b84564e0eda40cbccc2532d748d341871080e',
@@ -258,6 +264,7 @@ const expectedInputs = {
   refusedReparsedShadingSource: 'a0749d4fa9e16d09879277f398ae41a571ee6fb407f36f1f1a277289d7b10e2e',
   keptGraphicsStatesSource: '112f9f2cce9f8b2a30a0bfaed13d3d5b45fe3ef082f2b0370f66687cfb0b453c',
   pagedStreamSource: '69f598d370e0135c96e8e07232fb0650da75b266e15675c47c8b40b7aa0475cc',
+  pagedFilteredSource: 'a36ab79a0a0bb9dd789fb0cb3f3709ce4041f45770c67f61caa87b0b446036c9',
 };
 
 // A one-page PDF: catalog 1, page tree 2, page 3 with content stream 4, then `objects`.
@@ -744,6 +751,24 @@ const objectsSource = (): Uint8Array<ArrayBuffer> =>
     { number: 21, body: '<</Kind/Other/Next 20 0 R>>' },
   ]);
 
+// A file with a cross-reference stream whose Flate object streams 90 and 91 hold objects 20 and 21, each a dictionary of 40 integers.
+const twoObjectStreamsSource = (): Uint8Array<ArrayBuffer> =>
+  buildPdf([
+    {
+      xref: 'stream',
+      trailer: '/Root 1 0 R',
+      objects: [
+        { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+        { number: 2, body: '<</Type/Pages/Kids[]/Count 0>>' },
+      ],
+      objectStreams: [90, 91].map((number, index) => ({
+        number,
+        members: [{ number: 20 + index, body: `<</Values[${Array.from({ length: 40 }, (_, value) => String(value * (index + 2))).join(' ')}]>>` }],
+        encoding: 'flate' as const,
+      })),
+    },
+  ]).bytes;
+
 // ISO 32000-1:2008, 7.4.4: LZW codes of 9 bits, one literal per byte after a clear code, ended by EOD.
 const lzwLiterals = (bytes: Uint8Array): Uint8Array => {
   const codes = [256, ...bytes, 257];
@@ -856,11 +881,34 @@ const failedPredictorImageSource = (): Uint8Array<ArrayBuffer> => {
   ]);
 };
 
+// An unfiltered image of 2 by 2 samples of 3 components in `space`.
+const rgbImage = (space: string) =>
+  streamBody(`/Type/XObject/Subtype/Image/Width 2/Height 2/BitsPerComponent 8/ColorSpace${space}`, latin1Text(new Uint8Array(12)));
+
+// Object 10 is a DeviceRGB-sized image of 2 by 2 samples in an ICCBased space whose profile, object 11, has N 3 and a Range, object 12, with an indirect item, object 13; object 14 is one in a Lab space whose dictionary, object 15, has a Range, object 16. Counting their components reads neither Range nor the Lab dictionary (ISO 32000-1:2008, 8.6.5.4, Table 65 and 8.6.5.5, Table 66).
+const colorSpaceRangeImageSource = (): Uint8Array<ArrayBuffer> =>
+  onePage('', FILL, [
+    { number: 10, body: rgbImage('[/ICCBased 11 0 R]') },
+    { number: 11, body: streamBody('/N 3/Range 12 0 R', '') },
+    { number: 12, body: '[0 1 13 0 R 1 0 1]' },
+    { number: 13, body: '0' },
+    { number: 14, body: rgbImage('[/Lab 15 0 R]') },
+    { number: 15, body: '<</WhitePoint[0.9505 1 1.089]/Range 16 0 R>>' },
+    { number: 16, body: '[-50 50 -20 80]' },
+  ]);
+
 // A page whose content stream says it is 5 bytes long, where its data runs past several blocks of 1,024 bytes to its endstream.
 const wrongLengthSource = (): Uint8Array<ArrayBuffer> => {
   const content = `0 0 1 rg ${'0 0 1 1 re f\n'.repeat(300)}`;
   return onePage('', '', [{ number: 4, body: `<</Length 5>>\nstream\n${content}\nendstream` }]);
 };
+
+// A page whose content stream says it is 5 bytes long, followed by object 5, a string of 3,000 bytes after the last endstream keyword, which the first search for that keyword reads backward from the end of the file.
+const afterLastEndstreamSource = (): Uint8Array<ArrayBuffer> =>
+  onePage('', '', [
+    { number: 4, body: '<</Length 5>>\nstream\n0 0 1 rg 0 0 1 1 re f\nendstream' },
+    { number: 5, body: `(${'x'.repeat(3000)})` },
+  ]);
 
 // A page whose content stream says it is 5 bytes long, where its data holds an endstream keyword in a comment followed by 2,000 spaces, which the search reads to see whether endobj follows, before the endstream that ends it.
 const blankRunSource = (): Uint8Array<ArrayBuffer> =>
@@ -869,6 +917,16 @@ const blankRunSource = (): Uint8Array<ArrayBuffer> =>
 // A page beside an unfiltered stream 22 of 10,000 bytes, whose data runs across three pages of a source read in pages of 4,096 bytes.
 const pagedStreamSource = (): Uint8Array<ArrayBuffer> =>
   onePage('', FILL, [{ number: 22, body: streamBody('/Kind/Data', 'paged data '.repeat(1000).slice(0, 10_000)) }]);
+
+// `paintsSource` after 3,000 bytes of junk, so that loading searches for its header past the first 1,024 bytes.
+const junkBeforeHeaderSource = (): Uint8Array<ArrayBuffer> => latin1Bytes(`${'x'.repeat(3000)}${latin1Text(paintsSource())}`);
+
+// `paintsSource` followed by a comment of 5,000 bytes, so that loading searches for startxref before the last 4,096 bytes.
+const startxrefBeforeTailSource = (): Uint8Array<ArrayBuffer> => latin1Bytes(`${latin1Text(paintsSource())}%${'x'.repeat(4999)}`);
+
+// A page beside stream 22, whose ASCIIHexDecode data, the hexadecimal digits of 5,000 bytes and its EOD marker, runs across three pages of a source read in pages of 4,096 bytes.
+const pagedFilteredSource = (): Uint8Array<ArrayBuffer> =>
+  onePage('', FILL, [{ number: 22, body: streamBody('/Filter/ASCIIHexDecode', `${'7061676564'.repeat(1000)}>`) }]);
 
 // `objectsSource` with the Length of its cross-reference stream, which loading reads, replaced by the power of ten with as many digits, so that loading searches for its endstream.
 const xrefLengthSource = (): Uint8Array<ArrayBuffer> => {
@@ -1682,7 +1740,7 @@ const oneBitImageSource = (): Uint8Array<ArrayBuffer> =>
     imageObject('/Width 8/Height 3/ColorSpace/DeviceGray/BitsPerComponent 1', Uint8Array.of(0b1100_1010, 0b0111_0001, 0b1000_0110)),
   ]);
 
-// A Flate DeviceGray image of 6 by 4 samples whose rows carry the PNG Up predictor (ISO 32000-1:2008, 7.4.4.4), each row charged before it is undone, beside the output undoing it charges.
+// A Flate DeviceGray image of 6 by 4 samples whose rows carry the PNG Up predictor (ISO 32000-1:2008, 7.4.4.4), undone as its bytes arrive and charged its output as the predictor yields it.
 const predictorImageSource = (): Uint8Array<ArrayBuffer> => {
   const rows = [
     [2, 40, 90, 15, 200, 7, 120],
@@ -1701,7 +1759,7 @@ const predictorImageSource = (): Uint8Array<ArrayBuffer> => {
   ]);
 };
 
-// A Flate DeviceRGB image of 4 by 3 samples whose rows carry the TIFF predictor, each component a difference from the one to its left (ISO 32000-1:2008, 7.4.4.4), each row charged before it is undone, beside the output undoing it charges.
+// A Flate DeviceRGB image of 4 by 3 samples whose rows carry the TIFF predictor, each component a difference from the one to its left (ISO 32000-1:2008, 7.4.4.4), undone as its bytes arrive and charged its output as the predictor yields it.
 const tiffPredictorImageSource = (): Uint8Array<ArrayBuffer> => {
   const samples = Array.from({ length: 36 }, (_, index) => (index * 41 + 17) % 256);
   const differences = samples.map((sample, index) => (index % 12 < 3 ? sample : (sample - (samples[index - 3] ?? 0) + 256) % 256));
@@ -1711,6 +1769,31 @@ const tiffPredictorImageSource = (): Uint8Array<ArrayBuffer> => {
       body: flate(
         '/Type/XObject/Subtype/Image/Width 4/Height 3/ColorSpace/DeviceRGB/BitsPerComponent 8/DecodeParms<</Predictor 2/Colors 3/Columns 4>>',
         Uint8Array.from(differences),
+      ),
+    },
+  ]);
+};
+
+// A page that draws two Flate DeviceGray images whose predictor rows differ from their rows (ISO 32000-1:2008, 7.4.4.3, Table 8): object 10, of 3,509 by 1 samples, under TIFF Predictor 2 of rows of 4,194,304 samples of 1 bit, 524,288 bytes, longer than its row; object 11, of 9 by 3 samples, under the PNG Up predictor of rows of 4 samples, shorter than its rows, the last of which holds 3 samples.
+const predictorRowShapesSource = (): Uint8Array<ArrayBuffer> => {
+  const samples = Array.from({ length: 27 }, (_, index) => (index * 29 + 7) % 256);
+  const up = Array.from({ length: 7 }, (_, row) => [
+    2,
+    ...samples.slice(row * 4, row * 4 + 4).map((sample, column) => (sample - (row === 0 ? 0 : (samples[(row - 1) * 4 + column] ?? 0)) + 256) % 256),
+  ]).flat();
+  return renderSource('/XObject<</Long 10 0 R/Short 11 0 R>>', 'q 35 0 0 1 0 20 cm /Long Do Q q 9 0 0 3 4 4 cm /Short Do Q', [
+    {
+      number: 10,
+      body: flate(
+        '/Type/XObject/Subtype/Image/Width 3509/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8/DecodeParms<</Predictor 2/BitsPerComponent 1/Columns 4194304>>',
+        Uint8Array.from({ length: 524_288 }, (_, index) => (index * 37 + 11) % 256),
+      ),
+    },
+    {
+      number: 11,
+      body: flate(
+        '/Type/XObject/Subtype/Image/Width 9/Height 3/ColorSpace/DeviceGray/BitsPerComponent 8/DecodeParms<</Predictor 12/Columns 4>>',
+        Uint8Array.from(up),
       ),
     },
   ]);
@@ -2864,12 +2947,17 @@ const inputs = {
   formContentPastBoundSource: Uint8Array.from(keptFormContentPage(2_097_152, 2_097_153)),
   textSource: textSource(),
   objectsSource: objectsSource(),
+  twoObjectStreamsSource: twoObjectStreamsSource(),
   filtersSource: filtersSource(),
   imageRowsSource: imageRowsSource(),
   unfilteredImageRowsSource: unfilteredImageRowsSource(),
   failedPredictorImageSource: failedPredictorImageSource(),
+  colorSpaceRangeImageSource: colorSpaceRangeImageSource(),
   wrongLengthSource: wrongLengthSource(),
   blankRunSource: blankRunSource(),
+  afterLastEndstreamSource: afterLastEndstreamSource(),
+  junkBeforeHeaderSource: junkBeforeHeaderSource(),
+  startxrefBeforeTailSource: startxrefBeforeTailSource(),
   paddedLengthSource: paddedLengthSource(),
   tintsSource: tintsSource(),
   longNamesSource: longNamesSource(),
@@ -2996,6 +3084,7 @@ const inputs = {
   oneBitImageSource: oneBitImageSource(),
   predictorImageSource: predictorImageSource(),
   tiffPredictorImageSource: tiffPredictorImageSource(),
+  predictorRowShapesSource: predictorRowShapesSource(),
   cmykImageSource: cmykImageSource(),
   jpegScansSource: jpegScansSource(),
   chainedJpegSource: chainedJpegSource(),
@@ -3074,22 +3163,22 @@ const inputs = {
   chargedChainSource: keptChainsSource(4097),
   inheritedTintSource: inheritedTintSource(4096, 'after'),
   pagedStreamSource: pagedStreamSource(),
+  pagedFilteredSource: pagedFilteredSource(),
 };
 
-// `pagedStreamSource` as a RandomAccessSource read in pages of 4,096 bytes.
-const pagedStream = (): LoadedDocument => {
-  const bytes = inputs.pagedStreamSource;
-  return loadDocument(
+// `bytes`, `pagedStreamSource` unless given, as a RandomAccessSource read in pages of 4,096 bytes, whose read runs `before` with its offset first.
+const pagedStream = (bytes = inputs.pagedStreamSource, before?: (offset: number) => void): LoadedDocument =>
+  loadDocument(
     {
       byteLength: bytes.length,
       read: (offset, target) => {
+        before?.(offset);
         target.set(bytes.subarray(offset, offset + target.length));
         return target.length;
       },
     },
     { sourcePageBytes: 4096 },
   );
-};
 
 // The processed bytes `call` charges a budget on `pagedStream` freshly loaded.
 const chargedPaged = (call: (document: LoadedDocument) => void): number =>
@@ -3113,6 +3202,11 @@ it('pins the charge revision and the inputs of the pinned charges', async () => 
 }, 60_000);
 
 const paints = inputs.paintsSource;
+
+// `recoverySource` in segments of 256 bytes, so that its objects and stream data cross segments.
+const recoverySegments = Array.from({ length: Math.ceil(inputs.recoverySource.length / 256) }, (_, index) =>
+  inputs.recoverySource.subarray(index * 256, (index + 1) * 256),
+);
 // The objects file cut inside its page's content stream and inside the dictionary and the data of stream 22, object stream 90 and its cross-reference stream, and the paints file cut inside its content stream.
 const segments = segmentsAt(inputs.objectsSource, [
   ['0 0 10 10 re f', -9],
@@ -3144,6 +3238,54 @@ const refusedInside = (): number => {
   return budget.processedBytes.spent;
 };
 
+// A budget whose entry holds an entry of a second budget whose maxSourceReadBytes is one byte short of what decoding stream 22 of `pagedFilteredSource` asks the source for, which refuses the read of the data's last page after the filter has decoded the pages before it, and charges the first budget the encoded data and the bytes decoded.
+const refusedPagedRead = (): number => {
+  const asking = pagedStream(inputs.pagedFilteredSource);
+  const asked = createBudget([asking]);
+  asked.run(() => asking.decodeStream(pdfReference(22, 0)));
+  const document = pagedStream(inputs.pagedFilteredSource);
+  const budget = createBudget([document]);
+  let refusal: unknown;
+  budget.run(() => {
+    try {
+      createBudget([document], { maxSourceReadBytes: asked.sourceReadBytes.spent - 1 }).run(() => document.decodeStream(pdfReference(22, 0)));
+    } catch (error: unknown) {
+      refusal = error;
+    }
+  });
+  expect(refusal, 'The inner budget must refuse the read of the last page.').toBeInstanceOf(ResourceLimitError);
+  expect(refusal).toMatchObject({ reason: 'max-source-read-bytes' });
+  return budget.processedBytes.spent;
+};
+
+// The processed bytes of decoding stream 22 of `pagedFilteredSource` read in pages of 4,096 bytes under a budget whose maxProcessedBytes falls 2,500 bytes short of what that decode and a decode of stream 22 of `pagedStreamSource` in memory charge, each on a freshly loaded document, when the source's read of the second page of the first stream's data makes the second decode: the first decode is refused once its output passes the room the second left, one byte past the limit, rather than at the end of its data.
+const spentDuringPagedRead = (): number => {
+  const stream = pdfReference(22, 0);
+  const measured = loadDocument(inputs.pagedStreamSource);
+  const otherBudget = createBudget([measured]);
+  otherBudget.run(() => measured.decodeStream(stream));
+  const other = loadDocument(inputs.pagedStreamSource);
+  const alone = pagedStream(inputs.pagedFilteredSource);
+  alone.read(stream, { streamData: 'omit' });
+  const aloneBudget = createBudget([alone]);
+  aloneBudget.run(() => alone.decodeStream(stream));
+  const text = latin1Text(inputs.pagedFilteredSource);
+  const secondPage = (Math.floor((text.indexOf('stream\n', text.indexOf('/ASCIIHexDecode')) + 7) / 4096) + 1) * 4096;
+  let armed = false;
+  const document = pagedStream(inputs.pagedFilteredSource, offset => {
+    if (armed && offset === secondPage) {
+      armed = false;
+      other.decodeStream(stream);
+    }
+  });
+  document.read(stream, { streamData: 'omit' });
+  const budget = createBudget([document, other], { maxProcessedBytes: aloneBudget.processedBytes.spent + otherBudget.processedBytes.spent - 2500 });
+  armed = true;
+  const refused = refusedForBytes(() => budget.run(() => document.decodeStream(stream)));
+  expect([refused, armed], 'The budget must refuse the decode after the read of the second page.').toStrictEqual([true, false]);
+  return budget.processedBytes.spent;
+};
+
 // The structure bytes of placing the first page of `input` into a new document, measured in the budgeted call that `charged` makes.
 const placedStructureBytes = (input: Input): number => {
   let structureBytes = 0;
@@ -3160,6 +3302,9 @@ const chargeMeasurements = () => {
     'loadDocument.objectStreams': () => loadCharge(inputs.objectsSource),
     'loadDocument.wrongLength': () => loadCharge(inputs.xrefLengthSource),
     'loadDocument.recovered': () => loadCharge(inputs.recoverySource, recoveryOptions),
+    'loadDocument.recoveredSegments': () => loadCharge(recoverySegments, recoveryOptions),
+    'loadDocument.junkBeforeHeader': () => loadCharge(inputs.junkBeforeHeaderSource),
+    'loadDocument.startxrefBeforeTail': () => loadCharge(inputs.startxrefBeforeTailSource),
     'loadDocument.segments': () => loadCharge(segments),
     'loadDocument.headersOnRead': () => loadCharge(inputs.objectsSource, { headerValidation: 'on-read' }),
     'get.stream': () => charged(inputs.objectsSource, document => document.get(pdfReference(22, 0))),
@@ -3177,9 +3322,23 @@ const chargeMeasurements = () => {
     'read.stream': () => charged(inputs.objectsSource, document => document.read(pdfReference(22, 0))),
     'get.segments': () => charged(segments, document => document.get(pdfReference(22, 0))),
     'get.compressedSegments': () => charged(segments, document => document.get(pdfReference(20, 0))),
+    'get.compressedPastPinnedBound': () =>
+      chargedOn(() => {
+        const document = loadDocument(inputs.twoObjectStreamsSource, { parsedObjectCacheBytes: 0, maxPinnedObjectStreamBytes: 0 });
+        return {
+          documents: [document],
+          call: () => {
+            for (const number of [20, 21, 20]) {
+              document.get(pdfReference(number, 0));
+            }
+          },
+        };
+      }),
     'read.pagedStream': () => chargedPaged(document => document.read(pdfReference(22, 0))),
     'read.pagedStreamDictionary': () => chargedPaged(document => document.read(pdfReference(22, 0), { streamData: 'omit' })),
     'encodedStream.pagedStream': () => chargedPaged(document => document.encodedStream(pdfReference(22, 0))),
+    'decodeStream.pagedReadRefused': refusedPagedRead,
+    'decodeStream.pagedReadSpent': spentDuringPagedRead,
     'set.segments': () =>
       charged(inputs.objectsSource, document => {
         document.set(pdfReference(22, 0), {
@@ -3203,6 +3362,7 @@ const chargeMeasurements = () => {
     ),
     'decodeStream.wrongLength': () => charged(inputs.wrongLengthSource, document => document.decodeStream(pdfReference(4, 0))),
     'decodeStream.blankRun': () => charged(inputs.blankRunSource, document => document.decodeStream(pdfReference(4, 0))),
+    'decodeStream.afterLastEndstream': () => charged(inputs.afterLastEndstreamSource, document => document.decodeStream(pdfReference(4, 0))),
     'decodeStream.paddedLength': () => charged(inputs.paddedLengthSource, document => document.decodeStream(pdfReference(4, 0))),
     'decodeStream.segments': () => charged(segments, document => document.decodeStream(pdfReference(22, 0))),
     'decodeStream.converted': () =>
@@ -3252,6 +3412,11 @@ const chargeMeasurements = () => {
         },
       ]),
     ),
+    'imageRows.longPredictorRow': () =>
+      charged(inputs.predictorRowShapesSource, document => {
+        const rows = Array.from(document.imageRows(pdfReference(10, 0), { predictorRows: 'any' }));
+        expect(rows.map(row => row.length)).toStrictEqual([3509]);
+      }),
     // Under a maxDecodedBytes of 64,887, the predictor's failure ends the reading of the FlateDecode output it reads from once it has read past 64,887 bytes and a tag for each of its rows, which the first chunk of 65,536 bytes does not pass.
     'imageRows.failedPredictor': () =>
       chargedOn(() => {
@@ -3290,6 +3455,11 @@ const chargeMeasurements = () => {
             expect.unreachable('The last ASCIIHexDecode filter must refuse its first byte.');
           },
         };
+      }),
+    'imageRows.colorSpaceRangeCall': () =>
+      charged(inputs.colorSpaceRangeImageSource, document => {
+        document.imageRows(pdfReference(10, 0));
+        document.imageRows(pdfReference(14, 0));
       }),
     'renderPage.failedPredictorChain': () =>
       chargedOn(() => {
@@ -3603,6 +3773,13 @@ const chargeMeasurements = () => {
     'renderPage.oneBitImage': () => drawn(inputs.oneBitImageSource),
     'renderPage.predictorImage': () => drawn(inputs.predictorImageSource),
     'renderPage.tiffPredictorImage': () => drawn(inputs.tiffPredictorImageSource),
+    // The image whose predictor row is longer than its row is drawn as the placeholder.
+    'renderPage.predictorRowShapes': () =>
+      charged(inputs.predictorRowShapesSource, document => {
+        const { warnings } = renderPage(document, 0, { size: PPI_72 });
+        expect(warnings.map(({ kind, reason }) => [kind, reason])).toStrictEqual([['image-over-limit', 'predictor-row-bytes']]);
+      }),
+    'renderPage.longPredictorRow': () => drawn(inputs.predictorRowShapesSource, { predictorRows: 'any' }),
     'renderPage.cmykImage': () => drawn(inputs.cmykImageSource),
     'renderPage.jpegScans': () => drawn(inputs.jpegScansSource),
     'renderPage.jpegScansImageBytes': () => drawnImageBytes(inputs.jpegScansSource),

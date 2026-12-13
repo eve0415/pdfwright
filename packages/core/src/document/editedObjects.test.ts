@@ -512,6 +512,7 @@ describe('object changes', () => {
       maxObjectStreamMembers: 1000,
       generationMismatch: 'error',
       parsedObjectCacheBytes: 1024,
+      maxPinnedObjectStreamBytes: 1024,
     } as const;
     const objects = new EditedObjects(new ObjectStore(new ByteSource(new Uint8Array()), ObjectIndex.fromEntries([]), context));
     expect([objects.add(pdfInteger(1)), objects.size]).toStrictEqual([ref(1), 2]);

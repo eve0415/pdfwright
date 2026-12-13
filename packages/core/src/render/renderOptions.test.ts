@@ -164,6 +164,7 @@ describe('renderPage option domains', () => {
     { name: 'annotations', cases: ['View', 'print', 'all', '', 1, null, true] },
     { name: 'outputIntent', cases: ['Honour', 'honor', 'default', '', 1, null, true] },
     { name: 'background', cases: ['white', 'Paper', 'opaque', '', 1, null, false] },
+    { name: 'predictorRows', cases: ['Any', 'all', 'none', 'within', '', 1, null, true] },
   ])('refuses a $name outside its set, naming it', ({ name, cases }) => {
     expect(refusals(cases, option(name))).toStrictEqual(refusedWith(cases.length, 'render-options', `options.${name}`));
   });
@@ -244,6 +245,9 @@ describe('renderPage options that are accepted', () => {
       { optionalContent: 'ignore', annotations: 'printable', outputIntent: 'ignore' },
       { optionalContent: 'print' },
       { annotations: 'none' },
+      { predictorRows: undefined },
+      { predictorRows: 'within-image-row' },
+      { predictorRows: 'any' },
     ];
     expect(given.map(options => pixelsOf({ size: PPI_72, ...Object(options) }))).toStrictEqual(given.map(() => RED_SQUARE));
   });

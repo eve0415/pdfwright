@@ -130,11 +130,12 @@ const largeDamagedPdf = (streams: number, fill: number): Uint8Array => {
   return bytes;
 };
 
+// The first pass is also charged once for the blocks after the one that holds the last endstream, the cross-reference section and trailer, which the backward read for that keyword reads: 2,388, 3,791, 988 and 2,010 bytes.
 it.each([
-  { streams: 150, fill: 0x61, first: 2_595_296_840, again: 11_534_756 },
-  { streams: 200, fill: 0x61, first: 3_460_395_138, again: 11_534_756 },
-  { streams: 70, fill: 0, first: 1_614_803_977, again: 11_534_755 },
-  { streams: 100, fill: 0, first: 2_306_864_324, again: 11_534_756 },
+  { streams: 150, fill: 0x61, first: 2_595_299_228, again: 11_534_756 },
+  { streams: 200, fill: 0x61, first: 3_460_398_929, again: 11_534_756 },
+  { streams: 70, fill: 0, first: 1_614_804_965, again: 11_534_755 },
+  { streams: 100, fill: 0, first: 2_306_866_334, again: 11_534_756 },
 ])('keeps the scan charged once across $streams large streams filled with $fill', ({ streams, fill, first, again }) => {
   const document = loadDocument(largeDamagedPdf(streams, fill), { parsedObjectCacheBytes: 0 });
   const pass = createBudget([document]);

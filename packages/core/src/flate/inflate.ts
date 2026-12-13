@@ -1,5 +1,5 @@
 import type { WorkMeter } from '../error/workBudget.ts';
-import type { MemoryStreamBytes, SegmentedStreamBytes, SourceStreamBytes, StreamBytes } from '../object/streamBytes.ts';
+import type { SegmentedStreamBytes, SourceStreamBytes, StreamBytes } from '../object/streamBytes.ts';
 
 import { ByteWriter } from '../bytes/byteWriter.ts';
 import { borrowBytes, checkByteLength } from '../bytes/fixedBytes.ts';
@@ -66,7 +66,7 @@ const maxOutputBytes = (options?: InflateOptions): number => {
 export class InflateOutput {
   private readonly bytes = new ByteWriter();
   private readonly limit: number;
-  private readonly cap: number;
+  private cap: number;
   private readonly meter: WorkMeter | undefined;
   private charged = 0;
   private blocks = 0;
@@ -75,6 +75,17 @@ export class InflateOutput {
     this.limit = limit;
     this.meter = meter;
     this.cap = meter === undefined ? limit : Math.min(limit, meter.remaining);
+  }
+
+  /** Charges the bytes inflated and not yet charged, and takes the meter's room again, for an inflate whose meter other work can charge while it runs. */
+  settle(): void {
+    if (this.meter === undefined) {
+      return;
+    }
+    const produced = this.uncharged;
+    this.charged = this.bytes.length;
+    this.meter.charge(produced);
+    this.cap = Math.min(this.limit, this.charged + this.meter.remaining);
   }
 
   /** Bytes inflated so far. */
@@ -366,7 +377,7 @@ const trailerWord = (reader: BitReader | SpanBitReader): number => {
   return bigEndianWord(high & 255, high >>> 8, low & 255, low >>> 8);
 };
 
-const inflateZlibSpans = (data: SegmentedStreamBytes, output: InflateOutput): InflatedZlibWithEnd => {
+const inflateZlibSpans = (data: SegmentedStreamBytes | SourceStreamBytes, output: InflateOutput): InflatedZlibWithEnd => {
   const cursor = zlibSpans(data);
   const reader = new SpanBitReader(cursor);
   const decoded = decodeRawSpans(reader, output);
@@ -383,8 +394,8 @@ export const inflateZlibInto = (data: Uint8Array, output: InflateOutput, check: 
   return zlibResult(decoded.data, offset, data.length, checksum);
 };
 
-/** Decodes a PDF stream's zlib filter over its encoded arrays. */
-export const inflateStreamInto = (data: MemoryStreamBytes, output: InflateOutput): InflatedZlibWithEnd =>
+/** Decodes a PDF stream's zlib filter over its encoded arrays, reading data in a paged source a page at a time. */
+export const inflateStreamInto = (data: StreamBytes, output: InflateOutput): InflatedZlibWithEnd =>
   isUint8Array(data) ? inflateZlibInto(data, output) : inflateZlibSpans(data, output);
 
 /** Decodes a zlib stream and reports recoverable wrapper warnings. */

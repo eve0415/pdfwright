@@ -1,12 +1,14 @@
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
+import { currentMeter, withOperation } from '../document/operation.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { ByteSource } from '../parse/byteSource.ts';
 import { inOperationOf } from '../testing/inOperation.ts';
 
-import { locateHeader, locatedEofEnd, locateStartxref as locateStartxrefRaw, sectionStartNear as sectionStartNearRaw } from './locate.ts';
+import { locateHeader as locateHeaderRaw, locatedEofEnd, locateStartxref as locateStartxrefRaw, sectionStartNear as sectionStartNearRaw } from './locate.ts';
 
+const locateHeader = inOperationOf(locateHeaderRaw);
 const locateStartxref = inOperationOf(locateStartxrefRaw);
 const sectionStartNear = inOperationOf(sectionStartNearRaw);
 
@@ -40,7 +42,35 @@ it('reads a token longer than maxTokenBytes where a startxref offset or an objec
   expect(sectionStartNear(source('1234567890 0 obj <</Type/XRef>>\nxref\n'), 0, limits)).toStrictEqual({ offset: 32, corrected: true });
 });
 
+// What `run` charges the operation it runs in, under a budget of `maxProcessedBytes`.
+const chargeOf = (run: () => void, maxProcessedBytes = Number.MAX_SAFE_INTEGER): number =>
+  withOperation([], { maxProcessedBytes, maxImageBytes: Number.MAX_SAFE_INTEGER }, () => {
+    run();
+    return currentMeter().used;
+  });
+
+// A header after `offset` bytes of junk.
+const headerAt = (offset: number): ByteSource => source(`${'x'.repeat(offset)}%PDF-1.7\n`);
+
+// A startxref keyword at 0 followed by 4,096 bytes and `blocks` blocks more.
+const startxrefBefore = (blocks: number): ByteSource => source(`startxref\n123\n%%EOF\n${'x'.repeat(4096 + blocks * 1024)}`);
+
 describe('header and startxref location', () => {
+  it('charges the search for a header past the first 1,024 bytes a block at a time, from the first header that ends past them', () => {
+    // A header at 2,048 or 3,072 in a file of 2,057 or 3,081 bytes: the search charges the blocks from 1,020 to the end of the file.
+    expect([2048, 3072].map(offset => chargeOf(() => locateHeaderRaw(headerAt(offset))))).toStrictEqual([2057 - 1020, 3081 - 1020]);
+    // A budget that does not hold the second block refuses the search before reading it.
+    expect(() => chargeOf(() => locateHeaderRaw(headerAt(2048)), 2057 - 1020 - 1)).toThrow(ResourceLimitError);
+    expect(() => chargeOf(() => locateHeaderRaw(headerAt(2048)), 2057 - 1020 - 1)).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
+  });
+
+  it('charges the search for startxref before the last 4,096 bytes a block at a time, backward to the keyword', () => {
+    // The keyword at 0 is followed by 4,096 bytes and one or two blocks more: the search charges every byte before the last 4,096, and reading the offset lexes the 13 bytes of "startxref\n123".
+    expect([1, 2].map(blocks => chargeOf(() => locateStartxrefRaw(startxrefBefore(blocks))))).toStrictEqual([20 + 1024 + 13, 20 + 2 * 1024 + 13]);
+    expect(() => chargeOf(() => locateStartxrefRaw(startxrefBefore(1)), 20 + 1024 - 1)).toThrow(ResourceLimitError);
+    expect(() => chargeOf(() => locateStartxrefRaw(startxrefBefore(1)), 20 + 1024 - 1)).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
+  });
+
   it('finds the header and its version, also after leading junk', () => {
     expect(locateHeader(source('%PDF-1.7\n%âã\n'))).toStrictEqual({ offset: 0, version: '1.7' });
     const junk = 'junk '.repeat(300);

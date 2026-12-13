@@ -11,6 +11,7 @@ import { describe, expect, it } from 'vitest';
 import fograBytes from '../../../../tests/fixtures/icc/fogra28l.icc?icc-bytes';
 import srgbBytes from '../../../../tests/fixtures/icc/sRGB.icm?icc-bytes';
 import { convertToCmyk } from '../colorConvert/convertToCmyk.ts';
+import { encodeAscii85 } from '../colorConvert/inlineAscii85.ts';
 import { compareDocuments } from '../compare/compareDocuments.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ParseError } from '../error/parseError.ts';
@@ -82,6 +83,26 @@ const noise = (length: number, seed: number): Uint8Array<ArrayBuffer> => {
 };
 
 const hex = (bytes: Uint8Array): string => Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
+
+// LZW data of one literal code per byte, all at 9 bits, a clear code before every 200 so that the table never needs a tenth bit, ended by EOD (ISO 32000-1:2008, 7.4.4.2).
+const lzwLiterals = (bytes: Uint8Array): Uint8Array => {
+  let bits = '';
+  for (const [index, byte] of bytes.entries()) {
+    bits += (index % 200 === 0 ? '100000000' : '') + byte.toString(2).padStart(9, '0');
+  }
+  bits = `${bits}100000001`.padEnd(Math.ceil((bits.length + 9) / 8) * 8, '0');
+  return Uint8Array.from({ length: bits.length / 8 }, (_, index) => Number.parseInt(bits.slice(8 * index, 8 * index + 8), 2));
+};
+
+// RunLengthDecode data of literal runs of at most 128 bytes, ended by the EOD byte 128 (ISO 32000-1:2008, 7.4.5).
+const literalRuns = (bytes: Uint8Array): Uint8Array => {
+  const runs: Array<number> = [];
+  for (let offset = 0; offset < bytes.length; offset += 128) {
+    const run = bytes.subarray(offset, offset + 128);
+    runs.push(run.length - 1, ...run);
+  }
+  return Uint8Array.from([...runs, 128]);
+};
 
 type ImageEncoding = 'raw' | 'flate' | 'hex-flate';
 
@@ -213,6 +234,23 @@ const followed = (document: LoadedDocument): Array<readonly [ReadonlyPdfObject, 
   expect(decode).toThrow(UnsupportedFeatureError);
   expect(decode).toThrow(expect.objectContaining({ reason: 'external-stream' }));
   return reads;
+};
+
+// A damaged file holding object 4 twice: a stream of three pages of a, then one of `later`.
+const threePageCopies = (later: string): Uint8Array => {
+  const { text } = buildPdf([
+    {
+      xref: 'classic',
+      trailer: '/Root 1 0 R',
+      objects: [
+        { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+        { number: 2, body: '<</Type/Pages/Kids[]/Count 0>>' },
+        { number: 4, body: streamBody('', 'a'.repeat(3 * PAGE)) },
+        { number: 4, body: streamBody('', later) },
+      ],
+    },
+  ]);
+  return latin1Bytes(text.replace(/startxref\s+\d+/u, 'startxref 7'));
 };
 
 // A cross-reference stream entry of type, 8-byte offset and 2-byte generation, high byte first (ISO 32000-1:2008, 7.5.8.3).
@@ -391,7 +429,7 @@ describe('loading from a random-access source', () => {
     ]);
   });
 
-  it('reconstructs a damaged file through its pages, charged as the reconstruction of the joined file', () => {
+  it('reconstructs a damaged file through its pages, charged as the same file in segments', () => {
     const { text } = buildPdf([{ xref: 'classic', trailer: '/Root 1 0 R', objects: pageObjects([content(0, 6000, false), content(1, 9000, false)]) }]);
     const bytes = latin1Bytes(text.replace(/startxref\s+\d+/u, 'startxref 7'));
     const paged = loadDocument(sourceOf(bytes), { sourcePageBytes: PAGE });
@@ -400,6 +438,72 @@ describe('loading from a random-access source', () => {
     expect(loadCharge(maxProcessedBytes => loadDocument(sourceOf(bytes), { maxProcessedBytes, sourcePageBytes: PAGE + 1 }))).toBe(
       loadCharge(maxProcessedBytes => loadDocument(segmentsOf(bytes, PAGE + 1), { maxProcessedBytes })),
     );
+  });
+
+  it('reconstructs a stream of 64 pages through its pages, reading no more than two pages at once, and renders, warns and charges as the same file in segments', () => {
+    const { text } = buildPdf([{ xref: 'classic', trailer: '/Root 1 0 R', objects: pageObjects([content(0, 64 * PAGE, false)]) }]);
+    const bytes = latin1Bytes(text.replace(/startxref\s+\d+/u, 'startxref 7'));
+    for (const size of [PAGE, PAGE + 1]) {
+      const reads: Array<readonly [number, number]> = [];
+      const paged = loadDocument(sourceOf(bytes, reads), { sourcePageBytes: size });
+      expect(paged.warnings.map(({ code }) => code)).toContain('xref-reconstructed');
+      expect(outcome(paged)).toStrictEqual(outcome(loadDocument(segmentsOf(bytes, size))));
+      expect(reads.filter(([, length]) => length > 2 * PAGE)).toStrictEqual([]);
+      expect(loadCharge(maxProcessedBytes => loadDocument(sourceOf(bytes), { maxProcessedBytes, sourcePageBytes: size }))).toBe(
+        loadCharge(maxProcessedBytes => loadDocument(segmentsOf(bytes, size), { maxProcessedBytes })),
+      );
+    }
+  });
+
+  it('compares two copies of a stream of three pages a page at a time, and copies of unequal lengths without reading them', () => {
+    // The later copy has the same length and ends in b, or is one byte longer.
+    for (const later of [`${'a'.repeat(3 * PAGE - 1)}b`, 'a'.repeat(3 * PAGE + 1)]) {
+      const bytes = threePageCopies(later);
+      const reads: Array<readonly [number, number]> = [];
+      const paged = loadDocument(sourceOf(bytes, reads), { sourcePageBytes: PAGE, recovery: 'latest' });
+      expect([paged.warnings.map(({ code }) => code), reads.filter(([, length]) => length > 2 * PAGE)]).toStrictEqual([
+        ['recovery-ambiguous-object', 'xref-reconstructed'],
+        [],
+      ]);
+      expect(loadCharge(maxProcessedBytes => loadDocument(sourceOf(bytes), { maxProcessedBytes, sourcePageBytes: PAGE, recovery: 'latest' }))).toBe(
+        loadCharge(maxProcessedBytes => loadDocument(segmentsOf(bytes, PAGE), { maxProcessedBytes, recovery: 'latest' })),
+      );
+    }
+  });
+
+  it('compares the data of two copies of a stream of three pages a page of each at a time, reading neither past their first difference', () => {
+    // The later copy has the same length and begins with b, so that its first page of data differs from the earlier copy's.
+    const bytes = threePageCopies(`b${'a'.repeat(3 * PAGE - 1)}`);
+    const text = latin1Text(bytes);
+    const earlier = text.indexOf('stream\n') + 'stream\n'.length;
+    const later = text.indexOf('stream\n', text.lastIndexOf('4 0 obj')) + 'stream\n'.length;
+    const reads: Array<readonly [number, number]> = [];
+    const paged = loadDocument(sourceOf(bytes, reads), { sourcePageBytes: PAGE, recovery: 'latest' });
+    // The comparison reads the first page of the earlier copy's data and then the first of the later copy's, and stops.
+    expect([paged.warnings.map(({ code }) => code), reads.slice(-2)]).toStrictEqual([
+      ['recovery-ambiguous-object', 'xref-reconstructed'],
+      [
+        [earlier, PAGE - earlier],
+        [later, Math.ceil(later / PAGE) * PAGE - later],
+      ],
+    ]);
+  });
+
+  it("charges a reconstruction's scan of every page to maxLoadProcessedBytes, refusing it after reading no more than the allowance, a page and the head and tail of the file", () => {
+    // The objects, `pages` pages of NUL bytes and a trailer whose startxref points past the end of the file.
+    const padded = (pages: number): Uint8Array =>
+      latin1Bytes(
+        `%PDF-1.7\n1 0 obj\n<</Type/Catalog/Pages 2 0 R>>\nendobj\n2 0 obj\n<</Type/Pages/Kids[]/Count 0>>\nendobj\n${'\0'.repeat(pages * PAGE)}trailer\n<</Root 1 0 R/Size 3>>\nstartxref\n999999999\n%%EOF\n`,
+      );
+    const charge = (pages: number): number =>
+      loadCharge(maxLoadProcessedBytes => loadDocument(sourceOf(padded(pages)), { maxLoadProcessedBytes, sourcePageBytes: PAGE }));
+    expect(charge(17) - charge(16)).toBe(PAGE);
+    const reads: Array<readonly [number, number]> = [];
+    const allowance = 8 * PAGE;
+    expect(refusedBy(() => loadDocument(sourceOf(padded(64), reads), { maxLoadProcessedBytes: allowance, sourcePageBytes: PAGE }))).toStrictEqual(
+      expect.objectContaining({ reason: 'max-processed-bytes' }),
+    );
+    expect(total(reads)).toBeLessThanOrEqual(allowance + PAGE + 1024 + 4096);
   });
 
   it('reads offsets past 4 GiB exactly', () => {
@@ -576,6 +680,34 @@ describe('loading from a random-access source', () => {
       [read, true],
       [read, true],
     ]);
+  });
+
+  it('gives a read that onIndirectRead keeps uncalled past the call the followed stream, the same object at each later read', () => {
+    // Stream 4 names stream 5 as its external file (ISO 32000-1:2008, 7.3.8.2, Table 5), and image 6 names it as its ICCBased profile (8.6.5.5); its 9,000 bytes of data touch three pages of the source.
+    const bytes = buildPdf([
+      {
+        xref: 'classic',
+        trailer: '/Root 1 0 R',
+        objects: [
+          { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+          { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+          { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 10 20]>>' },
+          { number: 4, body: streamBody('/F 5 0 R', 'data') },
+          { number: 5, body: streamBody('/N 1', latin1Text(noise(9000, 3))) },
+          { number: 6, body: streamBody('/Type/XObject/Subtype/Image/Width 2/Height 1/BitsPerComponent 8/ColorSpace[/ICCBased 5 0 R]', 'ab') },
+        ],
+      },
+    ]).bytes;
+    const document = loadDocument(sourceOf(bytes), { sourcePageBytes: PAGE });
+    const kept: Array<() => ReadonlyPdfObject> = [];
+    const keep = { onIndirectRead: (_reference: unknown, read: () => ReadonlyPdfObject) => void kept.push(read) };
+    expect(() => document.decodeStream(pdfReference(4, 0), keep)).toThrow(expect.objectContaining({ reason: 'external-stream' }));
+    expect([...document.imageRows(pdfReference(6, 0), keep)]).toStrictEqual([latin1Bytes('ab')]);
+    const profile = loadDocument(segmentsOf(bytes, PAGE)).read(pdfReference(5, 0));
+    expect(profile.kind === 'stream' && 'spans' in profile.data ? profile.data.spans.length : 0).toBe(3);
+    const later = kept.map(read => read());
+    expect(later).toStrictEqual([profile, profile]);
+    expect(kept.map((read, index) => read() === later[index])).toStrictEqual([true, true]);
   });
 
   it('refuses to save, copy or place pages from a paged source before it reads anything', () => {
@@ -960,12 +1092,13 @@ describe('a read of the source too long to hold', () => {
     expect(reads.filter(([, length]) => length > PAGE)).toStrictEqual([]);
   });
 
-  it('refuses a reconstructed stream whose Length is short but whose endstream lies past maxReadBytes with max-read-bytes', () => {
-    const { bytes, start } = lengthOverData(5, 'x'.repeat(PAGE));
+  // A reconstruction searches for the endstream of a stream whose Length does not hold through the source, so its data never has to fit in one read.
+  it('reconstructs a stream whose Length is short but whose endstream lies past maxReadBytes as without the bound', () => {
+    const { bytes } = lengthOverData(5, 'x'.repeat(PAGE));
     const reads: Array<readonly [number, number]> = [];
-    const read = () => loadDocument({ ...sourceOf(bytes, reads), maxReadBytes: PAGE }, { sourcePageBytes: PAGE }).get(pdfReference(4, 0));
-    expect(read).toThrow(ResourceLimitError);
-    expect(read).toThrow(expect.objectContaining({ reason: 'max-read-bytes', offset: start }));
+    const document = loadDocument({ ...sourceOf(bytes, reads), maxReadBytes: PAGE }, { sourcePageBytes: PAGE });
+    expect(document.get(pdfReference(4, 0))).toStrictEqual(loadDocument(sourceOf(bytes), { sourcePageBytes: PAGE }).get(pdfReference(4, 0)));
+    expect(latin1Text(document.decodeStream(pdfReference(4, 0)).data)).toBe('x'.repeat(PAGE));
     expect(reads.filter(([, length]) => length > PAGE)).toStrictEqual([]);
   });
 
@@ -1250,6 +1383,162 @@ describe('the bytes an operation asks the source for', () => {
         .run(() => walkPaints(document, 0, () => undefined))
         .warnings.filter(warning => warning.code === 'renderers-differ'),
     ).toStrictEqual([]);
+  });
+});
+
+describe('decoding a filtered stream from the source', () => {
+  const STREAM = pdfReference(4, 0);
+  // The data of object 4 runs across six pages, its last page holding only spaces and endstream.
+  const LENGTH = 6 * PAGE;
+
+  // A file of one page whose content stream, object 4, holds LENGTH bytes through `filter`: `encode(first)` and then spaces, where `first` is the length of the data's first span, from its start to the end of its page.
+  const filteredFile = (filter: string, encode: (first: number) => Uint8Array) => {
+    const build = (data: Uint8Array) =>
+      buildPdf([
+        {
+          xref: 'classic',
+          trailer: '/Root 1 0 R',
+          objects: [
+            { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+            { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+            { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 10 20]/Contents 4 0 R/Resources<<>>>>' },
+            { number: 4, body: streamBody(`/Filter/${filter}`, latin1Text(data)) },
+          ],
+        },
+      ]);
+    const [start] = streamDataOf(build(new Uint8Array(LENGTH)), 4);
+    const data = new Uint8Array(LENGTH).fill(0x20);
+    data.set(encode(PAGE - (start % PAGE)));
+    // Each span of the data as a read of the source asks for it, the first from the data's start to the end of its page and each other a page or what is left of the data.
+    const spans = Array.from({ length: 7 }, (_, index) => {
+      const offset = index === 0 ? start : (Math.floor(start / PAGE) + index) * PAGE;
+      return [offset, Math.min(PAGE * (Math.floor(offset / PAGE) + 1), start + LENGTH) - offset];
+    });
+    return { bytes: build(data).bytes, start, spans };
+  };
+
+  // The decoded data of object 4, and the reads of the source a decode makes after a read of the object without its data has parsed it.
+  const decodeFrom = (bytes: Uint8Array) => {
+    const reads: Array<readonly [number, number]> = [];
+    const document = loadDocument(sourceOf(bytes, reads), { sourcePageBytes: PAGE });
+    document.read(STREAM, { streamData: 'omit' });
+    reads.length = 0;
+    return { data: document.decodeStream(STREAM).data, reads };
+  };
+
+  // Each filter with data of `length` bytes of noise encoded through it. ASCIIHexDecode, ASCII85Decode and LZWDecode read their data a span at a time, and FlateDecode and RunLengthDecode through a cursor that reads the span after the one it reads.
+  const encodings: ReadonlyArray<readonly [string, (payload: Uint8Array) => Uint8Array, number]> = [
+    ['ASCIIHexDecode', payload => latin1Bytes(`${hex(payload)}>`), 2],
+    ['ASCII85Decode', encodeAscii85, 2],
+    ['LZWDecode', lzwLiterals, 2],
+    ['FlateDecode', deflateZlib, 3],
+    ['RunLengthDecode', literalRuns, 3],
+  ];
+
+  it.each(encodings)(
+    'decodes %s data from the source a page at a time, reading no page after the one where its data ends but the one a cursor reads ahead',
+    (filter, encode, read) => {
+      let payload = new Uint8Array();
+      const { bytes, spans } = filteredFile(filter, first => {
+        // The encoded data ends about half a page into its second span, whatever the encoding's overhead.
+        for (let length = 64; ; length += 64) {
+          payload = noise(length, 7);
+          const encoded = encode(payload);
+          if (encoded.length > first + PAGE / 2) {
+            return encoded;
+          }
+        }
+      });
+      expect(decodeFrom(bytes)).toStrictEqual({ data: payload, reads: spans.slice(0, read) });
+      expect(loadDocument(segmentsOf(bytes, PAGE)).decodeStream(STREAM).data).toStrictEqual(payload);
+    },
+  );
+
+  // The limit at the limit and one past it: an end of data in the last byte of a span and in the first byte of the next.
+  it.each<readonly [string, number, number]>([
+    ['the last byte of the second span', -1, 2],
+    ['the first byte of the third span', 0, 3],
+  ])('reads ASCIIHexDecode data whose end-of-data marker is %s through the span that holds it', (_name, shift, read) => {
+    const payload = noise(32, 9);
+    const { bytes, spans } = filteredFile('ASCIIHexDecode', first => latin1Bytes(`${' '.repeat(first + PAGE + shift - 64)}${hex(payload)}>`));
+    expect(decodeFrom(bytes)).toStrictEqual({ data: payload, reads: spans.slice(0, read) });
+  });
+
+  it.each<readonly [string, number, number]>([
+    ['the last byte of the second span', -1, 3],
+    ['the first byte of the third span', 0, 4],
+  ])('reads RunLengthDecode data whose end-of-data byte is %s through the span after the one that holds it', (_name, shift, read) => {
+    let payload = new Uint8Array();
+    const { bytes, spans } = filteredFile('RunLengthDecode', first => {
+      // Runs of 2 bytes, each repeating one byte twice, after a literal run of 1 or 2 bytes, so that the EOD byte lands where asked.
+      const length = first + PAGE + shift;
+      const lead = length % 2 === 0 ? [0, 0x41] : [1, 0x41, 0x42];
+      const runs = Array.from({ length: (length - lead.length) / 2 }, (_, index) => [255, index % 256]).flat();
+      payload = Uint8Array.from([...lead.slice(1), ...runs.flatMap((value, index) => (index % 2 === 1 ? [value, value] : []))]);
+      return Uint8Array.from([...lead, ...runs, 128]);
+    });
+    expect(decodeFrom(bytes)).toStrictEqual({ data: payload, reads: spans.slice(0, read) });
+  });
+
+  it('reads none of the pages after the one where the output passes maxDecodedBytes', () => {
+    const { bytes, spans } = filteredFile('ASCIIHexDecode', () => latin1Bytes(`${hex(noise(2 * PAGE, 11))}>`));
+    const reads: Array<readonly [number, number]> = [];
+    const document = loadDocument(sourceOf(bytes, reads), { sourcePageBytes: PAGE });
+    document.read(STREAM, { streamData: 'omit' });
+    reads.length = 0;
+    // The first span of two hexadecimal digits a byte decodes to fewer than PAGE / 2 bytes, so a limit of PAGE / 2 is passed in the second.
+    const decode = () => document.decodeStream(STREAM, { maxDecodedBytes: PAGE / 2 });
+    expect(decode).toThrow(ResourceLimitError);
+    expect(decode).toThrow(expect.objectContaining({ reason: 'max-decoded-bytes' }));
+    expect(reads).toStrictEqual([...spans.slice(0, 2), ...spans.slice(0, 2)]);
+  });
+
+  it.each(encodings)('refuses %s output past the room a read of the source left, when the read charges the same budget', (filter, encode) => {
+    const { bytes, spans } = filteredFile(filter, () => encode(noise(2 * PAGE, 13)));
+    const spent = (document: LoadedDocument) => {
+      const budget = createBudget([document]);
+      budget.run(() => document.decodeStream(STREAM));
+      return budget.processedBytes.spent;
+    };
+    const paged = loadDocument(sourceOf(bytes), { sourcePageBytes: PAGE });
+    paged.read(STREAM, { streamData: 'omit' });
+    // The limit leaves the decode from the source half a page less than it charges once a decode of the same file in memory has charged the budget, which the source's read of the second span of the data makes.
+    const limit = spent(paged) + spent(loadDocument(bytes)) - PAGE / 2;
+    const other = loadDocument(bytes);
+    let armed = false;
+    const document = loadDocument(
+      sourceOf(bytes, [], offset => {
+        if (armed && offset === spans[1]?.[0]) {
+          armed = false;
+          other.decodeStream(STREAM);
+        }
+        return undefined;
+      }),
+      { sourcePageBytes: PAGE },
+    );
+    document.read(STREAM, { streamData: 'omit' });
+    const budget = createBudget([document, other], { maxProcessedBytes: limit });
+    armed = true;
+    const refusal = refusedBy(() => budget.run(() => document.decodeStream(STREAM)));
+    expect(refusal).toBeInstanceOf(ResourceLimitError);
+    expect({ reason: refusal?.reason, armed, spent: budget.processedBytes.spent }).toStrictEqual({
+      reason: 'max-processed-bytes',
+      armed: false,
+      spent: limit + 1,
+    });
+  });
+
+  it('renders a page whose content stream ends early as the segment array does, reading only the span of its data that holds its end', () => {
+    const operations = '0 0 1 rg 0 0 5 5 re f 1 0 0 rg 5 15 5 5 re f';
+    const { bytes, start, spans } = filteredFile('ASCIIHexDecode', () => latin1Bytes(`${hex(latin1Bytes(operations))}>`));
+    const reads: Array<readonly [number, number]> = [];
+    const paged = loadDocument(sourceOf(bytes, reads), { sourcePageBytes: PAGE });
+    paged.read(STREAM, { streamData: 'omit' });
+    reads.length = 0;
+    const pixels = Array.from(renderPage(paged, 0, SIZE).rgba);
+    expect(pixels).toStrictEqual(Array.from(renderPage(loadDocument(segmentsOf(bytes, PAGE)), 0, SIZE).rgba));
+    // The encoded content ends in the first span, and none of the pages of spaces after it is read.
+    expect(reads.filter(([offset]) => offset >= start && offset < start + LENGTH)).toStrictEqual(spans.slice(0, 1));
   });
 });
 

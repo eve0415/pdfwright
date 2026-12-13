@@ -68,6 +68,24 @@ export class SourceStreamBytes {
   owned(): Uint8Array<ArrayBuffer> {
     return this.reader.readRange(this.start, this.end, false);
   }
+
+  /** The same data, with `around` run before and after each read of the source. */
+  readAround(around: () => void): SourceStreamBytes {
+    const { reader } = this;
+    return new SourceStreamBytes(
+      {
+        pageBytes: reader.pageBytes,
+        readRange: (start, end, held) => {
+          around();
+          const bytes = reader.readRange(start, end, held);
+          around();
+          return bytes;
+        },
+      },
+      this.start,
+      this.end,
+    );
+  }
 }
 
 /** The bytes of one stream, in a single array or in ordered spans, or, inside the library, still in a source read in pages. */
@@ -155,6 +173,21 @@ export const streamSpans = (bytes: StreamBytes): ReadonlyArray<Uint8Array> => {
 
 const retained = new WeakSet<SegmentedStreamBytes>();
 
+/** The arrays holding the encoded bytes in stream order, as `streamSpans` gives them, but with data in a paged source read a page at a time as the iteration reaches it, so that a reader that drops each array after it holds one page of it. */
+export const eachStreamSpan = function* (bytes: StreamBytes): Generator<Uint8Array, undefined, undefined> {
+  if (!isSourceStreamBytes(bytes)) {
+    yield* streamSpans(bytes);
+    return undefined;
+  }
+  for (let index = 0; index < bytes.spanCount; index++) {
+    yield bytes.span(index);
+  }
+  return undefined;
+};
+
+/** Stream data for a decoder that reads it in order: data in a paged source within one page read into one array, as `memoryStreamBytes` reads it, and data across pages left in the source, for the decoder to read a page at a time. */
+export const decoderStreamBytes = (bytes: StreamBytes): StreamBytes => (isSourceStreamBytes(bytes) && bytes.spanCount === 1 ? bytes.bytes() : bytes);
+
 /** Uses an internal span descriptor or snapshots a descriptor supplied by the caller. */
 export const readStreamBytes = (bytes: StreamBytes): StreamBytes =>
   isUint8Array(bytes) ? checkByteLength(bytes) : isSourceStreamBytes(bytes) || retained.has(bytes) ? bytes : retainStreamBytes(bytes);
@@ -240,28 +273,37 @@ export const copyStreamBytes = (bytes: StreamBytes, meter: CopyMeter): MemoryStr
   );
 };
 
-/** Compares encoded byte sequences without copying, even when their span boundaries differ. */
+/** Compares encoded byte sequences without copying, even when their span boundaries differ; data in a paged source is read only when the lengths agree, a page at a time, up to the first difference. */
 export const sameStreamBytes = (left: StreamBytes, right: StreamBytes): boolean => {
   if (left === right) {
     streamSpans(left);
     return true;
   }
-  const leftSpans = streamSpans(left);
-  const rightSpans = streamSpans(right);
+  for (const bytes of [left, right]) {
+    if (!isSourceStreamBytes(bytes)) {
+      streamSpans(bytes);
+    }
+  }
   if (left.byteLength !== right.byteLength) {
     return false;
   }
   if (isUint8Array(left) && isUint8Array(right)) {
     return (left.buffer === right.buffer && left.byteOffset === right.byteOffset) || left.every((byte, index) => byte === right[index]);
   }
-  let index = 0;
+  const rightSpans = eachStreamSpan(right);
+  let other: Uint8Array = new Uint8Array();
   let offset = 0;
-  for (const span of leftSpans) {
+  for (const span of eachStreamSpan(left)) {
     let start = 0;
     while (start < span.byteLength) {
-      const other = rightSpans[index];
-      if (other === undefined) {
-        return false;
+      if (offset === other.byteLength) {
+        const next = rightSpans.next();
+        if (next.done === true) {
+          return false;
+        }
+        other = next.value;
+        offset = 0;
+        continue;
       }
       const length = Math.min(span.byteLength - start, other.byteLength - offset);
       for (let byte = 0; byte < length; byte++) {
@@ -271,10 +313,6 @@ export const sameStreamBytes = (left: StreamBytes, right: StreamBytes): boolean 
       }
       start += length;
       offset += length;
-      if (offset === other.byteLength) {
-        index++;
-        offset = 0;
-      }
     }
   }
   return true;
