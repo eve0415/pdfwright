@@ -217,11 +217,13 @@ export interface PageDrawerParts {
   readonly pageResources: () => PdfDictionaryEntries | undefined;
   /** The colorants the call leaves out, undefined when it leaves out none. */
   readonly omitColorants: OmittedColorants | undefined;
+  /** The coloured tiling pattern whose cell this drawer draws into a tile, undefined for the page and for an uncoloured cell, whose tile keeps shapes alone. */
+  readonly cell?: TilingPaint['named'] | undefined;
 }
 
 /**
  * The draw handler of one renderPage call: it draws each paint that optional content does not hide under its clip into the innermost frame (`Frames`), blended with what lies below it under its blend mode (ISO 32000-1:2008, 11.3.5). A transparency group whose alpha, clamped to 0 to 1, is below 1, whose soft mask is built, whose blend mode is not Normal or that is isolated is composited as a unit through a buffer of its own under its blend mode, a non-isolated one taking in its backdrop once something is blended into it (11.4.8); a non-isolated group at alpha 1 under Normal with no soft mask built, or one whose buffer the render memory refuses, is drawn directly with its alpha folded into its paints, the latter without its soft mask and blend mode; one at alpha 0, one optional content hides, one whose clip node fails and one whose box holds no pixel draw nothing.
- * A paint in a tiling pattern waits for the pattern's cell, which the content interpreter draws after it, between `begin-tiling` and `end-tiling` (ISO 32000-1:2008, 8.7.3.1): the cell is drawn by a drawer of its own into a tile (`tileOf`), and the paint is then drawn with the tile's colours at each pixel (`tiled`), composited with its own alpha, blend mode and soft mask (11.6.7). Every other cell's events are discarded, nesting included: those of a paint hidden, left out, skipped or drawn flat, and those of a paint's other space. A paint whose cell does not begin before the next event, or that cannot be tiled, is drawn in the pattern's flat colour with `pattern-approximated`.
+ * A paint in a tiling pattern waits for the pattern's cell, which the content interpreter draws after it, between `begin-tiling` and `end-tiling` (ISO 32000-1:2008, 8.7.3.1): the cell is drawn by a drawer of its own into a tile (`tileOf`), and the paint is then drawn with the tile's colours at each pixel (`tiled`), composited with its own alpha, blend mode and soft mask (11.6.7). Every other cell's events are discarded, nesting included: those of a paint hidden, left out, skipped or drawn flat, and those of a paint's other space. A paint whose cell does not begin before the next event, or that cannot be tiled, is drawn in the pattern's flat colour with `pattern-approximated`. A coloured cell is drawn as an isolated group, where ISO 32000-1:2008, 11.6.7 makes it a non-isolated one, so a paint or group in it that blends under a mode other than Normal with the tile's own content is warned of with `transparency-approximated` under the pattern's subject followed by `:isolated`.
  * A soft mask (ISO 32000-1:2008, 11.6.5.2) is built where gs sets it: its group is drawn into a frame over the pixels the clip in force at the gs and the group's own clip leave, opaque in the backdrop colour BC for S Luminosity and transparent for S Alpha, and reduced at its end to a byte a pixel through its transfer function, which it keeps until the content interpreter drops it. Each paint and group under it is composited with its coverage multiplied by the mask (11.6.4.3), except an image whose own SMask replaces it (Table 89); an image with a Mask stream or a colour key is composited through it, its own mask, part of its shape (11.6.4.2), multiplied in. A mask fails, its content discarded and the paints and groups under it drawn unmasked, when its S is neither Alpha nor Luminosity, its group's Subtype is present and not Form, its TR cannot be used, the node of its group's own clip has failed, the render memory refuses its frame, or a limit bounding one object or a ParseError or UnsupportedFeatureError meets it as it begins; it fails too, with nothing under it drawn, when the node of the clip in force at its gs has failed before it or fails as it begins, which is looked up before anything else of the mask is read, so that such a mask, charged its frame before the lookup, reads, charges and warns of nothing more; the reason it fails with is that of the limit or error where it carries one, for a clip node that failed before the reason that node failed with, `soft-mask-subtype` for its S, `soft-mask-transfer` for a TR that cannot be used, and else `soft-mask-group`, for a group stream whose Subtype is not Form or, for S Luminosity, whose Group dictionary, group colour space or resources cannot be read. A mask whose clip node failed with no reason of its own, such as for a device coordinate that is not finite, fails without one. A mask whose G is not a stream is never begun: nothing of it is built or charged, and the paints under it are drawn unmasked with a warning that has no reason.
  * Groups and soft masks it cannot composite are warned of with `transparency-approximated`, except for a paint or group optional content hides, in a tiling cell no paint waits for, a group that draws nothing or a failed mask discards, and under a soft mask whose clip in force at its gs failed, which draws nothing: a group as it begins, under its subject followed by `:buffer` when the render memory refuses its buffer, a soft mask that failed or was never begun, at each paint or group it applies to, and a group under a mask never begun being warned of under its own subject; a luminosity soft mask's group whose CS is absent or a space such a group cannot use, a BC that cannot be read and a TR name other than Identity and Default as the mask begins, under the subject of the mask's group followed by `:CS`, `:BC` or `:TR`. A soft mask set outside discarded content is begun, built and warned of wherever optional content hides the gs that sets it, such as in hidden marked content or in a hidden form that is not a transparency group.
  * A paint, or the clip node it needs, that passes a limit bounding one object, or meets a ParseError, an UnsupportedFeatureError or a RangeError a geometry module throws for its arguments (GeometryError), is skipped with `paint-not-drawn`, whose subject is the paint's draw event sequence and whose reason names the limit or the error's reason, and so is a group whose clip node fails so as it begins, under its begin event's sequence, and a soft mask whose clip in force at its gs fails so as the mask begins, under its begin event's sequence, the mask failing with the reason and nothing under that clip drawn; everything else ends the call.
@@ -448,8 +450,16 @@ export class PageDrawer {
     return entry;
   }
 
-  // One warning for each isolated group drawn directly that what is blended now blends with what lies below, since its buffer was refused (ISO 32000-1:2008, 11.4.5).
+  // One warning for each isolated group drawn directly that what is blended now blends with what lies below, since its buffer was refused (ISO 32000-1:2008, 11.4.5), and one for a coloured cell drawn as an isolated group whose root what is blended now reaches, where 11.6.7 makes the cell a non-isolated group blended with what lies under the paint.
   private isolationLost(): void {
+    const { cell, frames } = this.parts;
+    if (cell !== undefined && frames.blendsWithPage()) {
+      this.parts.warn(
+        'transparency-approximated',
+        `${cell.subject}:isolated`,
+        `${cell.object} has its cell drawn as an isolated group, so what is blended inside it under a blend mode other than Normal is blended with the cell's own content alone, not with what lies under the paint`,
+      );
+    }
     for (const { subject, group, reason } of this.parts.frames.directIsolated()) {
       this.parts.warn(
         'transparency-approximated',
@@ -788,7 +798,16 @@ export class PageDrawer {
       const surface: FillSurface = { target: frames.target, memory, charges, guard: { left: -1, top: -1, right: width + 1, bottom: height + 1 } };
       const root: Clip = { rect: box };
       const chain = new ClipChain(surface, root, layout.cellDevice, text, warn);
-      const drawer = new PageDrawer({ ...this.parts, surface, frames, device: layout.cellDevice, root, chain, masks: frames.masks });
+      const drawer = new PageDrawer({
+        ...this.parts,
+        surface,
+        frames,
+        device: layout.cellDevice,
+        root,
+        chain,
+        masks: frames.masks,
+        cell: held.tiling.uncoloured ? undefined : held.tiling.named,
+      });
       return { drawer, frames, chain, tile: { ...layout, rgba, colour: held.tiling.uncoloured ? held.tiling.flat : undefined }, reserved, held };
     } catch (error: unknown) {
       memory.release(reserved);

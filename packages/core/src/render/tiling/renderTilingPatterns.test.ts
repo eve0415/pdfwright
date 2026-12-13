@@ -141,6 +141,41 @@ describe('placing and repeating the cell', () => {
       tiling(10, 1, '/BBox[0 0 1 1]/XStep 2/YStep 1', '1 0 0 rg 0 0 1 1 re f'),
     ]);
     expect(pixels(page)).toStrictEqual(expectedPixels(6, 1, x => (wrapped(x, 2) < 1 ? [0, 0, 0, 255] : GREEN)));
+    expect(page.warnings).toStrictEqual([]);
+  });
+
+  it('blends a paint inside a coloured cell with the cell alone, warning that the cell is drawn as an isolated group', () => {
+    // ISO 32000-1:2008, 11.6.7 makes the cell a non-isolated group, so red Multiply the green below the paint would be black; the tile starts transparent, so the red is drawn as it is.
+    const page = drawn(2, 1, '/Pattern<</P 10 0 R>>', '0 1 0 rg 0 0 2 1 re f /Pattern cs /P scn 0 0 2 1 re f', [
+      tiling(10, 1, '/BBox[0 0 1 1]/XStep 2/YStep 1/Resources<</ExtGState<</M<</BM/Multiply>>>>>>', '/M gs 1 0 0 rg 0 0 1 1 re f'),
+    ]);
+    expect(pixels(page)).toStrictEqual([RED, GREEN]);
+    expect(page.warnings).toStrictEqual([
+      {
+        kind: 'transparency-approximated',
+        detail:
+          "the tiling pattern /P (10 0 R) has its cell drawn as an isolated group, so what is blended inside it under a blend mode other than Normal is blended with the cell's own content alone, not with what lies under the paint",
+      },
+    ]);
+  });
+
+  it.each([
+    ['inside an isolated group in a coloured cell', 1, '/XObject<</G 11 0 R>>/ExtGState<</M<</BM/Multiply>>>>', '/G Do', [0, 0, 255, 255]],
+    ['in an uncoloured cell, whose tile keeps shapes alone', 2, '/ExtGState<</M<</BM/Multiply>>>>', '/M gs 0 0 1 1 re f', RED],
+  ] as const)('raises no warning for a blend mode %s', (_case, paintType, resources, cell, colour) => {
+    // ISO 32000-1:2008, 11.4.5: the isolated group's blue Multiply its own transparent backdrop is blue, as the cell drawn non-isolated would give; an uncoloured cell's shapes take the colour scn gave, red, whatever blend mode drew them.
+    const page = drawn(2, 1, '/Pattern<</P 10 0 R>>/ColorSpace<</U[/Pattern/DeviceRGB]>>', '0 1 0 rg 0 0 2 1 re f /U cs 1 0 0 /P scn 0 0 2 1 re f', [
+      tiling(10, paintType, `/BBox[0 0 1 1]/XStep 2/YStep 1/Resources<<${resources}>>`, cell),
+      {
+        number: 11,
+        body: streamBody(
+          '/Type/XObject/Subtype/Form/BBox[0 0 1 1]/Group<</S/Transparency/I true>>/Resources<</ExtGState<</M<</BM/Multiply>>>>>>',
+          '/M gs 0 0 1 rg 0 0 1 1 re f',
+        ),
+      },
+    ]);
+    expect(pixels(page)).toStrictEqual([colour, GREEN]);
+    expect(page.warnings).toStrictEqual([]);
   });
 
   it("composites the cell at the alpha of the paint that draws it, as a fill in the cell's colour at that alpha is", () => {

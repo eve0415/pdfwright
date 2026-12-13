@@ -242,6 +242,11 @@ export class Frames {
     return found;
   }
 
+  /** Whether what is composited now is blended with the page's own buffer: no buffer entered since holds its own backdrop, an isolated group's or a soft mask's, only the buffers of non-isolated groups, whose backdrops lie below them (ISO 32000-1:2008, 11.4.5, 11.4.8). */
+  blendsWithPage(): boolean {
+    return this.levels.every(({ entry }) => entry.kind !== 'buffer' || (entry.frame.kind === 'group' && !entry.frame.isolated));
+  }
+
   /** The entries pushed and not yet popped. */
   get depth(): number {
     return this.levels.length;
