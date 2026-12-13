@@ -17,9 +17,10 @@ import type { ImageOptions, ImageSourceOptions, PdfImage } from './image.ts';
 import type { ImageRowsOptions } from './imageRows.ts';
 import type { LoadedPage, ObjectResolver } from './loadedPage.ts';
 import type { DecodedStream, DecodeStreamOptions, EncodedStream } from './loadedStreams.ts';
+import type { ObjectStore } from './objectStore.ts';
 import type { OperationLimits } from './operation.ts';
 import type { PageEntry } from './pageTree.ts';
-import type { DocumentStructure, LoadSession, ReadStructure, SaveBase } from './readStructure.ts';
+import type { DocumentStructure, LoadPathProbe, LoadSession, ReadStructure, SaveBase } from './readStructure.ts';
 import type { ResourceNumbers } from './resourceRecord.ts';
 import type { Separation, SeparationOptions } from './separation.ts';
 
@@ -115,6 +116,12 @@ export interface LoadOptions {
   generationMismatch?: 'error' | 'null';
   /** A reconstruction that finds differing copies of one object: throw ('refuse-ambiguous', the default) or use the latest copy. */
   recovery?: 'refuse-ambiguous' | 'latest';
+  /**
+   * Which in-file cross-reference entries loading checks against the header "n g obj" of their object (ISO 32000-1:2008, 7.3.10 and 7.5.4): 'all' (the default) reads the header at every entry, reconstructing the file when one does not hold its object.
+   * 'on-read' reads at load only the headers of the objects loading reads, which are the catalog, the page tree with each page's Resources and the first object in the file, and those of the entries for the numbers of cross-reference streams, and reconstructs the file when one of them does not hold its object, as 'all' does; an entry of offset 0 or past the end of the file is handled at load as 'all' handles it. Every other entry is checked when its object is first read, so that loading from a RandomAccessSource reads no page that holds only objects it does not read.
+   * An entry found then not to hold its object throws ParseError with reason `xref-entry-offset` and the entry's offset at each read of it, and leaves `structure.status` and the warnings as they were. A save that is not full first checks every entry not yet checked, reporting none of those reads to `beforeRead`, as the check at load reports none. When one does not hold its object, 'auto' rewrites the file, which reads every object it keeps and so throws that ParseError unless the object was deleted, and 'incremental' throws InvalidArgumentError with reason `xref-entry-offset`. Any other value throws InvalidArgumentError.
+   */
+  headerValidation?: 'all' | 'on-read';
   /** Most readable copies of objects, top-level objects and object-stream members alike, that a reconstruction of a damaged file may find, counting an object written twice as two copies; default 1,000,000 or one per 9 bytes of the file, whichever is larger. Past it, ResourceLimitError with reason `max-recovered-objects`. */
   maxRecoveredObjects?: number;
   /** Whether newly added colorant names must use ASCII bytes 0x21 through 0x7E, excluding spaces. */
@@ -286,6 +293,13 @@ const count = (value: number | undefined, fallback: number, name: string): numbe
   return result;
 };
 
+const headerValidation = (value: unknown): 'all' | 'on-read' => {
+  if (value === undefined || value === 'all' || value === 'on-read') {
+    return value ?? 'all';
+  }
+  throw new InvalidArgumentError("headerValidation must be 'all' or 'on-read'", undefined, 'options.headerValidation');
+};
+
 const readStreamData = (options: unknown): 'memory' | 'omit' => {
   if (options === null || typeof options !== 'object') {
     throw new InvalidArgumentError('read options must be an object', 'stream-options');
@@ -345,6 +359,7 @@ const sessionOptions = (options: LoadOptions, sourceLength: number): LoadSession
   generationMismatch: options.generationMismatch ?? 'error',
   recovery: options.recovery ?? 'refuse-ambiguous',
   maxRecoveredObjects: count(options.maxRecoveredObjects, defaultMaxRecoveredObjects(sourceLength), 'maxRecoveredObjects'),
+  headerValidation: headerValidation(options.headerValidation),
   beforeRead: observer(options.beforeRead),
 });
 
@@ -765,8 +780,21 @@ class LoadedPdf implements LoadedDocument {
         rewriteReason,
       );
     }
+    // ISO 32000-1:2008, 7.5.6: an update keeps the sections it follows, so every entry that headerValidation 'on-read' left to its object's read is checked first.
+    if (mode === 'incremental') {
+      const mismatch = this.objects.store.checkHeaders();
+      if (mismatch !== undefined) {
+        throw new InvalidArgumentError(
+          `object ${String(mismatch.objectNumber)} is not at its cross-reference offset; an incremental update would keep cross-reference data that does not describe the file`,
+          'xref-entry-offset',
+        );
+      }
+    }
     if (mode === 'auto') {
-      mode = !generate && this.sourceStructure.status === 'intact' && rewriteReason === undefined ? 'incremental' : 'full';
+      mode =
+        !generate && this.sourceStructure.status === 'intact' && rewriteReason === undefined && this.objects.store.checkHeaders() === undefined
+          ? 'incremental'
+          : 'full';
     }
     if (mode === 'full' && options.invalidateSignatures !== true) {
       if (
@@ -842,7 +870,7 @@ const resourcesAbsence = (store: ObjectResolver): ((entry: PageEntry) => boolean
  * The document and its saves keep views of the bytes, which keep each whole buffer reachable, so the bytes must not change or be transferred while either is in use. Reading a borrowed buffer that was detached or shrunk below its retained range throws InvalidArgumentError with reason `detached-input`, including when a save reads its chunks.
  * Given a RandomAccessSource instead, the document reads the file on demand in pages of `sourcePageBytes`, keeping at most `sourceCacheBytes` of them, and reads the bytes of a stream only when they are used; every read of the same range must return the same bytes for as long as the document is in use. Such a document cannot be saved, nor its pages copied or placed: those throw InvalidArgumentError with reason `paged-source`.
  * An input with a `read` property is read as a RandomAccessSource; one without a `byteLength` that is a non-negative safe integer, whose `read` is not a function, or whose `maxReadBytes` is not a safe integer of at least `sourcePageBytes`, throws InvalidArgumentError with reason `random-access-source`. A `read` that throws refuses the read with ResourceLimitError reason `source-read-failed`, the thrown value as `cause`; one that returns anything other than the number of bytes asked for, a promise included, throws InvalidArgumentError with reason `source-read-result`; and one that reads the document or the source again is refused with reason `source-read-reentry`, which leaving `read` refuses the read as any other throw does. A read whose array cannot be allocated is refused before the source is asked, with ResourceLimitError reason `source-read-allocation-failed` and the engine's RangeError as `cause`; one longer than the source's `maxReadBytes` is refused before that, with reason `max-read-bytes`.
- * Objects are normally parsed on demand. Damage of the kinds `LoadWarningCode` names is repaired and reported as a load warning; cross-reference data that does not describe the file is rebuilt by scanning it.
+ * Objects are normally parsed on demand. Damage of the kinds `LoadWarningCode` names is repaired and reported as a load warning; cross-reference data that does not describe the file is rebuilt by scanning it, as far as `headerValidation` checks it at load.
  * A page whose Resources does not parse or is not a dictionary loads, and reading its resources throws ParseError. Content interpretation and inspection report one that does not parse or is neither a dictionary nor a stream on that page, and comparison reports one that does not parse as undecodable, compares no resources on that page, and compares its fonts as if that page had none.
  * Reconstruction skips unreadable objects, object streams and members, reports load warnings, and reads references to absent objects as null; resource limits still throw ResourceLimitError.
  * Encrypted documents throw EncryptedDocumentError.
@@ -874,11 +902,48 @@ const load = (source: ByteSource, { options, limits }: { options: LoadOptions; l
   if (header !== undefined && header.offset > 0) {
     log.warn({ code: 'junk-before-header', detail: `${String(header.offset)} bytes precede the header`, offset: 0 });
   }
+  // What loading reads past the catalog: the page tree and each page's Resources.
+  const readPages = (store: ObjectStore, trailer: PdfDictionaryEntries, warn: (warning: LoadWarning) => void): Array<PageEntry> => {
+    const root = trailer.get(ROOT);
+    const catalog = root?.kind === 'reference' ? store.resolve(root.objectNumber, root.generation) : undefined;
+    if (catalog?.kind !== 'dictionary') {
+      throw new ParseError('the document catalog is not a dictionary', 0);
+    }
+    const pages = enumeratePages(store, catalog.entries.get(PAGES), {
+      pageCountMismatch: options.pageCountMismatch ?? 'error',
+      maxPageTreeDepth: count(options.maxPageTreeDepth, 256, 'maxPageTreeDepth'),
+      warn,
+    });
+    const absent = resourcesAbsence(store);
+    for (const entry of pages) {
+      // ISO 32000-1:2008, Table 30, Resources: "(Required; inheritable)"; many writers omit it for pages that need no resources, which reads as an empty dictionary.
+      if (absent(entry)) {
+        warn({
+          code: 'resources-missing',
+          detail: `page ${String(entry.reference.objectNumber)} has no Resources, on itself or on an ancestor`,
+          objectNumber: entry.reference.objectNumber,
+        });
+      }
+    }
+    return pages;
+  };
+  // Damage that the reads find is left for the load to report as it reads them again; the probe only lets the store find the entries they read that do not hold their objects.
+  const probe: LoadPathProbe = (store, trailer) => {
+    try {
+      readPages(store, trailer, () => {
+        // Reported when the load reads the pages.
+      });
+    } catch (error: unknown) {
+      if (!(error instanceof ParseError)) {
+        throw error;
+      }
+    }
+  };
   let read: ReadStructure | undefined;
   let reason = 'no header';
   if (header !== undefined) {
     try {
-      read = readFromChain(session, header);
+      read = readFromChain(session, header, session.options.headerValidation === 'on-read' ? probe : undefined);
     } catch (error: unknown) {
       // Only damage leads to a reconstruction; pdfwright propagates encryption, resource limits, unsupported features and generation mismatches.
       if (!(error instanceof ParseError) || error instanceof GenerationMismatchError) {
@@ -888,31 +953,9 @@ const load = (source: ByteSource, { options, limits }: { options: LoadOptions; l
     }
   }
   read ??= reconstruct(session, reason, header ?? { offset: 0, version: '' });
-  const { store } = read;
-  const warn = (warning: LoadWarning): void => {
+  const pages = readPages(read.store, read.structure.trailer, warning => {
     log.warn(warning);
-  };
-  const root = read.structure.trailer.get(ROOT);
-  const catalog = root?.kind === 'reference' ? store.resolve(root.objectNumber, root.generation) : undefined;
-  if (catalog?.kind !== 'dictionary') {
-    throw new ParseError('the document catalog is not a dictionary', 0);
-  }
-  const pages = enumeratePages(store, catalog.entries.get(PAGES), {
-    pageCountMismatch: options.pageCountMismatch ?? 'error',
-    maxPageTreeDepth: count(options.maxPageTreeDepth, 256, 'maxPageTreeDepth'),
-    warn,
   });
-  const absent = resourcesAbsence(store);
-  for (const entry of pages) {
-    // ISO 32000-1:2008, Table 30, Resources: "(Required; inheritable)"; many writers omit it for pages that need no resources, which reads as an empty dictionary.
-    if (absent(entry)) {
-      warn({
-        code: 'resources-missing',
-        detail: `page ${String(entry.reference.objectNumber)} has no Resources, on itself or on an ancestor`,
-        objectNumber: entry.reference.objectNumber,
-      });
-    }
-  }
   let { status } = read.structure;
   if (status === 'intact' && log.tolerated) {
     status = 'tolerated';

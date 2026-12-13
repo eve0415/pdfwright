@@ -5,7 +5,7 @@ import type { FileSource } from '../parse/indirectObject.ts';
 import type { LexContext } from '../parse/lexer.ts';
 import type { LoadWarning } from '../parse/loadWarning.ts';
 import type { FileParseLimits } from '../parse/parseObject.ts';
-import type { ObjectIndex } from '../xref/objectIndex.ts';
+import type { HeaderMismatch, ObjectIndex } from '../xref/objectIndex.ts';
 import type { DecodedObjectStream, ObjectStreamContext } from '../xref/objectStream.ts';
 import type { CallbackResult } from './deferredResult.ts';
 import type { SourceRead } from './loadDocument.ts';
@@ -23,7 +23,7 @@ import { parseIndirectObject } from '../parse/indirectObject.ts';
 import { Lexer } from '../parse/lexer.ts';
 import { MAX_LOAD_WARNINGS } from '../parse/loadWarning.ts';
 import { chargeLexer } from '../parse/parseObject.ts';
-import { ABSENT, COMPRESSED, IN_FILE } from '../xref/objectIndex.ts';
+import { ABSENT, COMPRESSED, IN_FILE, headerMatches } from '../xref/objectIndex.ts';
 import { decodeObjectStream, parseMember } from '../xref/objectStream.ts';
 
 import { absorbRejection, deferred } from './deferredResult.ts';
@@ -195,6 +195,8 @@ export class ObjectStore {
   private readonly beforeRead: ((read: SourceRead) => CallbackResult) | undefined;
   // Whether beforeRead is running, during which no object of the store may be read.
   private observing = false;
+  /** The first in-file entry found, when its object was read, not to hold its object's header; only an index whose checks were deferred to the reads can have one. */
+  headerMismatch: HeaderMismatch | undefined = undefined;
 
   constructor(source: ByteSource, index: ObjectIndex, context: StoreContext) {
     this.source = source;
@@ -212,6 +214,32 @@ export class ObjectStore {
     if (this.source.pages?.busy === true) {
       throw new InvalidArgumentError("the source's read read an object of the document it serves", 'source-read-reentry');
     }
+  }
+
+  // Whether the in-file entry of `objectNumber` holds its object's header where its check was deferred to the object's first read, recording the first entry that does not.
+  private headerHolds(objectNumber: number, location: number, generation: number): boolean {
+    if (this.index.headerChecked(objectNumber)) {
+      return true;
+    }
+    if (!headerMatches(this.source, location, { objectNumber, generation }, this.context.maxTokenBytes)) {
+      this.headerMismatch ??= { objectNumber, offset: location };
+      return false;
+    }
+    this.index.markHeaderChecked(objectNumber);
+    return true;
+  }
+
+  /** Checks every in-file entry whose check was deferred to its object's read, and returns the first entry found not to hold its object's header, by a read or by this check. */
+  checkHeaders(): HeaderMismatch | undefined {
+    if (this.index.headerChecksDeferred) {
+      for (const objectNumber of this.index.inUse()) {
+        const entry = this.index.get(objectNumber);
+        if (entry.type === IN_FILE) {
+          this.headerHolds(objectNumber, entry.location, entry.generation);
+        }
+      }
+    }
+    return this.headerMismatch;
   }
 
   // Reports to beforeRead the parse of object `objectNumber` where the index locates it, before the parse starts; nothing for an object the index does not locate.
@@ -556,6 +584,10 @@ export class ObjectStore {
       return undefined;
     }
     this.announceObject(objectNumber);
+    // ISO 32000-1:2008, 7.5.4: an in-use entry gives the offset of "the beginning of the object", its header "n g obj" (7.3.10).
+    if (!this.headerHolds(objectNumber, entry.location, entry.generation)) {
+      throw new ParseError(`object ${String(objectNumber)} is not at its cross-reference offset`, entry.location, 'xref-entry-offset');
+    }
     this.nest();
     this.resolving.add(objectNumber);
     try {
