@@ -54,6 +54,7 @@ const openArray = (count: number): string => `[${'true '.repeat(count - 2)}true`
 
 const name = (text: string): ContentOperand => ({ kind: 'name', bytes: latin1Bytes(text) });
 const integer = (value: number): ContentOperand => ({ kind: 'integer', value });
+const literal = (text: string): ContentOperand => ({ kind: 'string', bytes: latin1Bytes(text), encoding: 'literal' });
 const array = (...values: ReadonlyArray<number>): ContentOperand => ({
   kind: 'array',
   items: values.map((value): PdfDirectObject => ({ kind: 'integer', value })),
@@ -803,7 +804,195 @@ describe('readContentOperations', () => {
       expect(operators(publicRead('q Q', { maxOperations: Number.MAX_SAFE_INTEGER }))).toStrictEqual(['q', 'Q']);
     });
   });
+
+  describe('content from an iterable', () => {
+    it('reads an operation divided between streams as one operation, with one operand stack across them', () => {
+      const log: Array<string> = [];
+      expect([outcome(readContentOperations(supplier(['BT [(Hel) -20 ', '(lo)] TJ ET'], log))), log]).toStrictEqual([
+        {
+          read: [
+            { operator: 'BT', operands: [], stream: 0, offset: 0 },
+            { operator: 'TJ', operands: [{ kind: 'array', items: [literal('Hel'), integer(-20), literal('lo')] }], stream: 1, offset: 6 },
+            { operator: 'ET', operands: [], stream: 1, offset: 9 },
+          ],
+          returned: [],
+        },
+        ['pull 0', 'pull 1', 'end', 'closed'],
+      ]);
+    });
+
+    it('pulls a stream only once the reader needs it, and none after the caller stops', () => {
+      const log: Array<string> = [];
+      const reader = readContentOperations(supplier(['q 1 w', ' Q', '(unterminated'], log));
+      const before = [...log];
+      const first = reader.next();
+      const afterFirst = [...log];
+      const second = reader.next();
+      const afterSecond = [...log];
+      reader.return([]);
+      expect([before, first.value, afterFirst, second.value, afterSecond, log]).toStrictEqual([
+        [],
+        { operator: 'q', operands: [], stream: 0, offset: 0 },
+        ['pull 0'],
+        { operator: 'w', operands: [integer(1)], stream: 0, offset: 4 },
+        ['pull 0'],
+        ['pull 0', 'closed'],
+      ]);
+    });
+
+    it('pulls nothing when the caller stops before the first operation', () => {
+      const log: Array<string> = [];
+      readContentOperations(supplier(['q', 'Q'], log)).return([]);
+      expect(log).toStrictEqual([]);
+    });
+
+    it('closes the supplier when reading throws', () => {
+      const parse: Array<string> = [];
+      const operationsLimit: Array<string> = [];
+      expect([
+        outcome(readContentOperations(supplier(['q', '(unterminated', 'Q'], parse))),
+        parse,
+        outcome(readContentOperations(supplier(['q', 'Q', 'q'], operationsLimit), { maxOperations: 1 })),
+        operationsLimit,
+      ]).toStrictEqual([
+        { read: bare('q'), thrown: 'ParseError undefined at 0' },
+        ['pull 0', 'pull 1', 'closed'],
+        { read: bare('q'), thrown: 'ResourceLimitError max-operations' },
+        ['pull 0', 'pull 1', 'closed'],
+      ]);
+    });
+
+    it('lets an error thrown by the supplier through without closing it', () => {
+      const failure = new Error('supplier failed');
+      let closed = false;
+      const streams: Iterable<Uint8Array> = {
+        [Symbol.iterator]: () => ({
+          next: (): IteratorResult<Uint8Array> => {
+            throw failure;
+          },
+          return: (): IteratorResult<Uint8Array> => {
+            closed = true;
+            return { done: true, value: undefined };
+          },
+        }),
+      };
+      let thrown: unknown;
+      try {
+        readContentOperations(streams).next();
+      } catch (error: unknown) {
+        thrown = error;
+      }
+      expect([thrown, closed]).toStrictEqual([failure, false]);
+    });
+
+    it('counts pending operands across pulled streams, reading 16,384 and refusing 16,385', () => {
+      expect([
+        operators(outcome(readContentOperations(supplier(['0 '.repeat(8192), `${'0 '.repeat(8192)}n`], []), { maxOperations: 1 }))),
+        outcome(readContentOperations(supplier(['0 '.repeat(8192), `${'0 '.repeat(8193)}n`], []))),
+      ]).toStrictEqual([['n'], { read: [], thrown: 'ResourceLimitError content-operands' }]);
+    });
+
+    it('refuses an array still open after the last pulled stream as it refuses the same streams in an array', () => {
+      expect([
+        pulledRead(['q [', '0 '.repeat(16_382)]),
+        pulledRead(['q [', '0 '.repeat(16_383)]),
+        pulledRead(['q [1', '2']),
+        pulledRead(['q [ (a', ')']),
+      ]).toStrictEqual([
+        publicRead(['q [', '0 '.repeat(16_382)]),
+        publicRead(['q [', '0 '.repeat(16_383)]),
+        publicRead(['q [1', '2']),
+        publicRead(['q [ (a', ')']),
+      ]);
+    });
+
+    it('reports a BI still waiting for ID after the last pulled stream and returns the operands after it', () => {
+      expect(pulledRead(['q BI', '/W 1'])).toStrictEqual({
+        read: [...bare('q'), { operator: 'BI', operands: [], stream: 0, offset: 2 }],
+        returned: [name('W'), integer(1)],
+      });
+    });
+
+    it('reads an iterable that supplies no stream as empty content', () => {
+      expect(pulledRead([])).toStrictEqual({ read: [], returned: [] });
+    });
+
+    it('refuses a stream that is not stream bytes when it is pulled, after the operations before it, and closes the supplier', () => {
+      const log: Array<string> = [];
+      const streams = function* (): Generator {
+        try {
+          yield latin1Bytes('q');
+          yield 'Q';
+        } finally {
+          log.push('closed');
+        }
+      };
+      // @ts-expect-error -- a caller without type checking can supply any value.
+      const reader = readContentOperations(streams());
+      const first = reader.next();
+      const logBefore = [...log];
+      let failure: unknown;
+      try {
+        reader.next();
+      } catch (error: unknown) {
+        failure = error;
+      }
+      expect([first.value, logBefore, failure instanceof InvalidArgumentError, log]).toStrictEqual([
+        { operator: 'q', operands: [], stream: 0, offset: 0 },
+        [],
+        true,
+        ['closed'],
+      ]);
+    });
+
+    it('copies a pulled stream whose memory is a resizable ArrayBuffer when it is pulled', () => {
+      const buffer = new ArrayBuffer(4, { maxByteLength: 8 });
+      const second = new Uint8Array(buffer);
+      second.set(latin1Bytes('Q w '));
+      const streams = function* (): Generator<Uint8Array> {
+        yield latin1Bytes('q ');
+        yield second;
+        second.fill(0x20);
+      };
+      expect(operators(outcome(readContentOperations(streams())))).toStrictEqual(['q', 'Q', 'w']);
+    });
+
+    it('refuses content that is neither stream bytes nor iterable when it is called', () => {
+      // @ts-expect-error -- a caller without type checking can pass any value.
+      expect(() => readContentOperations({ byteLength: 1 })).toThrow(InvalidArgumentError);
+    });
+
+    it.each([
+      ['an unterminated literal string', ['q', ' (a']],
+      ['a hexadecimal string with a character that is not a digit', ['q <4', 'G>']],
+      ['the keyword R inside an array', ['q [1', ' R]']],
+      ['a closing parenthesis inside a dictionary', ['q <</K', ' )>>']],
+      ['a dictionary key that is not a name', ['q <<', '1 2>>']],
+      ['an array of more than 16,384 values', ['q [', `${'0 '.repeat(16_384)}] TJ`]],
+      ['an array nested past maxNesting', ['q [[', '[]]] TJ']],
+      ['an unterminated literal string ending the only stream', ['q (a']],
+      ['an array that the only stream ends after 16,382 values, the array included', [`q [${'0 '.repeat(16_382)}`]],
+      ['an array that the only stream ends after 16,383 values, the array included', [`q [${'0 '.repeat(16_383)}`]],
+    ])('throws for %s as it throws for the same streams in an array', (_, content) => {
+      expect(pulledRead(content, { maxNesting: 2 })).toStrictEqual(publicRead(content, { maxNesting: 2 }));
+    });
+  });
 });
+
+// Yields each stream as the reader pulls it, recording each pull, the end of the streams and the reader's closing of the supplier.
+const supplier = function* (streams: ReadonlyArray<string>, log: Array<string>): Generator<Uint8Array> {
+  try {
+    for (const [index, stream] of streams.entries()) {
+      log.push(`pull ${String(index)}`);
+      yield latin1Bytes(stream);
+    }
+    log.push('end');
+  } finally {
+    log.push('closed');
+  }
+};
+
+const pulledRead = (content: ReadonlyArray<string>, options?: ReadContentOptions): Outcome => outcome(readContentOperations(supplier(content, []), options));
 
 // A view of `bytes` that counts the bytes read through it by index.
 const counted = (bytes: Uint8Array, count: { reads: number }): Uint8Array => {
@@ -1161,11 +1350,53 @@ describe('properties', () => {
   it('yields the operations and returns the operands that generated content was written from', () => {
     fc.assert(
       fc.property(content, ({ streams, outcome: expected }) => {
-        expect(outcome(readContentOperations(streams.map(text => latin1Bytes(text))))).toStrictEqual(expected);
+        expect([outcome(readContentOperations(streams.map(text => latin1Bytes(text)))), pulledRead(streams)]).toStrictEqual([expected, expected]);
+      }),
+    );
+  });
+
+  it('reads content pulled from an iterable as it reads the same streams in an array, wherever the content ends', () => {
+    fc.assert(
+      fc.property(tokens, fc.array(fc.boolean(), { maxLength: 60 }), fc.nat(), (sequence, cuts, end) => {
+        const streams: Array<Array<string>> = [[]];
+        for (const [index, unit] of sequence.slice(0, end % (sequence.length + 1)).entries()) {
+          if (cuts[index] === true) {
+            streams.push([]);
+          }
+          streams.at(-1)?.push(unit);
+        }
+        const texts = streams.map(stream => stream.join(' '));
+        const options = { maxNesting: 2 };
+        expect(fullOutcome(readContentOperations(supplier(texts, []), options))).toStrictEqual(fullOutcome(readContentOperations(bytesOf(texts), options)));
       }),
     );
   });
 });
+
+// What a reader yields, and what it returns or the class, message, reason and offset of what it throws.
+type FullOutcome =
+  | { readonly read: Array<ContentOperation>; readonly returned: ReadonlyArray<ContentOperand> }
+  | { readonly read: Array<ContentOperation>; readonly thrown: ReadonlyArray<string | number | undefined> };
+
+const fullOutcome = (reader: Generator<ContentOperation, ReadonlyArray<ContentOperand>>): FullOutcome => {
+  const read: Array<ContentOperation> = [];
+  try {
+    for (let step = reader.next(); ; step = reader.next()) {
+      if (step.done === true) {
+        return { read, returned: step.value };
+      }
+      read.push(step.value);
+    }
+  } catch (error: unknown) {
+    if (error instanceof ParseError) {
+      return { read, thrown: ['ParseError', error.message, error.reason, error.offset] };
+    }
+    if (error instanceof ResourceLimitError) {
+      return { read, thrown: ['ResourceLimitError', error.message, error.reason] };
+    }
+    throw error;
+  }
+};
 
 const contentResult = (data: StreamBytes | ReadonlyArray<StreamBytes>, options?: ReadContentOptions) =>
   streamOutcome(() => {
