@@ -273,10 +273,10 @@ describe('Default colour spaces', () => {
   });
 });
 
-// Each warning as its code, then, for a note on an optional content group, the group and whether printing could change its state or OCGs does not list it.
+// Each warning as its code, then, for a note on an optional content group or membership dictionary, the object and whether printing could change its state or OCGs does not list it.
 const groupNotes = (warnings: ReadonlyArray<InspectWarning>): Array<string> =>
   warnings.map(({ code, detail }) => {
-    const note = /^the optional content group (\d+ \d+ R) .*(printing could change|does not list)/u.exec(detail);
+    const note = /^the (?:optional content group|membership dictionary) (\d+ \d+ R) .*(printing could change|does not list)/u.exec(detail);
     return note === null ? `${code} ${detail}` : `${code} ${note[1] ?? ''} ${note[2] ?? ''}`;
   });
 
@@ -382,10 +382,57 @@ describe('paints that leave no mark', () => {
         ['fill DeviceRGB 1 1 0', [undefined]],
       ],
     ]);
-    // The default mode notes the two groups whose state printing could change; the print mode applies that state, so only the unlisted group is noted.
+    // The default mode notes the two groups whose state printing could change; the print mode applies that state, and notes the group it turns on, which renderers that apply only a PrintState of OFF leave off.
     expect([groupNotes(defaults.walk.warnings), groupNotes(printed.walk.warnings)]).toStrictEqual([
       ['optional-content 130 0 R printing could change', 'optional-content 131 0 R printing could change', 'optional-content 133 0 R does not list'],
-      ['optional-content 133 0 R does not list'],
+      ['optional-content 131 0 R printing could change', 'optional-content 133 0 R does not list'],
+    ]);
+  });
+
+  it('reports as unknown what print mode hides only through a PrintState of ON over an OFF of the default configuration', () => {
+    // Group 130 is off by D and prints ON, which Ghostscript 10.05.1 with -dPrinted and pdf.js leave off; 131 is on by D and prints ON, 132 on by D and prints OFF, 133 on by D with a View usage OFF that a usage application dictionary with Event Print names (ISO 32000-1:2008, 8.11.4.5); the second such dictionary names 131 and 132 for Print, which agrees with their PrintState.
+    const objects: ReadonlyArray<TestObject> = [
+      { number: 130, body: '<</Type/OCG/Name(PrintOn)/Usage<</Print<</PrintState/ON>>>>>>' },
+      { number: 131, body: '<</Type/OCG/Name(AlreadyOn)/Usage<</Print<</PrintState/ON>>>>>>' },
+      { number: 132, body: '<</Type/OCG/Name(PrintOff)/Usage<</Print<</PrintState/OFF>>>>>>' },
+      { number: 133, body: '<</Type/OCG/Name(ViewOff)/Usage<</View<</ViewState/OFF>>>>>>' },
+      { number: 140, body: '<</Type/OCMD/OCGs[130 0 R]/P/AllOff>>' },
+      { number: 141, body: '<</Type/OCMD/OCGs[131 0 R]/P/AllOff>>' },
+      { number: 142, body: '<</Type/OCMD/OCGs[132 0 R]>>' },
+    ];
+    const page: TestPage = {
+      content: `/OC /A BDC 1 0 0 rg ${FILL} EMC /OC /B BDC 0 1 0 rg ${FILL} EMC /OC /C BDC 0 0 1 rg ${FILL} EMC /OC /G BDC 1 1 0 rg ${FILL} EMC /OC /V BDC 0 1 1 rg ${FILL} EMC`,
+      resources: '/Properties<</A 140 0 R/B 141 0 R/C 142 0 R/G 130 0 R/V 133 0 R>>',
+    };
+    const catalog =
+      '/OCProperties<</OCGs[130 0 R 131 0 R 132 0 R 133 0 R]/D<</OFF[130 0 R]/AS[<</Event/Print/Category[/View]/OCGs[133 0 R]>><</Event/Print/Category[/Print]/OCGs[131 0 R 132 0 R]>>]>>>>';
+    const walked = (optionalContent: 'default' | 'print'): Walked => walk(page, objects, { optionalContent }, catalog);
+    const [defaults, printed] = [walked('default'), walked('print')];
+    expect([markedPaints(defaults), markedPaints(printed)]).toStrictEqual([
+      [
+        ['fill DeviceRGB 1 0 0', ['visible']],
+        ['fill none optional-content', ['hidden']],
+        ['fill DeviceRGB 0 0 1', ['visible']],
+        ['fill none optional-content', ['hidden']],
+        ['fill DeviceRGB 0 1 1', ['visible']],
+      ],
+      [
+        ['fill unknown optional-content [DeviceRGB 1 0 0]', ['hidden']],
+        ['fill none optional-content', ['hidden']],
+        ['fill none optional-content', ['hidden']],
+        ['fill DeviceRGB 1 1 0', ['visible']],
+        ['fill DeviceRGB 0 1 1', ['visible']],
+      ],
+    ]);
+    // Print mode notes the group a renderer printing could leave off and the group the usage application dictionary turns off, but not the groups whose state every reading that applies PrintState shares.
+    expect([groupNotes(defaults.walk.warnings), groupNotes(printed.walk.warnings)]).toStrictEqual([
+      [
+        'optional-content 140 0 R printing could change',
+        'optional-content 142 0 R printing could change',
+        'optional-content 130 0 R printing could change',
+        'optional-content 133 0 R printing could change',
+      ],
+      ['optional-content 140 0 R printing could change', 'optional-content 130 0 R printing could change', 'optional-content 133 0 R printing could change'],
     ]);
   });
 

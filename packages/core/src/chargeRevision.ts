@@ -30,5 +30,6 @@
  * They include `read` with its data and without it, and `encodedStream`, of an unfiltered stream whose data runs across three pages of a RandomAccessSource read in pages of 4,096 bytes.
  * They include `extractText`, `listFonts`, `walkPaints` and `listColorants` over three Type 0 fonts sharing an Encoding CMap and a ToUnicode CMap damaged in 2,000 entries each, so that each font's read of their problems is charged.
  * They include `renderPage` of a fill under Multiply over another, a transparency group drawn at alpha 1 under Multiply, an isolated transparency group drawn at alpha 1, and a non-isolated transparency group at ca 0.5 that takes in its backdrop for a fill under Multiply.
+ * They include `renderPage` in `optionalContent: 'print'` of a group whose View usage, named by a usage application dictionary with Event Print, is read to note the state that dictionary would give.
  */
-export const CHARGE_REVISION: number = 43;
+export const CHARGE_REVISION: number = 44;
