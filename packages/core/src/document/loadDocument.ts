@@ -61,6 +61,7 @@ import { imageRowsMaxProcessedBytes, openImageRows } from './imageRows.ts';
 import { createInheritedCache, createLoadedPage, inherited, isBoxName } from './loadedPage.ts';
 import { readDecodedStream, readEncodedStream } from './loadedStreams.ts';
 import { LoadLog } from './loadLog.ts';
+import { defaultMaxPinnedObjectStreamBytes } from './objectStore.ts';
 import { chargeSourceRead, currentMeter, defaultMaxImageBytes, defaultMaxProcessedBytes, readInSteps, withOperation } from './operation.ts';
 import { enumeratePages } from './pageTree.ts';
 import { readFromChain, reconstruct, versionNumber } from './readStructure.ts';
@@ -99,8 +100,13 @@ export interface LoadOptions {
    * Soft masks and inline images count as images; an image converted again in another call or another read of a streamed save counts again. Past it, ResourceLimitError with reason `max-image-bytes`.
    */
   maxImageBytes?: number;
-  /** Approximate memory budget, in bytes, of each of two caches kept between reads: parsed objects with any joined stream data, and decoded object streams beyond the four read last; default 8 MiB. Those four stay decoded outside both, each of at most `maxDecodedBytes` of data and `maxObjectStreamMembers` members; 0 turns both caches off. Borrowed input buffers are free, as is stream data within one page of a RandomAccessSource. Segmented data costs 128 bytes per wrapper plus 256 per span. */
+  /** Approximate memory budget, in bytes, of each of two caches kept between reads: parsed objects with any joined stream data, and decoded object streams that left those read last; default 8 MiB. Up to four object streams read last stay decoded outside both, within `maxPinnedObjectStreamBytes`; 0 turns both caches off. Borrowed input buffers are free, as is stream data within one page of a RandomAccessSource. Segmented data costs 128 bytes per wrapper plus 256 per span. */
   parsedObjectCacheBytes?: number;
+  /**
+   * Approximate memory budget, in bytes, of the decoded object streams kept between reads outside `parsedObjectCacheBytes`: up to four of those read last, counted as the cache of decoded object streams counts them, at 320 bytes each, plus their decoded bytes unless those are a view of the file, plus 64 per member. Those read least recently leave the four while together they cost more, for the cache of decoded object streams, and the stream read last stays whatever it costs.
+   * The default, four times 320 bytes plus `maxDecodedBytes` plus 64 per member of `maxObjectStreamMembers`, keeps the four read last whatever their size: about 88 MiB at the other defaults. A stream that left them and its cache is decoded again when next read, which counts toward `maxProcessedBytes` again.
+   */
+  maxPinnedObjectStreamBytes?: number;
   /**
    * For a RandomAccessSource, the bytes of each page the source is read in, a safe integer of at least 4,096; default 1 MiB. The document reads and charges the source as it would the same file given as an array of segments of this many bytes, so this value changes what `maxProcessedBytes` counts for it, except that `read` and `encodedStream` charge the copy they make of stream data across pages by its length before reading it, where segments lend views for free.
    * Ignored, and not checked, for a Uint8Array or an array of them. An invalid value throws InvalidArgumentError with reason `source-paging`.
@@ -145,7 +151,7 @@ export interface LoadOptions {
 
 /**
  * The limits a document was loaded with: each `max` option of LoadOptions as given, or the default it took, the defaults that grow with the file's length included. A caller that wants a per-call option only to tighten a limit, such as `decodeStream`'s `maxDecodedBytes`, which may also raise it, passes the smaller of its value and the one here.
- * The cache and paging sizes and the policies of LoadOptions are not limits and are not listed.
+ * `maxPinnedObjectStreamBytes` bounds the decoded object streams kept between reads and is listed as a limit; the other cache and paging sizes, `parsedObjectCacheBytes`, `sourcePageBytes` and `sourceCacheBytes`, and the policies of LoadOptions are not limits and are not listed.
  */
 export interface DocumentLimits {
   readonly maxDecodedBytes: number;
@@ -155,6 +161,7 @@ export interface DocumentLimits {
   readonly maxObjectValues: number;
   readonly maxTokenBytes: number;
   readonly maxObjectStreamMembers: number;
+  readonly maxPinnedObjectStreamBytes: number;
   readonly maxProcessedBytes: number;
   readonly maxLoadProcessedBytes: number;
   readonly maxImageBytes: number;
@@ -378,19 +385,23 @@ const sourcePaging = (options: LoadOptions): SourcePaging => {
   return { pageBytes, cacheBytes, chargeRead: chargeSourceRead };
 };
 
-const sessionOptions = (options: LoadOptions, sourceLength: number): LoadSession['options'] => ({
-  maxDecodedBytes: count(options.maxDecodedBytes, 16 * 1024 * 1024, 'maxDecodedBytes'),
-  maxNesting: count(options.maxNesting, 256, 'maxNesting'),
-  maxObjectValues: count(options.maxObjectValues, DEFAULT_MAX_OBJECT_VALUES, 'maxObjectValues'),
-  maxTokenBytes: count(options.maxTokenBytes, DEFAULT_MAX_TOKEN_BYTES, 'maxTokenBytes'),
-  maxObjectStreamMembers: count(options.maxObjectStreamMembers, 100_000, 'maxObjectStreamMembers'),
-  parsedObjectCacheBytes: count(options.parsedObjectCacheBytes, 8 * 1024 * 1024, 'parsedObjectCacheBytes'),
-  generationMismatch: options.generationMismatch ?? 'error',
-  recovery: options.recovery ?? 'refuse-ambiguous',
-  maxRecoveredObjects: count(options.maxRecoveredObjects, defaultMaxRecoveredObjects(sourceLength), 'maxRecoveredObjects'),
-  headerValidation: headerValidation(options.headerValidation),
-  beforeRead: observer(options.beforeRead),
-});
+const sessionOptions = (options: LoadOptions, sourceLength: number): LoadSession['options'] => {
+  const limits = {
+    maxDecodedBytes: count(options.maxDecodedBytes, 16 * 1024 * 1024, 'maxDecodedBytes'),
+    maxNesting: count(options.maxNesting, 256, 'maxNesting'),
+    maxObjectValues: count(options.maxObjectValues, DEFAULT_MAX_OBJECT_VALUES, 'maxObjectValues'),
+    maxTokenBytes: count(options.maxTokenBytes, DEFAULT_MAX_TOKEN_BYTES, 'maxTokenBytes'),
+    maxObjectStreamMembers: count(options.maxObjectStreamMembers, 100_000, 'maxObjectStreamMembers'),
+    parsedObjectCacheBytes: count(options.parsedObjectCacheBytes, 8 * 1024 * 1024, 'parsedObjectCacheBytes'),
+    generationMismatch: options.generationMismatch ?? 'error',
+    recovery: options.recovery ?? 'refuse-ambiguous',
+    maxRecoveredObjects: count(options.maxRecoveredObjects, defaultMaxRecoveredObjects(sourceLength), 'maxRecoveredObjects'),
+    headerValidation: headerValidation(options.headerValidation),
+    beforeRead: observer(options.beforeRead),
+  };
+  const pinnedDefault = defaultMaxPinnedObjectStreamBytes(limits.maxDecodedBytes, limits.maxObjectStreamMembers);
+  return { ...limits, maxPinnedObjectStreamBytes: count(options.maxPinnedObjectStreamBytes, pinnedDefault, 'maxPinnedObjectStreamBytes') };
+};
 
 const recoverySaveWarnings = (log: LoadLog): Array<SaveWarning> =>
   log.unreadableObjects.map(objectNumber => ({
@@ -1044,6 +1055,7 @@ const load = (
       maxObjectValues: session.options.maxObjectValues,
       maxTokenBytes: session.options.maxTokenBytes,
       maxObjectStreamMembers: session.options.maxObjectStreamMembers,
+      maxPinnedObjectStreamBytes: session.options.maxPinnedObjectStreamBytes,
       maxProcessedBytes: limits.maxProcessedBytes,
       maxLoadProcessedBytes,
       maxImageBytes: limits.maxImageBytes,
