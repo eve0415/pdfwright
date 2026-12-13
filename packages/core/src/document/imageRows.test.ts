@@ -986,13 +986,19 @@ describe('imageRows', () => {
       expect(short.error).toMatchObject({ reason: 'max-processed-bytes' });
     });
 
-    it.each([-1, 0.5, '8', null, Number.MAX_SAFE_INTEGER + 1])('refuses the option maxProcessedBytes %j from the call', value => {
-      const document = loadDocument(tallSource);
-      // @ts-expect-error -- a caller without type checking can pass any value.
-      const open = () => document.imageRows(tall, { maxProcessedBytes: value });
-      expect(open).toThrow(InvalidArgumentError);
-      expect(open).toThrow(expect.objectContaining({ reason: 'stream-options' }));
-    });
+    it.each([-1, 0.5, '8', null, Number.MAX_SAFE_INTEGER + 1])(
+      'refuses the option maxProcessedBytes %j from the call, before it resolves the stream',
+      value => {
+        const document = loadDocument(tallSource);
+        // Object 3 is a page, which the call would refuse as not-a-stream once it resolved it.
+        for (const reference of [tall, pdfReference(3, 0)]) {
+          // @ts-expect-error -- a caller without type checking can pass any value.
+          const open = () => document.imageRows(reference, { maxProcessedBytes: value });
+          expect(open).toThrow(InvalidArgumentError);
+          expect(open).toThrow(expect.objectContaining({ reason: 'stream-options' }));
+        }
+      },
+    );
   });
 
   describe('properties', () => {

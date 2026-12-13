@@ -577,9 +577,9 @@ class LoadedPdf implements LoadedDocument {
   }
 
   imageRows(reference: PdfReference, options?: ImageRowsOptions): Generator<Uint8Array<ArrayBuffer>> {
-    const { rows, maxProcessedBytes } = this.operation(() => ({
-      rows: openImageRows(this.objects, reference, options),
+    const { maxProcessedBytes, rows } = this.operation(() => ({
       maxProcessedBytes: imageRowsMaxProcessedBytes(this.limits.maxProcessedBytes, options),
+      rows: openImageRows(this.objects, reference, options),
     }));
     return readInSteps(rows, [this], { ...this.limits, maxProcessedBytes });
   }
