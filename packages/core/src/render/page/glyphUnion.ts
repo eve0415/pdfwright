@@ -1,4 +1,5 @@
 import type { ContentSource, PaintEvent, SoftMask } from '../../content/interpreter.ts';
+import type { BlendMode } from '../blend.ts';
 import type { CoverageMask, KnockoutPart } from '../composite.ts';
 import type { Bounds } from '../path.ts';
 import type { RenderMemory } from '../renderMemory.ts';
@@ -8,6 +9,7 @@ import type { RenderCharges } from './renderCharges.ts';
 import type { RenderWarningKind } from './renderWarnings.ts';
 
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
+import { blendModeOf } from '../blend.ts';
 import { bandPixels, intersectBounds } from '../path.ts';
 
 type Colour = readonly [red: number, green: number, blue: number, alpha: number];
@@ -40,6 +42,7 @@ interface Run {
   readonly glyph: ContentSource;
   readonly softMask: SoftMask;
   readonly mask: CoverageMask;
+  readonly blendMode: BlendMode;
   colour: Colour | undefined;
   box: Bounds | undefined;
   bytes: Uint8Array;
@@ -47,7 +50,7 @@ interface Run {
 
 /**
  * The shape of a Type 3 glyph described with d1 under a soft mask, composited once: Table 113 executes such a glyph's description "solely to determine the glyph's shape", and an elementary object such as text has one shape (ISO 32000-1:2008, 9.6.5 and 11.3.7.2), so the paints of one showing of the glyph are united, Union(b, s) = b + s − b × s on their coverage bytes (11.3.7.3), and the union is composited in their colour through the mask once, where their own overlaps would otherwise be masked once for each paint.
- * A run of paints starts at the first paint of a glyph under a built mask and takes every later paint of the same showing under the same mask, until `flush` composites it: the draw handler flushes before every draw event but a clip and a paint that joins the run, so that the run is composited into the frame and under the mask it was drawn for, before that mask is dropped; a paint in another colour or alpha, such as a glyph drawn as a grey box, composites the run so far first and starts the union again. A paint with per-pixel colours composites the run first and is composited as it is.
+ * A run of paints starts at the first paint of a glyph under a built mask and takes every later paint of the same showing under the same mask and blend mode, until `flush` composites it: the draw handler flushes before every draw event but a clip and a paint that joins the run, so that the run is composited into the frame and under the mask it was drawn for, before that mask is dropped; a paint in another colour or alpha, such as a glyph drawn as a grey box, composites the run so far first and starts the union again. A paint with per-pixel colours composites the run first and is composited as it is.
  * The union's bytes, one a pixel of the bounds its bands cover inside the target's box, are reserved on the render memory only while a draw event is handled (`hold` and `release`), so that nothing stays reserved when the interpretation throws between events; each band united is charged as pixels composited, and so is the union each time it grows.
  */
 export class GlyphUnion {
@@ -113,7 +116,10 @@ export class GlyphUnion {
   /** Before anything of a paint is looked up: composites the run unless the paint, a path or glyphs as `joinable` says, is of the run's glyph under its soft mask, so that what the paint looks up is not refused for the union's bytes. */
   prepare(event: PaintEvent, joinable: boolean): void {
     const { run } = this;
-    if (run !== undefined && !(joinable && run.glyph === d1GlyphOf(event) && run.softMask === event.state.softMask)) {
+    if (
+      run !== undefined &&
+      !(joinable && run.glyph === d1GlyphOf(event) && run.softMask === event.state.softMask && run.blendMode === blendModeOf(event.state.blendMode))
+    ) {
       this.flush();
     }
   }
@@ -124,7 +130,7 @@ export class GlyphUnion {
     const glyph = joinable && mask !== undefined ? d1GlyphOf(event) : undefined;
     const { softMask } = event.state;
     if (this.run === undefined && glyph !== undefined && softMask !== undefined && mask !== undefined) {
-      this.run = { glyph, softMask, mask, colour: undefined, box: undefined, bytes: new Uint8Array(0) };
+      this.run = { glyph, softMask, mask, blendMode: blendModeOf(event.state.blendMode), colour: undefined, box: undefined, bytes: new Uint8Array(0) };
     }
   }
 
@@ -144,11 +150,14 @@ export class GlyphUnion {
       if (box !== undefined && colour !== undefined) {
         const { frames } = this;
         const saved = frames.paintMask;
+        const savedBlend = frames.paintBlend;
         frames.paintMask = run.mask;
+        frames.paintBlend = run.blendMode;
         try {
           frames.target.composite(box, bytes, colour);
         } finally {
           frames.paintMask = saved;
+          frames.paintBlend = savedBlend;
         }
       }
     } finally {

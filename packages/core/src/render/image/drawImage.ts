@@ -29,7 +29,7 @@ import { openSampleRows } from './sampleRows.ts';
 import { alphaRow, colourKeyRow, rowBytes, unblendRow, unpackRow } from './samples.ts';
 
 /**
- * An image a paint draws: the paint event, its image or inline image shape, the matrix from the image's unit square to device space (the CTM followed by the device matrix, ISO 32000-1:2008, 8.9.4), the paint's fill alpha folded with the enclosing groups' from 0 to 255, and for a stencil mask the fill colour it paints in sRGB (8.9.6.2), a pattern's flat colour included, undefined where the fill paints nothing and for every image that is not a stencil mask.
+ * An image a paint draws: the paint event, its image or inline image shape, the matrix from the image's unit square to device space (the CTM followed by the device matrix, ISO 32000-1:2008, 8.9.4), the paint's fill alpha folded with the enclosing groups' from 0 to 255, for a stencil mask the fill colour it paints in sRGB (8.9.6.2), a pattern's flat colour included, undefined where the fill paints nothing and for every image that is not a stencil mask, and what readies the frame it is composited into for its blend mode, called once the image is known to draw and before its coverage is reserved.
  */
 export interface ImagePaint {
   readonly paint: PaintEvent;
@@ -37,6 +37,7 @@ export interface ImagePaint {
   readonly toDevice: Matrix;
   readonly alpha: number;
   readonly fill: Srgb | undefined;
+  readonly ready: () => void;
 }
 
 // The limits that bound one image's decoding and buffers: past one, the image is drawn as the placeholder with `image-over-limit`.
@@ -62,7 +63,8 @@ export const ROW_BYTES = 8;
 const corner = ([a, b, c, d, e, f]: Matrix, x: number, y: number): Point => ({ x: a * x + c * y + e, y: b * x + d * y + f });
 
 // Draws the grey placeholder over the pixels the image covers, at the paint's alpha.
-const placeholder = (page: PageRender, toDevice: Matrix, alpha: number): void => {
+const placeholder = (page: PageRender, { toDevice, alpha, ready }: ImagePaint): void => {
+  ready();
   withImageCoverage(page, toDevice, part => {
     if (part !== undefined) {
       page.target.composite(part.band, part.coverage, [MIDDLE_GREY[0], MIDDLE_GREY[1], MIDDLE_GREY[2], alpha]);
@@ -516,7 +518,7 @@ export const drawImage = (page: PageRender, image: ImagePaint): void => {
     } else {
       warn(reading.warning, reading.why, reading.reason);
     }
-    placeholder(page, toDevice, alpha);
+    placeholder(page, image);
     return;
   }
   let description: ImageDescription;
@@ -527,7 +529,7 @@ export const drawImage = (page: PageRender, image: ImagePaint): void => {
       throw error;
     }
     warn('image-damaged', error.message, error.reason);
-    placeholder(page, toDevice, alpha);
+    placeholder(page, image);
     return;
   }
   // The colour space is resolved outside the image's own limits: a limit met reading it, such as a profile past maxDecodedBytes, ends the page as it does for any paint.
@@ -536,7 +538,7 @@ export const drawImage = (page: PageRender, image: ImagePaint): void => {
     const resolved = page.paints.spaceOf(paint, 0);
     if (resolved === undefined) {
       warn('image-damaged', 'it has no colour space');
-      placeholder(page, toDevice, alpha);
+      placeholder(page, image);
       return;
     }
     // A space that cannot be read is warned of by the resolver; a None Separation paints nothing (8.6.6.4), nor does a space whose colorants are left out or a Pattern space, which no image may use.
@@ -557,14 +559,15 @@ export const drawImage = (page: PageRender, image: ImagePaint): void => {
   });
   if (!maskGrey) {
     warn('image-damaged', "its soft mask's ColorSpace is not DeviceGray or another space of one colour component (11.6.5.3)", 'image-invalid');
-    placeholder(page, toDevice, alpha);
+    placeholder(page, image);
     return;
   }
   if ('warning' in plan) {
     warn(plan.warning, plan.why);
-    placeholder(page, toDevice, alpha);
+    placeholder(page, image);
     return;
   }
+  image.ready();
   const report = (failure: Failure): void => {
     const entry = failure.mask === true ? 'mask-data' : undefined;
     if (failure.kind === 'partial') {

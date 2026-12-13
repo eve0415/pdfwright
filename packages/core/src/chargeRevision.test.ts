@@ -204,6 +204,10 @@ const expectedInputs = {
   uncoveredImageSource: '88e9d4eace5be66f789479d55233f8205e52dffb04fbcc91e1952cb9ae19337b',
   tintTransformBuildsSource: '86cde3488089d3ec77e4a4852e67b9378c2d2baa07988ae0911e7e11004617ea',
   groupBufferSource: '672b40e2efaaac92f77d037d06db9a37d3727bb094e3c44dccbb777b76644272',
+  blendPaintSource: '0ebada0fe8eaa8327d52c8ab13ceb0dbe2ec04ab5c04a1e63a3b0c05d08e56c0',
+  blendGroupSource: '79c778201b9608865edb716563c524747a624d229f07cdd77096e19677e02ecd',
+  isolatedGroupSource: '0583909563288df099fdcdcdcb8b9a15c6e48c6a27c8d9e4550f362d21e20b10',
+  nonIsolatedBackdropSource: '5638b6c5d400b4a63805f1f441c840f9a26c6b89f7f6047c71fd4b61a3d1a341',
   maskedGroupSource: '5e5b431d245fb9d7fbd8910d8daf15185bdac894249373f85ea5bc40490d2a39',
   alphaMaskSource: '3925c949e6fa0595778861605f86e1ac8f3116a54efe48b05d1917672abd4453',
   maskedKnockoutSource: 'c6946d1c514be283c4e4519fc877eaf8a4c863e05da841572752f4923e4ec913',
@@ -1937,6 +1941,32 @@ const ALPHA_MASK_FORM: TestObject = {
 // The group drawn at ca 0.5, composited as a unit: its frame charged 256 bytes, its buffer over the BBox's 600 pixels charged as composited as it is allocated, and its dirty box, the fill's 70 pixels, as it is composited back.
 const groupBufferSource = (): Uint8Array<ArrayBuffer> => renderSource('/ExtGState<</Half<</ca 0.5>>>>/XObject<</Fm 10 0 R>>', '/Half gs /Fm Do', [GROUP_FORM]);
 
+// A fill of 17 by 9 under Multiply over a red fill, each of its 153 pixels charged once more as composited for its blend (ISO 32000-1:2008, 11.3.5).
+const blendPaintSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource('/ExtGState<</Mul<</BM/Multiply>>>>', '1 0 0 rg 0 0 40 30 re f /Mul gs 0 0 1 rg 4 5 17 9 re f');
+
+// The group of `groupBufferSource` drawn at alpha 1 under Multiply, which buffers it as at ca 0.5, its dirty box charged once more for its blend as it is composited back.
+const blendGroupSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource('/ExtGState<</Mul<</BM/Multiply>>>>/XObject<</Fm 10 0 R>>', '/Mul gs /Fm Do', [GROUP_FORM]);
+
+// The group of `groupBufferSource` made isolated and drawn at alpha 1, which buffers it as at ca 0.5 (11.4.5).
+const isolatedGroupSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource('/XObject<</Fm 10 0 R>>', '/Fm Do', [
+    { number: 10, body: streamBody('/Type/XObject/Subtype/Form/BBox[2 3 32 23]/Group<</S/Transparency/I true>>', '0 0 1 rg 5 6 10 7 re f') },
+  ]);
+
+// The non-isolated group of `groupBufferSource` at ca 0.5, its fill under Multiply: the buffer's 600 pixels charged once more as it takes in its backdrop and 2,400 bytes of group alpha reserved, the fill's 70 pixels once more for its blend, and its dirty box once more as its backdrop is removed when it is composited back (11.4.8).
+const nonIsolatedBackdropSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource('/ExtGState<</Half<</ca 0.5>>>>/XObject<</Fm 10 0 R>>', '1 0 0 rg 0 0 40 30 re f /Half gs /Fm Do', [
+    {
+      number: 10,
+      body: streamBody(
+        '/Type/XObject/Subtype/Form/BBox[2 3 32 23]/Group<</S/Transparency>>/Resources<</ExtGState<</Mul<</BM/Multiply>>>>>>',
+        '/Mul gs 0 0 1 rg 5 6 10 7 re f',
+      ),
+    },
+  ]);
+
 // The group drawn at alpha 1 under the alpha mask, which buffers it: the charges of `groupBufferSource` and of the mask in `alphaMaskSource`, and the dirty box charged a second time as it is composited back, for its multiplication by the mask.
 const maskedGroupSource = (): Uint8Array<ArrayBuffer> =>
   renderSource(`/ExtGState<<${ALPHA_MASK}>>/XObject<</Fm 10 0 R>>`, '/Sm gs /Fm Do', [GROUP_FORM, ALPHA_MASK_FORM]);
@@ -2752,6 +2782,10 @@ const inputs = {
   uncoveredImageSource: uncoveredImageSource(),
   tintTransformBuildsSource: tintTransformBuildsSource(),
   groupBufferSource: groupBufferSource(),
+  blendPaintSource: blendPaintSource(),
+  blendGroupSource: blendGroupSource(),
+  isolatedGroupSource: isolatedGroupSource(),
+  nonIsolatedBackdropSource: nonIsolatedBackdropSource(),
   maskedGroupSource: maskedGroupSource(),
   alphaMaskSource: alphaMaskSource(),
   maskedKnockoutSource: maskedKnockoutSource(),
@@ -3382,6 +3416,10 @@ const chargeMeasurements = () => {
     'renderPage.uncoveredImage': () => drawn(inputs.uncoveredImageSource),
     'renderPage.tintTransformBuilds': () => rendered(inputs.tintTransformBuildsSource),
     'renderPage.groupBuffer': () => drawn(inputs.groupBufferSource),
+    'renderPage.blendPaint': () => drawn(inputs.blendPaintSource),
+    'renderPage.blendGroup': () => drawn(inputs.blendGroupSource),
+    'renderPage.isolatedGroup': () => drawn(inputs.isolatedGroupSource),
+    'renderPage.nonIsolatedBackdrop': () => drawn(inputs.nonIsolatedBackdropSource),
     'renderPage.maskedGroup': () => drawn(inputs.maskedGroupSource),
     'renderPage.alphaMask': () => drawn(inputs.alphaMaskSource),
     'renderPage.maskedKnockout': () => drawn(inputs.maskedKnockoutSource),
