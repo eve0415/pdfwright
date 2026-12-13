@@ -15,7 +15,7 @@ import { checkedPredictors, streamedChunks } from '../filter/streamedChunks.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { isSourceStreamBytes, readStreamBytes, streamSpans } from '../object/streamBytes.ts';
 
-import { resolveStream } from './loadedStreams.ts';
+import { FilterOutputMeter, resolveStream } from './loadedStreams.ts';
 import { runningMeter } from './operation.ts';
 
 /** Options for reading an image's rows. An invalid value throws InvalidArgumentError with reason `stream-options`. */
@@ -30,6 +30,11 @@ export interface ImageRowsOptions {
    * It bounds every row the generator reads, inside a budget's entry or not, and a row read inside an entry also charges the entry. Past it, reading a row throws ResourceLimitError with reason `max-processed-bytes`.
    */
   readonly maxProcessedBytes?: number;
+  /**
+   * Largest sum of the bytes the filters and predictors produce, counted as `DecodeStreamOptions.maxFilterOutputBytes` counts them, but only up to the chunk of up to 64 KiB that holds the last row, since the read decodes no further; no limit by default. Neither the encoded data nor the copy of data no filter decodes counts.
+   * It bounds every row the generator reads, inside a budget's entry or not. Past it, reading a row throws ResourceLimitError with reason `max-filter-output-bytes`, unless `maxProcessedBytes` has the same bytes left or fewer, which then throws its own error.
+   */
+  readonly maxFilterOutputBytes?: number;
 }
 
 const DEFAULT_MAX_ROW_BYTES = 4_194_304;
@@ -49,7 +54,7 @@ const HELD = { reserve: (): void => undefined, release: (): void => undefined };
 const invalid = (detail: string): ParseError => new ParseError(`the image ${detail}`, 0, 'image-invalid');
 
 // The option `name` of `options`, undefined when absent, or a non-negative safe integer.
-const readCount = (options: unknown, name: 'maxRowBytes' | 'maxProcessedBytes'): number | undefined => {
+const readCount = (options: unknown, name: 'maxRowBytes' | 'maxProcessedBytes' | 'maxFilterOutputBytes'): number | undefined => {
   if (options === null || typeof options !== 'object') {
     throw new InvalidArgumentError('image row options must be an object', 'stream-options');
   }
@@ -58,9 +63,13 @@ const readCount = (options: unknown, name: 'maxRowBytes' | 'maxProcessedBytes'):
       ? 'maxRowBytes' in options
         ? options.maxRowBytes
         : undefined
-      : 'maxProcessedBytes' in options
-        ? options.maxProcessedBytes
-        : undefined;
+      : name === 'maxProcessedBytes'
+        ? 'maxProcessedBytes' in options
+          ? options.maxProcessedBytes
+          : undefined
+        : 'maxFilterOutputBytes' in options
+          ? options.maxFilterOutputBytes
+          : undefined;
   if (value === undefined) {
     return undefined;
   }
@@ -132,6 +141,7 @@ export const openImageRows = (
   options: unknown = {},
 ): (() => Generator<Uint8Array<ArrayBuffer>>) => {
   const maxRowBytes = readCount(options, 'maxRowBytes') ?? DEFAULT_MAX_ROW_BYTES;
+  const maxFilterOutputBytes = readCount(options, 'maxFilterOutputBytes');
   const stream = resolveStream(objects, reference);
   // Each reference the decode parameters hold is followed once, here, so that the decode reads the values that were checked.
   const followed = new Map<PdfDirectObject, PdfObject | undefined>();
@@ -170,7 +180,9 @@ export const openImageRows = (
       streamSpans(data);
     }
     meter.charge(data.byteLength);
-    const chunks = streamedChunks(data, filters, { meter, memory: HELD, deref, warn: () => undefined, maxDecodedBytes });
+    // CWE-409: the filters' output, which a whitespace-padded ASCIIHexDecode input (ISO 32000-1:2008, 7.4.2) can make far larger than the rows, is bounded across every step of the read when maxFilterOutputBytes is set; the encoded data and a copy no filter produces are charged only to the step's budgets, as decodeStream counts them.
+    const outputMeter = maxFilterOutputBytes === undefined ? meter : new FilterOutputMeter(maxFilterOutputBytes, meter);
+    const chunks = streamedChunks(data, filters, { meter: outputMeter, memory: HELD, deref, warn: () => undefined, maxDecodedBytes });
     const copied = decodes || (generated !== undefined && isUint8Array(generated)) ? chunks : chargedCopy(chunks, data.byteLength, meter);
     yield* cutRows(copied, size, height);
   };
