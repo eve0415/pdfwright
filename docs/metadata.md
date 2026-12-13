@@ -61,6 +61,8 @@ It returns `{ ok: true, packet }` with its wrapper, subject, top-level propertie
 
 It refuses a DOCTYPE and every entity but the five XML predefines, so no input expands.
 
+It reads the first packet only, up to its `<?xpacket end=` trailer. Anything after the trailer other than XML white space or NUL bytes, such as a second packet or a bare `x:xmpmeta` element, is not read and is reported as an `extra-xmp-packet` finding, here and in `readMetadata`, whose detail names the byte offset in the packet where it starts. A packet without a trailer is read to its end as XML, so a second element or text other than white space after its root element is refused as `not-well-formed`.
+
 Each property's value is simple text, a URI, an array whose items are values of any kind, or a structure whose fields, each with its namespace and local name, are values of any kind in document order. Text and a structure carry the `xml:lang` in effect for them. A structure is read in each form XMP Part 1 7.6 allows: a nested `rdf:Description`, `rdf:parseType="Resource"`, and fields written as attributes. Only top-level properties carry spans. A qualified value (XMP Part 1 7.8), such as an element with an `rdf:value` child or an `rdf:li` with an attribute other than `xml:lang` and text, is `{ kind: 'opaque' }`, and so is an array or structure that holds one.
 
 Illustrator's `xmp:Thumbnails` reads as an `Alt` of structures whose `xmpGImg:image` field is the base64 JPEG with a line feed after every 76 characters, which a base64 decoder that skips white space reads.
@@ -119,6 +121,7 @@ When the catalog's metadata stream can be read and no other object shares it, th
 - Every managed and legacy property is removed wherever it occurs.
 - One `rdf:Description` holding the managed values is inserted before the `rdf:RDF` end tag.
 - The rest of the packet is kept apart from the white space before each removed property.
+- A second packet after the trailer, one that starts with its own `<?xpacket begin=` header, is dropped, and any other data after the trailer is kept as written.
 
 Dates are written to each side at its own precision.
 
