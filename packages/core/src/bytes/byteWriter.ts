@@ -1,6 +1,12 @@
 export class ByteWriter {
   private buffer = new Uint8Array(256);
   private used = 0;
+  private readonly most: number;
+
+  /** `most` is the most bytes the caller expects to write, which the buffer does not grow past by doubling; a write past it still grows the buffer to fit. */
+  constructor(most: number = Number.POSITIVE_INFINITY) {
+    this.most = most;
+  }
 
   get length(): number {
     return this.used;
@@ -20,6 +26,7 @@ export class ByteWriter {
     while (capacity < needed) {
       capacity *= 2;
     }
+    capacity = Math.max(needed, Math.min(capacity, this.most));
     const grown = new Uint8Array(capacity);
     grown.set(this.buffer);
     this.buffer = grown;

@@ -509,7 +509,8 @@ export class Lexer {
         break;
       }
     }
-    const output = new ByteWriter();
+    // ISO 32000-1:2008, 7.3.4.2: each escape sequence and end-of-line marker stands for at most as many bytes as it occupies, so the string holds no more bytes than the window has left after its opening parenthesis.
+    const output = new ByteWriter(this.source.length - start - 1);
     let depth = 1;
     let index = start + 1;
     for (;;) {
