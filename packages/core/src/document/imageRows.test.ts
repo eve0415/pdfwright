@@ -735,6 +735,32 @@ describe('imageRows', () => {
       expect(() => document.imageRows(reference)).toThrow(expect.objectContaining({ reason: 'image-invalid' }));
     });
 
+    // ISO 32000-1:2008, 8.6.5.4, Table 65 and 8.6.5.5, Table 66: a Lab space has 3 components and an ICCBased space N, whatever its Range, which gives only their values' bounds.
+    it.each<readonly [string, string, number]>([
+      ['an ICCBased space whose profile’s Range', '[/ICCBased 6 0 R]', 4],
+      ['a Lab space whose dictionary', '[/Lab 5 0 R]', 3],
+    ])('reads an image in %s cannot be read, which no row size depends on', (_name, space, components) => {
+      const rows = sampleRows(2 * components, 2, components);
+      const document = loadDocument(
+        buildPdf([
+          {
+            xref: 'classic',
+            trailer: '/Root 1 0 R',
+            objects: [
+              { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+              { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+              { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 10 10]>>' },
+              { number: 4, body: streamBody(`/Type/XObject/Subtype/Image/Width 2/Height 2/BitsPerComponent 8/ColorSpace${space}`, latin1Text(concat(rows))) },
+              { number: 5, body: '<</A' },
+              { number: 6, body: streamBody('/N 4/Range 5 0 R', '') },
+            ],
+          },
+        ]).bytes,
+      );
+      expect(() => document.get(pdfReference(5, 0))).toThrow(ParseError);
+      expect(readRows(document, pdfReference(4, 0))).toStrictEqual(rows);
+    });
+
     it('refuses an image whose ColorSpace names a colour space resource of the page that draws it', () => {
       // ISO 32000-1:2008, 8.9.5.1, Table 89: an image XObject's ColorSpace is a colour space; only an inline image may name a ColorSpace resource (8.9.7).
       const document = loadDocument(
@@ -1225,7 +1251,7 @@ describe('imageRows', () => {
 
   describe('indirect read observer', () => {
     const observedRows = sampleRows(6, 3, 43);
-    // A DeviceRGB-sized image of 2 by 3 samples whose every dictionary entry the call follows is indirect, numbered against the order the call follows them: F, Filter and its second item, DecodeParms, whose two items name one dictionary of an indirect Predictor 1 and Columns that both FlateDecode filters read, Width, Height, ImageMask, BitsPerComponent, and ColorSpace, an ICCBased array whose profile has an indirect N and an indirect Range with an indirect item.
+    // A DeviceRGB-sized image of 2 by 3 samples whose every dictionary entry the call follows is indirect, numbered against the order the call follows them: F, Filter and its second item, DecodeParms, whose two items name one dictionary of an indirect Predictor 1 and Columns that both FlateDecode filters read, Width, Height, ImageMask, BitsPerComponent, and ColorSpace, an ICCBased array whose profile has an indirect N and an indirect Range with an indirect item, which counting its components does not read.
     const observedImage = (options?: LoadOptions): LoadedDocument =>
       loadDocument(
         buildPdf([
@@ -1265,7 +1291,7 @@ describe('imageRows', () => {
         options,
       );
     const image = pdfReference(4, 0);
-    const follows = [20, 19, 12, 18, 11, 11, 17, 16, 15, 14, 13, 8, 7, 6, 5, 10, 9, 10, 9];
+    const follows = [20, 19, 12, 18, 11, 11, 17, 16, 15, 14, 13, 8, 7, 10, 9, 10, 9];
 
     it('reports each follow of the call in order, repeats and cache hits included, and none while the rows are read', () => {
       const document = observedImage();

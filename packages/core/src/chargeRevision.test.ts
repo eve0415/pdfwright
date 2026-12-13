@@ -61,6 +61,7 @@ const expectedInputs = {
   imageRowsSource: '218218ac1e578240aa34ad6b9ad7c9530062256b83fe6ff43490b093c29f2911',
   unfilteredImageRowsSource: 'f1255a47dcaa56183b5880fa76c2deed295c6fd167d6d70d22e3ff8879eee398',
   failedPredictorImageSource: '165d6062cccf1dfc11346a97e6bce781cdb2d7b362b44987c508b995eab7d0fd',
+  colorSpaceRangeImageSource: '20e409c2d75eaee8fdf8be259f937ebdb62db5fe1ecd4a4cff6359ab9309dc2e',
   wrongLengthSource: '2df71fd1dfbecc6319bc429506ac5a81cbb527b44730b6b4c121326635dd00b3',
   blankRunSource: '3de8dc4e698c80408d1bf8cba23411e45ad2635bf435bca2ea3bac8fd9e8707d',
   paddedLengthSource: '33133b581574a712bc3e9648191c48c3ded24fcd9a4ae1fcf784d21b7ae2f787',
@@ -856,6 +857,22 @@ const failedPredictorImageSource = (): Uint8Array<ArrayBuffer> => {
     },
   ]);
 };
+
+// An unfiltered image of 2 by 2 samples of 3 components in `space`.
+const rgbImage = (space: string) =>
+  streamBody(`/Type/XObject/Subtype/Image/Width 2/Height 2/BitsPerComponent 8/ColorSpace${space}`, latin1Text(new Uint8Array(12)));
+
+// Object 10 is a DeviceRGB-sized image of 2 by 2 samples in an ICCBased space whose profile, object 11, has N 3 and a Range, object 12, with an indirect item, object 13; object 14 is one in a Lab space whose dictionary, object 15, has a Range, object 16. Counting their components reads neither Range nor the Lab dictionary (ISO 32000-1:2008, 8.6.5.4, Table 65 and 8.6.5.5, Table 66).
+const colorSpaceRangeImageSource = (): Uint8Array<ArrayBuffer> =>
+  onePage('', FILL, [
+    { number: 10, body: rgbImage('[/ICCBased 11 0 R]') },
+    { number: 11, body: streamBody('/N 3/Range 12 0 R', '') },
+    { number: 12, body: '[0 1 13 0 R 1 0 1]' },
+    { number: 13, body: '0' },
+    { number: 14, body: rgbImage('[/Lab 15 0 R]') },
+    { number: 15, body: '<</WhitePoint[0.9505 1 1.089]/Range 16 0 R>>' },
+    { number: 16, body: '[-50 50 -20 80]' },
+  ]);
 
 // A page whose content stream says it is 5 bytes long, where its data runs past several blocks of 1,024 bytes to its endstream.
 const wrongLengthSource = (): Uint8Array<ArrayBuffer> => {
@@ -2873,6 +2890,7 @@ const inputs = {
   imageRowsSource: imageRowsSource(),
   unfilteredImageRowsSource: unfilteredImageRowsSource(),
   failedPredictorImageSource: failedPredictorImageSource(),
+  colorSpaceRangeImageSource: colorSpaceRangeImageSource(),
   wrongLengthSource: wrongLengthSource(),
   blankRunSource: blankRunSource(),
   paddedLengthSource: paddedLengthSource(),
@@ -3345,6 +3363,11 @@ const chargeMeasurements = () => {
             expect.unreachable('The last ASCIIHexDecode filter must refuse its first byte.');
           },
         };
+      }),
+    'imageRows.colorSpaceRangeCall': () =>
+      charged(inputs.colorSpaceRangeImageSource, document => {
+        document.imageRows(pdfReference(10, 0));
+        document.imageRows(pdfReference(14, 0));
       }),
     'renderPage.failedPredictorChain': () =>
       chargedOn(() => {

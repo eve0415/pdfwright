@@ -6,7 +6,7 @@ import type { EditedObjects } from './editedObjects.ts';
 import type { Follow } from './loadedStreams.ts';
 
 import { isUint8Array } from '../bytes/isUint8Array.ts';
-import { componentRanges } from '../content/defaultColorSpace.ts';
+import { componentCount } from '../content/defaultColorSpace.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
@@ -38,7 +38,7 @@ export interface ImageRowsOptions {
    */
   readonly maxFilterOutputBytes?: number;
   /**
-   * Called by the call, before it follows each indirect reference after the stream itself, cache hits included: F, then Filter and its items, then DecodeParms and its items (ISO 32000-1:2008, 7.3.8.2, Table 5), then Width, Height, ImageMask, BitsPerComponent and, unless ImageMask is true, ColorSpace and what counting its components reads (8.9.5.1, Table 89): the family name, an ICCBased stream and its N and Range and their items, a Lab dictionary and its Range and their items, a DeviceN names array or an Indexed hival, then the decoder values of every filter, which are Predictor, Colors, BitsPerComponent, Columns and EarlyChange (7.4.4.3, Table 8) and the Crypt filter's Name (7.4.10, Table 14).
+   * Called by the call, before it follows each indirect reference after the stream itself, cache hits included: F, then Filter and its items, then DecodeParms and its items (ISO 32000-1:2008, 7.3.8.2, Table 5), then Width, Height, ImageMask, BitsPerComponent and, unless ImageMask is true, ColorSpace and what counting its components reads (8.9.5.1, Table 89): the family name, an ICCBased stream and its N, a DeviceN names array or an Indexed hival, but not a Range or a Lab dictionary, then the decoder values of every filter, which are Predictor, Colors, BitsPerComponent, Columns and EarlyChange (7.4.4.3, Table 8) and the Crypt filter's Name (7.4.10, Table 14).
    * A reference that appears several times is reported each time it is followed, and `read` then returns the object the call resolved the first time. Reading the rows follows nothing more and reports nothing. Not reported: an indirect Length, which is read with the stream, and the objects that the generated data of an image `convertToCmyk` converted is produced from.
    * `reference` is a fresh copy, and `read` returns the object the call resolves, resolving it at most once: a later call returns the same object or throws the same error. When the callback throws or returns a deferred result before calling `read`, `read` resolves nothing and throws the error the call throws. The object is borrowed from the document: leave it, its contents and its byte arrays unchanged, since a change can reach this read and later reads of the document. An edit of the document from the callback is not refused, and one made while the call runs can leave it inconsistent. From a RandomAccessSource, the data `read` gives of a stream across pages, such as an ICCBased profile, is read into new arrays without charging that copy, so that a callback that calls `read` charges the call as one that does not.
    * A throw refuses the call before it returns and propagates unchanged. The callback is synchronous: a result whose work runs when it is consumed, such as the promise of an async callback, a thenable, an iterator or an async iterable, throws InvalidArgumentError with reason `read-observer-callback`, and a value that is not a function throws InvalidArgumentError with reason `stream-options`.
@@ -130,12 +130,12 @@ const readGeometry = (follow: Follow, entries: PdfDictionaryEntries): Geometry =
     throw invalid('BitsPerComponent is not 1, 2, 4, 8 or 16');
   }
   const space = deref(entries.get(COLOR_SPACE));
-  // componentRanges gives none for a Pattern space, which has no components of its own, or for a space it cannot read.
-  const ranges = componentRanges(deref, space);
-  if (ranges === undefined) {
+  // componentCount gives none for a Pattern space, which has no components of its own, or for a space it cannot read.
+  const components = componentCount(deref, space);
+  if (components === undefined) {
     throw invalid('ColorSpace is not a colour space whose components can be counted');
   }
-  return { width, height, components: ranges.length / 2, bitsPerComponent: bits.value };
+  return { width, height, components, bitsPerComponent: bits.value };
 };
 
 /**
