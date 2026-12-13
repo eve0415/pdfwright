@@ -80,15 +80,15 @@ interface Decoded {
   readonly warnings: ReadonlyArray<LoadWarning>;
 }
 
-// decodeStream on the whole stream, without a limit on its output, what it charged and the warnings it reported.
-const decodeWhole = (stream: PdfStream): Decoded => {
+// decodeStream on the whole stream, with no limit on each filter's output unless `maxDecodedBytes` gives one, what it charged and the warnings it reported.
+const decodeWhole = (stream: PdfStream, maxDecodedBytes = Number.MAX_SAFE_INTEGER): Decoded => {
   const meter = processedBytesBudget(Number.MAX_SAFE_INTEGER);
   const warnings: Array<LoadWarning> = [];
   const warn = (warning: LoadWarning): void => {
     warnings.push(warning);
   };
   try {
-    const bytes = decodeStream(stream, { maxDecodedBytes: Number.MAX_SAFE_INTEGER, meter, warn, deref });
+    const bytes = decodeStream(stream, { maxDecodedBytes, meter, warn, deref });
     return { bytes, error: undefined, charged: meter.used, warnings };
   } catch (error: unknown) {
     return { bytes: new Uint8Array(), error, charged: meter.used, warnings };
@@ -96,7 +96,10 @@ const decodeWhole = (stream: PdfStream): Decoded => {
 };
 
 // Every chunk streamedChunks yields, copied as it arrives, the error it ends with, what it charged and the warnings it reported.
-const decodeStreamed = (stream: PdfStream, options: { readonly memory?: RenderMemory; readonly limit?: number } = {}): Decoded => {
+const decodeStreamed = (
+  stream: PdfStream,
+  options: { readonly memory?: RenderMemory; readonly limit?: number; readonly maxDecodedBytes?: number } = {},
+): Decoded => {
   const meter = processedBytesBudget(options.limit ?? Number.MAX_SAFE_INTEGER);
   const chunks: Array<Uint8Array> = [];
   const warnings: Array<LoadWarning> = [];
@@ -104,7 +107,13 @@ const decodeStreamed = (stream: PdfStream, options: { readonly memory?: RenderMe
     warnings.push(warning);
   };
   try {
-    for (const chunk of streamedChunks(stream.data, readStreamFilters(stream, deref), { meter, memory: options.memory ?? new RenderMemory(), deref, warn })) {
+    for (const chunk of streamedChunks(stream.data, readStreamFilters(stream, deref), {
+      meter,
+      memory: options.memory ?? new RenderMemory(),
+      deref,
+      warn,
+      maxDecodedBytes: options.maxDecodedBytes ?? Number.MAX_SAFE_INTEGER,
+    })) {
       chunks.push(Uint8Array.from(chunk));
     }
     return { bytes: concat(chunks), error: undefined, charged: meter.used, warnings };
@@ -393,6 +402,10 @@ const sampleData = (length: number, seed: number): Uint8Array => {
 // A chain of `count` RunLengthDecode filters: 128 alone is no data, so any number of them decodes it to nothing.
 const runs = (count: number): ReadonlyArray<Link> => Array.from({ length: count }, () => ({ name: 'RL' }));
 
+// ASCIIHexDecode text whose `count` decoded bytes are `first` and then filler, followed by a character that is not a hexadecimal digit, which ends that filter with an error after them at offset 2 × count.
+const failingAfter = (first: string, count: number): Uint8Array =>
+  latin1Bytes(`${[...latin1Bytes(first.padEnd(count, '0'))].map(byte => byte.toString(16)).join('')}G>`);
+
 describe('streamedChunks', () => {
   describe('properties', () => {
     it('yields what decodeStream gives, charged what it charges less the encoded length, for chains of up to four filters', () => {
@@ -429,6 +442,35 @@ describe('streamedChunks', () => {
             warnings: whole.warnings,
           });
         }),
+      );
+    });
+    it('throws what decodeStream throws under the same maxDecodedBytes for damaged data, wherever decodeStream does not refuse an output past it', () => {
+      fc.assert(
+        fc.property(
+          chainArbitrary,
+          fc.nat(),
+          fc.option(fc.nat(255), { nil: undefined }),
+          fc.nat(4000),
+          ({ data, specs, crypt }, position, replacement, maxDecodedBytes) => {
+            const encoded = encodeChain(data, specs);
+            const at = position % (encoded.length + 1);
+            const damaged =
+              replacement === undefined ? encoded.subarray(0, at) : Uint8Array.from(encoded, (byte, index) => (index === at ? replacement : byte));
+            const stream = streamOf(damaged, linksOf(specs, crypt));
+            const whole = decodeWhole(stream, maxDecodedBytes);
+            // There decodeStream refuses the output of a filter, the last one's included, which streamedChunks reads only as far as it needs.
+            if (whole.error instanceof ResourceLimitError && whole.error.reason === 'max-decoded-bytes') {
+              return;
+            }
+            const streamed = decodeStreamed(stream, { maxDecodedBytes });
+            const compared = whole.error === undefined;
+            expect({ failure: failure(streamed.error), bytes: compared ? streamed.bytes : undefined, warnings: streamed.warnings }).toStrictEqual({
+              failure: failure(whole.error),
+              bytes: compared ? whole.bytes : undefined,
+              warnings: whole.warnings,
+            });
+          },
+        ),
       );
     });
   });
@@ -803,6 +845,141 @@ describe('streamedChunks', () => {
     });
   });
 
+  describe('the output of an earlier filter read after a later one ends or fails', () => {
+    it.each<readonly [string, number, Failure]>([
+      ['at maxDecodedBytes, the error of the earlier filter, as decodeStream throws it', 100, { type: 'ParseError', reason: 'stream-data', offset: 200 }],
+      ['one byte past maxDecodedBytes, the error of the later filter', 101, { type: 'ParseError', reason: 'stream-data', offset: 0 }],
+    ])('throws, for a later filter that fails on its first byte and an earlier one that fails after an output %s', (_name, count, expected) => {
+      // The second ASCIIHexDecode filter reads X, which is not a hexadecimal digit, as its first byte.
+      const stream = streamOf(failingAfter('X', count), [{ name: 'AHx' }, { name: 'AHx' }]);
+      expect(failure(decodeStreamed(stream, { maxDecodedBytes: 100 }).error)).toStrictEqual(expected);
+      expect(failure(decodeWhole(stream, 100).error)).toStrictEqual(count === 100 ? expected : { type: 'ResourceLimitError', reason: 'max-decoded-bytes' });
+    });
+
+    it.each<readonly [string, number, Failure | undefined]>([
+      ['at maxDecodedBytes, the error of the earlier filter, as decodeStream throws it', 100, { type: 'ParseError', reason: 'stream-data', offset: 200 }],
+      ['one byte past maxDecodedBytes, no error', 101, undefined],
+    ])('throws, for a later filter that ends at its first byte and an earlier one that fails after an output %s', (_name, count, expected) => {
+      // The second ASCIIHexDecode filter reads >, its end of data, as its first byte.
+      const stream = streamOf(failingAfter('>', count), [{ name: 'AHx' }, { name: 'AHx' }]);
+      const streamed = decodeStreamed(stream, { maxDecodedBytes: 100 });
+      expect(streamed.bytes).toStrictEqual(new Uint8Array());
+      expect(failure(streamed.error)).toStrictEqual(expected);
+    });
+
+    it.each<readonly [string, number, Failure]>([
+      ['at maxDecodedBytes, the error of the earlier filter', 100, { type: 'ParseError', reason: 'stream-data', offset: 200 }],
+      ['one byte past maxDecodedBytes, its own error at the length of the input it read', 101, { type: 'ParseError', reason: 'stream-data', offset: 101 }],
+    ])('throws, for an ASCII85Decode final group of one character after an output of an earlier filter that fails %s', (_name, count, expected) => {
+      const stream = streamOf(failingAfter('9~>', count), [{ name: 'AHx' }, { name: 'A85' }]);
+      expect(failure(decodeStreamed(stream, { maxDecodedBytes: 100 }).error)).toStrictEqual(expected);
+    });
+
+    it.each<readonly [string, number, ReadonlyArray<string>]>([
+      ['reports them when that output ends at maxDecodedBytes, as decodeStream does', 100, ['flate-checksum-mismatch', 'flate-trailing-data']],
+      ['reports none when it runs one byte past maxDecodedBytes', 101, []],
+    ])('reads the output of an earlier filter after the trailer of a FlateDecode filter with warnings, and %s', (_name, count, expected) => {
+      // A zlib stream of 1, 2, 3 with a wrong checksum, followed by zeros up to `count` bytes.
+      const compressed = deflateZlib(Uint8Array.of(1, 2, 3));
+      const zlib = Uint8Array.from({ length: count }, (_, index) =>
+        index === compressed.length - 1 ? (compressed[index] ?? 0) ^ 1 : (compressed[index] ?? 0),
+      );
+      const stream = streamOf(hex(zlib), [{ name: 'AHx' }, { name: 'Fl' }]);
+      const streamed = decodeStreamed(stream, { maxDecodedBytes: 100 });
+      expect(streamed.error).toBeUndefined();
+      expect(streamed.bytes).toStrictEqual(Uint8Array.of(1, 2, 3));
+      expect(streamed.warnings.map(({ code }) => code)).toStrictEqual(expected);
+    });
+
+    it.each<readonly [string, number, Failure]>([
+      [
+        'at maxDecodedBytes and a tag for each row, the error of the FlateDecode filter, as decodeStream throws it',
+        111,
+        { type: 'ParseError', reason: 'stream-data', offset: 117 },
+      ],
+      ['one byte past it, the error of the predictor', 112, { type: 'ParseError', reason: 'stream-data', offset: 0 }],
+    ])('throws, for a PNG predictor that fails on its first tag and a FlateDecode output that fails after %s', (_name, count, expected) => {
+      // RFC 1951, 3.2.3 and 3.2.4: a zlib header, a stored block that is not the last of `count` bytes, the first a tag of 5, which no PNG filter type is, then a block of the reserved type 11.
+      const zlib = Uint8Array.of(0x78, 0x01, 0x00, count, 0x00, 255 - count, 0xff, 5, ...new Uint8Array(count - 1), 0x07);
+      // Rows of 10 bytes, so that decodeStream lets FlateDecode output 100 bytes and a tag for each of 11 rows (ISO 32000-1:2008, 7.4.4.4).
+      const stream = streamOf(zlib, [{ name: 'Fl', parameters: predictorParameters({ predictor: 12, colors: 1, bits: 8, columns: 10 }) }]);
+      expect(failure(decodeStreamed(stream, { maxDecodedBytes: 100 }).error)).toStrictEqual(expected);
+      expect(failure(decodeWhole(stream, 100).error)).toStrictEqual(count === 111 ? expected : { type: 'ResourceLimitError', reason: 'max-decoded-bytes' });
+    });
+
+    it('reads the stream data itself to its end after a filter fails, past maxDecodedBytes, as decodeStream does', () => {
+      // An ASCII85Decode final group of one character, whose error counts the whole input as its offset, in data of two spans.
+      const data = latin1Bytes('9~>'.padEnd(300, ' '));
+      const stream = streamOf(atCuts(data, [50]), [{ name: 'A85' }]);
+      expect(failure(decodeStreamed(stream, { maxDecodedBytes: 10 }).error)).toStrictEqual({ type: 'ParseError', reason: 'stream-data', offset: 300 });
+      expect(failure(decodeWhole(stream, 10).error)).toStrictEqual({ type: 'ParseError', reason: 'stream-data', offset: 300 });
+    });
+
+    describe('a FlateDecode output whose PNG predictor fails on its first tag', () => {
+      // A first row tagged 5, which no PNG filter type is, and 1 MiB of zeros after it, in rows of 100 bytes.
+      const inflated = new Uint8Array(1_048_577);
+      inflated[0] = 5;
+      const stream = streamOf(deflateZlib(inflated), [{ name: 'Fl', parameters: predictorParameters({ predictor: 12, colors: 1, bits: 8, columns: 100 }) }]);
+
+      // The predictor may read maxDecodedBytes and a tag for each of its whole rows and the partial one after them (ISO 32000-1:2008, 7.4.4.4): 64,886 + 648 + 1 bytes, which the first chunk of 65,536 bytes passes, and 64,887 + 648 + 1, which it does not, though it passes 64,887 alone.
+      it.each([
+        [64_886, 65_536],
+        [64_887, 131_072],
+      ])('reads it under a maxDecodedBytes of %i only up to the chunk that passes that allowance, charging %i', (maxDecodedBytes, charged) => {
+        const capped = decodeStreamed(stream, { maxDecodedBytes });
+        expect(failure(capped.error)).toStrictEqual({ type: 'ParseError', reason: 'stream-data', offset: 0 });
+        expect(capped.charged).toBe(charged);
+      });
+
+      it('reads it whole without a limit', () => {
+        const whole = decodeStreamed(stream);
+        expect(failure(whole.error)).toStrictEqual({ type: 'ParseError', reason: 'stream-data', offset: 0 });
+        expect(whole.charged).toBe(1_048_577);
+      });
+    });
+
+    describe('through a filter between them that reads much and outputs little', () => {
+      // The middle ASCIIHexDecode filter's input, which FlateDecode outputs: a chunk of 65,536 bytes, G and then zeros, in 131,072 characters, a MiB of spaces, and G, which is not a hexadecimal digit, at offset 1,179,648. The last ASCIIHexDecode filter fails on G, its first byte.
+      const middle = latin1Bytes(`47${'30'.repeat(65_535)}${' '.repeat(1_048_576)}G`);
+      const stream = streamOf(deflateZlib(middle), [{ name: 'Fl' }, { name: 'AHx' }, { name: 'AHx' }]);
+
+      it.each<readonly [string, number, number]>([
+        ['one byte below the output the middle filter has read when the drain begins, reads no more of it', 131_071, 0],
+        ['at the output the middle filter has read when the drain begins, reads one chunk more', 131_072, 65_536],
+      ])('stops reading the FlateDecode output under a maxDecodedBytes %s, and throws the error of the last filter', (_name, maxDecodedBytes, more) => {
+        const capped = decodeStreamed(stream, { maxDecodedBytes });
+        expect(failure(capped.error)).toStrictEqual({ type: 'ParseError', reason: 'stream-data', offset: 0 });
+        // Two chunks of FlateDecode output, the one more, and the middle filter's chunk.
+        expect(capped.charged).toBe(131_072 + more + 65_536);
+        expect(failure(decodeWhole(stream, maxDecodedBytes).error)).toStrictEqual({ type: 'ResourceLimitError', reason: 'max-decoded-bytes' });
+      });
+
+      it('reads the whole FlateDecode output without a limit, and throws the error of the middle filter, as decodeStream does', () => {
+        const whole = decodeStreamed(stream);
+        expect(failure(whole.error)).toStrictEqual({ type: 'ParseError', reason: 'stream-data', offset: 1_179_648 });
+        expect(failure(decodeWhole(stream).error)).toStrictEqual({ type: 'ParseError', reason: 'stream-data', offset: 1_179_648 });
+        expect(whole.charged).toBe(middle.length + 65_536);
+      });
+    });
+
+    it.each<readonly [string, number, Failure]>([
+      ['past which, the error of the last filter', 131_072, { type: 'ParseError', reason: 'stream-data', offset: 0 }],
+      [
+        'within which, the error of the middle filter, as decodeStream throws it',
+        Number.MAX_SAFE_INTEGER,
+        { type: 'ParseError', reason: 'stream-data', offset: 131_072 },
+      ],
+    ])('throws, where the middle of three filters fails while the last reads on and the output of the first runs on %s', (_name, maxDecodedBytes, expected) => {
+      // The middle ASCIIHexDecode filter outputs a chunk of 65,536 bytes, G and then zeros, which the last fails on at its first byte, and then fails on G at offset 131,072, after which the first filter outputs 70,000 spaces more, so that the middle filter reads past 131,072 bytes of that output as soon as it fails.
+      const middle = latin1Bytes(`47${'30'.repeat(65_535)}G${' '.repeat(70_000)}`);
+      const stream = streamOf(hex(middle), [{ name: 'AHx' }, { name: 'AHx' }, { name: 'AHx' }]);
+      expect(failure(decodeStreamed(stream, { maxDecodedBytes }).error)).toStrictEqual(expected);
+      expect(failure(decodeWhole(stream, maxDecodedBytes).error)).toStrictEqual(
+        maxDecodedBytes === Number.MAX_SAFE_INTEGER ? expected : { type: 'ResourceLimitError', reason: 'max-decoded-bytes' },
+      );
+    });
+  });
+
   describe('refused filters', () => {
     it.each(['DCTDecode', 'JPXDecode', 'JBIG2Decode', 'CCITTFaxDecode', 'BrotliDecode'])('throws UnsupportedFeatureError stream-filter for %s', name => {
       const result = decodeStreamed(streamOf(Uint8Array.of(1, 2), [{ name }]));
@@ -850,6 +1027,7 @@ describe('streamedChunks', () => {
         warn: () => {
           expect.unreachable();
         },
+        maxDecodedBytes: Number.MAX_SAFE_INTEGER,
       })) {
         yielded += chunk.byteLength;
         charged.push([yielded, meter.used]);
@@ -964,6 +1142,7 @@ describe('streamedChunks', () => {
         warn: () => {
           expect.unreachable();
         },
+        maxDecodedBytes: Number.MAX_SAFE_INTEGER,
       });
       const first = chunks.next();
       expect(first.done).toBe(false);

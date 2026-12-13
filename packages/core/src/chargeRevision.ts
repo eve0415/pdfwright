@@ -31,5 +31,6 @@
  * They include `extractText`, `listFonts`, `walkPaints` and `listColorants` over three Type 0 fonts sharing an Encoding CMap and a ToUnicode CMap damaged in 2,000 entries each, so that each font's read of their problems is charged.
  * They include `renderPage` of a fill under Multiply over another, a transparency group drawn at alpha 1 under Multiply, an isolated transparency group drawn at alpha 1, and a non-isolated transparency group at ca 0.5 that takes in its backdrop for a fill under Multiply.
  * They include `renderPage` of a page that selects 64 indirect ExtGStates in turn four times on a document that keeps no parsed object, which the page reads once each and applies again at later selections.
+ * They include `imageRows` and `renderPage`, under a `maxDecodedBytes` of 64,887 bytes, of images whose PNG predictor refuses the first row's tag before 1 MiB of FlateDecode output, behind one FlateDecode filter and behind two, and `imageRows`, under a `maxDecodedBytes` of 131,071 bytes, of an image whose last of three filters fails on its first byte while the one before it reads a MiB of FlateDecode output that it outputs nothing for.
  */
-export const CHARGE_REVISION: number = 44;
+export const CHARGE_REVISION: number = 45;

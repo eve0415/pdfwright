@@ -277,6 +277,7 @@ export const openSampleRows = (document: DocumentInternals, stream: SampleStream
     deref,
     // FlateDecode trailer warnings leave the decoded rows usable, and the lone FlateDecode path and the filters before DCTDecode report none either.
     warn: () => undefined,
+    maxDecodedBytes: document.maxDecodedBytes,
   });
   return { ...shape, rows: cutRows(chunks, size, height) };
 };

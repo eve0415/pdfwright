@@ -4,6 +4,7 @@ import type { TestObject } from '@pdfwright/core/testing';
 
 import {
   CHARGE_REVISION,
+  ParseError,
   PdfDictionaryEntries,
   ResourceLimitError,
   checkPdfX4,
@@ -59,6 +60,7 @@ const expectedInputs = {
   filtersSource: 'f66274a1ecdf1f63c3e1b85cedf5522c113578d135cad859b07e75baac37375f',
   imageRowsSource: '218218ac1e578240aa34ad6b9ad7c9530062256b83fe6ff43490b093c29f2911',
   unfilteredImageRowsSource: 'f1255a47dcaa56183b5880fa76c2deed295c6fd167d6d70d22e3ff8879eee398',
+  failedPredictorImageSource: '165d6062cccf1dfc11346a97e6bce781cdb2d7b362b44987c508b995eab7d0fd',
   wrongLengthSource: '2df71fd1dfbecc6319bc429506ac5a81cbb527b44730b6b4c121326635dd00b3',
   blankRunSource: '3de8dc4e698c80408d1bf8cba23411e45ad2635bf435bca2ea3bac8fd9e8707d',
   paddedLengthSource: '33133b581574a712bc3e9648191c48c3ded24fcd9a4ae1fcf784d21b7ae2f787',
@@ -817,6 +819,31 @@ const unfilteredImageRowsSource = (): Uint8Array<ArrayBuffer> => {
   return onePage('', FILL, [
     { number: 10, body: streamBody(image, data) },
     { number: 11, body: streamBody(`${image}/Filter/Crypt`, data) },
+  ]);
+};
+
+// A page that draws object 11, and two DeviceGray images of 100 by 100 samples whose PNG predictor (ISO 32000-1:2008, 7.4.4.4) meets a first row tagged 5, which no PNG filter type is, before 1 MiB of zeros: object 10 behind FlateDecode, and object 11 behind two FlateDecode filters, the predictor on the second.
+// Object 12 is a DeviceGray image of one sample behind FlateDecode and two ASCIIHexDecode filters, the middle of which outputs a chunk of 65,536 bytes that the last fails on at its first byte, G, and then reads a MiB of spaces before its own error.
+const failedPredictorImageSource = (): Uint8Array<ArrayBuffer> => {
+  const inflated = new Uint8Array(1_048_577);
+  inflated[0] = 5;
+  const image = '/Type/XObject/Subtype/Image/Width 100/Height 100/ColorSpace/DeviceGray/BitsPerComponent 8';
+  return onePage('/XObject<</Im 11 0 R>>', 'q 100 0 0 100 0 0 cm /Im Do Q', [
+    { number: 10, body: flate(`${image}/DecodeParms<</Predictor 12/Columns 100>>`, inflated) },
+    {
+      number: 11,
+      body: streamBody(
+        `${image}/Filter[/FlateDecode/FlateDecode]/DecodeParms[null<</Predictor 12/Columns 100>>]`,
+        latin1Text(deflateZlib(deflateZlib(inflated))),
+      ),
+    },
+    {
+      number: 12,
+      body: streamBody(
+        '/Type/XObject/Subtype/Image/Width 1/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8/Filter[/FlateDecode/ASCIIHexDecode/ASCIIHexDecode]',
+        latin1Text(deflateZlib(latin1Bytes(`47${'30'.repeat(65_535)}${' '.repeat(1_048_576)}G`))),
+      ),
+    },
   ]);
 };
 
@@ -2723,6 +2750,7 @@ const inputs = {
   filtersSource: filtersSource(),
   imageRowsSource: imageRowsSource(),
   unfilteredImageRowsSource: unfilteredImageRowsSource(),
+  failedPredictorImageSource: failedPredictorImageSource(),
   wrongLengthSource: wrongLengthSource(),
   blankRunSource: blankRunSource(),
   paddedLengthSource: paddedLengthSource(),
@@ -3087,6 +3115,55 @@ const chargeMeasurements = () => {
         },
       ]),
     ),
+    // Under a maxDecodedBytes of 64,887, the predictor's failure ends the reading of the FlateDecode output it reads from once it has read past 64,887 bytes and a tag for each of its rows, which the first chunk of 65,536 bytes does not pass.
+    'imageRows.failedPredictor': () =>
+      chargedOn(() => {
+        const document = loadDocument(inputs.failedPredictorImageSource, { maxDecodedBytes: 64_887 });
+        return {
+          documents: [document],
+          call: () => {
+            try {
+              Array.from(document.imageRows(pdfReference(10, 0)));
+            } catch (error: unknown) {
+              if (!(error instanceof ParseError)) {
+                throw error;
+              }
+              return;
+            }
+            expect.unreachable('The predictor must refuse the first tag.');
+          },
+        };
+      }),
+    // Under a maxDecodedBytes of 131,071, the failure of the last filter ends the reading of the FlateDecode output once the middle filter has read past it, which it has when the last fails.
+    'imageRows.failedMiddleFilter': () =>
+      chargedOn(() => {
+        const document = loadDocument(inputs.failedPredictorImageSource, { maxDecodedBytes: 131_071 });
+        return {
+          documents: [document],
+          call: () => {
+            try {
+              Array.from(document.imageRows(pdfReference(12, 0)));
+            } catch (error: unknown) {
+              if (!(error instanceof ParseError)) {
+                throw error;
+              }
+              expect(error).toMatchObject({ reason: 'stream-data', offset: 0 });
+              return;
+            }
+            expect.unreachable('The last ASCIIHexDecode filter must refuse its first byte.');
+          },
+        };
+      }),
+    'renderPage.failedPredictorChain': () =>
+      chargedOn(() => {
+        const document = loadDocument(inputs.failedPredictorImageSource, { maxDecodedBytes: 64_887 });
+        return {
+          documents: [document],
+          call: () => {
+            expect(renderPage(document, 0, { size: PPI_72 }).warnings.map(({ kind }) => kind)).toStrictEqual(['image-damaged']);
+          },
+        };
+      }),
     'walkPaints.everyDraw': () => charged(paints, document => walkPaints(document, 0, () => undefined)),
     'walkPaints.oncePerState': () => charged(paints, document => walkPaints(document, 0, () => undefined, { forms: 'once-per-state' })),
     'walkPaints.keptFormContent': () => chargedFormWalk(inputs.keptFormContentSource),
