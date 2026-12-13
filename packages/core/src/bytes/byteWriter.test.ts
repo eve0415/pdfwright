@@ -21,6 +21,11 @@ describe('growable byte writer', () => {
     ['abcd', 4, 3, 'abcdabc'],
     ['abc', 2, 3, 'abcbcb'],
     ['abc', 1, 4, 'abccccc'],
+    // Past 32 bytes a copy is written in bulk: one copy without overlap, a fill for distance 1, and runs that double for distances 2 and 3.
+    ['abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMN', 40, 33, `abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNabcdefghijklmnopqrstuvwxyzABCDEFG`],
+    ['abc', 1, 40, `abc${'c'.repeat(40)}`],
+    ['abc', 2, 33, `abc${'bc'.repeat(16)}b`],
+    ['abcd', 3, 100, `abcd${'bcd'.repeat(33)}b`],
   ])('copies a back-reference into %s at distance %i for %i bytes as %s', (start, distance, length, expected) => {
     const writer = new ByteWriter();
     writer.writeAscii(start);

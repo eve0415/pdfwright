@@ -1,6 +1,10 @@
 // RFC 1951, 3.2.6: the largest fixed literal/length symbol is 287, which fits in nine bits.
 export const HUFFMAN_SYMBOL_BITS = 9;
 export const HUFFMAN_SYMBOL_MASK: number = (1 << HUFFMAN_SYMBOL_BITS) - 1;
+// A Huffman table indexes its root by the first nine bits of a code, as zlib's inflate does for literal/length codes; longer codes continue in subtables.
+export const HUFFMAN_ROOT_BITS = 9;
+// Marks a root entry that links to a subtable: the subtable's offset in bits 16 and up, and its index width in bits 0 to 3. A code's entry, at most (15 << 9) | 287, never has this bit.
+export const HUFFMAN_LINK: number = 1 << 15;
 
 // RFC 1951, 3.2.5: base values and extra-bit counts for length symbols 257-285 and distance symbols 0-29.
 export const LENGTH_BASE: ReadonlyArray<number> = [
