@@ -172,7 +172,6 @@ export type ObjectLocation =
   | { readonly kind: 'free' }
   | { readonly kind: 'absent' };
 
-/** Reads and edits pages and indirect objects, then saves incrementally or in full; `page` is zero-based, decoded streams default to a 16 MiB cap, invalid calls raise InvalidArgumentError, and ISO 32000-1:2008, 7.3, 7.5, and 7.7 define its PDF objects. */
 /** Options for `read`. An invalid value throws InvalidArgumentError with reason `stream-options`. */
 export interface ReadOptions {
   /**
@@ -182,6 +181,7 @@ export interface ReadOptions {
   readonly streamData?: 'memory' | 'omit';
 }
 
+/** Reads and edits pages and indirect objects, then saves incrementally or in full; `page` is zero-based, decoded streams default to a 16 MiB cap, invalid calls raise InvalidArgumentError, and ISO 32000-1:2008, 7.3, 7.5, and 7.7 define its PDF objects. */
 export interface LoadedDocument {
   /** A copy of the structure, so that changing it cannot change what a save writes. */
   readonly structure: DocumentStructure;
