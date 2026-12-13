@@ -17,6 +17,18 @@ describe('growable byte writer', () => {
   });
 
   it.each([
+    [299, 300],
+    [300, 300],
+    [301, 301],
+  ])('grows no further than the %i bytes it is told to expect, or the 300 written past its initial capacity, holding every one', (most, capacity) => {
+    const writer = new ByteWriter(most);
+    writer.writeAscii('ab');
+    writer.writeBytes(new Uint8Array(297).fill(0x7a));
+    writer.writeByte(0x21);
+    expect([writer.capacity, writer.length, latin1(writer.toUint8Array())]).toStrictEqual([capacity, 300, `ab${'z'.repeat(297)}!`]);
+  });
+
+  it.each([
     ['abc', 3, 3, 'abcabc'],
     ['abcd', 4, 3, 'abcdabc'],
     ['abc', 2, 3, 'abcbcb'],

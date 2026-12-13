@@ -262,6 +262,62 @@ const entry = (type: number, offset: number, generation: number): string => {
   return String.fromCodePoint(type) + field + String.fromCodePoint(Math.floor(generation / 256), generation % 256);
 };
 
+// A file whose object 4, which no page uses, has the body `body`.
+const objectFile = (body: string): Uint8Array<ArrayBuffer> =>
+  buildPdf([
+    {
+      xref: 'classic',
+      trailer: '/Root 1 0 R',
+      objects: [
+        { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+        { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+        { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 10 20]>>' },
+        { number: 4, body },
+      ],
+    },
+  ]).bytes;
+
+// What a read gives: the kind of the object it returns, or the reason of a ResourceLimitError, or the class of any other error.
+const outcomeOf = (read: () => ReadonlyPdfObject): string => {
+  try {
+    return read().kind;
+  } catch (error: unknown) {
+    return error instanceof ResourceLimitError ? error.reason : error instanceof Error ? error.name : 'thrown';
+  }
+};
+
+// Bodies of object 4 with a literal string of 20,000 bytes in a dictionary, escaped so that it is decoded byte by byte, or after the endstream keyword of a stream, where endobj belongs: closed, or of 262,144 bytes running to the end of the file.
+const literals = {
+  'in a dictionary': `<</Pad (\\101${'A'.repeat(20_000)})>>`,
+  'after endstream': `${streamBody('', 'hello')}\n(${'A'.repeat(20_000)})`,
+  'after endstream, unterminated': `${streamBody('', 'hello')}\n(${'A'.repeat(262_144)}`,
+} as const;
+
+// A damaged file, whose startxref points into its header, with a literal string of `length` bytes in object 4's dictionary or in a trailer before object 4, which only a reconstruction reads.
+const damagedWithString = (place: 'object' | 'trailer', length: number): Uint8Array => {
+  const pad = `/Pad (${'A'.repeat(length)})`;
+  const { text } = buildPdf([
+    {
+      xref: 'classic',
+      trailer: '/Root 1 0 R',
+      objects: [
+        { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+        { number: 2, body: '<</Type/Pages/Kids[]/Count 0>>' },
+        { number: 4, body: `<<${place === 'object' ? pad : ''}>>` },
+      ],
+    },
+  ]);
+  const damaged = text.replace(/startxref\s+\d+/u, 'startxref 7');
+  return latin1Bytes(place === 'object' ? damaged : damaged.replace('4 0 obj', `trailer\n<<${pad}>>\n4 0 obj`));
+};
+
+// A read of object 4 under `maxProcessedBytes`, from a source that records the length of each read in `reads`.
+const readUnder = (body: string, maxProcessedBytes: number, reads: Array<readonly [number, number]> = []) => {
+  const document = loadDocument(sourceOf(objectFile(body), reads), { sourcePageBytes: PAGE, sourceCacheBytes: 2 * PAGE });
+  reads.length = 0;
+  return () => createBudget([document], { maxProcessedBytes }).run(() => document.read(pdfReference(4, 0)));
+};
+
 describe('loading from a random-access source', () => {
   it('renders, reads and charges as the same file given as an array of segments of the page size, but for the copies read and encodedStream make of data across pages', () => {
     const bytes = filePdf([5000, 300, 7000]);
@@ -439,6 +495,50 @@ describe('loading from a random-access source', () => {
       loadCharge(maxProcessedBytes => loadDocument(segmentsOf(bytes, PAGE + 1), { maxProcessedBytes })),
     );
   });
+
+  it.each(['in a dictionary', 'after endstream', 'after endstream, unterminated'] as const)(
+    'refuses a literal string %s that runs across pages before reading a window of more than one byte past the processed bytes left',
+    shape => {
+      const reads: Array<readonly [number, number]> = [];
+      expect(readUnder(literals[shape], 13_000, reads)).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
+      expect(reads.filter(([, length]) => length > 13_001)).toStrictEqual([]);
+    },
+  );
+
+  it.each([
+    // A string where endobj belongs is damage, which the read reports once the parse that finds it is charged.
+    ['in a dictionary', 48_636, 'dictionary'],
+    ['after endstream', 20_415, 'ParseError'],
+  ] as const)('reads a literal string %s under the %i processed bytes it is charged, and refuses it with one byte fewer', (shape, charged, read) => {
+    expect([outcomeOf(readUnder(literals[shape], charged)), outcomeOf(readUnder(literals[shape], charged - 1))]).toStrictEqual([read, 'max-processed-bytes']);
+  });
+
+  it.each(['object', 'trailer'] as const)(
+    'refuses, in a reconstruction, a literal string in the %s that runs across pages before reading a window of more than one byte past the processed bytes left',
+    place => {
+      const reads: Array<readonly [number, number]> = [];
+      expect(
+        refusedBy(() => loadDocument(sourceOf(damagedWithString(place, 262_144), reads), { maxLoadProcessedBytes: 13_000, sourcePageBytes: PAGE })),
+      ).toStrictEqual(expect.objectContaining({ reason: 'max-processed-bytes' }));
+      expect(reads.filter(([, length]) => length > 13_001)).toStrictEqual([]);
+    },
+  );
+
+  it.each([
+    ['object', 27_401],
+    ['trailer', 27_554],
+  ] as const)(
+    'reconstructs a file with a literal string in the %s across pages under the %i processed bytes the same file in one array needs, and refuses it with one byte fewer',
+    (place, charged) => {
+      const bytes = damagedWithString(place, 20_000);
+      const paged = (maxLoadProcessedBytes: number) => refusedBy(() => loadDocument(sourceOf(bytes), { maxLoadProcessedBytes, sourcePageBytes: PAGE }))?.reason;
+      expect([loadCharge(maxLoadProcessedBytes => loadDocument(bytes, { maxLoadProcessedBytes })), paged(charged), paged(charged - 1)]).toStrictEqual([
+        charged,
+        undefined,
+        'max-processed-bytes',
+      ]);
+    },
+  );
 
   it('reconstructs a stream of 64 pages through its pages, reading no more than two pages at once, and renders, warns and charges as the same file in segments', () => {
     const { text } = buildPdf([{ xref: 'classic', trailer: '/Root 1 0 R', objects: pageObjects([content(0, 64 * PAGE, false)]) }]);
