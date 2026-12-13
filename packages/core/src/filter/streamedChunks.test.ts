@@ -937,6 +937,47 @@ describe('streamedChunks', () => {
         expect(whole.charged).toBe(1_048_577);
       });
     });
+
+    describe('through a filter between them that reads much and outputs little', () => {
+      // The middle ASCIIHexDecode filter's input, which FlateDecode outputs: a chunk of 65,536 bytes, G and then zeros, in 131,072 characters, a MiB of spaces, and G, which is not a hexadecimal digit, at offset 1,179,648. The last ASCIIHexDecode filter fails on G, its first byte.
+      const middle = latin1Bytes(`47${'30'.repeat(65_535)}${' '.repeat(1_048_576)}G`);
+      const stream = streamOf(deflateZlib(middle), [{ name: 'Fl' }, { name: 'AHx' }, { name: 'AHx' }]);
+
+      it.each<readonly [string, number, number]>([
+        ['one byte below the output the middle filter has read when the drain begins, reads no more of it', 131_071, 0],
+        ['at the output the middle filter has read when the drain begins, reads one chunk more', 131_072, 65_536],
+      ])('stops reading the FlateDecode output under a maxDecodedBytes %s, and throws the error of the last filter', (_name, maxDecodedBytes, more) => {
+        const capped = decodeStreamed(stream, { maxDecodedBytes });
+        expect(failure(capped.error)).toStrictEqual({ type: 'ParseError', reason: 'stream-data', offset: 0 });
+        // Two chunks of FlateDecode output, the one more, and the middle filter's chunk.
+        expect(capped.charged).toBe(131_072 + more + 65_536);
+        expect(failure(decodeWhole(stream, maxDecodedBytes).error)).toStrictEqual({ type: 'ResourceLimitError', reason: 'max-decoded-bytes' });
+      });
+
+      it('reads the whole FlateDecode output without a limit, and throws the error of the middle filter, as decodeStream does', () => {
+        const whole = decodeStreamed(stream);
+        expect(failure(whole.error)).toStrictEqual({ type: 'ParseError', reason: 'stream-data', offset: 1_179_648 });
+        expect(failure(decodeWhole(stream).error)).toStrictEqual({ type: 'ParseError', reason: 'stream-data', offset: 1_179_648 });
+        expect(whole.charged).toBe(middle.length + 65_536);
+      });
+    });
+
+    it.each<readonly [string, number, Failure]>([
+      ['past which, the error of the last filter', 131_072, { type: 'ParseError', reason: 'stream-data', offset: 0 }],
+      [
+        'within which, the error of the middle filter, as decodeStream throws it',
+        Number.MAX_SAFE_INTEGER,
+        { type: 'ParseError', reason: 'stream-data', offset: 131_072 },
+      ],
+    ])('throws, where the middle of three filters fails while the last reads on and the output of the first runs on %s', (_name, maxDecodedBytes, expected) => {
+      // The middle ASCIIHexDecode filter outputs a chunk of 65,536 bytes, G and then zeros, which the last fails on at its first byte, and then fails on G at offset 131,072, after which the first filter outputs 70,000 spaces more, so that the middle filter reads past 131,072 bytes of that output as soon as it fails.
+      const middle = latin1Bytes(`47${'30'.repeat(65_535)}G${' '.repeat(70_000)}`);
+      const stream = streamOf(hex(middle), [{ name: 'AHx' }, { name: 'AHx' }, { name: 'AHx' }]);
+      expect(failure(decodeStreamed(stream, { maxDecodedBytes }).error)).toStrictEqual(expected);
+      expect(failure(decodeWhole(stream, maxDecodedBytes).error)).toStrictEqual(
+        maxDecodedBytes === Number.MAX_SAFE_INTEGER ? expected : { type: 'ResourceLimitError', reason: 'max-decoded-bytes' },
+      );
+    });
   });
 
   describe('refused filters', () => {

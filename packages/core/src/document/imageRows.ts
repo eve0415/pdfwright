@@ -123,7 +123,7 @@ const readGeometry = (objects: EditedObjects, entries: PdfDictionaryEntries): Ge
 /**
  * Opens the rows of the image XObject `reference` names, inside the running operation: resolves the stream, checks its filters, reads its geometry, checks `options` and every row size against maxRowBytes, and reads the decode parameters its filters read, so that every refusal that needs no data is thrown here.
  * Returns the reading itself, to run inside the steps of a read: it charges the encoded bytes and each filter's output to the running meter as decodeStream charges them, and yields Height rows of ceil(Width × components × BitsPerComponent / 8) bytes (ISO 32000-1:2008, 8.9.3), each a fresh array, reading no chunk past the last row.
- * A filter that ends or fails reads the output of the one before it on only as far as `maxDecodedBytes`, the document's limit on a filter's output, as streamedChunks describes.
+ * A filter that ends or fails reads the output of the filters before it on only while each is within `maxDecodedBytes`, the document's limit on a filter's output, as streamedChunks describes.
  */
 export const openImageRows = (
   objects: EditedObjects,

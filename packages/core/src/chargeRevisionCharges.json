@@ -42,6 +42,7 @@
     "imageRows.unfiltered": 40960,
     "imageRows.identityCrypt": 40960,
     "imageRows.failedPredictor": 135246,
+    "imageRows.failedMiddleFilter": 200535,
     "walkPaints.editedFontEveryDraw": 58727482,
     "walkPaints.editedFontOncePerState": 58716456,
     "walkPaints.recordAfterEdit": 58726541,
