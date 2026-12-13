@@ -791,6 +791,20 @@ const lengthOverData = (declared: number, data: string) => {
   return { bytes: latin1Bytes(built.text.replace(/startxref\s+\d+/u, 'startxref 7')), start: built.offsets.get(4) ?? 0 };
 };
 
+// A file whose classic cross-reference section, read in one window, runs from the keyword xref at `start` through the `>>` of its trailer dictionary, `length` bytes across three pages.
+const longSection = () => {
+  const objects: Array<TestObject> = [
+    { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+    { number: 2, body: '<</Type/Pages/Kids[]/Count 0>>' },
+  ];
+  for (let number = 3; number <= 601; number++) {
+    objects.push({ number, body: 'null' });
+  }
+  const { text } = buildPdf([{ xref: 'classic', trailer: '/Root 1 0 R', objects }]);
+  const start = Number(/startxref\s+(\d+)/u.exec(text)?.[1]);
+  return { bytes: latin1Bytes(text), start, length: text.indexOf('>>', text.indexOf('trailer', start)) + 2 - start };
+};
+
 describe('a read of the source too long to hold', () => {
   // 2^50 bytes, past the length of any ArrayBuffer an engine allocates, so the array for a read of all of it cannot be created (ECMA-262 16th edition (ES2025), 6.2.9.1).
   const HUGE = 2 ** 50;
@@ -904,6 +918,23 @@ describe('a read of the source too long to hold', () => {
     expect(read).toThrow(ResourceLimitError);
     expect(read).toThrow(expect.objectContaining({ reason: 'max-read-bytes', offset: start }));
     expect(reads.filter(([, length]) => length > PAGE)).toStrictEqual([]);
+  });
+
+  it('loads a file whose classic cross-reference section is as long as maxReadBytes', () => {
+    const { bytes, length } = longSection();
+    expect(length).toBeGreaterThan(2 * PAGE);
+    const reads: Array<readonly [number, number]> = [];
+    expect(loadDocument({ ...sourceOf(bytes, reads), maxReadBytes: length }, { sourcePageBytes: PAGE }).pageCount).toBe(0);
+    expect(reads.filter(([, read]) => read > length)).toStrictEqual([]);
+  });
+
+  it('refuses a file whose classic cross-reference section is one byte longer than maxReadBytes with max-read-bytes at its keyword xref', () => {
+    const { bytes, start, length } = longSection();
+    const reads: Array<readonly [number, number]> = [];
+    const load = () => loadDocument({ ...sourceOf(bytes, reads), maxReadBytes: length - 1 }, { sourcePageBytes: PAGE });
+    expect(load).toThrow(ResourceLimitError);
+    expect(load).toThrow(expect.objectContaining({ reason: 'max-read-bytes', offset: start }));
+    expect(reads.filter(([, read]) => read > length - 1)).toStrictEqual([]);
   });
 
   it("keeps a RangeError the source's read throws as source-read-failed, its cause", () => {
