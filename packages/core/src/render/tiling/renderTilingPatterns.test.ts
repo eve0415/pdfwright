@@ -155,6 +155,16 @@ describe('placing and repeating the cell', () => {
     },
   );
 
+  it('draws a cell whose TilingType cannot be read as one whose TilingType is not 2', () => {
+    // TilingType decides only whether a stretched cell is warned of, so a reference to an object that cannot be parsed leaves the cell drawn: red over the first pixel of every 2.
+    const page = drawn(4, 1, '/Pattern<</P 10 0 R>>', '/Pattern cs /P scn 0 0 4 1 re f', [
+      { number: 10, body: streamBody('/PatternType 1/PaintType 1/TilingType 20 0 R/BBox[0 0 1 1]/XStep 2/YStep 1/Resources<<>>', '1 0 0 rg 0 0 1 1 re f') },
+      { number: 20, body: '<</Unclosed' },
+    ]);
+    expect(pixels(page)).toStrictEqual(expectedPixels(4, 1, x => (wrapped(x, 2) < 1 ? RED : WHITE)));
+    expect(page.warnings).toStrictEqual([]);
+  });
+
   it("draws a tiling pattern a cell fills with inside that cell, placed by the cell's own space", () => {
     // ISO 32000-1:2008, 8.7.3.1: the inner pattern's parent content stream is the outer cell, so it repeats every 2 from the cell's origin: red over u 0 to 1 of the outer cell's bottom row.
     const page = drawn(8, 4, '/Pattern<</P 10 0 R>>', '/Pattern cs /P scn 0 0 8 4 re f', [

@@ -777,7 +777,7 @@ export class PageDrawer {
     return { depth: 0, tile };
   }
 
-  // The cell's BBox, ordered, and its XStep and YStep (ISO 32000-1:2008, Table 75), or undefined when the BBox is not four numbers or a step is not a number other than 0.
+  // The cell's BBox, ordered, its XStep and YStep, and its TilingType where it can be read as a number (ISO 32000-1:2008, Table 75), or undefined when the BBox is not four numbers or a step is not a number other than 0.
   private cellOf(pattern: PdfStream): TilingCell | undefined {
     const { document } = this.parts;
     const box = numbersOf(document, pattern.dictionary.get(BBOX));
@@ -790,7 +790,15 @@ export class PageDrawer {
       return undefined;
     }
     const [x0 = 0, y0 = 0, x1 = 0, y1 = 0] = box;
-    const tilingType = numberOf(document.objects.deref(pattern.dictionary.get(TILING_TYPE)));
+    // TilingType decides only whether a stretched cell is warned of, so one that cannot be read is taken as absent rather than refusing the cell.
+    let tilingType: number | undefined;
+    try {
+      tilingType = numberOf(document.objects.deref(pattern.dictionary.get(TILING_TYPE)));
+    } catch (error: unknown) {
+      if (!unreadable(error)) {
+        throw error;
+      }
+    }
     return { box: [Math.min(x0, x1), Math.min(y0, y1), Math.max(x0, x1), Math.max(y0, y1)], xStep, yStep, tilingType };
   }
 
