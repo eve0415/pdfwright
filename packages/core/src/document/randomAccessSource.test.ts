@@ -253,6 +253,25 @@ describe('loading from a random-access source', () => {
     expect(read.value).not.toHaveProperty('data');
   });
 
+  it("reads a dictionary that runs across pages without its data, reading no page of data past twice the object's length to its data", () => {
+    // The dictionary's 10,000-byte string runs across about three pages, past the first copy that parsing makes of the object and within the second, which is twice as long; the image's 100,000 bytes of data run across about twenty-five more.
+    const samples = noise(100_000, 3);
+    const dictionary = `/Type/XObject/Subtype/Image/Width 100/Height 1000/ColorSpace/DeviceGray/BitsPerComponent 8/Note (${'n'.repeat(10_000)})`;
+    const bytes = filePdf([10], streamBody(dictionary, latin1Text(samples)));
+    const { start, end } = dataOf(bytes);
+    const text = latin1Text(bytes);
+    const object = text.lastIndexOf('5 0 obj', text.indexOf('/Subtype/Image'));
+    const reads: Array<readonly [number, number]> = [];
+    const paged = loadDocument(sourceOf(bytes, reads), { sourcePageBytes: PAGE, sourceCacheBytes: 2 * PAGE });
+    reads.length = 0;
+    const read = dictionaryOf(paged);
+    const beyond = [Math.ceil((object + 2 * (start - object)) / PAGE) * PAGE, Math.floor(end / PAGE) * PAGE] as const;
+    expect([start - object > 2 * PAGE, end - start, beyond[1] - beyond[0] >= 8 * PAGE]).toStrictEqual([true, 100_000, true]);
+    expect(reads.filter(([offset, length]) => offset < beyond[1] && offset + length > beyond[0])).toStrictEqual([]);
+    expect(read).toStrictEqual(dictionaryOf(loadDocument(segmentsOf(bytes, PAGE))));
+    expect(read.value).not.toHaveProperty('data');
+  });
+
   it('charges read and encodedStream the copy of data that ends one byte into the next page, and nothing for data that ends at the end of its page', () => {
     // The image's 5,000 bytes of data end at `end`, which with pages of `end` bytes is the end of page 0 and with one byte fewer the first byte of page 1.
     const bytes = filePdf([10], imageBody('raw', 50, 50, 1));

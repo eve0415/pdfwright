@@ -176,7 +176,9 @@ export type ObjectLocation =
 export interface ReadOptions {
   /**
    * How a stream's data is read: 'memory', the default, reads it into memory as `read` describes; 'omit' returns the stream's dictionary alone, as written, without its data (ISO 32000-1:2008, 7.3.8.1).
-   * With 'omit', a stream from a source read in pages whose Length holds has no page read that holds only its data, though parsing reads the page where its data ends to find `endstream`; a stream whose Length does not hold is parsed as any read parses it, searching its data for `endstream`. A converted image's bytes are not generated. Free, absent, deleted and mismatched references read as without the option, and other objects are read as they are.
+   * With 'omit', from a source read in pages, a stream whose Length holds and whose object lies in one page from its object number through the `stream` keyword has no page read that holds only its data, though parsing reads the page where its data ends to find `endstream`.
+   * An object that runs past that page before its data is parsed from copies of the source from its start that double in length until one holds the dictionary, so the last copy can reach into pages that hold only data, though no further from the object's start than twice the length from there to the data.
+   * A stream whose Length does not hold is parsed as any read parses it, searching its data for `endstream`. A converted image's bytes are not generated. Free, absent, deleted and mismatched references read as without the option, and other objects are read as they are.
    */
   readonly streamData?: 'memory' | 'omit';
 }
