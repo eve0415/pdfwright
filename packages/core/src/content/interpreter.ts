@@ -2993,12 +2993,15 @@ class Interpreter {
     return `${owner}/${latin1(name)}`;
   }
 
-  // Whether every reference a read of a graphics state followed names an object in use with its generation that no edit set or added, at the revision the kept reads hold, so that reading it again gives what it gave, with no warning of the document.
+  // Whether every reference a read of a graphics state followed names an object in use with its generation that no edit set or added and that repeats no key of a dictionary in it, at the revision the kept reads hold, so that reading it again gives what it gave; a repeated key warns at each parse of its object (7.3.7), and a handler asking for ambiguities is told of it again for each parse.
   private settled(following: ReadonlyArray<PdfReference>): boolean {
     const { objects } = this.document;
     return (
       objects.objectRevision === this.keptStatesRevision &&
-      following.every(({ objectNumber, generation }) => !objects.changes.has(objectNumber) && objects.generationOf(objectNumber) === generation)
+      following.every(
+        ({ objectNumber, generation }) =>
+          !objects.changes.has(objectNumber) && objects.generationOf(objectNumber) === generation && !objects.store.hasDuplicateKeys(objectNumber),
+      )
     );
   }
 
@@ -3074,6 +3077,10 @@ class Interpreter {
     const recognised = blend === undefined ? undefined : (known ?? 'Normal');
     const mask = this.deref(parameters.get(SOFT_MASK));
     const maskDictionary = dictionaryOf(mask);
+    if (maskDictionary !== undefined) {
+      // A state with an SMask dictionary is not kept, so the reads of its mask and of the group drawn for it, bounded only by maxOperations, are not noted.
+      this.following = undefined;
+    }
     const replaced = this.state.softMask;
     let softMask = replaced;
     // Table 58, SMask: "altering it with the gs operator completely replaces the old value with the new one"; the name None removes it.

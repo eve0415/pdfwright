@@ -15,7 +15,7 @@ import { renderPage } from '../render/renderPage.ts';
 import { streamBody } from '../testing/pdfBuilder.ts';
 import { textPdfBytes } from '../testing/textPdf.ts';
 
-import { interpretPage } from './interpreter.ts';
+import { interpretPage, KEPT_GRAPHICS_STATES } from './interpreter.ts';
 
 const FIRST_STATE = 100;
 const STROKE = '0 400 m 600 400 l S';
@@ -106,6 +106,23 @@ describe('graphics states kept for later gs operators', () => {
     const run = strokes(bytes, 4, { maxKeptGraphicsStates });
     expect(run.reads).toStrictEqual(reads);
     expect(run.strokes).toStrictEqual(strokes(bytes, 4, { maxKeptGraphicsStates: 0 }).strokes);
+  });
+
+  // 7.3.7: a dictionary "should" not repeat a key, and the document warns at each parse of one that does, so a state whose object repeats one is read, and parsed, at each selection, as when no state is kept.
+  it('reads a state whose object repeats a key at each selection', () => {
+    // G1 also repeats a key, so that neither state is kept and each gs parses its object as it does when none is.
+    const bytes = statesPage(['<</LW 2/LW 3>>', '<</LW 4/LW 5>>'], ['G0', 'G0', 'G1', 'G0', 'G1', 'G0'].map(name => `/${name} gs ${STROKE}`).join(' '));
+    const duplicateKeys = (maxKeptGraphicsStates: number) => {
+      const { document, reads } = counted(bytes);
+      const parts = internalsOf(document);
+      if (parts === undefined) {
+        throw new Error('the document has no internals');
+      }
+      withOperation([document], parts, () => interpretPage(parts, 0, { maxKeptGraphicsStates, draw: () => undefined }));
+      return { reads: stateReads(reads, 2), warnings: document.warnings.filter(({ code }) => code === 'duplicate-key').length };
+    };
+    expect(duplicateKeys(KEPT_GRAPHICS_STATES)).toStrictEqual({ reads: [3, 2], warnings: 5 });
+    expect(duplicateKeys(0)).toStrictEqual({ reads: [3, 2], warnings: 5 });
   });
 
   it('reads a state again after an edit of it made during the call', () => {
