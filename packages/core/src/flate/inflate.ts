@@ -9,7 +9,7 @@ import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
-import { refuseAfter } from '../error/workBudget.ts';
+import { STOP_POLL_BYTES, refuseAfter } from '../error/workBudget.ts';
 import { isSourceStreamBytes } from '../object/streamBytes.ts';
 
 import { adler32, updateAdler32 } from './adler32.ts';
@@ -70,11 +70,14 @@ export class InflateOutput {
   private readonly meter: WorkMeter | undefined;
   private charged = 0;
   private blocks = 0;
+  // The output length at which the meter is next told what has been inflated and not charged, so that its stop checks run as the output grows within a block.
+  private pollAt: number;
 
   constructor(limit: number, meter: WorkMeter | undefined) {
     this.limit = limit;
     this.meter = meter;
     this.cap = meter === undefined ? limit : Math.min(limit, meter.remaining);
+    this.pollAt = meter === undefined ? Number.POSITIVE_INFINITY : STOP_POLL_BYTES;
   }
 
   /** Charges the bytes inflated and not yet charged, and takes the meter's room again, for an inflate whose meter other work can charge while it runs. */
@@ -105,8 +108,22 @@ export class InflateOutput {
     }
   }
 
+  // Runs the meter's stop checks when they are due with the output so far and `additional` bytes about to be written counted as pending.
+  private pollDue(additional: number): void {
+    const end = this.bytes.length + additional;
+    this.pollAt = end - (end % STOP_POLL_BYTES) + STOP_POLL_BYTES;
+    this.meter?.pollWhenDue(end - this.charged);
+  }
+
   private reserve(additional: number): void {
-    if (this.bytes.length + additional <= this.cap) {
+    const end = this.bytes.length + additional;
+    if (end <= this.cap && end < this.pollAt) {
+      return;
+    }
+    if (end >= this.pollAt) {
+      this.pollDue(additional);
+    }
+    if (end <= this.cap) {
       return;
     }
     if (this.bytes.length + additional > this.limit || this.meter === undefined) {
@@ -126,6 +143,9 @@ export class InflateOutput {
   append(data: Uint8Array): void {
     const length = Math.min(data.length, this.cap - this.bytes.length);
     this.bytes.writeBytes(data.subarray(0, length));
+    if (this.bytes.length >= this.pollAt) {
+      this.pollDue(0);
+    }
     if (length < data.length) {
       this.reserve(1);
     }

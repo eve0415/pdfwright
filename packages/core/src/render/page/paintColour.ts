@@ -186,6 +186,10 @@ class BuildOutputMeter implements WorkMeter {
   poll(): void {
     this.operation.poll();
   }
+
+  pollWhenDue(pending?: number): void {
+    this.operation.pollWhenDue(pending);
+  }
 }
 
 /** A function stream's decoded data and the bytes its filters wrote, 0 where they wrote none or where their output was not metered. */

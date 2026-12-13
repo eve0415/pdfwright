@@ -2356,6 +2356,9 @@ class Interpreter {
       poll: (): void => {
         meter.poll();
       },
+      pollWhenDue: (pending?: number): void => {
+        meter.pollWhenDue(pending);
+      },
     };
     const data = decodedBytes(this.document, stream, keeping ? counted : meter);
     if (typeof data !== 'string') {

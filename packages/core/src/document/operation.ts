@@ -408,4 +408,7 @@ export const runningMeter: WorkMeter = {
   poll: (): void => {
     currentMeter().poll();
   },
+  pollWhenDue: (pending?: number): void => {
+    currentMeter().pollWhenDue(pending);
+  },
 };

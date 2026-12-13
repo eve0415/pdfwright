@@ -15,6 +15,7 @@ import {
   rect,
 } from '@pdfwright/core';
 import { buildPdf, latin1Text, streamBody } from '@pdfwright/core/testing';
+import { deflate, Z_FIXED } from 'pako';
 import { describe, expect, it } from 'vitest';
 
 import fograBytes from '../../../../tests/fixtures/icc/fogra28l.icc?icc-bytes';
@@ -180,6 +181,17 @@ describe('shouldStop', () => {
       ['done', 1],
       ['stopped', 2],
     ]);
+  });
+
+  // 4 MiB of zeros, which zlib writes in far fewer than 256 blocks: in fixed Huffman codes as matches of 258 bytes, about 26 KB of encoded data, and stored, a little over 4 MiB of it.
+  // The decode asks when it starts, once more when the encoded data it charges first passes a multiple of 65,536 bytes, as the stored data does, and once for each 65,536 bytes it inflates, 64 in all.
+  it.each([
+    ['fixed Huffman codes', { strategy: Z_FIXED }, 65],
+    ['stored blocks', { level: 0 }, 66],
+  ] as const)('asks as a deflate block in %s inflates each further 65,536 bytes, though a whole decode charges them only once it ends', (_, settings, asks) => {
+    const { shouldStop, during } = counter();
+    const document = loadDocument(pdf('', [streamBody('/Filter/FlateDecode', latin1Text(deflate(new Uint8Array(4 * 1_048_576), settings)))]), { shouldStop });
+    expect(during(Number.POSITIVE_INFINITY, () => document.decodeStream(pdfReference(5, 0)))).toStrictEqual(['done', asks]);
   });
 
   it('stops on any answer but false, and on a throw, with the thrown value as the cause', () => {

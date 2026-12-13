@@ -2,8 +2,8 @@ import type { ResourceLimitReason } from './resourceLimitError.ts';
 
 import { ResourceLimitError } from './resourceLimitError.ts';
 
-/** The budget a decoder checks before writing output and charges for the bytes it produces, and polls for a stop where it works without charging. */
-export type WorkMeter = Pick<WorkBudget, 'remaining' | 'charge' | 'refuse' | 'poll'>;
+/** The budget a decoder checks before writing output and charges for the bytes it produces, and polls for a stop where it works without charging or charges only once it ends. */
+export type WorkMeter = Pick<WorkBudget, 'remaining' | 'charge' | 'refuse' | 'poll' | 'pollWhenDue'>;
 
 /** A check of a caller's `shouldStop`, which throws to stop the work and returns to let it go on. */
 export type StopCheck = () => void;
@@ -45,10 +45,19 @@ export class WorkBudget {
     this.pollWhenDue();
   }
 
-  /** Runs this budget's stop checks once its charges have reached the next multiple of STOP_POLL_BYTES past the last run, or past the start for the first. */
-  pollWhenDue(): void {
-    if (this.used >= this.nextPoll) {
-      this.nextPoll = this.used - (this.used % STOP_POLL_BYTES) + STOP_POLL_BYTES;
+  /**
+   * Runs the stop checks of this budget and of every budget it lies inside, each once its charges, with `pending` bytes of work done and not yet charged, have reached the next multiple of STOP_POLL_BYTES past its last run, or past the start for the first.
+   * Work that charges its bytes only once it ends passes the bytes done so far as `pending`, so that it is asked as often as work that charges as it goes, and not again for the same multiple when it charges them.
+   */
+  pollWhenDue(pending = 0): void {
+    this.pollOwnWhenDue(pending);
+  }
+
+  /** Runs this budget's own stop checks once its charges and `pending` have reached the next multiple of STOP_POLL_BYTES past the last run. */
+  pollOwnWhenDue(pending: number): void {
+    const reached = this.used + pending;
+    if (reached >= this.nextPoll) {
+      this.nextPoll = reached - (reached % STOP_POLL_BYTES) + STOP_POLL_BYTES;
       this.pollOwn();
     }
   }
@@ -155,8 +164,12 @@ export class NestedBudget extends WorkBudget {
       throw tightest.error();
     }
     this.pollWhenDue();
+  }
+
+  override pollWhenDue(pending = 0): void {
+    this.pollOwnWhenDue(pending);
     for (const budget of this.outers) {
-      budget.pollWhenDue();
+      budget.pollOwnWhenDue(pending);
     }
   }
 
@@ -211,6 +224,10 @@ export class CreditedBudget extends WorkBudget {
 
   override poll(): void {
     this.inner.poll();
+  }
+
+  override pollWhenDue(pending = 0): void {
+    this.inner.pollWhenDue(pending);
   }
 
   override exhausted(): WorkBudget | undefined {

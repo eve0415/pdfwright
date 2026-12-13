@@ -205,6 +205,25 @@ describe('stop checks', () => {
     expect(runs).toStrictEqual([196_618, 262_144]);
   });
 
+  it('counts pending work toward the next multiple, and does not run again for that multiple when the work is charged', () => {
+    const outer = polled();
+    const { budget, runs } = polled([outer.budget]);
+    budget.charge(1000);
+    budget.pollWhenDue(64_535);
+    expect([runs, outer.runs]).toStrictEqual([[], []]);
+    budget.pollWhenDue(64_536);
+    expect([runs, outer.runs]).toStrictEqual([[1000], [1000]]);
+    budget.charge(64_536);
+    expect([runs, outer.runs]).toStrictEqual([[1000], [1000]]);
+    budget.pollWhenDue(65_535);
+    expect([runs, outer.runs]).toStrictEqual([[1000], [1000]]);
+    budget.pollWhenDue(65_536);
+    expect([runs, outer.runs]).toStrictEqual([
+      [1000, 65_536],
+      [1000, 65_536],
+    ]);
+  });
+
   it('stops the charge that reaches the multiple on which the check throws, with the bytes charged up to it', () => {
     let calls = 0;
     const budget = processedBytesBudget(Number.MAX_SAFE_INTEGER, [], 'maxProcessedBytes', [
