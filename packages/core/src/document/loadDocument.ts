@@ -40,6 +40,7 @@ import { chargeSourceCopy } from '../object/streamBytes.ts';
 import { ByteSource } from '../parse/byteSource.ts';
 import { EndstreamIndex } from '../parse/endstreamIndex.ts';
 import { DEFAULT_MAX_TOKEN_BYTES } from '../parse/lexer.ts';
+import { HeldWarnings } from '../parse/loadWarning.ts';
 import { DEFAULT_MAX_OBJECT_VALUES } from '../parse/parseObject.ts';
 import { isOfferedSource, pagedSourceError } from '../parse/sourcePages.ts';
 import { fullRewrite } from '../save/fullRewrite.ts';
@@ -927,14 +928,20 @@ const load = (source: ByteSource, { options, limits }: { options: LoadOptions; l
     }
     return pages;
   };
-  // Under headerValidation 'on-read', the reading of the cross-reference data reads the pages of each store it builds, so that an entry they read that does not hold its object refuses that reading; the load keeps what the reads of the store it uses gave, and reports their warnings and damage once it has that store.
+  // Under headerValidation 'on-read', the reading of the cross-reference data reads the pages of each store it builds, so that an entry they read that does not hold its object refuses that reading; the load keeps what the reads of the store it uses gave, and reports their warnings, held as HeldWarnings holds them, and damage once it has that store.
   let probed:
-    | { readonly store: ObjectStore; readonly warnings: Array<LoadWarning>; readonly pages: Array<PageEntry> | undefined; readonly error?: ParseError }
+    | { readonly store: ObjectStore; readonly warnings: HeldWarnings; readonly pages: Array<PageEntry> | undefined; readonly error?: ParseError }
     | undefined;
   const probe: LoadPathProbe = (store, trailer) => {
-    const warnings: Array<LoadWarning> = [];
+    const warnings = new HeldWarnings();
     try {
-      probed = { store, warnings, pages: readPages(store, trailer, warning => warnings.push(warning)) };
+      probed = {
+        store,
+        warnings,
+        pages: readPages(store, trailer, warning => {
+          warnings.add(warning);
+        }),
+      };
     } catch (error: unknown) {
       if (!(error instanceof ParseError)) {
         throw error;
@@ -960,9 +967,7 @@ const load = (source: ByteSource, { options, limits }: { options: LoadOptions; l
     log.warn(warning);
   };
   const kept = probed?.store === read.store ? probed : undefined;
-  for (const warning of kept?.warnings ?? []) {
-    warn(warning);
-  }
+  kept?.warnings.replay(warn);
   if (kept?.error !== undefined) {
     throw kept.error;
   }

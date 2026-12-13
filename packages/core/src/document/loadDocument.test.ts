@@ -2074,6 +2074,46 @@ describe('header validation on read', () => {
     ]);
   });
 
+  // A file of `count` pages, objects 3 onward, none with Resources, so that the load reads the pages and warns once for each.
+  const bare = (count: number): Uint8Array => {
+    const numbers = Array.from({ length: count }, (_, index) => index + 3);
+    const kids = numbers.map(number => `${String(number)} 0 R`).join(' ');
+    return buildPdf([
+      {
+        xref: 'classic',
+        objects: [
+          catalog,
+          { number: 2, body: `<</Type/Pages/Kids[${kids}]/Count ${String(count)}>>` },
+          ...numbers.map(number => ({ number, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 10 10]>>' })),
+        ],
+        trailer: '/Root 1 0 R',
+      },
+    ]).bytes;
+  };
+
+  it.each([
+    { count: 1024, dropped: 0 },
+    { count: 1025, dropped: 1 },
+    { count: 1027, dropped: 3 },
+  ])('keeps the first 1024 of $count page warnings and counts $dropped more, as the full check does', ({ count, dropped }) => {
+    const bytes = bare(count);
+    const kept = Array.from({ length: 1024 }, (_, index) => index + 3).map(number => ({
+      code: 'resources-missing',
+      detail: `page ${String(number)} has no Resources, on itself or on an ancestor`,
+      objectNumber: number,
+    }));
+    const expected =
+      dropped === 0 ? kept : [...kept, { code: 'warnings-truncated', detail: `${String(dropped)} further warnings were not kept past the first 1024` }];
+    const onReadDocument = loadDocument(bytes, onRead);
+    const full = loadDocument(bytes);
+    expect([onReadDocument.structure.status, onReadDocument.warnings, full.structure.status, full.warnings]).toStrictEqual([
+      'intact',
+      expected,
+      'intact',
+      expected,
+    ]);
+  });
+
   it('refuses a value other than all and on-read', () => {
     // @ts-expect-error -- a caller without type checking can pass any value.
     expect(() => load(base.text, { headerValidation: 'lazy' })).toThrow(
