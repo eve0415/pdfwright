@@ -1,12 +1,9 @@
-import type { BoxName, EffectiveBox, ObjectResolver, PlacementBoxes } from './loadedPage.ts';
-import type { PageEntry } from './pageTree.ts';
+import type { BoxName, PlacementBoxes } from './loadedPage.ts';
 
 import { ParseError } from '../error/parseError.ts';
 import { ValidationError } from '../error/validationError.ts';
 
-import { effectivePlacementBoxes } from './loadedPage.ts';
-
-/** A page boundary and how it maps to the origin: the box clipped to the MediaBox, the page's Rotate and UserUnit, the size of the result in PDF points, and the matrix that maps the box to the origin. */
+/** A page boundary as a page is shown: the box clipped to the MediaBox, the page's Rotate and UserUnit, and the size of the rotated box in PDF points (ISO 32000-1:2008, 7.7.3.3, Table 30 and 14.11.2). */
 export interface PageGeometry {
   /** The box intersected with the MediaBox, as left, bottom, right and top in the page's unrotated coordinates. */
   readonly bbox: readonly [number, number, number, number];
@@ -17,12 +14,16 @@ export interface PageGeometry {
   readonly width: number;
   /** The height of the rotated box in default user space units multiplied by the UserUnit. */
   readonly height: number;
+}
+
+/** The geometry of a page boundary with the matrix that maps the box to the origin. */
+export interface PagePlacement extends PageGeometry {
   /** Maps the unrotated page space to the rotated box with its lower left corner at the origin, scaled by the UserUnit. */
   readonly matrix: ReadonlyArray<number>;
 }
 
 /** The geometry of the page boundary `box` from the boxes, Rotate and UserUnit read for it; throws ValidationError with reason `page-box-empty` for a box with no area inside the MediaBox, and ParseError for a Rotate that is not a multiple of 90 or a UserUnit that does not give finite positive dimensions. */
-export const pageGeometry = (boxes: PlacementBoxes, box: BoxName): PageGeometry => {
+export const pageGeometry = (boxes: PlacementBoxes, box: BoxName): PagePlacement => {
   const [left, bottom, right, top] = boxes.box.rect;
   const [ml, mb, mr, mt] = boxes.mediaBox.rect;
   // ISO 32000-1:2008, 14.11.2: page boundaries are effectively reduced to their intersection with MediaBox.
@@ -34,7 +35,7 @@ export const pageGeometry = (boxes: PlacementBoxes, box: BoxName): PageGeometry 
   // ISO 32000-1:2008, Table 30: Rotate is clockwise in multiples of 90, and UserUnit is a positive number of PDF points.
   const rotate = ((boxes.rotate % 360) + 360) % 360;
   if (rotate !== 0 && rotate !== 90 && rotate !== 180 && rotate !== 270) {
-    throw new ParseError('page Rotate is not a multiple of 90', 0);
+    throw new ParseError('page Rotate is not a multiple of 90', 0, 'page-rotate');
   }
   const { userUnit } = boxes;
   const width = (x1 - x0) * userUnit;
@@ -59,20 +60,3 @@ export const pageGeometry = (boxes: PlacementBoxes, box: BoxName): PageGeometry 
     matrix: matrices[rotate].map(value => (value === 0 ? 0 : value * userUnit)),
   };
 };
-
-// A box that shares nothing with the one read from the source: its rectangle and the reference to the node it is inherited from are new.
-export const ownBox = (box: EffectiveBox): EffectiveBox => {
-  const rect: EffectiveBox['rect'] = [box.rect[0], box.rect[1], box.rect[2], box.rect[3]];
-  const from = box.inheritedFrom;
-  return from === undefined
-    ? { rect, explicit: box.explicit }
-    : { rect, explicit: box.explicit, inheritedFrom: { kind: 'reference', objectNumber: from.objectNumber, generation: from.generation } };
-};
-
-/** The boxes, Rotate and UserUnit a placement by `box` reads, with nothing shared with the source's page tree. */
-export const readPlacementBoxes =
-  (box: BoxName) =>
-  (resolver: ObjectResolver, entry: PageEntry): PlacementBoxes => {
-    const read = effectivePlacementBoxes(resolver, entry, box);
-    return { box: ownBox(read.box), mediaBox: ownBox(read.mediaBox), rotate: read.rotate, userUnit: read.userUnit };
-  };

@@ -62,7 +62,7 @@ const undoPng = (data: Uint8Array, parameters: PredictorParameters, meter: WorkM
     const input = row * (rowBytes + 1);
     const tag = data[input] ?? 0;
     if (tag > 4) {
-      throw new ParseError(`unknown PNG predictor tag ${String(tag)}`, input);
+      throw new ParseError(`unknown PNG predictor tag ${String(tag)}`, input, 'stream-data');
     }
     const start = row * rowBytes;
     const width = Math.min(rowBytes, data.length - input - 1);

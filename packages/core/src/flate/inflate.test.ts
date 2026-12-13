@@ -50,7 +50,7 @@ it('copies from a distance of 32768 bytes and refuses 32769', () => {
     output.copy(32_769, 1, 7);
   };
   expect(over).toThrow(ParseError);
-  expect(over).toThrow(expect.objectContaining({ offset: 7 }));
+  expect(over).toThrow(expect.objectContaining({ reason: 'stream-data', offset: 7 }));
   expect(output.toUint8Array()).toStrictEqual(expected);
 });
 
@@ -230,15 +230,16 @@ const acceptedRaw: ReadonlyArray<readonly [string, Uint8Array, Uint8Array]> = [
 
 // RFC 1950, 2.2: CM must be 8, CINFO at most 7 and CMF * 256 + FLG a multiple of 31; FDICT asks for a preset dictionary.
 const body = deflateZlib(Uint8Array.of(1, 2, 3)).subarray(2);
-const malformedHeaders: ReadonlyArray<readonly [string, Uint8Array, typeof ParseError | typeof UnsupportedFeatureError, Partial<Pick<ParseError, 'offset'>>]> =
-  [
-    ['no bytes', new Uint8Array(), ParseError, { offset: 0 }],
-    ['one header byte', Uint8Array.of(0x78), ParseError, { offset: 1 }],
-    ['CM 9', concat([Uint8Array.of(0x79, 0x18), body]), ParseError, { offset: 0 }],
-    ['CINFO 8', concat([Uint8Array.of(0x88, 0x1c), body]), ParseError, { offset: 0 }],
-    ['a header that is not a multiple of 31', concat([Uint8Array.of(0x78, 0x00), body]), ParseError, { offset: 0 }],
-    ['a preset dictionary', concat([Uint8Array.of(0x78, 0x20), body]), UnsupportedFeatureError, {}],
-  ];
+const malformedHeaders: ReadonlyArray<
+  readonly [string, Uint8Array, typeof ParseError | typeof UnsupportedFeatureError, Partial<Pick<ParseError, 'offset' | 'reason'>>]
+> = [
+  ['no bytes', new Uint8Array(), ParseError, { reason: 'stream-data', offset: 0 }],
+  ['one header byte', Uint8Array.of(0x78), ParseError, { reason: 'stream-data', offset: 1 }],
+  ['CM 9', concat([Uint8Array.of(0x79, 0x18), body]), ParseError, { reason: 'stream-data', offset: 0 }],
+  ['CINFO 8', concat([Uint8Array.of(0x88, 0x1c), body]), ParseError, { reason: 'stream-data', offset: 0 }],
+  ['a header that is not a multiple of 31', concat([Uint8Array.of(0x78, 0x00), body]), ParseError, { reason: 'stream-data', offset: 0 }],
+  ['a preset dictionary', concat([Uint8Array.of(0x78, 0x20), body]), UnsupportedFeatureError, {}],
+];
 
 describe('zlib inflation', () => {
   it('decodes fflate and pako streams at levels 0, 1, 6 and 9', () => {
@@ -349,7 +350,7 @@ describe('malformed deflate data', () => {
     const refused = fixedBlock(fixedSymbol(65), fixedSymbol(66), fixedSymbol(286), fixedSymbol(256));
     for (const decode of decoders(refused, zlib(refused))) {
       expect(decode).toThrow(ParseError);
-      expect(decode).toThrow(expect.objectContaining({ offset: 4 }));
+      expect(decode).toThrow(expect.objectContaining({ reason: 'stream-data', offset: 4 }));
     }
   });
 
@@ -358,6 +359,7 @@ describe('malformed deflate data', () => {
     for (const decode of decoders(raw, wrapped)) {
       expect(decode).toThrow(ParseError);
       expect(decode).toThrow(message);
+      expect(decode).toThrow(expect.objectContaining({ reason: 'stream-data' }));
     }
   });
 
@@ -450,6 +452,7 @@ describe('the zlib tree check', () => {
     };
     expect(strict).toThrow(ParseError);
     expect(strict).toThrow(message);
+    expect(strict).toThrow(expect.objectContaining({ reason: 'stream-data' }));
   });
 
   it.each(zlibAcceptedTrees)('decodes %s', (_, raw, expected) => {
@@ -803,7 +806,7 @@ describe('stored block copies', () => {
       const truncated = raw.subarray(0, end);
       const offset = end === 2 ? 1 : end === 4 ? 3 : end;
       expect(() => inflateRaw(truncated)).toThrow(ParseError);
-      expect(() => inflateRaw(truncated)).toThrow(expect.objectContaining({ offset }));
+      expect(() => inflateRaw(truncated)).toThrow(expect.objectContaining({ reason: 'stream-data', offset }));
       for (let limit = 0; limit <= payload.length; limit++) {
         const meter = processedBytesBudget(limit);
         const output = new InflateOutput(payload.length, meter);
@@ -811,7 +814,7 @@ describe('stored block copies', () => {
         const limited = available > limit;
         expect(() => inflateZlibInto(concat([Uint8Array.of(0x78, 0x01), truncated]), output)).toThrow(limited ? ResourceLimitError : ParseError);
         expect(() => inflateZlibInto(concat([Uint8Array.of(0x78, 0x01), truncated]), new InflateOutput(payload.length, processedBytesBudget(limit)))).toThrow(
-          expect.objectContaining(limited ? { reason: 'max-processed-bytes' } : { offset }),
+          expect.objectContaining(limited ? { reason: 'max-processed-bytes' } : { reason: 'stream-data', offset }),
         );
         expect(output.toUint8Array()).toStrictEqual(payload.slice(0, Math.min(limit, available)));
         expect(meter.used).toBe(limited ? limit + 1 : 0);
@@ -838,7 +841,7 @@ describe('stored block copies', () => {
     const invalid = raw.slice();
     invalid[3] = 0;
     expect(() => inflateRaw(invalid)).toThrow(ParseError);
-    expect(() => inflateRaw(invalid)).toThrow(expect.objectContaining({ offset: 5 }));
+    expect(() => inflateRaw(invalid)).toThrow(expect.objectContaining({ reason: 'stream-data', offset: 5 }));
 
     let indexedReads = 0;
     const counted = new Proxy(raw, {
@@ -945,6 +948,6 @@ it('refuses a fixed Huffman code with exactly one bit missing across spans', () 
     const run = () => inflateStreamInto(bytes, output);
     expect(run).toThrow(ParseError);
     expect(output.length).toBe(5);
-    expect(() => inflateStreamInto(bytes, new InflateOutput(100, undefined))).toThrow(expect.objectContaining({ offset: 6 }));
+    expect(() => inflateStreamInto(bytes, new InflateOutput(100, undefined))).toThrow(expect.objectContaining({ reason: 'stream-data', offset: 6 }));
   }
 });

@@ -1,9 +1,10 @@
 import type { PdfDate } from '../date/pdfDate.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
-import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObject.ts';
+import type { PdfDirectObject, PdfObject, PdfReference, ReadonlyPdfDirectObject } from '../object/pdfObject.ts';
 import type { PdfObject as PublicPdfObject } from '../object/publicObject.ts';
 import type { ContentContext } from './appendContent.ts';
 import type { ContentBuilder } from './contentBuilder.ts';
+import type { PageGeometry } from './pageGeometry.ts';
 import type { ResourceCategory, ResourceObjects } from './pageResources.ts';
 import type { PageEntry, TreeNode } from './pageTree.ts';
 import type { PdfRect } from './rect.ts';
@@ -19,11 +20,17 @@ import { pdfArray, pdfName, pdfReal } from '../object/pdfObject.ts';
 
 import { appendPageContent } from './appendContent.ts';
 import { currentMeter } from './operation.ts';
+import { pageGeometry } from './pageGeometry.ts';
 import { addPageResource } from './pageResources.ts';
 import { rect } from './rect.ts';
 
 /** One of the five page boundaries defined by ISO 32000-1:2008, 7.7.3.3, Table 30. */
 export type BoxName = 'MediaBox' | 'CropBox' | 'BleedBox' | 'TrimBox' | 'ArtBox';
+
+const BOX_NAMES: ReadonlySet<unknown> = new Set<BoxName>(['MediaBox', 'CropBox', 'BleedBox', 'TrimBox', 'ArtBox']);
+
+/** Whether a value a caller without type checking passed is one of the five page boundaries (ISO 32000-1:2008, 14.11.2). */
+export const isBoxName = (value: unknown): value is BoxName => BOX_NAMES.has(value);
 
 /** A normalized page boundary with its explicit or inherited origin; inherited CropBox, BleedBox, TrimBox, and ArtBox values use ISO 32000-1:2008, 7.7.3.3, Table 30 defaults. */
 export interface EffectiveBox {
@@ -38,6 +45,14 @@ export interface EffectiveBox {
 /** The five effective page boxes plus rotation and user-unit scaling after inheritance and defaults under ISO 32000-1:2008, 7.7.3.3–7.7.3.4. */
 export type EffectiveBoxes = Readonly<Record<BoxName, EffectiveBox>> & { readonly rotate: number; readonly userUnit: number };
 
+/** A page's Resources entry as written and the page tree node it is inherited from (ISO 32000-1:2008, 7.7.3.4, Table 30). */
+export interface ResourcesEntry {
+  /** The entry, borrowed: a reference for an indirect Resources, and the dictionary the document holds for a direct one. Undefined when neither the page nor an ancestor has one; an entry that is null or refers to a missing object counts as absent (7.3.7 and 7.3.10). */
+  readonly value: ReadonlyPdfDirectObject | undefined;
+  /** The page tree node the entry is inherited from, absent when the page holds it. */
+  readonly inheritedFrom?: PdfReference;
+}
+
 /** Reads effective page boxes and resources and edits boxes, content, date, and page-piece data; changed boxes must have nonzero area inside MediaBox when saved, or save raises ValidationError under the writer's policy for ISO 32000-1:2008, 7.7.3.3, Table 30 boundaries. */
 export interface LoadedPage {
   readonly index: number;
@@ -48,8 +63,15 @@ export interface LoadedPage {
   box: (name: BoxName) => EffectiveBox;
   /** The page's UserUnit, 1 by default (ISO 32000-1:2008, 7.7.3.4, Table 30). */
   userUnit: () => number;
+  /**
+   * The page as shown by `box`, the CropBox by default as `renderPage` shows it: the box clipped to the MediaBox (ISO 32000-1:2008, 14.11.2), the page's Rotate and UserUnit, and the size of the rotated box in points (7.7.3.3, Table 30). It reads only that box, the boxes it defaults to, the MediaBox, Rotate and UserUnit, so a malformed box it does not need is never read.
+   * A box with no area inside the MediaBox throws ValidationError with reason `page-box-empty`, a Rotate that is not a multiple of 90 ParseError with reason `page-rotate`, and a box, Rotate or UserUnit that cannot be read, or a UserUnit that gives no finite positive size, ParseError. A `box` that is not one of the five boxes throws InvalidArgumentError with reason `page-box-name` before anything is read.
+   */
+  geometry: (box?: BoxName) => PageGeometry;
   /** The effective resource dictionary, own or inherited, as a fresh copy; a Resources that does not parse or is not a dictionary throws ParseError. */
   resources: () => PdfDictionaryEntries;
+  /** The page's Resources entry as written, own or inherited, with the page tree node it is inherited from; the value is borrowed, as `LoadedDocument.read` returns objects, and is not checked to be a dictionary, while a reference to an object that does not parse throws ParseError, since whether it names null decides whether the entry is present (ISO 32000-1:2008, 7.3.10). */
+  resourcesEntry: () => ResourcesEntry;
   /**
    * Sets one of the page's own boxes, or removes it with undefined so that the inherited value or the ISO 32000-1:2008, Table 30 default applies.
    * Only the page object changes, never an ancestor it inherits from; save validates changed boxes at its fractionDigits, requiring non-zero area inside the written MediaBox.
@@ -324,6 +346,23 @@ export const effectivePlacementBoxes = (resolver: ObjectResolver, entry: PageEnt
   };
 };
 
+// A box that shares nothing with the one read from the source: its rectangle and the reference to the node it is inherited from are new.
+export const ownBox = (box: EffectiveBox): EffectiveBox => {
+  const rect: EffectiveBox['rect'] = [box.rect[0], box.rect[1], box.rect[2], box.rect[3]];
+  const from = box.inheritedFrom;
+  return from === undefined
+    ? { rect, explicit: box.explicit }
+    : { rect, explicit: box.explicit, inheritedFrom: { kind: 'reference', objectNumber: from.objectNumber, generation: from.generation } };
+};
+
+/** The boxes, Rotate and UserUnit a placement by `box` reads, with nothing shared with the source's page tree. */
+export const readPlacementBoxes =
+  (box: BoxName) =>
+  (resolver: ObjectResolver, entry: PageEntry): PlacementBoxes => {
+    const read = effectivePlacementBoxes(resolver, entry, box);
+    return { box: ownBox(read.box), mediaBox: ownBox(read.mediaBox), rotate: read.rotate, userUnit: read.userUnit };
+  };
+
 export const effectiveBoxes = (resolver: ObjectResolver, entry: PageEntry, cache?: InheritedCache): EffectiveBoxes => {
   const mediaBox = mediaBoxOf(resolver, entry, cache);
   const cropBox = cropBoxOf(resolver, entry, mediaBox, cache);
@@ -410,6 +449,18 @@ export const createLoadedPage = (context: ContentContext, entry: PageEntry, inde
     boxes: () => effectiveBoxes(resolver, entry),
     box: name => effectivePageBox(resolver, entry, name),
     userUnit: () => userUnitOf(resolver, entry),
+    geometry: (box = 'CropBox') => {
+      const { bbox, rotate, userUnit, width, height } = pageGeometry(effectivePlacementBoxes(resolver, entry, box), box);
+      return { bbox, rotate, userUnit, width, height };
+    },
+    resourcesEntry: () => {
+      const found = inherited(resolver, entry, { key: RESOURCES });
+      if (found === undefined) {
+        return { value: undefined };
+      }
+      const { value, from } = found;
+      return from === undefined ? { value } : { value, inheritedFrom: { kind: 'reference', objectNumber: from.objectNumber, generation: from.generation } };
+    },
     resources: () => {
       const resources = effectiveResources(resolver, entry);
       return parsedDictionaryEntries(resources === undefined ? [] : [...resources.entries()].map(([key, value]) => [key, cloneDirect(value)] as const));
