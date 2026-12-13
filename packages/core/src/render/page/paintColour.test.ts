@@ -359,7 +359,6 @@ describe('the output intent and the default CMYK profile', () => {
 // The Type 2 function on [0 4] gives C0 + t × (C1 - C0): at t 2 it is 0.4 + 2 × (0.3 - 0.4) = 0.2, 0.2 + 2 × (0.3 - 0.2) = 0.4 and 0 + 2 × 0.3 = 0.6, which are 51, 102 and 153; at t 0.5 it would be 0.35, 0.25 and 0.15.
 const RAMP = '<</FunctionType 2/Domain[0 4]/C0[0.4 0.2 0]/C1[0.3 0.3 0.3]/N 1>>';
 const MIDDLE: Rgb = [51, 102, 153];
-const GREY: Rgb = [128, 128, 128];
 const FLAT = 'one flat colour';
 const SHADING_WARNING = { kind: 'shading-approximated', detail: FLAT } as const;
 const PATTERN_WARNING = { kind: 'pattern-approximated', detail: FLAT } as const;
@@ -480,42 +479,37 @@ const tiled = (content: string): RenderedPage =>
     objects: [tiling(100, 1), tiling(101, 2)],
   });
 
-describe('tiling patterns drawn flat', () => {
-  it('fills the shape of a coloured pattern in grey, without its cell content', () => {
-    const page = tiled('/Pattern cs /P1 scn 1 1 2 1 re f');
-    expect([ink(page), warned(page, FLAT)]).toStrictEqual([cover(GREY, [1, 2], [1]), [PATTERN_WARNING]]);
+const RED: Rgb = [255, 0, 0];
+
+describe('tiling patterns', () => {
+  // Each cell paints the first of every 2 columns and of every 2 rows from the page's origin: columns 0 and 2 of device row 2.
+  it('fills the shape of a coloured pattern with its cell', () => {
+    const page = tiled('/Pattern cs /P1 scn 0 0 4 1 re f');
+    expect([ink(page), page.warnings]).toStrictEqual([cover(RED, [0, 2], [2]), []]);
   });
 
-  it('fills the shape of an uncoloured pattern in the colour scn gave in its base space', () => {
+  it('fills the shape of an uncoloured pattern with its cell in the colour scn gave in its base space', () => {
     // ISO 32000-1:2008, 8.7.3.3: the components before the pattern name are the colour in the base space.
-    const page = tiled('/U cs 0.2 0.4 0.6 /P2 scn 1 1 2 1 re f');
-    expect([ink(page), warned(page, FLAT)]).toStrictEqual([cover(MIDDLE, [1, 2], [1]), [PATTERN_WARNING]]);
+    const page = tiled('/U cs 0.2 0.4 0.6 /P2 scn 0 0 4 1 re f');
+    expect([ink(page), page.warnings]).toStrictEqual([cover(MIDDLE, [0, 2], [2]), []]);
   });
 
-  it('fills the shape of an uncoloured pattern in the colour of each paint, warning once for the pattern', () => {
-    const page = tiled('/U cs 0.2 0.4 0.6 /P2 scn 0 1 1 1 re f 0.6 0.4 0.2 /P2 scn 1 1 1 1 re f 0.4 0.6 0.2 /P2 scn 2 1 1 1 re f');
-    expect([ink(page), warned(page, FLAT)]).toStrictEqual([
-      [...cover(MIDDLE, [0], [1]), ...cover([153, 102, 51], [1], [1]), ...cover([102, 153, 51], [2], [1])],
-      [PATTERN_WARNING],
-    ]);
+  it('fills the shape of an uncoloured pattern in the colour of each paint', () => {
+    const page = tiled('/U cs 0.2 0.4 0.6 /P2 scn 0 0 1 1 re f 0.6 0.4 0.2 /P2 scn 2 0 1 1 re f');
+    expect([ink(page), page.warnings]).toStrictEqual([[...cover(MIDDLE, [0], [2]), ...cover([153, 102, 51], [2], [2])], []]);
   });
 
-  it('warns once for each pattern object however many paints use it', () => {
-    const page = tiled('/Pattern cs /P1 scn 0 1 1 1 re f 1 1 1 1 re f /U cs 0.2 0.4 0.6 /P2 scn 2 1 1 1 re f 3 1 1 1 re f');
-    expect([ink(page), warned(page, FLAT)]).toStrictEqual([
-      [...cover(GREY, [0, 1], [1]), ...cover(MIDDLE, [2, 3], [1])],
-      [PATTERN_WARNING, PATTERN_WARNING],
-    ]);
+  it('draws a pattern a path is filled with and stroked with as one object in its flat colour, warning once for each pattern object however many paints use it', () => {
+    // A stroke of width 0 covers the pixels its path runs through at full ink, the fill the rest of each square.
+    const page = tiled('0 0 0 RG 0 w /Pattern cs /P1 scn 0 1 1 1 re B 1 1 1 1 re B /U cs 0.2 0.4 0.6 /P2 scn 2 1 1 1 re B 3 1 1 1 re B');
+    expect(warned(page, FLAT)).toStrictEqual([PATTERN_WARNING, PATTERN_WARNING]);
   });
 });
 
 // The warning of a shading or pattern drawn flat, `object` naming it as the detail does.
 const flat = (kind: 'shading-approximated' | 'pattern-approximated', object: string): RenderWarning => ({
   kind,
-  detail:
-    kind === 'shading-approximated'
-      ? `${object} is drawn in one flat colour where a path is filled and stroked with it as one object`
-      : `${object} is drawn in one flat colour`,
+  detail: `${object} is drawn in one flat colour where a path is filled and stroked with it as one object`,
 });
 const shadingForm = (number: number, content: string, resources: string): TestObject => ({
   number,
@@ -564,7 +558,7 @@ describe('what the warnings of shadings and patterns name', () => {
   });
 
   it('names two tiling patterns by their names and references', () => {
-    const page = tiled('/Pattern cs /P1 scn 0 1 1 1 re f /U cs 0.2 0.4 0.6 /P2 scn 2 1 1 1 re f');
+    const page = tiled('/Pattern cs /P1 scn 0 1 1 1 re B /U cs 0.2 0.4 0.6 /P2 scn 2 1 1 1 re B');
     expect(page.warnings).toStrictEqual([
       flat('pattern-approximated', 'the tiling pattern /P1 (100 0 R)'),
       flat('pattern-approximated', 'the tiling pattern /P2 (101 0 R)'),

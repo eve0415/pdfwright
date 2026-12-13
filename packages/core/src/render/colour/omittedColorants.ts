@@ -123,7 +123,7 @@ export class OmittedColorants {
     }
     const pattern = entriesOf(inHand(use.pattern?.value));
     const type = numberOf(inHand(pattern?.get(PATTERN_TYPE)));
-    // ISO 32000-1:2008, 8.7.3.3: an uncoloured tiling pattern paints in the Pattern space's underlying space; 8.7.4.1: a shading pattern in its shading's ColorSpace; a coloured tiling pattern is drawn in a flat grey, in no colorant.
+    // ISO 32000-1:2008, 8.7.3.3: an uncoloured tiling pattern paints in the Pattern space's underlying space; 8.7.4.1: a shading pattern in its shading's ColorSpace; a coloured tiling pattern paints in no colorant of its own, its cell's paints each decided on their own.
     if (type === 1) {
       return numberOf(inHand(pattern?.get(PAINT_TYPE))) === 2 && space?.kind === 'array' && this.spaceLeftOut(inHand(space.items[1]), 1);
     }

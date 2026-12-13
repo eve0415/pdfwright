@@ -216,8 +216,9 @@ const quiet = (maxTokenBytes: number): LexContext => ({
 
 /** Whether the bytes at `offset` begin with the header "n g obj" of the expected object, white space allowed before it (ISO 32000-1:2008, 7.3.10); the three tokens read are charged to the running operation. */
 export const headerMatches = (source: ByteSource, offset: number, expected: { objectNumber: number; generation: number }, maxTokenBytes: number): boolean => {
+  const meter = currentMeter();
   try {
-    return source.parseAt(offset, quiet(maxTokenBytes), (window, local, context) => {
+    return source.parseAt(offset, quiet(maxTokenBytes), meter, (window, local, context) => {
       const lexer = new Lexer(window, local, context);
       try {
         const number = lexer.next();
@@ -232,7 +233,7 @@ export const headerMatches = (source: ByteSource, offset: number, expected: { ob
           keyword.keyword === 'obj'
         );
       } finally {
-        chargeLexer(currentMeter(), lexer);
+        chargeLexer(meter, lexer);
       }
     });
   } catch (error: unknown) {

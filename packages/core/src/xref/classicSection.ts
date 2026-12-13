@@ -114,12 +114,14 @@ const parseSection = (lexer: Lexer, context: IndirectObjectContext): ClassicSect
 };
 
 /** Reads the classic cross-reference section whose keyword xref is at `offset`, after any white space. */
-export const readClassicSection = (source: ByteSource, offset: number, context: IndirectObjectContext): ClassicSection =>
-  source.parseAt(offset, context, (window, local, lexContext) => {
+export const readClassicSection = (source: ByteSource, offset: number, context: IndirectObjectContext): ClassicSection => {
+  const meter = currentMeter();
+  return source.parseAt(offset, context, meter, (window, local, lexContext) => {
     const lexer = new Lexer(window, local, lexContext);
     try {
       return parseSection(lexer, context);
     } finally {
-      chargeLexer(currentMeter(), lexer);
+      chargeLexer(meter, lexer);
     }
   });
+};

@@ -65,15 +65,19 @@ export interface ShadingPaint {
   readonly named: { readonly subject: string; readonly object: string } | undefined;
 }
 
-/** The colour a paint's part is drawn in: sRGB, a shading pattern's shading, `omitted` where the colorants `omitColorants` names leave it out, or undefined where it paints nothing. */
-export type PaintColour = Srgb | ShadingPaint | 'omitted' | undefined;
-
-// A pattern warning raised before the space the pattern paints in is resolved, held until that space is known not to be left out.
-interface HeldWarning {
-  readonly kind: RenderWarningKind;
-  readonly subject: string;
-  readonly detail: string;
+/**
+ * A tiling pattern as one paint draws it: the cell the content interpreter draws after the paint, and the one colour it is drawn in where its cell cannot be drawn, sRGB 128 128 128 for a coloured pattern and the colour scn gave in its underlying space for an uncoloured one (ISO 32000-1:2008, 8.7.3.3); `named` gives the subject and words a warning names the pattern by.
+ */
+export interface TilingPaint {
+  readonly kind: 'tiling';
+  readonly flat: Srgb;
+  /** Whether the pattern is uncoloured (PaintType 2), whose cell gives shapes alone, painted in `flat`. */
+  readonly uncoloured: boolean;
+  readonly named: { readonly subject: string; readonly object: string };
 }
+
+/** The colour a paint's part is drawn in: sRGB, a shading pattern's shading, a tiling pattern, `omitted` where the colorants `omitColorants` names leave it out, or undefined where it paints nothing. */
+export type PaintColour = Srgb | ShadingPaint | TilingPaint | 'omitted' | undefined;
 
 /** The reasons of the limits that bound one PDF function rather than the call, and of the bound on what building the functions of one shading, or one soft mask's transfer function, may count: a function past one cannot be built or evaluated, and the shading that names it is skipped, or the soft mask that names it fails. */
 export const FUNCTION_LIMITS: ReadonlySet<string> = new Set([
@@ -284,7 +288,7 @@ const unpack = (packed: number): Srgb => [(packed >> 16) & 0xff, (packed >> 8) &
 
 /**
  * The sRGB colours of paints, through the call's colour resolver, with the resolver's warnings forwarded after every resolution and conversion; the resolver records each kind and detail once and at most 1,024 warnings, so a warning it meets again is not forwarded again.
- * Tiling patterns are drawn flat: a coloured one in sRGB 128 128 128 and an uncoloured one in the colour scn gave in its base space, each with `pattern-approximated`. A shading pattern gives its shading (ShadingPaint), which the caller draws point by point, or in its flat colour where it cannot.
+ * A tiling pattern gives a TilingPaint, which the caller draws from the pattern's cell, or in its flat colour where it cannot: sRGB 128 128 128 for a coloured one and the colour scn gave in its base space for an uncoloured one. A shading pattern gives its shading (ShadingPaint), which the caller draws point by point, or in its flat colour where it cannot.
  *
  * The Functions of a shading are built at its first paint, evaluated at its samples and dropped, decoded samples and all; what is kept is the outputs and what each function's evaluation charges, or the error that ended the build or the evaluation, so that a paint of the shading again builds and evaluates nothing, and charges one evaluation of each function, or a failed evaluation.
  * Kept are at most 64 shadings (KEPT_SHADINGS), counted at 4 MiB (KEPT_SHADING_BYTES) at most together with the build running: an entry of outputs at 512 bytes and 8 for each output and each function, an entry of an error at 256 bytes, its stack read so that it holds a string rather than the frames it was thrown through, and either, for a shading that is not an indirect object and is kept under its parsed dictionary, at what that dictionary is counted as holding (`countedObject`), since the entry holds it. Past either bound the least recently used are dropped, and an entry that alone counts more than 4 MiB is not kept, so that the bound holds whatever a shading counts. Measured on Node 26, an entry of the 257 outputs of one function holds about 2.4 KiB, about 400 bytes beside its numbers, where it is counted at 2,576, and an entry of an error about 1.4 KiB with its stack, so the kept entries hold at most about 4.1 MiB. Everything kept is dropped when the document's objects are edited, and a shading dropped is built and charged again at its next paint.
@@ -303,8 +307,6 @@ export class PaintColours {
   private readonly counted = new WeakMap<object, number>();
   // How many of the resolver's warnings have been forwarded.
   private forwarded = 0;
-  // A pattern warning held while the space the pattern paints in is resolved.
-  private held: HeldWarning | undefined;
   // KEPT_SHADING_BYTES and KEPT_SHADINGS scaled by `keptStateScaleBytes`.
   private readonly maxBytes: number;
   private readonly maxShadings: number;
@@ -332,43 +334,11 @@ export class PaintColours {
   /** Forwards the resolver's warnings added since the last call, leaving its list as it is; each warning's subject is its detail. */
   drain(): void {
     const { warnings } = this.colours;
-    if (this.forwarded < warnings.length) {
-      this.release();
-    }
     while (this.forwarded < warnings.length) {
       const warning = warnings[this.forwarded];
       this.forwarded++;
       if (warning !== undefined) {
         this.warn(warning.kind, warning.detail, warning.detail, warning.reason);
-      }
-    }
-  }
-
-  // Raises the pattern warning held, if any, so that it comes before every warning raised after it, as it does when it is not held.
-  private release(): void {
-    const { held } = this;
-    if (held !== undefined) {
-      this.held = undefined;
-      this.warn(held.kind, held.subject, held.detail);
-    }
-  }
-
-  // The colour `colour` gives a pattern paint, with the pattern's warning raised first; while the paint may be left out (RenderColours `omitting`) the warning is held until the space the pattern paints in is resolved, and dropped when that space is left out, so that a paint left out raises no warning of its own after the point its space is known, while every other warning comes in the order it would without the option.
-  private patternColour(kind: RenderWarningKind, subject: string, detail: string, colour: () => PaintColour): PaintColour {
-    if (!this.colours.omitting) {
-      this.warn(kind, subject, detail);
-      return colour();
-    }
-    this.held = { kind, subject, detail };
-    let result: PaintColour | 'failed' = 'failed';
-    try {
-      result = colour();
-      return result;
-    } finally {
-      if (result === 'omitted') {
-        this.held = undefined;
-      } else {
-        this.release();
       }
     }
   }
@@ -482,19 +452,18 @@ export class PaintColours {
     };
     const paintedUse = painted.kind === 'listed' ? painted.use : undefined;
     if (type === 1) {
-      const { subject, object } = named('tiling pattern');
-      return this.patternColour('pattern-approximated', subject, `${object} is drawn in one flat colour`, () => {
-        // ISO 32000-1:2008, 8.7.3.3: an uncoloured pattern's cell is painted in the colour scn gave in the underlying space.
-        if (numberOf(this.read(dictionary?.get(PAINT_TYPE))) !== 2) {
-          return MIDDLE_GREY;
-        }
-        if (paintedUse !== undefined) {
-          const base = this.resolve(paintedUse, resources, event);
-          return base.kind === 'colour' ? this.convert(base, paintedUse.components) : base.kind === 'omitted' ? 'omitted' : undefined;
-        }
-        const { underlying } = space;
-        return underlying === undefined || underlying === 'omitted' ? underlying : this.convert(underlying, use.components);
-      });
+      const uncoloured = numberOf(this.read(dictionary?.get(PAINT_TYPE))) === 2;
+      const tiling = (flat: Srgb): TilingPaint => ({ kind: 'tiling', flat, uncoloured, named: named('tiling pattern') });
+      // ISO 32000-1:2008, 8.7.3.3: an uncoloured pattern's cell is painted in the colour scn gave in the underlying space, resolved where scn gave it, with that stream's Default spaces (8.6.5.6).
+      if (!uncoloured) {
+        return tiling(MIDDLE_GREY);
+      }
+      if (paintedUse !== undefined) {
+        const base = this.resolve(paintedUse, resources, event);
+        return base.kind === 'colour' ? tiling(this.convert(base, paintedUse.components)) : base.kind === 'omitted' ? 'omitted' : undefined;
+      }
+      const { underlying } = space;
+      return underlying === undefined || underlying === 'omitted' ? underlying : tiling(this.convert(underlying, use.components));
     }
     if (type === 2) {
       // ISO 32000-1:2008, 8.7.2 and 8.7.4.1, Table 76: the pattern matrix maps pattern space, where the shading lies, to the default space of the pattern's parent content stream.

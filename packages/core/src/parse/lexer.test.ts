@@ -171,6 +171,42 @@ describe('pdf lexer', () => {
     expect(slices).toBe(1);
   });
 
+  it('grows an escaped literal string no further than the bytes its window has left after the opening parenthesis', () => {
+    // 298 decoded bytes pass the writer's first 256, and 301 bytes of the 307-byte window follow the parenthesis at 5, where doubling would reach 512.
+    const bytes = encode(`     (\\n${'a'.repeat(297)}) `);
+    const views = [byteView(bytes), byteView({ byteLength: bytes.length, spans: [bytes.subarray(0, 150), bytes.subarray(150)] })];
+    const lengths: Array<number> = [];
+    const NativeUint8Array = Uint8Array;
+    vi.stubGlobal(
+      'Uint8Array',
+      new Proxy(NativeUint8Array, {
+        construct(target, args: ReadonlyArray<unknown>, newTarget) {
+          const [length] = args;
+          if (typeof length === 'number') {
+            lengths.push(length);
+          }
+          const result: unknown = Reflect.construct(target, args, newTarget);
+          if (typeof result !== 'object' || result === null) {
+            throw new TypeError('expected a typed array');
+          }
+          return result;
+        },
+      }),
+    );
+    const read = (() => {
+      try {
+        return views.map(view => {
+          const token = lexerForView(view, 0, 0, true, { warn: ignore, maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES }).next();
+          return [token, lengths.splice(0)];
+        });
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    })();
+    const expected = [{ kind: 'string', bytes: encode(`\n${'a'.repeat(297)}`), encoding: 'literal', start: 5, end: 306 }, [256, 301]];
+    expect(read).toStrictEqual([expected, expected]);
+  });
+
   it('reports a malformed first name-escape digit to the irregular-token callback', () => {
     const irregular: Array<readonly [number, string]> = [];
     const source = new Lexer({ bytes: encode('/A#G1 /B#41'), base: 40, final: true }, 0, {

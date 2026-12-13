@@ -1,21 +1,23 @@
 import type { DrawEvent, DrawGlyph, DrawShape, PaintEvent, SoftMask } from '../../content/interpreter.ts';
 import type { Matrix } from '../../content/matrix.ts';
+import type { RawPath } from '../../content/rawPath.ts';
 import type { DocumentInternals } from '../../document/documentInternals.ts';
 import type { PdfStream } from '../../font/fontValues.ts';
 import type { PdfDictionaryEntries, PdfObject } from '../../object/pdfObject.ts';
+import type { BlendMode } from '../blend.ts';
 import type { Clip } from '../clip.ts';
 import type { OmittedColorants } from '../colour/omittedColorants.ts';
 import type { LuminosityGroup, RenderColours } from '../colour/renderColour.ts';
 import type { CoverageMask } from '../composite.ts';
 import type { ImageReads } from '../image/imageReads.ts';
 import type { Bounds, DevicePath, PathSegment, Point } from '../path.ts';
-import type { FrameEntry, Frames, MaskBuild } from '../transparency/frames.ts';
-import type { MaskState, SoftMasks } from '../transparency/softMasks.ts';
+import type { Tile, TilingCell } from '../tiling/tile.ts';
+import type { FrameEntry, MaskBuild } from '../transparency/frames.ts';
+import type { MaskState } from '../transparency/softMasks.ts';
 import type { TransferReading, TransferTables } from '../transparency/transfer.ts';
-import type { ClipChain } from './clipChain.ts';
 import type { TextDrawer } from './drawText.ts';
 import type { CompositeTarget, FillSurface, PageRender } from './pageRender.ts';
-import type { PaintColour, PaintColours, ShadingPaint, Srgb } from './paintColour.ts';
+import type { PaintColour, PaintColours, ShadingPaint, Srgb, TilingPaint } from './paintColour.ts';
 import type { RenderWarningKind } from './renderWarnings.ts';
 
 import { FILLING_MODES, STROKING_MODES, ownPaintAlpha } from '../../content/interpreter.ts';
@@ -24,7 +26,7 @@ import { currentMeter } from '../../document/operation.ts';
 import { ParseError } from '../../error/parseError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts';
-import { dictionaryOf } from '../../font/fontValues.ts';
+import { dictionaryOf, numberOf, numbersOf } from '../../font/fontValues.ts';
 import { nameIs } from '../../object/nameBytes.ts';
 import { pdfName } from '../../object/pdfObject.ts';
 import { blendModeOf } from '../blend.ts';
@@ -33,9 +35,20 @@ import { drawImage } from '../image/drawImage.ts';
 import { inverse } from '../inverseMatrix.ts';
 import { bandPixels, intersectBounds, pixelBounds } from '../path.ts';
 import { shadeBand } from '../shading/shadeBand.ts';
-import { DISCARD, FRAME_CHARGE_BYTES, alphaByte, clampAlpha } from '../transparency/frames.ts';
-import { KEPT_MASK_CHARGE_BYTES, KEPT_MASK_RECORD_BYTES } from '../transparency/softMasks.ts';
+import { foldTile, overlaps, sampleTile, tileLayout } from '../tiling/tile.ts';
+import {
+  BUFFER_RECORD_BYTES,
+  DISCARD,
+  FILL_HEADROOM_BYTES,
+  FILL_RECORD_BYTES,
+  FRAME_CHARGE_BYTES,
+  Frames,
+  alphaByte,
+  clampAlpha,
+} from '../transparency/frames.ts';
+import { KEPT_MASK_CHARGE_BYTES, KEPT_MASK_RECORD_BYTES, SoftMasks } from '../transparency/softMasks.ts';
 
+import { ClipChain } from './clipChain.ts';
 import { paintParts, paintRawPath } from './drawPath.ts';
 import { chargeOutlinePoints, glyphSubpaths, shapePath } from './drawText.ts';
 import { GlyphUnion } from './glyphUnion.ts';
@@ -59,6 +72,9 @@ const OBJECT_LIMITS: ReadonlySet<string> = new Set([
 /** The colour of a glyph drawn as a box. */
 const BOX_GREY: Srgb = [204, 204, 204];
 
+/** The colour a paint in an uncoloured tiling cell is drawn in, whose shape alone the tile keeps. */
+const SHAPE_COLOUR: Srgb = [0, 0, 0];
+
 const GLYPH_SPACE: Matrix = [1 / 1000, 0, 0, 1 / 1000, 0, 0];
 
 const TR = pdfName('TR').bytes;
@@ -67,6 +83,10 @@ const CS = pdfName('CS').bytes;
 const GROUP = pdfName('Group').bytes;
 const RESOURCES = pdfName('Resources').bytes;
 const SUBTYPE = pdfName('Subtype').bytes;
+const BBOX = pdfName('BBox').bytes;
+const X_STEP = pdfName('XStep').bytes;
+const Y_STEP = pdfName('YStep').bytes;
+const TILING_TYPE = pdfName('TilingType').bytes;
 
 /** The reason a soft mask fails with when its group stream has a Subtype other than Form, or, for S Luminosity, its Group dictionary, group colour space or resources cannot be read, and the error carries no reason of its own. */
 const MASK_GROUP_REASON = 'soft-mask-group';
@@ -94,6 +114,33 @@ const skipped = (error: unknown): { readonly reason: string | undefined } | unde
 // The pixels a clip leaves, as whole pixels.
 const clipBounds = (clip: Clip): Bounds => (clip.mask === undefined ? pixelBounds(clip.rect) : intersectBounds(pixelBounds(clip.rect), clip.mask.bounds));
 
+// The device pixels a fill of `path` can cover, one more on each side, from the box of its points, control points included, which holds its curves; undefined where it has no points, as a path the interpreter gives without them, or a point maps to no finite position.
+const pointsReach = (path: RawPath, device: Matrix): Bounds | undefined => {
+  const { points } = path;
+  if (points.length === 0) {
+    return undefined;
+  }
+  const [a, b, c, d, e, f] = multiply(path.matrix, device);
+  let left = Infinity;
+  let top = Infinity;
+  let right = -Infinity;
+  let bottom = -Infinity;
+  for (let at = 0; at + 1 < points.length; at += 2) {
+    const x = points[at] ?? 0;
+    const y = points[at + 1] ?? 0;
+    const px = a * x + c * y + e;
+    const py = b * x + d * y + f;
+    left = Math.min(left, px);
+    right = Math.max(right, px);
+    top = Math.min(top, py);
+    bottom = Math.max(bottom, py);
+  }
+  if (![left, top, right, bottom].every(value => Number.isFinite(value))) {
+    return undefined;
+  }
+  return { left: Math.floor(left) - 1, top: Math.floor(top) - 1, right: Math.ceil(right) + 1, bottom: Math.ceil(bottom) + 1 };
+};
+
 const quad = ([a, b, c, d, e, f]: Matrix, [left, bottom, right, top]: readonly [number, number, number, number]): DevicePath => {
   const at = (x: number, y: number): Point => ({ x: a * x + c * y + e, y: b * x + d * y + f });
   const edge = (x: number, y: number): PathSegment => ({ kind: 'line', end: at(x, y) });
@@ -106,11 +153,12 @@ const groupNames = (event: Extract<DrawEvent, { readonly kind: 'begin-group' }>)
     ? ['group', 'transparency groups with no object number are']
     : [referenceSubject(event.reference), `the transparency group ${referenceSubject(event.reference)} is`];
 
-// A colour and its alpha from 0 to 255, and the shading of a shading pattern the part is painted in, whose colour where it is drawn flat `colour` is.
+// A colour and its alpha from 0 to 255, and the shading of a shading pattern or the tiling pattern the part is painted in, whose colour where it is drawn flat `colour` is.
 interface Part {
   readonly colour: Srgb;
   readonly alpha: number;
   readonly shading?: ShadingPaint | undefined;
+  readonly tiling?: TilingPaint | undefined;
 }
 
 // The subject a soft mask is warned of under, its group's reference.
@@ -122,9 +170,45 @@ const maskWords = (mask: SoftMask): string => (mask.group === undefined ? 'a sof
 const part = (colour: PaintColour, alpha: number): Part | undefined =>
   colour === undefined || colour === 'omitted'
     ? undefined
-    : 'kind' in colour
-      ? { colour: colour.flat, alpha: alphaByte(alpha), shading: colour }
-      : { colour, alpha: alphaByte(alpha) };
+    : !('kind' in colour)
+      ? { colour, alpha: alphaByte(alpha) }
+      : colour.kind === 'shading'
+        ? { colour: colour.flat, alpha: alphaByte(alpha), shading: colour }
+        : { colour: colour.flat, alpha: alphaByte(alpha), tiling: colour };
+
+// The pattern a part is painted in, if any.
+const patternOf = (part: Part): ShadingPaint | TilingPaint | undefined => part.shading ?? part.tiling;
+
+// A paint whose part in a tiling pattern waits for the pattern's cell, which the content interpreter draws after the paint (ISO 32000-1:2008, 8.7.3.1): the paint's draw event sequence, the index of the space the pattern is in, the pattern, and the clip, soft mask and blend mode it is drawn under, with what draws it into a surface.
+interface HeldPaint {
+  readonly sequence: number;
+  readonly space: number;
+  readonly tiling: TilingPaint;
+  readonly clip: Clip;
+  readonly mask: CoverageMask | undefined;
+  readonly blend: BlendMode;
+  readonly draw: (surface: FillSurface) => void;
+  /** The device pixels the paint can reach, which bound the part of the cell drawn into its tile. */
+  readonly box: Bounds;
+}
+
+// A tiling cell being drawn into a tile by a drawer of its own, over frames and a clip chain of its own, with the bytes the tile reserves, and the paint that waits for it.
+interface CellTile {
+  readonly drawer: PageDrawer;
+  readonly frames: Frames;
+  readonly chain: ClipChain;
+  readonly tile: Tile;
+  readonly reserved: number;
+  readonly held: HeldPaint;
+  /** Whether the cell is TilingType 2 and stretched to whole pixel steps, which Table 75 does not allow it. */
+  readonly distorted: boolean;
+}
+
+// A tiling cell whose events the drawer routes to the drawer drawing it into a tile, or discards where no paint waits for it; `depth` counts the cells begun inside it and not yet ended.
+interface CellRoute {
+  depth: number;
+  readonly tile: CellTile | undefined;
+}
 
 // The parts of a paint drawn, either of them undefined when the paint does not draw it, and whether the colorants `omitColorants` names leave out every part the paint draws.
 interface PaintParts {
@@ -167,12 +251,15 @@ export interface PageDrawerParts {
   readonly pageResources: () => PdfDictionaryEntries | undefined;
   /** The colorants the call leaves out, undefined when it leaves out none. */
   readonly omitColorants: OmittedColorants | undefined;
+  /** The coloured tiling pattern whose cell this drawer draws into a tile, undefined for the page and for an uncoloured cell, whose tile keeps shapes alone. */
+  readonly cell?: TilingPaint['named'] | undefined;
 }
 
 /**
- * The draw handler of one renderPage call: it draws each paint that optional content does not hide under its clip into the innermost frame (`Frames`), blended with what lies below it under its blend mode (ISO 32000-1:2008, 11.3.5). A transparency group whose alpha, clamped to 0 to 1, is below 1, whose soft mask is built, whose blend mode is not Normal or that is isolated is composited as a unit through a buffer of its own under its blend mode, a non-isolated one taking in its backdrop once something is blended into it (11.4.8); a non-isolated group at alpha 1 under Normal with no soft mask built, or one whose buffer the render memory refuses, is drawn directly with its alpha folded into its paints, the latter without its soft mask and blend mode; one at alpha 0, one optional content hides, one whose clip node fails and one whose box holds no pixel draw nothing. It discards every event between `begin-tiling` and `end-tiling`, nesting included.
+ * The draw handler of one renderPage call: it draws each paint that optional content does not hide under its clip into the innermost frame (`Frames`), blended with what lies below it under its blend mode (ISO 32000-1:2008, 11.3.5). A transparency group whose alpha, clamped to 0 to 1, is below 1, whose soft mask is built, whose blend mode is not Normal or that is isolated is composited as a unit through a buffer of its own under its blend mode, a non-isolated one taking in its backdrop once something is blended into it (11.4.8); a non-isolated group at alpha 1 under Normal with no soft mask built, or one whose buffer the render memory refuses, is drawn directly with its alpha folded into its paints, the latter without its soft mask and blend mode; one at alpha 0, one optional content hides, one whose clip node fails and one whose box holds no pixel draw nothing.
+ * A paint in a tiling pattern waits for the pattern's cell, which the content interpreter draws after it, between `begin-tiling` and `end-tiling` (ISO 32000-1:2008, 8.7.3.1): the cell is drawn by a drawer of its own into a tile (`tileOf`), and the paint is then drawn with the tile's colours at each pixel (`tiled`), composited with its own alpha, blend mode and soft mask (11.6.7). Every other cell's events are discarded, nesting included: those of a paint hidden, left out, skipped or drawn flat, and those of a paint's other space. A paint at alpha 0, or one whose clip, frame and soft mask, and for a fill its points, leave it no pixel, is drawn in the pattern's flat colour with no tile and no warning, since no colour it takes can show. A paint whose cell does not begin before the next event, or that cannot be tiled, is drawn in the pattern's flat colour with `pattern-approximated`, which a TilingType 2 cell stretched to whole pixel steps also raises, under the pattern's subject followed by `:distorted`. A coloured cell is drawn as an isolated group, where ISO 32000-1:2008, 11.6.7 makes it a non-isolated one, so a paint or group in it that blends under a mode other than Normal with the tile's own content is warned of with `transparency-approximated` under the pattern's subject followed by `:isolated`.
  * A soft mask (ISO 32000-1:2008, 11.6.5.2) is built where gs sets it: its group is drawn into a frame over the pixels the clip in force at the gs and the group's own clip leave, opaque in the backdrop colour BC for S Luminosity and transparent for S Alpha, and reduced at its end to a byte a pixel through its transfer function, which it keeps until the content interpreter drops it. Each paint and group under it is composited with its coverage multiplied by the mask (11.6.4.3), except an image whose own SMask replaces it (Table 89); an image with a Mask stream or a colour key is composited through it, its own mask, part of its shape (11.6.4.2), multiplied in. A mask fails, its content discarded and the paints and groups under it drawn unmasked, when its S is neither Alpha nor Luminosity, its group's Subtype is present and not Form, its TR cannot be used, the node of its group's own clip has failed, the render memory refuses its frame, or a limit bounding one object or a ParseError or UnsupportedFeatureError meets it as it begins; it fails too, with nothing under it drawn, when the node of the clip in force at its gs has failed before it or fails as it begins, which is looked up before anything else of the mask is read, so that such a mask, charged its frame before the lookup, reads, charges and warns of nothing more; the reason it fails with is that of the limit or error where it carries one, for a clip node that failed before the reason that node failed with, `soft-mask-subtype` for its S, `soft-mask-transfer` for a TR that cannot be used, and else `soft-mask-group`, for a group stream whose Subtype is not Form or, for S Luminosity, whose Group dictionary, group colour space or resources cannot be read. A mask whose clip node failed with no reason of its own, such as for a device coordinate that is not finite, fails without one. A mask whose G is not a stream is never begun: nothing of it is built or charged, and the paints under it are drawn unmasked with a warning that has no reason.
- * Groups and soft masks it cannot composite are warned of with `transparency-approximated`, except for a paint or group optional content hides, in content a tiling cell, a group that draws nothing or a failed mask discards, and under a soft mask whose clip in force at its gs failed, which draws nothing: a group as it begins, under its subject followed by `:buffer` when the render memory refuses its buffer, a soft mask that failed or was never begun, at each paint or group it applies to, and a group under a mask never begun being warned of under its own subject; a luminosity soft mask's group whose CS is absent or a space such a group cannot use, a BC that cannot be read and a TR name other than Identity and Default as the mask begins, under the subject of the mask's group followed by `:CS`, `:BC` or `:TR`. A soft mask set outside discarded content is begun, built and warned of wherever optional content hides the gs that sets it, such as in hidden marked content or in a hidden form that is not a transparency group.
+ * Groups and soft masks it cannot composite are warned of with `transparency-approximated`, except for a paint or group optional content hides, in a tiling cell no paint waits for, a group that draws nothing or a failed mask discards, and under a soft mask whose clip in force at its gs failed, which draws nothing: a group as it begins, under its subject followed by `:buffer` when the render memory refuses its buffer, a soft mask that failed or was never begun, at each paint or group it applies to, and a group under a mask never begun being warned of under its own subject; a luminosity soft mask's group whose CS is absent or a space such a group cannot use, a BC that cannot be read and a TR name other than Identity and Default as the mask begins, under the subject of the mask's group followed by `:CS`, `:BC` or `:TR`. A soft mask set outside discarded content is begun, built and warned of wherever optional content hides the gs that sets it, such as in hidden marked content or in a hidden form that is not a transparency group.
  * A paint, or the clip node it needs, that passes a limit bounding one object, or meets a ParseError, an UnsupportedFeatureError or a RangeError a geometry module throws for its arguments (GeometryError), is skipped with `paint-not-drawn`, whose subject is the paint's draw event sequence and whose reason names the limit or the error's reason, and so is a group whose clip node fails so as it begins, under its begin event's sequence, and a soft mask whose clip in force at its gs fails so as the mask begins, under its begin event's sequence, the mask failing with the reason and nothing under that clip drawn; everything else ends the call.
  * Each glyph of a text paint is its own object: one that fails so is skipped alone and the other glyphs are drawn, with one `paint-not-drawn` for each reason glyphs of the paint were skipped for, whose subject is the paint's sequence and the position of the first glyph skipped for that reason, `<sequence>:<position>`. A glyph past a glyph outline limit is instead drawn as a box, with one `paint-not-drawn` per font key and glyph index in the program.
  * Paints in the colorants `omitColorants` names are left out, as if the page did not paint them, except while a soft mask's group is drawn, with the forms, groups and soft masks it draws, where ISO 32000-1:2008, 11.7.3 makes no spot colorant available and they are drawn as without the option.
@@ -185,6 +272,9 @@ export class PageDrawer {
   private readonly lostMasks = new WeakSet<SoftMask>();
   // The paints of the d1 glyph being shown under a soft mask, united so that the mask applies to the glyph once.
   private readonly glyphs: GlyphUnion;
+  // The paint waiting for its tiling pattern's cell, and the cell whose events are being routed.
+  private held: HeldPaint | undefined;
+  private cell: CellRoute | undefined;
 
   constructor(parts: PageDrawerParts) {
     this.parts = parts;
@@ -226,8 +316,38 @@ export class PageDrawer {
     return undefined;
   }
 
+  /** Once the content is interpreted: composites the d1 glyph paints united so far and draws a paint still waiting for a tiling cell that never began in its flat colour. */
+  finish(): void {
+    this.glyphs.hold();
+    try {
+      this.glyphs.flush();
+      this.drawHeldFlat();
+    } finally {
+      this.glyphs.release();
+    }
+  }
+
+  /** Releases what a tiling cell being drawn holds, its tile's reservation, frames and clip chain, so that nothing stays reserved once a call ends or throws. */
+  release(): void {
+    const tile = this.cell?.tile;
+    this.cell = undefined;
+    this.held = undefined;
+    if (tile !== undefined) {
+      this.releaseTile(tile);
+    }
+  }
+
   private handle(event: DrawEvent): undefined {
     const { frames } = this.parts;
+    const { cell, held } = this;
+    if (cell !== undefined) {
+      this.routeCell(cell, event);
+      return undefined;
+    }
+    // A paint waiting for its cell is drawn flat at the first event that is not a cell begun for it: its cell never began.
+    if (held !== undefined && !(event.kind === 'begin-tiling' && event.paint === held.sequence)) {
+      this.drawHeldFlat();
+    }
     // A d1 glyph's paints are composited at the first event that is not a clip or another paint, which comes before the frame or the mask they are composited into changes: the soft mask's drop-soft-mask comes, at the latest, at the end of the content stream that set it.
     if (event.kind !== 'clip' && event.kind !== 'paint') {
       this.glyphs.flush();
@@ -258,14 +378,13 @@ export class PageDrawer {
         return undefined;
       }
       case 'begin-tiling':
-        frames.push(DISCARD);
+        this.cell = this.beginCell(event);
         return undefined;
       case 'drop-soft-mask':
         this.parts.masks.drop(event.begin);
         return undefined;
       case 'end-group':
       case 'end-soft-mask':
-      case 'end-tiling':
         frames.pop();
         return undefined;
       default:
@@ -366,8 +485,16 @@ export class PageDrawer {
     return entry;
   }
 
-  // One warning for each isolated group drawn directly that what is blended now blends with what lies below, since its buffer was refused (ISO 32000-1:2008, 11.4.5).
+  // One warning for each isolated group drawn directly that what is blended now blends with what lies below, since its buffer was refused (ISO 32000-1:2008, 11.4.5), and one for a coloured cell drawn as an isolated group whose root what is blended now reaches, where 11.6.7 makes the cell a non-isolated group blended with what lies under the paint.
   private isolationLost(): void {
+    const { cell, frames } = this.parts;
+    if (cell !== undefined && frames.blendsWithPage()) {
+      this.parts.warn(
+        'transparency-approximated',
+        `${cell.subject}:isolated`,
+        `${cell.object} has its cell drawn as an isolated group, so what is blended inside it under a blend mode other than Normal is blended with the cell's own content alone, not with what lies under the paint`,
+      );
+    }
     for (const { subject, group, reason } of this.parts.frames.directIsolated()) {
       this.parts.warn(
         'transparency-approximated',
@@ -610,6 +737,284 @@ export class PageDrawer {
     );
   }
 
+  // Routes an event of the cell being drawn to its tile's drawer, or discards it; the cell's own end-tiling ends the route and composites the paint that waited for the tile.
+  private routeCell(cell: CellRoute, event: DrawEvent): void {
+    if (event.kind === 'begin-tiling') {
+      cell.depth++;
+    } else if (event.kind === 'end-tiling') {
+      if (cell.depth === 0) {
+        this.cell = undefined;
+        if (cell.tile !== undefined) {
+          this.endCell(cell.tile);
+        }
+        return;
+      }
+      cell.depth--;
+    }
+    cell.tile?.drawer.draw(event);
+  }
+
+  // The route of a cell that begins: drawn into a tile when it is the cell of the space of the paint waiting for it (HeldPaint), else discarded, as the cells of paints that are hidden, left out, skipped, drawn flat or not held (`hold`) are. A cell that cannot be tiled draws the paint flat; one whose tile keeps no pixel draws nothing.
+  private beginCell(event: Extract<DrawEvent, { readonly kind: 'begin-tiling' }>): CellRoute {
+    const { held } = this;
+    if (held === undefined || event.paint !== held.sequence || event.space !== held.space) {
+      return { depth: 0, tile: undefined };
+    }
+    this.held = undefined;
+    let tile: CellTile | string | undefined;
+    try {
+      tile = this.tileOf(event, held);
+    } catch (error: unknown) {
+      const skip = skipped(error);
+      if (skip === undefined) {
+        throw error;
+      }
+      this.drawHeldFlat(held, error instanceof ResourceLimitError ? 'its tile would pass maxRenderBytes' : 'its cell cannot be read', skip.reason);
+      return { depth: 0, tile: undefined };
+    }
+    if (typeof tile === 'string') {
+      this.drawHeldFlat(held, tile);
+      return { depth: 0, tile: undefined };
+    }
+    return { depth: 0, tile };
+  }
+
+  // The cell's BBox, ordered, its XStep and YStep, and its TilingType where it can be read as a number (ISO 32000-1:2008, Table 75), or undefined when the BBox is not four numbers or a step is not a number other than 0.
+  private cellOf(pattern: PdfStream): TilingCell | undefined {
+    const { document } = this.parts;
+    const box = numbersOf(document, pattern.dictionary.get(BBOX));
+    const xStep = numberOf(document.objects.deref(pattern.dictionary.get(X_STEP)));
+    const yStep = numberOf(document.objects.deref(pattern.dictionary.get(Y_STEP)));
+    if (box?.length !== 4 || !box.every(value => Number.isFinite(value)) || xStep === undefined || yStep === undefined) {
+      return undefined;
+    }
+    if (!Number.isFinite(xStep) || !Number.isFinite(yStep) || xStep === 0 || yStep === 0) {
+      return undefined;
+    }
+    const [x0 = 0, y0 = 0, x1 = 0, y1 = 0] = box;
+    // TilingType decides only whether a stretched cell is warned of, so one that cannot be read is taken as absent rather than refusing the cell.
+    let tilingType: number | undefined;
+    try {
+      tilingType = numberOf(document.objects.deref(pattern.dictionary.get(TILING_TYPE)));
+    } catch (error: unknown) {
+      if (!unreadable(error)) {
+        throw error;
+      }
+    }
+    return { box: [Math.min(x0, x1), Math.min(y0, y1), Math.max(x0, x1), Math.max(y0, y1)], xStep, yStep, tilingType };
+  }
+
+  /**
+   * The tile a cell is drawn into, by a drawer of its own whose device matrix maps the page's default space to tile pixels (tileLayout), over frames and a clip chain of its own, whose root clip is the tile; or the words saying why the cell cannot be tiled, or undefined when its tile keeps no pixel, its BBox having no area or none of it lying where the paint reaches, so that the paint draws nothing.
+   * Charged FRAME_CHARGE_BYTES, and its pixels as composited, as a group's buffer is; its four bytes a pixel and its record are granted only with FILL_HEADROOM_BYTES a pixel and FILL_RECORD_BYTES still free beside them, then reserved, and a tile past maxRenderBytes throws ResourceLimitError `max-render-bytes` having reserved nothing.
+   */
+  private tileOf(event: Extract<DrawEvent, { readonly kind: 'begin-tiling' }>, held: HeldPaint): CellTile | string | undefined {
+    const cell = this.cellOf(event.pattern);
+    if (cell === undefined) {
+      return 'its BBox is not four numbers or its XStep or YStep is not a number other than 0';
+    }
+    const layout = tileLayout(cell, event.state.ctm, this.parts.device, held.box);
+    if (layout === 'singular') {
+      return 'its matrix maps its cell to no area';
+    }
+    if (layout === 'step') {
+      return 'its XStep or YStep is too long to tile';
+    }
+    const { width, height } = layout;
+    const pixels = width * height;
+    if (pixels === 0) {
+      return undefined;
+    }
+    const { colours, warn, text } = this.parts;
+    const { memory, charges } = this.parts.surface;
+    currentMeter().charge(FRAME_CHARGE_BYTES);
+    const reserved = 4 * pixels + BUFFER_RECORD_BYTES;
+    if (!Number.isSafeInteger(reserved + FILL_HEADROOM_BYTES * pixels + FILL_RECORD_BYTES)) {
+      throw new ResourceLimitError('max-render-bytes', 'The live render buffers exceed the render byte limit.');
+    }
+    memory.ensure(reserved + FILL_HEADROOM_BYTES * pixels + FILL_RECORD_BYTES);
+    memory.reserve(reserved);
+    try {
+      charges.cells(pixels);
+      const rgba = new Uint8ClampedArray(4 * pixels);
+      const box = { left: 0, top: 0, right: width, bottom: height };
+      const frames = new Frames({ rgba, width, height, memory, charges, colours, masks: new SoftMasks(memory), pageBox: box, warn });
+      const surface: FillSurface = { target: frames.target, memory, charges, guard: { left: -1, top: -1, right: width + 1, bottom: height + 1 } };
+      const root: Clip = { rect: box };
+      const chain = new ClipChain(surface, root, layout.cellDevice, text, warn);
+      const drawer = new PageDrawer({
+        ...this.parts,
+        surface,
+        frames,
+        device: layout.cellDevice,
+        root,
+        chain,
+        masks: frames.masks,
+        cell: held.tiling.uncoloured ? undefined : held.tiling.named,
+      });
+      const tile = { ...layout, rgba, colour: held.tiling.uncoloured ? held.tiling.flat : undefined };
+      return { drawer, frames, chain, tile, reserved, held, distorted: cell.tilingType === 2 && layout.stretched };
+    } catch (error: unknown) {
+      memory.release(reserved);
+      throw error;
+    }
+  }
+
+  // Ends a cell drawn into a tile: the tile's drawer finishes, its frames and chain are released, a tile whose copies overlap is folded within one period (foldTile), its fold reserved and charged as composited, and the paint that waited for it is drawn through it (`tiled`); the tile's reservation is released whatever that throws.
+  private endCell(cell: CellTile): void {
+    try {
+      cell.drawer.finish();
+    } catch (error: unknown) {
+      this.releaseTile(cell);
+      throw error;
+    }
+    let { tile } = cell;
+    let folded = 0;
+    const { memory, charges } = this.parts.surface;
+    try {
+      this.closeTile(cell);
+      if (overlaps(tile)) {
+        const pixels = Math.min(tile.width, tile.columns) * Math.min(tile.height, tile.rows);
+        try {
+          memory.reserve(4 * pixels);
+        } catch (error: unknown) {
+          if (!(error instanceof ResourceLimitError)) {
+            throw error;
+          }
+          this.drawHeldFlat(cell.held, 'its tile would pass maxRenderBytes', error.reason);
+          return;
+        }
+        folded = 4 * pixels;
+        charges.cells(tile.width * tile.height);
+        tile = foldTile(tile, new Uint8ClampedArray(folded));
+      }
+      if (cell.distorted) {
+        // ISO 32000-1:2008, Table 75: a TilingType 2 cell "shall not be distorted", its spacing varying by up to a device pixel so that XStep and YStep are achieved on average; here it is spaced as TilingType 1 is.
+        const { subject, object } = cell.held.tiling.named;
+        this.parts.warn(
+          'pattern-approximated',
+          `${subject}:distorted`,
+          `${object} has TilingType 2 and is drawn with its cell stretched so that its XStep and YStep take whole device pixels, as TilingType 1 is`,
+        );
+      }
+      this.drawHeld(cell.held, this.tiled(this.parts.surface, tile));
+    } finally {
+      memory.release(cell.reserved + folded);
+    }
+  }
+
+  // Releases a tile's frames and clip chain, which hold what its cell built, and restores the colour mode and colorants of the frame the tile was begun in.
+  private closeTile(cell: CellTile): void {
+    try {
+      cell.frames.release();
+    } finally {
+      cell.chain.release();
+    }
+  }
+
+  private releaseTile(cell: CellTile): void {
+    try {
+      cell.drawer.release();
+      this.closeTile(cell);
+    } finally {
+      this.parts.surface.memory.release(cell.reserved);
+    }
+  }
+
+  /**
+   * Holds a paint whose part is in a tiling pattern, at `alpha` from 0 to 255, until the pattern's cell for `space` is drawn, with the pixels it can reach: those its clip leaves within the frame it is drawn into, within its soft mask's box where the mask is 0 outside it, and within `reach` where the caller knows more.
+   * A paint at alpha 0, or one that reaches no pixel, is not held and returns false, so that it is drawn as in one colour, with no tile and no warning, since no colour it takes can show; its cell's events are then discarded.
+   */
+  private hold(sequence: number, space: number, tiling: TilingPaint, alpha: number, draw: (surface: FillSurface) => void, reach?: Bounds): boolean {
+    const { frames } = this.parts;
+    const mask = frames.paintMask;
+    let box = intersectBounds(clipBounds(this.clip), frames.box);
+    if (mask !== undefined && mask.outside === 0) {
+      box = intersectBounds(box, mask.box);
+    }
+    if (reach !== undefined) {
+      box = intersectBounds(box, reach);
+    }
+    if (alpha === 0 || bandPixels(box) === 0) {
+      return false;
+    }
+    this.held = { sequence, space, tiling, clip: this.clip, mask, blend: frames.paintBlend, draw, box };
+    return true;
+  }
+
+  // Draws a held paint into `surface` under the clip, soft mask and blend mode it was held under; one that passes a limit bounding one object, or meets a ParseError, an UnsupportedFeatureError or a GeometryError, is skipped with `paint-not-drawn`.
+  private drawHeld(held: HeldPaint, surface: FillSurface): void {
+    const { frames } = this.parts;
+    this.clip = held.clip;
+    frames.paintMask = held.mask;
+    frames.paintBlend = held.blend;
+    try {
+      this.readyBlend();
+      held.draw(surface);
+    } catch (error: unknown) {
+      const skip = skipped(error);
+      if (skip === undefined) {
+        throw error;
+      }
+      const detail = `paint ${String(held.sequence)} is not drawn: ${error instanceof Error ? error.message : String(error)}`;
+      this.parts.warn('paint-not-drawn', String(held.sequence), detail, skip.reason);
+    } finally {
+      frames.paintMask = undefined;
+      frames.paintBlend = 'Normal';
+    }
+  }
+
+  // Draws a held paint in its pattern's flat colour, with `pattern-approximated` saying why: by default that its cell never began.
+  private drawHeldFlat(held: HeldPaint | undefined = this.held, why = 'its cell is not drawn', reason?: string): void {
+    if (held === undefined) {
+      return;
+    }
+    if (held === this.held) {
+      this.held = undefined;
+    }
+    const { subject, object } = held.tiling.named;
+    this.parts.warn('pattern-approximated', subject, `${object} is drawn in one flat colour, since ${why}`, reason);
+    this.drawHeld(held, this.parts.surface);
+  }
+
+  /**
+   * The surface a paint in a tiling pattern is drawn into: each coverage the paint composites is composited with the colours of the pattern's tile at each of its pixels (sampleTile), at the paint's alpha, rather than in one colour; the cell's result is so composited with the alpha, blend mode and soft mask of the paint (ISO 32000-1:2008, 11.6.7).
+   * The colours of a band, four bytes a pixel, are reserved with the render memory before they are made and released once composited, and its pixels are charged as composited.
+   */
+  private tiled(surface: FillSurface, tile: Tile): FillSurface {
+    const { target, memory, charges } = surface;
+    const tiledTarget: CompositeTarget = {
+      get width() {
+        return target.width;
+      },
+      get height() {
+        return target.height;
+      },
+      get box() {
+        return target.box;
+      },
+      get partialPage() {
+        return target.partialPage;
+      },
+      composite: (band, coverage, colour) => {
+        const pixels = bandPixels(band);
+        memory.withBytes(pixels * 4, () => {
+          charges.cells(pixels);
+          const colours = new Uint8Array(pixels * 4);
+          sampleTile(tile, band, colours);
+          target.compositeColours(band, coverage, colours, colour[3]);
+        });
+      },
+      knockout: (fill, stroke) => {
+        target.knockout(fill, stroke);
+      },
+      compositeColours: (band, coverage, colours, alpha) => {
+        target.compositeColours(band, coverage, colours, alpha);
+      },
+    };
+    return { ...surface, target: tiledTarget };
+  }
+
   // The alpha a paint's space at an index is drawn at: its own alpha constant, clamped to 0 to 1 (ISO 32000-1:2008, 11.3.7.2), times the alpha folded since the innermost frame with a buffer (11.6.4.4).
   private alphaOf(event: Pick<PaintEvent, 'kind' | 'state'>, index: number): number {
     return clampAlpha(ownPaintAlpha(event, index)) * this.parts.frames.folded;
@@ -718,15 +1123,26 @@ export class PageDrawer {
           return;
         }
         const [fill, stroke] = this.united(...this.oneObject(parts.fill, parts.stroke, 'a path is filled and stroked with it as one object'));
+        const draw = (target: FillSurface): void => {
+          paintRawPath(
+            target,
+            clip,
+            shape.path,
+            device,
+            fill === undefined ? undefined : { rule: shape.rule, ...fill },
+            stroke === undefined ? undefined : { line: state.line, ...stroke },
+          );
+        };
+        // A part in a tiling pattern is drawn once the pattern's cell is, which comes after the paint; `oneObject` leaves at most one such part. A fill reaches no pixel beyond its points' box.
+        const tiled = fill?.tiling === undefined ? stroke : fill;
+        if (tiled?.tiling !== undefined) {
+          const reach = stroke === undefined ? pointsReach(shape.path, device) : undefined;
+          if (this.hold(sequence, fill?.tiling === undefined ? (strokeIndex ?? 0) : 0, tiled.tiling, tiled.alpha, draw, reach)) {
+            return;
+          }
+        }
         this.readyBlend();
-        paintRawPath(
-          this.shaded(surface, fill?.shading ?? stroke?.shading, state.ctm),
-          clip,
-          shape.path,
-          device,
-          fill === undefined ? undefined : { rule: shape.rule, ...fill },
-          stroke === undefined ? undefined : { line: state.line, ...stroke },
-        );
+        draw(this.shaded(surface, fill?.shading ?? stroke?.shading, state.ctm));
         return;
       }
       case 'glyphs':
@@ -737,11 +1153,13 @@ export class PageDrawer {
         // ISO 32000-1:2008, 8.9.6.2: a stencil mask paints the fill colour, a pattern included; it is resolved only for the two mask kinds, and a stencil mask whose fill colour is left out is not read.
         const toDevice = multiply(state.ctm, device);
         const alpha = alphaByte(this.alphaOf(event, 0));
-        const colour = event.kind === 'image-mask' || event.kind === 'inline-image-mask' ? paints.colourOf(event, 0) : undefined;
+        const stencil = event.kind === 'image-mask' || event.kind === 'inline-image-mask';
+        // ISO 32000-1:2008, 8.7.3.3: in an uncoloured cell a stencil mask gives its shape alone, as a path does (`partsOf`).
+        const colour = !stencil ? undefined : event.context.colour === 'uncoloured-pattern' ? SHAPE_COLOUR : paints.colourOf(event, 0);
         if (colour === 'omitted') {
           return;
         }
-        // A stencil mask painted in a shading pattern is drawn in the pattern's flat colour.
+        // A stencil mask painted in a shading or tiling pattern is drawn in the pattern's flat colour.
         const fill = colour !== undefined && 'kind' in colour ? this.flat(colour, 'it fills a stencil mask') : colour;
         drawImage(this.page, {
           paint: event,
@@ -822,31 +1240,42 @@ export class PageDrawer {
     return { ...surface, target: shadedTarget };
   }
 
-  // The colour a shading pattern is drawn in where it cannot be drawn point by point, warned of with `shading-approximated` under the pattern's subject, `where` saying what it paints there.
-  private flat(shading: ShadingPaint, where: string): Srgb {
-    const { named } = shading;
+  // The colour a shading pattern is drawn in where it cannot be drawn point by point, or a tiling pattern where its cell cannot be repeated, warned of with `shading-approximated` or `pattern-approximated` under the pattern's subject, `where` saying what it paints there.
+  private flat(pattern: ShadingPaint | TilingPaint, where: string): Srgb {
+    const { named } = pattern;
     if (named !== undefined) {
-      this.parts.warn('shading-approximated', named.subject, `${named.object} is drawn in one flat colour where ${where}`);
+      this.parts.warn(
+        pattern.kind === 'shading' ? 'shading-approximated' : 'pattern-approximated',
+        named.subject,
+        `${named.object} is drawn in one flat colour where ${where}`,
+      );
     }
-    return shading.flat;
+    return pattern.flat;
   }
 
-  // The fill and stroke of one paint, each part in a shading pattern drawn flat (`flat`) while the paths of a d1 glyph are united under a soft mask, since the union is composited through the mask once, in one colour (GlyphUnion).
+  // The fill and stroke of one paint, each part in a shading or tiling pattern drawn flat (`flat`) while the paths of a d1 glyph are united under a soft mask, since the union is composited through the mask once, in one colour (GlyphUnion).
   private united(fill: Part | undefined, stroke: Part | undefined): readonly [Part | undefined, Part | undefined] {
     if (!this.glyphs.open) {
       return [fill, stroke];
     }
-    const flatPart = (part: Part | undefined): Part | undefined =>
-      part?.shading === undefined ? part : { colour: this.flat(part.shading, "it paints a Type 3 glyph's paths united under a soft mask"), alpha: part.alpha };
+    const flatPart = (part: Part | undefined): Part | undefined => {
+      const pattern = part === undefined ? undefined : patternOf(part);
+      return part === undefined || pattern === undefined
+        ? part
+        : { colour: this.flat(pattern, "it paints a Type 3 glyph's paths united under a soft mask"), alpha: part.alpha };
+    };
     return [flatPart(fill), flatPart(stroke)];
   }
 
-  // The fill and stroke of one paint, a part in a shading pattern drawn flat (`flat`) when the paint both fills and strokes, since the two are composited as one object (ISO 32000-1:2008, 11.7.4.4), each in one colour.
+  // The fill and stroke of one paint, a part in a shading or tiling pattern drawn flat (`flat`) when the paint both fills and strokes, since the two are composited as one object (ISO 32000-1:2008, 11.7.4.4), each in one colour.
   private oneObject(fill: Part | undefined, stroke: Part | undefined, where: string): readonly [Part | undefined, Part | undefined] {
     if (fill === undefined || stroke === undefined) {
       return [fill, stroke];
     }
-    const flatPart = (part: Part): Part => (part.shading === undefined ? part : { colour: this.flat(part.shading, where), alpha: part.alpha });
+    const flatPart = (part: Part): Part => {
+      const pattern = patternOf(part);
+      return pattern === undefined ? part : { colour: this.flat(pattern, where), alpha: part.alpha };
+    };
     return [flatPart(fill), flatPart(stroke)];
   }
 
@@ -854,6 +1283,11 @@ export class PageDrawer {
   // ISO 32000-1:2008, 9.6.5, Table 113: a d1 glyph's colour "shall be determined by the graphics state in effect each time this glyph is painted by a text-showing operator", so a stroke in a d1 glyph procedure, and in the forms and glyph procedures it runs, is drawn with the text's fill colour at the fill alpha, as Ghostscript 10.05.1 and Poppler 25.03 draw it in every render mode and MuPDF 1.25.1 in render mode 0, and its stroke space is not resolved.
   private partsOf(event: PaintEvent, fills: boolean, strokeIndex: number | undefined): PaintParts {
     const { paints } = this.parts;
+    // ISO 32000-1:2008, 8.7.3.3: an uncoloured cell gives shapes alone, which the paint drawing the cell paints in the colour scn gave there, so a paint inside it resolves no colour and is drawn as its shape (`sampleTile`).
+    if (event.context.colour === 'uncoloured-pattern') {
+      const shape = (index: number): Part => ({ colour: SHAPE_COLOUR, alpha: alphaByte(this.alphaOf(event, index)) });
+      return { fill: fills ? shape(0) : undefined, stroke: strokeIndex === undefined ? undefined : shape(strokeIndex), leftOut: false };
+    }
     const fillColour = fills ? paints.colourOf(event, 0) : undefined;
     const fill = part(fillColour, this.alphaOf(event, 0));
     if (strokeIndex === undefined) {
@@ -871,14 +1305,20 @@ export class PageDrawer {
       return { fill, stroke: fill, leftOut: fillColour === 'omitted' };
     }
     const strokeColour = paints.fillOf(event);
-    return { fill, stroke: part(strokeColour, this.alphaOf({ kind: 'fill', state: event.state }, 0)), leftOut: strokeColour === 'omitted' };
+    const stroke = part(strokeColour, this.alphaOf({ kind: 'fill', state: event.state }, 0));
+    // The cell the content interpreter draws after a stroke is that of its stroke space, not of the text's fill, so a stroke in a tiling pattern is drawn flat.
+    return {
+      fill,
+      stroke: stroke?.tiling === undefined ? stroke : { colour: this.flat(stroke.tiling, "it strokes a Type 3 glyph's paths"), alpha: stroke.alpha },
+      leftOut: strokeColour === 'omitted',
+    };
   }
 
   // ISO 32000-1:2008, 9.3.6, Table 106: render modes 0, 2, 4 and 6 fill, 1, 2, 5 and 6 stroke, and 2 and 6 fill and stroke each glyph as one object (11.7.4.4).
   // Each glyph is its own object: one that meets a limit bounding one object, or a ParseError, an UnsupportedFeatureError or a GeometryError, is skipped and the others are drawn.
   // The paint warns once for each reason a glyph was skipped, with the subject `<sequence>:<position>` of the first glyph skipped for it, and a detail that gives the count of glyphs skipped for it and the first one's message.
   private text(event: PaintEvent, glyphs: Extract<DrawShape, { readonly kind: 'glyphs' }>['glyphs'], sequence: number): void {
-    const { text, warn } = this.parts;
+    const { text } = this.parts;
     const { state } = event;
     text.refresh();
     const filling = FILLING_MODES.has(state.renderMode);
@@ -889,14 +1329,27 @@ export class PageDrawer {
       return;
     }
     const [fill, stroke] = this.united(...this.oneObject(parts.fill, parts.stroke, 'text is filled and stroked with it as one object'));
-    this.readyBlend();
-    const paint: GlyphPaint = {
-      outlines: this.shaded(this.surface, fill?.shading ?? stroke?.shading, state.ctm),
-      fill,
-      stroke,
-      userFromPage: inverse(state.ctm),
-      strokeMatrix: multiply(state.ctm, this.parts.device),
+    const draw = (outlines: FillSurface): void => {
+      this.glyphsOf(event, glyphs, sequence, {
+        outlines,
+        fill,
+        stroke,
+        userFromPage: inverse(state.ctm),
+        strokeMatrix: multiply(state.ctm, this.parts.device),
+      });
     };
+    // Text in a tiling pattern is drawn once the pattern's cell is, which comes after the paint; `oneObject` leaves at most one such part.
+    const tiled = fill?.tiling === undefined ? stroke : fill;
+    if (tiled?.tiling !== undefined && this.hold(sequence, fill?.tiling === undefined ? (filling ? 1 : 0) : 0, tiled.tiling, tiled.alpha, draw)) {
+      return;
+    }
+    this.readyBlend();
+    draw(this.shaded(this.surface, fill?.shading ?? stroke?.shading, state.ctm));
+  }
+
+  // The glyphs of one text paint, each drawn as its own object with `paint`.
+  private glyphsOf(event: PaintEvent, glyphs: Extract<DrawShape, { readonly kind: 'glyphs' }>['glyphs'], sequence: number, paint: GlyphPaint): void {
+    const { warn } = this.parts;
     const failures = new Map<string | undefined, { readonly first: number; readonly message: string; count: number }>();
     for (const [index, glyph] of glyphs.entries()) {
       try {

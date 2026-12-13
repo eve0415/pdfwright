@@ -256,7 +256,7 @@ describe('stencil mask fill colour', () => {
     });
 
     it('paints the flat grey of a coloured tiling pattern with the pattern warning alone', () => {
-      // A coloured tiling pattern is drawn in sRGB 128 128 128 whatever its cell holds, which is black here.
+      // A stencil mask painted in a coloured tiling pattern is drawn in sRGB 128 128 128 whatever the cell holds, which is black here.
       const page = renderStencil(`/Pattern cs /Tile scn q 2 0 0 3 3 1 cm ${draw} Q`);
       expect([...page.rgba]).toStrictEqual(
         grid(
@@ -269,7 +269,9 @@ describe('stencil mask fill colour', () => {
           '........',
         ),
       );
-      expect(page.warnings).toStrictEqual([{ kind: 'pattern-approximated', detail: 'the tiling pattern /Tile (110 0 R) is drawn in one flat colour' }]);
+      expect(page.warnings).toStrictEqual([
+        { kind: 'pattern-approximated', detail: 'the tiling pattern /Tile (110 0 R) is drawn in one flat colour where it fills a stencil mask' },
+      ]);
     });
 
     it('paints the colour scn gives an uncoloured tiling pattern, not the grey of a coloured one', () => {
@@ -286,7 +288,9 @@ describe('stencil mask fill colour', () => {
           '........',
         ),
       );
-      expect(page.warnings).toStrictEqual([{ kind: 'pattern-approximated', detail: 'the tiling pattern /Plain (116 0 R) is drawn in one flat colour' }]);
+      expect(page.warnings).toStrictEqual([
+        { kind: 'pattern-approximated', detail: 'the tiling pattern /Plain (116 0 R) is drawn in one flat colour where it fills a stencil mask' },
+      ]);
     });
 
     it.each([
@@ -303,9 +307,11 @@ describe('stencil mask fill colour', () => {
     });
   });
 
-  it('warns once of the tiling pattern for a mask and a path filled with it', () => {
+  it('warns of the tiling pattern for a mask it is drawn flat in, and not for a path it fills with its cell', () => {
     const page = renderStencil('/Pattern cs /Tile scn q 2 0 0 3 3 1 cm /Mk Do Q 0 0 1 1 re f');
-    expect(page.warnings).toStrictEqual([{ kind: 'pattern-approximated', detail: 'the tiling pattern /Tile (110 0 R) is drawn in one flat colour' }]);
+    expect(page.warnings).toStrictEqual([
+      { kind: 'pattern-approximated', detail: 'the tiling pattern /Tile (110 0 R) is drawn in one flat colour where it fills a stencil mask' },
+    ]);
   });
 });
 

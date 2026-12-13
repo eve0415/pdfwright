@@ -102,10 +102,12 @@ const objectContext = (context: LexContext, source: ByteSource, reading: Reading
   }
 };
 
-const parseInSource = (source: ByteSource, offset: number, reading: Reading = 'window'): ParsedIndirectObject =>
-  source.parseAt(offset, { warn: ignore, maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES, names: new Map() }, (window, local, context) =>
-    parseIndirectObject(window, local, objectContext(context, source, reading), unlimited()),
+const parseInSource = (source: ByteSource, offset: number, reading: Reading = 'window'): ParsedIndirectObject => {
+  const meter = unlimited();
+  return source.parseAt(offset, { warn: ignore, maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES, names: new Map() }, meter, (window, local, context) =>
+    parseIndirectObject(window, local, objectContext(context, source, reading), meter),
   );
+};
 
 // Parses the object after the comment that starts the file, collecting its warnings.
 const parseCollecting = (source: ByteSource, reading: Reading = 'window'): Result => {
@@ -113,8 +115,9 @@ const parseCollecting = (source: ByteSource, reading: Reading = 'window'): Resul
   const warn = (warning: LoadWarning): void => {
     warnings.push(warning);
   };
-  const parsedObject = source.parseAt(7, { warn, maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES, names: new Map() }, (window, local, context) =>
-    parseIndirectObject(window, local, objectContext(context, source, reading), unlimited()),
+  const meter = unlimited();
+  const parsedObject = source.parseAt(7, { warn, maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES, names: new Map() }, meter, (window, local, context) =>
+    parseIndirectObject(window, local, objectContext(context, source, reading), meter),
   );
   return { object: parsedObject, warnings };
 };
@@ -156,7 +159,7 @@ interface CountedRead {
 const readCounting = (segments: ReadonlyArray<Uint8Array>, reading: 'window' | 'source', budget = Number.MAX_SAFE_INTEGER): CountedRead => {
   const source = new CopyCountingSource(segments);
   const meter = processedBytesBudget(budget);
-  source.parseAt(0, { warn: ignore, maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES, names: new Map() }, (window, local, context) =>
+  source.parseAt(0, { warn: ignore, maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES, names: new Map() }, meter, (window, local, context) =>
     parseIndirectObject(window, local, objectContext(context, source, reading), meter),
   );
   return { charged: meter.used, copied: source.copied };
@@ -275,10 +278,12 @@ describe('indirect object parser', () => {
     'reading from the %s, rejects stream data with no endstream at the start of the data',
     reading => {
       const source = new ByteSource(encode('1 0 obj <<>> stream\nabc'));
-      const parse = (): ParsedIndirectObject =>
-        source.parseAt(0, { warn: ignore, maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES, names: new Map() }, (window, local, lexContext) =>
-          parseIndirectObject(window, local, objectContext(lexContext, source, reading), unlimited()),
+      const parse = (): ParsedIndirectObject => {
+        const meter = unlimited();
+        return source.parseAt(0, { warn: ignore, maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES, names: new Map() }, meter, (window, local, lexContext) =>
+          parseIndirectObject(window, local, objectContext(lexContext, source, reading), meter),
         );
+      };
       expect(parse).toThrow(ParseError);
       expect(parse).toThrow(expect.objectContaining({ offset: 20 }));
     },
@@ -296,8 +301,12 @@ describe('indirect object parser', () => {
   it('parses an object whose stream crosses segment boundaries', () => {
     const bytes = encode('1 0 obj <</Length 10>> stream\n0123456789\nendstream\nendobj\n');
     const chunks = [bytes.subarray(0, 12), bytes.subarray(12, 35), bytes.subarray(35)];
-    const object = new ByteSource(chunks).parseAt(0, { warn: ignore, maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES, names: new Map() }, (window, local, context) =>
-      parseIndirectObject(window, local, { ...context, maxNesting: 256, maxObjectValues: DEFAULT_MAX_OBJECT_VALUES }, unlimited()),
+    const meter = unlimited();
+    const object = new ByteSource(chunks).parseAt(
+      0,
+      { warn: ignore, maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES, names: new Map() },
+      meter,
+      (window, local, context) => parseIndirectObject(window, local, { ...context, maxNesting: 256, maxObjectValues: DEFAULT_MAX_OBJECT_VALUES }, meter),
     );
     expect([data({ object, warnings: [] }), object.source.objectEnd]).toStrictEqual(['0123456789', bytes.length - 1]);
   });
@@ -378,7 +387,7 @@ describe('indirect object parser', () => {
     const charged = (reading: 'window' | 'source'): number => {
       const source = new ByteSource(segments);
       const meter = unlimited();
-      source.parseAt(0, { warn: ignore, maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES, names: new Map() }, (window, local, context) =>
+      source.parseAt(0, { warn: ignore, maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES, names: new Map() }, meter, (window, local, context) =>
         parseIndirectObject(window, local, objectContext(context, source, reading), meter),
       );
       return meter.used;
@@ -531,7 +540,7 @@ describe('processed bytes', () => {
     const charged = (data: string): number => {
       const source = new ByteSource(encode(`1 0 obj <<>> stream\n${data}\nendstream\nendobj\n`));
       const meter = unlimited();
-      source.parseAt(0, { warn: ignore, maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES, names: new Map() }, (window, local, lexContext) =>
+      source.parseAt(0, { warn: ignore, maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES, names: new Map() }, meter, (window, local, lexContext) =>
         parseIndirectObject(window, local, objectContext(lexContext, source, reading), meter),
       );
       return meter.used;
@@ -543,7 +552,7 @@ describe('processed bytes', () => {
   const chargedFor = (text: string, reading: Reading, endstreams?: EndstreamIndex): number => {
     const source = new ByteSource(encode(text));
     const meter = unlimited();
-    source.parseAt(0, { warn: ignore, maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES, names: new Map() }, (window, local, lexContext) =>
+    source.parseAt(0, { warn: ignore, maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES, names: new Map() }, meter, (window, local, lexContext) =>
       parseIndirectObject(window, local, objectContext(lexContext, source, reading, endstreams ?? new EndstreamIndex(source)), meter),
     );
     return meter.used;

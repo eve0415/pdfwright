@@ -117,15 +117,16 @@ export const locateHeader = (source: ByteSource): HeaderLocation | undefined => 
 };
 
 const readStartxref = (source: ByteSource, keyword: number, maxTokenBytes: number): StartxrefLocation | undefined => {
+  const meter = currentMeter();
   try {
-    return source.parseAt(keyword, quiet(maxTokenBytes), (window, local, context) => {
+    return source.parseAt(keyword, quiet(maxTokenBytes), meter, (window, local, context) => {
       const lexer = new Lexer(window, local, context);
       try {
         lexer.next();
         const offset = lexer.next();
         return offset.kind === 'integer' && offset.value >= 0 ? { keyword, offset: offset.value } : undefined;
       } finally {
-        chargeLexer(currentMeter(), lexer);
+        chargeLexer(meter, lexer);
       }
     });
   } catch (error: unknown) {
@@ -181,13 +182,14 @@ const objectHeaderAt = (lexer: Lexer, local: number): boolean => {
 };
 
 const startsStreamSection = (source: ByteSource, offset: number, limits: ProbeLimits): boolean => {
+  const meter = currentMeter();
   try {
-    return source.parseAt(offset, quiet(limits.maxTokenBytes), (window, local, context) => {
+    return source.parseAt(offset, quiet(limits.maxTokenBytes), meter, (window, local, context) => {
       const lexer = new Lexer(window, local, context);
       try {
         return objectHeaderAt(lexer, local) && isXrefStreamDictionary(lexer, limits);
       } finally {
-        chargeLexer(currentMeter(), lexer);
+        chargeLexer(meter, lexer);
       }
     });
   } catch (error: unknown) {

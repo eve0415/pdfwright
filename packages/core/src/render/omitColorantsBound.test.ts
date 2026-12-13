@@ -165,7 +165,7 @@ describe('names the page does not use, under a cache of parsed objects that evic
           grey,
         ],
       },
-      47_873,
+      48_536,
     ],
     [
       'images outside the page in a Separation space whose alternate is an indirect object',

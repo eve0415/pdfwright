@@ -607,6 +607,43 @@ it('draws a CMYK patch with overprint set as the same patch without it, within 2
   expect(beyond({ gs: largestDifference(ours, gs, rects) }, 3)).toStrictEqual([]);
 });
 
+// ISO 32000-1:2008, 8.7.3.1: a coloured tiling pattern's cell is repeated at XStep and YStep through its Matrix, and the gaps between cells are left unpainted.
+it('repeats a coloured tiling cell as Ghostscript and MuPDF do, within 1 level, leaving the gaps between cells unpainted', async () => {
+  // The cell, BBox [0 0 15 10] placed by Matrix [1 0 0 1 5 0], is red over u 0 to 10 and blue over u 10 to 15, repeated every 20 along x and 15 along y; each region lies inside one square, or one gap beside or above a cell, 2 pixels inside its edges.
+  const pdf = pagePdf({
+    width: 60,
+    height: 45,
+    content: '/Pattern cs /P scn 0 0 60 45 re f',
+    resources: '/Pattern<</P 100 0 R>>',
+    objects: [
+      {
+        number: 100,
+        body: streamBody(
+          '/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 15 10]/XStep 20/YStep 15/Matrix[1 0 0 1 5 0]/Resources<<>>',
+          '1 0 0 rg 0 0 10 10 re f 0 0 1 rg 10 0 5 10 re f',
+        ),
+      },
+    ],
+  });
+  const cells = [0, 1].flatMap(column => [0, 1, 2].map(row => [5 + 20 * column, 15 * row] as const));
+  const regions = cells.flatMap(([x, y]) => [
+    insetRect(45, x, y, x + 10, y + 10),
+    insetRect(45, x + 10, y, x + 15, y + 10),
+    insetRect(45, x + 15, y, x + 20, y + 10),
+    insetRect(45, x, y + 10, x + 15, y + 15),
+  ]);
+  const colours = cells.flatMap(() => [
+    [255, 0, 0],
+    [0, 0, 255],
+    [255, 255, 255],
+    [255, 255, 255],
+  ]);
+  const ours = rendered(pdf);
+  const [gs, mutool] = await Promise.all([renderWith('gs', pdf), renderWith('mutool', pdf)]);
+  expect(largestFrom(ours, regions, colours)).toBe(0);
+  expect(beyond({ gs: largestDifference(ours, gs, regions), mutool: largestDifference(ours, mutool, regions) }, 1)).toStrictEqual([]);
+});
+
 describe('optional content', () => {
   // Group Off (object 100) is off in the default configuration; group Print (101) is on there and only its print usage turns it off, through the configuration's AS entry for the Print event (ISO 32000-1:2008, 8.11.4.4).
   const pdf = pagePdf({
