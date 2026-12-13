@@ -354,3 +354,28 @@ describe('blend modes in transparency groups', () => {
     ]);
   });
 });
+
+describe('blend modes and omitColorants', () => {
+  // X is a Separation space whose colorant name, Spot, is the indirect object 125, so a paint in X is left out only where its space is resolved.
+  const resources = `${HALF}/ColorSpace<</X[/Separation 125 0 R/DeviceRGB<</FunctionType 2/Domain[0 1]/C0[1 1 1]/C1[1 0 0]/N 1>>]>>/XObject<</G 100 0 R>>`;
+  // A non-isolated group at ca 0.5 over cb, holding two overlapping Normal fills at ca 0.6 and then, under Multiply, `last`.
+  const page = (last: string, maxRenderBytes: number): RenderedPage =>
+    render(
+      `${BACKDROP} 0 0 16 2 re f /H5 gs /G Do`,
+      {
+        resources,
+        objects: [
+          groupForm('/I false', `/H gs ${SOURCE} 2 0 6 2 re f 0.2 0.6 0.4 rg 4 0 6 2 re f /M1 gs ${last}`, `/Resources<<${resources}>>`),
+          { number: 125, body: '/Spot' },
+        ],
+      },
+      { omitColorants: ['Spot'], maxRenderBytes },
+    );
+
+  // A Multiply fill left out as its space is resolved leaves the group as if the page did not paint it: the group never takes in its backdrop, so its pixels are those of the page without the fill, and at 2,855 bytes, where its group alpha would be refused, it raises no warning. Drawn, the same fill would make the group take in its backdrop.
+  it.each([33_554_432, 2855])('leaves a group as without a Multiply fill left out as its space is resolved, at maxRenderBytes %d', maxRenderBytes => {
+    const leftOut = page('/X cs 1 scn 0 0 16 2 re f', maxRenderBytes);
+    const without = page('', maxRenderBytes);
+    expect([[...leftOut.rgba], leftOut.warnings]).toStrictEqual([[...without.rgba], without.warnings]);
+  });
+});

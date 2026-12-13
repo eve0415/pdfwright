@@ -626,13 +626,9 @@ export class PageDrawer {
       this.clip = clip;
       const { frames } = this.parts;
       frames.paintMask = this.maskOf(event);
-      // ISO 32000-1:2008, 11.3.5: the paint is blended with what lies below it under the current blend mode, so a non-isolated group's buffer it lands in first takes in its backdrop.
+      // ISO 32000-1:2008, 11.3.5: the paint is blended with what lies below it under the current blend mode (readyBlend).
       frames.paintBlend = blendModeOf(event.state.blendMode);
       try {
-        if (frames.paintBlend !== 'Normal') {
-          this.isolationLost();
-          frames.readyBackdrop();
-        }
         this.glyphs.enter(event, joinable, frames.paintMask);
         this.dispatch(event, shape, sequence);
       } finally {
@@ -646,6 +642,15 @@ export class PageDrawer {
       }
       const detail = `paint ${String(sequence)} is not drawn: ${error instanceof Error ? error.message : String(error)}`;
       this.parts.warn('paint-not-drawn', String(sequence), detail, skip.reason);
+    }
+  }
+
+  // ISO 32000-1:2008, 11.3.5: a paint under a blend mode other than Normal is blended with what lies below it, so once its colour is known to draw, and before anything it draws with is reserved, the non-isolated groups' buffers it lands in take in their backdrops (Frames.readyBackdrop), and each isolated group drawn directly around it is warned of. A paint `omitColorants` leaves out never gets here, so it changes no group; anything composited under a blend mode without coming here is readied as Frames.route composites it.
+  private readyBlend(): void {
+    const { frames } = this.parts;
+    if (frames.paintBlend !== 'Normal') {
+      this.isolationLost();
+      frames.readyBackdrop();
     }
   }
 
@@ -703,6 +708,7 @@ export class PageDrawer {
         if (leftOut) {
           return;
         }
+        this.readyBlend();
         paintRawPath(
           surface,
           clip,
@@ -725,7 +731,16 @@ export class PageDrawer {
         if (fill === 'omitted') {
           return;
         }
-        drawImage(this.page, { paint: event, shape, toDevice, alpha, fill });
+        drawImage(this.page, {
+          paint: event,
+          shape,
+          toDevice,
+          alpha,
+          fill,
+          ready: () => {
+            this.readyBlend();
+          },
+        });
         return;
       }
       case 'shading': {
@@ -734,6 +749,7 @@ export class PageDrawer {
         if (colour === undefined || colour === 'omitted') {
           return;
         }
+        this.readyBlend();
         // ISO 32000-1:2008, 8.7.4.2 and 8.7.4.5.1: sh paints the current clip, within the shading's BBox when it has one.
         const box = paints.shadingBox(shape.shading);
         const { width, height } = surface.target;
@@ -800,6 +816,7 @@ export class PageDrawer {
     if (leftOut) {
       return;
     }
+    this.readyBlend();
     const paint: GlyphPaint = {
       fill,
       stroke,
