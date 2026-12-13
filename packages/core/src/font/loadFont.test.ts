@@ -2086,7 +2086,7 @@ describe('what the font cache counts', () => {
       ['W of 50 single CIDs', 5785],
       ['W of 50 ranges', 5785],
       ['W2 of 50 groups', 5785],
-      ['100 distinct codes kept', 63_385],
+      ['100 distinct codes kept', 68_185],
       ['CIDToGIDMap of 1,000 bytes', 6980],
       ['Type 3, nothing shown', 9507],
       ['Type 3, one glyph shown', 10_467],

@@ -1,3 +1,4 @@
+import type { InspectWarning } from '../../content/inspectWarning.ts';
 import type { TestObject } from '../../testing/pdfBuilder.ts';
 import type { TestPage } from '../../testing/textPdf.ts';
 import type { ColorantUse, ListColorantsOptions, PageColorants } from './listColorants.ts';
@@ -872,6 +873,16 @@ describe('damaged colour spaces', () => {
   });
 });
 
+// Each warning as its code, then, for a note on an optional content group or membership dictionary, the object and whether printing could change its state or OCGs does not list it.
+const groupNotes = (warnings: ReadonlyArray<InspectWarning>): Array<string> =>
+  warnings.map(({ code, detail }) => {
+    const note = /^the (?:optional content group|membership dictionary) (\d+ \d+ R) .*(printing could change|does not list)/u.exec(detail);
+    return note === null ? `${code} ${detail}` : `${code} ${note[1] ?? ''} ${note[2] ?? ''}`;
+  });
+
+// A fill in the Separation space named, set before marked content that the property list named makes optional.
+const markedFill = (name: string, space: string): string => `/${space} cs 1 scn /OC /${name} BDC 0 0 10 10 re f EMC`;
+
 describe('optional content', () => {
   // Group On (object 150) is on and Off (151) off; the page's Properties name both, and Gold is the spot every case uses.
   const CATALOG = '/OCProperties<</OCGs[150 0 R 151 0 R]/D<</OFF[151 0 R]>>>>';
@@ -1081,9 +1092,106 @@ describe('optional content', () => {
   });
 
   it('refuses an optionalContent mode outside its type', () => {
-    const options: ListColorantsOptions = {};
-    Reflect.set(options, 'optionalContent', 'on');
-    expect(() => gold('', {}, options)).toThrow(InvalidArgumentError);
+    for (const mode of ['on', 'Print']) {
+      const options: ListColorantsOptions = {};
+      Reflect.set(options, 'optionalContent', mode);
+      expect(() => gold('', {}, options)).toThrow(InvalidArgumentError);
+    }
+  });
+
+  it('applies the own PrintState of each listed group over the default configuration in print mode', () => {
+    // ISO 32000-1:2008, Table 102: group 130 is on by D and prints OFF, 131 is off by D and prints ON, 132 has no usage; 133 prints OFF but OCGs does not list it, so it has no effect (Table 100).
+    const objects: ReadonlyArray<TestObject> = [
+      { number: 130, body: '<</Type/OCG/Name(PrintOff)/Usage<</Print<</PrintState/OFF>>>>>>' },
+      { number: 131, body: '<</Type/OCG/Name(PrintOn)/Usage<</Print<</PrintState/ON>>>>>>' },
+      { number: 132, body: '<</Type/OCG/Name(Plain)>>' },
+      { number: 133, body: '<</Type/OCG/Name(Unlisted)/Usage<</Print<</PrintState/OFF>>>>>>' },
+    ];
+    const spaces = `/ColorSpace<</CSa ${separation('Gold')}/CSb ${separation('Silver')}/CSc ${separation('Copper')}/CSd ${separation('Bronze')}>>`;
+    const bytes = textPdfBytes({
+      pages: [
+        {
+          content: [markedFill('A', 'CSa'), markedFill('B', 'CSb'), markedFill('C', 'CSc'), markedFill('D', 'CSd')].join(' '),
+          resources: `${spaces}/Properties<</A 130 0 R/B 131 0 R/C 132 0 R/D 133 0 R>>`,
+        },
+      ],
+      objects,
+      catalog: '/OCProperties<</OCGs[130 0 R 131 0 R 132 0 R]/D<</OFF[131 0 R]>>>>',
+    });
+    const page = (optionalContent: 'default' | 'print'): PageColorants | undefined => listColorants(loadDocument(bytes), { optionalContent })[0];
+    const [defaults, printed] = [page('default'), page('print')];
+    expect([defaults?.colorants.map(use => describeUse(use)), printed?.colorants.map(use => describeUse(use))]).toStrictEqual([
+      [
+        'Bronze spot p=fill s= d=',
+        'Copper spot p=fill s= d=',
+        'Gold spot p=fill s= d=',
+        'Silver spot p= s=colour-space-only d=resources,hidden-optional-content',
+      ],
+      [
+        'Bronze spot p=fill s= d=',
+        'Copper spot p=fill s= d=',
+        'Gold spot p= s=colour-space-only d=resources,hidden-optional-content',
+        'Silver spot p=fill s= d=',
+      ],
+    ]);
+    // The default mode notes the two groups whose state printing could change; the print mode applies that state, and notes the group it turns on, which renderers that apply only a PrintState of OFF leave off.
+    expect([groupNotes(defaults?.warnings ?? []), groupNotes(printed?.warnings ?? [])]).toStrictEqual([
+      ['optional-content 130 0 R printing could change', 'optional-content 131 0 R printing could change', 'optional-content 133 0 R does not list'],
+      ['optional-content 131 0 R printing could change', 'optional-content 133 0 R does not list'],
+    ]);
+  });
+
+  it('notes what print mode reads through a PrintState of ON over an OFF of the default configuration or a usage application dictionary', () => {
+    // Group 130 is off by D and prints ON, which Ghostscript 10.05.1 with -dPrinted and pdf.js leave off; 131 is on by D and prints ON, 132 on by D and prints OFF, 133 on by D with a View usage OFF that a usage application dictionary with Event Print names (ISO 32000-1:2008, 8.11.4.5); the second such dictionary names 131 and 132 for Print, which agrees with their PrintState.
+    const objects: ReadonlyArray<TestObject> = [
+      { number: 130, body: '<</Type/OCG/Name(PrintOn)/Usage<</Print<</PrintState/ON>>>>>>' },
+      { number: 131, body: '<</Type/OCG/Name(AlreadyOn)/Usage<</Print<</PrintState/ON>>>>>>' },
+      { number: 132, body: '<</Type/OCG/Name(PrintOff)/Usage<</Print<</PrintState/OFF>>>>>>' },
+      { number: 133, body: '<</Type/OCG/Name(ViewOff)/Usage<</View<</ViewState/OFF>>>>>>' },
+      { number: 140, body: '<</Type/OCMD/OCGs[130 0 R]/P/AllOff>>' },
+      { number: 141, body: '<</Type/OCMD/OCGs[131 0 R]/P/AllOff>>' },
+      { number: 142, body: '<</Type/OCMD/OCGs[132 0 R]>>' },
+    ];
+    const spaces = `/ColorSpace<</CSa ${separation('Gold')}/CSb ${separation('Silver')}/CSc ${separation('Copper')}/CSg ${separation('Bronze')}/CSv ${separation('Tin')}>>`;
+    const bytes = textPdfBytes({
+      pages: [
+        {
+          content: [markedFill('A', 'CSa'), markedFill('B', 'CSb'), markedFill('C', 'CSc'), markedFill('G', 'CSg'), markedFill('V', 'CSv')].join(' '),
+          resources: `${spaces}/Properties<</A 140 0 R/B 141 0 R/C 142 0 R/G 130 0 R/V 133 0 R>>`,
+        },
+      ],
+      objects,
+      catalog:
+        '/OCProperties<</OCGs[130 0 R 131 0 R 132 0 R 133 0 R]/D<</OFF[130 0 R]/AS[<</Event/Print/Category[/View]/OCGs[133 0 R]>><</Event/Print/Category[/Print]/OCGs[131 0 R 132 0 R]>>]>>>>',
+    });
+    const page = (optionalContent: 'default' | 'print'): PageColorants | undefined => listColorants(loadDocument(bytes), { optionalContent })[0];
+    const [defaults, printed] = [page('default'), page('print')];
+    expect([defaults?.colorants.map(use => describeUse(use)), printed?.colorants.map(use => describeUse(use))]).toStrictEqual([
+      [
+        'Bronze spot p= s=colour-space-only d=resources,hidden-optional-content',
+        'Copper spot p=fill s= d=',
+        'Gold spot p=fill s= d=',
+        'Silver spot p= s=colour-space-only d=resources,hidden-optional-content',
+        'Tin spot p=fill s= d=',
+      ],
+      [
+        'Bronze spot p=fill s= d=',
+        'Copper spot p= s=colour-space-only d=resources,hidden-optional-content',
+        'Gold spot p= s=colour-space-only d=resources,hidden-optional-content',
+        'Silver spot p= s=colour-space-only d=resources,hidden-optional-content',
+        'Tin spot p=fill s= d=',
+      ],
+    ]);
+    // Print mode notes the group a renderer printing could leave off and the group the usage application dictionary turns off, but not the groups whose state every reading that applies PrintState shares.
+    expect([groupNotes(defaults?.warnings ?? []), groupNotes(printed?.warnings ?? [])]).toStrictEqual([
+      [
+        'optional-content 140 0 R printing could change',
+        'optional-content 142 0 R printing could change',
+        'optional-content 130 0 R printing could change',
+        'optional-content 133 0 R printing could change',
+      ],
+      ['optional-content 140 0 R printing could change', 'optional-content 130 0 R printing could change', 'optional-content 133 0 R printing could change'],
+    ]);
   });
 });
 

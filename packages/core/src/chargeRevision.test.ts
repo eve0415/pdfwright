@@ -212,6 +212,7 @@ const expectedInputs = {
   nonIsolatedBackdropSource: '5638b6c5d400b4a63805f1f441c840f9a26c6b89f7f6047c71fd4b61a3d1a341',
   maskedGroupSource: '5e5b431d245fb9d7fbd8910d8daf15185bdac894249373f85ea5bc40490d2a39',
   alphaMaskSource: '3925c949e6fa0595778861605f86e1ac8f3116a54efe48b05d1917672abd4453',
+  printUsageApplicationSource: '8b38bb89831ea357dd44e2cadf8671d23dcabc3aae3909f57b8b4ac2477f4dee',
   maskedKnockoutSource: 'c6946d1c514be283c4e4519fc877eaf8a4c863e05da841572752f4923e4ec913',
   emptyMaskSource: 'd3db0345fb007873b10c58f21a0a24df5518ad7600efb4b1e2f58291be9c02b6',
   luminosityMaskSource: 'a1636099ddaf5014276af4f16e09606ac92adaa3e374887651191fbe158d3a6e',
@@ -2009,6 +2010,23 @@ const nonIsolatedBackdropSource = (): Uint8Array<ArrayBuffer> =>
 const maskedGroupSource = (): Uint8Array<ArrayBuffer> =>
   renderSource(`/ExtGState<<${ALPHA_MASK}>>/XObject<</Fm 10 0 R>>`, '/Sm gs /Fm Do', [GROUP_FORM, ALPHA_MASK_FORM]);
 
+// A fill of 17 by 9 in group 13, which D turns on, whose View usage, object 51, turns it off and is named by a usage application dictionary with Event Print: the print mode reads object 51 to note the state that application would give, which it does not apply (ISO 32000-1:2008, 8.11.4.5).
+const printUsageApplicationSource = (): Uint8Array<ArrayBuffer> =>
+  buildPdf([
+    {
+      xref: 'classic',
+      trailer: '/Root 1 0 R',
+      objects: [
+        { number: 1, body: '<</Type/Catalog/Pages 2 0 R/OCProperties<</OCGs[13 0 R]/D<</AS[<</Event/Print/Category[/View]/OCGs[13 0 R]>>]>>>>>>' },
+        { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+        { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 40 30]/Resources<</Properties<</G 13 0 R>>>>/Contents 4 0 R>>' },
+        { number: 4, body: streamBody('', '/OC /G BDC 0 0 1 rg 4 5 17 9 re f EMC') },
+        { number: 13, body: '<</Type/OCG/Name(G)/Usage<</View 51 0 R>>>>' },
+        { number: 51, body: `<</ViewState/OFF/Pad(${'x'.repeat(3000)})>>` },
+      ],
+    },
+  ]).bytes;
+
 // A fill of 17 by 9 under the alpha mask: the mask's frame charged 256 bytes, its buffer of 900 pixels charged as composited as it is allocated and again as it is reduced to bytes, 256 bytes for the mask kept, and the fill's band of 153 pixels charged once more for its multiplication by the mask.
 const alphaMaskSource = (): Uint8Array<ArrayBuffer> => renderSource(`/ExtGState<<${ALPHA_MASK}>>`, '/Sm gs 0 0 1 rg 4 5 17 9 re f', [ALPHA_MASK_FORM]);
 
@@ -2828,6 +2846,7 @@ const inputs = {
   nonIsolatedBackdropSource: nonIsolatedBackdropSource(),
   maskedGroupSource: maskedGroupSource(),
   alphaMaskSource: alphaMaskSource(),
+  printUsageApplicationSource: printUsageApplicationSource(),
   maskedKnockoutSource: maskedKnockoutSource(),
   emptyMaskSource: emptyMaskSource(),
   luminosityMaskSource: luminosityMaskSource('/DeviceRGB'),
@@ -3517,6 +3536,7 @@ const chargeMeasurements = () => {
     'renderPage.nonIsolatedBackdrop': () => drawn(inputs.nonIsolatedBackdropSource),
     'renderPage.maskedGroup': () => drawn(inputs.maskedGroupSource),
     'renderPage.alphaMask': () => drawn(inputs.alphaMaskSource),
+    'renderPage.printUsageApplication': () => drawn(inputs.printUsageApplicationSource, { optionalContent: 'print' }),
     'renderPage.maskedKnockout': () => drawn(inputs.maskedKnockoutSource),
     'renderPage.emptyMask': () => drawn(inputs.emptyMaskSource),
     'renderPage.luminosityMask': () => drawn(inputs.luminosityMaskSource),
