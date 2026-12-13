@@ -219,6 +219,19 @@ export class ByteSource {
     return this.segmentIndex(last) - this.segmentIndex(first) + 1;
   }
 
+  /** Views of the segments covering `start` to `end`, one at a time, so that a reader of a source read in pages holds only the page it reads. */
+  *chunks(start: number, end: number): Generator<Uint8Array, void, undefined> {
+    const to = Math.min(end, this.length);
+    for (let index = this.segmentIndex(Math.max(start, 0)); start < to && index < this.segmentCount; index++) {
+      const base = this.start(index);
+      if (base >= to) {
+        break;
+      }
+      const segment = this.segment(index);
+      yield segment.subarray(Math.max(start - base, 0), Math.min(to - base, segment.length));
+    }
+  }
+
   /** Views of the original segments covering `start` to `end`. */
   views(start: number, end: number): Array<Uint8Array> {
     const views: Array<Uint8Array> = [];

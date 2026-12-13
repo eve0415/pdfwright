@@ -287,18 +287,45 @@ const headerStart = (source: ByteSource, keyword: number): number | undefined =>
   return numberStart;
 };
 
-// Compares two copies' bytes, charging each byte compared to `meter`.
-const sameBytes = (left: Uint8Array, right: Uint8Array, meter: WorkBudget): boolean => {
-  if (left.length !== right.length) {
-    return false;
-  }
+// The offset of the first byte at which two runs of chunks differ, or the length of the shorter run.
+const firstDifference = (left: Iterable<Uint8Array>, right: Iterable<Uint8Array>): number => {
+  const others = right[Symbol.iterator]();
+  let other: Uint8Array = new Uint8Array();
+  let at = 0;
   let index = 0;
-  while (index < left.length && left[index] === right[index]) {
-    index++;
+  for (const chunk of left) {
+    for (let start = 0; start < chunk.length;) {
+      if (at === other.length) {
+        const next = others.next();
+        if (next.done === true) {
+          return index;
+        }
+        other = next.value;
+        at = 0;
+        continue;
+      }
+      const length = Math.min(chunk.length - start, other.length - at);
+      for (let offset = 0; offset < length; offset++) {
+        if (chunk[start + offset] !== other[at + offset]) {
+          return index + offset;
+        }
+      }
+      start += length;
+      at += length;
+      index += length;
+    }
   }
-  meter.charge(Math.min(index + 1, left.length));
-  return index === left.length;
+  return index;
 };
+
+// Compares the bytes of two copies, `length` bytes each, a chunk at a time, so that a span of a source read in pages is never copied whole; each byte compared is charged to `meter`.
+const sameBytes = (left: Iterable<Uint8Array>, right: Iterable<Uint8Array>, length: number, meter: WorkBudget): boolean => {
+  const index = firstDifference(left, right);
+  meter.charge(Math.min(index + 1, length));
+  return index === length;
+};
+
+const spanLength = (copy: Copy): number => copy.end - copy.start;
 
 /** A member span of one object stream as recovery read it: the digest of its value or undefined when it does not parse, and the warnings its parse gave, as HeldWarnings holds them. */
 interface SpanReading {
@@ -393,8 +420,12 @@ class Replay {
   // Whether two copies hold equal values: equal when their bytes are, and otherwise when their values are.
   equal(copy: Copy, newest: Copy): boolean {
     const meter = currentMeter();
-    // Top-level copies had their bytes compared before their digests.
-    if ((copy.carrier !== TOP_LEVEL || newest.carrier !== TOP_LEVEL) && sameBytes(this.spanBytes(copy), this.spanBytes(newest), meter)) {
+    // Top-level copies had their bytes compared before their digests, and spans of different lengths hold different bytes.
+    if (
+      (copy.carrier !== TOP_LEVEL || newest.carrier !== TOP_LEVEL) &&
+      spanLength(copy) === spanLength(newest) &&
+      sameBytes(this.spanChunks(copy), this.spanChunks(newest), spanLength(copy), meter)
+    ) {
       return true;
     }
     this.copyValue = this.value(copy, this.copyValue);
@@ -402,10 +433,11 @@ class Replay {
     return deepEqual(this.copyValue.value, this.latestValue.value, 'strict', meter);
   }
 
-  private spanBytes(copy: Copy): Uint8Array {
-    if (copy.carrier === TOP_LEVEL) {
-      return this.scanner.fileSpan(copy);
-    }
+  private spanChunks(copy: Copy): Iterable<Uint8Array> {
+    return copy.carrier === TOP_LEVEL ? this.scanner.fileChunks(copy) : [this.memberBytes(copy)];
+  }
+
+  private memberBytes(copy: Copy): Uint8Array {
     if (this.current?.carrier === copy.carrier) {
       return this.current.data.subarray(copy.start, copy.end);
     }
@@ -421,7 +453,7 @@ class Replay {
     if (last?.carrier === copy.carrier && last.start === copy.start) {
       return last;
     }
-    const value = copy.carrier === TOP_LEVEL ? this.scanner.parseAgain(copy) : this.scanner.parseSpan(this.spanBytes(copy));
+    const value = copy.carrier === TOP_LEVEL ? this.scanner.parseAgain(copy) : this.scanner.parseSpan(this.memberBytes(copy));
     return { carrier: copy.carrier, start: copy.start, value };
   }
 }
@@ -528,13 +560,6 @@ class Scanner {
     }
   }
 
-  // The bytes from `start` to `end`: a view of the segment that holds them in memory, or else a copy.
-  private span(start: number, end: number): Uint8Array {
-    return this.source.inMemory() !== undefined && this.source.segmentsSpanned(start, end) <= 1
-      ? (this.source.views(start, end)[0] ?? new Uint8Array())
-      : this.source.copy(start, end).bytes;
-  }
-
   private parseObjectAt(offset: number): ParsedIndirectObject | undefined {
     try {
       return this.parseWhole(offset, (window, local, context, meter) =>
@@ -585,7 +610,7 @@ class Scanner {
   private object(header: number, keyword: number): number {
     const object = this.parseObjectAt(header);
     if (object === undefined) {
-      const digits = this.span(header, skipDigitsForward(this.source, header));
+      const digits = this.source.copy(header, skipDigitsForward(this.source, header)).bytes;
       this.unreadable.add(Number(latin1(digits)));
       return keyword + OBJ.length;
     }
@@ -804,11 +829,12 @@ class Scanner {
         if (row === latestRow || (copy.carrier === newest.carrier && copy.start === newest.start)) {
           continue;
         }
-        // Top-level copies are compared by their bytes in the file first, which the scan keeps.
+        // Top-level copies are compared by their bytes in the file first, which the scan keeps; spans of different lengths hold different bytes.
         if (
           copy.carrier === TOP_LEVEL &&
           newest.carrier === TOP_LEVEL &&
-          sameBytes(this.span(copy.start, copy.end), this.span(newest.start, newest.end), meter)
+          spanLength(copy) === spanLength(newest) &&
+          sameBytes(this.fileChunks(copy), this.fileChunks(newest), spanLength(copy), meter)
         ) {
           continue;
         }
@@ -957,9 +983,9 @@ class Scanner {
     }
   }
 
-  /** A copy's span in the file. */
-  fileSpan(copy: Copy): Uint8Array {
-    return this.span(copy.start, copy.end);
+  /** A copy's span in the file, a segment or page at a time. */
+  fileChunks(copy: Copy): Iterable<Uint8Array> {
+    return this.source.chunks(copy.start, copy.end);
   }
 
   private quietContext(): RecoveryContext {

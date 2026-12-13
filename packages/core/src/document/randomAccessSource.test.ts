@@ -215,6 +215,23 @@ const followed = (document: LoadedDocument): Array<readonly [ReadonlyPdfObject, 
   return reads;
 };
 
+// A damaged file holding object 4 twice: a stream of three pages of a, then one of `later`.
+const threePageCopies = (later: string): Uint8Array => {
+  const { text } = buildPdf([
+    {
+      xref: 'classic',
+      trailer: '/Root 1 0 R',
+      objects: [
+        { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+        { number: 2, body: '<</Type/Pages/Kids[]/Count 0>>' },
+        { number: 4, body: streamBody('', 'a'.repeat(3 * PAGE)) },
+        { number: 4, body: streamBody('', later) },
+      ],
+    },
+  ]);
+  return latin1Bytes(text.replace(/startxref\s+\d+/u, 'startxref 7'));
+};
+
 // A cross-reference stream entry of type, 8-byte offset and 2-byte generation, high byte first (ISO 32000-1:2008, 7.5.8.3).
 const entry = (type: number, offset: number, generation: number): string => {
   let field = '';
@@ -413,6 +430,22 @@ describe('loading from a random-access source', () => {
       expect(reads.filter(([, length]) => length > 2 * PAGE)).toStrictEqual([]);
       expect(loadCharge(maxProcessedBytes => loadDocument(sourceOf(bytes), { maxProcessedBytes, sourcePageBytes: size }))).toBe(
         loadCharge(maxProcessedBytes => loadDocument(segmentsOf(bytes, size), { maxProcessedBytes })),
+      );
+    }
+  });
+
+  it('compares two copies of a stream of three pages a page at a time, and copies of unequal lengths without reading them', () => {
+    // The later copy has the same length and ends in b, or is one byte longer.
+    for (const later of [`${'a'.repeat(3 * PAGE - 1)}b`, 'a'.repeat(3 * PAGE + 1)]) {
+      const bytes = threePageCopies(later);
+      const reads: Array<readonly [number, number]> = [];
+      const paged = loadDocument(sourceOf(bytes, reads), { sourcePageBytes: PAGE, recovery: 'latest' });
+      expect([paged.warnings.map(({ code }) => code), reads.filter(([, length]) => length > 2 * PAGE)]).toStrictEqual([
+        ['recovery-ambiguous-object', 'xref-reconstructed'],
+        [],
+      ]);
+      expect(loadCharge(maxProcessedBytes => loadDocument(sourceOf(bytes), { maxProcessedBytes, sourcePageBytes: PAGE, recovery: 'latest' }))).toBe(
+        loadCharge(maxProcessedBytes => loadDocument(segmentsOf(bytes, PAGE), { maxProcessedBytes, recovery: 'latest' })),
       );
     }
   });
