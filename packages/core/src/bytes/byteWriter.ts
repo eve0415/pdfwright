@@ -12,6 +12,11 @@ export class ByteWriter {
     return this.used;
   }
 
+  /** The bytes the buffer holds room for. */
+  get capacity(): number {
+    return this.buffer.length;
+  }
+
   /** The last byte written, or undefined before the first. */
   get last(): number | undefined {
     return this.used === 0 ? undefined : this.buffer[this.used - 1];
