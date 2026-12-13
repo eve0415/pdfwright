@@ -328,6 +328,7 @@ describe('properties', () => {
           copy: [...source.copy(start, end).bytes],
           indexes: source.indexesOf([...wanted]),
           last: source.lastIndexOf([...wanted]),
+          lastBetween: source.lastIndexOf([...wanted], start, end),
           first: source.indexOf([...wanted], start, end),
         }).toStrictEqual({
           bytes: [undefined, ...data, undefined],
@@ -335,6 +336,7 @@ describe('properties', () => {
           copy: slice,
           indexes,
           last: wanted.length === 0 ? data.length : (indexes.at(-1) ?? -1),
+          lastBetween: wanted.length === 0 ? Math.min(end, data.length) : (indexes.findLast(index => index >= start && index < end) ?? -1),
           first: indexes.find(index => index >= start && index < end) ?? -1,
         });
       }),

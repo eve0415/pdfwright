@@ -153,19 +153,31 @@ export class ByteSource {
     return found;
   }
 
-  /** Last occurrence of a byte pattern, including one crossing segment boundaries. */
-  lastIndexOf(pattern: ReadonlyArray<number>): number {
-    if (pattern.length === 0) {
-      return this.length;
+  /**
+   * The last occurrence of a byte pattern that starts at `from` or later and before `to`, including one crossing segment boundaries; -1 when there is none, and `to` or the source's length, whichever is smaller, for an empty pattern.
+   * Bytes from `to` on are read only to complete a match that starts before it.
+   */
+  lastIndexOf(pattern: ReadonlyArray<number>, from = 0, to: number = this.length): number {
+    const [first] = pattern;
+    const begin = Math.max(from, 0);
+    const end = Math.min(to, this.length);
+    if (first === undefined) {
+      return end;
     }
-    let base = this.length;
-    for (let index = this.segmentCount - 1; index >= 0; index--) {
+    if (begin >= end) {
+      return -1;
+    }
+    for (let index = this.segmentIndex(end - 1); index >= 0; index--) {
+      const start = this.start(index);
       const segment = this.segment(index);
-      base -= segment.length;
-      for (let local = segment.lastIndexOf(pattern[0] ?? 0); local >= 0; local = local === 0 ? -1 : segment.lastIndexOf(pattern[0] ?? 0, local - 1)) {
-        const candidate = base + local;
-        if (pattern.every((byte, offset) => this.byteAt(candidate + offset) === byte)) {
-          return candidate;
+      if (start + segment.length <= begin) {
+        break;
+      }
+      const low = Math.max(begin - start, 0);
+      for (let local = segment.lastIndexOf(first, end - 1 - start); local >= low; local = local === 0 ? -1 : segment.lastIndexOf(first, local - 1)) {
+        const inside = local + pattern.length <= segment.length;
+        if (pattern.every((byte, offset) => (inside ? segment[local + offset] : this.byteAt(start + local + offset)) === byte)) {
+          return start + local;
         }
       }
     }
