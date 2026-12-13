@@ -87,9 +87,14 @@ export const FUNCTION_LIMITS: ReadonlySet<string> = new Set([
   'shading-function-bytes',
 ]);
 
-// A shading's Functions built, each with the processed bytes one evaluation charges, and whether they were an array of one function for each component; or the error that ended building them.
+// A shading's Functions built, each with the processed bytes one evaluation charges, whether they were an array of one function for each component, and what building them counted; or the error that ended building them.
 type BuiltFunctions =
-  | { readonly kind: 'built'; readonly functions: ReadonlyArray<{ readonly evaluate: PdfFunction; readonly cost: number }>; readonly array: boolean }
+  | {
+      readonly kind: 'built';
+      readonly functions: ReadonlyArray<{ readonly evaluate: PdfFunction; readonly cost: number }>;
+      readonly array: boolean;
+      readonly bytes: number;
+    }
   | { readonly kind: 'failed'; readonly error: Error };
 
 // What a shading's Functions gave at each of its samples, `width` numbers a sample, with the processed bytes each function's evaluation charges, or the error that ended building or evaluating them, which the next paint throws again; and the bytes the entry is counted as holding.
@@ -678,7 +683,7 @@ export class PaintColours {
   }
 
   // The outputs of the Function of a shading at each of `inputs`, `components` numbers for each. The first paint builds the functions, evaluates them at each input, charging what the content interpreter charges for one evaluation of each function it holds, and keeps only what they gave, or the error of a build or an evaluation that fails, so that a shading painted again repeats none of that work and charges one evaluation of each function; `key` names the entry and adds what holding it takes.
-  // An evaluation that gives other than `components` outputs fails with a ParseError (ISO 32000-1:2008, 8.7.4.5.2 to 8.7.4.5.7, Tables 79 to 84: the Function gives one output for each colour component), and outputs that would count more than the build bound, 8 bytes each, fail with `shading-function-bytes` before they are made.
+  // An evaluation that gives other than `components` outputs fails with a ParseError (ISO 32000-1:2008, 8.7.4.5.2 to 8.7.4.5.7, Tables 79 to 84: the Function gives one output for each colour component), and outputs that would count more than the build bound together with what building the functions counted, 8 bytes each, fail with `shading-function-bytes` before they are made, the kept entries making room for both.
   private evaluate(
     key: { readonly shading: PdfDictionaryEntries | string; readonly bytes: number },
     entry: PdfDirectObject,
@@ -727,9 +732,15 @@ export class PaintColours {
           throw new ParseError(`the shading's Function gives ${String(sample.length)} outputs for ${String(width)} colour components`, 0);
         }
         if (outputs === undefined) {
-          if (NUMBER_BYTES * inputs.length * width > this.maxBytes) {
-            throw new ResourceLimitError('shading-function-bytes', `the outputs of the shading's Function count more than ${String(this.maxBytes)} bytes`);
+          // The outputs are counted with the functions that make them, beside the kept entries.
+          const counted = built.bytes + NUMBER_BYTES * inputs.length * width;
+          if (counted > this.maxBytes) {
+            throw new ResourceLimitError(
+              'shading-function-bytes',
+              `the functions of the shading and their outputs count more than ${String(this.maxBytes)} bytes`,
+            );
           }
+          this.makeRoom(counted);
           outputs = new Float64Array(inputs.length * width);
         }
         outputs.set(sample, index * width);
@@ -846,7 +857,7 @@ export class PaintColours {
       const { resolve, quiet } = readsFrom(streams);
       const reader = pdfFunctionReader(resolve);
       const built = (array ? functions.items : [entry]).map(item => ({ evaluate: reader(item), cost: functionEvaluationCost(item, quiet, streams, held) }));
-      return { kind: 'built', functions: built, array };
+      return { kind: 'built', functions: built, array, bytes: held.bytes };
     } catch (error: unknown) {
       if (!isFunctionFailure(error)) {
         throw error;

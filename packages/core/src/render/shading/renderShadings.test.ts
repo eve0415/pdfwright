@@ -591,9 +591,9 @@ describe('shading Functions', () => {
     ]);
   });
 
-  it('refuses the outputs of a shading that would count more than the build bound before they are made', () => {
-    // 257 samples of 3 outputs, 8 bytes each, count 6,168 bytes: the build bound is 6,168 at a keptStateScaleBytes of 49,344, an eighth of it scaling 4 MiB, and 6,167 at 49,343.
-    expect([outcome(axial('DeviceRGB', '1 0 0', '0 0 1', 49_344)), outcome(axial('DeviceRGB', '1 0 0', '0 0 1', 49_343))]).toStrictEqual([
+  it('refuses the outputs of a shading that would count more than the build bound together with its functions, before they are made', () => {
+    // Building the Function counts 5,847 bytes: 3,072 for the function object, and 2,775 for its dictionary, 352, its 5 keys at 64 and a byte for each of their 23 bytes, and 160 for each of its 13 values. Its 257 samples of 3 outputs, 8 bytes each, add 6,168: 12,015 in all, the bound, an eighth of keptStateScaleBytes, at 96,120, and one past it at 96,119.
+    expect([outcome(axial('DeviceRGB', '1 0 0', '0 0 1', 96_120)), outcome(axial('DeviceRGB', '1 0 0', '0 0 1', 96_119))]).toStrictEqual([
       { drawn: true, warnings: [] },
       { drawn: false, warnings: [{ kind: 'paint-not-drawn', reason: 'shading-function-bytes' }] },
     ]);
