@@ -8,6 +8,7 @@ import { loadDocument } from '../../document/loadDocument.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { streamBody } from '../../testing/pdfBuilder.ts';
 import { textPdfBytes } from '../../testing/textPdf.ts';
+import { DEFAULT_KEPT_STATE_SCALE_BYTES } from '../keptStateScale.ts';
 import { renderPage } from '../renderPage.ts';
 
 const PPI_72 = { kind: 'resolution', pixelsPerInch: 72 } as const;
@@ -286,6 +287,51 @@ const stroked = (maxRenderBytes: number): RenderedPage =>
     { size: PPI_72, maxRenderBytes },
   );
 
+// A free-form mesh of three vertices of 4 bytes each, 12 bytes of data, loaded with `maxDecodedBytes`.
+const meshed = (maxDecodedBytes: number): RenderedPage =>
+  renderPage(
+    loadDocument(
+      textPdfBytes({
+        pages: [{ mediaBox: '0 0 16 4', resources: '/Shading<</Sh 10 0 R>>', content: '/Sh sh' }],
+        objects: [
+          {
+            number: 10,
+            body: mesh('/ShadingType 4/ColorSpace/DeviceGray/BitsPerCoordinate 8/BitsPerComponent 8/BitsPerFlag 8/Decode[0 255 0 255 0 1]', [
+              [0, 0, 0, 0],
+              [0, 16, 0, 0],
+              [0, 0, 4, 0],
+            ]),
+          },
+        ],
+      }),
+      { maxDecodedBytes },
+    ),
+    0,
+    { size: PPI_72 },
+  );
+
+// The processed bytes renderPage charges for a Coons patch whose control points lie along the line y = 2 from x 0 to `width`: it covers no pixel, so what it charges beside the same for every width is MESH_TRIANGLE_BYTES, 16, for each point of its grid and each of its triangles.
+const flatPatch = (width: number): number => {
+  const document = loadDocument(
+    textPdfBytes({
+      pages: [{ mediaBox: '0 0 130 4', resources: '/Shading<</Sh 10 0 R>>', content: '/Sh sh' }],
+      objects: [
+        {
+          number: 10,
+          body: mesh('/ShadingType 6/ColorSpace/DeviceGray/BitsPerCoordinate 8/BitsPerComponent 8/BitsPerFlag 8/Decode[0 255 0 255 0 1]', [
+            [0, ...boundary.flatMap(([i]) => [Math.round((i * width) / 3), 2]), 0, 0, 0, 0],
+          ]),
+        },
+      ],
+    }),
+  );
+  const budget = createBudget([document]);
+  budget.run(() => renderPage(document, 0, { size: PPI_72 }));
+  return budget.processedBytes.spent;
+};
+// What a grid of `steps` cells a side charges: 16 bytes for each of its (steps + 1)² points and 2 steps² triangles.
+const gridBytes = (steps: number): number => 16 * ((steps + 1) ** 2 + 2 * steps ** 2);
+
 describe('mesh shadings in detail', () => {
   it('draws a mesh with a Function by interpolating t across each triangle and sampling the Function at it', () => {
     // ISO 32000-1:2008, 8.7.4.5.5: each vertex carries t, which Decode maps from 0 to 255 onto 0 to 1, from 0 at (0, 0) to 1 at (16, 0) and 0.5 at (0, 4).
@@ -427,28 +473,6 @@ describe('mesh shadings in detail', () => {
   });
 
   it("ends the page when a mesh's stream decodes past the document's maxDecodedBytes", () => {
-    // Three vertices of 4 bytes each: 12 bytes of data.
-    const meshed = (maxDecodedBytes: number): RenderedPage =>
-      renderPage(
-        loadDocument(
-          textPdfBytes({
-            pages: [{ mediaBox: '0 0 16 4', resources: '/Shading<</Sh 10 0 R>>', content: '/Sh sh' }],
-            objects: [
-              {
-                number: 10,
-                body: mesh('/ShadingType 4/ColorSpace/DeviceGray/BitsPerCoordinate 8/BitsPerComponent 8/BitsPerFlag 8/Decode[0 255 0 255 0 1]', [
-                  [0, 0, 0, 0],
-                  [0, 16, 0, 0],
-                  [0, 0, 4, 0],
-                ]),
-              },
-            ],
-          }),
-          { maxDecodedBytes },
-        ),
-        0,
-        { size: PPI_72 },
-      );
     expect(meshed(12).warnings).toStrictEqual([]);
     expect(() => meshed(11)).toThrow(ResourceLimitError);
     expect(() => meshed(11)).toThrow(expect.objectContaining({ reason: 'max-decoded-bytes' }));
@@ -461,28 +485,6 @@ describe('mesh shadings in detail', () => {
       [{ kind: 'paint-not-drawn', reason: 'max-render-bytes' }],
     ]);
   });
-
-  // The processed bytes renderPage charges for a Coons patch whose control points lie along the line y = 2 from x 0 to `width`: it covers no pixel, so what it charges beside the same for every width is MESH_TRIANGLE_BYTES, 16, for each point of its grid and each of its triangles.
-  const flatPatch = (width: number): number => {
-    const document = loadDocument(
-      textPdfBytes({
-        pages: [{ mediaBox: '0 0 130 4', resources: '/Shading<</Sh 10 0 R>>', content: '/Sh sh' }],
-        objects: [
-          {
-            number: 10,
-            body: mesh('/ShadingType 6/ColorSpace/DeviceGray/BitsPerCoordinate 8/BitsPerComponent 8/BitsPerFlag 8/Decode[0 255 0 255 0 1]', [
-              [0, ...boundary.flatMap(([i]) => [Math.round((i * width) / 3), 2]), 0, 0, 0, 0],
-            ]),
-          },
-        ],
-      }),
-    );
-    const budget = createBudget([document]);
-    budget.run(() => renderPage(document, 0, { size: PPI_72 }));
-    return budget.processedBytes.spent;
-  };
-  // What a grid of `steps` cells a side charges: 16 bytes for each of its (steps + 1)² points and 2 steps² triangles.
-  const gridBytes = (steps: number): number => 16 * ((steps + 1) ** 2 + 2 * steps ** 2);
 
   it('divides a patch into the least power of two of cells a side that leaves each at most 4 pixels across, at most 32', () => {
     // 8 pixels across is 2 cells of 4, and 9 is 4, the least power of two of at least 3; 128 is 32 cells, and 129 is still 32, where 33 would be 64.
@@ -561,26 +563,25 @@ describe('what stays flat', () => {
   });
 });
 
-describe('shading Functions', () => {
-  // An axial shading sh paints across a page of 16 by 2, in `space`, whose Function goes from C0 to C1.
-  const axial = (space: string, c0: string, c1: string, keptStateScaleBytes?: number): RenderedPage =>
-    renderPage(
-      loadDocument(
-        textPdfBytes({
-          pages: [{ mediaBox: '0 0 16 2', resources: '/Shading<</Sh 10 0 R>>', content: '/Sh sh' }],
-          objects: [{ number: 10, body: `<</ShadingType 2/ColorSpace/${space}/Coords[0 0 16 0]/Function ${linear(c0, c1)}>>` }],
-        }),
-      ),
-      0,
-      { size: PPI_72, ...(keptStateScaleBytes === undefined ? {} : { keptStateScaleBytes }) },
-    );
-  const outcome = (
-    page: RenderedPage,
-  ): { readonly drawn: boolean; readonly warnings: ReadonlyArray<{ readonly kind: string; readonly reason: string | undefined }> } => ({
-    drawn: !pixels(page).every(pixel => pixel.every(value => value === 255)),
-    warnings: page.warnings.map(({ kind, reason }) => ({ kind, reason })),
-  });
+// An axial shading sh paints across a page of 16 by 2, in `space`, whose Function goes from C0 to C1.
+const axial = (space: string, c0: string, c1: string, keptStateScaleBytes = DEFAULT_KEPT_STATE_SCALE_BYTES): RenderedPage =>
+  renderPage(
+    loadDocument(
+      textPdfBytes({
+        pages: [{ mediaBox: '0 0 16 2', resources: '/Shading<</Sh 10 0 R>>', content: '/Sh sh' }],
+        objects: [{ number: 10, body: `<</ShadingType 2/ColorSpace/${space}/Coords[0 0 16 0]/Function ${linear(c0, c1)}>>` }],
+      }),
+    ),
+    0,
+    { size: PPI_72, keptStateScaleBytes },
+  );
+// Whether a page draws anything, and the kind and reason of each warning.
+const outcome = (page: RenderedPage) => ({
+  drawn: !pixels(page).every(pixel => pixel.every(value => value === 255)),
+  warnings: page.warnings.map(({ kind, reason }) => ({ kind, reason })),
+});
 
+describe('shading Functions', () => {
   it('skips a shading whose Function gives other than one output for each colour component', () => {
     // ISO 32000-1:2008, 8.7.4.5.3, Table 80: the Function of an axial shading gives one output for each colour component of its ColorSpace.
     expect([outcome(axial('DeviceGray', '0', '1')), outcome(axial('DeviceGray', '0 0', '1 1')), outcome(axial('DeviceRGB', '0', '1'))]).toStrictEqual([
