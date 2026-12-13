@@ -1047,6 +1047,14 @@ describe('document limits', () => {
     }).toThrow(TypeError);
     expect(document.limits.maxDecodedBytes).toBe(1001);
   });
+
+  it('takes its limits back as options, the Infinity of an unbounded maxSourceReadBytes included, and still refuses a negative Infinity', () => {
+    const bounded = loadDocument(base.bytes, { maxDecodedBytes: 1001, maxSourceReadBytes: 1011 }).limits;
+    const unbounded = loadDocument(base.bytes).limits;
+    expect([loadDocument(base.bytes, { ...bounded }).limits, loadDocument(base.bytes, { ...unbounded }).limits]).toStrictEqual([bounded, unbounded]);
+    expect(unbounded.maxSourceReadBytes).toBe(Number.POSITIVE_INFINITY);
+    expect(() => loadDocument(base.bytes, { maxSourceReadBytes: Number.NEGATIVE_INFINITY })).toThrow(InvalidArgumentError);
+  });
 });
 
 describe('save modes', () => {

@@ -435,7 +435,7 @@ Only the final entry has an `omitted` field with the count of omitted reports, e
 
 `loadDocument(input, options)` applies these limits when reading file objects, including objects read on demand, during reconstruction, or again during save or comparison.
 
-`LoadedDocument.limits` is a frozen `DocumentLimits` holding each `max` option of `LoadOptions` the document was loaded with, or the default it took, those that grow with the file's length included, with `maxSourceReadBytes` as `Infinity` when it is unbounded.
+`LoadedDocument.limits` is a frozen `DocumentLimits` holding each `max` option of `LoadOptions` the document was loaded with, or the default it took, those that grow with the file's length included, with `maxSourceReadBytes` as `Infinity` when it is unbounded. `loadDocument` and `createBudget` accept that `Infinity` back as an unbounded `maxSourceReadBytes`, so `loadDocument(bytes, { ...document.limits })` loads with the same limits.
 
 `maxNesting` defaults to 256. Reading file objects honours a larger value, subject to `maxObjectValues`. `convertToCmyk` caps operand nesting at 256 when it rewrites content and uses the document's `maxNesting` when it scans a Type 3 `d1` glyph procedure for its shape.
 

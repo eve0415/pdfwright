@@ -112,9 +112,9 @@ export interface LoadOptions {
    */
   sourceCacheBytes?: number;
   /**
-   * For a RandomAccessSource, the most bytes one operation may ask the source's `read` for, each page counted by its length every time it is read, a page the cache dropped and read again included, and each range read whole by its length; loading is one operation too. Unbounded by default.
+   * For a RandomAccessSource, the most bytes one operation may ask the source's `read` for, each page counted by its length every time it is read, a page the cache dropped and read again included, and each range read whole by its length; loading is one operation too. Unbounded by default and when `Infinity`, the value `limits` reports for an unbounded allowance.
    * Unlike what `maxProcessedBytes` counts, what this counts depends on `sourceCacheBytes` and on the pages earlier calls left in the cache, so the call it refuses does too. `createBudget` makes a budget that charges several calls to one allowance no larger than this. Past it, ResourceLimitError with reason `max-source-read-bytes`, before the read's array is allocated or the source is asked.
-   * Never reached for a Uint8Array or an array of them, which are not read; a value that is not a non-negative safe integer throws InvalidArgumentError for any input.
+   * Never reached for a Uint8Array or an array of them, which are not read; a value other than a non-negative safe integer or `Infinity` throws InvalidArgumentError for any input.
    */
   maxSourceReadBytes?: number;
   /** A page tree whose Count disagrees with its leaves: throw ('error', the default) or use the leaves. */
@@ -158,7 +158,7 @@ export interface DocumentLimits {
   readonly maxProcessedBytes: number;
   readonly maxLoadProcessedBytes: number;
   readonly maxImageBytes: number;
-  /** `Infinity` when the option was absent or null, which leaves the allowance unbounded. */
+  /** `Infinity` when the option was absent, null or `Infinity`, which leaves the allowance unbounded; the option accepts it back. */
   readonly maxSourceReadBytes: number;
   readonly maxRecoveredObjects: number;
 }
@@ -913,13 +913,15 @@ const resourcesAbsence = (store: ObjectResolver): ((entry: PageEntry) => boolean
  */
 export const loadDocument = (input: Uint8Array | ReadonlyArray<Uint8Array> | RandomAccessSource, options: LoadOptions = {}): LoadedDocument => {
   const source = new ByteSource(input, isOfferedSource(input) ? sourcePaging(options) : undefined);
-  // A null from an untyped caller leaves the allowance unbounded, as a null leaves every other limit at its default.
+  // A null from an untyped caller leaves the allowance unbounded, as a null leaves every other limit at its default, and so does the Infinity that `limits` reports for it.
   const sourceReadBytes: unknown = options.maxSourceReadBytes;
   const limits = {
     maxProcessedBytes: count(options.maxProcessedBytes, defaultMaxProcessedBytes(source.length), 'maxProcessedBytes'),
     maxImageBytes: count(options.maxImageBytes, defaultMaxImageBytes(source.length), 'maxImageBytes'),
     maxSourceReadBytes:
-      sourceReadBytes === undefined || sourceReadBytes === null ? Number.POSITIVE_INFINITY : count(options.maxSourceReadBytes, 0, 'maxSourceReadBytes'),
+      sourceReadBytes === undefined || sourceReadBytes === null || sourceReadBytes === Number.POSITIVE_INFINITY
+        ? Number.POSITIVE_INFINITY
+        : count(options.maxSourceReadBytes, 0, 'maxSourceReadBytes'),
   };
   const maxLoadProcessedBytes = count(options.maxLoadProcessedBytes, limits.maxProcessedBytes, 'maxLoadProcessedBytes');
   // The exhaustion message names the option that set the load's allowance, so it names maxProcessedBytes when maxLoadProcessedBytes defaulted to it.
