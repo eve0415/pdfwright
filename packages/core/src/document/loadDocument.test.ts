@@ -1998,6 +1998,26 @@ describe('header validation on read', () => {
     expect(document.get(pdfReference(objectNumber, 0))).toStrictEqual(load(lazy.text).get(pdfReference(objectNumber, 0)));
   });
 
+  // The object numbers of the parses loading `lazy` makes, with no cache.
+  const parses = (options: LoadOptions): Array<number> => {
+    const numbers: Array<number> = [];
+    load(lazy.text, {
+      ...options,
+      parsedObjectCacheBytes: 0,
+      beforeRead: read => {
+        numbers.push(read.objectNumber);
+      },
+    });
+    return numbers;
+  };
+
+  it('parses each object the load reads as often as the full check does, with no cache to keep them', () => {
+    expect([parses(onRead), parses({})]).toStrictEqual([
+      [1, 7, 1, 2, 3, 4],
+      [1, 7, 1, 2, 3, 4],
+    ]);
+  });
+
   it('chooses between header-relative and absolute offsets after leading bytes by the objects the load reads', () => {
     const absolute = loadDocument(
       buildPdf([{ xref: 'classic', objects: [catalog, pages], trailer: '/Root 1 0 R' }], { prefix: 'JUNKJUNKJUNKJUN' }).bytes,

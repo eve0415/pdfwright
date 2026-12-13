@@ -927,16 +927,19 @@ const load = (source: ByteSource, { options, limits }: { options: LoadOptions; l
     }
     return pages;
   };
-  // Damage that the reads find is left for the load to report as it reads them again; the probe only lets the store find the entries they read that do not hold their objects.
+  // Under headerValidation 'on-read', the reading of the cross-reference data reads the pages of each store it builds, so that an entry they read that does not hold its object refuses that reading; the load keeps what the reads of the store it uses gave, and reports their warnings and damage once it has that store.
+  let probed:
+    | { readonly store: ObjectStore; readonly warnings: Array<LoadWarning>; readonly pages: Array<PageEntry> | undefined; readonly error?: ParseError }
+    | undefined;
   const probe: LoadPathProbe = (store, trailer) => {
+    const warnings: Array<LoadWarning> = [];
     try {
-      readPages(store, trailer, () => {
-        // Reported when the load reads the pages.
-      });
+      probed = { store, warnings, pages: readPages(store, trailer, warning => warnings.push(warning)) };
     } catch (error: unknown) {
       if (!(error instanceof ParseError)) {
         throw error;
       }
+      probed = { store, warnings, pages: undefined, error };
     }
   };
   let read: ReadStructure | undefined;
@@ -953,9 +956,17 @@ const load = (source: ByteSource, { options, limits }: { options: LoadOptions; l
     }
   }
   read ??= reconstruct(session, reason, header ?? { offset: 0, version: '' });
-  const pages = readPages(read.store, read.structure.trailer, warning => {
+  const warn = (warning: LoadWarning): void => {
     log.warn(warning);
-  });
+  };
+  const kept = probed?.store === read.store ? probed : undefined;
+  for (const warning of kept?.warnings ?? []) {
+    warn(warning);
+  }
+  if (kept?.error !== undefined) {
+    throw kept.error;
+  }
+  const pages = kept?.pages ?? readPages(read.store, read.structure.trailer, warn);
   let { status } = read.structure;
   if (status === 'intact' && log.tolerated) {
     status = 'tolerated';
