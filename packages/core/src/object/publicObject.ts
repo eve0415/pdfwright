@@ -2,6 +2,7 @@ import type { PdfDictionaryEntries } from './pdfDictionaryEntries.ts';
 import type { PdfObject as HeldPdfObject, PdfDirectObject, ReadonlyPdfDictionary, ReadonlyPdfDirectObject } from './pdfObject.ts';
 import type { SegmentedStreamBytes } from './streamBytes.ts';
 
+import { cloneObject } from './cloneObject.ts';
 import { isSourceStreamBytes, memoryStreamBytes } from './streamBytes.ts';
 
 // The types the public interface hands out and takes, whose stream data is always in memory; the library's own types of the same names can also hold data still in a source read in pages.
@@ -29,3 +30,10 @@ export const inMemory = (value: HeldPdfObject): PdfObject => {
   }
   return { ...value, data: memoryStreamBytes(value.data) };
 };
+
+/**
+ * A copy of a PDF object that the caller owns and can change, such as a value borrowed from `LoadedDocument.read`, to place in a dictionary or array of its own. Arrays, dictionaries, names and strings are copied. A stream's dictionary is copied and its data is shared, so leave the data's bytes unchanged and its buffers attached.
+ * It reads no document and charges no budget, so it works inside and outside an operation.
+ * An array or dictionary that contains itself throws InvalidArgumentError `cyclic-object`, an array with a hole or an undefined item InvalidArgumentError `sparse-array`, and shared containers that expand past the copy limits ResourceLimitError `repeated-values`. A dictionary that is not a `PdfDictionaryEntries` has its names checked as `PdfDictionaryEntries.set` checks them, and one over 127 bytes or holding a zero byte throws InvalidArgumentError (ISO 32000-1:2008, 7.3.5 and Annex C, Table C.1).
+ */
+export const ownedCopy = (value: ReadonlyPdfObject): PdfObject => cloneObject(value);

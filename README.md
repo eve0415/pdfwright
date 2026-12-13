@@ -200,7 +200,7 @@ export const addVarnishPlate = (input: Uint8Array): VarnishEdit => {
 
 `document.read(reference)` borrows a loaded object and its stored stream bytes for inspection.
 Changing a cached value can make later reads and inspections silently wrong, even when a full save still copies the object's untouched source bytes.
-The read-only types allow some values taken from a borrowed object to be assigned to mutable types, so use `document.get(reference)` for a copy you can change.
+The read-only types allow some values taken from a borrowed object to be assigned to mutable types, so use `document.get(reference)` or `ownedCopy(value)` for a copy you can change. `document.set` and `document.object` take a borrowed value as it is, since they copy what they are given.
 
 [Editing an existing file](docs/editing.md) covers save modes, buffer ownership, object streams, comparison, memory use and reading objects and streams.
 
@@ -284,7 +284,7 @@ export const checkProof = (input: Uint8Array, name: string): ProofCheck => {
 
 ## Rendering a page
 
-`@pdfwright/core/render` exports `renderPage`, which draws a page of a loaded document to 8-bit sRGB pixels with straight alpha, and `encodePng`, which encodes those pixels as a PNG. Paths, text and clips are drawn with anti-aliasing, images from their samples with their masks, and transparency groups and soft masks are composited; knockout groups, blend modes other than Normal, shadings and patterns are approximated, an image that cannot be decoded is drawn as a grey placeholder, and each approximation is reported in `warnings`. [Images](docs/rendering.md#images) lists when the placeholder is drawn. This example renders a page at 144 pixels per inch.
+`@pdfwright/core/render` exports `renderPage`, which draws a page of a loaded document to 8-bit sRGB pixels with straight alpha, and `encodePng`, which encodes those pixels as a PNG. Paths, text and clips are drawn with anti-aliasing, images from their samples with their masks, and transparency groups, soft masks and blend modes are composited; knockout groups, shadings and patterns are approximated, an image that cannot be decoded is drawn as a grey placeholder, and each approximation is reported in `warnings`. [Images](docs/rendering.md#images) lists when the placeholder is drawn. This example renders a page at 144 pixels per inch.
 
 ```ts
 import type { RenderWarning } from '@pdfwright/core/render';

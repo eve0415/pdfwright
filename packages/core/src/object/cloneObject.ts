@@ -1,22 +1,26 @@
 import type { WorkMeter } from '../error/workBudget.ts';
 import type { PdfDictionaryEntries } from './pdfDictionaryEntries.ts';
-import type { PdfDirectObject, PdfObject } from './pdfObject.ts';
+import type { PdfDirectObject, PdfObject, ReadonlyPdfDictionary, ReadonlyPdfDirectObject } from './pdfObject.ts';
 import type { PdfObject as PublicPdfObject } from './publicObject.ts';
+import type { StreamBytes } from './streamBytes.ts';
 
-import { parsedDictionaryEntries } from './pdfDictionaryEntries.ts';
+import { copiedDictionaryEntries } from './pdfDictionaryEntries.ts';
 import { copyStreamBytes } from './streamBytes.ts';
 import { DEFAULT_COPY_LIMITS, ValueWalk } from './valueWalk.ts';
 
 type PdfArray = Extract<PdfDirectObject, { kind: 'array' }>;
 type PdfDictionary = Extract<PdfDirectObject, { kind: 'dictionary' }>;
-type Leaf = Exclude<PdfDirectObject, PdfArray | PdfDictionary>;
+// What a copy reads: a value it is given, mutable or borrowed, which it only reads. The copy it makes is mutable.
+type SourceArray = Extract<ReadonlyPdfDirectObject, { kind: 'array' }>;
+type SourceDictionary = Extract<ReadonlyPdfDirectObject, { kind: 'dictionary' }>;
+type Leaf = Exclude<ReadonlyPdfDirectObject, SourceArray | SourceDictionary>;
 type CopyLeaf = (value: Leaf) => PdfDirectObject;
 
 type Open =
-  | { readonly source: PdfArray; readonly items: Array<PdfDirectObject>; index: number }
+  | { readonly source: SourceArray; readonly items: Array<PdfDirectObject>; index: number }
   | {
-      readonly source: PdfDictionary;
-      readonly entries: Iterator<[Uint8Array, PdfDirectObject]>;
+      readonly source: SourceDictionary;
+      readonly entries: Iterator<readonly [Uint8Array, ReadonlyPdfDirectObject]>;
       readonly copied: Array<readonly [Uint8Array, PdfDirectObject]>;
       key: Uint8Array;
     };
@@ -32,7 +36,7 @@ const copyScalar = (value: Leaf): PdfDirectObject => {
   return { ...value };
 };
 
-const firstMissing = (items: ReadonlyArray<PdfDirectObject | undefined>): number => {
+const firstMissing = (items: ReadonlyArray<ReadonlyPdfDirectObject | undefined>): number => {
   let index = 0;
   while (index < items.length && items[index] !== undefined) {
     index++;
@@ -48,32 +52,43 @@ let copyLeaf: CopyLeaf = copyScalar;
 let deepest = DEFAULT_COPY_LIMITS.recursionDepth;
 let quiet = DEFAULT_COPY_LIMITS.trackAfterValues;
 
-const copyEntry = ([key, item]: readonly [Uint8Array, PdfDirectObject]): readonly [Uint8Array, PdfDirectObject] => [key, copyValue(item)];
+const NO_PAIRS: ReadonlyArray<readonly [Uint8Array, ReadonlyPdfDirectObject]> = [];
+
+const copyEntry = ([key, item]: readonly [Uint8Array, ReadonlyPdfDirectObject]): readonly [Uint8Array, PdfDirectObject] => [key, copyValue(item)];
 
 // Shaped as the plain recursive copy it replaces, passed straight to map with no closure, so a value that never reaches the walk's thresholds costs no more than that copy did.
-const copyValue = (value: PdfDirectObject): PdfDirectObject => {
+const copyValue = (value: ReadonlyPdfDirectObject): PdfDirectObject => {
   if (value.kind !== 'array' && value.kind !== 'dictionary') {
     return copyLeaf(value);
   }
   if (depth >= deepest) {
     return copyDeep(value, walk);
   }
-  walk.values += value.kind === 'array' ? value.items.length : value.entries.size;
+  // A dictionary is counted by the pairs its entries() yields, which for one the library did not build need not match its size.
+  let pairs: ReadonlyArray<readonly [Uint8Array, ReadonlyPdfDirectObject]> = NO_PAIRS;
+  let size: number;
+  if (value.kind === 'array') {
+    size = value.items.length;
+  } else {
+    pairs = [...value.entries.entries()];
+    size = pairs.length;
+  }
+  walk.values += size;
   const tracked = walk.tracking || walk.values > quiet;
   if (tracked) {
-    walk.enter(value);
+    walk.enter(value, size);
   }
   depth++;
   let copy: PdfArray | PdfDictionary;
   if (value.kind === 'array') {
-    const source: ReadonlyArray<PdfDirectObject | undefined> = value.items;
+    const source: ReadonlyArray<ReadonlyPdfDirectObject | undefined> = value.items;
     // Array.prototype.includes reads a hole as undefined, where map would pass over it.
     if (source.includes(undefined)) {
       walk.sparse(firstMissing(source));
     }
     copy = { kind: 'array', items: value.items.map(copyValue) };
   } else {
-    copy = { kind: 'dictionary', entries: parsedDictionaryEntries([...value.entries.entries()].map(copyEntry)) };
+    copy = { kind: 'dictionary', entries: copiedDictionaryEntries(value.entries, pairs.map(copyEntry)) };
   }
   depth--;
   if (tracked) {
@@ -82,17 +97,21 @@ const copyValue = (value: PdfDirectObject): PdfDirectObject => {
   return copy;
 };
 
-const copyDeep = (value: PdfArray | PdfDictionary, deepWalk: ValueWalk): PdfArray | PdfDictionary => {
+const copyDeep = (value: SourceArray | SourceDictionary, deepWalk: ValueWalk): PdfArray | PdfDictionary => {
   deepWalk.track();
-  const open: Array<Open> = [];
-  const enter = (container: PdfArray | PdfDictionary): void => {
-    deepWalk.count(container.kind === 'array' ? container.items.length : container.entries.size);
-    deepWalk.enter(container);
-    open.push(
-      container.kind === 'array'
-        ? { source: container, items: [], index: 0 }
-        : { source: container, entries: container.entries.entries(), copied: [], key: new Uint8Array() },
-    );
+  // The containers that hold the one being copied, outermost first.
+  const holders: Array<Open> = [];
+  const enter = (container: SourceArray | SourceDictionary): Open => {
+    if (container.kind === 'array') {
+      deepWalk.count(container.items.length);
+      deepWalk.enter(container);
+      return { source: container, items: [], index: 0 };
+    }
+    // Counted by the pairs its entries() yields, as copyValue counts them.
+    const pairs = [...container.entries.entries()];
+    deepWalk.count(pairs.length);
+    deepWalk.enter(container, pairs.length);
+    return { source: container, entries: pairs.values(), copied: [], key: new Uint8Array() };
   };
   // Stores a finished copy in the container that holds it.
   const place = (holder: Open, copy: PdfDirectObject): void => {
@@ -102,9 +121,10 @@ const copyDeep = (value: PdfArray | PdfDictionary, deepWalk: ValueWalk): PdfArra
       holder.copied.push([holder.key, copy]);
     }
   };
-  enter(value);
-  for (let top = open.at(-1); top !== undefined; top = open.at(-1)) {
-    let child: PdfDirectObject | undefined;
+  let top = enter(value);
+  // Each pass copies one value of `top`, or finishes `top`; finishing the outermost container returns its copy.
+  for (;;) {
+    let child: ReadonlyPdfDirectObject | undefined;
     let finished = false;
     if ('index' in top) {
       if (top.index < top.source.items.length) {
@@ -122,39 +142,43 @@ const copyDeep = (value: PdfArray | PdfDictionary, deepWalk: ValueWalk): PdfArra
       }
     }
     if (finished) {
-      open.pop();
       deepWalk.leave(top.source);
       const copy: PdfArray | PdfDictionary =
-        'index' in top ? { kind: 'array', items: top.items } : { kind: 'dictionary', entries: parsedDictionaryEntries(top.copied) };
-      const holder = open.at(-1);
+        'index' in top ? { kind: 'array', items: top.items } : { kind: 'dictionary', entries: copiedDictionaryEntries(top.source.entries, top.copied) };
+      const holder = holders.pop();
       if (holder === undefined) {
         return copy;
       }
       place(holder, copy);
+      top = holder;
     } else if (child?.kind === 'array' || child?.kind === 'dictionary') {
-      enter(child);
+      holders.push(top);
+      top = enter(child);
     } else if (child !== undefined) {
       place(top, copyLeaf(child));
     }
   }
-  return value;
 };
 
 /** Like copyDirectWith, starting at a dictionary's entries. */
-export const copyDictionaryWith = (entries: PdfDictionaryEntries, own: ValueWalk, leaf?: CopyLeaf): PdfDictionaryEntries => {
+export const copyDictionaryWith = (entries: ReadonlyPdfDictionary, own: ValueWalk, leaf?: CopyLeaf): PdfDictionaryEntries => {
   const copy = copyDirectWith({ kind: 'dictionary', entries }, own, leaf);
-  return copy.kind === 'dictionary' ? copy.entries : entries;
+  if (copy.kind !== 'dictionary') {
+    // copyDirectWith copies a dictionary into a dictionary, so this is never reached.
+    throw new TypeError('a dictionary was copied into another kind of value');
+  }
+  return copy.entries;
 };
 
 /** Copies a dictionary and all of its direct values, refused as cloneDirect refuses. */
-export const cloneDictionary = (entries: PdfDictionaryEntries): PdfDictionaryEntries =>
+export const cloneDictionary = (entries: ReadonlyPdfDictionary): PdfDictionaryEntries =>
   copyDictionaryWith(entries, new ValueWalk('the dictionary', DEFAULT_COPY_LIMITS));
 
 /** A copy of a direct object that shares nothing with it. An array or dictionary that contains itself throws InvalidArgumentError `cyclic-object`, an array with a hole or an undefined item InvalidArgumentError `sparse-array`, and shared containers that expand past the README's limits ResourceLimitError `repeated-values`. */
-export const cloneDirect = (value: PdfDirectObject): PdfDirectObject => copyDirectWith(value, new ValueWalk('the value', DEFAULT_COPY_LIMITS));
+export const cloneDirect = (value: ReadonlyPdfDirectObject): PdfDirectObject => copyDirectWith(value, new ValueWalk('the value', DEFAULT_COPY_LIMITS));
 
 /** Like cloneDirect, under the given walk and its limits, with an optional replacement for how leaves are copied. */
-export const copyDirectWith = (value: PdfDirectObject, own: ValueWalk, leaf: CopyLeaf = copyScalar): PdfDirectObject => {
+export const copyDirectWith = (value: ReadonlyPdfDirectObject, own: ValueWalk, leaf: CopyLeaf = copyScalar): PdfDirectObject => {
   if (value.kind !== 'array' && value.kind !== 'dictionary') {
     return leaf(value);
   }
@@ -172,8 +196,10 @@ export const copyDirectWith = (value: PdfDirectObject, own: ValueWalk, leaf: Cop
   }
 };
 
-/** Like cloneDirect; a stream's dictionary is copied and its data, often a view of the input file, is shared. */
-export const cloneObject = (value: PdfObject): PdfObject => {
+/** Like cloneDirect; a stream's dictionary is copied and its data, often a view of the input file, is shared, keeping the type of the data it is given. */
+export const cloneObject = <Data extends StreamBytes>(
+  value: ReadonlyPdfDirectObject | { readonly kind: 'stream'; readonly dictionary: ReadonlyPdfDictionary; readonly data: Data },
+): PdfDirectObject | { kind: 'stream'; dictionary: PdfDictionaryEntries; data: Data } => {
   if (value.kind !== 'stream') {
     return cloneDirect(value);
   }

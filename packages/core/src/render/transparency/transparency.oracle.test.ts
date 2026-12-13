@@ -440,6 +440,98 @@ describe('transparency groups', () => {
   });
 });
 
+// The standard blend modes (ISO 32000-1:2008, 11.3.5, Tables 136 and 137), each with B(cb, cs) for the backdrop cb = (0.8, 0.4, 0.2) and the source cs = (0.4, 0.2, 0.6), as sRGB levels computed by hand from the tables' formulas and rounded.
+const BLENDS: ReadonlyArray<readonly [mode: string, blended: Rgb]> = [
+  ['Normal', [102, 51, 153]],
+  ['Multiply', [81.6, 20.4, 30.6]],
+  ['Screen', [224.4, 132.6, 173.4]],
+  ['Overlay', [193.8, 40.8, 61.2]],
+  ['Darken', [102, 51, 51]],
+  ['Lighten', [204, 102, 153]],
+  ['ColorDodge', [255, 127.5, 127.5]],
+  ['ColorBurn', [127.5, 0, 0]],
+  ['HardLight', [163.2, 40.8, 91.8]],
+  ['SoftLight', [195.84, 65.28, 63.65]],
+  ['Difference', [102, 51, 102]],
+  ['Exclusion', [142.8, 112.2, 142.8]],
+  ['Hue', [163.71, 87.21, 240.21]],
+  ['Saturation', [178.33, 110.33, 76.33]],
+  ['Color', [151.47, 100.47, 202.47]],
+  ['Luminosity', [154.53, 52.53, 1.53]],
+];
+
+// What blending cs with the white paper itself would give, the nearest wrong reading of the page group over the paper, for the modes where it differs from cs; Normal, Multiply and Darken give cs either way.
+const blendedWithWhite = new Map<string, Rgb>([
+  ['Screen', [255, 255, 255]],
+  ['Overlay', [255, 255, 255]],
+  ['Lighten', [255, 255, 255]],
+  ['ColorDodge', [255, 255, 255]],
+  ['ColorBurn', [255, 255, 255]],
+  ['HardLight', [204, 102, 255]],
+  ['SoftLight', [255, 255, 255]],
+  ['Difference', [153, 204, 102]],
+  ['Exclusion', [153, 204, 102]],
+  ['Hue', [255, 255, 255]],
+  ['Saturation', [255, 255, 255]],
+  ['Color', [255, 255, 255]],
+  ['Luminosity', [77.52, 77.52, 77.52]],
+]);
+
+// Each mode fills a block 7 points wide from x = 4 + 7i, from y 10 to 50, over a band of cb from y 30 to 50 and over nothing below it: over cb the block is B(cb, cs), and below it, where the isolated page group holds nothing, cs, which the page group then composites onto the paper (11.3.6, 11.4.7).
+const blendPage = (): Fixture => ({
+  name: 'the standard blend modes',
+  pdf: page(() => ({
+    content: [
+      '0.8 0.4 0.2 rg 0 30 120 20 re f 0.4 0.2 0.6 rg',
+      ...BLENDS.map((_, index) => `/B${String(index)} gs ${String(4 + 7 * index)} 10 7 40 re f`),
+    ].join(' '),
+    resources: `/ExtGState<<${BLENDS.map(([mode], index) => `/B${String(index)}<</BM/${mode}>>`).join('')}>>`,
+  })),
+  samples: BLENDS.flatMap(([mode, blended], index): Array<Sample> => {
+    const paper: Sample = { label: `${mode} over the paper`, at: [7.5 + 7 * index, 20], hand: [102, 51, 153], engines: ENGINES };
+    const wrong = blendedWithWhite.get(mode);
+    return [
+      { label: `${mode} over the backdrop`, at: [7.5 + 7 * index, 40], hand: blended, engines: ENGINES },
+      wrong === undefined ? paper : { ...paper, wrong },
+    ];
+  }),
+});
+
+// ColorDodge of white over a black backdrop and ColorBurn of black over a white one: ISO 32000-2:2020, 11.3.5.2 gives 0 and 1, which Ghostscript and MuPDF draw, where ISO 32000-1:2008's formulas give 1 and 0, which Poppler draws.
+const blendEdges = (): Fixture => ({
+  name: 'ColorDodge and ColorBurn at their edges',
+  pdf: page(() => ({
+    content: '0 g 0 0 60 60 re f 1 g 60 0 60 60 re f /D gs 1 g 0 0 60 60 re f /B gs 0 g 60 0 60 60 re f',
+    resources: '/ExtGState<</D<</BM/ColorDodge>>/B<</BM/ColorBurn>>>>',
+  })),
+  samples: [
+    { label: 'ColorDodge of 1 over 0', at: [30, 30], hand: BLACK, engines: ['gs', 'mutool'], wrong: WHITE, observed: { pdftoppm: WHITE } },
+    { label: 'ColorBurn of 0 over 1', at: [90, 30], hand: WHITE, engines: ['gs', 'mutool'], wrong: BLACK, observed: { pdftoppm: BLACK } },
+  ],
+});
+
+// A non-isolated group at ca 0.5 over the backdrop cb holding cs under Multiply (11.4.8): the group's buffer takes in cb, so the fill gives cb × cs, and the group composited at 0.5 gives 0.5 cb + 0.5 cb × cs, where an isolated group's Multiply over its transparent backdrop leaves cs and gives 0.5 cb + 0.5 cs.
+const nonIsolatedBlend = (): Fixture => ({
+  name: 'a Multiply fill in a non-isolated group',
+  pdf: page(add => ({
+    content: '0.8 0.4 0.2 rg 0 0 120 60 re f /H gs /F Do',
+    resources: `/ExtGState<</H<</ca 0.5>>>>/XObject<</F ${form(add, { group: transparencyGroup(undefined, '/I false'), resources: '/ExtGState<</M<</BM/Multiply>>>>', content: '/M gs 0.4 0.2 0.6 rg 20 10 80 40 re f' })}>>`,
+  })),
+  samples: [
+    { label: 'inside the group', at: [60, 30], hand: [142.8, 61.2, 40.8], engines: ENGINES, wrong: [153, 76.5, 102] },
+    { label: 'outside the fill', at: [10, 30], hand: [204, 102, 51], engines: ENGINES },
+  ],
+});
+
+describe('blend modes', () => {
+  it.each([blendPage(), blendEdges(), nonIsolatedBlend()])(
+    'blends $name within 2 levels of the renderers named and 1 of the hand computation',
+    async fixture => {
+      expect(await misses(fixture, DEVICE)).toStrictEqual(NO_MISSES);
+    },
+  );
+});
+
 interface MaskedPageSpec {
   readonly mask: string;
   readonly bbox?: string;

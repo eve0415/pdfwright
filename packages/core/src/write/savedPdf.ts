@@ -127,7 +127,7 @@ export const streamedPdf = (generate: () => Generator<Uint8Array>, details: Save
       return bytes;
     },
     toStream: (): ReadableStream<Uint8Array> => {
-      const iterator = readInSteps(generate, limits);
+      const iterator = readInSteps(generate, [], limits);
       return new ReadableStream<Uint8Array>({
         pull: controller => {
           const next = iterator.next();

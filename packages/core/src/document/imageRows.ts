@@ -16,7 +16,7 @@ import { pdfName } from '../object/pdfObject.ts';
 import { isSourceStreamBytes, readStreamBytes, streamSpans } from '../object/streamBytes.ts';
 
 import { resolveStream } from './loadedStreams.ts';
-import { currentMeter } from './operation.ts';
+import { runningMeter } from './operation.ts';
 
 /** Options for reading an image's rows. An invalid value throws InvalidArgumentError with reason `stream-options`. */
 export interface ImageRowsOptions {
@@ -25,6 +25,11 @@ export interface ImageRowsOptions {
    * An image row holds Width × components × BitsPerComponent bits rounded up to whole bytes, and a predictor row Columns × Colors × BitsPerComponent bits of its DecodeParms, without a PNG row's tag byte. Past it, the call throws ResourceLimitError with reason `max-row-bytes` before any data is read.
    */
   readonly maxRowBytes?: number;
+  /**
+   * Most bytes the read of rows may process, counted as `LoadOptions.maxProcessedBytes` counts them; by default, and at most, the document's `maxProcessedBytes`, so it can only lower that bound.
+   * It bounds every row the generator reads, inside a budget's entry or not, and a row read inside an entry also charges the entry. Past it, reading a row throws ResourceLimitError with reason `max-processed-bytes`.
+   */
+  readonly maxProcessedBytes?: number;
 }
 
 const DEFAULT_MAX_ROW_BYTES = 4_194_304;
@@ -43,19 +48,31 @@ const HELD = { reserve: (): void => undefined, release: (): void => undefined };
 
 const invalid = (detail: string): ParseError => new ParseError(`the image ${detail}`, 0, 'image-invalid');
 
-const readMaxRowBytes = (options: unknown): number => {
+// The option `name` of `options`, undefined when absent, or a non-negative safe integer.
+const readCount = (options: unknown, name: 'maxRowBytes' | 'maxProcessedBytes'): number | undefined => {
   if (options === null || typeof options !== 'object') {
     throw new InvalidArgumentError('image row options must be an object', 'stream-options');
   }
-  const value = 'maxRowBytes' in options ? options.maxRowBytes : undefined;
+  const value =
+    name === 'maxRowBytes'
+      ? 'maxRowBytes' in options
+        ? options.maxRowBytes
+        : undefined
+      : 'maxProcessedBytes' in options
+        ? options.maxProcessedBytes
+        : undefined;
   if (value === undefined) {
-    return DEFAULT_MAX_ROW_BYTES;
+    return undefined;
   }
   if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) {
-    throw new InvalidArgumentError('maxRowBytes must be a non-negative safe integer', 'stream-options');
+    throw new InvalidArgumentError(`${name} must be a non-negative safe integer`, 'stream-options');
   }
   return value;
 };
+
+/** The processed bytes a read of rows may charge its own budgets under `options`, for a document whose own limit is `documentLimit`: the smaller of the two, or the document's when `options` sets none. Invalid options throw InvalidArgumentError with reason `stream-options`. */
+export const imageRowsMaxProcessedBytes = (documentLimit: number, options: unknown = {}): number =>
+  Math.min(readCount(options, 'maxProcessedBytes') ?? documentLimit, documentLimit);
 
 const checkRow = (bytes: number, what: string, maxRowBytes: number): void => {
   if (!Number.isSafeInteger(bytes) || bytes > maxRowBytes) {
@@ -108,7 +125,7 @@ const readGeometry = (objects: EditedObjects, entries: PdfDictionaryEntries): Ge
  * Returns the reading itself, to run inside the steps of a read: it charges the encoded bytes and each filter's output to the running meter as decodeStream charges them, and yields Height rows of ceil(Width × components × BitsPerComponent / 8) bytes (ISO 32000-1:2008, 8.9.3), each a fresh array, reading no chunk past the last row.
  */
 export const openImageRows = (objects: EditedObjects, reference: PdfReference, options: unknown = {}): (() => Generator<Uint8Array<ArrayBuffer>>) => {
-  const maxRowBytes = readMaxRowBytes(options);
+  const maxRowBytes = readCount(options, 'maxRowBytes') ?? DEFAULT_MAX_ROW_BYTES;
   const stream = resolveStream(objects, reference);
   // Each reference the decode parameters hold is followed once, here, so that the decode reads the values that were checked.
   const followed = new Map<PdfDirectObject, PdfObject | undefined>();
@@ -138,7 +155,8 @@ export const openImageRows = (objects: EditedObjects, reference: PdfReference, o
   // The producer is the one the stream has now, so that an edit before the first row, which can drop or replace it, cannot pair its data with these filters and this geometry.
   const generate = objects.streamGenerator(reference.objectNumber);
   return function* (): Generator<Uint8Array<ArrayBuffer>> {
-    const meter = currentMeter();
+    // Each step of the read can run under different budgets, so every charge goes to the meter of the step that makes it.
+    const meter = runningMeter;
     const generated = generate?.();
     const data = readStreamBytes(generated ?? stream.data);
     // Data still in a source read in pages is read a page at a time as the filters ask for it.

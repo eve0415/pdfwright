@@ -55,7 +55,7 @@ import { registerInternals } from './documentInternals.ts';
 import { EditedObjects } from './editedObjects.ts';
 import { registerFontHost, undoUnitsOnFailure } from './fontRecord.ts';
 import { registerFormRecords } from './formRecord.ts';
-import { openImageRows } from './imageRows.ts';
+import { imageRowsMaxProcessedBytes, openImageRows } from './imageRows.ts';
 import { createInheritedCache, createLoadedPage, inherited, isBoxName } from './loadedPage.ts';
 import { readDecodedStream, readEncodedStream } from './loadedStreams.ts';
 import { LoadLog } from './loadLog.ts';
@@ -198,7 +198,7 @@ export interface LoadedDocument {
    * Borrows an object from the loaded document or its edits, with stream data as stored and without interpreting `/F`, `/Filter` or `/DecodeParms`.
    * The borrowed value stays valid while the document is in use. Leave the value and all its contents, including byte arrays, unchanged and keep their buffers attached.
    * Changing a cached value can make later reads and inspections silently wrong, even when a full save still copies the object's untouched source bytes.
-   * The read-only types allow some values taken from a borrowed object to be assigned to mutable types, so use `get(reference)` for a copy you can change.
+   * The read-only types allow some values taken from a borrowed object to be assigned to mutable types, so use `get(reference)` or `ownedCopy(value)` for a copy you can change. `set` and `object` take a borrowed value as it is, since they copy what they are given.
    * Reading the same reference again is a cache hit while the object is still cached. After eviction the next read parses the object again. A converted image generates fresh stream bytes on each read.
    * Free, absent and deleted references read as null, and a generation mismatch behaves as in `get`.
    * Parsing a stream resolves an indirect `/Length` (ISO 32000-1:2008, 7.3.8.2), which can decode the object stream that holds it; `LoadOptions.beforeRead` reports that before it runs.
@@ -238,23 +238,23 @@ export interface LoadedDocument {
   encodedStream: (reference: PdfReference) => EncodedStream;
   /**
    * Reads an image XObject's rows one at a time, top first, each `ceil(Width × components × BitsPerComponent / 8)` bytes of packed samples (ISO 32000-1:2008, 8.9.3), with the filters and their predictors undone, holding one row and each filter's working bytes rather than the decoded image, and for a converted image the whole encoded data the read generates. Each row is a fresh array the caller owns.
-   * The call resolves the stream, its filters, its geometry and the decode parameters its filters read, and checks `options`, those decode parameters and every row size, throwing what any of them refuses, as `decodeStream` would refuse the decode parameters, before it returns. Rows are decoded as the generator is read: each step runs under budgets of the document's limits that the read keeps for itself, as a stream from a streamed save's `toStream()` does, so a budget from `createBudget` does not charge them. Through a filter that decodes, the read is charged the encoded data and every byte of each chunk of up to 64 KiB that a filter or predictor decodes, and decodes no chunk past the one that holds the last row, so a read of every row is charged less than `decodeStream` only when the decoded data runs past that chunk; with no filter or the Identity crypt filter alone, the copy of the whole data is charged, as `decodeStream` charges it.
+   * The call resolves the stream, its filters, its geometry and the decode parameters its filters read, and checks `options`, those decode parameters and every row size, throwing what any of them refuses, as `decodeStream` would refuse the decode parameters, before it returns. Rows are decoded as the generator is read: each step runs under budgets of the document's limits, with `options.maxProcessedBytes` when it is lower, that the read keeps for itself across its steps, and a step run inside an entry of a budget from `createBudget` on the document charges that budget too, the image bytes of a conversion that generates the data included, which, once it has run out, refuses a step inside its entry before it decodes anything. A step run while a call on the document capped by its `maxProcessedBytes` option runs counts against that cap too. Through a filter that decodes, the read is charged the encoded data and every byte of each chunk of up to 64 KiB that a filter or predictor decodes, and decodes no chunk past the one that holds the last row, so a read of every row is charged less than `decodeStream` only when the decoded data runs past that chunk; with no filter or the Identity crypt filter alone, the copy of the whole data is charged, as `decodeStream` charges it.
    * Data that ends before Height rows yields every whole row and then throws ParseError with reason `image-truncated` whose offset is the length of the decoded data; a filter's own error for damaged data, such as a deflate stream cut short, ParseError with reason `stream-data` at the offset `decodeStream` reports, is thrown once the rows before it are yielded, unless every row came first. No chunk past the one that holds the last row is decoded, and damage after the last row is not reported.
    * DCTDecode, JPXDecode, JBIG2Decode, CCITTFaxDecode and any filter this library does not implement throw UnsupportedFeatureError with reason `stream-filter` from the call.
    */
   imageRows: (reference: PdfReference, options?: ImageRowsOptions) => Generator<Uint8Array<ArrayBuffer>>;
   /**
    * Replaces an object in use, keeping its number and generation.
-   * It copies the object and makes fixed-length views of a stream's spans. It copies a single array in shared or resizable memory.
+   * It copies the object, which can be a value borrowed from `read`, and makes fixed-length views of a stream's spans. It copies a single array in shared or resizable memory.
    * Invalid segmented data throws InvalidArgumentError with reason `invalid-stream-data`.
    */
-  set: (reference: PdfReference, value: PublicPdfObject) => void;
+  set: (reference: PdfReference, value: PublicPdfObject | PublicReadonlyPdfObject) => void;
   /** Replaces a stream's decoded bytes and writes its data with FlateDecode, keeping its reference and unrelated dictionary entries. */
   replaceStreamData: (reference: PdfReference, data: Uint8Array, options: { readonly filter: 'FlateDecode' }) => void;
   /** Deletes an object in use; saving marks its entry free. It throws InvalidArgumentError when the reference names no object in use, or names an object stream that holds objects in use. Other references to the object are not checked and read as null (ISO 32000-1:2008, 7.3.10), so saving may then throw or write a file that fails to load. */
   delete: (reference: PdfReference) => void;
-  /** Adds a new object, numbered above every number the file uses; the value is copied as by set. */
-  object: (value: PublicPdfObject) => PdfReference;
+  /** Adds a new object, numbered above every number the file uses; the value, which can be borrowed from `read`, is copied as by set. */
+  object: (value: PublicPdfObject | PublicReadonlyPdfObject) => PdfReference;
   /** A Separation colour space for content appended to this document's pages. */
   separation: (options: SeparationOptions) => Separation;
   /**
@@ -633,11 +633,14 @@ class LoadedPdf implements LoadedDocument {
   }
 
   imageRows(reference: PdfReference, options?: ImageRowsOptions): Generator<Uint8Array<ArrayBuffer>> {
-    const rows = this.operation(() => openImageRows(this.objects, reference, options));
-    return readInSteps(rows, this.limits);
+    const { maxProcessedBytes, rows } = this.operation(() => ({
+      maxProcessedBytes: imageRowsMaxProcessedBytes(this.limits.maxProcessedBytes, options),
+      rows: openImageRows(this.objects, reference, options),
+    }));
+    return readInSteps(rows, [this], { ...this.limits, maxProcessedBytes });
   }
 
-  set(reference: PdfReference, value: PublicPdfObject): void {
+  set(reference: PdfReference, value: PublicPdfObject | PublicReadonlyPdfObject): void {
     this.operation(() => {
       this.objects.set(reference, value);
     });
@@ -674,7 +677,7 @@ class LoadedPdf implements LoadedDocument {
     });
   }
 
-  object(value: PublicPdfObject): PdfReference {
+  object(value: PublicPdfObject | PublicReadonlyPdfObject): PdfReference {
     return this.operation(() => this.objects.add(value));
   }
 

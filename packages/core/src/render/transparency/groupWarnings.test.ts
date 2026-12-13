@@ -68,23 +68,23 @@ describe('a transparency group at alpha 0', () => {
   it.each([
     ['ca 0', ''],
     ['ca -0.5, which is clamped to 0', '/Neg gs'],
-  ])('draws nothing for a Normal, unmasked, non-knockout group at %s, with no warning, and charges nothing for drawing it', (_name, before) => {
+    ['ca 0 under the blend mode Multiply, which blends nothing at alpha 0', '/Mul gs'],
+  ])('draws nothing for an unmasked, non-knockout group at %s, with no warning, and charges nothing for drawing it', (_name, before) => {
     const page = render(zeroGroup(GROUP, before, 'f'));
     expect(pixelsOf(page)).toStrictEqual(WHITE_ROW);
     expect(page.warnings).toStrictEqual([]);
     expect(charged(zeroGroup(GROUP, before, 'f'))).toBe(charged(zeroGroup(GROUP, before, 'n')));
   });
 
-  // ISO 32000-1:2008, 11.4.6: a knockout group's elements composite against its initial backdrop, and 11.3.5 gives the blend mode of the group's compositing. Neither changes the result at alpha 0, but the warning says the group was not composited as written.
+  // ISO 32000-1:2008, 11.4.6: a knockout group's elements composite against its initial backdrop. That does not change the result at alpha 0, but the warning says the group was not composited as written; a blend mode, which this renderer composites as written, adds nothing to it.
   it.each([
-    ['a knockout group', KNOCKOUT, '', 'as a non-knockout group'],
-    ['the blend mode Multiply', GROUP, '/Mul gs', 'under Normal in place of the blend mode Multiply'],
-    ['a knockout group under the blend mode Multiply', KNOCKOUT, '/Mul gs', 'as a non-knockout group, under Normal in place of the blend mode Multiply'],
-  ])('draws nothing for %s at ca 0, warns once of what it approximates, and charges nothing for drawing it', (_name, group, before, items) => {
-    const page = render(zeroGroup(group, before, 'f'));
+    ['a knockout group', ''],
+    ['a knockout group under the blend mode Multiply', '/Mul gs'],
+  ])('draws nothing for %s at ca 0, warns once that it is drawn as a non-knockout group, and charges nothing for drawing it', (_name, before) => {
+    const page = render(zeroGroup(KNOCKOUT, before, 'f'));
     expect(pixelsOf(page)).toStrictEqual(WHITE_ROW);
-    expect(page.warnings).toStrictEqual([warned(zeroDetail(items))]);
-    expect(charged(zeroGroup(group, before, 'f'))).toBe(charged(zeroGroup(group, before, 'n')));
+    expect(page.warnings).toStrictEqual([warned(zeroDetail('as a non-knockout group'))]);
+    expect(charged(zeroGroup(KNOCKOUT, before, 'f'))).toBe(charged(zeroGroup(KNOCKOUT, before, 'n')));
   });
 
   it('warns once for a knockout group however often it is drawn, and for each group by its own reference', () => {
@@ -104,9 +104,7 @@ describe('a transparency group at alpha 0', () => {
     // The mask's G is the number 5, not a stream, so the mask is never begun and the group under it is drawn without it.
     const page = render(zeroGroup(KNOCKOUT, '/Sm gs /Mul gs', 'f', '/Sm<</SMask<</S/Luminosity/G 5>>>>'));
     expect(pixelsOf(page)).toStrictEqual(WHITE_ROW);
-    expect(page.warnings).toStrictEqual([
-      warned(zeroDetail('as a non-knockout group, under Normal in place of the blend mode Multiply, without its soft mask')),
-    ]);
+    expect(page.warnings).toStrictEqual([warned(zeroDetail('as a non-knockout group, without its soft mask'))]);
   });
 
   it('warns only of the soft mask for a Normal, non-knockout group at ca 0 under a mask that was never begun', () => {

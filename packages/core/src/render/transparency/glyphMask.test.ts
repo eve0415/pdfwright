@@ -20,27 +20,27 @@ interface Outcome {
 
 const PPI_72 = { kind: 'resolution', pixelsPerInch: 72 } as const;
 
-// Every pixel is drawn in the fill colour 0.2 0.6 0.4, the bytes (51, 153, 102), over white paper, through the luminosity mask 153 everywhere or at the alpha 0.6, also 153.
-// ISO 32000-1:2008, 11.3.7.2 and 11.6.4: a coverage c under the mask m composites at s = ⌊(c × m + 127) / 255⌋, and 11.3.6 source-over of colour C at s over an opaque backdrop B gives round((C × s + B × (255 − s)) / 255) in each channel.
+// Every pixel is drawn in the fill colour 0.2 0.6 0.4, the bytes (51, 153, 102), through the luminosity mask 153 everywhere or at the alpha 0.6, also 153, onto the page group, which starts transparent and is composited onto white paper at the end (ISO 32000-1:2008, 11.4.7).
+// ISO 32000-1:2008, 11.3.7.2 and 11.6.4: a coverage c under the mask m composites at s = ⌊(c × m + 127) / 255⌋, and 11.3.6 source-over of the one colour C at s, then at s', leaves C at the alpha a = round(s + s' − s × s' / 255); the paper then gives round((C × a + 255 × (255 − a)) / 255) in each channel.
 // Unmasked at alpha a, the same coverage composites at a × c / 255 rather than at s, which is how the letters of `ALPHA_PIXELS` differ from the masked ones.
 const PIXELS = new Map<string, Pixel>([
   ['.', [255, 255, 255, 255]],
   ['B', [0, 0, 255, 255]],
   // Coverage 255 masked once: s = 153, so (51 × 153 + 255 × 102) / 255 = 132.6, 193.8 and 163.2.
   ['F', [133, 194, 163, 255]],
-  // Coverage 255 masked twice, F under a second s = 153: (51 × 153 + 133 × 102) / 255 = 83.8, 169.4 and 126.4.
-  ['T', [84, 169, 126, 255]],
+  // Coverage 255 masked twice: a = round(153 + 153 − 91.8) = 214, so (51 × 214 + 255 × 41) / 255 = 83.8, 169.4 and 126.6.
+  ['T', [84, 169, 127, 255]],
   // Coverage 128, a half pixel, masked once: s = ⌊(19,584 + 127) / 255⌋ = 77, giving 193.4, 224.2 and 208.8.
   ['h', [193, 224, 209, 255]],
   // Coverage 191, three quarters of a pixel, masked once: s = ⌊(29,223 + 127) / 255⌋ = 115, giving 163, 209 and 186 exactly.
   ['q', [163, 209, 186, 255]],
   // Coverage Union(128, 191) = 128 + ⌊(191 × 127 + 127) / 255⌋ = 223 (11.3.7.3), masked once: s = ⌊(34,119 + 127) / 255⌋ = 134, giving 147.8, 201.4 and 174.6.
   ['u', [148, 201, 175, 255]],
-  // u, then coverage 255 of a second object masked again: (51 × 153 + 148 × 102) / 255 = 89.8, 171.6 and 130.8.
-  ['v', [90, 172, 131, 255]],
-  // q, then coverage 255 of a second object: 96.2, 175.4 and 135.6.
+  // u, then coverage 255 of a second object masked again: a = round(134 + 153 − 80.4) = 207, giving 89.4, 172.2 and 130.8.
+  ['v', [89, 172, 131, 255]],
+  // q, then coverage 255 of a second object: a = round(115 + 153 − 69) = 199, giving 95.8, 175.4 and 135.6.
   ['w', [96, 175, 136, 255]],
-  // h, then coverage 255 of a second object: 107.8, 181.4 and 144.8.
+  // h, then coverage 255 of a second object: a = round(77 + 153 − 46.2) = 184, giving 107.8, 181.4 and 144.6.
   ['x', [108, 181, 145, 255]],
   // Coverage 64, a quarter pixel, masked once: s = ⌊(9,792 + 127) / 255⌋ = 38, giving 224.6, 239.8 and 232.2.
   ['c', [225, 240, 232, 255]],
@@ -51,24 +51,24 @@ const PIXELS = new Map<string, Pixel>([
 // Unmasked at alpha 153, with no union: coverage 255 is F and twice T, as masked; coverage 191 composites at 153 × 191 = 29,223 of 65,025, not at 115 × 255 = 29,325, and 128 at 19,584, not at 19,635.
 const ALPHA_PIXELS = new Map<string, Pixel>([
   ...PIXELS,
-  // F, then coverage 191: (51 × 29,223 + 133 × 35,802) / 65,025 = 96.1, 176.0 and 135.5.
-  ['y', [96, 176, 136, 255]],
-  // Coverage 128 alone: 193.6, 224.3 and 209.0.
-  ['z', [194, 224, 209, 255]],
-  // Coverage 128, then 191: z under 29,223 of 65,025 gives 129.6, 192.4 and 161.4.
-  ['Z', [130, 192, 161, 255]],
+  // F, then coverage 191: a = round(153 + 114.6 − 68.8) = 199, giving 95.8, 175.4 and 135.6.
+  ['y', [96, 175, 136, 255]],
+  // Coverage 128 alone: a = round(76.8) = 77, giving 193.4, 224.2 and 208.8.
+  ['z', [193, 224, 209, 255]],
+  // Coverage 128, then 191: a = 157, giving 129.4, 192.2 and 160.8.
+  ['Z', [129, 192, 161, 255]],
 ]);
 
-// The isolated group at alpha 153 over white: its pixel holds the fill colour at the alpha s of one masked paint, and composites at 153 × s of 65,025 (11.4.8 and 11.6.6).
+// The isolated group at alpha 153: its pixel holds the fill colour at the alpha s of one masked paint, and composites onto the page group at 153 × s of 65,025, leaving the alpha round(153 × s / 255) for the paper (11.4.5, 11.6.6).
 const GROUP_PIXELS = new Map<string, Pixel>([
   ['.', [255, 255, 255, 255]],
-  // s = 153: 153 × 153 = 23,409, so (51 × 23,409 + 255 × 41,616) / 65,025 = 181.6, 218.3 and 200.0.
-  ['G', [182, 218, 200, 255]],
-  // s = 134 from u: 191.0, 222.9 and 206.6.
+  // s = 153: the alpha round(91.8) = 92 gives (51 × 92 + 255 × 163) / 255 = 181.4, 218.2 and 199.8.
+  ['G', [181, 218, 200, 255]],
+  // s = 134 from u: the alpha 80 gives 191, 223 and 207 exactly.
   ['g', [191, 223, 207, 255]],
-  // s = 115 from q: 199.7, 227.4 and 213.7.
+  // s = 115 from q: the alpha 69 gives 199.8, 227.4 and 213.6.
   ['j', [200, 227, 214, 255]],
-  // s = 77 from h: 218.4, 236.6 and 227.4.
+  // s = 77 from h: the alpha 46 gives 218.2, 236.6 and 227.4.
   ['k', [218, 237, 227, 255]],
 ]);
 

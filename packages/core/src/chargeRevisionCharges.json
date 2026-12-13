@@ -1,5 +1,5 @@
 {
-  "revision": 41,
+  "revision": 43,
   "nodeCharges": {
     "searchEndstream.unkeptBlock": 1024,
     "decodeStream.unkeptEndstream": 1455,
@@ -38,6 +38,7 @@
     "decodeStream.converted": 835,
     "imageRows.flatePngCall": 3395,
     "imageRows.flatePng": 99225,
+    "imageRows.flatePngInBudget": 102620,
     "imageRows.unfiltered": 40960,
     "imageRows.identityCrypt": 40960,
     "walkPaints.editedFontEveryDraw": 58727482,
@@ -208,6 +209,10 @@
     "renderPage.uncoveredImage": 2501,
     "renderPage.tintTransformBuilds": 23903,
     "renderPage.groupBuffer": 3940,
+    "renderPage.blendPaint": 1462,
+    "renderPage.blendGroup": 3957,
+    "renderPage.isolatedGroup": 4193,
+    "renderPage.nonIsolatedBackdrop": 5966,
     "renderPage.maskedGroup": 8211,
     "renderPage.alphaMask": 4955,
     "renderPage.maskedKnockout": 6717,

@@ -28,6 +28,7 @@ import { pdfName } from '../object/pdfObject.ts';
 
 import { MAX_COLORANT_NAME_BYTES, MAX_OMITTED_COLORANTS, OmittedColorants } from './colour/omittedColorants.ts';
 import { RenderColours } from './colour/renderColour.ts';
+import { compositeOntoPaper } from './composite.ts';
 import { ImageReads } from './image/imageReads.ts';
 import { DEFAULT_KEPT_STATE_SCALE_BYTES, scaledBound, scaledCount } from './keptStateScale.ts';
 import { ClipChain } from './page/clipChain.ts';
@@ -69,7 +70,7 @@ export interface RenderPageOptions {
   readonly outputIntent?: 'honour' | 'ignore';
   /** A CMYK ICC profile that converts DeviceCMYK where neither a DefaultCMYK space nor an honoured output intent applies, in place of the built-in default CMYK profile. */
   readonly defaultCmykProfile?: Uint8Array;
-  /** `paper` (the default) draws on opaque white; `transparent` on transparent black. */
+  /** `paper` (the default) composites the page onto opaque white, as the page group is composited onto the paper (ISO 32000-1:2008, 11.4.7); `transparent` leaves it on transparent black. */
   readonly background?: 'paper' | 'transparent';
   /** Colorants whose paints are left out, as if the page did not paint them, at most 256 names of at most 127 bytes each, compared with the names of Separation and DeviceN spaces exactly, byte for byte: a paint in a Separation space whose colorant is named, or in a DeviceN space all of whose colorants other than None are named, is not drawn, and a DeviceN space only some of whose colorants are named is drawn with their tints at 0, as docs/rendering.md describes. Paints drawn while a soft mask's group is drawn, the forms, groups and soft masks inside it included, are drawn as without the option, since ISO 32000-1:2008, 11.7.3 makes no spot colorant available there. Process colours are never left out, whatever the names, so naming Cyan leaves out a Separation space named Cyan and not DeviceCMYK's cyan. A string must be well formed, without a lone surrogate. Empty, the default, leaves out nothing. */
   readonly omitColorants?: ReadonlyArray<ColorantName>;
@@ -498,16 +499,14 @@ const render = (
   const device = deviceSpace(geometry, settings.size, memory);
   const { width, height } = device;
   const rgba = new Uint8ClampedArray(width * height * 4);
-  if (settings.background === 'paper') {
-    rgba.fill(255);
-  }
+  // ISO 32000-1:2008, 11.4.7: the page group is an isolated group composited onto the paper, so the page is drawn onto a transparent buffer, which a page on paper is composited onto opaque white at the end; a paint blended with what lies below it sees the page's own content there, never the paper.
   const warnings = new RenderWarnings();
   const warn = warnings.add.bind(warnings);
   const { outputIntent, defaultCmykProfile } = settings;
   const omitColorants = settings.omitColorants === undefined ? undefined : new OmittedColorants(settings.omitColorants, parts);
   const colours = new RenderColours(parts, { outputIntent, defaultCmykProfile, omitColorants, keptStateScaleBytes });
   const charges = new RenderCharges();
-  const frames = new Frames({ rgba, width, height, memory, charges, colours, masks: new SoftMasks(memory), pageBox: device.page });
+  const frames = new Frames({ rgba, width, height, memory, charges, colours, masks: new SoftMasks(memory), pageBox: device.page, warn });
   const surface = {
     target: frames.target,
     memory,
@@ -568,6 +567,9 @@ const render = (
       chain.release();
     }
   }
+  if (settings.background === 'paper') {
+    compositeOntoPaper(rgba);
+  }
   paints.drain();
   pending.addTo(warnings);
   for (const { reason, detail } of missing.warnings()) {
@@ -579,7 +581,7 @@ const render = (
 /**
  * Renders page `pageIndex` of `document` to 8-bit sRGB pixels with straight alpha, rows top to bottom, inside one document operation: the page box chosen by `box`, rotated by the page's Rotate and scaled by its UserUnit (ISO 32000-1:2008, 14.11.2, Table 30), at the size `size` gives, with the content interpreted as the page's content streams and the chosen annotations' appearances describe it.
  * Paints in the colorants `omitColorants` names are left out, as if the page did not paint them, except inside a soft mask's group (ISO 32000-1:2008, 11.7.3).
- * Paths, text and clips are drawn with anti-aliasing; a transparency group below alpha 1 or under a soft mask is composited as a unit under Normal and soft masks a graphics state sets are applied (ISO 32000-1:2008, 11.4, 11.6), while knockout groups, blend modes other than Normal, shadings and patterns are approximated, images are decoded and drawn over the pixels whose centres they cover, enlarged by the nearest sample unless they request interpolation and reduced by box averaging, those that cannot be decoded as grey placeholders, and a font whose program cannot be drawn is drawn from `fontProvider` or as grey boxes, each with a warning.
+ * Paths, text and clips are drawn with anti-aliasing; paints and transparency groups are blended under their blend modes (ISO 32000-1:2008, 11.3.5) in sRGB, a transparency group below alpha 1, under a soft mask, under a blend mode other than Normal or isolated is composited as a unit, and soft masks a graphics state sets are applied (ISO 32000-1:2008, 11.4, 11.6), while knockout groups, shadings and patterns are approximated, images are decoded and drawn over the pixels whose centres they cover, enlarged by the nearest sample unless they request interpolation and reduced by box averaging, those that cannot be decoded as grey placeholders, and a font whose program cannot be drawn is drawn from `fontProvider` or as grey boxes, each with a warning.
  * Each page can hold at most 65,536 dash and colour values in arrays of more than 4 values created by content across its current and saved graphics states in all open streams, with shared arrays counted once. Past that it throws ResourceLimitError `graphics-state-operands`.
  * Throws InvalidArgumentError with reason `render-document` for a document this library did not load, `render-page-index` for a page index that is not a page, and `render-options` for options that are not an object (an array included) and an option outside its domain, a limit option of `null` among them, and `detached-input` for an `omitColorants` item whose buffer is detached or that is out of bounds of a shrunk resizable buffer, its `argument` naming the page index, the option or the item, such as `options.size.width`; ResourceLimitError `max-render-pixels` before anything is allocated for a page past `maxPixels`, and for the processed-bytes meter, the interpreter's limits and the colour resolver's; and what `fontProvider` throws, unchanged. An object past a limit that bounds one object, or that cannot be read, is skipped with a `paint-not-drawn` warning, except that a transparency group whose buffer would pass `maxRenderBytes` is drawn directly, and unmasked when it has a soft mask, and a soft mask past such a limit or that cannot be read is not applied and the paints under it are drawn unmasked, each with a `transparency-approximated` warning; a soft mask whose clip in force at its gs fails so as the mask begins is warned of with `paint-not-drawn` instead, and nothing under that clip is drawn.
  */
