@@ -1,4 +1,4 @@
-import type { PdfObject } from '../object/publicObject.ts';
+import type { PdfObject, ReadonlyPdfObjectWithoutData } from '../object/publicObject.ts';
 import type { TestObject, TestSection } from '../testing/pdfBuilder.ts';
 import type { LoadOptions, LoadedDocument, SaveOptions } from './loadDocument.ts';
 
@@ -1038,6 +1038,94 @@ describe('generation mismatches', () => {
     const lenient = loadDocument(pdf.bytes, { generationMismatch: 'null' });
     expect([lenient.get(pdfReference(3, 1)), summary(lenient)]).toStrictEqual([{ kind: 'null' }, ['intact', ['generation-mismatch']]]);
     expect(() => loadDocument(pdf.bytes).get(pdfReference(3, 1))).toThrow(GenerationMismatchError);
+  });
+});
+
+describe('reading a stream without its data', () => {
+  // Object 3 is an image stream, 4 a dictionary, 5 a free entry of generation 1 and 6 a number the file does not use.
+  const pdf = buildPdf([
+    {
+      xref: 'classic',
+      objects: [
+        catalog,
+        pages,
+        { number: 3, body: streamBody('/Type/XObject/Subtype/Image/Width 4/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8', 'abcd') },
+        { number: 4, body: '<</A 1>>' },
+      ],
+      free: [{ number: 5, generation: 1 }],
+      trailer: '/Root 1 0 R',
+    },
+  ]);
+
+  type ReadOutcome =
+    | { readonly value: ReadonlyPdfObjectWithoutData; readonly warnings: ReturnType<typeof summary> }
+    | { readonly error: readonly [string, string | undefined]; readonly warnings: ReturnType<typeof summary> };
+
+  // What a read of object `number` on a freshly loaded document, after `prepare`, returns or throws, and the warnings it leaves.
+  const outcome = (
+    options: LoadOptions,
+    [number, generation]: readonly [number, number],
+    streamData?: 'omit' | 'memory',
+    prepare?: (document: LoadedDocument) => void,
+  ): ReadOutcome => {
+    const document = loadDocument(pdf.bytes, options);
+    prepare?.(document);
+    const reference = pdfReference(number, generation);
+    try {
+      return { value: streamData === undefined ? document.read(reference) : document.read(reference, { streamData }), warnings: summary(document) };
+    } catch (error: unknown) {
+      if (!(error instanceof Error)) {
+        throw error;
+      }
+      return { error: [error.name, 'reason' in error && typeof error.reason === 'string' ? error.reason : undefined], warnings: summary(document) };
+    }
+  };
+
+  it("gives a stream's dictionary alone", () => {
+    const document = loadDocument(pdf.bytes);
+    const stream = document.read(pdfReference(3, 0));
+    if (stream.kind !== 'stream') {
+      throw new Error('expected a stream');
+    }
+    expect(document.read(pdfReference(3, 0), { streamData: 'omit' })).toStrictEqual({ kind: 'stream', dictionary: stream.dictionary });
+  });
+
+  it.each<readonly [string, number, ((document: LoadedDocument) => void) | undefined]>([
+    ['a dictionary', 4, undefined],
+    ['a free object', 5, undefined],
+    ['a number the file does not use', 6, undefined],
+    [
+      'a deleted object',
+      4,
+      document => {
+        document.delete(pdfReference(4, 0));
+      },
+    ],
+  ])('reads %s as read does', (_name, number, prepare) => {
+    const read = outcome({}, [number, 0], undefined, prepare);
+    expect([outcome({}, [number, 0], 'omit', prepare), outcome({}, [number, 0], 'memory', prepare)]).toStrictEqual([read, read]);
+  });
+
+  it.each(['error', 'null'] as const)('reads a mismatched generation under the %s policy as read does', generationMismatch => {
+    expect(outcome({ generationMismatch }, [3, 1], 'omit')).toStrictEqual(outcome({ generationMismatch }, [3, 1]));
+  });
+
+  it("reads a stream's data with streamData 'memory' as read does by default", () => {
+    expect(outcome({}, [3, 0], 'memory')).toStrictEqual(outcome({}, [3, 0]));
+  });
+
+  it.each<readonly [string, unknown]>([
+    ['options that are not an object', 'omit'],
+    ['null options', null],
+    ['a streamData the read does not know', { streamData: 'source' }],
+  ])('refuses %s', (_name, options) => {
+    const document = loadDocument(pdf.bytes);
+    const read = (): void => {
+      // @ts-expect-error The value is not ReadOptions, which the declared type refuses and the read refuses too.
+      document.read(pdfReference(3, 0), options);
+    };
+    expect(read).toThrow(InvalidArgumentError);
+    expect(read).toThrow(expect.objectContaining({ reason: 'stream-options' }));
   });
 });
 

@@ -1,5 +1,5 @@
 {
-  "revision": 40,
+  "revision": 41,
   "nodeCharges": {
     "searchEndstream.unkeptBlock": 1024,
     "decodeStream.unkeptEndstream": 1455,
@@ -16,6 +16,9 @@
     "read.stream": 962,
     "get.segments": 2543,
     "get.compressedSegments": 8743,
+    "read.pagedStream": 11586,
+    "read.pagedStreamDictionary": 1586,
+    "encodedStream.pagedStream": 11586,
     "set.segments": 640,
     "set.resizable": 1000,
     "decodeStream.none": 3283,

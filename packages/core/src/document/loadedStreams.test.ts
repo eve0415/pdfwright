@@ -1,4 +1,5 @@
 import type { PdfReference, ReadonlyPdfObject } from '../object/pdfObject.ts';
+import type { ReadonlyPdfObjectWithoutData } from '../object/publicObject.ts';
 import type { TestObject } from '../testing/pdfBuilder.ts';
 import type { LoadOptions } from './loadDocument.ts';
 import type { DecodedStream, DecodeStreamOptions } from './loadedStreams.ts';
@@ -648,6 +649,35 @@ describe('encoded stream ownership', () => {
     expect(borrowed.data).toStrictEqual(stored.data);
     expect(document.encodedStream(image).data).not.toBe(stored.data);
     expect(document.decodeStream(image).data).toStrictEqual(unzlibSync(contiguousStreamBytes(generated.data)));
+  });
+
+  it('reads the dictionary of an image converted to CMYK without generating its bytes', () => {
+    const image = pdfReference(6, 0);
+    const file = fixture(
+      streamBody('', '/Im Do'),
+      [{ number: 6, body: streamBody('/Type/XObject/Subtype/Image/Width 2/Height 1/BitsPerComponent 8/ColorSpace/DeviceRGB', 'ÿ\0\0\0\u007fÿ') }],
+      '/XObject<</Im 6 0 R>>',
+    );
+    const document = loadDocument(file.bytes);
+    convertToCmyk(document, {
+      sourceRgbProfile: srgbBytes,
+      outputProfile: fograBytes,
+      outputIntent: { outputConditionIdentifier: 'FOGRA28' },
+    });
+    const spent = (read: () => ReadonlyPdfObjectWithoutData) => {
+      const budget = createBudget([document]);
+      return { value: budget.run(read), charged: budget.processedBytes.spent };
+    };
+    const borrowed = spent(() => document.read(image));
+    if (borrowed.value.kind !== 'stream') {
+      throw new Error('expected a converted image stream');
+    }
+    // Generating the converted bytes is what the read with its data charges.
+    expect(borrowed.charged).toBeGreaterThan(0);
+    expect(spent(() => document.read(image, { streamData: 'omit' }))).toStrictEqual({
+      value: { kind: 'stream', dictionary: borrowed.value.dictionary },
+      charged: 0,
+    });
   });
 });
 

@@ -91,7 +91,7 @@ A view keeps its whole buffer reachable, so a PDF given as a subarray of a large
 
 ### A random-access source
 
-`loadDocument` also takes a `RandomAccessSource`, a `byteLength` and a synchronous `read(offset, target)`, and borrows none of its memory: each page it reads, and each range of stream data it reads for a caller, is a new array that belongs to the document or to the caller. What it borrows is the file itself, so every read of a range must return the same bytes while the document is in use. `get`, `read`, `encodedStream` and the `read` that `decodeStream` passes to `onIndirectRead` give stream data in memory, as the same file given as an array of segments of `sourcePageBytes` would: one array for data within a page, else one span per page it touches.
+`loadDocument` also takes a `RandomAccessSource`, a `byteLength` and a synchronous `read(offset, target)`, and borrows none of its memory: each page it reads, and each range of stream data it reads for a caller, is a new array that belongs to the document or to the caller. What it borrows is the file itself, so every read of a range must return the same bytes while the document is in use. `get`, `read`, `encodedStream` and the `read` that `decodeStream` passes to `onIndirectRead` give stream data in memory, as the same file given as an array of segments of `sourcePageBytes` would: one array for data within a page, else one span per page it touches. Where segments would lend views of data across pages, `read` and `encodedStream` read it into new arrays and charge that copy by its length before reading it; the `read` given to `onIndirectRead` makes the copy uncharged.
 Edits are kept as for any loaded document, but `save`, `copyPage` and `placePage`, which copy bytes of the source, throw `InvalidArgumentError` with reason `paged-source` before reading anything.
 
 ### Prepared images
@@ -145,6 +145,8 @@ The ten-page peak measured 110.3 MB against a 120 MB ceiling, and a smaller file
 ### Borrowed objects
 
 `document.read(reference)` returns a `ReadonlyPdfObject` from the loaded document or its edits. Free, absent and deleted references return a PDF null object, and generation mismatches follow the same policy as `get`.
+
+`document.read(reference, { streamData: 'omit' })` returns a stream's dictionary without its data, reading from a `RandomAccessSource` no page that holds only the data of a stream whose Length holds when the object lies in one page up to its data, though an object that runs past that page is parsed from copies that can reach into its data, and generating none for a converted image; every other object reads as it does without the option.
 
 The borrowed value stays valid while the document is in use. Keep the value and its contents unchanged, including dictionary keys and byte arrays, and keep their buffers attached. A repeat read reuses the same parsed object while it is cached. After eviction another read parses it again.
 
