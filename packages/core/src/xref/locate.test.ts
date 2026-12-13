@@ -60,12 +60,14 @@ describe('header and startxref location', () => {
     // A header at 2,048 or 3,072 in a file of 2,057 or 3,081 bytes: the search charges the blocks from 1,020 to the end of the file.
     expect([2048, 3072].map(offset => chargeOf(() => locateHeaderRaw(headerAt(offset))))).toStrictEqual([2057 - 1020, 3081 - 1020]);
     // A budget that does not hold the second block refuses the search before reading it.
+    expect(() => chargeOf(() => locateHeaderRaw(headerAt(2048)), 2057 - 1020 - 1)).toThrow(ResourceLimitError);
     expect(() => chargeOf(() => locateHeaderRaw(headerAt(2048)), 2057 - 1020 - 1)).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
   });
 
   it('charges the search for startxref before the last 4,096 bytes a block at a time, backward to the keyword', () => {
     // The keyword at 0 is followed by 4,096 bytes and one or two blocks more: the search charges every byte before the last 4,096, and reading the offset lexes the 13 bytes of "startxref\n123".
     expect([1, 2].map(blocks => chargeOf(() => locateStartxrefRaw(startxrefBefore(blocks))))).toStrictEqual([20 + 1024 + 13, 20 + 2 * 1024 + 13]);
+    expect(() => chargeOf(() => locateStartxrefRaw(startxrefBefore(1)), 20 + 1024 - 1)).toThrow(ResourceLimitError);
     expect(() => chargeOf(() => locateStartxrefRaw(startxrefBefore(1)), 20 + 1024 - 1)).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
   });
 
