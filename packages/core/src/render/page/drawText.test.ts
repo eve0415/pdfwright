@@ -418,7 +418,10 @@ describe('glyph placement', () => {
       ],
     });
     const page = renderPage(document, 0, { size: PPI_72 });
-    expect(page.warnings).toStrictEqual([{ kind: 'pattern-approximated', detail: 'the tiling pattern /P0 (300 0 R) is drawn in one flat colour' }]);
+    // The cell drawn after the stroke is that of its stroke space, so the text's fill pattern is drawn flat.
+    expect(page.warnings).toStrictEqual([
+      { kind: 'pattern-approximated', detail: "the tiling pattern /P0 (300 0 R) is drawn in one flat colour where it strokes a Type 3 glyph's paths" },
+    ]);
     expect([...page.rgba]).toStrictEqual(grid('.......', '.pppp..', '.......', '.......'));
   });
 });

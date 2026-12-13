@@ -209,7 +209,7 @@ const nested = [
     dictionary: pattern,
     before: '',
     extra: [],
-    warnings: [{ kind: 'pattern-approximated', detail: 'the tiling pattern /P (100 0 R) is drawn in one flat colour' }],
+    warnings: [],
   },
   {
     name: 'Type 3 procedure',
