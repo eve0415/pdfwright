@@ -14,7 +14,7 @@ import { isSourceStreamBytes } from '../object/streamBytes.ts';
 
 import { adler32, updateAdler32 } from './adler32.ts';
 import { BitReader, SpanBitReader } from './bitReader.ts';
-import { ChunkedInflateOutput } from './chunkedInflateOutput.ts';
+import { ChunkedInflateOutput, STOP_POLL_BLOCKS } from './chunkedInflateOutput.ts';
 import { Huffman } from './huffman.ts';
 import { CODE_LENGTH_ORDER, DISTANCE_BASE, DISTANCE_EXTRA, FIXED_DISTANCE_LENGTHS, FIXED_LITERAL_LENGTHS, LENGTH_BASE, LENGTH_EXTRA } from './tables.ts';
 
@@ -69,6 +69,7 @@ export class InflateOutput {
   private readonly cap: number;
   private readonly meter: WorkMeter | undefined;
   private charged = 0;
+  private blocks = 0;
 
   constructor(limit: number, meter: WorkMeter | undefined) {
     this.limit = limit;
@@ -84,6 +85,13 @@ export class InflateOutput {
   /** Bytes inflated and not yet charged to the meter, which the caller charges once the inflate returns or throws; a refusal by the meter has charged them already. */
   get uncharged(): number {
     return this.bytes.length - this.charged;
+  }
+
+  /** Counts one deflate block inflated, running the meter's stop checks after every STOP_POLL_BLOCKS of them. */
+  endBlock(): void {
+    if (++this.blocks % STOP_POLL_BLOCKS === 0) {
+      this.meter?.poll();
+    }
   }
 
   private reserve(additional: number): void {
@@ -276,6 +284,7 @@ const decodeRaw = (data: Uint8Array, output: InflateOutput, check: TreeCheck): D
     } else {
       throw new ParseError('reserved deflate block type', Math.ceil(reader.bitPosition / 8), 'stream-data');
     }
+    output.endBlock();
   }
   return { data: output.toUint8Array(), bytesConsumed: Math.ceil(reader.bitPosition / 8) };
 };
@@ -300,6 +309,7 @@ const decodeRawSpans = (reader: SpanBitReader, output: InflateOutput): DecodedRa
     } else {
       throw new ParseError('reserved deflate block type', Math.ceil(reader.bitPosition / 8), 'stream-data');
     }
+    output.endBlock();
   }
   return { data: output.toUint8Array(), bytesConsumed: Math.ceil(reader.bitPosition / 8) };
 };
@@ -495,6 +505,7 @@ const decodeChunks = function* (
     } else {
       throw new ParseError('reserved deflate block type', Math.ceil(reader.bitPosition / 8), 'stream-data');
     }
+    output.endBlock();
   }
   const rest = output.finish();
   checksum = updateAdler32(checksum, rest);
@@ -533,10 +544,11 @@ const decodeChunksOnce = function* (
   data: StreamBytes,
   limit: number,
   meter: WorkMeter | undefined,
+  stops: Pick<WorkMeter, 'poll'> | undefined,
   onWarning: ((warning: FlateWarning) => void) | undefined,
 ): Generator<Uint8Array<ArrayBuffer>, void, undefined> {
   const warnings: Array<FlateWarning> = [];
-  const output = new ChunkedInflateOutput(limit);
+  const output = new ChunkedInflateOutput(limit, stops);
   try {
     for (const chunk of decodeChunks(data, limit, warnings, output)) {
       meter?.charge(chunk.byteLength);
@@ -574,6 +586,9 @@ export const inflateStreamChunksOnce = (
   options: {
     readonly maxOutputBytes: number;
     readonly meter: WorkMeter | undefined;
+    /** The meter whose stop checks run after every 256 deflate blocks; `meter` when absent. */
+    readonly stops?: Pick<WorkMeter, 'poll'>;
     readonly onWarning?: (warning: FlateWarning) => void;
   },
-): Generator<Uint8Array<ArrayBuffer>, void, undefined> => decodeChunksOnce(data, maxOutputBytes(options), options.meter, options.onWarning);
+): Generator<Uint8Array<ArrayBuffer>, void, undefined> =>
+  decodeChunksOnce(data, maxOutputBytes(options), options.meter, options.stops ?? options.meter, options.onWarning);

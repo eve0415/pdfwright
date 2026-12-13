@@ -1,0 +1,304 @@
+import type { LoadedDocument, SavedPdf, StreamedSavedPdf } from '@pdfwright/core';
+
+import {
+  InvalidArgumentError,
+  ResourceLimitError,
+  compareDocuments,
+  convertToCmyk,
+  createBudget,
+  createDocument,
+  extractText,
+  loadDocument,
+  pdfReference,
+  pt,
+  readMetadata,
+  rect,
+} from '@pdfwright/core';
+import { buildPdf, latin1Text, streamBody } from '@pdfwright/core/testing';
+import { describe, expect, it } from 'vitest';
+
+import fograBytes from '../../../../tests/fixtures/icc/fogra28l.icc?icc-bytes';
+import srgbBytes from '../../../../tests/fixtures/icc/sRGB.icm?icc-bytes';
+
+// A zlib stream (RFC 1950) of `blocks` stored deflate blocks (RFC 1951, 3.2.4), every one empty but the last, which holds `payload`.
+const storedBlocks = (blocks: number, payload: Uint8Array): string => {
+  const bytes: Array<number> = [0x78, 0x01];
+  for (let index = 1; index < blocks; index++) {
+    bytes.push(0x00, 0x00, 0x00, 0xff, 0xff);
+  }
+  bytes.push(0x01, payload.length & 0xff, payload.length >>> 8, ~payload.length & 0xff, (~payload.length >>> 8) & 0xff, ...payload);
+  let a = 1;
+  let b = 0;
+  for (const byte of payload) {
+    a = (a + byte) % 65_521;
+    b = (b + a) % 65_521;
+  }
+  bytes.push(b >>> 8, b & 0xff, a >>> 8, a & 0xff);
+  return latin1Text(Uint8Array.from(bytes));
+};
+
+// A one-page document whose page content is `content`, with `extra` objects numbered from 5 and `catalog` entries added to the catalog.
+const pdf = (content: string, extra: ReadonlyArray<string> = [], catalog = ''): Uint8Array =>
+  buildPdf([
+    {
+      xref: 'classic',
+      objects: [
+        { number: 1, body: `<</Type/Catalog/Pages 2 0 R${catalog}>>` },
+        { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+        { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 10 10]/Resources<<>>/Contents 4 0 R>>' },
+        { number: 4, body: streamBody('', content) },
+        ...extra.map((body, index) => ({ number: 5 + index, body })),
+      ],
+      trailer: '/Root 1 0 R',
+    },
+  ]).bytes;
+
+// A shouldStop that counts its calls and answers false to the first `allowed` of them and true after, both changed between calls.
+const counter = () => {
+  const state = { calls: 0, allowed: Number.POSITIVE_INFINITY };
+  return {
+    state,
+    shouldStop: (): boolean => ++state.calls > state.allowed,
+    // Runs `run` with the count from zero and `allowed` calls answered false, and returns how it ended and the calls made.
+    during: (allowed: number, run: () => void): [string, number] => {
+      state.calls = 0;
+      state.allowed = allowed;
+      const ended = outcome(run);
+      state.allowed = Number.POSITIVE_INFINITY;
+      return [ended, state.calls];
+    },
+  };
+};
+
+function outcome(run: () => void): string {
+  try {
+    run();
+    return 'done';
+  } catch (error: unknown) {
+    return error instanceof ResourceLimitError ? error.reason : String(error);
+  }
+}
+
+// How extractText ends on a page of `operations` content operations when shouldStop answers false once, and when it answers false twice, with the calls made.
+const textOf = (operations: number): Array<[string, number]> => {
+  const { shouldStop, during } = counter();
+  const document = loadDocument(pdf('0 w\n'.repeat(operations)), { shouldStop });
+  return [
+    during(1, () => {
+      extractText(document, 0);
+    }),
+    during(2, () => {
+      extractText(document, 0);
+    }),
+  ];
+};
+
+// How a whole decode and the read of the first image row end over a zlib stream of `blocks` deflate blocks when shouldStop answers false once, with the calls made.
+const inflated = (blocks: number): Array<[string, number]> => {
+  const data = storedBlocks(blocks, Uint8Array.of(1, 2, 3, 4));
+  const { shouldStop, during } = counter();
+  const document = loadDocument(
+    pdf('', [
+      streamBody('/Filter/FlateDecode', data),
+      streamBody('/Type/XObject/Subtype/Image/Width 4/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8/Filter/FlateDecode', data),
+    ]),
+    { shouldStop },
+  );
+  const rows = document.imageRows(pdfReference(6, 0));
+  // Each read of a row asks before it decodes, as a call does when it starts.
+  return [
+    during(1, () => {
+      document.decodeStream(pdfReference(5, 0));
+    }),
+    during(1, () => {
+      rows.next();
+    }),
+  ];
+};
+
+describe('shouldStop', () => {
+  it.each([['stop'], [null], [{}]])('refuses %o as the callback', given => {
+    const bytes = pdf('');
+    // @ts-expect-error a value that is not a function
+    expect(() => loadDocument(bytes, { shouldStop: given })).toThrow(InvalidArgumentError);
+    // @ts-expect-error a value that is not a function
+    expect(() => createBudget([loadDocument(bytes)], { shouldStop: given })).toThrow(expect.objectContaining({ reason: 'budget-options' }));
+  });
+
+  it('stops loading, and every call that starts while it answers true, and asks again at the next call', () => {
+    const bytes = pdf('');
+    expect(() => loadDocument(bytes, { shouldStop: () => true })).toThrow(ResourceLimitError);
+    expect(outcome(() => loadDocument(bytes, { shouldStop: () => true }))).toBe('stopped');
+    const { shouldStop, during } = counter();
+    const document = loadDocument(bytes, { shouldStop });
+    const read = () => document.get(pdfReference(3, 0));
+    expect([during(0, read), during(1, read), during(0, read)]).toStrictEqual([
+      ['stopped', 1],
+      ['done', 1],
+      ['stopped', 1],
+    ]);
+  });
+
+  it('asks again after every 256 content operations a page executes, from the first operation', () => {
+    expect([textOf(255), textOf(256), textOf(511), textOf(512)]).toStrictEqual([
+      [
+        ['done', 1],
+        ['done', 1],
+      ],
+      [
+        ['stopped', 2],
+        ['done', 2],
+      ],
+      [
+        ['stopped', 2],
+        ['done', 2],
+      ],
+      [
+        ['stopped', 2],
+        ['stopped', 3],
+      ],
+    ]);
+  });
+
+  it('asks again after every 256 deflate blocks a whole decode or a read of image rows inflates', () => {
+    expect([inflated(255), inflated(256)]).toStrictEqual([
+      [
+        ['done', 1],
+        ['done', 1],
+      ],
+      [
+        ['stopped', 2],
+        ['stopped', 2],
+      ],
+    ]);
+  });
+
+  it('asks as the bytes a call charges reach each multiple of 65,536', () => {
+    const { shouldStop, during } = counter();
+    const document = loadDocument(pdf('', [streamBody('', 'x'.repeat(100)), streamBody('', 'x'.repeat(200_000))]), { shouldStop });
+    expect([during(1, () => document.decodeStream(pdfReference(5, 0))), during(1, () => document.decodeStream(pdfReference(6, 0)))]).toStrictEqual([
+      ['done', 1],
+      ['stopped', 2],
+    ]);
+  });
+
+  it('stops on any answer but false, and on a throw, with the thrown value as the cause', () => {
+    const bytes = pdf('');
+    const answers = [true, undefined, 0, 'false', Promise.resolve(false)];
+    expect(
+      answers.map(answer =>
+        outcome(() =>
+          loadDocument(bytes, {
+            // @ts-expect-error an answer that is not a boolean, as a caller without type checking can give
+            shouldStop: () => answer,
+          }),
+        ),
+      ),
+    ).toStrictEqual(['stopped', 'stopped', 'stopped', 'stopped', 'stopped']);
+    const cause = new Error('the callback failed');
+    let thrown: unknown;
+    try {
+      loadDocument(bytes, {
+        shouldStop: () => {
+          throw cause;
+        },
+      });
+    } catch (error: unknown) {
+      thrown = error;
+    }
+    expect(thrown).toBeInstanceOf(ResourceLimitError);
+    expect(thrown).toStrictEqual(expect.objectContaining({ reason: 'stopped', cause }));
+  });
+
+  it('is not asked again by a call it makes itself', () => {
+    let calls = 0;
+    let observed: LoadedDocument | undefined;
+    const document = loadDocument(pdf(''), {
+      shouldStop: () => {
+        calls++;
+        return observed?.get(pdfReference(3, 0)).kind === 'stream';
+      },
+    });
+    observed = document;
+    calls = 0;
+    expect(document.get(pdfReference(1, 0)).kind).toBe('dictionary');
+    expect(calls).toBe(1);
+  });
+
+  it('stops a reader that reports damage it tolerates, rather than being reported as damage', () => {
+    const { shouldStop, during } = counter();
+    const document = loadDocument(
+      pdf('', [streamBody('/Type/Metadata/Subtype/XML/Filter/FlateDecode', storedBlocks(256, Uint8Array.of(0x3c)))], '/Metadata 5 0 R'),
+      {
+        shouldStop,
+      },
+    );
+    expect(during(1, () => readMetadata(document))).toStrictEqual(['stopped', 2]);
+  });
+
+  it('asks the shouldStop of a budget and of each of its documents when an entry starts', () => {
+    const bytes = pdf('');
+    const answers = { first: false, second: false, budget: false };
+    const first = loadDocument(bytes, { shouldStop: () => answers.first });
+    const second = loadDocument(bytes, { shouldStop: () => answers.second });
+    const budget = createBudget([first, second, first], { shouldStop: () => answers.budget });
+    const entry = (): string => {
+      let ran = false;
+      const ended = outcome(() => {
+        budget.run(() => {
+          ran = true;
+        });
+      });
+      return `${ended} ${String(ran)}`;
+    };
+    const outcomes = (['first', 'second', 'budget'] as const).map(key => {
+      answers[key] = true;
+      const ended = entry();
+      answers[key] = false;
+      return ended;
+    });
+    expect([...outcomes, entry()]).toStrictEqual(['stopped false', 'stopped false', 'stopped false', 'done true']);
+  });
+
+  it('asks the shouldStop of both documents a comparison reads', () => {
+    const bytes = pdf('');
+    const answers = { a: false, b: false };
+    const a = loadDocument(bytes, { shouldStop: () => answers.a });
+    const b = loadDocument(bytes, { shouldStop: () => answers.b });
+    const compare = (stopped: 'a' | 'b' | undefined): string => {
+      answers.a = stopped === 'a';
+      answers.b = stopped === 'b';
+      return outcome(() => compareDocuments(a, b));
+    };
+    expect([compare('a'), compare('b'), compare(undefined)]).toStrictEqual(['stopped', 'stopped', 'done']);
+  });
+
+  it('asks the shouldStop of a saved document at each read of its streamed save', () => {
+    const side = 8;
+    const created = createDocument();
+    const image = created.image({
+      width: side,
+      height: side,
+      colorSpace: 'DeviceRGB',
+      bitsPerComponent: 8,
+      samples: new Uint8Array(side * side * 3).fill(0x80),
+    });
+    created.addPage({ mediaBox: rect(pt(0), pt(0), pt(side), pt(side)) }).draw(content => {
+      content.image(image, [side, 0, 0, side, 0, 0]);
+    });
+    let stop = false;
+    const document = loadDocument(created.save().toBytes(), { shouldStop: () => stop });
+    convertToCmyk(document, { sourceRgbProfile: srgbBytes, outputProfile: fograBytes, outputIntent: { outputConditionIdentifier: 'FOGRA28' }, pdfx: false });
+    const saved: SavedPdf = document.save();
+    const streamed = (): StreamedSavedPdf => {
+      if (saved.kind !== 'streamed') {
+        throw new Error('expected a streamed save');
+      }
+      return saved;
+    };
+    const read = (): string => outcome(() => streamed().toBytes());
+    const done = read();
+    stop = true;
+    expect([done, read()]).toStrictEqual(['done', 'stopped']);
+  });
+});

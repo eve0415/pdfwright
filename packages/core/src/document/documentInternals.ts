@@ -1,3 +1,4 @@
+import type { StopCheck } from '../error/workBudget.ts';
 import type { EditedObjects } from './editedObjects.ts';
 import type { LoadedDocument } from './loadDocument.ts';
 import type { PageEntry } from './pageTree.ts';
@@ -22,6 +23,8 @@ export interface DocumentInternals {
   readonly maxImageBytes: number;
   /** The bytes one operation on the document may ask a RandomAccessSource's read for. */
   readonly maxSourceReadBytes: number;
+  /** The check of the document's `shouldStop`, which every operation on the document runs; none without one. */
+  readonly stops?: ReadonlyArray<StopCheck> | undefined;
   readonly maxNesting: number;
   /** The most steps of repeated work one colour conversion may spend on content that carriers paint. */
   readonly maxCarrierScanSteps: number;

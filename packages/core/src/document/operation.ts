@@ -1,7 +1,11 @@
-import type { ProcessedBytesOption, WorkBudget, WorkMeter } from '../error/workBudget.ts';
+import type { ProcessedBytesOption, StopCheck, WorkBudget, WorkMeter } from '../error/workBudget.ts';
+import type { CallbackResult } from './deferredResult.ts';
 
+import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { CreditedBudget, imageBytesBudget, isExhausted, processedBytesBudget, sourceReadBytesBudget } from '../error/workBudget.ts';
 import { isSourceRefusal } from '../parse/sourcePages.ts';
+
+import { absorbRejection } from './deferredResult.ts';
 
 /** Library code read the operation's meter outside any operation: an entry point is missing its scope. Internal; never a result of input. */
 export class OperationScopeError extends Error {
@@ -22,7 +26,38 @@ export interface OperationLimits {
   readonly maxSourceReadBytes?: number;
   // The option `maxProcessedBytes` was read from, which the exhaustion message names; `maxProcessedBytes` when absent.
   readonly processedBytesOption?: ProcessedBytesOption;
+  // The checks of the `shouldStop` callbacks the operation's processed-bytes meter runs; none when absent.
+  readonly stops?: ReadonlyArray<StopCheck> | undefined;
 }
+
+/** Whether a caller's `shouldStop` option is a function; what it returns is checked when it is called rather than trusted. */
+export const isStopCallback = (value: unknown): value is () => CallbackResult => typeof value === 'function';
+
+/**
+ * The check of a caller's `shouldStop` callback: a result of `false` lets the work go on, and any other result, a promise included, stops it with ResourceLimitError reason `stopped`, as does a throw, whose value is the error's cause.
+ * A check run while the callback is running, because the callback called the library, lets the work go on, so that the callback cannot recurse through the meter.
+ */
+export const stopCheck = (shouldStop: () => CallbackResult): StopCheck => {
+  let running = false;
+  return () => {
+    if (running) {
+      return;
+    }
+    running = true;
+    let result: unknown;
+    try {
+      result = shouldStop();
+    } catch (error: unknown) {
+      throw new ResourceLimitError('stopped', 'shouldStop threw, which stops the operation', undefined, { cause: error });
+    } finally {
+      running = false;
+    }
+    if (result !== false) {
+      absorbRejection(result);
+      throw new ResourceLimitError('stopped', 'shouldStop asked the operation to stop');
+    }
+  };
+};
 
 /** The budgets one operation, or one read of a streamed save, spends. */
 export interface OperationBudgets {
@@ -87,7 +122,7 @@ export const defaultMaxImageBytes = (sourceLength: number): number => Math.max(4
 
 /** Fresh budgets for one operation or one read of a streamed save. */
 export const operationBudgets = (limits: OperationLimits): OperationBudgets => ({
-  meter: processedBytesBudget(limits.maxProcessedBytes, [], limits.processedBytesOption),
+  meter: processedBytesBudget(limits.maxProcessedBytes, [], limits.processedBytesOption, limits.stops),
   images: imageBytesBudget(limits.maxImageBytes),
   sourceReads: sourceReadBytesBudget(limits.maxSourceReadBytes ?? Number.POSITIVE_INFINITY),
   charged: new WeakSet(),
@@ -133,6 +168,11 @@ export const chargeSourceRead = (length: number): void => {
     sourceReads.refuse();
   }
   sourceReads.charge(length);
+};
+
+/** Runs the stop checks of the running operation's meter and of every budget it counts against, for work that charges nothing as it runs; nothing outside an operation. */
+export const pollStop = (): void => {
+  active?.budgets.meter.poll();
 };
 
 /** The running operation's meter, when a helper can also be called independently of a document. */
@@ -194,6 +234,7 @@ const nestedBudgets = (limits: OperationLimits, enclosing: ReadonlyArray<Operati
     limits.maxProcessedBytes,
     enclosing.map(operation => operation.base),
     limits.processedBytesOption,
+    limits.stops,
   ),
   images: imageBytesBudget(
     limits.maxImageBytes,
@@ -223,6 +264,8 @@ const withinScopes = <T>(owners: ReadonlyArray<object>, limits: OperationLimits,
   if (exhausted !== undefined) {
     throw exhausted.error();
   }
+  // A shouldStop that asks to stop refuses the call before it starts too.
+  meter.poll();
   return installed({ owners, budgets: { ...budgets, meter }, kind: 'call' }, run, []);
 };
 
@@ -295,6 +338,7 @@ export const withScope = <T>(owners: ReadonlyArray<object>, held: HeldBudgets, r
   if (exhausted !== undefined) {
     throw exhausted.error();
   }
+  meter.poll();
   heldMeters.add(held.meter);
   return installed({ owners, budgets: { ...budgets, meter }, kind: 'scope' }, run);
 };
@@ -329,9 +373,12 @@ export const readInSteps = function* <T>(produce: () => Generator<T>, owners: Re
     }
     const budgets = scopes.length === 0 || joined === undefined ? kept : joined.budgets;
     const meter = capped(owners, budgets.meter);
-    const exhausted = refuse ? meter.exhausted() : undefined;
-    if (exhausted !== undefined) {
-      throw exhausted.error();
+    if (refuse) {
+      const exhausted = meter.exhausted();
+      if (exhausted !== undefined) {
+        throw exhausted.error();
+      }
+      meter.poll();
     }
     return installed({ owners, budgets: { ...budgets, meter }, kind: 'call' }, run, []);
   };
@@ -358,4 +405,7 @@ export const runningMeter: WorkMeter = {
     currentMeter().charge(steps);
   },
   refuse: (): never => currentMeter().refuse(),
+  poll: (): void => {
+    currentMeter().poll();
+  },
 };

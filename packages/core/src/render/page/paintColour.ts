@@ -182,6 +182,10 @@ class BuildOutputMeter implements WorkMeter {
     }
     return this.operation.refuse();
   }
+
+  poll(): void {
+    this.operation.poll();
+  }
 }
 
 /** A function stream's decoded data and the bytes its filters wrote, 0 where they wrote none or where their output was not metered. */

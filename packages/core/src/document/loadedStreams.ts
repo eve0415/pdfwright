@@ -106,6 +106,10 @@ export class FilterOutputMeter implements WorkMeter {
     return this.operation.refuse();
   }
 
+  poll(): void {
+    this.operation.poll();
+  }
+
   private exceeded(): never {
     throw new ResourceLimitError('max-filter-output-bytes', `stream filters produce more than maxFilterOutputBytes (${String(this.limit)} bytes)`);
   }

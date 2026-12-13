@@ -698,6 +698,7 @@ export class FullRewriter {
         ...details,
         maxProcessedBytes: this.input.maxProcessedBytes,
         maxImageBytes: this.input.maxImageBytes,
+        stops: this.input.stops,
         owner: this.input.owner,
       });
     }

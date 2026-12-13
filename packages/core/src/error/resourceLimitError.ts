@@ -90,6 +90,7 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `path-points` — Points one path keeps for drawing, at most 1,048,576.
  * - `read-refused` — A loaded document's `beforeRead` callback threw before a parse of an object or a decode of an object stream; the thrown value is the error's `cause`.
  * - `recursive-form` — A form XObject paints itself through Do operators.
+ * - `stopped` — A `shouldStop` callback of a loaded document or of a budget from `createBudget` returned true, or anything but false, or threw; a thrown value is the error's `cause`.
  * - `source-read-failed` — The `read` of a loaded document's RandomAccessSource threw; the thrown value is the error's `cause`, and `offset` and `length` say what was asked for.
  * - `source-read-allocation-failed` — The array for a read of a loaded document's RandomAccessSource could not be allocated, so the source was not asked; the engine's RangeError is the error's `cause`, and `offset` and `length` say what was asked for.
  * - `reference-cycle-steps` — Work spent describing reference cycles during comparison.
@@ -195,6 +196,7 @@ export type ResourceLimitReason =
   | 'path-points'
   | 'read-refused'
   | 'recursive-form'
+  | 'stopped'
   | 'source-read-failed'
   | 'source-read-allocation-failed'
   | 'reference-cycle-steps'

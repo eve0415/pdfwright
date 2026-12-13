@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { ResourceLimitError } from './resourceLimitError.ts';
-import { CreditedBudget, NestedBudget, WorkBudget, isExhausted } from './workBudget.ts';
+import { CreditedBudget, NestedBudget, WorkBudget, isExhausted, processedBytesBudget } from './workBudget.ts';
 
 const atLimit = (): WorkBudget => {
   const budget = new WorkBudget(5, 'max-operations', 'operation budget exhausted');
@@ -18,12 +18,13 @@ describe('WorkBudget', () => {
         new ResourceLimitError('max-image-bytes', 'images'),
         new ResourceLimitError('max-structure-bytes', 'structure'),
         new ResourceLimitError('read-refused', 'refused'),
+        new ResourceLimitError('stopped', 'stopped'),
         new ResourceLimitError('max-operations', 'operations'),
         new Error('bytes'),
         { reason: 'max-processed-bytes' },
         null,
       ].map(isExhausted),
-    ).toStrictEqual([true, true, true, true, false, false, false, false]);
+    ).toStrictEqual([true, true, true, true, true, false, false, false, false]);
   });
 
   it('keeps remaining work at zero after charges exceed the limit', () => {
@@ -167,5 +168,82 @@ describe('CreditedBudget', () => {
     expect(refused).toBeInstanceOf(ResourceLimitError);
     expect(refused).toMatchObject({ reason: 'max-operations' });
     expect(outer.used).toBe(11);
+  });
+});
+
+// A budget whose stop check records the total charged at each run.
+const polled = (enclosing: ReadonlyArray<WorkBudget> = []) => {
+  const runs: Array<number> = [];
+  const budget: WorkBudget = processedBytesBudget(Number.MAX_SAFE_INTEGER, enclosing, 'maxProcessedBytes', [
+    () => {
+      runs.push(budget.used);
+    },
+  ]);
+  return { budget, runs };
+};
+
+describe('stop checks', () => {
+  it('runs once the charges reach each multiple of 65,536 bytes, and not one byte before', () => {
+    const { budget, runs } = polled();
+    budget.charge(65_535);
+    expect(runs).toStrictEqual([]);
+    budget.charge(1);
+    expect(runs).toStrictEqual([65_536]);
+    budget.charge(65_535);
+    expect(runs).toStrictEqual([65_536]);
+    budget.charge(1);
+    expect(runs).toStrictEqual([65_536, 131_072]);
+  });
+
+  it('runs once for a charge that passes several multiples, and next at the multiple after the total', () => {
+    const { budget, runs } = polled();
+    budget.charge(3 * 65_536 + 10);
+    expect(runs).toStrictEqual([196_618]);
+    budget.charge(65_536 - 11);
+    expect(runs).toStrictEqual([196_618]);
+    budget.charge(1);
+    expect(runs).toStrictEqual([196_618, 262_144]);
+  });
+
+  it('stops the charge that reaches the multiple on which the check throws, with the bytes charged up to it', () => {
+    let calls = 0;
+    const budget = processedBytesBudget(Number.MAX_SAFE_INTEGER, [], 'maxProcessedBytes', [
+      () => {
+        if (++calls === 3) {
+          throw new ResourceLimitError('stopped', 'stop');
+        }
+      },
+    ]);
+    const charges = (): void => {
+      for (let index = 0; index < 1000; index++) {
+        budget.charge(1000);
+      }
+    };
+    expect(charges).toThrow(expect.objectContaining({ reason: 'stopped' }));
+    // The third multiple of 65,536 is first reached by the 197th charge of 1,000 bytes.
+    expect([calls, budget.used]).toStrictEqual([3, 197_000]);
+  });
+
+  it('runs the checks of the budgets a nested budget lies inside, each at its own multiples', () => {
+    const outer = polled();
+    outer.budget.charge(60_000);
+    const inner = polled([outer.budget]);
+    inner.budget.charge(5535);
+    expect([outer.runs, inner.runs]).toStrictEqual([[], []]);
+    inner.budget.charge(1);
+    expect([outer.runs, inner.runs]).toStrictEqual([[65_536], []]);
+    inner.budget.charge(60_000);
+    expect([outer.runs, inner.runs]).toStrictEqual([[65_536], [65_536]]);
+  });
+
+  it('runs every check at once when polled, through a credited budget too', () => {
+    const outer = polled();
+    const inner = polled([outer.budget]);
+    inner.budget.poll();
+    new CreditedBudget(inner.budget, 10).poll();
+    expect([outer.runs, inner.runs]).toStrictEqual([
+      [0, 0],
+      [0, 0],
+    ]);
   });
 });
