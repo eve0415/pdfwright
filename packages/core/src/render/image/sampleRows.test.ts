@@ -687,6 +687,15 @@ describe('openSampleRows', () => {
       expect(run).toStrictEqual({ result: JPEG_ROWS, processed: encoded.length + JPEG.length + 9 * 17, images: 17 * 9 });
     });
 
+    it('undoes a predictor before DCTDecode whose row, the whole JPEG data, is longer than the image row, under predictorRows within-image-row', () => {
+      // One PNG Sub row (ISO 32000-1:2008, 7.4.4.4) of the JPEG's bytes, each less the byte to its left: a predictor row far longer than the 17-byte image row.
+      const sub = [...JPEG].map((byte, index) => (byte - (JPEG[index - 1] ?? 0) + 256) % 256);
+      const dictionary = `/Width 17/Height 9/BitsPerComponent 8/Filter[/FlateDecode/DCTDecode]/DecodeParms[<</Predictor 11/Columns ${String(JPEG.length)}>> null]`;
+      const { internals, streams } = load([{ dictionary, data: flate([1, ...sub]) }]);
+      const run = measured(() => take(rowsOf(openSampleRows(internals, at(streams, 0), optionsOf(JPEG_GRID, { predictorRows: 'within-image-row' }))), 9));
+      expect(run.result).toStrictEqual(JPEG_ROWS);
+    });
+
     it('throws ParseError stream-filter for a ColorTransform other than 0 or 1 (ISO 32000-1:2008, 7.4.8, Table 13)', () => {
       const { internals, streams } = load([
         { dictionary: '/Width 17/Height 9/BitsPerComponent 8/Filter/DCTDecode/DecodeParms<</ColorTransform 2>>', data: JPEG },

@@ -98,7 +98,7 @@ export interface RenderPageOptions {
    */
   readonly maxCoefficientBytes?: number;
   /**
-   * Which FlateDecode or LZWDecode predictor rows an image's data is decoded with: `within-image-row`, the default, those no longer than the image's row, for every predictor in its chain, an image whose predictor row is longer being drawn as a grey placeholder with an `image-over-limit` warning whose reason is `predictor-row-bytes`; `any`, every one.
+   * Which FlateDecode or LZWDecode predictor rows an image's data is decoded with: `within-image-row`, the default, those no longer than the image's row, for every predictor in a chain decoded as a stream, an image whose predictor row is longer being drawn as a grey placeholder with an `image-over-limit` warning whose reason is `predictor-row-bytes`; `any`, every one. The filters before a DCTDecode filter produce JPEG data rather than the image's rows and are decoded whole within `maxDecodedBytes`, so their predictors are decoded in either mode.
    * ISO 32000-1:2008, 7.4.4.3, Table 8 gives a predictor its own Colors, BitsPerComponent and Columns, so its rows can differ from the image's; an image whose predictor rows are shorter is drawn in either mode.
    */
   readonly predictorRows?: 'within-image-row' | 'any';

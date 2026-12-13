@@ -82,7 +82,7 @@ export interface SampleRowsOptions {
   readonly declared: number;
   /** Where the rows a predictor keeps are reserved, while the rows are read; the caller returns the iterator when it is done with it, which releases them. */
   readonly memory: RenderMemory;
-  /** Which predictor rows are decoded: `within-image-row`, those no longer than the image row, a longer one throwing ResourceLimitError `predictor-row-bytes` before its data is read; `any`, every one. */
+  /** Which predictor rows of a chain decoded as a stream are decoded: `within-image-row`, those no longer than the image row, a longer one throwing ResourceLimitError `predictor-row-bytes` before its data is read; `any`, every one. The filters before DCTDecode are decoded in either mode. */
   readonly predictorRows: 'within-image-row' | 'any';
 }
 
