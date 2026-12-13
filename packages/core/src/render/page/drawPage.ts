@@ -715,7 +715,7 @@ export class PageDrawer {
         if (parts.leftOut) {
           return;
         }
-        const [fill, stroke] = this.oneObject(parts.fill, parts.stroke, 'a path is filled and stroked with it as one object');
+        const [fill, stroke] = this.united(...this.oneObject(parts.fill, parts.stroke, 'a path is filled and stroked with it as one object'));
         this.readyBlend();
         paintRawPath(
           this.shaded(surface, fill?.shading ?? stroke?.shading, state.ctm),
@@ -829,6 +829,16 @@ export class PageDrawer {
     return shading.flat;
   }
 
+  // The fill and stroke of one paint, each part in a shading pattern drawn flat (`flat`) while the paths of a d1 glyph are united under a soft mask, since the union is composited through the mask once, in one colour (GlyphUnion).
+  private united(fill: Part | undefined, stroke: Part | undefined): readonly [Part | undefined, Part | undefined] {
+    if (!this.glyphs.open) {
+      return [fill, stroke];
+    }
+    const flatPart = (part: Part | undefined): Part | undefined =>
+      part?.shading === undefined ? part : { colour: this.flat(part.shading, "it paints a Type 3 glyph's paths united under a soft mask"), alpha: part.alpha };
+    return [flatPart(fill), flatPart(stroke)];
+  }
+
   // The fill and stroke of one paint, a part in a shading pattern drawn flat (`flat`) when the paint both fills and strokes, since the two are composited as one object (ISO 32000-1:2008, 11.7.4.4), each in one colour.
   private oneObject(fill: Part | undefined, stroke: Part | undefined, where: string): readonly [Part | undefined, Part | undefined] {
     if (fill === undefined || stroke === undefined) {
@@ -876,7 +886,7 @@ export class PageDrawer {
     if (parts.leftOut) {
       return;
     }
-    const [fill, stroke] = this.oneObject(parts.fill, parts.stroke, 'text is filled and stroked with it as one object');
+    const [fill, stroke] = this.united(...this.oneObject(parts.fill, parts.stroke, 'text is filled and stroked with it as one object'));
     this.readyBlend();
     const paint: GlyphPaint = {
       outlines: this.shaded(this.surface, fill?.shading ?? stroke?.shading, state.ctm),

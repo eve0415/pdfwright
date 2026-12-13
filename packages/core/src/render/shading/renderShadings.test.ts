@@ -396,6 +396,32 @@ describe('what stays flat', () => {
     ]);
   });
 
+  it("draws a Type 3 glyph's paths united under a soft mask in the flat colour of the shading pattern the text fills with, warning of the pattern", () => {
+    // ISO 32000-1:2008, 9.6.5: a d1 glyph's paths are painted in the text's fill colour, and under a soft mask they are united and composited through it once, in one colour; the white luminosity mask leaves them whole.
+    const page = drawn(
+      8,
+      8,
+      '/Font<</T3 11 0 R>>/ExtGState<</M<</SMask<</S/Luminosity/G 13 0 R>>>>>>/Pattern<</P 10 0 R>>',
+      '/M gs /Pattern cs /P scn BT /T3 8 Tf (a) Tj ET',
+      [
+        { number: 10, body: pattern },
+        {
+          number: 11,
+          body: '<</Type/Font/Subtype/Type3/FontBBox[0 0 1000 1000]/FontMatrix[0.001 0 0 0.001 0 0]/CharProcs<</a 12 0 R>>/Encoding<</Type/Encoding/Differences[97/a]>>/FirstChar 97/LastChar 97/Widths[1000]>>',
+        },
+        { number: 12, body: streamBody('', '1000 0 0 0 1000 1000 d1 0 0 1000 1000 re f') },
+        { number: 13, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 8 8]/Group<</S/Transparency/CS/DeviceGray>>', '1 g 0 0 8 8 re f') },
+      ],
+    );
+    expect(pixels(page)).toStrictEqual(Array.from({ length: 64 }, () => middle));
+    expect(page.warnings).toStrictEqual([
+      {
+        kind: 'shading-approximated',
+        detail: "the shading pattern /P (10 0 R) is drawn in one flat colour where it paints a Type 3 glyph's paths united under a soft mask",
+      },
+    ]);
+  });
+
   it('draws a stencil mask painted in a shading pattern in the flat colour, warning of the pattern', () => {
     const page = drawn(16, 4, '/Pattern<</P 10 0 R>>', '/Pattern cs /P scn q 16 0 0 4 0 0 cm BI /W 1 /H 1 /IM true /BPC 1 ID \u0000 EI Q', [
       { number: 10, body: pattern },
