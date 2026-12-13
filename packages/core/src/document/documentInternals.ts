@@ -20,6 +20,8 @@ export interface DocumentInternals {
   readonly maxProcessedBytes: number;
   /** The decoded image bytes colour conversion may read in one operation on the document. */
   readonly maxImageBytes: number;
+  /** The bytes one operation on the document may ask a RandomAccessSource's read for. */
+  readonly maxSourceReadBytes: number;
   readonly maxNesting: number;
   /** The most steps of repeated work one colour conversion may spend on content that carriers paint. */
   readonly maxCarrierScanSteps: number;

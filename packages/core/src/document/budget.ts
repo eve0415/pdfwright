@@ -13,6 +13,8 @@ export interface BudgetOptions {
   readonly maxProcessedBytes?: number;
   /** Most decoded image bytes colour conversion may read in total across the calls inside the budget's entries, counted as `LoadOptions.maxImageBytes` counts them for one call. Past it, ResourceLimitError with reason `max-image-bytes`. */
   readonly maxImageBytes?: number;
+  /** Most bytes the calls inside the budget's entries may ask the RandomAccessSource's `read` of their documents for in total, counted as `LoadOptions.maxSourceReadBytes` counts them for one call. Past it, ResourceLimitError with reason `max-source-read-bytes`. */
+  readonly maxSourceReadBytes?: number;
 }
 
 /** How much of one limit a budget has used, read when it is asked for. */
@@ -37,9 +39,11 @@ export interface Budget {
   readonly processedBytes: BudgetUse;
   /** The decoded image bytes the entries have charged, against `BudgetOptions.maxImageBytes`. */
   readonly imageBytes: BudgetUse;
+  /** The bytes the entries have asked the documents' RandomAccessSource reads for, against `BudgetOptions.maxSourceReadBytes`. */
+  readonly sourceReadBytes: BudgetUse;
   /**
    * Runs `run` with every call on the budget's documents made while it runs charged to the budget, and returns what `run` returns.
-   * Once the budget's processed bytes have run out, every later entry throws ResourceLimitError with reason `max-processed-bytes` before `run` starts. An image refusal leaves later entries running, and refuses only their image work.
+   * Once the budget's processed bytes have run out, every later entry throws ResourceLimitError with reason `max-processed-bytes` before `run` starts. An image or source-read refusal leaves later entries running, and refuses only their image work or their reads of the source.
    * `run` must do its work before it returns. A result whose work runs when it is consumed, a promise or other thenable, an iterator such as a generator, or an async iterable such as an async generator or a stream, throws InvalidArgumentError with reason `budget-callback` once `run` returns, as does a `run` that is not a function.
    */
   run<T>(run: () => BudgetResult<T>): T;
@@ -100,6 +104,7 @@ export const createBudget = (documents: ReadonlyArray<LoadedDocument>, options: 
   }
   let maxProcessedBytes = limit(options.maxProcessedBytes, 'maxProcessedBytes');
   let maxImageBytes = limit(options.maxImageBytes, 'maxImageBytes');
+  let maxSourceReadBytes = limit(options.maxSourceReadBytes, 'maxSourceReadBytes');
   for (const document of listed) {
     const parts = internalsOf(document);
     if (parts === undefined) {
@@ -107,14 +112,18 @@ export const createBudget = (documents: ReadonlyArray<LoadedDocument>, options: 
     }
     maxProcessedBytes = Math.min(maxProcessedBytes, parts.maxProcessedBytes);
     maxImageBytes = Math.min(maxImageBytes, parts.maxImageBytes);
+    maxSourceReadBytes = Math.min(maxSourceReadBytes, parts.maxSourceReadBytes);
   }
-  const held = operationBudgets({ maxProcessedBytes, maxImageBytes });
+  const held = operationBudgets({ maxProcessedBytes, maxImageBytes, maxSourceReadBytes });
   return {
     get processedBytes(): BudgetUse {
       return use(held.meter);
     },
     get imageBytes(): BudgetUse {
       return use(held.images);
+    },
+    get sourceReadBytes(): BudgetUse {
+      return use(held.sourceReads);
     },
     run: <T>(run: () => BudgetResult<T>): T => {
       const callback: unknown = run;
