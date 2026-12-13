@@ -198,7 +198,7 @@ export interface LoadedDocument {
    * Borrows an object from the loaded document or its edits, with stream data as stored and without interpreting `/F`, `/Filter` or `/DecodeParms`.
    * The borrowed value stays valid while the document is in use. Leave the value and all its contents, including byte arrays, unchanged and keep their buffers attached.
    * Changing a cached value can make later reads and inspections silently wrong, even when a full save still copies the object's untouched source bytes.
-   * The read-only types allow some values taken from a borrowed object to be assigned to mutable types, so use `get(reference)` for a copy you can change.
+   * The read-only types allow some values taken from a borrowed object to be assigned to mutable types, so use `get(reference)` or `ownedCopy(value)` for a copy you can change. `set` and `object` take a borrowed value as it is, since they copy what they are given.
    * Reading the same reference again is a cache hit while the object is still cached. After eviction the next read parses the object again. A converted image generates fresh stream bytes on each read.
    * Free, absent and deleted references read as null, and a generation mismatch behaves as in `get`.
    * Parsing a stream resolves an indirect `/Length` (ISO 32000-1:2008, 7.3.8.2), which can decode the object stream that holds it; `LoadOptions.beforeRead` reports that before it runs.
@@ -245,16 +245,16 @@ export interface LoadedDocument {
   imageRows: (reference: PdfReference, options?: ImageRowsOptions) => Generator<Uint8Array<ArrayBuffer>>;
   /**
    * Replaces an object in use, keeping its number and generation.
-   * It copies the object and makes fixed-length views of a stream's spans. It copies a single array in shared or resizable memory.
+   * It copies the object, which can be a value borrowed from `read`, and makes fixed-length views of a stream's spans. It copies a single array in shared or resizable memory.
    * Invalid segmented data throws InvalidArgumentError with reason `invalid-stream-data`.
    */
-  set: (reference: PdfReference, value: PublicPdfObject) => void;
+  set: (reference: PdfReference, value: PublicPdfObject | PublicReadonlyPdfObject) => void;
   /** Replaces a stream's decoded bytes and writes its data with FlateDecode, keeping its reference and unrelated dictionary entries. */
   replaceStreamData: (reference: PdfReference, data: Uint8Array, options: { readonly filter: 'FlateDecode' }) => void;
   /** Deletes an object in use; saving marks its entry free. It throws InvalidArgumentError when the reference names no object in use, or names an object stream that holds objects in use. Other references to the object are not checked and read as null (ISO 32000-1:2008, 7.3.10), so saving may then throw or write a file that fails to load. */
   delete: (reference: PdfReference) => void;
-  /** Adds a new object, numbered above every number the file uses; the value is copied as by set. */
-  object: (value: PublicPdfObject) => PdfReference;
+  /** Adds a new object, numbered above every number the file uses; the value, which can be borrowed from `read`, is copied as by set. */
+  object: (value: PublicPdfObject | PublicReadonlyPdfObject) => PdfReference;
   /** A Separation colour space for content appended to this document's pages. */
   separation: (options: SeparationOptions) => Separation;
   /**
@@ -640,7 +640,7 @@ class LoadedPdf implements LoadedDocument {
     return readInSteps(rows, [this], { ...this.limits, maxProcessedBytes });
   }
 
-  set(reference: PdfReference, value: PublicPdfObject): void {
+  set(reference: PdfReference, value: PublicPdfObject | PublicReadonlyPdfObject): void {
     this.operation(() => {
       this.objects.set(reference, value);
     });
@@ -677,7 +677,7 @@ class LoadedPdf implements LoadedDocument {
     });
   }
 
-  object(value: PublicPdfObject): PdfReference {
+  object(value: PublicPdfObject | PublicReadonlyPdfObject): PdfReference {
     return this.operation(() => this.objects.add(value));
   }
 
@@ -841,7 +841,7 @@ const resourcesAbsence = (store: ObjectResolver): ((entry: PageEntry) => boolean
  * Reads a PDF from its bytes, held as one array or as the segments of an earlier save, borrowing segments even in shared or resizable memory at their current lengths. A single array in shared or resizable memory is copied; stream data is read as a view or ordered spans of the input.
  * The document and its saves keep views of the bytes, which keep each whole buffer reachable, so the bytes must not change or be transferred while either is in use. Reading a borrowed buffer that was detached or shrunk below its retained range throws InvalidArgumentError with reason `detached-input`, including when a save reads its chunks.
  * Given a RandomAccessSource instead, the document reads the file on demand in pages of `sourcePageBytes`, keeping at most `sourceCacheBytes` of them, and reads the bytes of a stream only when they are used; every read of the same range must return the same bytes for as long as the document is in use. Such a document cannot be saved, nor its pages copied or placed: those throw InvalidArgumentError with reason `paged-source`.
- * An input with a `read` property is read as a RandomAccessSource; one without a `byteLength` that is a non-negative safe integer, or whose `read` is not a function, throws InvalidArgumentError with reason `random-access-source`. A `read` that throws refuses the read with ResourceLimitError reason `source-read-failed`, the thrown value as `cause`; one that returns anything other than the number of bytes asked for, a promise included, throws InvalidArgumentError with reason `source-read-result`; and one that reads the document or the source again is refused with reason `source-read-reentry`, which leaving `read` refuses the read as any other throw does.
+ * An input with a `read` property is read as a RandomAccessSource; one without a `byteLength` that is a non-negative safe integer, whose `read` is not a function, or whose `maxReadBytes` is not a safe integer of at least `sourcePageBytes`, throws InvalidArgumentError with reason `random-access-source`. A `read` that throws refuses the read with ResourceLimitError reason `source-read-failed`, the thrown value as `cause`; one that returns anything other than the number of bytes asked for, a promise included, throws InvalidArgumentError with reason `source-read-result`; and one that reads the document or the source again is refused with reason `source-read-reentry`, which leaving `read` refuses the read as any other throw does. A read whose array cannot be allocated is refused before the source is asked, with ResourceLimitError reason `source-read-allocation-failed` and the engine's RangeError as `cause`; one longer than the source's `maxReadBytes` is refused before that, with reason `max-read-bytes`.
  * Objects are normally parsed on demand. Damage of the kinds `LoadWarningCode` names is repaired and reported as a load warning; cross-reference data that does not describe the file is rebuilt by scanning it.
  * A page whose Resources does not parse or is not a dictionary loads, and reading its resources throws ParseError. Content interpretation and inspection report one that does not parse or is neither a dictionary nor a stream on that page, and comparison reports one that does not parse as undecodable, compares no resources on that page, and compares its fonts as if that page had none.
  * Reconstruction skips unreadable objects, object streams and members, reports load warnings, and reads references to absent objects as null; resource limits still throw ResourceLimitError.

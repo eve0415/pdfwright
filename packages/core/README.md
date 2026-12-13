@@ -350,7 +350,7 @@ A generation mismatch returns `other-generation` under either `generationMismatc
 `LoadedDocument.read(reference)` borrows a `ReadonlyPdfObject` from the loaded document or its edits. The value stays valid while the document is in use. Leave the value, its contents and its byte arrays unchanged, and keep their buffers attached. Reading the same reference again reuses the parsed object while it is cached. After eviction the next read parses it again. Free, absent and deleted references read as null, and generation mismatches follow the same policy as `get`.
 
 Changing a cached value can make later reads and inspections silently wrong, even when a full save still copies the object's untouched source bytes.
-The read-only types allow some values taken from a borrowed object to be assigned to mutable types, so use `get(reference)` for a copy you can change.
+The read-only types allow some values taken from a borrowed object to be assigned to mutable types, so use `get(reference)` for a copy you can change. `set` and `object` take a borrowed value as it is, since they copy what they are given. `ownedCopy(value)` copies a borrowed value into a `PdfObject` the caller owns, for placing in a dictionary or array of its own, without reading the document or charging a budget. It copies arrays, dictionaries, names and strings, and shares a stream's data, which stays borrowed.
 
 For streams, `read` returns the dictionary and stored bytes without interpreting `/F`, `/Filter` or `/DecodeParms`. It can return streams that `encodedStream` refuses because of those entries. Parsing still resolves an indirect `/Length`, which can require decoding an object stream. A converted image generates fresh stream bytes on each read.
 
@@ -1244,6 +1244,7 @@ Noto Sans CJK JP (Debian's fonts-noto-cjk 20240730) draws the ordinary glyphs fo
 - `max-output-bytes` — Bytes emitted by the flate inflater, bounded by maxOutputBytes.
 - `max-page-tree-depth` — Page tree levels, bounded by maxPageTreeDepth.
 - `max-processed-bytes` — Stream bytes decoded, file syntax parsed and clip tests made by one operation, bounded by maxProcessedBytes, or by maxLoadProcessedBytes while loading.
+- `max-read-bytes` — Bytes one read of a loaded document's RandomAccessSource asks for, bounded by the source's maxReadBytes; `offset` and `length` say what was asked for.
 - `max-recovered-objects` — Readable copies of objects that a reconstruction of a damaged file finds, bounded by maxRecoveredObjects.
 - `max-render-bytes` — Live bytes in render scratch buffers and clip masks, 32 MiB by default.
 - `max-render-pixels` — Pixels in a render buffer, 2,097,152 by default.
@@ -1265,6 +1266,7 @@ Noto Sans CJK JP (Debian's fonts-noto-cjk 20240730) draws the ordinary glyphs fo
 - `read-refused` — A loaded document's `beforeRead` callback threw before a parse of an object or a decode of an object stream; the thrown value is the error's `cause`.
 - `recursive-form` — A form XObject paints itself through Do operators.
 - `source-read-failed` — The `read` of a loaded document's RandomAccessSource threw; the thrown value is the error's `cause`, and `offset` and `length` say what was asked for.
+- `source-read-allocation-failed` — The array for a read of a loaded document's RandomAccessSource could not be allocated, so the source was not asked; the engine's RangeError is the error's `cause`, and `offset` and `length` say what was asked for.
 - `reference-cycle-steps` — Work spent describing reference cycles during comparison.
 - `reference-depth` — References followed when describing a compared value.
 - `render-dash-steps` — Entries in a dash array or dash steps across a stroke, at most 65,536.
@@ -1338,7 +1340,7 @@ Why an argument was refused, for the refusals reported by `InvalidArgumentError.
 - `budget-callback` — A budget entry's callback is not a function, or returned a value whose work runs when it is consumed: a thenable, an iterator or an async iterable.
 - `read-observer-callback` — A loaded document's `beforeRead` is not a function, or it or a `decodeStream` read's `onIndirectRead` returned a value whose work runs when it is consumed: a thenable, an iterator or an async iterable.
 - `read-observer-reentry` — A loaded document's `beforeRead` callback read an object of the document it observes.
-- `random-access-source` — A load input with a `read` property, which makes it a RandomAccessSource, has no `byteLength` that is a non-negative safe integer, or a `read` that is not a function.
+- `random-access-source` — A load input with a `read` property, which makes it a RandomAccessSource, has no `byteLength` that is a non-negative safe integer, has a `read` that is not a function, or has a `maxReadBytes` that is not a safe integer of at least `sourcePageBytes`.
 - `source-paging` — `sourcePageBytes` is not a safe integer of at least 4,096, or `sourceCacheBytes` is not a safe integer of at least twice `sourcePageBytes`.
 - `source-read-result` — The `read` of a loaded document's RandomAccessSource returned something other than the number of bytes asked for, such as a short count or a promise.
 - `source-read-reentry` — The `read` of a loaded document's RandomAccessSource read the document it serves, or the source, again.

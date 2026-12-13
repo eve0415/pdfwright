@@ -663,6 +663,7 @@ describe('every public entry point that takes a document', () => {
     'multiply',
     'negate',
     'orderGlyphs',
+    'ownedCopy',
     'parseIccProfile',
     'parsePdfDate',
     'parseOpenTypeFont',

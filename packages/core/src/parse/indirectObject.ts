@@ -112,16 +112,26 @@ interface DataEnding {
 }
 
 const endstreamAfterData = (lexer: Lexer, dataEnd: number, endstreams: EndstreamIndex | undefined, meter: WorkBudget): DataEnding => {
+  if (endstreams !== undefined) {
+    // The bytes where the Length points are read from the index's source, so that a window grows to hold them only once endstream is known to start there.
+    const { source } = endstreams;
+    let at = lexer.base + dataEnd;
+    if (source.byteAt(at) === 0x0d) {
+      at++;
+    }
+    if (source.byteAt(at) === 0x0a) {
+      at++;
+    }
+    const keyword = endstreams.blankEnd(at, meter).end;
+    const found = ENDSTREAM.every((byte, index) => source.byteAt(keyword + index) === byte) && matchesAt(lexer, keyword - lexer.base, ENDSTREAM);
+    return { position: keyword - lexer.base, found, read: 0 };
+  }
   let position = dataEnd;
   if (!lexer.atEnd(position) && lexer.bytes[position] === 0x0d) {
     position++;
   }
   if (!lexer.atEnd(position) && lexer.bytes[position] === 0x0a) {
     position++;
-  }
-  if (endstreams !== undefined) {
-    const end = endstreams.blankEnd(lexer.base + position, meter).end - lexer.base;
-    return { position: end, found: matchesAt(lexer, end, ENDSTREAM), read: 0 };
   }
   while (!lexer.atEnd(position) && isWhitespace(lexer.bytes[position] ?? 0)) {
     position++;
