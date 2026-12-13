@@ -952,14 +952,25 @@ describe('readContentOperations', () => {
       const streams = function* (): Generator<Uint8Array> {
         yield latin1Bytes('q ');
         yield second;
-        second.fill(0x20);
       };
-      expect(operators(outcome(readContentOperations(streams())))).toStrictEqual(['q', 'Q', 'w']);
+      const reader = readContentOperations(streams());
+      const read = [reader.next().value, reader.next().value];
+      second.fill(0x20);
+      expect([read, operators(outcome(reader))]).toMatchObject([[{ operator: 'q' }, { operator: 'Q' }], ['w']]);
     });
 
     it('refuses content that is neither stream bytes nor iterable when it is called', () => {
       // @ts-expect-error -- a caller without type checking can pass any value.
       expect(() => readContentOperations({ byteLength: 1 })).toThrow(InvalidArgumentError);
+    });
+
+    it.each([
+      ['an empty Uint8ClampedArray', new Uint8ClampedArray(0)],
+      ['a Uint8ClampedArray', new Uint8ClampedArray([0x71])],
+      ['an empty Int8Array', new Int8Array(0)],
+    ])('refuses %s, a view that is not a Uint8Array, when it is called', (_, content) => {
+      // @ts-expect-error -- a caller without type checking can pass any value.
+      expect(() => readContentOperations(content)).toThrow(InvalidArgumentError);
     });
 
     it.each([

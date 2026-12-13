@@ -5,7 +5,6 @@ import type { MemoryStreamBytes, StreamBytes } from '../object/streamBytes.ts';
 import type { Keyword, LexContext, Token } from '../parse/lexer.ts';
 import type { ValueLimit } from '../parse/parseObject.ts';
 
-import { isUint8Array } from '../bytes/isUint8Array.ts';
 import { byteRange, byteView, checkCurrentBytes } from '../bytes/spanView.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ParseError } from '../error/parseError.ts';
@@ -541,10 +540,10 @@ const retainedStream = (bytes: unknown): StreamBytes => {
 
 const isStreamArray = (content: MemoryStreamBytes | Iterable<MemoryStreamBytes>): content is ReadonlyArray<MemoryStreamBytes> => Array.isArray(content);
 
-// A Uint8Array is iterable too, but of bytes rather than streams.
+// A typed array is iterable too, but of numbers rather than streams, so every typed array is read as one stream's bytes, which refuses all but a Uint8Array when the function is called.
 const isStreamIterable = (content: MemoryStreamBytes | Iterable<MemoryStreamBytes>): content is Iterable<MemoryStreamBytes> => {
   const given: unknown = content;
-  return typeof given === 'object' && given !== null && !isUint8Array(given) && Symbol.iterator in given && typeof given[Symbol.iterator] === 'function';
+  return typeof given === 'object' && given !== null && !ArrayBuffer.isView(given) && Symbol.iterator in given && typeof given[Symbol.iterator] === 'function';
 };
 
 // Each stream is pulled once the one before it is read, so none is known to be the last until the iterator is done, and the reader ends the content then.
