@@ -151,7 +151,7 @@ export interface LoadOptions {
 
 /**
  * The limits a document was loaded with: each `max` option of LoadOptions as given, or the default it took, the defaults that grow with the file's length included. A caller that wants a per-call option only to tighten a limit, such as `decodeStream`'s `maxDecodedBytes`, which may also raise it, passes the smaller of its value and the one here.
- * The cache and paging sizes and the policies of LoadOptions are not limits and are not listed.
+ * `maxPinnedObjectStreamBytes` bounds the decoded object streams kept between reads and is listed as a limit; the other cache and paging sizes, `parsedObjectCacheBytes`, `sourcePageBytes` and `sourceCacheBytes`, and the policies of LoadOptions are not limits and are not listed.
  */
 export interface DocumentLimits {
   readonly maxDecodedBytes: number;
