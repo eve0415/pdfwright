@@ -56,6 +56,7 @@ describe('cross-reference structure', () => {
           generationMismatch: 'error',
           recovery: 'refuse-ambiguous',
           maxRecoveredObjects: 1000,
+          headerValidation: 'all',
         } as const,
       };
       let caught: unknown;

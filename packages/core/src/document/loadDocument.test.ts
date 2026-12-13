@@ -1945,3 +1945,180 @@ describe('the load allowance', () => {
     );
   });
 });
+
+// A dictionary whose one entry Off is `value`.
+const off = (value: number): PdfObject => ({ kind: 'dictionary', entries: new PdfDictionaryEntries([[pdfName('Off').bytes, pdfInteger(value)]]) });
+
+// The status and warnings of a document, and its object 5.
+const fifth = (document: LoadedDocument): Array<unknown> => [summary(document), document.get(pdfReference(5, 0))];
+
+describe('header validation on read', () => {
+  const onRead = { headerValidation: 'on-read' } as const satisfies LoadOptions;
+  // Object 7 is written first and is on no path the page tree takes, so that at load only the probe for a linearization dictionary reads it; objects 5 and 6 are read by nothing at load.
+  const lazy = buildPdf([
+    {
+      xref: 'classic',
+      objects: [
+        { number: 7, body: '<</First 7>>' },
+        catalog,
+        { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+        { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 10 10]/Resources 4 0 R>>' },
+        { number: 4, body: '<</ProcSet[/PDF]>>' },
+        { number: 5, body: '<</Off 5>>' },
+        { number: 6, body: '<</Off 6>>' },
+      ],
+      trailer: '/Root 1 0 R',
+    },
+  ]);
+  const lazyOffset = (objectNumber: number): number => lazy.offsets.get(objectNumber) ?? 0;
+  // The file with the entry of `objectNumber` pointing at `offset`.
+  const pointed = (objectNumber: number, offset: number): string => edited(lazy.text, entryLine(lazyOffset(objectNumber)), entryLine(offset));
+
+  it.each([
+    { target: "object 6's header", offset: () => lazyOffset(6) },
+    { target: 'the byte after its own offset', offset: () => lazyOffset(5) + 1 },
+  ])('checks an entry no load path reads, here pointing at $target, only when its object is read, and refuses that read', ({ offset }) => {
+    const text = pointed(5, offset());
+    const eager = load(text);
+    expect([summary(eager), eager.get(pdfReference(5, 0))]).toStrictEqual([['reconstructed', ['xref-reconstructed']], off(5)]);
+    const document = load(text, onRead);
+    expect([summary(document), document.get(pdfReference(6, 0))]).toStrictEqual([['intact', []], off(6)]);
+    expect(() => document.get(pdfReference(5, 0))).toThrow(expect.objectContaining({ constructor: ParseError, reason: 'xref-entry-offset', offset: offset() }));
+  });
+
+  it.each([
+    { objectNumber: 1, read: 'the catalog' },
+    { objectNumber: 2, read: 'the root of the page tree' },
+    { objectNumber: 3, read: 'a page' },
+    { objectNumber: 4, read: "a page's Resources" },
+    { objectNumber: 7, read: 'the first object, probed for a linearization dictionary' },
+  ])('reconstructs a file whose entry for $read, which the load reads, points one byte past its object', ({ objectNumber }) => {
+    const document = load(pointed(objectNumber, lazyOffset(objectNumber) + 1), onRead);
+    expect(summary(document)).toStrictEqual(['reconstructed', ['xref-reconstructed']]);
+    expect(document.get(pdfReference(objectNumber, 0))).toStrictEqual(load(lazy.text).get(pdfReference(objectNumber, 0)));
+  });
+
+  // The object numbers of the parses loading `lazy` makes, with no cache.
+  const parses = (options: LoadOptions): Array<number> => {
+    const numbers: Array<number> = [];
+    load(lazy.text, {
+      ...options,
+      parsedObjectCacheBytes: 0,
+      beforeRead: read => {
+        numbers.push(read.objectNumber);
+      },
+    });
+    return numbers;
+  };
+
+  it('parses each object the load reads as often as the full check does, with no cache to keep them', () => {
+    expect([parses(onRead), parses({})]).toStrictEqual([
+      [1, 7, 1, 2, 3, 4],
+      [1, 7, 1, 2, 3, 4],
+    ]);
+  });
+
+  it('chooses between header-relative and absolute offsets after leading bytes by the objects the load reads', () => {
+    const absolute = loadDocument(
+      buildPdf([{ xref: 'classic', objects: [catalog, pages], trailer: '/Root 1 0 R' }], { prefix: 'JUNKJUNKJUNKJUN' }).bytes,
+      onRead,
+    );
+    const relative = load(`JUNK${base.text}`, onRead);
+    expect([summary(absolute), absolute.catalog().size, summary(relative), relative.structure.headerOffset, relative.catalog().size]).toStrictEqual([
+      ['tolerated', ['junk-before-header']],
+      2,
+      ['tolerated', ['junk-before-header']],
+      4,
+      2,
+    ]);
+  });
+
+  it('frees an in-use entry with offset 0 at load, as the full check does', () => {
+    const text = pointed(5, 0);
+    expect(fifth(load(text, onRead))).toStrictEqual([['tolerated', ['xref-entry-offset-zero']], { kind: 'null' }]);
+    expect(fifth(load(text, onRead))).toStrictEqual(fifth(load(text)));
+  });
+
+  it('reconstructs at load a file with an entry at its length, and checks one at the last byte when its object is read', () => {
+    const length = lazy.bytes.length;
+    expect(summary(load(pointed(5, length), onRead))).toStrictEqual(['reconstructed', ['xref-reconstructed']]);
+    const last = load(pointed(5, length - 1), onRead);
+    expect(summary(last)).toStrictEqual(['intact', []]);
+    expect(() => last.get(pdfReference(5, 0))).toThrow(expect.objectContaining({ constructor: ParseError, reason: 'xref-entry-offset', offset: length - 1 }));
+  });
+
+  it('saves an intact file as the full check does, appending an update', () => {
+    const saved = (options?: LoadOptions): Uint8Array => {
+      const document = load(lazy.text, options);
+      document.set(pdfReference(5, 0), off(8));
+      return document.save().toBytes();
+    };
+    const bytes = saved(onRead);
+    expect([bytes, latin1Text(bytes.subarray(0, lazy.bytes.length)) === lazy.text]).toStrictEqual([saved(), true]);
+  });
+
+  it('checks every remaining entry before saving, refusing an incremental save and rewriting the file in auto mode, which reads every object it keeps', () => {
+    const at = lazyOffset(6);
+    const text = pointed(5, at);
+    const document = load(text, onRead);
+    expect(() => document.save({ mode: 'incremental' })).toThrow(expect.objectContaining({ constructor: InvalidArgumentError, reason: 'xref-entry-offset' }));
+    // A full rewrite reads every object, so it refuses the one it cannot read.
+    expect(() => document.save()).toThrow(expect.objectContaining({ constructor: ParseError, reason: 'xref-entry-offset', offset: at }));
+    document.delete(pdfReference(5, 0));
+    const saved = loadDocument(document.save().toBytes());
+    expect([saved.structure.status, saved.structure.sections.length, saved.get(pdfReference(5, 0)), saved.get(pdfReference(6, 0))]).toStrictEqual([
+      'intact',
+      1,
+      { kind: 'null' },
+      off(6),
+    ]);
+  });
+
+  // A file of `count` pages, objects 3 onward, none with Resources, so that the load reads the pages and warns once for each.
+  const bare = (count: number): Uint8Array => {
+    const numbers = Array.from({ length: count }, (_, index) => index + 3);
+    const kids = numbers.map(number => `${String(number)} 0 R`).join(' ');
+    return buildPdf([
+      {
+        xref: 'classic',
+        objects: [
+          catalog,
+          { number: 2, body: `<</Type/Pages/Kids[${kids}]/Count ${String(count)}>>` },
+          ...numbers.map(number => ({ number, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 10 10]>>' })),
+        ],
+        trailer: '/Root 1 0 R',
+      },
+    ]).bytes;
+  };
+
+  it.each([
+    { count: 1024, dropped: 0 },
+    { count: 1025, dropped: 1 },
+    { count: 1027, dropped: 3 },
+  ])('keeps the first 1024 of $count page warnings and counts $dropped more, as the full check does', ({ count, dropped }) => {
+    const bytes = bare(count);
+    const kept = Array.from({ length: 1024 }, (_, index) => index + 3).map(number => ({
+      code: 'resources-missing',
+      detail: `page ${String(number)} has no Resources, on itself or on an ancestor`,
+      objectNumber: number,
+    }));
+    const expected =
+      dropped === 0 ? kept : [...kept, { code: 'warnings-truncated', detail: `${String(dropped)} further warnings were not kept past the first 1024` }];
+    const onReadDocument = loadDocument(bytes, onRead);
+    const full = loadDocument(bytes);
+    expect([onReadDocument.structure.status, onReadDocument.warnings, full.structure.status, full.warnings]).toStrictEqual([
+      'intact',
+      expected,
+      'intact',
+      expected,
+    ]);
+  });
+
+  it('refuses a value other than all and on-read', () => {
+    // @ts-expect-error -- a caller without type checking can pass any value.
+    expect(() => load(base.text, { headerValidation: 'lazy' })).toThrow(
+      expect.objectContaining({ constructor: InvalidArgumentError, argument: 'options.headerValidation' }),
+    );
+    expect(summary(load(base.text, { headerValidation: 'all' }))).toStrictEqual(['intact', []]);
+  });
+});

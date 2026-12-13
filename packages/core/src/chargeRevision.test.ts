@@ -3054,7 +3054,18 @@ const chargeMeasurements = () => {
     'loadDocument.wrongLength': () => loadCharge(inputs.xrefLengthSource),
     'loadDocument.recovered': () => loadCharge(inputs.recoverySource, recoveryOptions),
     'loadDocument.segments': () => loadCharge(segments),
+    'loadDocument.headersOnRead': () => loadCharge(inputs.objectsSource, { headerValidation: 'on-read' }),
     'get.stream': () => charged(inputs.objectsSource, document => document.get(pdfReference(22, 0))),
+    'get.streamHeaderOnRead': () =>
+      chargedOn(() => {
+        const document = loadDocument(inputs.objectsSource, { headerValidation: 'on-read' });
+        return {
+          documents: [document],
+          call: () => {
+            document.get(pdfReference(22, 0));
+          },
+        };
+      }),
     'get.compressed': () => charged(inputs.objectsSource, document => document.get(pdfReference(20, 0))),
     'read.stream': () => charged(inputs.objectsSource, document => document.read(pdfReference(22, 0))),
     'get.segments': () => charged(segments, document => document.get(pdfReference(22, 0))),
@@ -3383,6 +3394,16 @@ const chargeMeasurements = () => {
     'save.full': () => charged(paints, document => edited(document).save({ mode: 'full' }).toBytes()),
     'save.fullPacked': () => charged(paints, document => edited(document).save({ mode: 'full', objectStreams: 'generate' }).toBytes()),
     'save.incremental': () => charged(paints, document => edited(document).save({ mode: 'incremental' }).toBytes()),
+    'save.incrementalHeadersOnRead': () =>
+      chargedOn(() => {
+        const document = loadDocument(paints, { headerValidation: 'on-read' });
+        return {
+          documents: [document],
+          call: () => {
+            edited(document).save({ mode: 'incremental' }).toBytes();
+          },
+        };
+      }),
     'checkPdfX4.paints': () => charged(paints, document => checkPdfX4(document)),
     'compareDocuments.pages': () =>
       chargedOn(() => {
