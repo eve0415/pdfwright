@@ -285,7 +285,6 @@ const count = (value: number | undefined, fallback: number, name: string): numbe
   return result;
 };
 
-// The callback is declared to return nothing, which an async function satisfies, so the store checks whatever it returns.
 const readStreamData = (options: unknown): 'memory' | 'omit' => {
   if (options === null || typeof options !== 'object') {
     throw new InvalidArgumentError('read options must be an object', 'stream-options');
@@ -297,6 +296,7 @@ const readStreamData = (options: unknown): 'memory' | 'omit' => {
   throw new InvalidArgumentError("streamData must be 'memory' or 'omit'", 'stream-options');
 };
 
+// The callback is declared to return nothing, which an async function satisfies, so the store checks whatever it returns.
 const isObserver = (value: unknown): value is (read: SourceRead) => CallbackResult => typeof value === 'function';
 
 const observer = (beforeRead: unknown): ((read: SourceRead) => CallbackResult) | undefined => {
