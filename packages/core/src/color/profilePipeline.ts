@@ -1,13 +1,14 @@
 import type { IccProfile, LutTag } from '../icc/iccProfile.ts';
 import type { RenderingIntent } from '../icc/iccStructure.ts';
 import type { Matrix3 } from '../icc/iccTags.ts';
+import type { Values } from './lutPipeline.ts';
 
 import { InvalidProfileError } from '../error/invalidProfileError.ts';
 import { colorSpaceChannels } from '../icc/iccStructure.ts';
 
 import { compileInverse, evaluateCurve } from './curve.ts';
-import { applyMatrix, compileLut } from './lutPipeline.ts';
-import { D50, decodePcs, encodePcs, labToXyz, xyzToLab } from './pcs.ts';
+import { compileLutInPlace } from './lutPipeline.ts';
+import { D50, decodePcsInto, encodePcsInto, labToXyzInto, xyzToLabInto } from './pcs.ts';
 
 export interface PcsValue {
   readonly space: 'XYZ' | 'Lab';
@@ -76,16 +77,23 @@ export const invertMatrix3 = (matrix: Matrix3): Matrix3 => {
   ];
 };
 
-export const sourceEvaluator = (
-  profile: IccProfile,
-  intent: RenderingIntent,
-  option: 'icc' | 'adobe',
-): ((input: ReadonlyArray<number> | Float64Array) => PcsValue) => {
+/** A device-to-PCS direction compiled once: `evaluate` writes the PCS value of a device colour into the three entries of `out`, in `space`. */
+export interface CompiledSource {
+  readonly space: 'XYZ' | 'Lab';
+  readonly evaluate: (input: Values, out: Float64Array) => void;
+}
+
+export const compileSource = (profile: IccProfile, intent: RenderingIntent, option: 'icc' | 'adobe'): CompiledSource => {
   const tag = selected(profile, 'deviceToPcs', intent);
   if (tag !== undefined) {
     const space = pcs(profile);
-    const evaluate = compileLut(tag, 'tetrahedral');
-    return input => ({ space, values: decodePcs(evaluate(input), space, { tag, option }) });
+    const evaluate = compileLutInPlace(tag, 'tetrahedral');
+    return {
+      space,
+      evaluate: (input, out) => {
+        decodePcsInto(evaluate(input), space, { tag, option }, out);
+      },
+    };
   }
   if (profile.header.colorSpace === 'RGB') {
     const { trc } = profile;
@@ -93,10 +101,18 @@ export const sourceEvaluator = (
       return missing('ICC RGB TRCs are missing');
     }
     const matrix = colorantsMatrix(profile);
-    return input => ({
+    return {
       space: 'XYZ',
-      values: applyMatrix([evaluateCurve(trc.red, input[0] ?? 0), evaluateCurve(trc.green, input[1] ?? 0), evaluateCurve(trc.blue, input[2] ?? 0)], matrix),
-    });
+      evaluate: (input, out) => {
+        const red = evaluateCurve(trc.red, input[0] ?? 0);
+        const green = evaluateCurve(trc.green, input[1] ?? 0);
+        const blue = evaluateCurve(trc.blue, input[2] ?? 0);
+        // The + 0 is the zero offset applyMatrix adds, which turns a sum of -0 into +0.
+        out[0] = matrix[0] * red + matrix[1] * green + matrix[2] * blue + 0;
+        out[1] = matrix[3] * red + matrix[4] * green + matrix[5] * blue + 0;
+        out[2] = matrix[6] * red + matrix[7] * green + matrix[8] * blue + 0;
+      },
+    };
   }
   if (profile.header.colorSpace === 'Gray') {
     const { trc } = profile;
@@ -104,27 +120,73 @@ export const sourceEvaluator = (
       return missing('ICC gray TRC is missing');
     }
     if (pcs(profile) === 'Lab') {
-      return input => ({ space: 'Lab', values: [evaluateCurve(trc.gray, input[0] ?? 0) * 100, 0, 0] });
+      return {
+        space: 'Lab',
+        evaluate: (input, out) => {
+          out[0] = evaluateCurve(trc.gray, input[0] ?? 0) * 100;
+          out[1] = 0;
+          out[2] = 0;
+        },
+      };
     }
     // ICC.1:2022, 6.3.1: the media-relative PCS uses D50, independently of the media white point.
-    return input => ({ space: 'XYZ', values: [D50.x, D50.y, D50.z].map(value => value * evaluateCurve(trc.gray, input[0] ?? 0)) });
+    return {
+      space: 'XYZ',
+      evaluate: (input, out) => {
+        const gray = evaluateCurve(trc.gray, input[0] ?? 0);
+        out[0] = D50.x * gray;
+        out[1] = D50.y * gray;
+        out[2] = D50.z * gray;
+      },
+    };
   }
   return missing('ICC device-to-PCS direction is missing');
 };
 
-const inPcs = (input: PcsValue, space: 'XYZ' | 'Lab'): ReadonlyArray<number> => {
-  if (input.space === space) {
-    return input.values;
-  }
-  return space === 'Lab' ? xyzToLab(input.values) : labToXyz(input.values);
+export const sourceEvaluator = (profile: IccProfile, intent: RenderingIntent, option: 'icc' | 'adobe'): ((input: Values) => PcsValue) => {
+  const { space, evaluate } = compileSource(profile, intent, option);
+  return input => {
+    const out = new Float64Array(3);
+    evaluate(input, out);
+    return { space, values: [...out] };
+  };
 };
 
-export const destinationEvaluator = (profile: IccProfile, intent: RenderingIntent, option: 'icc' | 'adobe'): ((pcsValue: PcsValue) => Array<number>) => {
+// Writes `input`, a PCS value in `from`, into `out` in `space`.
+const toSpace = (input: Float64Array, from: 'XYZ' | 'Lab', space: 'XYZ' | 'Lab', out: Float64Array): void => {
+  if (from === space) {
+    out.set(input);
+  } else if (space === 'Lab') {
+    xyzToLabInto(input, out);
+  } else {
+    labToXyzInto(input, out);
+  }
+};
+
+/** A PCS-to-device direction compiled once: `evaluate` writes the device colour of a PCS value in `from` into the `channels` entries of `out`, keeping three entries of scratch of its own. */
+export interface CompiledDestination {
+  readonly channels: number;
+  readonly evaluate: (input: Float64Array, from: 'XYZ' | 'Lab', out: Float64Array) => void;
+}
+
+export const compileDestination = (profile: IccProfile, intent: RenderingIntent, option: 'icc' | 'adobe'): CompiledDestination => {
+  const channels = colorSpaceChannels(profile.header.colorSpace);
+  const scratch = new Float64Array(3);
   const tag = selected(profile, 'pcsToDevice', intent);
   if (tag !== undefined) {
     const space = pcs(profile);
-    const evaluate = compileLut(tag, space === 'Lab' ? 'trilinear' : 'tetrahedral');
-    return input => evaluate(encodePcs(inPcs(input, space), space, { tag, option }));
+    const evaluate = compileLutInPlace(tag, space === 'Lab' ? 'trilinear' : 'tetrahedral');
+    return {
+      channels,
+      evaluate: (input, from, out) => {
+        toSpace(input, from, space, scratch);
+        encodePcsInto(scratch, space, { tag, option }, scratch);
+        const device = evaluate(scratch);
+        for (let index = 0; index < channels; index++) {
+          out[index] = device[index] ?? 0;
+        }
+      },
+    };
   }
   if (profile.header.colorSpace === 'RGB') {
     const { trc } = profile;
@@ -135,9 +197,18 @@ export const destinationEvaluator = (profile: IccProfile, intent: RenderingInten
     const red = compileInverse(trc.red);
     const green = compileInverse(trc.green);
     const blue = compileInverse(trc.blue);
-    return input => {
-      const channels = applyMatrix(inPcs(input, 'XYZ'), matrix);
-      return [red(channels[0] ?? 0), green(channels[1] ?? 0), blue(channels[2] ?? 0)];
+    return {
+      channels,
+      evaluate: (input, from, out) => {
+        toSpace(input, from, 'XYZ', scratch);
+        const x = scratch[0] ?? 0;
+        const y = scratch[1] ?? 0;
+        const z = scratch[2] ?? 0;
+        // The + 0 is the zero offset applyMatrix adds, which turns a sum of -0 into +0.
+        out[0] = red(matrix[0] * x + matrix[1] * y + matrix[2] * z + 0);
+        out[1] = green(matrix[3] * x + matrix[4] * y + matrix[5] * z + 0);
+        out[2] = blue(matrix[6] * x + matrix[7] * y + matrix[8] * z + 0);
+      },
     };
   }
   if (profile.header.colorSpace === 'Gray') {
@@ -149,9 +220,31 @@ export const destinationEvaluator = (profile: IccProfile, intent: RenderingInten
     const gray = compileInverse(trc.gray);
     // ICC.1:2022, F.2: the inverse gray TRC reads the achromatic channel of the profile's own PCS, L* for PCSLAB and Y for PCSXYZ, normalized to its white.
     if (space === 'Lab') {
-      return input => [gray((inPcs(input, space)[0] ?? 0) / 100)];
+      return {
+        channels,
+        evaluate: (input, from, out) => {
+          toSpace(input, from, space, scratch);
+          out[0] = gray((scratch[0] ?? 0) / 100);
+        },
+      };
     }
-    return input => [gray((inPcs(input, space)[1] ?? 0) / D50.y)];
+    return {
+      channels,
+      evaluate: (input, from, out) => {
+        toSpace(input, from, space, scratch);
+        out[0] = gray((scratch[1] ?? 0) / D50.y);
+      },
+    };
   }
   return missing(`ICC ${String(colorSpaceChannels(profile.header.colorSpace))}-channel PCS-to-device direction is missing`);
+};
+
+export const destinationEvaluator = (profile: IccProfile, intent: RenderingIntent, option: 'icc' | 'adobe'): ((pcsValue: PcsValue) => Array<number>) => {
+  const { channels, evaluate } = compileDestination(profile, intent, option);
+  return input => {
+    const values = Float64Array.of(input.values[0] ?? 0, input.values[1] ?? 0, input.values[2] ?? 0);
+    const out = new Float64Array(channels);
+    evaluate(values, input.space, out);
+    return [...out];
+  };
 };

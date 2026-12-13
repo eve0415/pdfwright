@@ -14,7 +14,7 @@ export const applyMatrix = (values: ReadonlyArray<number> | Float64Array, matrix
 ];
 
 // One step of a compiled pipeline: it reads its input as an array read with `?? 0` does, an entry past the input's length being 0, and returns its own buffer, exactly as long as the array the step returned when it allocated one, or its input unchanged where the step copied it.
-type Values = ReadonlyArray<number> | Float64Array;
+export type Values = ReadonlyArray<number> | Float64Array;
 type Step = (input: Values) => Values;
 
 const curveStep = (stages: ReadonlyArray<Curve> | undefined): Step => {
@@ -61,17 +61,17 @@ const clutStep = (clut: Clut | undefined, mode: 'trilinear' | 'tetrahedral'): St
 };
 
 /**
- * Compiles a lut tag once for `mode` CLUT interpolation into an evaluator of its whole pipeline that allocates only the array it returns.
+ * Compiles a lut tag once for `mode` CLUT interpolation into an evaluator of its whole pipeline that allocates nothing: it returns the buffer of its last step, or its input where every step copies it, which the next call overwrites.
  * Each step keeps a buffer of at most 15 entries (ICC.1:2022, 10.10 to 10.13), constant-size scratch that is not counted against any limit.
  */
-export const compileLut = (tag: LutTag, mode: 'trilinear' | 'tetrahedral'): ((input: ReadonlyArray<number> | Float64Array) => Array<number>) => {
+export const compileLutInPlace = (tag: LutTag, mode: 'trilinear' | 'tetrahedral'): ((input: Values) => Values) => {
   if ('input' in tag) {
     // ICC.1:2022, 10.10 and 10.11: matrix → input tables → CLUT → output tables; the matrix applies to three inputs only.
     const matrix = matrixStep(tag.matrix, [0, 0, 0], false);
     const input = curveStep(tag.input);
     const clut = clutStep(tag.clut, mode);
     const output = curveStep(tag.output);
-    return values => [...output(clut(input(values.length === 3 ? matrix(values) : values)))];
+    return values => output(clut(input(values.length === 3 ? matrix(values) : values)));
   }
   const curvesA = curveStep(tag.a);
   const curvesM = curveStep(tag.m);
@@ -80,11 +80,12 @@ export const compileLut = (tag: LutTag, mode: 'trilinear' | 'tetrahedral'): ((in
   const matrix = tag.matrix === undefined ? (values: Values): Values => values : matrixStep(tag.matrix.m, tag.matrix.offset, true);
   if (tag.kind === 'lutAtoB') {
     // ICC.1:2022, 10.12.1: A → CLUT → M → matrix → B.
-    return values => [...curvesB(matrix(curvesM(clut(curvesA(values)))))];
+    return values => curvesB(matrix(curvesM(clut(curvesA(values)))));
   }
   // ICC.1:2022, 10.13.1: B → matrix → M → CLUT → A.
-  return values => [...curvesA(clut(curvesM(matrix(curvesB(values)))))];
+  return values => curvesA(clut(curvesM(matrix(curvesB(values)))));
 };
 
-export const evaluateLut = (tag: LutTag, input: ReadonlyArray<number> | Float64Array, mode: 'trilinear' | 'tetrahedral'): Array<number> =>
-  compileLut(tag, mode)(input);
+export const evaluateLut = (tag: LutTag, input: ReadonlyArray<number> | Float64Array, mode: 'trilinear' | 'tetrahedral'): Array<number> => [
+  ...compileLutInPlace(tag, mode)(input),
+];

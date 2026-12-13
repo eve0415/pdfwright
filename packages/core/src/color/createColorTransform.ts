@@ -10,7 +10,7 @@ import { colorSpaceChannels } from '../icc/iccStructure.ts';
 import { blackPointCompensation } from './blackPoint.ts';
 import { calibratedProfile } from './calibratedSource.ts';
 import { D50, labToXyz } from './pcs.ts';
-import { destinationEvaluator, sourceEvaluator } from './profilePipeline.ts';
+import { compileDestination, compileSource } from './profilePipeline.ts';
 import { createRowConverters } from './rowConversion.ts';
 
 /** A colour-transform source defined by a parsed ICC profile; `srgbColorSource()` returns one for sRGB. */
@@ -61,8 +61,8 @@ export const createColorTransform = (source: ColorSource, destination: IccProfil
   const sourceProfile = source.kind === 'icc' ? source.profile : calibratedProfile(source);
   const inputChannels = colorSpaceChannels(sourceProfile.header.colorSpace);
   const outputChannels = colorSpaceChannels(destination.header.colorSpace);
-  const fromDevice = sourceEvaluator(sourceProfile, options.intent, encoding);
-  const toDevice = destinationEvaluator(destination, options.intent, encoding);
+  const fromDevice = compileSource(sourceProfile, options.intent, encoding);
+  const toDevice = compileDestination(destination, options.intent, encoding);
   const sourceWhite = mediaWhite(sourceProfile);
   const destinationWhite = mediaWhite(destination);
   const compensate = blackPointCompensation(sourceProfile, destination, {
@@ -70,6 +70,10 @@ export const createColorTransform = (source: ColorSource, destination: IccProfil
     requested: options.blackPointCompensation,
     option: encoding,
   });
+  // The PCS value and the device colour of the colour being converted: 3 and at most 15 entries, constant-size scratch that is not counted against any limit.
+  const pcsValues = new Float64Array(3);
+  const device = new Float64Array(outputChannels);
+  const absoluteIntent = options.intent === 'absoluteColorimetric';
   const convert = (input: Float64Array, output: Float64Array): void => {
     if (input.length !== inputChannels || output.length < outputChannels) {
       throw new InvalidArgumentError('colour transform buffer dimensions differ from profile channels');
@@ -89,12 +93,20 @@ export const createColorTransform = (source: ColorSource, destination: IccProfil
       output.fill(0, 0, outputChannels);
       return;
     }
-    const pcsValue = fromDevice(input);
-    const corrected = compensate === undefined ? pcsValue : compensate(pcsValue);
-    const connected = options.intent === 'absoluteColorimetric' ? absolute(corrected, sourceWhite, destinationWhite) : corrected;
-    const values = toDevice(connected);
+    fromDevice.evaluate(input, pcsValues);
+    let space = fromDevice.space;
+    if (compensate !== undefined || absoluteIntent) {
+      const pcsValue: PcsValue = { space, values: [...pcsValues] };
+      const corrected = compensate === undefined ? pcsValue : compensate(pcsValue);
+      const connected = absoluteIntent ? absolute(corrected, sourceWhite, destinationWhite) : corrected;
+      space = connected.space;
+      pcsValues[0] = connected.values[0] ?? 0;
+      pcsValues[1] = connected.values[1] ?? 0;
+      pcsValues[2] = connected.values[2] ?? 0;
+    }
+    toDevice.evaluate(pcsValues, space, device);
     for (let index = 0; index < outputChannels; index++) {
-      output[index] = Math.min(1, Math.max(0, values[index] ?? 0));
+      output[index] = Math.min(1, Math.max(0, device[index] ?? 0));
     }
   };
   return { inputChannels, outputChannels, convert, ...createRowConverters(convert, inputChannels, outputChannels) };
