@@ -3375,6 +3375,16 @@ const chargeMeasurements = () => {
     'save.full': () => charged(paints, document => edited(document).save({ mode: 'full' }).toBytes()),
     'save.fullPacked': () => charged(paints, document => edited(document).save({ mode: 'full', objectStreams: 'generate' }).toBytes()),
     'save.incremental': () => charged(paints, document => edited(document).save({ mode: 'incremental' }).toBytes()),
+    'save.incrementalHeadersOnRead': () =>
+      chargedOn(() => {
+        const document = loadDocument(paints, { headerValidation: 'on-read' });
+        return {
+          documents: [document],
+          call: () => {
+            edited(document).save({ mode: 'incremental' }).toBytes();
+          },
+        };
+      }),
     'checkPdfX4.paints': () => charged(paints, document => checkPdfX4(document)),
     'compareDocuments.pages': () =>
       chargedOn(() => {
