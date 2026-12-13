@@ -266,6 +266,24 @@ const lattice = (perRow: number): RenderedPage =>
     { size: PPI_72, maxRenderBytes: 60_000 },
   );
 
+// A stroke around a page of 400 by 400 points in a shading pattern spans the whole page: its coverage holds 160,000 bytes and its colours 640,000, which the render memory holds together.
+const stroked = (maxRenderBytes: number): RenderedPage =>
+  renderPage(
+    loadDocument(
+      textPdfBytes({
+        pages: [
+          {
+            mediaBox: '0 0 400 400',
+            resources: `/Pattern<</P<</PatternType 2/Shading<</ShadingType 2/ColorSpace/DeviceGray/Coords[0 0 400 0]/Function ${linear('0', '1')}>>>>>>`,
+            content: '/Pattern CS /P SCN 0 0 400 400 re S',
+          },
+        ],
+      }),
+    ),
+    0,
+    { size: PPI_72, maxRenderBytes },
+  );
+
 describe('mesh shadings in detail', () => {
   it('draws a mesh with a Function by interpolating t across each triangle and sampling the Function at it', () => {
     // ISO 32000-1:2008, 8.7.4.5.5: each vertex carries t, which Decode maps from 0 to 255 onto 0 to 1, from 0 at (0, 0) to 1 at (16, 0) and 0.5 at (0, 4).
@@ -367,6 +385,13 @@ describe('mesh shadings in detail', () => {
   it('skips a lattice whose two rows the render memory cannot hold', () => {
     // A row of 1,000 vertices holds 40,000 bytes, two rows 80,000, past a render memory of 60,000 that a row of 2 fits.
     expect([lattice(2).warnings, lattice(1000).warnings.map(({ kind, reason }) => ({ kind, reason }))]).toStrictEqual([
+      [],
+      [{ kind: 'paint-not-drawn', reason: 'max-render-bytes' }],
+    ]);
+  });
+
+  it('reserves the colours of the band a paint shades, four bytes a pixel, before shading it', () => {
+    expect([stroked(800_000).warnings, stroked(799_999).warnings.map(({ kind, reason }) => ({ kind, reason }))]).toStrictEqual([
       [],
       [{ kind: 'paint-not-drawn', reason: 'max-render-bytes' }],
     ]);
