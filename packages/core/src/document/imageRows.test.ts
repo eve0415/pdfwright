@@ -1161,6 +1161,59 @@ describe('imageRows', () => {
     );
   });
 
+  describe('64 KiB chunks', () => {
+    // A FlateDecode image of `width` by `height` samples of `components` components and `bits` bits, with no predictor, PNG Predictor 15 whose rows cycle through the five filter types, or TIFF Predictor 2 (ISO 32000-1:2008, 7.4.4.4). The read decodes the inflated data and the predictor's output in chunks of 65,536 bytes; a PNG row is led by its tag in the inflated data only. A row whose samples end inside a byte has the bits after them cleared, since a reader ignores them (ISO 32000-1:2008, 8.9.3).
+    it.each<readonly [string, number, number, number, number, 'none' | 'png' | 'tiff']>([
+      ['256 rows of 256 bytes with no DecodeParms, which end at the end of the one chunk', 256, 256, 1, 8, 'none'],
+      ['65,537 rows of 1 byte with no DecodeParms, the last alone in a second chunk', 1, 65_537, 1, 8, 'none'],
+      ['a row of 65,537 bytes with no DecodeParms, cut across two chunks', 65_537, 1, 1, 8, 'none'],
+      ['3 rows of 43,691 bytes with no DecodeParms, whose last byte alone is in a third chunk', 43_691, 3, 1, 8, 'none'],
+      ['300 rows of 256 bytes of 1-bit samples with no DecodeParms, the last sample of each padded', 2047, 300, 1, 1, 'none'],
+      ['600 rows of 256 bytes of 4-bit samples with no DecodeParms, the last sample of each padded', 511, 600, 1, 4, 'none'],
+      ['256 PNG rows of 255 bytes, which with their tags end at the end of the one inflated chunk', 255, 256, 1, 8, 'png'],
+      ['256 PNG rows of 256 bytes, which end at the end of the one chunk of predictor output', 256, 256, 1, 8, 'png'],
+      ['3 PNG rows of 43,691 bytes, whose last byte alone is in a third chunk of predictor output', 43_691, 3, 1, 8, 'png'],
+      ['3 PNG rows of 43,690 bytes, which with their tags end one byte into a third inflated chunk', 43_690, 3, 1, 8, 'png'],
+      ['3 PNG rows of 70,000 bytes, each longer than a chunk', 70_000, 3, 1, 8, 'png'],
+      ['300 PNG rows of 900 RGB bytes over 5 chunks', 300, 300, 3, 8, 'png'],
+      ['100 PNG rows of 1,530 bytes of 16-bit RGB samples', 255, 100, 3, 16, 'png'],
+      ['300 PNG rows of 256 bytes of 1-bit samples', 2047, 300, 1, 1, 'png'],
+      ['600 PNG rows of 256 bytes of 4-bit samples', 511, 600, 1, 4, 'png'],
+      ['256 TIFF rows of 256 bytes, which end at the end of the one chunk', 256, 256, 1, 8, 'tiff'],
+      ['3 TIFF rows of 43,691 bytes, whose last byte alone is in a third chunk', 43_691, 3, 1, 8, 'tiff'],
+      ['3 TIFF rows of 90,000 RGB bytes, each longer than a chunk', 30_000, 3, 3, 8, 'tiff'],
+      ['40 TIFF rows of 4,004 CMYK bytes over 3 chunks', 1001, 40, 4, 8, 'tiff'],
+      ['100 TIFF rows of 1,530 bytes of 16-bit RGB samples', 255, 100, 3, 16, 'tiff'],
+      ['300 TIFF rows of 256 bytes of 1-bit samples', 2047, 300, 1, 1, 'tiff'],
+      ['600 TIFF rows of 256 bytes of 4-bit samples', 511, 600, 1, 4, 'tiff'],
+    ])('reads %s', (_name, width, height, components, bits, predictor) => {
+      const document = load();
+      const used = width * components * bits;
+      const rows = sampleRows(Math.ceil(used / 8), height, width).map(row => {
+        if (used % 8 !== 0) {
+          row[row.length - 1] = (row.at(-1) ?? 0) & (0xff << (8 - (used % 8)));
+        }
+        return row;
+      });
+      const parameters = { Colors: pdfInteger(components), BitsPerComponent: pdfInteger(bits), Columns: pdfInteger(width) };
+      const encoded = {
+        none: () => concat(rows),
+        png: () => pngEncode(rows, Math.ceil((components * bits) / 8), row => row % 5),
+        tiff: () => tiffEncode(rows, components, width, bits),
+      }[predictor]();
+      const reference = addImage(
+        document,
+        {
+          ...gray(width, height, bits),
+          ColorSpace: pdfName(deviceSpace(components)),
+          ...(predictor === 'none' ? flate() : flate({ Predictor: pdfInteger(predictor === 'png' ? 15 : 2), ...parameters })),
+        },
+        deflateZlib(encoded),
+      );
+      expect(readRows(document, reference)).toStrictEqual(rows);
+    });
+  });
+
   describe('properties', () => {
     it('reads the rows decodeStream gives for images past 64 KiB, whatever the offset of a 64 KiB chunk boundary in a row and the input spans', () => {
       const document = load();
@@ -1183,12 +1236,13 @@ describe('imageRows', () => {
           expect(read).toStrictEqual(rows);
           expect(concat(read)).toStrictEqual(document.decodeStream(reference).data);
         }),
-        // Rows of 256 bytes end exactly at each 64 KiB boundary, and rows of 255 and 257 bytes straddle it one byte either side.
+        // The read chunks both the inflated data, where each row is led by its tag, and the predictor's output. Rows of 256 bytes, or 64 CMYK samples, end exactly at the first 64 KiB boundary of the predictor's output and one byte before it in the inflated data; rows of 255 bytes, or 85 RGB samples, end exactly at it in the inflated data and one byte before it in the predictor's output.
         {
           examples: [
             [256, 1, 0, [1]],
+            [64, 4, 1, [1]],
             [255, 1, 2, [1]],
-            [257, 1, 4, [1]],
+            [85, 3, 4, [1]],
           ],
         },
       );

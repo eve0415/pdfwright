@@ -1,5 +1,6 @@
 import type {
   CreatedSaveOptions,
+  DocumentLimits,
   EncodedStream,
   ImageRowsOptions,
   ObjectStreamMode,
@@ -477,6 +478,29 @@ describe('@pdfwright/core', () => {
     expect(paged.encodedStream(contents).data).toStrictEqual({ byteLength: 5023, spans: [bytes.slice(start, 4096), bytes.slice(4096, start + 5023)] });
     expect(() => paged.save()).toThrow(InvalidArgumentError);
     expect(() => paged.save()).toThrow(expect.objectContaining({ reason: 'paged-source' }));
+  });
+
+  it('reports the limits a document was loaded with, which a caller can use to only tighten a per-call limit', () => {
+    const { bytes } = buildPdf([
+      {
+        xref: 'classic',
+        trailer: '/Root 1 0 R',
+        objects: [
+          { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+          { number: 2, body: '<</Type/Pages/Kids[]/Count 0>>' },
+          { number: 3, body: streamBody('', 'abcd') },
+        ],
+      },
+    ]);
+    const stream = pdfReference(3, 0);
+    const tightened = (maxDecodedBytes: number) => {
+      const document = loadDocument(bytes, { maxDecodedBytes });
+      const limits: DocumentLimits = document.limits;
+      return () => document.decodeStream(stream, { maxDecodedBytes: Math.min(1024, limits.maxDecodedBytes) });
+    };
+    expect(tightened(4)().data).toStrictEqual(latin1Bytes('abcd'));
+    expect(tightened(3)).toThrow(ResourceLimitError);
+    expect(tightened(3)).toThrow(expect.objectContaining({ reason: 'max-decoded-bytes' }));
   });
 
   it('reads the encoded and decoded bytes of a loaded stream', () => {
