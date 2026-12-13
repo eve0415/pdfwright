@@ -147,6 +147,7 @@
     "renderPage.mismatchedShading": 1226,
     "renderPage.shadingPattern": 125547,
     "renderPage.tilingPattern": 10560,
+    "renderPage.tilingPatternReach": 12084,
     "renderPage.repeatedShading": 83885,
     "renderPage.clipPathsGlyphs": 29214,
     "renderPage.clipPathsNode": 1410630,

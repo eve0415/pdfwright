@@ -1,5 +1,6 @@
 import type { DrawEvent, DrawGlyph, DrawShape, PaintEvent, SoftMask } from '../../content/interpreter.ts';
 import type { Matrix } from '../../content/matrix.ts';
+import type { RawPath } from '../../content/rawPath.ts';
 import type { DocumentInternals } from '../../document/documentInternals.ts';
 import type { PdfStream } from '../../font/fontValues.ts';
 import type { PdfDictionaryEntries, PdfObject } from '../../object/pdfObject.ts';
@@ -113,6 +114,33 @@ const skipped = (error: unknown): { readonly reason: string | undefined } | unde
 // The pixels a clip leaves, as whole pixels.
 const clipBounds = (clip: Clip): Bounds => (clip.mask === undefined ? pixelBounds(clip.rect) : intersectBounds(pixelBounds(clip.rect), clip.mask.bounds));
 
+// The device pixels a fill of `path` can cover, one more on each side, from the box of its points, control points included, which holds its curves; undefined where it has no points, as a path the interpreter gives without them, or a point maps to no finite position.
+const pointsReach = (path: RawPath, device: Matrix): Bounds | undefined => {
+  const { points } = path;
+  if (points.length === 0) {
+    return undefined;
+  }
+  const [a, b, c, d, e, f] = multiply(path.matrix, device);
+  let left = Infinity;
+  let top = Infinity;
+  let right = -Infinity;
+  let bottom = -Infinity;
+  for (let at = 0; at + 1 < points.length; at += 2) {
+    const x = points[at] ?? 0;
+    const y = points[at + 1] ?? 0;
+    const px = a * x + c * y + e;
+    const py = b * x + d * y + f;
+    left = Math.min(left, px);
+    right = Math.max(right, px);
+    top = Math.min(top, py);
+    bottom = Math.max(bottom, py);
+  }
+  if (![left, top, right, bottom].every(value => Number.isFinite(value))) {
+    return undefined;
+  }
+  return { left: Math.floor(left) - 1, top: Math.floor(top) - 1, right: Math.ceil(right) + 1, bottom: Math.ceil(bottom) + 1 };
+};
+
 const quad = ([a, b, c, d, e, f]: Matrix, [left, bottom, right, top]: readonly [number, number, number, number]): DevicePath => {
   const at = (x: number, y: number): Point => ({ x: a * x + c * y + e, y: b * x + d * y + f });
   const edge = (x: number, y: number): PathSegment => ({ kind: 'line', end: at(x, y) });
@@ -160,6 +188,8 @@ interface HeldPaint {
   readonly mask: CoverageMask | undefined;
   readonly blend: BlendMode;
   readonly draw: (surface: FillSurface) => void;
+  /** The device pixels the paint can reach, which bound the part of the cell drawn into its tile. */
+  readonly box: Bounds;
 }
 
 // A tiling cell being drawn into a tile by a drawer of its own, over frames and a clip chain of its own, with the bytes the tile reserves, and the paint that waits for it.
@@ -226,7 +256,7 @@ export interface PageDrawerParts {
 
 /**
  * The draw handler of one renderPage call: it draws each paint that optional content does not hide under its clip into the innermost frame (`Frames`), blended with what lies below it under its blend mode (ISO 32000-1:2008, 11.3.5). A transparency group whose alpha, clamped to 0 to 1, is below 1, whose soft mask is built, whose blend mode is not Normal or that is isolated is composited as a unit through a buffer of its own under its blend mode, a non-isolated one taking in its backdrop once something is blended into it (11.4.8); a non-isolated group at alpha 1 under Normal with no soft mask built, or one whose buffer the render memory refuses, is drawn directly with its alpha folded into its paints, the latter without its soft mask and blend mode; one at alpha 0, one optional content hides, one whose clip node fails and one whose box holds no pixel draw nothing.
- * A paint in a tiling pattern waits for the pattern's cell, which the content interpreter draws after it, between `begin-tiling` and `end-tiling` (ISO 32000-1:2008, 8.7.3.1): the cell is drawn by a drawer of its own into a tile (`tileOf`), and the paint is then drawn with the tile's colours at each pixel (`tiled`), composited with its own alpha, blend mode and soft mask (11.6.7). Every other cell's events are discarded, nesting included: those of a paint hidden, left out, skipped or drawn flat, and those of a paint's other space. A paint whose cell does not begin before the next event, or that cannot be tiled, is drawn in the pattern's flat colour with `pattern-approximated`, which a TilingType 2 cell stretched to whole pixel steps also raises, under the pattern's subject followed by `:distorted`. A coloured cell is drawn as an isolated group, where ISO 32000-1:2008, 11.6.7 makes it a non-isolated one, so a paint or group in it that blends under a mode other than Normal with the tile's own content is warned of with `transparency-approximated` under the pattern's subject followed by `:isolated`.
+ * A paint in a tiling pattern waits for the pattern's cell, which the content interpreter draws after it, between `begin-tiling` and `end-tiling` (ISO 32000-1:2008, 8.7.3.1): the cell is drawn by a drawer of its own into a tile (`tileOf`), and the paint is then drawn with the tile's colours at each pixel (`tiled`), composited with its own alpha, blend mode and soft mask (11.6.7). Every other cell's events are discarded, nesting included: those of a paint hidden, left out, skipped or drawn flat, and those of a paint's other space. A paint at alpha 0, or one whose clip, frame and soft mask, and for a fill its points, leave it no pixel, is drawn in the pattern's flat colour with no tile and no warning, since no colour it takes can show. A paint whose cell does not begin before the next event, or that cannot be tiled, is drawn in the pattern's flat colour with `pattern-approximated`, which a TilingType 2 cell stretched to whole pixel steps also raises, under the pattern's subject followed by `:distorted`. A coloured cell is drawn as an isolated group, where ISO 32000-1:2008, 11.6.7 makes it a non-isolated one, so a paint or group in it that blends under a mode other than Normal with the tile's own content is warned of with `transparency-approximated` under the pattern's subject followed by `:isolated`.
  * A soft mask (ISO 32000-1:2008, 11.6.5.2) is built where gs sets it: its group is drawn into a frame over the pixels the clip in force at the gs and the group's own clip leave, opaque in the backdrop colour BC for S Luminosity and transparent for S Alpha, and reduced at its end to a byte a pixel through its transfer function, which it keeps until the content interpreter drops it. Each paint and group under it is composited with its coverage multiplied by the mask (11.6.4.3), except an image whose own SMask replaces it (Table 89); an image with a Mask stream or a colour key is composited through it, its own mask, part of its shape (11.6.4.2), multiplied in. A mask fails, its content discarded and the paints and groups under it drawn unmasked, when its S is neither Alpha nor Luminosity, its group's Subtype is present and not Form, its TR cannot be used, the node of its group's own clip has failed, the render memory refuses its frame, or a limit bounding one object or a ParseError or UnsupportedFeatureError meets it as it begins; it fails too, with nothing under it drawn, when the node of the clip in force at its gs has failed before it or fails as it begins, which is looked up before anything else of the mask is read, so that such a mask, charged its frame before the lookup, reads, charges and warns of nothing more; the reason it fails with is that of the limit or error where it carries one, for a clip node that failed before the reason that node failed with, `soft-mask-subtype` for its S, `soft-mask-transfer` for a TR that cannot be used, and else `soft-mask-group`, for a group stream whose Subtype is not Form or, for S Luminosity, whose Group dictionary, group colour space or resources cannot be read. A mask whose clip node failed with no reason of its own, such as for a device coordinate that is not finite, fails without one. A mask whose G is not a stream is never begun: nothing of it is built or charged, and the paints under it are drawn unmasked with a warning that has no reason.
  * Groups and soft masks it cannot composite are warned of with `transparency-approximated`, except for a paint or group optional content hides, in a tiling cell no paint waits for, a group that draws nothing or a failed mask discards, and under a soft mask whose clip in force at its gs failed, which draws nothing: a group as it begins, under its subject followed by `:buffer` when the render memory refuses its buffer, a soft mask that failed or was never begun, at each paint or group it applies to, and a group under a mask never begun being warned of under its own subject; a luminosity soft mask's group whose CS is absent or a space such a group cannot use, a BC that cannot be read and a TR name other than Identity and Default as the mask begins, under the subject of the mask's group followed by `:CS`, `:BC` or `:TR`. A soft mask set outside discarded content is begun, built and warned of wherever optional content hides the gs that sets it, such as in hidden marked content or in a hidden form that is not a transparency group.
  * A paint, or the clip node it needs, that passes a limit bounding one object, or meets a ParseError, an UnsupportedFeatureError or a RangeError a geometry module throws for its arguments (GeometryError), is skipped with `paint-not-drawn`, whose subject is the paint's draw event sequence and whose reason names the limit or the error's reason, and so is a group whose clip node fails so as it begins, under its begin event's sequence, and a soft mask whose clip in force at its gs fails so as the mask begins, under its begin event's sequence, the mask failing with the reason and nothing under that clip drawn; everything else ends the call.
@@ -722,7 +752,7 @@ export class PageDrawer {
     cell.tile?.drawer.draw(event);
   }
 
-  // The route of a cell that begins: drawn into a tile when it is the cell of the space of the paint waiting for it (HeldPaint), else discarded, as the cells of paints that are hidden, left out, skipped or drawn flat are. A cell that cannot be tiled draws the paint flat; one whose BBox holds no tile pixel draws nothing.
+  // The route of a cell that begins: drawn into a tile when it is the cell of the space of the paint waiting for it (HeldPaint), else discarded, as the cells of paints that are hidden, left out, skipped, drawn flat or not held (`hold`) are. A cell that cannot be tiled draws the paint flat; one whose tile keeps no pixel draws nothing.
   private beginCell(event: Extract<DrawEvent, { readonly kind: 'begin-tiling' }>): CellRoute {
     const { held } = this;
     if (held === undefined || event.paint !== held.sequence || event.space !== held.space) {
@@ -765,7 +795,7 @@ export class PageDrawer {
   }
 
   /**
-   * The tile a cell is drawn into, by a drawer of its own whose device matrix maps the page's default space to tile pixels (tileLayout), over frames and a clip chain of its own, whose root clip is the tile; or the words saying why the cell cannot be tiled, or undefined when its BBox holds no tile pixel, so that the paint draws nothing.
+   * The tile a cell is drawn into, by a drawer of its own whose device matrix maps the page's default space to tile pixels (tileLayout), over frames and a clip chain of its own, whose root clip is the tile; or the words saying why the cell cannot be tiled, or undefined when its tile keeps no pixel, its BBox having no area or none of it lying where the paint reaches, so that the paint draws nothing.
    * Charged FRAME_CHARGE_BYTES, and its pixels as composited, as a group's buffer is; its four bytes a pixel and its record are granted only with FILL_HEADROOM_BYTES a pixel and FILL_RECORD_BYTES still free beside them, then reserved, and a tile past maxRenderBytes throws ResourceLimitError `max-render-bytes` having reserved nothing.
    */
   private tileOf(event: Extract<DrawEvent, { readonly kind: 'begin-tiling' }>, held: HeldPaint): CellTile | string | undefined {
@@ -773,7 +803,7 @@ export class PageDrawer {
     if (cell === undefined) {
       return 'its BBox is not four numbers or its XStep or YStep is not a number other than 0';
     }
-    const layout = tileLayout(cell, event.state.ctm, this.parts.device);
+    const layout = tileLayout(cell, event.state.ctm, this.parts.device, held.box);
     if (layout === 'singular') {
       return 'its matrix maps its cell to no area';
     }
@@ -881,10 +911,25 @@ export class PageDrawer {
     }
   }
 
-  // Holds a paint whose part is in a tiling pattern until the pattern's cell for `space` is drawn.
-  private hold(sequence: number, space: number, tiling: TilingPaint, draw: (surface: FillSurface) => void): void {
+  /**
+   * Holds a paint whose part is in a tiling pattern, at `alpha` from 0 to 255, until the pattern's cell for `space` is drawn, with the pixels it can reach: those its clip leaves within the frame it is drawn into, within its soft mask's box where the mask is 0 outside it, and within `reach` where the caller knows more.
+   * A paint at alpha 0, or one that reaches no pixel, is not held and returns false, so that it is drawn as in one colour, with no tile and no warning, since no colour it takes can show; its cell's events are then discarded.
+   */
+  private hold(sequence: number, space: number, tiling: TilingPaint, alpha: number, draw: (surface: FillSurface) => void, reach?: Bounds): boolean {
     const { frames } = this.parts;
-    this.held = { sequence, space, tiling, clip: this.clip, mask: frames.paintMask, blend: frames.paintBlend, draw };
+    const mask = frames.paintMask;
+    let box = intersectBounds(clipBounds(this.clip), frames.box);
+    if (mask !== undefined && mask.outside === 0) {
+      box = intersectBounds(box, mask.box);
+    }
+    if (reach !== undefined) {
+      box = intersectBounds(box, reach);
+    }
+    if (alpha === 0 || bandPixels(box) === 0) {
+      return false;
+    }
+    this.held = { sequence, space, tiling, clip: this.clip, mask, blend: frames.paintBlend, draw, box };
+    return true;
   }
 
   // Draws a held paint into `surface` under the clip, soft mask and blend mode it was held under; one that passes a limit bounding one object, or meets a ParseError, an UnsupportedFeatureError or a GeometryError, is skipped with `paint-not-drawn`.
@@ -1078,11 +1123,13 @@ export class PageDrawer {
             stroke === undefined ? undefined : { line: state.line, ...stroke },
           );
         };
-        // A part in a tiling pattern is drawn once the pattern's cell is, which comes after the paint; `oneObject` leaves at most one such part.
-        const tiling = fill?.tiling ?? stroke?.tiling;
-        if (tiling !== undefined) {
-          this.hold(sequence, fill?.tiling === undefined ? (strokeIndex ?? 0) : 0, tiling, draw);
-          return;
+        // A part in a tiling pattern is drawn once the pattern's cell is, which comes after the paint; `oneObject` leaves at most one such part. A fill reaches no pixel beyond its points' box.
+        const tiled = fill?.tiling === undefined ? stroke : fill;
+        if (tiled?.tiling !== undefined) {
+          const reach = stroke === undefined ? pointsReach(shape.path, device) : undefined;
+          if (this.hold(sequence, fill?.tiling === undefined ? (strokeIndex ?? 0) : 0, tiled.tiling, tiled.alpha, draw, reach)) {
+            return;
+          }
         }
         this.readyBlend();
         draw(this.shaded(surface, fill?.shading ?? stroke?.shading, state.ctm));
@@ -1282,9 +1329,8 @@ export class PageDrawer {
       });
     };
     // Text in a tiling pattern is drawn once the pattern's cell is, which comes after the paint; `oneObject` leaves at most one such part.
-    const tiling = fill?.tiling ?? stroke?.tiling;
-    if (tiling !== undefined) {
-      this.hold(sequence, fill?.tiling === undefined ? (filling ? 1 : 0) : 0, tiling, draw);
+    const tiled = fill?.tiling === undefined ? stroke : fill;
+    if (tiled?.tiling !== undefined && this.hold(sequence, fill?.tiling === undefined ? (filling ? 1 : 0) : 0, tiled.tiling, tiled.alpha, draw)) {
       return;
     }
     this.readyBlend();

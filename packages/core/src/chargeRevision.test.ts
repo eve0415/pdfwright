@@ -111,6 +111,7 @@ const expectedInputs = {
   mismatchedShadingSource: 'dcfe6d6eec9fc6036875bce1c13fbf633d03634405d675f99a489f3bc0243272',
   shadingPatternSource: '07eacad0d1d72d5ea9295beea1a8ba9d841688f45e15f04f8657fc8b9106ce73',
   tilingPatternSource: '94364f10f42467f7ef7b22e6c1ca714f080de86edfaa9b3b331d60ffd06a2c31',
+  tilingPatternReachSource: '0681649f9a6afdff50fa04a9c74798b79b40bcc80265e5e0acb088fe12b1c345',
   repeatedShadingSource: 'd2893fcb33c5b9349dc95bc72b47d0c02477e687d1b73fe221d5301784b47387',
   clipPathsGlyphsSource: '25d9b98e3bf952b68e7c736945f29fccd22f7af8e5e2c0f1898b6ab42b8c4259',
   clipPathsNodeSource: '5f49002782b08ab5eede526bf9d56c3068cd0b3d151d95feaa234e4260e4e02b',
@@ -2695,6 +2696,23 @@ const tilingPatternSource = (): Uint8Array<ArrayBuffer> =>
     { number: 6, body: streamBody('/PatternType 1/PaintType 2/TilingType 1/BBox[0 0 3 3]/XStep 5/YStep 3/Resources<<>>', '0 0 3 1 re f 1 0 1 3 re f') },
   ]);
 
+// A path filled through a cell of 3000 by 3000 placed so that the page shows one copy's u 1000 to 1038, whose tile holds only the pixels the fill reaches; then a fill at ca 0 and one beyond the page through a cell of 600 by 600 repeated every 10, whose copies overlap, neither of which makes a tile.
+const tilingPatternReachSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource(
+    '/Pattern<</P 5 0 R/Q 6 0 R>>/ExtGState<</Z<</ca 0>>>>',
+    '/Pattern cs /P scn 1 1 38 28 re f q /Z gs /Q scn 1 1 10 10 re f Q /Q scn -50 -50 10 10 re f',
+    [
+      {
+        number: 5,
+        body: streamBody(
+          '/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 3000 3000]/XStep 3000/YStep 3000/Matrix[1 0 0 1 -1000 -1000]/Resources<<>>',
+          '0 0 1 rg 0 0 3000 3000 re f 1 0 0 rg 1000 1000 20 20 re f',
+        ),
+      },
+      { number: 6, body: streamBody('/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 600 600]/XStep 10/YStep 10/Resources<<>>', '1 0 0 rg 0 0 600 600 re f') },
+    ],
+  );
+
 const sha256 = async (bytes: Uint8Array<ArrayBuffer>): Promise<string> => new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)).toHex();
 const hashBytes = async (entries: Readonly<Record<string, Uint8Array<ArrayBuffer>>>) =>
   Object.fromEntries(await Promise.all(Object.entries(entries).map(async ([name, bytes]) => [name, await sha256(bytes)] as const)));
@@ -2951,6 +2969,7 @@ const inputs = {
   mismatchedShadingSource: mismatchedShadingSource(),
   shadingPatternSource: shadingPatternSource(),
   tilingPatternSource: tilingPatternSource(),
+  tilingPatternReachSource: tilingPatternReachSource(),
   repeatedShadingSource: repeatedShadingSource(),
   keptFontEntriesSource: keptFontEntriesSource(),
   cidWidthsSource: cidWidthsSource(),
@@ -3654,6 +3673,7 @@ const chargeMeasurements = () => {
     'renderPage.mismatchedShading': () => rendered(inputs.mismatchedShadingSource),
     'renderPage.shadingPattern': () => drawn(inputs.shadingPatternSource),
     'renderPage.tilingPattern': () => drawn(inputs.tilingPatternSource),
+    'renderPage.tilingPatternReach': () => drawn(inputs.tilingPatternReachSource),
     'renderPage.repeatedShading': () => rendered(inputs.repeatedShadingSource),
     'renderPage.clipPathsGlyphs': () => renderedUntil(inputs.clipPathsGlyphsSource, 'clip-paths'),
     'renderPage.clipPathsNode': () => renderedUntil(inputs.clipPathsNodeSource, 'clip-paths'),

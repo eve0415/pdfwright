@@ -274,6 +274,55 @@ describe('tiling patterns drawn in one flat colour', () => {
   });
 });
 
+describe('the part of a cell a tile holds', () => {
+  // A cell of 1200 by 1200 repeated every 10, whose copies overlap along both axes, so that its tile holds the whole BBox, 1,440,000 pixels, whose charge passes maxProcessedBytes 100,000.
+  const heavy = [tiling(10, 1, '/BBox[0 0 1200 1200]/XStep 10/YStep 10', '1 0 0 rg 0 0 1200 1200 re f')];
+  const heavyPage = (content: string): RenderedPage =>
+    drawn(20, 20, '/Pattern<</P 10 0 R>>/ExtGState<</Z<</ca 0>>>>', `0 0 1 rg 0 0 20 20 re f /Pattern cs /P scn ${content}`, heavy, {
+      maxProcessedBytes: 100_000,
+    });
+
+  it('makes the tile of a paint that reaches pixels on the page, which passes maxProcessedBytes here', () => {
+    expect(() => heavyPage('0 0 10 10 re f')).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
+  });
+
+  it.each([
+    ['at ca 0', '/Z gs 0 0 10 10 re f'],
+    ['beyond the page', '-50 -50 10 10 re f'],
+    ['clipped to no pixel of the page', '-50 -50 10 10 re W n 0 0 10 10 re f'],
+  ])('makes no tile for a fill %s, which no colour it takes can show', (_case, content) => {
+    const page = heavyPage(content);
+    expect(pixels(page)).toStrictEqual(expectedPixels(20, 20, () => BLUE));
+    expect(page.warnings).toStrictEqual([]);
+  });
+
+  it('holds only the part of a cell the paint reaches, so that a cell larger than maxRenderBytes allows is drawn where the page shows less of it', () => {
+    // The cell, 3000 by 3000 and blue with a red rectangle at u 1000 to 1050, v 1000 to 1100, is placed by Matrix [1 0 0 1 −1000 −1000], so the page of 100 by 100 shows u 1000 to 1100 of one copy; its whole tile, 36,000,000 bytes, would pass the default maxRenderBytes.
+    const page = drawn(100, 100, '/Pattern<</P 10 0 R>>', '/Pattern cs /P scn 0 0 100 100 re f', [
+      tiling(10, 1, '/BBox[0 0 3000 3000]/XStep 3000/YStep 3000/Matrix[1 0 0 1 -1000 -1000]', '0 0 1 rg 0 0 3000 3000 re f 1 0 0 rg 1000 1000 50 100 re f'),
+    ]);
+    expect(pixels(page)).toStrictEqual(expectedPixels(100, 100, x => (x < 50 ? RED : BLUE)));
+    expect(page.warnings).toStrictEqual([]);
+  });
+
+  it('holds the part of the cell the paint reaches along an axis its copies do not overlap along, and the whole along one they overlap along', () => {
+    // The cell, red over u 0 to 1 and blue over u 2 to 3, repeats every 2 along u, overlapping, and every 200 along v, which Matrix [1 0 0 1 0 −50] places so that the page shows v 50 to 60 of each copy: the red of each copy lies over the blue of the one before.
+    const page = drawn(8, 10, '/Pattern<</P 10 0 R>>', '/Pattern cs /P scn 0 0 8 10 re f', [
+      tiling(10, 1, '/BBox[0 0 3 100]/XStep 2/YStep 200/Matrix[1 0 0 1 0 -50]', '1 0 0 rg 0 0 1 100 re f 0 0 1 rg 2 0 1 100 re f'),
+    ]);
+    expect(pixels(page)).toStrictEqual(expectedPixels(8, 10, x => (wrapped(x, 2) < 1 ? RED : WHITE)));
+    expect(page.warnings).toStrictEqual([]);
+  });
+
+  it('holds the whole cell along an axis its copies overlap along even where the paint reaches less than one period', () => {
+    // The page's one pixel, u 0 to 1 of the cell drawn from 0, is empty in that copy and blue in the copy before, drawn from −2, whose u 2 to 3 lies there.
+    const page = drawn(1, 1, '/Pattern<</P 10 0 R>>', '/Pattern cs /P scn 0 0 1 1 re f', [
+      tiling(10, 1, '/BBox[0 0 3 1]/XStep 2/YStep 1', '0 0 1 rg 2 0 1 1 re f'),
+    ]);
+    expect(pixels(page)).toStrictEqual([BLUE]);
+  });
+});
+
 describe('the render memory a tile reserves', () => {
   // The tile of the 2 by 2 BBox, 4 bytes a pixel and a record of 1,024 bytes, is granted only with 9 bytes a pixel and 1,288 bytes still free beside it: 16 + 1,024 + 36 + 1,288 = 2,364 bytes, the page's own buffer being bounded by maxPixels instead.
   const content = '0 1 0 rg 0 0 8 4 re f /Pattern cs /P scn 0 0 8 4 re f';
