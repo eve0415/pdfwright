@@ -40,6 +40,8 @@ export class ObjectIndex {
   private readonly generations: Uint32Array;
   /** Object-stream indexes above MAX_GENERATION by slot, which `generations` cannot hold; created only when one occurs. */
   private largeIndexes: Map<number, number> | undefined;
+  /** 1 for each slot whose in-file entry has been checked against its object's header, once checks are deferred; undefined while every entry is taken as checked. */
+  private checkedHeaders: Uint8Array | undefined;
 
   private constructor(size: number, numbers: Uint32Array | undefined, count: number) {
     this.size = size;
@@ -152,6 +154,32 @@ export class ObjectIndex {
     }
   }
 
+  /** Leaves every in-file entry to be checked against its object's header when the object is read. */
+  deferHeaderChecks(): void {
+    this.checkedHeaders = new Uint8Array(this.types.length);
+  }
+
+  /** Whether any entry was ever left to be checked when its object is read. */
+  get headerChecksDeferred(): boolean {
+    return this.checkedHeaders !== undefined;
+  }
+
+  /** Whether the in-file entry of `objectNumber` needs no check against its object's header: it was checked, or checks are not deferred. */
+  headerChecked(objectNumber: number): boolean {
+    if (this.checkedHeaders === undefined) {
+      return true;
+    }
+    const slot = this.slot(objectNumber);
+    return slot < 0 || this.checkedHeaders[slot] === 1;
+  }
+
+  markHeaderChecked(objectNumber: number): void {
+    const slot = this.slot(objectNumber);
+    if (this.checkedHeaders !== undefined && slot >= 0) {
+      this.checkedHeaders[slot] = 1;
+    }
+  }
+
   /** Object numbers with an in-use entry, ascending. */
   *inUse(): Generator<number> {
     for (let slot = 0; slot < this.types.length; slot++) {
@@ -186,7 +214,8 @@ const quiet = (maxTokenBytes: number): LexContext => ({
   names: new Map(),
 });
 
-const headerMatches = (source: ByteSource, offset: number, expected: { objectNumber: number; generation: number }, maxTokenBytes: number): boolean => {
+/** Whether the bytes at `offset` begin with the header "n g obj" of the expected object, white space allowed before it (ISO 32000-1:2008, 7.3.10); the three tokens read are charged to the running operation. */
+export const headerMatches = (source: ByteSource, offset: number, expected: { objectNumber: number; generation: number }, maxTokenBytes: number): boolean => {
   try {
     return source.parseAt(offset, quiet(maxTokenBytes), (window, local, context) => {
       const lexer = new Lexer(window, local, context);
@@ -218,11 +247,14 @@ export interface HeaderValidation {
   /** Offsets of the cross-reference streams by object number: an entry that points at its own stream is not checked, since nothing locates a cross-reference stream through the index. */
   readonly skip: ReadonlyMap<number, number>;
   readonly offsetZero: (objectNumber: number) => void;
+  /** 'on-read' reads only the headers of the entries for cross-reference streams' numbers, and leaves every other entry within the source to be checked when its object is read; default 'all'. */
+  readonly headers?: 'all' | 'on-read';
 }
 
 /**
  * Checks that every in-file entry points at its object's "n g obj" header, allowing white space before it.
  * In-use entries with offset 0 are freed and reported through `offsetZero`; the first other mismatch is returned.
+ * ISO 32000-1:2008, 7.5.4: an in-use entry gives "the number of bytes from the beginning of the file to the beginning of the object".
  */
 export const validateHeaders = (
   source: ByteSource,
@@ -231,9 +263,21 @@ export const validateHeaders = (
   maxTokenBytes: number = DEFAULT_MAX_TOKEN_BYTES,
 ): HeaderMismatch | undefined => {
   const { offsetZero } = validation;
+  const deferred = validation.headers === 'on-read';
+  if (deferred) {
+    index.deferHeaderChecks();
+  }
   for (const objectNumber of index.inUse()) {
     const entry = index.get(objectNumber);
-    if (entry.type !== IN_FILE || validation.skip.get(objectNumber) === entry.location) {
+    if (entry.type !== IN_FILE) {
+      continue;
+    }
+    if (validation.skip.get(objectNumber) === entry.location) {
+      index.markHeaderChecked(objectNumber);
+      continue;
+    }
+    // An offset within the source is read only with its object; one of 0 or past the end needs no read to be refused.
+    if (deferred && !validation.skip.has(objectNumber) && entry.location > 0 && entry.location < source.length) {
       continue;
     }
     const header =
@@ -253,6 +297,7 @@ export const validateHeaders = (
     if (!header) {
       return { objectNumber, offset: entry.location };
     }
+    index.markHeaderChecked(objectNumber);
   }
   return undefined;
 };

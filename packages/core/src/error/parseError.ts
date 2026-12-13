@@ -31,6 +31,7 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `page-rotate` — A page's Rotate is not a multiple of 90 (ISO 32000-1:2008, 7.7.3.3, Table 30).
  * - `stream-data` — A filter's or predictor's encoded data, or deflate data given to an inflate function, is damaged or cut short so that it cannot be decoded (ISO 32000-1:2008, 7.4; RFC 1950; RFC 1951).
  * - `stream-filter` — A stream's filter chain or its decoder parameters are malformed (ISO 32000-1:2008, 7.3.8.2, Table 5), including a Crypt filter after the first filter.
+ * - `xref-entry-offset` — In a document loaded with `headerValidation: 'on-read'`, the offset an object's cross-reference entry gives does not hold that object's header (ISO 32000-1:2008, 7.3.10 and 7.5.4); `offset` is the entry's offset.
  */
 export type ParseReason =
   | 'image-truncated'
@@ -60,7 +61,8 @@ export type ParseReason =
   | 'native-zstandard'
   | 'page-rotate'
   | 'stream-data'
-  | 'stream-filter';
+  | 'stream-filter'
+  | 'xref-entry-offset';
 
 /** PDF, image, font or compressed data could not be parsed at the reported offset. */
 export class ParseError extends PdfwrightError {

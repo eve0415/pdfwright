@@ -91,15 +91,19 @@ describe('the name of a colour space in a Type 3 glyph', () => {
   });
 
   it('names the font by its reference alone in the warning of a shading pattern with no object number when the Font resources cannot be read', () => {
+    // A stencil mask painted in a shading pattern is drawn in the pattern's flat colour, with a warning that names the pattern.
     const pattern =
       '/Pattern<</P0<</PatternType 2/Shading<</ShadingType 2/ColorSpace/DeviceRGB/Coords[0 0 1 0]/Function<</FunctionType 2/Domain[0 1]/C0[1 0 0]/C1[1 0 0]/N 1>>>>>>>>';
-    const page = render(glyphPage('/Pattern cs /P0 scn', pattern, UNREADABLE_FONTS, [BROKEN]));
+    const page = render(
+      glyphPage('/Pattern cs /P0 scn 1000 0 0 1000 0 0 cm BI /W 1 /H 1 /IM true /BPC 1 ID \u0000 EI', pattern, UNREADABLE_FONTS, [BROKEN], ''),
+    );
     expect({ pixels: pixels(page), warnings: page.warnings }).toStrictEqual({
       pixels: RED,
       warnings: [
         {
           kind: 'shading-approximated',
-          detail: 'the shading pattern /P0, which has no object number, in the glyph procedures of font 100 0 R is drawn in one flat colour',
+          detail:
+            'the shading pattern /P0, which has no object number, in the glyph procedures of font 100 0 R is drawn in one flat colour where it fills a stencil mask',
         },
       ],
     });
@@ -113,7 +117,7 @@ const form = (number: number, paint: string, colorSpaces: string, patterns = '')
 });
 
 // A shading resource /Sh0 with no object number, red over its Domain, in DeviceRGB.
-const SHADING = '/Sh0<</ShadingType 2/ColorSpace/DeviceRGB/Coords[0 0 1 0]/Function<</FunctionType 2/Domain[0 1]/C0[1 0 0]/C1[1 0 0]/N 1>>>>';
+const SHADING = '/Sh0<</ShadingType 2/ColorSpace/DeviceRGB/Coords[0 0 1 0]/Extend[true true]/Function<</FunctionType 2/Domain[0 1]/C0[1 0 0]/C1[1 0 0]/N 1>>>>';
 
 // A form, object `number`, whose content is `/Sh0 sh`, with `colorSpaces` as its ColorSpace resources and SHADING as its Shading resources.
 const shadingForm = (number: number, colorSpaces: string): TestObject => ({
@@ -215,17 +219,9 @@ describe('the stream a warning names when the resources that name it cannot be r
     });
   });
 
-  it('names the font by its reference alone for a shading with no object number that sh paints in a Type 3 glyph, and draws the shading', () => {
+  it('draws a shading with no object number that sh paints in a Type 3 glyph, with no warning to name it by', () => {
     const page = render(glyphPage('/Sh0 sh', `/Shading<<${SHADING}>>`, UNREADABLE_FONTS, [BROKEN], ''));
-    expect({ pixels: pixels(page), warnings: page.warnings }).toStrictEqual({
-      pixels: RED,
-      warnings: [
-        {
-          kind: 'shading-approximated',
-          detail: 'the shadings with no object number in the glyph procedures of font 100 0 R, the first /Sh0, are drawn in one flat colour',
-        },
-      ],
-    });
+    expect({ pixels: pixels(page), warnings: page.warnings }).toStrictEqual({ pixels: RED, warnings: [] });
   });
 
   it('names the font by its reference alone for a soft mask with no group in a Type 3 glyph, and draws the paint under it', () => {

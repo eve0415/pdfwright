@@ -239,6 +239,38 @@ describe('loading from a random-access source', () => {
     );
   });
 
+  it("with headerValidation 'on-read', reads for a load and a render of the first page only the pages that hold the header, the objects the render reads and the cross-reference data", () => {
+    // Objects 1 to 4 and most of object 5 fit in the first page, and each of objects 5 to 28 is about a page long.
+    const padding = Array.from({ length: 24 }, (_, index) => ({ number: 5 + index, body: `<</Pad(${'x'.repeat(PAGE - 32)})>>` }));
+    const pdf = buildPdf([
+      {
+        xref: 'classic',
+        objects: [
+          { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+          { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+          { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 10 20]/Contents 4 0 R>>' },
+          { number: 4, body: streamBody('', '0 0 1 rg 0 0 5 5 re f') },
+          ...padding,
+        ],
+        trailer: '/Root 1 0 R',
+      },
+    ]);
+    const last = Math.floor((pdf.bytes.length - 1) / PAGE);
+    // The pages each read of the source touches, from the page of its first byte to that of its last.
+    const pagesRead = (options: LoadOptions): Array<number> => {
+      const reads: Array<readonly [number, number]> = [];
+      renderPage(loadDocument(sourceOf(pdf.bytes, reads), { ...options, sourcePageBytes: PAGE }), 0, SIZE);
+      const touched = reads.flatMap(([offset, length]) =>
+        Array.from({ length: Math.floor((offset + length - 1) / PAGE) - Math.floor(offset / PAGE) + 1 }, (_, index) => Math.floor(offset / PAGE) + index),
+      );
+      return [...new Set(touched)].toSorted((left, right) => left - right);
+    };
+    // The cross-reference data and the trailer fill the last of the 25 pages, and the search for startxref reads the last 4,096 bytes of the file, which begin in the page before it.
+    expect([Math.floor((pdf.sections[0] ?? 0) / PAGE), last]).toStrictEqual([24, 24]);
+    expect(pagesRead({ headerValidation: 'on-read' })).toStrictEqual([0, last - 1, last]);
+    expect(pagesRead({})).toStrictEqual(Array.from({ length: last + 1 }, (_, page) => page));
+  });
+
   it("reads an image's dictionary without its data, reading none of the pages that hold only data and charging as the segment array does", () => {
     // The image's 40,000 bytes of data run across about ten pages.
     const bytes = filePdf([10], imageBody('raw', 400, 400, 1));
