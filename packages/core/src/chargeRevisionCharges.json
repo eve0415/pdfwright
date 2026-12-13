@@ -1,5 +1,5 @@
 {
-  "revision": 40,
+  "revision": 41,
   "nodeCharges": {
     "searchEndstream.unkeptBlock": 1024,
     "decodeStream.unkeptEndstream": 1455,
@@ -35,6 +35,7 @@
     "decodeStream.converted": 835,
     "imageRows.flatePngCall": 3395,
     "imageRows.flatePng": 99225,
+    "imageRows.flatePngInBudget": 102620,
     "imageRows.unfiltered": 40960,
     "imageRows.identityCrypt": 40960,
     "walkPaints.editedFontEveryDraw": 58727482,

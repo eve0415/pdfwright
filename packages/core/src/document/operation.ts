@@ -1,4 +1,4 @@
-import type { ProcessedBytesOption, WorkBudget } from '../error/workBudget.ts';
+import type { ProcessedBytesOption, WorkBudget, WorkMeter } from '../error/workBudget.ts';
 
 import { CreditedBudget, imageBytesBudget, isExhausted, processedBytesBudget } from '../error/workBudget.ts';
 import { isSourceRefusal } from '../parse/sourcePages.ts';
@@ -284,19 +284,51 @@ export const withRead = <T>(owners: ReadonlyArray<object>, limits: OperationLimi
 /** Runs one step of deferred work under `budgets`, which the caller keeps across the steps of one read. */
 export const withBudgets = <T>(budgets: OperationBudgets, run: () => T): T => installed({ owners: [], budgets, kind: 'call' }, run);
 
-/** Runs each step of `produce` under budgets of `limits` that the read keeps, installed only while the step runs, so that a read left unfinished holds no operation open; returning the read returns `produce` under them too. */
-export const readInSteps = function* <T>(produce: () => Generator<T>, limits: OperationLimits): Generator<T> {
-  const budgets = operationBudgets(limits);
-  const iterator = withBudgets(budgets, produce);
+/**
+ * Runs each step of `produce`, deferred work on `owners`, under budgets of `limits` that the read keeps, installed only while the step runs, so that a read left unfinished holds no operation open; returning the read returns `produce` under them too.
+ * A step run inside a budget scope on any of `owners`, or inside a running cap on them, also charges that scope or cap, as `withRead` does, so that the read spends no more than its own budgets and those have left; the scope throws on a tie. Once any of them has run out, a step that reads is refused before it starts, as a call is.
+ */
+export const readInSteps = function* <T>(produce: () => Generator<T>, owners: ReadonlyArray<object>, limits: OperationLimits): Generator<T> {
+  const kept = operationBudgets(limits);
+  const step = <R>(run: () => R, refuse: boolean): R => {
+    const scopes = nearestOwners(owners, operation => operation.kind === 'scope');
+    // Listed first, the scopes' budgets throw their own errors on a tie with the read's.
+    const budgets =
+      scopes.length === 0
+        ? kept
+        : {
+            meter: processedBytesBudget(Number.POSITIVE_INFINITY, [...scopes.map(scope => scope.budgets.meter), kept.meter]),
+            images: imageBytesBudget(Number.POSITIVE_INFINITY, [...scopes.map(scope => scope.budgets.images), kept.images]),
+            charged: kept.charged,
+          };
+    const meter = capped(owners, budgets.meter);
+    const exhausted = refuse ? meter.exhausted() : undefined;
+    if (exhausted !== undefined) {
+      throw exhausted.error();
+    }
+    return installed({ owners, budgets: { ...budgets, meter }, kind: 'call' }, run, []);
+  };
+  const iterator = step(produce, false);
   try {
     for (;;) {
-      const next = withBudgets(budgets, () => iterator.next());
+      const next = step(() => iterator.next(), true);
       if (next.done === true) {
         return;
       }
       yield next.value;
     }
   } finally {
-    withBudgets(budgets, () => iterator.return(undefined));
+    step(() => iterator.return(undefined), false);
   }
+};
+
+/** A meter that charges, refuses and reports the room of the running operation's meter at each use, for work that keeps one meter across steps run under different budgets. */
+export const runningMeter: WorkMeter = {
+  get remaining(): number {
+    return currentMeter().remaining;
+  },
+  charge: (steps: number): void => {
+    currentMeter().charge(steps);
+  },
+  refuse: (): never => currentMeter().refuse(),
 };

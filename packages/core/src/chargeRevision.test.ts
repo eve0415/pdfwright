@@ -2984,6 +2984,12 @@ const chargeMeasurements = () => {
       expect(loadCharge(inputs.imageRowsSource), 'Loading must cost less than reading the rows.').toBeLessThan(charge);
       return charge;
     },
+    'imageRows.flatePngInBudget': () =>
+      charged(inputs.imageRowsSource, document => {
+        for (const row of document.imageRows(pdfReference(10, 0))) {
+          expect(row.length).toBe(384);
+        }
+      }),
     ...Object.fromEntries(
       Object.entries({ unfiltered: 10, identityCrypt: 11 }).map(([name, number]) => [
         `imageRows.${name}`,

@@ -16,7 +16,7 @@ import { pdfName } from '../object/pdfObject.ts';
 import { isSourceStreamBytes, readStreamBytes, streamSpans } from '../object/streamBytes.ts';
 
 import { resolveStream } from './loadedStreams.ts';
-import { currentMeter } from './operation.ts';
+import { runningMeter } from './operation.ts';
 
 /** Options for reading an image's rows. An invalid value throws InvalidArgumentError with reason `stream-options`. */
 export interface ImageRowsOptions {
@@ -138,7 +138,8 @@ export const openImageRows = (objects: EditedObjects, reference: PdfReference, o
   // The producer is the one the stream has now, so that an edit before the first row, which can drop or replace it, cannot pair its data with these filters and this geometry.
   const generate = objects.streamGenerator(reference.objectNumber);
   return function* (): Generator<Uint8Array<ArrayBuffer>> {
-    const meter = currentMeter();
+    // Each step of the read can run under different budgets, so every charge goes to the meter of the step that makes it.
+    const meter = runningMeter;
     const generated = generate?.();
     const data = readStreamBytes(generated ?? stream.data);
     // Data still in a source read in pages is read a page at a time as the filters ask for it.
