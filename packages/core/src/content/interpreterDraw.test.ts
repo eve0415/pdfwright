@@ -27,6 +27,11 @@ const SIMPLE_FONT: TestObject = {
   body: '<</Type/Font/Subtype/Type1/BaseFont/Helvetica/FirstChar 32/LastChar 65/Widths[278 278 355 556 556 889 667 191 333 333 389 584 278 333 278 278 556 556 556 556 556 556 556 556 556 556 278 278 584 584 584 556 1015 667]>>',
 };
 
+// A coloured tiling pattern whose cell fills its BBox.
+const filledCell = (number: number): TestObject => ({
+  number,
+  body: streamBody('/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 5 5]/XStep 5/YStep 5/Resources<<>>', '0 0 5 5 re f'),
+});
 const form = (number: number, dictionary: string, content: string): TestObject => ({
   number,
   body: streamBody(`/Type/XObject/Subtype/Form${dictionary}`, content),
@@ -217,7 +222,7 @@ const eventText = (event: DrawEvent): string => {
       return `${String(event.sequence)} begin-soft-mask ${String(event.mask.subtype)} ${String(event.mask.group?.objectNumber)}`;
     }
     case 'begin-tiling': {
-      return `${String(event.sequence)} begin-tiling ${String(event.reference?.objectNumber)} for ${String(event.paint)} alpha ${String(event.alpha)} @ ${matrixText(event.state.ctm)}`;
+      return `${String(event.sequence)} begin-tiling ${String(event.reference?.objectNumber)} for ${String(event.paint)} space ${String(event.space)} alpha ${String(event.alpha)} @ ${matrixText(event.state.ctm)}`;
     }
     default: {
       return `${String(event.sequence)} ${event.kind} ${String(event.begin)}`;
@@ -637,7 +642,7 @@ describe('groups', () => {
       '0 begin-group 110 alpha 0.25 Normal isolated false knockout false @ 1 0 0 1 0 0',
       '1 clip nonzero 0 0 m 100 0 l 100 100 l 0 100 l h @ 1 0 0 1 0 0',
       '2 paint fill nonzero 0 0 m 10 0 l 10 10 l 0 10 l h @ 1 0 0 1 0 0',
-      '3 begin-tiling 111 for 2 alpha 0.5 @ 1 0 0 1 3 4',
+      '3 begin-tiling 111 for 2 space 0 alpha 0.5 @ 1 0 0 1 3 4',
       `4 clip ${cellBox}`,
       '5 paint fill nonzero 0 0 m 50 0 l 50 50 l 0 50 l h @ 1 0 0 1 3 4',
       '6 end-tiling 3',
@@ -653,6 +658,18 @@ describe('groups', () => {
       'page/form',
       'page/form/tiling-pattern',
     ]);
+  });
+
+  it("gives each cell the index of the paint's own space whose pattern it is, the fill's before the stroke's", () => {
+    const { events } = drawRun({ content: '/Pattern cs /P scn /Pattern CS /Q SCN 0 0 10 10 re B', resources: '/Pattern<</P 111 0 R/Q 112 0 R>>' }, [
+      filledCell(111),
+      filledCell(112),
+    ]);
+    expect(
+      events.flatMap(event =>
+        event.kind === 'begin-tiling' ? [`${String(event.reference?.objectNumber)} for ${String(event.paint)} space ${String(event.space)}`] : [],
+      ),
+    ).toStrictEqual(['111 for 0 space 0', '112 for 0 space 1']);
   });
 
   it('reports whether a group or a cell is hidden, the soft mask a group is drawn with, and whether a cell is coloured', () => {

@@ -13,6 +13,7 @@ import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { cutRows } from '../filter/cutRows.ts';
 import { readStreamFilters } from '../filter/decodeStream.ts';
+import { predictorRowBytes } from '../filter/predictor.ts';
 import { checkedPredictors, streamedChunks } from '../filter/streamedChunks.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { inMemory } from '../object/publicObject.ts';
@@ -38,6 +39,11 @@ export interface ImageRowsOptions {
    * It bounds every row the generator reads, inside a budget's entry or not. Past it, reading a row throws ResourceLimitError with reason `max-filter-output-bytes`, unless `maxProcessedBytes` has the same bytes left or fewer, which then throws its own error.
    */
   readonly maxFilterOutputBytes?: number;
+  /**
+   * Which FlateDecode or LZWDecode predictor rows the read accepts: `within-image-row`, the default, those no longer than the image row, for every predictor in the chain, refusing a longer one with ResourceLimitError `predictor-row-bytes` before any data is read; `any`, every row maxRowBytes allows.
+   * ISO 32000-1:2008, 7.4.4.3, Table 8 gives a predictor its own Colors, BitsPerComponent and Columns, so its rows can differ from the image's; a shorter row is read in either mode.
+   */
+  readonly predictorRows?: 'within-image-row' | 'any';
   /**
    * Called by the call, before it follows each indirect reference after the stream itself, cache hits included: F, then Filter and its items, then DecodeParms and its items (ISO 32000-1:2008, 7.3.8.2, Table 5), then Width, Height, ImageMask, BitsPerComponent and, unless ImageMask is true, ColorSpace and what counting its components reads (8.9.5.1, Table 89): the family name, an ICCBased stream and its N, a DeviceN names array or an Indexed hival, but not a Range or a Lab dictionary, then the decoder values of every filter, which are Predictor, Colors, BitsPerComponent, Columns and EarlyChange (7.4.4.3, Table 8) and the Crypt filter's Name (7.4.10, Table 14).
    * A reference that appears several times is reported each time it is followed, and each `read` returns the object its own follow resolves, so two references to one object can give two equal objects, as when the document keeps no parsed object. Reading the rows follows nothing more and reports nothing. Not reported: an indirect Length, which is read with the stream, and the objects that the generated data of an image `convertToCmyk` converted is produced from.
@@ -87,6 +93,15 @@ const readCount = (options: unknown, name: 'maxRowBytes' | 'maxProcessedBytes' |
     throw new InvalidArgumentError(`${name} must be a non-negative safe integer`, 'stream-options');
   }
   return value;
+};
+
+// The option predictorRows of `options`, which readCount has checked are an object, `within-image-row` when absent.
+const readPredictorRows = (options: unknown): 'within-image-row' | 'any' => {
+  const value = typeof options === 'object' && options !== null && 'predictorRows' in options ? options.predictorRows : undefined;
+  if (value === undefined || value === 'within-image-row' || value === 'any') {
+    return value ?? 'within-image-row';
+  }
+  throw new InvalidArgumentError('predictorRows must be within-image-row or any', 'stream-options');
 };
 
 /** The processed bytes a read of rows may charge its own budgets under `options`, for a document whose own limit is `documentLimit`: the smaller of the two, or the document's when `options` sets none. Invalid options throw InvalidArgumentError with reason `stream-options`. */
@@ -152,6 +167,7 @@ export const openImageRows = (
   show: ShowObject = inMemory,
 ): (() => Generator<Uint8Array<ArrayBuffer>>) => {
   const maxRowBytes = readCount(options, 'maxRowBytes') ?? DEFAULT_MAX_ROW_BYTES;
+  const predictorRows = readPredictorRows(options);
   const maxFilterOutputBytes = readCount(options, 'maxFilterOutputBytes');
   const observer = typeof options === 'object' && options !== null && 'onIndirectRead' in options ? options.onIndirectRead : undefined;
   if (observer !== undefined && !isIndirectReadObserver(observer)) {
@@ -180,8 +196,16 @@ export const openImageRows = (
   // ISO 32000-1:2008, 8.9.3: each row starts on a byte boundary.
   const size = Math.ceil((width * components * bitsPerComponent) / 8);
   checkRow(size, 'an image row', maxRowBytes);
+  // ISO 32000-1:2008, 7.4.4.3, Table 8 gives each predictor its own Colors, BitsPerComponent and Columns. A predictor row longer than the image row is refused unless asked for, before any data is read, so that the image's own row bounds the decoded bytes one predictor row spans (CWE-400); a shorter one is read either way.
   for (const parameters of checkedPredictors(filters, follow)) {
-    checkRow(Math.ceil((parameters.columns * parameters.colors * parameters.bitsPerComponent) / 8), 'a predictor row', maxRowBytes);
+    const predictorRow = predictorRowBytes(parameters);
+    checkRow(predictorRow, 'a predictor row', maxRowBytes);
+    if (predictorRows === 'within-image-row' && predictorRow > size) {
+      throw new ResourceLimitError(
+        'predictor-row-bytes',
+        `a predictor row of ${String(predictorRow)} bytes is longer than the image row of ${String(size)} bytes`,
+      );
+    }
   }
   // A chain of no filter that decodes gives the stream's own bytes, which decodeStream charges once more for the copy it returns, unless they are a single array a producer generated.
   const decodes = filters.some(({ name }) => name !== 'Crypt');
@@ -199,7 +223,15 @@ export const openImageRows = (
     meter.charge(data.byteLength);
     // CWE-409: the filters' output, which a whitespace-padded ASCIIHexDecode input (ISO 32000-1:2008, 7.4.2) can make far larger than the rows, is bounded across every step of the read when maxFilterOutputBytes is set; the encoded data and a copy no filter produces are charged only to the step's budgets, as decodeStream counts them.
     const outputMeter = maxFilterOutputBytes === undefined ? meter : new FilterOutputMeter(maxFilterOutputBytes, meter);
-    const chunks = streamedChunks(data, filters, { meter: outputMeter, memory: HELD, deref, warn: () => undefined, maxDecodedBytes });
+    // The predictor rows were checked against the image row when the read was opened.
+    const chunks = streamedChunks(data, filters, {
+      meter: outputMeter,
+      memory: HELD,
+      deref,
+      warn: () => undefined,
+      maxDecodedBytes,
+      maxPredictorRowBytes: Number.POSITIVE_INFINITY,
+    });
     const copied = decodes || (generated !== undefined && isUint8Array(generated)) ? chunks : chargedCopy(chunks, data.byteLength, meter);
     yield* cutRows(copied, size, height);
   };

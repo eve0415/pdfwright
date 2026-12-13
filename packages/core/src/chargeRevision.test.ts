@@ -115,6 +115,8 @@ const expectedInputs = {
   unequalPatchMeshSource: '678cee94b8b6b040a07a6ae789f68b222943b1d9159519f47601353b1237b336',
   mismatchedShadingSource: 'dcfe6d6eec9fc6036875bce1c13fbf633d03634405d675f99a489f3bc0243272',
   shadingPatternSource: '07eacad0d1d72d5ea9295beea1a8ba9d841688f45e15f04f8657fc8b9106ce73',
+  tilingPatternSource: '94364f10f42467f7ef7b22e6c1ca714f080de86edfaa9b3b331d60ffd06a2c31',
+  tilingPatternReachSource: '0681649f9a6afdff50fa04a9c74798b79b40bcc80265e5e0acb088fe12b1c345',
   repeatedShadingSource: 'd2893fcb33c5b9349dc95bc72b47d0c02477e687d1b73fe221d5301784b47387',
   clipPathsGlyphsSource: '25d9b98e3bf952b68e7c736945f29fccd22f7af8e5e2c0f1898b6ab42b8c4259',
   clipPathsNodeSource: '5f49002782b08ab5eede526bf9d56c3068cd0b3d151d95feaa234e4260e4e02b',
@@ -134,6 +136,7 @@ const expectedInputs = {
   oneBitImageSource: 'd017a581f52e6dcbe5542582c9e8023f4a77405433d32072d64e8f42aaeb85ac',
   predictorImageSource: '480662faef9a953cceecb8c40241b696fddfdc974d4d39e190728c0fb12a3846',
   tiffPredictorImageSource: 'b6e1ea5baa194e59a1635ae12aa13942af56114e4dc56c814843ecca8d51c592',
+  predictorRowShapesSource: '6ba5e766e0cc6e99949aa564d5d8ed856b8cb424260d31db0f35cc7b62e857e8',
   cmykImageSource: 'd518671a4766f0f9508663a4ad8533da851553e094b7c7208f0497a75824db05',
   jpegScansSource: 'cbdcd438e931c5f7a8ff199d6001816e4559f5720a75e0ed553969cb65001e21',
   chainedJpegSource: '8deab366c2240ef75cb9686c1c0b84564e0eda40cbccc2532d748d341871080e',
@@ -1739,7 +1742,7 @@ const oneBitImageSource = (): Uint8Array<ArrayBuffer> =>
     imageObject('/Width 8/Height 3/ColorSpace/DeviceGray/BitsPerComponent 1', Uint8Array.of(0b1100_1010, 0b0111_0001, 0b1000_0110)),
   ]);
 
-// A Flate DeviceGray image of 6 by 4 samples whose rows carry the PNG Up predictor (ISO 32000-1:2008, 7.4.4.4), each row charged before it is undone, beside the output undoing it charges.
+// A Flate DeviceGray image of 6 by 4 samples whose rows carry the PNG Up predictor (ISO 32000-1:2008, 7.4.4.4), undone as its bytes arrive and charged its output as the predictor yields it.
 const predictorImageSource = (): Uint8Array<ArrayBuffer> => {
   const rows = [
     [2, 40, 90, 15, 200, 7, 120],
@@ -1758,7 +1761,7 @@ const predictorImageSource = (): Uint8Array<ArrayBuffer> => {
   ]);
 };
 
-// A Flate DeviceRGB image of 4 by 3 samples whose rows carry the TIFF predictor, each component a difference from the one to its left (ISO 32000-1:2008, 7.4.4.4), each row charged before it is undone, beside the output undoing it charges.
+// A Flate DeviceRGB image of 4 by 3 samples whose rows carry the TIFF predictor, each component a difference from the one to its left (ISO 32000-1:2008, 7.4.4.4), undone as its bytes arrive and charged its output as the predictor yields it.
 const tiffPredictorImageSource = (): Uint8Array<ArrayBuffer> => {
   const samples = Array.from({ length: 36 }, (_, index) => (index * 41 + 17) % 256);
   const differences = samples.map((sample, index) => (index % 12 < 3 ? sample : (sample - (samples[index - 3] ?? 0) + 256) % 256));
@@ -1768,6 +1771,31 @@ const tiffPredictorImageSource = (): Uint8Array<ArrayBuffer> => {
       body: flate(
         '/Type/XObject/Subtype/Image/Width 4/Height 3/ColorSpace/DeviceRGB/BitsPerComponent 8/DecodeParms<</Predictor 2/Colors 3/Columns 4>>',
         Uint8Array.from(differences),
+      ),
+    },
+  ]);
+};
+
+// A page that draws two Flate DeviceGray images whose predictor rows differ from their rows (ISO 32000-1:2008, 7.4.4.3, Table 8): object 10, of 3,509 by 1 samples, under TIFF Predictor 2 of rows of 4,194,304 samples of 1 bit, 524,288 bytes, longer than its row; object 11, of 9 by 3 samples, under the PNG Up predictor of rows of 4 samples, shorter than its rows, the last of which holds 3 samples.
+const predictorRowShapesSource = (): Uint8Array<ArrayBuffer> => {
+  const samples = Array.from({ length: 27 }, (_, index) => (index * 29 + 7) % 256);
+  const up = Array.from({ length: 7 }, (_, row) => [
+    2,
+    ...samples.slice(row * 4, row * 4 + 4).map((sample, column) => (sample - (row === 0 ? 0 : (samples[(row - 1) * 4 + column] ?? 0)) + 256) % 256),
+  ]).flat();
+  return renderSource('/XObject<</Long 10 0 R/Short 11 0 R>>', 'q 35 0 0 1 0 20 cm /Long Do Q q 9 0 0 3 4 4 cm /Short Do Q', [
+    {
+      number: 10,
+      body: flate(
+        '/Type/XObject/Subtype/Image/Width 3509/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8/DecodeParms<</Predictor 2/BitsPerComponent 1/Columns 4194304>>',
+        Uint8Array.from({ length: 524_288 }, (_, index) => (index * 37 + 11) % 256),
+      ),
+    },
+    {
+      number: 11,
+      body: flate(
+        '/Type/XObject/Subtype/Image/Width 9/Height 3/ColorSpace/DeviceGray/BitsPerComponent 8/DecodeParms<</Predictor 12/Columns 4>>',
+        Uint8Array.from(up),
       ),
     },
   ]);
@@ -2733,6 +2761,36 @@ const shadingPatternSource = (): Uint8Array<ArrayBuffer> =>
     '/Pattern cs /P scn 1 1 38 28 re f',
   );
 
+// A path filled through a coloured tiling pattern whose BBox is wider than its step, so that its copies overlap, and one filled through an uncoloured tiling pattern, each cell drawn once into a tile.
+const tilingPatternSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource('/Pattern<</P 5 0 R/Q 6 0 R>>/ColorSpace<</U[/Pattern/DeviceRGB]>>', '/Pattern cs /P scn 1 1 38 18 re f /U cs 0 0 1 /Q scn 1 20 38 9 re f', [
+    {
+      number: 5,
+      body: streamBody(
+        '/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 6 4]/XStep 4/YStep 4/Matrix[1 0 0 1 0.5 0]/Resources<<>>',
+        '1 0 0 rg 0 0 3 3 re f 0 0 1 rg 3 1 3 3 re f',
+      ),
+    },
+    { number: 6, body: streamBody('/PatternType 1/PaintType 2/TilingType 1/BBox[0 0 3 3]/XStep 5/YStep 3/Resources<<>>', '0 0 3 1 re f 1 0 1 3 re f') },
+  ]);
+
+// A path filled through a cell of 3000 by 3000 placed so that the page shows one copy's u 1000 to 1038, whose tile holds only the pixels the fill reaches; then a fill at ca 0 and one beyond the page through a cell of 600 by 600 repeated every 10, whose copies overlap, neither of which makes a tile.
+const tilingPatternReachSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource(
+    '/Pattern<</P 5 0 R/Q 6 0 R>>/ExtGState<</Z<</ca 0>>>>',
+    '/Pattern cs /P scn 1 1 38 28 re f q /Z gs /Q scn 1 1 10 10 re f Q /Q scn -50 -50 10 10 re f',
+    [
+      {
+        number: 5,
+        body: streamBody(
+          '/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 3000 3000]/XStep 3000/YStep 3000/Matrix[1 0 0 1 -1000 -1000]/Resources<<>>',
+          '0 0 1 rg 0 0 3000 3000 re f 1 0 0 rg 1000 1000 20 20 re f',
+        ),
+      },
+      { number: 6, body: streamBody('/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 600 600]/XStep 10/YStep 10/Resources<<>>', '1 0 0 rg 0 0 600 600 re f') },
+    ],
+  );
+
 const sha256 = async (bytes: Uint8Array<ArrayBuffer>): Promise<string> => new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)).toHex();
 const hashBytes = async (entries: Readonly<Record<string, Uint8Array<ArrayBuffer>>>) =>
   Object.fromEntries(await Promise.all(Object.entries(entries).map(async ([name, bytes]) => [name, await sha256(bytes)] as const)));
@@ -2993,6 +3051,8 @@ const inputs = {
   unequalPatchMeshSource: unequalPatchMeshSource(),
   mismatchedShadingSource: mismatchedShadingSource(),
   shadingPatternSource: shadingPatternSource(),
+  tilingPatternSource: tilingPatternSource(),
+  tilingPatternReachSource: tilingPatternReachSource(),
   repeatedShadingSource: repeatedShadingSource(),
   keptFontEntriesSource: keptFontEntriesSource(),
   cidWidthsSource: cidWidthsSource(),
@@ -3058,6 +3118,7 @@ const inputs = {
   oneBitImageSource: oneBitImageSource(),
   predictorImageSource: predictorImageSource(),
   tiffPredictorImageSource: tiffPredictorImageSource(),
+  predictorRowShapesSource: predictorRowShapesSource(),
   cmykImageSource: cmykImageSource(),
   jpegScansSource: jpegScansSource(),
   chainedJpegSource: chainedJpegSource(),
@@ -3385,6 +3446,11 @@ const chargeMeasurements = () => {
         },
       ]),
     ),
+    'imageRows.longPredictorRow': () =>
+      charged(inputs.predictorRowShapesSource, document => {
+        const rows = Array.from(document.imageRows(pdfReference(10, 0), { predictorRows: 'any' }));
+        expect(rows.map(row => row.length)).toStrictEqual([3509]);
+      }),
     // Under a maxDecodedBytes of 64,887, the predictor's failure ends the reading of the FlateDecode output it reads from once it has read past 64,887 bytes and a tag for each of its rows, which the first chunk of 65,536 bytes does not pass.
     'imageRows.failedPredictor': () =>
       chargedOn(() => {
@@ -3721,6 +3787,8 @@ const chargeMeasurements = () => {
     'renderPage.unequalPatchMesh': () => drawn(inputs.unequalPatchMeshSource),
     'renderPage.mismatchedShading': () => rendered(inputs.mismatchedShadingSource),
     'renderPage.shadingPattern': () => drawn(inputs.shadingPatternSource),
+    'renderPage.tilingPattern': () => drawn(inputs.tilingPatternSource),
+    'renderPage.tilingPatternReach': () => drawn(inputs.tilingPatternReachSource),
     'renderPage.repeatedShading': () => rendered(inputs.repeatedShadingSource),
     'renderPage.clipPathsGlyphs': () => renderedUntil(inputs.clipPathsGlyphsSource, 'clip-paths'),
     'renderPage.clipPathsNode': () => renderedUntil(inputs.clipPathsNodeSource, 'clip-paths'),
@@ -3741,6 +3809,13 @@ const chargeMeasurements = () => {
     'renderPage.oneBitImage': () => drawn(inputs.oneBitImageSource),
     'renderPage.predictorImage': () => drawn(inputs.predictorImageSource),
     'renderPage.tiffPredictorImage': () => drawn(inputs.tiffPredictorImageSource),
+    // The image whose predictor row is longer than its row is drawn as the placeholder.
+    'renderPage.predictorRowShapes': () =>
+      charged(inputs.predictorRowShapesSource, document => {
+        const { warnings } = renderPage(document, 0, { size: PPI_72 });
+        expect(warnings.map(({ kind, reason }) => [kind, reason])).toStrictEqual([['image-over-limit', 'predictor-row-bytes']]);
+      }),
+    'renderPage.longPredictorRow': () => drawn(inputs.predictorRowShapesSource, { predictorRows: 'any' }),
     'renderPage.cmykImage': () => drawn(inputs.cmykImageSource),
     'renderPage.jpegScans': () => drawn(inputs.jpegScansSource),
     'renderPage.jpegScansImageBytes': () => drawnImageBytes(inputs.jpegScansSource),

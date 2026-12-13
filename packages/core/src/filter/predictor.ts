@@ -38,7 +38,8 @@ export const paeth = (left: number, above: number, upperLeft: number): number =>
   return toAbove <= toUpperLeft ? above : upperLeft;
 };
 
-const pngRowBytes = ({ colors, bitsPerComponent, columns }: PredictorParameters): number => Math.ceil((colors * bitsPerComponent * columns) / 8);
+/** The bytes of a predictor row, without a PNG row's tag: Columns samples of Colors components of BitsPerComponent bits, rounded up to whole bytes (ISO 32000-1:2008, 7.4.4.3, Table 8). */
+export const predictorRowBytes = ({ colors, bitsPerComponent, columns }: PredictorParameters): number => Math.ceil((colors * bitsPerComponent * columns) / 8);
 
 /** Largest predictor input that can decode to maxDecodedBytes, including any PNG row tags. */
 export const predictorInputLimit = (parameters: PredictorParameters, maxDecodedBytes: number): number => {
@@ -47,12 +48,12 @@ export const predictorInputLimit = (parameters: PredictorParameters, maxDecodedB
   }
   validatePredictor(parameters);
   // The decoder accepts a partial last row, including a tag followed by no samples.
-  return Math.min(Number.MAX_SAFE_INTEGER, maxDecodedBytes + Math.floor(maxDecodedBytes / pngRowBytes(parameters)) + 1);
+  return Math.min(Number.MAX_SAFE_INTEGER, maxDecodedBytes + Math.floor(maxDecodedBytes / predictorRowBytes(parameters)) + 1);
 };
 
 // ISO 32000-1:2008, 7.4.4.4: "The postprediction data for each PNG-predicted row shall begin with an explicit algorithm tag", and the PNG group predicts each byte from the corresponding byte of earlier samples.
 const undoPng = (data: Uint8Array, parameters: PredictorParameters, meter: WorkMeter | undefined): Uint8Array<ArrayBuffer> => {
-  const rowBytes = pngRowBytes(parameters);
+  const rowBytes = predictorRowBytes(parameters);
   const bytesPerPixel = Math.max(1, Math.ceil((parameters.colors * parameters.bitsPerComponent) / 8));
   const rowCount = Math.ceil(data.length / (rowBytes + 1));
   meter?.charge(data.length - rowCount);
@@ -88,53 +89,61 @@ const undoPng = (data: Uint8Array, parameters: PredictorParameters, meter: WorkM
   return output;
 };
 
-interface Component {
-  readonly index: number;
-  readonly bits: number;
-}
-
-const readComponent = (row: Uint8Array, { index, bits }: Component): number => {
+// The components of a row, packed from the high-order bit (ISO 32000-1:2008, 7.4.4.4: "Samples and their components shall be packed into bytes from high-order to low-order bits"), read and written with integer operations.
+const readComponent = (row: Uint8Array, index: number, bits: number): number => {
   if (bits === 8) {
     return row[index] ?? 0;
   }
   if (bits === 16) {
-    return (row[index * 2] ?? 0) * 256 + (row[index * 2 + 1] ?? 0);
+    return ((row[index * 2] ?? 0) << 8) | (row[index * 2 + 1] ?? 0);
   }
-  // "Samples and their components shall be packed into bytes from high-order to low-order bits."
   const bit = index * bits;
-  const shift = 8 - bits - (bit % 8);
-  return Math.floor((row[Math.floor(bit / 8)] ?? 0) / 2 ** shift) % 2 ** bits;
+  return ((row[Math.floor(bit / 8)] ?? 0) >>> (8 - bits - (bit % 8))) & ((1 << bits) - 1);
 };
 
-const writeComponent = (row: Uint8Array, { index, bits }: Component, value: number): void => {
+const writeComponent = (row: Uint8Array, index: number, bits: number, value: number): void => {
   if (bits === 8) {
     row[index] = value;
   } else if (bits === 16) {
-    row[index * 2] = Math.floor(value / 256);
-    row[index * 2 + 1] = value % 256;
+    row[index * 2] = value >>> 8;
+    row[index * 2 + 1] = value & 0xff;
   } else {
     const bit = index * bits;
     const shift = 8 - bits - (bit % 8);
     const byte = Math.floor(bit / 8);
-    const current = row[byte] ?? 0;
-    const cleared = current - (Math.floor(current / 2 ** shift) % 2 ** bits) * 2 ** shift;
-    row[byte] = cleared + value * 2 ** shift;
+    row[byte] = ((row[byte] ?? 0) & ~(((1 << bits) - 1) << shift)) | (value << shift);
   }
 };
 
-// ISO 32000-1:2008, 7.4.4.4, NOTE 1: "TIFF Predictor 2 predicts that each colour component of a sample is the same as the corresponding colour component of the sample immediately to its left."
+/**
+ * Undoes TIFF Predictor 2 in place on the components `from` to `to` of `row`, each of `bits` bits, given that those before `from` are undone: ISO 32000-1:2008, 7.4.4.4, NOTE 1, each component of a sample is predicted from the same component of the sample to its left, so each is the sum of its own value and that one's, modulo 2^bits, and the first sample's `colors` components have nothing to their left.
+ * The bits after the last component of a row are left as they are.
+ */
+export const undoTiffComponents = (row: Uint8Array, colors: number, bits: number, from: number, to: number): void => {
+  if (bits === 8) {
+    for (let index = Math.max(from, colors); index < to; index++) {
+      row[index] = ((row[index] ?? 0) + (row[index - colors] ?? 0)) & 0xff;
+    }
+    return;
+  }
+  const mask = bits === 16 ? 0xff_ff : (1 << bits) - 1;
+  for (let index = Math.max(from, colors); index < to; index++) {
+    writeComponent(row, index, bits, (readComponent(row, index, bits) + readComponent(row, index - colors, bits)) & mask);
+  }
+};
+
+/** The components of `length` bytes of a TIFF Predictor 2 row of `parameters` whose bits have all arrived: all of them for a whole row, and for a partial one each whose last bit it holds. */
+export const wholeTiffComponents = ({ colors, bitsPerComponent, columns }: PredictorParameters, length: number): number =>
+  Math.min(colors * columns, Math.floor((length * 8) / bitsPerComponent));
+
+// ISO 32000-1:2008, 7.4.4.4 does not say how a partial last row is undone: it is undone as far as its whole components go, as a PNG-predicted one is and as MuPDF undoes it, and the part of a 16-bit component after them is left as it is.
 const undoTiff = (data: Uint8Array, parameters: PredictorParameters, meter: WorkMeter | undefined): Uint8Array<ArrayBuffer> => {
-  const { colors, bitsPerComponent: bits, columns } = parameters;
-  const rowBytes = Math.ceil((colors * bits * columns) / 8);
+  const rowBytes = predictorRowBytes(parameters);
   meter?.charge(data.byteLength);
   const output = Uint8Array.from(data);
-  const modulus = 2 ** bits;
-  for (let start = 0; start + rowBytes <= output.length; start += rowBytes) {
+  for (let start = 0; start < output.length; start += rowBytes) {
     const row = output.subarray(start, start + rowBytes);
-    for (let index = colors; index < colors * columns; index++) {
-      const component = { index, bits };
-      writeComponent(row, component, (readComponent(row, component) + readComponent(row, { index: index - colors, bits })) % modulus);
-    }
+    undoTiffComponents(row, parameters.colors, parameters.bitsPerComponent, 0, wholeTiffComponents(parameters, row.length));
   }
   return output;
 };
