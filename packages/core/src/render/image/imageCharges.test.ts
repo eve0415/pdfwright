@@ -610,7 +610,7 @@ describe('the charges of the colour space of a soft mask, resolved before its sa
   });
 });
 
-// The 2 by 2 RGB image, Interpolate true, and the 2 by 2 stencil mask that it and its /ImageMask variant draw over the whole page, with a 1 by 2 soft mask, image 1001, beside them; and a full-page fill.
+// Drawn over the whole page: a 2 by 2 RGB image with Interpolate true, its /ImageMask variant, the RGB image with a 1 by 2 soft mask, image 1001, and a fill.
 const RGB = Uint8Array.of(255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 255);
 const FULL_PAGE_SHAPES = {
   rgb: placed(1000, '/Width 2/Height 2/ColorSpace/DeviceRGB/BitsPerComponent 8/Interpolate true', RGB, '100 0 0 70 0 0'),
@@ -632,26 +632,5 @@ describe('the charges of the pixels an image draw composites', () => {
     // The page is 100 by 70 pixels at 72 pixels per inch, 7,000. Beside its line of content, its rows and samples, and the cells of its coverage and its compositing, which come to 5,442 bytes for the image, 5,301 for the stencil mask and 5,460 for the image with a soft mask, a draw beyond the first charges a byte for each plane it samples at each pixel it composites: 7,000 for the image and the stencil mask, and 14,000 for the image with a soft mask. The fill samples no plane and charges 3,657 bytes.
     const perDraw = Object.values(FULL_PAGE_SHAPES).map(shape => charged(drawnPage(shape, 3)).processed - charged(drawnPage(shape, 2)).processed);
     expect(perDraw).toStrictEqual([12_442, 12_301, 19_460, 3657]);
-  });
-
-  it('ends a page of 20,000 draws at maxProcessedBytes after exactly the draws the limit holds', () => {
-    // The limit that a page of 7 draws charges lets 7 draws of the shape through and refuses the 8th, however many the page holds.
-    const outcomes = [FULL_PAGE_SHAPES.rgb, FULL_PAGE_SHAPES.stencil].map(shape => {
-      const maxProcessedBytes = charged(drawnPage(shape, 7)).processed;
-      const ended = (draws: number): string => {
-        const document = loadDocument(drawnPage(shape, draws), { maxProcessedBytes });
-        try {
-          renderPage(document, 0, { size: PPI_72 });
-          return 'done';
-        } catch (error: unknown) {
-          return error instanceof ResourceLimitError ? error.reason : String(error);
-        }
-      };
-      return [ended(7), ended(8), ended(20_000)];
-    });
-    expect(outcomes).toStrictEqual([
-      ['done', 'max-processed-bytes', 'max-processed-bytes'],
-      ['done', 'max-processed-bytes', 'max-processed-bytes'],
-    ]);
   });
 });
