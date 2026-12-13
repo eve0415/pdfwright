@@ -471,6 +471,24 @@ describe('loading from a random-access source', () => {
     }
   });
 
+  it('compares the data of two copies of a stream of three pages a page of each at a time, reading neither past their first difference', () => {
+    // The later copy has the same length and begins with b, so that its first page of data differs from the earlier copy's.
+    const bytes = threePageCopies(`b${'a'.repeat(3 * PAGE - 1)}`);
+    const text = latin1Text(bytes);
+    const earlier = text.indexOf('stream\n') + 'stream\n'.length;
+    const later = text.indexOf('stream\n', text.lastIndexOf('4 0 obj')) + 'stream\n'.length;
+    const reads: Array<readonly [number, number]> = [];
+    const paged = loadDocument(sourceOf(bytes, reads), { sourcePageBytes: PAGE, recovery: 'latest' });
+    // The comparison reads the first page of the earlier copy's data and then the first of the later copy's, and stops.
+    expect([paged.warnings.map(({ code }) => code), reads.slice(-2)]).toStrictEqual([
+      ['recovery-ambiguous-object', 'xref-reconstructed'],
+      [
+        [earlier, PAGE - earlier],
+        [later, Math.ceil(later / PAGE) * PAGE - later],
+      ],
+    ]);
+  });
+
   it("charges a reconstruction's scan of every page to maxLoadProcessedBytes, refusing it after reading no more than the allowance, a page and the head and tail of the file", () => {
     // The objects, `pages` pages of NUL bytes and a trailer whose startxref points past the end of the file.
     const padded = (pages: number): Uint8Array =>
