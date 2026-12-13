@@ -300,6 +300,7 @@ export const compareDocuments = (a: LoadedDocument, b: LoadedDocument, options: 
     maxProcessedBytes: Math.min(sides.a.maxProcessedBytes, sides.b.maxProcessedBytes),
     maxImageBytes: Math.min(sides.a.maxImageBytes, sides.b.maxImageBytes),
     maxSourceReadBytes: Math.min(sides.a.maxSourceReadBytes, sides.b.maxSourceReadBytes),
+    stops: [...(sides.a.stops ?? []), ...(sides.b.stops ?? [])],
   };
   return withOperation([a, b], limits, () => {
     sides.a.materializeFonts();

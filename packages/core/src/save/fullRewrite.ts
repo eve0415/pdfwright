@@ -680,7 +680,7 @@ export class FullRewriter {
       const warningCount = this.warnings.length;
       const packed = this.pack(candidates);
       // Packing already charged each rewritten original. Both layouts can reread it from the bounded cache or the source.
-      const reread = operationBudgets({ maxProcessedBytes: Number.POSITIVE_INFINITY, maxImageBytes: this.input.maxImageBytes });
+      const reread = operationBudgets({ maxProcessedBytes: Number.POSITIVE_INFINITY, maxImageBytes: this.input.maxImageBytes, stops: this.input.stops });
       const skipped = this.writeLayout(packed, reread);
       if (skipped !== undefined) {
         this.entries = entries;
@@ -698,6 +698,7 @@ export class FullRewriter {
         ...details,
         maxProcessedBytes: this.input.maxProcessedBytes,
         maxImageBytes: this.input.maxImageBytes,
+        stops: this.input.stops,
         owner: this.input.owner,
       });
     }

@@ -5,7 +5,7 @@ import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 
 import { absorbRejection, deferred } from './deferredResult.ts';
 import { internalsOf } from './documentInternals.ts';
-import { operationBudgets, withScope } from './operation.ts';
+import { isStopCallback, operationBudgets, stopCheck, withScope } from './operation.ts';
 
 /** The limits of a budget. Each defaults to, and is capped at, the smallest of the budget's documents' own limit of that name. */
 export interface BudgetOptions {
@@ -15,6 +15,11 @@ export interface BudgetOptions {
   readonly maxImageBytes?: number;
   /** Most bytes the calls inside the budget's entries may ask the RandomAccessSource's `read` of their documents for in total, counted as `LoadOptions.maxSourceReadBytes` counts them for one call. `Infinity`, which `LoadedDocument.limits` reports for an unbounded allowance, is accepted and caps nothing. Past it, ResourceLimitError with reason `max-source-read-bytes`. */
   readonly maxSourceReadBytes?: number;
+  /**
+   * Asked whether to stop the work under way inside the budget's entries, as `LoadOptions.shouldStop` is asked inside one call: when an entry, and each call inside it, starts, and as the work goes on. The `shouldStop` of each of the budget's documents is asked too.
+   * Returning true stops the entry with ResourceLimitError reason `stopped`, and false lets it go on; any other result stops it as true does, and a throw stops it with the thrown value as the error's `cause`. A value that is not a function throws InvalidArgumentError with reason `budget-options`.
+   */
+  readonly shouldStop?: () => boolean;
 }
 
 /** How much of one limit a budget has used, read when it is asked for. */
@@ -115,7 +120,13 @@ export const createBudget = (documents: ReadonlyArray<LoadedDocument>, options: 
     maxImageBytes = Math.min(maxImageBytes, parts.maxImageBytes);
     maxSourceReadBytes = Math.min(maxSourceReadBytes, parts.maxSourceReadBytes);
   }
-  const held = operationBudgets({ maxProcessedBytes, maxImageBytes, maxSourceReadBytes });
+  const shouldStop: unknown = options.shouldStop;
+  if (shouldStop !== undefined && !isStopCallback(shouldStop)) {
+    throw new InvalidArgumentError('createBudget: shouldStop must be a function', 'budget-options');
+  }
+  // A document listed twice is asked once.
+  const stops = [...new Set([...(shouldStop === undefined ? [] : [stopCheck(shouldStop)]), ...listed.flatMap(document => internalsOf(document)?.stops ?? [])])];
+  const held = operationBudgets({ maxProcessedBytes, maxImageBytes, maxSourceReadBytes, stops });
   return {
     get processedBytes(): BudgetUse {
       return use(held.meter);

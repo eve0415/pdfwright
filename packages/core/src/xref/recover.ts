@@ -12,7 +12,7 @@ import { currentMeter } from '../document/operation.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
-import { WorkBudget } from '../error/workBudget.ts';
+import { STOP_POLL_BYTES, WorkBudget } from '../error/workBudget.ts';
 import { deepEqual } from '../object/deepEqual.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { valueDigest } from '../object/valueDigest.ts';
@@ -287,8 +287,8 @@ const headerStart = (source: ByteSource, keyword: number): number | undefined =>
   return numberStart;
 };
 
-// The offset of the first byte at which two runs of chunks differ, or the length of the shorter run.
-const firstDifference = (left: Iterable<Uint8Array>, right: Iterable<Uint8Array>): number => {
+// The offset of the first byte at which two runs of chunks differ, or the length of the shorter run, comparing at most STOP_POLL_BYTES at a time and passing the bytes compared so far to the stop checks of `meter`, which is charged them once the comparison ends.
+const firstDifference = (left: Iterable<Uint8Array>, right: Iterable<Uint8Array>, meter: WorkBudget): number => {
   const others = right[Symbol.iterator]();
   let other: Uint8Array = new Uint8Array();
   let at = 0;
@@ -304,7 +304,7 @@ const firstDifference = (left: Iterable<Uint8Array>, right: Iterable<Uint8Array>
         at = 0;
         continue;
       }
-      const length = Math.min(chunk.length - start, other.length - at);
+      const length = Math.min(chunk.length - start, other.length - at, STOP_POLL_BYTES);
       for (let offset = 0; offset < length; offset++) {
         if (chunk[start + offset] !== other[at + offset]) {
           return index + offset;
@@ -313,6 +313,7 @@ const firstDifference = (left: Iterable<Uint8Array>, right: Iterable<Uint8Array>
       start += length;
       at += length;
       index += length;
+      meter.pollWhenDue(index);
     }
   }
   return index;
@@ -320,7 +321,7 @@ const firstDifference = (left: Iterable<Uint8Array>, right: Iterable<Uint8Array>
 
 // Compares the bytes of two copies, `length` bytes each, a chunk at a time, so that a span of a source read in pages is never copied whole; each byte compared is charged to `meter`.
 const sameBytes = (left: Iterable<Uint8Array>, right: Iterable<Uint8Array>, length: number, meter: WorkBudget): boolean => {
-  const index = firstDifference(left, right);
+  const index = firstDifference(left, right, meter);
   meter.charge(Math.min(index + 1, length));
   return index === length;
 };
@@ -478,6 +479,16 @@ class StagedBudget extends WorkBudget {
     if (this.used > this.limit) {
       this.commit();
     }
+    this.pollWhenDue();
+  }
+
+  // The stop checks of `outer` run as its charges would reach each multiple with what the attempt holds, so that a long parse is asked as it goes, and not again when the attempt is charged.
+  override pollWhenDue(pending = 0): void {
+    this.outer.pollWhenDue(this.used - this.charged + pending);
+  }
+
+  override poll(): void {
+    this.outer.poll();
   }
 
   override refuse(): never {

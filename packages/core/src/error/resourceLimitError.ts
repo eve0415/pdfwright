@@ -91,6 +91,7 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `predictor-row-bytes` — A FlateDecode or LZWDecode predictor row longer than the row of the image it decodes, which `imageRows` and `renderPage` refuse unless their `predictorRows` option is `any`; `renderPage` decodes a predictor before DCTDecode either way.
  * - `read-refused` — A loaded document's `beforeRead` callback threw before a parse of an object or a decode of an object stream; the thrown value is the error's `cause`.
  * - `recursive-form` — A form XObject paints itself through Do operators.
+ * - `stopped` — A `shouldStop` callback of a loaded document or of a budget from `createBudget` returned true, or anything but false, or threw; a thrown value is the error's `cause`.
  * - `source-read-failed` — The `read` of a loaded document's RandomAccessSource threw; the thrown value is the error's `cause`, and `offset` and `length` say what was asked for.
  * - `source-read-allocation-failed` — The array for a read of a loaded document's RandomAccessSource could not be allocated, so the source was not asked; the engine's RangeError is the error's `cause`, and `offset` and `length` say what was asked for.
  * - `reference-cycle-steps` — Work spent describing reference cycles during comparison.
@@ -197,6 +198,7 @@ export type ResourceLimitReason =
   | 'predictor-row-bytes'
   | 'read-refused'
   | 'recursive-form'
+  | 'stopped'
   | 'source-read-failed'
   | 'source-read-allocation-failed'
   | 'reference-cycle-steps'

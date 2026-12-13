@@ -427,7 +427,7 @@ export class Frames {
       compositeNonIsolated(parent.raster, frame.raster, frame.groupAlpha, area, frame.alpha, mask, blending);
     } else if (frame.blendMode !== 'Normal' || parent.groupAlpha !== undefined) {
       if (frame.blendMode !== 'Normal') {
-        this.charges.cells(pixels);
+        this.charges.blended(pixels);
       }
       blendLayer(parent.raster, frame.raster, area, frame.alpha, mask, blending);
     } else {
@@ -582,7 +582,7 @@ export class Frames {
     }
     if (paintBlend !== 'Normal') {
       this.readyBackdrop();
-      this.charges.cells(pixels);
+      this.charges.blended(pixels);
     }
     if (paintBlend === 'Normal' && frame.groupAlpha === undefined) {
       inFrame(frame.raster, mask);

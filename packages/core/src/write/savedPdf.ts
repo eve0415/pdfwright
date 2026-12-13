@@ -92,7 +92,7 @@ export interface StreamedReads extends OperationLimits {
 export const streamedPdf = (generate: () => Generator<Uint8Array>, details: SaveDetails & StreamedReads): StreamedSavedPdf => {
   // No closure below may hold `details`, which holds the document.
   const owner = new WeakRef(details.owner);
-  const limits = { maxProcessedBytes: details.maxProcessedBytes, maxImageBytes: details.maxImageBytes };
+  const limits = { maxProcessedBytes: details.maxProcessedBytes, maxImageBytes: details.maxImageBytes, stops: details.stops };
   // A synchronous read generates the whole output in one step, charged to an entry of a budget on the document when one is running. Every running entry or cap holds its documents, so a document that has been collected has none, and the read has budgets of its own, as it would outside an entry.
   const read = <T>(consume: (chunks: Generator<Uint8Array>) => T): T => {
     const held = owner.deref();

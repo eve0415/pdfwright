@@ -1,3 +1,4 @@
+import type { StopCheck } from '../error/workBudget.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfObject, PdfReference } from '../object/pdfObject.ts';
 import type { PdfObject as PublicPdfObject, ReadonlyPdfObject as PublicReadonlyPdfObject, ReadonlyPdfObjectWithoutData } from '../object/publicObject.ts';
@@ -62,7 +63,16 @@ import { createInheritedCache, createLoadedPage, inherited, isBoxName } from './
 import { readDecodedStream, readEncodedStream } from './loadedStreams.ts';
 import { LoadLog } from './loadLog.ts';
 import { defaultMaxPinnedObjectStreamBytes } from './objectStore.ts';
-import { chargeSourceRead, currentMeter, defaultMaxImageBytes, defaultMaxProcessedBytes, readInSteps, withOperation } from './operation.ts';
+import {
+  chargeSourceRead,
+  currentMeter,
+  defaultMaxImageBytes,
+  defaultMaxProcessedBytes,
+  isStopCallback,
+  readInSteps,
+  stopCheck,
+  withOperation,
+} from './operation.ts';
 import { enumeratePages } from './pageTree.ts';
 import { readFromChain, reconstruct, versionNumber } from './readStructure.ts';
 import { validateSavedPageBoxes } from './savedPageBoxes.ts';
@@ -147,6 +157,13 @@ export interface LoadOptions {
    * The callback is synchronous: it refuses a read by throwing before it returns. A result whose work runs when it is consumed, such as the promise of an async callback, a thenable or an iterator, would refuse nothing, so it throws InvalidArgumentError with reason `read-observer-callback` at that read, as does a value that is not a function when the document is loaded.
    */
   beforeRead?: (read: SourceRead) => void;
+  /**
+   * Asked whether to stop the work under way, by loading and by every later call on the document, a read of a streamed save and each step of an `imageRows` generator included: when such a call starts, each time the bytes it has charged reach another multiple of 65,536, after every 256 content operations a page executes, and after every 256 blocks of a deflate stream it inflates. A call inside an entry of a budget from `createBudget` asks it too.
+   * Returning true stops the call with ResourceLimitError reason `stopped`, which every reader that tolerates damage lets through, and false lets it go on; any other result, such as the promise of an async callback, stops it as true does, and a throw stops it with the thrown value as the error's `cause`. A call the callback makes itself is not stopped by it.
+   * The library is synchronous, so the callback is the only way to stop a call from outside, and it must decide from state it can read while the call runs: a clock (`performance.now()`), or a flag another thread sets in a `SharedArrayBuffer` and the callback reads with `Atomics.load`. An `AbortSignal` that a timer or an event on the same thread aborts stays unaborted until the call returns. Cloudflare Workers advance `Date.now()` and `performance.now()` only on I/O, and a call does none, so a clock read there never passes a deadline during a call; there, `maxProcessedBytes` and `maxOperations` are what bound its time.
+   * A value that is not a function throws InvalidArgumentError.
+   */
+  shouldStop?: () => boolean;
 }
 
 /**
@@ -358,6 +375,17 @@ const observer = (beforeRead: unknown): ((read: SourceRead) => CallbackResult) |
     throw new InvalidArgumentError('beforeRead must be a function', 'read-observer-callback');
   }
   return beforeRead;
+};
+
+// The check of `shouldStop`, none when it is absent.
+const stopChecks = (shouldStop: unknown): ReadonlyArray<StopCheck> => {
+  if (shouldStop === undefined) {
+    return [];
+  }
+  if (!isStopCallback(shouldStop)) {
+    throw new InvalidArgumentError('shouldStop must be a function', undefined, 'options.shouldStop');
+  }
+  return [stopCheck(shouldStop)];
 };
 
 const DEFAULT_SOURCE_PAGE_BYTES = 1024 * 1024;
@@ -936,6 +964,7 @@ export const loadDocument = (input: Uint8Array | ReadonlyArray<Uint8Array> | Ran
       sourceReadBytes === undefined || sourceReadBytes === null || sourceReadBytes === Number.POSITIVE_INFINITY
         ? Number.POSITIVE_INFINITY
         : count(options.maxSourceReadBytes, 0, 'maxSourceReadBytes'),
+    stops: stopChecks(options.shouldStop),
   };
   const maxLoadProcessedBytes = count(options.maxLoadProcessedBytes, limits.maxProcessedBytes, 'maxLoadProcessedBytes');
   // The exhaustion message names the option that set the load's allowance, so it names maxProcessedBytes when maxLoadProcessedBytes defaulted to it.

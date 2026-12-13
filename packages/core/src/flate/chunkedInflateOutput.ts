@@ -1,3 +1,5 @@
+import type { WorkMeter } from '../error/workBudget.ts';
+
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 
@@ -8,6 +10,9 @@ const LONGEST_MATCH = 258;
 // Matches up to this long are copied byte by byte, which costs less than a copyWithin call for the short matches image data is mostly made of.
 const SHORT_MATCH = 32;
 
+/** The deflate blocks inflated between two runs of a meter's stop checks, which see work the meter is charged for only once the inflate ends, or was charged for before it started. */
+export const STOP_POLL_BLOCKS = 256;
+
 // One buffer holds the last 32 KiB of output before the chunk (RFC 1951, 3.2: a distance reaches back at most 32,768 bytes), the 64 KiB chunk being filled and room for one match past it.
 export class ChunkedInflateOutput {
   private readonly buffer = new Uint8Array(HISTORY + CHUNK + LONGEST_MATCH);
@@ -15,9 +20,19 @@ export class ChunkedInflateOutput {
   private total = 0;
   private readonly ready: Array<Uint8Array<ArrayBuffer>> = [];
   private readonly limit: number;
+  private readonly stops: Pick<WorkMeter, 'poll'> | undefined;
+  private blocks = 0;
 
-  constructor(limit: number) {
+  constructor(limit: number, stops?: Pick<WorkMeter, 'poll'>) {
     this.limit = limit;
+    this.stops = stops;
+  }
+
+  /** Counts one deflate block inflated, running the stop checks of `stops` after every STOP_POLL_BLOCKS of them. */
+  endBlock(): void {
+    if (++this.blocks % STOP_POLL_BLOCKS === 0) {
+      this.stops?.poll();
+    }
   }
 
   private limitError(): ResourceLimitError {

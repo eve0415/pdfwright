@@ -597,7 +597,7 @@ const readTrailer = (reader: SourceBits, checksum: number, warnings: Array<LoadW
 };
 
 // RFC 1950, 2.2 and RFC 1951, 3.2.3 to 3.2.7, for a FlateDecode stage that reads the chunks of the stage before it, with inflate.ts's block decoder and output; a failure yields what was inflated before it, as inflateStreamChunksOnce does.
-const inflate = function* (source: ByteSource, warnings: Array<LoadWarning>): Generator<Uint8Array> {
+const inflate = function* (source: ByteSource, warnings: Array<LoadWarning>, stops: Pick<WorkMeter, 'poll'>): Generator<Uint8Array> {
   const cmf = source.byte();
   const flg = source.byte();
   if (cmf === undefined || flg === undefined) {
@@ -610,7 +610,7 @@ const inflate = function* (source: ByteSource, warnings: Array<LoadWarning>): Ge
     throw new UnsupportedFeatureError('preset dictionaries are unsupported');
   }
   const reader = new SourceBits(source, 2);
-  const output = new ChunkedInflateOutput(Number.MAX_SAFE_INTEGER);
+  const output = new ChunkedInflateOutput(Number.MAX_SAFE_INTEGER, stops);
   let checksum = 1;
   try {
     let last = 0;
@@ -647,6 +647,7 @@ const inflate = function* (source: ByteSource, warnings: Array<LoadWarning>): Ge
       } else {
         throw new ParseError('reserved deflate block type', Math.ceil(reader.bitPosition / 8), 'stream-data');
       }
+      output.endBlock();
     }
   } catch (error: unknown) {
     if (error instanceof ResourceLimitError || error instanceof DrainStoppedError) {
@@ -959,11 +960,13 @@ const lzwFlateSettings = (step: PlannedFilter): LzwFlateSettings => {
 };
 
 // The stream's own data inflated by inflate.ts, which reports the trailer findings once the last chunk is yielded.
-const rawInflate = function* (data: StreamBytes, step: PlannedFilter, warnings: Array<LoadWarning>): Generator<Uint8Array> {
+const rawInflate = function* (data: StreamBytes, step: PlannedFilter, warnings: Array<LoadWarning>, stops: Pick<WorkMeter, 'poll'>): Generator<Uint8Array> {
   lzwFlateSettings(step);
+  // The stage charges each chunk, so the inflate only runs the meter's stop checks.
   yield* inflateStreamChunksOnce(data, {
     maxOutputBytes: Number.MAX_SAFE_INTEGER,
     meter: undefined,
+    stops,
     onWarning: warning => {
       warnings.push(flateWarning(warning));
     },
@@ -994,10 +997,10 @@ const decoderStage = (step: PlannedFilter, input: StageInput, context: StageCont
               yield* lzw(source, writer, lzwFlateSettings(step).earlyChange);
             })
           : input.kind === 'raw'
-            ? { kind: 'chunks', chunks: stage(undefined, context, FLATE_BYTES, (_writer, warnings) => rawInflate(input.data, step, warnings)) }
+            ? { kind: 'chunks', chunks: stage(undefined, context, FLATE_BYTES, (_writer, warnings) => rawInflate(input.data, step, warnings, context.meter)) }
             : chunks(FLATE_BYTES, function* (source, _writer, warnings): Generator<Uint8Array> {
                 lzwFlateSettings(step);
-                yield* inflate(source, warnings);
+                yield* inflate(source, warnings, context.meter);
               });
       const predictor = step.values.get('Predictor');
       if (predictor?.kind !== 'integer' || predictor.value === 1) {

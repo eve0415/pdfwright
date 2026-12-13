@@ -1,6 +1,7 @@
 import type { ObjectChange, TrailerChange } from '../document/editedObjects.ts';
 import type { ObjectStore } from '../document/objectStore.ts';
 import type { DocumentStructure, SaveBase } from '../document/readStructure.ts';
+import type { StopCheck } from '../error/workBudget.ts';
 import type { SavedPdf } from '../write/savedPdf.ts';
 import type { OriginalValue } from './originalValue.ts';
 import type { MeasuredStream } from './producedStream.ts';
@@ -46,6 +47,8 @@ export interface SaveInput {
   readonly maxProcessedBytes: number;
   /** The image-bytes budget of each read of a streamed result. */
   readonly maxImageBytes: number;
+  /** The checks of the document's `shouldStop` that each read of a streamed result runs. */
+  readonly stops?: ReadonlyArray<StopCheck> | undefined;
   /** The document saved, whose running budget entry a synchronous read of a streamed result charges. */
   readonly owner: object;
 }
@@ -294,6 +297,7 @@ export const incrementalSave = (input: SaveInput): SavedPdf => {
       ...details,
       maxProcessedBytes: input.maxProcessedBytes,
       maxImageBytes: input.maxImageBytes,
+      stops: input.stops,
       owner: input.owner,
     });
   }

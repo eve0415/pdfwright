@@ -2,8 +2,14 @@ import type { ResourceLimitReason } from './resourceLimitError.ts';
 
 import { ResourceLimitError } from './resourceLimitError.ts';
 
-/** The budget a decoder checks before writing output and charges for the bytes it produces. */
-export type WorkMeter = Pick<WorkBudget, 'remaining' | 'charge' | 'refuse'>;
+/** The budget a decoder checks before writing output and charges for the bytes it produces, and polls for a stop where it works without charging or charges only once it ends. */
+export type WorkMeter = Pick<WorkBudget, 'remaining' | 'charge' | 'refuse' | 'poll' | 'pollWhenDue'>;
+
+/** A check of a caller's `shouldStop`, which throws to stop the work and returns to let it go on. */
+export type StopCheck = () => void;
+
+/** The bytes charged to a budget between two runs of its stop checks. */
+export const STOP_POLL_BYTES = 65_536;
 
 /** Counts work in steps and throws when charges exceed its limit. */
 export class WorkBudget {
@@ -12,12 +18,17 @@ export class WorkBudget {
 
   private readonly reason: ResourceLimitReason;
   private readonly message: string;
+  private readonly stops: ReadonlyArray<StopCheck>;
+  // The total past which the stop checks run next; never reached without one.
+  private nextPoll: number;
 
-  constructor(limit: number, reason: ResourceLimitReason, message: string) {
+  constructor(limit: number, reason: ResourceLimitReason, message: string, stops: ReadonlyArray<StopCheck> = []) {
     this.limit = limit;
     this.used = 0;
     this.reason = reason;
     this.message = message;
+    this.stops = stops;
+    this.nextPoll = stops.length === 0 ? Number.POSITIVE_INFINITY : STOP_POLL_BYTES;
   }
 
   /** Steps that can still be charged without exceeding the limit. */
@@ -31,6 +42,36 @@ export class WorkBudget {
     if (this.used > this.limit) {
       throw new ResourceLimitError(this.reason, this.message);
     }
+    this.pollWhenDue();
+  }
+
+  /**
+   * Runs the stop checks of this budget and of every budget it lies inside, each once its charges, with `pending` bytes of work done and not yet charged, have reached the next multiple of STOP_POLL_BYTES past its last run, or past the start for the first.
+   * Work that charges its bytes only once it ends passes the bytes done so far as `pending`, so that it is asked as often as work that charges as it goes, and not again for the same multiple when it charges them.
+   */
+  pollWhenDue(pending = 0): void {
+    this.pollOwnWhenDue(pending);
+  }
+
+  /** Runs this budget's own stop checks once its charges and `pending` have reached the next multiple of STOP_POLL_BYTES past the last run. */
+  pollOwnWhenDue(pending: number): void {
+    const reached = this.used + pending;
+    if (reached >= this.nextPoll) {
+      this.nextPoll = reached - (reached % STOP_POLL_BYTES) + STOP_POLL_BYTES;
+      this.pollOwn();
+    }
+  }
+
+  /** Runs this budget's own stop checks now. */
+  pollOwn(): void {
+    for (const stop of this.stops) {
+      stop();
+    }
+  }
+
+  /** Runs the stop checks of this budget and of every budget it lies inside now, for work that charges nothing as it runs. */
+  poll(): void {
+    this.pollOwn();
   }
 
   /** Throws the budget's error for work refused before it starts because it needs more than the remaining steps, charging one step past the limit rather than the work that never happened. */
@@ -74,8 +115,8 @@ const room = (budget: WorkBudget): number => Math.max(0, budget.limit - budget.u
 export class NestedBudget extends WorkBudget {
   private readonly outers: ReadonlyArray<WorkBudget>;
 
-  constructor(limit: number, reason: ResourceLimitReason, message: string, enclosing: ReadonlyArray<WorkBudget>) {
-    super(limit, reason, message);
+  constructor(limit: number, reason: ResourceLimitReason, message: string, enclosing: ReadonlyArray<WorkBudget>, stops: ReadonlyArray<StopCheck> = []) {
+    super(limit, reason, message, stops);
     const flat: Array<WorkBudget> = [];
     for (const budget of enclosing) {
       for (const member of [budget, ...budget.enclosing]) {
@@ -122,6 +163,21 @@ export class NestedBudget extends WorkBudget {
     if (steps > left) {
       throw tightest.error();
     }
+    this.pollWhenDue();
+  }
+
+  override pollWhenDue(pending = 0): void {
+    this.pollOwnWhenDue(pending);
+    for (const budget of this.outers) {
+      budget.pollOwnWhenDue(pending);
+    }
+  }
+
+  override poll(): void {
+    this.pollOwn();
+    for (const budget of this.outers) {
+      budget.pollOwn();
+    }
   }
 
   override refuse(): never {
@@ -166,6 +222,14 @@ export class CreditedBudget extends WorkBudget {
     return this.inner.refuse();
   }
 
+  override poll(): void {
+    this.inner.poll();
+  }
+
+  override pollWhenDue(pending = 0): void {
+    this.inner.pollWhenDue(pending);
+  }
+
   override exhausted(): WorkBudget | undefined {
     return this.inner.exhausted();
   }
@@ -176,18 +240,24 @@ export class CreditedBudget extends WorkBudget {
 }
 
 // A budget of `limit`, lying inside `enclosing` when it names any budget.
-const budgetWithin = (limit: number, reason: ResourceLimitReason, message: string, enclosing: ReadonlyArray<WorkBudget>): WorkBudget =>
-  enclosing.length === 0 ? new WorkBudget(limit, reason, message) : new NestedBudget(limit, reason, message, enclosing);
+const budgetWithin = (
+  limit: number,
+  reason: ResourceLimitReason,
+  message: string,
+  enclosing: ReadonlyArray<WorkBudget>,
+  stops: ReadonlyArray<StopCheck> = [],
+): WorkBudget => (enclosing.length === 0 ? new WorkBudget(limit, reason, message, stops) : new NestedBudget(limit, reason, message, enclosing, stops));
 
 /** The option that sets a processed-bytes budget, which its exhaustion message names. */
 export type ProcessedBytesOption = 'maxProcessedBytes' | 'maxLoadProcessedBytes';
 
-/** A budget of the bytes one operation processes: stream bytes read and produced by decoders, and file syntax parsed; it lies inside `enclosing` when that names any budget. */
+/** A budget of the bytes one operation processes: stream bytes read and produced by decoders, and file syntax parsed; it lies inside `enclosing` when that names any budget, and runs `stops` as its charges pass each multiple of STOP_POLL_BYTES. */
 export const processedBytesBudget = (
   limit: number,
   enclosing: ReadonlyArray<WorkBudget> = [],
   option: ProcessedBytesOption = 'maxProcessedBytes',
-): WorkBudget => budgetWithin(limit, 'max-processed-bytes', `the operation processes more than ${option} (${String(limit)} bytes)`, enclosing);
+  stops: ReadonlyArray<StopCheck> = [],
+): WorkBudget => budgetWithin(limit, 'max-processed-bytes', `the operation processes more than ${option} (${String(limit)} bytes)`, enclosing, stops);
 
 /** A budget of the decoded image bytes that colour conversion reads in one operation; it lies inside `enclosing` when that names any budget. */
 export const imageBytesBudget = (limit: number, enclosing: ReadonlyArray<WorkBudget> = []): WorkBudget =>
@@ -201,12 +271,13 @@ export const sourceReadBytesBudget = (limit: number, enclosing: ReadonlyArray<Wo
 export const structureBytesBudget = (limit: number): WorkBudget =>
   new WorkBudget(limit, 'max-structure-bytes', `the placement processes more than maxStructureBytes (${String(limit)} bytes) reading objects it does not copy`);
 
-/** Whether an error is one of an operation's budgets running out, a placement's structure budget included, a read the document's `beforeRead` callback refused, or a read of its RandomAccessSource that threw, was longer than the source accepts, past the operation's `maxSourceReadBytes` or whose array could not be allocated, which every tolerant reader must let through. */
+/** Whether an error is one of an operation's budgets running out, a placement's structure budget included, a stop a `shouldStop` callback asked for, a read the document's `beforeRead` callback refused, or a read of its RandomAccessSource that threw, was longer than the source accepts, past the operation's `maxSourceReadBytes` or whose array could not be allocated, which every tolerant reader must let through. */
 export const isExhausted = (error: unknown): error is ResourceLimitError =>
   error instanceof ResourceLimitError &&
   (error.reason === 'max-processed-bytes' ||
     error.reason === 'max-image-bytes' ||
     error.reason === 'max-structure-bytes' ||
+    error.reason === 'stopped' ||
     error.reason === 'read-refused' ||
     error.reason === 'max-read-bytes' ||
     error.reason === 'max-source-read-bytes' ||

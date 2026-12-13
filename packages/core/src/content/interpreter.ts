@@ -22,7 +22,7 @@ import type { OptionalContent } from './optionalContent.ts';
 import type { RawPath } from './rawPath.ts';
 
 import { createInheritedCache, inherited } from '../document/loadedPage.ts';
-import { currentMeter, withCredit } from '../document/operation.ts';
+import { currentMeter, pollStop, withCredit } from '../document/operation.ts';
 import { ancestorsOf } from '../document/pageTree.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
@@ -51,6 +51,9 @@ import { pageContent } from './pageContent.ts';
 import { PathBuilder } from './path.ts';
 import { MAX_PATH_POINTS, PathRecorder } from './rawPath.ts';
 import { unreadable } from './unreadable.ts';
+
+// The content operations a page executes between two runs of a caller's shouldStop.
+const STOP_POLL_OPERATIONS = 256;
 
 const RESOURCES = pdfName('Resources').bytes;
 const FONT = pdfName('Font').bytes;
@@ -1730,6 +1733,10 @@ class Interpreter {
         if (++this.operations > this.maxOperations) {
           throw new ResourceLimitError('max-operations', `the page executes more than maxOperations (${String(this.maxOperations)}) content operations`);
         }
+        // Content that charges little an operation, such as operators naming resources already read, still asks a caller's shouldStop as it runs.
+        if (this.operations % STOP_POLL_OPERATIONS === 0) {
+          pollStop();
+        }
         step.operation = operation;
         this.execute(step, storage);
       }
@@ -2350,6 +2357,12 @@ class Interpreter {
         meter.charge(steps);
       },
       refuse: (): never => meter.refuse(),
+      poll: (): void => {
+        meter.poll();
+      },
+      pollWhenDue: (pending?: number): void => {
+        meter.pollWhenDue(pending);
+      },
     };
     const data = decodedBytes(this.document, stream, keeping ? counted : meter);
     if (typeof data !== 'string') {

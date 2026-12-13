@@ -9,12 +9,12 @@ import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
-import { refuseAfter } from '../error/workBudget.ts';
+import { STOP_POLL_BYTES, refuseAfter } from '../error/workBudget.ts';
 import { isSourceStreamBytes } from '../object/streamBytes.ts';
 
 import { adler32, updateAdler32 } from './adler32.ts';
 import { BitReader, SpanBitReader } from './bitReader.ts';
-import { ChunkedInflateOutput } from './chunkedInflateOutput.ts';
+import { ChunkedInflateOutput, STOP_POLL_BLOCKS } from './chunkedInflateOutput.ts';
 import { Huffman } from './huffman.ts';
 import { CODE_LENGTH_ORDER, DISTANCE_BASE, DISTANCE_EXTRA, FIXED_DISTANCE_LENGTHS, FIXED_LITERAL_LENGTHS, LENGTH_BASE, LENGTH_EXTRA } from './tables.ts';
 
@@ -69,11 +69,15 @@ export class InflateOutput {
   private cap: number;
   private readonly meter: WorkMeter | undefined;
   private charged = 0;
+  private blocks = 0;
+  // The output length at which the meter is next told what has been inflated and not charged, so that its stop checks run as the output grows within a block.
+  private pollAt: number;
 
   constructor(limit: number, meter: WorkMeter | undefined) {
     this.limit = limit;
     this.meter = meter;
     this.cap = meter === undefined ? limit : Math.min(limit, meter.remaining);
+    this.pollAt = meter === undefined ? Number.POSITIVE_INFINITY : STOP_POLL_BYTES;
   }
 
   /** Charges the bytes inflated and not yet charged, and takes the meter's room again, for an inflate whose meter other work can charge while it runs. */
@@ -97,8 +101,29 @@ export class InflateOutput {
     return this.bytes.length - this.charged;
   }
 
+  /** Counts one deflate block inflated, running the meter's stop checks after every STOP_POLL_BLOCKS of them. */
+  endBlock(): void {
+    if (++this.blocks % STOP_POLL_BLOCKS === 0) {
+      this.meter?.poll();
+    }
+  }
+
+  // Runs the meter's stop checks when they are due with the output so far and `additional` bytes about to be written counted as pending.
+  private pollDue(additional: number): void {
+    const end = this.bytes.length + additional;
+    this.pollAt = end - (end % STOP_POLL_BYTES) + STOP_POLL_BYTES;
+    this.meter?.pollWhenDue(end - this.charged);
+  }
+
   private reserve(additional: number): void {
-    if (this.bytes.length + additional <= this.cap) {
+    const end = this.bytes.length + additional;
+    if (end <= this.cap && end < this.pollAt) {
+      return;
+    }
+    if (end >= this.pollAt) {
+      this.pollDue(additional);
+    }
+    if (end <= this.cap) {
       return;
     }
     if (this.bytes.length + additional > this.limit || this.meter === undefined) {
@@ -118,6 +143,9 @@ export class InflateOutput {
   append(data: Uint8Array): void {
     const length = Math.min(data.length, this.cap - this.bytes.length);
     this.bytes.writeBytes(data.subarray(0, length));
+    if (this.bytes.length >= this.pollAt) {
+      this.pollDue(0);
+    }
     if (length < data.length) {
       this.reserve(1);
     }
@@ -287,6 +315,7 @@ const decodeRaw = (data: Uint8Array, output: InflateOutput, check: TreeCheck): D
     } else {
       throw new ParseError('reserved deflate block type', Math.ceil(reader.bitPosition / 8), 'stream-data');
     }
+    output.endBlock();
   }
   return { data: output.toUint8Array(), bytesConsumed: Math.ceil(reader.bitPosition / 8) };
 };
@@ -311,6 +340,7 @@ const decodeRawSpans = (reader: SpanBitReader, output: InflateOutput): DecodedRa
     } else {
       throw new ParseError('reserved deflate block type', Math.ceil(reader.bitPosition / 8), 'stream-data');
     }
+    output.endBlock();
   }
   return { data: output.toUint8Array(), bytesConsumed: Math.ceil(reader.bitPosition / 8) };
 };
@@ -506,6 +536,7 @@ const decodeChunks = function* (
     } else {
       throw new ParseError('reserved deflate block type', Math.ceil(reader.bitPosition / 8), 'stream-data');
     }
+    output.endBlock();
   }
   const rest = output.finish();
   checksum = updateAdler32(checksum, rest);
@@ -544,10 +575,11 @@ const decodeChunksOnce = function* (
   data: StreamBytes,
   limit: number,
   meter: WorkMeter | undefined,
+  stops: Pick<WorkMeter, 'poll'> | undefined,
   onWarning: ((warning: FlateWarning) => void) | undefined,
 ): Generator<Uint8Array<ArrayBuffer>, void, undefined> {
   const warnings: Array<FlateWarning> = [];
-  const output = new ChunkedInflateOutput(limit);
+  const output = new ChunkedInflateOutput(limit, stops);
   try {
     for (const chunk of decodeChunks(data, limit, warnings, output)) {
       meter?.charge(chunk.byteLength);
@@ -585,6 +617,9 @@ export const inflateStreamChunksOnce = (
   options: {
     readonly maxOutputBytes: number;
     readonly meter: WorkMeter | undefined;
+    /** The meter whose stop checks run after every 256 deflate blocks; `meter` when absent. */
+    readonly stops?: Pick<WorkMeter, 'poll'>;
     readonly onWarning?: (warning: FlateWarning) => void;
   },
-): Generator<Uint8Array<ArrayBuffer>, void, undefined> => decodeChunksOnce(data, maxOutputBytes(options), options.meter, options.onWarning);
+): Generator<Uint8Array<ArrayBuffer>, void, undefined> =>
+  decodeChunksOnce(data, maxOutputBytes(options), options.meter, options.stops ?? options.meter, options.onWarning);

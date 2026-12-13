@@ -62,6 +62,20 @@ const chargedBy = (text: string): number =>
     return currentMeter().used;
   });
 
+// The stop checks a reconstruction of `text` asks, once when the operation starts and then as it charges, and the asks due: one when it starts and one for each multiple of 65,536 that its charges reach.
+const asksDuring = (text: string): [number, number] => {
+  let count = 0;
+  const stops = [
+    (): void => {
+      count++;
+    },
+  ];
+  return withOperation([], { maxProcessedBytes: Number.MAX_SAFE_INTEGER, maxImageBytes: Number.MAX_SAFE_INTEGER, stops }, () => {
+    reconstructIndexRaw(new ByteSource(latin1Bytes(text)), contextOf([]));
+    return [count, 1 + Math.floor(currentMeter().used / 65_536)];
+  });
+};
+
 // Object 5, a stream whose Length, which holds, is object 4, which a reconstruction cannot resolve; the Length is written with six digits, so that only the data differs between files.
 const indirectLength = (data: string): string =>
   `%PDF-1.7\n5 0 obj\n<</Length 4 0 R>>\nstream\n${data}\nendstream\nendobj\n4 0 obj\n${String(data.length).padStart(6, '0')}\nendobj\n`;
@@ -314,6 +328,16 @@ describe('cross-reference reconstruction', () => {
     // Objects 11 and 12 share `(a)` in stream 3; in the later stream 4, 11 is `(a)` again and 12 is `(b)`.
     const text = `%PDF-1.5\n${paddedStreamObject(3, 2, '11 0 12 0 ', '(a)')}${paddedStreamObject(4, 2, '11 0 12 4 ', '(a) (b)')}`;
     expect(reconstruct(text).reconstruction.ambiguous).toStrictEqual([12]);
+  });
+
+  it('asks the operation whether to stop each time its charges reach a multiple of 65,536 bytes, while it scans, parses an object and compares copies', () => {
+    // A stream of 400,000 bytes whose end the parse that finds its object searches for, alone and with a second copy, which the ranking compares with it byte by byte.
+    const stream = indirectLength(`q ${'1 '.repeat(200_000)}Q`);
+    expect([asksDuring(padded(300_000)), asksDuring(stream), asksDuring(stream + stream.slice('%PDF-1.7\n'.length))]).toStrictEqual([
+      [5, 5],
+      [7, 7],
+      [19, 19],
+    ]);
   });
 
   it('charges each block of the file its scan searches, once', () => {
