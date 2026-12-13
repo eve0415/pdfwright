@@ -22,6 +22,9 @@ export const CELLS_PER_BYTE = 4;
 /** The sample-edge visits of the overlapping scan mode that count as one processed byte, beside the cells it sweeps. */
 export const VISITS_PER_BYTE = 2;
 
+/** The processed bytes charged for each pixel a paint or a group blends under a blend mode other than Normal, in place of the cell of compositing it: a blend function costs several times what compositing under Normal does. */
+export const BLEND_PIXEL_BYTES = 2;
+
 /** The processed bytes an image draw is charged for each pixel it composites and each plane it samples there, its colours and its soft mask, beside the cell of compositing it: sampling a plane at a pixel through the inverse of the image matrix costs about what a fill spends on 4 cells. */
 export const PLANE_SAMPLE_BYTES = 1;
 
@@ -50,6 +53,11 @@ export class RenderCharges {
   /** Charges `count` samples of an image's planes at the pixels it composites. */
   planeSamples(count: number): void {
     currentMeter().charge(count * PLANE_SAMPLE_BYTES);
+  }
+
+  /** Charges `count` pixels blended under a blend mode other than Normal. */
+  blended(count: number): void {
+    currentMeter().charge(count * BLEND_PIXEL_BYTES);
   }
 
   /** Charges `count` sample-edge visits of the overlapping scan mode. */
