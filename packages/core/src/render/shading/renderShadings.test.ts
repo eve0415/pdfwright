@@ -3,6 +3,7 @@ import type { RenderedPage } from '../renderPage.ts';
 
 import { describe, expect, it } from 'vitest';
 
+import { createBudget } from '../../document/budget.ts';
 import { loadDocument } from '../../document/loadDocument.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { streamBody } from '../../testing/pdfBuilder.ts';
@@ -246,8 +247,8 @@ describe('mesh shadings', () => {
   });
 });
 
-// A lattice of two rows of `perRow` vertices each across a page of 16 by 4, drawn with a render memory of 60,000 bytes.
-const lattice = (perRow: number): RenderedPage =>
+// A lattice of two rows of `perRow` vertices each across a page of 16 by 4, drawn with a render memory of `maxRenderBytes`.
+const lattice = (perRow: number, maxRenderBytes: number): RenderedPage =>
   renderPage(
     loadDocument(
       textPdfBytes({
@@ -264,7 +265,7 @@ const lattice = (perRow: number): RenderedPage =>
       }),
     ),
     0,
-    { size: PPI_72, maxRenderBytes: 60_000 },
+    { size: PPI_72, maxRenderBytes },
   );
 
 // A stroke around a page of 400 by 400 points in a shading pattern spans the whole page: its coverage holds 160,000 bytes and its colours 640,000, which the render memory holds together.
@@ -454,10 +455,41 @@ describe('mesh shadings in detail', () => {
   });
 
   it('skips a lattice whose two rows the render memory cannot hold', () => {
-    // A row of 1,000 vertices holds 40,000 bytes, two rows 80,000, past a render memory of 60,000 that a row of 2 fits.
-    expect([lattice(2).warnings, lattice(1000).warnings.map(({ kind, reason }) => ({ kind, reason }))]).toStrictEqual([
+    // Two rows of 1,000 vertices, 40 bytes each, hold 80,000 bytes beside the 6,000 bytes of their data, the band's 64 pixels of coverage at a byte each and their colours at four: 86,320 bytes in all.
+    expect([lattice(1000, 86_320).warnings, lattice(1000, 86_319).warnings.map(({ kind, reason }) => ({ kind, reason }))]).toStrictEqual([
       [],
       [{ kind: 'paint-not-drawn', reason: 'max-render-bytes' }],
+    ]);
+  });
+
+  // The processed bytes renderPage charges for a Coons patch whose control points lie along the line y = 2 from x 0 to `width`: it covers no pixel, so what it charges beside the same for every width is MESH_TRIANGLE_BYTES, 16, for each point of its grid and each of its triangles.
+  const flatPatch = (width: number): number => {
+    const document = loadDocument(
+      textPdfBytes({
+        pages: [{ mediaBox: '0 0 130 4', resources: '/Shading<</Sh 10 0 R>>', content: '/Sh sh' }],
+        objects: [
+          {
+            number: 10,
+            body: mesh('/ShadingType 6/ColorSpace/DeviceGray/BitsPerCoordinate 8/BitsPerComponent 8/BitsPerFlag 8/Decode[0 255 0 255 0 1]', [
+              [0, ...boundary.flatMap(([i]) => [Math.round((i * width) / 3), 2]), 0, 0, 0, 0],
+            ]),
+          },
+        ],
+      }),
+    );
+    const budget = createBudget([document]);
+    budget.run(() => renderPage(document, 0, { size: PPI_72 }));
+    return budget.processedBytes.spent;
+  };
+  // What a grid of `steps` cells a side charges: 16 bytes for each of its (steps + 1)² points and 2 steps² triangles.
+  const gridBytes = (steps: number): number => 16 * ((steps + 1) ** 2 + 2 * steps ** 2);
+
+  it('divides a patch into the least power of two of cells a side that leaves each at most 4 pixels across, at most 32', () => {
+    // 8 pixels across is 2 cells of 4, and 9 is 4, the least power of two of at least 3; 128 is 32 cells, and 129 is still 32, where 33 would be 64.
+    expect([flatPatch(9) - flatPatch(8), flatPatch(129) - flatPatch(8), flatPatch(128) - flatPatch(8)]).toStrictEqual([
+      gridBytes(4) - gridBytes(2),
+      gridBytes(32) - gridBytes(2),
+      gridBytes(32) - gridBytes(2),
     ]);
   });
 
