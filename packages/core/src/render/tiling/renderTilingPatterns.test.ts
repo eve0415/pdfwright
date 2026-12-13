@@ -116,6 +116,45 @@ describe('placing and repeating the cell', () => {
     expect(pixels(page)).toStrictEqual(expectedPixels(9, 1, x => (wrapped(x, 3) < 1 ? RED : WHITE)));
   });
 
+  it.each([
+    ['XStep and YStep 2.4 at 72 pixels per inch, 2.4 pixels', 2, '2.4', 72, true],
+    ['XStep and YStep 2 at 72 pixels per inch, 2 pixels', 2, '2', 72, false],
+    ['XStep and YStep 7.2 at 150 pixels per inch, 15 pixels', 2, '7.2', 150, false],
+    ['XStep and YStep 2.4 at 72 pixels per inch under TilingType 1', 1, '2.4', 72, false],
+  ] as const)(
+    'warns that a TilingType 2 cell is stretched to whole pixel steps only where its step is not whole pixels: %s',
+    (_case, type, step, pixelsPerInch, warns) => {
+      // ISO 32000-1:2008, Table 75: TilingType 2 "shall not be distorted", while TilingType 1 is distorted to space its cells by whole device pixels.
+      const page = drawn(
+        12,
+        1,
+        '/Pattern<</P 10 0 R>>',
+        '/Pattern cs /P scn 0 0 12 1 re f',
+        [
+          {
+            number: 10,
+            body: streamBody(
+              `/PatternType 1/PaintType 1/TilingType ${String(type)}/BBox[0 0 1 1]/XStep ${step}/YStep ${step}/Resources<<>>`,
+              '1 0 0 rg 0 0 1 1 re f',
+            ),
+          },
+        ],
+        { size: { kind: 'resolution', pixelsPerInch } },
+      );
+      expect(page.warnings).toStrictEqual(
+        warns
+          ? [
+              {
+                kind: 'pattern-approximated',
+                detail:
+                  'the tiling pattern /P (10 0 R) has TilingType 2 and is drawn with its cell stretched so that its XStep and YStep take whole device pixels, as TilingType 1 is',
+              },
+            ]
+          : [],
+      );
+    },
+  );
+
   it("draws a tiling pattern a cell fills with inside that cell, placed by the cell's own space", () => {
     // ISO 32000-1:2008, 8.7.3.1: the inner pattern's parent content stream is the outer cell, so it repeats every 2 from the cell's origin: red over u 0 to 1 of the outer cell's bottom row.
     const page = drawn(8, 4, '/Pattern<</P 10 0 R>>', '/Pattern cs /P scn 0 0 8 4 re f', [

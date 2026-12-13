@@ -4,11 +4,12 @@ import type { Bounds } from '../path.ts';
 import { multiply } from '../../content/matrix.ts';
 import { inverse } from '../inverseMatrix.ts';
 
-/** A tiling pattern's cell as its dictionary gives it: the BBox [left bottom right top], ordered, and XStep and YStep, each a finite number that is not 0 (ISO 32000-1:2008, 8.7.3.1, Table 75). */
+/** A tiling pattern's cell as its dictionary gives it: the BBox [left bottom right top], ordered, XStep and YStep, each a finite number that is not 0, and the TilingType where it is a number (ISO 32000-1:2008, 8.7.3.1, Table 75). */
 export interface TilingCell {
   readonly box: readonly [left: number, bottom: number, right: number, top: number];
   readonly xStep: number;
   readonly yStep: number;
+  readonly tilingType?: number | undefined;
 }
 
 /**
@@ -20,6 +21,8 @@ export interface TileLayout {
   readonly height: number;
   readonly columns: number;
   readonly rows: number;
+  /** Whether XStep or YStep is not a whole number of pixels, to single precision, so that the cell is stretched to make it one; single precision keeps a length that is whole but for the rounding of its arithmetic, such as 7.2 at 150 / 72 pixels a unit, from counting. */
+  readonly stretched: boolean;
   /** The matrix that maps the page's default space to tile pixels, which the cell's content is drawn through in place of the page's device matrix. */
   readonly cellDevice: Matrix;
   /** The matrix that maps page device pixel positions to tile pixel positions, through the stretched placement. */
@@ -61,6 +64,7 @@ export const tileLayout = (cell: TilingCell, cellCtm: Matrix, device: Matrix): T
     height: Math.ceil((top - bottom) * ky),
     columns,
     rows,
+    stretched: Math.fround(xLength) !== columns || Math.fround(yLength) !== rows,
     cellDevice: multiply(fromPage, toTile),
     fromDevice: multiply(fromDevice, toTile),
   };
