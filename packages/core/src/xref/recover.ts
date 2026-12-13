@@ -502,7 +502,7 @@ class Scanner {
           throw error;
         }
       }
-      const { bytes, base, final } = this.source.copy(offset, offset + size);
+      const { bytes, base, final } = this.source.copy(offset, this.source.nextWindowEnd(offset, size, window));
       window = { bytes, base, final, sourceLength: this.source.length };
       size *= 2;
     }
