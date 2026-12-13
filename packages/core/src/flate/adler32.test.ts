@@ -7,9 +7,9 @@ import { adler32, updateAdler32 } from './adler32.ts';
 import { seededInput } from './testData.ts';
 
 // RFC 1950, 8.2 and 9: A is 1 plus the bytes and B the sum of each step's A, both modulo 65521, and the checksum is B * 65536 + A. Reduced after every byte, as the RFC's sample code does before its optimisation.
-const reference = (data: Uint8Array): number => {
-  let first = 1;
-  let second = 0;
+const reference = (data: Uint8Array, checksum = 1): number => {
+  let first = checksum % 65_536;
+  let second = Math.floor(checksum / 65_536);
   for (const byte of data) {
     first = (first + byte) % 65_521;
     second = (second + first) % 65_521;
@@ -25,14 +25,20 @@ describe('adler checksum', () => {
   });
 
   it('continues a checksum across pieces as if the pieces were joined', () => {
-    // 5,553 bytes cross the 5,552-byte step after which the sums are reduced.
-    const data = seededBytes(5553 + 300, 9);
-    const first = data.subarray(0, 5553);
-    const rest = data.subarray(5553);
+    // 3,855 bytes cross the 3,854-byte step after which the sums are reduced.
+    const data = seededBytes(3855 + 300, 9);
+    const first = data.subarray(0, 3855);
+    const rest = data.subarray(3855);
     expect([updateAdler32(adler32(first), rest), updateAdler32(updateAdler32(1, data.subarray(0, 1)), data.subarray(1))]).toStrictEqual([
       reference(data),
       reference(data),
     ]);
+  });
+  // The largest sums, 65,520 each, followed by bytes of 255 reach the largest values a step of 3,854 bytes can hold, on both sides of one and two steps.
+  it.each([3853, 3854, 3855, 7708, 7709])('continues the largest checksum over %i bytes of 255 as the reference does', length => {
+    const largest = 65_520 * 65_536 + 65_520;
+    const data = new Uint8Array(length).fill(255);
+    expect(updateAdler32(largest, data)).toBe(reference(data, largest));
   });
 });
 

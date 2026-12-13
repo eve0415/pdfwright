@@ -207,6 +207,21 @@ describe('setting document metadata', () => {
     expect([packetCount(document), codes(reloaded), agreements(reloaded)['Producer']]).toStrictEqual([1, [], 'agree']);
   });
 
+  it('keeps data after the packet trailer that holds no second packet header', () => {
+    const residue = '<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"/></x:xmpmeta>';
+    const document = load('/Metadata 4 0 R', [
+      { number: 4, body: streamBody('/Type/Metadata/Subtype/XML', `${packet('<pdf:Producer>old</pdf:Producer>')}${residue}`) },
+    ]);
+    const before = codes(document);
+    setMetadata(document, INPUT);
+    const reloaded = saved(document);
+    expect([before, codes(reloaded), latin1Text(document.save().toBytes()).includes(`<?xpacket end="w"?>${residue}`)]).toStrictEqual([
+      ['info-missing', 'extra-xmp-packet'],
+      ['extra-xmp-packet'],
+      true,
+    ]);
+  });
+
   it('reports the rewrite requirement retained from an earlier metadata edit', () => {
     const document = load('');
     setMetadata(document, INPUT);

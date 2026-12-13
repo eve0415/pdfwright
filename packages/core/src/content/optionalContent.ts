@@ -41,7 +41,7 @@ export type Visibility = 'visible' | 'hidden' | 'none';
 export interface Membership {
   readonly visibility: Visibility;
   /**
-   * Whether renderers read the value otherwise, so that content it hides may be drawn: a membership dictionary with a visibility expression, which Ghostscript 10.05.1 and MuPDF 1.25.1 ignore, the AllOn policy or an OCGs entry that is not a group, which MuPDF reads otherwise, an unknown policy, which Poppler 25.03 reads otherwise, or an OCGs that is not an array.
+   * Whether renderers read the value otherwise, so that content it hides may be drawn: a membership dictionary with a visibility expression, which Ghostscript 10.05.1 and MuPDF 1.25.1 ignore, the AllOn policy or an OCGs entry that is not a group, which MuPDF reads otherwise, an unknown policy, which Poppler 25.03 reads otherwise, an OCGs that is not an array, or, in mode `print`, a group the default configuration turns off and its own PrintState turns on, which Ghostscript 10.05.1 with `-dPrinted` and pdf.js leave off.
    */
   readonly contested: boolean;
   readonly warnings: ReadonlyArray<InspectWarning>;
@@ -460,13 +460,13 @@ const expressionLimit = (): ResourceLimitError =>
 
 const MALFORMED: ExpressionRead = { value: 'malformed', height: 0, notes: 0, reached: Infinity };
 
-/** An inspection entry's `optionalContent` option, `default` when absent or null; any other mode outside the type, as a caller without type checking can pass, is refused rather than read as one of the two. */
-export const optionalContentMode = (caller: string, value: unknown): 'default' | 'ignore' => {
+/** An inspection entry's `optionalContent` option, `default` when absent or null; any other mode outside the type, as a caller without type checking can pass, is refused rather than read as one of the three. */
+export const optionalContentMode = (caller: string, value: unknown): 'default' | 'ignore' | 'print' => {
   const mode = value ?? 'default';
-  if (mode === 'default' || mode === 'ignore') {
+  if (mode === 'default' || mode === 'ignore' || mode === 'print') {
     return mode;
   }
-  throw new InvalidArgumentError(`${caller}: optionalContent ${shownValue(mode)} is not one of default, ignore`);
+  throw new InvalidArgumentError(`${caller}: optionalContent ${shownValue(mode)} is not one of default, ignore, print`);
 };
 
 /**
@@ -574,7 +574,9 @@ export class OptionalContent {
       ['unlisted', `${label} reads an optional content group that OCProperties OCGs does not list, which has no effect`],
       [
         'print-changed',
-        `${label} reads an optional content group whose state printing could change, through its own PrintState or a usage application dictionary with Event Print; the default configuration's state is used`,
+        this.mode === 'print'
+          ? `${label} reads an optional content group whose state printing could change otherwise than its own PrintState does, through a usage application dictionary with Event Print, or by a renderer that applies only a PrintState of OFF leaving off a group the default configuration turns off; the default configuration's state with the group's own PrintState applied is used`
+          : `${label} reads an optional content group whose state printing could change, through its own PrintState or a usage application dictionary with Event Print; the default configuration's state is used`,
       ],
       ['missing', `${label}, named as optional content, does not exist, so it has no effect and what it hid is not known`],
       ['not-group', `${label} lists an OCGs entry that is not an optional content group, which is ignored`],
@@ -618,17 +620,25 @@ export class OptionalContent {
           own.add('unreadable');
         };
         const usage = this.reads.dictionary(entries.get(USAGE), failed);
+        const named = key === undefined ? undefined : configuration.printCategories.get(key);
+        const changes = (categories: ReadonlyArray<string>, from: 'on' | 'off'): boolean =>
+          printChanges(this.reads, { usage, categories, state: from }, failed);
         if (this.mode === 'print') {
-          // Table 102: PrintState is the state the group "shall be set to" when printed. It is applied in both directions without reading AS, as MuPDF 1.25.1 prints; 8.11.4.5 applies usage only through AS, whose Zoom, User and Language categories depend on surroundings a renderer does not have.
+          // Table 102: PrintState is the state the group "shall be set to" when printed. It is applied in both directions without applying AS, as MuPDF 1.25.1 prints; 8.11.4.5 applies usage only through AS, whose Zoom, User and Language categories depend on surroundings a renderer does not have.
           const printed = recommendation(this.reads, usage, 'Print', failed);
-          if (printed === 'on' || printed === 'off') {
-            state = printed;
+          const applied = printed === 'on' || printed === 'off' ? printed : listed;
+          state = applied;
+          if (listed === 'off' && applied === 'on') {
+            // Ghostscript 10.05.1 with -dPrinted and pdf.js apply a PrintState of OFF only, so they leave this group off, and what a membership dictionary hides through it, under AllOff for one, they draw.
+            own.add('print-changed');
+            own.add('renderers-differ');
+          } else if (named !== undefined && changes(categoriesOf(named), applied)) {
+            // 8.11.4.5 has a printing application apply the AS dictionaries with Event Print, which this reading does not.
+            own.add('print-changed');
           }
         } else {
           // 8.11.4.5 has a printing application use D alone, but some renderers apply a group's own PrintState whenever they print, so that is judged apart from the AS dictionaries that name the group.
-          const named = key === undefined ? undefined : configuration.printCategories.get(key);
-          const changes = (categories: ReadonlyArray<string>): boolean => printChanges(this.reads, { usage, categories, state: listed }, failed);
-          if ((named !== undefined && changes(categoriesOf(named))) || changes(PRINT_CATEGORY)) {
+          if ((named !== undefined && changes(categoriesOf(named), listed)) || changes(PRINT_CATEGORY, listed)) {
             own.add('print-changed');
           }
         }

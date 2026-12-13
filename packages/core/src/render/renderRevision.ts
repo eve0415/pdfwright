@@ -34,7 +34,10 @@
  * - `blendModes` fills a bar under each standard blend mode, alternately at alpha 1 and 0.7, across two stripes and the empty page above them, and fills and strokes a rectangle together under Hue.
  * - `nonIsolatedBlend` draws a non-isolated group at ca 0.6 holding a Multiply fill and a non-isolated group drawn under Screen at ca 0.5 that holds a Difference fill, and an isolated group drawn under Multiply that holds a ColorBurn fill, over two stripes.
  * - `ascii85PastLimit` draws, under a `maxDecodedBytes` of 100, a DeviceGray image of one sample behind ASCIIHexDecode and ASCII85Decode whose ASCII85 data ends in a final group of one byte while the ASCIIHexDecode data runs past 100 bytes of output to an error, which the row read no longer reaches.
+ * - `shadings` paints with `sh` an axial shading extended at its start, a radial shading in DeviceCMYK whose circles cross, extended at both ends, a function-based shading under a rotating Matrix, and an axial shading at ca 0.6 under a rotated CTM.
+ * - `meshShadings` paints with `sh` a free-form mesh whose vertices take flags 1 and 2, a lattice-form mesh with a Function, a Coons patch with curved sides and a tensor-product patch whose interior points pull its surface.
+ * - `shadingPatterns` fills a rectangle through a radial shading pattern with a Matrix, a Background and a BBox, and fills and strokes a path with an axial shading pattern as one object, which draws it in its flat colour.
  *
  * Raise this revision whenever identical input and options produce different pixels or PNG bytes, including when correcting the output.
  */
-export const RENDER_REVISION: number = 18;
+export const RENDER_REVISION: number = 19;

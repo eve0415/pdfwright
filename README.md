@@ -214,6 +214,8 @@ These functions read a loaded document without changing it. Damaged content neve
 - `extractText` returns the glyphs a page shows with their text, position and visibility.
 - `matchText` compares the text a page shows with an intended text.
 
+`listColorants`, `walkPaints` and `extractText` read optional content under the document's default configuration, as a printing application does; `optionalContent: 'print'` also applies each listed group's own PrintState, as `renderPage` does in that mode and [Rendering pages](docs/rendering.md#what-is-ignored) describes, and `optionalContent: 'ignore'` reads everything as visible.
+
 [Inspecting a file](docs/inspecting.md) gives their limits and rules, and [Walking paints](docs/paints.md) covers `walkPaints`.
 
 ### Paints
@@ -284,7 +286,7 @@ export const checkProof = (input: Uint8Array, name: string): ProofCheck => {
 
 ## Rendering a page
 
-`@pdfwright/core/render` exports `renderPage`, which draws a page of a loaded document to 8-bit sRGB pixels with straight alpha, and `encodePng`, which encodes those pixels as a PNG. Paths, text and clips are drawn with anti-aliasing, images from their samples with their masks, and transparency groups, soft masks and blend modes are composited; knockout groups, shadings and patterns are approximated, an image that cannot be decoded is drawn as a grey placeholder, and each approximation is reported in `warnings`. [Images](docs/rendering.md#images) lists when the placeholder is drawn. This example renders a page at 144 pixels per inch.
+`@pdfwright/core/render` exports `renderPage`, which draws a page of a loaded document to 8-bit sRGB pixels with straight alpha, and `encodePng`, which encodes those pixels as a PNG. Paths, text and clips are drawn with anti-aliasing, images from their samples with their masks, shadings of all seven types point by point, and transparency groups, soft masks and blend modes are composited; knockout groups and tiling patterns are approximated, and so is a shading pattern where a path is filled and stroked with it as one object, where it fills a stencil mask, or where it paints a Type 3 glyph's paths united under a soft mask, an image that cannot be decoded is drawn as a grey placeholder, and each approximation is reported in `warnings`. [Images](docs/rendering.md#images) lists when the placeholder is drawn. This example renders a page at 144 pixels per inch.
 
 ```ts
 import type { RenderWarning } from '@pdfwright/core/render';
@@ -343,7 +345,7 @@ export const renderInLittleMemory = (input: Uint8Array, pageIndex: number): Rend
 
 ### Reading from a random-access source
 
-A file too large to hold in memory can be given to `loadDocument` as a `RandomAccessSource`: its `byteLength` and a synchronous `read(offset, target)` that fills `target` with the file's bytes from `offset` and returns `target.length`, such as Node's `readSync` on an open file descriptor or a `FileSystemSyncAccessHandle` in a worker. The document reads the file in pages of `sourcePageBytes` (1 MiB by default), keeps at most `sourceCacheBytes` of them (16 MiB by default), and reads the data of a stream only when it is used, a page at a time for most images. Every read of a range must return the same bytes while the document is in use. Such a document cannot be saved, nor its pages copied or placed. [Memory](docs/rendering.md#memory) lists what rendering from one still holds, and [Processed bytes](packages/core/README.md#processed-bytes) how it is charged.
+A file too large to hold in memory can be given to `loadDocument` as a `RandomAccessSource`: its `byteLength` and a synchronous `read(offset, target)` that fills `target` with the file's bytes from `offset` and returns `target.length`, such as Node's `readSync` on an open file descriptor or a `FileSystemSyncAccessHandle` in a worker. The document reads the file in pages of `sourcePageBytes` (1 MiB by default), keeps at most `sourceCacheBytes` of them (16 MiB by default), and reads the data of a stream only when it is used, a page at a time for most images and for the data a filter other than DCTDecode decodes. Every read of a range must return the same bytes while the document is in use. Such a document cannot be saved, nor its pages copied or placed. [Memory](docs/rendering.md#memory) lists what rendering from one still holds, and [Processed bytes](packages/core/README.md#processed-bytes) how it is charged.
 
 ```ts
 import type { RandomAccessSource } from '@pdfwright/core';

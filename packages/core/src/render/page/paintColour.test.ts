@@ -385,78 +385,83 @@ const shaded = (objects: ReadonlyArray<TestObject>, content: string): RenderedPa
 const shadingPattern = (number: number): TestObject => ({ number, body: '<</PatternType 2/Shading 100 0 R>>' });
 const fillWith = (name: string): string => `/Pattern cs /${name} scn 1 1 2 1 re f`;
 
-describe('shadings drawn flat', () => {
-  it('fills the clip of sh with an axial shading at the middle of its Domain', () => {
+// The colour of the RAMP shading at shading x, which a shading of type 2 over Coords [0 0 4 0] and Domain [0 4] samples at the nearest of 257 values of t: C0 + t (C1 − C0), each component clamped to 0 to 1 as it is converted.
+const rampAt = (x: number): Rgb => {
+  // The sample k of 256 intervals is t = (0 × (256 − k) + 4 k) / 256 = 4 k / 256.
+  const t = (4 * Math.floor((x / 4) * 256 + 0.5)) / 256;
+  const [red, green, blue] = [0.4 + t * (0.3 - 0.4), 0.2 + t * (0.3 - 0.2), t * 0.3].map(value => Math.round(Math.min(1, Math.max(0, value)) * 255));
+  return [red ?? 0, green ?? 0, blue ?? 0];
+};
+// The pixels at each of `columns` in each of `rows`, each in the colour `at` gives the centre of its column.
+const shadedCover = (at: (x: number) => Rgb, columns: ReadonlyArray<number>, rows: ReadonlyArray<number>): Array<Ink> =>
+  rows.flatMap(row => columns.map((column): Ink => [column, row, ...at(column + 0.5), 255]));
+
+describe('shadings sh paints', () => {
+  it('fills the clip of sh with an axial shading along its axis', () => {
     const page = shaded([axial()], '1 1 2 1 re W n /S1 sh');
-    expect([ink(page), warned(page, FLAT)]).toStrictEqual([cover(MIDDLE, [1, 2], [1]), [SHADING_WARNING]]);
+    expect([ink(page), page.warnings]).toStrictEqual([shadedCover(rampAt, [1, 2], [1]), []]);
   });
 
   it('fills the whole page with sh where no clip narrows it', () => {
     const page = shaded([axial()], '/S1 sh');
-    expect(ink(page)).toStrictEqual(cover(MIDDLE, [0, 1, 2, 3], [0, 1, 2]));
+    expect(ink(page)).toStrictEqual(shadedCover(rampAt, [0, 1, 2, 3], [0, 1, 2]));
   });
 
   it('draws sh only inside the BBox, in the space of the current matrix, and within the clip', () => {
-    // ISO 32000-1:2008, 8.7.4.2: the BBox [0.5 0.5 2 1] under the matrix 2 0 0 2 is the points 1 to 4 across and 1 to 2 up: the columns 1 to 3 of row 1.
+    // ISO 32000-1:2008, 8.7.4.2: the BBox [0.5 0.5 2 1] under the matrix 2 0 0 2 is the points 1 to 4 across and 1 to 2 up: the columns 1 to 3 of row 1, where shading x is page x / 2.
     const scaled = shaded([axial('/BBox[0.5 0.5 2 1]')], '2 0 0 2 0 0 cm /S1 sh');
-    expect(ink(scaled)).toStrictEqual(cover(MIDDLE, [1, 2, 3], [1]));
+    expect(ink(scaled)).toStrictEqual(shadedCover(x => rampAt(x / 2), [1, 2, 3], [1]));
     // The clip 0 0 3 3 and the BBox [1 0 4 2] meet in the points 1 to 3 across and 0 to 2 up: the columns 1 and 2 of rows 1 and 2.
     const clipped = shaded([axial('/BBox[1 0 4 2]')], '0 0 3 3 re W n /S1 sh');
-    expect(ink(clipped)).toStrictEqual(cover(MIDDLE, [1, 2], [1, 2]));
+    expect(ink(clipped)).toStrictEqual(shadedCover(rampAt, [1, 2], [1, 2]));
   });
 
-  it('fills with a function-based shading at the centre of its Domain rectangle', () => {
+  it('fills with a function-based shading over its Domain rectangle', () => {
+    // The pixel centres (1.5, 1.5) and (2.5, 1.5) are samples of the Function: 0.3, 0.6 and 0.3, and 0.5, 0.6 and 0.3.
     const page = shaded(FUNCTION_BASED, '1 1 2 1 re W n /S1 sh');
-    expect([ink(page), warned(page, FLAT)]).toStrictEqual([cover([102, 153, 51], [1, 2], [1]), [SHADING_WARNING]]);
+    expect([ink(page), page.warnings]).toStrictEqual([[...cover([77, 153, 77], [1], [1]), ...cover([128, 153, 77], [2], [1])], []]);
   });
 
-  it.each([4, 5, 6, 7] as const)('fills with a Type %i mesh shading in grey, whatever its Background', type => {
+  it.each([4, 5, 6, 7] as const)('draws nothing of a Type %i mesh shading with no data, whatever its Background', type => {
     // ISO 32000-1:2008, 8.7.4.5.1, Table 78: Background applies only to a shading pattern, so sh ignores it.
     const page = shaded([mesh(type, '/Background[0.6 0.2 0.4]')], '1 1 2 1 re W n /S1 sh');
-    expect([ink(page), warned(page, FLAT)]).toStrictEqual([cover(GREY, [1, 2], [1]), [SHADING_WARNING]]);
-  });
-
-  it('warns once for each shading object however many times sh paints it', () => {
-    const second: TestObject = { number: 103, body: axial().body };
-    const page = shaded([axial(), second], '1 1 2 1 re W n /S1 sh /S1 sh /S1 sh');
-    expect(warned(page, FLAT)).toStrictEqual([SHADING_WARNING]);
-    const both = shaded([axial(), second], '1 1 2 1 re W n /S1 sh /S2 sh /S1 sh');
-    expect(warned(both, FLAT)).toStrictEqual([SHADING_WARNING, SHADING_WARNING]);
+    expect([ink(page), page.warnings]).toStrictEqual([[], []]);
   });
 });
 
-describe('shading patterns drawn flat', () => {
-  it('fills the shape with an axial shading at the middle of its Domain', () => {
+describe('shading patterns', () => {
+  it('fills the shape with an axial shading along its axis', () => {
     const page = shaded([axial(), shadingPattern(104)], fillWith('P1'));
-    expect([ink(page), warned(page, FLAT)]).toStrictEqual([cover(MIDDLE, [1, 2], [1]), [SHADING_WARNING]]);
+    expect([ink(page), page.warnings]).toStrictEqual([shadedCover(rampAt, [1, 2], [1]), []]);
   });
 
-  it('fills the shape with a mesh shading in its Background', () => {
+  it('fills the shape of a mesh shading with no data in its Background', () => {
     // Background [0.6 0.2 0.4] is 153, 51 and 102; 0.2 × 255 is 51.
     const page = shaded([mesh(4, '/Background[0.6 0.2 0.4]'), shadingPattern(104)], fillWith('P1'));
-    expect([ink(page), warned(page, FLAT)]).toStrictEqual([cover([153, 51, 102], [1, 2], [1]), [SHADING_WARNING]]);
+    expect([ink(page), page.warnings]).toStrictEqual([cover([153, 51, 102], [1, 2], [1]), []]);
   });
 
-  it('fills the shape with a mesh shading without a Background in grey', () => {
+  it('draws nothing of a mesh shading with no data and no Background', () => {
     const page = shaded([mesh(4), shadingPattern(104)], fillWith('P1'));
-    expect([ink(page), warned(page, FLAT)]).toStrictEqual([cover(GREY, [1, 2], [1]), [SHADING_WARNING]]);
+    expect([ink(page), page.warnings]).toStrictEqual([[], []]);
   });
 
-  it('fills the shape with a mesh shading whose Background has another number of components in grey', () => {
+  it('ignores a Background that has another number of components', () => {
     const page = shaded([mesh(6, '/Background[0.6 0.2]'), shadingPattern(104)], fillWith('P1'));
-    expect(ink(page)).toStrictEqual(cover(GREY, [1, 2], [1]));
+    expect(ink(page)).toStrictEqual([]);
   });
 
-  it('fills with a function-based shading at the centre of its Domain rectangle', () => {
+  it('fills with a function-based shading over its Domain rectangle', () => {
     const page = shaded([...FUNCTION_BASED, shadingPattern(104)], fillWith('P1'));
-    expect(ink(page)).toStrictEqual(cover([102, 153, 51], [1, 2], [1]));
+    expect(ink(page)).toStrictEqual([...cover([77, 153, 77], [1], [1]), ...cover([128, 153, 77], [2], [1])]);
   });
 
-  it('warns once for each pattern object however many paints use it', () => {
+  it('warns once for each pattern object drawn flat however many paints draw it so', () => {
+    // A path filled and stroked as one object draws a shading pattern in its flat colour, the Function at the middle of the Domain.
     const objects = [axial(), shadingPattern(104), shadingPattern(105)];
-    const same = shaded(objects, `${fillWith('P1')} 0 0 1 1 re f /P1 scn 3 2 1 1 re f`);
+    const same = shaded(objects, `/Pattern cs /P1 scn 1 1 2 1 re B 0 0 1 1 re B /P1 scn 3 2 1 1 re B`);
     expect(warned(same, FLAT)).toStrictEqual([SHADING_WARNING]);
-    const two = shaded(objects, `${fillWith('P1')} /P2 scn 3 2 1 1 re f /P1 scn 0 0 1 1 re f`);
+    const two = shaded(objects, `/Pattern cs /P1 scn 1 1 2 1 re B /P2 scn 3 2 1 1 re B /P1 scn 0 0 1 1 re B`);
     expect(warned(two, FLAT)).toStrictEqual([SHADING_WARNING, SHADING_WARNING]);
   });
 });
@@ -507,33 +512,19 @@ describe('tiling patterns drawn flat', () => {
 // The warning of a shading or pattern drawn flat, `object` naming it as the detail does.
 const flat = (kind: 'shading-approximated' | 'pattern-approximated', object: string): RenderWarning => ({
   kind,
-  detail: `${object} is drawn in one flat colour`,
+  detail:
+    kind === 'shading-approximated'
+      ? `${object} is drawn in one flat colour where a path is filled and stroked with it as one object`
+      : `${object} is drawn in one flat colour`,
 });
-const AXIAL_BODY = '<</ShadingType 2/ColorSpace/DeviceRGB/Coords[0 0 4 0]/Domain[0 4]/Function<</FunctionType 2/Domain[0 4]/C0[1 0 0]/C1[0 0 1]/N 1>>>>';
 const shadingForm = (number: number, content: string, resources: string): TestObject => ({
   number,
   body: streamBody(`/Type/XObject/Subtype/Form/BBox[0 0 4 3]/Resources<<${resources}>>`, content),
 });
 
 describe('what the warnings of shadings and patterns name', () => {
-  it('names two shading objects by their Shading resource names and references, so that their details differ', () => {
-    const page = shaded([axial(), { number: 103, body: axial().body }], '/S1 sh /S2 sh /S1 sh');
-    expect(page.warnings).toStrictEqual([flat('shading-approximated', 'the shading /S1 (100 0 R)'), flat('shading-approximated', 'the shading /S2 (103 0 R)')]);
-  });
-
-  it('warns once for the shadings with no object number of each content stream, naming the first and the stream', () => {
-    const page = render({
-      pages: [{ content: '/D1 sh /D2 sh /Fm1 Do', resources: `/Shading<</D1 ${AXIAL_BODY}/D2 ${AXIAL_BODY}>>/XObject<</Fm1 100 0 R>>`, entries: SMALL }],
-      objects: [shadingForm(100, '/D3 sh /D1 sh', `/Shading<</D3 ${AXIAL_BODY}/D1 ${AXIAL_BODY}>>`)],
-    });
-    expect(page.warnings).toStrictEqual([
-      { kind: 'shading-approximated', detail: "the shadings with no object number in the page's content, the first /D1, are drawn in one flat colour" },
-      { kind: 'shading-approximated', detail: 'the shadings with no object number in form /Fm1 (100 0 R), the first /D3, are drawn in one flat colour' },
-    ]);
-  });
-
   it('names two shading patterns of one shading by their names and references', () => {
-    const page = shaded([axial(), shadingPattern(104), shadingPattern(105)], `${fillWith('P1')} /P2 scn 0 0 1 1 re f`);
+    const page = shaded([axial(), shadingPattern(104), shadingPattern(105)], '/Pattern cs /P1 scn 1 1 2 1 re B /P2 scn 0 0 1 1 re B');
     expect(page.warnings).toStrictEqual([
       flat('shading-approximated', 'the shading pattern /P1 (104 0 R)'),
       flat('shading-approximated', 'the shading pattern /P2 (105 0 R)'),
@@ -544,7 +535,7 @@ describe('what the warnings of shadings and patterns name', () => {
     const page = render({
       pages: [
         {
-          content: '/Pattern cs /Q1 scn 1 1 2 1 re f /Q2 scn 0 0 1 1 re f',
+          content: '/Pattern cs /Q1 scn 1 1 2 1 re B /Q2 scn 0 0 1 1 re B',
           resources: '/Pattern<</Q1<</PatternType 2/Shading 100 0 R>>/Q2<</PatternType 2/Shading 100 0 R>>>>',
           entries: SMALL,
         },
@@ -559,12 +550,12 @@ describe('what the warnings of shadings and patterns name', () => {
     const page = render({
       pages: [
         {
-          content: '/Pattern cs /Q1 scn 0 0 1 1 re f /Fm1 Do',
+          content: '/Pattern cs /Q1 scn 0 0 1 1 re B /Fm1 Do',
           resources: `/Pattern<</Q1 ${pattern}>>/XObject<</Fm1 101 0 R>>`,
           entries: SMALL,
         },
       ],
-      objects: [axial(), shadingForm(101, '/Pattern cs /Q2 scn 2 0 1 1 re f', `/Pattern<</Q2 ${pattern}>>`)],
+      objects: [axial(), shadingForm(101, '/Pattern cs /Q2 scn 2 0 1 1 re B', `/Pattern<</Q2 ${pattern}>>`)],
     });
     expect(page.warnings).toStrictEqual([
       flat('shading-approximated', "the shading pattern /Q1, which has no object number, in the page's content"),
@@ -703,7 +694,7 @@ const level = (count: number, items: string): string =>
 describe('a shading whose Function is past a limit that bounds one function', () => {
   const RED_SQUARE = cover([255, 0, 0], [0], [2]);
 
-  // The Function of each is evaluated at the middle of the Domain [0 1], so a stack past 100 values is met at the evaluation, not the build.
+  // The Function of each is evaluated at its samples across the Domain [0 1], so a stack past 100 values is met at the evaluation, not the build.
   it.each([
     ['function-cycle', [FUNCTION_SHADING('101 0 R'), stitching(101, '/Functions[101 0 R]')]],
     ['function-depth', [FUNCTION_SHADING('101 0 R'), ...chain]],
@@ -746,10 +737,7 @@ describe('a shading whose Function is past a limit that bounds one function', ()
     });
     expect([ink(filled), reasons(filled)]).toStrictEqual([
       [...cover([0, 0, 255], [3], [0]), ...cover([255, 0, 0], [0], [2])],
-      [
-        { kind: 'shading-approximated', reason: undefined },
-        { kind: 'paint-not-drawn', reason: 'function-cycle' },
-      ],
+      [{ kind: 'paint-not-drawn', reason: 'function-cycle' }],
     ]);
   });
 
@@ -837,7 +825,7 @@ const perPaint = (objects: ReadonlyArray<TestObject>): number => (spent(objects,
 describe('the Function of a shading painted again', () => {
   // One evaluation of an exponential function with no C0 charges 192 for the evaluation and 96 for its output: 288; of a stitching function of 100 exponential subfunctions, 192, 16 for the stitching function, 5 for each subfunction and 96 for the costliest of them: 804.
   // Reading the objects of the stitching function once charges one byte for each of its 101 objects and one for each of the 100 entries of its Functions array, which a paint after the first does not charge again.
-  it('is built and costed once for each shading, and each paint charges one evaluation', () => {
+  it('is built and costed once for each shading, and each paint after the first charges one evaluation', () => {
     const exponential = [FUNCTION_SHADING('101 0 R'), { number: 101, body: '<</FunctionType 2/Domain[0 1]/N 1>>' }];
     expect(perPaint(wide(100)) - perPaint(exponential)).toBe(804 - 288);
   });
@@ -888,11 +876,11 @@ describe('the Function of a shading painted again', () => {
     expect(ink(page)).toStrictEqual(cover([204, 204, 204], [1, 2], [1]));
   });
 
-  // Each shading's function is one exponential function, whose reading charges one byte, once for each time it is built.
+  // Each shading's function is one exponential function, whose reading charges one byte, once for each time it is built, and a build evaluates it at the 257 samples, 288 each, where a paint of a kept shading charges one evaluation: 1 + 256 × 288 = 73,729 bytes more.
   it.each([
     [64, 0],
-    [65, 1],
-  ])('keeps the colours of the last 64 shadings: %i shadings painted, then the first again, charge %i bytes more than the last again', (count, extra) => {
+    [65, 73_729],
+  ])('keeps the samples of the last 64 shadings: %i shadings painted, then the first again, charge %i bytes more than the last again', (count, extra) => {
     const names = Array.from({ length: count }, (_, index) => `S${String(index).padStart(2, '0')}`);
     const painted = (again: string): number => {
       const objects = names.flatMap((_, index): Array<TestObject> => [
@@ -924,8 +912,8 @@ const axialShading = (number: number, functionEntry: string): TestObject => ({
   body: `<</ShadingType 2/ColorSpace/DeviceGray/Coords[0 0 1 0]/Function ${functionEntry}>>`,
 });
 
-describe('the colour of a shading kept for the call', () => {
-  it('keeps the colour of a shading under its reference, so that the shading parsed again builds and evaluates nothing', () => {
+describe('the samples of a shading kept for the call', () => {
+  it('keeps the samples of a shading under its reference, so that the shading parsed again builds and evaluates nothing', () => {
     // The same shading read from a second load of the file is another dictionary under the same reference; drawing it charges one evaluation of the exponential function, 192 and 96 for its output.
     const objects = [axialShading(100, '101 0 R'), { number: 101, body: '<</FunctionType 2/Domain[0 1]/C0[0]/C1[1]/N 1>>' }];
     const bytes = textPdfBytes({ pages: [{ content: '' }], objects });
@@ -939,16 +927,16 @@ describe('the colour of a shading kept for the call', () => {
       const first = internals.objects.deref(reference);
       const again = other.objects.deref(reference);
       const paints = new PaintColours(new RenderColours(internals), internals, () => undefined);
-      paints.shadingColour(first, GRAY, undefined, false, reference);
+      paints.shadingPaint(first, GRAY, undefined, undefined, reference);
       const before = currentMeter().used;
-      paints.shadingColour(again, GRAY, undefined, false, reference);
+      paints.shadingPaint(again, GRAY, undefined, undefined, reference);
       return [first === again, currentMeter().used - before];
     });
     expect(charged).toStrictEqual([false, 288]);
   });
 
-  it('keeps the colours of 64 shadings, dropping the oldest and what it counts to keep a 65th', () => {
-    // Each entry holds one output of one exponential function, counted at 256 + 8 + 8 = 272 bytes, under a reference, which adds nothing.
+  it('keeps the samples of 64 shadings, dropping the oldest and what it counts to keep a 65th', () => {
+    // Each entry holds 257 outputs of one exponential function, one for each sample, and its cost, counted at 512 + 8 × 258 = 2,576 bytes, under a reference, which adds nothing.
     const numbers = Array.from({ length: 65 }, (_, index) => 100 + 2 * index);
     const objects = numbers.flatMap(number => [
       axialShading(number, `${String(number + 1)} 0 R`),
@@ -961,11 +949,11 @@ describe('the colour of a shading kept for the call', () => {
       }
       const paints = new PaintColours(new RenderColours(internals), internals, () => undefined);
       return numbers.map(number => {
-        paints.shadingColour(pdfReference(number, 0), GRAY, undefined, false);
+        paints.shadingPaint(pdfReference(number, 0), GRAY, undefined, undefined);
         return paints.keptBytes;
       });
     });
-    expect([kept[63], kept[64]]).toStrictEqual([64 * 272, 64 * 272]);
+    expect([kept[63], kept[64]]).toStrictEqual([64 * 2576, 64 * 2576]);
   });
 
   it('drops a kept shading to make room for one whose entry would take the kept colours past 4 MiB', () => {
@@ -995,10 +983,10 @@ describe('the colour of a shading kept for the call', () => {
         return object;
       };
       const first = shading(100);
-      const entry = 272 + countedObject(first).bytes;
-      paints.shadingColour(first, GRAY, undefined, false, undefined);
+      const entry = 2576 + countedObject(first).bytes;
+      paints.shadingPaint(first, GRAY, undefined, undefined, undefined);
       const afterFirst = paints.keptBytes;
-      paints.shadingColour(shading(110), GRAY, undefined, false, undefined);
+      paints.shadingPaint(shading(110), GRAY, undefined, undefined, undefined);
       return { half: 2 * entry > 4_194_304, kept: [afterFirst, paints.keptBytes], entry };
     });
     expect(outcome).toStrictEqual({ half: true, kept: [outcome.entry, outcome.entry], entry: outcome.entry });

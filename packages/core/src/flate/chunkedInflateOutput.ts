@@ -1,9 +1,16 @@
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 
+const HISTORY = 32_768;
+const CHUNK = 65_536;
+// RFC 1951, 3.2.5: the longest match is 258 bytes, so a copy that starts inside the chunk ends at most this far past it.
+const LONGEST_MATCH = 258;
+// Matches up to this long are copied byte by byte, which costs less than a copyWithin call for the short matches image data is mostly made of.
+const SHORT_MATCH = 32;
+
+// One buffer holds the last 32 KiB of output before the chunk (RFC 1951, 3.2: a distance reaches back at most 32,768 bytes), the 64 KiB chunk being filled and room for one match past it.
 export class ChunkedInflateOutput {
-  private readonly window = new Uint8Array(32_768);
-  private chunk = new Uint8Array(65_536);
+  private readonly buffer = new Uint8Array(HISTORY + CHUNK + LONGEST_MATCH);
   private used = 0;
   private total = 0;
   private readonly ready: Array<Uint8Array<ArrayBuffer>> = [];
@@ -13,17 +20,26 @@ export class ChunkedInflateOutput {
     this.limit = limit;
   }
 
+  private limitError(): ResourceLimitError {
+    return new ResourceLimitError('max-output-bytes', `inflated data exceeds maxOutputBytes (${String(this.limit)} bytes)`);
+  }
+
+  // Hands out the full chunk as an array of its own, and keeps its last 32 KiB, followed by any bytes past it, as the history of the next.
+  private flush(): void {
+    this.ready.push(this.buffer.slice(HISTORY, HISTORY + CHUNK));
+    this.buffer.copyWithin(0, CHUNK, HISTORY + this.used);
+    this.used -= CHUNK;
+  }
+
   push(byte: number): void {
     if (this.total >= this.limit) {
-      throw new ResourceLimitError('max-output-bytes', `inflated data exceeds maxOutputBytes (${String(this.limit)} bytes)`);
+      throw this.limitError();
     }
-    this.window[this.total & 32_767] = byte;
+    this.buffer[HISTORY + this.used] = byte;
+    this.used++;
     this.total++;
-    this.chunk[this.used++] = byte;
-    if (this.used === this.chunk.length) {
-      this.ready.push(this.chunk);
-      this.chunk = new Uint8Array(65_536);
-      this.used = 0;
+    if (this.used === CHUNK) {
+      this.flush();
     }
   }
 
@@ -31,38 +47,59 @@ export class ChunkedInflateOutput {
     let offset = 0;
     while (offset < data.length) {
       if (this.total >= this.limit) {
-        throw new ResourceLimitError('max-output-bytes', `inflated data exceeds maxOutputBytes (${String(this.limit)} bytes)`);
+        throw this.limitError();
       }
-      const windowOffset = this.total & 32_767;
-      const length = Math.min(data.length - offset, this.chunk.length - this.used, this.window.length - windowOffset, this.limit - this.total);
-      const part = data.subarray(offset, offset + length);
-      this.chunk.set(part, this.used);
-      this.window.set(part, windowOffset);
+      const length = Math.min(data.length - offset, CHUNK - this.used, this.limit - this.total);
+      this.buffer.set(data.subarray(offset, offset + length), HISTORY + this.used);
       this.used += length;
       this.total += length;
       offset += length;
-      if (this.used === this.chunk.length) {
-        this.ready.push(this.chunk);
-        this.chunk = new Uint8Array(65_536);
-        this.used = 0;
+      if (this.used === CHUNK) {
+        this.flush();
       }
     }
   }
 
+  /** Copies `length` bytes from `distance` back, writing those up to the limit and handing out a chunk they fill before it throws `max-output-bytes`, as pushing them one at a time would. */
   copy(distance: number, length: number, offset: number): void {
-    if (distance < 1 || distance > this.total || distance > 32_768) {
+    if (distance < 1 || distance > this.total || distance > HISTORY) {
       throw new ParseError('invalid backward distance', offset, 'stream-data');
     }
-    for (let index = 0; index < length; index++) {
-      this.push(this.window[(this.total - distance) & 32_767] ?? 0);
+    const count = Math.min(length, this.limit - this.total);
+    const buffer = this.buffer;
+    const target = HISTORY + this.used;
+    const source = target - distance;
+    if (count <= SHORT_MATCH) {
+      for (let index = 0; index < count; index++) {
+        buffer[target + index] = buffer[source + index] ?? 0;
+      }
+    } else if (distance >= count) {
+      buffer.copyWithin(target, source, source + count);
+    } else if (distance === 1) {
+      buffer.fill(buffer[source] ?? 0, target, target + count);
+    } else {
+      // RFC 1951, 3.2.3: a copy that overlaps the bytes it writes repeats the last `distance` bytes, so each step copies the run already written, doubling it.
+      for (let copied = 0; copied < count;) {
+        const step = Math.min(distance + copied, count - copied);
+        buffer.copyWithin(target + copied, source, source + step);
+        copied += step;
+      }
+    }
+    this.used += count;
+    this.total += count;
+    if (this.used >= CHUNK) {
+      this.flush();
+    }
+    if (count < length) {
+      throw this.limitError();
     }
   }
 
   take(): Uint8Array<ArrayBuffer> | undefined {
-    return this.ready.shift();
+    return this.ready.length === 0 ? undefined : this.ready.shift();
   }
 
   finish(): Uint8Array<ArrayBuffer> {
-    return this.chunk.slice(0, this.used);
+    return this.buffer.slice(HISTORY, HISTORY + this.used);
   }
 }

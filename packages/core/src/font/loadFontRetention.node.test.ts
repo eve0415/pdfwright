@@ -387,7 +387,7 @@ describe('the fonts the content interpreter keeps', () => {
     const held = ((await settledBytes()) - before) / MAX_CACHED_CODES;
     const counted = (countedAfter(cache, () => undefined) - unshown) / MAX_CACHED_CODES;
     expect([texts, font.collectionMap]).toStrictEqual([read ? MAX_CACHED_CODES : 0, { name: 'Adobe-Japan1-UCS2', available: true }]);
-    // Each glyph counted 576 bytes and held 510 to 516, 535 to 546 once its text was read; when each held an accessor of its own for its text, it held about 1,370, and 1,420 once its text was read.
+    // Each glyph counted 624 bytes and held 508 to 525, 534 to 552 once its text was read, with its fields in the object, and 532 to 533, 583 to 587 once its text was read, with its fields in a property array apart from it, the layout V8 chose after this file's tests of copied font dictionaries and of what a model keeps of its dictionaries had run first; when each held an accessor of its own for its text, it held about 1,370, and 1,420 once its text was read.
     expect(held).toBeLessThan(counted);
   });
 

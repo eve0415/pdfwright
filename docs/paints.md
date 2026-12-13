@@ -45,6 +45,7 @@ Each paint says what it marks: `none`, `colour` or `unknown`.
   - a membership dictionary with a visibility expression, the `AllOn` policy, an unknown policy, or an `OCGs` entry that is not an array of groups, which 8.11.2.2 reads as this does
   - a repeated key in an optional content dictionary
   - an annotation's `OC` entry, which Ghostscript ignores when printing
+  - in `optionalContent: 'print'`, a membership dictionary that hides it through a group the default configuration turns off and its own `PrintState` turns on, which Ghostscript and pdf.js leave off
 - a colour that cannot be resolved, among them:
   - an Indexed index past `hival` or below -1, which renderers paint differently
   - an Indexed lookup shorter than `hival` asks, which Poppler refuses
@@ -71,6 +72,7 @@ What it shares with other paints is frozen, so the walk allocates one object a p
 ## Optional content
 
 Optional content is read as `listColorants` reads it, apart from what it hides only in a reading renderers differ on, which is unknown.
+`optionalContent: 'print'` also applies each group's own `PrintState`, as it does there.
 `optionalContent: 'ignore'` reads every paint as visible.
 
 ## Walking a form once for each state

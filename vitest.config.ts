@@ -27,7 +27,8 @@ const projects = (): Array<TestProjectInlineConfiguration> => {
     return [{ test: project('deno') }];
   }
   return [
-    { test: { ...project('node'), include: [...include, ...nodeInclude], exclude: oracleInclude, execArgv: ['--expose-gc'] } },
+    // V8 keeps a function, and the context it closes over, alive while a background compilation of it is pending, so the node project compiles on the main thread, and the heap its tests measure after a collection does not depend on how far the compiler threads have got.
+    { test: { ...project('node'), include: [...include, ...nodeInclude], exclude: oracleInclude, execArgv: ['--expose-gc', '--no-concurrent-recompilation'] } },
     { test: { name: 'oracle', include: oracleInclude, provide: { runtime: 'node' }, testTimeout } },
     {
       optimizeDeps: { include: ['fast-check', 'fflate', 'fzstd', 'pako'] },
