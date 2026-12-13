@@ -1,5 +1,5 @@
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
-import type { PdfReference } from '../object/pdfObject.ts';
+import type { PdfObject, PdfReference } from '../object/pdfObject.ts';
 import type { PdfObject as PublicPdfObject, ReadonlyPdfObject as PublicReadonlyPdfObject, ReadonlyPdfObjectWithoutData } from '../object/publicObject.ts';
 import type { LoadWarning } from '../parse/loadWarning.ts';
 import type { RandomAccessSource, SourcePaging } from '../parse/sourcePages.ts';
@@ -61,6 +61,7 @@ import { imageRowsMaxProcessedBytes, openImageRows } from './imageRows.ts';
 import { createInheritedCache, createLoadedPage, inherited, isBoxName } from './loadedPage.ts';
 import { readDecodedStream, readEncodedStream } from './loadedStreams.ts';
 import { LoadLog } from './loadLog.ts';
+import { defaultMaxPinnedObjectStreamBytes } from './objectStore.ts';
 import { chargeSourceRead, currentMeter, defaultMaxImageBytes, defaultMaxProcessedBytes, readInSteps, withOperation } from './operation.ts';
 import { enumeratePages } from './pageTree.ts';
 import { readFromChain, reconstruct, versionNumber } from './readStructure.ts';
@@ -88,7 +89,7 @@ export interface LoadOptions {
   /** Most members one object stream may declare; default 100,000. */
   maxObjectStreamMembers?: number;
   /**
-   * Most bytes one operation may process, counting every stream's raw bytes and the bytes each of its filters produces (failed decodes included), plus 128 per value or dictionary key, 1 per byte of file syntax parsed and 1 per byte read finding where a stream whose Length does not hold ends, a search that reads each block of the file at most once for keywords and once for white space however many streams and calls need it, and the clip tests of `extractText` by the paths and edges they visit. Stream copies count by byte length, and segmented data costs 128 bytes per wrapper plus 256 per span. The default is 1 GiB or 64 times the file's length, whichever is larger.
+   * Most bytes one operation may process, counting every stream's raw bytes and the bytes each of its filters produces (failed decodes included), plus 128 per value or dictionary key, 1 per byte of file syntax parsed and 1 per byte read finding where a stream whose Length does not hold ends, a search that reads each block of the file at most once for keywords and once for white space however many streams and calls need it, 1 per byte searched for the header past the first 1,024 bytes, for `startxref` before the last 4,096 and, in a reconstruction, for objects and trailers, and the clip tests of `extractText` by the paths and edges they visit. Stream copies count by byte length, and segmented data costs 128 bytes per wrapper plus 256 per span. The default is 1 GiB or 64 times the file's length, whichever is larger.
    * Each call that reads the document, such as `get`, a page method, `save`, `convertToCmyk` or `compareDocuments`, is one operation; each read of a streamed save is its own operation. Loading is one operation too, under `maxLoadProcessedBytes`. `createBudget` makes a budget that charges several calls to one allowance no larger than this. Past it, ResourceLimitError with reason `max-processed-bytes`.
    */
   maxProcessedBytes?: number;
@@ -99,8 +100,13 @@ export interface LoadOptions {
    * Soft masks and inline images count as images; an image converted again in another call or another read of a streamed save counts again. Past it, ResourceLimitError with reason `max-image-bytes`.
    */
   maxImageBytes?: number;
-  /** Approximate memory budget, in bytes, of each of two caches kept between reads: parsed objects with any joined stream data, and decoded object streams beyond the four read last; default 8 MiB. Those four stay decoded outside both, each of at most `maxDecodedBytes` of data and `maxObjectStreamMembers` members; 0 turns both caches off. Borrowed input buffers are free, as is stream data within one page of a RandomAccessSource. Segmented data costs 128 bytes per wrapper plus 256 per span. */
+  /** Approximate memory budget, in bytes, of each of two caches kept between reads: parsed objects with any joined stream data, and decoded object streams that left those read last; default 8 MiB. Up to four object streams read last stay decoded outside both, within `maxPinnedObjectStreamBytes`; 0 turns both caches off. Borrowed input buffers are free, as is stream data within one page of a RandomAccessSource. Segmented data costs 128 bytes per wrapper plus 256 per span. */
   parsedObjectCacheBytes?: number;
+  /**
+   * Approximate memory budget, in bytes, of the decoded object streams kept between reads outside `parsedObjectCacheBytes`: up to four of those read last, counted as the cache of decoded object streams counts them, at 320 bytes each, plus their decoded bytes unless those are a view of the file, plus 64 per member. Those read least recently leave the four while together they cost more, for the cache of decoded object streams, and the stream read last stays whatever it costs.
+   * The default, four times 320 bytes plus `maxDecodedBytes` plus 64 per member of `maxObjectStreamMembers`, keeps the four read last whatever their size: about 88 MiB at the other defaults. A stream that left them and its cache is decoded again when next read, which counts toward `maxProcessedBytes` again.
+   */
+  maxPinnedObjectStreamBytes?: number;
   /**
    * For a RandomAccessSource, the bytes of each page the source is read in, a safe integer of at least 4,096; default 1 MiB. The document reads and charges the source as it would the same file given as an array of segments of this many bytes, so this value changes what `maxProcessedBytes` counts for it, except that `read` and `encodedStream` charge the copy they make of stream data across pages by its length before reading it, where segments lend views for free.
    * Ignored, and not checked, for a Uint8Array or an array of them. An invalid value throws InvalidArgumentError with reason `source-paging`.
@@ -129,7 +135,7 @@ export interface LoadOptions {
    * An entry found then not to hold its object throws ParseError with reason `xref-entry-offset` and the entry's offset at each read of it, and leaves `structure.status` and the warnings as they were. A save that is not full first checks every entry not yet checked, reporting none of those reads to `beforeRead`, as the check at load reports none. When one does not hold its object, 'auto' rewrites the file, which reads every object it keeps and so throws that ParseError unless the object was deleted, and 'incremental' throws InvalidArgumentError with reason `xref-entry-offset`. Any other value throws InvalidArgumentError.
    */
   headerValidation?: 'all' | 'on-read';
-  /** Most readable copies of objects, top-level objects and object-stream members alike, that a reconstruction of a damaged file may find, counting an object written twice as two copies; default 1,000,000 or one per 9 bytes of the file, whichever is larger. Past it, ResourceLimitError with reason `max-recovered-objects`. */
+  /** Most readable copies of objects, top-level objects and object-stream members alike, that a reconstruction of a damaged file may find, counting an object written twice as two copies; default 1,000,000 or one per 9 bytes of the file, whichever is larger. Past it, ResourceLimitError with reason `max-recovered-objects`. A reconstruction holds about 150 to 200 bytes at its peak for each readable copy, measured in Node 26 on files of one-line objects, and is charged at least about 160 processed bytes for each, so `maxLoadProcessedBytes` bounds its memory too: about 600 MiB for 4,000,000 copies, which a file of 60 MiB holds. */
   maxRecoveredObjects?: number;
   /** Whether newly added colorant names must use ASCII bytes 0x21 through 0x7E, excluding spaces. */
   colorantPolicy?: { asciiOnly?: boolean };
@@ -145,7 +151,7 @@ export interface LoadOptions {
 
 /**
  * The limits a document was loaded with: each `max` option of LoadOptions as given, or the default it took, the defaults that grow with the file's length included. A caller that wants a per-call option only to tighten a limit, such as `decodeStream`'s `maxDecodedBytes`, which may also raise it, passes the smaller of its value and the one here.
- * The cache and paging sizes and the policies of LoadOptions are not limits and are not listed.
+ * `maxPinnedObjectStreamBytes` bounds the decoded object streams kept between reads and is listed as a limit; the other cache and paging sizes, `parsedObjectCacheBytes`, `sourcePageBytes` and `sourceCacheBytes`, and the policies of LoadOptions are not limits and are not listed.
  */
 export interface DocumentLimits {
   readonly maxDecodedBytes: number;
@@ -155,6 +161,7 @@ export interface DocumentLimits {
   readonly maxObjectValues: number;
   readonly maxTokenBytes: number;
   readonly maxObjectStreamMembers: number;
+  readonly maxPinnedObjectStreamBytes: number;
   readonly maxProcessedBytes: number;
   readonly maxLoadProcessedBytes: number;
   readonly maxImageBytes: number;
@@ -274,7 +281,7 @@ export interface LoadedDocument {
   encodedStream: (reference: PdfReference) => EncodedStream;
   /**
    * Reads an image XObject's rows one at a time, top first, each `ceil(Width × components × BitsPerComponent / 8)` bytes of packed samples (ISO 32000-1:2008, 8.9.3), with the filters and their predictors undone, holding one row and each filter's working bytes rather than the decoded image, and for a converted image the whole encoded data the read generates. Each row is a fresh array the caller owns.
-   * The call resolves the stream, its filters, its geometry and the decode parameters its filters read, and checks `options`, those decode parameters and every row size, throwing what any of them refuses, as `decodeStream` would refuse the decode parameters, before it returns. Rows are decoded as the generator is read: each step runs under budgets of the document's limits, with `options.maxProcessedBytes` when it is lower, that the read keeps for itself across its steps, and a step run inside an entry of a budget from `createBudget` on the document charges that budget too, the image bytes of a conversion that generates the data included, which, once it has run out, refuses a step inside its entry before it decodes anything. A step run while a call on the document capped by its `maxProcessedBytes` option runs counts against that cap too. Through a filter that decodes, the read is charged the encoded data and every byte of each chunk of up to 64 KiB that a filter or predictor decodes, and decodes no chunk past the one that holds the last row, so a read of every row is charged less than `decodeStream` only when the decoded data runs past that chunk; with no filter or the Identity crypt filter alone, the copy of the whole data is charged, as `decodeStream` charges it.
+   * The call resolves the stream, its filters, its geometry and the decode parameters its filters read, telling `options.onIndirectRead` of each indirect reference it follows, and checks `options`, those decode parameters and every row size, throwing what any of them refuses, as `decodeStream` would refuse the decode parameters, before it returns. Rows are decoded as the generator is read: each step runs under budgets of the document's limits, with `options.maxProcessedBytes` when it is lower, that the read keeps for itself across its steps, and a step run inside an entry of a budget from `createBudget` on the document charges that budget too, the image bytes of a conversion that generates the data included, which, once it has run out, refuses a step inside its entry before it decodes anything. A step run while a call on the document capped by its `maxProcessedBytes` option runs counts against that cap too. Through a filter that decodes, the read is charged the encoded data and every byte of each chunk of up to 64 KiB that a filter or predictor decodes, and decodes no chunk past the one that holds the last row, so a read of every row is charged less than `decodeStream` only when the decoded data runs past that chunk; with no filter or the Identity crypt filter alone, the copy of the whole data is charged, as `decodeStream` charges it.
    * Data that ends before Height rows yields every whole row and then throws ParseError with reason `image-truncated` whose offset is the length of the decoded data; a filter's own error for damaged data, such as a deflate stream cut short, ParseError with reason `stream-data` at the offset `decodeStream` reports, is thrown once the rows before it are yielded, unless every row came first. A filter that ends or fails reads on through the output of the filters before it, so that an earlier filter's error takes precedence as in `decodeStream`, but only while each of those outputs is within the document's `maxDecodedBytes`, past which `decodeStream` throws `max-decoded-bytes`; there the read throws the error of the filter that read on, or ends without one after that filter's end of data, and the rows it yielded stand, so it can yield rows `decodeStream` refuses. No chunk past the one that holds the last row is decoded, and damage after the last row is not reported.
    * DCTDecode, JPXDecode, JBIG2Decode, CCITTFaxDecode and any filter this library does not implement throw UnsupportedFeatureError with reason `stream-filter` from the call.
    */
@@ -378,19 +385,23 @@ const sourcePaging = (options: LoadOptions): SourcePaging => {
   return { pageBytes, cacheBytes, chargeRead: chargeSourceRead };
 };
 
-const sessionOptions = (options: LoadOptions, sourceLength: number): LoadSession['options'] => ({
-  maxDecodedBytes: count(options.maxDecodedBytes, 16 * 1024 * 1024, 'maxDecodedBytes'),
-  maxNesting: count(options.maxNesting, 256, 'maxNesting'),
-  maxObjectValues: count(options.maxObjectValues, DEFAULT_MAX_OBJECT_VALUES, 'maxObjectValues'),
-  maxTokenBytes: count(options.maxTokenBytes, DEFAULT_MAX_TOKEN_BYTES, 'maxTokenBytes'),
-  maxObjectStreamMembers: count(options.maxObjectStreamMembers, 100_000, 'maxObjectStreamMembers'),
-  parsedObjectCacheBytes: count(options.parsedObjectCacheBytes, 8 * 1024 * 1024, 'parsedObjectCacheBytes'),
-  generationMismatch: options.generationMismatch ?? 'error',
-  recovery: options.recovery ?? 'refuse-ambiguous',
-  maxRecoveredObjects: count(options.maxRecoveredObjects, defaultMaxRecoveredObjects(sourceLength), 'maxRecoveredObjects'),
-  headerValidation: headerValidation(options.headerValidation),
-  beforeRead: observer(options.beforeRead),
-});
+const sessionOptions = (options: LoadOptions, sourceLength: number): LoadSession['options'] => {
+  const limits = {
+    maxDecodedBytes: count(options.maxDecodedBytes, 16 * 1024 * 1024, 'maxDecodedBytes'),
+    maxNesting: count(options.maxNesting, 256, 'maxNesting'),
+    maxObjectValues: count(options.maxObjectValues, DEFAULT_MAX_OBJECT_VALUES, 'maxObjectValues'),
+    maxTokenBytes: count(options.maxTokenBytes, DEFAULT_MAX_TOKEN_BYTES, 'maxTokenBytes'),
+    maxObjectStreamMembers: count(options.maxObjectStreamMembers, 100_000, 'maxObjectStreamMembers'),
+    parsedObjectCacheBytes: count(options.parsedObjectCacheBytes, 8 * 1024 * 1024, 'parsedObjectCacheBytes'),
+    generationMismatch: options.generationMismatch ?? 'error',
+    recovery: options.recovery ?? 'refuse-ambiguous',
+    maxRecoveredObjects: count(options.maxRecoveredObjects, defaultMaxRecoveredObjects(sourceLength), 'maxRecoveredObjects'),
+    headerValidation: headerValidation(options.headerValidation),
+    beforeRead: observer(options.beforeRead),
+  };
+  const pinnedDefault = defaultMaxPinnedObjectStreamBytes(limits.maxDecodedBytes, limits.maxObjectStreamMembers);
+  return { ...limits, maxPinnedObjectStreamBytes: count(options.maxPinnedObjectStreamBytes, pinnedDefault, 'maxPinnedObjectStreamBytes') };
+};
 
 const recoverySaveWarnings = (log: LoadLog): Array<SaveWarning> =>
   log.unreadableObjects.map(objectNumber => ({
@@ -513,6 +524,9 @@ class LoadedPdf implements LoadedDocument {
       return run();
     });
   }
+
+  // The object a `read` given to onIndirectRead returns, copied inside an operation on the document, which a call it runs in joins, so that a `read` kept past the call still reads a paged source.
+  private readonly shown = (object: PdfObject): PublicReadonlyPdfObject => this.operation(() => inMemory(object), 'defer');
 
   private materializeFonts(): void {
     materializeFonts({
@@ -676,7 +690,7 @@ class LoadedPdf implements LoadedDocument {
   }
 
   decodeStream(reference: PdfReference, options?: DecodeStreamOptions): DecodedStream {
-    return this.operation(() => readDecodedStream(this.objects, reference, this.maxDecodedBytes, options));
+    return this.operation(() => readDecodedStream(this.objects, reference, this.maxDecodedBytes, options, this.shown));
   }
 
   encodedStream(reference: PdfReference): EncodedStream {
@@ -686,7 +700,7 @@ class LoadedPdf implements LoadedDocument {
   imageRows(reference: PdfReference, options?: ImageRowsOptions): Generator<Uint8Array<ArrayBuffer>> {
     const { maxProcessedBytes, rows } = this.operation(() => ({
       maxProcessedBytes: imageRowsMaxProcessedBytes(this.operationLimits.maxProcessedBytes, options),
-      rows: openImageRows(this.objects, reference, this.maxDecodedBytes, options),
+      rows: openImageRows(this.objects, reference, this.maxDecodedBytes, options, this.shown),
     }));
     return readInSteps(rows, [this], { ...this.operationLimits, maxProcessedBytes });
   }
@@ -1041,6 +1055,7 @@ const load = (
       maxObjectValues: session.options.maxObjectValues,
       maxTokenBytes: session.options.maxTokenBytes,
       maxObjectStreamMembers: session.options.maxObjectStreamMembers,
+      maxPinnedObjectStreamBytes: session.options.maxPinnedObjectStreamBytes,
       maxProcessedBytes: limits.maxProcessedBytes,
       maxLoadProcessedBytes,
       maxImageBytes: limits.maxImageBytes,

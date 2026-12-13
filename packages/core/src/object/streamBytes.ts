@@ -273,28 +273,37 @@ export const copyStreamBytes = (bytes: StreamBytes, meter: CopyMeter): MemoryStr
   );
 };
 
-/** Compares encoded byte sequences without copying, even when their span boundaries differ. */
+/** Compares encoded byte sequences without copying, even when their span boundaries differ; data in a paged source is read only when the lengths agree, a page at a time, up to the first difference. */
 export const sameStreamBytes = (left: StreamBytes, right: StreamBytes): boolean => {
   if (left === right) {
     streamSpans(left);
     return true;
   }
-  const leftSpans = streamSpans(left);
-  const rightSpans = streamSpans(right);
+  for (const bytes of [left, right]) {
+    if (!isSourceStreamBytes(bytes)) {
+      streamSpans(bytes);
+    }
+  }
   if (left.byteLength !== right.byteLength) {
     return false;
   }
   if (isUint8Array(left) && isUint8Array(right)) {
     return (left.buffer === right.buffer && left.byteOffset === right.byteOffset) || left.every((byte, index) => byte === right[index]);
   }
-  let index = 0;
+  const rightSpans = eachStreamSpan(right);
+  let other: Uint8Array = new Uint8Array();
   let offset = 0;
-  for (const span of leftSpans) {
+  for (const span of eachStreamSpan(left)) {
     let start = 0;
     while (start < span.byteLength) {
-      const other = rightSpans[index];
-      if (other === undefined) {
-        return false;
+      if (offset === other.byteLength) {
+        const next = rightSpans.next();
+        if (next.done === true) {
+          return false;
+        }
+        other = next.value;
+        offset = 0;
+        continue;
       }
       const length = Math.min(span.byteLength - start, other.byteLength - offset);
       for (let byte = 0; byte < length; byte++) {
@@ -304,10 +313,6 @@ export const sameStreamBytes = (left: StreamBytes, right: StreamBytes): boolean 
       }
       start += length;
       offset += length;
-      if (offset === other.byteLength) {
-        index++;
-        offset = 0;
-      }
     }
   }
   return true;

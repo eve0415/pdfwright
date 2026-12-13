@@ -1,8 +1,6 @@
 import type { WorkMeter } from '../error/workBudget.ts';
 import type { BlankRun, ByteSource } from './byteSource.ts';
 
-import { processedBytesBudget } from '../error/workBudget.ts';
-
 const ENDSTREAM = [0x65, 0x6e, 0x64, 0x73, 0x74, 0x72, 0x65, 0x61, 0x6d];
 const ENDOBJ = [0x65, 0x6e, 0x64, 0x6f, 0x62, 0x6a];
 
@@ -59,9 +57,6 @@ export interface BlankReach {
   readonly read: number;
 }
 
-/** Whether the index charges the meter of a search for what it reads, or reads without a charge, as a reconstruction does. */
-export type IndexReads = 'charged' | 'uncharged';
-
 interface BlockLinks {
   get(block: number): number;
   set(block: number, next: number): void;
@@ -113,16 +108,15 @@ export const follow = (blocks: BlockLinks, start: number): number => {
 /**
  * The endstream keywords and the runs of white space of one source, for every stream of a document whose Length does not hold.
  * A search reads the source forward in blocks from the stream's data to the keyword that decides it, including white space after the first keyword unless it is the last one, and after the second only when endobj does not follow the first.
- * The first search also reads backward from the end of the source to the last keyword, once and without a charge, so that a stream that starts after it fails without a forward read.
+ * The first search also reads backward from the end of the source, a block at a time, to the block that holds the last keyword, once, so that a stream that starts after it fails without a forward read; each block it reads is charged and kept as a forward read charges and keeps it, so a forward read does not charge it again, and a read refused by its charge goes on from the block it was refused at.
  * A keyword block is charged before it is read, and each read of white space or comments is limited by the meter, apart from up to 64 bytes read directly and direct reads at the ends of a block-based white space run.
  * Within the 16 MiB bound on accounted entries, later reads reuse blocks and comment runs, including progress from a refused comment read.
  * Outside that bound, one unkept keyword block can be reused between searches and one refused search and one direct white-space scan can be resumed.
  * Other reads that cannot be kept are charged again when another search needs them.
- * Reconstruction uses a temporary uncharged index and keeps its entries until it finishes.
+ * Reconstruction uses a temporary index, charged as this one is, that keeps its entries until it finishes.
  */
 export class EndstreamIndex {
   readonly source: ByteSource;
-  private readonly reads: IndexReads;
   private readonly maxKeptBytes: number;
   private kept = 0;
   private readonly reserve = (bytes: number): boolean => {
@@ -135,6 +129,8 @@ export class EndstreamIndex {
 
   // The offset of the last keyword in the source, -1 when there is none, once read.
   private last: number | undefined;
+  // The block the backward read for the last keyword reads next.
+  private backward: number | undefined;
   private readonly emptyKeywordBlocks = new BlockPages(this.reserve);
   // Three times the offset within the block plus the state of the search for endobj, in increasing offset order.
   private readonly keywords = new Map<number, Uint16Array>();
@@ -146,9 +142,8 @@ export class EndstreamIndex {
   // Each offset holds a completed end or the progress of a refused read.
   private readonly comments = new Map<number, number | BlankRun>();
 
-  constructor(source: ByteSource, reads: IndexReads = 'charged', maxKeptBytes: number = reads === 'charged' ? MAX_KEPT_BYTES : Number.POSITIVE_INFINITY) {
+  constructor(source: ByteSource, maxKeptBytes: number = MAX_KEPT_BYTES) {
     this.source = source;
-    this.reads = reads;
     this.maxKeptBytes = maxKeptBytes;
   }
 
@@ -161,29 +156,20 @@ export class EndstreamIndex {
     return Math.ceil(this.source.length / BLOCK);
   }
 
-  private meterOf(meter: WorkMeter): WorkMeter {
-    return this.reads === 'charged' ? meter : processedBytesBudget(Number.POSITIVE_INFINITY);
-  }
-
-  private reach(end: number, read: number): BlankReach {
-    return { end, read: this.reads === 'charged' ? read : 0 };
-  }
-
   /**
    * Finds the endstream keyword that ends stream data starting at the absolute offset `dataStart`, for a stream whose Length does not hold; undefined when no endstream follows.
    * Data can contain the bytes "endstream", so of the first two occurrences from `dataStart` on, the one followed by endobj after white space is preferred, else the first, as readers recover such a stream.
    */
   search(dataStart: number, meter: WorkMeter): number | undefined {
-    const charged = this.meterOf(meter);
     const search = this.pendingSearch?.from === dataStart ? this.pendingSearch : { from: dataStart };
     this.pendingSearch = search;
-    const found = this.searchFrom(search, charged);
+    const found = this.searchFrom(search, meter);
     this.pendingSearch = undefined;
     return found;
   }
 
   private searchFrom(search: Search, meter: WorkMeter): number | undefined {
-    const last = this.lastKeyword();
+    const last = this.lastKeyword(meter);
     // A stream that starts after the last keyword fails without a forward read.
     if (search.from > last) {
       return undefined;
@@ -205,7 +191,7 @@ export class EndstreamIndex {
   blankEnd(offset: number, meter: WorkMeter): BlankReach {
     const scan = this.pendingBlank?.from === offset ? this.pendingBlank : { from: offset };
     this.pendingBlank = scan;
-    const reach = this.blankFrom(offset, this.meterOf(meter), scan);
+    const reach = this.blankFrom(offset, meter, scan);
     this.pendingBlank = undefined;
     return reach;
   }
@@ -216,7 +202,7 @@ export class EndstreamIndex {
     if (scan.block === undefined) {
       const end = source.blankEnd(offset, false, plain);
       if (end < plain || end >= source.length) {
-        return this.reach(end, 0);
+        return { end, read: 0 };
       }
     }
     const blocks = this.blankBlocks;
@@ -237,7 +223,7 @@ export class EndstreamIndex {
       }
     }
     scan.block = undefined;
-    return this.reach(end, read);
+    return { end, read };
   }
 
   /** The first byte from `offset` on that is neither white space nor part of a comment (ISO 32000-1:2008, 7.2.3), with the bytes this scan charges to `meter`. */
@@ -246,27 +232,51 @@ export class EndstreamIndex {
     if (typeof known === 'number') {
       return { end: known, read: 0 };
     }
-    const charged = this.meterOf(meter);
     const { length } = this.source;
     const from = known ?? { end: offset, comment: false };
     // The byte that ends the read is looked at without a charge, so the room holds one byte more than the meter has left.
-    const room = Math.min(length, from.end + charged.remaining + 1);
+    const room = Math.min(length, from.end + meter.remaining + 1);
     const run = this.source.blankRun(from.end, true, room, from.comment);
     const keep = known !== undefined || this.reserve(COMMENT_ENTRY_BYTES);
     if (keep && run.end === room) {
       // A run that fills the available room can be refused by the charge, in which case a later read can resume from here.
       this.comments.set(offset, run);
     }
-    charged.charge(run.end - from.end);
+    meter.charge(run.end - from.end);
     if (keep) {
       this.comments.set(offset, run.end);
     }
-    return this.reach(run.end, run.end - from.end);
+    return { end: run.end, read: run.end - from.end };
   }
 
-  private lastKeyword(): number {
-    this.last ??= this.source.lastIndexOf(ENDSTREAM);
+  // CWE-400: the backward read is charged block by block, so that a long end of the source after the last keyword is refused at the budget rather than read whole.
+  private lastKeyword(meter: WorkMeter): number {
+    if (this.last !== undefined) {
+      return this.last;
+    }
+    for (let block = this.backward ?? this.blocks - 1; block >= 0; block--) {
+      this.backward = block;
+      const entries = this.keywordsOf(block, meter);
+      const entry = entries.at(-1);
+      if (entry !== undefined) {
+        this.last = block * BLOCK + Math.floor(entry / 3);
+        return this.last;
+      }
+    }
+    this.last = -1;
     return this.last;
+  }
+
+  // The keywords that start in a block, read and charged unless they were kept.
+  private keywordsOf(block: number, meter: WorkMeter): Uint16Array {
+    const start = block * BLOCK;
+    if (this.lastUnkept?.start === start) {
+      return this.lastUnkept.entries;
+    }
+    if (this.emptyKeywordBlocks.get(block) > 0) {
+      return EMPTY_KEYWORDS;
+    }
+    return this.keywords.get(block) ?? this.readKeywords(block, start, meter);
   }
 
   // Whether endobj follows a keyword after white space, memoized in the keyword's entry.
@@ -288,8 +298,7 @@ export class EndstreamIndex {
     for (let block = follow(blocks, scan.block ?? Math.floor(from / BLOCK)); block < this.blocks; block = follow(blocks, block + 1)) {
       scan.block = block;
       const start = block * BLOCK;
-      const recent = this.lastUnkept;
-      const entries = recent?.start === start ? recent.entries : (this.keywords.get(block) ?? this.readKeywords(block, start, meter));
+      const entries = this.keywordsOf(block, meter);
       const index = entries.findIndex(entry => entry >= 3 * (from - start));
       if (index !== -1) {
         scan.block = undefined;
