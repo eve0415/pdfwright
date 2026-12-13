@@ -65,9 +65,20 @@ It reads the first packet only, up to its `<?xpacket end=` trailer. Anything aft
 
 Each property's value is simple text, a URI, an array whose items are values of any kind, or a structure whose fields, each with its namespace and local name, are values of any kind in document order. Text and a structure carry the `xml:lang` in effect for them. A structure is read in each form XMP Part 1 7.6 allows: a nested `rdf:Description`, `rdf:parseType="Resource"`, and fields written as attributes. Only top-level properties carry spans. A qualified value (XMP Part 1 7.8), such as an element with an `rdf:value` child or an `rdf:li` with an attribute other than `xml:lang` and text, is `{ kind: 'opaque' }`, and so is an array or structure that holds one.
 
+`readMetadata` compares only simple text and arrays of simple text with Info, and `setMetadata` keeps a managed property in any other form as written, with the `opaque-property-kept` finding, when the input leaves its key out and the packet holds the property once.
+
+### Thumbnails
+
 Illustrator's `xmp:Thumbnails` reads as an `Alt` of structures whose `xmpGImg:image` field is the base64 JPEG with a line feed after every 76 characters, which a base64 decoder that skips white space reads.
 
-`readMetadata` compares only simple text and arrays of simple text with Info, and `setMetadata` keeps a managed property in any other form as written, with the `opaque-property-kept` finding, when the input leaves its key out and the packet holds the property once.
+The library has no thumbnail helper; each thumbnail as `{ format, width, height, bytes }` comes from the properties in four steps:
+
+1. Find the top-level property whose namespace is `http://ns.adobe.com/xap/1.0/` and whose local name is `Thumbnails`. Its value has `kind: 'array'` and `type: 'Alt'`.
+2. For each item with `kind: 'struct'`, take the fields in the namespace `http://ns.adobe.com/xap/1.0/g/img/` with the local names `format`, `width`, `height` and `image`, each a value with `kind: 'text'` (XMP Part 2, the Thumbnail structure of the XMP Basic schema).
+3. Parse `width` and `height` as integers, and skip an item whose fields are missing, not text, or not positive integers.
+4. Decode `image` as base64. `atob` skips the line feeds in every supported runtime and returns one character per byte, which `Uint8Array.from(text, character => character.charCodeAt(0))` turns into bytes; `Uint8Array.fromBase64` (ECMAScript 2026) does both at once where the runtime has it. Both throw on text that is not base64.
+
+The decoded bytes are at most three quarters of the packet's length, which `maxXmpBytes` bounds.
 
 ### Duplicate properties
 
