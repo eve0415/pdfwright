@@ -273,7 +273,7 @@ const unpack = (packed: number): Srgb => [(packed >> 16) & 0xff, (packed >> 8) &
  * The sRGB colours of paints, through the call's colour resolver, with the resolver's warnings forwarded after every resolution and conversion; the resolver records each kind and detail once and at most 1,024 warnings, so a warning it meets again is not forwarded again.
  * Tiling patterns are drawn flat: a coloured one in sRGB 128 128 128 and an uncoloured one in the colour scn gave in its base space, each with `pattern-approximated`. A shading pattern gives its shading (ShadingPaint), which the caller draws point by point, or in its flat colour where it cannot.
  *
- * The Functions of a shading are built at its first paint, evaluated at its samples and dropped, decoded samples and all; what is kept is the outputs and what each function's evaluation charges, or the error that ended the build or the evaluation, so that a paint of the shading again builds and evaluates nothing, and charges what its evaluations charged, or a failed evaluation.
+ * The Functions of a shading are built at its first paint, evaluated at its samples and dropped, decoded samples and all; what is kept is the outputs and what each function's evaluation charges, or the error that ended the build or the evaluation, so that a paint of the shading again builds and evaluates nothing, and charges one evaluation of each function, or a failed evaluation.
  * Kept are at most 64 shadings (KEPT_SHADINGS), counted at 4 MiB (KEPT_SHADING_BYTES) at most together with the build running: an entry of outputs at 512 bytes and 8 for each output and each function, an entry of an error at 256 bytes, its stack read so that it holds a string rather than the frames it was thrown through, and either, for a shading that is not an indirect object and is kept under its parsed dictionary, at what that dictionary is counted as holding (`countedObject`), since the entry holds it. Past either bound the least recently used are dropped, and an entry that alone counts more than 4 MiB is not kept, so that the bound holds whatever a shading counts. Measured on Node 26, an entry of the 257 outputs of one function holds about 2.4 KiB, about 400 bytes beside its numbers, where it is counted at 2,576, and an entry of an error about 1.4 KiB with its stack, so the kept entries hold at most about 4.1 MiB. Everything kept is dropped when the document's objects are edited, and a shading dropped is built and charged again at its next paint.
  * These figures are those at the default renderPage `keptStateScaleBytes`, which scales the 64 shadings and the 4 MiB, the bound on a build included (`scaledBound`, the count of shadings kept at least 1).
  * Building one shading counts its function objects, calculator programs and the objects they read as the colour resolver counts those of a tint transform (`build`), and the data of each stream: an unfiltered stream at its own length, and a filtered one at every byte its filters write, the output of each filter in its chain and of each predictor, so that a chain whose middle output is larger than its last counts both. It refuses the shading with ResourceLimitError `shading-function-bytes`, kept as failed, as soon as that count passes 4 MiB, before it reads more or a filter writes more: the filters charge their output through a meter that refuses the write that would take the count past 4 MiB, while the stream is decoded under the document's own maxDecodedBytes, whose refusal, like the processed-bytes meter's, ends the call. The kept entries are dropped, least recently used first, while they and the build would count more than 4 MiB together. What a build holds beyond its count is the decoder's working buffers while a filter writes, up to about three times the output that filter is writing, which can reach what the build has left, and the function objects of the function it is building, which are counted at 3,072 bytes each once the function reader has built that function: measured on Node 26 at under 1 KiB each, and under 2.3 MiB for the 2,275 exponential functions in one stitching function whose reading alone counts 4 MiB.
@@ -510,7 +510,7 @@ export class PaintColours {
 
   /**
    * A shading as a paint draws it, in its ColorSpace `use` resolved against `resources`; `omitted` when the colorants `omitColorants` names leave that space out, before the shading's functions are built, or undefined when the space paints nothing.
-   * Types 1 to 3, and a mesh with a Function, sample their Functions: type 1 at GRID_SAMPLES × GRID_SAMPLES points of its Domain ([0 1 0 1] by default), types 2 and 3 at LINE_SAMPLES values of t across their Domain ([0 1] by default) and a mesh at LINE_SAMPLES values of t across the Decode range of t, each sample converted to sRGB; each evaluation is charged as the content interpreter charges a function's (ISO 32000-1:2008, 8.7.4.5.2 to 8.7.4.5.8). A mesh's data is decoded when it is drawn.
+   * Types 1 to 3, and a mesh with a Function, sample their Functions: type 1 at GRID_SAMPLES × GRID_SAMPLES points of its Domain ([0 1 0 1] by default), types 2 and 3 at LINE_SAMPLES values of t across their Domain ([0 1] by default) and a mesh at LINE_SAMPLES values of t across the Decode range of t, each sample converted to sRGB; each evaluation is charged as the content interpreter charges a function's (ISO 32000-1:2008, 8.7.4.5.2 to 8.7.4.5.8), and a paint whose outputs are kept charges one evaluation of each function. A mesh's data is decoded when it is drawn.
    * `pattern` gives a shading pattern's matrix and names, with which its Background (Table 78: Background applies only to a shading pattern) and BBox are drawn; a shading `sh` paints is drawn without its Background, and its BBox is the caller's to apply. `reference` is the indirect object the shading was read from, if any, under which its functions are kept; `event` is the paint, if any, whose content stream names a Default space that is not an indirect object in a warning.
    * A shading that cannot be read throws ParseError: one that is not a dictionary or stream, a ShadingType other than 1 to 7, a type 1 to 3 shading with no Function, a type 2 or 3 shading whose Coords are not 4 or 6 numbers, a mesh shading that is not a stream, and a Function array that does not hold one function for each colour component.
    */
@@ -677,7 +677,7 @@ export class PaintColours {
     return values.every(item => item !== undefined && Number.isFinite(item)) ? values.map(item => item ?? 0) : undefined;
   }
 
-  // The outputs of the Function of a shading at each of `inputs`, `width` numbers for each, charging for each input what the content interpreter charges for one evaluation of each function it holds. The first paint builds the functions, evaluates them and keeps only what they gave, or the error of a build or an evaluation that fails, so that a shading painted again repeats none of that work; `key` names the entry and adds what holding it takes.
+  // The outputs of the Function of a shading at each of `inputs`, `width` numbers for each. The first paint builds the functions, evaluates them at each input, charging what the content interpreter charges for one evaluation of each function it holds, and keeps only what they gave, or the error of a build or an evaluation that fails, so that a shading painted again repeats none of that work and charges one evaluation of each function; `key` names the entry and adds what holding it takes.
   private evaluate(
     key: { readonly shading: PdfDictionaryEntries | string; readonly bytes: number },
     entry: PdfDirectObject,
@@ -699,11 +699,9 @@ export class PaintColours {
         meter.charge(FAILED_EVALUATION_BYTES);
         throw known.error;
       }
-      // Each paint charges an evaluation of each function at each input, though only the first runs them.
-      for (let index = 0; index < inputs.length; index++) {
-        for (const cost of known.costs) {
-          meter.charge(cost);
-        }
+      // A paint after the first charges one evaluation of each function, as the content interpreter charges a function's, though it runs none: the samples it reads were charged as the first paint evaluated them.
+      for (const cost of known.costs) {
+        meter.charge(cost);
       }
       return known;
     }

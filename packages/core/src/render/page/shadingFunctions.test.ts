@@ -258,9 +258,9 @@ const ending = (last: string): number =>
   );
 
 describe('what painting a kept shading again charges', () => {
-  // Each function's reading charges one byte each time it is built. S64 drops the least recently used shading: S01, since painting S00 again made it the most recently used. Painting S01 again then builds it again, and painting S00 does not.
+  // Each function's reading charges one byte each time it is built, and each build evaluates it at 257 samples, 288 bytes each, where a paint of a kept shading charges one evaluation. S64 drops the least recently used shading: S01, since painting S00 again made it the most recently used. Painting S01 again then builds it again, and painting S00 does not.
   it('drops the least recently painted of 65 shadings, not the first built', () => {
-    expect(ending('S01') - ending('S00')).toBe(1);
+    expect(ending('S01') - ending('S00')).toBe(1 + 256 * 288);
   });
 
   it('charges a failed evaluation at the first paint whose evaluation fails, and at each paint after it', () => {

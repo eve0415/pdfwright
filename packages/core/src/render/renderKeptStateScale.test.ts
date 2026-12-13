@@ -731,8 +731,8 @@ describe('counts of entries that scale to 0, kept at 1', () => {
     );
 
   it('keeps the colours of one shading at 524,287, where 64 shadings scale to 0, and builds it again once another is painted after it', () => {
-    // 64 × 524,287 / 2^25 = 0.99, kept at 1; the kept bytes there, 65,535, hold an entry of one output. A painted again is found kept; after B it is built again, which charges one byte for reading its function.
-    expect([chargedBeyond(shadingsPainted(['A', 'A']), 524_287), chargedBeyond(shadingsPainted(['A', 'B', 'A']), 524_287)]).toStrictEqual([0, 1]);
+    // 64 × 524,287 / 2^25 = 0.99, kept at 1; the kept bytes there, 65,535, hold an entry of 257 outputs. A painted again is found kept; after B it is built again, which charges one byte for reading its function and its evaluations at 256 samples more than a kept paint charges, 288 bytes each.
+    expect([chargedBeyond(shadingsPainted(['A', 'A']), 524_287), chargedBeyond(shadingsPainted(['A', 'B', 'A']), 524_287)]).toStrictEqual([0, 1 + 256 * 288]);
   });
 });
 

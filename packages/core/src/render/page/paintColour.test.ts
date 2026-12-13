@@ -825,9 +825,9 @@ const perPaint = (objects: ReadonlyArray<TestObject>): number => (spent(objects,
 describe('the Function of a shading painted again', () => {
   // One evaluation of an exponential function with no C0 charges 192 for the evaluation and 96 for its output: 288; of a stitching function of 100 exponential subfunctions, 192, 16 for the stitching function, 5 for each subfunction and 96 for the costliest of them: 804.
   // Reading the objects of the stitching function once charges one byte for each of its 101 objects and one for each of the 100 entries of its Functions array, which a paint after the first does not charge again.
-  it('is built and costed once for each shading, and each paint charges an evaluation at each of its 257 samples', () => {
+  it('is built and costed once for each shading, and each paint after the first charges one evaluation', () => {
     const exponential = [FUNCTION_SHADING('101 0 R'), { number: 101, body: '<</FunctionType 2/Domain[0 1]/N 1>>' }];
-    expect(perPaint(wide(100)) - perPaint(exponential)).toBe(257 * (804 - 288));
+    expect(perPaint(wide(100)) - perPaint(exponential)).toBe(804 - 288);
   });
 
   it('ends the call past the cap on processed bytes, at the cap and one past it', () => {
@@ -876,11 +876,11 @@ describe('the Function of a shading painted again', () => {
     expect(ink(page)).toStrictEqual(cover([204, 204, 204], [1, 2], [1]));
   });
 
-  // Each shading's function is one exponential function, whose reading charges one byte, once for each time it is built.
+  // Each shading's function is one exponential function, whose reading charges one byte, once for each time it is built, and a build evaluates it at the 257 samples, 288 each, where a paint of a kept shading charges one evaluation: 1 + 256 × 288 = 73,729 bytes more.
   it.each([
     [64, 0],
-    [65, 1],
-  ])('keeps the colours of the last 64 shadings: %i shadings painted, then the first again, charge %i bytes more than the last again', (count, extra) => {
+    [65, 73_729],
+  ])('keeps the samples of the last 64 shadings: %i shadings painted, then the first again, charge %i bytes more than the last again', (count, extra) => {
     const names = Array.from({ length: count }, (_, index) => `S${String(index).padStart(2, '0')}`);
     const painted = (again: string): number => {
       const objects = names.flatMap((_, index): Array<TestObject> => [
@@ -914,7 +914,7 @@ const axialShading = (number: number, functionEntry: string): TestObject => ({
 
 describe('the samples of a shading kept for the call', () => {
   it('keeps the samples of a shading under its reference, so that the shading parsed again builds and evaluates nothing', () => {
-    // The same shading read from a second load of the file is another dictionary under the same reference; drawing it charges an evaluation of the exponential function at each of its 257 samples, 192 and 96 for its output.
+    // The same shading read from a second load of the file is another dictionary under the same reference; drawing it charges one evaluation of the exponential function, 192 and 96 for its output.
     const objects = [axialShading(100, '101 0 R'), { number: 101, body: '<</FunctionType 2/Domain[0 1]/C0[0]/C1[1]/N 1>>' }];
     const bytes = textPdfBytes({ pages: [{ content: '' }], objects });
     const charged = inOperation(() => {
@@ -932,7 +932,7 @@ describe('the samples of a shading kept for the call', () => {
       paints.shadingPaint(again, GRAY, undefined, undefined, reference);
       return [first === again, currentMeter().used - before];
     });
-    expect(charged).toStrictEqual([false, 257 * 288]);
+    expect(charged).toStrictEqual([false, 288]);
   });
 
   it('keeps the samples of 64 shadings, dropping the oldest and what it counts to keep a 65th', () => {
