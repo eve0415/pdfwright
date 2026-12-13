@@ -51,41 +51,6 @@ interface Inversion {
   readonly top: number;
 }
 
-const invertTable = (values: Uint8Array | Uint16Array, inversion: Inversion): number => {
-  const scale = sampleScale(values);
-  const at = (index: number): number => (inversion.direction * (values[index] ?? 0)) / scale;
-  const last = values.length - 1;
-  if (inversion.target >= inversion.top) {
-    // The lowest sample that reaches the top value; the segment before it rises to the top inside its span.
-    let low = 0;
-    let high = last;
-    while (low < high) {
-      const middle = Math.floor((low + high) / 2);
-      if (at(middle) >= inversion.top) {
-        high = middle;
-      } else {
-        low = middle + 1;
-      }
-    }
-    if (high === 0) {
-      return 0;
-    }
-    return (high - 1 + (inversion.top - at(high - 1)) / (at(high) - at(high - 1))) / last;
-  }
-  // The highest sample at or below the target; the segment after it rises past the target.
-  let low = 0;
-  let high = last;
-  while (high - low > 1) {
-    const middle = Math.floor((low + high) / 2);
-    if (at(middle) <= inversion.target) {
-      low = middle;
-    } else {
-      high = middle;
-    }
-  }
-  return (low + (inversion.target - at(low)) / (at(high) - at(low))) / last;
-};
-
 const invertBySearch = (curve: Curve, inversion: Inversion): number => {
   const value = (input: number): number => inversion.direction * evaluateCurve(curve, input);
   const reachesTop = inversion.target >= inversion.top;
@@ -104,20 +69,106 @@ const invertBySearch = (curve: Curve, inversion: Inversion): number => {
   return (low + high) / 2;
 };
 
-export const invertCurve = (curve: Curve, output: number): number => {
+// The buckets a table's range of samples is split into for its inversion, each holding where the search for a value in it starts: 2,050 bytes for each table curve object inverted, constant-size scratch that is not counted against any limit.
+const BUCKETS = 1024;
+
+// Each curve's compiled inverse, computed once per curve object and shared by every evaluator built from it: the inverse holds no mutable state, and a profile's curves are read-only, so a table changed in place after its first inversion keeps the buckets computed before the change.
+const inverses = new WeakMap<Curve, (output: number) => number>();
+
+// The inverse of a sampled curve whose direction, ends and top inversion are computed once. A target below the top value inverts on the segment from the highest sample at or below it, found by bisection; on a table whose samples never fall once multiplied by `direction`, that sample is the same wherever the bisection starts, so it starts from the bounds of the target's bucket when they hold the target between them, and from the whole table otherwise. Each segment's arithmetic is the one written here for every table.
+const tableInverse = (values: Uint8Array | Uint16Array, direction: 1 | -1, bottom: number, top: number): ((output: number) => number) => {
+  const scale = sampleScale(values);
+  const last = values.length - 1;
+  const at = (index: number): number => (direction * (values[index] ?? 0)) / scale;
+  // The lowest sample that reaches the top value; the segment before it rises to the top inside its span.
+  let low = 0;
+  let high = last;
+  while (low < high) {
+    const middle = Math.floor((low + high) / 2);
+    if (at(middle) >= top) {
+      high = middle;
+    } else {
+      low = middle + 1;
+    }
+  }
+  const atTop = high === 0 ? 0 : (high - 1 + (top - at(high - 1)) / (at(high) - at(high - 1))) / last;
+  const first = direction * (values[0] ?? 0);
+  const span = direction * (values[last] ?? 0) - first;
+  let rising = last <= 65_535 && span > 0;
+  for (let index = 1; rising && index <= last; index++) {
+    rising = direction * (values[index] ?? 0) >= direction * (values[index - 1] ?? 0);
+  }
+  // Entry k is the highest sample at or below the start of bucket k, the integer comparison s × BUCKETS ≤ first × BUCKETS + k × span.
+  const starts = rising ? new Uint16Array(BUCKETS + 1) : undefined;
+  if (starts !== undefined) {
+    let sample = 0;
+    for (let bucket = 0; bucket <= BUCKETS; bucket++) {
+      while (sample < last && direction * (values[sample + 1] ?? 0) * BUCKETS <= first * BUCKETS + bucket * span) {
+        sample++;
+      }
+      starts[bucket] = sample;
+    }
+  }
+  return output => {
+    const target = Math.min(top, Math.max(bottom, direction * output));
+    if (target >= top) {
+      return atTop;
+    }
+    // The highest sample at or below the target; the segment after it rises past the target.
+    let below = 0;
+    let above = last;
+    if (starts !== undefined) {
+      const bucket = Math.floor(((target * scale - first) * BUCKETS) / span);
+      if (bucket >= 0 && bucket < BUCKETS) {
+        const from = starts[bucket] ?? 0;
+        const to = Math.min(last, (starts[bucket + 1] ?? last) + 1);
+        if (at(from) <= target && (to === last || at(to) > target)) {
+          below = from;
+          above = to;
+        }
+      }
+    }
+    while (above - below > 1) {
+      const middle = Math.floor((below + above) / 2);
+      if (at(middle) <= target) {
+        below = middle;
+      } else {
+        above = middle;
+      }
+    }
+    return (below + (target - at(below)) / (at(above) - at(below))) / last;
+  };
+};
+
+const compile = (curve: Curve): ((output: number) => number) => {
   if (curve.kind === 'identity') {
-    return output;
+    return output => output;
   }
   if (curve.kind === 'gamma') {
-    return deterministicPow(clip(output), 1 / curve.gamma);
+    const exponent = 1 / curve.gamma;
+    return output => deterministicPow(clip(output), exponent);
   }
   if (curve.kind === 'table' && curve.values.length < 2) {
-    return clip(output);
+    return clip;
   }
   // ICC.1:2022, Annex F.1: a monotonically increasing or decreasing curve inverts by exchanging x and y. A flat stretch inverts to its highest x unless it ends at the end of the domain, where it inverts to its lowest x, and a value outside the curve's range inverts as the nearest value in it.
   const direction = evaluateCurve(curve, 1) < evaluateCurve(curve, 0) ? -1 : 1;
   const bottom = direction * evaluateCurve(curve, 0);
   const top = direction * evaluateCurve(curve, 1);
-  const inversion: Inversion = { direction, target: Math.min(top, Math.max(bottom, direction * output)), top };
-  return curve.kind === 'table' ? invertTable(curve.values, inversion) : invertBySearch(curve, inversion);
+  if (curve.kind === 'table') {
+    return tableInverse(curve.values, direction, bottom, top);
+  }
+  return output => invertBySearch(curve, { direction, target: Math.min(top, Math.max(bottom, direction * output)), top });
 };
+
+/** Compiles the inverse of `curve` once per curve object: identity and gamma curves invert directly, and table and parametric curves with their direction and ends computed once. */
+export const compileInverse = (curve: Curve): ((output: number) => number) => {
+  let inverse = inverses.get(curve);
+  if (inverse === undefined) {
+    inverse = compile(curve);
+    inverses.set(curve, inverse);
+  }
+  return inverse;
+};
+
+export const invertCurve = (curve: Curve, output: number): number => compileInverse(curve)(output);

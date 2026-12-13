@@ -5,6 +5,8 @@ import type { ColorSource, ColorTransform, ColorTransformOptions } from './creat
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
+import displayP3Bytes from '../../../../tests/fixtures/icc/DisplayP3-v4.icc?icc-bytes';
+import fogra28lV4Bytes from '../../../../tests/fixtures/icc/fogra28l-v4.icc?icc-bytes';
 import fograBytes from '../../../../tests/fixtures/icc/fogra28l.icc?icc-bytes';
 import { samples } from '../../../../tests/fixtures/icc/samples.ts';
 import srgbV4Bytes from '../../../../tests/fixtures/icc/sRGB-v4.icc?icc-bytes';
@@ -13,9 +15,11 @@ import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { InvalidProfileError } from '../error/invalidProfileError.ts';
 import { md5 } from '../hash/md5.ts';
 import { parseIccProfile } from '../icc/iccProfile.ts';
+import { defaultCmykProfile } from '../render/colour/defaultCmykProfile.ts';
 
 import { createColorTransform } from './createColorTransform.ts';
 import { destinationEvaluator, sourceEvaluator } from './profilePipeline.ts';
+import { srgbColorSource } from './srgbSource.ts';
 import { IDENTITY_CURVE, iccProfile, lut8, PCS_D50 } from './testing/iccProfiles.ts';
 import { largestDifference } from './testing/largestDifference.ts';
 
@@ -364,6 +368,187 @@ describe('converted values', () => {
       const output = converted({ kind: 'icc', profile }, iccProfile(), absolute, input);
       expect(largestDifference(output, scaled(input, white, PCS_D50))).toBeLessThan(1e-12);
     });
+  });
+});
+
+const CMYK_INPUTS = [
+  [0, 0, 0, 0],
+  [1, 1, 1, 1],
+  [0.13, 0.71, 0.42, 0.06],
+  [0.5, 0.25, 0.75, 0.1],
+  [0.9, 0.05, 0.6, 0.33],
+  [0.3, 0.3, 0.3, 0.3],
+];
+const RGB_INPUTS = [
+  [0, 0, 0],
+  [1, 1, 1],
+  [0.2, 0.6, 0.9],
+  [0.77, 0.31, 0.05],
+  [0.5, 0.5, 0.5],
+];
+const calGray: ColorSource = { kind: 'calGray', whitePoint: { x: 0.9505, y: 1, z: 1.089 }, gamma: 1.9 };
+// A gray profile whose TRC is a 17-sample table rising unevenly, k² × 240 + k × 100, so inverting it searches between samples.
+const tableGrayProfile = (pcs: 'XYZ' | 'Lab'): IccProfile =>
+  iccProfile({
+    header: { colorSpace: 'Gray', pcs },
+    colorants: undefined,
+    trc: { gray: { kind: 'table', values: Uint16Array.from({ length: 17 }, (_, index) => index * index * 240 + index * 100) } },
+  });
+const compensated = { intent: 'relativeColorimetric', blackPointCompensation: true } as const;
+
+// The doubles each transform returned, recorded when every stage of the pipeline allocated its own arrays, over the kinds of stage the pipeline evaluates: lut16, lut8, AToB and BToA tables, table and parametric TRCs, both PCS encodings, black point compensation and ICC-absolute colorimetry. A change to the order of the pipeline's arithmetic moves some of them by an ulp or more.
+const RECORDED: ReadonlyArray<{
+  name: string;
+  source: () => ColorSource;
+  destination: () => IccProfile;
+  options: ColorTransformOptions;
+  inputs: ReadonlyArray<ReadonlyArray<number>>;
+  expected: ReadonlyArray<ReadonlyArray<number>>;
+}> = [
+  {
+    name: 'the default CMYK profile into sRGB',
+    source: () => ({ kind: 'icc', profile: defaultCmykProfile() }),
+    destination: () => srgbColorSource().profile,
+    options: compensated,
+    inputs: CMYK_INPUTS,
+    expected: [
+      [0.9999100431699881, 1, 0.9998781935652664],
+      [0, 0, 0],
+      [0.7943445523302484, 0.39833527986638634, 0.4426178588929486],
+      [0.5047828947956885, 0.5849673000553144, 0.3634708979761948],
+      [0, 0.48239746581039605, 0.39565136528676403],
+      [0.5338939018854706, 0.5067890562378058, 0.5011849297604446],
+    ],
+  },
+  {
+    name: 'FOGRA28L into sRGB',
+    source: () => ({ kind: 'icc', profile: parseIccProfile(fograBytes) }),
+    destination: () => srgbColorSource().profile,
+    options: compensated,
+    inputs: CMYK_INPUTS,
+    expected: [
+      [0.9999118271542318, 1, 0.9998823307303886],
+      [0.030490657141068554, 0.06069908430188206, 0.020234107075507993],
+      [0.793575209852868, 0.36805258313812517, 0.4162205426028511],
+      [0.5210412760586971, 0.5737414607194206, 0.310794773758282],
+      [0, 0.4611720813570589, 0.35185056217051847],
+      [0.557244184808583, 0.5160725950008729, 0.504302193547012],
+    ],
+  },
+  {
+    name: 'sRGB v4 into FOGRA28L',
+    source: () => ({ kind: 'icc', profile: parseIccProfile(srgbV4Bytes) }),
+    destination: () => parseIccProfile(fograBytes),
+    options: { intent: 'perceptual', blackPointCompensation: false },
+    inputs: RGB_INPUTS,
+    expected: [
+      [0.9754772872472532, 0.6248094120338094, 0.3663328548861424, 0.9999999847382064],
+      [0, 0, 0, 0],
+      [0.6547145056773888, 0.19121872153708191, 0, 0.15236350271740787],
+      [0, 0.6852087795743217, 0.9585503281018033, 0.20777014248763115],
+      [0.14459766041607935, 0.11679028337726922, 0.12444154908752877, 0.5236003529302334],
+    ],
+  },
+  {
+    name: 'Display P3 into sRGB',
+    source: () => ({ kind: 'icc', profile: parseIccProfile(displayP3Bytes) }),
+    destination: () => srgbColorSource().profile,
+    options: compensated,
+    inputs: RGB_INPUTS,
+    expected: [
+      [0, 0, 0],
+      [0.9999128433281382, 1, 0.9998816117068535],
+      [0, 0.6101998089193439, 0.9255262229422936],
+      [0.8329633625731037, 0.2677782610313279, 0],
+      [0.4999462033618771, 0.5000218883076045, 0.4999296613593594],
+    ],
+  },
+  {
+    name: 'FOGRA28L v4 through its AToB table into sRGB under the perceptual intent',
+    source: () => ({ kind: 'icc', profile: parseIccProfile(fogra28lV4Bytes) }),
+    destination: () => srgbColorSource().profile,
+    options: { intent: 'perceptual', blackPointCompensation: true },
+    inputs: CMYK_INPUTS,
+    expected: [
+      [0.9999100431699881, 1, 0.9998781935652664],
+      [0, 0, 0],
+      [0.7910923185003191, 0.35393746040640073, 0.4051820192130806],
+      [0.5154663782181231, 0.5684782520532279, 0.2957209824470759],
+      [0, 0.45336420852268344, 0.3407549064810282],
+      [0.551908322163862, 0.5098774214269394, 0.49780946499355166],
+    ],
+  },
+  {
+    name: 'sRGB v4 into FOGRA28L v4 through its BToA table',
+    source: () => ({ kind: 'icc', profile: parseIccProfile(srgbV4Bytes) }),
+    destination: () => parseIccProfile(fogra28lV4Bytes),
+    options: compensated,
+    inputs: RGB_INPUTS,
+    expected: [
+      [0.7761810598523422, 0.5633134405187851, 0.42728893902749143, 0.9633066687964857],
+      [0, 0, 0, 0],
+      [0.6882390745000659, 0.2978181981432312, 2.428984210702979e-5, 0.008447771479093515],
+      [0, 0.7105514327039886, 0.9558672142671586, 0.191532054456257],
+      [0.15225554773759056, 0.12394830025576017, 0.14213966191058747, 0.5085041290091497],
+    ],
+  },
+  {
+    name: 'a synthetic CMYK profile into sRGB under ICC-absolute colorimetry',
+    source: () => ({ kind: 'icc', profile: parseIccProfile(syntheticBytes) }),
+    destination: () => srgbColorSource().profile,
+    options: { intent: 'absoluteColorimetric', blackPointCompensation: false },
+    inputs: CMYK_INPUTS,
+    expected: [
+      [0.9378991885445661, 0.9437926352908431, 0.9585741048033689],
+      [0.09721608714277678, 0.08937049479174307, 0.08717103835169515],
+      [0.7098116377589395, 0.3181955297605803, 0.3273534372318521],
+      [0.49012106727953253, 0.4728868352161667, 0.24671257264488036],
+      [0.18057769059536397, 0.3659868769105975, 0.27240594041635874],
+      [0.4668229618093527, 0.3955309021538499, 0.36422434139047866],
+    ],
+  },
+  {
+    name: 'CalRGB into a lut8 Lab destination with Adobe scaling',
+    source: () => calRgb,
+    destination: rowDestination,
+    options: { ...relative, lut8LabEncoding: 'adobe' },
+    inputs: RGB_INPUTS,
+    expected: [
+      [0.5, 0.5, 0, 0.16666666666666669],
+      [0, 0, 0, 0],
+      [0.33202159287800476, 0.5181944255380384, 0.7432958865548209, 0.6062044553292153],
+      [0.8736787431932357, 0.4228909572370414, 0.3795943759949334, 0.5442891650610341],
+      [0.551360799802917, 0.4924263264441765, 0.5223194720377908, 0.5319999146261661],
+    ],
+  },
+  {
+    name: 'CalRGB into a gray Lab destination with a table TRC',
+    source: () => calRgb,
+    destination: () => tableGrayProfile('Lab'),
+    options: relative,
+    inputs: RGB_INPUTS,
+    expected: [[0], [1], [0.8774070106707701], [0.6233465320658256], [0.7329871730426671]],
+  },
+  {
+    name: 'CalGray into a gray XYZ destination with a table TRC',
+    source: () => calGray,
+    destination: () => tableGrayProfile('XYZ'),
+    options: relative,
+    inputs: [[0], [1], [0.18], [0.5], [0.83]],
+    expected: [[0], [1], [0.18962518658365762], [0.520928057219333], [0.8517873379201176]],
+  },
+];
+
+describe('recorded conversions', () => {
+  it.each(RECORDED)('returns the recorded doubles for $name', ({ source, destination, options, inputs, expected }) => {
+    const transform = createColorTransform(source(), destination(), options);
+    const output = new Float64Array(transform.outputChannels);
+    expect(
+      inputs.map(input => {
+        transform.convert(Float64Array.from(input), output);
+        return [...output];
+      }),
+    ).toStrictEqual(expected);
   });
 });
 

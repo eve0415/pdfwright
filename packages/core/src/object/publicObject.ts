@@ -16,6 +16,9 @@ export type PdfObject = PdfDirectObject | { kind: 'stream'; dictionary: PdfDicti
 /** A borrowed PDF object. Keep its values and byte arrays unchanged and their buffers attached. */
 export type ReadonlyPdfObject = ReadonlyPdfDirectObject | { readonly kind: 'stream'; readonly dictionary: ReadonlyPdfDictionary; readonly data: StreamBytes };
 
+/** A borrowed PDF object read without stream data: a stream gives its dictionary alone (ISO 32000-1:2008, 7.3.8.1). Keep its values and byte arrays unchanged and their buffers attached. */
+export type ReadonlyPdfObjectWithoutData = ReadonlyPdfDirectObject | { readonly kind: 'stream'; readonly dictionary: ReadonlyPdfDictionary };
+
 type HeldStream = Extract<HeldPdfObject, { kind: 'stream' }>;
 
 const isInMemory = (value: HeldStream): value is Extract<PdfObject, { kind: 'stream' }> => !isSourceStreamBytes(value.data);

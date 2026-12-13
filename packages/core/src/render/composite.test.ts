@@ -5,6 +5,10 @@ import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import {
+  blendBandIn,
+  blendColoursIn,
+  blendKnockoutIn,
+  blendLayer,
   compositeArea,
   compositeBand,
   compositeBandIn,
@@ -13,8 +17,11 @@ import {
   compositeKnockout,
   compositeKnockoutIn,
   compositeLayer,
+  compositeNonIsolated,
+  compositeOntoPaper,
   compositeSpan,
   luminosityByte,
+  underlayBackdrop,
 } from './composite.ts';
 
 it('composites an sRGB span over straight alpha and leaves pixels outside the span untouched', () => {
@@ -563,5 +570,253 @@ describe('masked and buffered compositing properties', () => {
         ).toBeLessThanOrEqual(1);
       }),
     );
+  });
+});
+
+describe('blended kernels', () => {
+  const box = row(0, 3);
+  // The pixels of a buffer over `box` holding `pixels`, after `paint` composites into it.
+  const after = (pixels: ReadonlyArray<ReadonlyArray<number>>, paint: (into: Raster) => void): Array<number> => {
+    const into = raster(box, pixels);
+    paint(into);
+    return [...into.rgba];
+  };
+
+  // cb (204, 102, 51) opaque, cb at alpha 128, and a transparent pixel; cs (102, 51, 153).
+  const target = (): Raster =>
+    raster(box, [
+      [204, 102, 51, 255],
+      [204, 102, 51, 128],
+      [0, 0, 0, 0],
+    ]);
+  const source = [102, 51, 153, 255] as const;
+
+  // ISO 32000-1:2008, 11.3.6 with Multiply: pixel 0 is cb × cs, (82, 20, 31), and its group alpha 0.5 united with 1 is 1; pixel 1, at coverage 128 over alpha 128, is 0.502 + 0.502 × 0.498 = 0.752 of alpha, 192, its colour weighting cs by the backdrop's missing alpha, and its group alpha 0.5 united with 128 / 255 is 0.5 + 0.5 × 128 / 255 (11.3.7.3), where the larger of the two would be 128 / 255 and their sum above 1; pixel 2 is masked out and keeps its pixel and its group alpha 0.25.
+  it('blends through the mask and unites the source alpha into the group alpha', () => {
+    const into = target();
+    const groupAlpha = Float32Array.of(0.5, 0.5, 0.25);
+    blendBandIn(into, box, Uint8Array.of(255, 128, 255), source, mask(box, [255, 255, 0], 0), { mode: 'Multiply', groupAlpha });
+    expect([[...into.rgba], [...groupAlpha]]).toStrictEqual([
+      [82, 20, 31, 255, 129, 58, 78, 192, 0, 0, 0, 0],
+      [1, Math.fround(0.5 + 64 / 255), 0.25],
+    ]);
+  });
+
+  it('refuses a group alpha that is not one number for each pixel of the box', () => {
+    expect(() => {
+      blendBandIn(target(), box, Uint8Array.of(255, 255, 255), source, undefined, { mode: 'Multiply', groupAlpha: new Float32Array(2) });
+    }).toThrow(RangeError);
+  });
+
+  // ISO 32000-1:2008, 11.4.8: the group over columns 1 and 2 takes in its backdrop: its transparent pixel 1 becomes the backdrop's (50, 60, 70) at group alpha 0, and pixel 2, (200, 100, 0) at alpha 128 over (80, 90, 100) at 64, becomes (176, 98, 20) at 160, at group alpha 128 / 255.
+  it('composites a group buffer onto its backdrop and keeps its alpha before as its group alpha', () => {
+    const group = raster(row(1, 3), [
+      [10, 20, 30, 0],
+      [200, 100, 0, 128],
+    ]);
+    const groupAlpha = new Float32Array(2);
+    underlayBackdrop(
+      group,
+      raster(box, [
+        [11, 22, 33, 255],
+        [50, 60, 70, 255],
+        [80, 90, 100, 64],
+      ]),
+      groupAlpha,
+    );
+    expect([[...group.rgba], [...groupAlpha]]).toStrictEqual([
+      [50, 60, 70, 255, 176, 98, 20, 160],
+      [0, Math.fround(128 / 255)],
+    ]);
+  });
+
+  // ISO 32000-1:2008, 11.7.4.4 and 11.3.5.2 under Difference: the red fill at 153 and the blue stroke at 77 are each blended with cb (204, 102, 51) before the stroke's coverage weights them, |cb − red| = (51, 102, 51) and |cb − blue| = (204, 102, 204). Pixel 0 holds the fill alone, (112, 102, 51); pixel 1 the fill and the stroke at coverage 128, (158, 102, 74), where blending the average of red and blue would give (130, 102, 105); pixel 2 the stroke alone, (204, 102, 97). Row 1 is the same over cb at alpha 128, where each blend is weighted by the backdrop's alpha.
+  it('blends each part of a fill and stroke with the backdrop before the stroke coverage weights them', () => {
+    const into = raster(
+      { left: 0, top: 0, right: 3, bottom: 2 },
+      Array.from({ length: 6 }, (_, index) => [204, 102, 51, index < 3 ? 255 : 128]),
+    );
+    const fill: KnockoutPart = { band: { left: 0, top: 0, right: 2, bottom: 2 }, coverage: Uint8Array.of(255, 255, 255, 255), colour: [255, 0, 0, 153] };
+    const stroke: KnockoutPart = { band: { left: 1, top: 0, right: 3, bottom: 2 }, coverage: Uint8Array.of(128, 255, 128, 255), colour: [0, 0, 255, 77] };
+    blendKnockoutIn(into, fill, stroke, undefined, { mode: 'Difference', groupAlpha: undefined });
+    expect([...into.rgba]).toStrictEqual([112, 102, 51, 255, 158, 102, 74, 255, 204, 102, 97, 255, 165, 64, 32, 204, 162, 70, 78, 185, 157, 78, 134, 166]);
+  });
+
+  // ISO 32000-1:2008, 11.3.7.3: a fill at alpha 102, 0.4, over a group alpha of 0.6 unites to 0.6 + 0.4 − 0.6 × 0.4 = 0.76, where the larger of the two would be 0.6 and their sum 1; the pixel the object does not reach keeps its group alpha.
+  it("unites a fill and stroke's alpha into the group alpha", () => {
+    const groupAlpha = Float32Array.of(0.6, 0.6, 0.6);
+    const fill: KnockoutPart = { band: row(0, 2), coverage: Uint8Array.of(255, 255), colour: [255, 0, 0, 102] };
+    const stroke: KnockoutPart = { band: row(0, 2), coverage: Uint8Array.of(0, 0), colour: [0, 0, 255, 255] };
+    blendKnockoutIn(target(), fill, stroke, undefined, { mode: 'Multiply', groupAlpha });
+    expect([...groupAlpha]).toStrictEqual([Math.fround(0.76), Math.fround(0.76), Math.fround(0.6)]);
+  });
+
+  describe('compositeNonIsolated', () => {
+    // The backdrop of the group below, and the group's buffer after it took the backdrop in: pixel 1 screened with cs at full alpha, (132, 99, 181) at group alpha 1, and pixel 2 as underlayBackdrop left it, at group alpha 128 / 255.
+    const backdrop = (): Raster =>
+      raster(box, [
+        [11, 22, 33, 255],
+        [50, 60, 70, 255],
+        [80, 90, 100, 64],
+      ]);
+    const group = raster(row(1, 3), [
+      [132, 99, 181, 255],
+      [176, 98, 20, 160],
+    ]);
+    const groupAlpha = Float32Array.of(1, 128 / 255);
+    const groupMask = mask(row(1, 3), [255, 200], 0);
+
+    // Under Normal at alpha 128 through the mask: q = 128 × m / 65,025, and the result is q × the group's pixel + (1 − q) × the backdrop's on premultiplied colour, (91, 80, 126) at 255 and (139, 95, 50) at 102; pixel 0, outside the area, is left as it is.
+    // Under Multiply the backdrop is first removed, C = Cn + (Cn − C0)(α0 / αgn − α0), so pixel 1 multiplies (50, 60, 70) by Screen(cb, cs) itself at 0.502: (38, 42, 60).
+    it.each([
+      ['Normal', [11, 22, 33, 255, 91, 80, 126, 255, 139, 95, 50, 102]],
+      ['Multiply', [11, 22, 33, 255, 38, 42, 60, 255, 122, 87, 51, 102]],
+    ] as const)('composites the group with its backdrop removed under %s', (mode, expected) => {
+      const into = backdrop();
+      compositeNonIsolated(into, group, groupAlpha, row(1, 3), 128, groupMask, { mode, groupAlpha: undefined });
+      expect([...into.rgba]).toStrictEqual(expected);
+    });
+
+    // ISO 32000-1:2008, 11.3.7.3: pixel 2's 0.5 united with 128 / 255 is 0.5 + 0.5 × 128 / 255, where the larger of the two would be 128 / 255.
+    it("unites the target's group alpha with the group's alpha at q", () => {
+      const targetAlpha = Float32Array.of(0.25, 0.5, 0.5);
+      compositeNonIsolated(backdrop(), group, groupAlpha, row(1, 3), 255, undefined, { mode: 'Normal', groupAlpha: targetAlpha });
+      expect([...targetAlpha]).toStrictEqual([0.25, 1, Math.fround(0.5 + 64 / 255)]);
+    });
+
+    it('leaves a pixel whose group alpha is 0 as it is', () => {
+      const into = backdrop();
+      compositeNonIsolated(into, group, Float32Array.of(0, 0), row(1, 3), 255, undefined, { mode: 'Multiply', groupAlpha: undefined });
+      expect([...into.rgba]).toStrictEqual([...backdrop().rgba]);
+    });
+  });
+
+  describe('properties', () => {
+    const byte = fc.integer({ min: 0, max: 255 });
+    const pixels = fc.array(fc.tuple(byte, byte, byte, byte), { minLength: 3, maxLength: 3 });
+    const coverage = fc.array(byte, { minLength: 3, maxLength: 3 });
+    const masks = fc.option(fc.record({ bytes: coverage, outside: byte }), { nil: undefined });
+    const modes = fc.constantFrom(
+      'Normal',
+      'Multiply',
+      'Screen',
+      'Overlay',
+      'Darken',
+      'Lighten',
+      'ColorDodge',
+      'ColorBurn',
+      'HardLight',
+      'SoftLight',
+      'Difference',
+      'Exclusion',
+      'Hue',
+      'Saturation',
+      'Color',
+      'Luminosity',
+    );
+    const normal = { mode: 'Normal', groupAlpha: undefined } as const;
+
+    it('composites under Normal into a buffer with no group alpha as the Normal kernels do', () => {
+      fc.assert(
+        fc.property(pixels, pixels, coverage, masks, byte, (backdropPixels, colours, covered, drawn, alpha) => {
+          const [red = 0, green = 0, blue = 0] = colours[0] ?? [];
+          const colour = [red, green, blue, alpha] as const;
+          const flat = Uint8Array.from(colours.flat());
+          const cover = Uint8Array.from(covered);
+          const layer = raster(box, colours);
+          const through = drawn === undefined ? undefined : mask(row(1, 2), drawn.bytes.slice(0, 1), drawn.outside);
+          expect([
+            after(backdropPixels, into => {
+              blendBandIn(into, box, cover, colour, through, normal);
+            }),
+            after(backdropPixels, into => {
+              blendColoursIn(into, box, cover, flat, alpha, through, normal);
+            }),
+            after(backdropPixels, into => {
+              blendLayer(into, layer, box, alpha, through, normal);
+            }),
+          ]).toStrictEqual([
+            after(backdropPixels, into => {
+              compositeBandIn(into, box, cover, colour, through);
+            }),
+            after(backdropPixels, into => {
+              compositeColoursIn(into, box, cover, flat, alpha, through);
+            }),
+            after(backdropPixels, into => {
+              compositeLayer(into, layer, box, alpha, through);
+            }),
+          ]);
+        }),
+      );
+    });
+
+    it('composites a fill and stroke under Normal into a buffer with no group alpha as compositeKnockoutIn does', () => {
+      fc.assert(
+        fc.property(pixels, pixels, coverage, coverage, masks, (backdropPixels, colours, fillCoverage, strokeCoverage, drawn) => {
+          const [fillColour = [0, 0, 0, 0], strokeColour = [0, 0, 0, 0]] = colours;
+          const fill: KnockoutPart = {
+            band: box,
+            coverage: Uint8Array.from(fillCoverage),
+            colour: [fillColour[0], fillColour[1], fillColour[2], fillColour[3]],
+          };
+          const stroke: KnockoutPart = {
+            band: box,
+            coverage: Uint8Array.from(strokeCoverage),
+            colour: [strokeColour[0], strokeColour[1], strokeColour[2], strokeColour[3]],
+          };
+          const through = drawn === undefined ? undefined : mask(row(1, 2), drawn.bytes.slice(0, 1), drawn.outside);
+          expect(
+            after(backdropPixels, into => {
+              blendKnockoutIn(into, fill, stroke, through, normal);
+            }),
+          ).toStrictEqual(
+            after(backdropPixels, into => {
+              compositeKnockoutIn(into, fill, stroke, through);
+            }),
+          );
+        }),
+      );
+    });
+
+    // ISO 32000-1:2008, 11.3.6: where the backdrop's alpha is 0, (1 − αb) Cs + αb B(Cb, Cs) is Cs, so every mode composites as Normal.
+    it('composites over a transparent backdrop under any mode as Normal', () => {
+      fc.assert(
+        fc.property(pixels, pixels, coverage, modes, byte, (backdropPixels, colours, covered, mode, alpha) => {
+          const transparent = backdropPixels.map(([red, green, blue]) => [red, green, blue, 0]);
+          const flat = Uint8Array.from(colours.flat());
+          const expected = raster(box, transparent);
+          compositeColoursIn(expected, box, Uint8Array.from(covered), flat, alpha, undefined);
+          const actual = raster(box, transparent);
+          blendColoursIn(actual, box, Uint8Array.from(covered), flat, alpha, undefined, { mode, groupAlpha: undefined });
+          expect([...actual.rgba]).toStrictEqual([...expected.rgba]);
+        }),
+      );
+    });
+
+    // 11.4.8: at q = 1 under Normal the group's result composited onto its backdrop is the buffer that holds both, so taking the backdrop in and compositing the group back gives the buffer wherever the group painted.
+    it('gives back the buffer that holds the backdrop when the group is composited at alpha 255 under Normal', () => {
+      fc.assert(
+        fc.property(pixels, pixels, (backdropPixels, groupPixels) => {
+          const group = raster(box, groupPixels);
+          const groupAlpha = new Float32Array(3);
+          underlayBackdrop(group, raster(box, backdropPixels), groupAlpha);
+          const into = raster(box, backdropPixels);
+          compositeNonIsolated(into, group, groupAlpha, box, 255, undefined, { mode: 'Normal', groupAlpha: undefined });
+          const expected = groupPixels.flatMap((pixel, index) =>
+            pixel[3] === 0 ? (backdropPixels[index] ?? []) : [...group.rgba.subarray(index * 4, index * 4 + 4)],
+          );
+          expect([...into.rgba]).toStrictEqual(expected);
+        }),
+      );
+    });
+  });
+});
+
+describe('compositeOntoPaper', () => {
+  // ISO 32000-1:2008, 11.4.7: (C × a + 255 × (255 − a)) / 255 at alpha 255. (51, 153, 102) at 214 gives 83.8, 169.4 and 126.6; at 0 the paper; at 255 the colour as it is.
+  it('composites each pixel onto opaque white and leaves an opaque pixel as it is', () => {
+    const rgba = Uint8ClampedArray.of(51, 153, 102, 214, 9, 9, 9, 0, 12, 34, 56, 255);
+    compositeOntoPaper(rgba);
+    expect([...rgba]).toStrictEqual([84, 169, 127, 255, 255, 255, 255, 255, 12, 34, 56, 255]);
   });
 });

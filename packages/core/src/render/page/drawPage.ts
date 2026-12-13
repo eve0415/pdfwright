@@ -27,6 +27,7 @@ import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts'
 import { dictionaryOf } from '../../font/fontValues.ts';
 import { nameIs } from '../../object/nameBytes.ts';
 import { pdfName } from '../../object/pdfObject.ts';
+import { blendModeOf } from '../blend.ts';
 import { luminosityByte } from '../composite.ts';
 import { drawImage } from '../image/drawImage.ts';
 import { inverse } from '../inverseMatrix.ts';
@@ -161,9 +162,9 @@ export interface PageDrawerParts {
 }
 
 /**
- * The draw handler of one renderPage call: it draws each paint that optional content does not hide under its clip into the innermost frame (`Frames`). A transparency group whose alpha, clamped to 0 to 1, is below 1, or whose soft mask is built, is composited as a unit through a buffer of its own; one at alpha 1 with no soft mask built, or whose buffer the render memory refuses, is drawn directly with its alpha folded into its paints, the latter without its soft mask; one at alpha 0, one optional content hides, one whose clip node fails and one whose box holds no pixel draw nothing. It discards every event between `begin-tiling` and `end-tiling`, nesting included.
+ * The draw handler of one renderPage call: it draws each paint that optional content does not hide under its clip into the innermost frame (`Frames`), blended with what lies below it under its blend mode (ISO 32000-1:2008, 11.3.5). A transparency group whose alpha, clamped to 0 to 1, is below 1, whose soft mask is built, whose blend mode is not Normal or that is isolated is composited as a unit through a buffer of its own under its blend mode, a non-isolated one taking in its backdrop once something is blended into it (11.4.8); a non-isolated group at alpha 1 under Normal with no soft mask built, or one whose buffer the render memory refuses, is drawn directly with its alpha folded into its paints, the latter without its soft mask and blend mode; one at alpha 0, one optional content hides, one whose clip node fails and one whose box holds no pixel draw nothing. It discards every event between `begin-tiling` and `end-tiling`, nesting included.
  * A soft mask (ISO 32000-1:2008, 11.6.5.2) is built where gs sets it: its group is drawn into a frame over the pixels the clip in force at the gs and the group's own clip leave, opaque in the backdrop colour BC for S Luminosity and transparent for S Alpha, and reduced at its end to a byte a pixel through its transfer function, which it keeps until the content interpreter drops it. Each paint and group under it is composited with its coverage multiplied by the mask (11.6.4.3), except an image whose own SMask replaces it (Table 89); an image with a Mask stream or a colour key is composited through it, its own mask, part of its shape (11.6.4.2), multiplied in. A mask fails, its content discarded and the paints and groups under it drawn unmasked, when its S is neither Alpha nor Luminosity, its group's Subtype is present and not Form, its TR cannot be used, the node of its group's own clip has failed, the render memory refuses its frame, or a limit bounding one object or a ParseError or UnsupportedFeatureError meets it as it begins; it fails too, with nothing under it drawn, when the node of the clip in force at its gs has failed before it or fails as it begins, which is looked up before anything else of the mask is read, so that such a mask, charged its frame before the lookup, reads, charges and warns of nothing more; the reason it fails with is that of the limit or error where it carries one, for a clip node that failed before the reason that node failed with, `soft-mask-subtype` for its S, `soft-mask-transfer` for a TR that cannot be used, and else `soft-mask-group`, for a group stream whose Subtype is not Form or, for S Luminosity, whose Group dictionary, group colour space or resources cannot be read. A mask whose clip node failed with no reason of its own, such as for a device coordinate that is not finite, fails without one. A mask whose G is not a stream is never begun: nothing of it is built or charged, and the paints under it are drawn unmasked with a warning that has no reason.
- * Groups, soft masks and blend modes it cannot composite are warned of with `transparency-approximated`, except for a paint or group optional content hides, in content a tiling cell, a group that draws nothing or a failed mask discards, and under a soft mask whose clip in force at its gs failed, which draws nothing: a group as it begins, under its subject followed by `:buffer` when the render memory refuses its buffer, a soft mask that failed or was never begun, at each paint or group it applies to, a group under a mask never begun being warned of under its own subject, and a blend mode, at each paint or group it applies to; a luminosity soft mask's group whose CS is absent or a space such a group cannot use, a BC that cannot be read and a TR name other than Identity and Default as the mask begins, under the subject of the mask's group followed by `:CS`, `:BC` or `:TR`. A soft mask set outside discarded content is begun, built and warned of wherever optional content hides the gs that sets it, such as in hidden marked content or in a hidden form that is not a transparency group.
+ * Groups and soft masks it cannot composite are warned of with `transparency-approximated`, except for a paint or group optional content hides, in content a tiling cell, a group that draws nothing or a failed mask discards, and under a soft mask whose clip in force at its gs failed, which draws nothing: a group as it begins, under its subject followed by `:buffer` when the render memory refuses its buffer, a soft mask that failed or was never begun, at each paint or group it applies to, and a group under a mask never begun being warned of under its own subject; a luminosity soft mask's group whose CS is absent or a space such a group cannot use, a BC that cannot be read and a TR name other than Identity and Default as the mask begins, under the subject of the mask's group followed by `:CS`, `:BC` or `:TR`. A soft mask set outside discarded content is begun, built and warned of wherever optional content hides the gs that sets it, such as in hidden marked content or in a hidden form that is not a transparency group.
  * A paint, or the clip node it needs, that passes a limit bounding one object, or meets a ParseError, an UnsupportedFeatureError or a RangeError a geometry module throws for its arguments (GeometryError), is skipped with `paint-not-drawn`, whose subject is the paint's draw event sequence and whose reason names the limit or the error's reason, and so is a group whose clip node fails so as it begins, under its begin event's sequence, and a soft mask whose clip in force at its gs fails so as the mask begins, under its begin event's sequence, the mask failing with the reason and nothing under that clip drawn; everything else ends the call.
  * Each glyph of a text paint is its own object: one that fails so is skipped alone and the other glyphs are drawn, with one `paint-not-drawn` for each reason glyphs of the paint were skipped for, whose subject is the paint's sequence and the position of the first glyph skipped for that reason, `<sequence>:<position>`. A glyph past a glyph outline limit is instead drawn as a box, with one `paint-not-drawn` per font key and glyph index in the program.
  * Paints in the colorants `omitColorants` names are left out, as if the page did not paint them, except while a soft mask's group is drawn, with the forms, groups and soft masks it draws, where ISO 32000-1:2008, 11.7.3 makes no spot colorant available and they are drawn as without the option.
@@ -264,8 +265,8 @@ export class PageDrawer {
     }
   }
 
-  // The entry a group pushes (ISO 32000-1:2008, 11.4): nothing drawn for a group optional content hides, inside discarded content or at alpha 0; a group at alpha 1 with no soft mask built drawn directly into the current frame, which Normal source-over, being associative, draws as compositing it would; any other a buffer of its own over the pixels its clip leaves, composited back at its alpha times the alpha folded since the innermost buffer.
-  // Every group that reaches a buffer's decision, below alpha 1 or through a built mask, is charged FRAME_CHARGE_BYTES before its clip is looked up, granted a buffer or not: one whose clip fails, whose box is empty or whose buffer would pass maxRenderBytes is charged too. A group hidden, discarded, at alpha 0, or at alpha 1 with no mask built looks nothing up and is charged nothing, so that a page whose groups are all of those is drawn and charged as without frames.
+  // The entry a group pushes (ISO 32000-1:2008, 11.4): nothing drawn for a group optional content hides, inside discarded content or at alpha 0; a non-isolated group at alpha 1 under Normal with no soft mask built drawn directly into the current frame, which Normal source-over, being associative, draws as compositing it would; any other a buffer of its own over the pixels its clip leaves, composited back under its blend mode at its alpha times the alpha folded since the innermost buffer.
+  // Every group that reaches a buffer's decision, below alpha 1, through a built mask, under a blend mode other than Normal or isolated, is charged FRAME_CHARGE_BYTES before its clip is looked up, granted a buffer or not: one whose clip fails, whose box is empty or whose buffer would pass maxRenderBytes is charged too. A group hidden, discarded, at alpha 0, or non-isolated at alpha 1 under Normal with no mask built looks nothing up and is charged nothing, so that a page whose groups are all of those is drawn and charged as without frames.
   private groupEntry(event: Extract<DrawEvent, { readonly kind: 'begin-group' }>): FrameEntry {
     const { frames, chain, warn } = this.parts;
     if (frames.discarding || event.hidden) {
@@ -277,7 +278,7 @@ export class PageDrawer {
     const lost = event.softMask !== undefined && this.lostMasks.has(event.softMask);
     const maskState = event.softMask === undefined ? undefined : this.parts.masks.stateOf(event.softMask);
     if (alpha === 0) {
-      // A Normal, unmasked, non-knockout group at alpha 0 draws nothing, as compositing it would, so only what the group would approximate drawn otherwise is warned of.
+      // A group at alpha 0 draws nothing, as compositing it would under any blend mode, so only what the group would approximate drawn otherwise is warned of.
       const approximated = this.groupApproximations(event, maskState === undefined);
       if (!lost && approximated.length > 0) {
         const [subject, group] = groupNames(event);
@@ -289,11 +290,16 @@ export class PageDrawer {
     if (event.softMask !== undefined && maskState?.kind === 'failed' && !lost) {
       this.maskFailed(event.softMask, maskState);
     }
-    if (alpha === 1 && mask === undefined) {
-      if (!lost && (event.blendMode !== 'Normal' || event.softMask !== undefined || event.knockout)) {
+    const blendMode = blendModeOf(event.blendMode);
+    // A non-isolated group at alpha 1 under Normal composited onto its backdrop gives what drawing its paints onto that backdrop gives (ISO 32000-1:2008, 11.4.8), whatever blend modes they use; an isolated group's paints are blended with a transparent backdrop (11.4.5), so it takes a buffer.
+    if (alpha === 1 && mask === undefined && blendMode === 'Normal' && !event.isolated) {
+      if (!lost && (event.softMask !== undefined || event.knockout)) {
         this.groupWarning(event);
       }
       return { kind: 'direct', alpha };
+    }
+    if (blendMode !== 'Normal' && !lost) {
+      this.isolationLost();
     }
     currentMeter().charge(FRAME_CHARGE_BYTES);
     let clip: Clip | 'failed';
@@ -324,24 +330,24 @@ export class PageDrawer {
     }
     let entry: FrameEntry;
     try {
-      entry = frames.groupEntry(box, alphaByte(frames.folded * alpha), mask);
+      entry = frames.groupEntry(box, alphaByte(frames.folded * alpha), mask, blendMode, event.isolated);
     } catch (error: unknown) {
       const skip = skipped(error);
       if (skip === undefined) {
         throw error;
       }
-      // Drawn directly, the group's alpha folded into its paints: Normal source-over is associative, so only overlaps inside the group differ.
+      // Drawn directly, the group's alpha folded into its paints: Normal source-over is associative, so only overlaps inside the group below alpha 1, its soft mask and its own blend mode differ, and for an isolated group what is blended inside it, which is warned of where it is blended (isolationLost).
       const [subject, group] = groupNames(event);
-      const also = this.groupApproximations(event, false)
-        .map(words => `, ${words}`)
-        .join('');
-      warn(
-        'transparency-approximated',
-        `${subject}:buffer`,
-        `${group} drawn directly at the folded alpha${event.softMask === undefined ? '' : ', unmasked'}, since its buffer would pass maxRenderBytes${also}`,
-        skip.reason,
-      );
-      return { kind: 'direct', alpha };
+      const also = [...this.groupApproximations(event, false), ...(blendMode === 'Normal' ? [] : [`under Normal in place of the blend mode ${blendMode}`])];
+      if (alpha !== 1 || mask !== undefined || also.length > 0) {
+        warn(
+          'transparency-approximated',
+          `${subject}:buffer`,
+          `${group} drawn directly at the folded alpha${event.softMask === undefined ? '' : ', unmasked'}, since its buffer would pass maxRenderBytes${also.map(words => `, ${words}`).join('')}`,
+          skip.reason,
+        );
+      }
+      return { kind: 'direct', alpha, isolated: event.isolated ? { subject, group, reason: skip.reason } : undefined };
     }
     const approximated = this.groupApproximations(event, maskState === undefined);
     if (approximated.length > 0) {
@@ -351,14 +357,23 @@ export class PageDrawer {
     return entry;
   }
 
-  // What drawing a group composited as a unit approximates: a knockout group drawn as a non-knockout one (11.4.6), a blend mode drawn as Normal (11.3.5) and a soft mask that was never begun, as one whose G is not a stream.
+  // One warning for each isolated group drawn directly that what is blended now blends with what lies below, since its buffer was refused (ISO 32000-1:2008, 11.4.5).
+  private isolationLost(): void {
+    for (const { subject, group, reason } of this.parts.frames.directIsolated()) {
+      this.parts.warn(
+        'transparency-approximated',
+        `${subject}:isolated`,
+        `${group} drawn directly, since its buffer would pass maxRenderBytes, so what is blended inside it is blended with what lies below it`,
+        reason,
+      );
+    }
+  }
+
+  // What drawing a group composited as a unit approximates: a knockout group drawn as a non-knockout one (11.4.6) and a soft mask that was never begun, as one whose G is not a stream.
   private groupApproximations(event: Extract<DrawEvent, { readonly kind: 'begin-group' }>, masked: boolean): Array<string> {
     const approximated: Array<string> = [];
     if (event.knockout) {
       approximated.push('as a non-knockout group');
-    }
-    if (event.blendMode !== 'Normal') {
-      approximated.push(`under Normal in place of the blend mode ${event.blendMode}`);
     }
     if (masked && event.softMask !== undefined) {
       approximated.push('without its soft mask');
@@ -368,11 +383,7 @@ export class PageDrawer {
 
   private groupWarning(event: Extract<DrawEvent, { readonly kind: 'begin-group' }>): void {
     const [subject, group] = groupNames(event);
-    this.parts.warn(
-      'transparency-approximated',
-      subject,
-      `${group} drawn directly, the paints at the folded alpha, without the blend mode, soft mask or knockout`,
-    );
+    this.parts.warn('transparency-approximated', subject, `${group} drawn directly, the paints at the folded alpha, without the soft mask or knockout`);
   }
 
   // The entry a soft mask's group pushes (ISO 32000-1:2008, 11.6.5.2): nothing drawn inside discarded content, else a frame its content is drawn into and reduced to the mask when it ends, or nothing drawn for a mask that fails, whose paints are drawn unmasked.
@@ -615,12 +626,14 @@ export class PageDrawer {
       this.clip = clip;
       const { frames } = this.parts;
       frames.paintMask = this.maskOf(event);
-      this.glyphs.enter(event, joinable, frames.paintMask);
+      // ISO 32000-1:2008, 11.3.5: the paint is blended with what lies below it under the current blend mode (readyBlend).
+      frames.paintBlend = blendModeOf(event.state.blendMode);
       try {
-        this.blendWarning(event);
+        this.glyphs.enter(event, joinable, frames.paintMask);
         this.dispatch(event, shape, sequence);
       } finally {
         frames.paintMask = undefined;
+        frames.paintBlend = 'Normal';
       }
     } catch (error: unknown) {
       const skip = skipped(error);
@@ -632,17 +645,18 @@ export class PageDrawer {
     }
   }
 
+  // ISO 32000-1:2008, 11.3.5: a paint under a blend mode other than Normal is blended with what lies below it, so once its colour is known to draw, and before anything it draws with is reserved, the non-isolated groups' buffers it lands in take in their backdrops (Frames.readyBackdrop), and each isolated group drawn directly around it is warned of. A paint `omitColorants` leaves out never gets here, so it changes no group; anything composited under a blend mode without coming here is readied as Frames.route composites it.
+  private readyBlend(): void {
+    const { frames } = this.parts;
+    if (frames.paintBlend !== 'Normal') {
+      this.isolationLost();
+      frames.readyBackdrop();
+    }
+  }
+
   // The surface the paint being drawn is drawn into: the d1 glyph union's while a run of it is open.
   private get surface(): FillSurface {
     return this.glyphs.open ? this.glyphs.surface : this.parts.surface;
-  }
-
-  private blendWarning(event: PaintEvent): void {
-    const { state } = event;
-    // ISO 32000-1:2008, 11.3.5: the interpreter reads Compatible as Normal.
-    if (state.blendMode !== 'Normal') {
-      this.parts.warn('transparency-approximated', state.blendMode, `the blend mode ${state.blendMode} is drawn as Normal`);
-    }
   }
 
   // Whether the colorants `omitColorants` names leave out every part a paint draws, decided from what the paint event holds alone (OmittedColorants.paintLeftOut), reading no object; false while a soft mask's group is drawn, whose frame draws the colorants (BufferFrame.colorants), since ISO 32000-1:2008, 11.7.3 makes no spot colorant available there. A path's or text's fill is decided by its fill space and its stroke by its stroke space, a stencil mask by its fill space, an image by its own space and a shading by its ColorSpace; in a d1 glyph procedure, and the forms and glyph procedures it runs, every paint is decided by the text's fill colour, in which 9.6.5, Table 113 paints the glyph.
@@ -694,6 +708,7 @@ export class PageDrawer {
         if (leftOut) {
           return;
         }
+        this.readyBlend();
         paintRawPath(
           surface,
           clip,
@@ -716,7 +731,16 @@ export class PageDrawer {
         if (fill === 'omitted') {
           return;
         }
-        drawImage(this.page, { paint: event, shape, toDevice, alpha, fill });
+        drawImage(this.page, {
+          paint: event,
+          shape,
+          toDevice,
+          alpha,
+          fill,
+          ready: () => {
+            this.readyBlend();
+          },
+        });
         return;
       }
       case 'shading': {
@@ -725,6 +749,7 @@ export class PageDrawer {
         if (colour === undefined || colour === 'omitted') {
           return;
         }
+        this.readyBlend();
         // ISO 32000-1:2008, 8.7.4.2 and 8.7.4.5.1: sh paints the current clip, within the shading's BBox when it has one.
         const box = paints.shadingBox(shape.shading);
         const { width, height } = surface.target;
@@ -791,6 +816,7 @@ export class PageDrawer {
     if (leftOut) {
       return;
     }
+    this.readyBlend();
     const paint: GlyphPaint = {
       fill,
       stroke,

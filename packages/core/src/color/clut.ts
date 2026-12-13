@@ -4,120 +4,136 @@ import { sampleScale } from './sampleScale.ts';
 
 const clip = (value: number): number => Math.min(1, Math.max(0, value));
 
-// ECMA-262, Number::exponentiate: the exponentiation operator is implementation-approximated, so corner counts and corner bits come from exact integer doubling and halving, computed once for the at most three axes an interpolation step spans.
-const cornerCount = (dimensions: number): number => {
-  let count = 1;
+/** Writes a CLUT's interpolated outputs for `input` into `output` from index 0, allocating nothing. */
+export type ClutEvaluator = (input: ArrayLike<number>, output: Float64Array) => void;
+
+/**
+ * Compiles `clut` once for `mode` interpolation into an evaluator that allocates nothing per call.
+ * ICC.1:2022, 10.10 and 10.12 place the last input fastest in CLUT storage; the CMM interpolation split follows LittleCMS cmsintrp.c: three inputs interpolate tetrahedrally or trilinearly, one or two multilinearly, and each input before the last three linearly between two interpolations of the rest.
+ * ECMA-262, 6.1.6.1: Number addition is not associative, so every sum is taken in the order of one step per corner, the order this evaluator has always used, and each sample is divided by its scale where it is read.
+ * The scratch it keeps is constant-size, at most 15 inputs and 15 outputs (ICC.1:2022, 10.10 and 10.11), and is not counted against any limit.
+ */
+export const compileClut = (clut: Clut, mode: 'trilinear' | 'tetrahedral'): ClutEvaluator => {
+  const { values, inputChannels: inputs, outputChannels: outputs, gridPoints } = clut;
+  const scale = sampleScale(values);
+  // The step in `values` from a node to the next node along each axis.
+  const strides = new Float64Array(inputs);
+  let stride = outputs;
+  for (let axis = inputs - 1; axis >= 0; axis--) {
+    strides[axis] = stride;
+    stride *= gridPoints[axis] ?? 1;
+  }
+  // The last three inputs, or all of them when there are fewer, are interpolated between the corners of one cell, corner k taking the high node on axis `first + a` where bit a of k is set.
+  const first = Math.max(0, inputs - 3);
+  const dimensions = inputs - first;
+  let corners = 1;
   for (let axis = 0; axis < dimensions; axis++) {
-    count *= 2;
+    corners *= 2;
   }
-  return count;
-};
-
-const cornerBits = (corner: number): ReadonlyArray<number> => {
-  const bits: Array<number> = [];
-  let rest = corner;
-  for (let axis = 0; axis < 3; axis++) {
-    const bit = rest % 2;
-    bits.push(bit);
-    rest = (rest - bit) / 2;
-  }
-  return bits;
-};
-
-const CORNER_BITS: ReadonlyArray<ReadonlyArray<number>> = Array.from({ length: 8 }, (_, corner) => cornerBits(corner));
-
-const node = (clut: Clut, coordinates: ReadonlyArray<number>, channel: number): number => {
-  let index = 0;
-  for (let axis = 0; axis < clut.inputChannels; axis++) {
-    index = index * (clut.gridPoints[axis] ?? 1) + (coordinates[axis] ?? 0);
-  }
-  return (clut.values[index * clut.outputChannels + channel] ?? 0) / sampleScale(clut.values);
-};
-
-const interpolateThree = (
-  clut: Clut,
-  state: { lower: Array<number>; fractions: Array<number>; first: number; mode: 'trilinear' | 'tetrahedral' },
-): Array<number> => {
-  // ICC.1:2022, 10.10 and 10.12 place the last input fastest in CLUT storage; the CMM interpolation split follows LittleCMS cmsintrp.c.
-  const { lower, fractions, first, mode } = state;
-  const output = Array.from({ length: clut.outputChannels }, () => 0);
-  if (mode === 'trilinear') {
-    for (let corner = 0; corner < 8; corner++) {
-      const coordinate = [...lower];
-      const bits = CORNER_BITS[corner];
-      let weight = 1;
-      for (let axis = 0; axis < 3; axis++) {
-        const bit = bits?.[axis] ?? 0;
-        coordinate[first + axis] = (lower[first + axis] ?? 0) + bit;
-        weight *= bit === 1 ? (fractions[first + axis] ?? 0) : 1 - (fractions[first + axis] ?? 0);
-      }
-      for (let channel = 0; channel < output.length; channel++) {
-        output[channel] = (output[channel] ?? 0) + weight * node(clut, coordinate, channel);
-      }
-    }
-    return output;
-  }
-  const coordinate = [...lower];
-  const order = [first, first + 1, first + 2].toSorted((left, right) => (fractions[right] ?? 0) - (fractions[left] ?? 0));
-  for (let channel = 0; channel < output.length; channel++) {
-    output[channel] = node(clut, coordinate, channel);
-  }
-  for (const axis of order) {
-    const previous = output.map((_, channel) => node(clut, coordinate, channel));
-    coordinate[axis] = (coordinate[axis] ?? 0) + 1;
-    for (let channel = 0; channel < output.length; channel++) {
-      output[channel] = (output[channel] ?? 0) + (fractions[axis] ?? 0) * (node(clut, coordinate, channel) - (previous[channel] ?? 0));
-    }
-  }
-  return output;
-};
-
-const interpolateSmall = (clut: Clut, state: { lower: Array<number>; fractions: Array<number>; first: number }): Array<number> => {
-  const { lower, fractions, first } = state;
-  const dimensions = clut.inputChannels - first;
-  const result = Array.from({ length: clut.outputChannels }, () => 0);
-  const corners = cornerCount(dimensions);
+  const cornerOffsets = new Float64Array(corners);
   for (let corner = 0; corner < corners; corner++) {
-    const coordinate = [...lower];
-    const bits = CORNER_BITS[corner];
-    let weight = 1;
+    let offset = 0;
     for (let axis = 0; axis < dimensions; axis++) {
-      const bit = bits?.[axis] ?? 0;
-      coordinate[first + axis] = (lower[first + axis] ?? 0) + bit;
-      weight *= bit === 1 ? (fractions[first + axis] ?? 0) : 1 - (fractions[first + axis] ?? 0);
+      offset += ((corner >> axis) & 1) * (strides[first + axis] ?? 0);
     }
-    for (let channel = 0; channel < result.length; channel++) {
-      result[channel] = (result[channel] ?? 0) + weight * node(clut, coordinate, channel);
-    }
+    cornerOffsets[corner] = offset;
   }
-  return result;
+  const fractions = new Float64Array(inputs);
+  const weights = new Float64Array(corners);
+  // Two interpolations of the remaining inputs for each input before the last three.
+  const levels = new Float64Array(2 * outputs * first);
+
+  const tetrahedral = (base: number, output: Float64Array, at: number): void => {
+    // The axes in descending order of fraction, equal fractions in ascending axis order.
+    let a0 = first;
+    let a1 = first + 1;
+    let a2 = first + 2;
+    let swap: number;
+    if ((fractions[a1] ?? 0) > (fractions[a0] ?? 0)) {
+      swap = a0;
+      a0 = a1;
+      a1 = swap;
+    }
+    if ((fractions[a2] ?? 0) > (fractions[a1] ?? 0)) {
+      swap = a1;
+      a1 = a2;
+      a2 = swap;
+      if ((fractions[a1] ?? 0) > (fractions[a0] ?? 0)) {
+        swap = a0;
+        a0 = a1;
+        a1 = swap;
+      }
+    }
+    const f0 = fractions[a0] ?? 0;
+    const f1 = fractions[a1] ?? 0;
+    const f2 = fractions[a2] ?? 0;
+    const i1 = base + (strides[a0] ?? 0);
+    const i2 = i1 + (strides[a1] ?? 0);
+    const i3 = i2 + (strides[a2] ?? 0);
+    for (let channel = 0; channel < outputs; channel++) {
+      const v0 = (values[base + channel] ?? 0) / scale;
+      const v1 = (values[i1 + channel] ?? 0) / scale;
+      const v2 = (values[i2 + channel] ?? 0) / scale;
+      const v3 = (values[i3 + channel] ?? 0) / scale;
+      let sum = v0;
+      sum = sum + f0 * (v1 - v0);
+      sum = sum + f1 * (v2 - v1);
+      sum = sum + f2 * (v3 - v2);
+      output[at + channel] = sum;
+    }
+  };
+
+  const multilinear = (base: number, output: Float64Array, at: number): void => {
+    for (let corner = 0; corner < corners; corner++) {
+      let weight = 1;
+      for (let axis = 0; axis < dimensions; axis++) {
+        const fraction = fractions[first + axis] ?? 0;
+        weight *= ((corner >> axis) & 1) === 1 ? fraction : 1 - fraction;
+      }
+      weights[corner] = weight;
+    }
+    for (let channel = 0; channel < outputs; channel++) {
+      let sum = 0;
+      for (let corner = 0; corner < corners; corner++) {
+        sum = sum + (weights[corner] ?? 0) * ((values[base + (cornerOffsets[corner] ?? 0) + channel] ?? 0) / scale);
+      }
+      output[at + channel] = sum;
+    }
+  };
+
+  const cell = mode === 'tetrahedral' && dimensions === 3 ? tetrahedral : multilinear;
+
+  const interpolate = (axis: number, base: number, output: Float64Array, at: number): void => {
+    if (axis === first) {
+      cell(base, output, at);
+      return;
+    }
+    const low = 2 * outputs * axis;
+    const high = low + outputs;
+    interpolate(axis + 1, base, levels, low);
+    interpolate(axis + 1, base + (strides[axis] ?? 0), levels, high);
+    const fraction = fractions[axis] ?? 0;
+    for (let channel = 0; channel < outputs; channel++) {
+      const value = levels[low + channel] ?? 0;
+      output[at + channel] = value + fraction * ((levels[high + channel] ?? 0) - value);
+    }
+  };
+
+  return (input, output) => {
+    let base = 0;
+    for (let axis = 0; axis < inputs; axis++) {
+      const max = (gridPoints[axis] ?? 2) - 1;
+      const position = clip(input[axis] ?? 0) * max;
+      const lower = Math.min(Math.floor(position), max - 1);
+      fractions[axis] = position - lower;
+      base += lower * (strides[axis] ?? 0);
+    }
+    interpolate(0, base, output, 0);
+  };
 };
 
 export const evaluateClut = (clut: Clut, input: ReadonlyArray<number>, mode: 'trilinear' | 'tetrahedral'): Array<number> => {
-  const lower: Array<number> = [];
-  const fractions: Array<number> = [];
-  for (let axis = 0; axis < clut.inputChannels; axis++) {
-    const max = (clut.gridPoints[axis] ?? 2) - 1;
-    const position = clip(input[axis] ?? 0) * max;
-    const base = Math.min(Math.floor(position), max - 1);
-    lower.push(base);
-    fractions.push(position - base);
-  }
-  const recurse = (first: number): Array<number> => {
-    const remaining = clut.inputChannels - first;
-    if (remaining === 3) {
-      return interpolateThree(clut, { lower, fractions, first, mode });
-    }
-    if (remaining < 3) {
-      return interpolateSmall(clut, { lower, fractions, first });
-    }
-    const base = lower[first] ?? 0;
-    lower[first] = base;
-    const low = recurse(first + 1);
-    lower[first] = base + 1;
-    const high = recurse(first + 1);
-    lower[first] = base;
-    return low.map((value, channel) => value + (fractions[first] ?? 0) * ((high[channel] ?? 0) - value));
-  };
-  return recurse(0);
+  const output = new Float64Array(clut.outputChannels);
+  compileClut(clut, mode)(input, output);
+  return [...output];
 };
