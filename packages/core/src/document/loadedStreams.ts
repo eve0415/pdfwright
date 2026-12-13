@@ -113,18 +113,18 @@ export class FilterOutputMeter implements WorkMeter {
 
 const EXTERNAL_FILE = pdfName('F').bytes;
 
-type Follow = (value: PdfDirectObject | undefined) => PdfObject | undefined;
+export type Follow = (value: PdfDirectObject | undefined) => PdfObject | undefined;
 
 type IndirectReadObserver = (reference: Readonly<PdfReference>, read: () => ReadonlyPdfObject) => CallbackResult;
 
-// The callback is declared to return nothing, which an async function satisfies, so the read checks whatever it returns.
-const isIndirectReadObserver = (value: unknown): value is IndirectReadObserver => typeof value === 'function';
+/** Whether `value` can be an `onIndirectRead` callback. The callback is declared to return nothing, which an async function satisfies, so the read checks whatever it returns. */
+export const isIndirectReadObserver = (value: unknown): value is IndirectReadObserver => typeof value === 'function';
 
 type ReadOutcome = { readonly ok: true; readonly object: PdfObject } | { readonly ok: false; readonly error: unknown };
 
-// Follows a reference one step as `objects.deref` does, after telling `observe` about it with a `read` that resolves it at most once, keeping a thrown error as well as an object.
-const observedFollow =
-  (objects: EditedObjects, observe: IndirectReadObserver): Follow =>
+/** Follows a reference one step through `resolve`, after telling `observe` about it with a `read` that resolves it at most once, keeping a thrown error as well as an object. */
+export const observedFollow =
+  (resolve: (reference: PdfReference) => PdfObject, observe: IndirectReadObserver): Follow =>
   value => {
     if (value?.kind !== 'reference') {
       return value;
@@ -134,7 +134,7 @@ const observedFollow =
     const read = (): PdfObject => {
       if (outcome === undefined) {
         try {
-          outcome = { ok: true, object: objects.resolve(objectNumber, generation) };
+          outcome = { ok: true, object: resolve(value) };
         } catch (error: unknown) {
           outcome = { ok: false, error };
         }
@@ -218,7 +218,8 @@ export const readDecodedStream = (objects: EditedObjects, reference: PdfReferenc
   if (observer !== undefined && !isIndirectReadObserver(observer)) {
     throw new InvalidArgumentError('onIndirectRead must be a function', 'stream-options');
   }
-  const follow: Follow = observer === undefined ? value => objects.deref(value) : observedFollow(objects, observer);
+  const follow: Follow =
+    observer === undefined ? value => objects.deref(value) : observedFollow(followed => objects.resolve(followed.objectNumber, followed.generation), observer);
 
   const stream = resolveStream(objects, reference, follow);
   const generated = objects.generateStream(reference.objectNumber);
