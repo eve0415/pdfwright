@@ -250,6 +250,15 @@ const outcome = <T>(run: () => T): { readonly value: T } | { readonly error: unk
   }
 };
 
+// The object numbers an onIndirectRead observer is told about, and what `run` returns.
+const observe = <T>(run: (onIndirectRead: (reference: Readonly<PdfReference>) => void) => T): readonly [ReadonlyArray<number>, T] => {
+  const numbers: Array<number> = [];
+  const value = run(followed => {
+    numbers.push(followed.objectNumber);
+  });
+  return [numbers, value];
+};
+
 const internalObjects = (document: LoadedDocument) => {
   const internals = internalsOf(document);
   if (internals === undefined) {
@@ -724,6 +733,32 @@ describe('imageRows', () => {
       const reference = addImage(document, entries, new Uint8Array(4));
       expect(() => document.imageRows(reference)).toThrow(ParseError);
       expect(() => document.imageRows(reference)).toThrow(expect.objectContaining({ reason: 'image-invalid' }));
+    });
+
+    // ISO 32000-1:2008, 8.6.5.4, Table 65 and 8.6.5.5, Table 66: a Lab space has 3 components and an ICCBased space N, whatever its Range, which gives only their values' bounds.
+    it.each<readonly [string, string, number]>([
+      ['an ICCBased space whose profile’s Range', '[/ICCBased 6 0 R]', 4],
+      ['a Lab space whose dictionary', '[/Lab 5 0 R]', 3],
+    ])('reads an image in %s cannot be read, which no row size depends on', (_name, space, components) => {
+      const rows = sampleRows(2 * components, 2, components);
+      const document = loadDocument(
+        buildPdf([
+          {
+            xref: 'classic',
+            trailer: '/Root 1 0 R',
+            objects: [
+              { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+              { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+              { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 10 10]>>' },
+              { number: 4, body: streamBody(`/Type/XObject/Subtype/Image/Width 2/Height 2/BitsPerComponent 8/ColorSpace${space}`, latin1Text(concat(rows))) },
+              { number: 5, body: '<</A' },
+              { number: 6, body: streamBody('/N 4/Range 5 0 R', '') },
+            ],
+          },
+        ]).bytes,
+      );
+      expect(() => document.get(pdfReference(5, 0))).toThrow(ParseError);
+      expect(readRows(document, pdfReference(4, 0))).toStrictEqual(rows);
     });
 
     it('refuses an image whose ColorSpace names a colour space resource of the page that draws it', () => {
@@ -1271,6 +1306,161 @@ describe('imageRows', () => {
         deflateZlib(encoded),
       );
       expect(readRows(document, reference)).toStrictEqual(rows);
+    });
+  });
+
+  describe('indirect read observer', () => {
+    const observedRows = sampleRows(6, 3, 43);
+    // A DeviceRGB-sized image of 2 by 3 samples whose every dictionary entry the call follows is indirect, numbered against the order the call follows them: F, Filter and its second item, DecodeParms, whose two items name one dictionary of an indirect Predictor 1 and Columns that both FlateDecode filters read, Width, Height, ImageMask, BitsPerComponent, and ColorSpace, an ICCBased array whose profile has an indirect N and an indirect Range with an indirect item, which counting its components does not read.
+    const observedImage = (options?: LoadOptions): LoadedDocument =>
+      loadDocument(
+        buildPdf([
+          {
+            xref: 'classic',
+            trailer: '/Root 1 0 R',
+            objects: [
+              { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+              { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+              { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 10 10]>>' },
+              {
+                number: 4,
+                body: streamBody(
+                  '/Type/XObject/Subtype/Image/F 20 0 R/Filter 19 0 R/DecodeParms 18 0 R/Width 17 0 R/Height 16 0 R/ImageMask 15 0 R/BitsPerComponent 14 0 R/ColorSpace 13 0 R',
+                  latin1Text(deflateZlib(deflateZlib(concat(observedRows)))),
+                ),
+              },
+              { number: 5, body: '1' },
+              { number: 6, body: '[0 1 0 5 0 R 0 1]' },
+              { number: 7, body: '3' },
+              { number: 8, body: streamBody('/N 7 0 R/Range 6 0 R', '') },
+              { number: 9, body: '6' },
+              { number: 10, body: '1' },
+              { number: 11, body: '<</Predictor 10 0 R/Columns 9 0 R>>' },
+              { number: 12, body: '/Fl' },
+              { number: 13, body: '[/ICCBased 8 0 R]' },
+              { number: 14, body: '8' },
+              { number: 15, body: 'false' },
+              { number: 16, body: '3' },
+              { number: 17, body: '2' },
+              { number: 18, body: '[11 0 R 11 0 R]' },
+              { number: 19, body: '[/FlateDecode 12 0 R]' },
+              { number: 20, body: 'null' },
+            ],
+          },
+        ]).bytes,
+        options,
+      );
+    const image = pdfReference(4, 0);
+    const follows = [20, 19, 12, 18, 11, 11, 17, 16, 15, 14, 13, 8, 7, 10, 9, 10, 9];
+
+    it('reports each follow of the call in order, repeats and cache hits included, and none while the rows are read', () => {
+      const document = observedImage();
+      const [numbers, rows] = observe(onIndirectRead => document.imageRows(image, { onIndirectRead }));
+      const reported = [...numbers];
+      expect([reported, [...rows], numbers]).toStrictEqual([follows, observedRows, follows]);
+      expect(observe(onIndirectRead => readRows(document, image, { onIndirectRead }))).toStrictEqual([follows, observedRows]);
+      // decodeStream follows the same references of the stream and its filters, in the same order.
+      expect(observe(onIndirectRead => document.decodeStream(image, { onIndirectRead }).data)).toStrictEqual([
+        [20, 19, 12, 18, 11, 11, 10, 9, 10, 9],
+        concat(observedRows),
+      ]);
+    });
+
+    it('follows no ColorSpace of an image mask', () => {
+      const document = load();
+      const mask = document.object({ kind: 'boolean', value: true });
+      const space = document.object(pdfName('DeviceGray'));
+      const reference = addImage(document, { Width: pdfInteger(8), Height: pdfInteger(2), ImageMask: mask, ColorSpace: space }, Uint8Array.of(0x0f, 0xf0));
+      expect(observe(onIndirectRead => readRows(document, reference, { onIndirectRead }))).toStrictEqual([
+        [mask.objectNumber],
+        [Uint8Array.of(0x0f), Uint8Array.of(0xf0)],
+      ]);
+    });
+
+    it('passes a copy of each reference and a read of the object the call resolves', () => {
+      const document = observedImage();
+      const read: Array<unknown> = [];
+      const rows = readRows(document, image, {
+        onIndirectRead: (followed, object) => {
+          read.push(object());
+          expect(object()).toBe(read.at(-1));
+          // A change to the copy reaches neither this read nor the image's dictionary.
+          Object.assign(followed, { objectNumber: 2 });
+        },
+      });
+      expect([rows, read]).toStrictEqual([observedRows, follows.map(number => document.get(pdfReference(number, 0)))]);
+      expect(observe(onIndirectRead => readRows(document, image, { onIndirectRead }))).toStrictEqual([follows, observedRows]);
+    });
+
+    it('reads the rows under a cap equal to the follows and throws the observer’s error from the call at one past it', () => {
+      const refusal = new Error('too many objects');
+      const capped = (cap: number) => () => {
+        let calls = 0;
+        return observedImage().imageRows(image, {
+          onIndirectRead: () => {
+            calls += 1;
+            if (calls > cap) {
+              throw refusal;
+            }
+          },
+        });
+      };
+      expect([...capped(follows.length)()]).toStrictEqual(observedRows);
+      const refused = outcome(capped(follows.length - 1));
+      expect('error' in refused ? refused.error : refused).toBe(refusal);
+    });
+
+    // With no parsed object kept, each object the read resolves again is parsed and charged again.
+    it.each<readonly [string, LoadOptions]>([
+      ['', {}],
+      [', with no parsed object kept', { parsedObjectCacheBytes: 0 }],
+    ])('charges a budget the same with an observer that reads, one that does not, and none%s', (_, loadOptions) => {
+      const spent = (options: ImageRowsOptions): number => {
+        const document = observedImage(loadOptions);
+        const budget = createBudget([document]);
+        expect(budget.run(() => readRows(document, image, options))).toStrictEqual(observedRows);
+        return budget.processedBytes.spent;
+      };
+      const without = spent({});
+      expect(without).toBeGreaterThan(concat(observedRows).length);
+      expect([spent({ onIndirectRead: (_, object) => void object() }), spent({ onIndirectRead: () => undefined })]).toStrictEqual([without, without]);
+    });
+
+    it.each([17, 'hook', {}, null])('refuses %o as the observer', value => {
+      const document = observedImage();
+      const options = Object.defineProperty({} satisfies ImageRowsOptions, 'onIndirectRead', { value });
+      expect(() => document.imageRows(image, options)).toThrow(InvalidArgumentError);
+      expect(() => document.imageRows(image, options)).toThrow(expect.objectContaining({ reason: 'stream-options' }));
+    });
+
+    it.each<readonly [string, () => object]>([
+      [
+        'an async function',
+        async () => {
+          await Promise.resolve();
+        },
+      ],
+      [
+        'a generator function',
+        function* () {
+          yield 1;
+        },
+      ],
+    ])('refuses %s as the observer at the first follow', (_, deferredResult) => {
+      const document = observedImage();
+      const numbers: Array<number> = [];
+      // Set as a property, since the declared type takes no result.
+      const options = Object.defineProperty({} satisfies ImageRowsOptions, 'onIndirectRead', {
+        value: (followed: Readonly<PdfReference>) => {
+          numbers.push(followed.objectNumber);
+          return deferredResult();
+        },
+      });
+      const result = outcome(() => document.imageRows(image, options));
+      const error = 'error' in result ? result.error : result;
+      expect(error).toBeInstanceOf(InvalidArgumentError);
+      expect(error).toStrictEqual(expect.objectContaining({ reason: 'read-observer-callback' }));
+      expect(numbers).toStrictEqual([20]);
     });
   });
 

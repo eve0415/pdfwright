@@ -22,11 +22,11 @@ it('bounds the index of 50,000 blocks filled with endstream keywords', () => {
   for (let start = 0; start < bytes.length; start += BLOCK_BYTES) {
     index.search(start, scan);
   }
-  // Each block holds 113 two-byte offsets and reserves another 320 bytes for the array and map entry.
+  // Each block holds 113 two-byte offsets and reserves another 320 bytes for the array and map entry. The backward read keeps the last block first, and the forward searches keep the blocks before the last one that fits.
   const keptBlocks = Math.floor((16 * 1024 * 1024) / 546);
   const again = processedBytesBudget(BLOCK_BYTES);
-  const at = (keptBlocks - 1) * BLOCK_BYTES;
-  const past = keptBlocks * BLOCK_BYTES;
+  const at = (keptBlocks - 2) * BLOCK_BYTES;
+  const past = (keptBlocks - 1) * BLOCK_BYTES;
   expect([scan.used, index.keptBytes, index.search(at, again), again.used, index.search(past, again), again.used]).toStrictEqual([
     51_200_000,
     16_776_942,
@@ -39,11 +39,12 @@ it('bounds the index of 50,000 blocks filled with endstream keywords', () => {
 
 it('keeps the keyword blocks for a reconstruction past the document index bound', () => {
   const bytes = denseKeywords();
-  const index = new EndstreamIndex(new ByteSource(bytes), 'uncharged');
-  const meter = processedBytesBudget(0);
+  const index = new EndstreamIndex(new ByteSource(bytes), Number.POSITIVE_INFINITY);
+  const scan = processedBytesBudget(bytes.length);
   for (let start = 0; start < bytes.length; start += BLOCK_BYTES) {
-    index.search(start, meter);
+    index.search(start, scan);
   }
+  const again = processedBytesBudget(0);
   const tail = bytes.length - BLOCK_BYTES;
-  expect([index.search(tail, meter), index.keptBytes, meter.used]).toStrictEqual([tail, 27_300_000, 0]);
+  expect([scan.used, index.search(0, again), index.search(tail, again), index.keptBytes, again.used]).toStrictEqual([bytes.length, 0, tail, 27_300_000, 0]);
 });

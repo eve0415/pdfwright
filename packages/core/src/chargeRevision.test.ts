@@ -57,12 +57,17 @@ const expectedInputs = {
   formContentPastBoundSource: '2d38e6d5a76fd1aaa3d5986208c026dd91f79576f674e868a8f2bbbb3d5a22d5',
   textSource: 'e0f14616bf13cc67a923ada6e8193d79341b6af53f21c40b12d179583e70eeea',
   objectsSource: 'e05826ff53b352e2d6e708927aecb951407f58419712a409532ab4c8bfe511bc',
+  twoObjectStreamsSource: 'f3de15ed1191d56a09ce62e5a463f06f0696a3c2e98241b1e12aa6a6bae944d6',
   filtersSource: 'f66274a1ecdf1f63c3e1b85cedf5522c113578d135cad859b07e75baac37375f',
   imageRowsSource: '218218ac1e578240aa34ad6b9ad7c9530062256b83fe6ff43490b093c29f2911',
   unfilteredImageRowsSource: 'f1255a47dcaa56183b5880fa76c2deed295c6fd167d6d70d22e3ff8879eee398',
   failedPredictorImageSource: '165d6062cccf1dfc11346a97e6bce781cdb2d7b362b44987c508b995eab7d0fd',
+  colorSpaceRangeImageSource: '20e409c2d75eaee8fdf8be259f937ebdb62db5fe1ecd4a4cff6359ab9309dc2e',
   wrongLengthSource: '2df71fd1dfbecc6319bc429506ac5a81cbb527b44730b6b4c121326635dd00b3',
   blankRunSource: '3de8dc4e698c80408d1bf8cba23411e45ad2635bf435bca2ea3bac8fd9e8707d',
+  afterLastEndstreamSource: '78eb8f7486421b35255daf30999b9c55d78e8c8137e6e0af48357c8e4c5c4912',
+  junkBeforeHeaderSource: '23ccaaa794e560435de81abadb5dc6c1836f91e35134c27b9787fa841fd6e56e',
+  startxrefBeforeTailSource: '1e6307f9f8161fbf71b3901d914a220723438736008a0b2c6b138d3409d0e731',
   paddedLengthSource: '33133b581574a712bc3e9648191c48c3ded24fcd9a4ae1fcf784d21b7ae2f787',
   tintsSource: '6d384fbdf5fbf7b1d207bf44acd57ef79cbc4a733f8cf3ab80f0628145ad7f47',
   longNamesSource: 'dffadf002ce19ebf684fc35c42758bd255b22ab9e62e28ae75a062eb38064512',
@@ -746,6 +751,24 @@ const objectsSource = (): Uint8Array<ArrayBuffer> =>
     { number: 21, body: '<</Kind/Other/Next 20 0 R>>' },
   ]);
 
+// A file with a cross-reference stream whose Flate object streams 90 and 91 hold objects 20 and 21, each a dictionary of 40 integers.
+const twoObjectStreamsSource = (): Uint8Array<ArrayBuffer> =>
+  buildPdf([
+    {
+      xref: 'stream',
+      trailer: '/Root 1 0 R',
+      objects: [
+        { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+        { number: 2, body: '<</Type/Pages/Kids[]/Count 0>>' },
+      ],
+      objectStreams: [90, 91].map((number, index) => ({
+        number,
+        members: [{ number: 20 + index, body: `<</Values[${Array.from({ length: 40 }, (_, value) => String(value * (index + 2))).join(' ')}]>>` }],
+        encoding: 'flate' as const,
+      })),
+    },
+  ]).bytes;
+
 // ISO 32000-1:2008, 7.4.4: LZW codes of 9 bits, one literal per byte after a clear code, ended by EOD.
 const lzwLiterals = (bytes: Uint8Array): Uint8Array => {
   const codes = [256, ...bytes, 257];
@@ -858,11 +881,34 @@ const failedPredictorImageSource = (): Uint8Array<ArrayBuffer> => {
   ]);
 };
 
+// An unfiltered image of 2 by 2 samples of 3 components in `space`.
+const rgbImage = (space: string) =>
+  streamBody(`/Type/XObject/Subtype/Image/Width 2/Height 2/BitsPerComponent 8/ColorSpace${space}`, latin1Text(new Uint8Array(12)));
+
+// Object 10 is a DeviceRGB-sized image of 2 by 2 samples in an ICCBased space whose profile, object 11, has N 3 and a Range, object 12, with an indirect item, object 13; object 14 is one in a Lab space whose dictionary, object 15, has a Range, object 16. Counting their components reads neither Range nor the Lab dictionary (ISO 32000-1:2008, 8.6.5.4, Table 65 and 8.6.5.5, Table 66).
+const colorSpaceRangeImageSource = (): Uint8Array<ArrayBuffer> =>
+  onePage('', FILL, [
+    { number: 10, body: rgbImage('[/ICCBased 11 0 R]') },
+    { number: 11, body: streamBody('/N 3/Range 12 0 R', '') },
+    { number: 12, body: '[0 1 13 0 R 1 0 1]' },
+    { number: 13, body: '0' },
+    { number: 14, body: rgbImage('[/Lab 15 0 R]') },
+    { number: 15, body: '<</WhitePoint[0.9505 1 1.089]/Range 16 0 R>>' },
+    { number: 16, body: '[-50 50 -20 80]' },
+  ]);
+
 // A page whose content stream says it is 5 bytes long, where its data runs past several blocks of 1,024 bytes to its endstream.
 const wrongLengthSource = (): Uint8Array<ArrayBuffer> => {
   const content = `0 0 1 rg ${'0 0 1 1 re f\n'.repeat(300)}`;
   return onePage('', '', [{ number: 4, body: `<</Length 5>>\nstream\n${content}\nendstream` }]);
 };
+
+// A page whose content stream says it is 5 bytes long, followed by object 5, a string of 3,000 bytes after the last endstream keyword, which the first search for that keyword reads backward from the end of the file.
+const afterLastEndstreamSource = (): Uint8Array<ArrayBuffer> =>
+  onePage('', '', [
+    { number: 4, body: '<</Length 5>>\nstream\n0 0 1 rg 0 0 1 1 re f\nendstream' },
+    { number: 5, body: `(${'x'.repeat(3000)})` },
+  ]);
 
 // A page whose content stream says it is 5 bytes long, where its data holds an endstream keyword in a comment followed by 2,000 spaces, which the search reads to see whether endobj follows, before the endstream that ends it.
 const blankRunSource = (): Uint8Array<ArrayBuffer> =>
@@ -871,6 +917,12 @@ const blankRunSource = (): Uint8Array<ArrayBuffer> =>
 // A page beside an unfiltered stream 22 of 10,000 bytes, whose data runs across three pages of a source read in pages of 4,096 bytes.
 const pagedStreamSource = (): Uint8Array<ArrayBuffer> =>
   onePage('', FILL, [{ number: 22, body: streamBody('/Kind/Data', 'paged data '.repeat(1000).slice(0, 10_000)) }]);
+
+// `paintsSource` after 3,000 bytes of junk, so that loading searches for its header past the first 1,024 bytes.
+const junkBeforeHeaderSource = (): Uint8Array<ArrayBuffer> => latin1Bytes(`${'x'.repeat(3000)}${latin1Text(paintsSource())}`);
+
+// `paintsSource` followed by a comment of 5,000 bytes, so that loading searches for startxref before the last 4,096 bytes.
+const startxrefBeforeTailSource = (): Uint8Array<ArrayBuffer> => latin1Bytes(`${latin1Text(paintsSource())}%${'x'.repeat(4999)}`);
 
 // A page beside stream 22, whose ASCIIHexDecode data, the hexadecimal digits of 5,000 bytes and its EOD marker, runs across three pages of a source read in pages of 4,096 bytes.
 const pagedFilteredSource = (): Uint8Array<ArrayBuffer> =>
@@ -2895,12 +2947,17 @@ const inputs = {
   formContentPastBoundSource: Uint8Array.from(keptFormContentPage(2_097_152, 2_097_153)),
   textSource: textSource(),
   objectsSource: objectsSource(),
+  twoObjectStreamsSource: twoObjectStreamsSource(),
   filtersSource: filtersSource(),
   imageRowsSource: imageRowsSource(),
   unfilteredImageRowsSource: unfilteredImageRowsSource(),
   failedPredictorImageSource: failedPredictorImageSource(),
+  colorSpaceRangeImageSource: colorSpaceRangeImageSource(),
   wrongLengthSource: wrongLengthSource(),
   blankRunSource: blankRunSource(),
+  afterLastEndstreamSource: afterLastEndstreamSource(),
+  junkBeforeHeaderSource: junkBeforeHeaderSource(),
+  startxrefBeforeTailSource: startxrefBeforeTailSource(),
   paddedLengthSource: paddedLengthSource(),
   tintsSource: tintsSource(),
   longNamesSource: longNamesSource(),
@@ -3145,6 +3202,11 @@ it('pins the charge revision and the inputs of the pinned charges', async () => 
 }, 60_000);
 
 const paints = inputs.paintsSource;
+
+// `recoverySource` in segments of 256 bytes, so that its objects and stream data cross segments.
+const recoverySegments = Array.from({ length: Math.ceil(inputs.recoverySource.length / 256) }, (_, index) =>
+  inputs.recoverySource.subarray(index * 256, (index + 1) * 256),
+);
 // The objects file cut inside its page's content stream and inside the dictionary and the data of stream 22, object stream 90 and its cross-reference stream, and the paints file cut inside its content stream.
 const segments = segmentsAt(inputs.objectsSource, [
   ['0 0 10 10 re f', -9],
@@ -3240,6 +3302,9 @@ const chargeMeasurements = () => {
     'loadDocument.objectStreams': () => loadCharge(inputs.objectsSource),
     'loadDocument.wrongLength': () => loadCharge(inputs.xrefLengthSource),
     'loadDocument.recovered': () => loadCharge(inputs.recoverySource, recoveryOptions),
+    'loadDocument.recoveredSegments': () => loadCharge(recoverySegments, recoveryOptions),
+    'loadDocument.junkBeforeHeader': () => loadCharge(inputs.junkBeforeHeaderSource),
+    'loadDocument.startxrefBeforeTail': () => loadCharge(inputs.startxrefBeforeTailSource),
     'loadDocument.segments': () => loadCharge(segments),
     'loadDocument.headersOnRead': () => loadCharge(inputs.objectsSource, { headerValidation: 'on-read' }),
     'get.stream': () => charged(inputs.objectsSource, document => document.get(pdfReference(22, 0))),
@@ -3257,6 +3322,18 @@ const chargeMeasurements = () => {
     'read.stream': () => charged(inputs.objectsSource, document => document.read(pdfReference(22, 0))),
     'get.segments': () => charged(segments, document => document.get(pdfReference(22, 0))),
     'get.compressedSegments': () => charged(segments, document => document.get(pdfReference(20, 0))),
+    'get.compressedPastPinnedBound': () =>
+      chargedOn(() => {
+        const document = loadDocument(inputs.twoObjectStreamsSource, { parsedObjectCacheBytes: 0, maxPinnedObjectStreamBytes: 0 });
+        return {
+          documents: [document],
+          call: () => {
+            for (const number of [20, 21, 20]) {
+              document.get(pdfReference(number, 0));
+            }
+          },
+        };
+      }),
     'read.pagedStream': () => chargedPaged(document => document.read(pdfReference(22, 0))),
     'read.pagedStreamDictionary': () => chargedPaged(document => document.read(pdfReference(22, 0), { streamData: 'omit' })),
     'encodedStream.pagedStream': () => chargedPaged(document => document.encodedStream(pdfReference(22, 0))),
@@ -3285,6 +3362,7 @@ const chargeMeasurements = () => {
     ),
     'decodeStream.wrongLength': () => charged(inputs.wrongLengthSource, document => document.decodeStream(pdfReference(4, 0))),
     'decodeStream.blankRun': () => charged(inputs.blankRunSource, document => document.decodeStream(pdfReference(4, 0))),
+    'decodeStream.afterLastEndstream': () => charged(inputs.afterLastEndstreamSource, document => document.decodeStream(pdfReference(4, 0))),
     'decodeStream.paddedLength': () => charged(inputs.paddedLengthSource, document => document.decodeStream(pdfReference(4, 0))),
     'decodeStream.segments': () => charged(segments, document => document.decodeStream(pdfReference(22, 0))),
     'decodeStream.converted': () =>
@@ -3377,6 +3455,11 @@ const chargeMeasurements = () => {
             expect.unreachable('The last ASCIIHexDecode filter must refuse its first byte.');
           },
         };
+      }),
+    'imageRows.colorSpaceRangeCall': () =>
+      charged(inputs.colorSpaceRangeImageSource, document => {
+        document.imageRows(pdfReference(10, 0));
+        document.imageRows(pdfReference(14, 0));
       }),
     'renderPage.failedPredictorChain': () =>
       chargedOn(() => {

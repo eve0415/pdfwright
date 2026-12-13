@@ -88,6 +88,38 @@ export const componentRanges = (read: ObjectReader, space: PdfObject | undefined
 };
 
 /**
+ * The number of components `componentRanges` gives a colour space, read without its Range or a Lab space's dictionary, which bound the components' values and not their count: 3 for Lab (ISO 32000-1:2008, 8.6.5.4, Table 65) and N for ICCBased (8.6.5.5, Table 66).
+ * Undefined where `componentRanges` is.
+ */
+export const componentCount = (read: ObjectReader, space: PdfObject | undefined): number | undefined => {
+  const family = colorSpaceFamily(read, space);
+  if (family === undefined) {
+    return undefined;
+  }
+  const count = UNIT_COMPONENTS.get(family);
+  if (count !== undefined) {
+    return count;
+  }
+  if (family === 'DeviceN') {
+    const names = parameter(read, space, 1);
+    return names?.kind === 'array' && names.items.length > 0 ? names.items.length : undefined;
+  }
+  if (family === 'Lab') {
+    return 3;
+  }
+  if (family === 'ICCBased') {
+    const stream = parameter(read, space, 1);
+    const components = numberOf(read(stream?.kind === 'stream' ? stream.dictionary.get(COMPONENT_COUNT) : undefined));
+    return components === 1 || components === 3 || components === 4 ? components : undefined;
+  }
+  if (family === 'Indexed') {
+    const hival = numberOf(parameter(read, space, 2));
+    return hival !== undefined && Number.isInteger(hival) && hival >= 0 ? 1 : undefined;
+  }
+  return undefined;
+};
+
+/**
  * Default colour spaces (ISO 32000-1:2008, 8.6.5.6): "When a device colour space is selected, the ColorSpace subdictionary of the current resource dictionary … is checked for the presence of an entry designating a corresponding default colour space", whose value "shall be used as the colour space for the operation currently being performed".
  * A space comes back as given when nothing replaces it, so a caller tells a substitution by comparing; a space made by replacing part of another is made once for each space and resource dictionary, so that callers keying by the space see one object.
  */
