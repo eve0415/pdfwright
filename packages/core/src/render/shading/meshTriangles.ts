@@ -21,7 +21,7 @@ export const MAX_PATCH_STEPS = 32;
 export const PATCH_STEP_PIXELS = 4;
 
 // The cells a patch, or one of its edges, is divided into: the least power of two that leaves each at most PATCH_STEP_PIXELS across the larger side of the box of `points`, x and y at 2 i and 2 i + 1, and at most MAX_PATCH_STEPS. A power of two lets a patch divided finely meet one divided coarsely along the edge they share.
-const stepsOver = (points: ReadonlyArray<number>): number => {
+const stepsOver = (points: ArrayLike<number>): number => {
   let minX = Infinity;
   let minY = Infinity;
   let maxX = -Infinity;
