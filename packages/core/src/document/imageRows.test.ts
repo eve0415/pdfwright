@@ -812,9 +812,42 @@ describe('imageRows', () => {
         { ...gray(4, 4), ...flate({ Predictor: pdfInteger(12), Columns: pdfInteger(8) }) },
         deflateZlib(pngEncode(sampleRowsOf(concat(rows), 8), 1, () => 3)),
       );
-      expect(readRows(document, reference, { maxRowBytes: 8 })).toStrictEqual(rows);
-      expect(() => document.imageRows(reference, { maxRowBytes: 7 })).toThrow(ResourceLimitError);
-      expect(() => document.imageRows(reference, { maxRowBytes: 7 })).toThrow(expect.objectContaining({ reason: 'max-row-bytes' }));
+      expect(readRows(document, reference, { maxRowBytes: 8, predictorRows: 'any' })).toStrictEqual(rows);
+      expect(() => document.imageRows(reference, { maxRowBytes: 7, predictorRows: 'any' })).toThrow(ResourceLimitError);
+      expect(() => document.imageRows(reference, { maxRowBytes: 7, predictorRows: 'any' })).toThrow(expect.objectContaining({ reason: 'max-row-bytes' }));
+    });
+
+    it('reads a predictor row as long as the image row whatever its Columns, and refuses one longer from the call unless predictorRows is any', () => {
+      const document = load();
+      // Image rows of 4 grey samples of 8 bits, 4 bytes each.
+      const rows = sampleRows(4, 4, 83);
+      const data = concat(rows);
+      // Predictor rows of 8 samples of 4 bits, Columns twice the Width: 4 bytes, as long as an image row.
+      const equal = addImage(
+        document,
+        { ...gray(4, 4), ...flate({ Predictor: pdfInteger(12), BitsPerComponent: pdfInteger(4), Columns: pdfInteger(8) }) },
+        deflateZlib(pngEncode(rows, 1, () => 2)),
+      );
+      // Predictor rows of 5 samples of 8 bits: 5 bytes, a byte longer.
+      const wider = addImage(
+        document,
+        { ...gray(4, 4), ...flate({ Predictor: pdfInteger(12), Columns: pdfInteger(5) }) },
+        deflateZlib(pngEncode(sampleRowsOf(data, 5), 1, () => 2)),
+      );
+      // Predictor rows of 4 columns, the Width, of 2 colours: 8 bytes.
+      const twoColours = addImage(
+        document,
+        { ...gray(4, 4), ...flate({ Predictor: pdfInteger(2), Colors: pdfInteger(2), Columns: pdfInteger(4) }) },
+        deflateZlib(tiffEncode(sampleRowsOf(data, 8), 2, 4, 8)),
+      );
+      expect(readRows(document, equal)).toStrictEqual(rows);
+      for (const reference of [wider, twoColours]) {
+        expect(() => document.imageRows(reference)).toThrow(ResourceLimitError);
+        expect(() => document.imageRows(reference)).toThrow(expect.objectContaining({ reason: 'predictor-row-bytes' }));
+        expect(readRows(document, reference, { predictorRows: 'any' })).toStrictEqual(rows);
+      }
+      // A predictor row past maxRowBytes too is refused with max-row-bytes.
+      expect(() => document.imageRows(wider, { maxRowBytes: 4 })).toThrow(expect.objectContaining({ reason: 'max-row-bytes' }));
     });
 
     it('refuses by default a row longer than 4 MiB', () => {
@@ -826,14 +859,17 @@ describe('imageRows', () => {
       expect(() => document.imageRows(pastLimit)).toThrow(expect.objectContaining({ reason: 'max-row-bytes' }));
     });
 
-    it.each([null, false, 17, 'options', { maxRowBytes: -1 }, { maxRowBytes: 0.5 }, { maxRowBytes: '8' }])('refuses the options %j', options => {
-      const document = load();
-      const reference = addImage(document, gray(1, 1), Uint8Array.of(1));
-      const objects = internalObjects(document);
-      const open = () => withDocumentOperation(document, () => openImageRows(objects, reference, Number.MAX_SAFE_INTEGER, options));
-      expect(open).toThrow(InvalidArgumentError);
-      expect(open).toThrow(expect.objectContaining({ reason: 'stream-options' }));
-    });
+    it.each([null, false, 17, 'options', { maxRowBytes: -1 }, { maxRowBytes: 0.5 }, { maxRowBytes: '8' }, { predictorRows: 'none' }, { predictorRows: true }])(
+      'refuses the options %j',
+      options => {
+        const document = load();
+        const reference = addImage(document, gray(1, 1), Uint8Array.of(1));
+        const objects = internalObjects(document);
+        const open = () => withDocumentOperation(document, () => openImageRows(objects, reference, Number.MAX_SAFE_INTEGER, options));
+        expect(open).toThrow(InvalidArgumentError);
+        expect(open).toThrow(expect.objectContaining({ reason: 'stream-options' }));
+      },
+    );
   });
 
   describe('charges', () => {
@@ -885,6 +921,30 @@ describe('imageRows', () => {
       const reference = addImage(document, { ...gray(100, 1), ...flate() }, encoded);
       // decodeStream inflates all 200,000 bytes; the read stops after the first 64 KiB chunk, which holds the one row.
       expect(charges(document, reference)).toStrictEqual({ decoded: encoded.length + 200_000, rows: encoded.length + 65_536 });
+    });
+
+    // A DeviceGray image of 3,509 by 1 samples of 8 bits whose predictor rows are 4,194,304 samples of 1 bit, 524,288 bytes, read with predictorRows any.
+    it.each<readonly [string, number, (row: Uint8Array) => Uint8Array, number]>([
+      // The first inflated chunk of 64 KiB is undone as it arrives and fills the predictor's first chunk, which holds the image row.
+      ['TIFF Predictor 2', 2, row => row, 65_536 + 65_536],
+      // The first inflated chunk holds the tag and 65,535 bytes, so the second is inflated to fill the predictor's first chunk.
+      ['a PNG predictor', 15, row => concat([Uint8Array.of(1), row]), 131_072 + 65_536],
+    ])('decodes a predictor row of %s longer than the image row only as far as the chunk that holds the image row', (_name, predictor, encode, decoded) => {
+      const document = load();
+      const encoded = deflateZlib(encode(concat(sampleRows(4096, 128, 89))));
+      const reference = addImage(
+        document,
+        { ...gray(3509, 1), ...flate({ Predictor: pdfInteger(predictor), BitsPerComponent: pdfInteger(1), Columns: pdfInteger(4_194_304) }) },
+        encoded,
+      );
+      const expected = document.decodeStream(reference).data.slice(0, 3509);
+      const objects = internalObjects(document);
+      const rows = withDocumentOperation(document, () => openImageRows(objects, reference, Number.MAX_SAFE_INTEGER, { predictorRows: 'any' }));
+      const read: Array<Uint8Array> = [];
+      const charged = chargeOf(() => {
+        read.push(...rows());
+      });
+      expect({ read, charged }).toStrictEqual({ read: [expected], charged: encoded.length + decoded });
     });
 
     // A file whose page draws object 10, a FlateDecode DeviceGray image of 1,000 by 200 samples: 200,000 decoded bytes, which a read decodes in chunks of up to 64 KiB, the first holding rows 0 to 64 and the fourth rows 196 to 199.

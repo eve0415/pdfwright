@@ -136,6 +136,7 @@ const expectedInputs = {
   oneBitImageSource: 'd017a581f52e6dcbe5542582c9e8023f4a77405433d32072d64e8f42aaeb85ac',
   predictorImageSource: '480662faef9a953cceecb8c40241b696fddfdc974d4d39e190728c0fb12a3846',
   tiffPredictorImageSource: 'b6e1ea5baa194e59a1635ae12aa13942af56114e4dc56c814843ecca8d51c592',
+  predictorRowShapesSource: '6ba5e766e0cc6e99949aa564d5d8ed856b8cb424260d31db0f35cc7b62e857e8',
   cmykImageSource: 'd518671a4766f0f9508663a4ad8533da851553e094b7c7208f0497a75824db05',
   jpegScansSource: 'cbdcd438e931c5f7a8ff199d6001816e4559f5720a75e0ed553969cb65001e21',
   chainedJpegSource: '8deab366c2240ef75cb9686c1c0b84564e0eda40cbccc2532d748d341871080e',
@@ -1741,7 +1742,7 @@ const oneBitImageSource = (): Uint8Array<ArrayBuffer> =>
     imageObject('/Width 8/Height 3/ColorSpace/DeviceGray/BitsPerComponent 1', Uint8Array.of(0b1100_1010, 0b0111_0001, 0b1000_0110)),
   ]);
 
-// A Flate DeviceGray image of 6 by 4 samples whose rows carry the PNG Up predictor (ISO 32000-1:2008, 7.4.4.4), each row charged before it is undone, beside the output undoing it charges.
+// A Flate DeviceGray image of 6 by 4 samples whose rows carry the PNG Up predictor (ISO 32000-1:2008, 7.4.4.4), undone as its bytes arrive and charged its output as the predictor yields it.
 const predictorImageSource = (): Uint8Array<ArrayBuffer> => {
   const rows = [
     [2, 40, 90, 15, 200, 7, 120],
@@ -1760,7 +1761,7 @@ const predictorImageSource = (): Uint8Array<ArrayBuffer> => {
   ]);
 };
 
-// A Flate DeviceRGB image of 4 by 3 samples whose rows carry the TIFF predictor, each component a difference from the one to its left (ISO 32000-1:2008, 7.4.4.4), each row charged before it is undone, beside the output undoing it charges.
+// A Flate DeviceRGB image of 4 by 3 samples whose rows carry the TIFF predictor, each component a difference from the one to its left (ISO 32000-1:2008, 7.4.4.4), undone as its bytes arrive and charged its output as the predictor yields it.
 const tiffPredictorImageSource = (): Uint8Array<ArrayBuffer> => {
   const samples = Array.from({ length: 36 }, (_, index) => (index * 41 + 17) % 256);
   const differences = samples.map((sample, index) => (index % 12 < 3 ? sample : (sample - (samples[index - 3] ?? 0) + 256) % 256));
@@ -1770,6 +1771,31 @@ const tiffPredictorImageSource = (): Uint8Array<ArrayBuffer> => {
       body: flate(
         '/Type/XObject/Subtype/Image/Width 4/Height 3/ColorSpace/DeviceRGB/BitsPerComponent 8/DecodeParms<</Predictor 2/Colors 3/Columns 4>>',
         Uint8Array.from(differences),
+      ),
+    },
+  ]);
+};
+
+// A page that draws two Flate DeviceGray images whose predictor rows differ from their rows (ISO 32000-1:2008, 7.4.4.3, Table 8): object 10, of 3,509 by 1 samples, under TIFF Predictor 2 of rows of 4,194,304 samples of 1 bit, 524,288 bytes, longer than its row; object 11, of 9 by 3 samples, under the PNG Up predictor of rows of 4 samples, shorter than its rows, the last of which holds 3 samples.
+const predictorRowShapesSource = (): Uint8Array<ArrayBuffer> => {
+  const samples = Array.from({ length: 27 }, (_, index) => (index * 29 + 7) % 256);
+  const up = Array.from({ length: 7 }, (_, row) => [
+    2,
+    ...samples.slice(row * 4, row * 4 + 4).map((sample, column) => (sample - (row === 0 ? 0 : (samples[(row - 1) * 4 + column] ?? 0)) + 256) % 256),
+  ]).flat();
+  return renderSource('/XObject<</Long 10 0 R/Short 11 0 R>>', 'q 35 0 0 1 0 20 cm /Long Do Q q 9 0 0 3 4 4 cm /Short Do Q', [
+    {
+      number: 10,
+      body: flate(
+        '/Type/XObject/Subtype/Image/Width 3509/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8/DecodeParms<</Predictor 2/BitsPerComponent 1/Columns 4194304>>',
+        Uint8Array.from({ length: 524_288 }, (_, index) => (index * 37 + 11) % 256),
+      ),
+    },
+    {
+      number: 11,
+      body: flate(
+        '/Type/XObject/Subtype/Image/Width 9/Height 3/ColorSpace/DeviceGray/BitsPerComponent 8/DecodeParms<</Predictor 12/Columns 4>>',
+        Uint8Array.from(up),
       ),
     },
   ]);
@@ -3092,6 +3118,7 @@ const inputs = {
   oneBitImageSource: oneBitImageSource(),
   predictorImageSource: predictorImageSource(),
   tiffPredictorImageSource: tiffPredictorImageSource(),
+  predictorRowShapesSource: predictorRowShapesSource(),
   cmykImageSource: cmykImageSource(),
   jpegScansSource: jpegScansSource(),
   chainedJpegSource: chainedJpegSource(),
@@ -3419,6 +3446,11 @@ const chargeMeasurements = () => {
         },
       ]),
     ),
+    'imageRows.longPredictorRow': () =>
+      charged(inputs.predictorRowShapesSource, document => {
+        const rows = Array.from(document.imageRows(pdfReference(10, 0), { predictorRows: 'any' }));
+        expect(rows.map(row => row.length)).toStrictEqual([3509]);
+      }),
     // Under a maxDecodedBytes of 64,887, the predictor's failure ends the reading of the FlateDecode output it reads from once it has read past 64,887 bytes and a tag for each of its rows, which the first chunk of 65,536 bytes does not pass.
     'imageRows.failedPredictor': () =>
       chargedOn(() => {
@@ -3777,6 +3809,13 @@ const chargeMeasurements = () => {
     'renderPage.oneBitImage': () => drawn(inputs.oneBitImageSource),
     'renderPage.predictorImage': () => drawn(inputs.predictorImageSource),
     'renderPage.tiffPredictorImage': () => drawn(inputs.tiffPredictorImageSource),
+    // The image whose predictor row is longer than its row is drawn as the placeholder.
+    'renderPage.predictorRowShapes': () =>
+      charged(inputs.predictorRowShapesSource, document => {
+        const { warnings } = renderPage(document, 0, { size: PPI_72 });
+        expect(warnings.map(({ kind, reason }) => [kind, reason])).toStrictEqual([['image-over-limit', 'predictor-row-bytes']]);
+      }),
+    'renderPage.longPredictorRow': () => drawn(inputs.predictorRowShapesSource, { predictorRows: 'any' }),
     'renderPage.cmykImage': () => drawn(inputs.cmykImageSource),
     'renderPage.jpegScans': () => drawn(inputs.jpegScansSource),
     'renderPage.jpegScansImageBytes': () => drawnImageBytes(inputs.jpegScansSource),

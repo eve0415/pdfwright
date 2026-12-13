@@ -240,6 +240,7 @@ export interface PageDrawerParts {
   readonly document: DocumentInternals;
   readonly warn: (kind: RenderWarningKind, subject: string, detail: string, reason?: string) => void;
   readonly maxCoefficientBytes: number;
+  readonly predictorRows: 'within-image-row' | 'any';
   /** The call's image readings, which every image XObject's dictionary is read through. */
   readonly images: ImageReads;
   /** The call's soft masks, which the frames keep each mask built in. */
@@ -279,7 +280,7 @@ export class PageDrawer {
     this.parts = parts;
     this.clip = parts.root;
     this.glyphs = new GlyphUnion(parts.frames, parts.surface, parts.warn);
-    const { surface, colours, document, warn, paints, maxCoefficientBytes, images } = parts;
+    const { surface, colours, document, warn, paints, maxCoefficientBytes, predictorRows, images } = parts;
     // The getter reads the clip of the paint being drawn.
     const clipOf = (): Clip => this.clip;
     this.page = {
@@ -298,6 +299,7 @@ export class PageDrawer {
       paints,
       charges: surface.charges,
       maxCoefficientBytes,
+      predictorRows,
       images,
     };
   }

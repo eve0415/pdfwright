@@ -169,10 +169,18 @@ describe('predictors', () => {
     expect(undoPredictor(Uint8Array.of(0b1100_0000), { predictor: 2, colors: 1, bitsPerComponent: 1, columns: 3 })).toStrictEqual(Uint8Array.of(0b1000_0000));
   });
 
-  it('restarts TIFF prediction on each row, keeps the padding bits and leaves a partial last row alone', () => {
-    // Three 4-bit samples per row fill a byte and a half, so the low nibble of every second byte is padding. Row 1 holds 3, 5, 9 and row 2 holds 1, 15, 0.
+  it('restarts TIFF prediction on each row, keeps the padding bits and undoes a partial last row as far as its whole components go', () => {
+    // Three 4-bit samples per row fill a byte and a half, so the low nibble of every second byte is padding. Row 1 holds 3, 5, 9, row 2 holds 1, 15, 0, and the partial row 3 holds 7, 7 + 7 = 14, as MuPDF decodes it.
     const encoded = Uint8Array.of(0x32, 0x4f, 0x1e, 0x1a, 0x77);
-    expect(undoPredictor(encoded, { predictor: 2, colors: 1, bitsPerComponent: 4, columns: 3 })).toStrictEqual(Uint8Array.of(0x35, 0x9f, 0x1f, 0x0a, 0x77));
+    expect(undoPredictor(encoded, { predictor: 2, colors: 1, bitsPerComponent: 4, columns: 3 })).toStrictEqual(Uint8Array.of(0x35, 0x9f, 0x1f, 0x0a, 0x7e));
+  });
+
+  it('undoes the whole 16-bit components of a partial last TIFF row and leaves the byte after them alone', () => {
+    // Rows of three 16-bit samples: row 1 holds 1, 2, 3, and the partial row 2 holds 5, 5 + 7 = 12 and the first byte of a third sample.
+    const encoded = Uint8Array.of(0x00, 0x01, 0x00, 0x01, 0x00, 0x01, 0x00, 0x05, 0x00, 0x07, 0x01);
+    expect(undoPredictor(encoded, { predictor: 2, colors: 1, bitsPerComponent: 16, columns: 3 })).toStrictEqual(
+      Uint8Array.of(0x00, 0x01, 0x00, 0x02, 0x00, 0x03, 0x00, 0x05, 0x00, 0x0c, 0x01),
+    );
   });
 
   it('undoes TIFF predictor 2 for two 2-bit components per sample', () => {

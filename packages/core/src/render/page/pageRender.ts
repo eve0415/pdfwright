@@ -74,6 +74,8 @@ export interface PageRender {
   readonly charges: RenderCharges;
   /** The most bytes the coefficients of one JPEG may hold while it is decoded: the `maxCoefficientBytes` option. */
   readonly maxCoefficientBytes: number;
+  /** Which predictor rows an image's data is decoded with: the `predictorRows` option. */
+  readonly predictorRows: 'within-image-row' | 'any';
   /** The call's image dictionaries read, kept by reference. */
   readonly images: ImageReads;
 }

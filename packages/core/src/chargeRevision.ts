@@ -36,8 +36,9 @@
  * They include `renderPage` of a path filled through a coloured tiling pattern whose copies overlap and one filled through an uncoloured tiling pattern, each charged for its tile, the copies laid within one period and each pixel taken from the tile, and for its cell's content.
  * They include `renderPage` of a fill under Multiply over another, a transparency group drawn at alpha 1 under Multiply, an isolated transparency group drawn at alpha 1, and a non-isolated transparency group at ca 0.5 that takes in its backdrop for a fill under Multiply.
  * They include `renderPage` of a page that selects 64 indirect ExtGStates in turn four times on a document that keeps no parsed object, which the page reads once each and applies again at later selections.
+ * They include `imageRows` and `renderPage` of an image whose TIFF predictor row is longer than its row, read with `predictorRows` `'any'` and, in `renderPage`, drawn as the placeholder without it, and `renderPage` of an image whose PNG predictor rows are shorter than its rows.
  * They include `imageRows` and `renderPage`, under a `maxDecodedBytes` of 64,887 bytes, of images whose PNG predictor refuses the first row's tag before 1 MiB of FlateDecode output, behind one FlateDecode filter and behind two, and `imageRows`, under a `maxDecodedBytes` of 131,071 bytes, of an image whose last of three filters fails on its first byte while the one before it reads a MiB of FlateDecode output that it outputs nothing for.
  * They include `renderPage` in `optionalContent: 'print'` of a group whose View usage, named by a usage application dictionary with Event Print, is read to note the state that dictionary would give.
  * They include the `imageRows` call on an image in an ICCBased space whose profile's Range is indirect and on one in a Lab space whose dictionary is indirect, neither of which counting the components reads.
  */
-export const CHARGE_REVISION: number = 50;
+export const CHARGE_REVISION: number = 51;

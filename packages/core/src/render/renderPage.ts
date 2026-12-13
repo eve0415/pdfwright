@@ -94,9 +94,14 @@ export interface RenderPageOptions {
   readonly maxFontBytes?: number;
   /**
    * The most bytes the quantized DCT coefficients of one JPEG image may hold while it is decoded, by default 41,943,040 (40 MiB): a progressive JPEG, or a sequential one in several scans, keeps every coefficient of the image until its last scan, 128 bytes for each 8 by 8 block of each component, so the default admits about 14 megapixels with 4:2:0 sampling, 7 with three components unsampled, 5.2 in CMYK and 21 in grey. The bound is checked before the coefficients are allocated; an image drawn reduced far enough that each cell of its grid spans at least 8 samples of every component's own grid, 8 × Hmax / Hi of its samples across and 8 × Vmax / Vi down for each component's sampling factors, eightfold when no component is subsampled, is decoded at an eighth of its size, 2 bytes a block, and one past the bound that is not is drawn as a grey placeholder with an `image-over-limit` warning. A JPEG in one sequential scan keeps no coefficients. A positive safe integer.
-   * An image's samples are read row by row and never held whole, so their size is not bounded by an option: its declared size counts against the document's `maxImageBytes`, which ends the page past it. Its filters are decoded as a stream as the rows are read, the buffers of a chain other than a lone FlateDecode counted against `maxRenderBytes`, except the filters before a DCTDecode filter, whose output the JPEG decoder reads whole: that output is decoded whole within the document's `maxDecodedBytes`, past which the image is drawn as a grey placeholder with an `image-over-limit` warning.
+   * An image's samples are read row by row and never held whole, so their size is not bounded by an option: its declared size counts against the document's `maxImageBytes`, which ends the page past it. Its filters are decoded as a stream as the rows are read, the buffers of a chain other than a lone FlateDecode without a predictor counted against `maxRenderBytes`, except the filters before a DCTDecode filter, whose output the JPEG decoder reads whole: that output is decoded whole within the document's `maxDecodedBytes`, past which the image is drawn as a grey placeholder with an `image-over-limit` warning.
    */
   readonly maxCoefficientBytes?: number;
+  /**
+   * Which FlateDecode or LZWDecode predictor rows an image's data is decoded with: `within-image-row`, the default, those no longer than the image's row, for every predictor in a chain decoded as a stream, an image whose predictor row is longer being drawn as a grey placeholder with an `image-over-limit` warning whose reason is `predictor-row-bytes`; `any`, every one. The filters before a DCTDecode filter produce JPEG data rather than the image's rows and are decoded whole within `maxDecodedBytes`, so their predictors are decoded in either mode.
+   * ISO 32000-1:2008, 7.4.4.3, Table 8 gives a predictor its own Colors, BitsPerComponent and Columns, so its rows can differ from the image's; an image whose predictor rows are shorter is drawn in either mode.
+   */
+  readonly predictorRows?: 'within-image-row' | 'any';
   /**
    * The scale, in bytes, of the bounds on the state a call keeps across paints, by default 33,554,432 (32 MiB), a non-negative safe integer: it bounds nothing itself, and the byte bounds it scales add up to 36.5 MiB at the default; every bound it scales is multiplied by `keptStateScaleBytes / 33,554,432` and rounded down, a count of entries kept at least 1, so that at the default every bound is the one docs/rendering.md gives. It scales the colour resolver's 16 MiB of kept spaces, which is also the most one colour space may count before it is refused with a `colour-space-unreadable` warning whose reason is `color-space-bytes`, and its 256 spaces, 1,024 converted colours and 32,768 key characters; the 4 MiB of kept shading colours in 64 shadings, which is also the most building one shading's Functions or one soft mask's transfer function may count before it is refused with `shading-function-bytes`; the 4 MiB of kept transfer tables in 256; the 4 MiB glyph outline cache; the 4 MiB of decoded form, soft-mask group and annotation appearance content kept for later draws, which track at most 8,192 streams for keeping, each counted at 512 bytes of records; the entries of 1,024 fonts, the readings of 1,024 image dictionaries and the field types of 1,024 parent fields kept; the 4,096 graphics states `gs` read that are kept; and the 8,192 clipping paths a page keeps at once and the 4,718,592 bytes their paths, text clip glyphs and the fonts of those glyphs may count, past which ResourceLimitError `clip-paths` ends the page.
    * A lower value makes the caches drop and read again sooner, at their charge, and refuses a colour space, a shading's Functions or a transfer function that counts more than its scaled bound, and ends a page that keeps more clipping paths than their scaled bounds, as each does past its default, and can make the colour resolver, which keeps a space by its object but warns under the name the space was first met by (its resource name, the family name an inline image or a shading gives it, or none for a transparency group's colour space), warn again for a space it dropped and reads again under another name, and can make an image XObject that the document's parsed-object cache drops and parses again count against the document's `maxImageBytes` again, so that near that limit a page can end with `max-image-bytes` at one value and not at another; whether a colour space is drawn or refused never depends on the spaces resolved before it; at 0 every byte bound is 0, so that no colour space but a device space given as a name and replaced by no Default space, or the Pattern space given as a name, is drawn, no shading Function or transfer function is built, nothing is kept in the byte-bounded caches, and a page that keeps a clipping path, the BBox of a form drawn among them, ends with `clip-paths`.
@@ -147,6 +152,7 @@ const OPTIONAL_CONTENT: ReadonlySet<unknown> = new Set(['default', 'ignore', 'pr
 const ANNOTATIONS: ReadonlySet<unknown> = new Set(['view', 'printable', 'none']);
 const OUTPUT_INTENT: ReadonlySet<unknown> = new Set(['honour', 'ignore']);
 const BACKGROUND: ReadonlySet<unknown> = new Set(['paper', 'transparent']);
+const PREDICTOR_ROWS: ReadonlySet<unknown> = new Set(['within-image-row', 'any']);
 // The coefficient bytes one JPEG image may hold while it is decoded, when the caller gives no maxCoefficientBytes.
 const DEFAULT_COEFFICIENT_BYTES = 41_943_040;
 
@@ -327,6 +333,7 @@ interface Checked {
   readonly maxRenderBytes: number | undefined;
   readonly maxFontBytes: number | undefined;
   readonly maxCoefficientBytes: number;
+  readonly predictorRows: 'within-image-row' | 'any';
   readonly keptStateScaleBytes: number;
   readonly content: ContentLimits;
   readonly omitColorants: ReadonlyArray<Uint8Array> | undefined;
@@ -362,6 +369,7 @@ const isOptionalContent = (value: unknown): value is 'default' | 'ignore' | 'pri
 const isAnnotations = (value: unknown): value is 'view' | 'printable' | 'none' => ANNOTATIONS.has(value);
 const isOutputIntent = (value: unknown): value is 'honour' | 'ignore' => OUTPUT_INTENT.has(value);
 const isBackground = (value: unknown): value is 'paper' | 'transparent' => BACKGROUND.has(value);
+const isPredictorRows = (value: unknown): value is 'within-image-row' | 'any' => PREDICTOR_ROWS.has(value);
 
 // A caller without type checking can pass anything, so every option is checked before anything is drawn.
 const checked = (options: RenderPageOptions): Checked => {
@@ -389,6 +397,7 @@ const checked = (options: RenderPageOptions): Checked => {
     maxFontBytes: count('maxFontBytes', options.maxFontBytes),
     maxCoefficientBytes:
       options.maxCoefficientBytes === undefined ? DEFAULT_COEFFICIENT_BYTES : positiveCount('maxCoefficientBytes', options.maxCoefficientBytes),
+    predictorRows: oneOf('predictorRows', options.predictorRows, PREDICTOR_ROWS, 'within-image-row', isPredictorRows),
     keptStateScaleBytes: count('keptStateScaleBytes', options.keptStateScaleBytes) ?? DEFAULT_KEPT_STATE_SCALE_BYTES,
     content: contentLimits(options),
     omitColorants: omittedNames(options.omitColorants),
@@ -530,6 +539,7 @@ const render = (
     document: parts,
     warn,
     maxCoefficientBytes: settings.maxCoefficientBytes,
+    predictorRows: settings.predictorRows,
     images: new ImageReads(parts, keptStateScaleBytes),
     masks: frames.masks,
     transfers: new TransferTables(parts, keptStateScaleBytes),

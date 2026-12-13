@@ -13,7 +13,6 @@ import { ParseError } from '../../error/parseError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { cutRows } from '../../filter/cutRows.ts';
 import { decodeOwnedStream } from '../../filter/decodeStream.ts';
-import { undoPredictor, validatePredictor } from '../../filter/predictor.ts';
 import { streamedChunks } from '../../filter/streamedChunks.ts';
 import { inflateStreamChunksOnce } from '../../flate/inflate.ts';
 import { numberOf } from '../../font/fontValues.ts';
@@ -24,13 +23,7 @@ import { memoryStreamBytes } from '../../object/streamBytes.ts';
 import { rowBytes } from './samples.ts';
 
 const PREDICTOR = pdfName('Predictor').bytes;
-const COLORS = pdfName('Colors').bytes;
-const BITS_PER_COMPONENT = pdfName('BitsPerComponent').bytes;
-const COLUMNS = pdfName('Columns').bytes;
 const COLOR_TRANSFORM = pdfName('ColorTransform').bytes;
-
-/** The processed bytes each predictor row is charged before it is undone, beside the output undoing it charges, for the fixed work of a row. */
-export const PREDICTOR_ROW_BYTES = 8;
 
 // ISO 32000-1:2008, 7.4.1, Table 6: the filters that decode only to images, of which only DCTDecode is decoded here.
 const UNDECODED_IMAGE_FILTERS: ReadonlySet<string> = new Set(['JPXDecode', 'JBIG2Decode', 'CCITTFaxDecode']);
@@ -89,6 +82,8 @@ export interface SampleRowsOptions {
   readonly declared: number;
   /** Where the rows a predictor keeps are reserved, while the rows are read; the caller returns the iterator when it is done with it, which releases them. */
   readonly memory: RenderMemory;
+  /** Which predictor rows of a chain decoded as a stream are decoded: `within-image-row`, those no longer than the image row, a longer one throwing ResourceLimitError `predictor-row-bytes` before its data is read; `any`, every one. The filters before DCTDecode are decoded in either mode. */
+  readonly predictorRows: 'within-image-row' | 'any';
 }
 
 type Deref = (value: PdfDirectObject | undefined) => PdfObject | undefined;
@@ -103,67 +98,6 @@ const integer = (parameters: PdfDictionaryEntries | undefined, key: Uint8Array, 
     throw new ParseError(`the decode parameter ${name} is not an integer`, 0, 'stream-filter');
   }
   return number;
-};
-
-// ISO 32000-1:2008, 7.4.4.4: a PNG predictor (10 to 15) adds a tag byte to each row and predicts from the row above, TIFF predictor 2 from the sample to the left; each row is undone as it arrives, charged PREDICTOR_ROW_BYTES first and its output as the stream decoding charges a predictor's.
-const unpredicted = function* (
-  chunks: Iterable<Uint8Array>,
-  parameters: PdfDictionaryEntries | undefined,
-  memory: RenderMemory,
-  deref: Deref,
-): Generator<Uint8Array> {
-  const predictor = integer(parameters, PREDICTOR, 'Predictor', 1, deref);
-  if (predictor === 1) {
-    yield* chunks;
-    return;
-  }
-  const settings = {
-    predictor,
-    colors: integer(parameters, COLORS, 'Colors', 1, deref),
-    bitsPerComponent: integer(parameters, BITS_PER_COMPONENT, 'BitsPerComponent', 8, deref),
-    columns: integer(parameters, COLUMNS, 'Columns', 1, deref),
-  };
-  validatePredictor(settings);
-  const decodedRow = rowBytes(settings.columns, settings.colors, settings.bitsPerComponent);
-  // The predictor's rows are sized by its own Columns, Colors and BitsPerComponent rather than the image's: the row being cut, the pair of the row above and the tagged row, and the undone copy, reserved while the rows are read.
-  const held = decodedRow * 5 + 3;
-  // Rows whose bytes pass 2^53 pass any reservation, and are refused as one that does not fit.
-  if (!Number.isSafeInteger(held)) {
-    throw new ResourceLimitError('max-render-bytes', 'The live render buffers exceed the render byte limit.');
-  }
-  memory.reserve(held);
-  try {
-    const meter = currentMeter();
-    if (predictor === 2) {
-      for (const row of cutRows(chunks, decodedRow, Number.POSITIVE_INFINITY)) {
-        meter.charge(PREDICTOR_ROW_BYTES);
-        yield undoPredictor(row, settings, meter);
-      }
-      return;
-    }
-    // Each row is undone after the row above it, given as a first record tagged None (7.4.4.4, Table 8 and the PNG filter types), whose own row above is zeros, so that its bytes come back unchanged; the row above the first is zeros.
-    const pair = new Uint8Array(decodedRow * 2 + 2);
-    for (const row of cutRows(chunks, decodedRow + 1, Number.POSITIVE_INFINITY)) {
-      meter.charge(PREDICTOR_ROW_BYTES);
-      pair.set(row, decodedRow + 1);
-      const decoded = undoPredictor(pair, settings, meter).subarray(decodedRow);
-      pair.set(decoded, 1);
-      yield decoded;
-    }
-  } finally {
-    memory.release(held);
-  }
-};
-
-// cutRows over an endless sequence ends when the data does, which is not damage for the stream itself.
-const endless = function* (rows: Generator<Uint8Array>): Generator<Uint8Array> {
-  try {
-    yield* rows;
-  } catch (error: unknown) {
-    if (!(error instanceof ParseError && error.reason === 'image-truncated')) {
-      throw error;
-    }
-  }
 };
 
 const jpegRows = (encoded: StreamBytes, filter: StreamFilter, document: DocumentInternals, options: SampleRowsOptions, deref: Deref): SampleRows => {
@@ -222,9 +156,9 @@ const jpegRows = (encoded: StreamBytes, filter: StreamFilter, document: Document
 /**
  * Decodes the rows of one sample stream as they are read, inside the running operation, charging first the stream's declared size to the image budget, once per operation, and its encoded bytes to the processed-bytes meter, which the stream decoding charges itself for the filters before DCTDecode:
  * - no filter: rows cut from the data;
- * - a lone FlateDecode, with or without a PNG or TIFF predictor (ISO 32000-1:2008, 7.4.4.4): inflated once as rows are read, each inflated chunk charged to the processed-bytes meter as it is made, and no row read past the last one asked for;
+ * - a lone FlateDecode without a predictor: inflated once as rows are read, each inflated chunk charged to the processed-bytes meter as it is made, and no row read past the last one asked for;
  * - DCTDecode, alone or after other filters, which are decoded whole first within the document's maxDecodedBytes, charged as the stream decoding charges, since the JPEG decoder reads its data whole: through decodeJpeg, at the scale jpegScaleOf picks for `cells` once its frame header is read, with DecodeParms ColorTransform, row by row, holding one MCU row, which is reserved against `memory`, and its coefficients, which `maxCoefficientBytes` bounds, with no bound on its samples, which are not held; each MCU row's output rows are charged before it is decoded, and a frame that keeps its coefficients is charged its coefficient bytes for each scan before its first row;
- * - any other chain of the stream filters: decoded as chunks by streamedChunks as rows are read, each filter's output charged to the processed-bytes meter as it is made, its stages' buffers reserved against `memory`, and no row read past the last one asked for, with no bound on its decoded size, which is not held; more than MAX_FILTER_STAGES filters that decode throw ResourceLimitError `render-filter-stages` at the first row;
+ * - any other chain of the stream filters, a lone FlateDecode with a PNG or TIFF predictor (ISO 32000-1:2008, 7.4.4.4) among them: decoded as chunks by streamedChunks as rows are read, each filter's and predictor's output charged to the processed-bytes meter as it is made, its stages' buffers reserved against `memory`, and no row read past the last one asked for, with no bound on its decoded size, which is not held; more than MAX_FILTER_STAGES filters that decode throw ResourceLimitError `render-filter-stages` at the first row, and, unless `predictorRows` is `any`, a predictor row longer than the image row ResourceLimitError `predictor-row-bytes` before its stage reads its input;
  * - JPXDecode, JBIG2Decode, CCITTFaxDecode or a filter this library does not implement: `undecodable`.
  * Data that ends before the declared rows throws ParseError `image-truncated` at the first row missing; a decoder's own errors and limits propagate.
  */
@@ -259,18 +193,19 @@ export const openSampleRows = (document: DocumentInternals, stream: SampleStream
   const { width, height, channels, bits } = options;
   const size = rowBytes(width, channels, bits);
   const shape = { kind: 'rows', width, height, channels, bits } as const;
-  const [first] = filters;
-  if (filters.length <= 1 && (first === undefined || first.name === 'FlateDecode')) {
-    chargeImageRead({ image: stream.key, declared: options.declared, encoded: stream.data });
-  }
-  if (filters.length === 1 && first?.name === 'FlateDecode') {
-    const chunks = inflateStreamChunksOnce(stream.data, { maxOutputBytes: Number.MAX_SAFE_INTEGER, meter: currentMeter() });
-    return { ...shape, rows: cutRows(endless(unpredicted(chunks, first.parameters, options.memory, deref)), size, height) };
-  }
+  chargeImageRead({ image: stream.key, declared: options.declared, encoded: stream.data });
   if (filters.length === 0) {
     return { ...shape, rows: cutRows(imageByteRows(stream.data, size), size, height) };
   }
-  chargeImageRead({ image: stream.key, declared: options.declared, encoded: stream.data });
+  const [first] = filters;
+  if (filters.length === 1 && first?.name === 'FlateDecode') {
+    // ISO 32000-1:2008, 7.4.4.3, Table 8: Predictor defaults to 1, no prediction, and 7.3.9: a null value is the same as omitting the entry. Only FlateDecode and LZWDecode read it, so no other chain resolves it.
+    const predictor = deref(first.parameters?.get(PREDICTOR));
+    if (predictor === undefined || predictor.kind === 'null' || (predictor.kind === 'integer' && predictor.value === 1)) {
+      const chunks = inflateStreamChunksOnce(stream.data, { maxOutputBytes: Number.MAX_SAFE_INTEGER, meter: currentMeter() });
+      return { ...shape, rows: cutRows(chunks, size, height) };
+    }
+  }
   const chunks = streamedChunks(stream.data, filters, {
     meter: currentMeter(),
     memory: options.memory,
@@ -278,6 +213,7 @@ export const openSampleRows = (document: DocumentInternals, stream: SampleStream
     // FlateDecode trailer warnings leave the decoded rows usable, and the lone FlateDecode path and the filters before DCTDecode report none either.
     warn: () => undefined,
     maxDecodedBytes: document.maxDecodedBytes,
+    maxPredictorRowBytes: options.predictorRows === 'any' ? Number.POSITIVE_INFINITY : size,
   });
   return { ...shape, rows: cutRows(chunks, size, height) };
 };
