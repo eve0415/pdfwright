@@ -37,7 +37,8 @@
  * - `shadings` paints with `sh` an axial shading extended at its start, a radial shading in DeviceCMYK whose circles cross, extended at both ends, a function-based shading under a rotating Matrix, and an axial shading at ca 0.6 under a rotated CTM.
  * - `meshShadings` paints with `sh` a free-form mesh whose vertices take flags 1 and 2, a lattice-form mesh with a Function, a Coons patch with curved sides and a tensor-product patch whose interior points pull its surface.
  * - `shadingPatterns` fills a rectangle through a radial shading pattern with a Matrix, a Background and a BBox, and fills and strokes a path with an axial shading pattern as one object, which draws it in its flat colour.
+ * - `tilingPatterns` fills a path through a coloured tiling pattern under a rotating Matrix whose BBox is wider than its steps, strokes a line through an uncoloured one whose steps are not whole pixels, and fills a rectangle at ca 0.6 under Multiply through a coloured pattern whose cell fills with another.
  *
  * Raise this revision whenever identical input and options produce different pixels or PNG bytes, including when correcting the output.
  */
-export const RENDER_REVISION: number = 18;
+export const RENDER_REVISION: number = 19;

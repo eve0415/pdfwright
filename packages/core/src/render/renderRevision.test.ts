@@ -60,6 +60,7 @@ const expectedInputs = {
   shadings: 'd807cf0dd2ce0624bab02a58b5b91ed03014b1738b916c6127216cb2277900ab',
   meshShadings: '261f374c1e11f325e164d48cc34a3fc79c4d2676d1532d6eb01a18582c349ba8',
   shadingPatterns: '70c8a59e9e169877d88f59514a5ea54997486fca85b7dd41ae62a6e5daf56b45',
+  tilingPatterns: 'dcb6d11c2b7a89a69e7f8c91bf70bebc00eab6dbce56e7a0cea887bd03b7811c',
 };
 
 // Drawn at 144 pixels per inch, each point is two pixels; curves, slanted edges and coordinates off the half point fall inside pixels and are anti-aliased.
@@ -748,6 +749,35 @@ const shadingPatterns = (): Uint8Array<ArrayBuffer> =>
     ],
   );
 
+// A path filled through a coloured tiling pattern under a rotating Matrix whose BBox is wider than its steps, after a cm the pattern ignores; a line stroked through an uncoloured one whose steps are not whole pixels; and a rectangle filled at ca 0.6 under Multiply through a coloured pattern whose cell fills with another (8.7.3.1, 8.7.3.3, 11.6.7).
+const tilingPatterns = (): Uint8Array<ArrayBuffer> =>
+  pagePdf(
+    '/MediaBox[0 0 40 30]',
+    '/Pattern<</C 10 0 R/T 11 0 R/N 12 0 R>>/ColorSpace<</U[/Pattern/DeviceRGB]>>/ExtGState<</A<</ca 0.6/BM/Multiply>>>>',
+    'q 0.8 0 0 0.8 3 2 cm /Pattern cs /C scn 1 1 m 20 2 l 24 30 18 32 1 25 c h f Q /U CS 0.1 0.5 0.2 /T SCN 4 w 24 4 m 37 26 l S /A gs /Pattern cs /N scn 22 2 16 8 re f',
+    [
+      {
+        number: 10,
+        body: streamBody(
+          '/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 6 5]/XStep 5/YStep 4/Matrix[0.9 0.3 -0.3 0.9 2 1]/Resources<<>>',
+          '0.9 0.2 0.1 rg 0 0 3 3 re f 0.1 0.3 0.8 rg 3 2 m 6 2 l 4.5 5 l f',
+        ),
+      },
+      {
+        number: 11,
+        body: streamBody('/PatternType 1/PaintType 2/TilingType 1/BBox[0 0 3 3]/XStep 3.5/YStep 3.25/Resources<<>>', '1 0 0 rg 0 0 3 1 re f 1 0 1 3 re f'),
+      },
+      {
+        number: 12,
+        body: streamBody(
+          '/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 8 4]/XStep 8/YStep 4/Resources<</Pattern<</D 13 0 R>>>>',
+          '0.2 0.8 0.9 rg 0 0 8 1 re f /Pattern cs /D scn 0 1 8 3 re f',
+        ),
+      },
+      { number: 13, body: streamBody('/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 2 2]/XStep 2/YStep 2/Resources<<>>', '1 0.8 0 rg 0 0 1 1 re f') },
+    ],
+  );
+
 const addedPastListed = (): Uint8Array<ArrayBuffer> =>
   buildPdf([
     {
@@ -870,6 +900,7 @@ it('pins the render revision and the pixels and PNG bytes of fixed pages', async
     shadings: shadings(),
     meshShadings: meshShadings(),
     shadingPatterns: shadingPatterns(),
+    tilingPatterns: tilingPatterns(),
   };
   const inputHashes = Object.fromEntries(await Promise.all(Object.entries(inputs).map(async ([name, bytes]) => [name, await sha256(bytes)] as const)));
   assert.deepEqual(inputHashes, expectedInputs, 'An input fixture changed. Record its new hash and the resulting hashes at the same RENDER_REVISION.');

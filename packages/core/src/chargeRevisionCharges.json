@@ -1,5 +1,5 @@
 {
-  "revision": 46,
+  "revision": 47,
   "nodeCharges": {
     "searchEndstream.unkeptBlock": 1024,
     "decodeStream.unkeptEndstream": 1455,
@@ -144,6 +144,7 @@
     "renderPage.unequalPatchMesh": 73013,
     "renderPage.mismatchedShading": 1226,
     "renderPage.shadingPattern": 125547,
+    "renderPage.tilingPattern": 10560,
     "renderPage.repeatedShading": 83885,
     "renderPage.clipPathsGlyphs": 29214,
     "renderPage.clipPathsNode": 1410630,
@@ -266,7 +267,7 @@
     "renderPage.keptProfileIndexed": 1320346,
     "renderPage.keptAfterBuildDrop": 114050,
     "renderPage.keptOverDroppedBase": 132317,
-    "renderPage.tintBuildRoutes": 216717,
+    "renderPage.tintBuildRoutes": 217071,
     "renderPage.refusedReparsed": 221404,
     "renderPage.refusedReparsedShading": 237267,
     "renderPage.keptGraphicsStates": 196088

@@ -69,9 +69,10 @@ const symbols = new Map([
   ['B', [0, 0, 255, 255]],
   ['Y', [255, 255, 0, 255]],
   ['p', [128, 128, 128, 255]],
+  ['k', [0, 0, 0, 255]],
 ]);
 
-// One letter for each pixel, rows top to bottom: `g` the green ground, `R` red, `B` blue, `Y` yellow and `p` the flat grey of a coloured tiling pattern, each opaque.
+// One letter for each pixel, rows top to bottom: `g` the green ground, `R` red, `B` blue, `Y` yellow, `p` the flat grey of a coloured tiling pattern and `k` black, each opaque.
 const grid = (...rows: ReadonlyArray<string>): Array<number> =>
   rows.flatMap(row =>
     Array.from(row).flatMap(symbol => {
@@ -330,7 +331,7 @@ describe('shadings and patterns', () => {
   });
 
   it('leaves out an uncoloured tiling pattern painted in a named Separation and draws one painted in another', () => {
-    // Each pattern is its own object, so that each raises a pattern-approximated warning of its own when drawn.
+    // Each pattern is its own object, whose cell paints in the colour scn gave in the Pattern space's underlying space.
     const resources = `/ColorSpace<<${COLOUR_SPACES}/U0[/Pattern 100 0 R]/U1[/Pattern 101 0 R]>>/Pattern<</T0 110 0 R/T1 111 0 R>>`;
     const objects = [tiling(110), tiling(111)];
     expect(drawnBoth({ content: `${GROUND} /U0 cs 1 /T0 scn 1 1 3 4 re f /U1 cs 1 /T1 scn 6 1 3 4 re f`, resources, objects }, ['Spot'])).toStrictEqual(
@@ -440,14 +441,14 @@ describe('paints decided from their pattern, their own space or the text they ar
     expect(outcome({ content: `${GROUND} /M gs ${paint}`, resources, objects }).warnings.map(warning => warning.kind)).toContain('transparency-approximated');
   });
 
-  it('draws a d1 glyph shown in a coloured tiling pattern in a Pattern space over a named Separation in its flat grey, as without the option', () => {
-    // A coloured tiling pattern paints in no colorant, whatever the Pattern space's underlying space; the glyph covers columns 1 to 4 of rows 1 to 4.
+  it('draws a d1 glyph shown in a coloured tiling pattern in a Pattern space over a named Separation with its cell, as without the option', () => {
+    // A coloured tiling pattern paints in no colorant of its own, whatever the Pattern space's underlying space, and its cell's black square, in DeviceGray, is not left out; the glyph covers columns 1 to 4 of rows 1 to 4, where the cell paints the first of every 2 columns and rows from the page's origin.
     const spec = {
       content: `${GROUND} ${shownType3('T0', '/U cs 1 /T scn', 1)}`,
       resources,
       objects: [...type3(160, '400 0 0 0 400 400 d1 0 0 400 400 re f', ''), colouredTiling(110)],
     };
-    const expected = { rgba: grid('gggggggggg', 'gppppggggg', 'gppppggggg', 'gppppggggg', 'gppppggggg', 'gggggggggg'), kinds: ['pattern-approximated'] };
+    const expected = { rgba: grid('gggggggggg', 'ggkgkggggg', 'gggggggggg', 'ggkgkggggg', 'gggggggggg', 'gggggggggg'), kinds: [] };
     for (const names of [['Spot'], undefined]) {
       const { rgba, warnings } = outcome(spec, names);
       expect({ rgba, kinds: warnings.map(warning => warning.kind) }).toStrictEqual(expected);
@@ -485,7 +486,7 @@ describe('paints decided from their pattern, their own space or the text they ar
 });
 
 describe('coloured tiling patterns in a Pattern space over a named space', () => {
-  // A coloured tiling pattern is drawn in a flat grey, whatever the Pattern space's underlying space, with a pattern-approximated warning; the underlying space is resolved all the same, and the tint transforms of FunctionType 99 cannot be built, which drawn whole raises colour-space-unreadable.
+  // A coloured tiling pattern is drawn with its cell, whatever the Pattern space's underlying space; the underlying space is resolved all the same, and the tint transforms of FunctionType 99 cannot be built, which drawn whole raises colour-space-unreadable.
   const twin = { content: `${GROUND} /Pattern cs /C scn 1 1 3 4 re f`, resources: '/ColorSpace<<>>/Pattern<</C 110 0 R>>', objects: [colouredTiling(110)] };
 
   it.each([
@@ -499,7 +500,7 @@ describe('coloured tiling patterns in a Pattern space over a named space', () =>
       objects: [colouredTiling(110)],
     };
     const drawnTwin = outcome(twin);
-    expect(drawnTwin.warnings.map(warning => warning.kind)).toStrictEqual(['pattern-approximated']);
+    expect(drawnTwin.warnings).toStrictEqual([]);
     expect(outcome(spec, [name])).toStrictEqual(drawnTwin);
   });
 });
@@ -520,7 +521,7 @@ describe('Pattern spaces over a space whose alternate is a named Separation', ()
       objects: [colouredTiling(110)],
     };
     const unset = outcome(spec);
-    expect(unset.warnings.map(warning => warning.kind)).toStrictEqual(['colour-space-unreadable', 'colour-space-unreadable', 'pattern-approximated']);
+    expect(unset.warnings.map(warning => warning.kind)).toStrictEqual(['colour-space-unreadable', 'colour-space-unreadable']);
     expect(outcome(spec, [name])).toStrictEqual(unset);
   });
 });
@@ -647,7 +648,8 @@ describe('paints decided as their colour space is resolved', () => {
     ['a stencil mask', `/X cs 1 scn ${placed('M', 1)}`, []],
     ['an image, whose data is not read', placed('I', 1), ['image-damaged (111 0 R)']],
     ['a shading', '/Sh sh', []],
-    ['an uncoloured tiling pattern', '/P cs 1 /T scn 1 1 3 4 re f', ['pattern-approximated (113 0 R)']],
+    ['an uncoloured tiling pattern', '/P cs 1 /T scn 1 1 3 4 re f', []],
+    // The content interpreter draws no cell for a Pattern space whose family name is an indirect object, so the pattern is drawn in its flat colour.
     ['an uncoloured tiling pattern in a Pattern space whose family is an indirect object', '/Q cs 1 /T scn 1 1 3 4 re f', ['pattern-approximated (113 0 R)']],
     ['a shading pattern', '/Pattern cs /H scn 1 1 3 4 re f', []],
   ] as const)('leaves out %s, raising none of its own warnings', (_paint, paint, warned) => {

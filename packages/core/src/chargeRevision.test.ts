@@ -110,6 +110,7 @@ const expectedInputs = {
   unequalPatchMeshSource: '678cee94b8b6b040a07a6ae789f68b222943b1d9159519f47601353b1237b336',
   mismatchedShadingSource: 'dcfe6d6eec9fc6036875bce1c13fbf633d03634405d675f99a489f3bc0243272',
   shadingPatternSource: '07eacad0d1d72d5ea9295beea1a8ba9d841688f45e15f04f8657fc8b9106ce73',
+  tilingPatternSource: '94364f10f42467f7ef7b22e6c1ca714f080de86edfaa9b3b331d60ffd06a2c31',
   repeatedShadingSource: 'd2893fcb33c5b9349dc95bc72b47d0c02477e687d1b73fe221d5301784b47387',
   clipPathsGlyphsSource: '25d9b98e3bf952b68e7c736945f29fccd22f7af8e5e2c0f1898b6ab42b8c4259',
   clipPathsNodeSource: '5f49002782b08ab5eede526bf9d56c3068cd0b3d151d95feaa234e4260e4e02b',
@@ -2676,6 +2677,19 @@ const shadingPatternSource = (): Uint8Array<ArrayBuffer> =>
     '/Pattern cs /P scn 1 1 38 28 re f',
   );
 
+// A path filled through a coloured tiling pattern whose BBox is wider than its step, so that its copies overlap, and one filled through an uncoloured tiling pattern, each cell drawn once into a tile.
+const tilingPatternSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource('/Pattern<</P 5 0 R/Q 6 0 R>>/ColorSpace<</U[/Pattern/DeviceRGB]>>', '/Pattern cs /P scn 1 1 38 18 re f /U cs 0 0 1 /Q scn 1 20 38 9 re f', [
+    {
+      number: 5,
+      body: streamBody(
+        '/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 6 4]/XStep 4/YStep 4/Matrix[1 0 0 1 0.5 0]/Resources<<>>',
+        '1 0 0 rg 0 0 3 3 re f 0 0 1 rg 3 1 3 3 re f',
+      ),
+    },
+    { number: 6, body: streamBody('/PatternType 1/PaintType 2/TilingType 1/BBox[0 0 3 3]/XStep 5/YStep 3/Resources<<>>', '0 0 3 1 re f 1 0 1 3 re f') },
+  ]);
+
 const sha256 = async (bytes: Uint8Array<ArrayBuffer>): Promise<string> => new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)).toHex();
 const hashBytes = async (entries: Readonly<Record<string, Uint8Array<ArrayBuffer>>>) =>
   Object.fromEntries(await Promise.all(Object.entries(entries).map(async ([name, bytes]) => [name, await sha256(bytes)] as const)));
@@ -2931,6 +2945,7 @@ const inputs = {
   unequalPatchMeshSource: unequalPatchMeshSource(),
   mismatchedShadingSource: mismatchedShadingSource(),
   shadingPatternSource: shadingPatternSource(),
+  tilingPatternSource: tilingPatternSource(),
   repeatedShadingSource: repeatedShadingSource(),
   keptFontEntriesSource: keptFontEntriesSource(),
   cidWidthsSource: cidWidthsSource(),
@@ -3583,6 +3598,7 @@ const chargeMeasurements = () => {
     'renderPage.unequalPatchMesh': () => drawn(inputs.unequalPatchMeshSource),
     'renderPage.mismatchedShading': () => rendered(inputs.mismatchedShadingSource),
     'renderPage.shadingPattern': () => drawn(inputs.shadingPatternSource),
+    'renderPage.tilingPattern': () => drawn(inputs.tilingPatternSource),
     'renderPage.repeatedShading': () => rendered(inputs.repeatedShadingSource),
     'renderPage.clipPathsGlyphs': () => renderedUntil(inputs.clipPathsGlyphsSource, 'clip-paths'),
     'renderPage.clipPathsNode': () => renderedUntil(inputs.clipPathsNodeSource, 'clip-paths'),
