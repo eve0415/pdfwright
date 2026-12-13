@@ -138,9 +138,10 @@ So in Ghostscript's separations a plate is made for what is `painted` or `select
 Ghostscript 10.05.1 differs in three cases:
 
 - It draws an annotation whose `OC` entry hides it, and makes its plate.
-- It also applies a group's own `PrintState` when printing, which 8.11.4.5 leaves to viewers, so its plate stays blank where `extractText` and `listColorants` warn `optional-content`.
+- It also applies a group's own `PrintState` when printing, which 8.11.4.5 leaves to viewers, so its plate stays blank where `extractText` and `listColorants` warn `optional-content`; `optionalContent: 'print'` reads such a group as hidden too.
 - It makes a plate for the shading a shading pattern paints in as soon as `scn` chooses the pattern, which is not reported as a selection.
 
+`optionalContent: 'print'` reads optional content as `renderPage` draws it in the same mode, which [Rendering pages](rendering.md#what-is-ignored) describes: a group OCGs lists whose usage dictionary has a Print entry with a `PrintState` takes that state, ON or OFF (Table 102), as MuPDF 1.25.1 prints, and every other group keeps its default state. Ghostscript 10.05.1 with `-dPrinted` and pdf.js apply only OFF, so where the default configuration turns a group off and its `PrintState` is ON they leave hidden what this mode reads as visible. This mode raises no `optional-content` warning for a group whose state printing could change, since it applies that state.
 `optionalContent: 'ignore'` reads every paint as a reader without optional content support draws it, as a RIP that ignores optional content prints it.
 
 ### What counts as painted
@@ -203,6 +204,7 @@ A glyph has `invisibleBecause: 'optional-content'` when it is in:
 
 A Type 3 glyph whose procedure paints only in such content has it too, and a fill there covers nothing.
 
+`optionalContent: 'print'` also applies each group's own `PrintState`, as [Optional content](#optional-content) under Spot colorants describes.
 `optionalContent: 'ignore'` reads every glyph as a reader without optional content support draws it.
 
 Renderers and RIPs do not all draw what the specification hides:
@@ -211,6 +213,7 @@ Renderers and RIPs do not all draw what the specification hides:
 - MuPDF 1.25.1 also ignores `VE`, reads `AllOn` and `AnyOff` of groups in different states the other way, and draws a `d0` Type 3 glyph shown in hidden content.
 - Poppler 25.03 agreed with the specification on every case tested.
 
+`optionalContent: 'print'` matches MuPDF 1.25.1 printing, and Ghostscript 10.05.1 with `-dPrinted` except for a group the default configuration turns off whose `PrintState` is ON.
 `optionalContent: 'ignore'` matches a device that draws all optional content.
 Neither mode matches one that hides some of it and draws the rest, as Ghostscript does with annotations, so a caller printing through such a device checks what it draws there itself.
 

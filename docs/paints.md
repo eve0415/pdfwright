@@ -71,6 +71,7 @@ What it shares with other paints is frozen, so the walk allocates one object a p
 ## Optional content
 
 Optional content is read as `listColorants` reads it, apart from what it hides only in a reading renderers differ on, which is unknown.
+`optionalContent: 'print'` also applies each group's own `PrintState`, as it does there.
 `optionalContent: 'ignore'` reads every paint as visible.
 
 ## Walking a form once for each state
