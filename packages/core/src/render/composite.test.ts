@@ -591,14 +591,14 @@ describe('blended kernels', () => {
     ]);
   const source = [102, 51, 153, 255] as const;
 
-  // ISO 32000-1:2008, 11.3.6 with Multiply: pixel 0 is cb × cs, (82, 20, 31), and its group alpha 0.5 united with 1 is 1; pixel 1, at coverage 128 over alpha 128, is 0.502 + 0.502 × 0.498 = 0.752 of alpha, 192, its colour weighting cs by the backdrop's missing alpha; pixel 2 is masked out and keeps its pixel and its group alpha 0.25.
+  // ISO 32000-1:2008, 11.3.6 with Multiply: pixel 0 is cb × cs, (82, 20, 31), and its group alpha 0.5 united with 1 is 1; pixel 1, at coverage 128 over alpha 128, is 0.502 + 0.502 × 0.498 = 0.752 of alpha, 192, its colour weighting cs by the backdrop's missing alpha, and its group alpha 0.5 united with 128 / 255 is 0.5 + 0.5 × 128 / 255 (11.3.7.3), where the larger of the two would be 128 / 255 and their sum above 1; pixel 2 is masked out and keeps its pixel and its group alpha 0.25.
   it('blends through the mask and unites the source alpha into the group alpha', () => {
     const into = target();
-    const groupAlpha = Float32Array.of(0.5, 0, 0.25);
+    const groupAlpha = Float32Array.of(0.5, 0.5, 0.25);
     blendBandIn(into, box, Uint8Array.of(255, 128, 255), source, mask(box, [255, 255, 0], 0), { mode: 'Multiply', groupAlpha });
     expect([[...into.rgba], [...groupAlpha]]).toStrictEqual([
       [82, 20, 31, 255, 129, 58, 78, 192, 0, 0, 0, 0],
-      [1, Math.fround(128 / 255), 0.25],
+      [1, Math.fround(0.5 + 64 / 255), 0.25],
     ]);
   });
 
@@ -642,6 +642,15 @@ describe('blended kernels', () => {
     expect([...into.rgba]).toStrictEqual([112, 102, 51, 255, 158, 102, 74, 255, 204, 102, 97, 255, 165, 64, 32, 204, 162, 70, 78, 185, 157, 78, 134, 166]);
   });
 
+  // ISO 32000-1:2008, 11.3.7.3: a fill at alpha 102, 0.4, over a group alpha of 0.6 unites to 0.6 + 0.4 − 0.6 × 0.4 = 0.76, where the larger of the two would be 0.6 and their sum 1; the pixel the object does not reach keeps its group alpha.
+  it("unites a fill and stroke's alpha into the group alpha", () => {
+    const groupAlpha = Float32Array.of(0.6, 0.6, 0.6);
+    const fill: KnockoutPart = { band: row(0, 2), coverage: Uint8Array.of(255, 255), colour: [255, 0, 0, 102] };
+    const stroke: KnockoutPart = { band: row(0, 2), coverage: Uint8Array.of(0, 0), colour: [0, 0, 255, 255] };
+    blendKnockoutIn(target(), fill, stroke, undefined, { mode: 'Multiply', groupAlpha });
+    expect([...groupAlpha]).toStrictEqual([Math.fround(0.76), Math.fround(0.76), Math.fround(0.6)]);
+  });
+
   describe('compositeNonIsolated', () => {
     // The backdrop of the group below, and the group's buffer after it took the backdrop in: pixel 1 screened with cs at full alpha, (132, 99, 181) at group alpha 1, and pixel 2 as underlayBackdrop left it, at group alpha 128 / 255.
     const backdrop = (): Raster =>
@@ -668,10 +677,11 @@ describe('blended kernels', () => {
       expect([...into.rgba]).toStrictEqual(expected);
     });
 
+    // ISO 32000-1:2008, 11.3.7.3: pixel 2's 0.5 united with 128 / 255 is 0.5 + 0.5 × 128 / 255, where the larger of the two would be 128 / 255.
     it("unites the target's group alpha with the group's alpha at q", () => {
-      const targetAlpha = Float32Array.of(0.25, 0.5, 0);
+      const targetAlpha = Float32Array.of(0.25, 0.5, 0.5);
       compositeNonIsolated(backdrop(), group, groupAlpha, row(1, 3), 255, undefined, { mode: 'Normal', groupAlpha: targetAlpha });
-      expect([...targetAlpha]).toStrictEqual([0.25, 1, Math.fround(128 / 255)]);
+      expect([...targetAlpha]).toStrictEqual([0.25, 1, Math.fround(0.5 + 64 / 255)]);
     });
 
     it('leaves a pixel whose group alpha is 0 as it is', () => {
