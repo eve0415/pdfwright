@@ -178,9 +178,13 @@ describe('bulk copies', () => {
 
   it('refuses any copy once the limit is reached, writing nothing', () => {
     const output = pushed(5, 5);
+    const copy = (target = pushed(5, 5)): void => {
+      target.copy(2, 3, 0);
+    };
     expect(() => {
-      output.copy(2, 3, 0);
+      copy(output);
     }).toThrow(ResourceLimitError);
+    expect(copy).toThrow(expect.objectContaining({ reason: 'max-output-bytes' }));
     expect(collect(output)).toStrictEqual(modelled(5, []));
   });
 });
