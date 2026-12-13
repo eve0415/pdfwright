@@ -148,9 +148,9 @@ export interface FrameParts {
 // The bytes a frame's group alpha holds on the render memory.
 const groupAlphaBytes = (frame: BufferFrame): number => (frame.groupAlpha === undefined ? 0 : GROUP_ALPHA_BYTES * frame.groupAlpha.length);
 
-// Whether a frame is a non-isolated group's buffer that does not yet hold its backdrop.
+// Whether a frame is a non-isolated group's buffer that does not yet hold its backdrop and was never refused it.
 const needsBackdrop = (frame: BufferFrame | undefined): boolean =>
-  frame !== undefined && frame.kind === 'group' && !frame.isolated && frame.groupAlpha === undefined;
+  frame !== undefined && frame.kind === 'group' && !frame.isolated && frame.groupAlpha === undefined && !frame.backdropRefused;
 
 const union = (a: Bounds | undefined, b: Bounds): Bounds =>
   a === undefined
