@@ -10,6 +10,7 @@
     "loadDocument.objectStreams": 12606,
     "loadDocument.wrongLength": 13456,
     "loadDocument.recovered": 339937,
+    "loadDocument.recoveredSegments": 341257,
     "loadDocument.junkBeforeHeader": 28286,
     "loadDocument.startxrefBeforeTail": 27262,
     "loadDocument.segments": 14147,

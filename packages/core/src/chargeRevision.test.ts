@@ -3132,6 +3132,11 @@ it('pins the charge revision and the inputs of the pinned charges', async () => 
 }, 60_000);
 
 const paints = inputs.paintsSource;
+
+// `recoverySource` in segments of 256 bytes, so that its objects and stream data cross segments.
+const recoverySegments = Array.from({ length: Math.ceil(inputs.recoverySource.length / 256) }, (_, index) =>
+  inputs.recoverySource.subarray(index * 256, (index + 1) * 256),
+);
 // The objects file cut inside its page's content stream and inside the dictionary and the data of stream 22, object stream 90 and its cross-reference stream, and the paints file cut inside its content stream.
 const segments = segmentsAt(inputs.objectsSource, [
   ['0 0 10 10 re f', -9],
@@ -3179,6 +3184,7 @@ const chargeMeasurements = () => {
     'loadDocument.objectStreams': () => loadCharge(inputs.objectsSource),
     'loadDocument.wrongLength': () => loadCharge(inputs.xrefLengthSource),
     'loadDocument.recovered': () => loadCharge(inputs.recoverySource, recoveryOptions),
+    'loadDocument.recoveredSegments': () => loadCharge(recoverySegments, recoveryOptions),
     'loadDocument.junkBeforeHeader': () => loadCharge(inputs.junkBeforeHeaderSource),
     'loadDocument.startxrefBeforeTail': () => loadCharge(inputs.startxrefBeforeTailSource),
     'loadDocument.segments': () => loadCharge(segments),

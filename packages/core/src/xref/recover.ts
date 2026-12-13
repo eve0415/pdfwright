@@ -1,5 +1,6 @@
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfObject } from '../object/pdfObject.ts';
+import type { ByteSource } from '../parse/byteSource.ts';
 import type { ParsedIndirectObject } from '../parse/indirectObject.ts';
 import type { LexWindow } from '../parse/lexer.ts';
 import type { LexContext } from '../parse/lexer.ts';
@@ -15,7 +16,6 @@ import { WorkBudget } from '../error/workBudget.ts';
 import { deepEqual } from '../object/deepEqual.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { valueDigest } from '../object/valueDigest.ts';
-import { ByteSource } from '../parse/byteSource.ts';
 import { isRegular, isWhitespace } from '../parse/characterClass.ts';
 import { BLOCK_BYTES, EndstreamIndex } from '../parse/endstreamIndex.ts';
 import { parseIndirectObject } from '../parse/indirectObject.ts';
@@ -468,7 +468,6 @@ class StagedBudget extends WorkBudget {
 }
 
 class Scanner {
-  // The file as one segment, or, for a source read in pages, the source itself.
   private readonly source: ByteSource;
   private readonly context: RecoveryContext;
   readonly copies = new CopyTable();
@@ -485,10 +484,8 @@ class Scanner {
   private readonly endstreams: EndstreamIndex;
 
   constructor(source: ByteSource, context: RecoveryContext) {
-    // A reconstruction of a file held in memory scans one contiguous buffer, a file held as several segments joined for it. A source read in pages is scanned through its pages instead, its objects parsed as parseWhole parses them, so that it is charged as that buffer would be.
-    const segments = source.inMemory();
-    this.source =
-      segments === undefined ? source : new ByteSource(segments.length === 1 ? (segments[0] ?? new Uint8Array()) : source.copy(0, source.length).bytes);
+    // The file is scanned as it is held, one buffer, segments or pages, and stream data is taken from it as a range, so that no copy of the file or of a stream is made.
+    this.source = source;
     this.endstreams = new EndstreamIndex(this.source, Number.POSITIVE_INFINITY);
     this.context = context;
   }
@@ -506,8 +503,8 @@ class Scanner {
   }
 
   /**
-   * Runs `parse` at `offset` as it runs over the file in one buffer: in the segment that holds it, the whole file when it is held in memory, and, while it reaches the end of a window before the end of the file, again over larger windows read from the source, which it reads, keeps views of and charges as it does that buffer.
-   * Only the attempt that completes, or that fails other than by running out of bytes, is charged, as the one parse over the buffer is; an attempt is cut short at the end of its window only after reading what the buffer's parse reads up to there, so a budget it passes the buffer's parse passes too.
+   * Runs `parse` at `offset` in the segment or page that holds it, and, while it reaches the end of a window before the end of the file, again over larger windows copied from the source; stream data is read from the source, so a window holds an object only up to its data.
+   * Only the attempt that completes, or that fails other than by running out of bytes, is charged, as one parse over the whole file would be; an attempt is cut short at the end of its window only after reading what that parse reads up to there, so a budget it passes that parse passes too.
    */
   private parseWhole<T>(offset: number, parse: (window: LexWindow, local: number, context: LexContext, meter: WorkBudget) => T): T {
     const meter = currentMeter();
@@ -531,9 +528,11 @@ class Scanner {
     }
   }
 
-  // The bytes from `start` to `end`: a view of the buffer that holds the file, or a range read from a source read in pages.
+  // The bytes from `start` to `end`: a view of the segment that holds them in memory, or else a copy.
   private span(start: number, end: number): Uint8Array {
-    return this.source.inMemory() === undefined ? this.source.copy(start, end).bytes : (this.source.views(start, end)[0] ?? new Uint8Array());
+    return this.source.inMemory() !== undefined && this.source.segmentsSpanned(start, end) <= 1
+      ? (this.source.views(start, end)[0] ?? new Uint8Array())
+      : this.source.copy(start, end).bytes;
   }
 
   private parseObjectAt(offset: number): ParsedIndirectObject | undefined {
@@ -547,6 +546,7 @@ class Scanner {
             maxNesting: this.context.maxNesting,
             maxObjectValues: this.context.maxObjectValues,
             endstreams: this.endstreams,
+            source: this.source,
           },
           meter,
         ),

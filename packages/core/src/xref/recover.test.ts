@@ -328,9 +328,9 @@ describe('cross-reference reconstruction', () => {
     expect([reconstruct(long).reconstruction.objects, chargedBy(long) - chargedBy(short)]).toStrictEqual([2, long.length - short.length]);
   });
 
-  it('charges the white space after a searched endstream on each parse of the object', () => {
-    // Each of the two parses lexes the spaces, and the backward read for the last keyword reads them once more. Both objects run past the first block, which the scan charges whole before it finds the object.
-    expect(chargedBy(searchedObjectStream(6000)) - chargedBy(searchedObjectStream(1000))).toBe(3 * 5000);
+  it('charges the white space after a searched endstream once however many times the object is parsed', () => {
+    // The index reads the spaces once for white space, which the second parse finds kept, and the backward read for the last keyword reads them once for keywords. Both objects run past the first block, which the scan charges whole before it finds the object.
+    expect(chargedBy(searchedObjectStream(6000)) - chargedBy(searchedObjectStream(1000))).toBe(2 * 5000);
   });
 
   it('charges the bytes it compares between two copies up to the first byte that differs', () => {

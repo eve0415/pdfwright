@@ -391,7 +391,7 @@ describe('loading from a random-access source', () => {
     ]);
   });
 
-  it('reconstructs a damaged file through its pages, charged as the reconstruction of the joined file', () => {
+  it('reconstructs a damaged file through its pages, charged as the same file in segments', () => {
     const { text } = buildPdf([{ xref: 'classic', trailer: '/Root 1 0 R', objects: pageObjects([content(0, 6000, false), content(1, 9000, false)]) }]);
     const bytes = latin1Bytes(text.replace(/startxref\s+\d+/u, 'startxref 7'));
     const paged = loadDocument(sourceOf(bytes), { sourcePageBytes: PAGE });
@@ -400,6 +400,21 @@ describe('loading from a random-access source', () => {
     expect(loadCharge(maxProcessedBytes => loadDocument(sourceOf(bytes), { maxProcessedBytes, sourcePageBytes: PAGE + 1 }))).toBe(
       loadCharge(maxProcessedBytes => loadDocument(segmentsOf(bytes, PAGE + 1), { maxProcessedBytes })),
     );
+  });
+
+  it('reconstructs a stream of 64 pages through its pages, reading no more than two pages at once, and renders, warns and charges as the same file in segments', () => {
+    const { text } = buildPdf([{ xref: 'classic', trailer: '/Root 1 0 R', objects: pageObjects([content(0, 64 * PAGE, false)]) }]);
+    const bytes = latin1Bytes(text.replace(/startxref\s+\d+/u, 'startxref 7'));
+    for (const size of [PAGE, PAGE + 1]) {
+      const reads: Array<readonly [number, number]> = [];
+      const paged = loadDocument(sourceOf(bytes, reads), { sourcePageBytes: size });
+      expect(paged.warnings.map(({ code }) => code)).toContain('xref-reconstructed');
+      expect(outcome(paged)).toStrictEqual(outcome(loadDocument(segmentsOf(bytes, size))));
+      expect(reads.filter(([, length]) => length > 2 * PAGE)).toStrictEqual([]);
+      expect(loadCharge(maxProcessedBytes => loadDocument(sourceOf(bytes), { maxProcessedBytes, sourcePageBytes: size }))).toBe(
+        loadCharge(maxProcessedBytes => loadDocument(segmentsOf(bytes, size), { maxProcessedBytes })),
+      );
+    }
   });
 
   it("charges a reconstruction's scan of every page to maxLoadProcessedBytes, refusing it after reading no more than the allowance, a page and the head and tail of the file", () => {
@@ -977,12 +992,13 @@ describe('a read of the source too long to hold', () => {
     expect(reads.filter(([, length]) => length > PAGE)).toStrictEqual([]);
   });
 
-  it('refuses a reconstructed stream whose Length is short but whose endstream lies past maxReadBytes with max-read-bytes', () => {
-    const { bytes, start } = lengthOverData(5, 'x'.repeat(PAGE));
+  // A reconstruction searches for the endstream of a stream whose Length does not hold through the source, so its data never has to fit in one read.
+  it('reconstructs a stream whose Length is short but whose endstream lies past maxReadBytes as without the bound', () => {
+    const { bytes } = lengthOverData(5, 'x'.repeat(PAGE));
     const reads: Array<readonly [number, number]> = [];
-    const read = () => loadDocument({ ...sourceOf(bytes, reads), maxReadBytes: PAGE }, { sourcePageBytes: PAGE }).get(pdfReference(4, 0));
-    expect(read).toThrow(ResourceLimitError);
-    expect(read).toThrow(expect.objectContaining({ reason: 'max-read-bytes', offset: start }));
+    const document = loadDocument({ ...sourceOf(bytes, reads), maxReadBytes: PAGE }, { sourcePageBytes: PAGE });
+    expect(document.get(pdfReference(4, 0))).toStrictEqual(loadDocument(sourceOf(bytes), { sourcePageBytes: PAGE }).get(pdfReference(4, 0)));
+    expect(latin1Text(document.decodeStream(pdfReference(4, 0)).data)).toBe('x'.repeat(PAGE));
     expect(reads.filter(([, length]) => length > PAGE)).toStrictEqual([]);
   });
 
