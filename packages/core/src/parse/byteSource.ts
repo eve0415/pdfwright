@@ -293,6 +293,15 @@ export class ByteSource {
   }
 
   /**
+   * Where the next copied window of a parse at `offset` that ran out of `window` ends: `offset + size`, held to the most bytes one read of a source read in pages may ask for while that still holds more than `window`, so that a parse of no more bytes than that is never refused.
+   * Once `window` reaches that far, the larger read is asked for and refused with ResourceLimitError reason `max-read-bytes`.
+   */
+  nextWindowEnd(offset: number, size: number, window: LexWindow): number {
+    const held = offset + (this.pages?.maxReadBytes ?? Number.POSITIVE_INFINITY);
+    return held > window.base + window.bytes.length ? Math.min(offset + size, held) : offset + size;
+  }
+
+  /**
    * Runs `parse` at `offset` in the segment that holds it, and again over larger copied windows while it reaches the end of a window before the end of the source.
    * The warnings of an attempt are held as HeldWarnings holds them and replayed once it returns; those of an attempt that ran out of bytes are dropped, so each is reported once.
    */
@@ -318,7 +327,7 @@ export class ByteSource {
           throw error;
         }
       }
-      window = this.copy(offset, offset + size);
+      window = this.copy(offset, this.nextWindowEnd(offset, size, window));
       size *= 2;
     }
   }
