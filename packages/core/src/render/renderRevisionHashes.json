@@ -1,5 +1,5 @@
 {
-  "revision": 17,
+  "revision": 18,
   "hashes": {
     "fillRules": {
       "rgba": "756b6b689ef7e12723e8c9378e5c440e97861002b81227f10de026c3c8397b9d",
@@ -164,6 +164,18 @@
     "ascii85PastLimit": {
       "rgba": "1c6f6898ea96552db905f67fe0698232c37f47a4ee0d04362738b35a6c7773c3",
       "png": "01131c4eb790d1e7eeebaa95fb3e09634ea03feba7e1f93c1d33d70048dfefd1"
+    },
+    "shadings": {
+      "rgba": "d675aff84854c71e958a17dcc2177c462283899bdac9e097b4b99147ddd59fe7",
+      "png": "0e590e674c8439aeb9cc933ec59be124c6377bd310baf1f0661a3d0d2ca6ec5b"
+    },
+    "meshShadings": {
+      "rgba": "984b8b665ba0b649dc3f7f6d0e6562f04db7840588a6f293321551cd49ea0a61",
+      "png": "c4584dfb1258adec6dedad77c68f1c03c809e7bc43dae838da452f988ce9db20"
+    },
+    "shadingPatterns": {
+      "rgba": "b2fd652be6e79f3852925fe9fa54fb8af3c75589e5899955fe4dc26d16c75dbe",
+      "png": "80933edc6ce3ff73fd145e95a3778d84f4440ff482af5db49aee43b5a5e4d1af"
     }
   }
 }

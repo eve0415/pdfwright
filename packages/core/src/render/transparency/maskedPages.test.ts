@@ -401,14 +401,12 @@ describe('the paints a mask applies to', () => {
     expect(page.warnings).toStrictEqual([{ kind: 'image-not-drawn', detail: 'image /Im1 (100 0 R) is not drawn: its JBIG2Decode filter is not decoded' }]);
   });
 
-  it('masks a shading drawn in one flat colour', () => {
+  it('masks a shading', () => {
     const page = masked('/S1 sh', {
       resources: '/Shading<</S1<</ShadingType 2/ColorSpace/DeviceRGB/Coords[0 0 6 0]/Function<</FunctionType 2/Domain[0 1]/C0[1 0 0]/C1[1 0 0]/N 1>>>>>>',
     });
     expect(pixelsOf(page)).toStrictEqual(MASKED_RED);
-    expect(page.warnings).toStrictEqual([
-      { kind: 'shading-approximated', detail: "the shadings with no object number in the page's content, the first /S1, are drawn in one flat colour" },
-    ]);
+    expect(page.warnings).toStrictEqual([]);
   });
 });
 

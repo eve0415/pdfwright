@@ -383,8 +383,8 @@ describe('glyph placement', () => {
     expect([...page.rgba]).toStrictEqual(grid('........', '........', '..pppp..', '..pppp..', '..pppp..', '..pppp..', '........', '........'));
   });
 
-  it('strokes in a d1 glyph procedure in the flat colour of a shading pattern the text fills with', () => {
-    // ISO 32000-1:2008, 9.6.5, Table 113: the line at y 75 from x 0 to 200, 50 wide, covers x 1 to 5 and y 2 to 3, row 1, in the colour of the axial shading at the middle of its Domain, red, at ca 0.6.
+  it('strokes in a d1 glyph procedure in the shading pattern the text fills with', () => {
+    // ISO 32000-1:2008, 9.6.5, Table 113: the line at y 75 from x 0 to 200, 50 wide, covers x 1 to 5 and y 2 to 3, row 1, in the colour of the axial shading, extended along the page, at ca 0.6.
     const document = pageDocument({
       content: '/GS0 gs /Pattern cs /P0 scn 0 0 1 RG BT /T3 2 Tf 1 1 Td (a) Tj ET',
       fonts: '/T3 100 0 R',
@@ -395,12 +395,12 @@ describe('glyph placement', () => {
         { number: 101, body: streamBody('', '400 0 0 0 400 400 d1 50 w 0 75 m 200 75 l S') },
         {
           number: 300,
-          body: '<</PatternType 2/Shading<</ShadingType 2/ColorSpace/DeviceRGB/Coords[0 0 1 0]/Function<</FunctionType 2/Domain[0 1]/C0[1 0 0]/C1[1 0 1]/N 1>>>>>>',
+          body: '<</PatternType 2/Shading<</ShadingType 2/ColorSpace/DeviceRGB/Coords[0 0 1 0]/Extend[true true]/Function<</FunctionType 2/Domain[0 1]/C0[1 0 0.5]/C1[1 0 0.5]/N 1>>>>>>',
         },
       ],
     });
     const page = renderPage(document, 0, { size: PPI_72 });
-    expect(page.warnings).toStrictEqual([{ kind: 'shading-approximated', detail: 'the shading pattern /P0 (300 0 R) is drawn in one flat colour' }]);
+    expect(page.warnings).toStrictEqual([]);
     expect([...page.rgba]).toStrictEqual(grid('.......', '.mmmm..', '.......', '.......'));
   });
 
