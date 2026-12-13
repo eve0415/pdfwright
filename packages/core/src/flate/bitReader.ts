@@ -2,6 +2,7 @@ import type { SpanCursor } from '../bytes/spanCursor.ts';
 
 import { ParseError } from '../error/parseError.ts';
 
+import { huffmanEntry } from './huffman.ts';
 import { HUFFMAN_SYMBOL_BITS, HUFFMAN_SYMBOL_MASK } from './tables.ts';
 
 const huffmanError = (position: number, available: number, length: number): ParseError =>
@@ -38,9 +39,9 @@ export class BitReader {
     return value & ((1 << count) - 1);
   }
 
-  readCode(table: Uint16Array, width: number): number {
+  readCode(table: Uint32Array, rootBits: number, width: number): number {
     const available = Math.min(width, this.availableBits);
-    const entry = table[this.peekBits(available)] ?? 0;
+    const entry = huffmanEntry(table, rootBits, this.peekBits(available));
     const length = entry >>> HUFFMAN_SYMBOL_BITS;
     if (available === 0 || length === 0 || length > available) {
       throw huffmanError(this.position, available, length);
@@ -141,11 +142,11 @@ export class SpanBitReader {
     return shift;
   }
 
-  readCode(table: Uint16Array, width: number): number {
+  readCode(table: Uint32Array, rootBits: number, width: number): number {
     let shift = this.position - this.bufferStart;
     const remaining = this.bitLength - this.position;
     if (remaining < width) {
-      const entry = table[this.peekBits(remaining)] ?? 0;
+      const entry = huffmanEntry(table, rootBits, this.peekBits(remaining));
       const length = entry >>> HUFFMAN_SYMBOL_BITS;
       if (remaining === 0 || length === 0 || length > remaining) {
         throw huffmanError(this.position, remaining, length);
@@ -156,7 +157,7 @@ export class SpanBitReader {
     if (shift + width > 32) {
       shift = this.refill();
     }
-    const entry = table[(this.buffer >>> shift) & ((1 << width) - 1)] ?? 0;
+    const entry = huffmanEntry(table, rootBits, this.buffer >>> shift);
     if (entry === 0) {
       throw huffmanError(this.position, width, 0);
     }
