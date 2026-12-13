@@ -51,6 +51,19 @@ const sourceOf = (
   },
 });
 
+// The ResourceLimitError a call throws, or undefined when it returns; any other error fails the test. Each call is made once, since a refused call changes the pages the cache keeps, and so what the next call reads.
+const refusedBy = (call: () => void): ResourceLimitError | undefined => {
+  try {
+    call();
+  } catch (error: unknown) {
+    if (error instanceof ResourceLimitError) {
+      return error;
+    }
+    throw error;
+  }
+  return undefined;
+};
+
 // The bytes the recorded reads asked for.
 const total = (reads: ReadonlyArray<readonly [number, number]>): number => reads.reduce((sum, [, length]) => sum + length, 0);
 
@@ -1100,7 +1113,11 @@ describe('the bytes an operation asks the source for', () => {
     const budget = createBudget([document], { maxSourceReadBytes: 2 * 88_888 - 1 });
     budget.run(() => renderPage(document, 0, SIZE));
     expect(budget.sourceReadBytes.spent).toBe(88_888);
-    expect(() => budget.run(() => renderPage(document, 0, SIZE))).toThrow(expect.objectContaining({ reason: 'max-source-read-bytes' }));
+    const again = (): void => {
+      budget.run(() => renderPage(document, 0, SIZE));
+    };
+    expect(again).toThrow(ResourceLimitError);
+    expect(again).toThrow(expect.objectContaining({ reason: 'max-source-read-bytes' }));
     expect(budget.run(() => document.pageCount)).toBe(1);
   });
 
@@ -1129,11 +1146,37 @@ describe('the bytes an operation asks the source for', () => {
     budget.run(() => compareDocuments(measured.a, measured.b));
     expect(budget.sourceReadBytes.spent).toBe(total(measured.reads));
     const tight = pair();
-    expect(() => createBudget([tight.a], { maxSourceReadBytes: total(measured.reads) - 1 }).run(() => compareDocuments(tight.a, tight.b))).toThrow(
-      expect.objectContaining({ reason: 'max-source-read-bytes' }),
-    );
+    const thrown = refusedBy(() => createBudget([tight.a], { maxSourceReadBytes: total(measured.reads) - 1 }).run(() => compareDocuments(tight.a, tight.b)));
+    expect(thrown).toBeInstanceOf(ResourceLimitError);
+    expect(thrown).toMatchObject({ reason: 'max-source-read-bytes' });
     expect(tight.reads).toStrictEqual(measured.reads.slice(0, -1));
   });
+
+  // Each document's own allowance on either side, so that taking one side's, or the larger, refuses nothing.
+  it.each(['a', 'b'] as const)(
+    "bounds compareDocuments outside a budget by the smaller of the documents' maxSourceReadBytes, the smaller on %s",
+    smallerSide => {
+      const measured = pair();
+      const comparison = compareDocuments(measured.a, measured.b);
+      const spent = total(measured.reads);
+      // The comparison reads more than a load, so neither load is refused at these allowances.
+      expect(spent).toBeGreaterThan(43_456);
+      // Two documents whose allowances are `smaller` on one side and twice what the comparison reads on the other, the loads' reads cleared.
+      const bounded = (smaller: number) => {
+        const reads: Array<readonly [number, number]> = [];
+        const allowance = (side: 'a' | 'b'): LoadOptions => ({ ...paging, maxSourceReadBytes: side === smallerSide ? smaller : 2 * spent });
+        const [a, b] = [loadDocument(sourceOf(bytes, reads), allowance('a')), loadDocument(sourceOf(bytes, reads), allowance('b'))];
+        reads.length = 0;
+        return { compare: () => compareDocuments(a, b), reads };
+      };
+      expect(bounded(spent).compare()).toStrictEqual(comparison);
+      const tight = bounded(spent - 1);
+      const thrown = refusedBy(tight.compare);
+      expect(thrown).toBeInstanceOf(ResourceLimitError);
+      expect(thrown).toMatchObject({ reason: 'max-source-read-bytes' });
+      expect(tight.reads).toStrictEqual(measured.reads.slice(0, -1));
+    },
+  );
 
   it("charges the rows of an image a generator reads inside a budget's entry to the budget", () => {
     // 30,000 bytes of raw rows, each byte of which the generator asks the source for once.
@@ -1155,9 +1198,9 @@ describe('the bytes an operation asks the source for', () => {
     expect(budget.run(() => Array.from(fits.rows).length)).toBe(300);
     expect(budget.sourceReadBytes.spent).toBe(spent);
     const tight = open();
-    expect(() => createBudget([tight.document], { maxSourceReadBytes: spent - 1 }).run(() => Array.from(tight.rows).length)).toThrow(
-      expect.objectContaining({ reason: 'max-source-read-bytes' }),
-    );
+    const thrown = refusedBy(() => createBudget([tight.document], { maxSourceReadBytes: spent - 1 }).run(() => Array.from(tight.rows).length));
+    expect(thrown).toBeInstanceOf(ResourceLimitError);
+    expect(thrown).toMatchObject({ reason: 'max-source-read-bytes' });
     expect(tight.reads).toStrictEqual(measured.reads.slice(0, -1));
   });
 
