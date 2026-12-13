@@ -138,6 +138,8 @@
     "renderPage.freeFormMesh": 5601,
     "renderPage.latticeMesh": 5738,
     "renderPage.patchMesh": 12653,
+    "renderPage.unequalPatchMesh": 73013,
+    "renderPage.mismatchedShading": 1226,
     "renderPage.shadingPattern": 125547,
     "renderPage.repeatedShading": 83885,
     "renderPage.clipPathsGlyphs": 29214,

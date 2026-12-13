@@ -107,6 +107,8 @@ const expectedInputs = {
   freeFormMeshSource: 'fd22233b1952d9ce2489e90453e5eae017bd1656af0ae2806cc79ea5f6b6b813',
   latticeMeshSource: '4f00fa7a9339ee191d4b4c13294692a596a4a8bb2e5fdc93b63fde8663409bc2',
   patchMeshSource: 'c171bb00da11514da5735a4f5e3d292bfad01ee8276e78b9a4f93ae9a717be0e',
+  unequalPatchMeshSource: '678cee94b8b6b040a07a6ae789f68b222943b1d9159519f47601353b1237b336',
+  mismatchedShadingSource: 'dcfe6d6eec9fc6036875bce1c13fbf633d03634405d675f99a489f3bc0243272',
   shadingPatternSource: '07eacad0d1d72d5ea9295beea1a8ba9d841688f45e15f04f8657fc8b9106ce73',
   repeatedShadingSource: 'd2893fcb33c5b9349dc95bc72b47d0c02477e687d1b73fe221d5301784b47387',
   clipPathsGlyphsSource: '25d9b98e3bf952b68e7c736945f29fccd22f7af8e5e2c0f1898b6ab42b8c4259',
@@ -2623,6 +2625,32 @@ const patchMeshSource = (): Uint8Array<ArrayBuffer> =>
     },
   ]);
 
+// A Coons patch mesh painted with sh: a patch 130 pixels wide whose right edge bows left, divided into 32 cells a side, and one 22 pixels wide that continues it through flag 6, read as 2, divided into 16, each side along its edge's own steps.
+const unequalPatchMeshSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource(
+    '/Shading<</Sh 10 0 R>>',
+    '/Sh sh',
+    [
+      {
+        number: 10,
+        body: streamBody(
+          '/ShadingType 6/ColorSpace/DeviceGray/BitsPerCoordinate 8/BitsPerComponent 8/BitsPerFlag 8/Decode[0 255 0 255 0 1]',
+          latin1Of(
+            [
+              [0, 0, 0, 0, 10, 0, 20, 0, 30, 43, 30, 87, 30, 130, 30, 110, 20, 110, 10, 130, 0, 87, 0, 43, 0, 0, 85, 170, 255],
+              [6, 137, 0, 145, 0, 152, 0, 152, 10, 152, 20, 152, 30, 145, 30, 137, 30, 0, 128],
+            ].flat(),
+          ),
+        ),
+      },
+    ],
+    '0 0 152 30',
+  );
+
+// An axial shading in DeviceRGB painted with sh whose Function gives one output, which its first evaluation finds and the paint is skipped.
+const mismatchedShadingSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource('/Shading<</Sh<</ShadingType 2/ColorSpace/DeviceRGB/Coords[0 0 40 0]/Function<</FunctionType 2/Domain[0 1]/C0[0]/C1[1]/N 1>>>>>>', '/Sh sh');
+
 // A path filled through a radial shading pattern whose Background paints where the shading does not and whose BBox clips both.
 const shadingPatternSource = (): Uint8Array<ArrayBuffer> =>
   renderSource(
@@ -2882,6 +2910,8 @@ const inputs = {
   freeFormMeshSource: freeFormMeshSource(),
   latticeMeshSource: latticeMeshSource(),
   patchMeshSource: patchMeshSource(),
+  unequalPatchMeshSource: unequalPatchMeshSource(),
+  mismatchedShadingSource: mismatchedShadingSource(),
   shadingPatternSource: shadingPatternSource(),
   repeatedShadingSource: repeatedShadingSource(),
   keptFontEntriesSource: keptFontEntriesSource(),
@@ -3510,6 +3540,8 @@ const chargeMeasurements = () => {
     'renderPage.freeFormMesh': () => drawn(inputs.freeFormMeshSource),
     'renderPage.latticeMesh': () => drawn(inputs.latticeMeshSource),
     'renderPage.patchMesh': () => drawn(inputs.patchMeshSource),
+    'renderPage.unequalPatchMesh': () => drawn(inputs.unequalPatchMeshSource),
+    'renderPage.mismatchedShading': () => rendered(inputs.mismatchedShadingSource),
     'renderPage.shadingPattern': () => drawn(inputs.shadingPatternSource),
     'renderPage.repeatedShading': () => rendered(inputs.repeatedShadingSource),
     'renderPage.clipPathsGlyphs': () => renderedUntil(inputs.clipPathsGlyphsSource, 'clip-paths'),
