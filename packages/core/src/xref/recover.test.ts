@@ -70,6 +70,9 @@ const indirectLength = (data: string): string =>
 const searchedObjectStream = (spaces: number): string =>
   `%PDF-1.7\n10 0 obj\n<</Type/ObjStm/N 2/First 10/Length 11 0 R>>\nstream\n20 0 21 4 (a) (b)\nendstream${' '.repeat(spaces)}\nendobj\n11 0 obj\n17\nendobj\n`;
 
+// The catalog, `padding` NUL bytes and a trailer, which a reconstruction finds by scanning the whole file.
+const padded = (padding: number): string => `%PDF-1.7\n1 0 obj\n<</Type/Catalog>>\nendobj\n${'\0'.repeat(padding)}trailer\n<</Root 1 0 R>>\n`;
+
 // Two top-level copies of object 1, a string of 1000 a's and then `later`.
 const copies = (later: string): string => `%PDF-1.4\n1 0 obj (${'a'.repeat(1000)}) endobj\n1 0 obj (${later}) endobj\n`;
 
@@ -313,14 +316,21 @@ describe('cross-reference reconstruction', () => {
     expect(reconstruct(text).reconstruction.ambiguous).toStrictEqual([12]);
   });
 
-  it('charges nothing for finding where a stream whose Length it cannot resolve ends, however long the stream', () => {
-    const short = indirectLength('q 1 Q');
-    const long = indirectLength(`q ${'1 '.repeat(50_000)}Q`);
-    expect([reconstruct(long).reconstruction.objects, chargedBy(long) - chargedBy(short)]).toStrictEqual([2, 0]);
+  it('charges each block of the file its scan searches, once', () => {
+    expect([chargedBy(padded(5 * 1024)) - chargedBy(padded(4 * 1024)), chargedBy(padded(4 * 1024 + 1)) - chargedBy(padded(4 * 1024))]).toStrictEqual([1024, 1]);
   });
 
-  it('charges the white space after a searched endstream on each parse of the object', () => {
-    expect(chargedBy(searchedObjectStream(5000)) - chargedBy(searchedObjectStream(0))).toBe(2 * 5000);
+  it('charges each byte it reads finding where a stream whose Length it cannot resolve ends', () => {
+    // Both streams run past the first block, which the scan charges whole before it finds the object.
+    const short = indirectLength(`q ${'1 '.repeat(1000)}Q`);
+    const long = indirectLength(`q ${'1 '.repeat(50_000)}Q`);
+    // The search reads each block from the one that holds the data to the end of the file once: forward to the keyword, and backward from the end to it.
+    expect([reconstruct(long).reconstruction.objects, chargedBy(long) - chargedBy(short)]).toStrictEqual([2, long.length - short.length]);
+  });
+
+  it('charges the white space after a searched endstream once however many times the object is parsed', () => {
+    // The index reads the spaces once for white space, which the second parse finds kept, and the backward read for the last keyword reads them once for keywords. Both objects run past the first block, which the scan charges whole before it finds the object.
+    expect(chargedBy(searchedObjectStream(6000)) - chargedBy(searchedObjectStream(1000))).toBe(2 * 5000);
   });
 
   it('charges the bytes it compares between two copies up to the first byte that differs', () => {

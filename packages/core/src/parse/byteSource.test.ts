@@ -158,6 +158,24 @@ describe('segmented byte source', () => {
     expect(new ByteSource([encode('xaa'), encode('b')]).lastIndexOf([...encode('aab')])).toBe(1);
   });
 
+  it('examines each byte of a segment once when the segment is searched backwards a block at a time', () => {
+    // Eight blocks of 1,024 bytes, with a pattern that starts 4 bytes before the end of the first block and ends in the second.
+    const segment = new Uint8Array(8 * 1024);
+    segment.set(encode('startxref'), 1020);
+    const source = new ByteSource([segment]);
+    const searches = vi.spyOn(Uint8Array.prototype, 'lastIndexOf');
+    const found = Array.from({ length: 8 }, (_, block) => source.lastIndexOf([...encode('startxref')], (7 - block) * 1024, (8 - block) * 1024));
+    // A lastIndexOf examines the bytes from `fromIndex`, or the last byte, down to the match or the first byte.
+    const examined = searches.mock.calls.reduce((sum, [, fromIndex], call) => {
+      const bytes: unknown = searches.mock.contexts[call];
+      const result = searches.mock.results[call];
+      return isUint8Array(bytes) && bytes.buffer === segment.buffer && result?.type === 'return'
+        ? sum + (fromIndex ?? bytes.length - 1) - Math.max(result.value, 0) + 1
+        : sum;
+    }, 0);
+    expect([found, examined]).toStrictEqual([[-1, -1, -1, -1, -1, -1, -1, 1020], 7 * 1024 + 4]);
+  });
+
   it('finds every pattern, overlapping ones and ones crossing two boundaries included', () => {
     const source = new ByteSource([encode('aaab'), encode('c'), encode('dab')]);
     expect([source.indexesOf([...encode('aa')]), source.indexesOf([...encode('bcda')]), source.indexesOf([])]).toStrictEqual([[0, 1], [3], []]);
@@ -326,15 +344,19 @@ describe('properties', () => {
           bytes: Array.from({ length: data.length + 2 }, (_, offset) => source.byteAt(offset - 1)),
           views: source.views(start, end).flatMap(view => [...view]),
           copy: [...source.copy(start, end).bytes],
+          chunks: [...source.chunks(start, end)].flatMap(chunk => [...chunk]),
           indexes: source.indexesOf([...wanted]),
           last: source.lastIndexOf([...wanted]),
+          lastBetween: source.lastIndexOf([...wanted], start, end),
           first: source.indexOf([...wanted], start, end),
         }).toStrictEqual({
           bytes: [undefined, ...data, undefined],
           views: start < end ? slice : [],
           copy: slice,
+          chunks: slice,
           indexes,
           last: wanted.length === 0 ? data.length : (indexes.at(-1) ?? -1),
+          lastBetween: wanted.length === 0 ? Math.min(end, data.length) : (indexes.findLast(index => index >= start && index < end) ?? -1),
           first: indexes.find(index => index >= start && index < end) ?? -1,
         });
       }),
