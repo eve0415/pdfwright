@@ -273,6 +273,29 @@ describe('uncoloured tiling patterns', () => {
     expect(patterned).toStrictEqual(filled);
     expect(filled).not.toStrictEqual(BLUE);
   });
+
+  it("paints a stencil mask in the cell as its shape alone, resolving no colour through the cell's own Default space", () => {
+    // ISO 32000-1:2008, 8.7.3.3: the cell's DefaultGray is an ICCBased space with no profile stream, which a grey resolved in the cell would warn of; the mask's sample 0, its left half, is painted in the grey scn gave, as the fill of x 6 to 7 beside the pattern paints it, and its right half not.
+    const page = drawn(
+      7,
+      1,
+      '/Pattern<</P 10 0 R>>/ColorSpace<</U[/Pattern/DeviceGray]>>',
+      '0 1 0 rg 0 0 7 1 re f /U cs 0.5 /P scn 0 0 6 1 re f 0.5 g 6 0 1 1 re f',
+      [
+        tiling(
+          10,
+          2,
+          '/BBox[0 0 2 1]/XStep 3/YStep 1/Resources<</ColorSpace<</DefaultGray[/ICCBased 11 0 R]>>>>',
+          'q 2 0 0 1 0 0 cm BI /W 2 /H 1 /IM true /BPC 1 ID @ EI Q',
+        ),
+        { number: 11, body: '<</N 1>>' },
+      ],
+    );
+    const grey = pixels(page)[6] ?? WHITE;
+    expect(grey).not.toStrictEqual(GREEN);
+    expect(pixels(page)).toStrictEqual(expectedPixels(7, 1, x => (x > 6 || wrapped(x, 3) < 1 ? grey : GREEN)));
+    expect(page.warnings).toStrictEqual([]);
+  });
 });
 
 describe('omitColorants', () => {

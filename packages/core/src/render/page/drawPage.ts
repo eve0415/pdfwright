@@ -1063,7 +1063,9 @@ export class PageDrawer {
         // ISO 32000-1:2008, 8.9.6.2: a stencil mask paints the fill colour, a pattern included; it is resolved only for the two mask kinds, and a stencil mask whose fill colour is left out is not read.
         const toDevice = multiply(state.ctm, device);
         const alpha = alphaByte(this.alphaOf(event, 0));
-        const colour = event.kind === 'image-mask' || event.kind === 'inline-image-mask' ? paints.colourOf(event, 0) : undefined;
+        const stencil = event.kind === 'image-mask' || event.kind === 'inline-image-mask';
+        // ISO 32000-1:2008, 8.7.3.3: in an uncoloured cell a stencil mask gives its shape alone, as a path does (`partsOf`).
+        const colour = !stencil ? undefined : event.context.colour === 'uncoloured-pattern' ? SHAPE_COLOUR : paints.colourOf(event, 0);
         if (colour === 'omitted') {
           return;
         }
