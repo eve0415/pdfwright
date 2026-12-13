@@ -74,6 +74,7 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `max-render-pixels` — Pixels in a render buffer, 2,097,152 by default.
  * - `max-row-bytes` — Working bytes for one JPEG MCU row, or one image row or predictor row that `imageRows` reads, bounded by maxRowBytes.
  * - `max-scans` — Scans read from a JPEG, bounded by maxScans.
+ * - `max-source-read-bytes` — Bytes one operation asks the `read` of a loaded document's RandomAccessSource for, bounded by maxSourceReadBytes.
  * - `max-structure-bytes` — Bytes one placement processes reading source objects it does not copy, bounded by maxStructureBytes.
  * - `max-table-gap-entries` — Entries for unused object numbers in a classic cross-reference table, bounded by maxTableGapEntries.
  * - `max-token-bytes` — Source bytes of a name, number or keyword, bounded by maxTokenBytes.
@@ -178,6 +179,7 @@ export type ResourceLimitReason =
   | 'max-render-pixels'
   | 'max-row-bytes'
   | 'max-scans'
+  | 'max-source-read-bytes'
   | 'max-structure-bytes'
   | 'max-table-gap-entries'
   | 'max-token-bytes'

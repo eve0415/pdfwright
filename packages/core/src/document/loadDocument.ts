@@ -61,7 +61,7 @@ import { imageRowsMaxProcessedBytes, openImageRows } from './imageRows.ts';
 import { createInheritedCache, createLoadedPage, inherited, isBoxName } from './loadedPage.ts';
 import { readDecodedStream, readEncodedStream } from './loadedStreams.ts';
 import { LoadLog } from './loadLog.ts';
-import { currentMeter, defaultMaxImageBytes, defaultMaxProcessedBytes, readInSteps, withOperation } from './operation.ts';
+import { chargeSourceRead, currentMeter, defaultMaxImageBytes, defaultMaxProcessedBytes, readInSteps, withOperation } from './operation.ts';
 import { enumeratePages } from './pageTree.ts';
 import { readFromChain, reconstruct, versionNumber } from './readStructure.ts';
 import { validateSavedPageBoxes } from './savedPageBoxes.ts';
@@ -107,10 +107,16 @@ export interface LoadOptions {
    */
   sourcePageBytes?: number;
   /**
-   * For a RandomAccessSource, the most bytes of its pages kept between reads, the page used least recently dropped first; a safe integer of at least twice `sourcePageBytes`, default 16 MiB. What is charged does not depend on it, but the bytes the document asks the source's read for grow as it shrinks, since each page it has dropped is read again.
+   * For a RandomAccessSource, the most bytes of its pages kept between reads, the page used least recently dropped first; a safe integer of at least twice `sourcePageBytes`, default 16 MiB. What `maxProcessedBytes` counts does not depend on it, but the bytes the document asks the source's read for, which `maxSourceReadBytes` counts, grow as it shrinks, since each page it has dropped is read again.
    * Ignored, and not checked, for a Uint8Array or an array of them. An invalid value throws InvalidArgumentError with reason `source-paging`.
    */
   sourceCacheBytes?: number;
+  /**
+   * For a RandomAccessSource, the most bytes one operation may ask the source's `read` for, each page counted by its length every time it is read, a page the cache dropped and read again included, and each range read whole by its length; loading is one operation too. Unbounded by default.
+   * Unlike what `maxProcessedBytes` counts, what this counts depends on `sourceCacheBytes` and on the pages earlier calls left in the cache, so the call it refuses does too. `createBudget` makes a budget that charges several calls to one allowance no larger than this. Past it, ResourceLimitError with reason `max-source-read-bytes`, before the read's array is allocated or the source is asked.
+   * Never reached for a Uint8Array or an array of them, which are not read; a value that is not a non-negative safe integer throws InvalidArgumentError for any input.
+   */
+  maxSourceReadBytes?: number;
   /** A page tree whose Count disagrees with its leaves: throw ('error', the default) or use the leaves. */
   pageCountMismatch?: 'error' | 'use-leaves';
   /** A reference whose generation differs from its object's in-use entry: throw ('error', the default) or read it as null. */
@@ -347,7 +353,7 @@ const sourcePaging = (options: LoadOptions): SourcePaging => {
       'options.sourceCacheBytes',
     );
   }
-  return { pageBytes, cacheBytes };
+  return { pageBytes, cacheBytes, chargeRead: chargeSourceRead };
 };
 
 const sessionOptions = (options: LoadOptions, sourceLength: number): LoadSession['options'] => ({
@@ -377,7 +383,7 @@ interface LoadedParts {
   readonly pages: ReadonlyArray<PageEntry>;
   readonly maxNesting: number;
   readonly maxDecodedBytes: number;
-  readonly limits: OperationLimits;
+  readonly limits: OperationLimits & { readonly maxSourceReadBytes: number };
   readonly maxCarrierScanSteps: number;
   readonly asciiOnlyColorants: boolean;
 }
@@ -401,7 +407,7 @@ class LoadedPdf implements LoadedDocument {
   private readonly fontBuilds: ContentContext['fontBuilds'] = new Map();
   private readonly base: SaveBase | undefined;
   private readonly maxDecodedBytes: number;
-  private readonly limits: OperationLimits;
+  private readonly limits: OperationLimits & { readonly maxSourceReadBytes: number };
   private pdfx4Version = false;
   private pdfx4CatalogLowered = false;
 
@@ -870,7 +876,7 @@ const resourcesAbsence = (store: ObjectResolver): ((entry: PageEntry) => boolean
  * Reads a PDF from its bytes, held as one array or as the segments of an earlier save, borrowing segments even in shared or resizable memory at their current lengths. A single array in shared or resizable memory is copied; stream data is read as a view or ordered spans of the input.
  * The document and its saves keep views of the bytes, which keep each whole buffer reachable, so the bytes must not change or be transferred while either is in use. Reading a borrowed buffer that was detached or shrunk below its retained range throws InvalidArgumentError with reason `detached-input`, including when a save reads its chunks.
  * Given a RandomAccessSource instead, the document reads the file on demand in pages of `sourcePageBytes`, keeping at most `sourceCacheBytes` of them, and reads the bytes of a stream only when they are used; every read of the same range must return the same bytes for as long as the document is in use. Such a document cannot be saved, nor its pages copied or placed: those throw InvalidArgumentError with reason `paged-source`.
- * An input with a `read` property is read as a RandomAccessSource; one without a `byteLength` that is a non-negative safe integer, whose `read` is not a function, or whose `maxReadBytes` is not a safe integer of at least `sourcePageBytes`, throws InvalidArgumentError with reason `random-access-source`. A `read` that throws refuses the read with ResourceLimitError reason `source-read-failed`, the thrown value as `cause`; one that returns anything other than the number of bytes asked for, a promise included, throws InvalidArgumentError with reason `source-read-result`; and one that reads the document or the source again is refused with reason `source-read-reentry`, which leaving `read` refuses the read as any other throw does. A read whose array cannot be allocated is refused before the source is asked, with ResourceLimitError reason `source-read-allocation-failed` and the engine's RangeError as `cause`; one longer than the source's `maxReadBytes` is refused before that, with reason `max-read-bytes`.
+ * An input with a `read` property is read as a RandomAccessSource; one without a `byteLength` that is a non-negative safe integer, whose `read` is not a function, or whose `maxReadBytes` is not a safe integer of at least `sourcePageBytes`, throws InvalidArgumentError with reason `random-access-source`. A `read` that throws refuses the read with ResourceLimitError reason `source-read-failed`, the thrown value as `cause`; one that returns anything other than the number of bytes asked for, a promise included, throws InvalidArgumentError with reason `source-read-result`; and one that reads the document or the source again is refused with reason `source-read-reentry`, which leaving `read` refuses the read as any other throw does. A read past the operation's `maxSourceReadBytes` is refused before its array is allocated, with ResourceLimitError reason `max-source-read-bytes`. A read whose array cannot be allocated is refused before the source is asked, with ResourceLimitError reason `source-read-allocation-failed` and the engine's RangeError as `cause`; one longer than the source's `maxReadBytes` is refused before that, with reason `max-read-bytes`.
  * Objects are normally parsed on demand. Damage of the kinds `LoadWarningCode` names is repaired and reported as a load warning; cross-reference data that does not describe the file is rebuilt by scanning it, as far as `headerValidation` checks it at load.
  * A page whose Resources does not parse or is not a dictionary loads, and reading its resources throws ParseError. Content interpretation and inspection report one that does not parse or is neither a dictionary nor a stream on that page, and comparison reports one that does not parse as undecodable, compares no resources on that page, and compares its fonts as if that page had none.
  * Reconstruction skips unreadable objects, object streams and members, reports load warnings, and reads references to absent objects as null; resource limits still throw ResourceLimitError.
@@ -878,9 +884,13 @@ const resourcesAbsence = (store: ObjectResolver): ((entry: PageEntry) => boolean
  */
 export const loadDocument = (input: Uint8Array | ReadonlyArray<Uint8Array> | RandomAccessSource, options: LoadOptions = {}): LoadedDocument => {
   const source = new ByteSource(input, isOfferedSource(input) ? sourcePaging(options) : undefined);
+  // A null from an untyped caller leaves the allowance unbounded, as a null leaves every other limit at its default.
+  const sourceReadBytes: unknown = options.maxSourceReadBytes;
   const limits = {
     maxProcessedBytes: count(options.maxProcessedBytes, defaultMaxProcessedBytes(source.length), 'maxProcessedBytes'),
     maxImageBytes: count(options.maxImageBytes, defaultMaxImageBytes(source.length), 'maxImageBytes'),
+    maxSourceReadBytes:
+      sourceReadBytes === undefined || sourceReadBytes === null ? Number.POSITIVE_INFINITY : count(options.maxSourceReadBytes, 0, 'maxSourceReadBytes'),
   };
   const maxLoadProcessedBytes = count(options.maxLoadProcessedBytes, limits.maxProcessedBytes, 'maxLoadProcessedBytes');
   // The exhaustion message names the option that set the load's allowance, so it names maxProcessedBytes when maxLoadProcessedBytes defaulted to it.
@@ -889,7 +899,7 @@ export const loadDocument = (input: Uint8Array | ReadonlyArray<Uint8Array> | Ran
   return withOperation([source], { ...limits, maxProcessedBytes: maxLoadProcessedBytes, processedBytesOption }, () => load(source, { options, limits }));
 };
 
-const load = (source: ByteSource, { options, limits }: { options: LoadOptions; limits: OperationLimits }): LoadedDocument => {
+const load = (source: ByteSource, { options, limits }: { options: LoadOptions; limits: LoadedParts['limits'] }): LoadedDocument => {
   // One index of the source's endstream keywords and runs of white space serves the cross-reference streams and the document's reads.
   const endstreams = new EndstreamIndex(source);
   const session: LoadSession = {
