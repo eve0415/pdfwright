@@ -30,6 +30,82 @@ const inversions = (frequencies: ReadonlyArray<number>, lengths: ReadonlyArray<n
   return found;
 };
 
+interface ReferenceNode {
+  readonly weight: number;
+  readonly minimumSymbol: number;
+  readonly symbol: number;
+  readonly left?: ReferenceNode;
+  readonly right?: ReferenceNode;
+}
+
+// The code lengths of the tree that sorts the whole queue before every merge, and then the length limit, as the encoder computed them before it merged with a heap.
+const referenceCodeLengths = (frequencies: ReadonlyArray<number>, maxBits: number): Array<number> => {
+  const lengths = frequencies.map(() => 0);
+  const leaves: Array<ReferenceNode> = [];
+  for (const [symbol, weight] of frequencies.entries()) {
+    if (weight > 0) {
+      leaves.push({ weight, minimumSymbol: symbol, symbol });
+    }
+  }
+  const [only] = leaves;
+  if (only === undefined) {
+    return lengths;
+  }
+  if (leaves.length === 1) {
+    lengths[only.symbol] = 1;
+    return lengths;
+  }
+  const queue = [...leaves];
+  while (queue.length > 1) {
+    queue.sort((left, right) => left.weight - right.weight || left.minimumSymbol - right.minimumSymbol);
+    const left = queue.shift();
+    const right = queue.shift();
+    if (left === undefined || right === undefined) {
+      break;
+    }
+    queue.push({ weight: left.weight + right.weight, minimumSymbol: Math.min(left.minimumSymbol, right.minimumSymbol), symbol: -1, left, right });
+  }
+  const visit = (node: ReferenceNode, depth: number): void => {
+    if (node.left === undefined || node.right === undefined) {
+      lengths[node.symbol] = depth;
+    } else {
+      visit(node.left, depth + 1);
+      visit(node.right, depth + 1);
+    }
+  };
+  const [root] = queue;
+  if (root !== undefined) {
+    visit(root, 0);
+  }
+  const counts = Array.from({ length: maxBits + 1 }, () => 0);
+  for (const leaf of leaves) {
+    const limited = Math.min(lengths[leaf.symbol] ?? 0, maxBits);
+    counts[limited] = (counts[limited] ?? 0) + 1;
+  }
+  let usedSlots = counts.reduce((sum, count, bits) => sum + (bits === 0 ? 0 : count * 2 ** (maxBits - bits)), 0);
+  while (usedSlots > 2 ** maxBits) {
+    let bits = maxBits - 1;
+    while (bits > 0 && counts[bits] === 0) {
+      bits--;
+    }
+    counts[bits] = (counts[bits] ?? 0) - 1;
+    counts[bits + 1] = (counts[bits + 1] ?? 0) + 2;
+    counts[maxBits] = (counts[maxBits] ?? 0) - 1;
+    usedSlots--;
+  }
+  leaves.sort((left, right) => left.weight - right.weight || left.symbol - right.symbol);
+  let index = 0;
+  for (let bits = maxBits; bits > 0; bits--) {
+    for (let count = 0; count < (counts[bits] ?? 0); count++) {
+      const leaf = leaves[index++];
+      if (leaf !== undefined) {
+        lengths[leaf.symbol] = bits;
+      }
+    }
+  }
+  return lengths;
+};
+
 describe('bounded Huffman code lengths', () => {
   it('limits pathological Fibonacci frequencies to fifteen bits', () => {
     const lengths = buildCodeLengths(fibonacci(29), 15);
@@ -92,6 +168,38 @@ describe('properties', () => {
         });
       }),
     );
+  });
+
+  // Ties decide the tree, so most of these draw from four weights; the exponent weights go deeper than the limit and run the limiting step.
+  const tied = fc.oneof(
+    fc.integer({ min: 0, max: 3 }),
+    fc.integer({ min: 0, max: 1 }).map(bit => bit * 5),
+    fc.integer({ min: 0, max: 20 }).map(exponent => 2 ** exponent),
+    frequency,
+  );
+  const tiedAlphabet = fc.oneof(
+    fc.tuple(fc.array(tied, { minLength: 1, maxLength: 286, size: 'max' }), fc.constant(15)),
+    fc.tuple(fc.array(tied, { minLength: 1, maxLength: 19, size: 'max' }), fc.constant(7)),
+    fc.tuple(fc.array(tied, { minLength: 1, maxLength: 64, size: 'max' }), fc.integer({ min: 6, max: 15 })),
+  );
+
+  it('gives the lengths of the tree built by sorting the queue before every merge', () => {
+    fc.assert(
+      fc.property(tiedAlphabet, ([frequencies, maxBits]) => {
+        expect(buildCodeLengths(frequencies, maxBits)).toStrictEqual(referenceCodeLengths(frequencies, maxBits));
+      }),
+    );
+  });
+
+  it.each([
+    ['all weights equal', Array.from({ length: 286 }, () => 3), 15],
+    ['all weights equal, a power-of-two count', Array.from({ length: 256 }, () => 1), 15],
+    ['Fibonacci weights past the limit', fibonacci(29), 15],
+    ['reversed Fibonacci weights past the limit', fibonacci(29).toReversed(), 15],
+    ['Fibonacci weights past a seven-bit limit', fibonacci(19), 7],
+    ['two weights tied around a merged weight', [2, 1, 1, 2, 4, 0, 4], 15],
+  ])('gives %s the lengths of the sorted-queue tree', (_, frequencies, maxBits) => {
+    expect(buildCodeLengths(frequencies, maxBits)).toStrictEqual(referenceCodeLengths(frequencies, maxBits));
   });
 
   it('writes symbols that the decoder reads back through the same code lengths', () => {
