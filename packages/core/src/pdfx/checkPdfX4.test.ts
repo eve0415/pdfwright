@@ -802,6 +802,73 @@ describe('pdfx structural checker', () => {
       expect(statusOf(document, 'X4-LZW')).toBe(status);
     });
 
+    // Objects 6 and 7 are two content streams the rule reads after the page; one does not decode and the other holds an LZW inline image, so the status says which the rule read first.
+    it.each<[string, string, ReadonlyArray<TestObject>, string, ReadonlyArray<'violation' | 'not-checked'>]>([
+      ['two forms', '/Resources<</XObject<</X1 6 0 R/X2 7 0 R>>>>', [], '/Type/XObject/Subtype/Form', ['violation', 'not-checked']],
+      [
+        'the appearances of two annotations',
+        '/Resources<<>>/Annots[4 0 R 5 0 R]',
+        [
+          { number: 4, body: '<</Type/Annot/Subtype/Square/Rect[0 0 1 1]/AP<</N 6 0 R>>>>' },
+          { number: 5, body: '<</Type/Annot/Subtype/Square/Rect[0 0 1 1]/AP<</N 7 0 R>>>>' },
+        ],
+        '',
+        ['not-checked', 'violation'],
+      ],
+      [
+        'the normal and down appearances of one annotation',
+        '/Resources<<>>/Annots[4 0 R]',
+        [{ number: 4, body: '<</Type/Annot/Subtype/Square/Rect[0 0 1 1]/AP<</N 6 0 R/D 7 0 R>>>>' }],
+        '',
+        ['not-checked', 'violation'],
+      ],
+      [
+        'two states of one appearance',
+        '/Resources<<>>/Annots[4 0 R]',
+        [{ number: 4, body: '<</Type/Annot/Subtype/Square/Rect[0 0 1 1]/AS/On/AP<</N<</On 6 0 R/Off 7 0 R>>>>>>' }],
+        '',
+        ['not-checked', 'violation'],
+      ],
+      [
+        'an appearance and a Type 3 glyph description',
+        '/Resources<</Font<</F1 5 0 R>>>>/Annots[4 0 R]',
+        [
+          { number: 4, body: '<</Type/Annot/Subtype/Square/Rect[0 0 1 1]/AP<</N 6 0 R>>>>' },
+          {
+            number: 5,
+            body: '<</Type/Font/Subtype/Type3/FontBBox[0 0 1 1]/FontMatrix[1 0 0 1 0 0]/CharProcs<</a 7 0 R>>/Encoding<</Differences[97/a]>>/FirstChar 97/LastChar 97/Widths[1]>>',
+          },
+        ],
+        '',
+        ['violation', 'not-checked'],
+      ],
+      [
+        'a Type 3 glyph description and an appearance',
+        '/Annots[4 0 R]/Resources<</Font<</F1 5 0 R>>>>',
+        [
+          { number: 4, body: '<</Type/Annot/Subtype/Square/Rect[0 0 1 1]/AP<</N 7 0 R>>>>' },
+          {
+            number: 5,
+            body: '<</Type/Font/Subtype/Type3/FontBBox[0 0 1 1]/FontMatrix[1 0 0 1 0 0]/CharProcs<</a 6 0 R>>/Encoding<</Differences[97/a]>>/FirstChar 97/LastChar 97/Widths[1]>>',
+          },
+        ],
+        '',
+        ['violation', 'not-checked'],
+      ],
+    ])('reads %s in a fixed order', (_, page, extra, dictionary, expected) => {
+      const broken = streamBody(`${dictionary}/BBox[0 0 1 1]/Filter/FlateDecode`, 'garbage');
+      const lzwStream = streamBody(`${dictionary}/BBox[0 0 1 1]`, lzwImage);
+      const statusWith = (six: string, seven: string) =>
+        statusOf(
+          raw({
+            page,
+            extra: [...extra, { number: 6, body: six }, { number: 7, body: seven }],
+          }),
+          'X4-LZW',
+        );
+      expect([statusWith(broken, lzwStream), statusWith(lzwStream, broken)]).toStrictEqual(expected);
+    });
+
     // Object 9 has generation 0, so a PatternType or Subtype naming generation 1 cannot be read, and the rule cannot tell whether the stream is a tiling pattern or the dictionary a Type 3 font.
     it.each<[string, string, TestObject, ReadonlyArray<string>]>([
       [
@@ -811,6 +878,12 @@ describe('pdfx structural checker', () => {
         ['passed', 'passed', 'passed'],
       ],
       ['a font whose Subtype', '/Resources<</Font<</F1 5 0 R>>>>', { number: 5, body: '<</Type/Font/Subtype 9 1 R>>' }, ['passed', 'not-checked', 'passed']],
+      [
+        'an XObject stream whose Subtype',
+        '/Resources<</XObject<</X1 5 0 R>>>>',
+        { number: 5, body: streamBody('/Type/XObject/Subtype 9 1 R/BBox[0 0 1 1]', 'q Q') },
+        ['passed', 'not-checked', 'passed'],
+      ],
     ])('checks %s names another generation of an object', (_, page, object, others) => {
       const report = checkPdfX4(raw({ page, extra: [object, { number: 9, body: '<<>>' }] }));
       const lzwFinding = report.findings.find(item => item.rule === 'X4-LZW');
