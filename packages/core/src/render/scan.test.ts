@@ -350,3 +350,164 @@ describe('ordering the crossings of the overlapping scan', () => {
     expect(scanSorting(shapes, { left: 0, top: 0, right: 1, bottom: 5 })).toStrictEqual({ sorts: [], coverage: [64, 0, 128, 64, 0] });
   });
 });
+
+// The accumulate scan as it integrates a whole box of cells at once, kept here as the reference for boxes of any size: each edge adds its pieces to the box's cells, and each row sums its cells from the left.
+const UNIT = 4_294_967_296;
+const nearest = (value: number): number => Math.floor(value + 0.5);
+const fixedHeight = (a: number, b: number): number => Math.abs(nearest(b * UNIT) - nearest(a * UNIT));
+
+const interpolatedX = (top: Point, bottom: Point, y: number): number => {
+  const t = (y - top.y) / (bottom.y - top.y);
+  return top.x * (1 - t) + bottom.x * t;
+};
+
+const referenceAccumulate = (path: FlatPath, band: Bounds): Array<number> => {
+  const xs = path.subpaths.flatMap(({ start, points }) => [start.x, ...points.map(p => p.x)]);
+  const ys = path.subpaths.flatMap(({ start, points }) => [start.y, ...points.map(p => p.y)]);
+  const box = {
+    left: Math.max(band.left, Math.floor(Math.min(...xs))),
+    top: Math.max(band.top, Math.floor(Math.min(...ys))),
+    right: Math.min(band.right, Math.ceil(Math.max(...xs))),
+    bottom: Math.min(band.bottom, Math.ceil(Math.max(...ys))),
+  };
+  const stride = band.right - band.left;
+  const output = Array.from({ length: stride * (band.bottom - band.top) }, () => 0);
+  const width = box.right - box.left;
+  if (width <= 0 || box.bottom <= box.top) {
+    return output;
+  }
+  const cells = new Float64Array(width * (box.bottom - box.top));
+  const add = (index: number, delta: number): void => {
+    cells[index] = (cells[index] ?? 0) + delta;
+  };
+  const addCell = (row: number, column: number, area: number, cover: number): void => {
+    add(row + column, area);
+    if (column + 1 < width) {
+      add(row + column + 1, cover - area);
+    }
+  };
+  const addRow = (row: number, leftX: number, leftY: number, rightX: number, rightY: number, sign: number): void => {
+    if (leftX >= box.right) {
+      return;
+    }
+    if (rightX <= box.left) {
+      add(row, sign * fixedHeight(leftY, rightY));
+      return;
+    }
+    if (leftX === rightX) {
+      const x = Math.floor(leftX);
+      const cover = fixedHeight(leftY, rightY);
+      addCell(row, x - box.left, sign * nearest(cover * (x + 1 - leftX)), sign * cover);
+      return;
+    }
+    const yAt = (x: number): number => leftY + (rightY - leftY) * ((x - leftX) / (rightX - leftX));
+    let x = Math.max(box.left, leftX);
+    let y = leftX < box.left ? yAt(box.left) : leftY;
+    if (leftX < box.left) {
+      add(row, sign * fixedHeight(leftY, y));
+    }
+    for (let column = Math.floor(x); column < Math.min(box.right, Math.ceil(rightX)); column++) {
+      const endX = Math.min(column + 1, rightX);
+      const endY = endX === rightX ? rightY : yAt(endX);
+      const cover = fixedHeight(y, endY);
+      addCell(row, column - box.left, sign * nearest(cover * ((column + 1 - x + (column + 1 - endX)) / 2)), sign * cover);
+      x = endX;
+      y = endY;
+    }
+  };
+  const addEdge = (top: Point, bottom: Point, sign: number): void => {
+    for (let y = Math.max(box.top, Math.floor(top.y)); y < Math.min(box.bottom, Math.ceil(bottom.y)); y++) {
+      const y0 = Math.max(y, top.y);
+      const y1 = Math.min(y + 1, bottom.y);
+      const x0 = y0 === top.y ? top.x : interpolatedX(top, bottom, y0);
+      const x1 = y1 === bottom.y ? bottom.x : interpolatedX(top, bottom, y1);
+      const row = (y - box.top) * width;
+      if (x0 <= x1) {
+        addRow(row, x0, y0 - y, x1, y1 - y, sign);
+      } else {
+        addRow(row, x1, y1 - y, x0, y0 - y, sign);
+      }
+    }
+  };
+  for (const { start, points } of path.subpaths) {
+    for (const [i, from] of [start, ...points].entries()) {
+      const to = points[i] ?? start;
+      if (from.y < to.y) {
+        addEdge(from, to, 1);
+      } else if (from.y > to.y) {
+        addEdge(to, from, -1);
+      }
+    }
+  }
+  for (let row = 0; row < box.bottom - box.top; row++) {
+    let sum = 0;
+    for (let x = 0; x < width; x++) {
+      sum += cells[row * width + x] ?? 0;
+      const area = Math.abs(sum) / UNIT;
+      const parity = area - 2 * Math.floor(area / 2);
+      output[(row + box.top - band.top) * stride + x + box.left - band.left] = nearest(
+        255 * (path.fillRule === 'even-odd' ? Math.min(parity, 2 - parity) : Math.min(area, 1)),
+      );
+    }
+  }
+  return output;
+};
+
+// Coordinates from beyond every side of the band, either whole, which repeats them so that edges are vertical or meet a cell side, or fractional.
+const coordinate = (low: number, high: number): fc.Arbitrary<number> =>
+  fc.oneof(
+    fc.integer({ min: low - 6, max: high + 6 }),
+    fc.double({ min: low - 6, max: high + 6, noNaN: true }),
+    fc.constantFrom(low, high, low - 0.5, high + 0.25),
+  );
+
+describe('the accumulate scan of a box of more than 16,384 cells, which it scans one row at a time', () => {
+  // A line from beyond the band's top left corner to beyond its bottom right and back, which encloses nothing but makes the box the whole band.
+  const across = (band: Bounds): FlatPath['subpaths'][number] => polygon(point(band.left - 1.5, band.top - 1.25), point(band.right + 1.75, band.bottom + 1.5));
+  // 16,384 cells, 128 by 128, are scanned as one box; 16,385, 145 by 113, one row at a time. The examples below reach every row and column of each band, as does the line across it, so their box is the band.
+  const bands = [
+    { left: 0, top: 0, right: 128, bottom: 128 },
+    { left: -17, top: 9, right: 128, bottom: 122 },
+  ];
+  const contours = (band: Bounds): fc.Arbitrary<FlatPath['subpaths']> =>
+    fc.array(
+      fc
+        .array(
+          fc.tuple(coordinate(band.left, band.right), coordinate(band.top, band.bottom)).map(([x, y]) => point(x, y)),
+          { minLength: 2, maxLength: 9 },
+        )
+        .map(([start = point(0, 0), ...rest]) => polygon(start, ...rest)),
+      { minLength: 1, maxLength: 5 },
+    );
+
+  // Two shapes with rows that no edge reaches between them, the second wound twice by a third, and a fourth cut by the band's right side, so that its rows keep their coverage to the band's last column.
+  const separated = [
+    rectangle(-20, 0.5, 40.75, 20.5),
+    rectangle(10, 60.125, 90.5, 70),
+    rectangle(12, 61, 95, 71.875),
+    polygon(point(100.5, 80.25), point(200, 85), point(110, 130.5)),
+  ];
+  // A sliver across the band's top rows, which makes the box as wide as the band; a shape from left of the band to right of it, whose rows only its left side, outside the band, adds to; and a shape wholly right of the band, which adds nothing.
+  const beside = [
+    polygon(point(-40, 0.25), point(200, 0.5), point(-40, 1)),
+    polygon(point(-40, 30.5), point(300, 40), point(310, 150.25), point(-45, 140)),
+    rectangle(300, 5, 310, 50),
+  ];
+
+  it.each(bands)('gives every pixel of the band $left $top $right $bottom the coverage of the whole-box integration under both fill rules', band => {
+    fc.assert(
+      fc.property(contours(band), fc.boolean(), fc.constantFrom<FillRule>('nonzero', 'even-odd'), (subpaths, spanned, fillRule) => {
+        const path = { fillRule, subpaths: spanned ? [across(band), ...subpaths] : subpaths };
+        expect(draw(path.subpaths, band, fillRule)).toStrictEqual(referenceAccumulate(path, band));
+      }),
+      {
+        examples: [
+          [separated, false, 'nonzero'],
+          [separated, false, 'even-odd'],
+          [separated, true, 'nonzero'],
+          [beside, false, 'nonzero'],
+        ],
+      },
+    );
+  });
+});
