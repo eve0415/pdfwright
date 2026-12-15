@@ -141,15 +141,25 @@ export class CoverIndex {
 
   /** Whether a fill added so far paints over the point: the point lies in its rectangle and inside the clip it was painted under. */
   hides(x: number, y: number): boolean {
-    const near = this.cells.get(this.row(y) * this.columns + this.column(x)) ?? [];
-    const rows = this.rowBands.get(band(y, this.bounds.bottom, this.bounds.top)) ?? [];
-    const columns = this.columnBands.get(band(x, this.bounds.left, this.bounds.right)) ?? [];
-    const paints = (cover: CoverEvent): boolean => {
+    const near = this.cells.get(this.row(y) * this.columns + this.column(x));
+    const rows = this.rowBands.get(band(y, this.bounds.bottom, this.bounds.top));
+    const columns = this.columnBands.get(band(x, this.bounds.left, this.bounds.right));
+    return this.paintsAny(near, x, y) || this.paintsAny(rows, x, y) || this.paintsAny(columns, x, y);
+  }
+
+  // Whether a fill of the list paints over the point, comparing them in order up to the first that does; each comparison counts towards MAX_COVER_COMPARISONS.
+  private paintsAny(covers: ReadonlyArray<CoverEvent> | undefined, x: number, y: number): boolean {
+    if (covers === undefined) {
+      return false;
+    }
+    for (const cover of covers) {
       if (++this.comparisons > MAX_COVER_COMPARISONS) {
         throw new ResourceLimitError('cover-comparisons', `cover queries exceed ${String(MAX_COVER_COMPARISONS)} comparisons`);
       }
-      return insideRectangle(cover.rectangle, x, y) && cover.clip.classifyPoint(x, y) === 'inside';
-    };
-    return near.some(cover => paints(cover)) || rows.some(cover => paints(cover)) || columns.some(cover => paints(cover));
+      if (insideRectangle(cover.rectangle, x, y) && cover.clip.classifyPoint(x, y) === 'inside') {
+        return true;
+      }
+    }
+    return false;
   }
 }

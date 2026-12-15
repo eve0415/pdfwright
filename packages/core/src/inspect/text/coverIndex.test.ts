@@ -30,6 +30,13 @@ const hiddenByOne = (rectangle: CoverEvent['rectangle'], [x, y]: readonly [numbe
   return index.hides(x, y);
 };
 
+// 10,000 glyphs over BOUNDS give one-unit cells. Each fill shares the cell of (12.5, 12.5), but starts right of the point, so that a query there compares it and finds it does not paint the point.
+const missesInCell = (index: CoverIndex, count: number): void => {
+  for (let sequence = 0; sequence < count; sequence++) {
+    index.add(fill([12.75 + sequence / 1_000_000, 10.25, 17.75, 17.75], sequence));
+  }
+};
+
 describe('cover index', () => {
   it(
     'does not repeat comparisons for identical fills',
@@ -112,6 +119,27 @@ describe('cover index', () => {
     expect(queries(band, [90, 12.5], 2000)).toStrictEqual(Array.from({ length: 2000 }, () => false));
     expect(() => band.hides(90, 12.5)).toThrow(ResourceLimitError);
     expect(() => band.hides(90, 12.5)).toThrow(expect.objectContaining({ reason: 'cover-comparisons' }));
+  });
+
+  it('ends a query at the first fill that paints the point, having compared the fills before it', () => {
+    // A query compares the 1999 misses and then the first of the two fills over the point, 2000 comparisons, so that 2000 queries reach the limit exactly. Comparing the second fill too would pass the limit before the 2000th query.
+    const index = new CoverIndex(BOUNDS, 10_000);
+    missesInCell(index, 1999);
+    index.add(fill([10.25, 10.25, 17.75, 17.75], 1999));
+    index.add(fill([10.25 + 1 / 1_000_000, 10.25, 17.75, 17.75], 2000));
+    expect(queries(index, [12.5, 12.5], 2000)).toStrictEqual(Array.from({ length: 2000 }, () => true));
+    expect(() => index.hides(12.5, 12.5)).toThrow(expect.objectContaining({ reason: 'cover-comparisons' }));
+  });
+
+  it('reads no band when a fill in the point’s cell paints it', () => {
+    // The wide fill lies in the row bands and the tall fill in the column bands, both over the point; reading either after the cell's 2000 fills would pass the limit before the 2000th query.
+    const index = new CoverIndex(BOUNDS, 10_000);
+    missesInCell(index, 1999);
+    index.add(fill([10.25, 10.25, 17.75, 17.75], 1999));
+    index.add(fill([10.25, 12.25, 74.75, 12.75], 2000));
+    index.add(fill([12.25, 10.25, 12.75, 74.75], 2001));
+    expect(queries(index, [12.5, 12.5], 2000)).toStrictEqual(Array.from({ length: 2000 }, () => true));
+    expect(() => index.hides(12.5, 12.5)).toThrow(expect.objectContaining({ reason: 'cover-comparisons' }));
   });
 
   it(

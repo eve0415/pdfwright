@@ -44,11 +44,8 @@ export const textRenderingMatrix = (state: GraphicsState, textMatrix: Matrix): M
 // The linear part of a matrix applied to a vector.
 const transformVector = ([a, b, c, d]: Matrix, x: number, y: number): readonly [number, number] => [a * x + c * y, b * x + d * y];
 
-// The y range of glyph-space corners in text space: transformed by the font's glyph matrix and put in order there, since a FontMatrix may flip the y axis or rotate.
-const textRange = (font: FontModel, corners: ReadonlyArray<readonly [number, number]>): readonly [number, number] => {
-  const ys = corners.map(([x, y]) => transformPoint(font.glyphMatrix, x, y)[1]);
-  return [Math.min(...ys), Math.max(...ys)];
-};
+// The text-space y of a glyph-space point, through the font's glyph matrix in the arithmetic order of transformPoint (ISO 32000-1:2008, 8.3.4).
+const textY = ([, b, , d, , f]: Matrix, x: number, y: number): number => b * x + d * y + f;
 
 const hasArea = ([left, bottom, right, top]: Rectangle): boolean => right > left && top > bottom;
 
@@ -63,24 +60,20 @@ interface TextExtent {
 
 const textExtent = (font: FontModel, glyph: FontGlyph | undefined): TextExtent => {
   const box = glyph?.type3Box !== undefined && hasArea(glyph.type3Box) ? glyph.type3Box : font.type3?.fontBBox;
+  // The y range of the glyph-space corners in text space is put in order there, since a FontMatrix may flip the y axis or rotate.
+  const matrix = font.glyphMatrix;
   if (box !== undefined) {
     const [left, bottom, right, top] = box;
-    const corners = [
-      [left, bottom],
-      [right, bottom],
-      [right, top],
-      [left, top],
-    ] as const;
-    return { range: textRange(font, corners), estimated: false };
+    const leftBottom = textY(matrix, left, bottom);
+    const rightBottom = textY(matrix, right, bottom);
+    const rightTop = textY(matrix, right, top);
+    const leftTop = textY(matrix, left, top);
+    return { range: [Math.min(leftBottom, rightBottom, rightTop, leftTop), Math.max(leftBottom, rightBottom, rightTop, leftTop)], estimated: false };
   }
   const { descent, ascent, estimated } = font.verticalExtent;
-  return {
-    range: textRange(font, [
-      [0, descent],
-      [0, ascent],
-    ]),
-    estimated,
-  };
+  const low = textY(matrix, 0, descent);
+  const high = textY(matrix, 0, ascent);
+  return { range: [Math.min(low, high), Math.max(low, high)], estimated };
 };
 
 // ISO 32000-1:2008, 8.3.4: transform each corner in the arithmetic order of transformPoint.
