@@ -3715,6 +3715,17 @@ const chargeMeasurements = () => {
           },
         };
       }),
+    'save.incrementalAddedObject': () =>
+      chargedOn(() => {
+        const document = loadDocument(paints, { parsedObjectCacheBytes: 0 });
+        document.object(pdfInteger(1));
+        return {
+          documents: [document],
+          call: () => {
+            document.save({ mode: 'incremental' }).toBytes();
+          },
+        };
+      }),
     'checkPdfX4.paints': () => charged(paints, document => checkPdfX4(document)),
     'compareDocuments.pages': () =>
       chargedOn(() => {

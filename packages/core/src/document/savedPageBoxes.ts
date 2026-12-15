@@ -103,6 +103,19 @@ const unchangedBox = (store: ObjectStore, edited: ObjectResolver, entry: BoxEntr
   );
 };
 
+// Whether an edit reaches the page or a page tree node above it. A page whose boundaries were loaded direct reads them from those dictionaries alone, so without such an edit they are unchanged; an object added under a number a box names is read only through a reference, and such a page holds none.
+const editedTree = (page: PageEntry, changes: ReadonlyMap<number, ObjectChange>): boolean => {
+  if (changes.has(page.reference.objectNumber)) {
+    return true;
+  }
+  for (let node = page.parent; node !== undefined; node = node.parent) {
+    if (changes.has(node.reference.objectNumber)) {
+      return true;
+    }
+  }
+  return false;
+};
+
 /** Validates changed page boundaries against their written coordinates, preserving unchanged input boxes. */
 export const validateSavedPageBoxes = (store: ObjectStore, pages: ReadonlyArray<PageEntry>, context: SavedBoxContext): void => {
   const edited = editedResolver(store, context.changes);
@@ -110,6 +123,9 @@ export const validateSavedPageBoxes = (store: ObjectStore, pages: ReadonlyArray<
   const cache = createInheritedCache();
   const editedCache = createInheritedCache();
   for (const page of pages) {
+    if (page.directBoxes && !editedTree(page, context.changes)) {
+      continue;
+    }
     for (const name of ['MediaBox', 'CropBox', 'BleedBox', 'TrimBox', 'ArtBox'] as const) {
       const entry = boxEntry(edited, page, { name, cache: editedCache });
       if (entry === undefined || unchangedBox(store, edited, entry)) {

@@ -17,6 +17,8 @@ export interface PageEntry {
   readonly reference: PdfReference;
   /** The page tree node the page sits under. */
   readonly parent: TreeNode | undefined;
+  /** True when, as loaded, no page boundary entry of the page or of a node above it is a reference or an array holding one, so that its boundaries change only through an edit of one of those dictionaries. */
+  readonly directBoxes: boolean;
 }
 
 /** The page tree nodes above a page, nearest first. */
@@ -54,6 +56,15 @@ const typeOf = (entries: PdfDictionaryEntries): string => {
 const label = (reference: PdfReference): string => `${String(reference.objectNumber)} ${String(reference.generation)} R`;
 
 type PendingNode = PageEntry & { readonly depth: number };
+
+const BOX_KEYS = ['MediaBox', 'CropBox', 'BleedBox', 'TrimBox', 'ArtBox'].map(name => pdfName(name).bytes);
+
+// ISO 32000-1:2008, 7.7.3.3, Table 30: the page boundaries, two of them inheritable (7.7.3.4). A boundary is read through its own reference and those of its items.
+const holdsNoBoxReference = (entries: PdfDictionaryEntries): boolean =>
+  BOX_KEYS.every(key => {
+    const value = entries.get(key);
+    return value?.kind !== 'reference' && (value?.kind !== 'array' || value.items.every(item => item.kind !== 'reference'));
+  });
 
 const nodeOf = (store: ObjectStore, reference: PdfDirectObject | undefined, parent: string): PdfDictionaryEntries => {
   // ISO 32000-1:2008, 7.7.3.2, Table 29, Kids: "An array of indirect references to the immediate children of this node. The children shall only be page objects or other page tree nodes."
@@ -94,9 +105,9 @@ export const enumeratePages = (store: ObjectStore, root: PdfDirectObject | undef
   }
   const pages: Array<PageEntry> = [];
   const visited = new Set<number>();
-  const stack: Array<PendingNode> = [{ reference: root, parent: undefined, depth: 1 }];
+  const stack: Array<PendingNode> = [{ reference: root, parent: undefined, depth: 1, directBoxes: true }];
   while (stack.length > 0) {
-    const { reference, parent, depth } = stack.pop() ?? { reference: root, parent: undefined, depth: 1 };
+    const { reference, parent, depth, directBoxes } = stack.pop() ?? { reference: root, parent: undefined, depth: 1, directBoxes: true };
     if (depth > options.maxPageTreeDepth) {
       throw new ResourceLimitError('max-page-tree-depth', `page tree exceeds maxPageTreeDepth (${String(options.maxPageTreeDepth)})`);
     }
@@ -106,8 +117,9 @@ export const enumeratePages = (store: ObjectStore, root: PdfDirectObject | undef
     visited.add(reference.objectNumber);
     const node = nodeOf(store, reference, parent === undefined ? 'catalog' : label(parent.reference));
     const type = typeOf(node);
+    const direct = directBoxes && holdsNoBoxReference(node);
     if (type === 'Page') {
-      pages.push({ reference, parent });
+      pages.push({ reference, parent, directBoxes: direct });
       continue;
     }
     if (type !== 'Pages') {
@@ -123,7 +135,7 @@ export const enumeratePages = (store: ObjectStore, root: PdfDirectObject | undef
       if (kid?.kind !== 'reference') {
         throw new ParseError(`page tree node ${label(reference)} has a kid that is not an indirect reference`, 0);
       }
-      stack.push({ reference: kid, parent: below, depth: depth + 1 });
+      stack.push({ reference: kid, parent: below, depth: depth + 1, directBoxes: direct });
     }
   }
   checkCount(store.deref(rootNode.get(COUNT)), pages.length, options);

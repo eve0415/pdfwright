@@ -68,7 +68,7 @@ describe('page tree', () => {
     const middle = { reference: pdfReference(4, 7), parent: root };
     const parent = { reference: pdfReference(12, 1), parent: middle };
     const reference = pdfReference(5, 3);
-    expect([ancestorsOf({ reference, parent }), ancestorsOf({ reference, parent: undefined })]).toStrictEqual([
+    expect([ancestorsOf({ reference, parent, directBoxes: true }), ancestorsOf({ reference, parent: undefined, directBoxes: true })]).toStrictEqual([
       [pdfReference(12, 1), pdfReference(4, 7), pdfReference(9, 2)],
       [],
     ]);
