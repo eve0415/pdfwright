@@ -98,6 +98,164 @@ const fixedBlock = (...codes: Array<Write>): Uint8Array => {
 
 const chunked = (data: Uint8Array): Uint8Array => concat([...inflateChunks(data)]);
 
+const latin1 = (bytes: Uint8Array): string => new TextDecoder('latin1').decode(bytes);
+
+// Literals that no two neighbours share, so that a byte written twice, dropped or written out of place changes the output.
+const literals = (count: number): Uint8Array => Uint8Array.from({ length: count }, (_, index) => (index * 37 + 11) % 256);
+const literalStream = (bytes: Uint8Array): Uint8Array => {
+  const writer = new BitWriter();
+  writer.writeBits(1, 1);
+  writer.writeBits(1, 2);
+  for (const byte of [...bytes, 256]) {
+    fixedSymbol(byte)(writer);
+  }
+  return zlib(writer.finish(), bytes);
+};
+
+describe('inflate output', () => {
+  it.each([
+    ['abc', 3, 3, 'abcabc'],
+    ['abcd', 4, 3, 'abcdabc'],
+    ['abc', 2, 3, 'abcbcb'],
+    ['abc', 1, 4, 'abccccc'],
+    // Past 32 bytes a copy is written in bulk: one copy without overlap, a fill for distance 1, and runs that double for distances 2 and 3.
+    ['abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMN', 40, 33, `abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNabcdefghijklmnopqrstuvwxyzABCDEFG`],
+    ['abc', 1, 40, `abc${'c'.repeat(40)}`],
+    ['abc', 2, 33, `abc${'bc'.repeat(16)}b`],
+    ['abcd', 3, 100, `abcd${'bcd'.repeat(33)}b`],
+  ])('copies a back-reference into %s at distance %i for %i bytes as %s', (start, distance, length, expected) => {
+    const output = new InflateOutput(1000, undefined);
+    output.append(new TextEncoder().encode(start));
+    output.copy(distance, length, 0);
+    expect(latin1(output.toUint8Array())).toBe(expected);
+  });
+
+  it('runs the stop checks once the literals written reach each further 65,536 bytes, before the byte that reaches it is written', () => {
+    const bytes = literals(200_000);
+    const seen: Array<number> = [];
+    let output: InflateOutput | undefined;
+    const meter = processedBytesBudget(1_000_000, [], 'maxProcessedBytes', [() => seen.push(output?.length ?? -1)]);
+    output = new InflateOutput(bytes.length, meter);
+    expect(inflateZlibInto(literalStream(bytes), output).data).toStrictEqual(bytes);
+    expect(seen).toStrictEqual([65_535, 131_071, 196_607]);
+  });
+
+  it('writes a metered back-reference that crosses the 65,536-byte stop point while the buffer holds exactly that many bytes', () => {
+    const output = new InflateOutput(1_000_000, processedBytesBudget(1_000_000));
+    const literalBytes = Array.from({ length: 65_530 }, (_, index) => index % 251);
+    for (const byte of literalBytes) {
+      output.push(byte);
+    }
+    output.copy(3, 10, 0);
+    const written = output.toUint8Array();
+    expect([written.length, output.length, [...written.subarray(65_520)]]).toStrictEqual([
+      65_540,
+      65_540,
+      [...literalBytes.slice(65_520), ...Array.from({ length: 10 }, (_, index) => literalBytes[65_527 + (index % 3)])],
+    ]);
+  });
+
+  it.each([0, 1, 255, 256, 257, 299, 300])('writes the literals that fit a meter with %i bytes left and refuses the next', remaining => {
+    const bytes = literals(300);
+    const meter = processedBytesBudget(remaining);
+    const output = new InflateOutput(bytes.length, meter);
+    const result = decodeOutcome(() => inflateZlibInto(literalStream(bytes), output).data);
+    expect([result, output.toUint8Array(), meter.used]).toStrictEqual(
+      remaining < bytes.length
+        ? [{ type: ResourceLimitError, reason: 'max-processed-bytes' }, bytes.slice(0, remaining), remaining + 1]
+        : [{ value: bytes }, bytes, 0],
+    );
+  });
+
+  it.each([0, 1, 255, 256, 257, 299, 300])('writes the literals that fit an output limit of %i bytes and refuses the next', limit => {
+    const bytes = literals(300);
+    const output = new InflateOutput(limit, undefined);
+    const result = decodeOutcome(() => inflateZlibInto(literalStream(bytes), output).data);
+    expect([result, output.toUint8Array()]).toStrictEqual([
+      limit < bytes.length ? { type: ResourceLimitError, reason: 'max-output-bytes' } : { value: bytes },
+      bytes.slice(0, limit),
+    ]);
+  });
+
+  it('refuses the literal past the room a settle leaves after other work charges the meter', () => {
+    const bytes = literals(300);
+    const meter = processedBytesBudget(500);
+    const output = new InflateOutput(1000, meter);
+    for (const byte of bytes.subarray(0, 100)) {
+      output.push(byte);
+    }
+    meter.charge(300);
+    output.settle();
+    const result = decodeOutcome(() => {
+      for (const byte of bytes.subarray(100)) {
+        output.push(byte);
+      }
+    });
+    expect([result, output.toUint8Array(), output.uncharged, meter.used]).toStrictEqual([
+      { type: ResourceLimitError, reason: 'max-processed-bytes' },
+      bytes.slice(0, 200),
+      0,
+      501,
+    ]);
+  });
+
+  describe('properties', () => {
+    type Step =
+      | { readonly kind: 'push'; readonly byte: number }
+      | { readonly kind: 'append'; readonly bytes: Uint8Array }
+      | {
+          readonly kind: 'copy';
+          readonly reach: number;
+          readonly length: { readonly from: 'distance'; readonly delta: number } | { readonly from: 'free'; readonly count: number };
+        };
+
+    const step: fc.Arbitrary<Step> = fc.oneof(
+      fc.integer({ min: 0, max: 255 }).map(byte => ({ kind: 'push', byte }) as const),
+      fc.uint8Array({ maxLength: 600, size: 'medium' }).map(bytes => ({ kind: 'append', bytes }) as const),
+      // The distance is drawn onto the last 300 bytes written, and the length either around the distance, where a copy starts or stops overlapping, or freely.
+      fc
+        .record({
+          reach: fc.nat(),
+          length: fc.oneof(
+            fc.integer({ min: -1, max: 1 }).map(delta => ({ from: 'distance', delta }) as const),
+            fc.integer({ min: 1, max: 258 }).map(count => ({ from: 'free', count }) as const),
+          ),
+        })
+        .map(({ reach, length }) => ({ kind: 'copy', reach, length }) as const),
+    );
+
+    it('holds the same bytes as a plain array model after every literal, stored run and back-reference', () => {
+      fc.assert(
+        fc.property(fc.array(step, { maxLength: 60, size: 'medium' }), steps => {
+          const output = new InflateOutput(Number.MAX_SAFE_INTEGER, undefined);
+          const model: Array<number> = [];
+          const states: Array<{ readonly written: Uint8Array; readonly expected: Uint8Array }> = [];
+          for (const next of steps) {
+            if (next.kind === 'push') {
+              output.push(next.byte);
+              model.push(next.byte);
+            } else if (next.kind === 'append') {
+              output.append(next.bytes);
+              model.push(...next.bytes);
+            } else if (model.length > 0) {
+              // A back-reference may only reach bytes already written.
+              const distance = 1 + (next.reach % Math.min(model.length, 300));
+              const length = next.length.from === 'distance' ? Math.max(1, distance + next.length.delta) : next.length.count;
+              output.copy(distance, length, 0);
+              const source = model.length - distance;
+              for (let index = 0; index < length; index++) {
+                model.push(model[source + index] ?? 0);
+              }
+            }
+            states.push({ written: output.toUint8Array(), expected: Uint8Array.from(model) });
+          }
+          expect(states.map(state => state.written)).toStrictEqual(states.map(state => state.expected));
+        }),
+      );
+    });
+  });
+});
+
 // The calls that decode raw deflate data (when given) and its zlib form through each decoder.
 const decoders = (raw: Uint8Array | undefined, wrapped: Uint8Array): Array<() => void> => [
   ...(raw === undefined
