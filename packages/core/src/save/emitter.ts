@@ -37,10 +37,12 @@ export class PdfEmitter {
     this.hashing = { hash, start: this.offset };
   }
 
-  /** Finishes the current chunk and returns the hash given to `hashFrom`, which has then been fed every byte emitted since. */
+  /** Finishes the current chunk, stops hashing and returns the hash given to `hashFrom`, which has then been fed every byte emitted since. */
   hashed(): Md5 | undefined {
     this.flush();
-    return this.hashing?.hash;
+    const hash = this.hashing?.hash;
+    this.hashing = undefined;
+    return hash;
   }
 
   // Feeds the part of `bytes`, emitted at offset `at`, that lies at or after the start of the hash.

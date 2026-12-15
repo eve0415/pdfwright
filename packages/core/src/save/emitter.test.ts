@@ -79,10 +79,14 @@ describe('emitted parts', () => {
     });
     emitter.writer.writeAscii('g');
     const hash = emitter.hashed();
+    // Taking the hash stops hashing, so bytes emitted after it, such as a trailer and footer, are not fed to it.
+    emitter.writer.writeAscii('h');
+    emitter.view(Uint8Array.of(9));
+    emitter.finishParts();
     const expected = createMd5()
       .update(Uint8Array.of(0xee, 0x65, 0x66, 4, 5, 6, 7, 8, 0x67))
       .digest();
-    expect([generated, hash === undefined ? undefined : [...hash.digest()]]).toStrictEqual([1, [...expected]]);
+    expect([generated, hash === undefined ? undefined : [...hash.digest()], emitter.hashed()]).toStrictEqual([1, [...expected], undefined]);
   });
 
   it.each([
