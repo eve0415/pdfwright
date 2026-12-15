@@ -3744,6 +3744,18 @@ const chargeMeasurements = () => {
     'placePage.segments': () => drawnPlacement(paintsSegments, inputs.objectsSource),
     'placePage.loadedTarget': () => drawnPlacement(inputs.placeSource, inputs.targetSource),
     'convertToCmyk.paints': () => charged(paints, document => convertToCmyk(document, conversionOptions)),
+    // A second conversion of the same document reads the profiles the first one read, so whether those reads are charged again is pinned here.
+    'convertToCmyk.secondCall': () =>
+      chargedOn(() => {
+        const document = loadDocument(paints);
+        convertToCmyk(document, conversionOptions);
+        return {
+          documents: [document],
+          call: () => {
+            convertToCmyk(document, conversionOptions);
+          },
+        };
+      }),
     'convertToCmyk.imageBytes': () => {
       const document = loadDocument(paints);
       const budget = createBudget([document]);
