@@ -760,6 +760,63 @@ describe('pdfx structural checker', () => {
       const document = raw({ page: '/Resources<</XObject<</X1 5 0 R>>>>', extra: [{ number: 5, body: form }] });
       expect(statusOf(document, 'X4-LZW')).toBe(status);
     });
+
+    // Object 9 has generation 0, so the annotation's AP entry cannot be read, and neither can the appearance streams that may hold inline images.
+    it.each<[string, string, 'violation' | 'not-checked']>([
+      ['alone', '', 'not-checked'],
+      ['beside a stream with an LZW filter', '/X 6 0 R', 'violation'],
+    ])('checks an annotation whose appearances name another generation of an object, %s', (_, other, status) => {
+      const report = checkPdfX4(
+        raw({
+          page: `/Resources<<>>/Annots[4 0 R]${other}`,
+          extra: [
+            { number: 4, body: '<</Type/Annot/Subtype/Square/Rect[0 0 1 1]/AP 9 1 R>>' },
+            { number: 6, body: streamBody('/Filter/LZWDecode', 'x') },
+            { number: 9, body: '<<>>' },
+          ],
+        }),
+      );
+      const lzwFinding = report.findings.find(item => item.rule === 'X4-LZW');
+      expect([lzwFinding?.status, lzwFinding?.detail.includes('content could not be parsed')]).toStrictEqual([status, status === 'not-checked']);
+      expect(['X4-JS', 'X4-EMBEDDED', 'X4-EXTERNAL'].map(rule => report.findings.find(item => item.rule === rule)?.status)).toStrictEqual([
+        'passed',
+        'passed',
+        'passed',
+      ]);
+    });
+
+    // The rule reads forms and tiling patterns before appearances and glyph descriptions, and reports the first stream that decides it.
+    it.each<[string, string, string, 'violation' | 'not-checked']>([
+      ['a form that does not decode before an appearance with an LZW inline image', '/Filter/FlateDecode', 'garbage', 'not-checked'],
+      ['a form with an LZW inline image before an appearance that does not decode', '', lzwImage, 'violation'],
+    ])('checks %s', (_, formFilter, formContent, status) => {
+      const appearance = status === 'violation' ? streamBody('/BBox[0 0 1 1]/Filter/FlateDecode', 'garbage') : streamBody('/BBox[0 0 1 1]', lzwImage);
+      const document = raw({
+        page: '/Resources<</XObject<</X1 5 0 R>>>>/Annots[4 0 R]',
+        extra: [
+          { number: 4, body: '<</Type/Annot/Subtype/Square/Rect[0 0 1 1]/AP<</N 6 0 R>>>>' },
+          { number: 5, body: streamBody(`/Type/XObject/Subtype/Form/BBox[0 0 1 1]${formFilter}`, formContent) },
+          { number: 6, body: appearance },
+        ],
+      });
+      expect(statusOf(document, 'X4-LZW')).toBe(status);
+    });
+
+    // Object 9 has generation 0, so a PatternType or Subtype naming generation 1 cannot be read, and the rule cannot tell whether the stream is a tiling pattern or the dictionary a Type 3 font.
+    it.each<[string, string, TestObject, ReadonlyArray<string>]>([
+      [
+        'a stream whose PatternType',
+        '/Resources<</Pattern<</P1 5 0 R>>>>',
+        { number: 5, body: streamBody('/PatternType 9 1 R', 'x') },
+        ['passed', 'passed', 'passed'],
+      ],
+      ['a font whose Subtype', '/Resources<</Font<</F1 5 0 R>>>>', { number: 5, body: '<</Type/Font/Subtype 9 1 R>>' }, ['passed', 'not-checked', 'passed']],
+    ])('checks %s names another generation of an object', (_, page, object, others) => {
+      const report = checkPdfX4(raw({ page, extra: [object, { number: 9, body: '<<>>' }] }));
+      const lzwFinding = report.findings.find(item => item.rule === 'X4-LZW');
+      expect([lzwFinding?.status, lzwFinding?.detail.includes('content could not be parsed')]).toStrictEqual(['not-checked', true]);
+      expect(['X4-JS', 'X4-EMBEDDED', 'X4-EXTERNAL'].map(rule => report.findings.find(item => item.rule === rule)?.status)).toStrictEqual(others);
+    });
   });
 
   it.each<PdfX4RuleId>(['X4-LZW', 'X4-EMBEDDED', 'X4-EXTERNAL', 'X4-JS'])('leaves %s not checked while a reachable object cannot be parsed', rule => {
