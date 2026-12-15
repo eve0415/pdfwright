@@ -19,7 +19,7 @@ import { pdfName } from '../object/pdfObject.ts';
 import { isSourceStreamBytes, streamSpans } from '../object/streamBytes.ts';
 import { isWhitespace } from '../parse/characterClass.ts';
 
-import { paeth, predictorInputLimit, predictorRowBytes, undoTiffComponents, validatePredictor, wholeTiffComponents } from './predictor.ts';
+import { predictorInputLimit, predictorRowBytes, undoPngBytes, undoTiffComponents, validatePredictor, wholeTiffComponents } from './predictor.ts';
 
 type Deref = (value: PdfDirectObject | undefined) => PdfObject | undefined;
 
@@ -730,21 +730,8 @@ const pngRows = function* (source: ByteSource, writer: ChunkWriter, parameters: 
       if (tag > 4) {
         throw new ParseError(`unknown PNG predictor tag ${String(tag)}`, start, 'stream-data');
       }
-      for (let index = from; index < to; index++) {
-        const left = index >= bytesPerPixel ? (tagged[1 + index - bytesPerPixel] ?? 0) : 0;
-        const up = above[index] ?? 0;
-        let prediction = 0;
-        if (tag === 1) {
-          prediction = left;
-        } else if (tag === 2) {
-          prediction = up;
-        } else if (tag === 3) {
-          prediction = Math.floor((left + up) / 2);
-        } else if (tag === 4) {
-          prediction = paeth(left, up, index >= bytesPerPixel ? (above[index - bytesPerPixel] ?? 0) : 0);
-        }
-        tagged[1 + index] = ((tagged[1 + index] ?? 0) + prediction) % 256;
-      }
+      // The row above is empty until the first whole row has been undone.
+      undoPngBytes(tag, tagged, 1, tagged, 1, above.length > 0 ? above : undefined, 0, from, to, bytesPerPixel);
     };
     let filled = 0;
     let undone = 0;

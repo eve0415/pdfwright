@@ -282,6 +282,18 @@ const unfilter = (input: {
     }
     // PNG Third Edition, 9.2 to 9.4 define the same None, Sub, Up, Average and Paeth filters as the PDF PNG predictors.
     const rows = undoPredictor(slice, { predictor: 15, colors: channels, bitsPerComponent: header.bitDepth, columns: pass.width }, undefined);
+    position += length;
+    // PNG Third Edition, 8.2: without interlacing, one pass holds the scanlines from top to bottom, each from left to right; 7.2: a sample of 8 bits is a whole byte, and one of 16 bits two bytes, the most significant first.
+    if (!header.interlaced && header.bitDepth === 8) {
+      samples.set(rows);
+      continue;
+    }
+    if (!header.interlaced && header.bitDepth === 16) {
+      for (let index = 0; index < samples.length; index++) {
+        samples[index] = (rows[index * 2] ?? 0) * 256 + (rows[index * 2 + 1] ?? 0);
+      }
+      continue;
+    }
     for (let row = 0; row < pass.height; row++) {
       const bytes = rows.subarray(row * pass.rowBytes, (row + 1) * pass.rowBytes);
       const target = (pass.y + row * pass.stepY) * header.width;
@@ -292,7 +304,6 @@ const unfilter = (input: {
         }
       }
     }
-    position += length;
   }
 };
 
@@ -506,8 +517,8 @@ const concatenate = (parts: ReadonlyArray<Uint8Array>): Uint8Array => {
 const checkIndices = (samples: Uint8Array | Uint16Array, palette: Uint8Array, offset: number): void => {
   const entries = palette.length / 3;
   // PNG Third Edition, 11.2.2: an indexed-colour pixel is an index into PLTE, so an index past the last entry names no colour.
-  for (const index of samples) {
-    if (index >= entries) {
+  for (let position = 0; position < samples.length; position++) {
+    if ((samples[position] ?? 0) >= entries) {
       fail(offset, 'palette index is past the last PLTE entry');
     }
   }
