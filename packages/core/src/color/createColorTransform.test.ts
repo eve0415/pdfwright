@@ -555,9 +555,9 @@ describe('recorded conversions', () => {
 describe('row conversion', () => {
   it('converts 8-bit RGB rows like scalar calls through cache hits, slot collisions, re-misses and a second call', () => {
     const transform = createColorTransform(calRgb, rowDestination(), relative);
-    // The cache slot is (251 r + 17 g + b) mod 65536, and 251 · 1 + 17 · -15 + 4 = 0, so these two pixels share a slot.
+    // The cache slot is the top 16 bits of imul(65536 r + 256 g + b, 0x9e3779b1), which is 64388 for both of these pixels.
     const first = [100, 120, 80];
-    const second = [101, 105, 84];
+    const second = [96, 114, 69];
     const [firstOutput, secondOutput] = [scalarRow8(transform, [first]), scalarRow8(transform, [second])];
     expect(new Set(firstOutput).size).toBe(4);
     expect(firstOutput).not.toStrictEqual(secondOutput);
@@ -684,12 +684,12 @@ describe('row conversion', () => {
 });
 
 describe('properties', () => {
-  // Pixels drawn from a small palette, so rows repeat pixels; each pair below differs by (+1, -15, +4) and so shares a cache slot.
+  // Pixels drawn from a small palette, so rows repeat pixels; each of the first two pairs below shares a cache slot.
   const palette = [
     [100, 120, 80],
-    [101, 105, 84],
+    [96, 114, 69],
     [30, 200, 10],
-    [31, 185, 14],
+    [34, 206, 21],
     [0, 0, 0],
     [255, 255, 255],
   ];

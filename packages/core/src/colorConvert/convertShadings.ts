@@ -10,7 +10,6 @@ import type { CarrierSeen, ResourceCarrier } from './resourceCarriers.ts';
 import type { RewriteColorOptions } from './rewriteContent.ts';
 import type { ConvertedCmykFunction } from './stitchCmykFunction.ts';
 
-import { createColorTransform } from '../color/createColorTransform.ts';
 import { internalsOf } from '../document/documentInternals.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { decodedData } from '../font/fontValues.ts';
@@ -19,6 +18,7 @@ import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfName, pdfReal } from '../object/pdfObject.ts';
 import { walkResources } from '../resourceGraph/walkResources.ts';
 
+import { conversionTransform } from './conversionTransforms.ts';
 import { deleteDiscarded, discardedFunctionObjects } from './discardedObjects.ts';
 import { carrierScanBudget, scanShadingIntents, useKey } from './paintScan.ts';
 import { checkConversionRefusals } from './preflight.ts';
@@ -134,11 +134,7 @@ const evaluator = (document: LoadedDocument, value: PdfDirectObject, channels: n
 const transformFor = (context: ShadingContext, source: ColorSource): ColorTransform => {
   const intent =
     context.options.intent === undefined || context.options.intent === 'document' ? (context.intent ?? 'relativeColorimetric') : context.options.intent;
-  return createColorTransform(source, context.options.outputProfile, {
-    intent,
-    blackPointCompensation: context.options.blackPointCompensation !== false,
-    lut8LabEncoding: context.options.lut8LabEncoding ?? 'icc',
-  });
+  return conversionTransform(context.options, source, intent);
 };
 
 const backgroundFor = (value: PdfDirectObject | undefined, channels: number, transform: ColorTransform): PdfDirectObject | undefined => {

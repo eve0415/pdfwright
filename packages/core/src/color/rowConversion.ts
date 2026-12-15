@@ -5,8 +5,9 @@ export interface RowConverters {
   readonly convertRow16: (input: Uint16Array, output: Uint16Array, pixels: number) => void;
 }
 
-const cacheSlot = (red: number, green: number, blue: number): number => (red * 251 + green * 17 + blue) % 65_536;
 const cacheKey = (red: number, green: number, blue: number): number => red * 65_536 + green * 256 + blue;
+// Fibonacci hashing: the top 16 bits of the key times 2^32 divided by the golden ratio spread neighbouring colours across the 65,536 slots.
+const cacheSlot = (red: number, green: number, blue: number): number => Math.imul(cacheKey(red, green, blue), 0x9e_37_79_b1) >>> 16;
 
 export const createRowConverters = (
   convert: (input: Float64Array, output: Float64Array) => void,
