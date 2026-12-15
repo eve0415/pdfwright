@@ -30,7 +30,7 @@ const DEFAULT_CMYK = pdfName('DefaultCMYK').bytes;
 const FILTER = pdfName('Filter').bytes;
 const DECODE_PARMS = pdfName('DecodeParms').bytes;
 
-// The identity of each profile stream read so far, per document, so that the check repeated before each conversion pass decodes a profile once. An edit stores a new object, which misses.
+// The identity of each profile stream read so far, per document, so that the check repeated before each conversion pass, and in later conversions of the same document, decodes a profile once. An edit stores a new object, which misses.
 const profileIdentities = new WeakMap<DocumentInternals, WeakMap<PdfStream, Uint8Array>>();
 
 const holdsReference = (value: PdfObject | undefined): boolean => {
@@ -99,7 +99,7 @@ const profileIdentityIn = (document: LoadedDocument, value: PdfDirectObject | un
     throw new ValidationError(`ICC profile stream cannot be read: ${bytes}`, 'unreadable-resource');
   }
   const { identity } = parseIccProfile(bytes);
-  // ISO 32000-1:2008, 7.3.8.2, Table 5: Filter and DecodeParms may name objects, which an edit can change while the stream stays the same object.
+  // ISO 32000-1:2008, 7.3.10: any value in Filter or DecodeParms may be an indirect reference, whose object an edit can change while the stream stays the same object.
   if (!holdsReference(stream.dictionary.get(FILTER)) && !holdsReference(stream.dictionary.get(DECODE_PARMS))) {
     identities.set(stream, identity);
   }
