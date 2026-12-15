@@ -8,6 +8,7 @@ import { comparison } from '../../../core/src/testing/byteComparison.ts';
 
 import { encodeCompressedBlock } from './compressBlock.ts';
 import { createMatchFinder } from './matchFinder.ts';
+import { LITERAL_BASE, LITERAL_BITS, MATCH_BASE, MATCH_BITS } from './predefinedTables.ts';
 
 const frameWithBlock = (body: Uint8Array): Uint8Array => {
   const frame = new Uint8Array(9 + body.length);
@@ -65,6 +66,30 @@ const parseOf = (lengths: ReadonlyArray<{ readonly literalLength: number; readon
   return { parse: { literals, sequences, trailingLiterals: 0 }, content };
 };
 
+/** A parse with the given lengths in its second sequence, both sequences copying four bytes back, and the content it describes. */
+const secondSequence = (literalLength: number, matchLength: number) => {
+  const literals = pseudoRandom(4 + literalLength);
+  const sequences = [
+    { literalLength: 4, matchLength: 4, offset: 4 },
+    { literalLength, matchLength, offset: 4 },
+  ];
+  const content: Array<number> = [];
+  let literalPosition = 0;
+  for (const sequence of sequences) {
+    for (let index = 0; index < sequence.literalLength; index++) {
+      content.push(literals[literalPosition++] ?? 0);
+    }
+    for (let index = 0; index < sequence.matchLength; index++) {
+      content.push(content[content.length - sequence.offset] ?? 0);
+    }
+  }
+  return { parse: { literals, sequences, trailingLiterals: 0 }, content: Uint8Array.from(content) };
+};
+
+/** The first and last length of each code in RFC 8878, 3.1.1.3.2.1.1, Tables 16 and 17. */
+const codeEdges = (bases: ReadonlyArray<number>, bits: ReadonlyArray<number>): Array<number> =>
+  bases.flatMap((base, symbol) => [base, base + 2 ** (bits[symbol] ?? 0) - 1]);
+
 describe('predefined-table Zstandard blocks', () => {
   it('encodes repeated text with raw literals and predefined FSE sequences', () => {
     const input = new TextEncoder().encode(`${'abcd'.repeat(400)}--${'WXYZ'.repeat(700)}`);
@@ -100,6 +125,17 @@ describe('predefined-table Zstandard blocks', () => {
     { name: 'match length 131071', lengths: [{ literalLength: 1, matchLength: 131_071 }] },
   ])('encodes long literal and match lengths: $name', ({ lengths }) => {
     const { parse, content } = parseOf(lengths);
+    expect(comparison(decompress(frameWithBlock(encodeCompressedBlock(parse))), content)).toStrictEqual([content.byteLength, -1]);
+  });
+
+  // RFC 8878, 3.1.1.2.4: a block decodes to at most 128 KiB, so the last length of the last codes is encoded only by the tests further down.
+  it.each(
+    [
+      ...codeEdges(LITERAL_BASE, LITERAL_BITS).map(literalLength => ({ name: `literal length ${String(literalLength)}`, literalLength, matchLength: 4 })),
+      ...codeEdges(MATCH_BASE, MATCH_BITS).map(matchLength => ({ name: `match length ${String(matchLength)}`, literalLength: 1, matchLength })),
+    ].filter(({ literalLength, matchLength }) => 8 + literalLength + matchLength <= 131_072),
+  )('encodes $name, the first or last of its code', ({ literalLength, matchLength }) => {
+    const { parse, content } = secondSequence(literalLength, matchLength);
     expect(comparison(decompress(frameWithBlock(encodeCompressedBlock(parse))), content)).toStrictEqual([content.byteLength, -1]);
   });
 
@@ -169,6 +205,7 @@ describe('predefined-table Zstandard blocks', () => {
   it.each([
     { name: 'literal length 131,072', sequence: { literalLength: 131_072, matchLength: 4, offset: 1 } },
     { name: 'match length 131,075', sequence: { literalLength: 1, matchLength: 131_075, offset: 1 } },
+    { name: 'match length 2', sequence: { literalLength: 1, matchLength: 2, offset: 1 } },
   ])('refuses $name, which no predefined code covers', ({ sequence }) => {
     const encode = () => encodeCompressedBlock({ literals: new Uint8Array(sequence.literalLength), sequences: [sequence], trailingLiterals: 0 });
     expect(encode).toThrow(InvalidArgumentError);
