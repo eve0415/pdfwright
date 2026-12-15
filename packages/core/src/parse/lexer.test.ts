@@ -252,6 +252,32 @@ describe('pdf lexer', () => {
     expect(lex(' --300 ').tokens).toStrictEqual([{ kind: 'invalid', reason: 'malformed-number', start: 1, end: 6 }]);
   });
 
+  // 15 digits are the most that the fast path reads by division; in the 16-digit cases, digits accumulated in a double and divided once round differently from Number().
+  it.each([
+    '-0.0',
+    '-.0',
+    '-0.',
+    '+0.',
+    '+.5',
+    '5.',
+    '-5.',
+    '000.5',
+    '-0000000000000.25',
+    '0000000000000000.25',
+    '.000000000000001',
+    '-.000000000000001',
+    '123456789012345.',
+    '-12345678.9012345',
+    '99999999999999.9',
+    '988.0044406058927',
+    '-99.95696401807801',
+    '+901110828492470.3',
+    '0.1234567890123456789',
+  ])('reads the real %s as Number() rounds its spelling, with zero unsigned', text => {
+    const value = Number(text);
+    expect(lex(text).tokens).toStrictEqual([{ kind: 'real', value: value === 0 ? 0 : value, start: 0, end: text.length }]);
+  });
+
   it('recognises keywords and reports other regular runs as operators', () => {
     expect(summaries('true false null obj endobj stream endstream R xref trailer startxref BT Tf')).toStrictEqual([
       'true',
@@ -690,5 +716,27 @@ describe('names and keywords', () => {
       expect(() => source.next()).toThrow(WindowEndError);
       expect(source.scanned).toBe(scanned);
     }
+  });
+});
+
+const digitRun = (maxLength: number): fc.Arbitrary<string> => fc.string({ unit: fc.constantFrom('0', '1', '2', '3', '4', '5', '6', '7', '8', '9'), maxLength });
+
+describe('properties', () => {
+  const real = fc
+    .tuple(fc.constantFrom('', '+', '-'), fc.nat({ max: 3 }), digitRun(17), digitRun(17))
+    .filter(([, zeros, integer, fraction]) => zeros + integer.length + fraction.length > 0)
+    .map(([sign, zeros, integer, fraction]) => `${sign}${'0'.repeat(zeros)}${integer}.${fraction}`);
+
+  it('reads every real as Number() rounds its spelling, with zero unsigned', () => {
+    fc.assert(
+      fc.property(real, text => {
+        const number = Number(text);
+        const value = number === 0 ? 0 : number;
+        expect(lex(`${text} ${text}`).tokens).toStrictEqual([
+          { kind: 'real', value, start: 0, end: text.length },
+          { kind: 'real', value, start: text.length + 1, end: 2 * text.length + 1 },
+        ]);
+      }),
+    );
   });
 });

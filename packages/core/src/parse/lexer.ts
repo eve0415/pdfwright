@@ -160,6 +160,12 @@ const isDigit = (byte: number | undefined): boolean => byte !== undefined && byt
 
 const startsNumber = (byte: number): boolean => isDigit(byte) || byte === 0x2b || byte === 0x2d || byte === 0x2e;
 
+// Every power of ten up to 10^15 is an exact double, written out so that no engine rounds it.
+const POWERS_OF_TEN = [1, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15] as const;
+
+// A real of at most this many digits has an integer mantissa below 2^53, an exact double.
+const EXACT_REAL_DIGITS = 15;
+
 type NumberToken = Extract<Token, { kind: 'integer' | 'real' | 'invalid' }>;
 
 // ISO 32000-1:2008, 7.3.3: "An integer shall be written as one or more decimal digits optionally preceded by a sign." and "A real value shall be written as one or more decimal digits with an optional sign and a leading, trailing, or embedded PERIOD (2Eh) (decimal point)."
@@ -178,10 +184,15 @@ const numberToken = (bytes: Uint8Array, from: number, to: number, base = 0): Num
     index++;
   }
   let period = false;
+  // All the digits read as one integer, and how many of them follow the period.
+  let mantissa = integer;
+  let fraction = 0;
   if (index < to && bytes[index] === 0x2e) {
     period = true;
     index++;
     while (index < to && isDigit(bytes[index])) {
+      mantissa = mantissa * 10 + ((bytes[index] ?? 0) - 0x30);
+      fraction++;
       digits++;
       index++;
     }
@@ -190,7 +201,9 @@ const numberToken = (bytes: Uint8Array, from: number, to: number, base = 0): Num
     return { kind: 'invalid', reason: 'malformed-number', start, end };
   }
   if (period) {
-    const value = Number(latin1(bytes, from, to));
+    // An exact mantissa over an exact power of ten is one correctly rounded division, which equals the decimal spelling rounded to the nearest double as Number() rounds it (Clinger's fast path).
+    const power = POWERS_OF_TEN[fraction];
+    const value = digits <= EXACT_REAL_DIGITS && power !== undefined ? (bytes[from] === 0x2d ? -mantissa : mantissa) / power : Number(latin1(bytes, from, to));
     if (!Number.isFinite(value)) {
       return { kind: 'invalid', reason: 'real-out-of-range', start, end };
     }
