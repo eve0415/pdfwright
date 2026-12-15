@@ -118,6 +118,7 @@
     "convertToCmyk.secondCall": 1012625,
     "convertToCmyk.imageBytes": 6,
     "save.convertedImage": 7734,
+    "save.convertedImageFallback": 7887,
     "save.full": 91124,
     "save.fullPacked": 91124,
     "save.incremental": 71353,

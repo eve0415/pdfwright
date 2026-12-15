@@ -110,6 +110,8 @@ export class FullRewriter {
   private entries = new Map<number, Entry>();
   private readonly clean: Array<CleanObject> = [];
   private readonly rewritten = new Map<number, RewrittenObject>();
+  // The length of each produced stream as the first layout measured it, so that a second layout generates the stream again only to hash it.
+  private readonly producedLengths = new Map<number, number>();
   private readonly dropped = new Set<number>();
   private readonly candidates: Array<RewriteCandidate> | undefined;
   private readonly packingWarnings = new Map<number, Array<SaveWarning>>();
@@ -449,7 +451,8 @@ export class FullRewriter {
         emitMerged(emitter, value, context);
         emitter.writer.writeAscii('\nendobj\n');
       } else {
-        const length = writeProducedStream(emitter, value, { stream: produced, context });
+        const length = writeProducedStream(emitter, value, { stream: produced, context, measured: this.producedLengths.get(number) });
+        this.producedLengths.set(number, length);
         emitter.writer.writeAscii('\nendobj\n');
         this.entries.set(produced.lengthNumber, { objectNumber: produced.lengthNumber, type: 1, field: emitter.offset, generation: 0 });
         writeLengthObject(emitter, produced, length);

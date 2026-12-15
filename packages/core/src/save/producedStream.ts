@@ -26,8 +26,12 @@ export const numberStreams = (streams: ReadonlyMap<number, StreamProducer>, firs
   return numbered;
 };
 
-/** ISO 32000-1:2008, 7.3.10, Example 3: the unknown stream length is an indirect integer object following its data. Returns the length of the data, which the Length object records. */
-export const writeProducedStream = (emitter: PdfEmitter, value: PdfObject, input: { stream: NumberedStream; context: MergeContext }): number => {
+/** ISO 32000-1:2008, 7.3.10, Example 3: the unknown stream length is an indirect integer object following its data. Returns the length of the data, which the Length object records; `measured` is that length from an earlier layout of the same save. */
+export const writeProducedStream = (
+  emitter: PdfEmitter,
+  value: PdfObject,
+  input: { stream: NumberedStream; context: MergeContext; measured?: number | undefined },
+): number => {
   if (value.kind !== 'stream') {
     throw new Error('a produced object must be a stream');
   }
@@ -37,7 +41,7 @@ export const writeProducedStream = (emitter: PdfEmitter, value: PdfObject, input
   mergeSerialize(writer, { kind: 'dictionary', entries: dictionary }, input.context);
   writer.writeAscii('\nstream\n');
   emitter.view(writer.toUint8Array());
-  const length = emitter.produced(input.stream.produce);
+  const length = emitter.produced(input.stream.produce, input.measured);
   emitter.writer.writeAscii('\nendstream');
   return length;
 };

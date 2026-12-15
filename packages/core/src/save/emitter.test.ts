@@ -85,6 +85,39 @@ describe('emitted parts', () => {
     expect([generated, hash === undefined ? undefined : [...hash.digest()]]).toStrictEqual([1, [...expected]]);
   });
 
+  it.each([
+    ['generates a stream whose length is not given', false, undefined, 1],
+    ['takes a given length without generating the stream', false, 3, 0],
+    ['generates a stream whose length is given while hashing', true, 3, 1],
+  ] as const)('%s', (_, hashing, measured, expectedGenerated) => {
+    const emitter = new PdfEmitter();
+    emitter.writer.writeAscii('a');
+    const hash = createMd5();
+    if (hashing) {
+      emitter.hashFrom(hash);
+    }
+    let generated = 0;
+    const length = emitter.produced(function* () {
+      generated++;
+      yield Uint8Array.of(6);
+      yield Uint8Array.of(7, 8);
+    }, measured);
+    emitter.writer.writeAscii('b');
+    emitter.hashed();
+    const whileEmitting = generated;
+    expect([whileEmitting, length, emitter.offset, [...hash.digest()]]).toStrictEqual([
+      expectedGenerated,
+      3,
+      5,
+      [
+        ...createMd5()
+          .update(hashing ? Uint8Array.of(6, 7, 8, 0x62) : new Uint8Array())
+          .digest(),
+      ],
+    ]);
+    expect([...emittedChunks(emitter.finishParts())].map(chunk => [...chunk])).toStrictEqual([[0x61], [6], [7, 8], [0x62]]);
+  });
+
   it('has no hash unless one is given', () => {
     const emitter = new PdfEmitter();
     emitter.writer.writeAscii('a');

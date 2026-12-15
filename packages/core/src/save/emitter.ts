@@ -91,13 +91,17 @@ export class PdfEmitter {
     }
   }
 
-  /** Generates a repeatable stream once, to measure its space and feed any hash, and returns its length without retaining its bytes. */
-  produced(produce: () => Generator<Uint8Array>): number {
+  /** Reserves the space of a repeatable stream without retaining its bytes, and returns its length. The stream is generated once to measure it and feed any hash, unless `measured` gives its length and no hash is being fed. */
+  produced(produce: () => Generator<Uint8Array>, measured?: number): number {
     this.flush();
     let length = 0;
-    for (const chunk of produce()) {
-      this.feed(chunk, this.flushed + length);
-      length += chunk.length;
+    if (measured !== undefined && this.hashing === undefined) {
+      length = measured;
+    } else {
+      for (const chunk of produce()) {
+        this.feed(chunk, this.flushed + length);
+        length += chunk.length;
+      }
     }
     this.chunks.push({ length, produce });
     this.flushed += length;

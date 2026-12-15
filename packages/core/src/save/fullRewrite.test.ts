@@ -644,6 +644,54 @@ describe('full rewrite', () => {
     expect([whileSaving, generated, hex(md5(bytes))]).toStrictEqual([1, 2, digest]);
   });
 
+  const ID = `/ID[<${'aa'.repeat(16)}><${'bb'.repeat(16)}>]`;
+  // A far object puts the cross-reference stream past the reader cutoff, so the packed layout is discarded and the save writes the preserve layout instead. A stream is generated again in that layout only to hash it for a derived identifier (ISO 32000-1:2008, 14.4).
+  it.each([
+    ['classic', 'derives its identifier', ID, 'derive', 2, 'a'.repeat(32), '9431ea4a3fafb3b4c85b84503dfbec53'],
+    ['classic', 'has no identifier', '', 'derive', 1, undefined, '5f374a81d649c5c507526903fa9132b2'],
+    ['classic', 'is given an identifier', ID, 'given', 1, 'c'.repeat(32), '099469dc3a6bb521e6fc62da43b796a1'],
+    ['stream', 'derives its identifier', ID, 'derive', 2, 'a'.repeat(32), '278c6be606e180a50b156df97fd1a5e5'],
+    ['stream', 'has no identifier', '', 'derive', 1, undefined, 'bda096c2f31a5584432372387c99dc24'],
+  ] as const)('writes the preserve layout when packing a %s source that %s falls back', (xref, _, id, fileIdentifier, whileSaving, first, digest) => {
+    const trailer = `/Root 1 0 R${id}`;
+    const source = buildPdf(
+      [
+        { xref, objects: [catalog, pages, page, content, { number: 5, body: '(placeholder)' }], trailer },
+        { xref, objects: [{ number: 300, body: '(far)' }], trailer },
+      ],
+      { header: '%PDF-1.5' },
+    ).bytes;
+    const save = (objectStreams: 'generate' | 'preserve') => {
+      const document = loadDocument(source);
+      const edited = internalsOf(document)?.objects;
+      if (edited === undefined) {
+        throw new Error('missing document internals');
+      }
+      let generated = 0;
+      edited.setProduced(pdfReference(5, 0), new PdfDictionaryEntries([[pdfName('Type').bytes, pdfName('Example')]]), function* () {
+        generated++;
+        yield latin1Bytes('first');
+        yield latin1Bytes('second');
+      });
+      const saved = document.save({
+        mode: 'full',
+        objectStreams,
+        fileIdentifier: fileIdentifier === 'given' ? [new Uint8Array(16).fill(0xcc), new Uint8Array(16).fill(0xdd)] : 'derive',
+      });
+      const counted = generated;
+      return { saved, counted, bytes: saved.toBytes() };
+    };
+    const fallback = save('generate');
+    const preserved = save('preserve');
+    expect([
+      fallback.saved.warnings.map(warning => warning.code),
+      fallback.counted,
+      identifierOf([fallback.bytes])?.[0],
+      hex(md5(fallback.bytes)),
+    ]).toStrictEqual([['object-streams-skipped'], whileSaving, first, digest]);
+    expect(fallback.bytes).toStrictEqual(preserved.bytes);
+  });
+
   // ISO 32000-1:2008, 7.5.4: entry 0 heads the free list with generation 65,535, and a generation that reaches 65,535 is not incremented.
   it.each([
     ['nothing is free', [], undefined, /\nxref\n0 5\n0000000000 65535 f \n(?:\d{10} 00000 n \n){4}trailer\n/u],
