@@ -140,6 +140,21 @@ describe('inflate output', () => {
     expect(seen).toStrictEqual([65_535, 131_071, 196_607]);
   });
 
+  it('writes a metered back-reference that crosses the 65,536-byte stop point while the buffer holds exactly that many bytes', () => {
+    const output = new InflateOutput(1_000_000, processedBytesBudget(1_000_000));
+    const literalBytes = Array.from({ length: 65_530 }, (_, index) => index % 251);
+    for (const byte of literalBytes) {
+      output.push(byte);
+    }
+    output.copy(3, 10, 0);
+    const written = output.toUint8Array();
+    expect([written.length, output.length, [...written.subarray(65_520)]]).toStrictEqual([
+      65_540,
+      65_540,
+      [...literalBytes.slice(65_520), ...Array.from({ length: 10 }, (_, index) => literalBytes[65_527 + (index % 3)])],
+    ]);
+  });
+
   it.each([0, 1, 255, 256, 257, 299, 300])('writes the literals that fit a meter with %i bytes left and refuses the next', remaining => {
     const bytes = literals(300);
     const meter = processedBytesBudget(remaining);
