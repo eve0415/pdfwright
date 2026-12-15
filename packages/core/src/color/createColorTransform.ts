@@ -1,15 +1,15 @@
 import type { IccProfile } from '../icc/iccProfile.ts';
 import type { RenderingIntent, Xyz } from '../icc/iccStructure.ts';
 import type { CalGraySource, CalRgbSource } from './calibratedSource.ts';
-import type { PcsValue } from './profilePipeline.ts';
+import type { CompiledSource, PcsValue } from './profilePipeline.ts';
 import type { RowConverters } from './rowConversion.ts';
 
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { colorSpaceChannels } from '../icc/iccStructure.ts';
 
-import { blackPointCompensation } from './blackPoint.ts';
+import { blackPointScaling } from './blackPoint.ts';
 import { calibratedProfile } from './calibratedSource.ts';
-import { D50, labToXyz } from './pcs.ts';
+import { D50, labToXyz, labToXyzInto } from './pcs.ts';
 import { compileDestination, compileSource } from './profilePipeline.ts';
 import { createRowConverters } from './rowConversion.ts';
 
@@ -61,53 +61,69 @@ export const createColorTransform = (source: ColorSource, destination: IccProfil
   const sourceProfile = source.kind === 'icc' ? source.profile : calibratedProfile(source);
   const inputChannels = colorSpaceChannels(sourceProfile.header.colorSpace);
   const outputChannels = colorSpaceChannels(destination.header.colorSpace);
-  const fromDevice = compileSource(sourceProfile, options.intent, encoding);
+  const fromDevice = compileSource(sourceProfile, options.intent, encoding, 'values');
   const toDevice = compileDestination(destination, options.intent, encoding);
   const sourceWhite = mediaWhite(sourceProfile);
   const destinationWhite = mediaWhite(destination);
-  const compensate = blackPointCompensation(sourceProfile, destination, {
+  const scaling = blackPointScaling(sourceProfile, destination, {
     intent: options.intent,
     requested: options.blackPointCompensation,
     option: encoding,
   });
+  const [ratioX, ratioY, ratioZ] = scaling?.ratio ?? [1, 1, 1];
+  const [offsetX, offsetY, offsetZ] = scaling?.offset ?? [0, 0, 0];
   // The PCS value and the device colour of the colour being converted: 3 and at most 15 entries, constant-size scratch that is not counted against any limit.
   const pcsValues = new Float64Array(3);
   const device = new Float64Array(outputChannels);
   const absoluteIntent = options.intent === 'absoluteColorimetric';
-  const convert = (input: Float64Array, output: Float64Array): void => {
-    if (input.length !== inputChannels || output.length < outputChannels) {
-      throw new InvalidArgumentError('colour transform buffer dimensions differ from profile channels');
-    }
-    for (const value of input) {
-      if (!Number.isFinite(value)) {
-        throw new InvalidArgumentError('colour components must be finite');
+  // ICC.1:2022, 6.2.2 maps media white to PCS white; keep the no-ink endpoint exact across non-absolute intents.
+  const whiteToNoInk = sourceProfile.header.colorSpace === 'RGB' && destination.header.colorSpace === 'CMYK' && !absoluteIntent;
+  const converter =
+    (source: CompiledSource) =>
+    (input: Float64Array, output: Float64Array): void => {
+      if (input.length !== inputChannels || output.length < outputChannels) {
+        throw new InvalidArgumentError('colour transform buffer dimensions differ from profile channels');
       }
-    }
-    if (
-      sourceProfile.header.colorSpace === 'RGB' &&
-      destination.header.colorSpace === 'CMYK' &&
-      options.intent !== 'absoluteColorimetric' &&
-      input.every(value => value === 1)
-    ) {
-      // ICC.1:2022, 6.2.2 maps media white to PCS white; keep the no-ink endpoint exact across non-absolute intents.
-      output.fill(0, 0, outputChannels);
-      return;
-    }
-    fromDevice.evaluate(input, pcsValues);
-    let space = fromDevice.space;
-    if (compensate !== undefined || absoluteIntent) {
-      const pcsValue: PcsValue = { space, values: [...pcsValues] };
-      const corrected = compensate === undefined ? pcsValue : compensate(pcsValue);
-      const connected = absoluteIntent ? absolute(corrected, sourceWhite, destinationWhite) : corrected;
-      space = connected.space;
-      pcsValues[0] = connected.values[0] ?? 0;
-      pcsValues[1] = connected.values[1] ?? 0;
-      pcsValues[2] = connected.values[2] ?? 0;
-    }
-    toDevice.evaluate(pcsValues, space, device);
-    for (let index = 0; index < outputChannels; index++) {
-      output[index] = Math.min(1, Math.max(0, device[index] ?? 0));
-    }
+      let white = true;
+      for (let index = 0; index < inputChannels; index++) {
+        const value = input[index] ?? 0;
+        if (!Number.isFinite(value)) {
+          throw new InvalidArgumentError('colour components must be finite');
+        }
+        white &&= value === 1;
+      }
+      if (whiteToNoInk && white) {
+        output.fill(0, 0, outputChannels);
+        return;
+      }
+      source.evaluate(input, pcsValues);
+      let space = source.space;
+      if (scaling !== undefined) {
+        if (space === 'Lab') {
+          labToXyzInto(pcsValues, pcsValues);
+          space = 'XYZ';
+        }
+        pcsValues[0] = ratioX * (pcsValues[0] ?? 0) + offsetX;
+        pcsValues[1] = ratioY * (pcsValues[1] ?? 0) + offsetY;
+        pcsValues[2] = ratioZ * (pcsValues[2] ?? 0) + offsetZ;
+      } else if (absoluteIntent) {
+        const connected = absolute({ space, values: [...pcsValues] }, sourceWhite, destinationWhite);
+        space = connected.space;
+        pcsValues[0] = connected.values[0] ?? 0;
+        pcsValues[1] = connected.values[1] ?? 0;
+        pcsValues[2] = connected.values[2] ?? 0;
+      }
+      toDevice.evaluate(pcsValues, space, device);
+      for (let index = 0; index < outputChannels; index++) {
+        output[index] = Math.min(1, Math.max(0, device[index] ?? 0));
+      }
+    };
+  const convert = converter(fromDevice);
+  // Row samples repeat the 256 values k / 255 of an 8-bit sample, so rows convert through a source whose first stage keeps each of them once evaluated; it is compiled on the first row converted, so a transform that converts no row holds none of it.
+  let rowConvert: ((input: Float64Array, output: Float64Array) => void) | undefined;
+  const convertRowValue = (input: Float64Array, output: Float64Array): void => {
+    rowConvert ??= converter(compileSource(sourceProfile, options.intent, encoding, 'rows'));
+    rowConvert(input, output);
   };
-  return { inputChannels, outputChannels, convert, ...createRowConverters(convert, inputChannels, outputChannels) };
+  return { inputChannels, outputChannels, convert, ...createRowConverters(convertRowValue, inputChannels, outputChannels) };
 };

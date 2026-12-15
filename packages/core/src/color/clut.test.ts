@@ -281,6 +281,53 @@ describe('recorded outputs', () => {
   });
 });
 
+// Multilinear interpolation written from the order the evaluator documents: each input before the last three interpolates linearly between its two nodes, and the last three, or all inputs when there are fewer, sum their cell's corners in order, corner k taking the high node on axis a where bit a of k is set and weighing 1 times each axis's fraction or its complement, axis by axis.
+const multilinear = (clut: Clut, input: ReadonlyArray<number>): Array<number> => {
+  const { values, inputChannels: inputs, outputChannels: outputs, gridPoints } = clut;
+  const scale = values.BYTES_PER_ELEMENT === 1 ? 255 : 65_535;
+  const lower: Array<number> = [];
+  const fractions: Array<number> = [];
+  for (let axis = 0; axis < inputs; axis++) {
+    const max = (gridPoints[axis] ?? 2) - 1;
+    const position = Math.min(1, Math.max(0, input[axis] ?? 0)) * max;
+    const low = Math.min(Math.floor(position), max - 1);
+    lower.push(low);
+    fractions.push(position - low);
+  }
+  const sample = (node: ReadonlyArray<number>, channel: number): number => {
+    const index = node.reduce((flat, coordinate, axis) => flat * (gridPoints[axis] ?? 2) + coordinate, 0);
+    return (values[index * outputs + channel] ?? 0) / scale;
+  };
+  const first = Math.max(0, inputs - 3);
+  const cell = (prefix: ReadonlyArray<number>): Array<number> => {
+    const sums = Array.from({ length: outputs }, () => 0);
+    for (let corner = 0; corner < 2 ** (inputs - first); corner++) {
+      let weight = 1;
+      const node = [...prefix];
+      for (let axis = first; axis < inputs; axis++) {
+        const high = (corner >> (axis - first)) & 1;
+        const fraction = fractions[axis] ?? 0;
+        weight *= high === 1 ? fraction : 1 - fraction;
+        node.push((lower[axis] ?? 0) + high);
+      }
+      for (let channel = 0; channel < outputs; channel++) {
+        sums[channel] = (sums[channel] ?? 0) + weight * sample(node, channel);
+      }
+    }
+    return sums;
+  };
+  const level = (axis: number, prefix: ReadonlyArray<number>): Array<number> => {
+    if (axis === first) {
+      return cell(prefix);
+    }
+    const low = level(axis + 1, [...prefix, lower[axis] ?? 0]);
+    const high = level(axis + 1, [...prefix, (lower[axis] ?? 0) + 1]);
+    const fraction = fractions[axis] ?? 0;
+    return low.map((value, channel) => value + fraction * ((high[channel] ?? 0) - value));
+  };
+  return level(0, []);
+};
+
 describe('properties', () => {
   const grid = fc.tuple(fc.integer({ min: 2, max: 5 }), fc.integer({ min: 2, max: 5 }), fc.integer({ min: 2, max: 5 }));
   const coefficient = fc.integer({ min: 0, max: 4000 });
@@ -328,6 +375,35 @@ describe('properties', () => {
           expect(evaluateClut(oneChannel(points, values), [x / (nx - 1), y / (ny - 1), z / (nz - 1)], mode)[0]).toBeCloseTo(expected, 12);
         },
       ),
+    );
+  });
+
+  // CLUTs of two to four inputs on grids of 2 to 4 nodes an axis, with 1 to 4 outputs of 8-bit or 16-bit samples.
+  const anyClut = fc
+    .tuple(
+      fc.array(fc.integer({ min: 2, max: 4 }), { minLength: 2, maxLength: 4 }),
+      fc.integer({ min: 1, max: 4 }),
+      fc.boolean(),
+      fc.uint16Array({ minLength: 1024, maxLength: 1024 }),
+    )
+    .map(([gridPoints, outputChannels, lut8, pool]): Clut => {
+      const count = gridPoints.reduce((product, points) => product * points, outputChannels);
+      const samples = pool.slice(0, count);
+      return { gridPoints, inputChannels: gridPoints.length, outputChannels, values: lut8 ? Uint8Array.from(samples, value => value & 255) : samples };
+    });
+  // Inputs mostly spread evenly between 0 and 1, where the weights round, which fc.double, spread evenly over the doubles and so mostly near 0, gives few of, and also at the ends, at nodes of any grid up to 4 nodes an axis, and outside [0, 1].
+  const clutInput = fc.oneof(
+    { arbitrary: fc.integer({ min: 0, max: 999_983 }).map(step => step / 999_983), weight: 6 },
+    { arbitrary: fc.constantFrom(0, 1, 1 / 3, 0.5, 2 / 3), weight: 1 },
+    { arbitrary: fc.oneof(fc.double({ min: -0.25, max: 0, noNaN: true }), fc.double({ min: 1, max: 1.25, noNaN: true })), weight: 1 },
+  );
+
+  it('interpolates trilinearly to the doubles of multilinear interpolation in the documented order', () => {
+    fc.assert(
+      fc.property(anyClut, fc.array(fc.array(clutInput, { minLength: 4, maxLength: 4 }), { minLength: 1, maxLength: 30 }), (clut, inputs) => {
+        const used = inputs.map(input => input.slice(0, clut.inputChannels));
+        expect(used.map(input => evaluateClut(clut, input, 'trilinear'))).toStrictEqual(used.map(input => multilinear(clut, input)));
+      }),
     );
   });
 });
