@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest';
 import { ParseError } from '../error/parseError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 
-import { undoPredictor as undoPredictorMetered } from './predictor.ts';
+import { undoPngBytes, undoPredictor as undoPredictorMetered } from './predictor.ts';
 
 const undoPredictor = (data: Uint8Array, parameters: PredictorParameters): Uint8Array => undoPredictorMetered(data, parameters, undefined);
 
@@ -66,6 +66,51 @@ const tiffEncode = (rows: ReadonlyArray<ReadonlyArray<number>>, colors: number, 
     }
   }
   return Uint8Array.from(output);
+};
+
+// Undoes one filtered row a byte at a time, from the bytes to its left in the row and those of the row above, all 0 outside the image (ISO 32000-1:2008, 7.4.4.4).
+const undoRowByByte = (tag: number, filtered: ReadonlyArray<number>, above: ReadonlyArray<number> | undefined, bytesPerPixel: number): Array<number> => {
+  const row: Array<number> = [];
+  for (const [index, byte] of filtered.entries()) {
+    const left = index >= bytesPerPixel ? (row[index - bytesPerPixel] ?? 0) : 0;
+    const upperLeft = index >= bytesPerPixel ? (above?.[index - bytesPerPixel] ?? 0) : 0;
+    row.push((byte + predict(tag, [left, above?.[index] ?? 0, upperLeft])) % 256);
+  }
+  return row;
+};
+
+// Where undoPngBytes finds its rows: the filtered row undone in place, or copied from its own buffer to another, with the row above in its own buffer or, as decodeStream's predictor keeps it, earlier in the target.
+type Layout = 'in place' | 'separate' | 'above in target';
+
+interface Pieces {
+  readonly tag: number;
+  readonly filtered: ReadonlyArray<number>;
+  readonly above: ReadonlyArray<number> | undefined;
+  readonly bytesPerPixel: number;
+  readonly cuts: ReadonlyArray<number>;
+  readonly layout: Layout;
+}
+
+// Bytes around each row that are neither 0 nor the same as each other, so that reading or writing one in place of a row byte changes the result.
+const padding = (length: number, seed: number): Array<number> => Array.from({ length }, (_, index) => 1 + ((index * 37 + seed * 101) % 255));
+
+// Undoes `filtered` with undoPngBytes in the pieces between `cuts`, in order, and returns the target buffer with what it should hold: the padding as it was and the row as undoRowByByte undoes it.
+const undoInPieces = ({ tag, filtered, above, bytesPerPixel, cuts, layout }: Pieces) => {
+  const length = filtered.length;
+  const aboveBytes = above === undefined ? undefined : Uint8Array.from([...padding(3, 1), ...above, ...padding(2, 2)]);
+  const source = Uint8Array.from([...padding(2, 3), ...filtered, ...padding(2, 4)]);
+  const aboveInTarget = layout === 'above in target' && aboveBytes !== undefined;
+  const lead = aboveInTarget ? [...aboveBytes, ...padding(1, 5)] : padding(1, 5);
+  const target = layout === 'in place' ? source : Uint8Array.from([...lead, ...padding(length, 6), ...padding(3, 7)]);
+  const targetStart = layout === 'in place' ? 2 : lead.length;
+  const expected = Uint8Array.from(target);
+  expected.set(undoRowByByte(tag, filtered, above, bytesPerPixel), targetStart);
+  const bounds = [0, ...cuts.toSorted((a, b) => a - b), length];
+  for (let piece = 1; piece < bounds.length; piece++) {
+    // The row above starts after the three bytes of padding before it, whether in its own buffer or at the start of the target.
+    undoPngBytes(tag, source, 2, target, targetStart, aboveInTarget ? target : aboveBytes, 3, bounds[piece - 1] ?? 0, bounds[piece] ?? 0, bytesPerPixel);
+  }
+  return { actual: target, expected };
 };
 
 const rows = [
@@ -191,6 +236,45 @@ describe('predictors', () => {
   });
 });
 
+// Bytes from the MINSTD generator, reduced to `range` values; a range of 4 makes ties between the Paeth distances common.
+const bytesOf = (length: number, seed: number, range: number): Array<number> => {
+  let state = seed;
+  return Array.from({ length }, () => {
+    state = (state * 48_271) % 2_147_483_647;
+    return Math.floor(state / 65_536) % range;
+  });
+};
+
+describe('undoPngBytes', () => {
+  const LAYOUTS: ReadonlyArray<Layout> = ['in place', 'separate', 'above in target'];
+
+  it('undoes each filter type in two calls split at every byte as one call and the byte-at-a-time reference do, for rows shorter than, as long as and longer than a pixel', () => {
+    const failures: Array<string> = [];
+    for (const tag of [0, 1, 2, 3, 4]) {
+      for (const bytesPerPixel of [1, 2, 3, 4, 6, 8]) {
+        for (const length of new Set([0, 1, bytesPerPixel - 1, bytesPerPixel, bytesPerPixel + 1, 2 * bytesPerPixel + 3])) {
+          for (const range of [4, 256]) {
+            const filtered = bytesOf(length, 7 + tag * 31 + bytesPerPixel * 7 + length, range);
+            for (const above of [undefined, bytesOf(length + 2, 11 + tag + length, range)]) {
+              for (const layout of LAYOUTS) {
+                for (let split = 0; split <= length; split++) {
+                  const { actual, expected } = undoInPieces({ tag, filtered, above, bytesPerPixel, cuts: [split], layout });
+                  if (actual.join() !== expected.join()) {
+                    failures.push(
+                      `tag ${String(tag)}, ${String(bytesPerPixel)} bytes per pixel, length ${String(length)}, range ${String(range)}, above ${String(above !== undefined)}, ${layout}, split ${String(split)}`,
+                    );
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+    expect(failures).toStrictEqual([]);
+  });
+});
+
 describe('properties', () => {
   const image = fc
     .record({
@@ -212,6 +296,33 @@ describe('properties', () => {
       fc.property(image, fc.integer({ min: 10, max: 15 }), ({ parameters, rows: decoded, tags }, predictor) => {
         const bytesPerPixel = Math.max(1, Math.ceil((parameters.colors * parameters.bitsPerComponent) / 8));
         expect(undoPredictor(pngEncode(decoded, tags, bytesPerPixel), { predictor, ...parameters })).toStrictEqual(Uint8Array.from(decoded.flat()));
+      }),
+    );
+  });
+
+  it('undoes a PNG row in any pieces as the byte-at-a-time reference does, in every layout', () => {
+    const pieces = fc
+      .record({
+        tag: fc.integer({ min: 0, max: 4 }),
+        bytesPerPixel: fc.integer({ min: 1, max: 8 }),
+        range: fc.constantFrom(4, 256),
+        length: fc.integer({ min: 0, max: 40 }),
+        hasAbove: fc.boolean(),
+        layout: fc.constantFrom<Layout>('in place', 'separate', 'above in target'),
+      })
+      .chain(({ range, length, hasAbove, ...rest }) =>
+        fc.record({
+          rest: fc.constant(rest),
+          filtered: fc.array(fc.nat({ max: range - 1 }), { minLength: length, maxLength: length }),
+          above: hasAbove ? fc.array(fc.nat({ max: range - 1 }), { minLength: length, maxLength: length + 4 }) : fc.constant(undefined),
+          // Repeated cuts make empty pieces.
+          cuts: fc.array(fc.nat({ max: length }), { maxLength: 6 }),
+        }),
+      );
+    fc.assert(
+      fc.property(pieces, ({ rest, filtered, above, cuts }) => {
+        const { actual, expected } = undoInPieces({ ...rest, filtered, above, cuts });
+        expect(actual).toStrictEqual(expected);
       }),
     );
   });

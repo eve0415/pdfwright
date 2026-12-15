@@ -51,6 +51,84 @@ export const predictorInputLimit = (parameters: PredictorParameters, maxDecodedB
   return Math.min(Number.MAX_SAFE_INTEGER, maxDecodedBytes + Math.floor(maxDecodedBytes / predictorRowBytes(parameters)) + 1);
 };
 
+const copyBytes = (source: Uint8Array, sourceStart: number, target: Uint8Array, targetStart: number, from: number, to: number): void => {
+  if (source === target && sourceStart === targetStart) {
+    return;
+  }
+  for (let index = from; index < to; index++) {
+    target[targetStart + index] = source[sourceStart + index] ?? 0;
+  }
+};
+
+/**
+ * Undoes the PNG filter type `tag`, 0 to 4, on the bytes `from` to `to` of a row, given that those before `from` are undone (ISO 32000-1:2008, 7.4.4.4; PNG Third Edition, 9.2 to 9.4): byte i is `source[sourceStart + i]` plus its prediction, modulo 256, written to `target[targetStart + i]`.
+ * The prediction reads the undone byte `bytesPerPixel` before in `target` and the bytes of the row above from `aboveStart` in `above`, which is undefined for the first row. `source` may be `target` with the same start, which undoes the row in place.
+ */
+export const undoPngBytes = (
+  tag: number,
+  source: Uint8Array,
+  sourceStart: number,
+  target: Uint8Array,
+  targetStart: number,
+  above: Uint8Array | undefined,
+  aboveStart: number,
+  from: number,
+  to: number,
+  bytesPerPixel: number,
+): void => {
+  // "All colour components of samples outside the image (which are necessary for predictions near the boundaries) shall be 0": the bytes before `lead` have 0 to their left and upper left, and those from `rest` on have both.
+  const lead = Math.min(to, bytesPerPixel);
+  const rest = Math.max(from, bytesPerPixel);
+  if (above === undefined) {
+    // With the row above all 0, Up predicts 0, Average half the byte to the left, and Paeth the byte to the left as Sub does.
+    if (tag === 1 || tag === 4) {
+      copyBytes(source, sourceStart, target, targetStart, from, lead);
+      for (let index = rest; index < to; index++) {
+        target[targetStart + index] = ((source[sourceStart + index] ?? 0) + (target[targetStart + index - bytesPerPixel] ?? 0)) & 0xff;
+      }
+    } else if (tag === 3) {
+      copyBytes(source, sourceStart, target, targetStart, from, lead);
+      for (let index = rest; index < to; index++) {
+        target[targetStart + index] = ((source[sourceStart + index] ?? 0) + ((target[targetStart + index - bytesPerPixel] ?? 0) >> 1)) & 0xff;
+      }
+    } else {
+      copyBytes(source, sourceStart, target, targetStart, from, to);
+    }
+    return;
+  }
+  if (tag === 1) {
+    copyBytes(source, sourceStart, target, targetStart, from, lead);
+    for (let index = rest; index < to; index++) {
+      target[targetStart + index] = ((source[sourceStart + index] ?? 0) + (target[targetStart + index - bytesPerPixel] ?? 0)) & 0xff;
+    }
+  } else if (tag === 2) {
+    for (let index = from; index < to; index++) {
+      target[targetStart + index] = ((source[sourceStart + index] ?? 0) + (above[aboveStart + index] ?? 0)) & 0xff;
+    }
+  } else if (tag === 3) {
+    for (let index = from; index < lead; index++) {
+      target[targetStart + index] = ((source[sourceStart + index] ?? 0) + ((above[aboveStart + index] ?? 0) >> 1)) & 0xff;
+    }
+    for (let index = rest; index < to; index++) {
+      const left = target[targetStart + index - bytesPerPixel] ?? 0;
+      target[targetStart + index] = ((source[sourceStart + index] ?? 0) + ((left + (above[aboveStart + index] ?? 0)) >> 1)) & 0xff;
+    }
+  } else if (tag === 4) {
+    // With 0 to the left and upper left, Paeth predicts the byte above.
+    for (let index = from; index < lead; index++) {
+      target[targetStart + index] = ((source[sourceStart + index] ?? 0) + (above[aboveStart + index] ?? 0)) & 0xff;
+    }
+    for (let index = rest; index < to; index++) {
+      const left = target[targetStart + index - bytesPerPixel] ?? 0;
+      const up = above[aboveStart + index] ?? 0;
+      const upperLeft = above[aboveStart + index - bytesPerPixel] ?? 0;
+      target[targetStart + index] = ((source[sourceStart + index] ?? 0) + paeth(left, up, upperLeft)) & 0xff;
+    }
+  } else {
+    copyBytes(source, sourceStart, target, targetStart, from, to);
+  }
+};
+
 // ISO 32000-1:2008, 7.4.4.4: "The postprediction data for each PNG-predicted row shall begin with an explicit algorithm tag", and the PNG group predicts each byte from the corresponding byte of earlier samples.
 const undoPng = (data: Uint8Array, parameters: PredictorParameters, meter: WorkMeter | undefined): Uint8Array<ArrayBuffer> => {
   const rowBytes = predictorRowBytes(parameters);
@@ -67,23 +145,7 @@ const undoPng = (data: Uint8Array, parameters: PredictorParameters, meter: WorkM
     }
     const start = row * rowBytes;
     const width = Math.min(rowBytes, data.length - input - 1);
-    for (let index = 0; index < width; index++) {
-      // "All colour components of samples outside the image (which are necessary for predictions near the boundaries) shall be 0."
-      const left = index >= bytesPerPixel ? (output[start + index - bytesPerPixel] ?? 0) : 0;
-      const above = previous >= 0 ? (output[previous + index] ?? 0) : 0;
-      const upperLeft = previous >= 0 && index >= bytesPerPixel ? (output[previous + index - bytesPerPixel] ?? 0) : 0;
-      let prediction = 0;
-      if (tag === 1) {
-        prediction = left;
-      } else if (tag === 2) {
-        prediction = above;
-      } else if (tag === 3) {
-        prediction = Math.floor((left + above) / 2);
-      } else if (tag === 4) {
-        prediction = paeth(left, above, upperLeft);
-      }
-      output[start + index] = ((data[input + 1 + index] ?? 0) + prediction) % 256;
-    }
+    undoPngBytes(tag, data, input + 1, output, start, previous >= 0 ? output : undefined, previous, 0, width, bytesPerPixel);
     previous = start;
   }
   return output;
