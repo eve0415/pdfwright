@@ -255,6 +255,10 @@ describe('the image bytes of saving a converted image', () => {
     latin1Text(new Uint8Array(WIDTH * 100).fill(0xff)),
   );
   const jpegImage = '/Type/XObject/Subtype/Image/Width 8/Height 8/BitsPerComponent 8/ColorSpace/DeviceRGB/Filter/DCTDecode';
+  const smallMask = streamBody(
+    '/Type/XObject/Subtype/Image/Width 8/Height 8/BitsPerComponent 8/ColorSpace/DeviceGray/Matte[0 0 0]',
+    latin1Text(new Uint8Array(8 * 8).fill(0xff)),
+  );
   // Each file with the decoded size of every image its save reads.
   const files = [
     ['an image', page('/Im Do', '/Im 5 0 R', [{ number: 5, body: streamBody(`/Type/XObject/Subtype/Image${rgb}`, varied) }]), declared],
@@ -280,6 +284,14 @@ describe('the image bytes of saving a converted image', () => {
       2 * declared,
     ],
     ['a transcoded JPEG image', page('/Im Do', '/Im 5 0 R', [{ number: 5, body: streamBody(jpegImage, latin1Text(jpeg)) }]), 3 * 8 * 8],
+    [
+      'a transcoded JPEG image blended with a soft mask Matte',
+      page('/Im Do', '/Im 5 0 R', [
+        { number: 5, body: streamBody(`${jpegImage}/SMask 6 0 R`, latin1Text(jpeg)) },
+        { number: 6, body: smallMask },
+      ]),
+      3 * 8 * 8 + 8 * 8,
+    ],
     ['a transcoded inline JPEG image', page(`BI /W 8 /H 8 /BPC 8 /CS /RGB /F /DCT ID\n${latin1Text(jpeg)}\nEI`, '', []), 3 * 8 * 8],
   ] as const;
   const saves = [
