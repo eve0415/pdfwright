@@ -380,6 +380,25 @@ describe('conversion options', () => {
     expect(error).toMatchObject({ reason: 'color-space' });
   });
 
+  // The passes do not repeat these checks inside a conversion, so each refusal must come from the check that runs before the first edit, under either existing-intent policy.
+  it.each([
+    ['PieceInfo on the catalog', [unpainted], '/PieceInfo<</App<<>>>>', 'application-data'],
+    ['a DefaultGray space', [{ resources: '/ColorSpace<</DefaultGray/DeviceGray>>', content: '0.5 g 0 0 10 10 re f' }], '', 'default-gray'],
+    [
+      'a DefaultCMYK space other than the output profile',
+      [{ resources: '/ColorSpace<</DefaultCMYK/DeviceGray>>', content: '0 0 0 1 k 0 0 10 10 re f' }],
+      '',
+      'default-cmyk-conflict',
+    ],
+  ] as const)('refuses %s before any edit, under either existing-intent policy', (_, pages, catalog, reason) => {
+    for (const existing of [undefined, 'replace'] as const) {
+      const outputIntent = existing === undefined ? cmykOptions.outputIntent : { ...cmykOptions.outputIntent, existing };
+      const { error, before, after } = refusal(loadDocument(documentBytes(pages, [], catalog)), { ...cmykOptions, outputIntent });
+      expect([error, after]).toStrictEqual([expect.any(ValidationError), before]);
+      expect(error).toMatchObject({ reason });
+    }
+  });
+
   it('refuses to replace an existing output intent for another printing condition by default', () => {
     const document = loadDocument(documentBytes([unpainted], []));
     writeGtsPdfxOutputIntent(document, { outputProfile: syntheticCmykBytes, outputConditionIdentifier: 'Synthetic', info: 'Synthetic CMYK' });
