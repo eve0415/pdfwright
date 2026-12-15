@@ -517,6 +517,24 @@ describe('decoding PNG structure', () => {
   });
 });
 
+// A hand-built truecolour value whose channel count is too small for its colour type, which decodePng never returns.
+const truecolor = (channels: 1 | 2, samples: Array<number>): DecodedPng => ({
+  width: 2,
+  height: 1,
+  colorType: 'rgb',
+  bitDepth: 8,
+  channels,
+  interlaced: false,
+  samples: Uint8Array.from(samples),
+  palette: undefined,
+  paletteAlpha: undefined,
+  transparentColor: [10, 0, 0],
+  iccProfile: undefined,
+  srgbIntent: undefined,
+  gamma: undefined,
+  chromaticities: undefined,
+});
+
 describe('converting decoded PNG to 8-bit RGBA', () => {
   it('scales low bit depths exactly and reduces 16-bit samples by their high byte', () => {
     expect(rgba({ width: 2, height: 1, colorType: 0, bitDepth: 1, samples: [0, 1] })).toStrictEqual([0, 0, 0, 255, 255, 255, 255, 255]);
@@ -552,6 +570,13 @@ describe('converting decoded PNG to 8-bit RGBA', () => {
     const before = [pngChunk('PLTE', [10, 20, 30, 40, 50, 60, 70, 80, 90]), pngChunk('tRNS', [0, 128, 200])];
     expect(rgba({ width: 3, height: 1, colorType: 3, bitDepth: 2, samples: [0, 1, 2], before })).toStrictEqual([
       10, 20, 30, 0, 40, 50, 60, 128, 70, 80, 90, 200,
+    ]);
+  });
+
+  it('reads each truecolour pixel from its own channels only, with the channels it lacks as zero', () => {
+    expect([[...pngToRgba8(truecolor(1, [10, 20]))], [...pngToRgba8(truecolor(2, [10, 0, 20, 21]))]]).toStrictEqual([
+      [10, 0, 0, 0, 20, 0, 0, 255],
+      [10, 0, 0, 0, 20, 21, 0, 255],
     ]);
   });
 

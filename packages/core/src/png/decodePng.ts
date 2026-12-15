@@ -628,11 +628,14 @@ const writeTruecolor = (png: DecodedPng, pixels: number, output: Uint8Array): vo
   const key = png.transparentColor;
   const high = bitDepth === 16;
   const scale = high ? 1 : SCALE_TO_8[bitDepth];
+  // A pixel with fewer channels than truecolour reads the ones it lacks as zero, never from the next pixel.
+  const hasGreen = channels > 1;
+  const hasBlue = channels > 2;
   for (let pixel = 0; pixel < pixels; pixel++) {
     const source = pixel * channels;
     const red = samples[source] ?? 0;
-    const green = samples[source + 1] ?? 0;
-    const blue = samples[source + 2] ?? 0;
+    const green = hasGreen ? (samples[source + 1] ?? 0) : 0;
+    const blue = hasBlue ? (samples[source + 2] ?? 0) : 0;
     const target = pixel * 4;
     output[target] = high ? Math.floor(red / 256) : red * scale;
     output[target + 1] = high ? Math.floor(green / 256) : green * scale;
