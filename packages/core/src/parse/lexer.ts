@@ -63,9 +63,30 @@ export interface LexContext {
 /** What a token a lexer reports as irregular is. */
 export type IrregularToken = 'number' | 'name' | 'string';
 
-const KEYWORDS: ReadonlyMap<string, Keyword> = new Map(
-  (['true', 'false', 'null', 'obj', 'endobj', 'stream', 'endstream', 'R', 'xref', 'trailer', 'startxref'] as const).map(keyword => [keyword, keyword]),
-);
+const KEYWORD_LIST = ['true', 'false', 'null', 'obj', 'endobj', 'stream', 'endstream', 'R', 'xref', 'trailer', 'startxref'] as const;
+
+const KEYWORDS: ReadonlyMap<string, Keyword> = new Map(KEYWORD_LIST.map(keyword => [keyword, keyword]));
+
+const KEYWORD_BYTES: ReadonlyArray<readonly [Keyword, Uint8Array]> = KEYWORD_LIST.map((keyword): readonly [Keyword, Uint8Array] => [
+  keyword,
+  Uint8Array.from(keyword, character => character.codePointAt(0) ?? 0),
+]);
+
+// The keyword whose bytes are bytes[from, to), compared byte by byte so that no string is built; 'other' when there is none.
+const keywordAt = (bytes: Uint8Array, from: number, to: number): Keyword => {
+  for (const [keyword, spelling] of KEYWORD_BYTES) {
+    if (spelling.length === to - from) {
+      let index = 0;
+      while (index < spelling.length && spelling[index] === bytes[from + index]) {
+        index++;
+      }
+      if (index === spelling.length) {
+        return keyword;
+      }
+    }
+  }
+  return 'other';
+};
 
 // ISO 32000-1:2008, 7.3.4.2, Table 3: \n \r \t \b \f \( \) \\.
 const ESCAPES: ReadonlyMap<number, number> = new Map([
@@ -111,6 +132,28 @@ const malformed = (bytes: Uint8Array, start: number, end: number): boolean => {
     }
   }
   return false;
+};
+
+// Whether the spelling bytes[from, to) of a name decodes to itself and raises no warning: at most 127 bytes (ISO 32000-1:2008, Annex C, Table C.1) and no NUMBER SIGN, which starts an escape (7.3.5, rule a). A null byte is white space (7.2.2, Table 1) and ends the spelling, so only an escape can put one in a name.
+const plainName = (bytes: Uint8Array, from: number, to: number): boolean => {
+  if (to - from > 127) {
+    return false;
+  }
+  for (let index = from; index < to; index++) {
+    if (bytes[index] === 0x23) {
+      return false;
+    }
+  }
+  return true;
+};
+
+// An owned copy of bytes[from, to), whatever subclass of Uint8Array `bytes` is.
+const copyBytes = (bytes: Uint8Array, from: number, to: number): Uint8Array => {
+  const copy = new Uint8Array(to - from);
+  for (let offset = 0; offset < copy.length; offset++) {
+    copy[offset] = bytes[from + offset] ?? 0;
+  }
+  return copy;
 };
 
 const isDigit = (byte: number | undefined): boolean => byte !== undefined && byte >= 0x30 && byte <= 0x39;
@@ -394,15 +437,12 @@ export class Lexer {
         const token = tokenRange(this.spans, start, end);
         return numberToken(token.bytes, start - token.base, end - token.base, token.base);
       }
-      let text: string;
-      if (this.spans === undefined) {
-        text = latin1(this.bytes, start, end);
-      } else {
-        const token = tokenRange(this.spans, start, end);
-        text = latin1(token.bytes, start - token.base, end - token.base);
+      const { bytes, base } = this.spans === undefined ? { bytes: this.bytes, base: 0 } : tokenRange(this.spans, start, end);
+      if (this.context.keywordSpelling !== true) {
+        return { kind: 'keyword', keyword: keywordAt(bytes, start - base, end - base), start, end };
       }
-      const keyword = KEYWORDS.get(text) ?? 'other';
-      return this.context.keywordSpelling === true ? { kind: 'keyword', keyword, start, end, spelling: text } : { kind: 'keyword', keyword, start, end };
+      const text = latin1(bytes, start - base, end - base);
+      return { kind: 'keyword', keyword: KEYWORDS.get(text) ?? 'other', start, end, spelling: text };
     }
     switch (byte) {
       case 0x2f: {
@@ -440,6 +480,9 @@ export class Lexer {
   private readName(start: number): Token {
     const end = this.regularEnd(start);
     const { bytes, base } = this.spans === undefined ? { bytes: this.bytes, base: 0 } : tokenRange(this.spans, start, end);
+    if (plainName(bytes, start + 1 - base, end - base)) {
+      return this.plainNameToken(bytes, start + 1 - base, end - base, start, end);
+    }
     const decoded: Array<number> = [];
     for (let index = start + 1; index < end; index++) {
       const byte = bytes[index - base] ?? 0;
@@ -475,6 +518,24 @@ export class Lexer {
     if (interned === undefined) {
       interned = candidate;
       if (maxNames === undefined || (names.size < maxNames && candidate.length <= 127)) {
+        names.set(key, interned);
+      }
+    }
+    return { kind: 'name', bytes: interned, start, end, spelling: key };
+  }
+
+  // A name that plainName accepts: its spelling is its own bytes, looked up before any array is made.
+  private plainNameToken(bytes: Uint8Array, from: number, to: number, start: number, end: number): Token {
+    const { names, maxNames } = this.context;
+    if (names === undefined) {
+      return { kind: 'name', bytes: copyBytes(bytes, from, to), start, end };
+    }
+    const key = latin1(bytes, from, to);
+    let interned = names.get(key);
+    if (interned === undefined) {
+      interned = copyBytes(bytes, from, to);
+      // The name has at most 127 bytes, so only maxNames decides whether it is added.
+      if (maxNames === undefined || names.size < maxNames) {
         names.set(key, interned);
       }
     }
