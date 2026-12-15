@@ -129,6 +129,9 @@ const NOT_FINITE = `q 1${'0'.repeat(20)}. 0 0 1 0 0 cm 0 0 m 1${'0'.repeat(300)}
 const RECT_FLATTENING = 680 + 608;
 const RECT_FLAT = 608;
 
+// The pixels a 1-point stroke from corner to corner of a 200 by 200 page darkens at 72 pixels per inch, recorded from a render at the default limits.
+const INK_ACROSS = 598;
+
 // The triangle (1, 1), (5, 1), (1, 5) in user space, which on an 8 by 6 page at 72 pixels per inch is (1, 5), (5, 5), (1, 1) in device space: not a rectangle, so its clip node holds a mask.
 const TRIANGLE_CLIP = '1 1 m 5 1 l 1 5 l h W n';
 
@@ -242,6 +245,19 @@ describe('renderPage limits', () => {
       const skipped = observed(source, { maxRenderBytes: 3311 }, memories);
       expect([ink(skipped), skipped.warnings]).toStrictEqual([[at(7, 0, GREEN)], [paintNotDrawn(0, 'max-render-bytes')]]);
       expect(memories.map(memory => memory.usedBytes)).toStrictEqual([0, 0]);
+    });
+
+    it('draws a stroke across a page of more than 16,384 pixels with one row of scan scratch, and skips it one byte under', () => {
+      // The stroke's box is the 200 by 200 page. Its scan holds its coverage, 40,000 bytes, beside the 1,984 bytes of its outline's records, and scans the box one row at a time: 200 eight-byte cells and 128 bytes for each of the outline's six edges, 2,368, so 44,352 bytes at once, where integrating the whole box would take 320,000 bytes of scratch.
+      const source = { content: '1 w 0 0 m 200 200 l S', cropBox: '0 0 200 200' };
+      const memories: Array<RenderMemory> = [];
+      const unbounded = observed(source, {}, memories);
+      expect([ink(unbounded).length, unbounded.warnings]).toStrictEqual([INK_ACROSS, []]);
+      const whole = observed(source, { maxRenderBytes: 44_352 }, memories);
+      expect([whole.rgba, whole.warnings]).toStrictEqual([unbounded.rgba, []]);
+      const skipped = observed(source, { maxRenderBytes: 44_351 }, memories);
+      expect([ink(skipped), skipped.warnings]).toStrictEqual([[], [paintNotDrawn(0, 'max-render-bytes')]]);
+      expect(memories.map(memory => memory.usedBytes)).toStrictEqual([0, 0, 0]);
     });
 
     it('skips a fill whose device coordinates are not finite, with a warning without a reason, and draws the fills around it', () => {

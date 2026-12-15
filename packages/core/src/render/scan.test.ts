@@ -461,14 +461,20 @@ const coordinate = (low: number, high: number): fc.Arbitrary<number> =>
     fc.constantFrom(low, high, low - 0.5, high + 0.25),
   );
 
+// The accumulate scan of `subpaths` over `band` at a gauge of `maxRenderBytes`.
+const gauged = (subpaths: FlatPath['subpaths'], band: Bounds, maxRenderBytes: number): Array<number> => {
+  const output = new Uint8Array((band.right - band.left) * (band.bottom - band.top));
+  scanCoverage({ fillRule: 'nonzero', subpaths }, band, output, new RenderMemory({ maxRenderBytes }), 'accumulate');
+  return [...output];
+};
+
 describe('the accumulate scan of a box of more than 16,384 cells, which it scans one row at a time', () => {
   // A line from beyond the band's top left corner to beyond its bottom right and back, which encloses nothing but makes the box the whole band.
   const across = (band: Bounds): FlatPath['subpaths'][number] => polygon(point(band.left - 1.5, band.top - 1.25), point(band.right + 1.75, band.bottom + 1.5));
   // 16,384 cells, 128 by 128, are scanned as one box; 16,385, 145 by 113, one row at a time. The examples below reach every row and column of each band, as does the line across it, so their box is the band.
-  const bands = [
-    { left: 0, top: 0, right: 128, bottom: 128 },
-    { left: -17, top: 9, right: 128, bottom: 122 },
-  ];
+  const square = { left: 0, top: 0, right: 128, bottom: 128 };
+  const wide = { left: -17, top: 9, right: 128, bottom: 122 };
+  const bands = [square, wide];
   const contours = (band: Bounds): fc.Arbitrary<FlatPath['subpaths']> =>
     fc.array(
       fc
@@ -509,5 +515,27 @@ describe('the accumulate scan of a box of more than 16,384 cells, which it scans
         ],
       },
     );
+  });
+
+  it('reserves eight bytes per cell for a box of 16,384 cells, which it integrates at once', () => {
+    const subpaths = [across(square), rectangle(10.5, 20.25, 40.75, 90.5)];
+    expect(gauged(subpaths, square, 128 * 128 * 8)).toStrictEqual(referenceAccumulate({ fillRule: 'nonzero', subpaths }, square));
+    expect(() => gauged(subpaths, square, 128 * 128 * 8 - 1)).toThrow(expect.objectContaining({ reason: 'max-render-bytes' }));
+  });
+
+  it('reserves a row of cells and 128 bytes for each nonhorizontal edge for a box of 16,385 cells, which it scans one row at a time', () => {
+    // The line across and the rectangle's two vertical sides: four edges.
+    const subpaths = [across(wide), rectangle(10.5, 20.25, 40.75, 90.5)];
+    expect(gauged(subpaths, wide, 145 * 8 + 4 * 128)).toStrictEqual(referenceAccumulate({ fillRule: 'nonzero', subpaths }, wide));
+    const under = (): Array<number> => gauged(subpaths, wide, 145 * 8 + 4 * 128 - 1);
+    expect(under).toThrow(ResourceLimitError);
+    expect(under).toThrow(expect.objectContaining({ reason: 'max-render-bytes' }));
+  });
+
+  it('reserves eight bytes per cell for a box of more than 16,384 cells whose edges would take more in rows', () => {
+    // The line across and 507 rectangles of two vertical sides each: 1,016 edges, whose 145 × 8 + 1,016 × 128 = 131,208 bytes are more than the 145 × 113 × 8 = 131,080 of the box's cells.
+    const subpaths = [across(wide), ...Array.from({ length: 507 }, (_, i) => rectangle((i % 140) - 16.75, 20 + (i % 9), (i % 140) - 16.25, 100.5))];
+    expect(gauged(subpaths, wide, 145 * 113 * 8)).toStrictEqual(referenceAccumulate({ fillRule: 'nonzero', subpaths }, wide));
+    expect(() => gauged(subpaths, wide, 145 * 113 * 8 - 1)).toThrow(expect.objectContaining({ reason: 'max-render-bytes' }));
   });
 });
