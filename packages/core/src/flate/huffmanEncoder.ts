@@ -33,15 +33,62 @@ const treeCodeLengths = (frequencies: ReadonlyArray<number>): TreeLengths => {
     return { lengths, leaves };
   }
   // RFC 1951, 3.2.2 uses canonical Huffman codes; ties are broken by symbol so frequencies always yield the same tree.
-  const queue = [...leaves];
-  while (queue.length > 1) {
-    queue.sort((left, right) => left.weight - right.weight || left.minimumSymbol - right.minimumSymbol);
-    const left = queue.shift();
-    const right = queue.shift();
+  // Live nodes have distinct minimum symbols, so the order is total and a binary heap takes them in the order a full sort would.
+  const before = (left: TreeNode, right: TreeNode): boolean =>
+    left.weight < right.weight || (left.weight === right.weight && left.minimumSymbol < right.minimumSymbol);
+  const heap: Array<TreeNode> = [];
+  const push = (node: TreeNode): void => {
+    let index = heap.length;
+    heap.push(node);
+    while (index > 0) {
+      const parent = (index - 1) >> 1;
+      const above = heap[parent];
+      if (above === undefined || !before(node, above)) {
+        break;
+      }
+      heap[index] = above;
+      index = parent;
+    }
+    heap[index] = node;
+  };
+  const pop = (): TreeNode | undefined => {
+    const top = heap[0];
+    const last = heap.pop();
+    if (top === undefined || last === undefined || heap.length === 0) {
+      return top;
+    }
+    let index = 0;
+    for (;;) {
+      const first = 2 * index + 1;
+      if (first >= heap.length) {
+        break;
+      }
+      let child = first;
+      let childNode = heap[first];
+      const second = heap[first + 1];
+      if (childNode !== undefined && second !== undefined && before(second, childNode)) {
+        child = first + 1;
+        childNode = second;
+      }
+      if (childNode === undefined || !before(childNode, last)) {
+        break;
+      }
+      heap[index] = childNode;
+      index = child;
+    }
+    heap[index] = last;
+    return top;
+  };
+  for (const leaf of leaves) {
+    push(leaf);
+  }
+  while (heap.length > 1) {
+    const left = pop();
+    const right = pop();
     if (left === undefined || right === undefined) {
       break;
     }
-    queue.push({ weight: left.weight + right.weight, minimumSymbol: Math.min(left.minimumSymbol, right.minimumSymbol), symbol: -1, left, right });
+    push({ weight: left.weight + right.weight, minimumSymbol: Math.min(left.minimumSymbol, right.minimumSymbol), symbol: -1, left, right });
   }
   const visit = (node: TreeNode, depth: number): void => {
     if (node.symbol >= 0) {
@@ -55,7 +102,7 @@ const treeCodeLengths = (frequencies: ReadonlyArray<number>): TreeLengths => {
       }
     }
   };
-  const [root] = queue;
+  const [root] = heap;
   if (root !== undefined) {
     visit(root, 0);
   }
