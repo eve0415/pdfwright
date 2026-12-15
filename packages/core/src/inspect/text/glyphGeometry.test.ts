@@ -91,3 +91,43 @@ it('uses a Type 3 ink box up to 16 em tall and falls back for oversized or zero-
     [2, -0.12, 3, -0.12, 3, 0.88, 2, 0.88],
   ]);
 });
+
+it('maps the advance box between the glyph-space extent’s lowest and highest corners through a skewed font matrix', () => {
+  // ISO 32000-1:2008, 9.6.5: a Type 3 glyph's d1 box, or the FontBBox where the d1 box has no area or the glyph uses d0, is mapped to text space by the FontMatrix, whose b and f entries move each corner's y differently, so that with b positive the lowest corner is the left bottom and the highest the right top, and with b negative the right bottom and the left top. A simple font maps its descent and ascent by the fixed thousandth matrix.
+  const document = textPdf({
+    pages: [{ content: 'BT /T 1 Tf (abc) Tj /U 1 Tf (a) Tj /S 1 Tf (A) Tj ET', resources: '/Font<</T 100 0 R/U 106 0 R/S 104 0 R>>' }],
+    objects: [
+      {
+        number: 100,
+        body: '<</Type/Font/Subtype/Type3/FontBBox[-100 -250 900 800]/FontMatrix[.001 .0003 -.0002 .0009 .01 .02]/CharProcs<</a 101 0 R/b 102 0 R/c 103 0 R>>/Encoding<</Differences[97/a/b/c]>>/FirstChar 97/LastChar 99/Widths[700 600 500]>>',
+      },
+      { number: 101, body: streamBody('', '700 0 -40 -60 650 710 d1 -40 -60 690 770 re f') },
+      { number: 102, body: streamBody('', '600 0 0 0 600 0 d1') },
+      { number: 103, body: streamBody('', '500 0 d0') },
+      { number: 104, body: '<</Type/Font/Subtype/TrueType/BaseFont/Test/FirstChar 65/LastChar 65/Widths[600]/FontDescriptor 105 0 R>>' },
+      {
+        number: 105,
+        body: '<</Type/FontDescriptor/FontName/Test/Flags 32/FontBBox[0 -213 1000 719]/ItalicAngle 0/Ascent 719/Descent -213/CapHeight 700/StemV 80>>',
+      },
+      {
+        number: 106,
+        body: '<</Type/Font/Subtype/Type3/FontBBox[-100 -250 900 800]/FontMatrix[.001 -.0003 .0002 .0009 0 -.02]/CharProcs<</a 101 0 R>>/Encoding<</Differences[97/a]>>/FirstChar 97/LastChar 97/Widths[700]>>',
+      },
+    ],
+  });
+  const quads: Array<Quad> = [];
+  inOperationOf(interpretPage)(document, 0, {
+    text: ({ font, state, glyphs }) => {
+      for (const { glyph, textMatrix } of glyphs) {
+        quads.push(glyphGeometry(font, glyph, { state, textMatrix }).quad);
+      }
+    },
+  });
+  expect(quads).toStrictEqual([
+    [0, -0.046, 0.7000000000000001, -0.046, 0.7000000000000001, 0.854, 0, 0.854],
+    [0.7000000000000001, -0.23500000000000001, 1.3, -0.23500000000000001, 1.3, 1.01, 0.7000000000000001, 1.01],
+    [1.3, -0.23500000000000001, 1.8, -0.23500000000000001, 1.8, 1.01, 1.3, 1.01],
+    [1.8, -0.26899999999999996, 2.5, -0.26899999999999996, 2.5, 0.631, 1.8, 0.631],
+    [2.5, -0.213, 3.1, -0.213, 3.1, 0.719, 2.5, 0.719],
+  ]);
+});

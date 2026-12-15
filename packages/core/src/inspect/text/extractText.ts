@@ -293,19 +293,14 @@ const invisibility = (state: GraphicsState, { hidden, type3, seen, sources, dege
 // The advance box is sampled on a grid of this many points per side to test what covers it.
 const COVER_SAMPLES = 5;
 
-// Points spread evenly over the quad, corners and edges included.
-const samples = (quad: Quad): Array<readonly [number, number]> => {
-  const [x0, y0, x1, y1, x2, y2, x3, y3] = quad;
-  const points: Array<readonly [number, number]> = [];
-  for (let row = 0; row < COVER_SAMPLES; row++) {
-    for (let column = 0; column < COVER_SAMPLES; column++) {
-      const [u, v] = [column / (COVER_SAMPLES - 1), row / (COVER_SAMPLES - 1)];
-      const bottom = [x0 + (x1 - x0) * u, y0 + (y1 - y0) * u] as const;
-      const top = [x3 + (x2 - x3) * u, y3 + (y2 - y3) * u] as const;
-      points.push([bottom[0] + (top[0] - bottom[0]) * v, bottom[1] + (top[1] - bottom[1]) * v]);
-    }
-  }
-  return points;
+// The sampled points spread evenly over the quad, corners and edges included, row by row from its first edge: the point at `column` and `row` of the grid lies at u = column / (COVER_SAMPLES - 1) along the edges from corner 0 to 1 and from 3 to 2, and at v = row / (COVER_SAMPLES - 1) of the way between them.
+// One coordinate of that point, from the same coordinate of the four corners, so that the points are computed one at a time as they are tested.
+const sampleCoordinate = (corner0: number, corner1: number, corner2: number, corner3: number, column: number, row: number): number => {
+  const u = column / (COVER_SAMPLES - 1);
+  const v = row / (COVER_SAMPLES - 1);
+  const bottom = corner0 + (corner1 - corner0) * u;
+  const top = corner3 + (corner2 - corner3) * u;
+  return bottom + (top - bottom) * v;
 };
 
 /**
@@ -314,26 +309,45 @@ const samples = (quad: Quad): Array<readonly [number, number]> => {
  */
 const coveredBy = (covers: CoverIndex, { quad, clip }: { quad: Quad; clip: Clip }): boolean => {
   // The points are classified one at a time, so that the first one shown and not hidden ends the test: the fills are asked about the same points in the same order as when every point is classified first.
+  const [x0, y0, x1, y1, x2, y2, x3, y3] = quad;
   let shown = 0;
-  for (const [x, y] of samples(quad)) {
-    if (clip.classifyPoint(x, y) !== 'outside') {
-      shown++;
-      if (!covers.hides(x, y)) {
-        return false;
+  for (let row = 0; row < COVER_SAMPLES; row++) {
+    for (let column = 0; column < COVER_SAMPLES; column++) {
+      const x = sampleCoordinate(x0, x1, x2, x3, column, row);
+      const y = sampleCoordinate(y0, y1, y2, y3, column, row);
+      if (clip.classifyPoint(x, y) !== 'outside') {
+        shown++;
+        if (!covers.hides(x, y)) {
+          return false;
+        }
       }
     }
   }
   return shown > 0;
 };
 
-// How much of a quad the clip or the fills added to the index hide, at the same grid of points as covers are tested: a point outside the clip or under a fill is hidden.
+// Whether some sampled point of the quad is hidden, when `hidden` is true, or shown, when it is false: a point outside the clip or under a fill is hidden. The points are tested in order up to the first that answers.
+const someSample = (covers: CoverIndex, clip: Clip, quad: Quad, hidden: boolean): boolean => {
+  const [x0, y0, x1, y1, x2, y2, x3, y3] = quad;
+  for (let row = 0; row < COVER_SAMPLES; row++) {
+    for (let column = 0; column < COVER_SAMPLES; column++) {
+      const x = sampleCoordinate(x0, x1, x2, x3, column, row);
+      const y = sampleCoordinate(y0, y1, y2, y3, column, row);
+      if ((clip.classifyPoint(x, y) === 'outside' || covers.hides(x, y)) === hidden) {
+        return true;
+      }
+    }
+  }
+  return false;
+};
+
+// How much of a quad the clip or the fills added to the index hide, at the same grid of points as covers are tested.
 // The core box is entirely hidden when every point is; partly when a point of the box inset by CORE_BOX_TOLERANCE is, so that a cut must reach that deep from some side.
 const hiddenPart = (covers: CoverIndex, { core, inner, clip }: { core: Quad; inner: Quad; clip: Clip }): PageGlyph['coreHidden'] => {
-  const hidden = ([x, y]: readonly [number, number]): boolean => clip.classifyPoint(x, y) === 'outside' || covers.hides(x, y);
-  if (samples(core).every(point => hidden(point))) {
+  if (!someSample(covers, clip, core, false)) {
     return 'entirely';
   }
-  return samples(inner).some(point => hidden(point)) ? 'partly' : 'none';
+  return someSample(covers, clip, inner, true) ? 'partly' : 'none';
 };
 
 // The first contributing show's font supplies the evidence for its key.
