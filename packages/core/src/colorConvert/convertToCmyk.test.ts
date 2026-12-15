@@ -416,6 +416,28 @@ describe('conversion options', () => {
     }
   });
 
+  // The first pass refuses this form's group, so the output profile's refusal must come before every pass, not only before the passes that accept the document.
+  it('refuses an output profile past maxDecodedBytes before the first pass refuses the content, under either existing-intent policy', () => {
+    const form = {
+      number: 5,
+      body: streamBody(
+        '/Type/XObject/Subtype/Form/BBox[0 0 100 100]/Group<</S/Transparency/CS/DeviceRGB/I true>>/Resources<</ExtGState<</GS<</BM/Multiply>>>>>>',
+        '/GS gs 0 1 0 rg 0 0 10 10 re f',
+      ),
+    };
+    const bytes = documentBytes([{ resources: '/XObject<</Fm 5 0 R>>', content: '/Fm Do' }], [form]);
+    for (const existing of [undefined, 'replace'] as const) {
+      const outputIntent = existing === undefined ? cmykOptions.outputIntent : { ...cmykOptions.outputIntent, existing };
+      const options = { ...cmykOptions, outputIntent, blendingSpace: 'refuse' } as const;
+      const limited = refusal(loadDocument(bytes, { maxDecodedBytes: 227_223 }), options);
+      expect([limited.error, limited.after]).toStrictEqual([expect.any(ResourceLimitError), limited.before]);
+      expect(limited.error).toMatchObject({ reason: 'max-decoded-bytes' });
+      const refused = refusal(loadDocument(bytes, { maxDecodedBytes: 227_224 }), options);
+      expect([refused.error, refused.after]).toStrictEqual([expect.any(ValidationError), refused.before]);
+      expect(refused.error).toMatchObject({ reason: 'blend-space-change' });
+    }
+  });
+
   it('refuses to replace an existing output intent for another printing condition by default', () => {
     const document = loadDocument(documentBytes([unpainted], []));
     writeGtsPdfxOutputIntent(document, { outputProfile: syntheticCmykBytes, outputConditionIdentifier: 'Synthetic', info: 'Synthetic CMYK' });
