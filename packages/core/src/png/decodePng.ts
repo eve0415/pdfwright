@@ -587,36 +587,65 @@ export const decodePng = (data: Uint8Array, options: DecodePngOptions = {}): Dec
 
 // PNG Third Edition, 13.12: 1-, 2- and 4-bit values map exactly onto 0 to 255 by multiplying by 255, 85 and 17; 16-bit values keep their high byte.
 const SCALE_TO_8 = [0, 255, 85, 0, 17, 0, 0, 0, 1] as const;
-const scaleTo8 = (value: number, depth: PngBitDepth): number => (depth === 16 ? Math.floor(value / 256) : value * SCALE_TO_8[depth]);
 
-const writeIndexed = (png: DecodedPng, pixel: number, output: Uint8Array): void => {
-  const index = png.samples[pixel] ?? 0;
-  output.set(png.palette?.subarray(index * 3, index * 3 + 3) ?? [], pixel * 4);
-  output[pixel * 4 + 3] = png.paletteAlpha?.[index] ?? 255;
-};
-
-const writeGray = (png: DecodedPng, pixel: number, output: Uint8Array): void => {
-  const source = pixel * png.channels;
-  const gray = png.samples[source] ?? 0;
-  output.fill(scaleTo8(gray, png.bitDepth), pixel * 4, pixel * 4 + 3);
-  if (png.channels === 2) {
-    output[pixel * 4 + 3] = scaleTo8(png.samples[source + 1] ?? 0, png.bitDepth);
-  } else {
-    output[pixel * 4 + 3] = gray === png.transparentColor?.[0] ? 0 : 255;
+const writeIndexed = (png: DecodedPng, pixels: number, output: Uint8Array): void => {
+  const { samples, palette, paletteAlpha } = png;
+  for (let pixel = 0; pixel < pixels; pixel++) {
+    const index = samples[pixel] ?? 0;
+    const target = pixel * 4;
+    // An entry past the palette's end copies nothing and leaves its colour bytes zero.
+    output[target] = palette?.[index * 3] ?? 0;
+    output[target + 1] = palette?.[index * 3 + 1] ?? 0;
+    output[target + 2] = palette?.[index * 3 + 2] ?? 0;
+    output[target + 3] = paletteAlpha?.[index] ?? 255;
   }
 };
 
-const writeTruecolor = (png: DecodedPng, pixel: number, output: Uint8Array): void => {
-  const source = pixel * png.channels;
-  const [red = 0, green = 0, blue = 0, alpha = 0] = png.samples.subarray(source, source + png.channels);
-  output[pixel * 4] = scaleTo8(red, png.bitDepth);
-  output[pixel * 4 + 1] = scaleTo8(green, png.bitDepth);
-  output[pixel * 4 + 2] = scaleTo8(blue, png.bitDepth);
-  if (png.channels === 4) {
-    output[pixel * 4 + 3] = scaleTo8(alpha, png.bitDepth);
-  } else {
-    const key = png.transparentColor;
-    output[pixel * 4 + 3] = red === key?.[0] && green === key[1] && blue === key[2] ? 0 : 255;
+const writeGray = (png: DecodedPng, pixels: number, output: Uint8Array): void => {
+  const { samples, channels, bitDepth } = png;
+  const key = png.transparentColor?.[0];
+  const high = bitDepth === 16;
+  const scale = high ? 1 : SCALE_TO_8[bitDepth];
+  for (let pixel = 0; pixel < pixels; pixel++) {
+    const source = pixel * channels;
+    const gray = samples[source] ?? 0;
+    const level = high ? Math.floor(gray / 256) : gray * scale;
+    const target = pixel * 4;
+    output[target] = level;
+    output[target + 1] = level;
+    output[target + 2] = level;
+    if (channels === 2) {
+      const alpha = samples[source + 1] ?? 0;
+      output[target + 3] = high ? Math.floor(alpha / 256) : alpha * scale;
+    } else {
+      output[target + 3] = gray === key ? 0 : 255;
+    }
+  }
+};
+
+const writeTruecolor = (png: DecodedPng, pixels: number, output: Uint8Array): void => {
+  const { samples, channels, bitDepth } = png;
+  const key = png.transparentColor;
+  const high = bitDepth === 16;
+  const scale = high ? 1 : SCALE_TO_8[bitDepth];
+  // A pixel with fewer channels than truecolour reads the ones it lacks as zero, never from the next pixel.
+  const hasGreen = channels > 1;
+  const hasBlue = channels > 2;
+  for (let pixel = 0; pixel < pixels; pixel++) {
+    const source = pixel * channels;
+    const red = samples[source] ?? 0;
+    const green = hasGreen ? (samples[source + 1] ?? 0) : 0;
+    const blue = hasBlue ? (samples[source + 2] ?? 0) : 0;
+    const target = pixel * 4;
+    output[target] = high ? Math.floor(red / 256) : red * scale;
+    output[target + 1] = high ? Math.floor(green / 256) : green * scale;
+    output[target + 2] = high ? Math.floor(blue / 256) : blue * scale;
+    if (channels === 4) {
+      const alpha = samples[source + 3] ?? 0;
+      output[target + 3] = high ? Math.floor(alpha / 256) : alpha * scale;
+    } else {
+      output[target + 3] = red === key?.[0] && green === key[1] && blue === key[2] ? 0 : 255;
+    }
   }
 };
 
@@ -626,7 +655,7 @@ const PIXEL_WRITERS = {
   'gray-alpha': writeGray,
   rgb: writeTruecolor,
   rgba: writeTruecolor,
-} as const satisfies Record<PngColorType, (png: DecodedPng, pixel: number, output: Uint8Array) => void>;
+} as const satisfies Record<PngColorType, (png: DecodedPng, pixels: number, output: Uint8Array) => void>;
 
 /**
  * Converts a decoded PNG to 8-bit RGBA with straight (unassociated) alpha, four bytes per pixel in image order.
@@ -635,9 +664,6 @@ const PIXEL_WRITERS = {
 export const pngToRgba8 = (png: DecodedPng): Uint8Array<ArrayBuffer> => {
   const pixels = png.width * png.height;
   const output = new Uint8Array(pixels * 4);
-  const write = PIXEL_WRITERS[png.colorType];
-  for (let pixel = 0; pixel < pixels; pixel++) {
-    write(png, pixel, output);
-  }
+  PIXEL_WRITERS[png.colorType](png, pixels, output);
   return output;
 };

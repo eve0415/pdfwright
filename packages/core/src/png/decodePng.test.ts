@@ -1,4 +1,4 @@
-import type { ParseReason, UnsupportedFeatureReason } from '../index.ts';
+import type { DecodedPng, ParseReason, PngBitDepth, PngColorType, UnsupportedFeatureReason } from '../index.ts';
 import type { TestPng } from './pngTestEncoder.ts';
 
 import fc from 'fast-check';
@@ -517,6 +517,24 @@ describe('decoding PNG structure', () => {
   });
 });
 
+// A hand-built truecolour value whose channel count is too small for its colour type, which decodePng never returns.
+const truecolor = (channels: 1 | 2, samples: Array<number>): DecodedPng => ({
+  width: 2,
+  height: 1,
+  colorType: 'rgb',
+  bitDepth: 8,
+  channels,
+  interlaced: false,
+  samples: Uint8Array.from(samples),
+  palette: undefined,
+  paletteAlpha: undefined,
+  transparentColor: [10, 0, 0],
+  iccProfile: undefined,
+  srgbIntent: undefined,
+  gamma: undefined,
+  chromaticities: undefined,
+});
+
 describe('converting decoded PNG to 8-bit RGBA', () => {
   it('scales low bit depths exactly and reduces 16-bit samples by their high byte', () => {
     expect(rgba({ width: 2, height: 1, colorType: 0, bitDepth: 1, samples: [0, 1] })).toStrictEqual([0, 0, 0, 255, 255, 255, 255, 255]);
@@ -552,6 +570,13 @@ describe('converting decoded PNG to 8-bit RGBA', () => {
     const before = [pngChunk('PLTE', [10, 20, 30, 40, 50, 60, 70, 80, 90]), pngChunk('tRNS', [0, 128, 200])];
     expect(rgba({ width: 3, height: 1, colorType: 3, bitDepth: 2, samples: [0, 1, 2], before })).toStrictEqual([
       10, 20, 30, 0, 40, 50, 60, 128, 70, 80, 90, 200,
+    ]);
+  });
+
+  it('reads each truecolour pixel from its own channels only, with the channels it lacks as zero', () => {
+    expect([[...pngToRgba8(truecolor(1, [10, 20]))], [...pngToRgba8(truecolor(2, [10, 0, 20, 21]))]]).toStrictEqual([
+      [10, 0, 0, 0, 20, 0, 0, 255],
+      [10, 0, 0, 0, 20, 21, 0, 255],
     ]);
   });
 
@@ -640,6 +665,19 @@ const chunkFields = (png: Uint8Array): Array<Field> => {
 
 const isLetter = (value: number): boolean => (value >= 65 && value <= 90) || (value >= 97 && value <= 122);
 
+const CHANNELS_OF = { gray: 1, 'gray-alpha': 2, rgb: 3, rgba: 4, indexed: 1 } as const satisfies Record<PngColorType, 1 | 2 | 3 | 4>;
+const DEPTHS = {
+  gray: [1, 2, 4, 8, 16],
+  'gray-alpha': [8, 16],
+  rgb: [8, 16],
+  rgba: [8, 16],
+  indexed: [1, 2, 4, 8],
+} as const satisfies Record<PngColorType, Array<PngBitDepth>>;
+// Values drawn from 0 to 3 as often as from the whole range, so that a colour key meets samples equal to it in some channels and not others.
+const sample = (levels: number): fc.Arbitrary<number> =>
+  fc.oneof(fc.integer({ min: 0, max: Math.min(3, levels - 1) }), fc.integer({ min: 0, max: levels - 1 }));
+const optionalBytes = (maxLength: number): fc.Arbitrary<Uint8Array | undefined> => fc.option(fc.uint8Array({ maxLength }), { nil: undefined });
+
 describe('properties', () => {
   it('decodes every colour type, bit depth, size, interlace and filter choice to the encoded samples', () => {
     fc.assert(
@@ -687,6 +725,79 @@ describe('properties', () => {
         });
         expect(rgba({ width: samples.length, height: 1, colorType: 0, bitDepth, samples })).toStrictEqual(expected);
       }),
+    );
+  });
+
+  it('expands any decoded PNG to the RGBA that PNG Third Edition, 13.12 and 11.3.2 describe, including a palette shorter than its indices', () => {
+    const images = fc
+      .constantFrom<PngColorType>('gray', 'gray-alpha', 'rgb', 'rgba', 'indexed')
+      .chain(colorType =>
+        fc.record({
+          colorType: fc.constant(colorType),
+          bitDepth: fc.constantFrom<PngBitDepth>(...DEPTHS[colorType]),
+          width: fc.integer({ min: 1, max: 6 }),
+          height: fc.integer({ min: 1, max: 4 }),
+        }),
+      )
+      .chain(({ colorType, bitDepth, width, height }) => {
+        const channels = CHANNELS_OF[colorType];
+        const levels = 2 ** bitDepth;
+        const keyLength = colorType === 'gray' ? 1 : 3;
+        return fc.record({
+          colorType: fc.constant(colorType),
+          bitDepth: fc.constant(bitDepth),
+          width: fc.constant(width),
+          height: fc.constant(height),
+          samples: fc.array(sample(colorType === 'indexed' ? Math.min(levels, 8) : levels), {
+            minLength: width * height * channels,
+            maxLength: width * height * channels,
+          }),
+          palette: optionalBytes(18),
+          paletteAlpha: optionalBytes(6),
+          transparentColor: fc.option(fc.array(sample(levels), { minLength: keyLength, maxLength: keyLength }), { nil: undefined }),
+        });
+      });
+    fc.assert(
+      fc.property(images, ({ colorType, bitDepth, width, height, samples, palette, paletteAlpha, transparentColor }) => {
+        const channels = CHANNELS_OF[colorType];
+        const png: DecodedPng = {
+          width,
+          height,
+          colorType,
+          bitDepth,
+          channels,
+          interlaced: false,
+          samples: bitDepth === 16 ? Uint16Array.from(samples) : Uint8Array.from(samples),
+          palette,
+          paletteAlpha,
+          transparentColor: colorType === 'indexed' || colorType === 'gray-alpha' || colorType === 'rgba' ? undefined : transparentColor,
+          iccProfile: undefined,
+          srgbIntent: undefined,
+          gamma: undefined,
+          chromaticities: undefined,
+        };
+        const to8 = (value: number): number => (bitDepth === 16 ? value >> 8 : (value * 255) / (2 ** bitDepth - 1));
+        const expected: Array<number> = [];
+        for (let pixel = 0; pixel < width * height; pixel++) {
+          const own = samples.slice(pixel * channels, (pixel + 1) * channels);
+          if (colorType === 'indexed') {
+            const [index = 0] = own;
+            // An entry the palette does not fully hold leaves its missing bytes zero; a tRNS table shorter than the palette leaves the rest opaque.
+            const entry = [0, 1, 2].map(offset => palette?.[index * 3 + offset] ?? 0);
+            expected.push(...entry, paletteAlpha?.[index] ?? 255);
+          } else if (channels <= 2) {
+            const [gray = 0, alpha] = own;
+            const keyed = transparentColor !== undefined && gray === transparentColor[0];
+            expected.push(to8(gray), to8(gray), to8(gray), alpha === undefined ? (keyed ? 0 : 255) : to8(alpha));
+          } else {
+            const [red = 0, green = 0, blue = 0, alpha] = own;
+            const keyed = transparentColor !== undefined && red === transparentColor[0] && green === transparentColor[1] && blue === transparentColor[2];
+            expected.push(to8(red), to8(green), to8(blue), alpha === undefined ? (keyed ? 0 : 255) : to8(alpha));
+          }
+        }
+        expect([...pngToRgba8(png)]).toStrictEqual(expected);
+      }),
+      { numRuns: 1500 },
     );
   });
 
