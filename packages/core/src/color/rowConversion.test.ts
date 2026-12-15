@@ -73,6 +73,24 @@ describe('colour row conversion', () => {
     convertRow8(Uint8Array.from(pixels), output, 4);
     expect({ conversions, output: [...output] }).toStrictEqual({ conversions: 3, output: [...inks, ...inks, ...inks, ...inks] });
   });
+
+  it('keeps two pixels whose slots differ only in the lowest slot bit both cached', () => {
+    const { convert, inputChannels, outputChannels } = rgbToCmyk();
+    let conversions = 0;
+    const { convertRow8 } = createRowConverters(
+      (input, output) => {
+        conversions++;
+        convert(input, output);
+      },
+      inputChannels,
+      outputChannels,
+    );
+    // The pixels fall in slots 58880 and 58881, which a slot of 15 bits would merge.
+    const pixels = [2, 22, 10, 5, 1, 28, 2, 22, 10, 5, 1, 28];
+    const output = new Uint8Array(16);
+    convertRow8(Uint8Array.from(pixels), output, 4);
+    expect({ conversions, output: [...output] }).toStrictEqual({ conversions: 2, output: [...inks, ...inks, ...inks, ...inks] });
+  });
 });
 
 describe('properties', () => {
