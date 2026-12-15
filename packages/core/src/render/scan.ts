@@ -7,6 +7,10 @@ import { bandPixels, intersectBounds, pathBounds, pixelBounds } from './path.ts'
 const AREA_UNIT = 4_294_967_296;
 // At 64 midpoint samples each horizontal boundary contributes up to two levels of vertical quantization error to its pixel row.
 const SUBROWS = 64;
+// Accumulate mode scans a box of more cells one row at a time, where its edge records fit in the scratch reserved for the box's cells.
+const ROW_SCAN_CELLS = 16_384;
+// The bytes the row scan holds for each edge that reaches the box's rows: its record and its slot in the edge list, about 74 bytes in V8, and its slots in the active list and the sort's scratch.
+const ROW_EDGE_BYTES = 128;
 
 export type CoverageMode = 'accumulate' | 'overlapping';
 
@@ -64,21 +68,37 @@ const xAt = (top: Point, bottom: Point, y: number): number => {
   return top.x * (1 - t) + bottom.x * t;
 };
 
+// The first and last cell of a row that its pieces may have added to: every cell they added to lies between them.
+interface Touched {
+  first: number;
+  last: number;
+}
+
+// Adds the piece of the edge from `top` to `bottom` that lies in pixel row `y` to the row of cells starting at `row`, and widens `touched`, when given, to the cells it adds to.
+const edgeRow = (cells: Float64Array, row: number, box: Bounds, y: number, top: Point, bottom: Point, sign: number, touched?: Touched): void => {
+  const y0 = Math.max(y, top.y);
+  const y1 = Math.min(y + 1, bottom.y);
+  const x0 = y0 === top.y ? top.x : xAt(top, bottom, y0);
+  const x1 = y1 === bottom.y ? bottom.x : xAt(top, bottom, y1);
+  if (x0 <= x1) {
+    addRow(cells, row, box, x0, y0 - y, x1, y1 - y, sign);
+  } else {
+    addRow(cells, row, box, x1, y1 - y, x0, y0 - y, sign);
+  }
+  if (touched !== undefined) {
+    // addRow adds from the column of the piece's left end, or the first column when that lies left of the box, to the column after that of its right end, within the box.
+    const lastColumn = box.right - box.left - 1;
+    touched.first = Math.min(touched.first, Math.max(0, Math.floor(Math.min(x0, x1)) - box.left));
+    touched.last = Math.max(touched.last, Math.min(lastColumn, Math.max(0, Math.floor(Math.max(x0, x1)) - box.left + 1)));
+  }
+};
+
 const edge = (cells: Float64Array, box: Bounds, top: Point, bottom: Point, sign: number): void => {
   const first = Math.max(box.top, Math.floor(top.y));
   const end = Math.min(box.bottom, Math.ceil(bottom.y));
   const width = box.right - box.left;
   for (let y = first; y < end; y++) {
-    const y0 = Math.max(y, top.y);
-    const y1 = Math.min(y + 1, bottom.y);
-    const x0 = y0 === top.y ? top.x : xAt(top, bottom, y0);
-    const x1 = y1 === bottom.y ? bottom.x : xAt(top, bottom, y1);
-    const row = (y - box.top) * width;
-    if (x0 <= x1) {
-      addRow(cells, row, box, x0, y0 - y, x1, y1 - y, sign);
-    } else {
-      addRow(cells, row, box, x1, y1 - y, x0, y0 - y, sign);
-    }
+    edgeRow(cells, (y - box.top) * width, box, y, top, bottom, sign);
   }
 };
 
@@ -277,6 +297,8 @@ const scanOverlaps = (
   const evenOdd = path.fillRule === 'even-odd';
   const thinRow = thinSample === undefined ? undefined : Math.floor(thinSample);
   let next = 0;
+  // The least bottom among the active crossings: no crossing leaves the active list on a sample above it.
+  let minBottom = Infinity;
   for (let row = box.top; row < box.bottom; row++) {
     if (active.length === 0) {
       // Rows that no edge reaches keep the zeros the coverage was filled with, so their samples, charged by no visit, are not taken.
@@ -294,17 +316,24 @@ const scanOverlaps = (
     const samples = visibleMidpoint === undefined ? SUBROWS : 1;
     for (let sample = 0; sample < samples; sample++) {
       const y = visibleMidpoint ?? row + (sample + 0.5) / SUBROWS;
-      let count = 0;
-      for (const crossing of active) {
-        if (y < crossing.bottom.y) {
-          active[count++] = crossing;
+      if (y >= minBottom) {
+        let count = 0;
+        minBottom = Infinity;
+        for (const crossing of active) {
+          if (y < crossing.bottom.y) {
+            active[count++] = crossing;
+            minBottom = Math.min(minBottom, crossing.bottom.y);
+          }
+        }
+        if (count !== active.length) {
+          active.length = count;
         }
       }
-      active.length = count;
       let edge = edges[next];
       while (edge !== undefined && edge.top.y <= y) {
         if (y < edge.bottom.y) {
           active.push(edge);
+          minBottom = Math.min(minBottom, edge.bottom.y);
         }
         edge = edges[++next];
       }
@@ -337,6 +366,100 @@ const scanOverlaps = (
   }
 };
 
+// The coverage byte of a cell whose running sum of signed area is `sum`, by the fill rule, per ISO 32000-1:2008, 8.5.3.3.2 and 8.5.3.3.3.
+const accumulatedByte = (sum: number, evenOdd: boolean): number => {
+  const area = Math.abs(sum) / AREA_UNIT;
+  const parity = area - 2 * Math.floor(area / 2);
+  return round(255 * (evenOdd ? Math.min(parity, 2 - parity) : Math.min(area, 1)));
+};
+
+interface RowEdge {
+  readonly top: Point;
+  readonly bottom: Point;
+  readonly sign: number;
+  // The first pixel row of the box the edge reaches, and the row after its last.
+  readonly first: number;
+  readonly end: number;
+}
+
+const rowEdges = (path: FlatPath, box: Bounds, visit: (top: Point, bottom: Point, sign: number, first: number, end: number) => void): void => {
+  visitEdges(path, (top, bottom, sign) => {
+    const first = Math.max(box.top, Math.floor(top.y));
+    const end = Math.min(box.bottom, Math.ceil(bottom.y));
+    if (first < end) {
+      visit(top, bottom, sign, first, end);
+    }
+  });
+};
+
+// Whether accumulate mode scans `box` one row at a time: a row of cells and ROW_EDGE_BYTES for each edge reaching the box's rows fit in the eight bytes per cell reserved for the box.
+const scansByRow = (path: FlatPath, box: Bounds, width: number, height: number): boolean => {
+  if (width * height <= ROW_SCAN_CELLS) {
+    return false;
+  }
+  let count = 0;
+  rowEdges(path, box, () => {
+    count++;
+  });
+  return width * Float64Array.BYTES_PER_ELEMENT + count * ROW_EDGE_BYTES <= width * height * Float64Array.BYTES_PER_ELEMENT;
+};
+
+// Accumulate mode one row at a time: each edge adds to a row the pieces edge() adds to that row of the box's cells, and the cells hold integers, whose sums are exact in any order, so each row sums to what the box's cells give it.
+// Cells before the first a row's pieces add to sum to 0, which gives the coverage 0 already written, and the sum is constant after the last, so only the cells between them are summed and cleared for the next row.
+const scanRows = (path: FlatPath, box: Bounds, band: Bounds, coverage: Uint8Array): void => {
+  const edges: Array<RowEdge> = [];
+  rowEdges(path, box, (top, bottom, sign, first, end) => {
+    edges.push({ top, bottom, sign, first, end });
+  });
+  edges.sort((a, b) => a.first - b.first);
+  const width = box.right - box.left;
+  const cells = new Float64Array(width);
+  const stride = band.right - band.left;
+  const evenOdd = path.fillRule === 'even-odd';
+  const touched: Touched = { first: Infinity, last: -Infinity };
+  const active: Array<RowEdge> = [];
+  let next = 0;
+  for (let y = box.top; y < box.bottom; y++) {
+    let count = 0;
+    for (const rowEdge of active) {
+      if (rowEdge.end > y) {
+        active[count++] = rowEdge;
+      }
+    }
+    if (count !== active.length) {
+      active.length = count;
+    }
+    let waiting = edges[next];
+    while (waiting !== undefined && waiting.first <= y) {
+      active.push(waiting);
+      waiting = edges[++next];
+    }
+    if (active.length === 0) {
+      // Rows that no edge reaches keep the zeros the coverage was filled with.
+      if (waiting === undefined) {
+        return;
+      }
+      y = waiting.first - 1;
+      continue;
+    }
+    for (const { top, bottom, sign } of active) {
+      edgeRow(cells, 0, box, y, top, bottom, sign, touched);
+    }
+    const offset = (y - band.top) * stride + box.left - band.left;
+    let sum = 0;
+    for (let x = touched.first; x <= touched.last; x++) {
+      sum += cells[x] ?? 0;
+      cells[x] = 0;
+      coverage[offset + x] = accumulatedByte(sum, evenOdd);
+    }
+    if (touched.first <= touched.last) {
+      coverage.fill(accumulatedByte(sum, evenOdd), offset + touched.last + 1, offset + width);
+    }
+    touched.first = Infinity;
+    touched.last = -Infinity;
+  }
+};
+
 /**
  * Writes one byte of coverage per pixel in the band, including zeros outside the path.
  * Use accumulate for contours whose windings differ by at most one inside each pixel.
@@ -345,7 +468,7 @@ const scanOverlaps = (
  * It applies the rule on 64 sub-scanline midpoints per row and integrates each filled span analytically in x.
  * When `thinSample` is given, the scan takes just that midpoint in the page's thin last row, with the same weight as one regular midpoint.
  * Each horizontal boundary in a pixel row adds up to two levels of error and the errors of several boundaries add, so its error bound grows with the number of horizontal boundaries in the row.
- * Scratch is eight bytes per pixel of the band and path intersection in accumulate mode.
+ * Scratch is eight bytes per pixel of the band and path intersection in accumulate mode, whether the scan integrates the whole intersection at once or, for one of more than 16,384 pixels whose edges fit in that scratch, one row at a time.
  * Overlapping mode uses eight bytes per column, 1,036 bytes for ordering crossings, and CROSSING_BYTES for the record and array slots it keeps for each nonhorizontal edge that reaches the band's rows.
  * The scratch is reserved with `memory` before any of it is made and released when the scan returns.
  * Overlapping mode keeps the crossings of each sample in order by insertion, up to four moves per active crossing; past that it sorts them in full, calling `chargeSort` with their number before each such sort.
@@ -381,6 +504,10 @@ export const scanCoverage = (
       scanOverlaps(path, box, band, coverage, chargeSort, thinSample);
       return;
     }
+    if (scansByRow(path, box, width, height)) {
+      scanRows(path, box, band, coverage);
+      return;
+    }
     const cells = new Float64Array(width * height);
     visitEdges(path, (top, bottom, sign) => {
       edge(cells, box, top, bottom, sign);
@@ -392,10 +519,7 @@ export const scanCoverage = (
       const offset = (row + box.top - band.top) * stride + box.left - band.left;
       for (let x = 0; x < width; x++) {
         sum += cells[row * width + x] ?? 0;
-        // ISO 32000-1:2008, 8.5.3.3.2 and 8.5.3.3.3.
-        const area = Math.abs(sum) / AREA_UNIT;
-        const parity = area - 2 * Math.floor(area / 2);
-        coverage[offset + x] = round(255 * (evenOdd ? Math.min(parity, 2 - parity) : Math.min(area, 1)));
+        coverage[offset + x] = accumulatedByte(sum, evenOdd);
       }
     }
   });
