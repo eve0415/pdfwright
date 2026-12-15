@@ -225,14 +225,17 @@ const transcodeCompressedInline = (config: InlineConfig, values: ReadonlyMap<str
   }
   const intent = options.intent === undefined || options.intent === 'document' ? config.intent : options.intent;
   const decode = decodeValues(values.get('D') ?? values.get('Decode'));
-  const produce: StreamProducer = function* () {
-    const transform = conversionTransform(options, space.source, intent);
-    const deflater = createDeflateStream();
-    for (const row of chargedRows(read, () => jpeg.rows())) {
-      yield* deflater.push(convertImageRow(row, { width, channels: 3, bits: 8, transform, decode }));
-    }
-    yield deflater.finish();
-  };
+  const produce: StreamProducer = Object.assign(
+    function* () {
+      const transform = conversionTransform(options, space.source, intent);
+      const deflater = createDeflateStream();
+      for (const row of chargedRows(read, () => jpeg.rows())) {
+        yield* deflater.push(convertImageRow(row, { width, channels: 3, bits: 8, transform, decode }));
+      }
+      yield deflater.finish();
+    },
+    { images: [read] },
+  );
   return {
     replacement: `/${config.xObjectName} Do`,
     width,

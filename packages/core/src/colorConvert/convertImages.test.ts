@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 
 import fograBytes from '../../../../tests/fixtures/icc/fogra28l.icc?icc-bytes';
 import srgbBytes from '../../../../tests/fixtures/icc/sRGB.icm?icc-bytes';
+import { createBudget } from '../document/budget.ts';
 import { internalsOf } from '../document/documentInternals.ts';
 import { loadDocument } from '../document/loadDocument.ts';
 import { currentMeter, withOperation } from '../document/operation.ts';
@@ -174,22 +175,23 @@ describe('maxImageBytes', () => {
 
 const segment = (marker: number, payload: ReadonlyArray<number>): Array<number> => [0xff, marker, 0, payload.length + 2, ...payload];
 
+// ITU-T T.81 (1992), B.2: one 8 × 8 MCU with three components and one bit each for DC category zero and AC end-of-block, with an ICC profile segment.
+const table = (selector: number): Array<number> => segment(0xc4, [selector, 1, ...new Uint8Array(15), 0]);
+const jpeg = Uint8Array.of(
+  0xff,
+  0xd8,
+  ...segment(0xe2, [0x49, 0x43, 0x43, 0x5f, 0x50, 0x52, 0x4f, 0x46, 0x49, 0x4c, 0x45, 0, 1, 1, 19, 41, 57]),
+  ...segment(0xdb, [0, ...new Uint8Array(64).fill(1)]),
+  ...table(0),
+  ...table(0x10),
+  ...segment(0xc0, [8, 0, 8, 0, 8, 3, 1, 0x11, 0, 2, 0x11, 0, 3, 0x11, 0]),
+  ...segment(0xda, [3, 1, 0, 2, 0, 3, 0, 0, 63, 0]),
+  0x03,
+  0xff,
+  0xd9,
+);
+
 it('reads, transcodes and retains segmented JPEG data without caching a join', () => {
-  // ITU-T T.81 (1992), B.2: one 8 × 8 MCU with three components and one bit each for DC category zero and AC end-of-block.
-  const table = (selector: number): Array<number> => segment(0xc4, [selector, 1, ...new Uint8Array(15), 0]);
-  const jpeg = Uint8Array.of(
-    0xff,
-    0xd8,
-    ...segment(0xe2, [0x49, 0x43, 0x43, 0x5f, 0x50, 0x52, 0x4f, 0x46, 0x49, 0x4c, 0x45, 0, 1, 1, 19, 41, 57]),
-    ...segment(0xdb, [0, ...new Uint8Array(64).fill(1)]),
-    ...table(0),
-    ...table(0x10),
-    ...segment(0xc0, [8, 0, 8, 0, 8, 3, 1, 0x11, 0, 2, 0x11, 0, 3, 0x11, 0]),
-    ...segment(0xda, [3, 1, 0, 2, 0, 3, 0, 0, 63, 0]),
-    0x03,
-    0xff,
-    0xd9,
-  );
   const bytes = drawing('/Width 8/Height 8/BitsPerComponent 8/ColorSpace/DeviceRGB/Filter/DCTDecode', jpeg);
   const offset = latin1Text(bytes).indexOf(latin1Text(jpeg));
   const spans = [
@@ -227,4 +229,82 @@ it('reads, transcodes and retains segmented JPEG data without caching a join', (
     ).toBe(jpeg.length);
     expect(split.save().toBytes()).toStrictEqual(contiguous.save().toBytes());
   }
+});
+
+// A page that runs `content` with the image XObjects `names` gives, beside `objects`.
+const page = (content: string, names: string, objects: ReadonlyArray<{ readonly number: number; readonly body: string }>): Uint8Array =>
+  buildPdf([
+    {
+      xref: 'classic',
+      objects: [
+        { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+        { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+        { number: 3, body: `<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]/Resources<</XObject<<${names}>>>>/Contents 4 0 R>>` },
+        { number: 4, body: streamBody('', content) },
+        ...objects,
+      ],
+      trailer: '/Root 1 0 R',
+    },
+  ]).bytes;
+
+describe('the image bytes of saving a converted image', () => {
+  // Samples that differ from row to row, so that Flate encodes them in hundreds of bytes rather than a few dozen.
+  const varied = latin1Text(deflateZlib(new Uint8Array(declared).map((_, index) => (index * 37) % 251)));
+  const mask = streamBody(
+    `/Type/XObject/Subtype/Image/Width ${String(WIDTH)}/Height 100/BitsPerComponent 8/ColorSpace/DeviceGray/Matte[0 0 0]`,
+    latin1Text(new Uint8Array(WIDTH * 100).fill(0xff)),
+  );
+  const jpegImage = '/Type/XObject/Subtype/Image/Width 8/Height 8/BitsPerComponent 8/ColorSpace/DeviceRGB/Filter/DCTDecode';
+  // Each file with the decoded size of every image its save reads.
+  const files = [
+    ['an image', page('/Im Do', '/Im 5 0 R', [{ number: 5, body: streamBody(`/Type/XObject/Subtype/Image${rgb}`, varied) }]), declared],
+    [
+      'an image with a colour-key stencil',
+      page('/Im Do', '/Im 5 0 R', [{ number: 5, body: streamBody(`/Type/XObject/Subtype/Image${rgb}/Mask[128 255 0 255 0 255]`, varied) }]),
+      declared,
+    ],
+    [
+      'an image blended with a soft mask Matte',
+      page('/Im Do', '/Im 5 0 R', [
+        { number: 5, body: streamBody(`/Type/XObject/Subtype/Image${rgb}/SMask 6 0 R`, varied) },
+        { number: 6, body: mask },
+      ]),
+      declared + WIDTH * 100,
+    ],
+    [
+      'two images',
+      page('/Im Do /Im2 Do', '/Im 5 0 R/Im2 6 0 R', [
+        { number: 5, body: streamBody(`/Type/XObject/Subtype/Image${rgb}`, varied) },
+        { number: 6, body: streamBody(`/Type/XObject/Subtype/Image${rgb}`, varied) },
+      ]),
+      2 * declared,
+    ],
+    ['a transcoded JPEG image', page('/Im Do', '/Im 5 0 R', [{ number: 5, body: streamBody(jpegImage, latin1Text(jpeg)) }]), 3 * 8 * 8],
+    ['a transcoded inline JPEG image', page(`BI /W 8 /H 8 /BPC 8 /CS /RGB /F /DCT ID\n${latin1Text(jpeg)}\nEI`, '', []), 3 * 8 * 8],
+  ] as const;
+  const saves = [
+    ['preserves object streams', { mode: 'full' }],
+    ['packs objects', { mode: 'full', objectStreams: 'generate' }],
+  ] as const;
+
+  // How a save of the converted file ends in a budget of `limits`, with the processed and image bytes the budget was charged.
+  const saving = (bytes: Uint8Array, save: (typeof saves)[number][1], limits: { readonly maxImageBytes: number; readonly maxProcessedBytes?: number }) => {
+    const document = loadDocument(bytes);
+    convertToCmyk(document, { ...CONVERSION, compressedRgbImages: 'transcode' });
+    const budget = createBudget([document], limits);
+    const outcome = reasonOf(() => budget.run(() => document.save(save)));
+    return [outcome, budget.processedBytes.spent, budget.imageBytes.spent];
+  };
+
+  // A save reads each image again, so it charges each at its declared size once, and does so before it writes any of the file: a budget short of both image and processed bytes refuses the image.
+  describe.each(files)('%s', (_, bytes, size) => {
+    it.each(saves)('in a save that %s, fits at its declared size and is refused one byte below it before any processed byte is charged', (__, save) => {
+      const fits = saving(bytes, save, { maxImageBytes: size });
+      expect([fits[0], fits[2], saving(bytes, save, { maxImageBytes: size - 1, maxProcessedBytes: 0 }).slice(0, 2)]).toStrictEqual([
+        'done',
+        size,
+        ['ResourceLimitError max-image-bytes', 0],
+      ]);
+    });
+  });
 });

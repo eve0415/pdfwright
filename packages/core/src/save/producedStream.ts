@@ -4,6 +4,7 @@ import type { PdfEmitter } from './emitter.ts';
 import type { MergeContext } from './mergeSerialize.ts';
 
 import { ByteWriter } from '../bytes/byteWriter.ts';
+import { chargeImage } from '../document/operation.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfName, pdfReference } from '../object/pdfObject.ts';
 
@@ -24,6 +25,15 @@ export const numberStreams = (streams: ReadonlyMap<number, StreamProducer>, firs
     numbered.set(objectNumber, { produce, lengthNumber: number++ });
   }
   return numbered;
+};
+
+/** Charges the images the streams read at their declared decoded size, in ascending object-number order, so that a save past maxImageBytes is refused before it writes anything; each stream's own charge of an image is then already made. */
+export const chargeProducedImages = (streams: ReadonlyMap<number, NumberedStream>): void => {
+  for (const { produce } of streams.values()) {
+    for (const { image, declared } of produce.images ?? []) {
+      chargeImage(image, declared);
+    }
+  }
 };
 
 /** ISO 32000-1:2008, 7.3.10, Example 3: the unknown stream length is an indirect integer object following its data. Returns the length of the data, which the Length object records; `measured` is that length from an earlier layout of the same save. */

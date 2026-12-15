@@ -47,7 +47,7 @@ import { isOfferedSource, pagedSourceError } from '../parse/sourcePages.ts';
 import { fullRewrite } from '../save/fullRewrite.ts';
 import { incrementalSave, refuseObjectNumber } from '../save/incrementalSave.ts';
 import { readObjectStreamMode } from '../save/objectStreamWriter.ts';
-import { numberStreams } from '../save/producedStream.ts';
+import { chargeProducedImages, numberStreams } from '../save/producedStream.ts';
 import { locateHeader } from '../xref/locate.ts';
 import { COMPRESSED, FREE, IN_FILE } from '../xref/objectIndex.ts';
 import { defaultMaxRecoveredObjects } from '../xref/recover.ts';
@@ -895,6 +895,7 @@ class LoadedPdf implements LoadedDocument {
     this.objects.saveHook?.(changes, { fractionDigits });
     validateSavedPageBoxes(this.objects.store, this.pages, { changes, fractionDigits });
     const produced = numberStreams(this.objects.producedStreams, this.objects.size);
+    chargeProducedImages(produced);
     const input = {
       store: this.objects.store,
       changes,
