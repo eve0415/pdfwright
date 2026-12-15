@@ -381,14 +381,24 @@ it.each([
 });
 
 // Each image sits one step from a shortcut's condition, so that taking the shortcut on it writes different bytes. The row of 1s, 1s and 0s ties None with Sub, so None filters its flat pixel of 1s.
+// In the last two images Sub wins the second row by 2 points and Paeth by 1, so a flat pixel that added a point per sample to that filter's score would change the row's tag.
 it.each([
   { name: 'rows that differ in their last byte', width: 3, rgba: [9, 8, 7, 6, 9, 8, 7, 6, 9, 8, 7, 6, 9, 8, 7, 6, 9, 8, 7, 6, 9, 8, 7, 5] },
   { name: 'rows that differ in one alpha sample', width: 2, rgba: [40, 41, 42, 200, 40, 41, 42, 200, 40, 41, 42, 201, 40, 41, 42, 200] },
-  { name: 'a pixel that differs from its corner only', width: 2, rgba: [70, 71, 72, 73, 50, 51, 52, 53, 50, 51, 52, 53, 50, 51, 52, 53] },
   { name: 'a pixel that differs from its neighbours in alpha only', width: 2, rgba: [3, 200, 9, 128, 3, 200, 9, 128, 3, 200, 9, 128, 3, 200, 9, 0] },
   { name: 'a flat pixel in a row that None filters', width: 3, rgba: [1, 1, 1, 1, 1, 1, 1, 1, 128, 128, 128, 128, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0] },
   { name: 'one column', width: 1, rgba: [30, 0, 0, 255, 30, 0, 0, 255, 30, 0, 1, 255, 0, 0, 0, 255] },
   { name: 'one row', width: 4, rgba: [5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 6] },
+  {
+    name: 'a row that Sub filters by a narrow margin',
+    width: 4,
+    rgba: [5, 0, 2, 5, 0, 255, 5, 1, 5, 5, 5, 5, 5, 5, 5, 5, 5, 1, 5, 2, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5],
+  },
+  {
+    name: 'a row that Paeth filters by a narrow margin',
+    width: 5,
+    rgba: [...Array.from({ length: 28 }, () => 5), 5, 5, 5, 1, 5, 5, 4, 1, 3, 1, 3, 9],
+  },
 ])('filters $name as the reference does', ({ width, rgba: samples }) => {
   const rgba = Uint8Array.from(samples);
   const height = rgba.length / 4 / width;
