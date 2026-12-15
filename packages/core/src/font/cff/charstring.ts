@@ -84,6 +84,8 @@ export interface CharstringVisitor {
   readonly call?: (call: SubroutineCall) => void;
   /** Given, the deprecated seac form of endchar (Adobe Technical Note #5177, Appendix C) ends the glyph and reports its four arguments, the accent's offset and the StandardEncoding codes of the base and accent characters, in place of a refusal. */
   readonly seac?: (adx: number, ady: number, bchar: number, achar: number) => void;
+  /** Given true, the walk computes no bounds and reports them as `empty`, or `undetermined` for a glyph that uses random, for a caller that reads only the width, the steps, the hint masks and the calls. */
+  readonly skipBounds?: boolean;
 }
 
 /** A glyph's advance width in glyph-space units, the bounding box of the curves and lines it draws, [xMin yMin xMax yMax], or `empty` when it draws none, or `undetermined` when it uses the random operator, the steps its walk took, and the subroutine walks it kept for reuse. */
@@ -262,13 +264,20 @@ export const walkGlyph = (
   };
 
   const clear = (): void => {
+    if (stack.length === 0) {
+      return;
+    }
     stack.length = 0;
     pushedStart.length = 0;
     pushedEnd.length = 0;
     pushedIn.length = 0;
   };
 
+  const skipBounds = visitor.skipBounds === true;
   const point = (px: number, py: number): void => {
+    if (skipBounds) {
+      return;
+    }
     const frame = top();
     frame.box = growBox(frame.box, px, py);
   };
@@ -299,18 +308,24 @@ export const walkGlyph = (
 
   const curveTo = (dxa: number, dya: number, dxb: number, dyb: number, dxc: number, dyc: number, at: number): void => {
     begin(at, 'curve');
-    const [x0, y0] = [x, y];
-    const [x1, y1] = [x0 + dxa, y0 + dya];
-    const [x2, y2] = [x1 + dxb, y1 + dyb];
-    const [x3, y3] = [x2 + dxc, y2 + dyc];
-    point(x0, y0);
-    point(x3, y3);
-    // Each turning point widens the box along its own axis only, so it is recorded with the start's other coordinate, which the curve reaches.
-    for (const t of extrema(x0, x1, x2, x3)) {
-      point(bezier(t, x0, x1, x2, x3), y0);
-    }
-    for (const t of extrema(y0, y1, y2, y3)) {
-      point(x0, bezier(t, y0, y1, y2, y3));
+    const x0 = x;
+    const y0 = y;
+    const x1 = x0 + dxa;
+    const y1 = y0 + dya;
+    const x2 = x1 + dxb;
+    const y2 = y1 + dyb;
+    const x3 = x2 + dxc;
+    const y3 = y2 + dyc;
+    if (!skipBounds) {
+      point(x0, y0);
+      point(x3, y3);
+      // Each turning point widens the box along its own axis only, so it is recorded with the start's other coordinate, which the curve reaches.
+      for (const t of extrema(x0, x1, x2, x3)) {
+        point(bezier(t, x0, x1, x2, x3), y0);
+      }
+      for (const t of extrema(y0, y1, y2, y3)) {
+        point(x0, bezier(t, y0, y1, y2, y3));
+      }
     }
     x = x3;
     y = y3;
@@ -452,6 +467,8 @@ export const walkGlyph = (
     enter(owner, start, end, key);
   };
 
+  const arg = (index: number): number => stack[index] ?? 0;
+
   // Adobe Technical Note #5177, 4.1: the curve operators that alternate between a horizontal and a vertical tangent, starting with `horizontal`, four arguments to a curve and an optional fifth last.
   const alternatingCurves = (horizontal: boolean, at: number): void => {
     const count = stack.length;
@@ -460,7 +477,10 @@ export const walkGlyph = (
     }
     let across = horizontal;
     for (let index = 0; index + 4 <= count; index += 4) {
-      const [a = 0, b = 0, c = 0, d = 0] = stack.slice(index, index + 4);
+      const a = arg(index);
+      const b = arg(index + 1);
+      const c = arg(index + 2);
+      const d = arg(index + 3);
       const last = index + 4 === count - 1 ? (stack[count - 1] ?? 0) : 0;
       if (across) {
         curveTo(a, 0, b, c, last, d, at);
@@ -480,7 +500,10 @@ export const walkGlyph = (
     let index = count % 4;
     let across = index === 1 ? (stack[0] ?? 0) : 0;
     for (; index + 4 <= count; index += 4) {
-      const [a = 0, b = 0, c = 0, d = 0] = stack.slice(index, index + 4);
+      const a = arg(index);
+      const b = arg(index + 1);
+      const c = arg(index + 2);
+      const d = arg(index + 3);
       if (horizontal) {
         curveTo(a, across, b, c, d, 0, at);
       } else {
@@ -510,8 +533,6 @@ export const walkGlyph = (
       throw invalid(`${name} has ${String(stack.length)} arguments, a count its pattern does not allow`, at);
     }
   };
-
-  const arg = (index: number): number => stack[index] ?? 0;
 
   const operator = (code: number, at: number, next: number): number => {
     const frame = top();
@@ -796,6 +817,12 @@ export const walkGlyph = (
     }
   };
 
+  const needNumber = (length: number, at: number, end: number): void => {
+    if (at + length > end) {
+      throw invalid('a number runs past the end of its charstring', at);
+    }
+  };
+
   // The walk's flags change inside the closures above, which narrowing does not follow.
   const finished = (): boolean => ended;
   const determined = (): boolean => !undetermined;
@@ -816,33 +843,28 @@ export const walkGlyph = (
     const at = frame.at;
     const byte = table[at] ?? 0;
     charge(1, at);
-    const need = (length: number): void => {
-      if (at + length > frame.end) {
-        throw invalid('a number runs past the end of its charstring', at);
-      }
-    };
     // Adobe Technical Note #5177, 3.2 and Table 1: numbers; 3.3: operators, 12 escaping a second byte.
     if (byte >= 32 && byte <= 246) {
       push(byte - 139, at, at, at + 1, frame.serial);
       frame.at = at + 1;
     } else if (byte >= 247 && byte <= 254) {
-      need(2);
+      needNumber(2, at, frame.end);
       const magnitude = (byte - (byte <= 250 ? 247 : 251)) * 256 + (table[at + 1] ?? 0) + 108;
       push(byte <= 250 ? magnitude : -magnitude, at, at, at + 2, frame.serial);
       frame.at = at + 2;
     } else if (byte === 28) {
-      need(3);
+      needNumber(3, at, frame.end);
       const value = (table[at + 1] ?? 0) * 256 + (table[at + 2] ?? 0);
       push(value >= 0x80_00 ? value - 0x1_00_00 : value, at, at, at + 3, frame.serial);
       frame.at = at + 3;
     } else if (byte === 255) {
-      need(5);
+      needNumber(5, at, frame.end);
       const value = (((table[at + 1] ?? 0) << 24) | ((table[at + 2] ?? 0) << 16) | ((table[at + 3] ?? 0) << 8) | (table[at + 4] ?? 0)) / 65_536;
       // A Fixed is not written as a subroutine number: FreeType refuses a call whose number is one, so rewriting it as an integer would draw what the source does not.
       push(value, at);
       frame.at = at + 5;
     } else if (byte === 12) {
-      need(2);
+      needNumber(2, at, frame.end);
       escapedOperator(table[at + 1] ?? 0, at);
       frame.at = at + 2;
     } else {

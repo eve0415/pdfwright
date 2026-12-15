@@ -1,6 +1,7 @@
 import type { CffLayout } from './cffTable.ts';
-import type { CffGlyphWalks, CharstringMode, CharstringVisitor, SubroutineCall } from './charstring.ts';
+import type { CffGlyphWalks, CharstringMode, CharstringOwner, CharstringVisitor, SubroutineCall } from './charstring.ts';
 
+import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { syntheticCffTable } from '../../testing/syntheticCff.ts';
@@ -922,6 +923,153 @@ describe('walkGlyph with a seac visitor', () => {
   it('is refused as seac by a visitor that has no seac callback, with or without a width', () => {
     expect(refusal(fontOf(program(1, 2, 3, 4, 'endchar')), 'glyph', { moveTo: () => undefined })).toStrictEqual({ kind: 'seac', at: 4 });
     expect(refusal(fontOf(program(7, 1, 2, 3, 4, 'endchar')), 'glyph', { stem: () => undefined }, 'lenient')).toStrictEqual({ kind: 'seac', at: 5 });
+  });
+});
+
+// The offset of a charstring's first byte in the CFF table.
+const startOf = ({ table, layout }: Font, owner: CharstringOwner): number =>
+  objectAt(table, owner.kind === 'glyph' ? layout.charStrings : owner.kind === 'global' ? layout.globalSubrs : owner.subrs, owner.index)[0];
+
+// What a walk of glyph 1 that reports only hint masks and calls gives, each event's offsets counted from the start of the charstring it is in: its width, bounds, steps and reused walks, or the refusal that stopped it and the steps it took.
+const planned = (font: Font, skipBounds: boolean, mode: CharstringMode = 'strict') => {
+  const events: Array<string> = [];
+  const at = (owner: CharstringOwner, offset: number): string => `${owner.kind} ${String(owner.index)} @${String(offset - startOf(font, owner))}`;
+  try {
+    const walk = walkGlyph(
+      font.table,
+      font.layout,
+      1,
+      {
+        skipBounds,
+        mask: (operator, owner, offset, bytes) => events.push(`${operator} in ${at(owner, offset)}: ${[...bytes].join(' ')}`),
+        call: ({ owner, at: offset, operand, kind, index }) =>
+          events.push(`${kind} ${String(index)} from ${at(owner, offset)}, operand ${operand === undefined ? 'none' : at(owner, operand[0])}`),
+      },
+      Number.POSITIVE_INFINITY,
+      mode,
+    );
+    return { width: walk.width, bounds: walk.bounds, steps: walk.steps, reusable: walk.reusable, events };
+  } catch (error) {
+    if (error instanceof CharstringRefusalError) {
+      return { refused: error.kind, offset: error.offset, steps: error.steps, events };
+    }
+    throw error;
+  }
+};
+
+describe('walkGlyph with skipBounds', () => {
+  it('takes the same steps, width, reused walks, hint masks and calls as a walk with bounds, and reports the bounds as empty', () => {
+    // The glyph declares a stem, masks it, calls a subroutine that draws a curve, draws a line, calls the subroutine again in the same state, which reuses its walk, and draws an hvcurveto.
+    const font = fontOf(
+      program(
+        7,
+        1,
+        2,
+        'hstemhm',
+        'hintmask',
+        { raw: [0x80] },
+        0,
+        0,
+        'rmoveto',
+        -107,
+        'callgsubr',
+        10,
+        'hlineto',
+        -107,
+        'callgsubr',
+        1,
+        2,
+        3,
+        4,
+        5,
+        'hvcurveto',
+        'endchar',
+      ),
+      { globals: [program(1, 2, 3, 4, 5, 6, 'rrcurveto', 'return')] },
+    );
+    const events = ['hintmask in glyph 1 @4: 128', 'global 0 from glyph 1 @10, operand glyph 1 @9', 'global 0 from glyph 1 @14, operand glyph 1 @13'];
+    expect(planned(font, false)).toStrictEqual({ width: 107, bounds: [0, 0, 36, 31], steps: 30, reusable: 1, events });
+    expect(planned(font, true)).toStrictEqual({ width: 107, bounds: 'empty', steps: 30, reusable: 1, events });
+  });
+
+  it('reports the bounds of a glyph that uses random as undetermined', () => {
+    const font = fontOf(program(0, 0, 'rmoveto', 'random', 'drop', 10, 'hlineto', 'endchar'));
+    expect([planned(font, false).bounds, planned(font, true).bounds]).toStrictEqual(['undetermined', 'undetermined']);
+  });
+
+  describe('properties', () => {
+    // Adobe Technical Note #5177, 4.1: each path operator with the argument counts its pattern allows, and rrcurveto with 5, which it does not.
+    const PATHS = [
+      ['rlineto', [2, 4, 6]],
+      ['hlineto', [1, 2, 3]],
+      ['vlineto', [1, 2, 3]],
+      ['rrcurveto', [6, 12, 5]],
+      ['rcurveline', [8, 14]],
+      ['rlinecurve', [8, 10]],
+      ['hhcurveto', [4, 5, 8, 9]],
+      ['vvcurveto', [4, 5, 8, 9]],
+      ['hvcurveto', [4, 5, 8, 9]],
+      ['vhcurveto', [4, 5, 8, 9]],
+      ['hflex', [7]],
+      ['flex', [13]],
+      ['hflex1', [9]],
+      ['flex1', [11]],
+    ] as const;
+    const path = fc.constantFrom(...PATHS).chain(([name, counts]) =>
+      fc
+        .constantFrom(...counts)
+        .chain(count => fc.array(fc.integer({ min: -500, max: 500 }), { minLength: count, maxLength: count }))
+        .map((values): Array<Token> => [...values, name]),
+    );
+    const random: Array<Token> = ['random', 'drop'];
+    const hintmask: Array<Token> = ['hintmask', { raw: [0xff] }];
+    // Up to three global subroutines, each drawing and then calling the one after it or returning, and a glyph that declares up to eight stems, moves in three cases of four, and then draws, masks and calls them, rarely using random.
+    const generated = fc
+      .record({
+        globals: fc.array(fc.record({ paths: fc.array(path, { maxLength: 3 }), next: fc.boolean() }), { minLength: 1, maxLength: 3 }),
+        width: fc.option(fc.integer({ min: -300, max: 300 }), { nil: undefined }),
+        stems: fc.integer({ min: 0, max: 8 }),
+        moves: fc.nat({ max: 3 }).map(roll => roll > 0),
+        body: fc.array(
+          fc.oneof(
+            { arbitrary: path, weight: 4 },
+            { arbitrary: fc.integer({ min: 0, max: 2 }), weight: 4 },
+            { arbitrary: fc.constant(random), weight: 1 },
+            { arbitrary: fc.constant(hintmask), weight: 1 },
+          ),
+          { maxLength: 8 },
+        ),
+        mode: fc.constantFrom('strict' as const, 'lenient' as const),
+      })
+      .map(({ globals, width, stems, moves, body, mode }) => {
+        const call = (index: number): Array<Token> => [Math.min(index, globals.length - 1) - 107, 'callgsubr'];
+        const font = fontOf(
+          program(
+            ...(width === undefined ? [] : [width]),
+            ...ones(stems),
+            ...(stems === 0 ? [] : ['hstemhm' as const]),
+            ...(moves ? [0, 0, 'rmoveto' as const] : []),
+            ...body.flatMap(piece => (typeof piece === 'number' ? call(piece) : piece)),
+            'endchar',
+          ),
+          {
+            globals: globals.map(({ paths, next }, index) =>
+              program(...paths.flat(), ...(next && index + 1 < globals.length ? call(index + 1) : []), 'return'),
+            ),
+          },
+        );
+        return { font, mode };
+      });
+
+    it('walks a glyph as a walk with bounds does, refusals included, and reports the bounds as empty unless they are undetermined', () => {
+      fc.assert(
+        fc.property(generated, ({ font, mode }) => {
+          const full = planned(font, false, mode);
+          const expected = 'bounds' in full && full.bounds !== 'undetermined' ? { ...full, bounds: 'empty' } : full;
+          expect(planned(font, true, mode)).toStrictEqual(expected);
+        }),
+      );
+    });
   });
 });
 
