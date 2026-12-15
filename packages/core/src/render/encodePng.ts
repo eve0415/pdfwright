@@ -39,26 +39,80 @@ const isOpaque = (rgba: RgbaSamples): boolean => {
   return true;
 };
 
-// PNG Third Edition, 12.7 scores the filtered bytes as signed differences.
-const residualCost = (difference: number): number => Math.abs(((difference + 128) & 255) - 128);
+// PNG Third Edition, 12.7 scores the filtered bytes as signed differences: |((d + 128) & 255) - 128| for a difference d.
+const residualCost = (difference: number): number => {
+  const shifted = (difference + 128) & 255;
+  return shifted < 128 ? 128 - shifted : shifted - 128;
+};
 
-const chooseFilter = (rgba: RgbaSamples, start: number, stride: number, channels: number): FilterTag => {
+// Whether the row from `start` repeats the row above it in every byte, alpha included.
+const repeatsAbove = (rgba: RgbaSamples, start: number, stride: number): boolean => {
+  if (start === 0) {
+    return false;
+  }
+  for (let index = start, end = start + stride; index < end; index++) {
+    if (rgba[index] !== rgba[index - stride]) {
+      return false;
+    }
+  }
+  return true;
+};
+
+// Whether every colour sample of the row from `start` is 0.
+const zeroRow = (rgba: RgbaSamples, start: number, stride: number, channels: number): boolean => {
+  for (let pixel = start, end = start + stride; pixel < end; pixel += 4) {
+    for (let channel = 0; channel < channels; channel++) {
+      if (rgba[pixel + channel] !== 0) {
+        return false;
+      }
+    }
+  }
+  return true;
+};
+
+// Whether the pixel at `index` repeats its left, upper and upper-left neighbours in every byte, alpha included, so that Sub, Up, Average and Paeth all predict it exactly (PNG Third Edition, 9.2 to 9.4); never called on the first row or column.
+const flatPixel = (rgba: RgbaSamples, index: number, stride: number): boolean => {
+  for (let channel = 0; channel < 4; channel++) {
+    const value = rgba[index + channel];
+    if (value !== rgba[index + channel - 4] || value !== rgba[index + channel - stride] || value !== rgba[index + channel - 4 - stride]) {
+      return false;
+    }
+  }
+  return true;
+};
+
+// PNG Third Edition, 12.7: the filter with the smallest sum of absolute signed residuals, ties going to the lowest filter number.
+const chooseFilter = (rgba: RgbaSamples, start: number, stride: number, channels: number, repeated: boolean): FilterTag => {
+  // A repeated row scores 0 under Up, the least any filter scores. None and Sub score 0 only when every colour sample is 0, and None, the lowest filter number, then wins the tie.
+  if (repeated) {
+    return zeroRow(rgba, start, stride, channels) ? 0 : 2;
+  }
   let none = 0;
   let sub = 0;
   let up = 0;
   let average = 0;
   let paethScore = 0;
-  for (let pixel = start; pixel < start + stride; pixel += 4) {
-    const leftPixel = pixel === start ? -4 : pixel - 4;
+  const end = start + stride;
+  const firstRow = start === 0;
+  for (let pixel = start; pixel < end; pixel += 4) {
+    const firstPixel = pixel === start;
+    if (!firstPixel && !firstRow && flatPixel(rgba, pixel, stride)) {
+      // Every filter but None leaves a residual of 0, so only None's score grows.
+      for (let channel = 0; channel < channels; channel++) {
+        none += residualCost(rgba[pixel + channel] ?? 0);
+      }
+      continue;
+    }
     for (let channel = 0; channel < channels; channel++) {
-      const value = rgba[pixel + channel] ?? 0;
-      const left = rgba[leftPixel + channel] ?? 0;
-      const above = rgba[pixel - stride + channel] ?? 0;
-      const corner = rgba[leftPixel - stride + channel] ?? 0;
+      const index = pixel + channel;
+      const value = rgba[index] ?? 0;
+      const left = firstPixel ? 0 : (rgba[index - 4] ?? 0);
+      const above = firstRow ? 0 : (rgba[index - stride] ?? 0);
+      const corner = firstPixel || firstRow ? 0 : (rgba[index - 4 - stride] ?? 0);
       none += residualCost(value);
       sub += residualCost(value - left);
       up += residualCost(value - above);
-      average += residualCost(value - Math.floor((left + above) / 2));
+      average += residualCost(value - ((left + above) >> 1));
       paethScore += residualCost(value - paeth(left, above, corner));
     }
   }
@@ -78,19 +132,19 @@ const chooseFilter = (rgba: RgbaSamples, start: number, stride: number, channels
   return 4;
 };
 
-// PNG Third Edition, 9.2 to 9.4: predict from unfiltered neighbours, using zero outside the image, then subtract modulo 256.
-const prediction = (tag: FilterTag, rgba: RgbaSamples, index: number, leftIndex: number, stride: number): number => {
+// PNG Third Edition, 9.2 to 9.4: predict from unfiltered neighbours, using zero outside the image, then subtract; the caller stores the difference modulo 256.
+const filtered = (tag: FilterTag, value: number, left: number, above: number, corner: number): number => {
   switch (tag) {
     case 0:
-      return 0;
+      return value;
     case 1:
-      return rgba[leftIndex] ?? 0;
+      return value - left;
     case 2:
-      return rgba[index - stride] ?? 0;
+      return value - above;
     case 3:
-      return Math.floor(((rgba[leftIndex] ?? 0) + (rgba[index - stride] ?? 0)) / 2);
+      return value - ((left + above) >> 1);
     case 4:
-      return paeth(rgba[leftIndex] ?? 0, rgba[index - stride] ?? 0, rgba[leftIndex - stride] ?? 0);
+      return value - paeth(left, above, corner);
   }
 };
 
@@ -106,21 +160,57 @@ const compressRows = (
   const parts: Array<Uint8Array<ArrayBuffer>> = [];
   const buffer = new Uint8Array(Math.min(filteredBytes, FILTER_CHUNK_BYTES));
   let used = 0;
-  const append = (value: number): void => {
-    buffer[used++] = value;
-    if (used === buffer.length) {
-      parts.push(...deflater.push(buffer));
-      used = 0;
+  const flush = (): void => {
+    parts.push(...deflater.push(buffer));
+    used = 0;
+  };
+  const zeros = (count: number): void => {
+    let left = count;
+    while (left > 0) {
+      const run = Math.min(left, buffer.length - used);
+      buffer.fill(0, used, used + run);
+      used += run;
+      left -= run;
+      if (used === buffer.length) {
+        flush();
+      }
     }
   };
+  const rowBytes = (stride / 4) * channels;
   for (let start = 0; start < rgba.length; start += stride) {
-    const tag = adaptive ? chooseFilter(rgba, start, stride, channels) : 0;
-    append(tag);
-    for (let pixel = start; pixel < start + stride; pixel += 4) {
-      const leftPixel = pixel === start ? -4 : pixel - 4;
+    const repeated = adaptive && repeatsAbove(rgba, start, stride);
+    const tag = adaptive ? chooseFilter(rgba, start, stride, channels, repeated) : 0;
+    buffer[used++] = tag;
+    if (used === buffer.length) {
+      flush();
+    }
+    // A repeated row filters to zeros under Up, and None is chosen for it only when its samples are all zeros.
+    if (repeated) {
+      zeros(rowBytes);
+      continue;
+    }
+    const firstRow = start === 0;
+    for (let pixel = start, end = start + stride; pixel < end; pixel += 4) {
+      const firstPixel = pixel === start;
+      // A flat pixel filters to zeros under every filter but None; one that would cross the end of the buffer takes the general path, which writes the same zeros.
+      if (tag !== 0 && !firstPixel && !firstRow && used + channels <= buffer.length && flatPixel(rgba, pixel, stride)) {
+        for (let channel = 0; channel < channels; channel++) {
+          buffer[used++] = 0;
+        }
+        if (used === buffer.length) {
+          flush();
+        }
+        continue;
+      }
       for (let channel = 0; channel < channels; channel++) {
         const index = pixel + channel;
-        append((rgba[index] ?? 0) - prediction(tag, rgba, index, leftPixel + channel, stride));
+        const left = firstPixel ? 0 : (rgba[index - 4] ?? 0);
+        const above = firstRow ? 0 : (rgba[index - stride] ?? 0);
+        const corner = firstPixel || firstRow ? 0 : (rgba[index - 4 - stride] ?? 0);
+        buffer[used++] = filtered(tag, rgba[index] ?? 0, left, above, corner);
+        if (used === buffer.length) {
+          flush();
+        }
       }
     }
   }
