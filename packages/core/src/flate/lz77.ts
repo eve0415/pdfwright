@@ -68,15 +68,18 @@ export const tokenize = (data: Uint8Array, level: number, tokens: Uint32Array): 
     const limit = Math.min(258, end - position);
     let searched = 0;
     while (candidate >= 0 && position - candidate <= 32_768 && searched < limits.chain) {
-      let length = 0;
-      while (length < limit && data[candidate + length] === data[position + length]) {
-        length++;
-      }
-      if (length > bestLength) {
-        bestLength = length;
-        foundDistance = position - candidate;
-        if (length === limit) {
-          break;
+      // Only a match longer than bestLength replaces the best, and a candidate that differs from position at offset bestLength matches at most bestLength bytes, so it is passed over without comparing; it still counts against the chain limit. bestLength stays below limit here, so both reads are inside data.
+      if (data[candidate + bestLength] === data[position + bestLength]) {
+        let length = 0;
+        while (length < limit && data[candidate + length] === data[position + length]) {
+          length++;
+        }
+        if (length > bestLength) {
+          bestLength = length;
+          foundDistance = position - candidate;
+          if (length === limit) {
+            break;
+          }
         }
       }
       candidate = previous[candidate] ?? -1;
@@ -86,15 +89,29 @@ export const tokenize = (data: Uint8Array, level: number, tokens: Uint32Array): 
   };
 
   let position = 0;
+  // The look-ahead match at position + 1 when the lazy check below emits a literal instead, or 0. No insert runs before the next position's search, so a second find there would return the same match.
+  let aheadLength = 0;
+  let aheadDistance = 0;
   while (position < end) {
-    const length = find(position);
-    const distance = foundDistance;
+    let length = aheadLength;
+    let distance = aheadDistance;
+    if (length === 0) {
+      length = find(position);
+      distance = foundDistance;
+    }
+    aheadLength = 0;
     insert(position);
     if (length >= 3) {
-      if (limits.lazy > 0 && find(position + 1) > length + limits.lazy) {
-        tokens[count++] = data[position] ?? 0;
-        position++;
-        continue;
+      // RFC 1951, 4 describes lazy matching: a literal is emitted when a longer match starts at the next byte. This implementation requires it to be longer by more than limits.lazy.
+      if (limits.lazy > 0) {
+        const next = find(position + 1);
+        if (next > length + limits.lazy) {
+          aheadLength = next;
+          aheadDistance = foundDistance;
+          tokens[count++] = data[position] ?? 0;
+          position++;
+          continue;
+        }
       }
       tokens[count++] = matchToken(length, distance);
       for (let index = 1; index < length; index++) {

@@ -56,6 +56,100 @@ const repeatedAfter = (distance: number): Uint8Array => {
   return new Uint8Array([...repeated, ...gap, ...repeated]);
 };
 
+// The chain limit and lazy threshold of each level 0-9 that tokenize documents in lz77.ts.
+const LEVELS = [
+  [0, 0],
+  [4, 0],
+  [8, 0],
+  [16, 1],
+  [32, 1],
+  [64, 1],
+  [128, 2],
+  [256, 2],
+  [512, 2],
+  [1024, 2],
+] as const;
+
+// The matcher tokenize implements, written without its shortcuts: every candidate on a hash chain is compared from its first byte, newest first, and the match the lazy check finds at the next byte is searched for again there.
+const referenceTokens = (data: Uint8Array, level: number): Array<Token> => {
+  const [chain, lazy] = LEVELS[level] ?? [0, 0];
+  const hash = (position: number): number => ((data[position] ?? 0) * 251 + (data[position + 1] ?? 0) * 31 + (data[position + 2] ?? 0)) & 65_535;
+  const chains = new Map<number, Array<number>>();
+  const insert = (position: number): void => {
+    if (position + 2 < data.length) {
+      const key = hash(position);
+      const positions = chains.get(key) ?? [];
+      positions.push(position);
+      chains.set(key, positions);
+    }
+  };
+  const find = (position: number): readonly [length: number, distance: number] => {
+    let best: readonly [number, number] = [2, 0];
+    if (position + 2 >= data.length) {
+      return [0, 0];
+    }
+    const limit = Math.min(258, data.length - position);
+    const positions = chains.get(hash(position)) ?? [];
+    for (const candidate of positions.slice(Math.max(0, positions.length - chain)).toReversed()) {
+      if (position - candidate > 32_768) {
+        break;
+      }
+      let length = 0;
+      while (length < limit && data[candidate + length] === data[position + length]) {
+        length++;
+      }
+      if (length > best[0]) {
+        best = [length, position - candidate];
+      }
+      if (length === limit) {
+        break;
+      }
+    }
+    return best;
+  };
+  const list: Array<Token> = [];
+  let position = 0;
+  while (position < data.length) {
+    const [length, distance] = find(position);
+    insert(position);
+    if (length >= 3 && !(lazy > 0 && find(position + 1)[0] > length + lazy)) {
+      list.push([length, distance]);
+      for (let index = 1; index < length; index++) {
+        insert(position + index);
+      }
+      position += length;
+    } else {
+      list.push(data[position] ?? Number.NaN);
+      position++;
+    }
+  }
+  return list;
+};
+
+// Up to maxLength bytes from an alphabet of mask + 1 values in which seeded choices copy earlier stretches, mostly of 3 to 32 bytes and sometimes of 250 to 269, so that matches of many lengths overlap, hash chains outrun the chain limit, and a longer match often starts one byte after a shorter one.
+const repetitiveInput = (maxLength: number): fc.Arbitrary<Uint8Array> =>
+  fc.tuple(fc.integer({ min: 0, max: maxLength }), fc.nat({ max: 0xff_ff_ff_ff }), fc.constantFrom(1, 3, 15, 255)).map(([length, seed, mask]) => {
+    const data = seededBytes(length, seed).map(byte => byte & mask);
+    const choices = seededBytes(2 * length, (seed ^ 0x5a_5a_5a_5a) >>> 0);
+    let position = 1;
+    while (position < length) {
+      const kind = choices[2 * position] ?? 0;
+      const amount = choices[2 * position + 1] ?? 0;
+      if (kind < 128) {
+        const distance = 1 + ((kind * 256 + amount) % Math.min(position, 2000));
+        const run = kind < 16 ? 250 + (amount % 20) : 3 + (amount % 30);
+        for (let index = 0; index < run && position < length; index++, position++) {
+          data[position] = data[position - distance] ?? 0;
+        }
+      } else {
+        position++;
+      }
+    }
+    return data;
+  });
+
+const ascii = (text: string): Array<Token> => [...new TextEncoder().encode(text)];
+
 const farMatches = (list: ReadonlyArray<Token>): Array<Token> => list.filter(token => typeof token !== 'number' && token[1] > 32_000);
 
 describe('LZ77 tokens', () => {
@@ -77,6 +171,18 @@ describe('LZ77 tokens', () => {
   // RFC 1951, 3.2.5: match lengths run from 3 to 258.
   it('covers a run of one byte with matches of at most 258 bytes, ending with what remains', () => {
     expect(tokens(new Uint8Array(600).fill(7), 1)).toStrictEqual([7, [258, 1], [258, 1], [83, 1]]);
+  });
+
+  // In each text the second "abc" matches 3 bytes and the byte after it starts a longer match, of 4, 5 or 6 bytes; levels 3-5 write that literal and match when it is longer by more than 1, levels 6-9 by more than 2, and levels 1-2 never do.
+  it.each([
+    ['abcXbcdeYabcde', 1, [...ascii('abcXbcdeY'), [3, 9], ...ascii('de')]],
+    ['abcXbcdeYabcde', 3, [...ascii('abcXbcdeY'), [3, 9], ...ascii('de')]],
+    ['abcXbcdefYabcdef', 3, [...ascii('abcXbcdefYa'), [5, 7]]],
+    ['abcXbcdefYabcdef', 6, [...ascii('abcXbcdefY'), [3, 10], [3, 7]]],
+    ['abcXbcdefgYabcdefg', 6, [...ascii('abcXbcdefgYa'), [6, 8]]],
+    ['abcXbcdefgYabcdefg', 9, [...ascii('abcXbcdefgYa'), [6, 8]]],
+  ])('writes %s at level %i as the tokens the lazy check chooses', (text, level, expected) => {
+    expect(tokens(new TextEncoder().encode(text), level)).toStrictEqual(expected);
   });
 
   // RFC 1951, 3.2.5: length 257 is symbol 284 with extra value 30 and length 258 is symbol 285 with no extra bits; distance 32,768 is symbol 29 with extra value 8,191.
@@ -104,6 +210,14 @@ describe('properties', () => {
     fc.assert(
       fc.property(fc.integer({ min: 3, max: 258 }), fc.integer({ min: 1, max: 32_768 }), (length, distance) => {
         expect(decodeToken(matchToken(length, distance))).toStrictEqual([length, distance]);
+      }),
+    );
+  });
+
+  it('writes the tokens of a matcher that compares every candidate in full at every level', () => {
+    fc.assert(
+      fc.property(repetitiveInput(4096), data => {
+        expect(LEVELS.map((_, level) => tokens(data, level))).toStrictEqual(LEVELS.map((_, level) => referenceTokens(data, level)));
       }),
     );
   });
