@@ -1,5 +1,5 @@
 {
-  "revision": 52,
+  "revision": 53,
   "nodeCharges": {
     "searchEndstream.unkeptBlock": 1024,
     "decodeStream.unkeptEndstream": 1455,
@@ -120,6 +120,7 @@
     "save.fullPacked": 91124,
     "save.incremental": 71353,
     "save.incrementalHeadersOnRead": 71432,
+    "save.incrementalAddedObject": 663,
     "checkPdfX4.paints": 19952,
     "compareDocuments.pages": 11484,
     "page.geometry": 9545,

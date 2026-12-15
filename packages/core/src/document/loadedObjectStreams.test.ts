@@ -157,9 +157,9 @@ describe('object streams in loaded saves', () => {
   });
 
   it.each([
-    [72, 67_378],
-    [144, 125_056],
-    [216, 182_812],
+    [72, 63_755],
+    [144, 121_433],
+    [216, 179_189],
   ])('keeps the rewrite charge for %i unpackable members after cache eviction', (count, charge) => {
     const save = meteredRewrite(count, 'dense', 0);
     const ordinary = save(preserve);

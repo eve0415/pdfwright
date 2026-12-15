@@ -2,7 +2,7 @@ import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObje
 import type { ObjectChange } from './editedObjects.ts';
 import type { BoxName, InheritedCache, ObjectResolver } from './loadedPage.ts';
 import type { ObjectStore } from './objectStore.ts';
-import type { PageEntry } from './pageTree.ts';
+import type { PageEntry, TreeNode } from './pageTree.ts';
 
 import { deepEqual } from '../object/deepEqual.ts';
 import { pdfName } from '../object/pdfObject.ts';
@@ -103,13 +103,42 @@ const unchangedBox = (store: ObjectStore, edited: ObjectResolver, entry: BoxEntr
   );
 };
 
+// Whether an edit reaches the page or a page tree node above it. A page whose boundaries were loaded direct reads them from those dictionaries alone, so without such an edit they are unchanged; an object added under a number a box names is read only through a reference, and such a page holds none. `known` keeps each node's answer, so a save walks each node once however deep the tree is.
+const editedTree = (page: PageEntry, changes: ReadonlyMap<number, ObjectChange>, known: Map<TreeNode, boolean>): boolean => {
+  if (changes.has(page.reference.objectNumber)) {
+    return true;
+  }
+  const walked: Array<TreeNode> = [];
+  let edited = false;
+  for (let node = page.parent; node !== undefined; node = node.parent) {
+    const answer = known.get(node);
+    if (answer !== undefined) {
+      edited = answer;
+      break;
+    }
+    walked.push(node);
+    if (changes.has(node.reference.objectNumber)) {
+      edited = true;
+      break;
+    }
+  }
+  for (const node of walked) {
+    known.set(node, edited);
+  }
+  return edited;
+};
+
 /** Validates changed page boundaries against their written coordinates, preserving unchanged input boxes. */
 export const validateSavedPageBoxes = (store: ObjectStore, pages: ReadonlyArray<PageEntry>, context: SavedBoxContext): void => {
   const edited = editedResolver(store, context.changes);
   const resolver = savedResolver(store, context);
   const cache = createInheritedCache();
   const editedCache = createInheritedCache();
+  const editedNodes = new Map<TreeNode, boolean>();
   for (const page of pages) {
+    if (page.directBoxes && !editedTree(page, context.changes, editedNodes)) {
+      continue;
+    }
     for (const name of ['MediaBox', 'CropBox', 'BleedBox', 'TrimBox', 'ArtBox'] as const) {
       const entry = boxEntry(edited, page, { name, cache: editedCache });
       if (entry === undefined || unchangedBox(store, edited, entry)) {
