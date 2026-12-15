@@ -15,26 +15,26 @@
     "check:packages": "node scripts/checkPackages.ts"
   },
   "devDependencies": {
-    "@cloudflare/oxlint-config": "0.2.0",
-    "@cloudflare/vitest-plugin": "1.11.1",
-    "@cloudflare/workers-types": "5.20261207.1",
+    "@cloudflare/oxlint-config": "0.3.0",
+    "@cloudflare/vitest-plugin": "1.11.3",
+    "@cloudflare/workers-types": "5.20261211.1",
     "@pdfwright/core": "workspace:*",
     "@pdfwright/illustrator": "workspace:*",
-    "@types/node": "26.6.11",
+    "@types/node": "26.6.12",
     "@vitest/browser": "5.1.2",
     "@vitest/browser-playwright": "5.1.2",
     "@vitest/coverage-v8": "5.1.2",
     "bun": "npm:bun@1.4.5",
-    "deno": "npm:deno@2.9.6",
+    "deno": "npm:deno@2.9.9",
     "fast-check": "4.11.0",
     "fflate": "0.8.4",
     "fzstd": "0.1.1",
-    "oxfmt": "0.82.0",
-    "oxlint": "1.97.0",
+    "oxfmt": "0.83.0",
+    "oxlint": "1.98.0",
     "pako": "3.0.3",
-    "playwright": "1.65.2",
-    "rolldown": "1.4.0",
-    "tsrs": "7.1.0-rc.2",
+    "playwright": "1.66.0",
+    "rolldown": "1.5.0",
+    "tsrs": "7.1.0-rc.4",
     "vitest": "5.1.2"
   },
   "devEngines": {
@@ -44,5 +44,5 @@
       "onFail": "download"
     }
   },
-  "packageManager": "pnpm@12.28.0"
+  "packageManager": "pnpm@12.29.0"
 }
