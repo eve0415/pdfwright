@@ -1,5 +1,5 @@
 {
-  "revision": 56,
+  "revision": 57,
   "nodeCharges": {
     "searchEndstream.unkeptBlock": 1024,
     "decodeStream.unkeptEndstream": 1455,
@@ -163,6 +163,11 @@
     "renderPage.shadingPattern": 125547,
     "renderPage.tilingPattern": 10560,
     "renderPage.tilingPatternReach": 12084,
+    "renderPage.rowScannedFillStroke": 66825,
+    "renderPage.rowScannedShading": 183927,
+    "renderPage.rowScannedTiling": 34450,
+    "renderPage.rowScannedTextClip": 33738,
+    "renderPage.rowScannedMaskClip": 36397,
     "renderPage.repeatedShading": 83885,
     "renderPage.clipPathsGlyphs": 29214,
     "renderPage.clipPathsNode": 1410630,
