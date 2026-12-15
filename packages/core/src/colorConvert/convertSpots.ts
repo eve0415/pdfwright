@@ -10,7 +10,6 @@ import type { SourceSpace } from './sourceSpace.ts';
 import type { ConvertedCmykFunction, StitchedCmykFunction } from './stitchCmykFunction.ts';
 
 import { sameBytes } from '../bytes/compareBytes.ts';
-import { createColorTransform } from '../color/createColorTransform.ts';
 import { internalsOf } from '../document/documentInternals.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { ValidationError } from '../error/validationError.ts';
@@ -21,6 +20,7 @@ import { pdfArray, pdfDictionary, pdfName } from '../object/pdfObject.ts';
 import { memoryStreamBytes } from '../object/streamBytes.ts';
 import { walkResources } from '../resourceGraph/walkResources.ts';
 
+import { conversionTransform } from './conversionTransforms.ts';
 import { deleteDiscarded, discardedFunctionObjects } from './discardedObjects.ts';
 import { checkConversionRefusals } from './preflight.ts';
 import { CarrierReplacement, carrierSeen, resourceCarriers } from './resourceCarriers.ts';
@@ -136,11 +136,7 @@ const sampleFunction = (context: SpotContext, space: SourceSpace & { kind: 'sepa
   }
   const original = checkedDimensions(read(decodedTint(context.document, space.tint)), dimensions);
   const intent = context.options.intent === undefined || context.options.intent === 'document' ? 'relativeColorimetric' : context.options.intent;
-  const transform = createColorTransform(source, context.options.outputProfile, {
-    intent,
-    blackPointCompensation: context.options.blackPointCompensation !== false,
-    lut8LabEncoding: context.options.lut8LabEncoding ?? 'icc',
-  });
+  const transform = conversionTransform(context.options, source, intent);
   const evaluate = (tints: ReadonlyArray<number>): Float64Array => {
     const output = new Float64Array(4);
     transform.convert(Float64Array.from(original(tints)), output);

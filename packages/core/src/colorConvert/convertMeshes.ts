@@ -9,7 +9,6 @@ import type { MeshSampleOptions } from './meshSamples.ts';
 import type { RewriteColorOptions } from './rewriteContent.ts';
 import type { ConvertedCmykFunction } from './stitchCmykFunction.ts';
 
-import { createColorTransform } from '../color/createColorTransform.ts';
 import { internalsOf } from '../document/documentInternals.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { deflateZlib } from '../flate/deflate.ts';
@@ -20,6 +19,7 @@ import { pdfArray, pdfName, pdfReal } from '../object/pdfObject.ts';
 import { memoryStreamBytes } from '../object/streamBytes.ts';
 import { walkResources } from '../resourceGraph/walkResources.ts';
 
+import { conversionTransform } from './conversionTransforms.ts';
 import { deleteDiscarded, discardedFunctionObjects } from './discardedObjects.ts';
 import { convertMeshSamples } from './meshSamples.ts';
 import { subdivideMesh } from './meshSubdivision.ts';
@@ -113,11 +113,7 @@ const arrayNumbers = (value: PdfDirectObject | undefined, length: number): Array
 
 const colorTransform = (source: ColorSource, options: RewriteColorOptions): ColorTransform => {
   const intent = options.intent === undefined || options.intent === 'document' ? 'relativeColorimetric' : options.intent;
-  return createColorTransform(source, options.outputProfile, {
-    intent,
-    blackPointCompensation: options.blackPointCompensation !== false,
-    lut8LabEncoding: options.lut8LabEncoding ?? 'icc',
-  });
+  return conversionTransform(options, source, intent);
 };
 
 const backgroundFor = (value: PdfDirectObject | undefined, channels: number, transform: ColorTransform): PdfDirectObject | undefined => {

@@ -7,7 +7,6 @@ import type { PaintPlan, PlannedCarrier } from './paintScan.ts';
 import type { OverprintNames, RewriteColorOptions } from './rewriteContent.ts';
 import type { SpaceCache } from './sourceSpace.ts';
 
-import { createColorTransform } from '../color/createColorTransform.ts';
 import { internalsOf } from '../document/documentInternals.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { ValidationError } from '../error/validationError.ts';
@@ -17,6 +16,7 @@ import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfInteger, pdfName, pdfReal } from '../object/pdfObject.ts';
 import { memoryStreamBytes } from '../object/streamBytes.ts';
 
+import { conversionTransform } from './conversionTransforms.ts';
 import { deleteDiscarded } from './discardedObjects.ts';
 import { addInlineXObjects, inlineNameIndex } from './inlineResources.ts';
 import { addOverprintStates, chooseOverprintNames } from './overprintResources.ts';
@@ -196,11 +196,7 @@ const annotationColor = (scan: Scan, value: PdfDirectObject | undefined): PdfDir
     return pdfArray([pdfInteger(0), pdfInteger(0), pdfInteger(0), pdfInteger(1)]);
   }
   const intent = scan.options.intent === undefined || scan.options.intent === 'document' ? 'relativeColorimetric' : scan.options.intent;
-  const transform = createColorTransform({ kind: 'icc', profile: scan.options.sourceRgbProfile }, scan.options.outputProfile, {
-    intent,
-    blackPointCompensation: scan.options.blackPointCompensation !== false,
-    lut8LabEncoding: scan.options.lut8LabEncoding ?? 'icc',
-  });
+  const transform = conversionTransform(scan.options, { kind: 'icc', profile: scan.options.sourceRgbProfile }, intent);
   const result = new Float64Array(4);
   transform.convert(Float64Array.from(rgb), result);
   return pdfArray([...result].map(component => pdfReal(component)));

@@ -7,7 +7,6 @@ import type { MemoryStreamBytes, StreamBytes } from '../object/streamBytes.ts';
 import type { RewriteColorOptions } from './rewriteContent.ts';
 
 import { ByteWriter } from '../bytes/byteWriter.ts';
-import { createColorTransform } from '../color/createColorTransform.ts';
 import { internalsOf } from '../document/documentInternals.ts';
 import { chargeImage } from '../document/operation.ts';
 import { ParseError } from '../error/parseError.ts';
@@ -22,6 +21,7 @@ import { pdfArray, pdfName } from '../object/pdfObject.ts';
 import { streamSpans } from '../object/streamBytes.ts';
 import { serializeObject } from '../serialize/serializeObject.ts';
 
+import { conversionTransform } from './conversionTransforms.ts';
 import { convertIndexedColorSpace } from './convertIndexed.ts';
 import { chargedRows, drainRows } from './drainRows.ts';
 import { convertImageRow, imageByteRows } from './imageRows.ts';
@@ -226,11 +226,7 @@ const transcodeCompressedInline = (config: InlineConfig, values: ReadonlyMap<str
   const intent = options.intent === undefined || options.intent === 'document' ? config.intent : options.intent;
   const decode = decodeValues(values.get('D') ?? values.get('Decode'));
   const produce: StreamProducer = function* () {
-    const transform = createColorTransform(space.source, options.outputProfile, {
-      intent,
-      blackPointCompensation: options.blackPointCompensation !== false,
-      lut8LabEncoding: options.lut8LabEncoding ?? 'icc',
-    });
+    const transform = conversionTransform(options, space.source, intent);
     const deflater = createDeflateStream();
     for (const row of chargedRows(read, () => jpeg.rows())) {
       yield* deflater.push(convertImageRow(row, { width, channels: 3, bits: 8, transform, decode }));
@@ -353,11 +349,7 @@ export const convertInlineImage = (config: InlineConfig): ConvertedInlineImage |
     return invalid('DefaultRGB is not RGB');
   }
   const intent = options.intent === undefined || options.intent === 'document' ? config.intent : options.intent;
-  const transform = createColorTransform(space.source, options.outputProfile, {
-    intent,
-    blackPointCompensation: options.blackPointCompensation !== false,
-    lut8LabEncoding: options.lut8LabEncoding ?? 'icc',
-  });
+  const transform = conversionTransform(options, space.source, intent);
   const decode = decodeValues(values.get('D') ?? values.get('Decode'));
   const writer = new ByteWriter();
   for (const row of imageByteRows(data, inputRow)) {

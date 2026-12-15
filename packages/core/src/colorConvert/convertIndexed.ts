@@ -5,7 +5,6 @@ import type { CarrierSeen, ResourceCarrier } from './resourceCarriers.ts';
 import type { RewriteColorOptions } from './rewriteContent.ts';
 import type { SourceSpace } from './sourceSpace.ts';
 
-import { createColorTransform } from '../color/createColorTransform.ts';
 import { internalsOf } from '../document/documentInternals.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
@@ -13,6 +12,7 @@ import { pdfArray, pdfDictionary, pdfInteger, pdfName, pdfString } from '../obje
 import { memoryStreamBytes } from '../object/streamBytes.ts';
 import { walkResources } from '../resourceGraph/walkResources.ts';
 
+import { conversionTransform } from './conversionTransforms.ts';
 import { deleteDiscarded } from './discardedObjects.ts';
 import { checkConversionRefusals } from './preflight.ts';
 import { CarrierReplacement, carrierSeen, resourceCarriers } from './resourceCarriers.ts';
@@ -78,11 +78,7 @@ const lookupFor = (context: IndexedContext, indexed: Extract<SourceSpace, { kind
   }
   const intent = context.options.intent === undefined || context.options.intent === 'document' ? 'relativeColorimetric' : context.options.intent;
   const { source } = base;
-  const transform = createColorTransform(source, context.options.outputProfile, {
-    intent,
-    blackPointCompensation: context.options.blackPointCompensation !== false,
-    lut8LabEncoding: context.options.lut8LabEncoding ?? 'icc',
-  });
+  const transform = conversionTransform(context.options, source, intent);
   const output = new Uint8Array((indexed.hival + 1) * 4);
   // ISO 32000-1:2008, 8.6.6.3: each lookup entry stores one base-space colour; painted indices remain unchanged.
   transform.convertRow8(indexed.lookup, output, indexed.hival + 1);
