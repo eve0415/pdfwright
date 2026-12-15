@@ -34,13 +34,16 @@ const ink = (page: RenderedPage): Array<Ink> => {
 interface PageSource {
   readonly content: string;
   readonly cropBox: string;
+  readonly mediaBox?: string;
   readonly resources?: string;
   readonly objects?: ReadonlyArray<TestObject>;
 }
 
-const bytesOf = ({ content, cropBox, resources, objects }: PageSource): Uint8Array =>
+const bytesOf = ({ content, cropBox, mediaBox = '0 0 600 800', resources, objects }: PageSource): Uint8Array =>
   textPdfBytes({
-    pages: [resources === undefined ? { content, entries: `/CropBox[${cropBox}]` } : { content, entries: `/CropBox[${cropBox}]`, resources }],
+    pages: [
+      resources === undefined ? { content, mediaBox, entries: `/CropBox[${cropBox}]` } : { content, mediaBox, entries: `/CropBox[${cropBox}]`, resources },
+    ],
     objects: objects ?? [],
   });
 
@@ -131,6 +134,8 @@ const RECT_FLAT = 608;
 
 // The pixels a 1-point stroke from corner to corner of a 200 by 200 page darkens at 72 pixels per inch, recorded from a render at the default limits.
 const INK_ACROSS = 598;
+// The pixels a 1-point stroke from corner to corner of a 2048 by 1024 page darkens at 72 pixels per inch, recorded from a render at the default limits.
+const INK_SPANNING = 6140;
 
 // The triangle (1, 1), (5, 1), (1, 5) in user space, which on an 8 by 6 page at 72 pixels per inch is (1, 5), (5, 5), (1, 1) in device space: not a rectangle, so its clip node holds a mask.
 const TRIANGLE_CLIP = '1 1 m 5 1 l 1 5 l h W n';
@@ -258,6 +263,18 @@ describe('renderPage limits', () => {
       const skipped = observed(source, { maxRenderBytes: 44_351 }, memories);
       expect([ink(skipped), skipped.warnings]).toStrictEqual([[], [paintNotDrawn(0, 'max-render-bytes')]]);
       expect(memories.map(memory => memory.usedBytes)).toStrictEqual([0, 0, 0]);
+    });
+
+    it('draws a page-spanning stroke under seven page-spanning clip masks with every limit at its default', () => {
+      // The page is 2048 by 1024 pixels, the default maxPixels, and the default maxRenderBytes is 16 bytes for each of them. The seven nested masks hold 7 bytes a pixel and the stroke's coverage 1 more, so integrating the stroke's box at 8 bytes a cell would pass that limit with the records of the paths; the row scan holds one row of cells and its edges.
+      const clips = '0 0 m 2048 0 l 2048 1024 l 0.5 1024 l h W n '.repeat(7);
+      const box = { cropBox: '0 0 2048 1024', mediaBox: '0 0 2048 1024' };
+      const memories: Array<RenderMemory> = [];
+      const bare = ink(observed({ content: '1 w 0 0 m 2048 1024 l S', ...box }, {}, memories));
+      expect(bare.length).toBe(INK_SPANNING);
+      const clipped = observed({ content: `${clips}1 w 0 0 m 2048 1024 l S`, ...box }, {}, memories);
+      expect([ink(clipped), clipped.warnings]).toStrictEqual([bare, []]);
+      expect(memories.map(memory => memory.usedBytes)).toStrictEqual([0, 0]);
     });
 
     it('skips a fill whose device coordinates are not finite, with a warning without a reason, and draws the fills around it', () => {
