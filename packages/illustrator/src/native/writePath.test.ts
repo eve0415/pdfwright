@@ -226,7 +226,15 @@ describe('point formatting memory', () => {
     expect(format(point, 0)).toStrictEqual(first);
   });
 
-  it('keeps two point objects with equal coordinates apart', () => {
+  it('formats two distinct point objects with identical coordinates to equal strings', () => {
+    const format = createPointFormatter();
+    const first: Point = [1, 2];
+    const second: Point = [1, 2];
+    expect(format(first, 0)).toStrictEqual(['1', '2']);
+    expect(format(second, 0)).toStrictEqual(['1', '2']);
+  });
+
+  it('keeps two point objects that share only x apart', () => {
     const format = createPointFormatter();
     expect(format([1, 2], 0)).toStrictEqual(['1', '2']);
     expect(format([1, 3], 0)).toStrictEqual(['1', '3']);
