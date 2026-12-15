@@ -1,5 +1,5 @@
 {
-  "revision": 54,
+  "revision": 55,
   "nodeCharges": {
     "searchEndstream.unkeptBlock": 1024,
     "decodeStream.unkeptEndstream": 1455,
@@ -114,7 +114,7 @@
     "placePage.arrayStructureBytes": 1079,
     "placePage.segments": 74144,
     "placePage.loadedTarget": 28056,
-    "convertToCmyk.paints": 3713612,
+    "convertToCmyk.paints": 455076,
     "convertToCmyk.imageBytes": 6,
     "save.full": 91124,
     "save.fullPacked": 91124,
