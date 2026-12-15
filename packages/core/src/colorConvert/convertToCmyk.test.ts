@@ -1,5 +1,4 @@
 import type { LoadedDocument } from '../document/loadDocument.ts';
-import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfObject } from '../object/pdfObject.ts';
 import type { TestObject } from '../testing/pdfBuilder.ts';
 import type { ConvertToCmykOptions } from './convertToCmyk.ts';
@@ -22,7 +21,7 @@ import { createPdfFunction } from '../function/pdfFunction.ts';
 import { parseIccProfile } from '../icc/iccProfile.ts';
 import { listColorants } from '../inspect/colorants/listColorants.ts';
 import { listFonts } from '../inspect/fonts/listFonts.ts';
-import { pdfArray, pdfLiteralString, pdfName, pdfReal, pdfReference } from '../object/pdfObject.ts';
+import { PdfDictionaryEntries, pdfArray, pdfDictionary, pdfInteger, pdfLiteralString, pdfName, pdfReal, pdfReference } from '../object/pdfObject.ts';
 import { writeGtsPdfxOutputIntent } from '../pdfx/writeOutputIntent.ts';
 import { comparison } from '../testing/byteComparison.ts';
 import { gammaCurveTag, iccProfileBytes } from '../testing/iccProfileBytes.ts';
@@ -425,6 +424,68 @@ describe('conversion options', () => {
       new TextDecoder('latin1').decode(saved.subarray(0, 8)),
       page.kind === 'dictionary' && page.entries.has(pdfName('TrimBox').bytes),
     ]).toStrictEqual(expected);
+  });
+});
+
+// Object 9 holds FOGRA28L's bytes and is read both as the output profile and as a 1-bit DeviceRGB image, which the image pass rewrites after the first check has read the profile.
+const sharedProfileImage = (resources: string, catalog: string): Uint8Array =>
+  documentBytes(
+    [{ resources: `/XObject<</Im 9 0 R>>${resources}`, content: 'q 10 0 0 10 20 20 cm /Im Do Q' }],
+    [
+      { number: 8, body: '<</Type/OutputIntent/S/GTS_PDFX/OutputConditionIdentifier(FOGRA28)/DestOutputProfile 9 0 R>>' },
+      {
+        number: 9,
+        body: streamBody(
+          `/Type/XObject/Subtype/Image/Width 1/Height ${String(fograBytes.length)}/ColorSpace/DeviceRGB/BitsPerComponent 1`,
+          latin1Text(fograBytes),
+        ),
+      },
+    ],
+    catalog,
+  );
+
+describe('output profiles read before each pass', () => {
+  it.each([
+    ['an output intent', 'keep-icc-tagged', '', '/OutputIntents[8 0 R]'],
+    ['an output intent', 'transcode', '', '/OutputIntents[8 0 R]'],
+    ['a DefaultCMYK space', 'keep-icc-tagged', '/ColorSpace<</DefaultCMYK[/ICCBased 9 0 R]>>', ''],
+    ['a DefaultCMYK space', 'transcode', '/ColorSpace<</DefaultCMYK[/ICCBased 9 0 R]>>', ''],
+  ] as const)('refuses the profile of %s once a pass has rewritten its stream, in %s mode', (_, compressedRgbImages, resources, catalog) => {
+    const { error, before, after } = refusal(loadDocument(sharedProfileImage(resources, catalog)), { ...cmykOptions, compressedRgbImages });
+    expect([error, after]).toStrictEqual([expect.any(ValidationError), before]);
+    expect(error).toMatchObject({ reason: 'unreadable-resource' });
+    expect(error instanceof ValidationError ? error.message : undefined).toMatch(/^ICC profile stream cannot be read/u);
+  });
+
+  // The second conversion follows the first with no save between them, which would parse the stream again.
+  it.each([
+    ['filter', '/Filter 10 0 R', '/FlateDecode', pdfName('ASCIIHexDecode')],
+    [
+      'decode parameters',
+      '/Filter/FlateDecode/DecodeParms 10 0 R',
+      '<<>>',
+      pdfDictionary(new PdfDictionaryEntries([[pdfName('Predictor').bytes, pdfInteger(12)]])),
+    ],
+  ] as const)('reads a DefaultCMYK profile again when an edit replaces the %s object its stream names', (_, entry, first, replacement) => {
+    const document = loadDocument(
+      documentBytes(
+        [{ resources: '/ColorSpace<</DefaultCMYK[/ICCBased 9 0 R]>>', content: '0 0 10 10 re f' }],
+        [
+          { number: 9, body: streamBody(`/N 4${entry}`, latin1Text(deflateZlib(fograBytes))) },
+          { number: 10, body: first },
+        ],
+      ),
+    );
+    convertToCmyk(document, cmykOptions);
+    document.set(pdfReference(10, 0), replacement);
+    let refused: unknown;
+    try {
+      convertToCmyk(document, cmykOptions);
+    } catch (error: unknown) {
+      refused = error;
+    }
+    expect(refused).toStrictEqual(expect.any(ValidationError));
+    expect(refused).toMatchObject({ reason: 'unreadable-resource' });
   });
 });
 
