@@ -317,6 +317,24 @@ describe('document colours', () => {
       ['Magenta'],
     ],
     [
+      'takes a plate whose only nonzero sample is the last byte, at a length that is not a multiple of four',
+      [{ name: 'A', items: [raster([0, 0, 0, 0, 0, 0, 0, 0, 3])] }],
+      [],
+      ['Cyan'],
+    ],
+    [
+      'takes all four plates from the first four samples',
+      [{ name: 'A', items: [raster([1, 2, 3, 4, 0, 0, 0, 0])] }],
+      [],
+      ['Cyan', 'Magenta', 'Yellow', 'Black'],
+    ],
+    [
+      'takes plates from every raster, and adds those of a path painted before them',
+      [{ name: 'A', items: [processPath([0, 0, 0, 1]), raster([0, 0, 5, 0, 0, 0, 0, 0]), raster([7, 0, 0, 0, 0, 0, 0, 0])] }],
+      [],
+      ['Cyan', 'Yellow', 'Black'],
+    ],
+    [
       'orders plates as cyan, magenta, yellow, black whatever order they appear in',
       [{ name: 'A', items: [processPath([0, 0, 0, 1]), processPath([1, 0, 0, 0])] }],
       [],
@@ -346,6 +364,19 @@ describe('properties', () => {
     ),
   });
   const plates = ['Cyan', 'Magenta', 'Yellow', 'Black'];
+
+  it('takes the plates of raster samples that have a nonzero sample, at every length and plate', () => {
+    const samples = fc.array(fc.oneof({ weight: 6, arbitrary: fc.constant(0) }, { weight: 1, arbitrary: fc.integer({ min: 1, max: 255 }) }), { maxLength: 40 });
+    fc.assert(
+      fc.property(fc.array(samples, { maxLength: 3 }), fc.tuple(plate, plate, plate, plate), (rasters, cmyk) => {
+        const items = [{ ...rectangle, fill: { paint: { kind: 'process', cmyk } } } satisfies PathItem, ...rasters.map(raster)];
+        const expected = plates.filter(
+          (_name, index) => cmyk[index] !== 0 || rasters.some(values => values.some((value, at) => value > 0 && at % 4 === index)),
+        );
+        expect(documentColors({ ...document, layers: [{ name: 'L', items }] }).process).toStrictEqual(expected);
+      }),
+    );
+  });
 
   it('lists spots in code point order and plates in plate order, whatever the layer order', () => {
     fc.assert(

@@ -14,6 +14,7 @@ import { writeDocumentData } from './writeDocumentData.ts';
 import { writeHeader } from './writeHeader.ts';
 import { writeLayer } from './writeLayer.ts';
 import { writePalette } from './writePalette.ts';
+import { createPointFormatter } from './writePath.ts';
 
 export interface WriteNativeOptions {
   readonly creator?: string;
@@ -30,14 +31,15 @@ export const writeNative = (
 ): NativeData => {
   const layerWriter = createNativeWriter();
   const yOffset = options.nativeOrigin === 'artboard-top-left' ? -number(writtenArtboard(document).height) : 0;
+  const formatPoint = createPointFormatter();
   const xmlIdentifiers = layerXmlIdentifiers(document.layers.map(layer => layer.name));
   for (const [index, layer] of document.layers.entries()) {
-    writeLayer(layerWriter, layer, { index, xmlIdentifier: xmlIdentifiers[index] ?? '', yOffset });
+    writeLayer(layerWriter, layer, { index, xmlIdentifier: xmlIdentifiers[index] ?? '', yOffset, formatPoint });
   }
   const layers = layerWriter.finish();
   const artboardUuid = nameBasedUuid('artboard', layers);
   const writer = createNativeWriter();
-  const metaDataLength = writeHeader(writer, document, { ...options, prepared });
+  const metaDataLength = writeHeader(writer, document, { ...options, prepared, formatPoint });
   writer.line('%%BeginProlog');
   writer.line('%%EndProlog');
   writer.line('%%BeginSetup');

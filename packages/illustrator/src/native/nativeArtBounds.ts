@@ -1,15 +1,16 @@
 import type { Bounds, WrittenNumbers } from '../geometry/bounds.ts';
 import type { Layer } from '../model/illustratorDocument.ts';
+import type { NativePointFormatter } from './writePath.ts';
 
 import { writtenArtBounds } from '../geometry/bounds.ts';
 
 import { formatNativeNumber } from './formatNativeNumber.ts';
-import { formatNativePoint } from './writePath.ts';
+import { createPointFormatter } from './writePath.ts';
 import { rasterMatrix } from './writeRaster.ts';
 
-const nativeNumbers = (yOffset: number): WrittenNumbers => ({
+const nativeNumbers = (yOffset: number, formatPoint: NativePointFormatter): WrittenNumbers => ({
   point: point => {
-    const [x, y] = formatNativePoint(point, yOffset);
+    const [x, y] = formatPoint(point, yOffset);
     return [Number(x), Number(y)];
   },
   width: width => Number(formatNativeNumber(width)),
@@ -26,4 +27,8 @@ const nativeNumbers = (yOffset: number): WrittenNumbers => ({
  * Bounds the visible art from the numbers the native artwork lines store, in native coordinates, so a document read back from those lines gives the same bounds.
  * Returns `undefined` when no visible object contributes bounds.
  */
-export const nativeArtBounds = (layers: ReadonlyArray<Layer>, yOffset: number): Bounds | undefined => writtenArtBounds(layers, nativeNumbers(yOffset));
+export const nativeArtBounds = (
+  layers: ReadonlyArray<Layer>,
+  yOffset: number,
+  formatPoint: NativePointFormatter = createPointFormatter(),
+): Bounds | undefined => writtenArtBounds(layers, nativeNumbers(yOffset, formatPoint));

@@ -1,11 +1,12 @@
-import type { PathItem, SpotColor } from '../model/illustratorDocument.ts';
+import type { Coordinate, PathItem, Point, SpotColor } from '../model/illustratorDocument.ts';
 import type { FillRuleState, NativePathOptions } from './writePath.ts';
 import type { Length } from '@pdfwright/core';
 
+import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { createNativeWriter } from './nativeWriter.ts';
-import { writePath } from './writePath.ts';
+import { createPointFormatter, formatNativePoint, writePath } from './writePath.ts';
 
 const white: SpotColor = { name: 'White', alternate: { space: 'cmyk', components: [0.2, 0, 0, 0] } };
 const cut: SpotColor = { name: 'Cut', alternate: { space: 'cmyk', components: [0, 1, 0, 0] } };
@@ -198,5 +199,91 @@ describe('native paths', () => {
     const compound: PathItem = { ...rectangle, geometry: { subpaths: [...rectangle.geometry.subpaths, ...rectangle.geometry.subpaths], fillRule: 'evenodd' } };
     expect(render(compound, { fillRuleState: state })).toContain('\r1 XR\r10 10 m\r');
     expect(state.value).toBe('evenodd');
+  });
+});
+
+describe('point formatting memory', () => {
+  // Coordinates that count how often they are read as an exact length, so a second formatting of the same point shows.
+  let reads = 0;
+  const counted = (numerator: bigint): Coordinate => ({
+    get numerator(): bigint {
+      reads++;
+      return numerator;
+    },
+    denominator: 3n,
+  });
+
+  it('formats a point object once for each y offset', () => {
+    reads = 0;
+    const point: Point = [counted(10n), counted(20n)];
+    const format = createPointFormatter();
+    const first = format(point, 0);
+    const readsOnce = reads;
+    expect(readsOnce).toBeGreaterThan(0);
+    expect(format(point, 0)).toBe(first);
+    expect(reads).toBe(readsOnce);
+    expect(format(point, -5)).toStrictEqual(formatNativePoint(point, -5));
+    expect(format(point, 0)).toStrictEqual(first);
+  });
+
+  it('formats two distinct point objects with identical coordinates to equal strings', () => {
+    const format = createPointFormatter();
+    const first: Point = [1, 2];
+    const second: Point = [1, 2];
+    expect(format(first, 0)).toStrictEqual(['1', '2']);
+    expect(format(second, 0)).toStrictEqual(['1', '2']);
+  });
+
+  it('keeps two point objects that share only x apart', () => {
+    const format = createPointFormatter();
+    expect(format([1, 2], 0)).toStrictEqual(['1', '2']);
+    expect(format([1, 3], 0)).toStrictEqual(['1', '3']);
+  });
+
+  describe('properties', () => {
+    const coordinate = fc.oneof(
+      fc.double({ noNaN: true, min: -1e6, max: 1e6 }),
+      fc.integer({ min: -1000, max: 1000 }),
+      fc
+        .tuple(fc.bigInt({ min: -10_000n, max: 10_000n }), fc.bigInt({ min: 1n, max: 97n }))
+        .map(([numerator, denominator]): Coordinate => ({ numerator, denominator })),
+    );
+    const point = fc.tuple(coordinate, coordinate);
+    const offset = fc.constantFrom(0, -100, -841.8897637795, 12.5);
+
+    it('returns what formatNativePoint returns for any sequence of points and offsets, repeats included', () => {
+      fc.assert(
+        fc.property(fc.array(point, { minLength: 1, maxLength: 6 }), fc.array(fc.tuple(fc.nat(5), offset), { maxLength: 30 }), (points, requests) => {
+          const format = createPointFormatter();
+          for (const [at, yOffset] of requests) {
+            const requested = points[at % points.length] ?? [0, 0];
+            expect(format(requested, yOffset)).toStrictEqual(formatNativePoint(requested, yOffset));
+          }
+        }),
+      );
+    });
+
+    it('writes the same bytes with one formatter shared by several paths as with one formatter for each', () => {
+      // Subpaths that revisit their own point objects, with a closing last point that is the start object, an equal copy of it, or a different point.
+      const subpath = fc.tuple(point, fc.array(point, { minLength: 1, maxLength: 4 }), fc.constantFrom('same', 'copy', 'other')).map(([start, tail, close]) => {
+        const closing: Point = close === 'same' ? start : close === 'copy' ? [start[0], start[1]] : [1, 1];
+        const to = [...tail, closing];
+        return {
+          start,
+          segments: to.map((end, index) =>
+            index % 2 === 0 ? ({ kind: 'line', to: end } as const) : ({ kind: 'curve', control1: start, control2: tail[0] ?? start, to: end } as const),
+          ),
+        };
+      });
+      const item = fc.array(subpath, { minLength: 1, maxLength: 3 }).map((subpaths): PathItem => ({ ...rectangle, geometry: { subpaths } }));
+      fc.assert(
+        fc.property(fc.array(item, { minLength: 1, maxLength: 3 }), offset, (items, yOffset) => {
+          const shared = createPointFormatter();
+          for (const path of items) {
+            expect(render(path, { yOffset, formatPoint: shared })).toBe(render(path, { yOffset }));
+          }
+        }),
+      );
+    });
   });
 });

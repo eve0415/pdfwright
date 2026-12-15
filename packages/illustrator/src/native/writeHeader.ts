@@ -2,6 +2,7 @@ import type { IllustratorDocument, Item, Paint, SpotColor } from '../model/illus
 import type { PreparedDocument } from '../model/prepareDocument.ts';
 import type { NativeOrigin } from './nativeOrigin.ts';
 import type { NativeWriter } from './nativeWriter.ts';
+import type { NativePointFormatter } from './writePath.ts';
 
 import { InvalidArgumentError, add, formatInteger, multiply, pt, subtract } from '@pdfwright/core';
 
@@ -18,6 +19,8 @@ export interface HeaderOptions {
   readonly creator?: string;
   readonly nativeOrigin?: NativeOrigin;
   readonly prepared?: PreparedDocument;
+  /** Shared with the layers of the same write so that a point is formatted once. */
+  readonly formatPoint?: NativePointFormatter;
 }
 
 export interface DocumentColors {
@@ -27,6 +30,7 @@ export interface DocumentColors {
 
 const encoder = new TextEncoder();
 const PROCESS_PLATES = ['Cyan', 'Magenta', 'Yellow', 'Black'] as const;
+const ALL_PLATES = (1 << PROCESS_PLATES.length) - 1;
 const number = coordinateNumber;
 
 export const documentColors = (document: IllustratorDocument): DocumentColors => {
@@ -43,10 +47,22 @@ export const documentColors = (document: IllustratorDocument): DocumentColors =>
       }
     }
   };
+  // Sample `index` belongs to plate `index % 4`, and only whether each plate has a nonzero sample is read, so the scan ends once all four have.
   const scanRaster = (samples: Uint8Array): void => {
-    for (let index = 0; index < samples.length; index++) {
+    let seen = 0;
+    for (const [bit, plate] of PROCESS_PLATES.entries()) {
+      if (used.has(plate)) {
+        seen |= 1 << bit;
+      }
+    }
+    for (let index = 0; index < samples.length && seen !== ALL_PLATES; index++) {
       if ((samples[index] ?? 0) > 0) {
-        used.add(PROCESS_PLATES[index % 4] ?? '');
+        seen |= 1 << (index & 3);
+      }
+    }
+    for (const [bit, plate] of PROCESS_PLATES.entries()) {
+      if ((seen & (1 << bit)) !== 0) {
+        used.add(plate);
       }
     }
   };
@@ -151,7 +167,7 @@ export const writeHeader = (writer: NativeWriter, document: IllustratorDocument,
   // Without art the boxes are the artboard as the cropmarks store it, which a document read back has.
   const storedWidth = Number(formatNativeNumber(width));
   const storedHeight = Number(formatNativeNumber(height));
-  const art = nativeArtBounds(document.layers, topLeft ? -height : 0) ?? {
+  const art = nativeArtBounds(document.layers, topLeft ? -height : 0, options.formatPoint) ?? {
     minX: 0,
     minY: topLeft ? -storedHeight : 0,
     maxX: storedWidth,

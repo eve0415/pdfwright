@@ -1,15 +1,17 @@
 import type { ClipGroup, Group, Item } from '../model/illustratorDocument.ts';
 import type { NativeWriter } from './nativeWriter.ts';
-import type { FillRuleState } from './writePath.ts';
+import type { FillRuleState, NativePointFormatter } from './writePath.ts';
 
 import { formatNativeNumber } from './formatNativeNumber.ts';
-import { fillRuleLine, writeNativeGeometry } from './writePath.ts';
+import { createPointFormatter, fillRuleLine, writeNativeGeometry } from './writePath.ts';
 
 export interface WriteGroupOptions {
   readonly writeItem: (item: Item) => void;
   readonly yOffset?: number;
   /** The fill rule the layer's native stream has selected before the clipping path; nonzero when omitted. */
   readonly fillRuleState?: FillRuleState;
+  /** Shared by every path of one write so that a point is formatted once; a fresh formatter is used when omitted. */
+  readonly formatPoint?: NativePointFormatter;
 }
 
 /**
@@ -30,7 +32,12 @@ export const writeClipGroup = (writer: NativeWriter, group: ClipGroup, options: 
     }
     state.value = rule;
   };
-  writeNativeGeometry(writer, group.clip, { yOffset: options.yOffset ?? 0, writeState, ending: ['h', 'W', 'n'] });
+  writeNativeGeometry(writer, group.clip, {
+    yOffset: options.yOffset ?? 0,
+    writeState,
+    ending: ['h', 'W', 'n'],
+    formatPoint: options.formatPoint ?? createPointFormatter(),
+  });
   writer.line('Q');
   writer.line('9 () XW');
 };
