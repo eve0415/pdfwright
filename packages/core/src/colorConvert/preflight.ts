@@ -33,14 +33,16 @@ const DECODE_PARMS = pdfName('DecodeParms').bytes;
 // The identity of each profile stream read so far, per document, so that the check repeated before each conversion pass, and in later conversions of the same document, decodes a profile once. An edit stores a new object, which misses.
 const profileIdentities = new WeakMap<DocumentInternals, WeakMap<PdfStream, Uint8Array>>();
 
-const holdsReference = (value: PdfObject | undefined): boolean => {
-  if (value?.kind === 'reference') {
-    return true;
-  }
-  if (value?.kind === 'array') {
-    return value.items.some(holdsReference);
-  }
-  return value?.kind === 'dictionary' && [...value.entries.entries()].some(([, item]) => holdsReference(item));
+const itemsOf = (value: PdfObject | undefined): ReadonlyArray<PdfObject> => (value?.kind === 'array' ? value.items : []);
+
+// The places where a decode can follow a reference one step: Filter and its items, DecodeParms and its items, and the values of each parameter dictionary (ISO 32000-1:2008, 7.3.8.2, Table 5). It follows nothing deeper, so nothing deeper is walked.
+const dereferencedByDecode = (stream: PdfStream): ReadonlyArray<PdfObject | undefined> => {
+  const filter = stream.dictionary.get(FILTER);
+  const parameters = stream.dictionary.get(DECODE_PARMS);
+  const values = [parameters, ...itemsOf(parameters)].flatMap(item =>
+    item?.kind === 'dictionary' ? [...item.entries.entries()].map(([, value]) => value) : [],
+  );
+  return [filter, ...itemsOf(filter), parameters, ...itemsOf(parameters), ...values];
 };
 
 const entriesOf = (value: PdfObject | undefined): PdfDictionaryEntries | undefined => {
@@ -100,7 +102,7 @@ const profileIdentityIn = (document: LoadedDocument, value: PdfDirectObject | un
   }
   const { identity } = parseIccProfile(bytes);
   // ISO 32000-1:2008, 7.3.10: any value in Filter or DecodeParms may be an indirect reference, whose object an edit can change while the stream stays the same object.
-  if (!holdsReference(stream.dictionary.get(FILTER)) && !holdsReference(stream.dictionary.get(DECODE_PARMS))) {
+  if (!dereferencedByDecode(stream).some(item => item?.kind === 'reference')) {
     identities.set(stream, identity);
   }
   return identity;

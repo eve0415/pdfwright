@@ -1,7 +1,7 @@
 import type { LoadedDocument } from '../document/loadDocument.ts';
-import type { PdfObject } from '../object/pdfObject.ts';
+import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
 import type { TestObject } from '../testing/pdfBuilder.ts';
-import type { ConvertToCmykOptions } from './convertToCmyk.ts';
+import type { ConversionReport, ConvertToCmykOptions } from './convertToCmyk.ts';
 
 import { describe, expect, it } from 'vitest';
 
@@ -457,7 +457,7 @@ describe('output profiles read before each pass', () => {
     expect(error instanceof ValidationError ? error.message : undefined).toMatch(/^ICC profile stream cannot be read/u);
   });
 
-  // The second conversion follows the first with no save between them, which would parse the stream again. The reference sits at the top level, inside an array, inside a dictionary, two levels down, and after an entry that is not a reference.
+  // The second conversion follows the first with no save between them, which would parse the stream again. The reference sits at the top level, inside an array, inside a dictionary, two levels down, as an array item that holds a dictionary, and after an entry that is not a reference.
   const deflatedOnce = deflateZlib(fograBytes);
   const deflatedTwice = deflateZlib(deflatedOnce);
   it.each([
@@ -474,6 +474,13 @@ describe('output profiles read before each pass', () => {
     ['predictor in a decode parameter dictionary', '/Filter/FlateDecode/DecodeParms<</Predictor 10 0 R>>', deflatedOnce, '1', pdfInteger(12)],
     ['predictor after a direct entry', '/Filter/FlateDecode/DecodeParms<</Columns 1/Predictor 10 0 R>>', deflatedOnce, '1', pdfInteger(12)],
     ['predictor in a decode parameter array', '/Filter[/FlateDecode]/DecodeParms[<</Predictor 10 0 R>>]', deflatedOnce, '1', pdfInteger(12)],
+    [
+      'decode parameter dictionary in an array',
+      '/Filter[/FlateDecode]/DecodeParms[10 0 R]',
+      deflatedOnce,
+      '<<>>',
+      pdfDictionary(new PdfDictionaryEntries([[pdfName('Predictor').bytes, pdfInteger(12)]])),
+    ],
   ] as const)('reads a DefaultCMYK profile again when an edit replaces the %s object its stream names', (_, entry, data, first, replacement) => {
     const document = loadDocument(
       documentBytes(
@@ -494,6 +501,32 @@ describe('output profiles read before each pass', () => {
     }
     expect(refused).toStrictEqual(expect.any(ValidationError));
     expect(refused).toMatchObject({ reason: 'unreadable-resource' });
+  });
+
+  // The report of converting a DefaultCMYK profile whose DecodeParms dictionary holds `value` under a key no decode reads.
+  const converted = (value: PdfDirectObject): ConversionReport => {
+    const document = loadDocument(
+      documentBytes(
+        [{ resources: '/ColorSpace<</DefaultCMYK[/ICCBased 9 0 R]>>', content: '1 0 0 rg 0 0 10 10 re f' }],
+        [{ number: 9, body: streamBody('/N 4/Filter/FlateDecode', latin1Text(deflatedOnce)) }],
+      ),
+    );
+    const stream = document.get(pdfReference(9, 0));
+    if (stream.kind !== 'stream') {
+      throw new Error('object 9 is not a stream');
+    }
+    stream.dictionary.set(pdfName('DecodeParms').bytes, pdfDictionary(new PdfDictionaryEntries([[pdfName('Foo').bytes, value]])));
+    document.set(pdfReference(9, 0), stream);
+    return convertToCmyk(document, cmykOptions);
+  };
+
+  // A decode follows no reference below the values of a parameter dictionary, so a value nested there more deeply than a recursive walk can reach converts as an empty one does.
+  it('converts with a DefaultCMYK profile whose decode parameters hold an array nested 100000 levels deep as with an empty array', () => {
+    let nested: PdfDirectObject = pdfArray([]);
+    for (let depth = 1; depth < 100_000; depth++) {
+      nested = pdfArray([nested]);
+    }
+    expect(converted(nested)).toStrictEqual(converted(pdfArray([])));
   });
 });
 
