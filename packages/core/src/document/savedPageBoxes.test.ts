@@ -185,7 +185,7 @@ describe.each(['incremental', 'full'] as const)('%s page box saves', mode => {
     ...boxNames.map(name => indirectBoxReach(name)),
     {
       reach: 'an indirect box coordinate',
-      pages: { second: '/TrimBox[0 0 50 6 0 R]', six: '50' },
+      pages: { second: '/TrimBox[0 0 6 0 R 50]', six: '50' },
       edit: (document: LoadedDocument) => {
         document.set(pdfReference(6, 0), pdfInteger(150));
       },
@@ -202,6 +202,15 @@ describe.each(['incremental', 'full'] as const)('%s page box saves', mode => {
     {
       reach: 'an indirect MediaBox the page tree node holds',
       pages: { node: '/MediaBox 6 0 R', page: '', six: '[0 0 100 100]' },
+      edit: (document: LoadedDocument) => {
+        document.set(pdfReference(6, 0), corners([0, 0, 0, 100]));
+      },
+      message: /MediaBox has zero area/u,
+    },
+    // Node 7 and the pages hold no box, so only the flag accumulated from node 2 down marks the pages as reached through an indirect box.
+    {
+      reach: 'an indirect MediaBox held two page tree levels up',
+      pages: { nested: true, node: '/MediaBox 6 0 R', page: '', six: '[0 0 100 100]' },
       edit: (document: LoadedDocument) => {
         document.set(pdfReference(6, 0), corners([0, 0, 0, 100]));
       },
