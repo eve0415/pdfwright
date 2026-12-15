@@ -170,9 +170,12 @@ const fileIdentifier = (input: SaveInput, request: Identified): readonly [Uint8A
     return input.fileIdentifier;
   }
   const previous = identifiers(input.structure.trailer);
-  const hash = request.emitter.hashed();
-  if (previous === undefined || hash === undefined) {
+  if (previous === undefined) {
     return undefined;
+  }
+  const hash = request.emitter.hashed();
+  if (hash === undefined) {
+    throw new Error('the update of a derived identifier was not hashed');
   }
   return [previous[0], hash.update(request.withoutId()).digest()];
 };

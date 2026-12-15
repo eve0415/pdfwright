@@ -539,9 +539,12 @@ export class FullRewriter {
       return input.fileIdentifier;
     }
     const previous = identifiers(input.structure.trailer);
-    const hash = this.emitter.hashed();
-    if (previous === undefined || hash === undefined) {
+    if (previous === undefined) {
       return undefined;
+    }
+    const hash = this.emitter.hashed();
+    if (hash === undefined) {
+      throw new Error('the body of a derived identifier was not hashed');
     }
     return [previous[0], hash.update(trailerWithoutId).digest()];
   }
