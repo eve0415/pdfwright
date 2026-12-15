@@ -127,6 +127,7 @@ export const planSubroutines = (
       layout,
       glyph,
       {
+        skipBounds: true,
         mask: (_, owner, at, bytes) => {
           const key = `${ownerKey(owner)}@${String(at)}`;
           if ((masks.get(key) ?? bytes.length) !== bytes.length) {
