@@ -3,7 +3,7 @@ import type { Curve } from '../icc/iccTags.ts';
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
-import { evaluateCurve, invertCurve } from './curve.ts';
+import { compileCurve, evaluateCurve, invertCurve } from './curve.ts';
 
 const table = (samples: ReadonlyArray<number>): Curve => ({ kind: 'table', values: Uint16Array.from(samples) });
 
@@ -80,6 +80,15 @@ describe('icc sampled curves', () => {
 });
 
 // Expected inverses follow ICC.1:2022, Annex F.1: a flat stretch inverts to its highest x unless it ends at the end of the domain, where it inverts to its lowest x, and a value outside the curve's range inverts as the nearest value in it.
+describe('compiled curves', () => {
+  // Identity is the one kind that keeps the sign of a zero input, so a value kept for +0 would be wrong for -0.
+  it('returns -0 for -0 from an identity curve compiled for rows after converting +0', () => {
+    const curve = compileCurve({ kind: 'identity' }, 'rows');
+    expect(curve(0)).toBe(0);
+    expect(curve(-0)).toBe(-0);
+  });
+});
+
 describe('icc curve inversion', () => {
   it('inverts an interior flat stretch to its highest input', () => {
     expect(invertCurve(table([0, 32_768, 32_768, 65_535]), 32_768 / 65_535)).toBeCloseTo(2 / 3, 9);
@@ -307,6 +316,38 @@ describe('properties', () => {
           expect(invertCurve(table(flat), level / 65_535)).toBeCloseTo(expected, 12);
         },
       ),
+    );
+  });
+
+  // Every kind of curve: tables of 8-bit and 16-bit samples from 0 to 20 entries, so that the tables of fewer than 2 entries are among them, and parametric curves of every function type with parameters that can make the base of the power negative.
+  const anyCurve = fc.oneof(
+    fc.constant<Curve>({ kind: 'identity' }),
+    fc.double({ min: 0.2, max: 3, noNaN: true }).map((gamma): Curve => ({ kind: 'gamma', gamma })),
+    fc.array(fc.integer({ min: 0, max: 255 }), { maxLength: 20 }).map((samples): Curve => ({ kind: 'table', values: Uint8Array.from(samples) })),
+    fc.array(fc.integer({ min: 0, max: 65_535 }), { maxLength: 20 }).map((samples): Curve => ({ kind: 'table', values: Uint16Array.from(samples) })),
+    fc
+      .tuple(fc.constantFrom(0, 1, 2, 3, 4), fc.array(fc.double({ min: -2, max: 3, noNaN: true }), { minLength: 7, maxLength: 7 }))
+      .map(([functionType, params]): Curve => ({ kind: 'parametric', functionType, params })),
+  );
+  // The 8-bit sample values k / 255 and the codes one past each end, zeros of both signs, and values between and outside the codes, spread evenly and, as fc.double spreads them, mostly near 0.
+  const curveInput = fc.oneof(
+    fc.integer({ min: -1, max: 256 }).map(code => code / 255),
+    fc.constantFrom(0, -0, 1),
+    fc.integer({ min: -499_991, max: 1_499_973 }).map(step => step / 999_983),
+    fc.double({ min: -0.5, max: 1.5, noNaN: true }),
+  );
+
+  it('compiles a curve into the function evaluateCurve applies, for rows on a value it has kept and for any value', () => {
+    fc.assert(
+      fc.property(anyCurve, fc.array(curveInput, { minLength: 1, maxLength: 40 }), (curve, inputs) => {
+        const rows = compileCurve(curve, 'rows');
+        const values = compileCurve(curve, 'values');
+        for (const input of [...inputs, ...inputs]) {
+          const expected = evaluateCurve(curve, input);
+          expect(rows(input)).toBe(expected);
+          expect(values(input)).toBe(expected);
+        }
+      }),
     );
   });
 });

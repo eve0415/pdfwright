@@ -1,12 +1,13 @@
 import type { IccProfile, LutTag } from '../icc/iccProfile.ts';
 import type { RenderingIntent } from '../icc/iccStructure.ts';
 import type { Matrix3 } from '../icc/iccTags.ts';
+import type { CurveInputs } from './curve.ts';
 import type { Values } from './lutPipeline.ts';
 
 import { InvalidProfileError } from '../error/invalidProfileError.ts';
 import { colorSpaceChannels } from '../icc/iccStructure.ts';
 
-import { compileInverse, evaluateCurve } from './curve.ts';
+import { compileCurve, compileInverse } from './curve.ts';
 import { compileLutInPlace } from './lutPipeline.ts';
 import { D50, decodePcsInto, encodePcsInto, labToXyzInto, xyzToLabInto } from './pcs.ts';
 
@@ -83,11 +84,12 @@ export interface CompiledSource {
   readonly evaluate: (input: Values, out: Float64Array) => void;
 }
 
-export const compileSource = (profile: IccProfile, intent: RenderingIntent, option: 'icc' | 'adobe'): CompiledSource => {
+/** Compiles the device-to-PCS direction of `profile`, its first stage's curves for `inputs`. */
+export const compileSource = (profile: IccProfile, intent: RenderingIntent, option: 'icc' | 'adobe', inputs: CurveInputs): CompiledSource => {
   const tag = selected(profile, 'deviceToPcs', intent);
   if (tag !== undefined) {
     const space = pcs(profile);
-    const evaluate = compileLutInPlace(tag, 'tetrahedral');
+    const evaluate = compileLutInPlace(tag, 'tetrahedral', inputs);
     return {
       space,
       evaluate: (input, out) => {
@@ -101,12 +103,15 @@ export const compileSource = (profile: IccProfile, intent: RenderingIntent, opti
       return missing('ICC RGB TRCs are missing');
     }
     const matrix = colorantsMatrix(profile);
+    const redCurve = compileCurve(trc.red, inputs);
+    const greenCurve = compileCurve(trc.green, inputs);
+    const blueCurve = compileCurve(trc.blue, inputs);
     return {
       space: 'XYZ',
       evaluate: (input, out) => {
-        const red = evaluateCurve(trc.red, input[0] ?? 0);
-        const green = evaluateCurve(trc.green, input[1] ?? 0);
-        const blue = evaluateCurve(trc.blue, input[2] ?? 0);
+        const red = redCurve(input[0] ?? 0);
+        const green = greenCurve(input[1] ?? 0);
+        const blue = blueCurve(input[2] ?? 0);
         // The + 0 is the zero offset applyMatrix adds, which turns a sum of -0 into +0.
         out[0] = matrix[0] * red + matrix[1] * green + matrix[2] * blue + 0;
         out[1] = matrix[3] * red + matrix[4] * green + matrix[5] * blue + 0;
@@ -119,11 +124,12 @@ export const compileSource = (profile: IccProfile, intent: RenderingIntent, opti
     if (trc === undefined || !('gray' in trc)) {
       return missing('ICC gray TRC is missing');
     }
+    const grayCurve = compileCurve(trc.gray, inputs);
     if (pcs(profile) === 'Lab') {
       return {
         space: 'Lab',
         evaluate: (input, out) => {
-          out[0] = evaluateCurve(trc.gray, input[0] ?? 0) * 100;
+          out[0] = grayCurve(input[0] ?? 0) * 100;
           out[1] = 0;
           out[2] = 0;
         },
@@ -133,7 +139,7 @@ export const compileSource = (profile: IccProfile, intent: RenderingIntent, opti
     return {
       space: 'XYZ',
       evaluate: (input, out) => {
-        const gray = evaluateCurve(trc.gray, input[0] ?? 0);
+        const gray = grayCurve(input[0] ?? 0);
         out[0] = D50.x * gray;
         out[1] = D50.y * gray;
         out[2] = D50.z * gray;
@@ -144,7 +150,7 @@ export const compileSource = (profile: IccProfile, intent: RenderingIntent, opti
 };
 
 export const sourceEvaluator = (profile: IccProfile, intent: RenderingIntent, option: 'icc' | 'adobe'): ((input: Values) => PcsValue) => {
-  const { space, evaluate } = compileSource(profile, intent, option);
+  const { space, evaluate } = compileSource(profile, intent, option, 'values');
   return input => {
     const out = new Float64Array(3);
     evaluate(input, out);
@@ -175,7 +181,7 @@ export const compileDestination = (profile: IccProfile, intent: RenderingIntent,
   const tag = selected(profile, 'pcsToDevice', intent);
   if (tag !== undefined) {
     const space = pcs(profile);
-    const evaluate = compileLutInPlace(tag, space === 'Lab' ? 'trilinear' : 'tetrahedral');
+    const evaluate = compileLutInPlace(tag, space === 'Lab' ? 'trilinear' : 'tetrahedral', 'values');
     return {
       channels,
       evaluate: (input, from, out) => {

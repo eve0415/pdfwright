@@ -5,11 +5,10 @@ import { sampleScale } from './sampleScale.ts';
 
 const clip = (value: number): number => Math.min(1, Math.max(0, value));
 
-const table = (values: Uint8Array | Uint16Array, input: number): number => {
+const table = (values: Uint8Array | Uint16Array, scale: number, input: number): number => {
   const position = clip(input) * (values.length - 1);
   const low = Math.min(Math.floor(position), values.length - 2);
   const fraction = position - low;
-  const scale = sampleScale(values);
   return (values[low] ?? 0) / scale + fraction * ((values[low + 1] ?? 0) / scale - (values[low] ?? 0) / scale);
 };
 
@@ -39,9 +38,42 @@ export const evaluateCurve = (curve: Curve, input: number): number => {
     return deterministicPow(clip(input), curve.gamma);
   }
   if (curve.kind === 'table') {
-    return table(curve.values, input);
+    return table(curve.values, sampleScale(curve.values), input);
   }
   return clip(parametric(curve, clip(input)));
+};
+
+/** What the curves of a pipeline's first stage are given: `rows`, the samples of image rows, among which the 256 values k / 255 of an 8-bit sample recur, or `values`, colours of any value. */
+export type CurveInputs = 'rows' | 'values';
+
+/**
+ * Compiles `curve` into the function `evaluateCurve` applies to it, with a table's sample scale found once.
+ * For `rows`, each value k / 255 is evaluated once and kept, in 2,048 bytes of constant-size scratch that is not counted against any limit, and every other input is evaluated as given, so every input gives what `evaluateCurve` gives.
+ * An identity curve keeps nothing: it is the one kind that returns -0 for -0 rather than clipping it to +0, so -0 and +0 cannot share a kept value.
+ */
+export const compileCurve = (curve: Curve, inputs: CurveInputs): ((input: number) => number) => {
+  let evaluate = (input: number): number => evaluateCurve(curve, input);
+  if (curve.kind === 'table') {
+    const { values } = curve;
+    const scale = sampleScale(values);
+    evaluate = input => table(values, scale, input);
+  }
+  if (inputs === 'values' || curve.kind === 'identity') {
+    return evaluate;
+  }
+  const kept = new Float64Array(256).fill(Number.NaN);
+  return input => {
+    const code = Math.round(input * 255);
+    if (code >= 0 && code <= 255 && code / 255 === input) {
+      let value = kept[code] ?? Number.NaN;
+      if (Number.isNaN(value)) {
+        value = evaluate(input);
+        kept[code] = value;
+      }
+      return value;
+    }
+    return evaluate(input);
+  };
 };
 
 // The curve is read as increasing after its values are multiplied by `direction`, so one search serves increasing and decreasing curves.

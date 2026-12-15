@@ -101,7 +101,42 @@ export const compileClut = (clut: Clut, mode: 'trilinear' | 'tetrahedral'): Clut
     }
   };
 
-  const cell = mode === 'tetrahedral' && dimensions === 3 ? tetrahedral : multilinear;
+  const [corner0 = 0, corner1 = 0, corner2 = 0, corner3 = 0, corner4 = 0, corner5 = 0, corner6 = 0, corner7 = 0] = cornerOffsets;
+  // The multilinear cell of three axes written out: each corner's weight is the product multilinear takes, axis first first, without its leading factor 1, which IEEE 754 multiplication returns unchanged, and the corners are summed in multilinear's order.
+  const trilinear = (base: number, output: Float64Array, at: number): void => {
+    const f0 = fractions[first] ?? 0;
+    const f1 = fractions[first + 1] ?? 0;
+    const f2 = fractions[first + 2] ?? 0;
+    const g0 = 1 - f0;
+    const g1 = 1 - f1;
+    const g2 = 1 - f2;
+    const w0 = g0 * g1 * g2;
+    const w1 = f0 * g1 * g2;
+    const w2 = g0 * f1 * g2;
+    const w3 = f0 * f1 * g2;
+    const w4 = g0 * g1 * f2;
+    const w5 = f0 * g1 * f2;
+    const w6 = g0 * f1 * f2;
+    const w7 = f0 * f1 * f2;
+    for (let channel = 0; channel < outputs; channel++) {
+      const at0 = base + channel;
+      let sum = 0;
+      sum = sum + w0 * ((values[at0 + corner0] ?? 0) / scale);
+      sum = sum + w1 * ((values[at0 + corner1] ?? 0) / scale);
+      sum = sum + w2 * ((values[at0 + corner2] ?? 0) / scale);
+      sum = sum + w3 * ((values[at0 + corner3] ?? 0) / scale);
+      sum = sum + w4 * ((values[at0 + corner4] ?? 0) / scale);
+      sum = sum + w5 * ((values[at0 + corner5] ?? 0) / scale);
+      sum = sum + w6 * ((values[at0 + corner6] ?? 0) / scale);
+      sum = sum + w7 * ((values[at0 + corner7] ?? 0) / scale);
+      output[at + channel] = sum;
+    }
+  };
+
+  let cell = multilinear;
+  if (dimensions === 3) {
+    cell = mode === 'tetrahedral' ? tetrahedral : trilinear;
+  }
 
   const interpolate = (axis: number, base: number, output: Float64Array, at: number): void => {
     if (axis === first) {

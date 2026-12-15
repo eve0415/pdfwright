@@ -9,34 +9,43 @@ import { destinationEvaluator, intentIndex, sourceEvaluator } from './profilePip
 const PERCEPTUAL_BLACK: Xyz = { x: 0.00336, y: 0.0034731, z: 0.00287 };
 const ZERO: Xyz = { x: 0, y: 0, z: 0 };
 
-interface BlackPointAdjustment {
-  readonly values: Array<number>;
+/** Black-point compensation as a scaling of each PCSXYZ axis: a value v on axis i becomes `ratio[i] × v + offset[i]`. */
+export interface BlackPointScaling {
+  readonly ratio: readonly [number, number, number];
+  readonly offset: readonly [number, number, number];
+}
+
+interface Scaling extends BlackPointScaling {
   readonly magnitude: number;
 }
 
 const xyzArray = (point: Xyz): Array<number> => [point.x, point.y, point.z];
 const xyzPoint = (values: ReadonlyArray<number>): Xyz => ({ x: values[0] ?? 0, y: values[1] ?? 0, z: values[2] ?? 0 });
-const toXyz = (value: PcsValue): Array<number> => (value.space === 'XYZ' ? [...value.values] : labToXyz(value.values));
 const toLab = (value: PcsValue): Array<number> => (value.space === 'Lab' ? [...value.values] : xyzToLab(value.values));
 const neutral = (lightness: number): Xyz => xyzPoint(labToXyz([lightness, 0, 0]));
 
-const scale = (input: ReadonlyArray<number>, blackIn: Xyz, blackOut: Xyz): BlackPointAdjustment => {
+const axisRatio = (sourceBlack: number, destinationBlack: number, referenceWhite: number): number =>
+  (destinationBlack - referenceWhite) / (sourceBlack - referenceWhite);
+const axisOffset = (sourceBlack: number, destinationBlack: number, referenceWhite: number): number =>
+  (-referenceWhite * (destinationBlack - sourceBlack)) / (sourceBlack - referenceWhite);
+const axisMagnitude = (ratio: number, offset: number): number => Math.abs(ratio - 1) + Math.abs(offset / XYZ_SCALE);
+
+const scaling = (blackIn: Xyz, blackOut: Xyz): Scaling => {
   // LittleCMS 2.16 cmscnvrt.c:169–199: scale each XYZ axis so the source black maps to destination black while D50 stays fixed.
-  const source = xyzArray(blackIn);
-  const destination = xyzArray(blackOut);
-  const white = xyzArray(D50);
+  const ratio = [axisRatio(blackIn.x, blackOut.x, D50.x), axisRatio(blackIn.y, blackOut.y, D50.y), axisRatio(blackIn.z, blackOut.z, D50.z)] as const;
+  const offset = [axisOffset(blackIn.x, blackOut.x, D50.x), axisOffset(blackIn.y, blackOut.y, D50.y), axisOffset(blackIn.z, blackOut.z, D50.z)] as const;
   let magnitude = 0;
-  const values = input.map((value, index) => {
-    const sourceBlack = source[index] ?? 0;
-    const destinationBlack = destination[index] ?? 0;
-    const referenceWhite = white[index] ?? 1;
-    const ratio = (destinationBlack - referenceWhite) / (sourceBlack - referenceWhite);
-    const offset = (-referenceWhite * (destinationBlack - sourceBlack)) / (sourceBlack - referenceWhite);
-    magnitude += Math.abs(ratio - 1) + Math.abs(offset / XYZ_SCALE);
-    return ratio * value + offset;
-  });
-  return { values, magnitude };
+  magnitude += axisMagnitude(ratio[0], offset[0]);
+  magnitude += axisMagnitude(ratio[1], offset[1]);
+  magnitude += axisMagnitude(ratio[2], offset[2]);
+  return { ratio, offset, magnitude };
 };
+
+const scale = (input: ReadonlyArray<number>, { ratio, offset }: BlackPointScaling): Array<number> => [
+  ratio[0] * (input[0] ?? 0) + offset[0],
+  ratio[1] * (input[1] ?? 0) + offset[1],
+  ratio[2] * (input[2] ?? 0) + offset[2],
+];
 
 const usesMatrixTrc = (profile: IccProfile): boolean => {
   if (profile.header.colorSpace === 'RGB') {
@@ -53,12 +62,13 @@ const forcedV4 = (profile: IccProfile, intent: RenderingIntent): boolean =>
 
 const roundtrip = (profile: IccProfile, config: { intent: RenderingIntent; option: 'icc' | 'adobe' }): ((inputLab: ReadonlyArray<number>) => Array<number>) => {
   const { intent, option } = config;
+  const perceptualScaling = scaling(ZERO, PERCEPTUAL_BLACK);
   const toDevice = destinationEvaluator(profile, intent, option);
   const fromDevice = sourceEvaluator(profile, 'relativeColorimetric', option);
   return inputLab => {
     let input: PcsValue = { space: 'Lab', values: inputLab };
     if (forcedV4(profile, intent)) {
-      input = { space: 'XYZ', values: scale(labToXyz(inputLab), ZERO, PERCEPTUAL_BLACK).values };
+      input = { space: 'XYZ', values: scale(labToXyz(inputLab), perceptualScaling) };
     }
     return toLab(fromDevice(toDevice(input)));
   };
@@ -258,20 +268,16 @@ const destinationBlack = (profile: IccProfile, intent: RenderingIntent, option: 
   return fittedBlack(profile, intent, option);
 };
 
-export const blackPointCompensation = (
+/** The black-point compensation a transform from `source` to `destination` applies, undefined where it applies none. */
+export const blackPointScaling = (
   source: IccProfile,
   destination: IccProfile,
   config: { intent: RenderingIntent; requested: boolean; option: 'icc' | 'adobe' },
-): ((input: PcsValue) => PcsValue) | undefined => {
+): BlackPointScaling | undefined => {
   const { intent, requested, option } = config;
   if (intent === 'absoluteColorimetric' || (!requested && !forcedV4(destination, intent))) {
     return undefined;
   }
-  const blackIn = sourceBlack(source, intent, option);
-  const blackOut = destinationBlack(destination, intent, option);
-  const { magnitude } = scale([0, 0, 0], blackIn, blackOut);
-  if (magnitude < 0.002) {
-    return undefined;
-  }
-  return input => ({ space: 'XYZ', values: scale(toXyz(input), blackIn, blackOut).values });
+  const compensation = scaling(sourceBlack(source, intent, option), destinationBlack(destination, intent, option));
+  return compensation.magnitude < 0.002 ? undefined : compensation;
 };
