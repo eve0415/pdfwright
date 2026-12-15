@@ -1,4 +1,5 @@
 import type { StreamBytes } from '../object/publicObject.ts';
+import type { DecodedLzw } from './lzw.ts';
 
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
@@ -98,6 +99,58 @@ const lzwEncode = (data: Uint8Array, earlyChange: 0 | 1, clearWhenFull: boolean)
   }
   emit(EOD);
   return codes;
+};
+
+// A reference LZWDecode decoder (ISO 32000-1:2008, 7.4.4.2) that keeps each table entry as its own array and reads codes with division, written apart from decodeLzwWithEnd's flat tables; like it, it writes each code's bytes to the output at once, and its ParseError offset is the byte that ends the code.
+const referenceLzw = (data: Uint8Array, earlyChange: number, output: BoundedOutput): DecodedLzw => {
+  const early = earlyChange === 0 ? 0 : 1;
+  const table: Array<Uint8Array> = Array.from({ length: 256 }, (_, byte) => Uint8Array.of(byte));
+  table.push(new Uint8Array(), new Uint8Array());
+  let width = 9;
+  let buffer = 0;
+  let bits = 0;
+  let previous: Uint8Array | undefined;
+  for (const [offset, byte] of data.entries()) {
+    buffer = buffer * 256 + byte;
+    bits += 8;
+    while (bits >= width) {
+      const divisor = 2 ** (bits - width);
+      const code = Math.floor(buffer / divisor);
+      buffer %= divisor;
+      bits -= width;
+      if (code === EOD) {
+        return { data: output.toUint8Array(), end: offset + 1 };
+      }
+      if (code === CLEAR) {
+        table.length = 258;
+        width = 9;
+        previous = undefined;
+        continue;
+      }
+      let entry = table[code];
+      if (entry === undefined) {
+        if (code !== table.length || previous === undefined) {
+          throw new ParseError('LZWDecode data holds a code that is not in the table', offset, 'stream-data');
+        }
+        entry = Uint8Array.of(...previous, previous[0] ?? 0);
+      }
+      output.pushBytes(entry);
+      if (previous !== undefined && table.length < 4096) {
+        table.push(Uint8Array.of(...previous, entry[0] ?? 0));
+      }
+      previous = entry;
+      if (table.length + early >= 2 ** width && width < 12) {
+        width++;
+      }
+    }
+  }
+  return { data: output.toUint8Array(), end: undefined };
+};
+
+// The outcome of an LZWDecode decoder writing to an output of `outputLimit` bytes under a processed-bytes meter of `meterLimit`, if any, and the bytes it wrote and left uncharged.
+const decodeLzwWith = (decode: (output: BoundedOutput) => DecodedLzw, outputLimit: number, meterLimit: number | undefined) => {
+  const output = new BoundedOutput(outputLimit, 'LZWDecode', meterLimit === undefined ? undefined : processedBytesBudget(meterLimit));
+  return { result: outcome(() => decode(output)), written: output.length, uncharged: output.uncharged };
 };
 
 // A test-side ASCII85 encoder (ISO 32000-1:2008, 7.4.3): four bytes to five base-85 digits from !, z for four zero bytes, and a final group of n bytes padded with zeros and cut to n + 1 digits.
@@ -355,6 +408,25 @@ describe('LZWDecode', () => {
     expect(decodeLzw(packCodes(codes), { earlyChange: 1, maxOutputBytes: LIMIT })).toStrictEqual(latin1Bytes('ABAB'));
   });
 
+  // The code that defines the next entry, read as the last code at 9 bits: the table then reaches the width boundary, so EOD follows at 10 bits.
+  it.each([
+    [1, 253],
+    [0, 254],
+  ] as const)('with EarlyChange %i, decodes the code that defines the next entry after %i literals and widens the code after it', (earlyChange, count) => {
+    const literals = Array.from({ length: count }, (_, index) => (index * 7) % 256);
+    const last = literals.at(-1) ?? -1;
+    const codes = [...literalCodes(literals, earlyChange), [257 + count, 9], [EOD, 10]] as const;
+    expect(decodeLzw(packCodes(codes), { earlyChange, maxOutputBytes: LIMIT })).toStrictEqual(Uint8Array.from([...literals, last, last]));
+  });
+
+  it('decodes the code that defines entry 4095 and reads it again once the table is full', () => {
+    const literals = Array.from({ length: 3838 }, (_, index) => (index * 7) % 256);
+    const last = literals.at(-1) ?? -1;
+    // 3838 literals leave 4095 entries, so code 4095 is the previous literal twice and fills the table, which takes no entry for the code after it.
+    const codes = [...literalCodes(literals, 1), [4095, 12], [4095, 12], [EOD, 12]] as const;
+    expect(decodeLzw(packCodes(codes), { earlyChange: 1, maxOutputBytes: LIMIT })).toStrictEqual(Uint8Array.from([...literals, last, last, last, last]));
+  });
+
   it('accepts a table entry that fills maxOutputBytes and refuses one that passes it', () => {
     const data = packCodes([
       [CLEAR, 9],
@@ -457,6 +529,40 @@ describe('properties', () => {
       fc.property(data, fc.constantFrom(0, 1), fc.boolean(), (bytes, earlyChange, clearWhenFull) => {
         const decoded = decodeLzw(packCodes(lzwEncode(bytes, earlyChange, clearWhenFull)), { earlyChange, maxOutputBytes: LIMIT });
         expect(comparison(decoded, bytes)).toStrictEqual([bytes.byteLength, -1]);
+      }),
+    );
+  });
+
+  it('decodes LZWDecode data as the reference decoder does, with the same bytes, end, error and written and uncharged counts', () => {
+    // Encoder output, whole, cut short or with one bit flipped, or random bytes, which soon read a code past the table; a block of 4,500 to 6,000 random bytes written twice fills the table and then reads entries made just before it filled.
+    const repeatedBlock = fc
+      .tuple(fc.integer({ min: 4500, max: 6000 }), fc.nat({ max: 0xff_ff_ff_ff }))
+      .map(([length, seed]) => seededBytes(length, seed))
+      .map(block => Uint8Array.from([...block, ...block]));
+    const encoded = fc
+      .record({
+        bytes: fc.oneof(seeded(12_000, 255), repeatedBlock, seeded(2000, 1)),
+        earlyChange: fc.constantFrom<0 | 1>(0, 1),
+        clearWhenFull: fc.boolean(),
+        damage: fc.option(fc.tuple(fc.boolean(), fc.nat(), fc.nat(7)), { nil: undefined }),
+      })
+      .map(({ bytes, earlyChange, clearWhenFull, damage }) => {
+        const data = packCodes(lzwEncode(bytes, earlyChange, clearWhenFull));
+        if (damage === undefined) {
+          return { data, earlyChange };
+        }
+        const [cut, position, bit] = damage;
+        const at = position % (data.length + 1);
+        return { data: cut ? data.subarray(0, at) : data.map((byte, index) => (index === at ? byte ^ (1 << bit) : byte)), earlyChange };
+      });
+    const random = fc.record({ data: seeded(600, 255), earlyChange: fc.constantFrom<0 | 1>(0, 1) });
+    const limit = fc.oneof(fc.constant(LIMIT), fc.nat(16_000));
+    const budget = fc.option(fc.nat(16_000), { nil: undefined });
+    fc.assert(
+      fc.property(fc.oneof(encoded, random), cutPositions, limit, budget, ({ data, earlyChange }, cuts, outputLimit, meterLimit) => {
+        expect(decodeLzwWith(output => decodeLzwWithEnd(atCuts(data, cuts), { earlyChange, output }), outputLimit, meterLimit)).toStrictEqual(
+          decodeLzwWith(output => referenceLzw(data, earlyChange, output), outputLimit, meterLimit),
+        );
       }),
     );
   });
