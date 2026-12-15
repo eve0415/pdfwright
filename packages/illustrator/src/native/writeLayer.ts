@@ -1,11 +1,11 @@
 import type { Item, Layer } from '../model/illustratorDocument.ts';
 import type { NativeWriter } from './nativeWriter.ts';
-import type { FillRuleState } from './writePath.ts';
+import type { FillRuleState, NativePointFormatter } from './writePath.ts';
 
 import { formatNativeNumber } from './formatNativeNumber.ts';
 import { escapeNativeString } from './nativeString.ts';
 import { writeClipGroup, writeGroup } from './writeGroup.ts';
-import { writePath } from './writePath.ts';
+import { createPointFormatter, writePath } from './writePath.ts';
 import { writeRaster } from './writeRaster.ts';
 
 export interface NativeLayerOptions {
@@ -13,6 +13,8 @@ export interface NativeLayerOptions {
   /** The layer's XMLUID, unique in its document; see `layerXmlIdentifiers`. */
   readonly xmlIdentifier: string;
   readonly yOffset?: number;
+  /** Shared by every layer of one write so that a point is formatted once; a fresh formatter is used when omitted. */
+  readonly formatPoint?: NativePointFormatter;
 }
 
 interface ItemPosition {
@@ -20,6 +22,7 @@ interface ItemPosition {
   readonly yOffset: number;
   readonly lockState: { value: boolean };
   readonly fillRuleState: FillRuleState;
+  readonly formatPoint: NativePointFormatter;
 }
 
 const encoder = new TextEncoder();
@@ -44,7 +47,7 @@ const writeItem = (writer: NativeWriter, item: Item, position: ItemPosition): vo
   };
   switch (item.kind) {
     case 'path': {
-      writePath(writer, item, { yOffset: position.yOffset, fillRuleState: position.fillRuleState });
+      writePath(writer, item, { yOffset: position.yOffset, fillRuleState: position.fillRuleState, formatPoint: position.formatPoint });
       break;
     }
     case 'raster': {
@@ -54,7 +57,12 @@ const writeItem = (writer: NativeWriter, item: Item, position: ItemPosition): vo
       break;
     }
     case 'clipGroup': {
-      writeClipGroup(writer, item, { writeItem: writeChild, yOffset: position.yOffset, fillRuleState: position.fillRuleState });
+      writeClipGroup(writer, item, {
+        writeItem: writeChild,
+        yOffset: position.yOffset,
+        fillRuleState: position.fillRuleState,
+        formatPoint: position.formatPoint,
+      });
       break;
     }
     case 'group': {
@@ -95,8 +103,9 @@ export const writeLayer = (writer: NativeWriter, layer: Layer, options: NativeLa
   writer.line('0 Xw');
   const lockState = { value: locked && (visible !== 0 || layer.items.length === 0) };
   const fillRuleState: FillRuleState = { value: undefined };
+  const formatPoint = options.formatPoint ?? createPointFormatter();
   for (const [index, item] of layer.items.entries()) {
-    writeItem(writer, item, { path: `${String(options.index)}/${String(index)}`, yOffset: options.yOffset ?? 0, lockState, fillRuleState });
+    writeItem(writer, item, { path: `${String(options.index)}/${String(index)}`, yOffset: options.yOffset ?? 0, lockState, fillRuleState, formatPoint });
   }
   if (layer.opacity !== undefined && layer.opacity !== 1) {
     writer.line(`0 ${formatNativeNumber(layer.opacity)} 0 2 0 Xy`);
