@@ -380,7 +380,7 @@ it.each([
   expect(actual).toEqual(expected);
 });
 
-// Each image sits one step from a shortcut's condition, so that taking the shortcut on it writes different bytes. The row of 1s, 1s and 0s ties None with Sub, so None filters its flat pixel of 1s.
+// Each image sits one step from a shortcut's condition, so a shortcut taken on it can write different bytes, though not on every image: where left equals above, Paeth returns left whatever the corner (PNG Third Edition, 9.4). The row of 1s, 1s and 0s ties None with Sub, so None filters its flat pixel of 1s.
 // In the last two images Sub wins the second row by 2 points and Paeth by 1, so a flat pixel that added a point per sample to that filter's score would change the row's tag.
 it.each([
   { name: 'rows that differ in their last byte', width: 3, rgba: [9, 8, 7, 6, 9, 8, 7, 6, 9, 8, 7, 6, 9, 8, 7, 6, 9, 8, 7, 6, 9, 8, 7, 5] },
