@@ -13,56 +13,70 @@ export interface DecodedLzw {
   readonly end: number | undefined;
 }
 
+const CODES = 4096;
+
 /**
- * ISO 32000-1:2008, 7.4.4.2: codes of 9 to 12 bits, 256 clears the table and 257 marks EOD.
+ * ISO 32000-1:2008, 7.4.4.2: codes of 9 to 12 bits, most significant bit first, 256 clears the table and 257 marks EOD.
  * With EarlyChange 1 (the default, Table 8) the code length grows one code early.
+ * Each table entry is the entry before it and one byte, so the table holds a prefix code, the appended byte, the first byte and the length of each of its 4,096 entries, and each code's entry is spelt backwards from them into one scratch array.
  */
 export const decodeLzwWithEnd = (data: StreamBytes, options: { readonly earlyChange: number; readonly output: BoundedOutput }): DecodedLzw => {
   const { output } = options;
   const early = options.earlyChange === 0 ? 0 : 1;
-  const table: Array<Uint8Array> = [];
-  for (let byte = 0; byte < 256; byte++) {
-    table.push(Uint8Array.of(byte));
+  const prefix = new Uint16Array(CODES);
+  const suffix = new Uint8Array(CODES);
+  const first = new Uint8Array(CODES);
+  const lengths = new Uint16Array(CODES);
+  for (let code = 0; code < 256; code++) {
+    suffix[code] = code;
+    first[code] = code;
+    lengths[code] = 1;
   }
-  table.push(new Uint8Array(), new Uint8Array());
+  const entry = new Uint8Array(CODES);
+  let size = 258;
   let width = 9;
   let buffer = 0;
   let bits = 0;
-  let previous: Uint8Array | undefined;
+  let previous = -1;
   let base = 0;
   for (const span of eachStreamSpan(data)) {
     for (let offset = 0; offset < span.length; offset++) {
-      const byte = span[offset] ?? 0;
-      buffer = buffer * 256 + byte;
+      buffer = (buffer << 8) | (span[offset] ?? 0);
       bits += 8;
+      // The buffer holds fewer than 12 + 8 bits, so integer shifts read it exactly.
       while (bits >= width) {
-        const divisor = 2 ** (bits - width);
-        const code = Math.floor(buffer / divisor);
-        buffer %= divisor;
         bits -= width;
+        const code = buffer >>> bits;
+        buffer &= (1 << bits) - 1;
         if (code === EOD) {
           return { data: output.toUint8Array(), end: base + offset + 1 };
         }
         if (code === CLEAR) {
-          table.length = 258;
+          size = 258;
           width = 9;
-          previous = undefined;
+          previous = -1;
           continue;
         }
-        let entry = table[code];
-        if (entry === undefined) {
-          // The code being defined by this step: the previous sequence followed by its own first byte.
-          if (code !== table.length || previous === undefined) {
-            throw new ParseError('LZWDecode data holds a code that is not in the table', base + offset, 'stream-data');
-          }
-          entry = Uint8Array.of(...previous, previous[0] ?? 0);
+        // A code one past the table is the one this step defines: the previous entry followed by its own first byte.
+        if (code > size || (code === size && previous < 0)) {
+          throw new ParseError('LZWDecode data holds a code that is not in the table', base + offset, 'stream-data');
         }
-        output.pushBytes(entry);
-        if (previous !== undefined && table.length < 4096) {
-          table.push(Uint8Array.of(...previous, entry[0] ?? 0));
+        if (previous >= 0 && size < CODES) {
+          prefix[size] = previous;
+          suffix[size] = first[code < size ? code : previous] ?? 0;
+          first[size] = first[previous] ?? 0;
+          lengths[size] = (lengths[previous] ?? 0) + 1;
+          size++;
         }
-        previous = entry;
-        if (table.length + early >= 2 ** width && width < 12) {
+        const length = lengths[code] ?? 0;
+        let link = code;
+        for (let at = length - 1; at >= 0; at--) {
+          entry[at] = suffix[link] ?? 0;
+          link = prefix[link] ?? 0;
+        }
+        output.pushBytes(entry.subarray(0, length));
+        previous = code;
+        if (size + early >= 1 << width && width < 12) {
           width++;
         }
       }

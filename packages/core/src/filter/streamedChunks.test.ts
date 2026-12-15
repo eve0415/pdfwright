@@ -14,6 +14,7 @@ import { deflateZlib } from '../flate/deflate.ts';
 import { PdfDictionaryEntries, pdfArray, pdfDictionary, pdfInteger, pdfName, pdfReference } from '../object/pdfObject.ts';
 import { RenderMemory } from '../render/renderMemory.ts';
 import { latin1Bytes } from '../testing/pdfBuilder.ts';
+import { seededBytes } from '../testing/seededBytes.ts';
 import { atCuts, cutPositions } from '../testing/streamCuts.ts';
 
 import { decodeStream, readStreamFilters } from './decodeStream.ts';
@@ -401,6 +402,12 @@ const sampleData = (length: number, seed: number): Uint8Array => {
   return data;
 };
 
+// Between minLength and maxLength pseudo-random bytes masked with mask, drawn from a length and a seed.
+const seeded = (minLength: number, maxLength: number, mask: number): fc.Arbitrary<Uint8Array> =>
+  fc
+    .tuple(fc.integer({ min: minLength, max: maxLength }), fc.nat({ max: 0xff_ff_ff_ff }))
+    .map(([length, seed]) => seededBytes(length, seed).map(byte => byte & mask));
+
 // A chain of `count` RunLengthDecode filters: 128 alone is no data, so any number of them decodes it to nothing.
 const runs = (count: number): ReadonlyArray<Link> => Array.from({ length: count }, () => ({ name: 'RL' }));
 
@@ -473,6 +480,34 @@ describe('streamedChunks', () => {
             });
           },
         ),
+      );
+    });
+
+    it('decodes LZWDecode data as decodeStream does through a full table, with either EarlyChange, whole or damaged', () => {
+      // Up to 12,000 unstructured bytes fill the 4,096-entry table; a block of 4,500 to 6,000 such bytes written twice fills it and then reads entries made just before it filled; bytes of two values build long entries and codes that define the entry they name.
+      const bytes = fc.oneof(
+        seeded(0, 12_000, 255),
+        seeded(4500, 6000, 255).map(block => Uint8Array.from([...block, ...block])),
+        seeded(0, 2000, 1),
+      );
+      const damage = fc.option(fc.tuple(fc.nat(), fc.option(fc.nat(255), { nil: undefined })), { nil: undefined });
+      fc.assert(
+        fc.property(bytes, fc.constantFrom<0 | 1>(0, 1), fc.boolean(), damage, cutPositions, (data, early, clear, damaged, cuts) => {
+          const encoded = lzwEncode(data, early, clear);
+          // Either the data is cut at `at`, or the byte there is replaced.
+          const at = damaged === undefined ? encoded.length : damaged[0] % (encoded.length + 1);
+          const replacement = damaged?.[1];
+          const input = replacement === undefined ? encoded.subarray(0, at) : Uint8Array.from(encoded, (byte, index) => (index === at ? replacement : byte));
+          const stream = streamOf(atCuts(input, cuts), [{ name: 'LZWDecode', parameters: [['EarlyChange', pdfInteger(early)]] }]);
+          const whole = decodeWhole(stream);
+          const streamed = decodeStreamed(stream);
+          // decodeStream gives no bytes when it throws, so the bytes are compared only when it does not.
+          const compared = whole.error === undefined;
+          expect({ failure: failure(streamed.error), bytes: compared ? streamed.bytes : undefined }).toStrictEqual({
+            failure: failure(whole.error),
+            bytes: compared ? whole.bytes : undefined,
+          });
+        }),
       );
     });
   });
