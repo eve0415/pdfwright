@@ -381,18 +381,29 @@ describe('incremental save', () => {
     ['%%EOF without an end-of-line', '', '\n'],
     ['%%EOF and a carriage return', '\r', ''],
     ['%%EOF and a line feed', '\n', ''],
-  ])('appends after %s with an end-of-line only where one is missing', (_, ending, inserted) => {
+  ])('appends after %s with an end-of-line only where one is missing, and derives the identifier from the update after it', (_, ending, inserted) => {
     const source = latin1Bytes(`${basePdf().text.slice(0, -1)}${ending}`);
     const document = loadDocument(source);
     trimBox(document);
     const output = latin1Text(document.save({ mode: 'incremental' }).toBytes());
     const reloaded = loadDocument(latin1Bytes(output));
+    // ISO 32000-1:2008, 14.4: the second identifier hashes the previous pair, the update from its first object up to its trailer, and that trailer without ID.
+    const trailerAt = output.lastIndexOf('trailer\n');
+    const trailer = output.slice(trailerAt + 'trailer\n'.length, output.lastIndexOf('\nstartxref'));
+    const hashed = `${output.slice(source.length + inserted.length, trailerAt)}${trailer.replace(/\/ID\[<[0-9A-F]{32}><[0-9A-F]{32}>\]/u, '')}`;
     expect([
       output.slice(source.length).startsWith(`${inserted}3 0 obj\n`),
       reloaded.structure.status,
       reloaded.warnings,
       reloaded.page(0).boxes().TrimBox.rect,
-    ]).toStrictEqual([true, 'intact', [], [10, 10, 600, 780]]);
+      identifierOf(latin1Bytes(output)),
+    ]).toStrictEqual([
+      true,
+      'intact',
+      [],
+      [10, 10, 600, 780],
+      ['11'.repeat(16), hex(md5(Uint8Array.of(...new Uint8Array(16).fill(0x11), ...new Uint8Array(16).fill(0x22), ...latin1Bytes(hashed))))],
+    ]);
   });
 
   // ISO 32000-1:2008, Annex F, Table F.1: an update makes a linearized file an ordinary one.
