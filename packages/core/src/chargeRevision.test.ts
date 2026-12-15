@@ -53,6 +53,7 @@ const revisionMessage = 'Raise CHARGE_REVISION and record the new charges when a
 const { 'walkPaints.formContentPastCount': expectedFormCountCharge, ...expectedCharges } = expected.charges;
 const expectedInputs = {
   paintsSource: '6c91e1623913408840822babfb384a5b84937a29a0af1006d5a7d68ddc37d8bd',
+  convertedImageSource: '80da9c7c3ef06b0f6fb669dd578b8fdb3af2d303463cd0fe618857b7507c2cf9',
   inlineLzwAppearancesSource: 'fefb54981be20157cfe88ccec15d0312c1c1a6da8db0e6ee9772b4e533afb646',
   javascriptNameTreeSource: 'c0bb8e72b255c1685e7934745149e87ff127ef2a6f65ea231a754200c004e962',
   lzwFilterFoundSource: 'e5d3e88fe5e8b581dd945c65c0a767c5950df2769b0ba2a1978fce61fb733fae',
@@ -342,6 +343,28 @@ const flate = (dictionary: string, data: Uint8Array): string => streamBody(`${di
 // A clip of four Bézier curves around the middle of the page, which flattening turns into more than 16 edges.
 const CURVE_CLIP = '100 20 m 144 20 180 56 180 100 c 180 144 144 180 100 180 c 56 180 20 144 20 100 c 20 56 56 20 100 20 c h W n';
 const FILL = '0 0 10 10 re f';
+
+// A page that draws a Flate DeviceRGB image of 64 by 64 samples, object 5, in a file whose trailer has an ID, so that a save derives the second identifier from a body that holds the converted image (ISO 32000-1:2008, 14.4).
+const convertedImageSource = (): Uint8Array<ArrayBuffer> =>
+  buildPdf([
+    {
+      xref: 'classic',
+      trailer: `/Root 1 0 R/ID[<${'11'.repeat(16)}><${'22'.repeat(16)}>]`,
+      objects: [
+        { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+        { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+        { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]/Resources<</XObject<</Im 5 0 R>>>>/Contents 4 0 R>>' },
+        { number: 4, body: streamBody('', 'q 64 0 0 64 10 10 cm /Im Do Q') },
+        {
+          number: 5,
+          body: flate(
+            '/Type/XObject/Subtype/Image/Width 64/Height 64/ColorSpace/DeviceRGB/BitsPerComponent 8',
+            Uint8Array.from({ length: 64 * 64 * 3 }, (_, index) => (index * 37) % 251),
+          ),
+        },
+      ],
+    },
+  ]).bytes;
 
 const paintsSource = (): Uint8Array<ArrayBuffer> => {
   const resources = [
@@ -3018,8 +3041,22 @@ const conversionOptions = {
   outputIntent: { outputConditionIdentifier: 'Proof press', info: 'Synthetic CMYK' },
 };
 
+// The processed bytes of saving and reading a document whose image was converted before the budget started.
+const convertedSave = (): number =>
+  chargedOn(() => {
+    const document = loadDocument(inputs.convertedImageSource);
+    convertToCmyk(document, conversionOptions);
+    return {
+      documents: [document],
+      call: () => {
+        document.save().toBytes();
+      },
+    };
+  });
+
 const inputs = {
   paintsSource: paintsSource(),
+  convertedImageSource: convertedImageSource(),
   inlineLzwAppearancesSource: inlineLzwAppearancesSource(),
   javascriptNameTreeSource: javascriptNameTreeSource(),
   lzwFilterFoundSource: lzwFilterFoundSource(),
@@ -3762,6 +3799,8 @@ const chargeMeasurements = () => {
       budget.run(() => convertToCmyk(document, conversionOptions));
       return budget.imageBytes.spent;
     },
+    // A save of a converted image generates it to write the file, which also derives the identifier, and again for each read of the result.
+    'save.convertedImage': () => convertedSave(),
     'save.full': () => charged(paints, document => edited(document).save({ mode: 'full' }).toBytes()),
     'save.fullPacked': () => charged(paints, document => edited(document).save({ mode: 'full', objectStreams: 'generate' }).toBytes()),
     'save.incremental': () => charged(paints, document => edited(document).save({ mode: 'incremental' }).toBytes()),

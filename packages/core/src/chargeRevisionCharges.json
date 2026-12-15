@@ -1,5 +1,5 @@
 {
-  "revision": 55,
+  "revision": 56,
   "nodeCharges": {
     "searchEndstream.unkeptBlock": 1024,
     "decodeStream.unkeptEndstream": 1455,
@@ -117,6 +117,7 @@
     "convertToCmyk.paints": 455076,
     "convertToCmyk.secondCall": 1012625,
     "convertToCmyk.imageBytes": 6,
+    "save.convertedImage": 7734,
     "save.full": 91124,
     "save.fullPacked": 91124,
     "save.incremental": 71353,

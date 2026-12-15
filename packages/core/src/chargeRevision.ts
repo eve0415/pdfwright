@@ -43,5 +43,6 @@
  * They include an incremental save, after an object is added, of a document that keeps no parsed object, which reads no page whose boundaries are direct and whose dictionary and page tree nodes it does not change.
  * They include `checkPdfX4` of a document that keeps no parsed object, whose rules that search every reachable object share one walk of them and read the appearances, glyph descriptions and action types it meets only when a rule asks.
  * They include `convertToCmyk`, whose check before each pass, in that call or a later one on the same document, decodes an ICC profile stream it has read before only when the stream was replaced or parsed again since, or names its Filter or DecodeParms through a reference.
+ * They include a full save, read with `toBytes`, of a document whose image `convertToCmyk` converted, which generates the converted image once to write the file and derive its identifier, and once more for the read.
  */
-export const CHARGE_REVISION: number = 55;
+export const CHARGE_REVISION: number = 56;

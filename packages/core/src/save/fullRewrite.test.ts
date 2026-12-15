@@ -621,6 +621,29 @@ describe('full rewrite', () => {
     ]).toStrictEqual(['intact', [], ['firstsecond', 'reference']]);
   });
 
+  // ISO 32000-1:2008, 14.4: the derived second identifier hashes the written body, produced stream included, so the digest also pins that hash.
+  it.each([
+    ['derives its identifier', `/Root 1 0 R/ID[<${'aa'.repeat(16)}><${'bb'.repeat(16)}>]`, 'preserve', '66b3c88b1db57c22acf1f5189cb78e55'],
+    ['derives its identifier and packs objects', `/Root 1 0 R/ID[<${'aa'.repeat(16)}><${'bb'.repeat(16)}>]`, 'generate', 'f29098646a605958d70095d2ebfd5437'],
+    ['has no identifier', '/Root 1 0 R', 'preserve', '4655259cd8e19540aa532da04118e8eb'],
+  ] as const)('generates a produced stream once while saving a source that %s, and once more for each read', (_, trailer, objectStreams, digest) => {
+    const document = loadDocument(classic([catalog, pages, page, content, { number: 5, body: '(placeholder)' }], trailer));
+    const edited = internalsOf(document)?.objects;
+    if (edited === undefined) {
+      throw new Error('missing document internals');
+    }
+    let generated = 0;
+    edited.setProduced(pdfReference(5, 0), new PdfDictionaryEntries([[pdfName('Type').bytes, pdfName('Example')]]), function* () {
+      generated++;
+      yield latin1Bytes('first');
+      yield latin1Bytes('second');
+    });
+    const saved = document.save({ mode: 'full', objectStreams });
+    const whileSaving = generated;
+    const bytes = saved.toBytes();
+    expect([whileSaving, generated, hex(md5(bytes))]).toStrictEqual([1, 2, digest]);
+  });
+
   // ISO 32000-1:2008, 7.5.4: entry 0 heads the free list with generation 65,535, and a generation that reaches 65,535 is not incremented.
   it.each([
     ['nothing is free', [], undefined, /\nxref\n0 5\n0000000000 65535 f \n(?:\d{10} 00000 n \n){4}trailer\n/u],

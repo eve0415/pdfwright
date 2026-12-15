@@ -10,6 +10,7 @@ import { internalsOf } from '../document/documentInternals.ts';
 import { loadDocument } from '../document/loadDocument.ts';
 import { rect } from '../document/rect.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
+import { md5 } from '../hash/md5.ts';
 import { pt } from '../length/length.ts';
 import { setMetadata } from '../metadata/setMetadata.ts';
 import { deepEqual } from '../object/deepEqual.ts';
@@ -261,6 +262,28 @@ describe('incremental save', () => {
     expect(updated.structure.sections.map(section => section.kind)).toStrictEqual([xref, xref]);
     expect(updated.structure.trailer.get(pdfName('Prev').bytes)?.kind).toBe('integer');
     expect(updated.structure.trailer.get(pdfName('Private').bytes)?.kind).toBe('string');
+  });
+
+  // ISO 32000-1:2008, 14.4: the derived second identifier hashes the update, produced stream included, so the digest also pins that hash.
+  it.each([
+    ['classic', '9788dcdc889faa479986f6d8ed7d9df3'],
+    ['stream', '513b429e63bc48303e5c3e3a393cec7c'],
+  ] as const)('generates a produced stream once while saving a %s update, and once more for each read', (xref, digest) => {
+    const document = loadDocument(base({ xref }));
+    const edited = internalsOf(document)?.objects;
+    if (edited === undefined) {
+      throw new Error('missing document internals');
+    }
+    let generated = 0;
+    edited.setProduced(pdfReference(5, 0), new PdfDictionaryEntries([[pdfName('Type').bytes, pdfName('Example')]]), function* () {
+      generated++;
+      yield latin1Bytes('first');
+      yield latin1Bytes('second');
+    });
+    const saved = document.save({ mode: 'incremental' });
+    const whileSaving = generated;
+    const bytes = saved.toBytes();
+    expect([whileSaving, generated, hex(md5(bytes))]).toStrictEqual([1, 2, digest]);
   });
 
   it('writes trailer changes into the added trailer, even with no object changed', () => {
