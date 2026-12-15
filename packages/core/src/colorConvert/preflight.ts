@@ -1,5 +1,7 @@
 import type { PdfDate } from '../date/pdfDate.ts';
+import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { LoadedDocument } from '../document/loadDocument.ts';
+import type { PdfStream } from '../font/fontValues.ts';
 import type { IccProfile } from '../icc/iccProfile.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
@@ -25,6 +27,23 @@ const DEST_OUTPUT_PROFILE = pdfName('DestOutputProfile').bytes;
 const COLOR_SPACE = pdfName('ColorSpace').bytes;
 const DEFAULT_GRAY = pdfName('DefaultGray').bytes;
 const DEFAULT_CMYK = pdfName('DefaultCMYK').bytes;
+const FILTER = pdfName('Filter').bytes;
+const DECODE_PARMS = pdfName('DecodeParms').bytes;
+
+// The identity of each profile stream read so far, per document, so that the check repeated before each conversion pass, and in later conversions of the same document, decodes a profile once. An edit stores a new object, which misses.
+const profileIdentities = new WeakMap<DocumentInternals, WeakMap<PdfStream, Uint8Array>>();
+
+const itemsOf = (value: PdfObject | undefined): ReadonlyArray<PdfObject> => (value?.kind === 'array' ? value.items : []);
+
+// The places where a decode can follow a reference one step: Filter and its items, DecodeParms and its items, and the values of each parameter dictionary (ISO 32000-1:2008, 7.3.8.2, Table 5). It follows nothing deeper, so nothing deeper is walked.
+const dereferencedByDecode = (stream: PdfStream): ReadonlyArray<PdfObject | undefined> => {
+  const filter = stream.dictionary.get(FILTER);
+  const parameters = stream.dictionary.get(DECODE_PARMS);
+  const values = [parameters, ...itemsOf(parameters)].flatMap(item =>
+    item?.kind === 'dictionary' ? [...item.entries.entries()].map(([, value]) => value) : [],
+  );
+  return [filter, ...itemsOf(filter), parameters, ...itemsOf(parameters), ...values];
+};
 
 const entriesOf = (value: PdfObject | undefined): PdfDictionaryEntries | undefined => {
   if (value?.kind === 'dictionary') {
@@ -36,7 +55,7 @@ const entriesOf = (value: PdfObject | undefined): PdfDictionaryEntries | undefin
   return undefined;
 };
 
-const sameIdentity = (first: IccProfile, second: IccProfile): boolean => first.identity.every((byte, index) => byte === second.identity[index]);
+const sameIdentity = (identity: Uint8Array, profile: IccProfile): boolean => identity.every((byte, index) => byte === profile.identity[index]);
 
 /** Checks every reachable owner because ISO 32000-1:2008, 14.5 permits private PieceInfo on the catalog, pages and form XObjects. */
 const checkApplicationData = (document: LoadedDocument, policy: ConversionPreflightPolicy): void => {
@@ -59,7 +78,7 @@ const checkApplicationData = (document: LoadedDocument, policy: ConversionPrefli
   }
 };
 
-const profileIn = (document: LoadedDocument, value: PdfDirectObject | undefined): IccProfile | undefined => {
+const profileIdentityIn = (document: LoadedDocument, value: PdfDirectObject | undefined): Uint8Array | undefined => {
   const internals = internalsOf(document);
   if (internals === undefined) {
     throw new ValidationError('document internals are unavailable');
@@ -68,11 +87,25 @@ const profileIn = (document: LoadedDocument, value: PdfDirectObject | undefined)
   if (stream?.kind !== 'stream') {
     return undefined;
   }
+  let identities = profileIdentities.get(internals);
+  if (identities === undefined) {
+    identities = new WeakMap();
+    profileIdentities.set(internals, identities);
+  }
+  const known = identities.get(stream);
+  if (known !== undefined) {
+    return known;
+  }
   const bytes = decodedData(internals, stream);
   if (typeof bytes === 'string') {
     throw new ValidationError(`ICC profile stream cannot be read: ${bytes}`, 'unreadable-resource');
   }
-  return parseIccProfile(bytes);
+  const { identity } = parseIccProfile(bytes);
+  // ISO 32000-1:2008, 7.3.10: any value in Filter or DecodeParms may be an indirect reference, whose object an edit can change while the stream stays the same object.
+  if (!dereferencedByDecode(stream).some(item => item?.kind === 'reference')) {
+    identities.set(stream, identity);
+  }
+  return identity;
 };
 
 /** ISO 32000-1:2008, 14.11.5 Table 365 permits output intents of several subtypes; each existing profile is checked. */
@@ -90,7 +123,7 @@ const checkOutputIntents = (document: LoadedDocument, destination: IccProfile, p
   }
   for (const item of value.items) {
     const entries = entriesOf(internals.objects.deref(item));
-    const existing = profileIn(document, entries?.get(DEST_OUTPUT_PROFILE));
+    const existing = profileIdentityIn(document, entries?.get(DEST_OUTPUT_PROFILE));
     if (existing !== undefined && sameIdentity(existing, destination)) {
       continue;
     }
@@ -121,8 +154,9 @@ const checkResources = (document: LoadedDocument, destination: IccProfile, polic
     }
     const profileReference = defaultCmyk.kind === 'array' && defaultCmyk.items[0]?.kind === 'name' ? defaultCmyk.items[1] : undefined;
     const name = defaultCmyk.kind === 'array' ? defaultCmyk.items[0] : undefined;
-    const profile = name?.kind === 'name' && new TextDecoder('latin1').decode(name.bytes) === 'ICCBased' ? profileIn(document, profileReference) : undefined;
-    if (profile === undefined || !sameIdentity(profile, destination)) {
+    const identity =
+      name?.kind === 'name' && new TextDecoder('latin1').decode(name.bytes) === 'ICCBased' ? profileIdentityIn(document, profileReference) : undefined;
+    if (identity === undefined || !sameIdentity(identity, destination)) {
       throw new ValidationError('DefaultCMYK differs from the output profile', 'default-cmyk-conflict');
     }
   };

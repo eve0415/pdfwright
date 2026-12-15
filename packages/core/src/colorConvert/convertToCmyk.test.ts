@@ -1,8 +1,7 @@
 import type { LoadedDocument } from '../document/loadDocument.ts';
-import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
-import type { PdfObject } from '../object/pdfObject.ts';
+import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
 import type { TestObject } from '../testing/pdfBuilder.ts';
-import type { ConvertToCmykOptions } from './convertToCmyk.ts';
+import type { ConversionReport, ConvertToCmykOptions } from './convertToCmyk.ts';
 
 import { describe, expect, it } from 'vitest';
 
@@ -22,7 +21,7 @@ import { createPdfFunction } from '../function/pdfFunction.ts';
 import { parseIccProfile } from '../icc/iccProfile.ts';
 import { listColorants } from '../inspect/colorants/listColorants.ts';
 import { listFonts } from '../inspect/fonts/listFonts.ts';
-import { pdfArray, pdfLiteralString, pdfName, pdfReal, pdfReference } from '../object/pdfObject.ts';
+import { PdfDictionaryEntries, pdfArray, pdfDictionary, pdfInteger, pdfLiteralString, pdfName, pdfReal, pdfReference } from '../object/pdfObject.ts';
 import { writeGtsPdfxOutputIntent } from '../pdfx/writeOutputIntent.ts';
 import { comparison } from '../testing/byteComparison.ts';
 import { gammaCurveTag, iccProfileBytes } from '../testing/iccProfileBytes.ts';
@@ -425,6 +424,129 @@ describe('conversion options', () => {
       new TextDecoder('latin1').decode(saved.subarray(0, 8)),
       page.kind === 'dictionary' && page.entries.has(pdfName('TrimBox').bytes),
     ]).toStrictEqual(expected);
+  });
+});
+
+// Object 9 holds FOGRA28L's bytes and is read both as the output profile and as a 1-bit DeviceRGB image, which the image pass rewrites after the first check has read the profile.
+const sharedProfileImage = (resources: string, catalog: string): Uint8Array =>
+  documentBytes(
+    [{ resources: `/XObject<</Im 9 0 R>>${resources}`, content: 'q 10 0 0 10 20 20 cm /Im Do Q' }],
+    [
+      { number: 8, body: '<</Type/OutputIntent/S/GTS_PDFX/OutputConditionIdentifier(FOGRA28)/DestOutputProfile 9 0 R>>' },
+      {
+        number: 9,
+        body: streamBody(
+          `/Type/XObject/Subtype/Image/Width 1/Height ${String(fograBytes.length)}/ColorSpace/DeviceRGB/BitsPerComponent 1`,
+          latin1Text(fograBytes),
+        ),
+      },
+    ],
+    catalog,
+  );
+
+describe('output profiles read before each pass', () => {
+  it.each([
+    ['an output intent', 'keep-icc-tagged', '', '/OutputIntents[8 0 R]'],
+    ['an output intent', 'transcode', '', '/OutputIntents[8 0 R]'],
+    ['a DefaultCMYK space', 'keep-icc-tagged', '/ColorSpace<</DefaultCMYK[/ICCBased 9 0 R]>>', ''],
+    ['a DefaultCMYK space', 'transcode', '/ColorSpace<</DefaultCMYK[/ICCBased 9 0 R]>>', ''],
+  ] as const)('refuses the profile of %s once a pass has rewritten its stream, in %s mode', (_, compressedRgbImages, resources, catalog) => {
+    const { error, before, after } = refusal(loadDocument(sharedProfileImage(resources, catalog)), { ...cmykOptions, compressedRgbImages });
+    expect([error, after]).toStrictEqual([expect.any(ValidationError), before]);
+    expect(error).toMatchObject({ reason: 'unreadable-resource' });
+    expect(error instanceof ValidationError ? error.message : undefined).toMatch(/^ICC profile stream cannot be read/u);
+  });
+
+  // The second conversion follows the first with no save between them, which would parse the stream again. The reference sits at the top level, inside an array, inside a dictionary, two levels down, as an array item that holds a dictionary, and after an entry that is not a reference.
+  const deflatedOnce = deflateZlib(fograBytes);
+  const deflatedTwice = deflateZlib(deflatedOnce);
+  it.each([
+    ['filter', '/Filter 10 0 R', deflatedOnce, '/FlateDecode', pdfName('ASCIIHexDecode')],
+    [
+      'decode parameters',
+      '/Filter/FlateDecode/DecodeParms 10 0 R',
+      deflatedOnce,
+      '<<>>',
+      pdfDictionary(new PdfDictionaryEntries([[pdfName('Predictor').bytes, pdfInteger(12)]])),
+    ],
+    ['only filter in an array', '/Filter[10 0 R]', deflatedOnce, '/FlateDecode', pdfName('ASCIIHexDecode')],
+    ['second filter in an array', '/Filter[/FlateDecode 10 0 R]', deflatedTwice, '/FlateDecode', pdfName('ASCIIHexDecode')],
+    ['predictor in a decode parameter dictionary', '/Filter/FlateDecode/DecodeParms<</Predictor 10 0 R>>', deflatedOnce, '1', pdfInteger(12)],
+    ['predictor after a direct entry', '/Filter/FlateDecode/DecodeParms<</Columns 1/Predictor 10 0 R>>', deflatedOnce, '1', pdfInteger(12)],
+    ['predictor in a decode parameter array', '/Filter[/FlateDecode]/DecodeParms[<</Predictor 10 0 R>>]', deflatedOnce, '1', pdfInteger(12)],
+    [
+      'decode parameter dictionary in an array',
+      '/Filter[/FlateDecode]/DecodeParms[10 0 R]',
+      deflatedOnce,
+      '<<>>',
+      pdfDictionary(new PdfDictionaryEntries([[pdfName('Predictor').bytes, pdfInteger(12)]])),
+    ],
+  ] as const)('reads a DefaultCMYK profile again when an edit replaces the %s object its stream names', (_, entry, data, first, replacement) => {
+    const document = loadDocument(
+      documentBytes(
+        [{ resources: '/ColorSpace<</DefaultCMYK[/ICCBased 9 0 R]>>', content: '0 0 10 10 re f' }],
+        [
+          { number: 9, body: streamBody(`/N 4${entry}`, latin1Text(data)) },
+          { number: 10, body: first },
+        ],
+      ),
+    );
+    convertToCmyk(document, cmykOptions);
+    document.set(pdfReference(10, 0), replacement);
+    let refused: unknown;
+    try {
+      convertToCmyk(document, cmykOptions);
+    } catch (error: unknown) {
+      refused = error;
+    }
+    expect(refused).toStrictEqual(expect.any(ValidationError));
+    expect(refused).toMatchObject({ reason: 'unreadable-resource' });
+  });
+
+  // The report of converting a DefaultCMYK profile whose DecodeParms dictionary holds `value` under a key no decode reads.
+  const converted = (value: PdfDirectObject): ConversionReport => {
+    const document = loadDocument(
+      documentBytes(
+        [{ resources: '/ColorSpace<</DefaultCMYK[/ICCBased 9 0 R]>>', content: '1 0 0 rg 0 0 10 10 re f' }],
+        [{ number: 9, body: streamBody('/N 4/Filter/FlateDecode', latin1Text(deflatedOnce)) }],
+      ),
+    );
+    const stream = document.get(pdfReference(9, 0));
+    if (stream.kind !== 'stream') {
+      throw new Error('object 9 is not a stream');
+    }
+    stream.dictionary.set(pdfName('DecodeParms').bytes, pdfDictionary(new PdfDictionaryEntries([[pdfName('Foo').bytes, value]])));
+    document.set(pdfReference(9, 0), stream);
+    return convertToCmyk(document, cmykOptions);
+  };
+
+  // A decode follows no reference below the values of a parameter dictionary, so a value nested there more deeply than a recursive walk can reach converts as an empty one does.
+  it('converts with a DefaultCMYK profile whose decode parameters hold an array nested 100000 levels deep as with an empty array', () => {
+    let nested: PdfDirectObject = pdfArray([]);
+    for (let depth = 1; depth < 100_000; depth++) {
+      nested = pdfArray([nested]);
+    }
+    expect(converted(nested)).toStrictEqual(converted(pdfArray([])));
+  });
+
+  // Only a profile that decodes is kept, so a second conversion of the same document decodes it again.
+  it('refuses an unreadable DefaultCMYK profile again in a second conversion of the same document', () => {
+    const document = loadDocument(
+      documentBytes(
+        [{ resources: '/ColorSpace<</DefaultCMYK[/ICCBased 9 0 R]>>', content: '0 0 10 10 re f' }],
+        [{ number: 9, body: streamBody('/N 4/Filter/FlateDecode', '\u0001\u0002\u0003\u0004') }],
+      ),
+    );
+    const refusals = [1, 2].map(() => {
+      try {
+        convertToCmyk(document, cmykOptions);
+      } catch (error: unknown) {
+        return error;
+      }
+      return undefined;
+    });
+    expect(refusals).toStrictEqual([expect.any(ValidationError), expect.any(ValidationError)]);
+    expect(refusals).toMatchObject([{ reason: 'unreadable-resource' }, { reason: 'unreadable-resource' }]);
   });
 });
 
