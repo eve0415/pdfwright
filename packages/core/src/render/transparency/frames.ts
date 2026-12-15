@@ -40,7 +40,7 @@ export const FRAME_CHARGE_BYTES = 256;
 /** The bytes each pixel of a non-isolated group's buffer reserves for its group alpha once the buffer takes in its backdrop: one 32-bit float. */
 export const GROUP_ALPHA_BYTES = 4;
 
-/** The bytes a pixel a fill holds while it is scanned, its coverage byte and the eight bytes a cell the accumulating scan reserves, which a buffer is granted only with free beside it over its whole box, with FILL_RECORD_BYTES more. */
+/** The bytes a pixel a fill holds while it is scanned, its coverage byte and the eight bytes a cell the accumulating scan reserves for a box it integrates at once, which a buffer is granted only with free beside it over its whole box, with FILL_RECORD_BYTES more; a box the scan takes one row at a time needs less. */
 export const FILL_HEADROOM_BYTES = 9;
 
 /**

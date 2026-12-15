@@ -122,6 +122,11 @@ const expectedInputs = {
   shadingPatternSource: '07eacad0d1d72d5ea9295beea1a8ba9d841688f45e15f04f8657fc8b9106ce73',
   tilingPatternSource: '94364f10f42467f7ef7b22e6c1ca714f080de86edfaa9b3b331d60ffd06a2c31',
   tilingPatternReachSource: '0681649f9a6afdff50fa04a9c74798b79b40bcc80265e5e0acb088fe12b1c345',
+  rowScannedFillStrokeSource: '5dadd25507fe414358bfe16ef80150a17ece9bf04c39dcce57becf44bf799fe8',
+  rowScannedShadingSource: 'b6111174ecd20c18ca5576247a83e644cf1a9236f6044b2ec28fba5d2b92cc13',
+  rowScannedTilingSource: '4a3f4a528c881a1f85db88cb50f86e69b2a19ae625bed52cb58574d3584d0937',
+  rowScannedTextClipSource: 'f34952cc3371e9d81ddfde71909a1c304f411aaf82d56e710eaaffdded2b29b4',
+  rowScannedMaskClipSource: 'ce81d2ba04f47c159a64bc2b6d0678efc125d85fa5cd3c01405619f4d4168986',
   repeatedShadingSource: 'd2893fcb33c5b9349dc95bc72b47d0c02477e687d1b73fe221d5301784b47387',
   clipPathsGlyphsSource: '25d9b98e3bf952b68e7c736945f29fccd22f7af8e5e2c0f1898b6ab42b8c4259',
   clipPathsNodeSource: '5f49002782b08ab5eede526bf9d56c3068cd0b3d151d95feaa234e4260e4e02b',
@@ -2865,6 +2870,37 @@ const tilingPatternReachSource = (): Uint8Array<ArrayBuffer> =>
     ],
   );
 
+// A page of 200 by 200, whose 40,000 pixels are more than the 16,384 the accumulating scan integrates at once, on which `paint` paints over the page. Each figure below is drawn under a maxRenderBytes that fits one row of its scan's scratch and not the whole box's, so that what the paint charges after its first scan is charged.
+const rowScannedSource = (resources: string, paint: string, objects: ReadonlyArray<TestObject> = []): Uint8Array<ArrayBuffer> =>
+  renderSource(resources, paint, objects, '0 0 200 200');
+
+// A triangle filled and stroked 5 wide, whose stroke is scanned and charged after its fill.
+const rowScannedFillStrokeSource = (): Uint8Array<ArrayBuffer> => rowScannedSource('', '5 w 10 10 m 190 30 l 30 190 l h B');
+
+// A triangle filled through an axial shading pattern, which shades each pixel of the fill once its coverage is scanned.
+const rowScannedShadingSource = (): Uint8Array<ArrayBuffer> =>
+  rowScannedSource(
+    '/Pattern<</P<</PatternType 2/Shading<</ShadingType 2/ColorSpace/DeviceRGB/Coords[0 0 200 0]/Function<</FunctionType 2/Domain[0 1]/C0[1 0 0]/C1[0 0 1]/N 1>>/Extend[true true]>>>>>>',
+    '/Pattern cs /P scn 0 0 m 200 0 l 0 200 l h f',
+  );
+
+// A triangle filled through a coloured tiling pattern, whose tile and copies are made once the fill's coverage is scanned.
+const rowScannedTilingSource = (): Uint8Array<ArrayBuffer> =>
+  rowScannedSource('/Pattern<</P 5 0 R>>', '/Pattern cs /P scn 0 0 m 200 0 l 0 200 l h f', [
+    {
+      number: 5,
+      body: streamBody('/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 10 10]/XStep 10/YStep 10/Resources<<>>', '1 0 0 rg 0 0 m 10 0 l 0 10 l h f'),
+    },
+  ]);
+
+// A text clip of AB in Helvetica 150 points, which has no program, so that each glyph is kept as its box, and a fill of the page under it.
+const rowScannedTextClipSource = (): Uint8Array<ArrayBuffer> =>
+  rowScannedSource('/Font<</F<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>>>', 'BT /F 150 Tf 7 Tr 10 30 Td (AB) Tj ET 0 0 1 rg 0 0 200 200 re f');
+
+// A triangular clip over the page, whose mask is scanned, and two fills under it.
+const rowScannedMaskClipSource = (): Uint8Array<ArrayBuffer> =>
+  rowScannedSource('', '0 0 m 200 0 l 0 200 l h W n 1 0 0 rg 0 0 200 200 re f 0 0 1 rg 50 50 m 150 60 l 60 150 l h f');
+
 const sha256 = async (bytes: Uint8Array<ArrayBuffer>): Promise<string> => new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)).toHex();
 const hashBytes = async (entries: Readonly<Record<string, Uint8Array<ArrayBuffer>>>) =>
   Object.fromEntries(await Promise.all(Object.entries(entries).map(async ([name, bytes]) => [name, await sha256(bytes)] as const)));
@@ -3147,6 +3183,11 @@ const inputs = {
   shadingPatternSource: shadingPatternSource(),
   tilingPatternSource: tilingPatternSource(),
   tilingPatternReachSource: tilingPatternReachSource(),
+  rowScannedFillStrokeSource: rowScannedFillStrokeSource(),
+  rowScannedShadingSource: rowScannedShadingSource(),
+  rowScannedTilingSource: rowScannedTilingSource(),
+  rowScannedTextClipSource: rowScannedTextClipSource(),
+  rowScannedMaskClipSource: rowScannedMaskClipSource(),
   repeatedShadingSource: repeatedShadingSource(),
   keptFontEntriesSource: keptFontEntriesSource(),
   cidWidthsSource: cidWidthsSource(),
@@ -3951,6 +3992,11 @@ const chargeMeasurements = () => {
     'renderPage.shadingPattern': () => drawn(inputs.shadingPatternSource),
     'renderPage.tilingPattern': () => drawn(inputs.tilingPatternSource),
     'renderPage.tilingPatternReach': () => drawn(inputs.tilingPatternReachSource),
+    'renderPage.rowScannedFillStroke': () => drawn(inputs.rowScannedFillStrokeSource, { maxRenderBytes: 103_842 }),
+    'renderPage.rowScannedShading': () => drawn(inputs.rowScannedShadingSource, { maxRenderBytes: 200_000 }),
+    'renderPage.rowScannedTiling': () => drawn(inputs.rowScannedTilingSource, { maxRenderBytes: 201_424 }),
+    'renderPage.rowScannedTextClip': () => rendered(inputs.rowScannedTextClipSource, { maxRenderBytes: 66_984 }),
+    'renderPage.rowScannedMaskClip': () => drawn(inputs.rowScannedMaskClipSource, { maxRenderBytes: 130_512 }),
     'renderPage.repeatedShading': () => rendered(inputs.repeatedShadingSource),
     'renderPage.clipPathsGlyphs': () => renderedUntil(inputs.clipPathsGlyphsSource, 'clip-paths'),
     'renderPage.clipPathsNode': () => renderedUntil(inputs.clipPathsNodeSource, 'clip-paths'),
