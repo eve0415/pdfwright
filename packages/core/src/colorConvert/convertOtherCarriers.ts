@@ -21,7 +21,7 @@ import { deleteDiscarded } from './discardedObjects.ts';
 import { addInlineXObjects, inlineNameIndex } from './inlineResources.ts';
 import { addOverprintStates, chooseOverprintNames } from './overprintResources.ts';
 import { scanPaint } from './paintScan.ts';
-import { checkConversionRefusals } from './preflight.ts';
+import { checkPassRefusals } from './preflight.ts';
 import { referenceKey } from './resourceCarriers.ts';
 import { rewriteContentColors } from './rewriteContent.ts';
 
@@ -293,7 +293,7 @@ const apply = (scan: Scan): OtherCarrierReport => {
  * A carrier without Resources of its own after the form pass is written as the plan converted it; one whose conversion adds overprint states or image XObjects throws ValidationError unless the plan was made by this call, because the form pass of the same plan gives such a carrier Resources of its own.
  */
 export const convertOtherCarriers = (document: LoadedDocument, options: RewriteColorOptions, plan?: PaintPlan): OtherCarrierReport => {
-  checkConversionRefusals(document, options.outputProfile);
+  checkPassRefusals(document, options);
   const internals = internalsOf(document);
   if (internals === undefined) {
     throw new ValidationError('document internals are unavailable');

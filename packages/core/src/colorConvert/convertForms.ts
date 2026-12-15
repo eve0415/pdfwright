@@ -24,7 +24,7 @@ import { deleteDiscarded } from './discardedObjects.ts';
 import { addInlineXObjects } from './inlineResources.ts';
 import { addOverprintStates } from './overprintResources.ts';
 import { scanPaint } from './paintScan.ts';
-import { checkConversionRefusals } from './preflight.ts';
+import { checkPassRefusals } from './preflight.ts';
 import { referenceKey } from './resourceCarriers.ts';
 import { rewriteContentColors } from './rewriteContent.ts';
 
@@ -449,7 +449,7 @@ class FormWriter {
  * Throws every refusal of the plan before writing anything.
  */
 export const convertForms = (document: LoadedDocument, options: RewriteColorOptions, plan?: PaintPlan): FormConversionReport => {
-  checkConversionRefusals(document, options.outputProfile);
+  checkPassRefusals(document, options);
   const internals = internalsOf(document);
   if (internals === undefined) {
     throw new ValidationError('document internals are unavailable');

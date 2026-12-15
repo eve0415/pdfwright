@@ -16,7 +16,7 @@ import { combineContentStreams } from './combinedContent.ts';
 import { deleteDiscarded } from './discardedObjects.ts';
 import { addInlineXObjects } from './inlineResources.ts';
 import { addOverprintStates, chooseOverprintNames } from './overprintResources.ts';
-import { checkConversionRefusals } from './preflight.ts';
+import { checkPassRefusals } from './preflight.ts';
 import { rewriteContentColors } from './rewriteContent.ts';
 
 interface PreparedPage {
@@ -106,7 +106,7 @@ export const rewritePageColors = (document: LoadedDocument, options: RewriteColo
   if (options.outputProfile.header.profileClass !== 'output' || options.outputProfile.header.colorSpace !== 'CMYK') {
     throw new ValidationError('colour conversion requires an output-class CMYK profile', 'color-space');
   }
-  checkConversionRefusals(document, options.outputProfile);
+  checkPassRefusals(document, options);
   const internals = internalsOf(document);
   if (internals === undefined) {
     throw new ValidationError('document internals are unavailable');

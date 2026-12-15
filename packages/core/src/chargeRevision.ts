@@ -43,4 +43,4 @@
  * They include an incremental save, after an object is added, of a document that keeps no parsed object, which reads no page whose boundaries are direct and whose dictionary and page tree nodes it does not change.
  * They include `checkPdfX4` of a document that keeps no parsed object, whose rules that search every reachable object share one walk of them and read the appearances, glyph descriptions and action types it meets only when a rule asks.
  */
-export const CHARGE_REVISION: number = 54;
+export const CHARGE_REVISION: number = 55;

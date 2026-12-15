@@ -32,7 +32,7 @@ import { convertOtherCarriers } from './convertOtherCarriers.ts';
 import { convertShadings } from './convertShadings.ts';
 import { convertSpotSpaces } from './convertSpots.ts';
 import { carrierScanBudget, scanPaint } from './paintScan.ts';
-import { checkConversionRefusals } from './preflight.ts';
+import { checkConversionRefusals, markRefusalsChecked } from './preflight.ts';
 import { rewritePageColors } from './rewritePage.ts';
 
 /** Requires source RGB and output CMYK ICC bytes plus an output condition; compressed RGB images default to ICC-tagged keep, `pdfx` is off unless supplied, profiles default to a 24 MiB cap, and conversion refusals use typed ValidationError or UnsupportedFeatureError reasons under ICC.1:2022 and ISO 32000-1:2008, 8.6. */
@@ -74,6 +74,7 @@ export const convertToCmyk = (document: LoadedDocument, options: ConvertToCmykOp
     const policy = options.outputIntent.existing === undefined ? {} : { existing: options.outputIntent.existing };
     checkConversionRefusals(document, outputProfile, { outputIntent: policy });
     const conversion: RewriteColorOptions = { ...options, sourceRgbProfile, outputProfile };
+    markRefusalsChecked(conversion);
     const pdfx = options.pdfx !== undefined && options.pdfx !== false;
     const internals = internalsOf(document);
     if (internals === undefined) {

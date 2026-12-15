@@ -14,7 +14,7 @@ import { walkResources } from '../resourceGraph/walkResources.ts';
 
 import { conversionTransform } from './conversionTransforms.ts';
 import { deleteDiscarded } from './discardedObjects.ts';
-import { checkConversionRefusals } from './preflight.ts';
+import { checkPassRefusals } from './preflight.ts';
 import { CarrierReplacement, carrierSeen, resourceCarriers } from './resourceCarriers.ts';
 import { resolveSourceSpace } from './sourceSpace.ts';
 
@@ -209,7 +209,7 @@ const planCarriers = (
 
 /** Converts Indexed lookup tables in effective page ColorSpace resources and in the own resources of every form, tiling pattern, Type 3 font and appearance stream they reach, without changing painted indices. The ColorSpace resources of a soft-mask group, and of carriers only it reaches, keep their lookups. */
 export const convertIndexedSpaces = (document: LoadedDocument, options: RewriteColorOptions): IndexedConversionReport => {
-  checkConversionRefusals(document, options.outputProfile);
+  checkPassRefusals(document, options);
   const internals = internalsOf(document);
   if (internals === undefined) {
     return invalid('document internals are unavailable');

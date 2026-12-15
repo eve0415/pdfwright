@@ -4,6 +4,7 @@ import type { IccProfile } from '../icc/iccProfile.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
 import type { ResourceVisit } from '../resourceGraph/walkResources.ts';
+import type { RewriteColorOptions } from './rewriteContent.ts';
 
 import { internalsOf } from '../document/documentInternals.ts';
 import { ValidationError } from '../error/validationError.ts';
@@ -147,4 +148,22 @@ export const checkConversionRefusals = (document: LoadedDocument, destination: I
   checkApplicationData(document, policy);
   checkOutputIntents(document, destination, policy);
   checkResources(document, destination, policy);
+};
+
+/** The options objects of the conversions whose refusals `checkConversionRefusals` checked before their first edit. */
+const checked = new WeakSet<RewriteColorOptions>();
+
+/**
+ * Records that the refusals of the conversion that `options` belongs to were checked before its first edit, so that `checkPassRefusals` with the same options object does not check them again.
+ * The check reads PieceInfo on reachable objects, the output intents' profiles and DefaultGray and DefaultCMYK in page resources. No pass writes PieceInfo, DefaultGray or DefaultCMYK, what a pass makes reachable is a new object or a copy of one the check read, and the output intent written before the passes keeps only intents whose profile is the destination, so a check repeated between the passes would refuse nothing that the first check did not.
+ */
+export const markRefusalsChecked = (options: RewriteColorOptions): void => {
+  checked.add(options);
+};
+
+/** Checks conversion refusals for one pass, unless `markRefusalsChecked` recorded them as checked for the same options object. */
+export const checkPassRefusals = (document: LoadedDocument, options: RewriteColorOptions): void => {
+  if (!checked.has(options)) {
+    checkConversionRefusals(document, options.outputProfile);
+  }
 };

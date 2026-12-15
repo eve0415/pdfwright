@@ -16,7 +16,7 @@ import { pdfDictionary, pdfName } from '../object/pdfObject.ts';
 import { walkResources } from '../resourceGraph/walkResources.ts';
 
 import { prepareLuminosityMasks } from './luminosityMasks.ts';
-import { checkConversionRefusals } from './preflight.ts';
+import { checkPassRefusals } from './preflight.ts';
 import { resolveSourceSpace } from './sourceSpace.ts';
 
 export interface GroupConversionReport {
@@ -319,7 +319,7 @@ export const convertTransparencyGroups = (
   options: RewriteColorOptions,
   refusals?: Array<UnsupportedFeatureError>,
 ): GroupConversionReport => {
-  checkConversionRefusals(document, options.outputProfile);
+  checkPassRefusals(document, options);
   const masks = prepareLuminosityMasks(document, options);
   if (masks.refusal !== undefined) {
     if (refusals === undefined) {

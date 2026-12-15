@@ -36,7 +36,7 @@ import { chargedRows, chargeImageRead, drainRows } from './drainRows.ts';
 import { convertImageRow, imageByteRows, readImageSample } from './imageRows.ts';
 import { jpxHasRgbColor } from './jpxColor.ts';
 import { scanPaint } from './paintScan.ts';
-import { checkConversionRefusals } from './preflight.ts';
+import { checkPassRefusals } from './preflight.ts';
 import { resolveSourceSpace } from './sourceSpace.ts';
 
 export interface ImageConversionReport {
@@ -899,7 +899,7 @@ const applyPlans = (scan: ImageScan): ImageConversionReport => {
 
 /** Converts bounded RGB and calibrated gray image data and tags compressed RGB images with their source profile; with the `document` intent, an image without Intent takes the intent in force where the content that `plan` follows paints it, and one whose samples it converts that is painted with two intents throws ValidationError `color-space`. */
 export const convertImages = (document: LoadedDocument, options: RewriteColorOptions, plan?: PaintPlan): ImageConversionReport => {
-  checkConversionRefusals(document, options.outputProfile);
+  checkPassRefusals(document, options);
   const internals = internalsOf(document);
   if (internals === undefined) {
     throw new ValidationError('document internals are unavailable');
