@@ -1,14 +1,15 @@
 import type { StreamBytes } from '../object/streamBytes.ts';
-import type { IrregularToken, Token } from './lexer.ts';
+import type { IrregularToken, Keyword, Token } from './lexer.ts';
 import type { LoadWarning } from './loadWarning.ts';
 
+import fc from 'fast-check';
 import { describe, expect, it, vi } from 'vitest';
 
 import { byteView } from '../bytes/spanView.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { comparison } from '../testing/byteComparison.ts';
-import { atEveryCut } from '../testing/streamCuts.ts';
+import { atCuts, atEveryCut, cutPositions } from '../testing/streamCuts.ts';
 
 import { DEFAULT_MAX_TOKEN_BYTES, Lexer, isTokenLimit, lexerForView } from './lexer.ts';
 import { WindowEndError } from './windowEndError.ts';
@@ -492,4 +493,202 @@ it('preserves warnings, irregular token offsets and scanned work across each cut
   for (const split of atEveryCut(bytes)) {
     expect(readSpanTokens(split)).toStrictEqual(one);
   }
+});
+
+const KEYWORD_SPELLINGS = [
+  'true',
+  'false',
+  'null',
+  'obj',
+  'endobj',
+  'stream',
+  'endstream',
+  'R',
+  'xref',
+  'trailer',
+  'startxref',
+] as const satisfies Array<Keyword>;
+
+const isHex = (byte: number | undefined): boolean =>
+  byte !== undefined && ((byte >= 0x30 && byte <= 0x39) || (byte >= 0x41 && byte <= 0x46) || (byte >= 0x61 && byte <= 0x66));
+
+interface Expected {
+  readonly tokens: ReadonlyArray<Token>;
+  readonly warnings: ReadonlyArray<readonly [string, number]>;
+  readonly irregular: ReadonlyArray<number>;
+  // For each token, the index of the earlier token whose name array it shares, or its own index.
+  readonly owners: ReadonlyArray<number>;
+}
+
+// The reading 7.3.5 gives each name and Table C.1 limits, written out byte by byte, against which the lexer is compared: words are separated by one space and start at `base` in the source.
+const expected = (words: ReadonlyArray<string>, base: number, interning: { readonly maxNames: number } | undefined, keywordSpelling: boolean): Expected => {
+  const tokens: Array<Token> = [];
+  const warnings: Array<readonly [string, number]> = [];
+  const irregular: Array<number> = [];
+  const owners: Array<number> = [];
+  const table = new Map<string, number>();
+  let start = 0;
+  for (const word of words) {
+    const end = start + word.length;
+    if (word.startsWith('/')) {
+      const decoded: Array<number> = [];
+      let malformedEscape = false;
+      for (let index = 1; index < word.length; index++) {
+        const byte = word.codePointAt(index) ?? 0;
+        if (byte === 0x23 && isHex(word.codePointAt(index + 1)) && isHex(word.codePointAt(index + 2))) {
+          decoded.push(Number.parseInt(word.slice(index + 1, index + 3), 16));
+          index += 2;
+        } else {
+          if (byte === 0x23) {
+            malformedEscape = true;
+            warnings.push(['malformed-name-escape', base + start + index]);
+          }
+          decoded.push(byte);
+        }
+      }
+      if (decoded.includes(0)) {
+        warnings.push(['name-contains-null', base + start]);
+      }
+      if (decoded.length > 127) {
+        warnings.push(['name-too-long', base + start]);
+      }
+      if (malformedEscape || decoded.includes(0) || decoded.length > 127) {
+        irregular.push(base + start);
+      }
+      const bytes = Uint8Array.from(decoded);
+      if (interning === undefined) {
+        tokens.push({ kind: 'name', bytes, start, end });
+        owners.push(tokens.length - 1);
+      } else {
+        const spelling = String.fromCodePoint(...decoded);
+        const owner = table.get(spelling) ?? tokens.length;
+        if (owner === tokens.length && table.size < interning.maxNames && decoded.length <= 127) {
+          table.set(spelling, owner);
+        }
+        tokens.push({ kind: 'name', bytes, start, end, spelling });
+        owners.push(owner);
+      }
+    } else {
+      const token = { kind: 'keyword', keyword: KEYWORD_SPELLINGS.find(spelling => spelling === word) ?? 'other', start, end } as const;
+      tokens.push(keywordSpelling ? { ...token, spelling: word } : token);
+      owners.push(tokens.length - 1);
+    }
+    start = end + 1;
+  }
+  return { tokens, warnings, irregular, owners };
+};
+
+const read = (
+  data: StreamBytes,
+  base: number,
+  interning: { readonly maxNames: number } | undefined,
+  keywordSpelling: boolean,
+): Expected & { scanned: number } => {
+  const warnings: Array<readonly [string, number]> = [];
+  const irregular: Array<number> = [];
+  const source = lexerForView(byteView(data), base, 0, true, {
+    maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES,
+    warn: warning => {
+      warnings.push([warning.code, warning.offset ?? -1]);
+    },
+    irregularToken: offset => {
+      irregular.push(offset);
+    },
+    names: interning === undefined ? undefined : new Map(),
+    maxNames: interning?.maxNames,
+    keywordSpelling,
+  });
+  const tokens: Array<Token> = [];
+  for (let token = source.next(); token.kind !== 'eof'; token = source.next()) {
+    tokens.push(token);
+  }
+  const owners = tokens.map((token, index) => {
+    const owner = tokens.findIndex(other => sameNameArray(other, token));
+    return owner < 0 ? index : owner;
+  });
+  return { tokens, warnings, irregular, owners, scanned: source.scanned };
+};
+
+// Runs of regular bytes that make escapes, malformed escapes, escaped nulls, high bytes and keyword spellings likely.
+const nameByte = fc.constantFrom(...'# #00 #4 0 4 1 A B F G a f b j o e n d R r t u s x l 3 2'.split(' '), '\u0080', '\u00ff');
+const keywordWord = fc.oneof(
+  fc.constantFrom(...KEYWORD_SPELLINGS, 'Obj', 'ob', 'objx', 'nulx', 'endobk', 'xrefs', 'streaM', 'endstrea', 'endstreams', 'R\u00ff', '\u00ffR'),
+  fc.stringMatching(/^[A-Za-z][a-z]{0,9}$/u),
+);
+const nameWord = fc
+  .oneof(
+    fc.array(nameByte, { maxLength: 8 }),
+    fc.array(nameByte, { minLength: 124, maxLength: 134 }),
+    fc.array(fc.constantFrom('x', 'y'), { minLength: 125, maxLength: 130 }),
+  )
+  .map(bytes => `/${bytes.join('')}`);
+
+describe('names and keywords', () => {
+  describe('properties', () => {
+    it('reads names and keywords as 7.3.5 and Table C.1 describe, in one window or across cuts, with or without a name table', () => {
+      fc.assert(
+        fc.property(
+          fc.array(fc.oneof(nameWord, nameWord, keywordWord), { minLength: 1, maxLength: 12 }),
+          fc.constantFrom(undefined, { maxNames: 2 }, { maxNames: 1000 }),
+          fc.boolean(),
+          fc.option(cutPositions, { nil: undefined }),
+          (words, interning, keywordSpelling, cuts) => {
+            const bytes = encode(words.join(' '));
+            const data = cuts === undefined ? bytes : atCuts(bytes, cuts);
+            const actual = read(data, 100, interning, keywordSpelling);
+            // Each array is the lexer's own: clearing the source afterwards changes none of them.
+            bytes.fill(0x20);
+            expect(actual).toStrictEqual({ ...expected(words, 100, interning, keywordSpelling), scanned: bytes.length });
+          },
+        ),
+      );
+    });
+  });
+
+  it('reads a name of 127 bytes without a NUMBER SIGN as itself and one byte more as too long, and a 127-byte name with an escape by its decoding', () => {
+    const words = [
+      `/${'x'.repeat(126)}`,
+      `/${'x'.repeat(127)}`,
+      `/${'x'.repeat(128)}`,
+      `/${'x'.repeat(126)}#`,
+      `/#41${'x'.repeat(126)}`,
+      `/#41${'x'.repeat(127)}`,
+    ];
+    const interning = { maxNames: 1000 };
+    expect(read(encode(words.join(' ')), 0, interning, false)).toStrictEqual({ ...expected(words, 0, interning, false), scanned: words.join(' ').length });
+    expect(read(encode(words.join(' ')), 0, interning, false).warnings).toStrictEqual([
+      ['name-too-long', 257],
+      ['malformed-name-escape', 514],
+      ['name-too-long', 647],
+    ]);
+  });
+
+  it('shares one array between an escaped and a plain spelling of a name, in either order', () => {
+    for (const text of ['/A#42 /AB /AB', '/AB /A#42 /A#42']) {
+      expect(read(encode(text), 0, { maxNames: 1000 }, false).owners).toStrictEqual([0, 0, 0]);
+    }
+  });
+
+  it('gives a plain name an array of its own once the name table holds maxNames names, and shares the one it holds', () => {
+    // /A and the escaped /BC fill a table of two, so the plain /BC shares its array and neither /C is added.
+    expect(read(encode('/A /B#43 /BC /C /C'), 0, { maxNames: 2 }, false).owners).toStrictEqual([0, 1, 1, 3, 4]);
+  });
+
+  it.each([
+    ['a plain name', '/Name', 5],
+    ['an escaped name', '/A#42', 5],
+    ['a keyword', 'endobj', 6],
+    ['a keyword after white space', '  R', 3],
+  ])('asks for more bytes when %s reaches the end of a window and counts the bytes read up to it', (_, text, scanned) => {
+    for (const keywordSpelling of [false, true]) {
+      const source = new Lexer({ bytes: encode(text), base: 0, final: false }, 0, {
+        warn: ignore,
+        maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES,
+        names: new Map(),
+        keywordSpelling,
+      });
+      expect(() => source.next()).toThrow(WindowEndError);
+      expect(source.scanned).toBe(scanned);
+    }
+  });
 });
