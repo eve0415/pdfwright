@@ -79,7 +79,6 @@ describe('icc sampled curves', () => {
   );
 });
 
-// Expected inverses follow ICC.1:2022, Annex F.1: a flat stretch inverts to its highest x unless it ends at the end of the domain, where it inverts to its lowest x, and a value outside the curve's range inverts as the nearest value in it.
 describe('compiled curves', () => {
   // Identity is the one kind that keeps the sign of a zero input, so a value kept for +0 would be wrong for -0.
   it('returns -0 for -0 from an identity curve compiled for rows after converting +0', () => {
@@ -89,6 +88,7 @@ describe('compiled curves', () => {
   });
 });
 
+// Expected inverses follow ICC.1:2022, Annex F.1: a flat stretch inverts to its highest x unless it ends at the end of the domain, where it inverts to its lowest x, and a value outside the curve's range inverts as the nearest value in it.
 describe('icc curve inversion', () => {
   it('inverts an interior flat stretch to its highest input', () => {
     expect(invertCurve(table([0, 32_768, 32_768, 65_535]), 32_768 / 65_535)).toBeCloseTo(2 / 3, 9);
