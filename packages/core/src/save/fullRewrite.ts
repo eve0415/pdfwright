@@ -88,6 +88,15 @@ const identifiers = (trailer: PdfDictionaryEntries): readonly [Uint8Array, Uint8
   return first?.kind === 'string' && second?.kind === 'string' ? [first.bytes, second.bytes] : undefined;
 };
 
+// ISO 32000-1:2008, 14.4: a derived second identifier hashes the written body, which the emitter hashes as it writes it, so that a produced stream is generated once for both its length and the hash.
+const layoutEmitter = (input: SaveInput): PdfEmitter => {
+  const emitter = new PdfEmitter();
+  if (input.fileIdentifier === 'derive' && identifiers(input.structure.trailer) !== undefined) {
+    emitter.hashFrom(createMd5());
+  }
+  return emitter;
+};
+
 /**
  * Writes the whole document again, keeping every object's number and generation and copying the bytes of unchanged objects from the source.
  * Unchanged, cleanly parsed objects are copied in source order, runs of them as single views; changed, new and repaired objects follow in ascending number, serialized against their originals.
@@ -97,10 +106,12 @@ const identifiers = (trailer: PdfDictionaryEntries): readonly [Uint8Array, Uint8
 export class FullRewriter {
   private readonly input: SaveInput;
   private readonly warnings: Array<SaveWarning>;
-  private emitter = new PdfEmitter();
+  private emitter: PdfEmitter;
   private entries = new Map<number, Entry>();
   private readonly clean: Array<CleanObject> = [];
   private readonly rewritten = new Map<number, RewrittenObject>();
+  // The length of each produced stream as the first layout measured it, so that a second layout generates the stream again only to hash it.
+  private readonly producedLengths = new Map<number, number>();
   private readonly dropped = new Set<number>();
   private readonly candidates: Array<RewriteCandidate> | undefined;
   private readonly packingWarnings = new Map<number, Array<SaveWarning>>();
@@ -109,6 +120,7 @@ export class FullRewriter {
 
   constructor(input: SaveInput, generate: boolean) {
     this.input = input;
+    this.emitter = layoutEmitter(input);
     this.candidates = generate ? [] : undefined;
     this.warnings = [...input.warnings];
     this.version = input.structure.headerVersion === '' ? '1.7' : input.structure.headerVersion;
@@ -437,13 +449,13 @@ export class FullRewriter {
       const produced = input.produced.get(number);
       if (produced === undefined) {
         emitMerged(emitter, value, context);
+        emitter.writer.writeAscii('\nendobj\n');
       } else {
-        writeProducedStream(emitter, value, { stream: produced, context });
-      }
-      emitter.writer.writeAscii('\nendobj\n');
-      if (produced !== undefined) {
+        const length = writeProducedStream(emitter, value, { stream: produced, context, measured: this.producedLengths.get(number) });
+        this.producedLengths.set(number, length);
+        emitter.writer.writeAscii('\nendobj\n');
         this.entries.set(produced.lengthNumber, { objectNumber: produced.lengthNumber, type: 1, field: emitter.offset, generation: 0 });
-        writeLengthObject(emitter, produced);
+        writeLengthObject(emitter, produced, length);
       }
     }
   }
@@ -530,9 +542,9 @@ export class FullRewriter {
     if (previous === undefined) {
       return undefined;
     }
-    const hash = createMd5();
-    for (const chunk of emittedChunks(this.emitter.finishParts())) {
-      hash.update(chunk);
+    const hash = this.emitter.hashed();
+    if (hash === undefined) {
+      throw new Error('the body of a derived identifier was not hashed');
     }
     return [previous[0], hash.update(trailerWithoutId).digest()];
   }
@@ -555,7 +567,7 @@ export class FullRewriter {
     const header = String(xrefNumber) + ' 0 obj\n';
     const streamStart = '\nstream\n';
     const streamEnd = STREAM_END + '\nendobj';
-    // A derived identifier is hexadecimal and has a fixed length. Check the layout before hashing the body, which may have produced streams.
+    // A derived identifier is hexadecimal and has a fixed length, so a placeholder of that length lays out the stream before the identifier is derived.
     const { fileIdentifier, structure } = this.input;
     const previous = fileIdentifier === 'derive' ? identifiers(structure.trailer) : undefined;
     const placeholder = fileIdentifier === 'derive' ? (previous === undefined ? undefined : ([previous[0], new Uint8Array(16)] as const)) : fileIdentifier;
@@ -684,7 +696,7 @@ export class FullRewriter {
       const skipped = this.writeLayout(packed, reread);
       if (skipped !== undefined) {
         this.entries = entries;
-        this.emitter = new PdfEmitter();
+        this.emitter = layoutEmitter(this.input);
         this.version = version;
         this.warnings.length = warningCount;
         this.writeLayout(undefined, reread);

@@ -4,7 +4,7 @@ import type { DocumentStructure, SaveBase } from '../document/readStructure.ts';
 import type { StopCheck } from '../error/workBudget.ts';
 import type { SavedPdf } from '../write/savedPdf.ts';
 import type { OriginalValue } from './originalValue.ts';
-import type { MeasuredStream } from './producedStream.ts';
+import type { NumberedStream } from './producedStream.ts';
 import type { SaveWarning } from './saveWarning.ts';
 import type { Entry } from './xrefWriter.ts';
 
@@ -28,7 +28,7 @@ import { fieldWidths, idArray, indexRuns, streamData, writeTable } from './xrefW
 export interface SaveInput {
   readonly store: ObjectStore;
   readonly changes: ReadonlyMap<number, ObjectChange>;
-  readonly produced: ReadonlyMap<number, MeasuredStream>;
+  readonly produced: ReadonlyMap<number, NumberedStream>;
   /** Trailer entries set or removed since loading, applied over the entries copied from the source trailer. */
   readonly trailerChanges: ReadonlyArray<TrailerChange>;
   /** One above the highest object number in use or assigned. */
@@ -115,10 +115,10 @@ const writeObjects = (emitter: PdfEmitter, input: SaveInput, warn: (warning: Sav
     if (produced === undefined) {
       emitMerged(emitter, change.value, context);
     } else {
-      writeProducedStream(emitter, change.value, { stream: produced, context });
+      const length = writeProducedStream(emitter, change.value, { stream: produced, context });
       emitter.writer.writeAscii('\nendobj\n');
       written.entries.push({ objectNumber: produced.lengthNumber, type: 1, field: emitter.offset - shift, generation: 0 });
-      writeLengthObject(emitter, produced);
+      writeLengthObject(emitter, produced, length);
       continue;
     }
     emitter.writer.writeAscii('\nendobj\n');
@@ -127,7 +127,6 @@ const writeObjects = (emitter: PdfEmitter, input: SaveInput, warn: (warning: Sav
 };
 
 interface SectionRequest {
-  readonly appendStart: number;
   readonly previousSection: number;
   readonly entries: ReadonlyArray<Entry>;
   readonly warn: (warning: SaveWarning) => void;
@@ -157,12 +156,15 @@ const trailerEntries = (input: SaveInput, request: SectionRequest, size: number)
 
 interface Identified {
   readonly emitter: PdfEmitter;
-  readonly appendStart: number;
   /** Serializes the trailer or stream dictionary for output, without ID. */
   readonly withoutId: () => Uint8Array;
 }
 
 // ISO 32000-1:2008, 14.4: the first identifier "shall not change when the file is incrementally updated"; the second is "a changing identifier based on the file's contents at the time it was last updated". A source without ID gets none unless the caller supplies one.
+const derivesIdentifier = (input: SaveInput): readonly [Uint8Array, Uint8Array] | undefined =>
+  input.fileIdentifier === 'derive' ? identifiers(input.structure.trailer) : undefined;
+
+// The second identifier hashes the previous pair, then the update as the emitter hashed it from its start, then the section's trailer or stream dictionary.
 const fileIdentifier = (input: SaveInput, request: Identified): readonly [Uint8Array, Uint8Array] | undefined => {
   if (input.fileIdentifier !== 'derive') {
     return input.fileIdentifier;
@@ -171,14 +173,9 @@ const fileIdentifier = (input: SaveInput, request: Identified): readonly [Uint8A
   if (previous === undefined) {
     return undefined;
   }
-  const hash = createMd5().update(previous[0]).update(previous[1]);
-  let offset = 0;
-  for (const chunk of emittedChunks(request.emitter.finishParts())) {
-    const start = Math.max(0, request.appendStart - offset);
-    if (start < chunk.length) {
-      hash.update(chunk.subarray(start));
-    }
-    offset += chunk.length;
+  const hash = request.emitter.hashed();
+  if (hash === undefined) {
+    throw new Error('the update of a derived identifier was not hashed');
   }
   return [previous[0], hash.update(request.withoutId()).digest()];
 };
@@ -191,7 +188,6 @@ const writeClassicSection = (emitter: PdfEmitter, input: SaveInput, request: Sec
   const context = { original: original?.node, bytes: original?.bytes ?? new Uint8Array(), fractionDigits: input.fractionDigits, warn: request.warn };
   const pair = fileIdentifier(input, {
     emitter,
-    appendStart: request.appendStart,
     withoutId: () => {
       const writer = new ByteWriter();
       mergeSerialize(writer, { kind: 'dictionary', entries: trailer }, context);
@@ -226,7 +222,6 @@ const writeStreamSection = (emitter: PdfEmitter, input: SaveInput, request: Sect
   const data = streamData(entries, widths);
   const pair = fileIdentifier(input, {
     emitter,
-    appendStart: request.appendStart,
     withoutId: () => {
       const writer = new ByteWriter();
       mergeSerialize(writer, { kind: 'stream', dictionary, data }, context);
@@ -283,10 +278,14 @@ export const incrementalSave = (input: SaveInput): SavedPdf => {
   if (last !== 0x0a && last !== 0x0d) {
     emitter.writer.writeByte(0x0a);
   }
-  const appendStart = emitter.offset;
+  // The update is hashed from here, where it starts.
+  const previous = derivesIdentifier(input);
+  if (previous !== undefined) {
+    emitter.hashFrom(createMd5().update(previous[0]).update(previous[1]));
+  }
   const written = writeObjects(emitter, input, warn);
   const entries = [...written.entries, ...freeEntries(store, written.freed)].toSorted((left, right) => left.objectNumber - right.objectNumber);
-  const request = { appendStart, previousSection: newest.offset, entries, warn };
+  const request = { previousSection: newest.offset, entries, warn };
   const xrefOffset = structure.lastSectionKind === 'stream' ? writeStreamSection(emitter, input, request) : writeClassicSection(emitter, input, request);
   // The offset of the last cross-reference section counts from the header, like the sections it was read from.
   writeFooter(emitter.writer, xrefOffset - (input.base?.shift ?? 0));

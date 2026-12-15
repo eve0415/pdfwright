@@ -41,8 +41,17 @@ export type SaveHook = (changes: Map<number, ObjectChange>, context: SaveHookCon
 
 export type ObjectChange = { readonly generation: number; readonly value: PdfObject } | { readonly generation: number; readonly deleted: true };
 
-/** Recreates a changed stream's encoded bytes without retaining the complete result. */
-export type StreamProducer = () => Generator<Uint8Array<ArrayBuffer>>;
+/** An image a stream producer reads, by the key and declared decoded size it charges against the operation's image budget. */
+export interface DeclaredImage {
+  readonly image: WeakKey;
+  readonly declared: number;
+}
+
+/** Recreates a changed stream's encoded bytes without retaining the complete result; `images` are the images it reads, which a save charges before it writes anything. */
+export interface StreamProducer {
+  (): Generator<Uint8Array<ArrayBuffer>>;
+  readonly images?: ReadonlyArray<DeclaredImage>;
+}
 
 type PdfStream = Extract<PdfObject, { kind: 'stream' }>;
 

@@ -10,6 +10,7 @@ import { internalsOf } from '../document/documentInternals.ts';
 import { loadDocument } from '../document/loadDocument.ts';
 import { rect } from '../document/rect.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
+import { md5 } from '../hash/md5.ts';
 import { pt } from '../length/length.ts';
 import { setMetadata } from '../metadata/setMetadata.ts';
 import { deepEqual } from '../object/deepEqual.ts';
@@ -263,6 +264,28 @@ describe('incremental save', () => {
     expect(updated.structure.trailer.get(pdfName('Private').bytes)?.kind).toBe('string');
   });
 
+  // ISO 32000-1:2008, 14.4: the derived second identifier hashes the update, produced stream included, so the digest also pins that hash.
+  it.each([
+    ['classic', '9788dcdc889faa479986f6d8ed7d9df3'],
+    ['stream', '513b429e63bc48303e5c3e3a393cec7c'],
+  ] as const)('generates a produced stream once while saving a %s update, and once more for each read', (xref, digest) => {
+    const document = loadDocument(base({ xref }));
+    const edited = internalsOf(document)?.objects;
+    if (edited === undefined) {
+      throw new Error('missing document internals');
+    }
+    let generated = 0;
+    edited.setProduced(pdfReference(5, 0), new PdfDictionaryEntries([[pdfName('Type').bytes, pdfName('Example')]]), function* () {
+      generated++;
+      yield latin1Bytes('first');
+      yield latin1Bytes('second');
+    });
+    const saved = document.save({ mode: 'incremental' });
+    const whileSaving = generated;
+    const bytes = saved.toBytes();
+    expect([whileSaving, generated, hex(md5(bytes))]).toStrictEqual([1, 2, digest]);
+  });
+
   it('writes trailer changes into the added trailer, even with no object changed', () => {
     const document = loadDocument(base());
     const edited = internalsOf(document)?.objects;
@@ -358,18 +381,29 @@ describe('incremental save', () => {
     ['%%EOF without an end-of-line', '', '\n'],
     ['%%EOF and a carriage return', '\r', ''],
     ['%%EOF and a line feed', '\n', ''],
-  ])('appends after %s with an end-of-line only where one is missing', (_, ending, inserted) => {
+  ])('appends after %s with an end-of-line only where one is missing, and derives the identifier from the update after it', (_, ending, inserted) => {
     const source = latin1Bytes(`${basePdf().text.slice(0, -1)}${ending}`);
     const document = loadDocument(source);
     trimBox(document);
     const output = latin1Text(document.save({ mode: 'incremental' }).toBytes());
     const reloaded = loadDocument(latin1Bytes(output));
+    // ISO 32000-1:2008, 14.4: the second identifier hashes the previous pair, the update from its first object up to its trailer, and that trailer without ID.
+    const trailerAt = output.lastIndexOf('trailer\n');
+    const trailer = output.slice(trailerAt + 'trailer\n'.length, output.lastIndexOf('\nstartxref'));
+    const hashed = `${output.slice(source.length + inserted.length, trailerAt)}${trailer.replace(/\/ID\[<[0-9A-F]{32}><[0-9A-F]{32}>\]/u, '')}`;
     expect([
       output.slice(source.length).startsWith(`${inserted}3 0 obj\n`),
       reloaded.structure.status,
       reloaded.warnings,
       reloaded.page(0).boxes().TrimBox.rect,
-    ]).toStrictEqual([true, 'intact', [], [10, 10, 600, 780]]);
+      identifierOf(latin1Bytes(output)),
+    ]).toStrictEqual([
+      true,
+      'intact',
+      [],
+      [10, 10, 600, 780],
+      ['11'.repeat(16), hex(md5(Uint8Array.of(...new Uint8Array(16).fill(0x11), ...new Uint8Array(16).fill(0x22), ...latin1Bytes(hashed))))],
+    ]);
   });
 
   // ISO 32000-1:2008, Annex F, Table F.1: an update makes a linearized file an ordinary one.

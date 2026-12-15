@@ -7,7 +7,7 @@ import { pdfInteger, pdfName } from '../object/pdfObject.ts';
 import { latin1Bytes, latin1Text } from '../testing/pdfBuilder.ts';
 
 import { emittedChunks, PdfEmitter } from './emitter.ts';
-import { measureStreams, writeLengthObject, writeProducedStream } from './producedStream.ts';
+import { numberStreams, writeLengthObject, writeProducedStream } from './producedStream.ts';
 
 const producer = (...chunks: ReadonlyArray<string>): StreamProducer =>
   function* () {
@@ -26,40 +26,49 @@ const context = {
 };
 
 describe('produced streams', () => {
-  it('measures each producer and numbers the Length objects in ascending object-number order', () => {
-    // Registered in descending order, with lengths that differ from the chunk counts.
-    const measured = measureStreams(
+  it('numbers the Length objects in ascending object-number order without generating the streams', () => {
+    let generated = 0;
+    const counted = (): StreamProducer =>
+      function* () {
+        generated++;
+        yield latin1Bytes('data');
+      };
+    // Registered in descending order.
+    const numbered = numberStreams(
       new Map([
-        [9, producer('abc', 'de')],
-        [5, producer('x', '', 'yz', 'w')],
+        [9, counted()],
+        [5, counted()],
       ]),
       20,
     );
-    expect([...measured].map(([objectNumber, stream]) => [objectNumber, stream.length, stream.lengthNumber])).toStrictEqual([
-      [5, 4, 20],
-      [9, 5, 21],
+    expect([[...numbered].map(([objectNumber, stream]) => [objectNumber, stream.lengthNumber]), generated]).toStrictEqual([
+      [
+        [5, 20],
+        [9, 21],
+      ],
+      0,
     ]);
   });
 
   // ISO 32000-1:2008, 7.3.10, Example 3: the stream's Length is an indirect reference to an integer object written after it.
   it('writes the stream with an indirect Length and the Length object with the measured count', () => {
-    const [stream] = measureStreams(new Map([[5, producer('first', 'second')]]), 7).values();
+    const [stream] = numberStreams(new Map([[5, producer('first', '', 'second')]]), 7).values();
     if (stream === undefined) {
-      throw new Error('missing measured stream');
+      throw new Error('missing numbered stream');
     }
     const emitter = new PdfEmitter();
     const value = { kind: 'stream', dictionary: new PdfDictionaryEntries([[pdfName('Type').bytes, pdfName('Example')]]), data: new Uint8Array() } as const;
-    writeProducedStream(emitter, value, { stream, context });
+    const length = writeProducedStream(emitter, value, { stream, context });
     emitter.writer.writeAscii('\n');
-    writeLengthObject(emitter, stream);
+    writeLengthObject(emitter, stream, length);
     const written = [...emittedChunks(emitter.finishParts())].map(chunk => latin1Text(chunk)).join('');
     expect([written, emitter.offset]).toStrictEqual(['<</Type/Example/Length 7 0 R>>\nstream\nfirstsecond\nendstream\n7 0 obj\n11\nendobj\n', written.length]);
   });
 
   it('refuses a produced object that is not a stream', () => {
-    const [stream] = measureStreams(new Map([[5, producer('data')]]), 7).values();
+    const [stream] = numberStreams(new Map([[5, producer('data')]]), 7).values();
     if (stream === undefined) {
-      throw new Error('missing measured stream');
+      throw new Error('missing numbered stream');
     }
     const write = (): void => {
       writeProducedStream(new PdfEmitter(), pdfInteger(1), { stream, context });

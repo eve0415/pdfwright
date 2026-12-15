@@ -1,6 +1,6 @@
 import type { ColorSource, ColorTransform } from '../color/createColorTransform.ts';
 import type { DocumentInternals } from '../document/documentInternals.ts';
-import type { StreamProducer } from '../document/editedObjects.ts';
+import type { DeclaredImage, StreamProducer } from '../document/editedObjects.ts';
 import type { LoadedDocument } from '../document/loadDocument.ts';
 import type { PredictorParameters } from '../filter/predictor.ts';
 import type { PdfStream } from '../font/fontValues.ts';
@@ -526,6 +526,10 @@ const checkSoftMaskRows = (scan: ImageScan, matte: SoftMaskMatte | undefined): v
   drainRows(rows);
 };
 
+// The images a converted image's producer reads, keyed and sized as it charges them: the image, then the soft mask whose Matte its rows are blended with.
+const declaredImages = (image: DeclaredImage, matte: SoftMaskMatte | undefined): ReadonlyArray<DeclaredImage> =>
+  matte === undefined ? [image] : [image, { image: matte.geometry, declared: matte.geometry.inputRow * matte.geometry.height }];
+
 const convertPixels = (scan: ImageScan, image: PdfStream, target: { space: SourceSpace; reference: PdfReference }): EncodedImageData => {
   const { space, reference } = target;
   const source = colorSource(space);
@@ -539,23 +543,31 @@ const convertPixels = (scan: ImageScan, image: PdfStream, target: { space: Sourc
   checkSoftMaskRows(scan, matte);
   const transform = transformFor(scan, image, { source, reference });
   const decode = decodeArray(scan, image, channels);
-  const data: StreamProducer = function* () {
-    const deflater = createDeflateStream();
-    for (const [input, rowMatte] of withMatte(scan, imageRows(scan, image, geometry), matte)) {
-      yield* deflater.push(convertImageRow(input, { width, channels, bits, transform, decode, matte: rowMatte }));
-    }
-    yield deflater.finish();
-  };
+  // As imageRows charges the image.
+  const declared = { image: geometry, declared: geometry.inputRow * geometry.height };
+  const data: StreamProducer = Object.assign(
+    function* () {
+      const deflater = createDeflateStream();
+      for (const [input, rowMatte] of withMatte(scan, imageRows(scan, image, geometry), matte)) {
+        yield* deflater.push(convertImageRow(input, { width, channels, bits, transform, decode, matte: rowMatte }));
+      }
+      yield deflater.finish();
+    },
+    { images: declaredImages(declared, matte) },
+  );
   const stencil: StreamProducer | undefined =
     ranges === undefined
       ? undefined
-      : function* () {
-          const deflater = createDeflateStream();
-          for (const input of imageRows(scan, image, geometry)) {
-            yield* deflater.push(stencilRow(input, { width, channels, bits, ranges }));
-          }
-          yield deflater.finish();
-        };
+      : Object.assign(
+          function* () {
+            const deflater = createDeflateStream();
+            for (const input of imageRows(scan, image, geometry)) {
+              yield* deflater.push(stencilRow(input, { width, channels, bits, ranges }));
+            }
+            yield deflater.finish();
+          },
+          { images: [declared] },
+        );
   return { data, bits: outputBits, stencil, matte };
 };
 
@@ -610,28 +622,34 @@ const transcodeJpegImage = (
   checkSoftMaskRows(scan, matte);
   const transform = transformFor(scan, image, { source: space.source, reference });
   const decode = decodeArray(scan, image, 3);
-  const data: StreamProducer = function* () {
-    const deflater = createDeflateStream();
-    for (const [row, rowMatte] of withMatte(
-      scan,
-      chargedRows(read, () => jpeg.rows()),
-      matte,
-    )) {
-      yield* deflater.push(convertImageRow(row, { width: geometry.width, channels: 3, bits: 8, transform, decode, matte: rowMatte }));
-    }
-    yield deflater.finish();
-  };
+  const data: StreamProducer = Object.assign(
+    function* () {
+      const deflater = createDeflateStream();
+      for (const [row, rowMatte] of withMatte(
+        scan,
+        chargedRows(read, () => jpeg.rows()),
+        matte,
+      )) {
+        yield* deflater.push(convertImageRow(row, { width: geometry.width, channels: 3, bits: 8, transform, decode, matte: rowMatte }));
+      }
+      yield deflater.finish();
+    },
+    { images: declaredImages(read, matte) },
+  );
   const { ranges } = geometry;
   const stencil: StreamProducer | undefined =
     ranges === undefined
       ? undefined
-      : function* () {
-          const deflater = createDeflateStream();
-          for (const row of chargedRows(read, () => jpeg.rows())) {
-            yield* deflater.push(stencilRow(row, { width: geometry.width, channels: 3, bits: 8, ranges }));
-          }
-          yield deflater.finish();
-        };
+      : Object.assign(
+          function* () {
+            const deflater = createDeflateStream();
+            for (const row of chargedRows(read, () => jpeg.rows())) {
+              yield* deflater.push(stencilRow(row, { width: geometry.width, channels: 3, bits: 8, ranges }));
+            }
+            yield deflater.finish();
+          },
+          { images: [read] },
+        );
   return { data, bits: 8, stencil, matte };
 };
 

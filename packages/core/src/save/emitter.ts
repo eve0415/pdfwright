@@ -1,3 +1,4 @@
+import type { Md5 } from '../hash/md5.ts';
 import type { StreamBytes } from '../object/streamBytes.ts';
 
 import { ByteWriter } from '../bytes/byteWriter.ts';
@@ -24,10 +25,35 @@ const MIN_VIEW_BYTES = 16_384;
 export class PdfEmitter {
   private readonly chunks: Array<EmittedPart> = [];
   private flushed = 0;
+  private hashing: { readonly hash: Md5; readonly start: number } | undefined;
   writer: ByteWriter = new ByteWriter();
 
   get offset(): number {
     return this.flushed + this.writer.length;
+  }
+
+  /** Feeds `hash` every byte emitted from the current offset on, as it is emitted, so that a produced stream is generated once for both its length and the hash. */
+  hashFrom(hash: Md5): void {
+    this.hashing = { hash, start: this.offset };
+  }
+
+  /** Finishes the current chunk, stops hashing and returns the hash given to `hashFrom`, which has then been fed every byte emitted since. */
+  hashed(): Md5 | undefined {
+    this.flush();
+    const hash = this.hashing?.hash;
+    this.hashing = undefined;
+    return hash;
+  }
+
+  // Feeds the part of `bytes`, emitted at offset `at`, that lies at or after the start of the hash.
+  private feed(bytes: Uint8Array, at: number): void {
+    if (this.hashing === undefined) {
+      return;
+    }
+    const skip = this.hashing.start - at;
+    if (skip < bytes.length) {
+      this.hashing.hash.update(skip > 0 ? bytes.subarray(skip) : bytes);
+    }
   }
 
   /** Ends the current chunk, so that the next byte starts a new one; `writer` is then a new buffer. */
@@ -36,6 +62,7 @@ export class PdfEmitter {
       return;
     }
     const bytes = this.writer.toUint8Array();
+    this.feed(bytes, this.flushed);
     this.chunks.push(bytes);
     this.flushed += bytes.length;
     this.writer = new ByteWriter();
@@ -48,6 +75,7 @@ export class PdfEmitter {
       return;
     }
     this.flush();
+    this.feed(bytes, this.flushed);
     this.chunks.push(bytes);
     this.flushed += bytes.length;
   }
@@ -65,11 +93,21 @@ export class PdfEmitter {
     }
   }
 
-  /** Reserves the measured space of a repeatable stream without retaining its bytes. */
-  produced(length: number, produce: () => Generator<Uint8Array>): void {
+  /** Reserves the space of a repeatable stream without retaining its bytes, and returns its length. The stream is generated once to measure it and feed any hash, unless `measured` gives its length and no hash is being fed. */
+  produced(produce: () => Generator<Uint8Array>, measured?: number): number {
     this.flush();
+    let length = 0;
+    if (measured !== undefined && this.hashing === undefined) {
+      length = measured;
+    } else {
+      for (const chunk of produce()) {
+        this.feed(chunk, this.flushed + length);
+        length += chunk.length;
+      }
+    }
     this.chunks.push({ length, produce });
     this.flushed += length;
+    return length;
   }
 
   finishParts(): ReadonlyArray<EmittedPart> {
