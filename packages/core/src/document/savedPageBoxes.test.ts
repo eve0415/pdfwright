@@ -1,4 +1,5 @@
 import type { TestObject } from '../testing/pdfBuilder.ts';
+import type { LoadedDocument } from './loadDocument.ts';
 import type { BoxName, LoadedPage } from './loadedPage.ts';
 
 import fc from 'fast-check';
@@ -45,6 +46,28 @@ const bleedBoxNamingAnotherGeneration = (generationMismatch: 'error' | 'null', n
 };
 
 const boxNames: ReadonlyArray<BoxName> = ['MediaBox', 'CropBox', 'BleedBox', 'TrimBox', 'ArtBox'];
+
+// Pages 3, 4 and 5 under page tree node 2, which holds `node`; each page holds `page`, page 4 `second` too, and object 6, when given, holds `six`. The document keeps no parsed object, so a save parses again every object it reads and reports it to `reads`.
+const threePages = ({ node = '', page = '/MediaBox[0 0 100 100]', second = '', six }: { node?: string; page?: string; second?: string; six?: string }) => {
+  const objects: Array<TestObject> = [
+    { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+    { number: 2, body: `<</Type/Pages/Kids[3 0 R 4 0 R 5 0 R]/Count 3${node}>>` },
+    ...[3, 4, 5].map(number => ({ number, body: `<</Type/Page/Parent 2 0 R/Resources<<>>${page}${number === 4 ? second : ''}>>` })),
+  ];
+  if (six !== undefined) {
+    objects.push({ number: 6, body: six });
+  }
+  const reads: Array<number> = [];
+  const document = loadDocument(buildPdf([{ xref: 'classic', objects, trailer: '/Root 1 0 R' }]).bytes, {
+    parsedObjectCacheBytes: 0,
+    beforeRead: read => {
+      reads.push(read.objectNumber);
+    },
+  });
+  return { document, reads };
+};
+
+const corners = (values: ReadonlyArray<number>) => pdfArray(values.map(value => pdfInteger(value)));
 
 describe.each(['incremental', 'full'] as const)('%s page box saves', mode => {
   it.each(['own', 'inherited', 'indirect'] as const)('checks a rounded TrimBox against the preserved %s MediaBox', media => {
@@ -110,6 +133,60 @@ describe.each(['incremental', 'full'] as const)('%s page box saves', mode => {
     const added = document.object(box);
     const saved = loadDocument(document.save({ mode }).toBytes());
     expect([added.objectNumber, document.page(0).boxes(), saved.get(added)]).toStrictEqual([10, before, box]);
+  });
+
+  // The edit reaches the box of page 4 through an object other than the page and its page tree node, or through the node; page 4 itself is not edited.
+  it.each([
+    {
+      reach: 'an indirect box array',
+      pages: { second: '/TrimBox 6 0 R', six: '[0 0 50 50]' },
+      edit: (document: LoadedDocument) => {
+        document.set(pdfReference(6, 0), corners([0, 0, 150, 150]));
+      },
+      message: /TrimBox extends beyond the MediaBox/u,
+    },
+    {
+      reach: 'an indirect box coordinate',
+      pages: { second: '/TrimBox[0 0 50 6 0 R]', six: '50' },
+      edit: (document: LoadedDocument) => {
+        document.set(pdfReference(6, 0), pdfInteger(150));
+      },
+      message: /TrimBox extends beyond the MediaBox/u,
+    },
+    {
+      reach: 'an added object under the number a box names',
+      pages: { second: '/TrimBox 6 0 R' },
+      edit: (document: LoadedDocument) => {
+        expect(document.object(corners([0, 0, 150, 150]))).toStrictEqual(pdfReference(6, 0));
+      },
+      message: /TrimBox extends beyond the MediaBox/u,
+    },
+    {
+      reach: 'an indirect MediaBox the page tree node holds',
+      pages: { node: '/MediaBox 6 0 R', page: '', six: '[0 0 100 100]' },
+      edit: (document: LoadedDocument) => {
+        document.set(pdfReference(6, 0), corners([0, 0, 0, 100]));
+      },
+      message: /MediaBox has zero area/u,
+    },
+    {
+      reach: 'an edited page tree node',
+      pages: { node: '/MediaBox[0 0 100 100]', page: '' },
+      edit: (document: LoadedDocument) => {
+        const node = document.get(pdfReference(2, 0));
+        if (node.kind !== 'dictionary') {
+          throw new Error('expected the page tree node to be a dictionary');
+        }
+        node.entries.set(pdfName('MediaBox').bytes, corners([0, 0, 0, 100]));
+        document.set(pdfReference(2, 0), pdfDictionary(node.entries));
+      },
+      message: /MediaBox has zero area/u,
+    },
+  ])('checks a box that $reach changes on a page the edit does not name', ({ pages, edit, message }) => {
+    const { document } = threePages(pages);
+    edit(document);
+    expect(() => document.save({ mode })).toThrow(ValidationError);
+    expect(() => document.save({ mode })).toThrow(message);
   });
 
   it.each(boxNames)('rejects a %s that loses its area at the save precision', name => {
@@ -257,6 +334,23 @@ describe.each(['incremental', 'full'] as const)('%s page box saves', mode => {
       TrimBox: { rect: [0, 0, 40, 40] },
     });
   });
+});
+
+// The boxes of every page and of its page tree node are direct and the save changes none of those dictionaries, so it reads none of them.
+it('reads no page whose boxes were loaded direct when an incremental save adds an object', () => {
+  const { document, reads } = threePages({ second: '/TrimBox[0 0 50 50]/CropBox[0 0 90 90]' });
+  document.object(pdfInteger(1));
+  reads.length = 0;
+  document.save({ mode: 'incremental' });
+  expect(reads).toStrictEqual([]);
+});
+
+it('reads only the edited page and its page tree node when an incremental save changes one page', () => {
+  const { document, reads } = threePages({ node: '/CropBox[0 0 80 80]' });
+  document.page(1).setBox('TrimBox', rect(pt(0), pt(0), pt(50), pt(50)));
+  reads.length = 0;
+  document.save({ mode: 'incremental' });
+  expect(reads).toStrictEqual([2, 4]);
 });
 
 // Corners anywhere around the MediaBox, and corners within a point of its edges, where rounding decides the outcome.
