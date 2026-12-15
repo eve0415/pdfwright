@@ -139,7 +139,27 @@ const CASES = [
   [6, 16],
 ].flatMap(([colorType = 0, bitDepth = 8]) => SIZES.flatMap(size => [false, true].map(interlaced => image(colorType, bitDepth, { ...size, interlaced }))));
 
+// PNG Third Edition, 5.5: the CRC register shifted a bit at a time through the reflected polynomial 0xedb88320, with no table, starting from the complement of `crc` and complemented at the end.
+const crcByBit = (bytes: Uint8Array, crc = 0): number => {
+  let value = ~crc >>> 0;
+  for (const byte of bytes) {
+    value = (value ^ byte) >>> 0;
+    for (let bit = 0; bit < 8; bit++) {
+      value = value % 2 === 1 ? (0xed_b8_83_20 ^ (value >>> 1)) >>> 0 : value >>> 1;
+    }
+  }
+  return ~value >>> 0;
+};
+
 describe('png chunk CRC-32', () => {
+  it('agrees with the bit-at-a-time CRC for every length from 0 to 12, so that each count of bytes past a multiple of four is folded in', () => {
+    const data = Uint8Array.from({ length: 12 }, (_, index) => (index * 151 + 77) % 256);
+    for (let length = 0; length <= 12; length++) {
+      const prefix = data.subarray(0, length);
+      expect([length, crc32(prefix), crc32(prefix, 0x80_00_00_01)]).toStrictEqual([length, crcByBit(prefix), crcByBit(prefix, 0x80_00_00_01)]);
+    }
+  });
+
   it('matches the ISO 3309 check value and the IEND chunk CRC', () => {
     const first = crc32(bytes('12345'));
     expect(crc32(bytes('123456789'))).toBe(0xcb_f4_39_26);
@@ -798,6 +818,14 @@ describe('properties', () => {
         expect([...pngToRgba8(png)]).toStrictEqual(expected);
       }),
       { numRuns: 1500 },
+    );
+  });
+
+  it('agrees with the bit-at-a-time CRC for any bytes, continuing from any CRC', () => {
+    fc.assert(
+      fc.property(fc.uint8Array({ maxLength: 40 }), fc.integer({ min: 0, max: 0xff_ff_ff_ff }), (bytes, crc) => {
+        expect(crc32(bytes, crc)).toBe(crcByBit(bytes, crc));
+      }),
     );
   });
 
