@@ -399,6 +399,23 @@ describe('conversion options', () => {
     }
   });
 
+  // The output profile is read back after it is embedded, so it is held to the document's own decode limit like every other stream.
+  it('refuses an output profile that decodes past maxDecodedBytes, under either existing-intent policy', () => {
+    expect(fograBytes.length).toBe(227_224);
+    for (const existing of [undefined, 'replace'] as const) {
+      const outputIntent = existing === undefined ? cmykOptions.outputIntent : { ...cmykOptions.outputIntent, existing };
+      const options = { ...cmykOptions, outputIntent };
+      const bytes = documentBytes([{ resources: '', content: '1 0 0 rg 0 0 10 10 re f' }], []);
+      const { error, before, after } = refusal(loadDocument(bytes, { maxDecodedBytes: 227_223 }), options);
+      expect([error, after]).toStrictEqual([expect.any(ResourceLimitError), before]);
+      expect(error).toMatchObject({ reason: 'max-decoded-bytes' });
+      const limited = loadDocument(bytes, { maxDecodedBytes: 227_224 });
+      const unlimited = loadDocument(bytes);
+      expect(convertToCmyk(limited, options)).toStrictEqual(convertToCmyk(unlimited, options));
+      expect(limited.save().toBytes()).toStrictEqual(unlimited.save().toBytes());
+    }
+  });
+
   it('refuses to replace an existing output intent for another printing condition by default', () => {
     const document = loadDocument(documentBytes([unpainted], []));
     writeGtsPdfxOutputIntent(document, { outputProfile: syntheticCmykBytes, outputConditionIdentifier: 'Synthetic', info: 'Synthetic CMYK' });

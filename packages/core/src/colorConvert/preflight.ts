@@ -140,6 +140,11 @@ const checkResources = (document: LoadedDocument, destination: IccProfile, polic
   }
 };
 
+/** Checks the output intents alone, as a pass without the `replace` policy would, so that a profile `writeGtsPdfxOutputIntent` embedded is read back under the document's decode limits. */
+export const checkOutputIntentRefusals = (document: LoadedDocument, destination: IccProfile): void => {
+  checkOutputIntents(document, destination, {});
+};
+
 /** Checks conversion refusals without changing the document. */
 export const checkConversionRefusals = (document: LoadedDocument, destination: IccProfile, policy: ConversionPreflightPolicy = {}): void => {
   if (destination.header.profileClass !== 'output' || destination.header.colorSpace !== 'CMYK') {
@@ -155,7 +160,7 @@ const checked = new WeakSet<RewriteColorOptions>();
 
 /**
  * Records that the refusals of the conversion that `options` belongs to were checked before its first edit, so that `checkPassRefusals` with the same options object does not check them again.
- * The check reads PieceInfo on reachable objects, the output intents' profiles and DefaultGray and DefaultCMYK in page resources. No pass writes PieceInfo, DefaultGray or DefaultCMYK, what a pass makes reachable is a new object or a copy of one the check read, and the output intent written before the passes keeps only intents whose profile is the destination, so a check repeated between the passes would refuse nothing that the first check did not.
+ * The check reads PieceInfo on reachable objects, the output intents' profiles and DefaultGray and DefaultCMYK in page resources. No pass writes PieceInfo, DefaultGray or DefaultCMYK, what a pass makes reachable is a new object or a copy of one the check read, and the output intent written before the passes keeps only intents whose profile is the destination, so a check repeated between the passes would refuse nothing that the first check did not, except for the embedded profile, which the caller reads back with `checkOutputIntentRefusals` after writing it.
  */
 export const markRefusalsChecked = (options: RewriteColorOptions): void => {
   checked.add(options);

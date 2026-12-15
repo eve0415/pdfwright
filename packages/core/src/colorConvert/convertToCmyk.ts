@@ -32,7 +32,7 @@ import { convertOtherCarriers } from './convertOtherCarriers.ts';
 import { convertShadings } from './convertShadings.ts';
 import { convertSpotSpaces } from './convertSpots.ts';
 import { carrierScanBudget, scanPaint } from './paintScan.ts';
-import { checkConversionRefusals, markRefusalsChecked } from './preflight.ts';
+import { checkConversionRefusals, checkOutputIntentRefusals, markRefusalsChecked } from './preflight.ts';
 import { rewritePageColors } from './rewritePage.ts';
 
 /** Requires source RGB and output CMYK ICC bytes plus an output condition; compressed RGB images default to ICC-tagged keep, `pdfx` is off unless supplied, profiles default to a 24 MiB cap, and conversion refusals use typed ValidationError or UnsupportedFeatureError reasons under ICC.1:2022 and ISO 32000-1:2008, 8.6. */
@@ -85,6 +85,8 @@ export const convertToCmyk = (document: LoadedDocument, options: ConvertToCmykOp
     try {
       return withConversionTransforms(conversion, () => {
         const outputIntent = writeGtsPdfxOutputIntent(document, { outputProfile: options.outputProfile, ...options.outputIntent, pdfx });
+        // The passes skip the refusals checked above, so the profile just embedded is decoded here, before any pass edits, and refused when it exceeds maxDecodedBytes.
+        checkOutputIntentRefusals(document, outputProfile);
         // ISO 32000-1:2008, 11.6.5.2, Table 144: a luminosity mask takes its values from the RGB content of its group, so masks are planned before any other pass converts that content.
         const refusals: Array<UnsupportedFeatureError> = [];
         const groups = convertTransparencyGroups(document, conversion, refusals);
