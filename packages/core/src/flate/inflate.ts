@@ -1,7 +1,6 @@
 import type { WorkMeter } from '../error/workBudget.ts';
 import type { SegmentedStreamBytes, SourceStreamBytes, StreamBytes } from '../object/streamBytes.ts';
 
-import { ByteWriter } from '../bytes/byteWriter.ts';
 import { borrowBytes, checkByteLength } from '../bytes/fixedBytes.ts';
 import { isUint8Array } from '../bytes/isUint8Array.ts';
 import { SpanCursor } from '../bytes/spanCursor.ts';
@@ -54,6 +53,9 @@ interface InflatedZlibWithEnd extends InflatedZlib {
 
 const DEFAULT_MAX_OUTPUT_BYTES = 256 * 1024 * 1024;
 
+// Copies up to this long are written byte by byte, which costs less than a copyWithin call for the short matches of deflate data.
+const SHORT_COPY = 32;
+
 const maxOutputBytes = (options?: InflateOptions): number => {
   const limit = options?.maxOutputBytes ?? DEFAULT_MAX_OUTPUT_BYTES;
   if (!Number.isSafeInteger(limit) || limit < 0) {
@@ -64,7 +66,8 @@ const maxOutputBytes = (options?: InflateOptions): number => {
 
 /** Inflated bytes under `limit`, throwing `max-output-bytes` past it, or the meter's own error past what the meter has left; the caller charges `uncharged` to the meter once the inflate returns or throws, and a refusal by the meter charges the bytes inflated before it refuses. */
 export class InflateOutput {
-  private readonly bytes = new ByteWriter();
+  private buffer = new Uint8Array(256);
+  private used = 0;
   private readonly limit: number;
   private cap: number;
   private readonly meter: WorkMeter | undefined;
@@ -72,12 +75,19 @@ export class InflateOutput {
   private blocks = 0;
   // The output length at which the meter is next told what has been inflated and not charged, so that its stop checks run as the output grows within a block.
   private pollAt: number;
+  // The output length below which a literal is written with no check, as one more byte then stays within the cap and the buffer and short of pollAt.
+  private room: number;
 
   constructor(limit: number, meter: WorkMeter | undefined) {
     this.limit = limit;
     this.meter = meter;
     this.cap = meter === undefined ? limit : Math.min(limit, meter.remaining);
     this.pollAt = meter === undefined ? Number.POSITIVE_INFINITY : STOP_POLL_BYTES;
+    this.room = this.nextRoom();
+  }
+
+  private nextRoom(): number {
+    return Math.min(this.cap, this.pollAt - 1, this.buffer.length);
   }
 
   /** Charges the bytes inflated and not yet charged, and takes the meter's room again, for an inflate whose meter other work can charge while it runs. */
@@ -86,19 +96,20 @@ export class InflateOutput {
       return;
     }
     const produced = this.uncharged;
-    this.charged = this.bytes.length;
+    this.charged = this.used;
     this.meter.charge(produced);
     this.cap = Math.min(this.limit, this.charged + this.meter.remaining);
+    this.room = this.nextRoom();
   }
 
   /** Bytes inflated so far. */
   get length(): number {
-    return this.bytes.length;
+    return this.used;
   }
 
   /** Bytes inflated and not yet charged to the meter, which the caller charges once the inflate returns or throws; a refusal by the meter has charged them already. */
   get uncharged(): number {
-    return this.bytes.length - this.charged;
+    return this.used - this.charged;
   }
 
   /** Counts one deflate block inflated, running the meter's stop checks after every STOP_POLL_BLOCKS of them. */
@@ -110,57 +121,100 @@ export class InflateOutput {
 
   // Runs the meter's stop checks when they are due with the output so far and `additional` bytes about to be written counted as pending.
   private pollDue(additional: number): void {
-    const end = this.bytes.length + additional;
+    const end = this.used + additional;
     this.pollAt = end - (end % STOP_POLL_BYTES) + STOP_POLL_BYTES;
+    this.room = this.nextRoom();
     this.meter?.pollWhenDue(end - this.charged);
   }
 
   private reserve(additional: number): void {
-    const end = this.bytes.length + additional;
+    const end = this.used + additional;
     if (end <= this.cap && end < this.pollAt) {
+      this.grow(end);
       return;
     }
     if (end >= this.pollAt) {
       this.pollDue(additional);
     }
     if (end <= this.cap) {
+      this.grow(end);
       return;
     }
-    if (this.bytes.length + additional > this.limit || this.meter === undefined) {
+    if (this.used + additional > this.limit || this.meter === undefined) {
       throw new ResourceLimitError('max-output-bytes', `inflated data exceeds maxOutputBytes (${String(this.limit)} bytes)`);
     }
     const produced = this.uncharged;
-    this.charged = this.bytes.length;
+    this.charged = this.used;
     refuseAfter(this.meter, produced);
   }
 
+  // Doubles the buffer until it holds `needed` bytes.
+  private grow(needed: number): void {
+    if (needed <= this.buffer.length) {
+      return;
+    }
+    let capacity = this.buffer.length;
+    while (capacity < needed) {
+      capacity *= 2;
+    }
+    const grown = new Uint8Array(capacity);
+    grown.set(this.buffer);
+    this.buffer = grown;
+    this.room = this.nextRoom();
+  }
+
+  /** Writes one literal, checking the cap, the poll point and the buffer only once the output reaches `room`. */
   push(byte: number): void {
-    this.reserve(1);
-    this.bytes.writeByte(byte);
+    if (this.used >= this.room) {
+      this.reserve(1);
+    }
+    this.buffer[this.used++] = byte;
   }
 
   /** Keeps the prefix that fits so partial output and budget refusals match byte-at-a-time writes. */
   append(data: Uint8Array): void {
-    const length = Math.min(data.length, this.cap - this.bytes.length);
-    this.bytes.writeBytes(data.subarray(0, length));
-    if (this.bytes.length >= this.pollAt) {
+    const fitting = data.subarray(0, Math.min(data.length, this.cap - this.used));
+    this.grow(this.used + fitting.length);
+    this.buffer.set(fitting, this.used);
+    this.used += fitting.length;
+    if (this.used >= this.pollAt) {
       this.pollDue(0);
     }
-    if (length < data.length) {
+    if (fitting.length < data.length) {
       this.reserve(1);
     }
   }
 
+  // Appends `length` bytes that start `distance` bytes before the end; when distance < length the source overlaps the bytes being written, as in an LZ77 back-reference, and repeats the last distance bytes (RFC 1951, 3.2.3).
   copy(distance: number, length: number, offset: number): void {
-    if (distance < 1 || distance > this.bytes.length || distance > 32_768) {
+    if (distance < 1 || distance > this.used || distance > 32_768) {
       throw new ParseError('invalid backward distance', offset, 'stream-data');
     }
     this.reserve(length);
-    this.bytes.copyBack(distance, length);
+    const buffer = this.buffer;
+    const target = this.used;
+    const source = target - distance;
+    if (length <= SHORT_COPY) {
+      for (let index = 0; index < length; index++) {
+        buffer[target + index] = buffer[source + index] ?? 0;
+      }
+    } else if (distance >= length) {
+      buffer.copyWithin(target, source, source + length);
+    } else if (distance === 1) {
+      buffer.fill(buffer[source] ?? 0, target, target + length);
+    } else {
+      // Each step copies the run already written, which repeats with period distance, doubling it.
+      for (let copied = 0; copied < length;) {
+        const step = Math.min(distance + copied, length - copied);
+        buffer.copyWithin(target + copied, source, source + step);
+        copied += step;
+      }
+    }
+    this.used += length;
   }
 
   toUint8Array(): Uint8Array<ArrayBuffer> {
-    return this.bytes.toUint8Array();
+    return this.buffer.slice(0, this.used);
   }
 }
 
