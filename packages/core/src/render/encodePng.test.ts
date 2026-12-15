@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
+import { deflateZlib } from '../flate/deflate.ts';
 import { inflateZlib } from '../flate/inflate.ts';
 import { decodePng, pngToRgba8 } from '../png/decodePng.ts';
 
@@ -54,6 +55,70 @@ const filterTags = (chunks: ReadonlyArray<Chunk>, rowBytes: number): Array<numbe
     tags.push(filtered[offset] ?? -1);
   }
   return tags;
+};
+
+// PNG Third Edition, 9.4, written out here so that the reference shares no code with the encoder.
+const referencePaeth = (left: number, above: number, corner: number): number => {
+  const estimate = left + above - corner;
+  const toLeft = Math.abs(estimate - left);
+  const toAbove = Math.abs(estimate - above);
+  const toCorner = Math.abs(estimate - corner);
+  if (toLeft <= toAbove && toLeft <= toCorner) {
+    return left;
+  }
+  return toAbove <= toCorner ? above : corner;
+};
+
+// Filters each row under all five filters of PNG Third Edition, 9.2 to 9.4, and keeps the one whose bytes, read as signed, have the smallest sum of absolute values, ties going to the lowest filter number.
+const referenceFiltered = (width: number, height: number, rgba: Uint8Array, channels: 3 | 4): Uint8Array => {
+  const rowBytes = width * channels;
+  const sample = (x: number, y: number, channel: number): number => (x < 0 || y < 0 ? 0 : (rgba[(y * width + x) * 4 + channel] ?? 0));
+  const output = new Uint8Array(height * (rowBytes + 1));
+  for (let y = 0; y < height; y++) {
+    let best = new Uint8Array();
+    let bestTag = -1;
+    let bestScore = Number.POSITIVE_INFINITY;
+    for (let tag = 0; tag < 5; tag++) {
+      const row = new Uint8Array(rowBytes);
+      for (let x = 0; x < width; x++) {
+        for (let channel = 0; channel < channels; channel++) {
+          const left = sample(x - 1, y, channel);
+          const above = sample(x, y - 1, channel);
+          const predictions = [0, left, above, Math.floor((left + above) / 2), referencePaeth(left, above, sample(x - 1, y - 1, channel))];
+          row[x * channels + channel] = sample(x, y, channel) - (predictions[tag] ?? 0);
+        }
+      }
+      const score = row.reduce((sum, byte) => sum + (byte < 128 ? byte : 256 - byte), 0);
+      if (score < bestScore) {
+        best = row;
+        bestTag = tag;
+        bestScore = score;
+      }
+    }
+    output[y * (rowBytes + 1)] = bestTag;
+    output.set(best, y * (rowBytes + 1) + 1);
+  }
+  return output;
+};
+
+interface FilteredStreams {
+  readonly filtered: Uint8Array;
+  readonly idat: Uint8Array;
+}
+
+interface ReferenceComparison {
+  readonly actual: FilteredStreams;
+  readonly expected: FilteredStreams;
+}
+
+// The PNG's filtered scanlines and IDAT data, beside the reference's scanlines and their zlib stream at level 1, the level these tests encode at.
+const againstReference = (png: Uint8Array, width: number, height: number, rgba: Uint8Array, opaque: boolean): ReferenceComparison => {
+  const idat = parseChunks(png).find(chunk => chunk.type === 'IDAT');
+  if (idat === undefined) {
+    throw new Error('Missing IDAT');
+  }
+  const filtered = referenceFiltered(width, height, rgba, opaque ? 3 : 4);
+  return { actual: { filtered: inflateZlib(idat.data).data, idat: idat.data }, expected: { filtered, idat: deflateZlib(filtered, { level: 1 }) } };
 };
 
 const noise = (length: number): Uint8Array<ArrayBuffer> => {
@@ -301,7 +366,122 @@ it('reserves the assembly bound of a large stored image exactly', () => {
   expect(under).toThrow(expect.objectContaining({ reason: 'max-render-bytes' }));
 });
 
+// A row that repeats the row above scores 0 under Up, and None takes the tie only where every written sample is 0.
+it.each([
+  { name: 'black RGB rows', rgba: [0, 0, 0, 255], opaque: true, tags: [0, 0, 0] },
+  { name: 'transparent black rows', rgba: [0, 0, 0, 0], opaque: false, tags: [0, 0, 0] },
+  { name: 'opaque black RGBA rows', rgba: [0, 0, 0, 255], opaque: false, tags: [1, 2, 2] },
+  { name: 'rows of one alpha sample', rgba: [0, 0, 0, 1], opaque: false, tags: [1, 2, 2] },
+])('chooses filter $tags for repeated $name', ({ rgba: pixel, opaque, tags }) => {
+  const rgba = Uint8Array.from({ length: 3 * 3 * 4 }, (_, index) => pixel[index % 4] ?? 0);
+  const png = encodePng(3, 3, rgba, { opaque });
+  expect(filterTags(parseChunks(png), 3 * (opaque ? 3 : 4))).toEqual(tags);
+  const { actual, expected } = againstReference(png, 3, 3, rgba, opaque);
+  expect(actual).toEqual(expected);
+});
+
+// Each image sits one step from a shortcut's condition, so that taking the shortcut on it writes different bytes. The row of 1s, 1s and 0s ties None with Sub, so None filters its flat pixel of 1s.
+it.each([
+  { name: 'rows that differ in their last byte', width: 3, rgba: [9, 8, 7, 6, 9, 8, 7, 6, 9, 8, 7, 6, 9, 8, 7, 6, 9, 8, 7, 6, 9, 8, 7, 5] },
+  { name: 'rows that differ in one alpha sample', width: 2, rgba: [40, 41, 42, 200, 40, 41, 42, 200, 40, 41, 42, 201, 40, 41, 42, 200] },
+  { name: 'a pixel that differs from its corner only', width: 2, rgba: [70, 71, 72, 73, 50, 51, 52, 53, 50, 51, 52, 53, 50, 51, 52, 53] },
+  { name: 'a pixel that differs from its neighbours in alpha only', width: 2, rgba: [3, 200, 9, 128, 3, 200, 9, 128, 3, 200, 9, 128, 3, 200, 9, 0] },
+  { name: 'a flat pixel in a row that None filters', width: 3, rgba: [1, 1, 1, 1, 1, 1, 1, 1, 128, 128, 128, 128, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0] },
+  { name: 'one column', width: 1, rgba: [30, 0, 0, 255, 30, 0, 0, 255, 30, 0, 1, 255, 0, 0, 0, 255] },
+  { name: 'one row', width: 4, rgba: [5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 6] },
+])('filters $name as the reference does', ({ width, rgba: samples }) => {
+  const rgba = Uint8Array.from(samples);
+  const height = rgba.length / 4 / width;
+  const { actual, expected } = againstReference(encodePng(width, height, rgba), width, height, rgba, false);
+  expect(actual).toEqual(expected);
+});
+
+// Filtered bytes reach the compressor in chunks of 65,536. The widths put a filter tag at offset 65,535 or 65,536 of the filtered stream, or end a chunk inside a pixel.
+describe.each([
+  { width: 1456, opaque: true, at: 'a filter tag at offset 65,535' },
+  { width: 1365, opaque: true, at: 'a filter tag at offset 65,536' },
+  { width: 1092, opaque: false, at: 'a filter tag at offset 65,535' },
+  { width: 1000, opaque: true, at: 'offset 65,536 inside a pixel' },
+  { width: 1000, opaque: false, at: 'offset 65,536 inside a pixel' },
+])('with $at, width $width and opaque $opaque', ({ width, opaque }) => {
+  const height = 24;
+  const alpha = (value: number): number => (opaque ? 255 : value);
+  it('filters rows that repeat a noisy first row as the reference does', () => {
+    const first = noise(width * 4);
+    const rgba = Uint8Array.from({ length: width * height * 4 }, (_, index) =>
+      index % 4 === 3 ? alpha(first[index % (width * 4)] ?? 0) : (first[index % (width * 4)] ?? 0),
+    );
+    const { actual, expected } = againstReference(encodePng(width, height, rgba, { opaque }), width, height, rgba, opaque);
+    expect(actual).toEqual(expected);
+  });
+  it('filters flat rows with one changed pixel each as the reference does', () => {
+    const rgba = new Uint8Array(width * height * 4);
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        rgba.set(x === (y * 3) % 7 ? [11, 200, 30, alpha(127)] : [10, 200, 30, alpha(128)], (y * width + x) * 4);
+      }
+    }
+    const { actual, expected } = againstReference(encodePng(width, height, rgba, { opaque }), width, height, rgba, opaque);
+    expect(actual).toEqual(expected);
+  });
+});
+
 describe('properties', () => {
+  it('filters images of repeated rows, flat areas and noise as the reference does', () => {
+    const value = fc.constantFrom(0, 1, 127, 128, 129, 255);
+    const image = fc.tuple(fc.integer({ min: 1, max: 16 }), fc.integer({ min: 1, max: 16 })).chain(([width, height]) =>
+      fc.record({
+        width: fc.constant(width),
+        height: fc.constant(height),
+        opaque: fc.boolean(),
+        rows: fc.array(
+          fc.record({
+            kind: fc.constantFrom('repeat', 'flat', 'change', 'palette', 'noise'),
+            pixel: fc.array(value, { minLength: 4, maxLength: 4 }),
+            at: fc.nat({ max: width - 1 }),
+            palette: fc.array(value, { minLength: width * 4, maxLength: width * 4 }),
+            noise: fc.uint8Array({ minLength: width * 4, maxLength: width * 4 }),
+          }),
+          { minLength: height, maxLength: height },
+        ),
+      }),
+    );
+    fc.assert(
+      fc.property(image, ({ width, height, opaque, rows }) => {
+        const stride = width * 4;
+        const rgba = new Uint8Array(width * height * 4);
+        for (const [y, row] of rows.entries()) {
+          const start = y * stride;
+          const above = y === 0 ? new Uint8Array(stride) : rgba.slice(start - stride, start);
+          if (row.kind === 'repeat' || row.kind === 'change') {
+            rgba.set(above, start);
+          }
+          if (row.kind === 'change') {
+            rgba.set(row.pixel, start + row.at * 4);
+          }
+          if (row.kind === 'flat') {
+            for (let x = 0; x < width; x++) {
+              rgba.set(row.pixel, start + x * 4);
+            }
+          }
+          if (row.kind === 'palette') {
+            rgba.set(row.palette, start);
+          }
+          if (row.kind === 'noise') {
+            rgba.set(row.noise, start);
+          }
+        }
+        if (opaque) {
+          for (let index = 3; index < rgba.length; index += 4) {
+            rgba[index] = 255;
+          }
+        }
+        const { actual, expected } = againstReference(encodePng(width, height, rgba, { opaque }), width, height, rgba, opaque);
+        expect(actual).toEqual(expected);
+      }),
+    );
+  });
+
   it('round-trips small images with generated encoding options', () => {
     const image = fc.tuple(fc.integer({ min: 1, max: 12 }), fc.integer({ min: 1, max: 12 })).chain(([width, height]) =>
       fc.record({
