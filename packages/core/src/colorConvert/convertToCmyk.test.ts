@@ -457,21 +457,29 @@ describe('output profiles read before each pass', () => {
     expect(error instanceof ValidationError ? error.message : undefined).toMatch(/^ICC profile stream cannot be read/u);
   });
 
-  // The second conversion follows the first with no save between them, which would parse the stream again.
+  // The second conversion follows the first with no save between them, which would parse the stream again. The reference sits at the top level, inside an array, inside a dictionary, two levels down, and after an entry that is not a reference.
+  const deflatedOnce = deflateZlib(fograBytes);
+  const deflatedTwice = deflateZlib(deflatedOnce);
   it.each([
-    ['filter', '/Filter 10 0 R', '/FlateDecode', pdfName('ASCIIHexDecode')],
+    ['filter', '/Filter 10 0 R', deflatedOnce, '/FlateDecode', pdfName('ASCIIHexDecode')],
     [
       'decode parameters',
       '/Filter/FlateDecode/DecodeParms 10 0 R',
+      deflatedOnce,
       '<<>>',
       pdfDictionary(new PdfDictionaryEntries([[pdfName('Predictor').bytes, pdfInteger(12)]])),
     ],
-  ] as const)('reads a DefaultCMYK profile again when an edit replaces the %s object its stream names', (_, entry, first, replacement) => {
+    ['only filter in an array', '/Filter[10 0 R]', deflatedOnce, '/FlateDecode', pdfName('ASCIIHexDecode')],
+    ['second filter in an array', '/Filter[/FlateDecode 10 0 R]', deflatedTwice, '/FlateDecode', pdfName('ASCIIHexDecode')],
+    ['predictor in a decode parameter dictionary', '/Filter/FlateDecode/DecodeParms<</Predictor 10 0 R>>', deflatedOnce, '1', pdfInteger(12)],
+    ['predictor after a direct entry', '/Filter/FlateDecode/DecodeParms<</Columns 1/Predictor 10 0 R>>', deflatedOnce, '1', pdfInteger(12)],
+    ['predictor in a decode parameter array', '/Filter[/FlateDecode]/DecodeParms[<</Predictor 10 0 R>>]', deflatedOnce, '1', pdfInteger(12)],
+  ] as const)('reads a DefaultCMYK profile again when an edit replaces the %s object its stream names', (_, entry, data, first, replacement) => {
     const document = loadDocument(
       documentBytes(
         [{ resources: '/ColorSpace<</DefaultCMYK[/ICCBased 9 0 R]>>', content: '0 0 10 10 re f' }],
         [
-          { number: 9, body: streamBody(`/N 4${entry}`, latin1Text(deflateZlib(fograBytes))) },
+          { number: 9, body: streamBody(`/N 4${entry}`, latin1Text(data)) },
           { number: 10, body: first },
         ],
       ),
