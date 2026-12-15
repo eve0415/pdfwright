@@ -180,8 +180,10 @@ const checkTree = (tree: Huffman, check: TreeCheck, kind: TreeKind, offset: numb
 /** What the block decoders read from: bit fields and Huffman codes in RFC 1951, 3.1.1 order, and the position in bits for error offsets. */
 export type DeflateBits = Pick<BitReader, 'bitPosition' | 'readBits' | 'readCode'>;
 
-/** The fixed literal/length and distance codes of RFC 1951, 3.2.6. */
-export const FIXED: readonly [Huffman, Huffman] = [new Huffman(FIXED_LITERAL_LENGTHS, 0), new Huffman(FIXED_DISTANCE_LENGTHS, 0)];
+let fixed: readonly [Huffman, Huffman] | undefined;
+
+/** The fixed literal/length and distance codes of RFC 1951, 3.2.6, built on the first call. */
+export const fixedTrees = (): readonly [Huffman, Huffman] => (fixed ??= [new Huffman(FIXED_LITERAL_LENGTHS, 0), new Huffman(FIXED_DISTANCE_LENGTHS, 0)]);
 
 const repeatCount = (symbol: number, reader: DeflateBits): number => {
   if (symbol === 16) {
@@ -310,7 +312,7 @@ const decodeRaw = (data: Uint8Array, output: InflateOutput, check: TreeCheck): D
       }
       copyStored(reader, output, length);
     } else if (blockType === 1 || blockType === 2) {
-      const trees = blockType === 1 ? FIXED : dynamicTrees(reader, check);
+      const trees = blockType === 1 ? fixedTrees() : dynamicTrees(reader, check);
       decodeCompressed(reader, output, trees);
     } else {
       throw new ParseError('reserved deflate block type', Math.ceil(reader.bitPosition / 8), 'stream-data');
@@ -335,7 +337,7 @@ const decodeRawSpans = (reader: SpanBitReader, output: InflateOutput): DecodedRa
       }
       copyStoredSpans(reader, output, length);
     } else if (blockType === 1 || blockType === 2) {
-      const trees = blockType === 1 ? FIXED : dynamicTrees(reader, 'oversubscribed');
+      const trees = blockType === 1 ? fixedTrees() : dynamicTrees(reader, 'oversubscribed');
       decodeCompressed(reader, output, trees);
     } else {
       throw new ParseError('reserved deflate block type', Math.ceil(reader.bitPosition / 8), 'stream-data');
@@ -527,7 +529,7 @@ const decodeChunks = function* (
         chunk = output.take();
       }
     } else if (blockType === 1 || blockType === 2) {
-      const trees = blockType === 1 ? FIXED : dynamicTrees(reader, 'oversubscribed');
+      const trees = blockType === 1 ? fixedTrees() : dynamicTrees(reader, 'oversubscribed');
       for (const chunk of decodeCompressedChunks(reader, output, trees)) {
         checksum = updateAdler32(checksum, chunk);
         yield chunk;

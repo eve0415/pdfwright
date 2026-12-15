@@ -1,4 +1,4 @@
-import { DISTANCE_BASE, DISTANCE_CODE, LENGTH_BASE, LENGTH_CODE } from './tables.ts';
+import { DISTANCE_BASE, DISTANCE_CODE, fillCodeTables, LENGTH_BASE, LENGTH_CODE } from './tables.ts';
 
 interface LevelLimits {
   chain: number;
@@ -32,6 +32,7 @@ export interface TokenList {
 
 // A token is one 32-bit word: bits 0-8 hold the literal/length symbol (a literal byte is below 256), and for a match bits 9-13 hold the distance symbol, bits 14-18 the length extra value and bits 19-31 the distance extra value (RFC 1951, 3.2.5).
 export const matchToken = (length: number, distance: number): number => {
+  fillCodeTables();
   const lengthCode = LENGTH_CODE[length - 3] ?? 0;
   const distanceCode = DISTANCE_CODE[distance <= 256 ? distance - 1 : 256 + ((distance - 1) >>> 7)] ?? 0;
   return (257 + lengthCode) | (distanceCode << 9) | ((length - (LENGTH_BASE[lengthCode] ?? 0)) << 14) | ((distance - (DISTANCE_BASE[distanceCode] ?? 0)) << 19);
