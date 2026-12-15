@@ -3,7 +3,19 @@ import { describe, expect, it } from 'vitest';
 
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 
+import { decimalRational, formatRational } from './decimal.ts';
 import { DEFAULT_FRACTION_DIGITS, formatInteger, formatNumber } from './formatNumber.ts';
+
+// The exact rational of the shortest round-trip text, rounded with BigInt arithmetic: the result and the refusal formatNumber must match for every input.
+const reference = (value: number, fractionDigits: number): string => formatRational(decimalRational(value), fractionDigits);
+
+const outcome = (format: () => string): readonly [string, string] => {
+  try {
+    return ['value', format()];
+  } catch (error) {
+    return error instanceof InvalidArgumentError ? ['InvalidArgumentError', error.message] : ['other', String(error)];
+  }
+};
 
 describe('number formatting', () => {
   it('preserves the integers either side of zero while normalizing negative zero', () => {
@@ -76,6 +88,28 @@ describe('number formatting', () => {
       expect(() => formatInteger(value)).toThrow(InvalidArgumentError);
     }
   });
+
+  // ECMA-262 Number::toString switches to exponent text below 1e-6 and from 1e21 in magnitude, which the first four pairs straddle; the rest reach the range check, the extremes, zero, the refusals, ties and a carry.
+  it.each([
+    [1e-6, 9.999999999999997e-7],
+    [-1e-6, -9.999999999999997e-7],
+    [999_999_999_999_999_900_000, 1e21],
+    [-999_999_999_999_999_900_000, -1e21],
+    [3.403e38, 3.404e38],
+    [5e-324, -5e-324],
+    [Number.MAX_VALUE, -Number.MAX_VALUE],
+    [0, -0],
+    [Number.NaN, Infinity],
+    [-Infinity, 0.5],
+    [9.5, -99.5],
+    [-0.000005, 0.99999999995],
+  ])('matches the BigInt rounding of %s and %s at every digit count, valid or not', (...values) => {
+    for (const value of values) {
+      for (const digits of [-1, 0, 0.5, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, Number.NaN]) {
+        expect(outcome(() => formatNumber(value, digits))).toStrictEqual(outcome(() => reference(value, digits)));
+      }
+    }
+  });
 });
 
 describe('properties', () => {
@@ -103,6 +137,39 @@ describe('properties', () => {
       fc.property(exact, ([number, digits]) => {
         expect(formatNumber(number, digits)).toBe(Object.is(number, -0) ? '0' : String(number));
       }),
+    );
+  });
+
+  const digitCount = fc.integer({ min: -1, max: 11 });
+
+  it('matches the BigInt rounding of the shortest decimal text for magnitudes from 1e-40 to 1e12', () => {
+    const scaled = fc
+      .tuple(fc.integer({ min: -999_999_999, max: 999_999_999 }), fc.integer({ min: 0, max: 40 }))
+      .map(([integer, scale]) => integer / 10 ** scale);
+    const wide = fc.double({ min: -1e12, max: 1e12, noNaN: true });
+    fc.assert(
+      fc.property(fc.oneof(scaled, wide), digitCount, (number, digits) => {
+        expect(outcome(() => formatNumber(number, digits))).toStrictEqual(outcome(() => reference(number, digits)));
+      }),
+      { numRuns: 1000 },
+    );
+  });
+
+  // Digits biased to 0, 4, 5 and 9 put exact ties, odd and even kept digits and runs of 9s that carry into the integer part right at the cut.
+  it('matches the BigInt rounding at the cut: ties to even, carries through 9s and results that round to zero', () => {
+    const digit = fc.oneof(fc.constantFrom(0, 4, 5, 9), fc.integer({ min: 0, max: 9 }));
+    const digitText = (length: number) => fc.array(digit, { minLength: length, maxLength: length }).map(list => list.join(''));
+    const whole = fc.oneof(fc.constantFrom('0', '1', '9', '99', '999999'), fc.nat({ max: 999_999_999 }).map(String));
+    const cut = fractionDigits.chain(digits =>
+      fc
+        .tuple(fc.boolean(), whole, digitText(digits), digit, fc.integer({ min: 0, max: 4 }).chain(digitText))
+        .map(([negative, integer, kept, next, tail]) => [Number(`${negative ? '-' : ''}${integer}.${kept}${String(next)}${tail}`), digits] as const),
+    );
+    fc.assert(
+      fc.property(cut, ([number, digits]) => {
+        expect(formatNumber(number, digits)).toBe(reference(number, digits));
+      }),
+      { numRuns: 1000 },
     );
   });
 });
