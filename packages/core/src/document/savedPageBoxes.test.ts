@@ -47,13 +47,29 @@ const bleedBoxNamingAnotherGeneration = (generationMismatch: 'error' | 'null', n
 
 const boxNames: ReadonlyArray<BoxName> = ['MediaBox', 'CropBox', 'BleedBox', 'TrimBox', 'ArtBox'];
 
-// Pages 3, 4 and 5 under page tree node 2, which holds `node`; each page holds `page`, page 4 `second` too, and object 6, when given, holds `six`. The document keeps no parsed object, so a save parses again every object it reads and reports it to `reads`.
-const threePages = ({ node = '', page = '/MediaBox[0 0 100 100]', second = '', six }: { node?: string; page?: string; second?: string; six?: string }) => {
+// Pages 3, 4 and 5 under page tree node 2, which holds `node`, or, when `nested`, under node 7, which sits under node 2; each page holds `page`, page 4 `second` too, and object 6, when given, holds `six`. The document keeps no parsed object, so a save parses again every object it reads and reports it to `reads`.
+const threePages = ({
+  node = '',
+  page = '/MediaBox[0 0 100 100]',
+  second = '',
+  six,
+  nested = false,
+}: {
+  node?: string;
+  page?: string;
+  second?: string;
+  six?: string;
+  nested?: boolean;
+}) => {
+  const parent = nested ? 7 : 2;
   const objects: Array<TestObject> = [
     { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
-    { number: 2, body: `<</Type/Pages/Kids[3 0 R 4 0 R 5 0 R]/Count 3${node}>>` },
-    ...[3, 4, 5].map(number => ({ number, body: `<</Type/Page/Parent 2 0 R/Resources<<>>${page}${number === 4 ? second : ''}>>` })),
+    { number: 2, body: `<</Type/Pages/Kids[${nested ? '7 0 R' : '3 0 R 4 0 R 5 0 R'}]/Count 3${node}>>` },
+    ...[3, 4, 5].map(number => ({ number, body: `<</Type/Page/Parent ${String(parent)} 0 R/Resources<<>>${page}${number === 4 ? second : ''}>>` })),
   ];
+  if (nested) {
+    objects.push({ number: 7, body: '<</Type/Pages/Parent 2 0 R/Kids[3 0 R 4 0 R 5 0 R]/Count 3>>' });
+  }
   if (six !== undefined) {
     objects.push({ number: 6, body: six });
   }
@@ -68,6 +84,35 @@ const threePages = ({ node = '', page = '/MediaBox[0 0 100 100]', second = '', s
 };
 
 const corners = (values: ReadonlyArray<number>) => pdfArray(values.map(value => pdfInteger(value)));
+
+const setNodeBox = (document: LoadedDocument, name: BoxName, values: ReadonlyArray<number>) => {
+  const node = document.get(pdfReference(2, 0));
+  if (node.kind !== 'dictionary') {
+    throw new Error('expected the page tree node to be a dictionary');
+  }
+  node.entries.set(pdfName(name).bytes, corners(values));
+  document.set(pdfReference(2, 0), pdfDictionary(node.entries));
+};
+
+// Page 4 names its box through object 6, which the edit changes: a MediaBox loses its area, and any other box grows past the MediaBox of 100 by 100.
+const indirectBoxReach = (name: BoxName) =>
+  name === 'MediaBox'
+    ? {
+        reach: 'an indirect MediaBox array',
+        pages: { node: '/MediaBox[0 0 100 100]', page: '', second: '/MediaBox 6 0 R', six: '[0 0 100 100]' },
+        edit: (document: LoadedDocument) => {
+          document.set(pdfReference(6, 0), corners([0, 0, 0, 100]));
+        },
+        message: /MediaBox has zero area/u,
+      }
+    : {
+        reach: `an indirect ${name} array`,
+        pages: { second: `/${name} 6 0 R`, six: '[0 0 50 50]' },
+        edit: (document: LoadedDocument) => {
+          document.set(pdfReference(6, 0), corners([0, 0, 150, 150]));
+        },
+        message: new RegExp(`${name} extends beyond the MediaBox`, 'u'),
+      };
 
 describe.each(['incremental', 'full'] as const)('%s page box saves', mode => {
   it.each(['own', 'inherited', 'indirect'] as const)('checks a rounded TrimBox against the preserved %s MediaBox', media => {
@@ -137,14 +182,7 @@ describe.each(['incremental', 'full'] as const)('%s page box saves', mode => {
 
   // The edit reaches the box of page 4 through an object other than the page and its page tree node, or through the node; page 4 itself is not edited.
   it.each([
-    {
-      reach: 'an indirect box array',
-      pages: { second: '/TrimBox 6 0 R', six: '[0 0 50 50]' },
-      edit: (document: LoadedDocument) => {
-        document.set(pdfReference(6, 0), corners([0, 0, 150, 150]));
-      },
-      message: /TrimBox extends beyond the MediaBox/u,
-    },
+    ...boxNames.map(name => indirectBoxReach(name)),
     {
       reach: 'an indirect box coordinate',
       pages: { second: '/TrimBox[0 0 50 6 0 R]', six: '50' },
@@ -173,14 +211,18 @@ describe.each(['incremental', 'full'] as const)('%s page box saves', mode => {
       reach: 'an edited page tree node',
       pages: { node: '/MediaBox[0 0 100 100]', page: '' },
       edit: (document: LoadedDocument) => {
-        const node = document.get(pdfReference(2, 0));
-        if (node.kind !== 'dictionary') {
-          throw new Error('expected the page tree node to be a dictionary');
-        }
-        node.entries.set(pdfName('MediaBox').bytes, corners([0, 0, 0, 100]));
-        document.set(pdfReference(2, 0), pdfDictionary(node.entries));
+        setNodeBox(document, 'MediaBox', [0, 0, 0, 100]);
       },
       message: /MediaBox has zero area/u,
+    },
+    // Page 3, checked first, takes the edited CropBox inside its MediaBox; page 4, under the same node 7, takes it past its own smaller MediaBox.
+    {
+      reach: 'an edited page tree node two levels up',
+      pages: { nested: true, node: '/MediaBox[0 0 100 100]/CropBox[0 0 80 80]', page: '', second: '/MediaBox[0 0 50 50]' },
+      edit: (document: LoadedDocument) => {
+        setNodeBox(document, 'CropBox', [0, 0, 90, 90]);
+      },
+      message: /CropBox extends beyond the MediaBox/u,
     },
   ])('checks a box that $reach changes on a page the edit does not name', ({ pages, edit, message }) => {
     const { document } = threePages(pages);
