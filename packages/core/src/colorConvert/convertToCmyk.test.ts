@@ -528,6 +528,26 @@ describe('output profiles read before each pass', () => {
     }
     expect(converted(nested)).toStrictEqual(converted(pdfArray([])));
   });
+
+  // Only a profile that decodes is kept, so a second conversion of the same document decodes it again.
+  it('refuses an unreadable DefaultCMYK profile again in a second conversion of the same document', () => {
+    const document = loadDocument(
+      documentBytes(
+        [{ resources: '/ColorSpace<</DefaultCMYK[/ICCBased 9 0 R]>>', content: '0 0 10 10 re f' }],
+        [{ number: 9, body: streamBody('/N 4/Filter/FlateDecode', '\u0001\u0002\u0003\u0004') }],
+      ),
+    );
+    const refusals = [1, 2].map(() => {
+      try {
+        convertToCmyk(document, cmykOptions);
+      } catch (error: unknown) {
+        return error;
+      }
+      return undefined;
+    });
+    expect(refusals).toStrictEqual([expect.any(ValidationError), expect.any(ValidationError)]);
+    expect(refusals).toMatchObject([{ reason: 'unreadable-resource' }, { reason: 'unreadable-resource' }]);
+  });
 });
 
 describe('refused shading functions', () => {
