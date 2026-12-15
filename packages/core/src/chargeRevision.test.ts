@@ -53,6 +53,9 @@ const revisionMessage = 'Raise CHARGE_REVISION and record the new charges when a
 const { 'walkPaints.formContentPastCount': expectedFormCountCharge, ...expectedCharges } = expected.charges;
 const expectedInputs = {
   paintsSource: '6c91e1623913408840822babfb384a5b84937a29a0af1006d5a7d68ddc37d8bd',
+  inlineLzwAppearancesSource: 'fefb54981be20157cfe88ccec15d0312c1c1a6da8db0e6ee9772b4e533afb646',
+  javascriptNameTreeSource: 'c0bb8e72b255c1685e7934745149e87ff127ef2a6f65ea231a754200c004e962',
+  lzwFilterFoundSource: 'e5d3e88fe5e8b581dd945c65c0a767c5950df2769b0ba2a1978fce61fb733fae',
   keptFormContentSource: '256935c34cb9811d734269160281056da69e6cb221093f682e4366c3532e5d43',
   formContentPastBoundSource: '2d38e6d5a76fd1aaa3d5986208c026dd91f79576f674e868a8f2bbbb3d5a22d5',
   textSource: 'e0f14616bf13cc67a923ada6e8193d79341b6af53f21c40b12d179583e70eeea',
@@ -289,6 +292,48 @@ const onePage = (
         ...objects,
       ],
       objectStreams: members.length === 0 ? [] : [{ number: 90, members }],
+    },
+  ]).bytes;
+
+// A page whose content holds an LZW inline image, which decides the PDF/X-4 LZW rule before the rule reads forms or appearances, beside 20 annotations, reachable from the page's resources, whose appearances are one indirect dictionary.
+const inlineLzwAppearancesSource = () =>
+  onePage('/Private 6 0 R', 'BI /W 1 /H 1 /BPC 8 /CS /G /F /LZW ID\nX\nEI', [
+    { number: 6, body: `[${Array.from({ length: 20 }, (_, index) => `${String(10 + index)} 0 R`).join(' ')}]` },
+    { number: 7, body: '<</N 8 0 R/D<</On 8 0 R/Off 8 0 R>>>>' },
+    { number: 8, body: streamBody(`/BBox[0 0 1 1]/Extra[${'1 '.repeat(500)}]`, 'q Q') },
+    ...Array.from({ length: 20 }, (_, index) => ({ number: 10 + index, body: '<</Type/Annot/Subtype/Square/Rect[0 0 1 1]/AP 7 0 R>>' })),
+  ]);
+
+// A JavaScript name tree, which decides the PDF/X-4 JavaScript rule before the rule reads actions, beside 20 actions whose S entries are one indirect name.
+const javascriptNameTreeSource = () =>
+  buildPdf([
+    {
+      xref: 'classic',
+      trailer: '/Root 1 0 R',
+      objects: [
+        { number: 1, body: '<</Type/Catalog/Pages 2 0 R/Names<</JavaScript<<>>>>/Actions 5 0 R>>' },
+        { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+        { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]>>' },
+        { number: 5, body: `[${Array.from({ length: 20 }, (_, index) => `<</S 6 0 R/Index ${String(index)}>>`).join(' ')}]` },
+        { number: 6, body: `/${'J'.repeat(120)}` },
+      ],
+    },
+  ]).bytes;
+
+// A stream with an LZWDecode filter, which the PDF/X-4 LZW search meets first and which decides the rule, beside 10 streams whose Filter is one indirect name that the search no longer needs to read.
+const lzwFilterFoundSource = () =>
+  buildPdf([
+    {
+      xref: 'classic',
+      trailer: '/Root 1 0 R',
+      objects: [
+        { number: 1, body: `<</Type/Catalog/Pages 2 0 R/Extra[5 0 R ${Array.from({ length: 10 }, (_, index) => `${String(10 + index)} 0 R`).join(' ')}]>>` },
+        { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+        { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]>>' },
+        { number: 5, body: streamBody('/Filter/LZWDecode', 'x') },
+        { number: 6, body: `/${'F'.repeat(4000)}` },
+        ...Array.from({ length: 10 }, (_, index) => ({ number: 10 + index, body: streamBody('/Filter 6 0 R', 'x') })),
+      ],
     },
   ]).bytes;
 
@@ -2975,6 +3020,9 @@ const conversionOptions = {
 
 const inputs = {
   paintsSource: paintsSource(),
+  inlineLzwAppearancesSource: inlineLzwAppearancesSource(),
+  javascriptNameTreeSource: javascriptNameTreeSource(),
+  lzwFilterFoundSource: lzwFilterFoundSource(),
   keptFormContentSource: Uint8Array.from(keptFormContentPage(2_097_152, 2_097_152)),
   formContentPastBoundSource: Uint8Array.from(keptFormContentPage(2_097_152, 2_097_153)),
   textSource: textSource(),
@@ -3727,6 +3775,46 @@ const chargeMeasurements = () => {
         };
       }),
     'checkPdfX4.paints': () => charged(paints, document => checkPdfX4(document)),
+    'checkPdfX4.paintsWithoutCache': () =>
+      chargedOn(() => {
+        const document = loadDocument(paints, { parsedObjectCacheBytes: 0 });
+        return {
+          documents: [document],
+          call: () => {
+            checkPdfX4(document);
+          },
+        };
+      }),
+    'checkPdfX4.inlineLzwAppearancesWithoutCache': () =>
+      chargedOn(() => {
+        const document = loadDocument(inputs.inlineLzwAppearancesSource, { parsedObjectCacheBytes: 0 });
+        return {
+          documents: [document],
+          call: () => {
+            checkPdfX4(document);
+          },
+        };
+      }),
+    'checkPdfX4.javascriptNameTreeWithoutCache': () =>
+      chargedOn(() => {
+        const document = loadDocument(inputs.javascriptNameTreeSource, { parsedObjectCacheBytes: 0 });
+        return {
+          documents: [document],
+          call: () => {
+            checkPdfX4(document);
+          },
+        };
+      }),
+    'checkPdfX4.lzwFilterFoundWithoutCache': () =>
+      chargedOn(() => {
+        const document = loadDocument(inputs.lzwFilterFoundSource, { parsedObjectCacheBytes: 0 });
+        return {
+          documents: [document],
+          call: () => {
+            checkPdfX4(document);
+          },
+        };
+      }),
     'compareDocuments.pages': () =>
       chargedOn(() => {
         const a = loadDocument(inputs.compareSourceA);

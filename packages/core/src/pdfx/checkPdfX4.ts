@@ -56,6 +56,8 @@ interface Context {
   readonly unreadable: number;
   /** The PDF version the document conforms to, which decides how its text strings are decoded. */
   readonly version: number;
+  /** The one walk of every reachable object that the rules searching them share; a rule calls it only when every reachable object could be read. */
+  readonly walk: () => Walk;
 }
 
 const key = (name: string): Uint8Array => pdfName(name).bytes;
@@ -209,40 +211,26 @@ const checkBoxes: Check = context => {
   return passed('each page has one print-area box inside its media, bleed and crop boxes');
 };
 
-const visitAll = (context: Context, predicate: (value: PdfObject) => boolean): boolean => {
-  const work: Array<PdfObject> = [];
-  for (const [number, generation] of context.reachable) {
-    work.push(context.internals.objects.resolve(number, generation));
-  }
-  for (let value = work.pop(); value !== undefined; value = work.pop()) {
-    if (predicate(value)) {
-      return true;
-    }
-    if (value.kind === 'array') {
-      for (const item of value.items) {
-        work.push(item);
-      }
-    } else if (value.kind === 'dictionary' || value.kind === 'stream') {
-      const entries = value.kind === 'dictionary' ? value.entries : value.dictionary;
-      for (const [, child] of entries.entries()) {
-        work.push(child);
-      }
-    }
-  }
-  return false;
-};
-
 // Reads a name that may be an indirect reference; a reference the loader refuses reads as undefined, and the caller learns it was unresolved.
 type NameReader = (value: PdfDirectObject | undefined) => string | undefined;
+type Forbidden = (value: PdfObject, name: NameReader) => boolean;
+type Stream = Extract<PdfObject, { kind: 'stream' }>;
 
-const globalCheck = (context: Context, forbidden: (value: PdfObject, name: NameReader) => boolean, what: string): Outcome => {
-  if (context.unreadable > 0) {
-    return unchecked(
-      `PDF/X-4 restricts ${what}, and this rule cannot check every occurrence because ${String(context.unreadable)} reachable objects could not be read`,
-    );
-  }
-  // A reference the loader refuses, such as one naming another generation, leaves its value unknown; a forbidden value found elsewhere, in the same dictionary too, is still reported.
-  const unresolved: Array<string> = [];
+// Whether a rule found a forbidden value among the reachable objects, and how many references the loader refused while it looked.
+interface Scan {
+  readonly found: boolean;
+  readonly unresolved: number;
+}
+
+interface Search {
+  readonly visit: (value: PdfObject) => void;
+  readonly scan: () => Scan;
+}
+
+// A reference the loader refuses, such as one naming another generation, leaves its value unknown; a forbidden value found elsewhere, in the same dictionary too, is still reported.
+const search = (context: Context, forbidden: Forbidden): Search => {
+  let found = false;
+  let unresolved = 0;
   const guarded = <T>(read: () => T, otherwise: T): T => {
     try {
       return read();
@@ -250,21 +238,19 @@ const globalCheck = (context: Context, forbidden: (value: PdfObject, name: NameR
       if (!isUnreadableObject(error)) {
         throw error;
       }
-      unresolved.push(error.message);
+      unresolved += 1;
       return otherwise;
     }
   };
   const name: NameReader = value => guarded(() => resolvedName(context, value), undefined);
-  const found = visitAll(context, value => guarded(() => forbidden(value, name), false));
-  if (found) {
-    return violation(`${what} was found`);
-  }
-  if (unresolved.length > 0) {
-    return unchecked(
-      `PDF/X-4 restricts ${what}, and this rule cannot check every occurrence because ${String(unresolved.length)} references could not be resolved`,
-    );
-  }
-  return passed(`no ${what} was found in reachable objects`);
+  return {
+    visit: value => {
+      if (!found) {
+        found = guarded(() => forbidden(value, name), false);
+      }
+    },
+    scan: () => ({ found, unresolved }),
+  };
 };
 
 const hasName = (context: Context, value: PdfDirectObject | undefined, expected: string, name: NameReader = item => resolvedName(context, item)): boolean => {
@@ -300,61 +286,175 @@ const inlineLzw = (context: Context, bytes: StreamBytes | ReadonlyArray<StreamBy
   return false;
 };
 
+const indirect = (value: PdfDirectObject | undefined): boolean => value?.kind === 'reference';
+
 // ISO 32000-1:2008, 7.8.2 and 8.9.7: inline images occur in content streams, which are page contents, form XObjects, tiling patterns, annotation appearance streams and Type 3 glyph descriptions.
 // Glyph descriptions are found through the CharProcs of a Type 3 font (9.6.5, Table 112), and appearance streams through an annotation's AP entry (12.5.5, Table 168), whether or not their own dictionary carries a Subtype.
-const contentStreams = (context: Context): Set<Extract<PdfObject, { kind: 'stream' }>> => {
+// The walk keeps the streams and dictionaries whose entries may name a content stream, and the references in them are read only when the LZW rule asks: forms and tiling patterns in the order of the reachable objects, then glyphs and appearances in the order the walk meets them.
+const contentStreams = (context: Context) => {
   const { objects } = context.internals;
-  const streams = new Set<Extract<PdfObject, { kind: 'stream' }>>();
-  const add = (value: PdfDirectObject | undefined): void => {
-    const resolved = objects.deref(value);
-    if (resolved?.kind === 'stream') {
-      streams.add(resolved);
-    }
-  };
   const subtypeKey = key('Subtype');
+  const patternTypeKey = key('PatternType');
+  const charProcsKey = key('CharProcs');
+  const appearanceKey = key('AP');
   const subtypeOf = (entries: PdfDictionaryEntries): string | undefined => nameOf(objects.deref(entries.get(subtypeKey)));
-  for (const [number, generation] of context.reachable) {
-    const object = objects.resolve(number, generation);
-    if (object.kind !== 'stream') {
-      continue;
-    }
-    const patternType = objects.deref(object.dictionary.get(key('PatternType')));
-    if (subtypeOf(object.dictionary) === 'Form' || (patternType?.kind === 'integer' && patternType.value === 1)) {
-      streams.add(object);
-    }
-  }
-  visitAll(context, value => {
-    if (value.kind !== 'dictionary') {
-      return false;
-    }
-    const glyphs = subtypeOf(value.entries) === 'Type3' ? entriesOf(context, value.entries.get(key('CharProcs'))) : undefined;
-    for (const [, glyph] of glyphs?.entries() ?? []) {
-      add(glyph);
-    }
-    const appearances = entriesOf(context, value.entries.get(key('AP')));
-    for (const name of ['N', 'R', 'D']) {
-      const appearance = appearances?.get(key(name));
-      const resolved = objects.deref(appearance);
-      // Table 168: each appearance is a stream, or a subdictionary of streams keyed by appearance state.
-      if (resolved?.kind === 'dictionary') {
-        for (const [, state] of resolved.entries.entries()) {
-          add(state);
+  const isFormOrPattern = (entries: PdfDictionaryEntries): boolean => {
+    const patternType = objects.deref(entries.get(patternTypeKey));
+    return subtypeOf(entries) === 'Form' || (patternType?.kind === 'integer' && patternType.value === 1);
+  };
+  const reachableStreams: Array<Stream> = [];
+  const holders: Array<PdfDictionaryEntries> = [];
+  return {
+    reachable: (object: PdfObject): void => {
+      if (object.kind !== 'stream') {
+        return;
+      }
+      const entries = object.dictionary;
+      if (indirect(entries.get(subtypeKey)) || indirect(entries.get(patternTypeKey)) || isFormOrPattern(entries)) {
+        reachableStreams.push(object);
+      }
+    },
+    visit: (value: PdfObject): void => {
+      if (value.kind === 'dictionary' && (value.entries.has(appearanceKey) || value.entries.has(charProcsKey) || indirect(value.entries.get(subtypeKey)))) {
+        holders.push(value.entries);
+      }
+    },
+    streams: (): ReadonlySet<Stream> => {
+      const streams = new Set<Stream>();
+      const add = (value: PdfDirectObject | undefined): void => {
+        const resolved = objects.deref(value);
+        if (resolved?.kind === 'stream') {
+          streams.add(resolved);
         }
-      } else {
-        add(appearance);
+      };
+      for (const object of reachableStreams) {
+        if (isFormOrPattern(object.dictionary)) {
+          streams.add(object);
+        }
+      }
+      for (const entries of holders) {
+        const glyphs = subtypeOf(entries) === 'Type3' ? entriesOf(context, entries.get(charProcsKey)) : undefined;
+        for (const [, glyph] of glyphs?.entries() ?? []) {
+          add(glyph);
+        }
+        const appearances = entriesOf(context, entries.get(appearanceKey));
+        for (const name of ['N', 'R', 'D']) {
+          const appearance = appearances?.get(key(name));
+          const resolved = objects.deref(appearance);
+          // Table 168: each appearance is a stream, or a subdictionary of streams keyed by appearance state.
+          if (resolved?.kind === 'dictionary') {
+            for (const [, state] of resolved.entries.entries()) {
+              add(state);
+            }
+          } else {
+            add(appearance);
+          }
+        }
+      }
+      return streams;
+    },
+  };
+};
+
+const javascriptAction: Forbidden = (value, name) => value.kind === 'dictionary' && name(value.entries.get(key('S'))) === 'JavaScript';
+
+const embeddedFile: Forbidden = (value, name) => {
+  if (value.kind !== 'dictionary' && value.kind !== 'stream') {
+    return false;
+  }
+  const entries = value.kind === 'dictionary' ? value.entries : value.dictionary;
+  return (
+    entries.has(key('EmbeddedFiles')) ||
+    entries.has(key('EF')) ||
+    name(entries.get(key('Subtype'))) === 'FileAttachment' ||
+    name(entries.get(key('Type'))) === 'EmbeddedFile'
+  );
+};
+
+const externalContent: Forbidden = value =>
+  value.kind === 'stream' && (value.dictionary.has(key('Ref')) || value.dictionary.has(key('Alternates')) || value.dictionary.has(key('OPI')));
+
+interface Walk {
+  readonly javascript: () => Scan;
+  readonly additionalActions: boolean;
+  readonly lzw: Scan;
+  readonly embedded: Scan;
+  readonly external: Scan;
+  // Throws what reading them throws.
+  readonly contentStreams: () => ReadonlySet<Stream>;
+}
+
+// Every rule that searches the reachable objects does so in this one walk, so each object is resolved once.
+// A JavaScript name tree decides the JavaScript rule before it searches, so the walk keeps the dictionaries with an S entry and reads their action types only when the rule asks.
+const walkReachable = (context: Context): Walk => {
+  const actionTypeKey = key('S');
+  const actions: Array<PdfObject> = [];
+  const lzwFilter = search(context, (value, name) => value.kind === 'stream' && hasName(context, value.dictionary.get(key('Filter')), 'LZWDecode', name));
+  const embedded = search(context, embeddedFile);
+  const external = search(context, externalContent);
+  const searches = [lzwFilter, embedded, external];
+  const streams = contentStreams(context);
+  let additionalActions = false;
+  const work: Array<PdfObject> = [];
+  for (const [number, generation] of context.reachable) {
+    const object = context.internals.objects.resolve(number, generation);
+    work.push(object);
+    streams.reachable(object);
+  }
+  for (let value = work.pop(); value !== undefined; value = work.pop()) {
+    for (const each of searches) {
+      each.visit(value);
+    }
+    if (value.kind === 'dictionary' && value.entries.has(actionTypeKey)) {
+      actions.push(value);
+    }
+    additionalActions ||= value.kind === 'dictionary' && value.entries.has(key('AA'));
+    streams.visit(value);
+    if (value.kind === 'array') {
+      for (const item of value.items) {
+        work.push(item);
+      }
+    } else if (value.kind === 'dictionary' || value.kind === 'stream') {
+      const entries = value.kind === 'dictionary' ? value.entries : value.dictionary;
+      for (const [, child] of entries.entries()) {
+        work.push(child);
       }
     }
-    return false;
-  });
-  return streams;
+  }
+  return {
+    javascript: () => {
+      const javascript = search(context, javascriptAction);
+      for (const action of actions) {
+        javascript.visit(action);
+      }
+      return javascript.scan();
+    },
+    additionalActions,
+    lzw: lzwFilter.scan(),
+    embedded: embedded.scan(),
+    external: external.scan(),
+    contentStreams: streams.streams,
+  };
+};
+
+const globalCheck = (context: Context, scanOf: (walk: Walk) => Scan, what: string): Outcome => {
+  if (context.unreadable > 0) {
+    return unchecked(
+      `PDF/X-4 restricts ${what}, and this rule cannot check every occurrence because ${String(context.unreadable)} reachable objects could not be read`,
+    );
+  }
+  const { found, unresolved } = scanOf(context.walk());
+  if (found) {
+    return violation(`${what} was found`);
+  }
+  if (unresolved > 0) {
+    return unchecked(`PDF/X-4 restricts ${what}, and this rule cannot check every occurrence because ${String(unresolved)} references could not be resolved`);
+  }
+  return passed(`no ${what} was found in reachable objects`);
 };
 
 const lzw: Check = context => {
-  const streams = globalCheck(
-    context,
-    (value, name) => value.kind === 'stream' && hasName(context, value.dictionary.get(key('Filter')), 'LZWDecode', name),
-    'LZWDecode filter',
-  );
+  const streams = globalCheck(context, walk => walk.lzw, 'LZWDecode filter');
   if (streams.status !== 'passed') {
     return streams;
   }
@@ -368,7 +468,7 @@ const lzw: Check = context => {
         return violation('LZW filter was found in an inline image');
       }
     }
-    for (const object of contentStreams(context)) {
+    for (const object of context.walk().contentStreams()) {
       const bytes = decodedBytes(context.internals, object);
       if (typeof bytes === 'string') {
         return unchecked(
@@ -393,12 +493,13 @@ const javascript: Check = context => {
   if (names?.has(key('JavaScript')) === true) {
     return violation('the JavaScript name tree is present');
   }
-  const script = globalCheck(context, (value, name) => value.kind === 'dictionary' && name(value.entries.get(key('S'))) === 'JavaScript', 'JavaScript action');
+  const script = globalCheck(context, walk => walk.javascript(), 'JavaScript action');
   if (script.status !== 'passed') {
     return script;
   }
-  const additional = visitAll(context, value => value.kind === 'dictionary' && value.entries.has(key('AA')));
-  return additional ? unchecked('ISO 15930-7:2010, 6.18 sets restrictions on non-JavaScript additional actions, and this rule does not check them') : script;
+  return context.walk().additionalActions
+    ? unchecked('ISO 15930-7:2010, 6.18 sets restrictions on non-JavaScript additional actions, and this rule does not check them')
+    : script;
 };
 
 const forms: Check = context => {
@@ -470,29 +571,8 @@ const checks: Readonly<Record<PdfX4RuleId, Check>> = {
   'X4-ANNOTS': () => needsClause('6.17 (print area and PrinterMark annotation placement)'),
   'X4-TRANSFER': () => needsClause('6.13 (whether TR2 /Default is permitted)'),
   'X4-LZW': lzw,
-  'X4-EMBEDDED': context =>
-    globalCheck(
-      context,
-      (value, name) => {
-        if (value.kind !== 'dictionary' && value.kind !== 'stream') {
-          return false;
-        }
-        const entries = value.kind === 'dictionary' ? value.entries : value.dictionary;
-        return (
-          entries.has(key('EmbeddedFiles')) ||
-          entries.has(key('EF')) ||
-          name(entries.get(key('Subtype'))) === 'FileAttachment' ||
-          name(entries.get(key('Type'))) === 'EmbeddedFile'
-        );
-      },
-      'embedded file or FileAttachment annotation',
-    ),
-  'X4-EXTERNAL': context =>
-    globalCheck(
-      context,
-      value => value.kind === 'stream' && (value.dictionary.has(key('Ref')) || value.dictionary.has(key('Alternates')) || value.dictionary.has(key('OPI'))),
-      'reference XObject, alternate image or OPI entry',
-    ),
+  'X4-EMBEDDED': context => globalCheck(context, walk => walk.embedded, 'embedded file or FileAttachment annotation'),
+  'X4-EXTERNAL': context => globalCheck(context, walk => walk.external, 'reference XObject, alternate image or OPI entry'),
   'X4-FONTS': () => needsClause('6.5 (font embedding exemptions, including invisible text)'),
   'X4-SPOT-ALTERNATE': () => needsClause('6.4 (what counts as the same spot alternate)'),
   'X4-PS': () => needsClause('6.14 (PostScript XObjects)'),
@@ -511,6 +591,7 @@ export const checkPdfX4 = (document: LoadedDocument): PdfX4Report =>
       throw new TypeError('checkPdfX4 needs a document from loadDocument');
     }
     const reachable = reachableObjects(internals);
+    let walk: Walk | undefined;
     const context: Context = {
       document,
       internals,
@@ -519,6 +600,7 @@ export const checkPdfX4 = (document: LoadedDocument): PdfX4Report =>
       reachable: reachable.objects,
       unreadable: reachable.unreadable.length,
       version: documentVersion(internals),
+      walk: () => (walk ??= walkReachable(context)),
     };
     const findings: Array<PdfX4Finding> = pdfX4Rules.map(rule => {
       const outcome = checks[rule.id](context);

@@ -1,5 +1,5 @@
 {
-  "revision": 53,
+  "revision": 54,
   "nodeCharges": {
     "searchEndstream.unkeptBlock": 1024,
     "decodeStream.unkeptEndstream": 1455,
@@ -122,6 +122,10 @@
     "save.incrementalHeadersOnRead": 71432,
     "save.incrementalAddedObject": 663,
     "checkPdfX4.paints": 19952,
+    "checkPdfX4.paintsWithoutCache": 274768,
+    "checkPdfX4.inlineLzwAppearancesWithoutCache": 450962,
+    "checkPdfX4.javascriptNameTreeWithoutCache": 78755,
+    "checkPdfX4.lzwFilterFoundWithoutCache": 75807,
     "compareDocuments.pages": 11484,
     "page.geometry": 9545,
     "page.resourcesEntry": 4964,
