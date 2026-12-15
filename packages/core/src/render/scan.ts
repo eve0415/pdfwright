@@ -405,7 +405,7 @@ const scansByRow = (path: FlatPath, box: Bounds, width: number, height: number):
 };
 
 // Accumulate mode one row at a time: each edge adds to a row the pieces edge() adds to that row of the box's cells, and the cells hold integers, whose sums are exact in any order, so each row sums to what the box's cells give it.
-// Cells before the first a row's pieces add to sum to 0, which gives the coverage 0 already written, and the sum is constant after the last, so only the cells between them are summed and cleared for the next row.
+// Each subpath is closed, so a row's pieces sum to 0 unless one reaches the last column, where addRow drops the rest of its cover; the cells outside the touched range therefore keep the coverage 0 already written, and only the cells within it are summed and cleared for the next row.
 const scanRows = (path: FlatPath, box: Bounds, band: Bounds, coverage: Uint8Array): void => {
   const edges: Array<RowEdge> = [];
   rowEdges(path, box, (top, bottom, sign, first, end) => {
@@ -451,9 +451,6 @@ const scanRows = (path: FlatPath, box: Bounds, band: Bounds, coverage: Uint8Arra
       sum += cells[x] ?? 0;
       cells[x] = 0;
       coverage[offset + x] = accumulatedByte(sum, evenOdd);
-    }
-    if (touched.first <= touched.last) {
-      coverage.fill(accumulatedByte(sum, evenOdd), offset + touched.last + 1, offset + width);
     }
     touched.first = Infinity;
     touched.last = -Infinity;
