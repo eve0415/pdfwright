@@ -7,24 +7,39 @@ export interface BackwardBitWriter {
 
 /** Appends little-endian bit groups in the reverse order a Zstandard decoder reads them. */
 export const createBackwardBitWriter = (): BackwardBitWriter => {
-  const bytes: Array<number> = [];
-  let bitCount = 0;
+  let bytes = new Uint8Array(256);
+  let length = 0;
+  // Bits not yet written to a whole byte, least significant first; fewer than eight between calls.
+  let pending = 0;
+  let pendingBits = 0;
+  const push = (byte: number): void => {
+    if (length === bytes.length) {
+      const grown = new Uint8Array(bytes.length * 2);
+      grown.set(bytes);
+      bytes = grown;
+    }
+    bytes[length++] = byte;
+  };
   return {
     write: (value, bits) => {
       if (!Number.isInteger(bits) || bits < 0 || bits > 24 || !Number.isInteger(value) || value < 0 || value >= 2 ** bits) {
         throw new InvalidArgumentError('invalid Zstandard bit group');
       }
-      for (let index = 0; index < bits; index++) {
-        const byteIndex = Math.floor(bitCount / 8);
-        bytes[byteIndex] = (bytes[byteIndex] ?? 0) | (((value >>> index) & 1) << (bitCount % 8));
-        bitCount++;
+      // value < 2 ** 24 and pendingBits < 8, so the shifted value stays below 2 ** 31.
+      pending |= value << pendingBits;
+      pendingBits += bits;
+      while (pendingBits >= 8) {
+        push(pending & 255);
+        pending >>>= 8;
+        pendingBits -= 8;
       }
     },
     finish: () => {
       // RFC 8878, 3.1.1.3.2.1.2: one final 1 bit marks the stream end; high padding bits are zero.
-      const byteIndex = Math.floor(bitCount / 8);
-      bytes[byteIndex] = (bytes[byteIndex] ?? 0) | (1 << (bitCount % 8));
-      return new Uint8Array(bytes);
+      const output = new Uint8Array(length + 1);
+      output.set(bytes.subarray(0, length));
+      output[length] = pending | (1 << pendingBits);
+      return output;
     },
   };
 };

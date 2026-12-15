@@ -71,11 +71,14 @@ export const buildFseTable = (distribution: ReadonlyArray<number>, accuracy: num
     }
   }
   const cells: Array<FseCell> = [];
-  for (const symbol of symbols) {
+  // Each symbol's states in ascending order, so a search through them finds the cell a search of the whole table finds first.
+  const statesOf = Array.from({ length: distribution.length }, (): Array<number> => []);
+  for (const [state, symbol] of symbols.entries()) {
     const nextNumber = next[symbol] ?? 0;
     next[symbol] = nextNumber + 1;
-    const bits = accuracy - Math.floor(Math.log2(nextNumber));
+    const bits = accuracy - (31 - Math.clz32(nextNumber));
     cells.push({ symbol, bits, base: nextNumber * 2 ** bits - size });
+    statesOf[symbol]?.push(state);
   }
   return {
     accuracy,
@@ -88,15 +91,13 @@ export const buildFseTable = (distribution: ReadonlyArray<number>, accuracy: num
       return state;
     },
     invert: (symbol, nextState) => {
-      const state = cells.findIndex(cell => cell.symbol === symbol && nextState >= cell.base && nextState < cell.base + 2 ** cell.bits);
-      if (state === -1) {
-        throw new InvalidArgumentError('FSE state transition is unavailable');
+      for (const state of statesOf[symbol] ?? []) {
+        const cell = cells[state];
+        if (cell !== undefined && nextState >= cell.base && nextState < cell.base + 2 ** cell.bits) {
+          return { state, bits: cell.bits, value: nextState - cell.base };
+        }
       }
-      const cell = cells[state];
-      if (cell === undefined) {
-        throw new InvalidArgumentError('FSE cell is missing');
-      }
-      return { state, bits: cell.bits, value: nextState - cell.base };
+      throw new InvalidArgumentError('FSE state transition is unavailable');
     },
   };
 };

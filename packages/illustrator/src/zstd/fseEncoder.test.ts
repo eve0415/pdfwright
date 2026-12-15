@@ -64,6 +64,31 @@ describe('predefined FSE tables', () => {
     expect(() => table.invert(36, 0)).toThrow(/transition is unavailable/u);
   });
 
+  // RFC 8878, 4.1.1: each symbol's cells split the states into ranges from Baseline, so exactly one cell of the symbol leads to each state.
+  it.each([
+    ...TABLES,
+    { name: 'one symbol and one -1', distribution: [31, 0, -1], accuracy: 5 },
+    { name: 'counts of 0 to 6', distribution: [4, 1, 3, 2, -1, 0, 4, -1, 3, 2, 4, 6, 1], accuracy: 5 },
+  ])('inverts every $name transition to the first cell a search of the table finds', ({ distribution, accuracy }) => {
+    const table = buildFseTable(distribution, accuracy);
+    const size = 2 ** accuracy;
+    const expected: Array<unknown> = [];
+    const actual: Array<unknown> = [];
+    for (let symbol = 0; symbol <= distribution.length; symbol++) {
+      for (let nextState = -1; nextState <= size; nextState++) {
+        const state = table.cells.findIndex(cell => cell.symbol === symbol && nextState >= cell.base && nextState < cell.base + 2 ** cell.bits);
+        const cell = table.cells[state];
+        expected.push(cell === undefined ? 'refused' : { state, bits: cell.bits, value: nextState - cell.base });
+        try {
+          actual.push(table.invert(symbol, nextState));
+        } catch (error) {
+          actual.push(error instanceof InvalidArgumentError ? 'refused' : error);
+        }
+      }
+    }
+    expect(actual).toStrictEqual(expected);
+  });
+
   it('validates normalized counts and table logs before spreading symbols', () => {
     const invalid = [
       { distribution: [1, -1], accuracy: 0, reason: 'table-shape' },

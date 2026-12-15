@@ -23,12 +23,21 @@ const MATCH_TABLE = buildFseTable(MATCH_DISTRIBUTION, 6);
 const OFFSET_TABLE = buildFseTable(OFFSET_DISTRIBUTION, 5);
 
 const lengthCode = (length: number, bases: ReadonlyArray<number>, bits: ReadonlyArray<number>): Code => {
-  for (let symbol = 0; symbol < bases.length; symbol++) {
-    const base = bases[symbol] ?? 0;
-    const extraBits = bits[symbol] ?? 0;
-    if (length >= base && length < base + 2 ** extraBits) {
-      return { symbol, extra: length - base, bits: extraBits };
+  // RFC 8878, 3.1.1.3.2.1.1, Tables 16 and 17: the bases ascend and each code's range ends where the next begins, so the code is the last one whose base is at most the length.
+  let low = 0;
+  let high = bases.length - 1;
+  while (low < high) {
+    const middle = (low + high + 1) >>> 1;
+    if ((bases[middle] ?? 0) <= length) {
+      low = middle;
+    } else {
+      high = middle - 1;
     }
+  }
+  const base = bases[low] ?? 0;
+  const extraBits = bits[low] ?? 0;
+  if (length >= base && length < base + 2 ** extraBits) {
+    return { symbol: low, extra: length - base, bits: extraBits };
   }
   throw new InvalidArgumentError('sequence length exceeds predefined code range');
 };
@@ -37,7 +46,7 @@ const sequenceCodes = (parse: MatchParse): Array<SequenceCodes> =>
   parse.sequences.map(sequence => {
     // RFC 8878, 3.1.1.3.2.1.1: new offsets use Offset_Value = offset + 3, above the repeat-code range.
     const offsetValue = sequence.offset + 3;
-    const symbol = Math.floor(Math.log2(offsetValue));
+    const symbol = 31 - Math.clz32(offsetValue);
     return {
       literal: lengthCode(sequence.literalLength, LITERAL_BASE, LITERAL_BITS),
       match: lengthCode(sequence.matchLength, MATCH_BASE, MATCH_BITS),

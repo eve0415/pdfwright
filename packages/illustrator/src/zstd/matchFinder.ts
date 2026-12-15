@@ -18,6 +18,8 @@ export interface MatchFinder {
 }
 
 const WINDOW = 2_097_151;
+// A search follows a link only from a position at most WINDOW back, and inserts happen after the search, so a ring of WINDOW + 1 links is never overwritten before it is read.
+const RING_MASK = WINDOW;
 const BLOCK_SIZE = 128 * 1024;
 const MAX_CHAIN = 16;
 const MIN_MATCH = 4;
@@ -36,7 +38,7 @@ const join = (parts: ReadonlyArray<Uint8Array>): Uint8Array => {
 /** Greedily finds LZ matches with a 2 MiB window and a fixed 16-entry hash-chain search. */
 export const createMatchFinder = (input: Uint8Array): MatchFinder => {
   const head = new Int32Array(65_536).fill(-1);
-  const previous = new Int32Array(input.length).fill(-1);
+  const previous = new Int32Array(Math.min(input.length, RING_MASK + 1)).fill(-1);
   let nextStart = 0;
   const hashAt = (position: number): number => {
     const word = ((input[position] ?? 0) << 24) | ((input[position + 1] ?? 0) << 16) | ((input[position + 2] ?? 0) << 8) | (input[position + 3] ?? 0);
@@ -47,7 +49,7 @@ export const createMatchFinder = (input: Uint8Array): MatchFinder => {
       return;
     }
     const hash = hashAt(position);
-    previous[position] = head[hash] ?? -1;
+    previous[position & RING_MASK] = head[hash] ?? -1;
     head[hash] = position;
   };
   const bestMatch = (position: number, end: number) => {
@@ -57,18 +59,21 @@ export const createMatchFinder = (input: Uint8Array): MatchFinder => {
     let steps = 0;
     const limit = Math.min(end - position, MAX_MATCH);
     while (candidate >= 0 && position - candidate <= WINDOW && steps < MAX_CHAIN) {
-      let length = 0;
-      while (length < limit && input[candidate + length] === input[position + length]) {
-        length++;
-      }
-      if (length > bestLength) {
-        bestLength = length;
-        bestOffset = position - candidate;
-        if (length === limit) {
-          break;
+      // A candidate longer than the best so far agrees with it at index bestLength; a tie keeps the earlier candidate.
+      if (input[candidate + bestLength] === input[position + bestLength]) {
+        let length = 0;
+        while (length < limit && input[candidate + length] === input[position + length]) {
+          length++;
+        }
+        if (length > bestLength) {
+          bestLength = length;
+          bestOffset = position - candidate;
+          if (length === limit) {
+            break;
+          }
         }
       }
-      candidate = previous[candidate] ?? -1;
+      candidate = previous[candidate & RING_MASK] ?? -1;
       steps++;
     }
     return { length: bestLength, offset: bestOffset };

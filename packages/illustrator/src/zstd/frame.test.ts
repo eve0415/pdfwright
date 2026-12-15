@@ -35,6 +35,67 @@ const blockHeader = (frame: Uint8Array, position: number) => {
   return { last: (header & 1) === 1, type: (header >> 1) & 3, size: header >>> 3 };
 };
 
+/** The Block_Type of each block, walked from the six-byte header the encoder writes. */
+const blockTypes = (frame: Uint8Array): Array<number> => {
+  const types: Array<number> = [];
+  let position = 6;
+  let last = false;
+  while (!last) {
+    const header = blockHeader(frame, position);
+    types.push(header.type);
+    position += 3 + header.size;
+    last = header.last;
+  }
+  return types;
+};
+
+const sha256 = async (bytes: Uint8Array): Promise<string> => new Uint8Array(await crypto.subtle.digest('SHA-256', new Uint8Array(bytes))).toHex();
+
+const concatenated = (parts: ReadonlyArray<Uint8Array>): Uint8Array => {
+  const output = new Uint8Array(parts.reduce((sum, part) => sum + part.length, 0));
+  parts.reduce((offset, part) => {
+    output.set(part, offset);
+    return offset + part.length;
+  }, 0);
+  return output;
+};
+
+/** Sixteen symbols, where about three bytes in ten copy one of the 40 bytes before them. */
+const nearCopies = (length: number, seed: number): Uint8Array => {
+  const output = seeded(length, seed, 16);
+  const choices = seeded(length, seed + 1, 256);
+  for (let index = 40; index < length; index++) {
+    const choice = choices[index] ?? 0;
+    if (choice < 77) {
+      output[index] = output[index - 1 - (choice % 40)] ?? 0;
+    }
+  }
+  return output;
+};
+
+/** Random runs of 17 to 70,000 bytes, and copies of them up to 140,000 bytes long. */
+const longRuns = (): Uint8Array => {
+  const random = seeded(70_000, 7, 256);
+  return concatenated([random, random.subarray(0, 60_000), seeded(3000, 8, 256), random, random, seeded(17, 9, 256), random.subarray(5, 40_005)]);
+};
+
+/**
+ * Zero filler with 48-byte tokens. Each token reappears whole 1,100,000 to 2,097,152 bytes later.
+ * A copy of its first six bytes 5,000 bytes after it is the newest entry for its hash, so the search reaches the first copy only through a chain link.
+ */
+const farRepeats = (): Uint8Array => {
+  const distances = [...Array.from({ length: 20 }, (_, index) => 1_100_000 + index * 52_000), 2_097_151, 2_097_152];
+  const input = new Uint8Array(1000 + distances.length * 10_000 + 2_097_152 + 1000);
+  for (const [index, distance] of distances.entries()) {
+    const token = seeded(48, index + 1, 255).map(byte => byte + 1);
+    const start = 1000 + index * 10_000;
+    input.set(token, start);
+    input.set(token.subarray(0, 6), start + 5000);
+    input.set(token, start + distance);
+  }
+  return input;
+};
+
 describe('raw Zstandard frames', () => {
   it('rejects a frame with any one magic byte changed', () => {
     // RFC 8878, 3.1.1: all four bytes identify an ordinary Zstandard frame.
@@ -207,6 +268,43 @@ describe('raw Zstandard frames', () => {
     expect(second.size).toBeLessThan(131_072 / 4);
     expect(frame).toHaveLength(9 + first.size + 3 + second.size);
     expect(comparison(decompress(frame), input)).toStrictEqual([input.byteLength, -1]);
+  });
+
+  // Recorded at Illustrator OUTPUT_REVISION 1: a different frame for the same input changes written PDF bytes.
+  it.each([
+    {
+      name: 'short matches over four symbols',
+      input: () => seeded(262_145, 20_261_128, 4),
+      types: [2, 2, 0],
+      size: 127_542,
+      hash: '60c86b913643147e47b878175a97b1b0ca808b69f5ff58d085e5ca0d2cf5acf2',
+    },
+    {
+      name: 'copies 1 to 40 bytes back over sixteen symbols',
+      input: () => nearCopies(300_000, 5),
+      types: [2, 2, 2],
+      size: 252_536,
+      hash: 'a0c1809656f7a22ad21f9570bcf621680092d2cd25f74cf3f9151f9f13c46658',
+    },
+    {
+      name: 'long literal runs and long matches',
+      input: longRuns,
+      types: [2, 2, 2],
+      size: 73_072,
+      hash: '66ed1a02b1d1d665041854025aa3aec8f8ffac4380eb476c17319a402c2888e5',
+    },
+    {
+      name: 'repeats up to 2,097,152 bytes back',
+      input: farRepeats,
+      types: Array.from({ length: 18 }, () => 2),
+      size: 1860,
+      hash: 'ca1045c7303dd69c8e65b34136335c2d05a263752154839510adbfe60ab510e1',
+    },
+  ])('writes the recorded frame for $name', async ({ input, types, size, hash }) => {
+    const content = input();
+    const frame = encodeZstandardFrame(content);
+    expect(comparison(decompress(frame), content)).toStrictEqual([content.byteLength, -1]);
+    expect({ types: blockTypes(frame), size: frame.length, hash: await sha256(frame) }).toStrictEqual({ types, size, hash });
   });
 });
 
