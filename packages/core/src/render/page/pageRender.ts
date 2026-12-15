@@ -191,7 +191,7 @@ const chargeSort = (crossings: number): void => {
 
 /**
  * Scans `path` into `coverage` over `band` in `mode`, charging first the band's cells and, in overlapping mode, the sample-edge visits within it, then, in overlapping mode, sortBytes before each full sort of a sample's crossings.
- * scanCoverage reserves its own scratch: eight bytes per cell of the band in accumulate mode, eight bytes per column and 1,036 bytes in overlapping mode, released when it returns.
+ * scanCoverage reserves its own scratch, released when it returns: in accumulate mode eight bytes per cell of the band, or, for more than 16,384 cells scanned one row at a time, eight bytes per column and 128 bytes for each edge that reaches its rows; in overlapping mode eight bytes per column, 1,036 bytes and 128 bytes for each edge that reaches its rows.
  */
 export const chargedScan = (surface: FillSurface, path: FlatPath, band: Bounds, coverage: Uint8Array, mode: CoverageMode, thinSample?: number): void => {
   if (mode === 'overlapping') {

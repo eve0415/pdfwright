@@ -7,7 +7,7 @@ import { bandPixels, intersectBounds, pathBounds, pixelBounds } from './path.ts'
 const AREA_UNIT = 4_294_967_296;
 // At 64 midpoint samples each horizontal boundary contributes up to two levels of vertical quantization error to its pixel row.
 const SUBROWS = 64;
-// Accumulate mode scans a box of more cells one row at a time, where its edge records fit in the scratch reserved for the box's cells.
+// Accumulate mode scans a box of more cells one row at a time, reserving a row of cells and its edge records, where they take no more than the box's cells would.
 const ROW_SCAN_CELLS = 16_384;
 // The bytes the row scan holds for each edge that reaches the box's rows: its record and its slot in the edge list, about 74 bytes in V8, and its slots in the active list and the sort's scratch.
 const ROW_EDGE_BYTES = 128;
@@ -392,16 +392,17 @@ const rowEdges = (path: FlatPath, box: Bounds, visit: (top: Point, bottom: Point
   });
 };
 
-// Whether accumulate mode scans `box` one row at a time: a row of cells and ROW_EDGE_BYTES for each edge reaching the box's rows fit in the eight bytes per cell reserved for the box.
-const scansByRow = (path: FlatPath, box: Bounds, width: number, height: number): boolean => {
+// The scratch the row scan of `box` holds, a row of cells and ROW_EDGE_BYTES for each edge reaching the box's rows, when accumulate mode scans it one row at a time: a box of more than ROW_SCAN_CELLS cells whose row scratch is no more than the eight bytes per cell of the whole box.
+const rowScanBytes = (path: FlatPath, box: Bounds, width: number, height: number): number | undefined => {
   if (width * height <= ROW_SCAN_CELLS) {
-    return false;
+    return undefined;
   }
   let count = 0;
   rowEdges(path, box, () => {
     count++;
   });
-  return width * Float64Array.BYTES_PER_ELEMENT + count * ROW_EDGE_BYTES <= width * height * Float64Array.BYTES_PER_ELEMENT;
+  const bytes = width * Float64Array.BYTES_PER_ELEMENT + count * ROW_EDGE_BYTES;
+  return bytes <= width * height * Float64Array.BYTES_PER_ELEMENT ? bytes : undefined;
 };
 
 // Accumulate mode one row at a time: each edge adds to a row the pieces edge() adds to that row of the box's cells, and the cells hold integers, whose sums are exact in any order, so each row sums to what the box's cells give it.
@@ -465,7 +466,7 @@ const scanRows = (path: FlatPath, box: Bounds, band: Bounds, coverage: Uint8Arra
  * It applies the rule on 64 sub-scanline midpoints per row and integrates each filled span analytically in x.
  * When `thinSample` is given, the scan takes just that midpoint in the page's thin last row, with the same weight as one regular midpoint.
  * Each horizontal boundary in a pixel row adds up to two levels of error and the errors of several boundaries add, so its error bound grows with the number of horizontal boundaries in the row.
- * Scratch is eight bytes per pixel of the band and path intersection in accumulate mode, whether the scan integrates the whole intersection at once or, for one of more than 16,384 pixels whose edges fit in that scratch, one row at a time.
+ * Accumulate mode integrates the band and path intersection at once with eight bytes of scratch per pixel of it, or, for an intersection of more than 16,384 pixels where that is no more, one row at a time with eight bytes per column and ROW_EDGE_BYTES for each nonhorizontal edge that reaches its rows.
  * Overlapping mode uses eight bytes per column, 1,036 bytes for ordering crossings, and CROSSING_BYTES for the record and array slots it keeps for each nonhorizontal edge that reaches the band's rows.
  * The scratch is reserved with `memory` before any of it is made and released when the scan returns.
  * Overlapping mode keeps the crossings of each sample in order by insertion, up to four moves per active crossing; past that it sorts them in full, calling `chargeSort` with their number before each such sort.
@@ -492,16 +493,17 @@ export const scanCoverage = (
     return;
   }
   const overlapping = mode === 'overlapping';
+  const rowBytes = overlapping ? undefined : rowScanBytes(path, box, width, height);
   const scratch = overlapping
     ? width * Float64Array.BYTES_PER_ELEMENT + RADIX_BYTES + crossingCount(path, box) * CROSSING_BYTES
-    : width * height * Float64Array.BYTES_PER_ELEMENT;
+    : (rowBytes ?? width * height * Float64Array.BYTES_PER_ELEMENT);
   memory.withBytes(scratch, () => {
     coverage.fill(0);
     if (overlapping) {
       scanOverlaps(path, box, band, coverage, chargeSort, thinSample);
       return;
     }
-    if (scansByRow(path, box, width, height)) {
+    if (rowBytes !== undefined) {
       scanRows(path, box, band, coverage);
       return;
     }
