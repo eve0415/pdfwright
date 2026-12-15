@@ -12,7 +12,7 @@ import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { updateAdler32 } from '../flate/adler32.ts';
 import { ChunkedInflateOutput } from '../flate/chunkedInflateOutput.ts';
 import { huffmanEntry } from '../flate/huffman.ts';
-import { decodeCompressedChunks, dynamicTrees, FIXED, inflateStreamChunksOnce } from '../flate/inflate.ts';
+import { decodeCompressedChunks, dynamicTrees, fixedTrees, inflateStreamChunksOnce } from '../flate/inflate.ts';
 import { HUFFMAN_SYMBOL_BITS, HUFFMAN_SYMBOL_MASK } from '../flate/tables.ts';
 import { nameIs } from '../object/nameBytes.ts';
 import { pdfName } from '../object/pdfObject.ts';
@@ -640,7 +640,7 @@ const inflate = function* (source: ByteSource, warnings: Array<LoadWarning>, sto
           }
         }
       } else if (blockType === 1 || blockType === 2) {
-        for (const chunk of decodeCompressedChunks(reader, output, blockType === 1 ? FIXED : dynamicTrees(reader, 'oversubscribed'))) {
+        for (const chunk of decodeCompressedChunks(reader, output, blockType === 1 ? fixedTrees() : dynamicTrees(reader, 'oversubscribed'))) {
           checksum = updateAdler32(checksum, chunk);
           yield chunk;
         }

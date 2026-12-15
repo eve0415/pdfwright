@@ -17,7 +17,9 @@ interface CodedValue {
 
 const makeCodebook = (lengths: ReadonlyArray<number>): Codebook => ({ lengths, codes: canonicalCodes(lengths) });
 
-const FIXED: [Codebook, Codebook] = [makeCodebook(FIXED_LITERAL_LENGTHS), makeCodebook(FIXED_DISTANCE_LENGTHS)];
+let fixed: [Codebook, Codebook] | undefined;
+
+const fixedCodebooks = (): [Codebook, Codebook] => (fixed ??= [makeCodebook(FIXED_LITERAL_LENGTHS), makeCodebook(FIXED_DISTANCE_LENGTHS)]);
 
 const runLengthCodes = (lengths: ReadonlyArray<number>): Array<CodedValue> => {
   // RFC 1951, 3.2.7 defines repeat codes 16, 17 and 18 for code-length sequences.
@@ -145,10 +147,11 @@ export const writeCompressedBlock = (writer: BitWriter, tokens: TokenList, final
   for (const run of runs) {
     dynamicBits += (codeLengths[run.symbol] ?? 0) + run.extraBits;
   }
-  const fixedBits = 3 + tokenBitCost(tokens, FIXED[0], FIXED[1]);
+  const fixedBooks = fixedCodebooks();
+  const fixedBits = 3 + tokenBitCost(tokens, fixedBooks[0], fixedBooks[1]);
   if (fixedBits <= dynamicBits) {
     writer.writeBits((final ? 1 : 0) | 2, 3);
-    writeTokens(writer, tokens, FIXED);
+    writeTokens(writer, tokens, fixedBooks);
     return;
   }
   writer.writeBits((final ? 1 : 0) | 4, 3);
