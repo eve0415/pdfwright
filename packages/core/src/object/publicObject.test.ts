@@ -1,11 +1,12 @@
-import type { ReadonlyPdfDictionary, ReadonlyPdfDirectObject } from './pdfObject.ts';
+import type { PdfDirectObject, ReadonlyPdfDictionary, ReadonlyPdfDirectObject } from './pdfObject.ts';
+import type { PdfObject, ReadonlyPdfObject } from './publicObject.ts';
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, expectTypeOf, it } from 'vitest';
 
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 
-import { PdfDictionaryEntries, pdfArray, pdfDictionary, pdfInteger, pdfLiteralString, pdfName } from './pdfObject.ts';
+import { PdfDictionaryEntries, pdfArray, pdfDictionary, pdfInteger, pdfLiteralString, pdfName, pdfReal, pdfReference, pdfString } from './pdfObject.ts';
 import { ownedCopy } from './publicObject.ts';
 
 // A dictionary a caller built for itself, which satisfies the read-only interface without being a PdfDictionaryEntries.
@@ -54,7 +55,38 @@ const heldTwiceDeep = (shared: ReadonlyPdfDirectObject): ReadonlyPdfDirectObject
   return value;
 };
 
+// One borrowed value of each direct kind, each different from the others, built afresh on every call.
+const directKinds = (): Array<ReadonlyPdfDirectObject> => [
+  { kind: 'null' },
+  { kind: 'boolean', value: true },
+  pdfInteger(7),
+  pdfReal({ numerator: 5n, denominator: 2n }),
+  pdfName('Kind'),
+  pdfString(Uint8Array.of(0xfe, 0xff), 'hex'),
+  pdfArray([pdfInteger(1), pdfLiteralString('a')]),
+  pdfDictionary(new PdfDictionaryEntries([[pdfName('A').bytes, pdfArray([pdfReal(0.5)])]])),
+  pdfReference(4, 1),
+  { kind: 'invalid', bytes: new TextEncoder().encode('1.2.3'), reason: 'malformed-number' },
+];
+
 describe('ownedCopy', () => {
+  it('copies a value of each direct kind into an array item with no narrowing, equal to the value and not the same object', () => {
+    const borrowed = directKinds();
+    const copy = pdfArray(borrowed.map(value => ownedCopy(value)));
+    expect(copy).toStrictEqual({ kind: 'array', items: directKinds() });
+    expect(copy.items.filter((value, index) => value === borrowed[index])).toStrictEqual([]);
+  });
+
+  it('types the copy of a direct value as a direct value, and the copy of any other object as an object', () => {
+    const direct: ReadonlyPdfDirectObject = pdfInteger(1);
+    const data = Uint8Array.of(2);
+    const object: ReadonlyPdfObject = { kind: 'stream', dictionary: new PdfDictionaryEntries(), data };
+    expectTypeOf(ownedCopy(direct)).toEqualTypeOf<PdfDirectObject>();
+    expectTypeOf(ownedCopy(pdfInteger(1))).toEqualTypeOf<PdfDirectObject>();
+    expectTypeOf(ownedCopy(object)).toEqualTypeOf<PdfObject>();
+    expect([ownedCopy(direct), ownedCopy(object)]).toStrictEqual([pdfInteger(1), { kind: 'stream', dictionary: new PdfDictionaryEntries(), data }]);
+  });
+
   it('copies a stream dictionary into a PdfDictionaryEntries and shares the data', () => {
     const data = Uint8Array.of(1, 2, 3);
     const dictionary = new PdfDictionaryEntries([[pdfName('Length').bytes, pdfInteger(3)]]);
