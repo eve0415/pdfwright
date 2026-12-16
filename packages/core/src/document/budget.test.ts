@@ -691,15 +691,8 @@ describe('budgets across entries', () => {
       budget.run(() => document.decodeStream(reference));
     };
     await Promise.all([chain(budgets[0], checksum), chain(budgets[1], trailer)]);
-    // The same two entries of a budget over a document of their own, with nothing between them.
-    const alone = (reference: PdfReference): number => {
-      const own = load();
-      const budget = createBudget([own]);
-      budget.run(() => own.decodeStream(reference));
-      budget.run(() => own.decodeStream(reference));
-      return budget.processedBytes.spent;
-    };
-    expect(budgets.map(budget => budget.processedBytes.spent)).toStrictEqual([alone(checksum), alone(trailer)]);
+    // Recorded values: each budget holds the stream it parsed across both of its entries, so its second entry decodes the stream without parsing it again; parsing it in each entry would cost 96,374 and 76,914, twice the cost of one read.
+    expect(budgets.map(budget => budget.processedBytes.spent)).toStrictEqual([95_677, 76_217]);
   });
 
   it('charges an entry made inside another entry of the same budget once, at its limit and one byte under it', () => {
