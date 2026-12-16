@@ -122,6 +122,38 @@ describe('a render under a held-bytes ledger with a bound', () => {
     ]);
   });
 
+  it('gives back the glyph outlines read before an edit made during the call, before reading them again', () => {
+    // Font F2 has no program, so fontProvider is asked for it, and its answer sets F2 to itself, which changes the document's object revision between the two strings shown in F1, whose outline cache is then made again.
+    const document = loadDocument(
+      textPdfBytes({
+        pages: [
+          { content: 'BT 1 1 Td /F1 1 Tf (A) Tj /F2 1 Tf (A) Tj /F1 1 Tf (A) Tj ET', resources: '/Font<</F1 10 0 R/F2 20 0 R>>', entries: '/CropBox[0 0 4 2]' },
+        ],
+        objects: [
+          {
+            number: 10,
+            body: '<</Type/Font/Subtype/TrueType/BaseFont/Mono/Encoding/WinAnsiEncoding/FirstChar 65/LastChar 65/Widths[500]/FontDescriptor 12 0 R>>',
+          },
+          { number: 12, body: '<</Type/FontDescriptor/FontName/Mono/Flags 32/Ascent 800/Descent -200/FontFile2 14 0 R>>' },
+          { number: 14, body: streamBody('', latin1Text(glyphs)) },
+          { number: 20, body: '<</Type/Font/Subtype/TrueType/BaseFont/Missing/Encoding/WinAnsiEncoding/FirstChar 65/LastChar 65/Widths[500]>>' },
+        ],
+      }),
+    );
+    const held = new HeldBytes(LARGE);
+    let asked = 0;
+    const fontProvider = (): undefined => {
+      asked++;
+      const font = { kind: 'reference', objectNumber: 20, generation: 0 } as const;
+      document.set(font, document.get(font));
+      return undefined;
+    };
+    createBudget([document]).run(() => renderPageInterpreted(document, 0, { ...OPTIONS, fontProvider }, () => undefined, undefined, held));
+    const outlines = held.accounts.find(({ holder }) => holder === 'The glyph outline cache');
+    // The outline of A counts 819 bytes, read once before the edit and once after it, never both at once.
+    expect([asked, outlines?.peakBytes, outlines?.rawBytes, held.usedBytes]).toStrictEqual([1, 819, 0, 0]);
+  });
+
   it('takes nothing beside the render buffers without a bound', () => {
     const held = new HeldBytes();
     rendered(everyCache, held);
