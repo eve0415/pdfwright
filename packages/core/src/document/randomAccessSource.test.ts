@@ -819,6 +819,7 @@ describe('loading from a random-access source', () => {
     expect(() => document.save({ mode: 'full' })).toThrow(InvalidArgumentError);
     expect(() => document.save({ mode: 'full' })).toThrow(expect.objectContaining({ reason: 'paged-source' }));
     // Generating object streams makes 'auto' a full rewrite.
+    expect(() => document.save({ objectStreams: 'generate' })).toThrow(InvalidArgumentError);
     expect(() => document.save({ objectStreams: 'generate' })).toThrow(expect.objectContaining({ reason: 'paged-source' }));
     expect(() => copyPage(createDocument(), document, 0)).toThrow(expect.objectContaining({ reason: 'paged-source' }));
     expect(() => copyPage(createDocument(), document, 0, { streamData: 'copy' })).toThrow(expect.objectContaining({ reason: 'paged-source' }));
@@ -932,6 +933,7 @@ describe('an incremental save of a document read from a random-access source', (
       const saved = tight.save({ mode: 'incremental' });
       expect(() => saved.toBytes()).toThrow(ResourceLimitError);
       expect(() => saved.toBytes()).toThrow(expect.objectContaining({ reason: 'max-source-read-bytes' }));
+      await expect(streamed(saved.toStream())).rejects.toThrow(ResourceLimitError);
       await expect(streamed(saved.toStream())).rejects.toThrow(expect.objectContaining({ reason: 'max-source-read-bytes' }));
     },
   );
