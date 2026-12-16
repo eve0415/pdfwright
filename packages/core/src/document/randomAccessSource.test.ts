@@ -24,6 +24,7 @@ import { readMetadata } from '../metadata/readMetadata.ts';
 import { pdfReference } from '../object/pdfObject.ts';
 import { renderPage } from '../render/renderPage.ts';
 import { gammaCurveTag, iccProfileBytes, sampledCurveTag } from '../testing/iccProfileBytes.ts';
+import { dcJpeg } from '../testing/jpegFixture.ts';
 import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 
 import { createBudget } from './budget.ts';
@@ -1051,6 +1052,54 @@ describe('a refused read of the source', () => {
     expect(() => renderPage(document, 0, SIZE)).toThrow(InvalidArgumentError);
     expect(() => renderPage(document, 0, SIZE)).toThrow(expect.objectContaining({ reason: 'source-read-result' }));
   });
+
+  it.each<readonly [string, (target: Uint8Array) => number, new (...args: never) => Error, string]>([
+    [
+      'a throw',
+      () => {
+        throw new Error('the disk is gone');
+      },
+      ResourceLimitError,
+      'source-read-failed',
+    ],
+    ['a short count', target => target.length - 1, InvalidArgumentError, 'source-read-result'],
+  ])(
+    "passes %s at a JPEG's page that its rows read again during a render through the image drawing, which would draw the rows decoded before it",
+    (_name, fail, type, reason) => {
+      // A grey JPEG of 512 by 800 samples whose DC terms alternate about 90 above and below 128, so that its data runs across three pages.
+      const targets = Array.from({ length: 64 * 100 }, (_, index) => (index % 2 === 0 ? 90 : -90) + ((index * 37) % 61) - 30);
+      const jpeg = dcJpeg({ width: 512, height: 800, differences: targets.map((target, index) => target - (targets[index - 1] ?? 0)) });
+      const image = filePdf(
+        [10],
+        streamBody('/Type/XObject/Subtype/Image/Width 512/Height 800/ColorSpace/DeviceGray/BitsPerComponent 8/Filter/DCTDecode', latin1Text(jpeg)),
+      );
+      const { start, end } = dataOf(image);
+      const second = (Math.floor(start / PAGE) + 1) * PAGE;
+      expect(end - second).toBeGreaterThan(PAGE);
+      // Only the image reader reads the second page of the image data, which holds no object header and no endstream: once to find the scan's end, and again for the rows.
+      let reads = 0;
+      const document = loadDocument(
+        sourceOf(image, [], (offset, target) => {
+          if (offset === second) {
+            reads++;
+            if (reads === 2) {
+              return fail(target);
+            }
+          }
+          return undefined;
+        }),
+        paging,
+      );
+      let error: unknown;
+      try {
+        renderPage(document, 0, SIZE);
+      } catch (error_: unknown) {
+        error = error_;
+      }
+      expect(error).toBeInstanceOf(type);
+      expect({ reason: error instanceof Error && 'reason' in error ? error.reason : undefined, reads }).toStrictEqual({ reason, reads: 2 });
+    },
+  );
 
   it('passes a failed read of Flate image data during a colour conversion through the check of its decoded length, which would report the image as damaged', () => {
     // A DeviceRGB image of 64 columns and 400 rows of noise, whose Flate data spans about 19 pages of the source.

@@ -1,11 +1,12 @@
 import type { DocumentInternals } from '../../document/documentInternals.ts';
 import type { StreamFilter } from '../../filter/decodeStream.ts';
-import type { JpegScale, JpegScaleChooser } from '../../jpeg/decodeJpeg.ts';
+import type { DecodeJpegOptions, JpegScale, JpegScaleChooser } from '../../jpeg/decodeJpeg.ts';
 import type { PdfDictionaryEntries, PdfDirectObject, PdfObject } from '../../object/pdfObject.ts';
 import type { StreamBytes } from '../../object/streamBytes.ts';
 import type { RenderMemory } from '../renderMemory.ts';
 import type { SampleStream } from './imageDescription.ts';
 
+import { SpanView } from '../../bytes/spanView.ts';
 import { chargeImageRead } from '../../colorConvert/drainRows.ts';
 import { imageByteRows } from '../../colorConvert/imageRows.ts';
 import { chargeImage, currentMeter } from '../../document/operation.ts';
@@ -16,9 +17,9 @@ import { decodeOwnedStream } from '../../filter/decodeStream.ts';
 import { streamedChunks } from '../../filter/streamedChunks.ts';
 import { inflateStreamChunksOnce } from '../../flate/inflate.ts';
 import { numberOf } from '../../font/fontValues.ts';
-import { decodeJpegRows } from '../../jpeg/decodeJpeg.ts';
+import { decodeJpegRows, decodeViewRows } from '../../jpeg/decodeJpeg.ts';
 import { pdfName } from '../../object/pdfObject.ts';
-import { memoryStreamBytes } from '../../object/streamBytes.ts';
+import { isSourceStreamBytes, memoryStreamBytes } from '../../object/streamBytes.ts';
 
 import { rowBytes } from './samples.ts';
 
@@ -109,11 +110,13 @@ const jpegRows = (encoded: StreamBytes, filter: StreamFilter, document: Document
   const limits = { maxDecodedBytes: document.maxDecodedBytes, maxCoefficientBytes: options.maxCoefficientBytes };
   const { width, height, cells } = options;
   const scaleOf: JpegScaleChooser = components => (cells === undefined ? 'full' : jpegScaleOf(width, height, cells, components));
-  // The JPEG decoder takes its data whole, so data still in a source read in pages is read into memory first.
-  const data = memoryStreamBytes(encoded);
+  const decodeOptions: DecodeJpegOptions = transform === 0 || transform === 1 ? { ...limits, colorTransform: transform } : limits;
+  // Data still in a source read in pages across pages is read a page at a time as the decoder reaches it, keeping the two pages read last, so no page after the one that holds the EOI marker is read (ITU-T T.81 (1992), B.2.1); the rows read the scans again from the first one's start, reading again the pages it no longer keeps. Data within one page is read whole, as the view a segment gives.
   // Each row is taken as it is yielded and none is kept, so the decoded samples are not held and maxDecodedBytes does not bound them: the rows hold one MCU row, reserved below, beside the coefficients a progressive frame keeps, which maxCoefficientBytes bounds.
   const { jpeg, bandBytes, bandRows } =
-    transform === 0 || transform === 1 ? decodeJpegRows(data, { ...limits, colorTransform: transform }, scaleOf) : decodeJpegRows(data, limits, scaleOf);
+    isSourceStreamBytes(encoded) && encoded.spanCount > 1
+      ? decodeViewRows(new SpanView(encoded.pagedLayout()), decodeOptions, scaleOf)
+      : decodeJpegRows(memoryStreamBytes(encoded), decodeOptions, scaleOf);
   if (jpeg.components !== options.channels) {
     throw new ParseError(
       `the JPEG has ${String(jpeg.components)} components where the image's colour space has ${String(options.channels)}`,
@@ -157,7 +160,7 @@ const jpegRows = (encoded: StreamBytes, filter: StreamFilter, document: Document
  * Decodes the rows of one sample stream as they are read, inside the running operation, charging first the stream's declared size to the image budget, once per operation, and its encoded bytes to the processed-bytes meter, which the stream decoding charges itself for the filters before DCTDecode:
  * - no filter: rows cut from the data;
  * - a lone FlateDecode without a predictor: inflated once as rows are read, each inflated chunk charged to the processed-bytes meter as it is made, and no row read past the last one asked for;
- * - DCTDecode, alone or after other filters, which are decoded whole first within the document's maxDecodedBytes, charged as the stream decoding charges, since the JPEG decoder reads its data whole: through decodeJpeg, at the scale jpegScaleOf picks for `cells` once its frame header is read, with DecodeParms ColorTransform, row by row, holding one MCU row, which is reserved against `memory`, and its coefficients, which `maxCoefficientBytes` bounds, with no bound on its samples, which are not held; each MCU row's output rows are charged before it is decoded, and a frame that keeps its coefficients is charged its coefficient bytes for each scan before its first row;
+ * - DCTDecode, alone or after other filters, which are decoded whole first within the document's maxDecodedBytes, charged as the stream decoding charges, since the JPEG decoder reads its data whole; data alone in a source read in pages across pages is read a page at a time instead, keeping the two pages read last and reading none after the one that holds the EOI marker, its scans read again from the first one's start for the rows, which reads again the pages from there to the last scan's end that it no longer keeps: through decodeJpeg, at the scale jpegScaleOf picks for `cells` once its frame header is read, with DecodeParms ColorTransform, row by row, holding one MCU row, which is reserved against `memory`, and its coefficients, which `maxCoefficientBytes` bounds, with no bound on its samples, which are not held; each MCU row's output rows are charged before it is decoded, and a frame that keeps its coefficients is charged its coefficient bytes for each scan before its first row;
  * - any other chain of the stream filters, a lone FlateDecode with a PNG or TIFF predictor (ISO 32000-1:2008, 7.4.4.4) among them: decoded as chunks by streamedChunks as rows are read, each filter's and predictor's output charged to the processed-bytes meter as it is made, its stages' buffers reserved against `memory`, and no row read past the last one asked for, with no bound on its decoded size, which is not held; more than MAX_FILTER_STAGES filters that decode throw ResourceLimitError `render-filter-stages` at the first row, and, unless `predictorRows` is `any`, a predictor row longer than the image row ResourceLimitError `predictor-row-bytes` before its stage reads its input;
  * - JPXDecode, JBIG2Decode, CCITTFaxDecode or a filter this library does not implement: `undecodable`.
  * Data that ends before the declared rows throws ParseError `image-truncated` at the first row missing; a decoder's own errors and limits propagate.

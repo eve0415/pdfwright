@@ -60,6 +60,7 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `source-paging` — `sourcePageBytes` is not a safe integer of at least 4,096, or `sourceCacheBytes` is not a safe integer of at least twice `sourcePageBytes`.
  * - `source-read-result` — The `read` of a loaded document's RandomAccessSource returned something other than the number of bytes asked for, such as a short count or a promise. `mustPropagate` returns true for it.
  * - `source-read-reentry` — The `read` of a loaded document's RandomAccessSource read the document it serves, or the source, again.
+ * - `should-stop-reentry` — A `shouldStop` callback read an object of a loaded document while that document was parsing an object or decoding an object stream.
  * - `paged-source` — A full rewrite, `copyPage` or `placePage` was asked to copy from a document loaded from a RandomAccessSource, which holds no bytes to copy.
  * - `render-document` — `renderPage` was given a value `loadDocument` did not return.
  * - `render-page-index` — `renderPage` was given a page index that is not the index of a page of the document.
@@ -126,6 +127,7 @@ export type InvalidArgumentReason =
   | 'source-paging'
   | 'source-read-result'
   | 'source-read-reentry'
+  | 'should-stop-reentry'
   | 'paged-source'
   | 'render-document'
   | 'render-page-index'

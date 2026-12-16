@@ -1,13 +1,17 @@
+import type { RandomAccessSource } from '../parse/sourcePages.ts';
+
 import { describe, expect, it } from 'vitest';
 
+import { byteAt, byteRange, byteView, SpanView } from '../bytes/spanView.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { processedBytesBudget } from '../error/workBudget.ts';
 import { md5 } from '../hash/md5.ts';
 import { streamMd5 } from '../hash/streamMd5.ts';
+import { SourcePages } from '../parse/sourcePages.ts';
 import { seededBytes } from '../testing/seededBytes.ts';
 
-import { heldContiguousBytes, copyStreamBytes, retainStreamBytes, sameStreamBytes, streamSpans } from './streamBytes.ts';
+import { heldContiguousBytes, copyStreamBytes, retainStreamBytes, sameStreamBytes, SourceStreamBytes, streamSpans } from './streamBytes.ts';
 
 const split = (data: Uint8Array) => ({ byteLength: data.length, spans: [data.subarray(0, 2), data.subarray(2)] });
 
@@ -128,5 +132,82 @@ describe('segmented stream bytes', () => {
     const right = split(changed);
     expect(sameStreamBytes(left, right)).toBe(false);
     expect(sameStreamBytes(right, left)).toBe(false);
+  });
+});
+
+describe('the paged layout of data in a source read in pages', () => {
+  // A file of 40 distinct bytes read in pages of 8, whose data from offset 5 to 29 has the spans [5, 8), [8, 16), [16, 24) and [24, 29), the first not starting on a page.
+  const file = Uint8Array.from({ length: 40 }, (_, index) => (index * 7 + 3) % 256);
+  const dataOf = (reads: Array<readonly [number, number]>) => {
+    const source: RandomAccessSource = {
+      byteLength: file.length,
+      read(offset, target) {
+        reads.push([offset, target.length]);
+        target.set(file.subarray(offset, offset + target.length));
+        return target.length;
+      },
+    };
+    return new SourceStreamBytes(new SourcePages(source, { pageBytes: 8, cacheBytes: 16 }), 5, 29);
+  };
+
+  it('reads the page that holds the last byte of a page and then the one that holds the first byte of the next, each once', () => {
+    const reads: Array<readonly [number, number]> = [];
+    const view = new SpanView(dataOf(reads).pagedLayout());
+    expect([view.at(2), view.at(0)]).toStrictEqual([file[7], file[5]]);
+    expect(reads).toStrictEqual([[5, 3]]);
+    expect([view.at(3), view.at(10)]).toStrictEqual([file[8], file[15]]);
+    expect(reads).toStrictEqual([
+      [5, 3],
+      [8, 8],
+    ]);
+    expect(view.containing(11)).toStrictEqual({ bytes: file.subarray(16, 24), start: 11 });
+  });
+
+  it('keeps the two spans read last, reading a span again when a reader comes back to it after two others', () => {
+    const reads: Array<readonly [number, number]> = [];
+    const view = new SpanView(dataOf(reads).pagedLayout());
+    expect([0, 3, 1, 11, 2, 4, 12].map(position => view.at(position))).toStrictEqual([file[5], file[8], file[6], file[16], file[7], file[9], file[17]]);
+    expect(reads).toStrictEqual([
+      [5, 3],
+      [8, 8],
+      [16, 8],
+      [8, 8],
+      [16, 8],
+    ]);
+  });
+
+  it('gives the bytes the segment-array view gives, at every position and in every range, reading each page once on a forward pass', () => {
+    const reads: Array<readonly [number, number]> = [];
+    const paged = new SpanView(dataOf(reads).pagedLayout());
+    const segmented = byteView(dataOf([]));
+    const positions = Array.from({ length: 26 }, (_, index) => index - 1);
+    const bytes = positions.map(position => paged.at(position));
+    expect(reads).toStrictEqual([
+      [5, 3],
+      [8, 8],
+      [16, 8],
+      [24, 5],
+    ]);
+    expect(bytes).toStrictEqual(positions.map(position => byteAt(segmented, position)));
+    expect(bytes).toStrictEqual([undefined, ...file.subarray(5, 29), undefined]);
+    expect(paged.slice(0, 24)).toStrictEqual(file.slice(5, 29));
+    expect(paged.indexOf(file[20] ?? 0, 4, 24)).toBe(15);
+    expect(streamSpans(paged.range(2, 20))).toStrictEqual(streamSpans(byteRange(segmented, 2, 20)));
+    expect(streamSpans(paged.range(2, 20))).toStrictEqual([file.subarray(7, 8), file.subarray(8, 16), file.subarray(16, 24), file.subarray(24, 25)]);
+  });
+
+  it('runs the hook readAround adds before and after each read of a page', () => {
+    const events: Array<string | readonly [number, number]> = [];
+    const reads: Array<readonly [number, number]> = [];
+    const view = new SpanView(
+      dataOf(reads)
+        .readAround(() => {
+          events.push(`around ${String(reads.length)}`);
+        })
+        .pagedLayout(),
+    );
+    view.at(2);
+    view.at(3);
+    expect(events).toStrictEqual(['around 0', 'around 1', 'around 1', 'around 2']);
   });
 });

@@ -531,6 +531,30 @@ describe('text extraction', () => {
     ]);
   });
 
+  it('places each glyph of two strings of different lengths at the text matrix in force when it is shown', () => {
+    // A scaled and rotated CTM, Tz, Tc, Ts and a TJ number between the strings; the second font has no Widths, so the position is lost after its first glyph.
+    const unknown: TestObject = { number: 105, body: '<</Type/Font/Subtype/Type1/BaseFont/Unknown>>' };
+    const shown = glyphs(
+      '1.2 0.5 -0.75 1.6 300 40 cm BT /F1 12 Tf 80 Tz 1.5 Tc 3 Ts 10 20 Td [(AB A) -250 (BAABBA)] TJ /U 10 Tf (AB) Tj ET',
+      [unknown],
+      '/Font<</F1 101 0 R/U 105 0 R>>',
+    );
+    expect(shown.map(glyph => [[...glyph.code], round(glyph.origin), round(glyph.advance), round(glyph.quad), glyph.positionKnown])).toStrictEqual([
+      [[65], [294.75, 81.8], [8.352, 3.48], [296.55, 77.96, 303.462, 80.84, 294.462, 100.04, 287.55, 97.16], true],
+      [[66], [303.102, 85.28], [7.2, 3], [304.902, 81.44, 310.662, 83.84, 301.662, 103.04, 295.902, 100.64], true],
+      [[32], [310.302, 88.28], [4.32, 1.8], [312.102, 84.44, 314.982, 85.64, 305.982, 104.84, 303.102, 103.64], true],
+      [[65], [314.622, 90.08], [8.352, 3.48], [316.422, 86.24, 323.334, 89.12, 314.334, 108.32, 307.422, 105.44], true],
+      [[66], [325.854, 94.76], [7.2, 3], [327.654, 90.92, 333.414, 93.32, 324.414, 112.52, 318.654, 110.12], true],
+      [[65], [333.054, 97.76], [8.352, 3.48], [334.854, 93.92, 341.766, 96.8, 332.766, 116, 325.854, 113.12], true],
+      [[65], [341.406, 101.24], [8.352, 3.48], [343.206, 97.4, 350.118, 100.28, 341.118, 119.48, 334.206, 116.6], true],
+      [[66], [349.758, 104.72], [7.2, 3], [351.558, 100.88, 357.318, 103.28, 348.318, 122.48, 342.558, 120.08], true],
+      [[66], [356.958, 107.72], [7.2, 3], [358.758, 103.88, 364.518, 106.28, 355.518, 125.48, 349.758, 123.08], true],
+      [[65], [364.158, 110.72], [8.352, 3.48], [365.958, 106.88, 372.87, 109.76, 363.87, 128.96, 356.958, 126.08], true],
+      [[65], [372.51, 114.2], [0, 0], [374.01, 111, 374.01, 111, 366.51, 127, 366.51, 127], true],
+      [[66], [372.51, 114.2], [0, 0], [374.01, 111, 374.01, 111, 366.51, 127, 366.51, 127], false],
+    ]);
+  });
+
   it('reports the CropBox and a bad page index', () => {
     const text = extract({ content: '', entries: '/CropBox[10 20 300 400]' });
     expect([text.page, text.cropBox, text.mediaBox, text.complete, text.warnings]).toStrictEqual([0, [10, 20, 300, 400], [0, 0, 600, 800], true, []]);

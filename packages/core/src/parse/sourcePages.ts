@@ -11,7 +11,7 @@ import { shownValue } from '../error/shownValue.ts';
 export interface RandomAccessSource {
   /** The file's length in bytes, read once when the document is loaded. */
   readonly byteLength: number;
-  /** Fills all of `target` with the file's bytes from `offset`, synchronously, and returns the number of bytes written, which must equal `target.length`. */
+  /** Fills all of `target` with the file's bytes from `offset`, synchronously, and returns the number of bytes written, which must equal `target.length`. Before each call, the document asks its `shouldStop` and that of any budget the call runs in, before `target` is allocated, so a stop leaves without calling it. */
   read(offset: number, target: Uint8Array): number;
   /** The most bytes one read may ask for, read once when the document is loaded: a safe integer of at least `sourcePageBytes`. A longer read is refused with ResourceLimitError reason `max-read-bytes` before its array is allocated, and a parse copies windows no longer than this while that still holds more. Absent, reads of any length are made. */
   readonly maxReadBytes?: number;

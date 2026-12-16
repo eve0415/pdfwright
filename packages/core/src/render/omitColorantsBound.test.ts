@@ -130,9 +130,9 @@ describe('names the page does not use, for a paint whose space is never resolved
 });
 
 describe('names the page does not use, under a cache of parsed objects that evicts', () => {
-  // A cache of 1,000 bytes keeps few parsed objects, so that an object read again after others are parsed is parsed and charged again.
+  // A cache of 1,000 bytes keeps few parsed objects, and holds one that costs more only until the call reads another such object, so that a space read again after the image is parsed and charged again.
   const SMALL_CACHE = { parsedObjectCacheBytes: 1000 } as const satisfies LoadOptions;
-  // An image of one sample in DeviceGray, parsed between paints so that it evicts what they read.
+  // An image of one sample in DeviceGray, parsed between paints so that the document no longer holds the space they read.
   const grey: TestObject = { number: 130, body: streamBody('/Type/XObject/Subtype/Image/Width 1/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8', '\u0080') };
 
   it.each([
@@ -152,7 +152,7 @@ describe('names the page does not use, under a cache of parsed objects that evic
         resources: '/ColorSpace<</D 112 0 R>>/XObject<</G 130 0 R>>',
         objects: [{ number: 112, body: `[/DeviceN 113 0 R/DeviceGray ${FUNCTION}]` }, { number: 113, body: '[/Outer]' }, grey],
       },
-      29_430,
+      29_149,
     ],
     [
       'fills in an uncoloured tiling pattern over a Separation space',

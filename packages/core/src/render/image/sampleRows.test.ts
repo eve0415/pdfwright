@@ -1,5 +1,5 @@
 import type { DocumentInternals } from '../../document/documentInternals.ts';
-import type { LoadOptions } from '../../document/loadDocument.ts';
+import type { LoadOptions, LoadedDocument } from '../../document/loadDocument.ts';
 import type { TestObject } from '../../testing/pdfBuilder.ts';
 import type { SampleStream } from './imageDescription.ts';
 import type { SampleRows, SampleRowsOptions } from './sampleRows.ts';
@@ -9,6 +9,7 @@ import { describe, expect, it } from 'vitest';
 import { internalsOf } from '../../document/documentInternals.ts';
 import { loadDocument } from '../../document/loadDocument.ts';
 import { operationBudgets, withBudgets } from '../../document/operation.ts';
+import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { ParseError } from '../../error/parseError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { readStreamFilters } from '../../filter/decodeStream.ts';
@@ -36,21 +37,25 @@ interface Loaded {
   readonly streams: ReadonlyArray<SampleStream>;
 }
 
+// A file whose objects from 100 are the images, beside `others`.
+const imagesFile = (images: ReadonlyArray<TestImage>, others: ReadonlyArray<TestObject> = []): Uint8Array =>
+  textPdfBytes({
+    pages: [{ content: '' }],
+    objects: [...images.map((image, index) => ({ number: 100 + index, body: streamBody(image.dictionary, latin1Text(image.data)) })), ...others],
+  });
+
 // A document whose objects from 100 are the images, beside `others`, and their sample streams, read outside the operations the tests measure so that parsing them is not counted there.
-const load = (images: ReadonlyArray<TestImage>, options?: LoadOptions, others: ReadonlyArray<TestObject> = []): Loaded => {
-  const document = loadDocument(
-    textPdfBytes({
-      pages: [{ content: '' }],
-      objects: [...images.map((image, index) => ({ number: 100 + index, body: streamBody(image.dictionary, latin1Text(image.data)) })), ...others],
-    }),
-    options,
-  );
+const load = (images: ReadonlyArray<TestImage>, options?: LoadOptions, others: ReadonlyArray<TestObject> = []): Loaded =>
+  loaded(loadDocument(imagesFile(images, others), options), images.length);
+
+// The sample streams of the `count` images of `document`, objects 100, 101 and so on, read outside the operations the tests measure.
+const loaded = (document: LoadedDocument, count: number): Loaded => {
   const internals = internalsOf(document);
   if (internals === undefined) {
     throw new Error('the document has no internals');
   }
   const streams = withBudgets(operationBudgets(UNLIMITED), () =>
-    images.map((_, index) => {
+    Array.from({ length: count }, (_, index) => {
       const object = internals.objects.deref(pdfReference(100 + index, 0));
       if (object?.kind !== 'stream') {
         throw new Error(`object ${String(100 + index)} is not a stream`);
@@ -204,6 +209,65 @@ const JPEG_GRID = { width: 17, height: 9, channels: 1, bits: 8 } as const;
 const THREE_COMPONENT_JPEG = dcJpeg(8, 8, [3, -5, 10], 3);
 
 const hex = (bytes: Uint8Array): Uint8Array => new TextEncoder().encode(`${Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('')}>`);
+
+// The smallest sourcePageBytes, in which the JPEGs below are read from a source.
+const PAGED_JPEG_PAGE = 4096;
+
+// The DC terms of a grey JPEG 512 samples wide in `rows` rows of data units: about 90 above and below 128 in turn, each offset by a different amount, so that no two neighbouring units agree.
+const targetsOf = (rows: number): Array<number> => Array.from({ length: 64 * rows }, (_, index) => (index % 2 === 0 ? 90 : -90) + ((index * 37) % 61) - 30);
+
+// That JPEG after a comment segment of `comment` bytes (ITU-T T.81 (1992), B.2.4.5), by which its end is placed.
+const jpegOf = (rows: number, comment: number): Uint8Array => {
+  const targets = targetsOf(rows);
+  const plain = dcJpeg(
+    512,
+    8 * rows,
+    targets.map((target, index) => target - (targets[index - 1] ?? 0)),
+  );
+  return Uint8Array.from([
+    0xff,
+    0xd8,
+    ...segment(
+      0xfe,
+      Array.from({ length: comment }, () => 0x63),
+    ),
+    ...plain.subarray(2),
+  ]);
+};
+
+// The rows of that JPEG: each data unit the uniform value 128 plus its DC term.
+const expectedRows = (rows: number): Array<Array<number>> => {
+  const targets = targetsOf(rows);
+  return Array.from({ length: 8 * rows }, (_, row) =>
+    Array.from({ length: 512 }, (_, column) => Math.min(255, Math.max(0, 128 + (targets[Math.floor(row / 8) * 64 + Math.floor(column / 8)] ?? 0)))),
+  );
+};
+
+const gridOf = (rows: number) => ({ width: 512, height: 8 * rows, channels: 1, bits: 8 }) as const;
+
+// A file whose object 100 is that JPEG's image, with `data` as its data.
+const fileOf = (rows: number, data: Uint8Array): Uint8Array =>
+  imagesFile([{ dictionary: `/Width 512/Height ${String(8 * rows)}/BitsPerComponent 8/Filter/DCTDecode`, data }]);
+
+// Where the data of the file's image starts.
+const startOf = (bytes: Uint8Array): number => {
+  const text = latin1Text(bytes);
+  return text.indexOf('stream\n', text.indexOf('/DCTDecode')) + 'stream\n'.length;
+};
+
+// A RandomAccessSource over `bytes` that records each read as its offset and length, and runs `before` first, which can make a read fail.
+const pagedSource = (bytes: Uint8Array, reads: Array<readonly [number, number]>, before?: (offset: number, target: Uint8Array) => number | undefined) => ({
+  byteLength: bytes.length,
+  read(offset: number, target: Uint8Array): number {
+    reads.push([offset, target.length]);
+    const result = before?.(offset, target);
+    if (result !== undefined) {
+      return result;
+    }
+    target.set(bytes.subarray(offset, offset + target.length));
+    return target.length;
+  },
+});
 
 describe('undecodableFilter', () => {
   it.each([
@@ -728,6 +792,173 @@ describe('openSampleRows', () => {
       // ColorTransform 0 keeps the components as stored: 128 + 3, 128 − 5 and 128 + 10 for every sample.
       const row = Array.from({ length: 8 }, () => [131, 123, 138]).flat();
       expect(open(3).result).toStrictEqual(Array.from({ length: 8 }, () => row));
+    });
+  });
+
+  describe('DCTDecode from a source read in pages', () => {
+    // The length of the image's data, the JPEG and junk after it, the same for every JPEG so that where the data starts does not depend on it.
+    const LENGTH = 6 * PAGED_JPEG_PAGE;
+    // Every height used has three digits, so the data starts at the same offset for each.
+    const START = startOf(fileOf(100, new Uint8Array(LENGTH)));
+    // Each span of the data as a read of the source asks for it, the first from the data's start to the end of its page and each other a page or what is left of the data.
+    const SPANS = Array.from({ length: 7 }, (_, index) => {
+      const offset = index === 0 ? START : (Math.floor(START / PAGED_JPEG_PAGE) + index) * PAGED_JPEG_PAGE;
+      return [offset, Math.min(PAGED_JPEG_PAGE * (Math.floor(offset / PAGED_JPEG_PAGE) + 1), START + LENGTH) - offset] as const;
+    });
+    // The span that holds the byte `position` bytes into the data.
+    const spanAt = (position: number): number => Math.floor((START + position) / PAGED_JPEG_PAGE) - Math.floor(START / PAGED_JPEG_PAGE);
+
+    interface PagedJpeg {
+      readonly bytes: Uint8Array;
+      readonly rows: number;
+      /** Where the JPEG's entropy-coded data starts and ends, counted from the data's start. */
+      readonly scan: readonly [number, number];
+    }
+
+    // A file whose image data is a JPEG whose EOI marker ends `end` bytes into the data, after a comment segment of at least `least` bytes and fewer than 400 more, followed by junk to LENGTH bytes.
+    const pagedJpeg = (end: number, least = 0): PagedJpeg => {
+      for (let rows = 13; rows < 125; rows++) {
+        const comment = end - jpegOf(rows, 0).length;
+        if (comment >= least && comment < least + 400) {
+          const jpeg = jpegOf(rows, comment);
+          const data = new Uint8Array(LENGTH).fill(0x6a);
+          data.set(jpeg);
+          const bytes = fileOf(rows, data);
+          if (startOf(bytes) !== START) {
+            throw new Error('the data moved');
+          }
+          const sos = jpeg.findIndex((byte, index) => byte === 0xff && jpeg[index + 1] === 0xda);
+          return { bytes, rows, scan: [sos + 2 + 256 * (jpeg[sos + 2] ?? 0) + (jpeg[sos + 3] ?? 0), jpeg.length - 2] };
+        }
+      }
+      throw new Error(`no JPEG ends ${String(end)} bytes into the data`);
+    };
+
+    const inData = ([offset]: readonly [number, number]): boolean => offset >= START && offset < START + LENGTH;
+    const segmentsOf = (bytes: Uint8Array): Array<Uint8Array> =>
+      Array.from({ length: Math.ceil(bytes.length / PAGED_JPEG_PAGE) }, (_, index) => bytes.subarray(index * PAGED_JPEG_PAGE, (index + 1) * PAGED_JPEG_PAGE));
+    // The end of the JPEG's EOI marker in the middle of the data's third span, on the last byte of that span, and on the first byte of the fourth.
+    const THIRD_END = (Math.floor(START / PAGED_JPEG_PAGE) + 3) * PAGED_JPEG_PAGE - START;
+    const ends: ReadonlyArray<readonly [string, number]> = [
+      ['in the middle of the third span', THIRD_END - PAGED_JPEG_PAGE / 2],
+      ['on the last byte of the third span', THIRD_END],
+      ['on the first byte of the fourth span', THIRD_END + 1],
+    ];
+
+    it.each(ends)(
+      'reads the pages up to the one that holds an EOI marker %s, and then the scan again from its start, yielding and charging the rows the segment array does',
+      (_name, end) => {
+        const { bytes, rows, scan } = pagedJpeg(end);
+        const reads: Array<readonly [number, number]> = [];
+        const paged = loaded(loadDocument(pagedSource(bytes, reads), { sourcePageBytes: PAGED_JPEG_PAGE }), 1);
+        reads.length = 0;
+        const read = ({ internals, streams }: Loaded) => measured(() => drain(rowsOf(openSampleRows(internals, at(streams, 0), optionsOf(gridOf(rows))))));
+        const run = read(paged);
+        expect(run).toStrictEqual(read(loaded(loadDocument(segmentsOf(bytes)), 1)));
+        expect(run.result).toStrictEqual(expectedRows(rows));
+        expect(reads.filter(inData)).toStrictEqual([...SPANS.slice(0, spanAt(end - 1) + 1), ...SPANS.slice(spanAt(scan[0]), spanAt(scan[1] - 1) + 1)]);
+      },
+    );
+
+    it('reads the pages up to the one that holds the EOI marker once when the scan starts in the page before it, which it keeps', () => {
+      const end = THIRD_END - PAGED_JPEG_PAGE / 2;
+      // The comment runs past the end of the data's first span, so that the scan starts in the second.
+      const { bytes, rows, scan } = pagedJpeg(end, PAGED_JPEG_PAGE - (START % PAGED_JPEG_PAGE) + 200);
+      expect([spanAt(scan[0]), spanAt(end - 1)]).toStrictEqual([1, 2]);
+      const reads: Array<readonly [number, number]> = [];
+      const paged = loaded(loadDocument(pagedSource(bytes, reads), { sourcePageBytes: PAGED_JPEG_PAGE }), 1);
+      reads.length = 0;
+      const run = measured(() => drain(rowsOf(openSampleRows(paged.internals, at(paged.streams, 0), optionsOf(gridOf(rows))))));
+      expect(run.result).toStrictEqual(expectedRows(rows));
+      expect(reads.filter(inData)).toStrictEqual(SPANS.slice(0, 3));
+    });
+
+    it('reads the pages up to the EOI marker once when fill bytes over more than two pages precede it (ITU-T T.81 (1992), B.1.1.2), and then the scan again', () => {
+      const rows = 13;
+      const plain = jpegOf(rows, 0);
+      // 12,500 fill bytes before the EOI marker run over more than the two pages the layout keeps.
+      const jpeg = Uint8Array.from([...plain.subarray(0, -2), ...Array.from({ length: 12_500 }, () => 0xff), 0xff, 0xd9]);
+      const data = new Uint8Array(LENGTH).fill(0x6a);
+      data.set(jpeg);
+      const bytes = fileOf(rows, data);
+      const sos = plain.findIndex((byte, index) => byte === 0xff && plain[index + 1] === 0xda);
+      const scan = [sos + 2 + 256 * (plain[sos + 2] ?? 0) + (plain[sos + 3] ?? 0), plain.length - 2] as const;
+      expect([startOf(bytes), spanAt(scan[0]), spanAt(scan[1] - 1), spanAt(jpeg.length - 1)]).toStrictEqual([START, 0, 0, 3]);
+      const reads: Array<readonly [number, number]> = [];
+      const paged = loaded(loadDocument(pagedSource(bytes, reads), { sourcePageBytes: PAGED_JPEG_PAGE }), 1);
+      reads.length = 0;
+      const read = ({ internals, streams }: Loaded) => measured(() => drain(rowsOf(openSampleRows(internals, at(streams, 0), optionsOf(gridOf(rows))))));
+      const run = read(paged);
+      expect(run).toStrictEqual(read(loaded(loadDocument(segmentsOf(bytes)), 1)));
+      expect(run.result).toStrictEqual(expectedRows(rows));
+      expect(reads.filter(inData)).toStrictEqual([...SPANS.slice(0, 4), SPANS[0]]);
+    });
+
+    it('reads the JPEG within a maxSourceReadBytes of what it asks for, and refuses its last read one byte past it after yielding the rows decoded before that read', () => {
+      const { bytes, rows } = pagedJpeg(THIRD_END - PAGED_JPEG_PAGE / 2);
+      const reads: Array<readonly [number, number]> = [];
+      const paged = loaded(loadDocument(pagedSource(bytes, reads), { sourcePageBytes: PAGED_JPEG_PAGE }), 1);
+      const opened = () => rowsOf(openSampleRows(paged.internals, at(paged.streams, 0), optionsOf(gridOf(rows))));
+      reads.length = 0;
+      expect(withBudgets(operationBudgets(UNLIMITED), () => drain(opened()))).toStrictEqual(expectedRows(rows));
+      const asked = reads.reduce((sum, [, length]) => sum + length, 0);
+      expect(withBudgets(operationBudgets({ ...UNLIMITED, maxSourceReadBytes: asked }), () => drain(opened()))).toStrictEqual(expectedRows(rows));
+      const refused = withBudgets(operationBudgets({ ...UNLIMITED, maxSourceReadBytes: asked - 1 }), () => rowsUntilError(opened()));
+      expect(refused.error).toBeInstanceOf(ResourceLimitError);
+      expect(refused.error).toMatchObject({ reason: 'max-source-read-bytes' });
+      // The scan's first two spans are read again before its third, so the 70 MCU rows of 8 rows decoded before the scan reaches the third are yielded first.
+      expect(refused.rows).toStrictEqual(expectedRows(rows).slice(0, 560));
+    });
+
+    it.each<readonly [string, number, (target: Uint8Array) => number, new (...args: never) => Error, string]>([
+      [
+        'a throw at the first read of the third span',
+        1,
+        () => {
+          throw new Error('gone');
+        },
+        ResourceLimitError,
+        'source-read-failed',
+      ],
+      [
+        'a throw at its second read',
+        2,
+        () => {
+          throw new Error('gone');
+        },
+        ResourceLimitError,
+        'source-read-failed',
+      ],
+      ['a short count at the first read of the third span', 1, target => target.length - 1, InvalidArgumentError, 'source-read-result'],
+      ['a short count at its second read', 2, target => target.length - 1, InvalidArgumentError, 'source-read-result'],
+    ])('passes %s through the decoder as the source refused it', (_name, occurrence, fail, type, reason) => {
+      const { bytes, rows } = pagedJpeg(THIRD_END - PAGED_JPEG_PAGE / 2);
+      let seen = 0;
+      const paged = loaded(
+        loadDocument(
+          pagedSource(bytes, [], (offset, target) => {
+            if (offset === (Math.floor(START / PAGED_JPEG_PAGE) + 2) * PAGED_JPEG_PAGE) {
+              seen++;
+              if (seen === occurrence) {
+                return fail(target);
+              }
+            }
+            return undefined;
+          }),
+          { sourcePageBytes: PAGED_JPEG_PAGE },
+        ),
+        1,
+      );
+      const read = () => measured(() => drain(rowsOf(openSampleRows(paged.internals, at(paged.streams, 0), optionsOf(gridOf(rows))))));
+      let error: unknown;
+      try {
+        read();
+      } catch (error_: unknown) {
+        error = error_;
+      }
+      expect(error).toBeInstanceOf(type);
+      expect(error).toMatchObject({ reason });
+      expect(seen).toBe(occurrence);
     });
   });
 

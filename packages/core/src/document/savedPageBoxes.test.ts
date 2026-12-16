@@ -401,7 +401,8 @@ it('reads only the edited page and its page tree node when an incremental save c
   document.page(1).setBox('TrimBox', rect(pt(0), pt(0), pt(50), pt(50)));
   reads.length = 0;
   document.save({ mode: 'incremental' });
-  expect(reads).toStrictEqual([2, 4]);
+  // With no parsed-object cache, the save holds only the object read last, so it reads the page again after its node.
+  expect(reads).toStrictEqual([4, 2, 4]);
 });
 
 // Corners anywhere around the MediaBox, and corners within a point of its edges, where rounding decides the outcome.

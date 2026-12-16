@@ -17,12 +17,17 @@ export interface BudgetOptions {
   readonly maxSourceReadBytes?: number;
   /**
    * Asked whether to stop the work under way inside the budget's entries, as `LoadOptions.shouldStop` is asked inside one call: when an entry, and each call inside it, starts, and as the work goes on. The `shouldStop` of each of the budget's documents is asked too.
-   * Returning true stops the entry with ResourceLimitError reason `stopped`, and false lets it go on; any other result stops it as true does, and a throw stops it with the thrown value as the error's `cause`. A value that is not a function throws InvalidArgumentError with reason `budget-options`.
+   * Returning true stops the entry with ResourceLimitError reason `stopped`, and false lets it go on; any other result stops it as true does, and a throw stops it with the thrown value as the error's `cause`. A call the callback makes itself is not stopped by it, and a read of a document's objects from inside it is refused as for `LoadOptions.shouldStop`. A value that is not a function throws InvalidArgumentError with reason `budget-options`.
    */
   readonly shouldStop?: () => boolean;
 }
 
-/** How much of one limit a budget has used, read when it is asked for. */
+/**
+ * How much of one limit a budget has used, read when it is asked for.
+ * Read from `Budget.processedBytes`, `spent > limit` means this budget's processed bytes have run out, so its next entry is refused before `run` starts, and `remaining === 0` means every further charge of a byte or more is refused; at `spent === limit` an entry that charges nothing still runs.
+ * Both readings are of this budget alone, and exact for processed bytes only. A call's own `maxProcessedBytes`, an enclosing budget, or the limits of a document the budget does not list (as in `compareDocuments` with only one of its documents listed) can refuse a call while this budget still reads `spent <= limit`, and an enclosing budget or capped call that has run out can refuse an entry the same way. A refused charge still counts here in full, so it can take this budget past its limit too.
+ * An image or source-read refusal refuses only that charge and leaves later entries running, so `spent > limit` read from `imageBytes` or `sourceReadBytes` does not mean an entry will be refused.
+ */
 export interface BudgetUse {
   /** The limit in force: the option, capped at the smallest own limit of the budget's documents. */
   readonly limit: number;

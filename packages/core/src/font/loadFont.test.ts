@@ -1965,7 +1965,7 @@ describe('what the font cache counts', () => {
     // The descendant's FontDescriptor names generation 1 of object 40, whose generation is 0, so reading it, after W is built, throws.
     const font = type0Font('/Identity-H', `${MINIMAL_CID_FONT}/W[1[600 700]]/FontDescriptor 40 1 R`);
     const cache = new FontCache(
-      uncached([
+      fontDocument([
         { number: 20, body: font },
         { number: 40, body: '<</Type/FontDescriptor/FontName/Test/Flags 4>>' },
       ]),
