@@ -220,18 +220,21 @@ describe('deviceSpace', () => {
     );
   });
 
-  it('refuses an area that is not a safe integer however large maxPixels is', () => {
+  it('refuses an area whose RGBA bytes are not a safe integer however large maxPixels is', () => {
     const memory = new RenderMemory({ maxPixels: Number.MAX_SAFE_INTEGER });
     // 1e9 by 1e9 pixels is 1e18, past 2^53, so no maxPixels admits it.
     expect(() => deviceSpace(geometryOf([0, 0, 1e9, 1e9], 0, 1, [0, 0, 1e9, 1e9]), PPI_72, memory)).toThrow(ResourceLimitError);
     expect(() => deviceSpace(geometryOf([0, 0, 1e9, 1e9], 0, 1, [0, 0, 1e9, 1e9]), PPI_72, memory)).toThrow(
       expect.objectContaining({ reason: 'max-render-pixels' }),
     );
-    // The same area just inside 2^53 (94,906,265 squared is 9,007,199,136,250,225) is a safe integer and passes a limit that large.
-    expect(deviceSpace(geometryOf([0, 0, 94_906_265, 94_906_265], 0, 1, [0, 0, 94_906_265, 94_906_265]), PPI_72, memory)).toMatchObject({
-      width: 94_906_265,
-      height: 94_906_265,
+    // 47,453,132 squared times 4 is 9,007,198,946,437,696 bytes, inside 2^53 − 1, and passes a limit that large; one pixel more on each side is 9,007,199,326,062,756 bytes, past it, though its area of 2,251,799,831,515,689 pixels is a safe integer.
+    expect(deviceSpace(geometryOf([0, 0, 47_453_132, 47_453_132], 0, 1, [0, 0, 47_453_132, 47_453_132]), PPI_72, memory)).toMatchObject({
+      width: 47_453_132,
+      height: 47_453_132,
     });
+    expect(() => deviceSpace(geometryOf([0, 0, 47_453_133, 47_453_133], 0, 1, [0, 0, 47_453_133, 47_453_133]), PPI_72, memory)).toThrow(
+      expect.objectContaining({ reason: 'max-render-pixels' }),
+    );
   });
 
   it('refuses a size that is not finite', () => {
