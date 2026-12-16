@@ -64,6 +64,7 @@ export type PrepareFlateImageOptions = ImageLayout & {
   decodeParms?: ImageDecodeParms;
   samples?: never;
   filter?: never;
+  alpha?: never;
   /** Optional 8-bit gray alpha image with independent dimensions, as raw samples, Flate or JPEG (ISO 32000-1:2008, 11.6.5.3). */
   softMask?: ImageInput & { width: number; height: number };
 };
@@ -77,6 +78,7 @@ export type PrepareJpegImageOptions = Omit<ImageLayout, 'bitsPerComponent'> & {
   samples?: never;
   filter?: never;
   decodeParms?: never;
+  alpha?: never;
   /** Optional 8-bit gray alpha image with independent dimensions, as raw samples, Flate or JPEG (ISO 32000-1:2008, 11.6.5.3). */
   softMask?: ImageInput & { width: number; height: number };
 };

@@ -171,9 +171,9 @@ describe('fixture builder reachability', () => {
   });
 });
 
-it('keeps the JPEG reader and encoded image validation out of loadDocument', async () => {
+it('keeps encoded image validation out of loadDocument', async () => {
   const { modules, code } = await bundled('loadDocument', ROOTS.loadDocument);
-  expect(sourceModules(modules).filter(file => file.startsWith('jpeg/') || file === 'document/encodedImage.ts')).toStrictEqual([]);
+  expect(sourceModules(modules).filter(file => file === 'document/encodedImage.ts')).toStrictEqual([]);
   expect(
     modules
       .map(file => path.relative(SOURCE, file))

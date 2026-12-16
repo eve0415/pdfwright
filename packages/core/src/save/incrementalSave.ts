@@ -80,7 +80,7 @@ const baseTrailerNode = (input: SaveInput): OriginalValue | undefined => {
   if (input.base === undefined) {
     return undefined;
   }
-  const { bytes } = input.store.source.copy(input.base.trailerStart, input.base.trailerEnd);
+  const bytes = input.store.source.slice(input.base.trailerStart, input.base.trailerEnd);
   return annotateOriginal(bytes, input.store.parseLimits);
 };
 

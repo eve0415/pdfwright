@@ -143,7 +143,7 @@ const readEntries = (reader: EntryReader, { index, total }: Layout): Array<XrefE
 /** Reads the cross-reference stream whose object header is at `offset` (ISO 32000-1:2008, 7.5.8). */
 export const readXrefStream = (source: ByteSource, offset: number, context: XrefContext): StreamSection => {
   const meter = currentMeter();
-  const object = source.parseAt(offset, context, meter, (window, local, lexContext) =>
+  const object = source.parseAt(offset, context, meter, (window, local, lexContext, parseMeter) =>
     parseIndirectObject(
       window,
       local,
@@ -154,7 +154,7 @@ export const readXrefStream = (source: ByteSource, offset: number, context: Xref
         source,
         ...(context.endstreams === undefined ? undefined : { endstreams: context.endstreams }),
       },
-      meter,
+      parseMeter,
     ),
   );
   const { value, source: extent } = object;

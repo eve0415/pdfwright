@@ -6,6 +6,7 @@ import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { ByteWriter } from '../bytes/byteWriter.ts';
+import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { processedBytesBudget } from '../error/workBudget.ts';
 import { decodeStream } from '../filter/decodeStream.ts';
 import { inflateZlib } from '../flate/inflate.ts';
@@ -133,6 +134,34 @@ describe('cross-reference writing', () => {
         writeCoveringTable(writer, entries, 4);
       }),
     ).toBe('xref\n0 4\n0000000000 65535 f \n0000000000 65535 f \n0000001234 00000 n \n0000000000 65535 f \n');
+  });
+
+  // ISO 32000-1:2008, 7.5.4: an entry's offset has ten digits, so 9,999,999,999 is the largest a 20-byte entry holds.
+  it('writes an offset of 9,999,999,999 in a 20-byte entry of either table and refuses 10,000,000,000', () => {
+    const fits = entryOf(1, 1, 9_999_999_999, 0);
+    const over = entryOf(1, 1, 10_000_000_000, 0);
+    const line = '9999999999 00000 n \n';
+    expect([
+      line.length,
+      written(writer => {
+        writeTable(writer, [fits]);
+      }),
+      written(writer => {
+        writeCoveringTable(writer, new Map([[1, fits]]), 2);
+      }),
+    ]).toStrictEqual([20, `xref\n1 1\n${line}`, `xref\n0 2\n0000000000 65535 f \n${line}`]);
+    const writes = [
+      (writer: ByteWriter): void => {
+        writeTable(writer, [over]);
+      },
+      (writer: ByteWriter): void => {
+        writeCoveringTable(writer, new Map([[1, over]]), 2);
+      },
+    ];
+    for (const write of writes) {
+      expect(() => written(write)).toThrow(InvalidArgumentError);
+      expect(() => written(write)).toThrow(expect.objectContaining({ reason: 'table-offset-limit' }));
+    }
   });
 
   it('gives Index pairs for each run of consecutive numbers', () => {

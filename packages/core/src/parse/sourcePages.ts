@@ -13,13 +13,9 @@ export interface RandomAccessSource {
   readonly byteLength: number;
   /** Fills all of `target` with the file's bytes from `offset`, synchronously, and returns the number of bytes written, which must equal `target.length`. Before each call, the document asks its `shouldStop` and that of any budget the call runs in, before `target` is allocated, so a stop leaves without calling it. */
   read(offset: number, target: Uint8Array): number;
-  /** The most bytes one read may ask for, read once when the document is loaded: a safe integer of at least `sourcePageBytes`. A longer read is refused with ResourceLimitError reason `max-read-bytes` before its array is allocated, and a parse copies windows no longer than this while that still holds more. Absent, reads of any length are made. */
+  /** The most bytes one read may ask for, read once when the document is loaded: a safe integer of at least `sourcePageBytes`. A longer read is refused with ResourceLimitError reason `max-read-bytes` before its array is allocated; a parse, and a read of the original syntax of an object or trailer, reads a page at a time, so this never bounds either. Absent, reads of any length are made. */
   readonly maxReadBytes?: number;
 }
-
-/** The refusal of `what`, which copies bytes of the source, for a document loaded from a RandomAccessSource. */
-export const pagedSourceError = (what: string): InvalidArgumentError =>
-  new InvalidArgumentError(`${what} copies bytes of the source, which a document loaded from a RandomAccessSource does not hold`, 'paged-source');
 
 /** How a source read on demand is held: pages of `pageBytes`, at most `cacheBytes` of them kept between reads, each read's length given to `chargeRead`, when present, before its array is allocated. */
 export interface SourcePaging {
@@ -183,11 +179,6 @@ export class SourcePages implements RangeReader {
     this.maxPages = Math.floor(paging.cacheBytes / paging.pageBytes);
   }
 
-  /** The most bytes one read may ask for: the source's maxReadBytes, or infinity. */
-  get maxReadBytes(): number {
-    return this.pastCache.maxReadBytes;
-  }
-
   /** Whether the source's read is running, during which the document it serves may not be read. */
   get busy(): boolean {
     return this.pastCache.busy;
@@ -211,6 +202,11 @@ export class SourcePages implements RangeReader {
       this.pages.delete(oldest);
     }
     return page;
+  }
+
+  /** Page `index` when the cache keeps it, without reading it or changing which page the cache drops next; undefined otherwise. */
+  kept(index: number): Uint8Array<ArrayBuffer> | undefined {
+    return this.pages.get(index);
   }
 
   readRange(start: number, end: number, held: boolean): Uint8Array<ArrayBuffer> {

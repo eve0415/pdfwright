@@ -104,7 +104,7 @@ describe('withWork', () => {
     const meter = processedBytesBudget(31 * 16 + 8, [outer]);
     let thrown: unknown;
     try {
-      withBudgets({ meter, images: imageBytesBudget(0), sourceReads: sourceReadBytesBudget(0), charged: new WeakSet() }, () =>
+      withBudgets({ meter, images: imageBytesBudget(0), sourceReads: sourceReadBytesBudget(0), charged: new WeakSet(), sourceAllowances: new WeakMap() }, () =>
         withWork(new RenderCharges(), work => strokePath(dot, { width: 2, cap: 'round' }, work)),
       );
     } catch (error: unknown) {

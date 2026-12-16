@@ -1,30 +1,24 @@
 import type { DocumentInternals } from '../../document/documentInternals.ts';
 import type { StreamFilter } from '../../filter/decodeStream.ts';
-import type { DecodeJpegOptions, JpegScale, JpegScaleChooser } from '../../jpeg/decodeJpeg.ts';
-import type { PdfDictionaryEntries, PdfDirectObject, PdfObject } from '../../object/pdfObject.ts';
+import type { JpegScale, JpegScaleChooser } from '../../jpeg/decodeJpeg.ts';
+import type { PdfDirectObject, PdfObject } from '../../object/pdfObject.ts';
 import type { StreamBytes } from '../../object/streamBytes.ts';
 import type { RenderMemory } from '../renderMemory.ts';
 import type { SampleStream } from './imageDescription.ts';
 
-import { SpanView } from '../../bytes/spanView.ts';
 import { chargeImageRead } from '../../colorConvert/drainRows.ts';
 import { imageByteRows } from '../../colorConvert/imageRows.ts';
 import { chargeImage, currentMeter } from '../../document/operation.ts';
-import { ParseError } from '../../error/parseError.ts';
-import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { cutRows } from '../../filter/cutRows.ts';
 import { decodeOwnedStream } from '../../filter/decodeStream.ts';
+import { jpegRows, openJpegRows, readColorTransform } from '../../filter/jpegRows.ts';
 import { streamedChunks } from '../../filter/streamedChunks.ts';
 import { inflateStreamChunksOnce } from '../../flate/inflate.ts';
-import { numberOf } from '../../font/fontValues.ts';
-import { decodeJpegRows, decodeViewRows } from '../../jpeg/decodeJpeg.ts';
 import { pdfName } from '../../object/pdfObject.ts';
-import { isSourceStreamBytes, memoryStreamBytes } from '../../object/streamBytes.ts';
 
 import { rowBytes } from './samples.ts';
 
 const PREDICTOR = pdfName('Predictor').bytes;
-const COLOR_TRANSFORM = pdfName('ColorTransform').bytes;
 
 // ISO 32000-1:2008, 7.4.1, Table 6: the filters that decode only to images, of which only DCTDecode is decoded here.
 const UNDECODED_IMAGE_FILTERS: ReadonlySet<string> = new Set(['JPXDecode', 'JBIG2Decode', 'CCITTFaxDecode']);
@@ -89,71 +83,19 @@ export interface SampleRowsOptions {
 
 type Deref = (value: PdfDirectObject | undefined) => PdfObject | undefined;
 
-const integer = (parameters: PdfDictionaryEntries | undefined, key: Uint8Array, name: string, fallback: number, deref: Deref): number => {
-  const value = deref(parameters?.get(key));
-  if (value === undefined || value.kind === 'null') {
-    return fallback;
-  }
-  const number = numberOf(value);
-  if (number === undefined || !Number.isSafeInteger(number)) {
-    throw new ParseError(`the decode parameter ${name} is not an integer`, 0, 'stream-filter');
-  }
-  return number;
-};
-
-const jpegRows = (encoded: StreamBytes, filter: StreamFilter, document: DocumentInternals, options: SampleRowsOptions, deref: Deref): SampleRows => {
-  const transform = integer(filter.parameters, COLOR_TRANSFORM, 'ColorTransform', -1, deref);
-  if (transform !== -1 && transform !== 0 && transform !== 1) {
-    throw new ParseError('the DCTDecode ColorTransform is not 0 or 1', 0, 'stream-filter');
-  }
-  // ISO 32000-1:2008, 7.4.8, Table 13: ColorTransform, which an Adobe marker in the data overrides.
-  const limits = { maxDecodedBytes: document.maxDecodedBytes, maxCoefficientBytes: options.maxCoefficientBytes };
+const jpegRowsOf = (encoded: StreamBytes, filter: StreamFilter, document: DocumentInternals, options: SampleRowsOptions, deref: Deref): SampleRows => {
+  const colorTransform = readColorTransform(filter.parameters, deref);
   const { width, height, cells } = options;
   const scaleOf: JpegScaleChooser = components => (cells === undefined ? 'full' : jpegScaleOf(width, height, cells, components));
-  const decodeOptions: DecodeJpegOptions = transform === 0 || transform === 1 ? { ...limits, colorTransform: transform } : limits;
-  // Data still in a source read in pages across pages is read a page at a time as the decoder reaches it, keeping the two pages read last, so no page after the one that holds the EOI marker is read (ITU-T T.81 (1992), B.2.1); the rows read the scans again from the first one's start, reading again the pages it no longer keeps. Data within one page is read whole, as the view a segment gives.
-  // Each row is taken as it is yielded and none is kept, so the decoded samples are not held and maxDecodedBytes does not bound them: the rows hold one MCU row, reserved below, beside the coefficients a progressive frame keeps, which maxCoefficientBytes bounds.
-  const { jpeg, bandBytes, bandRows } =
-    isSourceStreamBytes(encoded) && encoded.spanCount > 1
-      ? decodeViewRows(new SpanView(encoded.pagedLayout()), decodeOptions, scaleOf)
-      : decodeJpegRows(memoryStreamBytes(encoded), decodeOptions, scaleOf);
-  if (jpeg.components !== options.channels) {
-    throw new ParseError(
-      `the JPEG has ${String(jpeg.components)} components where the image's colour space has ${String(options.channels)}`,
-      0,
-      'image-invalid',
-    );
-  }
-  // A frame that keeps its coefficients is refused before its work is charged; decodeJpeg would refuse it as its rows start.
-  if (jpeg.coefficientBytes > options.maxCoefficientBytes) {
-    throw new ResourceLimitError('max-coefficient-bytes', `JPEG coefficients of ${String(jpeg.coefficientBytes)} bytes exceed maxCoefficientBytes`);
-  }
-  const meter = currentMeter();
-  const rowSize = jpeg.width * jpeg.components;
-  const { memory } = options;
-  const rows = (function* (): Generator<Uint8Array> {
-    // The row planes of one MCU row and the row being yielded are reserved while the rows are read; the caller returns the iterator when it is done, which releases them.
-    memory.reserve(bandBytes);
-    try {
-      // A progressive frame, or one in several scans, decodes every scan into its coefficients before its first row, so that work is charged first: its coefficient bytes for each scan.
-      meter.charge(jpeg.coefficientBytes * jpeg.scans);
-      const decoded = jpeg.rows();
-      for (let row = 0; row < jpeg.height; row++) {
-        // Each MCU row is decoded whole before its first output row is yielded, so its rows' bytes are charged before it is decoded.
-        if (row % bandRows === 0) {
-          meter.charge(rowSize * Math.min(bandRows, jpeg.height - row));
-        }
-        const step = decoded.next();
-        if (step.done === true) {
-          return;
-        }
-        yield step.value;
-      }
-    } finally {
-      memory.release(bandBytes);
-    }
-  })();
-  return { kind: 'rows', width: jpeg.width, height: jpeg.height, channels: jpeg.components, bits: 8, rows };
+  const opened = openJpegRows(encoded, {
+    colorTransform,
+    maxDecodedBytes: document.maxDecodedBytes,
+    maxCoefficientBytes: options.maxCoefficientBytes,
+    channels: options.channels,
+    scaleOf,
+  });
+  const { jpeg } = opened;
+  return { kind: 'rows', width: jpeg.width, height: jpeg.height, channels: jpeg.components, bits: 8, rows: jpegRows(opened, currentMeter(), options.memory) };
 };
 
 /**
@@ -181,7 +123,7 @@ export const openSampleRows = (document: DocumentInternals, stream: SampleStream
     const meter = currentMeter();
     if (dct === 0) {
       chargeImageRead({ image: stream.key, declared: options.declared, encoded: stream.data });
-      return jpegRows(stream.data, filter, document, options, deref);
+      return jpegRowsOf(stream.data, filter, document, options, deref);
     }
     // The stream decoding charges the encoded bytes and each filter's output, so only the declared size is charged here.
     chargeImage(stream.key, options.declared);
@@ -191,7 +133,7 @@ export const openSampleRows = (document: DocumentInternals, stream: SampleStream
       true,
       undefined,
     );
-    return jpegRows(data, filter, document, options, deref);
+    return jpegRowsOf(data, filter, document, options, deref);
   }
   const { width, height, channels, bits } = options;
   const size = rowBytes(width, channels, bits);

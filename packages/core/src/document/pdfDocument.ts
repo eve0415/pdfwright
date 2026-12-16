@@ -419,31 +419,29 @@ export const createDocument = (options: DocumentOptions = {}): PdfDocument => {
       const formWriter: FormObjects = {
         copies: resourceNumbers.copiedNumbers,
         catalogEdits: new Set<FormCatalogEdit>(),
+        // The document is written outside any operation, so the forms' data still in a paged source is read as they are built.
+        sourceData: 'read',
         reserve: () => nextFormNumber++,
         write: (number, value) => {
           formObjects[number - formStart] = value;
         },
       };
-      for (const record of [...pages, ...groups]) {
-        for (const [form, use] of record.forms) {
-          if (use.drawn && !resourceNumbers.formNumbers.has(form)) {
-            resourceNumbers.formNumbers.set(
-              form,
-              withOperation([document], limits, () => form.build(formWriter)),
-            );
+      // Building the forms and editing the catalog for them is one operation, so that the reads of every form's data from a paged source share one allowance of that source.
+      withOperation([document], limits, () => {
+        for (const record of [...pages, ...groups]) {
+          for (const [form, use] of record.forms) {
+            if (use.drawn && !resourceNumbers.formNumbers.has(form)) {
+              resourceNumbers.formNumbers.set(form, form.build(formWriter));
+            }
           }
         }
-      }
-      if (formWriter.catalogEdits.size > 0) {
-        withOperation([document], limits, () => {
-          for (const update of formWriter.catalogEdits) {
-            update(catalog, {
-              generationOf: number => (formObjects[number - formStart] === undefined ? undefined : 0),
-              resolve: number => formObjects[number - formStart] ?? { kind: 'null' },
-            });
-          }
-        });
-      }
+        for (const update of formWriter.catalogEdits) {
+          update(catalog, {
+            generationOf: number => (formObjects[number - formStart] === undefined ? undefined : 0),
+            resolve: number => formObjects[number - formStart] ?? { kind: 'null' },
+          });
+        }
+      });
       let nextContentNumber = contentStart;
       for (let index = 0; index < pages.length; index++) {
         const record = pages[index];

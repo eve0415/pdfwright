@@ -75,7 +75,22 @@ export interface OperationBudgets {
   readonly sourceReads: WorkBudget;
   // The images whose conversion has been charged in this operation.
   readonly charged: WeakSet<WeakKey>;
+  // The allowance of each RandomAccessSource of a document the operation does not work on that it has read, made at its first read.
+  readonly sourceAllowances: WeakMap<SourceAllowance, WorkBudget>;
 }
+
+/** The allowance of the documents loaded from one RandomAccessSource: their maxSourceReadBytes, which holds neither the source's pages nor a document. */
+export interface SourceAllowance {
+  readonly maxSourceReadBytes: number;
+}
+
+// The allowance of the source each document, and the ByteSource standing for it during its load, reads.
+const sourceOwners = new WeakMap<object, SourceAllowance>();
+
+/** Records that `owner`, a loaded document or the ByteSource standing for it during its load, reads the source of `allowance`. */
+export const registerSourceOwner = (owner: object, allowance: SourceAllowance): void => {
+  sourceOwners.set(owner, allowance);
+};
 
 // The operation running now: the documents it works on, its budgets, its base meter, whether it is one public call or a budget scope around several, and the operation it was installed over.
 // The base meter is what every operation sharing it charges, with the caps that ran on its documents when it started; its meter adds the caps opened since then on the documents of a call that shares it.
@@ -135,6 +150,7 @@ export const operationBudgets = (limits: OperationLimits): OperationBudgets => (
   images: imageBytesBudget(limits.maxImageBytes),
   sourceReads: sourceReadBytesBudget(limits.maxSourceReadBytes ?? Number.POSITIVE_INFINITY),
   charged: new WeakSet(),
+  sourceAllowances: new WeakMap(),
 });
 
 const running = (): Operation => {
@@ -146,6 +162,12 @@ const running = (): Operation => {
 
 /** The meter of the running operation; throws OperationScopeError outside one, so a path without a scope fails rather than going uncharged. */
 export const currentMeter = (): WorkBudget => running().budgets.meter;
+
+/** The source-read budget and the allowances of other documents' sources of the running operation, for work run under budgets of its own whose reads of a RandomAccessSource still count against the operation's allowances; throws OperationScopeError outside one. */
+export const currentSourceReads = (): Pick<OperationBudgets, 'sourceReads' | 'sourceAllowances'> => {
+  const { sourceReads, sourceAllowances } = running().budgets;
+  return { sourceReads, sourceAllowances };
+};
 
 /** What the running operation has charged so far: the processed bytes its base meter counts, without the caps a call on its documents adds, and the bytes asked of a RandomAccessSource's read; throws OperationScopeError outside one. */
 export const operationSpent = (): { readonly processedBytes: number; readonly sourceReadBytes: number } => {
@@ -173,17 +195,37 @@ export const withCredit = <A extends ReadonlyArray<unknown>, T>(credit: number, 
   return installed({ owners, budgets: { ...budgets, meter: new CreditedBudget(budgets.meter, credit) }, base, kind }, () => run(...args), []);
 };
 
+// The budget of `allowance` in the running operation when it works on no document that reads that source, made at its first read, or undefined when it works on one or the allowance is unbounded.
+const foreignAllowance = (owners: ReadonlyArray<object>, budgets: OperationBudgets, allowance: SourceAllowance | undefined): WorkBudget | undefined => {
+  if (allowance === undefined || allowance.maxSourceReadBytes === Number.POSITIVE_INFINITY || owners.some(owner => sourceOwners.get(owner) === allowance)) {
+    return undefined;
+  }
+  let budget = budgets.sourceAllowances.get(allowance);
+  if (budget === undefined) {
+    budget = sourceReadBytesBudget(allowance.maxSourceReadBytes);
+    budgets.sourceAllowances.set(allowance, budget);
+  }
+  return budget;
+};
+
 /**
  * Runs the stop checks of the running operation's meter, then charges `length` bytes that a read of a RandomAccessSource is about to ask for to the running operation's source-read budget, refusing the read before its array is allocated when they do not fit.
+ * A read of the source of `allowance` made by an operation on no document loaded from it, such as a save of a target holding a page's stream data copied by view, also counts against that source's maxSourceReadBytes, an allowance of its own for each such operation (CWE-770); the read is refused when either has no room, before either is charged.
  * CWE-770: the bytes are counted before the read allocates them. A stop leaves before anything is charged, so the read it ends costs nothing against the allowance.
  */
-export const chargeSourceRead = (length: number): void => {
-  const { meter, sourceReads } = running().budgets;
+export const chargeSourceRead = (length: number, allowance?: SourceAllowance): void => {
+  const { owners, budgets } = running();
+  const { meter, sourceReads } = budgets;
   meter.poll();
+  const foreign = foreignAllowance(owners, budgets, allowance);
   if (length > sourceReads.remaining) {
     sourceReads.refuse();
   }
+  if (foreign !== undefined && length > foreign.remaining) {
+    foreign.refuse();
+  }
   sourceReads.charge(length);
+  foreign?.charge(length);
 };
 
 /** Runs the stop checks of the running operation's meter and of every budget it counts against, for work that charges nothing as it runs; nothing outside an operation. */
@@ -267,6 +309,7 @@ const nestedBudgets = (limits: OperationLimits, enclosing: ReadonlyArray<Operati
     enclosing.map(operation => operation.budgets.sourceReads),
   ),
   charged: new WeakSet(),
+  sourceAllowances: new WeakMap(),
 });
 
 // Runs one public call on `owners` against the budget scopes running on them, or under fresh budgets of `limits` when none is.
@@ -274,11 +317,17 @@ const nestedBudgets = (limits: OperationLimits, enclosing: ReadonlyArray<Operati
 const withinScopes = <T>(owners: ReadonlyArray<object>, limits: OperationLimits, run: () => T): T => {
   const scopes = nearestOwners(owners, operation => operation.kind === 'scope');
   const [scope] = scopes;
-  const budgets =
+  const budgets: OperationBudgets =
     scope === undefined
       ? operationBudgets(limits)
       : scopes.length === 1 && owners.every(owner => scope.owners.includes(owner))
-        ? { meter: scope.budgets.meter, images: scope.budgets.images, sourceReads: scope.budgets.sourceReads, charged: new WeakSet() }
+        ? {
+            meter: scope.budgets.meter,
+            images: scope.budgets.images,
+            sourceReads: scope.budgets.sourceReads,
+            charged: new WeakSet(),
+            sourceAllowances: new WeakMap(),
+          }
         : nestedBudgets(limits, scopes);
   // A scope it would charge, a budget that scope lies inside, or a running cap on its documents that has run out of processed bytes refuses the call before it starts, even when the call is reached through a call on another document. An image budget that has run out is left to refuse the next image charge itself, so a call that converts no image still runs.
   const meter = capped(owners, budgets.meter);
@@ -345,14 +394,21 @@ export type HeldBudgets = Pick<OperationBudgets, 'meter' | 'images' | 'sourceRea
 export const withScope = <T>(owners: ReadonlyArray<object>, held: HeldBudgets, run: () => T): T => {
   const enclosing = nearestOwners(owners, () => true);
   // A joint meter lists `held` first, so that on a tie its own error is thrown, and charges it once however often it is reached, as when an entry runs inside another entry of the same scope.
-  const budgets =
+  const budgets: OperationBudgets =
     enclosing.length === 0
-      ? { meter: held.meter, images: held.images, sourceReads: held.sourceReads, charged: new WeakSet() }
+      ? {
+          meter: held.meter,
+          images: held.images,
+          sourceReads: held.sourceReads,
+          charged: new WeakSet(),
+          sourceAllowances: new WeakMap(),
+        }
       : {
           meter: processedBytesBudget(Number.POSITIVE_INFINITY, [held.meter, ...enclosing.map(operation => operation.base)]),
           images: imageBytesBudget(Number.POSITIVE_INFINITY, [held.images, ...enclosing.map(operation => operation.budgets.images)]),
           sourceReads: sourceReadBytesBudget(Number.POSITIVE_INFINITY, [held.sourceReads, ...enclosing.map(operation => operation.budgets.sourceReads)]),
           charged: new WeakSet(),
+          sourceAllowances: new WeakMap(),
         };
   // The entry is refused by the meter it would charge, `held` first: a cap running on a document it does not list cannot refuse it.
   const meter = capped(owners, budgets.meter);
@@ -390,6 +446,7 @@ export const readInSteps = function* <T>(produce: () => Generator<T>, owners: Re
           images: imageBytesBudget(Number.POSITIVE_INFINITY, [...scopes.map(scope => scope.budgets.images), kept.images]),
           sourceReads: sourceReadBytesBudget(Number.POSITIVE_INFINITY, [...scopes.map(scope => scope.budgets.sourceReads), kept.sourceReads]),
           charged: kept.charged,
+          sourceAllowances: kept.sourceAllowances,
         },
       };
     }
