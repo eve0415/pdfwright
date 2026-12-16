@@ -562,11 +562,11 @@ class TextCollector {
   add(event: TextShowEvent): void {
     const { font, state } = event;
     // One Tj is one operation however many glyphs it shows, so maxOperations does not bound the glyphs a page collects.
-    if (this.glyphs.length + event.glyphs.length + (event.unsplit === undefined ? 0 : 1) > this.maxGlyphs) {
+    if (this.glyphs.length + event.shown.glyphs.length + (event.unsplit === undefined ? 0 : 1) > this.maxGlyphs) {
       throw new ResourceLimitError('max-glyphs', `the page shows more than maxGlyphs (${String(this.maxGlyphs)}) glyphs`);
     }
     // A show of no glyph and no text gives no evidence, so it changes what the font reports only when it is the font's first show.
-    const contributes = event.glyphs.length > 0 || event.unsplit !== undefined;
+    const contributes = event.shown.glyphs.length > 0 || event.unsplit !== undefined;
     const shown = this.shownFonts.get(font.key);
     if (shown === undefined || (contributes && !shown.contributed)) {
       this.shownFonts.set(font.key, shownFont(this.shownMarks, font, contributes));
@@ -577,12 +577,13 @@ class TextCollector {
     // ISO 32000-1:2008, 8.7.3.1: "Painting with the pattern replicates the cell at fixed horizontal and vertical intervals to fill an area"; the area is not tracked, so where the cell's glyphs land is unknown.
     const inPattern = event.context.sources.some(({ kind }) => kind === 'tiling-pattern');
     const pending: Array<{ index: number; state: GraphicsState; visibility: Visibility }> = [];
+    // The glyph's text matrix is read in place, `textMatrix[at]` to `textMatrix[at + 5]`, from the string's packed matrices.
     const push = (
       glyph: FontGlyph | undefined,
-      place: { textMatrix: TextShowEvent['textMatrix']; positionKnown: boolean },
+      place: { textMatrix: ArrayLike<number>; at: number; positionKnown: boolean },
       layers: Pick<PageGlyph, 'text' | 'reason' | 'toUnicode'>,
     ): void => {
-      const geometry = glyphGeometry(font, glyph, { state, textMatrix: place.textMatrix });
+      const geometry = glyphGeometry(font, glyph, { state, textMatrix: place.textMatrix, at: place.at });
       const index = this.glyphs.length;
       const empty = glyph?.empty ?? false;
       const visibility: Visibility = {
@@ -635,10 +636,11 @@ class TextCollector {
       });
     };
     if (unsplit !== undefined) {
-      push(undefined, event, unsplitText(unsplit));
+      push(undefined, { textMatrix: event.textMatrix, at: 0, positionKnown: event.positionKnown }, unsplitText(unsplit));
     }
-    for (const shown of event.glyphs) {
-      push(shown.glyph, shown, glyphText(font, shown.glyph));
+    const { glyphs, textMatrices, positionKnown } = event.shown;
+    for (const [index, glyph] of glyphs.entries()) {
+      push(glyph, { textMatrix: textMatrices, at: 6 * index, positionKnown: positionKnown[index] === 1 }, glyphText(font, glyph));
     }
     if (shown?.contributed === true && contributes && !shown.mixed && shown.identitySerial !== font.identitySerial) {
       this.compareFont(shown, font);

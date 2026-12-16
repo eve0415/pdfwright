@@ -20,7 +20,7 @@ import type { CompositeTarget, FillSurface, PageRender } from './pageRender.ts';
 import type { PaintColour, PaintColours, ShadingPaint, Srgb, TilingPaint } from './paintColour.ts';
 import type { RenderWarningKind } from './renderWarnings.ts';
 
-import { FILLING_MODES, STROKING_MODES, ownPaintAlpha } from '../../content/interpreter.ts';
+import { drawGlyphAt, FILLING_MODES, STROKING_MODES, ownPaintAlpha } from '../../content/interpreter.ts';
 import { multiply } from '../../content/matrix.ts';
 import { currentMeter } from '../../document/operation.ts';
 import { ParseError } from '../../error/parseError.ts';
@@ -1351,7 +1351,11 @@ export class PageDrawer {
   private glyphsOf(event: PaintEvent, glyphs: Extract<DrawShape, { readonly kind: 'glyphs' }>['glyphs'], sequence: number, paint: GlyphPaint): void {
     const { warn } = this.parts;
     const failures = new Map<string | undefined, { readonly first: number; readonly message: string; count: number }>();
-    for (const [index, glyph] of glyphs.entries()) {
+    for (let index = 0; index < glyphs.shown.glyphs.length; index++) {
+      const glyph = drawGlyphAt(glyphs, index);
+      if (glyph === undefined) {
+        continue;
+      }
       try {
         this.glyph(event, glyph, paint);
       } catch (error: unknown) {
