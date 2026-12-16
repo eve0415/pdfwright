@@ -193,6 +193,15 @@ describe('resampleRows', () => {
     expect(pulls).toStrictEqual([]);
   });
 
+  it('throws ResourceLimitError allocation-failed for working sums the engine cannot allocate, before asking for a row', () => {
+    // 2^45 components of 8 bits pass every check, and their sums take 2^48 bytes.
+    const pulls: Array<number> = [];
+    const options = { ...gray(1, 1, 1, 1), components: 2 ** 45 };
+    expect(() => resampleRows(untouched(pulls), options).next()).toThrow(ResourceLimitError);
+    expect(() => resampleRows(untouched(pulls), options).next()).toThrow(expect.objectContaining({ reason: 'allocation-failed' }));
+    expect(pulls).toStrictEqual([]);
+  });
+
   it('refuses rows that are not iterable', () => {
     expect(() => attempt({}, gray(1, 1, 1, 1))).toThrow(expect.objectContaining({ reason: 'resample-rows', argument: 'rows' }));
   });
