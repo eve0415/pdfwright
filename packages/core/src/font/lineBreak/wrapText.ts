@@ -73,12 +73,14 @@ export const wrapText = (text: string, measure: TextMeasure, maxWidth: number): 
     }
     if (contentEnd > previous) {
       const contentWidth = measured(text.slice(previous, contentEnd));
-      if (previous > start && width + spaces + contentWidth > maxWidth) {
+      // The fit test and the stored width add the same pieces in the same order, so a line that passes it is no wider than maxWidth.
+      const lineWidth = width + spaces + contentWidth;
+      if (previous > start && lineWidth > maxWidth) {
         lines.push({ text: text.slice(start, previous), start, end: previous, width });
         start = previous;
         width = contentWidth;
       } else {
-        width += spaces + contentWidth;
+        width = lineWidth;
       }
       spaces = 0;
     }

@@ -84,6 +84,17 @@ describe('wrapText', () => {
     ]);
   });
 
+  it('stores the width the fit test compared, summed left to right', () => {
+    // (0.3 + 0.2) + 0.1 is 0.6, while 0.3 + (0.2 + 0.1) is 0.6000000000000001, which would exceed maxWidth.
+    const fractional = new Map([
+      ['a', 0.3],
+      [' ', 0.2],
+      ['b', 0.1],
+    ]);
+    const measure: TextMeasure = segment => fractional.get(segment) ?? Number.NaN;
+    expect(wrapText('a b', measure, 0.6)).toStrictEqual([{ text: 'a b', start: 0, end: 3, width: 0.6 }]);
+  });
+
   it('counts the spaces at the start of a line', () => {
     // `  ab` is 5 + 5 + 18 = 28, and adding ` cd` would make 53.
     expect(wrapText('  ab cd', weigh, 28)).toStrictEqual([
