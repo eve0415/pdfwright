@@ -17,6 +17,7 @@ import { pdfArray, pdfName, pdfReference } from '../../object/pdfObject.ts';
 import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../../testing/pdfBuilder.ts';
 import { syntheticTrueType } from '../../testing/syntheticTrueType.ts';
 import { textPdfBytes } from '../../testing/textPdf.ts';
+import { UNREADABLE_CONTENT_WARNINGS, unreadableContentDocument } from '../../testing/unreadableContent.ts';
 
 import { extractText } from './extractText.ts';
 import { matchText } from './matchText.ts';
@@ -2604,5 +2605,11 @@ describe('fonts that read more than 16 objects, with no edit in the call', () =>
     const budget = createBudget([document]);
     const text = budget.run(() => extractText(document, 0));
     expect([text.glyphs.length, budget.processedBytes.spent]).toStrictEqual([40, 93_332_427]);
+  });
+});
+
+describe('reasons of warnings', () => {
+  it('returns the warnings of the content interpreter with the reason of the error behind each', () => {
+    expect(extractText(unreadableContentDocument(), 0).warnings).toStrictEqual(UNREADABLE_CONTENT_WARNINGS);
   });
 });

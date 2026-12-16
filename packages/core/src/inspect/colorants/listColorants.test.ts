@@ -17,6 +17,7 @@ import { pdfReference } from '../../object/pdfObject.ts';
 import { inOperation } from '../../testing/inOperation.ts';
 import { latin1Bytes, latin1Text, streamBody } from '../../testing/pdfBuilder.ts';
 import { textPdfBytes } from '../../testing/textPdf.ts';
+import { UNREADABLE_CONTENT_WARNINGS, unreadableContentDocument } from '../../testing/unreadableContent.ts';
 
 import { listColorants } from './listColorants.ts';
 
@@ -1435,5 +1436,27 @@ describe('the fonts a document selects', () => {
 
   it('reads the twelve fonts that thirty pages select once each, though they count more than the cache keeps for a page', () => {
     expect(wideWidthsCharge()).toBe(23_442_544);
+  });
+});
+
+describe('reasons of warnings', () => {
+  it('returns the warnings of the content interpreter and of the resource scan with the reason of the error behind each', () => {
+    expect(listColorants(unreadableContentDocument()).map(page => page.warnings)).toStrictEqual([
+      [
+        ...UNREADABLE_CONTENT_WARNINGS,
+        {
+          code: 'colorspace-unreadable',
+          detail: 'an object of a colour space cannot be read: object 16 is not at its cross-reference offset',
+          reason: 'xref-entry-offset',
+        },
+        {
+          code: 'colorspace-unreadable',
+          detail: 'the alternate space or tint transform of a colorant cannot be read: object 16 is not at its cross-reference offset',
+          reason: 'xref-entry-offset',
+        },
+        { code: 'content-unreadable', detail: 'unexpected keyword endobj' },
+        { code: 'content-unreadable', detail: 'object 8 is not at its cross-reference offset', reason: 'xref-entry-offset' },
+      ],
+    ]);
   });
 });

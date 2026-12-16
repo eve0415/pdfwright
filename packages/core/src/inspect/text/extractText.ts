@@ -719,7 +719,7 @@ const boxesOf = (document: DocumentInternals, pageIndex: number, warnings: PageW
     if (!unreadable(error)) {
       throw error;
     }
-    warnings.add('content-unreadable', `the page boxes cannot be read: ${error.message}`);
+    warnings.add('content-unreadable', `the page boxes cannot be read: ${error.message}`, 0, error.reason);
     return { cropBox: undefined, mediaBox: undefined };
   }
 };
@@ -763,8 +763,8 @@ export const extractText = (document: LoadedDocument, pageIndex: number, options
         cover: event => {
           covers.push(event);
         },
-        warning: ({ code, detail }) => {
-          warnings.add(code, detail);
+        warning: ({ code, detail, reason }) => {
+          warnings.add(code, detail, 0, reason);
         },
       });
       const { cropBox, mediaBox } = boxesOf(parts, pageIndex, warnings);
