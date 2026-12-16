@@ -299,5 +299,6 @@ export const isSourceRefusal = (error: unknown): boolean => error instanceof Inv
  * - `allocation-failed`, any other array the engine could not allocate.
  *
  * It is also true for InvalidArgumentError with reason `source-read-result`, a read of the RandomAccessSource returning something other than the number of bytes asked for. It is false for every other value, every other reason of those two classes included.
+ * It judges only these two classes, so a reader that skips damaged parts tolerates only a PdfwrightError for which it is false and rethrows every other error, such as a TypeError from a defect.
  */
 export const mustPropagate = (error: unknown): boolean => isExhausted(error) || isSourceRefusal(error);
