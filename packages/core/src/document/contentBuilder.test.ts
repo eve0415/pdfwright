@@ -541,6 +541,13 @@ describe('path shapes', () => {
     expect(ends).toStrictEqual(['0 1000000000', '-1000000000 0', '0 -1000000000']);
   });
 
+  it('reduces the start angle to one turn before adding the sweep to it', () => {
+    expect([written(p => p.arc(0, 0, 10, 1e20, 90)), written(p => p.arc(0, 0, 10, 1e17, 90))]).toStrictEqual([
+      '1.73648 -9.84808 m\n7.17542 -8.88905 10.80711 -3.70246 9.84808 1.73648 c\n',
+      '1.73648 -9.84808 m\n7.17542 -8.88905 10.80711 -3.70246 9.84808 1.73648 c\n',
+    ]);
+  });
+
   it('starts an arc with a move on an empty path and with a line from the current point otherwise', () => {
     expect([
       written(p => p.arc(0, 0, 10, 0, 0)),

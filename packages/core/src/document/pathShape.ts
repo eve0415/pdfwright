@@ -63,6 +63,8 @@ export const arcCommands = (
   if (!Number.isFinite(startAngle) || !Number.isFinite(sweepAngle)) {
     throw new InvalidArgumentError('arc angles must be finite');
   }
+  // % is exact, so the reduction moves no angle in (-360, 360) and keeps a large start from absorbing the sweep added to it.
+  const first = startAngle % 360;
   const x = exact(cx);
   const y = exact(cy);
   const radius = exact(r);
@@ -72,7 +74,7 @@ export const arcCommands = (
     const [cos, sin] = direction(degrees);
     return { cos, sin, x: add(x, multiply(radius, cos)), y: add(y, multiply(radius, sin)) };
   };
-  let from = at(startAngle);
+  let from = at(first);
   const commands: Array<PathCommand> = [[start, [from.x, from.y]]];
   if (pieces === 0) {
     return commands;
@@ -81,7 +83,7 @@ export const arcCommands = (
   const quarter = sweep / pieces / 4;
   const reach = multiply(radius, (4 * deterministicSinDegrees(quarter)) / (3 * deterministicCosDegrees(quarter)));
   for (let index = 1; index <= pieces; index++) {
-    const to = at(index === pieces ? startAngle + sweep : startAngle + (sweep * index) / pieces);
+    const to = at(index === pieces ? first + sweep : first + (sweep * index) / pieces);
     commands.push([
       'c',
       [
