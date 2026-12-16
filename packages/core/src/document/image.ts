@@ -47,7 +47,7 @@ export type ImageOptions = ImageSamples & {
     | {
         /** One-bit stencil painted with the current nonstroking colour. DCTDecode is not accepted for stencils. */ colorSpace: 'ImageMask';
         bitsPerComponent: 1;
-        alpha?: never;
+        alpha?: 'none';
       }
   );
 

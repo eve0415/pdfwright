@@ -1,4 +1,4 @@
-import type { PdfImage } from './image.ts';
+import type { ImageOptions, PdfImage } from './image.ts';
 import type { LoadedDocument } from './loadDocument.ts';
 import type { PdfDocument } from './pdfDocument.ts';
 
@@ -194,6 +194,15 @@ describe('interleaved alpha under a soft mask in the graphics state', () => {
   });
 });
 
+const savedImage = (options: ImageOptions): Uint8Array => {
+  const document = createDocument();
+  const handle = document.image(options);
+  document.addPage({ mediaBox: box }).draw(content => {
+    content.image(handle, [20, 0, 0, 20, 0, 0]);
+  });
+  return document.save().toBytes();
+};
+
 describe('interleaved alpha refusals', () => {
   it('refuses alpha on a soft mask in every preparation', () => {
     const softMask = { width: 1, height: 1, samples: Uint8Array.of(9) };
@@ -207,6 +216,11 @@ describe('interleaved alpha refusals', () => {
       expect(attempt).toThrow(InvalidArgumentError);
       expect(attempt).toThrow(expect.objectContaining({ reason: 'invalid-image-options' }));
     }
+  });
+
+  it('writes a stencil with alpha none as one without alpha', () => {
+    const stencil = { width: 8, height: 1, colorSpace: 'ImageMask', bitsPerComponent: 1, samples: Uint8Array.of(0x5a) } as const;
+    expect(savedImage({ ...stencil, alpha: 'none' })).toStrictEqual(savedImage(stencil));
   });
 
   // One packed byte per row plus one alpha byte per pixel would fit 8 by 1 here, so only the bit depth refuses it.
