@@ -22,6 +22,7 @@ import type { OperandStorage } from './operands.ts';
 import type { OptionalContent } from './optionalContent.ts';
 import type { RawPath } from './rawPath.ts';
 
+import { byteAt, byteView } from '../bytes/spanView.ts';
 import { createInheritedCache, inherited } from '../document/loadedPage.ts';
 import { currentMeter, pollStop, withCredit } from '../document/operation.ts';
 import { ancestorsOf } from '../document/pageTree.ts';
@@ -36,7 +37,6 @@ import { fontKey, fontResourceOwner, graphicsStateFontOwner, pageResourcesOwner 
 import { nameIs } from '../object/nameBytes.ts';
 import { nullEntriesOf, parsedDictionaryEntries, repeatsKeys, storesNull } from '../object/pdfDictionaryEntries.ts';
 import { pdfName } from '../object/pdfObject.ts';
-import { streamSpans } from '../object/streamBytes.ts';
 import { annotationFlags } from '../resourceGraph/annotationFlags.ts';
 
 import { Clip, rectanglePath } from './clip.ts';
@@ -1991,23 +1991,14 @@ class Interpreter {
       if (index === streams.length - 1) {
         break;
       }
-      const spans = streamSpans(stream);
-      let comment = false;
-      let line = true;
-      for (let spanIndex = spans.length - 1; line && spanIndex >= 0; spanIndex--) {
-        const span = spans[spanIndex];
-        for (let position = (span?.length ?? 0) - 1; position >= 0; position--) {
-          const byte = span?.[position];
-          if (byte === 0x0a || byte === 0x0d) {
-            line = false;
-            break;
-          }
-          if (byte === 0x25) {
-            comment = true;
-            break;
-          }
+      // The last line is read backwards from the end, so that data in a source read in pages is read from its last page back only to the page where that line starts.
+      const bytes = byteView(stream);
+      for (let position = bytes.length - 1; position >= 0; position--) {
+        const byte = byteAt(bytes, position);
+        if (byte === 0x0a || byte === 0x0d) {
+          break;
         }
-        if (comment) {
+        if (byte === 0x25) {
           this.ambiguity(`content stream ${String(index)} ends in a comment that renderers carry into the next`);
           break;
         }
