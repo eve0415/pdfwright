@@ -39,6 +39,7 @@
     "renderPage.pagedContentReadSpent": 81113,
     "renderPage.afterRefusedRead": 24240,
     "renderPage.afterRefusedSpareRead": 39025,
+    "renderPage.afterRefusedSpareDecodeRead": 39025,
     "get.pagedParse": 10411,
     "get.pagedParseReadSpent": 31101,
     "get.pagedParseReadExhausted": 24519,

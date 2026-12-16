@@ -3892,6 +3892,41 @@ const renderAfterRefusedSpareRead = (): number => {
   });
 };
 
+// The processed bytes of rendering `spareStreamSource`, read in pages of 4,096 bytes at a sourceCacheBytes of 8,192, a maxPinnedObjectStreamBytes of 0 and a parsedObjectCacheBytes of 2,000, again after the source's read of the page holding object stream 90 threw in a second render: the first render decoded the stream into the spare pool and the image pushed that page out of the page cache, so the refused render's parse of the stream object, which reading the stream from the spare pool makes again, fails before it reaches the image, the stream stays in the pool and the render made again does not decode it.
+const renderAfterRefusedSpareDecodeRead = (): number => {
+  const streamPage = Math.floor(latin1Text(inputs.spareStreamSource).indexOf('90 0 obj') / 4096) * 4096;
+  return chargedOn(() => {
+    const thrown = new Error('the read failed');
+    let failing = false;
+    const document = pagedStream(
+      inputs.spareStreamSource,
+      offset => {
+        if (failing && offset === streamPage) {
+          failing = false;
+          throw thrown;
+        }
+      },
+      { sourceCacheBytes: 8192, maxPinnedObjectStreamBytes: 0, parsedObjectCacheBytes: 2000 },
+    );
+    renderPage(document, 0, { size: PPI_72 });
+    failing = true;
+    let refusal: unknown;
+    try {
+      renderPage(document, 0, { size: PPI_72 });
+    } catch (error: unknown) {
+      refusal = error;
+    }
+    expect(refusal, "The source's read of the object stream's page must refuse the render.").toBeInstanceOf(ResourceLimitError);
+    expect(refusal).toMatchObject({ reason: 'source-read-failed', cause: thrown });
+    return {
+      documents: [document],
+      call: () => {
+        renderPage(document, 0, { size: PPI_72 });
+      },
+    };
+  });
+};
+
 // The processed bytes of rendering `pagedContentSource` read in pages of 4,096 bytes when the source's read of the content's second page, as the lexer reaches it, makes a decode of stream 22 of `pagedStreamSource` in memory under the same budget, whose maxProcessedBytes leaves room for all of that decode, for what the render charged before the read and for one byte less than the render's first charge after it: the render is refused at that charge, one byte past the limit.
 const spentDuringPagedContentRead = (): number => {
   const text = latin1Text(inputs.pagedContentSource);
@@ -4119,6 +4154,7 @@ const chargeMeasurements = () => {
     'renderPage.pagedContentReadSpent': spentDuringPagedContentRead,
     'renderPage.afterRefusedRead': renderAfterRefusedRead,
     'renderPage.afterRefusedSpareRead': renderAfterRefusedSpareRead,
+    'renderPage.afterRefusedSpareDecodeRead': renderAfterRefusedSpareDecodeRead,
     'get.pagedParse': pagedParse,
     'get.pagedParseReadSpent': spentDuringPagedParse,
     'get.pagedParseReadExhausted': spentWhenPagedReadExhausts,
