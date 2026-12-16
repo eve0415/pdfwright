@@ -9,6 +9,7 @@ import { MAX_FONT_CACHE_BYTES } from '../font/boundedFonts.ts';
 import { FontCache } from '../font/fontCache.ts';
 import { fontDocument } from '../font/testing/fontDocument.ts';
 import { pdfReference } from '../object/pdfObject.ts';
+import { HeldBytes } from '../render/heldBytes.ts';
 import { inOperation, inOperationOf } from '../testing/inOperation.ts';
 import { streamBody } from '../testing/pdfBuilder.ts';
 import { textPdf } from '../testing/textPdf.ts';
@@ -294,5 +295,62 @@ describe('models that graphics states keep', () => {
 
   it('keeps the models the cache keeps and those of at most 16 MiB the reserve keeps, however many saved states select fonts', () => {
     expect([keptAtLastPaint(true), keptAtLastPaint(false)]).toStrictEqual([6, 3]);
+  });
+});
+
+describe('FontSelections with a held count', () => {
+  it('takes what the reserve counts once the oldest past the bound are released, gives back what a released selection held, and everything at releaseHeld', () => {
+    const { models } = loaded();
+    const [first, second, third] = models;
+    const taken = new HeldBytes().account('The content interpretation');
+    const selections = new FontSelections(taken);
+    const all = models.map(model => held(selections, model));
+    const steps: Array<[number, number]> = [];
+    const step = (): void => {
+      steps.push([selections.reservedBytes, taken.rawBytes]);
+    };
+    selections.dropped(first, 4 * MIB);
+    step();
+    // 4 + 6 + 7 MiB pass the bound, so the first is released.
+    selections.dropped(second, 6 * MIB);
+    selections.dropped(third, 7 * MIB);
+    step();
+    selections.removeHolder(all[1]);
+    step();
+    selections.releaseHeld();
+    step();
+    expect(steps).toStrictEqual([
+      [4 * MIB, 4 * MIB],
+      [13 * MIB, 13 * MIB],
+      [7 * MIB, 7 * MIB],
+      [7 * MIB, 0],
+    ]);
+    expect(taken.peakBytes).toBe(13 * MIB);
+  });
+});
+
+describe('FontSelections and its font cache on one held count', () => {
+  it('counts a model the cache drops while a state selects it once, the cache giving it back before the reserve takes it', () => {
+    const taken = new HeldBytes().account('The fonts');
+    const selections = new FontSelections(taken);
+    const steps = inOperation(() => {
+      const cache = new FontCache(fontDocument(FONT_OBJECTS), undefined, 'least-recently-used', 'all', undefined, taken);
+      const stop = cache.onDrop((model, bytes) => {
+        selections.dropped(model, bytes);
+      });
+      const load = (number: number): FontModel => cache.font(pdfReference(number, 0), `${String(number)}.0`);
+      held(selections, load(10));
+      load(11);
+      const before = taken.rawBytes;
+      // Font 20 counts more than the cache keeps, so it drops fonts 10 and 11, keeping a record of each, and the reserve takes font 10, which a state selects.
+      load(20);
+      stop();
+      const after = taken.rawBytes;
+      cache.releaseHeld();
+      return [before, after, selections.reservedBytes, taken.rawBytes];
+    });
+    selections.releaseHeld();
+    // Fonts 10 and 11 count 4,891 bytes each, font 20 16,782,582 and a record 596. The peak is font 20 beside font 11, not yet dropped, the record of font 10 and font 10 in the reserve, once: 16,782,582 + 4,891 + 596 + 4,891.
+    expect([...steps, taken.rawBytes, taken.peakBytes]).toStrictEqual([9782, 16_782_582 + 2 * 596 + 4891, 4891, 4891, 0, 16_792_960]);
   });
 });
