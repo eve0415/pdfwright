@@ -283,6 +283,9 @@ describe('call observers', () => {
     const stopping = { ...budget(10), stops: [stopCheck(() => true)] } satisfies OperationLimits;
     expect(() => {
       withOperation([a], stopping, () => undefined);
+    }).toThrow(ResourceLimitError);
+    expect(() => {
+      withOperation([a], stopping, () => undefined);
     }).toThrow(expect.objectContaining({ reason: 'stopped' }));
     expect(events).toStrictEqual(['a begins', 'a ends returned']);
   });

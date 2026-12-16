@@ -3815,9 +3815,14 @@ const renderAfterRefusedRead = (): number => {
       }
     });
     failing = true;
-    expect(() => renderPage(document, 0, { size: PPI_72 }), "The source's read of the data's second page must refuse the render.").toThrow(
-      expect.objectContaining({ reason: 'source-read-failed', cause: thrown }),
-    );
+    let refusal: unknown;
+    try {
+      renderPage(document, 0, { size: PPI_72 });
+    } catch (error: unknown) {
+      refusal = error;
+    }
+    expect(refusal, "The source's read of the data's second page must refuse the render.").toBeInstanceOf(ResourceLimitError);
+    expect(refusal).toMatchObject({ reason: 'source-read-failed', cause: thrown });
     expect(document.warnings).toStrictEqual([]);
     return {
       documents: [document],
