@@ -23,6 +23,7 @@ const checkBytes = (bytes: number): void => {
  */
 export class HeldBytes {
   private readonly limit: HeldLimit | undefined;
+  private readonly made: Array<HeldAccount> = [];
   private used = 0;
   private peak = 0;
 
@@ -82,7 +83,14 @@ export class HeldBytes {
 
   /** A count for one holder, named `holder` in a refusal, counted at its `multiplier` while the ledger has a bound. */
   account(holder: string, multiplier?: HeldMultiplier): HeldAccount {
-    return new HeldAccount(this, holder, multiplier);
+    const account = new HeldAccount(this, holder, multiplier);
+    this.made.push(account);
+    return account;
+  }
+
+  /** The counts `account` made, in the order it made them. */
+  get accounts(): ReadonlyArray<HeldAccount> {
+    return this.made;
   }
 }
 
@@ -91,7 +99,8 @@ export class HeldBytes {
  */
 export class HeldAccount implements HeldCount {
   private readonly ledger: HeldBytes;
-  private readonly holder: string;
+  /** What a refusal names the holder as. */
+  readonly holder: string;
   private readonly multiplier: HeldMultiplier | undefined;
   private raw = 0;
   private counted = 0;
