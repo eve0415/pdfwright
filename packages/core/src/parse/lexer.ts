@@ -301,7 +301,12 @@ export class Lexer {
 
   /** Copies the spelling of a token. */
   slice(start: number, end: number): Uint8Array {
-    return this.source.slice(start, end);
+    if (this.spans !== undefined) {
+      return this.spans.slice(start, end);
+    }
+    const copy = allocateBytes(end - start, 'the bytes of a token');
+    copy.set(this.bytes.subarray(start, end));
+    return copy;
   }
 
   warn(warning: Omit<LoadWarning, 'offset'>, position: number): void {
