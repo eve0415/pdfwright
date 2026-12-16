@@ -312,7 +312,7 @@ describe('a decode limit met outside the decoded output of the program', () => {
 });
 
 describe('the Filter objects of a program read before its decode', () => {
-  // Font 10's program stream names its Filter and DecodeParms, empty arrays, as objects 50 and 51, in a document that allows 65,536 decoded bytes and keeps no parsed object but the one parsed last, so that reading both again parses both again.
+  // Font 10's program stream names its Filter and DecodeParms, empty arrays, as objects 50 and 51, in a document that allows 65,536 decoded bytes and keeps no parsed object between operations, so that reading both again parses both again.
   const limit = 65_536;
   const source = fontDocument(
     [
@@ -328,7 +328,9 @@ describe('the Filter objects of a program read before its decode', () => {
   );
   const charge = (maxBytes: number): number =>
     programCharge(
-      fontOutlines(source, outlineFont(fontAt(source, 10)), new GlyphOutlineCache(), undefined, undefined, new FontPrograms<KeptProgram>(maxBytes)),
+      inOperation(() =>
+        fontOutlines(source, outlineFont(fontAt(source, 10)), new GlyphOutlineCache(), undefined, undefined, new FontPrograms<KeptProgram>(maxBytes)),
+      ),
     );
 
   it('parses the Filter and DecodeParms objects once when the store holds maxDecodedBytes, and twice, first under the document limits, when it holds a byte less', () => {

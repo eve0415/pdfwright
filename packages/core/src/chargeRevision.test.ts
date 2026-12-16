@@ -266,7 +266,7 @@ const expectedInputs = {
   maskThinRowSource: '893c2dd2c568a11fb24cfa9f7e36f8cae586bcb31e4a60ec3899483bc9a82ebf',
   maskKnockoutSideSource: 'f56469fd5a9c01739f7c50c015df3834ab6de8dfdae775b2d768635d5eb76976',
   profileGroupsSource: 'e412202c5ae91507e0d3ca60c9673ea62ed0016593f07a6ffc8061aa22d29f6d',
-  reparsedColorantSource: '560a68a9d2a7cbc42fc8eb0ead28845812f0f7afbfe962ccaa91f2c9f8dd93a7',
+  reparsedColorantSource: 'c589698e4c8653e3f92792cf8099a8fcdfcbe18c8e5f9780612ae8cb54f0ee24',
   parentFieldEditSource: '6a96ea2ebf8e584c562904dec60c32e2fde358156b2da8c2c0b8e2e69d78ad3b',
   providerAskedAgainSource: '4082f1570bcc4837db23c33bab92d729b91413680e5059d8152a72ecb7fcb007',
   providerEmbedsProgramSource: '3c0537dd2a880dc77d476ea20acfaf07f78f824cbe3043f120fab2fee4a36a65',
@@ -1505,7 +1505,8 @@ const reparsedColorantSource = (): Uint8Array<ArrayBuffer> =>
     { number: 9, body: '/ASCIIHexDecode' },
     // The calculator program {dup dup}.
     { number: 10, body: streamBody('/FunctionType 4/Domain[0 1]/Range[0 1 0 1 0 1]/Filter 9 0 R', `${latin1Bytes('{dup dup}').toHex()}>`) },
-    { number: 20, body: `[/CalRGB 21 0 R${' '.repeat(200_000)}]` },
+    // Object 20's 1,635 bytes of syntax cost 65,528 of the cache's 65,536 bytes, so reading it pushes every other object out.
+    { number: 20, body: `[/CalRGB 21 0 R${' '.repeat(1619)}]` },
     { number: 21, body: '<</WhitePoint[0.9505 1 1.089]>>' },
   ]);
 
@@ -3690,6 +3691,13 @@ const chargeMeasurements = () => {
             }
           },
         };
+      }),
+    // The first read, an operation of its own, parses object 20 and holds it for that operation only, since it alone costs more than the empty cache; the measured read parses it again from the pinned stream 90.
+    'get.afterHeldObjectOperation': () =>
+      chargedOn(() => {
+        const document = loadDocument(inputs.twoObjectStreamsSource, { parsedObjectCacheBytes: 0 });
+        document.get(pdfReference(20, 0));
+        return { documents: [document], call: () => document.get(pdfReference(20, 0)) };
       }),
     'read.pagedStream': () => chargedPaged(document => document.read(pdfReference(22, 0))),
     'read.pagedStreamDictionary': () => chargedPaged(document => document.read(pdfReference(22, 0), { streamData: 'omit' })),

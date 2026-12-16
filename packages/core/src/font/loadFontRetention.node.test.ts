@@ -567,7 +567,7 @@ const METRIC_FONTS: ReadonlyArray<readonly [string, MetricFont, (font: FontModel
   ],
 ];
 
-// Reads font 10 of `font`, given as the direct dictionary a parse of object 10 gives, through a least-recently-used cache, in a document whose cache of parsed objects keeps only the object parsed last; the descendant is parsed last before the read, so that the font reads that copy, and object 13 is parsed after it, so that the document drops both. Only a weak reference to the metrics array leaves this function, with the cache and its model, and whether the model's descendant holds the CIDSystemInfo value of the descendant parsed here.
+// Reads font 10 of `font`, given as the direct dictionary a parse of object 10 gives, through a least-recently-used cache, in a document that holds only the object parsed last in an operation and none between operations; the descendant is parsed last before the read, so that the font reads that copy, and object 13 is parsed after it, so that the document drops both. Only a weak reference to the metrics array leaves this function, with the cache and its model, and whether the model's descendant holds the CIDSystemInfo value of the descendant parsed here.
 const readWithWeakMetrics = ({ font, objects, descendant, metric }: MetricFont) => {
   const source = fontDocument([{ number: 10, body: font }, ...objects, { number: 13, body: '<</Filler 1>>' }], { parsedObjectCacheBytes: 0 });
   return inOperation(() => {
@@ -590,7 +590,7 @@ const readWithWeakMetrics = ({ font, objects, descendant, metric }: MetricFont) 
 };
 
 const METRIC_ITEMS = 20_000;
-// An image drawn before SENTINEL, so that the document's cache of parsed objects, which keeps only the object parsed last, holds it rather than a font when SENTINEL is read.
+// An image drawn before SENTINEL, so that the document, which holds only the object parsed last in an operation and none between operations, holds it rather than a font when SENTINEL is read.
 const PARSED_LAST = 9998;
 
 // Reads WIDE_FONTS Type 0 fonts, objects 200 on, each given as the direct dictionary a parse of its object gives, whose descendant, written in it, holds a W of -1 followed by METRIC_ITEMS empty dictionaries, which builds no W entry, through one least-recently-used cache; object 13 is parsed last, so that the document keeps none of them. Only a weak reference to the items of each W array leaves this function, with the cache.
@@ -668,7 +668,7 @@ const CMAP_PROGRAM = syntheticTrueType({
 const cidFontType2 = (pad: string): string =>
   `<</Type/Font/Subtype/Type0/BaseFont/X/Encoding/Identity-H/DescendantFonts[<</Type/Font/Subtype/CIDFontType2/BaseFont/X/CIDSystemInfo<</Registry(Adobe)/Ordering(Identity)/Supplement 0>>/FontDescriptor<</Type/FontDescriptor/FontName/X/Flags 4/FontFile2 12 0 R${pad}>>>>]>>`;
 
-// Reads font 10, a CIDFontType2 font, given as the direct dictionary a parse of object 10 gives, through a whole-call cache, in a document whose cache of parsed objects keeps only the object parsed last, and then parses object 13 so that the document drops the font. Only the model's embeddedCmap and a weak reference to its descriptor dictionary leave this function.
+// Reads font 10, a CIDFontType2 font, given as the direct dictionary a parse of object 10 gives, through a whole-call cache, in a document that holds only the object parsed last in an operation and none between operations, and then parses object 13 so that the document drops the font. Only the model's embeddedCmap and a weak reference to its descriptor dictionary leave this function.
 const readEmbeddedCmapAlone = () => {
   const source = fontDocument(
     [
