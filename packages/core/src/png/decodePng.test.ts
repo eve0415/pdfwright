@@ -619,9 +619,23 @@ describe('converting decoded PNG to 8-bit RGBA', () => {
   });
 
   it('refuses dimensions that are not non-negative safe integers, naming the field', () => {
-    expect([refusal(Number.NaN, 1), refusal(-1, 1), refusal(1, 1.1), refusal(1, Number.POSITIVE_INFINITY)]).toStrictEqual([
+    // 2^53 − 1 passes the per-field check and is then refused by the byte count, which names `png` alone.
+    expect([
+      refusal(Number.NaN, 1),
+      refusal(-1, 1),
+      refusal(0, 1),
+      refusal(1, 0),
+      refusal(2 ** 53, 1),
+      refusal(2 ** 53 - 1, 1),
+      refusal(1, 1.1),
+      refusal(1, Number.POSITIVE_INFINITY),
+    ]).toStrictEqual([
       ['decoded-png', 'png.width'],
       ['decoded-png', 'png.width'],
+      ['returned'],
+      ['returned'],
+      ['decoded-png', 'png.width'],
+      ['decoded-png', 'png'],
       ['decoded-png', 'png.height'],
       ['decoded-png', 'png.height'],
     ]);
