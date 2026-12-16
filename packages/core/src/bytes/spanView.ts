@@ -1,6 +1,7 @@
 import type { MemoryStreamBytes, SegmentedStreamBytes, StreamBytes } from '../object/streamBytes.ts';
 import type { ByteWriter } from './byteWriter.ts';
 
+import { allocateBytes } from '../error/allocation.ts';
 import { isSourceStreamBytes, memoryStreamBytes, streamBytesFromSpans, streamSpans } from '../object/streamBytes.ts';
 
 import { checkByteLength } from './fixedBytes.ts';
@@ -176,7 +177,7 @@ export class SpanView {
   /** Copies a bounded range to an owned array. */
   slice(start: number, end: number): Uint8Array {
     this.checkRange(start, end);
-    const copy = new Uint8Array(end - start);
+    const copy = allocateBytes(end - start, 'the copy of a range of bytes');
     this.copy(copy, 0, start, end);
     return copy;
   }

@@ -6,6 +6,7 @@ import type { LoadWarning } from '../parse/loadWarning.ts';
 import type { StreamFilter } from './decodeStream.ts';
 import type { PredictorParameters } from './predictor.ts';
 
+import { allocateBytes } from '../error/allocation.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
@@ -698,7 +699,7 @@ class RowBuffer {
     }
     const grown = Math.min(this.size, Math.max(length, this.bytes.length * 2, FIRST_ROW_BYTES));
     reserveRows(this.memory, grown);
-    const bytes = new Uint8Array(grown);
+    const bytes = allocateBytes(grown, 'a predictor row');
     bytes.set(this.bytes);
     this.memory.release(this.bytes.length);
     this.bytes = bytes;
