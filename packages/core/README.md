@@ -1434,6 +1434,8 @@ Why an argument was refused, for the refusals reported by `InvalidArgumentError.
 - `font-face` — A face index or PostScript name selects no face of the font file, or a face index is not a safe integer of 0 or more.
 - `font-language` — `embedFont` was given a language system for a horizontal handle, or one other than the language system of the vertical handle it already issued for the font.
 - `line-break-input` — `lineBreaks` was given a text that is not a string, options that are not an object, or a `strictness` other than `strict`, `normal` and `loose`, which `argument` names.
+- `wrap-text-input` — `wrapText` was given a text that is not a string, a measure that is not a function, or a `maxWidth` that is not a number of 0 or more, which `argument` names.
+- `wrap-text-width` — The measure given to `wrapText` returned a value that is not a finite number of 0 or more.
 - `budget-documents` — `createBudget` was given no document, or a value `loadDocument` did not return.
 - `budget-options` — `createBudget` was given options that are not a plain object, that name a limit that is not a non-negative safe integer, or whose `shouldStop` is not a function.
 - `budget-callback` — A budget entry's callback is not a function, or returned a value whose work runs when it is consumed: a thenable, an iterator or an async iterable.
