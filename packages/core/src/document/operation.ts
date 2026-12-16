@@ -160,11 +160,12 @@ export const withCredit = <A extends ReadonlyArray<unknown>, T>(credit: number, 
 };
 
 /**
- * Charges `length` bytes that a read of a RandomAccessSource is about to ask for to the running operation's source-read budget, refusing the read before its array is allocated when they do not fit.
- * CWE-770: the bytes are counted before the read allocates them.
+ * Runs the stop checks of the running operation's meter, then charges `length` bytes that a read of a RandomAccessSource is about to ask for to the running operation's source-read budget, refusing the read before its array is allocated when they do not fit.
+ * CWE-770: the bytes are counted before the read allocates them. A stop leaves before anything is charged, so the read it ends costs nothing against the allowance.
  */
 export const chargeSourceRead = (length: number): void => {
-  const { sourceReads } = running().budgets;
+  const { meter, sourceReads } = running().budgets;
+  meter.poll();
   if (length > sourceReads.remaining) {
     sourceReads.refuse();
   }
