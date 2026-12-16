@@ -98,6 +98,7 @@ describe('HeldAccount', () => {
     const over = (): void => {
       content.reserve(7);
     };
+    expect(over).toThrow(ResourceLimitError);
     expect(over).toThrow(expect.objectContaining({ reason: TOTAL_REASON }));
     expect([content.rawBytes, content.countedBytes, held.usedBytes]).toEqual([4, 7, 7]);
   });
@@ -149,10 +150,13 @@ describe('maxRenderBytes as a sub-limit', () => {
     const over = (): void => {
       memory.reserve(1);
     };
+    expect(over).toThrow(ResourceLimitError);
     expect(over).toThrow(expect.objectContaining({ reason: TOTAL_REASON }));
-    expect(() => {
+    const ensured = (): void => {
       memory.ensure(1);
-    }).toThrow(expect.objectContaining({ reason: TOTAL_REASON }));
+    };
+    expect(ensured).toThrow(ResourceLimitError);
+    expect(ensured).toThrow(expect.objectContaining({ reason: TOTAL_REASON }));
     expect([memory.usedBytes, held.usedBytes]).toEqual([50, 100]);
     fonts.release(1);
     memory.reserve(1);
@@ -163,9 +167,11 @@ describe('maxRenderBytes as a sub-limit', () => {
     const held = new HeldBytes({ maxBytes: 50, reason: TOTAL_REASON });
     const memory = new RenderMemory({ maxRenderBytes: 50 }, held);
     memory.reserve(20);
-    expect(() => {
+    const over = (): void => {
       memory.reserve(31);
-    }).toThrow(expect.objectContaining({ reason: 'max-render-bytes' }));
+    };
+    expect(over).toThrow(ResourceLimitError);
+    expect(over).toThrow(expect.objectContaining({ reason: 'max-render-bytes' }));
   });
 
   it('counts holder bytes against the ledger but not against maxRenderBytes', () => {
