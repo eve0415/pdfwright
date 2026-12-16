@@ -1,8 +1,10 @@
 import type { DocumentInternals } from '../../document/documentInternals.ts';
+import type { HeldCount } from '../../error/heldCount.ts';
 import type { PdfDirectObject, PdfObject } from '../../object/pdfObject.ts';
 
 import { countedObject, FAILED_EVALUATION_BYTES } from '../../content/tintTransform.ts';
 import { currentMeter } from '../../document/operation.ts';
+import { HeldMirror } from '../../error/heldCount.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { ParseError } from '../../error/parseError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
@@ -76,6 +78,7 @@ const outputByte = (value: number | undefined): number => {
  * The transfer tables of one renderPage call: a soft mask's TR read as a table of 256 bytes, built once for each transfer function and kept, so that a mask set again with the same TR builds and charges nothing. A function that cannot be used is kept as well, as its refusal, so that a mask set again with it is refused again, with the same reading, without building or charging anything. A refusal holds the kind of refusal, the class name of the error behind it and that error's reason, never the error itself, its message or its stack.
  * A table, and the refusal of a function that is an indirect object, is kept by the function's reference, and a table of a direct function by its parsed object, which the entry keeps alive while it is kept. A table is counted at TRANSFER_TABLE_BYTES (512), and one kept by a direct function also at what that function's object is counted as holding (`countedObject`); a refusal at TRANSFER_FAILURE_BYTES (256), whatever its function or error. At most KEPT_TRANSFER_TABLES (256) of these entries are kept, counted at KEPT_TRANSFER_BYTES (4 MiB) at most together, the least recently used dropped first past either bound. No entry alone counts more than 4 MiB: building a function counts what its object counts and 3,072 bytes for each function object at least, and is refused past 4 MiB, so that a table kept by a direct function counts at most 4 MiB less 2,560 bytes. These figures are those at the default keptStateScaleBytes, which scales the two bounds and the 4 MiB a build may count (`scaledBound`); below the default an entry that alone counts more than the bound on bytes is not kept.
  * The refusal of a direct function is kept apart, under its parsed object in a WeakMap, which does not keep the object alive: it is held only while something else holds that object, such as the document's objects or a graphics state, and it counts against neither bound, each refusal being of the same fixed size. Everything kept is dropped when the document's objects are edited, and when the call ends with the cache.
+ * With `held`, the entries take through it what they count once the entries that make room for one are dropped and before it is kept, giving back what is dropped, and everything at `releaseHeld`; the refusals of direct functions are not taken, since their release follows the collection of their objects.
  */
 export class TransferTables {
   private readonly document: DocumentInternals;
@@ -83,6 +86,7 @@ export class TransferTables {
   // The refusal of each direct function read, by its parsed object.
   private failures = new WeakMap<PdfObject, TransferReading>();
   private heldBytes = 0;
+  private readonly held: HeldMirror;
   private revision: number;
   // KEPT_TRANSFER_TABLES, KEPT_TRANSFER_BYTES and the bytes one build may count, FUNCTION_BUILD_BYTES, scaled by `keptStateScaleBytes`.
   private readonly maxTables: number;
@@ -90,12 +94,18 @@ export class TransferTables {
   private readonly buildBytes: number;
 
   /** `keptStateScaleBytes` is renderPage's option of that name, DEFAULT_KEPT_STATE_SCALE_BYTES by default, which scales the bounds below (`scaledBound`, the count of tables kept at least 1). */
-  constructor(document: DocumentInternals, keptStateScaleBytes: number = DEFAULT_KEPT_STATE_SCALE_BYTES) {
+  constructor(document: DocumentInternals, keptStateScaleBytes: number = DEFAULT_KEPT_STATE_SCALE_BYTES, held?: HeldCount) {
     this.document = document;
+    this.held = new HeldMirror(held);
     this.revision = document.objects.objectRevision;
     this.maxTables = scaledCount(KEPT_TRANSFER_TABLES, keptStateScaleBytes);
     this.maxBytes = scaledBound(KEPT_TRANSFER_BYTES, keptStateScaleBytes);
     this.buildBytes = scaledBound(FUNCTION_BUILD_BYTES, keptStateScaleBytes);
+  }
+
+  /** Gives back what the entries took through `held`, when the call ends. */
+  releaseHeld(): void {
+    this.held.to(0);
   }
 
   /** The entries kept by reference or counted, which leave out the refusals of direct functions. */
@@ -119,6 +129,7 @@ export class TransferTables {
       this.tables = new Map();
       this.failures = new WeakMap();
       this.heldBytes = 0;
+      this.held.to(0);
     }
     // A function read through a reference is looked up by its reference before it is dereferenced, so that a kept table or refusal is found without parsing the function again once the document's cache has dropped it.
     const reference = value?.kind === 'reference' ? `${String(value.objectNumber)} ${String(value.generation)}` : undefined;
@@ -185,6 +196,7 @@ export class TransferTables {
       this.tables.delete(oldest);
       this.heldBytes -= bytes;
     }
+    this.held.to(this.heldBytes + entry.bytes);
     this.tables.set(key, entry);
     this.heldBytes += entry.bytes;
   }

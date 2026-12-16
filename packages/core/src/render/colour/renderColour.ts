@@ -1,6 +1,7 @@
 import type { ColorSource, ColorTransformOptions } from '../../color/createColorTransform.ts';
 import type { Counted } from '../../content/tintTransform.ts';
 import type { DocumentInternals } from '../../document/documentInternals.ts';
+import type { HeldCount, HeldMultiplier } from '../../error/heldCount.ts';
 import type { FontSource } from '../../font/fontValues.ts';
 import type { FunctionResolver, PdfFunction } from '../../function/pdfFunction.ts';
 import type { IccProfile } from '../../icc/iccProfile.ts';
@@ -17,6 +18,7 @@ import { srgbColorSource } from '../../color/srgbSource.ts';
 import { countedObject, FAILED_EVALUATION_BYTES } from '../../content/tintTransform.ts';
 import { unreadable } from '../../content/unreadable.ts';
 import { currentMeter } from '../../document/operation.ts';
+import { HeldMirror } from '../../error/heldCount.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { InvalidProfileError } from '../../error/invalidProfileError.ts';
 import { ParseError } from '../../error/parseError.ts';
@@ -527,10 +529,18 @@ class KeptSpaceLedger {
   private iccKept = new Map<string, SharedProfile>();
   // The kept spaces a resolver that kept nothing would hold while it builds the kept space being built, if any.
   private alone: AloneKept = NOTHING_KEPT;
+  // What the real book has taken through `held`, moved to what it counts; the book of a resolver that kept nothing takes nothing, so that no decision building a space depends on it.
+  private readonly held: HeldMirror;
 
-  constructor(keptStateScaleBytes: number) {
+  constructor(keptStateScaleBytes: number, held: HeldCount | undefined) {
     this.maxBytes = scaledBound(KEPT_SPACE_BYTES, keptStateScaleBytes);
     this.maxSpaces = scaledCount(KEPT_SPACES, keptStateScaleBytes);
+    this.held = new HeldMirror(held);
+  }
+
+  // Gives back what the kept spaces took through `held`.
+  releaseHeld(): void {
+    this.held.to(0);
   }
 
   // The bytes the kept spaces count, at most `maxBytes`.
@@ -567,6 +577,7 @@ class KeptSpaceLedger {
     this.iccKept = new Map();
     this.keptSpaces = 0;
     this.countedBytes = 0;
+    this.held.to(0);
     this.dropCount++;
   }
 
@@ -625,6 +636,7 @@ class KeptSpaceLedger {
       counts = resolved.bytes;
     }
     // It is kept with what the kept spaces count for it as its `kept` figure, so that a space built over it later, which finds it kept, counts that figure, which is what it counts alone where the kept spaces were dropped since its build began.
+    this.held.to(this.countedBytes + counts + fresh.bytes);
     const held = counts === keptBytesOf(resolved) ? resolved : { ...resolved, kept: counts };
     this.keptFor(key, undefined, resources, placement).spaces.set(key, { resolved: held, height, alone: this.alone });
     for (const profile of fresh.profiles) {
@@ -745,7 +757,12 @@ export interface RenderColoursOptions {
   readonly omitColorants?: OmittedColorants | undefined;
   /** renderPage's `keptStateScaleBytes`, DEFAULT_KEPT_STATE_SCALE_BYTES by default, which scales KEPT_SPACE_BYTES, KEPT_SPACES, MEMO_COLOURS and MEMO_KEY_CHARACTERS (`scaledBound`, each count kept at least 1). */
   readonly keptStateScaleBytes?: number;
+  /** Takes what the kept spaces count, once the spaces dropped to make room for one are given back and before it is kept, and gives back what is dropped, and everything at `releaseHeld`. Absent, nothing is counted. */
+  readonly held?: HeldCount | undefined;
 }
+
+/** What a held-bytes ledger with a bound of its own counts the kept spaces at: 1.21 times what they count, above the 19.3 MiB they were measured to hold at 16 MiB counted (RenderColours). */
+export const KEPT_SPACES_HELD: HeldMultiplier = { numerator: 121, denominator: 100 };
 
 /**
  * Resolves the colour spaces of a document's paints, as the content interpreter's paint events carry them, to conversions into 8-bit sRGB, and collects what it could not use as `warnings`; with the `omitColorants` option, a space whose colorants it names resolves to `omitted`, or converts with the named components at 0, unless it is resolved with NamedColorants `drawn`, as `RenderColoursOptions.omitColorants` describes.
@@ -798,7 +815,12 @@ export class RenderColours {
     this.revision = document.objects.objectRevision;
     const keptStateScaleBytes = options.keptStateScaleBytes ?? DEFAULT_KEPT_STATE_SCALE_BYTES;
     this.converted = new ConvertedColours(keptStateScaleBytes);
-    this.ledger = new KeptSpaceLedger(keptStateScaleBytes);
+    this.ledger = new KeptSpaceLedger(keptStateScaleBytes, options.held);
+  }
+
+  /** Gives back what the kept spaces took through the `held` option, when the call ends. */
+  releaseHeld(): void {
+    this.ledger.releaseHeld();
   }
 
   /** The bytes the kept spaces' conversions are counted as holding, at most KEPT_SPACE_BYTES scaled by the keptStateScaleBytes option, 16 MiB by default. */
