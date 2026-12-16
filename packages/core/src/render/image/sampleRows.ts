@@ -15,8 +15,7 @@ import { jpegRows, openJpegRows, readColorTransform } from '../../filter/jpegRow
 import { streamedChunks } from '../../filter/streamedChunks.ts';
 import { inflateStreamChunksOnce } from '../../flate/inflate.ts';
 import { pdfName } from '../../object/pdfObject.ts';
-
-import { rowBytes } from './samples.ts';
+import { rowBytes } from '../../resample/samples.ts';
 
 const PREDICTOR = pdfName('Predictor').bytes;
 
