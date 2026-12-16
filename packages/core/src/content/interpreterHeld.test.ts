@@ -7,6 +7,7 @@ import { describe, expect, it } from 'vitest';
 import { internalsOf } from '../document/documentInternals.ts';
 import { loadDocument } from '../document/loadDocument.ts';
 import { withOperation } from '../document/operation.ts';
+import { pdfArray, pdfInteger, pdfReference } from '../object/pdfObject.ts';
 import { streamBody } from '../testing/pdfBuilder.ts';
 import { textPdfBytes } from '../testing/textPdf.ts';
 
@@ -54,11 +55,39 @@ const page = (content: string, form: string) => ({
   objects: [{ number: 110, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 10 10]/Resources<<>>', form) }],
 });
 
+// ExtGStates G0, G1 and so on, objects 10, 11 and so on, each naming the lengths array, object 5, so that each keeps a copy of it.
+const states = (count: number, lengths: string, content: string) => ({
+  content,
+  resources: `/ExtGState<<${Array.from({ length: count }, (_, index) => `/G${String(index)} ${String(10 + index)} 0 R`).join('')}>>`,
+  objects: [{ number: 5, body: `[${lengths}]` }, ...Array.from({ length: count }, (_, index) => ({ number: 10 + index, body: '<</D[5 0 R 0]>>' }))],
+});
+
 describe('what the interpretation holds', () => {
   it('holds the operands before a Do while its form runs, beside the form operator’s own', () => {
     expect([heldAtPaints(page('[[] []] /F Do', '0 0 1 1 re 7 f')), heldAtPaints(page('[[] []] [[] [] []] /F Do', '0 0 1 1 re 7 8 f'))]).toStrictEqual([
       [1249, 0],
       [2433, 0],
     ]);
+  });
+
+  it('counts one copy of a shared dash array for each indirect ExtGState that selects it, until the interpretation ends', () => {
+    // Each gs reads its ExtGState again, and selecting one again whose lengths agree copies nothing.
+    expect([
+      heldAtPaints(states(2, '1 2 3', '/G0 gs /G1 gs /G0 gs 0 0 m 1 1 l S'), { maxKeptGraphicsStates: 0 }),
+      heldAtPaints(states(3, '1 2 3 4.5 5 6', '/G0 gs /G1 gs /G2 gs /G1 gs 0 0 m 1 1 l S'), { maxKeptGraphicsStates: 0 }),
+    ]).toStrictEqual([
+      [960, 0],
+      [1728, 0],
+    ]);
+  });
+
+  it('counts another copy when an ExtGState is selected again with a length that changed, and keeps the first counted', () => {
+    // The edit after the first stroke changes the last length of object 5 and keeps its count, so the second selection of G0 copies the first two lengths and then the new one.
+    const edited = heldAtPaints(states(1, '1 2 3', '/G0 gs 0 0 m 1 1 l S /G0 gs 0 0 m 1 1 l S'), { maxKeptGraphicsStates: 0 }, (document, paints) => {
+      if (paints === 1) {
+        document.set(pdfReference(5, 0), pdfArray([pdfInteger(1), pdfInteger(2), pdfInteger(4)]));
+      }
+    });
+    expect(edited).toStrictEqual([480, 960, 0]);
   });
 });
