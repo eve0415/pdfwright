@@ -903,6 +903,33 @@ const pagedRewrite = (maxSourceReadBytes?: number) => {
   return { reads, saved };
 };
 
+// A PDF 1.4 file of `length` bytes read in pages, blank but for a header, three objects and the classic table and trailer that index them at its start (ISO 32000-1:2008, 7.5.4), and startxref at its end.
+const longClassic = (length: number): RandomAccessSource => {
+  let front = '%PDF-1.4\n';
+  let table = 'xref\n0 4\n0000000000 65535 f \n';
+  for (const { number, body } of [catalog, pages, { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]>>' }]) {
+    table += `${String(front.length).padStart(10, '0')} 00000 n \n`;
+    front += `${String(number)} 0 obj\n${body}\nendobj\n`;
+  }
+  const end = latin1Bytes(`startxref\n${String(front.length)}\n%%EOF\n`);
+  const head = latin1Bytes(`${front}${table}trailer\n<</Size 4/Root 1 0 R>>\n`);
+  const start = length - end.length;
+  return {
+    byteLength: length,
+    read(offset, target) {
+      target.fill(0x20);
+      if (offset < head.length) {
+        target.set(head.subarray(offset, offset + target.length));
+      }
+      const from = Math.max(offset, start);
+      if (from < offset + target.length) {
+        target.set(end.subarray(from - start, offset + target.length - start), from - offset);
+      }
+      return target.length;
+    },
+  };
+};
+
 describe('full rewrite of a document read from a RandomAccessSource', () => {
   it('leaves the unchanged objects and rewritten stream data in the source, read again a page at a time on each read of the save and not for its length', () => {
     const fromBytes = loadDocument(pagedFile);
@@ -924,5 +951,22 @@ describe('full rewrite of a document read from a RandomAccessSource', () => {
     const { saved: short } = pagedRewrite(9190);
     expect(() => short.toBytes()).toThrow(ResourceLimitError);
     expect(() => short.toBytes()).toThrow(expect.objectContaining({ reason: 'max-source-read-bytes' }));
+  });
+
+  // A table entry holds an offset of at most 9,999,999,999 (ISO 32000-1:2008, 7.5.4), so a source longer than that is written with a cross-reference stream (7.5.8), which needs PDF 1.5.
+  it.each([
+    [9_999_999_999, [], '%PDF-1.4', 'classic'],
+    [10_000_000_000, ['version-raised'], '%PDF-1.5', 'stream'],
+  ])('rewrites a PDF 1.4 source of %i bytes with the warnings %j, header %s and a %s section', (length, codes, header, kind) => {
+    const saved = loadDocument(longClassic(length)).save({ mode: 'full' });
+    const bytes = saved.toBytes();
+    const reloaded = loadDocument(bytes);
+    expect([
+      saved.warnings.map(({ code }) => code),
+      latin1Text(bytes.subarray(0, 8)),
+      reloaded.structure.status,
+      reloaded.structure.sections.map(section => section.kind),
+      reloaded.page(0).boxes().MediaBox.rect,
+    ]).toStrictEqual([codes, header, 'intact', [kind], [0, 0, 612, 792]]);
   });
 });

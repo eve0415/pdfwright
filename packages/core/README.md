@@ -1414,6 +1414,7 @@ Why an argument was refused, for the refusals reported by `InvalidArgumentError.
 - `invalid-object-stream-mode` — The save options name an invalid object-stream mode.
 - `object-streams-incremental` — An incremental save requests generation of object streams.
 - `object-number-limit` — A save would exceed the largest supported object number.
+- `table-offset-limit` — A save would write a cross-reference table entry for an offset above 9,999,999,999, which the entry's ten digits cannot hold.
 - `invalid-object-number` — A candidate object number or the first generated object stream number is not a positive safe integer.
 - `object-number-in-use` — A candidate object number reaches or exceeds the first generated object stream number.
 - `duplicate-object-number` — An object number is offered more than once for object-stream generation.
