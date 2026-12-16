@@ -27,7 +27,7 @@ export interface BufferedSavedPdf {
 
 /**
  * A repeatable save whose Flate image bytes are generated, and whose bytes still in a RandomAccessSource are read from it, while `toStream` is read; `toBytes` and `chunks` materialize output, while no fixed output-size limit is imposed by this type under ISO 32000-1:2008, 7.5.
- * Bytes still in a RandomAccessSource, such as the original file of an incremental update, are read again at every read, past the source's page cache, so the source must keep returning the same bytes for as long as the save is read.
+ * Bytes still in a RandomAccessSource, such as the original file of an incremental update or the unchanged objects of a full rewrite, are read again at every read, past the source's page cache, so the source must keep returning the same bytes for as long as the save is read.
  * Each read (`chunks`, `byteLength`, `toBytes`, `measureByteLength`, or one `toStream` stream) generates the output again under its own budget of the document's maxProcessedBytes, and of its maxSourceReadBytes for the bytes the read asks of a RandomAccessSource, which `byteLength` and `measureByteLength` never ask.
  * A read other than `toStream` made inside an entry of a budget on the document (`createBudget`) is charged to the budget instead.
  * The save holds its document weakly: it keeps the document alive only through a generated stream that reads the document as it is written, such as a converted image XObject. Once the document has been collected, every later read still generates the same output, under budgets of its own.
