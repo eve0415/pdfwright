@@ -7,6 +7,7 @@ import { describe, expect, it } from 'vitest';
 import { internalsOf } from '../document/documentInternals.ts';
 import { loadDocument } from '../document/loadDocument.ts';
 import { withOperation } from '../document/operation.ts';
+import { FontCache } from '../font/fontCache.ts';
 import { pdfArray, pdfInteger, pdfReference } from '../object/pdfObject.ts';
 import { streamBody } from '../testing/pdfBuilder.ts';
 import { textPdfBytes } from '../testing/textPdf.ts';
@@ -79,6 +80,50 @@ const glyph = (procedure: string) => ({
   ],
 });
 
+// The most bytes a font cache made with a count holds while a page is interpreted through it, what it holds once the page is interpreted, and once its maker gives them back.
+const heldByFonts = (page: { readonly content: string; readonly resources: string; readonly objects: ReadonlyArray<TestObject> }): ReadonlyArray<number> => {
+  const document = loadDocument(textPdfBytes({ pages: [{ content: page.content, resources: page.resources }], objects: page.objects }));
+  const parts = internalsOf(document);
+  if (parts === undefined) {
+    throw new Error('the document has no internals');
+  }
+  let current = 0;
+  let peak = 0;
+  const fonts = new FontCache(parts, undefined, 'least-recently-used', 'all', {
+    reserve: bytes => {
+      current += bytes;
+      peak = Math.max(peak, current);
+    },
+    release: bytes => {
+      current -= bytes;
+    },
+  });
+  withOperation([document], parts, () => interpretPage(parts, 0, { fonts, paint: () => undefined, draw: () => undefined }));
+  const held = current;
+  fonts.releaseHeld();
+  return [peak, held, current];
+};
+
+// A page showing `string` in Type 0 font F, object 120, over the Identity-H CMap and CIDFont object 121, whose entries beside its type, names and CIDSystemInfo are `metrics`.
+const composite = (content: string, metrics = '') => ({
+  content,
+  resources: '/Font<</F 120 0 R>>',
+  objects: [
+    { number: 120, body: '<</Type/Font/Subtype/Type0/BaseFont/Test/Encoding/Identity-H/DescendantFonts[121 0 R]>>' },
+    { number: 121, body: `<</Type/Font/Subtype/CIDFontType2/BaseFont/Test/CIDSystemInfo<</Registry(Adobe)/Ordering(Identity)/Supplement 0>>${metrics}>>` },
+  ],
+});
+
+// What the font cache holds for a page showing one code in font F, whose CIDFont holds `metrics`.
+const lookupsOf = (metrics: string): ReadonlyArray<number> => heldByFonts(composite('BT /F 1 Tf <0041> Tj ET', metrics));
+
+// What the font cache holds for a page selecting font F twice, whose CIDFont holds `metrics` and names descriptor 122, which does not parse, so that each Tf loads the font again after building its lookups, and the load fails.
+const failingLookupsOf = (metrics: string): ReadonlyArray<number> =>
+  heldByFonts({
+    ...composite('BT /F 1 Tf <0041> Tj /F 1 Tf <0041> Tj ET', `${metrics}/FontDescriptor 122 0 R`),
+    objects: [...composite('', `${metrics}/FontDescriptor 122 0 R`).objects, { number: 122, body: '<</Type/FontDescriptor' }],
+  });
+
 describe('what the interpretation holds', () => {
   it('holds the operands before a Do while its form runs, beside the form operator’s own', () => {
     expect([heldAtPaints(page('[[] []] /F Do', '0 0 1 1 re 7 f')), heldAtPaints(page('[[] []] [[] [] []] /F Do', '0 0 1 1 re 7 8 f'))]).toStrictEqual([
@@ -116,5 +161,23 @@ describe('what the interpretation holds', () => {
       }
     });
     expect(edited).toStrictEqual([480, 960, 0]);
+  });
+
+  it('keeps the W and W2 lookups a composite font builds counted in its font cache until the cache gives them back, a range of CIDs as one entry', () => {
+    // Each lookup is 1,024 bytes beside its entries, 144 for each entry of W and 192 for each of W2; a font without one of them builds an empty lookup.
+    const counted = [1024 + 4 * 144 + 1024, 1024 + 7 * 144 + 1024, 1024 + 1024 + 2 * 192, 1024 + 1024 + 3 * 192];
+    expect([
+      lookupsOf('/W[1[500 600 700] 10 2000 800]'),
+      lookupsOf('/W[1[500 600 700 800 900] 10 2000 800 3000 4000 900]'),
+      lookupsOf('/W2[1[-1000 250 772] 10 20 -950 500 880]'),
+      lookupsOf('/W2[1[-1000 250 772 -900 300 800] 10 20 -950 500 880]'),
+    ]).toStrictEqual(counted.map(bytes => [bytes, bytes, 0]));
+  });
+
+  it('gives back the W and W2 lookups of a load that fails, at each read of the font', () => {
+    expect([failingLookupsOf('/W[1[500]]'), failingLookupsOf('/W[1[500 600]]')]).toStrictEqual([
+      [1024 + 144 + 1024, 0, 0],
+      [1024 + 2 * 144 + 1024, 0, 0],
+    ]);
   });
 });

@@ -704,6 +704,7 @@ export interface InterpretOptions extends InterpretHandlers {
   readonly resourceChains?: 'bounded' | 'all';
   /**
    * Takes the bytes of what the interpretation holds of its operands and its copies of ExtGState dash arrays, before it holds them, and gives them back when it drops them: operandHeldBytes for each operand from the time it is read until its operator has run, so that the operands before a Do stay counted while its form runs, and dashCopyHeldBytes for each array of the `D` entry of a graphics state parameter dictionary that gs copies (ISO 32000-1:2008, 8.4.5, Table 58), until the interpretation ends. Absent, nothing is counted.
+   * The font cache made when `fonts` is absent takes through it too, as FontCache `releaseHeld` describes, and gives back when the interpretation ends; a cache passed as `fonts` takes through the HeldCount it was made with.
    */
   readonly held?: HeldCount;
 }
@@ -4396,13 +4397,18 @@ export const interpretPage = (document: DocumentInternals, pageIndex: number, op
   ) {
     throw new InvalidArgumentError('forms once-per-state is refused with a select, text, cover, fontKey, glyph or draw handler');
   }
-  const interpreter = new Interpreter(document, options, options.fonts ?? new FontCache(document, undefined, 'least-recently-used'));
+  // A cache made here is the call's own, so it takes through `held` as the interpretation does and gives back when it ends.
+  const fonts = options.fonts ?? new FontCache(document, undefined, 'least-recently-used', 'all', options.held);
+  const interpreter = new Interpreter(document, options, fonts);
   const stopKeeping = interpreter.keepSelectedFonts();
   try {
     return interpretWith(interpreter, document, page, options, annotations);
   } finally {
     stopKeeping();
     interpreter.releaseHeld();
+    if (fonts !== options.fonts) {
+      fonts.releaseHeld();
+    }
   }
 };
 
