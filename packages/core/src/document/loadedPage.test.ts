@@ -394,7 +394,7 @@ describe('page resources', () => {
     ]);
   });
 
-  // The page tree nodes do not fit the parsed-object cache, so each read of one parses it again.
+  // Node 3 alone costs more than the parsed-object cache, so the load holds it and parses it once; node 2 fits, but the pages read after it push it out, so it is parsed again.
   it.each([40, 41])('reads each page tree node a fixed number of times at load when %i pages inherit a Resources that does not parse', pages => {
     const bytes = inheriting(pages);
     const parse = vi.spyOn(ObjectStore.prototype, 'parse');
@@ -404,7 +404,7 @@ describe('page resources', () => {
     const document = loadDocument(bytes, { parsedObjectCacheBytes: 4096 });
     expect([document.pageCount, [2, 3, 9].map(number => parse.mock.calls.filter(([objectNumber]) => objectNumber === number).length)]).toStrictEqual([
       pages,
-      [2, 2, 1],
+      [2, 1, 1],
     ]);
   });
 });

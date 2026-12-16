@@ -79,7 +79,7 @@ const trailer = pdfReference(5, 0);
 // The three reads of one job: the first stream, the second, and the first again, which the parsed-object cache would serve without parsing.
 const job = [checksum, trailer, checksum];
 
-// With no parsed-object cache every read parses and decodes again, except that the object parsed last stays cached: each test reads a document only after another object, or loads a fresh one.
+// With no parsed-object cache every read parses and decodes again, except that a budget holds the object parsed last in it for its later entries.
 const load = (maxProcessedBytes?: number): LoadedDocument =>
   loadDocument(bytes, maxProcessedBytes === undefined ? { parsedObjectCacheBytes: 0 } : { parsedObjectCacheBytes: 0, maxProcessedBytes });
 
@@ -691,7 +691,15 @@ describe('budgets across entries', () => {
       budget.run(() => document.decodeStream(reference));
     };
     await Promise.all([chain(budgets[0], checksum), chain(budgets[1], trailer)]);
-    expect(budgets.map(budget => budget.processedBytes.spent)).toStrictEqual([2 * checksumCost, 2 * trailerCost]);
+    // The same two entries of a budget over a document of their own, with nothing between them.
+    const alone = (reference: PdfReference): number => {
+      const own = load();
+      const budget = createBudget([own]);
+      budget.run(() => own.decodeStream(reference));
+      budget.run(() => own.decodeStream(reference));
+      return budget.processedBytes.spent;
+    };
+    expect(budgets.map(budget => budget.processedBytes.spent)).toStrictEqual([alone(checksum), alone(trailer)]);
   });
 
   it('charges an entry made inside another entry of the same budget once, at its limit and one byte under it', () => {

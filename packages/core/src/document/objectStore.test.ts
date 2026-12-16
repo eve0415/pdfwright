@@ -638,18 +638,15 @@ describe('object store', () => {
     expect([outer, inner, values]).toStrictEqual([[1, 1], [2], [literal('aa'), literal('aa')]]);
   });
 
-  it('re-parses an evicted object and keeps the newest object even when it alone exceeds the budget', () => {
+  it('re-parses an evicted object, and an object that alone exceeds the budget in each operation that reads it', () => {
     const objects = [
       { number: 1, body: '<</A 1>>' },
       { number: 2, body: '<</B 2>>' },
     ];
     const tight = storeOf(objects, { parsedObjectCacheBytes: 0 }).store;
-    const first = tight.resolve(1, 0);
-    expect(tight.resolve(1, 0)).toBe(first);
-    tight.resolve(2, 0);
+    const [first, held] = inOperation(() => [tight.resolve(1, 0), tight.resolve(1, 0)]);
     const again = tight.resolve(1, 0);
-    expect(again).toStrictEqual(first);
-    expect(again).not.toBe(first);
+    expect([held === first, again === first, again]).toStrictEqual([true, false, first]);
     const roomy = storeOf(objects).store;
     const kept = roomy.resolve(1, 0);
     roomy.resolve(2, 0);
@@ -699,7 +696,7 @@ describe('object store', () => {
     expect([store.resolve(20, 0), decodes()]).toStrictEqual([first, 5]);
   });
 
-  it('keeps the parsed object added last when a stream leaves the four read last', () => {
+  it('keeps a parsed object that fits the budget when a stream leaves the four read last', () => {
     // Five unfiltered object streams 10 to 14 without DecodeParms, so that decoding one adds no parsed object.
     const pdf = buildPdf([
       {
@@ -708,25 +705,32 @@ describe('object store', () => {
         objectStreams: [10, 11, 12, 13, 14].map(number => ({ number, members: [{ number: 2 * number, body: `(${String(number)})` }] })),
       },
     ]);
-    const parsed: Array<number> = [];
-    class ParseCountingStore extends ObjectStore {
-      override parse(objectNumber: number): ReturnType<ObjectStore['parse']> {
-        parsed.push(objectNumber);
-        return super.parse(objectNumber);
+    // The parses of stream object 14 under a budget of `parsedObjectCacheBytes`.
+    const parsesOf14 = (parsedObjectCacheBytes: number): number => {
+      const parsed: Array<number> = [];
+      class ParseCountingStore extends ObjectStore {
+        override parse(objectNumber: number): ReturnType<ObjectStore['parse']> {
+          parsed.push(objectNumber);
+          return super.parse(objectNumber);
+        }
       }
-    }
-    const context = contextOf([], { parsedObjectCacheBytes: 0 });
-    const source = new ByteSource(pdf.bytes);
-    const chain = readSectionChain(source, { startxref: lastSection(pdf.sections), shift: 0 }, context);
-    const store = new ParseCountingStore(source, ObjectIndex.fromSections(searchOrder(chain)), context);
-    for (const number of [20, 22, 24, 26]) {
-      store.resolve(number, 0);
-    }
-    // Stream object 14 is the parsed object added last when decoding stream 14 moves stream 10 out of the four, so the empty budget still keeps it.
-    store.resolve(14, 0);
-    inOperation(() => originalValue(store, 28));
-    store.resolve(14, 0);
-    expect(parsed.filter(number => number === 14)).toHaveLength(1);
+      const context = contextOf([], { parsedObjectCacheBytes });
+      const source = new ByteSource(pdf.bytes);
+      const chain = readSectionChain(source, { startxref: lastSection(pdf.sections), shift: 0 }, context);
+      const store = new ParseCountingStore(source, ObjectIndex.fromSections(searchOrder(chain)), context);
+      for (const number of [20, 22, 24, 26]) {
+        store.resolve(number, 0);
+      }
+      // Stream object 14 is the parsed object added last when decoding stream 14 moves stream 10 out of the four.
+      store.resolve(14, 0);
+      inOperation(() => originalValue(store, 28));
+      store.resolve(14, 0);
+      return parsed.filter(number => number === 14).length;
+    };
+    // Its unfiltered data is a view of the file, so it costs its dictionary alone, which a budget of that cost keeps and one byte less keeps only within each operation.
+    const loaded = storeFrom(pdf.bytes, lastSection(pdf.sections)).store.parse(14);
+    const cost = loaded === undefined ? 0 : heapEstimate(syntaxLength(loaded.source));
+    expect([parsesOf14(cost), parsesOf14(cost - 1)]).toStrictEqual([1, 3]);
   });
 
   it.each([
@@ -1624,6 +1628,94 @@ describe('pinned object streams', () => {
   it.each([-1, 0.5, Number.MAX_SAFE_INTEGER + 1])('refuses a bound of %d, which is not a non-negative safe integer', bound => {
     expect(() => loadDocument(threeStreams.bytes, { maxPinnedObjectStreamBytes: bound })).toThrow(InvalidArgumentError);
     expect(() => loadDocument(threeStreams.bytes, { maxPinnedObjectStreamBytes: bound })).toThrow(/maxPinnedObjectStreamBytes/u);
+  });
+});
+
+// The objects parsed while each operation in turn reads the objects it lists, from a store over `pdf` whose cache of parsed objects costs at most `parsedObjectCacheBytes`.
+const parses = (
+  pdf: TestPdf,
+  parsedObjectCacheBytes: number,
+  operations: ReadonlyArray<ReadonlyArray<number>>,
+  source = new ByteSource(pdf.bytes),
+): ReadonlyArray<number> => {
+  const parsed: Array<number> = [];
+  const context = {
+    ...contextOf([], { parsedObjectCacheBytes }),
+    beforeRead: (read: SourceRead): undefined => {
+      if (read.kind === 'object') {
+        parsed.push(read.objectNumber);
+      }
+    },
+  };
+  const chain = readSectionChain(source, { startxref: lastSection(pdf.sections), shift: 0 }, context);
+  const store = new ObjectStore(source, ObjectIndex.fromSections(searchOrder(chain)), context);
+  for (const sequence of operations) {
+    inOperation(() => {
+      for (const number of sequence) {
+        store.resolve(number, 0);
+      }
+    });
+  }
+  return parsed;
+};
+
+describe('the budget of parsed objects', () => {
+  // The syntax of objects 1 and 3 is a string of 12 bytes, which costs 40 × 12 + 128 = 608, and that of object 2 one of 3 bytes, which costs 248.
+  const strings = buildPdf([
+    {
+      xref: 'classic',
+      objects: [
+        { number: 1, body: `(${'a'.repeat(10)})` },
+        { number: 2, body: '(b)' },
+        { number: 3, body: `(${'c'.repeat(10)})` },
+      ],
+    },
+  ]);
+
+  it('keeps between operations an object that costs the budget, and one that costs one byte more only for the operation that read it', () => {
+    expect([parses(strings, 608, [[1], [1]]), parses(strings, 607, [[1], [1]]), parses(strings, 607, [[1, 1]])]).toStrictEqual([[1], [1, 1], [1]]);
+  });
+
+  it('leaves the cached objects in place when it reads an object that alone costs more than the budget', () => {
+    // At 608, object 1 fits and evicts object 2, since both cost 856; at 607 it is not cached and object 2 stays.
+    expect([parses(strings, 608, [[2], [1], [2]]), parses(strings, 607, [[2], [1], [2]])]).toStrictEqual([
+      [2, 1, 2],
+      [2, 1],
+    ]);
+  });
+
+  it('holds for the running operation the object read last of those that alone cost more than the budget', () => {
+    expect([parses(strings, 607, [[1, 3, 1]]), parses(strings, 607, [[1, 1, 3, 3]])]).toStrictEqual([
+      [1, 3, 1],
+      [1, 3],
+    ]);
+  });
+
+  it('keeps nothing between operations at a budget of 0', () => {
+    expect(parses(strings, 0, [[2, 2], [2]])).toStrictEqual([2, 2]);
+  });
+
+  it('keeps the cache within its budget after a parse nested in an object’s own parse adds the object again', () => {
+    // Resolving in-file stream 3 reads its Length 26 from stream 102, whose DecodeParms 23 in stream 101 names stream 3 again, so the parse of 3 parses it a second time, finding its data's end from the endstream keywords, and adds it to the cache before 23 and 26.
+    const pdf = buildPdf([
+      {
+        xref: 'stream',
+        objects: [{ number: 3, body: '<< /Length 26 0 R >>\nstream\nabc endstream xyz\nendstream' }],
+        objectStreams: [
+          { number: 101, members: [{ number: 23, body: '<< >>' }], dictionary: '/DecodeParms 3 0 R' },
+          { number: 102, members: [{ number: 26, body: '18' }], dictionary: '/DecodeParms 23 0 R' },
+        ],
+      },
+    ]);
+    // The inner copy's data ends before the end-of-line marker that precedes the second endstream keyword, and the outer copy's 18 bytes take it in, so a segment boundary at that marker leaves the inner copy's data in one segment, a view that costs nothing, and splits the outer copy's across two, which cost 128 + 2 × 256 = 640. The first x in the file starts xyz.
+    const cut = pdf.bytes.indexOf(0x78) + 3;
+    const reads = (budget: number): ReadonlyArray<number> =>
+      parses(pdf, budget, [[3], [26, 23]], new ByteSource([pdf.bytes.subarray(0, cut), pdf.bytes.subarray(cut)]));
+    // Object 3's 20-byte dictionary costs 928, so its copies cost 928 and 1,568, and 23 and 26 cost 328 and 208: 2,104 once the outer copy replaces the inner one at its place, the oldest. One byte less evicts 23, the oldest object after 3, which the later operation then parses again.
+    expect([reads(2104), reads(2103)]).toStrictEqual([
+      [3, 26, 102, 23, 101, 3],
+      [3, 26, 102, 23, 101, 3, 23],
+    ]);
   });
 });
 

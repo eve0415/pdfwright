@@ -3609,6 +3609,13 @@ const chargeMeasurements = () => {
           },
         };
       }),
+    // The first read, an operation of its own, parses object 20 and holds it for that operation only, since it alone costs more than the empty cache; the measured read parses it again from the pinned stream 90.
+    'get.afterHeldObjectOperation': () =>
+      chargedOn(() => {
+        const document = loadDocument(inputs.twoObjectStreamsSource, { parsedObjectCacheBytes: 0 });
+        document.get(pdfReference(20, 0));
+        return { documents: [document], call: () => document.get(pdfReference(20, 0)) };
+      }),
     'read.pagedStream': () => chargedPaged(document => document.read(pdfReference(22, 0))),
     'read.pagedStreamDictionary': () => chargedPaged(document => document.read(pdfReference(22, 0), { streamData: 'omit' })),
     'encodedStream.pagedStream': () => chargedPaged(document => document.encodedStream(pdfReference(22, 0))),
