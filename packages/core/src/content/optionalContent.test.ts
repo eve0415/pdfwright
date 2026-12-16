@@ -6,13 +6,14 @@ import type { Membership } from './optionalContent.ts';
 
 import { describe, expect, it } from 'vitest';
 
+import { internalsOf } from '../document/documentInternals.ts';
 import { operationBudgets, withBudgets, withOperation } from '../document/operation.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { parsedDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfName, pdfReference } from '../object/pdfObject.ts';
 import { inOperation } from '../testing/inOperation.ts';
 import { textPdf } from '../testing/textPdf.ts';
-import { unreadableContentInternals } from '../testing/unreadableContent.ts';
+import { loadMisplaced, unreadableContentInternals } from '../testing/unreadableContent.ts';
 
 import { OptionalContent as OptionalContentOutsideOperation } from './optionalContent.ts';
 
@@ -871,6 +872,31 @@ describe('reasons of warnings', () => {
         detail: 'the optional content configuration reads 1 objects that cannot be read, the first: object 12 is not at its cross-reference offset',
         reason: 'xref-entry-offset',
       },
+    ]);
+  });
+
+  it('gives the warning the reason of the first configuration object that cannot be read, which has none, and not that of a later one', () => {
+    // BaseState is read before Intent, so object 30, which does not parse, fails before object 31, whose cross-reference entry is misplaced.
+    const document = loadMisplaced(
+      [
+        {
+          xref: 'classic',
+          objects: [
+            { number: 1, body: '<</Type/Catalog/Pages 2 0 R/OCProperties<</OCGs[10 0 R]/D<</BaseState 30 0 R/Intent[/View 31 0 R]>>>>>>' },
+            { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+            { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 10 10]/Resources<<>>>>' },
+            { number: 10, body: '<</Type/OCG/Name(A)>>' },
+            { number: 30, body: '<</A [ 1 2' },
+            { number: 31, body: '/View' },
+          ],
+          trailer: '/Root 1 0 R',
+        },
+      ],
+      [31],
+    );
+    const parts = internalsOf(document);
+    expect(parts === undefined ? undefined : new OptionalContent(parts).membership(pdfReference(10, 0)).warnings).toStrictEqual([
+      { code: 'content-unreadable', detail: 'the optional content configuration reads 2 objects that cannot be read, the first: unexpected keyword endobj' },
     ]);
   });
 });
