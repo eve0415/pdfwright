@@ -1,5 +1,5 @@
 {
-  "revision": 68,
+  "revision": 70,
   "nodeCharges": {
     "searchEndstream.unkeptBlock": 1024,
     "decodeStream.unkeptEndstream": 1455,
@@ -37,6 +37,9 @@
     "renderPage.pagedJpegReadSpent": 47080,
     "renderPage.pagedContentReadRefused": 164036,
     "renderPage.pagedContentReadSpent": 81113,
+    "renderPage.afterRefusedRead": 24240,
+    "renderPage.afterRefusedSpareRead": 39025,
+    "renderPage.afterRefusedSpareDecodeRead": 39025,
     "get.pagedParse": 10411,
     "get.pagedParseReadSpent": 31101,
     "get.pagedParseReadExhausted": 24519,

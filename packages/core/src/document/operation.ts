@@ -259,6 +259,40 @@ export const chargeImage = (image: WeakKey, bytes: number): void => {
   budgets.images.charge(bytes);
 };
 
+/** What a document does when a call on it begins: it returns what to run when the call ends, given the error that ended it, or undefined when the call returned. */
+export type CallObserver = () => (ended: { readonly error: unknown } | undefined) => void;
+
+const callObservers = new WeakMap<object, CallObserver>();
+
+/** Records that every call on `owner` that does not run as part of a running call on it begins and ends with `observer`. */
+export const observeCalls = (owner: object, observer: CallObserver): void => {
+  callObservers.set(owner, observer);
+};
+
+// Runs `run` as a call on `owners`, telling the observer of each document it names, once however often it is named, that the call begins, and then how it ended, the document named last first.
+const observed = <T>(owners: ReadonlyArray<object>, run: () => T): T => {
+  const ends = [...new Set(owners)].flatMap(owner => {
+    const begin = callObservers.get(owner);
+    return begin === undefined ? [] : [begin()];
+  });
+  if (ends.length === 0) {
+    return run();
+  }
+  let result: T;
+  try {
+    result = run();
+  } catch (error: unknown) {
+    for (const end of ends.toReversed()) {
+      end({ error });
+    }
+    throw error;
+  }
+  for (const end of ends.toReversed()) {
+    end(undefined);
+  }
+  return result;
+};
+
 // Runs `run` with an operation of these parts as the running one, installed over whatever ran before, and puts that back afterwards.
 // Its meter also counts against every running cap on `capOwners`, its own documents unless a call on some of them shares it, and that meter is its base unless one is given.
 const installed = <T>(
@@ -337,7 +371,7 @@ const withinScopes = <T>(owners: ReadonlyArray<object>, limits: OperationLimits,
   }
   // A shouldStop that asks to stop refuses the call before it starts too.
   meter.poll();
-  return installed({ owners, budgets: { ...budgets, meter }, kind: 'call' }, run, []);
+  return observed(owners, () => installed({ owners, budgets: { ...budgets, meter }, kind: 'call' }, run, []));
 };
 
 /**
@@ -459,7 +493,7 @@ export const readInSteps = function* <T>(produce: () => Generator<T>, owners: Re
       }
       meter.poll();
     }
-    return installed({ owners, budgets: { ...budgets, meter }, kind: 'call' }, run, []);
+    return observed(owners, () => installed({ owners, budgets: { ...budgets, meter }, kind: 'call' }, run, []));
   };
   const iterator = step(produce, false);
   try {

@@ -111,6 +111,8 @@ type Cached = CachedObject | CachedJoin;
 // A parsed object, including any contiguous copy of its stream data, cached under its object number.
 interface CachedObject {
   readonly object: StoredObject;
+  // The store's count of calls begun when the object was cached.
+  readonly since: number;
   cost: number;
   joined?: Uint8Array;
   older: Cached | undefined;
@@ -138,6 +140,8 @@ interface Decoded {
 interface CachedStream {
   readonly decoded: Decoded;
   readonly cost: number;
+  // The store's count of calls begun when the stream was decoded.
+  readonly since: number;
 }
 
 /** How the source writes an object: whether every renderer reads it as the store does, and whether a literal string in it holds a CARRIAGE RETURN, which they read differently. */
@@ -201,8 +205,10 @@ export class ObjectStore {
   private readonly containers = new Map<number, boolean>();
   private readonly lengthHolders = new Map<number, LengthHolder>();
   private watcher: ((objectNumber: number) => void) | undefined = undefined;
-  // The object numbers of the first MAX_LOAD_WARNINGS dangling references, each warned once; a dangling reference to any other object number warns at every read, and the log counts what it does not keep.
-  private readonly dangling = new Set<number>();
+  // The object numbers of the first MAX_LOAD_WARNINGS dangling references, each warned once, with the count of calls begun when each was warned; a dangling reference to any other object number warns at every read, and the log counts what it does not keep.
+  private readonly dangling = new Map<number, number>();
+  // The number of calls on the document begun so far, which dates what the store keeps.
+  private calls = 0;
   // Where each stream whose Length does not hold ends: the load's index of the source when it has one, else one of the store's own.
   private readonly endstreams: EndstreamIndex;
   private readonly beforeRead: ((read: SourceRead) => CallbackResult) | undefined;
@@ -338,7 +344,7 @@ export class ObjectStore {
     if (key !== undefined && this.heldObjects.get(key)?.objectNumber === object.objectNumber) {
       this.heldObjects.delete(key);
     }
-    this.cache.set({ object, cost, older: undefined, newer: undefined });
+    this.cache.set({ object, since: this.calls, cost, older: undefined, newer: undefined });
     this.cached += cost;
     this.trim(object.objectNumber);
   }
@@ -504,11 +510,22 @@ export class ObjectStore {
       return held.stream;
     }
     const spare = this.spare.get(objectNumber);
-    if (spare !== undefined) {
+    let decoded: Decoded;
+    if (spare === undefined) {
+      decoded = this.decode(objectNumber);
+    } else {
       this.spare.delete(objectNumber);
       this.spareCost -= spare.cost;
+      try {
+        decoded = this.decode(objectNumber, spare.decoded);
+      } catch (error: unknown) {
+        // A read refused while reading the spare form's objects leaves it in the pool, so that the call made again reads it from there and does not decode it again.
+        this.keepSpare(objectNumber, spare);
+        throw error;
+      }
     }
-    const decoded = this.decode(objectNumber, spare?.decoded);
+    // A spare form read again keeps the count of the call that decoded it, whose warnings it reported, so that forgetting a later call does not drop it.
+    const since = spare !== undefined && decoded === spare.decoded ? spare.since : this.calls;
     // Pinned after decoding, since a decode that resolves a member of another object stream pins that stream first.
     const cost = this.decodedCost(decoded.stream);
     // CWE-770: ISO 32000-1:2008, 7.5.7 sets no bound on an object stream's decoded size, so the streams kept between operations are bounded by their cost as well as their number, and one that alone costs more than the bound is kept only while the operation that read it runs.
@@ -516,10 +533,10 @@ export class ObjectStore {
       if (key !== undefined) {
         this.held.set(key, { objectNumber, stream: decoded.stream });
       }
-      this.keepSpare(objectNumber, { decoded, cost });
+      this.keepSpare(objectNumber, { decoded, cost, since });
       return decoded.stream;
     }
-    this.pinned.set(objectNumber, { decoded, cost });
+    this.pinned.set(objectNumber, { decoded, cost, since });
     this.pinnedCost += cost;
     for (const [oldestNumber, oldest] of this.pinned) {
       if (this.pinned.size <= PINNED_STREAMS && this.pinnedCost <= this.context.maxPinnedObjectStreamBytes) {
@@ -714,6 +731,41 @@ export class ObjectStore {
       this.remember(object);
     }
     return object;
+  }
+
+  /** Counts a call on the document begun, and returns the count, which `forget` takes to tell what the store came to keep during the call. */
+  beginCall(): number {
+    this.calls++;
+    return this.calls;
+  }
+
+  /**
+   * Drops what the store came to keep since the call numbered `since` began of each of `objectNumbers`, the parsed object and the dangling reference warned once, and every object stream it decoded, so that the next read parses, decodes or warns again.
+   * For a call whose warnings were dropped, so that a repeated call reports them again: a warning from decoding an object stream names no object, so every stream decoded during the call is dropped. What the store kept before the call stays.
+   */
+  forget(objectNumbers: Iterable<number>, since: number): void {
+    for (const objectNumber of objectNumbers) {
+      const cached = this.cachedObject(objectNumber);
+      if (cached !== undefined && cached.since >= since) {
+        this.cache.delete(objectNumber);
+        this.cached -= cached.cost;
+      }
+      if ((this.dangling.get(objectNumber) ?? -1) >= since) {
+        this.dangling.delete(objectNumber);
+      }
+    }
+    for (const [objectNumber, pinned] of this.pinned) {
+      if (pinned.since >= since) {
+        this.pinned.delete(objectNumber);
+        this.pinnedCost -= pinned.cost;
+      }
+    }
+    for (const [objectNumber, spare] of this.spare) {
+      if (spare.since >= since) {
+        this.spare.delete(objectNumber);
+        this.spareCost -= spare.cost;
+      }
+    }
   }
 
   /** Tells a watcher that an object was read otherwise than from the store, as one that was set is. */
@@ -1053,7 +1105,7 @@ export class ObjectStore {
       this.watcher?.(objectNumber);
       if (!this.dangling.has(objectNumber)) {
         if (this.dangling.size < MAX_LOAD_WARNINGS) {
-          this.dangling.add(objectNumber);
+          this.dangling.set(objectNumber, this.calls);
         }
         this.context.warn({
           code: 'dangling-reference',
