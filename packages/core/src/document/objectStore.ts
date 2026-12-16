@@ -729,8 +729,8 @@ export class ObjectStore {
   }
 
   /**
-   * Drops what the store came to keep of each of `objectNumbers` since the call numbered `since` began: the parsed object, the decoded object stream and the dangling reference warned once, so that the next read parses, decodes or warns again.
-   * For a call whose warnings were dropped, so that a repeated call reports them again; what the store kept before the call stays.
+   * Drops what the store came to keep since the call numbered `since` began of each of `objectNumbers`, the parsed object and the dangling reference warned once, and every object stream it decoded, so that the next read parses, decodes or warns again.
+   * For a call whose warnings were dropped, so that a repeated call reports them again: a warning from decoding an object stream names no object, so every stream decoded during the call is dropped. What the store kept before the call stays.
    */
   forget(objectNumbers: Iterable<number>, since: number): void {
     for (const objectNumber of objectNumbers) {
@@ -739,18 +739,20 @@ export class ObjectStore {
         this.cache.delete(objectNumber);
         this.cached -= cached.cost;
       }
-      const pinned = this.pinned.get(objectNumber);
-      if (pinned !== undefined && pinned.since >= since) {
+      if ((this.dangling.get(objectNumber) ?? -1) >= since) {
+        this.dangling.delete(objectNumber);
+      }
+    }
+    for (const [objectNumber, pinned] of this.pinned) {
+      if (pinned.since >= since) {
         this.pinned.delete(objectNumber);
         this.pinnedCost -= pinned.cost;
       }
-      const spare = this.spare.get(objectNumber);
-      if (spare !== undefined && spare.since >= since) {
+    }
+    for (const [objectNumber, spare] of this.spare) {
+      if (spare.since >= since) {
         this.spare.delete(objectNumber);
         this.spareCost -= spare.cost;
-      }
-      if ((this.dangling.get(objectNumber) ?? -1) >= since) {
-        this.dangling.delete(objectNumber);
       }
     }
   }

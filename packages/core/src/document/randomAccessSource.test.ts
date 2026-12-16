@@ -1725,8 +1725,8 @@ describe('a refused read of the source', () => {
   });
 });
 
-// A file of one page that draws a rectangle, text in an embedded TrueType font whose program runs across two pages of the source, a Flate image, a Flate image whose data ends before its Height, which the render reports, and a form that draws text in the same font. Reading it after the load warns twice: its content stream's Length is short, and the first image's dictionary repeats Decode.
-const reusableFile = (): Uint8Array<ArrayBuffer> => {
+// A file of one page that draws a rectangle, text in an embedded TrueType font whose program runs across two pages of the source, a Flate image, a Flate image whose data ends before its Height, which the render reports, and a form that draws text in the same font. Reading it after the load warns twice: its content stream's Length is short, and the first image's dictionary repeats Decode. With `layout` 'object stream', the font and its descriptor are members of object stream 20, read with a cross-reference stream, whose Flate checksum is wrong, which its decode reports in a warning that names no object.
+const reusableFile = (layout: 'objects' | 'object stream' = 'objects'): Uint8Array<ArrayBuffer> => {
   const program = syntheticTrueType({
     name: 'Shapes',
     glyphs: [
@@ -1750,48 +1750,49 @@ const reusableFile = (): Uint8Array<ArrayBuffer> => {
     ],
   });
   const drawing = `0.2 0.4 0.6 rg 0 0 5 5 re f BT /F1 8 Tf 1 2 Td (AB) Tj ET q 10 0 0 20 0 0 cm /Im Do Q q 5 0 0 5 0 0 cm /Short Do Q /Fm Do\n%${'p'.repeat(7000)}\n1 0 0 rg 5 15 5 5 re f`;
-  return buildPdf([
+  const font: Array<TestObject> = [
     {
-      xref: 'classic',
-      trailer: '/Root 1 0 R',
-      objects: [
-        { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
-        { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
-        {
-          number: 3,
-          body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 10 20]/Contents 4 0 R/Resources<</Font<</F1 5 0 R>>/XObject<</Im 8 0 R/Short 9 0 R/Fm 10 0 R>>>>>>',
-        },
-        { number: 4, body: `<</Length 10>>\nstream\n${drawing}\nendstream` },
-        {
-          number: 5,
-          body: '<</Type/Font/Subtype/TrueType/BaseFont/Shapes/Encoding/WinAnsiEncoding/FirstChar 65/LastChar 66/Widths[500 600]/FontDescriptor 6 0 R>>',
-        },
-        { number: 6, body: '<</Type/FontDescriptor/FontName/Shapes/Flags 32/Flags 32/Ascent 800/Descent -200/MissingWidth 99 0 R/FontFile2 7 0 R>>' },
-        { number: 7, body: streamBody('', latin1Text(program)) },
-        {
-          number: 8,
-          body: streamBody(
-            '/Type/XObject/Subtype/Image/Width 100/Height 300/ColorSpace/DeviceGray/BitsPerComponent 8/Filter/FlateDecode/Decode[0 1]/Decode[1 0]',
-            latin1Text(deflateZlib(noise(30_000, 3))),
-          ),
-        },
-        {
-          number: 9,
-          body: streamBody(
-            '/Type/XObject/Subtype/Image/Width 50/Height 60/ColorSpace/DeviceGray/BitsPerComponent 8/Filter/FlateDecode',
-            latin1Text(deflateZlib(noise(1500, 5))),
-          ),
-        },
-        {
-          number: 10,
-          body: streamBody(
-            '/Type/XObject/Subtype/Form/BBox[0 0 10 20]/Resources<</Font<</F1 5 0 R>>>>',
-            `BT /F1 6 Tf 2 12 Td (BA) Tj ET\n%${'f'.repeat(16_000)}`,
-          ),
-        },
-      ],
+      number: 5,
+      body: '<</Type/Font/Subtype/TrueType/BaseFont/Shapes/Encoding/WinAnsiEncoding/FirstChar 65/LastChar 66/Widths[500 600]/FontDescriptor 6 0 R>>',
     },
-  ]).bytes;
+    { number: 6, body: '<</Type/FontDescriptor/FontName/Shapes/Flags 32/Flags 32/Ascent 800/Descent -200/MissingWidth 99 0 R/FontFile2 7 0 R>>' },
+  ];
+  const objects: Array<TestObject> = [
+    { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+    { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+    {
+      number: 3,
+      body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 10 20]/Contents 4 0 R/Resources<</Font<</F1 5 0 R>>/XObject<</Im 8 0 R/Short 9 0 R/Fm 10 0 R>>>>>>',
+    },
+    { number: 4, body: `<</Length 10>>\nstream\n${drawing}\nendstream` },
+    { number: 7, body: streamBody('', latin1Text(program)) },
+    {
+      number: 8,
+      body: streamBody(
+        '/Type/XObject/Subtype/Image/Width 100/Height 300/ColorSpace/DeviceGray/BitsPerComponent 8/Filter/FlateDecode/Decode[0 1]/Decode[1 0]',
+        latin1Text(deflateZlib(noise(30_000, 3))),
+      ),
+    },
+    {
+      number: 9,
+      body: streamBody(
+        '/Type/XObject/Subtype/Image/Width 50/Height 60/ColorSpace/DeviceGray/BitsPerComponent 8/Filter/FlateDecode',
+        latin1Text(deflateZlib(noise(1500, 5))),
+      ),
+    },
+    {
+      number: 10,
+      body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 10 20]/Resources<</Font<</F1 5 0 R>>>>', `BT /F1 6 Tf 2 12 Td (BA) Tj ET\n%${'f'.repeat(16_000)}`),
+    },
+  ];
+  if (layout === 'objects') {
+    return buildPdf([{ xref: 'classic', trailer: '/Root 1 0 R', objects: [...objects.slice(0, 4), ...font, ...objects.slice(4)] }]).bytes;
+  }
+  const { bytes, text } = buildPdf([{ xref: 'stream', trailer: '/Root 1 0 R', objects, objectStreams: [{ number: 20, members: font, encoding: 'flate' }] }]);
+  // The last byte of the Adler-32 checksum that ends the Flate data of object stream 20, changed, so that its decode warns (RFC 1950, 2.2).
+  const checksumEnd = text.indexOf('\nendstream', text.indexOf('20 0 obj')) - 1;
+  bytes[checksumEnd] = (bytes[checksumEnd] ?? 0) ^ 1;
+  return bytes;
 };
 
 // A source over `bytes` whose `arm(k)` restarts its count of reads and makes its k-th read from then on throw `thrown`, once; `reads` is the count since the last arm.
@@ -1891,8 +1892,50 @@ const retrying =
 
 const once: Step = call => call();
 
+// What a use of a document gives, recorded: the reads it makes of a source, the SHA-256 digests of the bytes and of the rest of what it returns, and each warning of the document after it as its code and object number.
+interface Pinned {
+  readonly reads: number;
+  readonly bytes: string;
+  readonly value: string;
+  readonly documentWarnings: ReadonlyArray<string>;
+}
+
+// Makes `use` on `bytes` loaded with `options` from a source whose k-th read throws once, for every k up to the reads the use makes and one past them, each call refused made again, checks what it gives against `use` on the file loaded from one array, and returns what that gives as Pinned records it.
+const retried = async (bytes: Uint8Array, options: LoadOptions, use: (document: LoadedDocument, step: Step) => Retried): Promise<Pinned> => {
+  const fresh = loadDocument(bytes, options);
+  const expected = { result: use(fresh, once), warnings: fresh.warnings };
+  const thrown = new Error('the store is unreachable');
+  const counted = failingOnce(bytes, thrown);
+  const measured = loadDocument(counted.source, options);
+  counted.arm(0);
+  expect({ result: use(measured, once), warnings: measured.warnings }).toStrictEqual(expected);
+  const reads = counted.reads();
+  const record = {
+    reads,
+    bytes: await sha256(expected.result.bytes),
+    value: await sha256(latin1Bytes(JSON.stringify(expected.result.value))),
+    documentWarnings: expected.warnings.map(({ code, objectNumber }) => `${code} ${String(objectNumber)}`),
+  };
+  for (let k = 1; k <= reads + 1; k++) {
+    const failing = failingOnce(bytes, thrown);
+    const document = loadDocument(failing.source, options);
+    failing.arm(k);
+    const refusals: Array<Refusal> = [];
+    const result = use(document, retrying(document, refusals));
+    expect({ k, refusals: refusals.map(({ reason, cause }) => ({ reason, cause })) }).toStrictEqual({
+      k,
+      refusals: k <= reads ? [{ reason: 'source-read-failed', cause: thrown }] : [],
+    });
+    for (const { before, after } of refusals) {
+      expect({ k, after }).toStrictEqual({ k, after: before });
+    }
+    expect({ k, result }).toStrictEqual({ k, result: expected.result });
+    expect({ k, warnings: document.warnings }).toStrictEqual({ k, warnings: expected.warnings });
+  }
+  return record;
+};
+
 describe('a call refused by a failed read of the source', () => {
-  const bytes = reusableFile();
   const paging: LoadOptions = { sourcePageBytes: PAGE, sourceCacheBytes: 2 * PAGE };
 
   // The call's result and the document's warnings after it, with the bytes and the rest of the result as SHA-256 digests and each warning as its code and object number, recorded from a call on the file loaded from one array.
@@ -1933,7 +1976,7 @@ describe('a call refused by a failed read of the source', () => {
       value: '1bc7d66128713d89944f4b7a91a1e901f1a3510e514f0807c6536aa8fac91df3',
       documentWarnings: ['stream-length-recovered 4', 'duplicate-key 6', 'duplicate-key 8', 'stream-length-recovered 4'],
     },
-  } satisfies Record<keyof typeof retriedCalls, { reads: number; bytes: string; value: string; documentWarnings: Array<string> }>;
+  } satisfies Record<keyof typeof retriedCalls, Pinned>;
 
   const uses = [
     'renderPage',
@@ -1947,37 +1990,58 @@ describe('a call refused by a failed read of the source', () => {
   it.for(uses)(
     'gives, with the call its k-th read refused made again, for every k up to the reads it makes, what %s gives on a fresh document, and leaves the warnings as they were after the refusal and as a fresh document has them after the use',
     async key => {
-      const use = retriedCalls[key];
-      const fresh = loadDocument(bytes);
-      const expected = { result: use(fresh, once), warnings: fresh.warnings };
-      const thrown = new Error('the store is unreachable');
-      const counted = failingOnce(bytes, thrown);
-      const measured = loadDocument(counted.source, paging);
-      counted.arm(0);
-      expect({ result: use(measured, once), warnings: measured.warnings }).toStrictEqual(expected);
-      const reads = counted.reads();
-      expect({
-        reads,
-        bytes: await sha256(expected.result.bytes),
-        value: await sha256(latin1Bytes(JSON.stringify(expected.result.value))),
-        documentWarnings: expected.warnings.map(({ code, objectNumber }) => `${code} ${String(objectNumber)}`),
-      }).toStrictEqual(recorded[key]);
-      for (let k = 1; k <= reads + 1; k++) {
-        const failing = failingOnce(bytes, thrown);
-        const document = loadDocument(failing.source, paging);
-        failing.arm(k);
-        const refusals: Array<Refusal> = [];
-        const result = use(document, retrying(document, refusals));
-        expect({ k, refusals: refusals.map(({ reason, cause }) => ({ reason, cause })) }).toStrictEqual({
-          k,
-          refusals: k <= reads ? [{ reason: 'source-read-failed', cause: thrown }] : [],
-        });
-        for (const { before, after } of refusals) {
-          expect({ k, after }).toStrictEqual({ k, after: before });
-        }
-        expect({ k, result }).toStrictEqual({ k, result: expected.result });
-        expect({ k, warnings: document.warnings }).toStrictEqual({ k, warnings: expected.warnings });
-      }
+      expect(await retried(reusableFile(), paging, retriedCalls[key])).toStrictEqual(recorded[key]);
+    },
+  );
+
+  // The uses that read the font and its descriptor, members of object stream 20, which the store keeps decoded among the pinned streams, or at a maxPinnedObjectStreamBytes of 0 in the spare pool.
+  const inStream = {
+    'pinned renderPage': {
+      options: paging,
+      use: retriedCalls.renderPage,
+      pinned: {
+        reads: 23,
+        bytes: 'b0034c2c326b9e1eafb7c53817a0fff1dd91a670cebb212025619f365c0a3df2',
+        value: '22183b750d21dca3e8f13f4adb42d0fbe440cd59e755ece4816e8c103e470221',
+        documentWarnings: ['stream-length-recovered 4', 'flate-checksum-mismatch undefined', 'duplicate-key 6', 'dangling-reference 99', 'duplicate-key 8'],
+      },
+    },
+    'pinned extractText': {
+      options: paging,
+      use: retriedCalls.extractText,
+      pinned: {
+        reads: 13,
+        bytes: 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
+        value: '3148d80e257af88094380bdde10c18fb819e6246f8d553cd5bdafaf136dafe86',
+        documentWarnings: ['stream-length-recovered 4', 'flate-checksum-mismatch undefined', 'duplicate-key 6', 'dangling-reference 99', 'duplicate-key 8'],
+      },
+    },
+    'spare renderPage': {
+      options: { ...paging, maxPinnedObjectStreamBytes: 0 },
+      use: retriedCalls.renderPage,
+      pinned: {
+        reads: 23,
+        bytes: 'b0034c2c326b9e1eafb7c53817a0fff1dd91a670cebb212025619f365c0a3df2',
+        value: '22183b750d21dca3e8f13f4adb42d0fbe440cd59e755ece4816e8c103e470221',
+        documentWarnings: ['stream-length-recovered 4', 'flate-checksum-mismatch undefined', 'duplicate-key 6', 'dangling-reference 99', 'duplicate-key 8'],
+      },
+    },
+    'spare extractText': {
+      options: { ...paging, maxPinnedObjectStreamBytes: 0 },
+      use: retriedCalls.extractText,
+      pinned: {
+        reads: 13,
+        bytes: 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
+        value: '3148d80e257af88094380bdde10c18fb819e6246f8d553cd5bdafaf136dafe86',
+        documentWarnings: ['stream-length-recovered 4', 'flate-checksum-mismatch undefined', 'duplicate-key 6', 'dangling-reference 99', 'duplicate-key 8'],
+      },
+    },
+  } satisfies Record<string, { options: LoadOptions; use: (document: LoadedDocument, step: Step) => Retried; pinned: Pinned }>;
+
+  it.for(Object.entries(inStream).map(([name, entry]) => ({ name, ...entry })))(
+    'gives, with the call its k-th read refused made again, what $name gives on a fresh document whose font lies in an object stream, and leaves the warnings as a fresh document has them',
+    async ({ options, use, pinned }) => {
+      expect(await retried(reusableFile('object stream'), options, use)).toStrictEqual(pinned);
     },
   );
 });
