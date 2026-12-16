@@ -44,6 +44,7 @@ import {
   observeCalls,
   operationBudgets,
   OperationScopeError,
+  readInSteps,
   stopCheck,
   withBudgets,
   withCap,
@@ -284,6 +285,46 @@ describe('call observers', () => {
       withOperation([a], stopping, () => undefined);
     }).toThrow(expect.objectContaining({ reason: 'stopped' }));
     expect(events).toStrictEqual(['a begins', 'a ends returned']);
+  });
+
+  it('tells a document of each step of a read in steps as a call of its own, the step a failed read refuses ending with its error', () => {
+    const events: Array<string> = [];
+    const a = observedOwner('a', events);
+    const produce = function* (): Generator<number> {
+      events.push('first row');
+      yield 1;
+      events.push('second row');
+      yield 2;
+      throw new ResourceLimitError('source-read-failed', 'the third row');
+    };
+    const rows: Array<number> = [];
+    const refusal = (() => {
+      try {
+        for (const row of readInSteps(produce, [a], budget(10))) {
+          rows.push(row);
+        }
+      } catch (error: unknown) {
+        return error;
+      }
+      return undefined;
+    })();
+    expect(refusal).toBeInstanceOf(ResourceLimitError);
+    expect(refusal).toStrictEqual(expect.objectContaining({ reason: 'source-read-failed' }));
+    expect(rows).toStrictEqual([1, 2]);
+    expect(events).toStrictEqual([
+      'a begins',
+      'a ends returned',
+      'a begins',
+      'first row',
+      'a ends returned',
+      'a begins',
+      'second row',
+      'a ends returned',
+      'a begins',
+      'a ends the third row',
+      'a begins',
+      'a ends returned',
+    ]);
   });
 });
 
