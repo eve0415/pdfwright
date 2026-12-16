@@ -722,6 +722,89 @@ describe('names and keywords', () => {
   });
 });
 
+// ISO 32000-1:2008, 7.2.2, Table 1 and 7.2.3: a run of `length` bytes of all six white-space characters and a comment, or of one long comment.
+const blankRun = (length: number, shape: 'white space' | 'comment'): string => {
+  if (shape === 'comment') {
+    return ` %${'x'.repeat(length - 3)}\r`;
+  }
+  const comment = '% c\n';
+  const white = '\u0000\t\n\f\r ';
+  return `${comment}${white.repeat(Math.ceil(length / white.length)).slice(0, length - comment.length)}`;
+};
+
+// The token after a blank run following `/K 12`, with one value read, the lexer's scanned bytes after it, and the work passed to each poll; flat, and with spans cut 65,535, 65,536 and 65,537 bytes into the run.
+const pollsOver = (length: number, shape: 'white space' | 'comment', polled: boolean) => {
+  const prefix = '/K 12';
+  const bytes = encode(`${prefix}${blankRun(length, shape)}>>`);
+  const at = prefix.length + 65_535;
+  const cuts = [
+    bytes,
+    { byteLength: bytes.length, spans: [bytes.subarray(0, at), bytes.subarray(at, at + 1), bytes.subarray(at + 1, at + 2), bytes.subarray(at + 2)] },
+  ];
+  return cuts.map(data => {
+    const polls: Array<number> = [];
+    const context = {
+      warn: ignore,
+      maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES,
+      ...(polled && {
+        poll: (pending: number) => {
+          polls.push(pending);
+        },
+      }),
+    };
+    const source = lexerForView(byteView(data), 0, 0, true, context);
+    source.next();
+    source.next();
+    source.values = 1;
+    const token = source.next();
+    return { token, scanned: source.scanned, polls };
+  });
+};
+
+describe('polling long blank runs', () => {
+  it('ends the read with what a poll throws, counting the run up to that poll as scanned', () => {
+    const stop = new Error('stopped');
+    for (const shape of ['white space', 'comment'] as const) {
+      const bytes = encode(`/K 12${blankRun(2 * 65_536, shape)}>>`);
+      const at = 5 + 65_535;
+      for (const data of [bytes, { byteLength: bytes.length, spans: [bytes.subarray(0, at), bytes.subarray(at)] }]) {
+        const source = lexerForView(byteView(data), 0, 0, true, {
+          warn: ignore,
+          maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES,
+          poll: () => {
+            throw stop;
+          },
+        });
+        source.next();
+        source.next();
+        expect(() => source.next()).toThrow(stop);
+        expect(source.scanned).toBe(5 + 65_536);
+      }
+    }
+  });
+
+  // The poll is passed VALUE_WEIGHT (128) for the value read, the 5 bytes of `/K 12` scanned, and the run so far.
+  it.each([
+    [65_535, []],
+    [65_536, [65_669]],
+    [3 * 65_536 - 1, [65_669, 131_205]],
+    [3 * 65_536, [65_669, 131_205, 196_741]],
+  ])('polls a run of %i bytes at each 65,536 bytes of it, and reads the same token and scanned bytes as with no poll', (length, polls) => {
+    for (const shape of ['white space', 'comment'] as const) {
+      const token = { kind: 'dictionaryClose', start: 5 + length, end: 7 + length };
+      const expected = { token, scanned: 5 + length + 2 };
+      expect(pollsOver(length, shape, true)).toStrictEqual([
+        { ...expected, polls },
+        { ...expected, polls },
+      ]);
+      expect(pollsOver(length, shape, false)).toStrictEqual([
+        { ...expected, polls: [] },
+        { ...expected, polls: [] },
+      ]);
+    }
+  });
+});
+
 const digitRun = (maxLength: number): fc.Arbitrary<string> => fc.string({ unit: fc.constantFrom('0', '1', '2', '3', '4', '5', '6', '7', '8', '9'), maxLength });
 
 describe('properties', () => {

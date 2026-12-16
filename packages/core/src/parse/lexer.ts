@@ -7,9 +7,11 @@ import { ChunkedByteWriter } from '../bytes/chunkedByteWriter.ts';
 import { byteAt, SpanView } from '../bytes/spanView.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
+import { STOP_POLL_BYTES } from '../error/workBudget.ts';
 
 import { isRegular, isWhitespace } from './characterClass.ts';
 import { REGULAR_NUMBER_LENGTH } from './numberSpelling.ts';
+import { VALUE_WEIGHT } from './parseObject.ts';
 import { WindowEndError } from './windowEndError.ts';
 
 export type Keyword = 'true' | 'false' | 'null' | 'obj' | 'endobj' | 'stream' | 'endstream' | 'R' | 'xref' | 'trailer' | 'startxref' | 'other';
@@ -59,6 +61,11 @@ export interface LexContext {
    * a literal `string` with a CARRIAGE RETURN, which ISO 32000-1:2008, 7.3.4.2 reads as a LINE FEED, alone or with one, and the renderers each otherwise.
    */
   readonly irregularToken?: ((offset: number, kind: IrregularToken) => void) | undefined;
+  /**
+   * Called each time one run of white space and comments between two tokens reaches another STOP_POLL_BYTES bytes, with the lexer's work not yet charged: what chargeLexer would charge for the tokens read so far plus the run so far.
+   * A parser that charges its lexer only once it ends sets it to its budget's `pollWhenDue`, so that a long run is asked as it is skipped (CWE-834).
+   */
+  readonly poll?: ((pending: number) => void) | undefined;
 }
 
 /** What a token a lexer reports as irregular is. */
@@ -346,46 +353,68 @@ export class Lexer {
   }
 
   // Skips white space and comments before a token; the token's read counts them.
+  // ISO 32000-1:2008, 7.2.2, Table 1 and 7.2.3: the run is white space and comments, which a parser can be given at any length, so it calls context.poll each STOP_POLL_BYTES of it; each inner loop stops at the next poll point, which keeps the check out of the per-byte loop.
   private skipBlank(): void {
     if (this.spans !== undefined) {
       this.skipSpanBlank(this.spans);
       return;
     }
     const { bytes } = this;
+    const from = this.position;
+    let pollAt = from + STOP_POLL_BYTES;
+    let position = from;
+    let comment = false;
     for (;;) {
-      const byte = bytes[this.position];
-      if (byte === undefined) {
-        this.atEnd(this.position);
-        return;
-      }
-      if (isWhitespace(byte)) {
-        this.position++;
-      } else if (byte === 0x25) {
-        let index = this.position + 1;
-        while (index < bytes.length && bytes[index] !== 0x0a && bytes[index] !== 0x0d) {
-          index++;
+      const limit = Math.min(bytes.length, pollAt);
+      if (comment) {
+        // ISO 32000-1:2008, 7.2.3: a comment ends at the end-of-line marker.
+        while (position < limit && bytes[position] !== 0x0a && bytes[position] !== 0x0d) {
+          position++;
         }
-        this.atEnd(index);
-        this.position = index;
-      } else {
+        comment = position === limit;
+      }
+      if (!comment) {
+        while (position < limit) {
+          const byte = bytes[position] ?? 0;
+          if (byte === 0x25) {
+            comment = true;
+            position++;
+            break;
+          }
+          if (!isWhitespace(byte)) {
+            this.position = position;
+            return;
+          }
+          position++;
+        }
+      }
+      if (position === pollAt) {
+        this.pollRun(from, position);
+        pollAt += STOP_POLL_BYTES;
+      } else if (position === bytes.length) {
+        this.position = position;
+        this.atEnd(position);
         return;
       }
     }
   }
 
   private skipSpanBlank(bytes: SpanView): void {
-    let position = this.position;
+    const from = this.position;
+    let pollAt = from + STOP_POLL_BYTES;
+    let position = from;
     let comment = false;
     while (position < bytes.length) {
       const { bytes: span, start } = bytes.containing(position);
       let offset = position - start;
-      while (offset < span.length) {
+      const end = Math.min(span.length, pollAt - start);
+      while (offset < end) {
         if (comment) {
           // ISO 32000-1:2008, 7.2.3: a comment ends at the end-of-line marker.
-          while (offset < span.length && span[offset] !== 0x0a && span[offset] !== 0x0d) {
+          while (offset < end && span[offset] !== 0x0a && span[offset] !== 0x0d) {
             offset++;
           }
-          if (offset === span.length) {
+          if (offset === end) {
             break;
           }
           comment = false;
@@ -400,9 +429,27 @@ export class Lexer {
         offset++;
       }
       position = start + offset;
+      if (position === pollAt) {
+        this.pollRun(from, position);
+        pollAt += STOP_POLL_BYTES;
+      }
     }
     this.position = position;
     this.atEnd(position);
+  }
+
+  // Passes context.poll the work this lexer has done and not had charged, with the run being skipped read from `from` to `position`; a poll that throws stops the read there, and the run so far counts as scanned.
+  private pollRun(from: number, position: number): void {
+    const { poll } = this.context;
+    if (poll === undefined) {
+      return;
+    }
+    try {
+      poll(VALUE_WEIGHT * this.values + this.scanned + position - from);
+    } catch (error: unknown) {
+      this.stopAt(position);
+      throw error;
+    }
   }
 
   // The first byte has already been identified as a regular character or the slash of a name.
