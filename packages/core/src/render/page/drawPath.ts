@@ -9,6 +9,7 @@ import type { FillSurface, FlatPart, FlatSource, PartCoverage } from './pageRend
 
 import { multiply } from '../../content/matrix.ts';
 import { PATH_CLOSE, PATH_CURVE, PATH_LINE, PATH_MOVE } from '../../content/rawPath.ts';
+import { allocate } from '../../error/allocation.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { clipCoverage } from '../clip.ts';
 import { Flattener, flattenPath } from '../flatten.ts';
@@ -476,7 +477,7 @@ const clipKnockout = (surface: FillSurface, clip: Clip, fill: PartCoverage, stro
   const pixels = bandPixels(union);
   surface.charges.cells(pixels);
   surface.memory.withBytes(pixels, () => {
-    const clipped = new Uint8Array(pixels).fill(255);
+    const clipped = allocate(Uint8Array, pixels, "a knockout's clip").fill(255);
     clipCoverage(clip, union, clipped, 'unclipped', surface.target.partialPage);
     const stride = union.right - union.left;
     const kAt = (x: number, y: number): number => clipped[(y - union.top) * stride + x - union.left] ?? 0;
