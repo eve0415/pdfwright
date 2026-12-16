@@ -139,3 +139,43 @@ describe('a draw handler that throws ParseError on a clip event', () => {
     });
   });
 });
+
+// A renderer's draw handler throws ParseError with a reason when it cannot decode what an event draws.
+describe('the reason of a ParseError a draw handler throws', () => {
+  it('is the reason of the warning that ends the page content', () => {
+    const document = textPdf({ pages: [{ content: '0 0 7 7 re f 0 0 3 3 re f' }] });
+    const result = inOperation(() =>
+      interpretPage(document, 0, {
+        draw: () => {
+          throw new ParseError('the paint cannot be drawn', 0, 'stream-data');
+        },
+      }),
+    );
+    expect(result.warnings).toStrictEqual([
+      { code: 'content-unreadable', detail: 'the content cannot be read further: the paint cannot be drawn', reason: 'stream-data' },
+    ]);
+  });
+
+  it('is the reason of the warning that ends an annotation appearance', () => {
+    const document = textPdf({
+      pages: [{ content: '', entries: '/Annots[120 0 R]' }],
+      objects: [
+        { number: 120, body: '<</Type/Annot/Subtype/Square/Rect[0 0 50 50]/F 4/AP<</N 130 0 R>>>>' },
+        form(130, '/BBox[0 0 50 50]/Group<</S/Transparency>>', '0 0 3 3 re f'),
+      ],
+    });
+    const result = inOperation(() =>
+      interpretPage(document, 0, {
+        annotations: 'printable',
+        draw: event => {
+          if (event.kind === 'begin-group') {
+            throw new ParseError('the group cannot be drawn', 0, 'image-invalid');
+          }
+        },
+      }),
+    );
+    expect(result.warnings).toStrictEqual([
+      { code: 'content-unreadable', detail: 'the appearance of annotation 0 cannot be drawn further: the group cannot be drawn', reason: 'image-invalid' },
+    ]);
+  });
+});

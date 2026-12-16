@@ -249,7 +249,7 @@ class FormWriter {
     }
     const content = pageContent(this.internals, entry);
     if (content.problems.length > 0) {
-      throw new ValidationError(`page content cannot be read: ${content.problems.join('; ')}`, 'color-operator');
+      throw new ValidationError(`page content cannot be read: ${content.problems.map(problem => problem.detail).join('; ')}`, 'color-operator');
     }
     return combineContentStreams(content.streams);
   }

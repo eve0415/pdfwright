@@ -14,7 +14,7 @@ import {
   readMetadata,
   rect,
 } from '@pdfwright/core';
-import { buildPdf, latin1Text, streamBody } from '@pdfwright/core/testing';
+import { buildPdf, latin1Bytes, latin1Text, streamBody } from '@pdfwright/core/testing';
 import { deflate, Z_FIXED } from 'pako';
 import { describe, expect, it } from 'vitest';
 
@@ -194,6 +194,25 @@ describe('shouldStop', () => {
     const { shouldStop, during } = counter();
     const document = loadDocument(pdf('', [streamBody('/Filter/FlateDecode', latin1Text(deflate(new Uint8Array(4 * 1_048_576), settings)))]), { shouldStop });
     expect(during(Number.POSITIVE_INFINITY, () => document.decodeStream(pdfReference(5, 0)))).toStrictEqual(['done', asks]);
+  });
+
+  it('asks as loading skips the white space where startxref points, which it charges', () => {
+    // 1 MiB of NUL bytes inserted where startxref points, before the keyword xref, so the objects keep their offsets: the load asks when it starts and once for each of the 16 multiples of 65,536 that the run's charge and the 4,589 bytes the file alone charges pass.
+    const text = latin1Text(pdf(''));
+    const at = Number(/startxref\n(\d+)\n/u.exec(text)?.[1]);
+    const bytes = latin1Bytes(`${text.slice(0, at)}${'\u0000'.repeat(1_048_576)}${text.slice(at)}`);
+    const { shouldStop, during } = counter();
+    expect([during(Number.POSITIVE_INFINITY, () => loadDocument(bytes, { shouldStop })), during(1, () => loadDocument(bytes, { shouldStop }))]).toStrictEqual([
+      ['done', 17],
+      ['stopped', 2],
+    ]);
+  });
+
+  it('asks as loading reads the white space after %%EOF for data, which it charges nothing', () => {
+    // 3 × 65,536 NUL bytes after %%EOF: the load asks when it starts, at the three multiples of 65,536 that the search for startxref, which charges the 192,922 bytes before the last 4,096, and the 4,589 bytes the file alone charges pass, and once for each 65,536 bytes that reading the run again for data reads.
+    const bytes = latin1Bytes(`${latin1Text(pdf(''))}${'\u0000'.repeat(3 * 65_536)}`);
+    const { shouldStop, during } = counter();
+    expect(during(Number.POSITIVE_INFINITY, () => loadDocument(bytes, { shouldStop }))).toStrictEqual(['done', 7]);
   });
 
   it('stops on any answer but false, and on a throw, with the thrown value as the cause', () => {

@@ -380,7 +380,7 @@ class PaintWalker {
         if (!unreadable(error)) {
           throw error;
         }
-        this.warnings.add('content-unreadable', `an object cannot be read: ${error.message}`, 1);
+        this.warnings.add('content-unreadable', `an object cannot be read: ${error.message}`, 1, error.reason);
         this.complete = false;
         return undefined;
       }
@@ -950,8 +950,8 @@ export const walkPaints = (
           endsWait: shallowest => walker.endsWait(shallowest),
           missingAppearance: event => walker.missingAppearance(event),
           ambiguous: detail => walker.ambiguous(detail),
-          warning: ({ code, detail }) => {
-            walker.warnings.add(code, detail);
+          warning: ({ code, detail, reason }) => {
+            walker.warnings.add(code, detail, 0, reason);
           },
           irregularToken: (offset, kind) => {
             walker.irregularToken(offset, kind);

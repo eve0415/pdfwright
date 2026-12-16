@@ -73,6 +73,8 @@ const expectedInputs = {
   afterLastEndstreamSource: '78eb8f7486421b35255daf30999b9c55d78e8c8137e6e0af48357c8e4c5c4912',
   junkBeforeHeaderSource: '23ccaaa794e560435de81abadb5dc6c1836f91e35134c27b9787fa841fd6e56e',
   startxrefBeforeTailSource: '1e6307f9f8161fbf71b3901d914a220723438736008a0b2c6b138d3409d0e731',
+  blankBeforeSectionSource: 'b01d6ca7f315ee42ba88440bed163e6e7347f8d8d099c4af452530e8d56ac1cf',
+  correctedAcrossBlanksSource: 'ca3a330e58659123a6ccd9ec65c53b83ddd1fc3b8453d1b6b75f4c830f9e8472',
   paddedLengthSource: '33133b581574a712bc3e9648191c48c3ded24fcd9a4ae1fcf784d21b7ae2f787',
   tintsSource: '6d384fbdf5fbf7b1d207bf44acd57ef79cbc4a733f8cf3ab80f0628145ad7f47',
   longNamesSource: 'dffadf002ce19ebf684fc35c42758bd255b22ab9e62e28ae75a062eb38064512',
@@ -1004,6 +1006,22 @@ const junkBeforeHeaderSource = (): Uint8Array<ArrayBuffer> => latin1Bytes(`${'x'
 
 // `paintsSource` followed by a comment of 5,000 bytes, so that loading searches for startxref before the last 4,096 bytes.
 const startxrefBeforeTailSource = (): Uint8Array<ArrayBuffer> => latin1Bytes(`${latin1Text(paintsSource())}%${'x'.repeat(4999)}`);
+
+// `paintsSource` with 70,000 bytes of white space, the six bytes of ISO 32000-1:2008, 7.2.2, Table 1 in turn, inserted where startxref points, before the keyword xref, so that loading skips them to reach the section and the objects keep their offsets.
+const blankBeforeSectionSource = (): Uint8Array<ArrayBuffer> => {
+  const text = latin1Text(paintsSource());
+  const at = Number(/startxref\n(\d+)\n/u.exec(text)?.[1]);
+  return latin1Bytes(`${text.slice(0, at)}${'\u0000\t\n\f\r '.repeat(11_667).slice(0, 70_000)}${text.slice(at)}`);
+};
+
+// `paintsSource` with a letter between 40 and 20 NUL bytes inserted before the keyword xref and startxref pointing at the letter, so that loading corrects startxref past the candidates in the white space before it reaches the section.
+const correctedAcrossBlanksSource = (): Uint8Array<ArrayBuffer> => {
+  const text = latin1Text(paintsSource());
+  const at = Number(/startxref\n(\d+)\n/u.exec(text)?.[1]);
+  return latin1Bytes(
+    `${text.slice(0, at)}${'\u0000'.repeat(40)}z${'\u0000'.repeat(20)}${text.slice(at)}`.replace(/startxref\n\d+\n/u, `startxref\n${String(at + 40)}\n`),
+  );
+};
 
 // A page beside stream 22, whose ASCIIHexDecode data, the hexadecimal digits of 5,000 bytes and its EOD marker, runs across three pages of a source read in pages of 4,096 bytes.
 const pagedFilteredSource = (): Uint8Array<ArrayBuffer> =>
@@ -3120,6 +3138,8 @@ const inputs = {
   afterLastEndstreamSource: afterLastEndstreamSource(),
   junkBeforeHeaderSource: junkBeforeHeaderSource(),
   startxrefBeforeTailSource: startxrefBeforeTailSource(),
+  blankBeforeSectionSource: blankBeforeSectionSource(),
+  correctedAcrossBlanksSource: correctedAcrossBlanksSource(),
   paddedLengthSource: paddedLengthSource(),
   tintsSource: tintsSource(),
   longNamesSource: longNamesSource(),
@@ -3474,6 +3494,8 @@ const chargeMeasurements = () => {
     'loadDocument.recoveredSegments': () => loadCharge(recoverySegments, recoveryOptions),
     'loadDocument.junkBeforeHeader': () => loadCharge(inputs.junkBeforeHeaderSource),
     'loadDocument.startxrefBeforeTail': () => loadCharge(inputs.startxrefBeforeTailSource),
+    'loadDocument.blankBeforeSection': () => loadCharge(inputs.blankBeforeSectionSource),
+    'loadDocument.correctedAcrossBlanks': () => loadCharge(inputs.correctedAcrossBlanksSource),
     'loadDocument.segments': () => loadCharge(segments),
     'loadDocument.headersOnRead': () => loadCharge(inputs.objectsSource, { headerValidation: 'on-read' }),
     'get.stream': () => charged(inputs.objectsSource, document => document.get(pdfReference(22, 0))),
