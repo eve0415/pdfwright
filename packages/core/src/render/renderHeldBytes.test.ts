@@ -84,6 +84,8 @@ describe('a render under a held-bytes ledger with a bound', () => {
     expect(counted).toStrictEqual(rendered(everyCache));
     expect(counted.warnings).toStrictEqual([]);
     expect(held.usedBytes).toBe(0);
+    // The ledger's peak, after each holder's multiplier, so that a changed or swapped multiplier moves it.
+    expect(held.peakBytes).toBe(35_763);
     // Each holder's peak, before its multiplier, and what it still takes after the call.
     expect(Object.fromEntries(held.accounts.map(({ holder, peakBytes, rawBytes }) => [holder, [peakBytes, rawBytes]]))).toStrictEqual({
       'The glyph outline cache': [819, 0],
