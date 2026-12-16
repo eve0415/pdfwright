@@ -364,6 +364,103 @@ export const renderFromFile = (byteLength: number, readAt: ReadAt, pageIndex: nu
 };
 ```
 
+### Serving a remote source
+
+A source's `read` is synchronous, so a file whose bytes arrive asynchronously, such as one fetched over the network, is served by miss and retry, as the next example does. Its `read` copies from a cache of chunks fetched earlier and throws for a chunk not yet fetched, which ends the call with `ResourceLimitError` reason `source-read-failed` whose `cause` is that throw. The example then fetches the chunks and makes the same call again, which returns what it would have returned had nothing been missing, as [When a call is refused part way](packages/core/README.md#when-a-call-is-refused-part-way) describes. Each attempt runs the call again from its start and is charged afresh against the document's limits, while what a refused attempt charged to a [budget](packages/core/README.md#one-budget-across-several-calls) stays charged to it. Larger chunks take fewer attempts, and `headerValidation: 'on-read'` cuts what a load reads.
+
+The cache holds every chunk one call reads until the call returns, since each attempt reads them again and a cache that dropped one could fetch without end. The library does not count that memory, so the example refuses a call that reads more chunks than its cache holds. `maxSourceReadBytes` cannot set that bound: it counts each read by its length, while a read of a few bytes of stream data holds a whole chunk, and an attempt does not read again what a refused attempt left in the document's caches. A call whose chunks do not fit goes to a blocking bridge or to staging, as [A random-access source](docs/editing.md#a-random-access-source) describes, and in a Workers isolate, which offers neither, it cannot be served.
+
+```ts
+import type { LoadOptions, RandomAccessSource } from '@pdfwright/core';
+import type { RenderedPage } from '@pdfwright/core/render';
+
+import { loadDocument, ResourceLimitError } from '@pdfwright/core';
+import { renderPage } from '@pdfwright/core/render';
+
+// Fetches `length` bytes of the remote file from `offset`, such as with `fetch` and a `Range` header (RFC 9110, 14.2).
+export type FetchRange = (offset: number, length: number) => Promise<Uint8Array>;
+
+// What the source's read throws for the chunks of its range that have not been fetched.
+export class MissingChunksError extends Error {
+  readonly indexes: ReadonlyArray<number>;
+
+  constructor(indexes: ReadonlyArray<number>) {
+    super(`chunks ${indexes.join(', ')} have not been fetched`);
+    this.indexes = indexes;
+  }
+}
+
+// What a call that reads more chunks than the cache holds is refused with, since no chunk it has read is dropped before it returns.
+export class CacheFullError extends Error {
+  readonly cacheChunks: number;
+
+  constructor(cacheChunks: number, cause: unknown) {
+    super(`the call reads more than ${String(cacheChunks)} chunks`, { cause });
+    this.cacheChunks = cacheChunks;
+  }
+}
+
+export const renderRemotePage = async (
+  byteLength: number,
+  fetchRange: FetchRange,
+  pageIndex: number,
+  chunkBytes: number,
+  cacheChunks: number,
+): Promise<RenderedPage> => {
+  const chunks = new Map<number, Uint8Array>();
+  // The chunks the running call has read, which stay in the cache until it returns.
+  const used = new Set<number>();
+  const source: RandomAccessSource = {
+    byteLength,
+    read: (offset, target) => {
+      const end = offset + target.length;
+      const missing: Array<number> = [];
+      for (let index = Math.floor(offset / chunkBytes); index * chunkBytes < end; index += 1) {
+        used.add(index);
+        const chunk = chunks.get(index);
+        if (chunk === undefined) {
+          missing.push(index);
+          continue;
+        }
+        const base = index * chunkBytes;
+        const start = Math.max(offset, base);
+        target.set(chunk.subarray(start - base, Math.min(end, base + chunkBytes) - base), start - offset);
+      }
+      if (missing.length > 0) {
+        throw new MissingChunksError(missing);
+      }
+      return target.length;
+    },
+  };
+  // Makes the call again after each attempt refused for missing chunks, once they are fetched, dropping only chunks that the call has not read.
+  const serve = async <T>(call: () => T): Promise<T> => {
+    used.clear();
+    for (;;) {
+      try {
+        return call();
+      } catch (error: unknown) {
+        if (!(error instanceof ResourceLimitError && error.reason === 'source-read-failed' && error.cause instanceof MissingChunksError)) {
+          throw error;
+        }
+        for (const index of error.cause.indexes) {
+          if (chunks.size >= cacheChunks) {
+            const unused = [...chunks.keys()].find(kept => !used.has(kept));
+            if (unused === undefined) {
+              throw new CacheFullError(cacheChunks, error);
+            }
+            chunks.delete(unused);
+          }
+          chunks.set(index, await fetchRange(index * chunkBytes, Math.min(chunkBytes, byteLength - index * chunkBytes)));
+        }
+      }
+    }
+  };
+  const options = { sourcePageBytes: chunkBytes, headerValidation: 'on-read' } as const satisfies LoadOptions;
+  const document = await serve(() => loadDocument(source, options));
+  return serve(() => renderPage(document, pageIndex, { size: { kind: 'resolution', pixelsPerInch: 72 } }));
+};
+```
+
 ## Setting metadata
 
 `readMetadata` reports the document information dictionary and the catalog's XMP packet side by side, and `setMetadata` writes both from one input, so that they agree. The next example reads Info and XMP, updates both from one input, and checks that two saves of the same edited document produce identical bytes.
