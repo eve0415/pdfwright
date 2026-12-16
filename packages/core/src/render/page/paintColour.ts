@@ -1,6 +1,7 @@
 import type { ColorSpaceUse, PaintEvent } from '../../content/interpreter.ts';
 import type { Matrix } from '../../content/matrix.ts';
 import type { DocumentInternals } from '../../document/documentInternals.ts';
+import type { HeldCount, HeldMultiplier } from '../../error/heldCount.ts';
 import type { WorkMeter } from '../../error/workBudget.ts';
 import type { FontSource } from '../../font/fontValues.ts';
 import type { FunctionResolver, PdfFunction } from '../../function/pdfFunction.ts';
@@ -14,6 +15,7 @@ import { IDENTITY, multiply } from '../../content/matrix.ts';
 import { countedObject, FAILED_EVALUATION_BYTES } from '../../content/tintTransform.ts';
 import { unreadable } from '../../content/unreadable.ts';
 import { currentMeter } from '../../document/operation.ts';
+import { HeldMirror } from '../../error/heldCount.ts';
 import { ParseError } from '../../error/parseError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts';
@@ -120,6 +122,8 @@ const isFunctionFailure = (error: unknown): error is Error =>
 const KEPT_SHADINGS = 64;
 /** What the kept shading outputs and the shading build running may count together, and what building the functions of one shading, or a soft mask's transfer function (`chargedFunction`), may count before it is refused with `shading-function-bytes`, at the default keptStateScaleBytes, which scales it: 4 MiB. */
 export const KEPT_SHADING_BYTES = 4_194_304;
+/** What a held-bytes ledger with a bound of its own counts the kept shading outputs at: 1.025 times what they count, the 4.1 MiB they were measured to hold at 4 MiB counted (PaintColours). */
+export const SHADING_HELD: HeldMultiplier = { numerator: 41, denominator: 40 };
 // What an entry of evaluated outputs is counted as holding besides 8 bytes for each number it keeps, and what an entry of an error is.
 const EVALUATED_BYTES = 512;
 const NUMBER_BYTES = 8;
@@ -293,6 +297,7 @@ const unpack = (packed: number): Srgb => [(packed >> 16) & 0xff, (packed >> 8) &
  * The Functions of a shading are built at its first paint, evaluated at its samples and dropped, decoded samples and all; what is kept is the outputs and what each function's evaluation charges, or the error that ended the build or the evaluation, so that a paint of the shading again builds and evaluates nothing, and charges one evaluation of each function, or a failed evaluation.
  * Kept are at most 64 shadings (KEPT_SHADINGS), counted at 4 MiB (KEPT_SHADING_BYTES) at most together with the build running: an entry of outputs at 512 bytes and 8 for each output and each function, an entry of an error at 256 bytes, its stack read so that it holds a string rather than the frames it was thrown through, and either, for a shading that is not an indirect object and is kept under its parsed dictionary, at what that dictionary is counted as holding (`countedObject`), since the entry holds it. Past either bound the least recently used are dropped, and an entry that alone counts more than 4 MiB is not kept, so that the bound holds whatever a shading counts. Measured on Node 26, an entry of the 257 outputs of one function holds about 2.4 KiB, about 400 bytes beside its numbers, where it is counted at 2,576, and an entry of an error about 1.4 KiB with its stack, so the kept entries hold at most about 4.1 MiB. Everything kept is dropped when the document's objects are edited, and a shading dropped is built and charged again at its next paint.
  * These figures are those at the default renderPage `keptStateScaleBytes`, which scales the 64 shadings and the 4 MiB, the bound on a build included (`scaledBound`, the count of shadings kept at least 1).
+ * With `held`, the kept entries take through it what they count once the entries that make room for one are dropped and before it is kept, giving back what is dropped, and everything at `releaseHeld`; a build running is not taken, since its functions are dropped once evaluated.
  * Building one shading counts its function objects, calculator programs and the objects they read as the colour resolver counts those of a tint transform (`build`), and the data of each stream: an unfiltered stream at its own length, and a filtered one at every byte its filters write, the output of each filter in its chain and of each predictor, so that a chain whose middle output is larger than its last counts both. It refuses the shading with ResourceLimitError `shading-function-bytes`, kept as failed, as soon as that count passes 4 MiB, before it reads more or a filter writes more: the filters charge their output through a meter that refuses the write that would take the count past 4 MiB, while the stream is decoded under the document's own maxDecodedBytes, whose refusal, like the processed-bytes meter's, ends the call. The kept entries are dropped, least recently used first, while they and the build would count more than 4 MiB together. What a build holds beyond its count is the decoder's working buffers while a filter writes, up to about three times the output that filter is writing, which can reach what the build has left, and the function objects of the function it is building, which are counted at 3,072 bytes each once the function reader has built that function: measured on Node 26 at under 1 KiB each, and under 2.3 MiB for the 2,275 exponential functions in one stitching function whose reading alone counts 4 MiB.
  */
 export class PaintColours {
@@ -302,6 +307,7 @@ export class PaintColours {
   // The colour of each shading painted, by the reference of a shading that is an indirect object, which stays the same however often the document parses it again, and by the dictionary of a direct one, least recently used first, and the bytes they are counted as holding.
   private shadings = new Map<PdfDictionaryEntries | string, ShadingColour>();
   private heldBytes = 0;
+  private readonly held: HeldMirror;
   private revision: number;
   // What each object a shading's functions read is counted as holding (`countedObject`), walked once for each parsed object, a stream known by its dictionary, since each build decodes it into a new object; an edit stores new objects and changes none in place, so a count kept for an object stays true.
   private readonly counted = new WeakMap<object, number>();
@@ -317,13 +323,20 @@ export class PaintColours {
     document: DocumentInternals,
     warn: (kind: RenderWarningKind, subject: string, detail: string, reason?: string) => void,
     keptStateScaleBytes: number = DEFAULT_KEPT_STATE_SCALE_BYTES,
+    held?: HeldCount,
   ) {
     this.colours = colours;
     this.document = document;
     this.warn = warn;
+    this.held = new HeldMirror(held);
     this.revision = document.objects.objectRevision;
     this.maxBytes = scaledBound(KEPT_SHADING_BYTES, keptStateScaleBytes);
     this.maxShadings = scaledCount(KEPT_SHADINGS, keptStateScaleBytes);
+  }
+
+  /** Gives back what the kept entries took through `held`, when the call ends. */
+  releaseHeld(): void {
+    this.held.to(0);
   }
 
   /** The bytes the kept outputs of shadings are counted as holding: at most 4 MiB, in at most 64 shadings, at the default keptStateScaleBytes. */
@@ -671,6 +684,7 @@ export class PaintColours {
       this.revision = this.document.objects.objectRevision;
       this.shadings = new Map();
       this.heldBytes = 0;
+      this.held.to(0);
     }
     const { shading } = key;
     const meter = currentMeter();
@@ -754,6 +768,7 @@ export class PaintColours {
       }
       this.shadings.delete(oldest);
       this.heldBytes -= bytes;
+      this.held.to(this.heldBytes);
     }
   }
 
@@ -768,6 +783,8 @@ export class PaintColours {
       this.heldBytes -= this.shadings.get(oldest.value)?.bytes ?? 0;
       this.shadings.delete(oldest.value);
     }
+    this.held.to(this.heldBytes);
+    this.held.to(this.heldBytes + colour.bytes);
     this.shadings.set(shading, colour);
     this.heldBytes += colour.bytes;
   }

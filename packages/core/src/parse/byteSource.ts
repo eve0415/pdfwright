@@ -23,13 +23,16 @@ interface KeptSpan extends LocatedSpan {
   readonly index: number;
 }
 
-// Runs `run` with the warnings it reports held as HeldWarnings holds them, and replays them once it returns, so that those of a run that throws are dropped.
-const heldWarnings = <T>(context: LexContext, run: (context: LexContext) => T): T => {
+// Runs `run` with the warnings it reports held as HeldWarnings holds them, and replays them once it returns, so that those of a run that throws are dropped, and with LexContext.poll asking `meter` for its stop checks.
+const heldWarnings = <T>(context: LexContext, meter: WorkBudget, run: (context: LexContext) => T): T => {
   const warnings = new HeldWarnings();
   const result = run({
     ...context,
     warn: warning => {
       warnings.add(warning);
+    },
+    poll: pending => {
+      meter.pollWhenDue(pending);
     },
   });
   warnings.replay(warning => {
@@ -390,6 +393,7 @@ export class ByteSource {
    * The first attempt is charged to a StagedBudget that charges `meter` only once it is kept, so a parse that crosses a segment is charged what its one parse over the view charges, each byte once.
    * The view ends one byte past what `meter` has left, so that a parse that reaches its end, having read more bytes than `meter` can charge, is refused with `meter`'s error rather than read on, as is one whose read of a page past the cache leaves `meter` less than the bytes before that page (CWE-770); `parse` must therefore charge `meter`, by the time it ends, at least each byte of the source it reads from `offset` on.
    * The warnings of an attempt are held as HeldWarnings holds them and replayed once it returns; those of an attempt that throws are dropped, so each is reported once.
+   * The context `parse` gets asks the attempt's budget for its stop checks with LexContext.poll, so that a lexer built on it is asked as it skips a long run of white space and comments, before `parse` charges it.
    */
   parseAt<T>(
     offset: number,
@@ -400,11 +404,11 @@ export class ByteSource {
     const window = this.window(offset);
     const local = offset - window.base;
     if (window.final) {
-      return heldWarnings(context, held => parse(window, local, held, meter));
+      return heldWarnings(context, meter, held => parse(window, local, held, meter));
     }
     const staged = new StagedBudget(meter);
     try {
-      const result = heldWarnings(context, held => parse(window, local, held, staged));
+      const result = heldWarnings(context, staged, held => parse(window, local, held, staged));
       staged.commit();
       return result;
     } catch (error: unknown) {
@@ -420,7 +424,7 @@ export class ByteSource {
     }
     const { window: view, exhausted } = this.spanWindow(offset, end, meter);
     try {
-      return heldWarnings(context, held => parse(view, 0, held, meter));
+      return heldWarnings(context, meter, held => parse(view, 0, held, meter));
     } catch (error: unknown) {
       if (error instanceof WindowEndError && (!view.final || exhausted())) {
         meter.refuse();
