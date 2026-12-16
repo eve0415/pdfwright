@@ -1,32 +1,56 @@
 import type { Md5 } from '../hash/md5.ts';
-import type { StreamBytes } from '../object/streamBytes.ts';
+import type { SourceRange, StreamBytes } from '../object/streamBytes.ts';
+import type { SourceReader } from '../parse/sourcePages.ts';
 
 import { ByteWriter } from '../bytes/byteWriter.ts';
 import { checkByteLength } from '../bytes/fixedBytes.ts';
 import { isUint8Array } from '../bytes/isUint8Array.ts';
-import { streamSpans } from '../object/streamBytes.ts';
+import { isSourceStreamBytes, streamSpans } from '../object/streamBytes.ts';
 
-export type EmittedPart = Uint8Array | { readonly length: number; readonly produce: () => Generator<Uint8Array> };
+/** A repeatable stream of `length` bytes, generated again on every read. */
+export interface ProducedPart {
+  readonly length: number;
+  readonly produce: () => Generator<Uint8Array>;
+}
+
+/** `length` bytes of a source read on demand from `start`, read again on every read through the source's reads past its page cache, one new array per page they touch. */
+export interface SourcePart {
+  readonly length: number;
+  readonly reader: SourceReader;
+  readonly start: number;
+}
+
+export type EmittedPart = Uint8Array | ProducedPart | SourcePart;
 
 export const emittedChunks = function* (parts: ReadonlyArray<EmittedPart>): Generator<Uint8Array> {
   for (const part of parts) {
     if (isUint8Array(part)) {
       yield part;
-    } else {
+    } else if ('produce' in part) {
       yield* part.produce();
+    } else {
+      yield* part.reader.pieces(part.start, part.start + part.length);
     }
   }
 };
+
+/** What an emitter does with stream data still in a source read in pages: reads it into arrays as it is emitted, or leaves it in the source as a part read with each read of the output. */
+export type SourceData = 'read' | 'part';
 
 // Stream data at least this long is emitted as a view of its own; shorter data costs less to copy than a chunk of its own.
 const MIN_VIEW_BYTES = 16_384;
 
 /** Collects output as chunks: views of existing bytes, and new bytes written into a buffer; `offset` is the position of the next byte. */
 export class PdfEmitter {
+  private readonly sourceData: SourceData;
   private readonly chunks: Array<EmittedPart> = [];
   private flushed = 0;
   private hashing: { readonly hash: Md5; readonly start: number } | undefined;
   writer: ByteWriter = new ByteWriter();
+
+  constructor(sourceData: SourceData = 'read') {
+    this.sourceData = sourceData;
+  }
 
   get offset(): number {
     return this.flushed + this.writer.length;
@@ -80,9 +104,11 @@ export class PdfEmitter {
     this.flushed += bytes.length;
   }
 
-  /** Emits each span directly, or copies a contiguous array shorter than 16,384 bytes into the syntax buffer. */
+  /** Emits data still in a source read in pages as a part when the emitter leaves such data in the source, else each span directly, or copies a contiguous array shorter than 16,384 bytes into the syntax buffer. */
   data(bytes: StreamBytes): void {
-    if (!isUint8Array(bytes)) {
+    if (this.sourceData === 'part' && isSourceStreamBytes(bytes)) {
+      this.source(bytes.range());
+    } else if (!isUint8Array(bytes)) {
       for (const span of streamSpans(bytes)) {
         this.view(span);
       }
@@ -91,6 +117,20 @@ export class PdfEmitter {
     } else {
       this.writer.writeBytes(bytes);
     }
+  }
+
+  // Reserves the space of a range of the source without reading it, unless a hash is being fed, which reads the range once now.
+  private source({ reader, start, end }: SourceRange): void {
+    this.flush();
+    if (this.hashing !== undefined) {
+      let at = this.flushed;
+      for (const piece of reader.pieces(start, end)) {
+        this.feed(piece, at);
+        at += piece.length;
+      }
+    }
+    this.chunks.push({ length: end - start, reader, start });
+    this.flushed += end - start;
   }
 
   /** Reserves the space of a repeatable stream without retaining its bytes, and returns its length. The stream is generated once to measure it and feed any hash, unless `measured` gives its length and no hash is being fed. */

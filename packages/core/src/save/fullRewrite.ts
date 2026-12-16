@@ -11,6 +11,7 @@ import type { SaveWarning } from './saveWarning.ts';
 import type { Entry } from './xrefWriter.ts';
 
 import { ByteWriter } from '../bytes/byteWriter.ts';
+import { isUint8Array } from '../bytes/isUint8Array.ts';
 import { currentMeter, operationBudgets, withBudgets } from '../document/operation.ts';
 import { versionNumber } from '../document/readStructure.ts';
 import { ParseError } from '../error/parseError.ts';
@@ -24,7 +25,7 @@ import { savedPdf, streamedPdf } from '../write/savedPdf.ts';
 import { locateStartxref, locatedEofEnd } from '../xref/locate.ts';
 import { COMPRESSED, FREE, IN_FILE } from '../xref/objectIndex.ts';
 
-import { PdfEmitter, emittedChunks } from './emitter.ts';
+import { PdfEmitter } from './emitter.ts';
 import { writeFooter, writeHeader } from './fileFrame.ts';
 import { refuseObjectNumber } from './incrementalSave.ts';
 import { emitMerged, mergeSerialize } from './mergeSerialize.ts';
@@ -90,7 +91,7 @@ const identifiers = (trailer: PdfDictionaryEntries): readonly [Uint8Array, Uint8
 
 // ISO 32000-1:2008, 14.4: a derived second identifier hashes the written body, which the emitter hashes as it writes it, so that a produced stream is generated once for both its length and the hash.
 const layoutEmitter = (input: SaveInput): PdfEmitter => {
-  const emitter = new PdfEmitter();
+  const emitter = new PdfEmitter('part');
   if (input.fileIdentifier === 'derive' && identifiers(input.structure.trailer) !== undefined) {
     emitter.hashFrom(createMd5());
   }
@@ -704,17 +705,18 @@ export class FullRewriter {
       }
     }
     const details = { mode: 'full', warnings: this.warnings } as const;
-    if (this.input.produced.size > 0) {
-      const parts = this.emitter.finishParts();
-      return streamedPdf(() => emittedChunks(parts), {
-        ...details,
-        maxProcessedBytes: this.input.maxProcessedBytes,
-        maxImageBytes: this.input.maxImageBytes,
-        stops: this.input.stops,
-        owner: this.input.owner,
-      });
+    const parts = this.emitter.finishParts();
+    if (this.input.produced.size === 0 && parts.every(isUint8Array)) {
+      return savedPdf(parts, details);
     }
-    return savedPdf(this.emitter.finish(), details);
+    return streamedPdf(parts, {
+      ...details,
+      maxProcessedBytes: this.input.maxProcessedBytes,
+      maxImageBytes: this.input.maxImageBytes,
+      maxSourceReadBytes: this.input.maxSourceReadBytes,
+      stops: this.input.stops,
+      owner: this.input.owner,
+    });
   }
 }
 

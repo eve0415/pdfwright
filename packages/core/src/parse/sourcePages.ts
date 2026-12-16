@@ -38,58 +38,30 @@ export const isOfferedSource = (input: unknown): boolean => typeof input === 'ob
 const isReader = (value: unknown): value is (offset: number, target: Uint8Array) => CallbackResult => typeof value === 'function';
 
 /**
- * A RandomAccessSource read in pages [kP, (k + 1)P), the last one shorter, of which the ones read last are kept up to the cache's budget, least recently used dropped first.
- * Every page and every range read past the cache is a new array, never reused, so a view of one stays valid however long a reader holds it.
+ * The reads of a RandomAccessSource made past its page cache, which hold only the source's read, the page length, its maxReadBytes, whether a read is running and the charge, so that what holds it keeps neither the cache nor the document alive.
+ * Every array it reads is new, never reused, so a view of one stays valid however long a reader holds it.
  */
-export class SourcePages implements RangeReader {
-  readonly length: number;
+export class SourceReader {
   readonly pageBytes: number;
-  /** The number of pages: the segments the file has as an array of page-sized segments. */
-  readonly count: number;
-  private readonly owner: object;
-  private readonly reader: (offset: number, target: Uint8Array) => CallbackResult;
   /** The most bytes one read may ask for: the source's maxReadBytes, or infinity. */
   readonly maxReadBytes: number;
-  private readonly maxPages: number;
+  private readonly owner: object;
+  private readonly reader: (offset: number, target: Uint8Array) => CallbackResult;
   private readonly chargeRead: ((length: number) => void) | undefined;
-  // The pages kept, least recently used first.
-  private readonly pages = new Map<number, Uint8Array<ArrayBuffer>>();
-  // The buffers of ranges that stand for views of the source, which cost what a view costs.
-  private readonly held = new WeakSet<ArrayBufferLike>();
   private reading = false;
 
-  constructor(input: unknown, paging: SourcePaging) {
-    if (typeof input !== 'object' || input === null || !('read' in input)) {
-      throw new InvalidArgumentError('a random-access source must have byteLength and read', 'random-access-source', 'input');
-    }
-    const byteLength = 'byteLength' in input ? input.byteLength : undefined;
-    const { read } = input;
-    if (typeof byteLength !== 'number' || !Number.isSafeInteger(byteLength) || byteLength < 0) {
-      throw new InvalidArgumentError(
-        `the source's byteLength ${shownValue(byteLength)} is not a non-negative safe integer`,
-        'random-access-source',
-        'input.byteLength',
-      );
-    }
-    if (!isReader(read)) {
-      throw new InvalidArgumentError("the source's read is not a function", 'random-access-source', 'input.read');
-    }
-    const maxReadBytes = 'maxReadBytes' in input ? input.maxReadBytes : undefined;
-    if (maxReadBytes !== undefined && (typeof maxReadBytes !== 'number' || !Number.isSafeInteger(maxReadBytes) || maxReadBytes < paging.pageBytes)) {
-      throw new InvalidArgumentError(
-        `the source's maxReadBytes ${shownValue(maxReadBytes)} is not a safe integer of at least sourcePageBytes (${String(paging.pageBytes)})`,
-        'random-access-source',
-        'input.maxReadBytes',
-      );
-    }
-    this.owner = input;
-    this.reader = read;
-    this.length = byteLength;
-    this.pageBytes = paging.pageBytes;
-    this.count = Math.ceil(byteLength / paging.pageBytes);
-    this.maxPages = Math.floor(paging.cacheBytes / paging.pageBytes);
-    this.maxReadBytes = maxReadBytes ?? Number.POSITIVE_INFINITY;
-    this.chargeRead = paging.chargeRead;
+  constructor(
+    owner: object,
+    reader: (offset: number, target: Uint8Array) => CallbackResult,
+    pageBytes: number,
+    maxReadBytes: number,
+    chargeRead?: (length: number) => void,
+  ) {
+    this.owner = owner;
+    this.reader = reader;
+    this.pageBytes = pageBytes;
+    this.maxReadBytes = maxReadBytes;
+    this.chargeRead = chargeRead;
   }
 
   /** Whether the source's read is running, during which the document it serves may not be read. */
@@ -97,41 +69,18 @@ export class SourcePages implements RangeReader {
     return this.reading;
   }
 
-  /** Page `index`, from the cache or read now. */
-  page(index: number): Uint8Array<ArrayBuffer> {
-    const kept = this.pages.get(index);
-    if (kept !== undefined) {
-      this.pages.delete(index);
-      this.pages.set(index, kept);
-      return kept;
+  /** The bytes from `start` to `end`, read one new array per page they touch, each read as the iteration reaches it, so that a reader that drops each array holds at most one page of them. */
+  *pieces(start: number, end: number): Generator<Uint8Array<ArrayBuffer>, undefined, undefined> {
+    for (let offset = start; offset < end;) {
+      const next = Math.min(end, (Math.floor(offset / this.pageBytes) + 1) * this.pageBytes);
+      yield this.read(offset, next - offset);
+      offset = next;
     }
-    const start = index * this.pageBytes;
-    const page = this.fill(start, Math.min(start + this.pageBytes, this.length) - start);
-    this.pages.set(index, page);
-    for (const oldest of this.pages.keys()) {
-      if (this.pages.size <= this.maxPages) {
-        break;
-      }
-      this.pages.delete(oldest);
-    }
-    return page;
-  }
-
-  readRange(start: number, end: number, held: boolean): Uint8Array<ArrayBuffer> {
-    const bytes = this.fill(start, end - start);
-    if (held) {
-      this.held.add(bytes.buffer);
-    }
-    return bytes;
-  }
-
-  /** Whether `bytes` is a range read in place of a view of the source, which costs the document no more than the view would. */
-  holds(bytes: Uint8Array): boolean {
-    return this.held.has(bytes.buffer);
+    return undefined;
   }
 
   // Reads `length` bytes from `offset` into a new array through the source's read, throwing AllocationLengthError for a length that is not a non-negative safe integer, and refusing a read made while one runs, one longer than the source accepts, one its charge refuses, an array that cannot be allocated, any result other than the count asked for, and a throw.
-  private fill(offset: number, length: number): Uint8Array<ArrayBuffer> {
+  read(offset: number, length: number): Uint8Array<ArrayBuffer> {
     // A length that is not a non-negative safe integer is a defect of the caller, refused before it is charged, since a negative charge would credit the budget.
     checkAllocationLength(length, "the source's read");
     if (length === 0) {
@@ -186,5 +135,97 @@ export class SourcePages implements RangeReader {
       );
     }
     return target;
+  }
+}
+
+/**
+ * A RandomAccessSource read in pages [kP, (k + 1)P), the last one shorter, of which the ones read last are kept up to the cache's budget, least recently used dropped first.
+ * Every page and every range read past the cache is a new array, never reused, so a view of one stays valid however long a reader holds it.
+ */
+export class SourcePages implements RangeReader {
+  readonly length: number;
+  readonly pageBytes: number;
+  /** The number of pages: the segments the file has as an array of page-sized segments. */
+  readonly count: number;
+  /** The source's reads past the cache, through which every page is read too. */
+  readonly pastCache: SourceReader;
+  private readonly maxPages: number;
+  // The pages kept, least recently used first.
+  private readonly pages = new Map<number, Uint8Array<ArrayBuffer>>();
+  // The buffers of ranges that stand for views of the source, which cost what a view costs.
+  private readonly held = new WeakSet<ArrayBufferLike>();
+
+  constructor(input: unknown, paging: SourcePaging) {
+    if (typeof input !== 'object' || input === null || !('read' in input)) {
+      throw new InvalidArgumentError('a random-access source must have byteLength and read', 'random-access-source', 'input');
+    }
+    const byteLength = 'byteLength' in input ? input.byteLength : undefined;
+    const { read } = input;
+    if (typeof byteLength !== 'number' || !Number.isSafeInteger(byteLength) || byteLength < 0) {
+      throw new InvalidArgumentError(
+        `the source's byteLength ${shownValue(byteLength)} is not a non-negative safe integer`,
+        'random-access-source',
+        'input.byteLength',
+      );
+    }
+    if (!isReader(read)) {
+      throw new InvalidArgumentError("the source's read is not a function", 'random-access-source', 'input.read');
+    }
+    const maxReadBytes = 'maxReadBytes' in input ? input.maxReadBytes : undefined;
+    if (maxReadBytes !== undefined && (typeof maxReadBytes !== 'number' || !Number.isSafeInteger(maxReadBytes) || maxReadBytes < paging.pageBytes)) {
+      throw new InvalidArgumentError(
+        `the source's maxReadBytes ${shownValue(maxReadBytes)} is not a safe integer of at least sourcePageBytes (${String(paging.pageBytes)})`,
+        'random-access-source',
+        'input.maxReadBytes',
+      );
+    }
+    this.pastCache = new SourceReader(input, read, paging.pageBytes, maxReadBytes ?? Number.POSITIVE_INFINITY, paging.chargeRead);
+    this.length = byteLength;
+    this.pageBytes = paging.pageBytes;
+    this.count = Math.ceil(byteLength / paging.pageBytes);
+    this.maxPages = Math.floor(paging.cacheBytes / paging.pageBytes);
+  }
+
+  /** The most bytes one read may ask for: the source's maxReadBytes, or infinity. */
+  get maxReadBytes(): number {
+    return this.pastCache.maxReadBytes;
+  }
+
+  /** Whether the source's read is running, during which the document it serves may not be read. */
+  get busy(): boolean {
+    return this.pastCache.busy;
+  }
+
+  /** Page `index`, from the cache or read now. */
+  page(index: number): Uint8Array<ArrayBuffer> {
+    const kept = this.pages.get(index);
+    if (kept !== undefined) {
+      this.pages.delete(index);
+      this.pages.set(index, kept);
+      return kept;
+    }
+    const start = index * this.pageBytes;
+    const page = this.pastCache.read(start, Math.min(start + this.pageBytes, this.length) - start);
+    this.pages.set(index, page);
+    for (const oldest of this.pages.keys()) {
+      if (this.pages.size <= this.maxPages) {
+        break;
+      }
+      this.pages.delete(oldest);
+    }
+    return page;
+  }
+
+  readRange(start: number, end: number, held: boolean): Uint8Array<ArrayBuffer> {
+    const bytes = this.pastCache.read(start, end - start);
+    if (held) {
+      this.held.add(bytes.buffer);
+    }
+    return bytes;
+  }
+
+  /** Whether `bytes` is a range read in place of a view of the source, which costs the document no more than the view would. */
+  holds(bytes: Uint8Array): boolean {
+    return this.held.has(bytes.buffer);
   }
 }

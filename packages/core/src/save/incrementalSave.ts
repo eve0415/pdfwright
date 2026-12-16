@@ -9,6 +9,7 @@ import type { SaveWarning } from './saveWarning.ts';
 import type { Entry } from './xrefWriter.ts';
 
 import { ByteWriter } from '../bytes/byteWriter.ts';
+import { isUint8Array } from '../bytes/isUint8Array.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { createMd5 } from '../hash/md5.ts';
 import { PdfDictionaryEntries, pdfArray, pdfInteger, pdfName } from '../object/pdfObject.ts';
@@ -17,7 +18,7 @@ import { savedPdf, streamedPdf } from '../write/savedPdf.ts';
 import { FREE } from '../xref/objectIndex.ts';
 import { MAX_OBJECT_NUMBER } from '../xref/xrefSection.ts';
 
-import { PdfEmitter, emittedChunks } from './emitter.ts';
+import { PdfEmitter } from './emitter.ts';
 import { writeFooter } from './fileFrame.ts';
 import { emitMerged, mergeSerialize } from './mergeSerialize.ts';
 import { annotateOriginal, originalValue } from './originalValue.ts';
@@ -47,6 +48,8 @@ export interface SaveInput {
   readonly maxProcessedBytes: number;
   /** The image-bytes budget of each read of a streamed result. */
   readonly maxImageBytes: number;
+  /** The budget of the bytes each read of a streamed result asks of a RandomAccessSource. */
+  readonly maxSourceReadBytes: number;
   /** The checks of the document's `shouldStop` that each read of a streamed result runs. */
   readonly stops?: ReadonlyArray<StopCheck> | undefined;
   /** The document saved, whose running budget entry a synchronous read of a streamed result charges. */
@@ -270,7 +273,7 @@ export const incrementalSave = (input: SaveInput): SavedPdf => {
   if (structure.linearized) {
     warn({ code: 'linearization-invalidated', detail: 'the update makes the file an ordinary PDF; its linearization data no longer applies' });
   }
-  const emitter = new PdfEmitter();
+  const emitter = new PdfEmitter('part');
   for (const segment of segments) {
     emitter.view(segment);
   }
@@ -290,15 +293,16 @@ export const incrementalSave = (input: SaveInput): SavedPdf => {
   // The offset of the last cross-reference section counts from the header, like the sections it was read from.
   writeFooter(emitter.writer, xrefOffset - (input.base?.shift ?? 0));
   const details = { mode: 'incremental', warnings } as const;
-  if (input.produced.size > 0) {
-    const parts = emitter.finishParts();
-    return streamedPdf(() => emittedChunks(parts), {
-      ...details,
-      maxProcessedBytes: input.maxProcessedBytes,
-      maxImageBytes: input.maxImageBytes,
-      stops: input.stops,
-      owner: input.owner,
-    });
+  const parts = emitter.finishParts();
+  if (input.produced.size === 0 && parts.every(isUint8Array)) {
+    return savedPdf(parts, details);
   }
-  return savedPdf(emitter.finish(), details);
+  return streamedPdf(parts, {
+    ...details,
+    maxProcessedBytes: input.maxProcessedBytes,
+    maxImageBytes: input.maxImageBytes,
+    maxSourceReadBytes: input.maxSourceReadBytes,
+    stops: input.stops,
+    owner: input.owner,
+  });
 };

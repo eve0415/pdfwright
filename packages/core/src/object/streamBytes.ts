@@ -1,4 +1,5 @@
 import type { WorkMeter } from '../error/workBudget.ts';
+import type { SourceReader } from '../parse/sourcePages.ts';
 import type { StreamBytes as MemoryStreamBytes } from './publicObject.ts';
 
 import { borrowBytes, checkByteLength, fixedBytes } from '../bytes/fixedBytes.ts';
@@ -18,8 +19,17 @@ export interface SegmentedStreamBytes<Backing extends ArrayBufferLike = ArrayBuf
 /** What a SourceStreamBytes reads its bytes through: a source read in pages of `pageBytes`. */
 export interface RangeReader {
   readonly pageBytes: number;
+  /** The source's reads past its page cache, which hold neither the cache nor the document. */
+  readonly pastCache: SourceReader;
   /** A new array holding the bytes from `start` to `end`, read past the source's page cache; `held` marks one that stands for a view of the source, which the source counts as its own memory. */
   readRange(start: number, end: number, held: boolean): Uint8Array<ArrayBuffer>;
+}
+
+/** Where data still in a source read in pages lies: the source's reads past its page cache, and the bytes from `start` to `end`. */
+export interface SourceRange {
+  readonly reader: SourceReader;
+  readonly start: number;
+  readonly end: number;
 }
 
 /**
@@ -69,12 +79,18 @@ export class SourceStreamBytes {
     return this.reader.readRange(this.start, this.end, false);
   }
 
+  /** Where the data lies, as the source's reads past its page cache and the bytes from `start` to `end`, holding neither the cache nor the document. */
+  range(): SourceRange {
+    return { reader: this.reader.pastCache, start: this.start, end: this.end };
+  }
+
   /** The same data, with `around` run before and after each read of the source. */
   readAround(around: () => void): SourceStreamBytes {
     const { reader } = this;
     return new SourceStreamBytes(
       {
         pageBytes: reader.pageBytes,
+        pastCache: reader.pastCache,
         readRange: (start, end, held) => {
           around();
           const bytes = reader.readRange(start, end, held);
