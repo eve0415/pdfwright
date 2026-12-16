@@ -102,7 +102,7 @@ The soft mask of either is an `ImageInput`: `{ samples }`, `{ data, filter: 'Fla
 Encoded `data` must be a `Uint8Array`; raw samples also accept `Uint8ClampedArray`.
 Raw and encoded fields cannot be combined, even when a field is `undefined` (`InvalidArgumentError`, `invalid-image-options`).
 `prepareImage` and `document.image` accept raw samples only, for the image and its soft mask; encoded data there throws `InvalidArgumentError` with reason `invalid-image-options`.
-A consumer that only imports `createDocument`, `loadDocument` or `prepareImage` does not bundle JPEG decoding or encoded image validation; one that imports `prepareFlateImage` or `prepareJpegImage` bundles both, since either accepts a Flate or JPEG soft mask.
+A consumer that only imports `createDocument` or `prepareImage` does not bundle JPEG decoding or encoded image validation, and one that imports `loadDocument` bundles JPEG decoding, which `imageRows` reads DCTDecode images with, but not encoded image validation; one that imports `prepareFlateImage` or `prepareJpegImage` bundles both, since either accepts a Flate or JPEG soft mask.
 
 Flate data is inflated once during preparation, checked for a complete zlib wrapper and checksum, and required to fill exactly the declared byte-aligned rows, including packed 1-bit stencils.
 Its Huffman codes must be ones zlib's inflate accepts (RFC 1951, 3.2.2 and 3.2.7): each complete, except that a literal/length or distance code may be a single one-bit code and a distance code may have no codes. A stream with any other incomplete code is refused with `invalid-image-data`, because PDF readers built on zlib cannot inflate it, although `inflateZlib` and the reading of loaded documents decode it as long as it uses only assigned codes.
