@@ -172,9 +172,13 @@ describe('wrapText', () => {
   it('refuses a text that is not a string, a measure that is not a function and a maxWidth below 0', () => {
     expect(() => untyped(1, weigh, 10)).toThrow(InvalidArgumentError);
     expect(() => untyped(1, weigh, 10)).toThrow(expect.objectContaining({ reason: 'wrap-text-input', argument: 'text' }));
+    expect(() => untyped('ab', 'weigh', 10)).toThrow(InvalidArgumentError);
     expect(() => untyped('ab', 'weigh', 10)).toThrow(expect.objectContaining({ reason: 'wrap-text-input', argument: 'measure' }));
+    expect(() => untyped('ab', weigh, '10')).toThrow(InvalidArgumentError);
     expect(() => untyped('ab', weigh, '10')).toThrow(expect.objectContaining({ reason: 'wrap-text-input', argument: 'maxWidth' }));
+    expect(() => untyped('ab', weigh, Number.NaN)).toThrow(InvalidArgumentError);
     expect(() => untyped('ab', weigh, Number.NaN)).toThrow(expect.objectContaining({ reason: 'wrap-text-input', argument: 'maxWidth' }));
+    expect(() => untyped('ab', weigh, -Number.MIN_VALUE)).toThrow(InvalidArgumentError);
     expect(() => untyped('ab', weigh, -Number.MIN_VALUE)).toThrow(expect.objectContaining({ reason: 'wrap-text-input', argument: 'maxWidth' }));
     expect(wrapText('ab', weigh, 0)).toStrictEqual([{ text: 'ab', start: 0, end: 2, width: 18 }]);
   });
