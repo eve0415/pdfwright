@@ -33,6 +33,7 @@
  * They include `read` with its data and without it, and `encodedStream`, of an unfiltered stream whose data runs across three pages of a RandomAccessSource read in pages of 4,096 bytes.
  * They include `decodeStream` of an ASCIIHexDecode stream whose data runs across three pages of such a source, refused by a budget's `maxSourceReadBytes` at the read of its last page after the filter has decoded the pages before it.
  * They include that `decodeStream` under a budget whose `maxProcessedBytes` it passes once the source's read of the data's second page has decoded another document's stream under the same budget, refused one byte past the limit.
+ * They include `renderPage` of a grey JPEG whose data runs across three pages of such a source, refused by a budget's `maxSourceReadBytes` at the read of its last page as its rows read its scan again, after the rows before it are charged, and the same render under a budget whose `maxProcessedBytes` it passes once the source's read of that page has decoded another document's stream under the same budget, refused one byte past the limit at the charge of an MCU row.
  * They include `extractText`, `listFonts`, `walkPaints` and `listColorants` over three Type 0 fonts sharing an Encoding CMap and a ToUnicode CMap damaged in 2,000 entries each, so that each font's read of their problems is charged.
  * They include `renderPage` of an axial, a radial and a function-based shading, a free-form, a lattice-form and a Coons patch mesh painted with `sh`, a Coons patch mesh of two patches of unequal size sharing a curved edge, and a path filled through a radial shading pattern with a Background and a BBox, each charged for the samples of its Function or the points, colours and triangles of its mesh and for each pixel it shades, and of an axial shading whose Function gives fewer outputs than its colour space has components, skipped at its first evaluation.
  * They include `renderPage` of a path filled through a coloured tiling pattern whose copies overlap and one filled through an uncoloured tiling pattern, each charged for its tile, the copies laid within one period and each pixel taken from the tile, and for its cell's content.
@@ -54,4 +55,4 @@
  * They include `renderPage` of a page whose Contents array holds an object that does not parse before a stream that fills a rectangle, which the render goes on to read, interpret and draw.
  * They include `renderPage` of a page an edit set with 20 annotations written in its Annots array, each charged before it is read, and `renderPage` and `extractText` of Type 0 fonts whose Encoding a `cmapProvider` supplies, each file charged its bytes before it is parsed.
  */
-export const CHARGE_REVISION: number = 62;
+export const CHARGE_REVISION: number = 63;
