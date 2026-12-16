@@ -17,7 +17,7 @@ const checkBytes = (bytes: number): void => {
 
 /**
  * Tracks peak buffer bytes independently of the area limit on pixel buffers.
- * `maxRenderBytes` is a sub-limit of the call's HeldBytes ledger: each reservation counts against both, and one that does not fit is refused by the one with less room left, with its own reason, `max-render-bytes` for this one, which also refuses where the two have the same room. Without a ledger given it reserves through one with no bound, so that `maxRenderBytes` decides alone.
+ * `maxRenderBytes` is a sub-limit of the call's HeldBytes ledger: each reservation counts against both, and one that does not fit is refused by the one with less room left, the ledger's room counted once its elastic holders have dropped what they keep, with its own reason, `max-render-bytes` for this one, which also refuses where the two have the same room. The ledger counts these reservations as one paint's own, so that its refusal skips the paint as this one's does. Without a ledger given it reserves through one with no bound, so that `maxRenderBytes` decides alone.
  */
 export class RenderMemory {
   private readonly maxPixels: number;
@@ -55,16 +55,16 @@ export class RenderMemory {
   ensure(bytes: number): void {
     checkBytes(bytes);
     const room = this.maxRenderBytes - this.used;
-    if (bytes > room && room <= this.held.room) {
+    if (bytes > room && room <= this.held.roomAfterDropping) {
       throw new ResourceLimitError('max-render-bytes', 'The live render buffers exceed the render byte limit.');
     }
-    this.held.ensure(bytes, 'The render buffers');
+    this.held.ensure(bytes, 'The render buffers', 'paint');
   }
 
   /** Counts bytes until a matching release, refusing them before counting anything when they do not fit. */
   reserve(bytes: number): void {
     this.ensure(bytes);
-    this.held.reserve(bytes, 'The render buffers');
+    this.held.reserve(bytes, 'The render buffers', 'paint');
     this.used += bytes;
     this.peak = Math.max(this.peak, this.used);
   }
