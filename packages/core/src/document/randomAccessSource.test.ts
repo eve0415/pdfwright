@@ -921,6 +921,26 @@ describe('copying and placing pages of a document read from a random-access sour
     }
   });
 
+  it("counts the reads copyPage makes of data copied by copy against the source's maxSourceReadBytes, at their count and one byte under it", () => {
+    const bytes = placedFile();
+    const reads: Array<readonly [number, number]> = [];
+    const load = (maxSourceReadBytes = Number.POSITIVE_INFINITY): LoadedDocument =>
+      loadDocument(sourceOf(bytes, reads), { sourcePageBytes: PAGE, sourceCacheBytes: 2 * PAGE, maxSourceReadBytes });
+    const unbounded = load();
+    reads.length = 0;
+    const expected = copyPage(createDocument(), unbounded, 0, { streamData: 'copy' });
+    const asked = total(reads);
+    reads.length = 0;
+    const fits = load(asked);
+    // The load reads less than the copy, so the copy is what the allowance refuses.
+    expect(total(reads)).toBeLessThan(asked - 1);
+    expect(copyPage(createDocument(), fits, 0, { streamData: 'copy' })).toStrictEqual(expected);
+    const short = load(asked - 1);
+    const refused = refusedBy(() => copyPage(createDocument(), short, 0, { streamData: 'copy' }));
+    expect(refused).toBeInstanceOf(ResourceLimitError);
+    expect(refused?.reason).toBe('max-source-read-bytes');
+  });
+
   it("counts the reads a created target's save makes of data copied by view from every page placed against the source's maxSourceReadBytes, one fresh allowance for each save, at their count and one byte under it", () => {
     const bytes = twoImagesFile();
     const reads: Array<readonly [number, number]> = [];
