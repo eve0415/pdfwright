@@ -4,9 +4,10 @@ import type { PdfImage } from './image.ts';
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
+import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { inflateZlib } from '../flate/inflate.ts';
-import { pt } from '../length/length.ts';
+import { mm, pt } from '../length/length.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { heldContiguousBytes } from '../object/streamBytes.ts';
 
@@ -467,5 +468,119 @@ describe('properties', () => {
         }
       }),
     );
+  });
+});
+
+// The path operators one draw writes into a fresh builder.
+const written = (draw: (path: PathBuilder) => PathBuilder, fractionDigits = 5): string => {
+  const { content, finish } = createContentBuilder(fractionDigits);
+  content.path(draw);
+  return ascii(finish().data);
+};
+
+// The error a draw throws, and what the builder holds after it.
+const refusal = (draw: (path: PathBuilder) => PathBuilder): { error: unknown; data: string } => {
+  const { content, finish } = createContentBuilder(5);
+  let error: unknown;
+  try {
+    content.path(draw);
+  } catch (error_: unknown) {
+    error = error_;
+  }
+  return { error, data: ascii(finish().data) };
+};
+
+describe('path shapes', () => {
+  const FULL_TURN =
+    '10 0 m\n10 5.52285 5.52285 10 0 10 c\n-5.52285 10 -10 5.52285 -10 0 c\n-10 -5.52285 -5.52285 -10 0 -10 c\n5.52285 -10 10 -5.52285 10 0 c\n';
+  const FULL_TURN_CLOCKWISE =
+    '10 0 m\n10 -5.52285 5.52285 -10 0 -10 c\n-5.52285 -10 -10 -5.52285 -10 0 c\n-10 5.52285 -5.52285 10 0 10 c\n5.52285 10 10 5.52285 10 0 c\n';
+
+  it('writes a circle as a closed subpath of four curves from the positive x axis counter-clockwise', () => {
+    expect(written(p => p.circle(pt(50), pt(50), mm(10)))).toBe(
+      '78.34646 50 m\n78.34646 65.65532 65.65532 78.34646 50 78.34646 c\n34.34468 78.34646 21.65354 65.65532 21.65354 50 c\n21.65354 34.34468 34.34468 21.65354 50 21.65354 c\n65.65532 21.65354 78.34646 34.34468 78.34646 50 c\nh\n',
+    );
+  });
+
+  it('writes an ellipse with its x radius along x and its y radius along y', () => {
+    expect(written(p => p.ellipse(10, 20, 30, 15))).toBe(
+      '40 20 m\n40 28.28427 26.56854 35 10 35 c\n-6.56854 35 -20 28.28427 -20 20 c\n-20 11.71573 -6.56854 5 10 5 c\n26.56854 5 40 11.71573 40 20 c\nh\n',
+    );
+  });
+
+  it('writes arcs from the start angle, counter-clockwise for a positive sweep, in pieces of at most 90 degrees', () => {
+    expect([
+      written(p => p.arc(5, 7, 10, 30, 90)),
+      written(p => p.arc(0, 0, 10, 0, 360)),
+      written(p => p.arc(5, 7, 10, 60, -45)),
+      written(p => p.arc(5, 7, 10, 30, 200)),
+      written(p => p.arc(0, 0, 10, 0, 90.01)),
+    ]).toStrictEqual([
+      '13.66025 12 m\n10.89883 16.78293 4.78293 18.42168 0 15.66025 c\n',
+      FULL_TURN,
+      '10 15.66025 m\n12.29684 14.33417 13.97283 12.14999 14.65926 9.58819 c\n',
+      '13.66025 12 m\n11.66439 15.45695 7.80382 17.3958 3.83907 16.93238 c\n-0.12568 16.46897 -3.43505 13.69208 -4.5799 9.86803 c\n-5.72474 6.04399 -4.48572 1.9054 -1.42788 -0.66044 c\n',
+      '10 0 m\n10 2.65247 8.94619 5.19627 7.07045 7.07168 c\n5.19471 8.9471 2.65072 10.00046 -0.00175 10 c\n',
+    ]);
+  });
+
+  it('turns a sweep beyond one full turn into exactly one full turn', () => {
+    expect([written(p => p.arc(0, 0, 10, 0, 361)), written(p => p.arc(0, 0, 10, 0, -360)), written(p => p.arc(0, 0, 10, 0, -361))]).toStrictEqual([
+      FULL_TURN,
+      FULL_TURN_CLOCKWISE,
+      FULL_TURN_CLOCKWISE,
+    ]);
+  });
+
+  it('places piece ends at multiples of 90 degrees exactly on the axes', () => {
+    // At this radius and precision, the sine and cosine kernels' residues at 90, 180 and 270 degrees (about 1e-16) would show in the tenth digit.
+    const ends = written(p => p.arc(0, 0, 1e9, 90, 180), 10)
+      .trim()
+      .split('\n')
+      .map(line => line.split(' ').slice(-3, -1).join(' '));
+    expect(ends).toStrictEqual(['0 1000000000', '-1000000000 0', '0 -1000000000']);
+  });
+
+  it('starts an arc with a move on an empty path and with a line from the current point otherwise', () => {
+    expect([
+      written(p => p.arc(0, 0, 10, 0, 0)),
+      written(p => p.moveTo(1, 2).arc(0, 0, 10, 0, 0)),
+      written(p => p.moveTo(1, 2).arc(0, 0, 10, 0, 90)),
+    ]).toStrictEqual(['10 0 m\n', '1 2 m\n10 0 l\n', '1 2 m\n10 0 l\n10 5.52285 5.52285 10 0 10 c\n']);
+  });
+
+  it.each([
+    ['a circle centre', (p: PathBuilder) => p.circle(Number.NaN, 0, 1)],
+    ['an ellipse radius', (p: PathBuilder) => p.ellipse(0, 0, 1, Number.POSITIVE_INFINITY)],
+    ['an arc centre', (p: PathBuilder) => p.arc(0, Number.NaN, 1, 0, 90)],
+    ['an arc start angle', (p: PathBuilder) => p.arc(0, 0, 1, Number.POSITIVE_INFINITY, 90)],
+    ['an arc sweep', (p: PathBuilder) => p.arc(0, 0, 1, 0, Number.NaN)],
+    ['an infinite arc sweep', (p: PathBuilder) => p.arc(0, 0, 1, 0, Number.NEGATIVE_INFINITY)],
+  ])('refuses a non-finite number for %s as moveTo does, writing nothing', (_name, draw) => {
+    const moveTo = refusal(p => p.moveTo(Number.NaN, 0));
+    const shape = refusal(draw);
+    expect(shape.error).toBeInstanceOf(InvalidArgumentError);
+    expect(moveTo.error).toBeInstanceOf(InvalidArgumentError);
+    expect(shape.error).toStrictEqual(expect.objectContaining({ reason: undefined }));
+    expect(moveTo.error).toStrictEqual(expect.objectContaining({ reason: undefined }));
+    expect(shape.data).toBe('');
+  });
+
+  it('writes nothing of a shape whose move is in range when a later point is beyond the largest real', () => {
+    // ISO 32000-1:2008, Annex C, Table C.1: the move is at y = 3e38 and the top of the ellipse at 4e38.
+    const moveTo = refusal(p => p.moveTo(0, 4e38));
+    const shape = refusal(p => p.ellipse(0, 3e38, 1, 1e38));
+    expect([shape.error instanceof InvalidArgumentError, moveTo.error instanceof InvalidArgumentError, shape.data]).toStrictEqual([true, true, '']);
+  });
+
+  it.each([
+    ['circle radius', (r: number) => (p: PathBuilder) => p.circle(0, 0, r)],
+    ['ellipse x radius', (r: number) => (p: PathBuilder) => p.ellipse(0, 0, r, 1)],
+    ['ellipse y radius', (r: number) => (p: PathBuilder) => p.ellipse(0, 0, 1, r)],
+    ['arc radius', (r: number) => (p: PathBuilder) => p.arc(0, 0, r, 0, 90)],
+  ])('refuses a negative %s at the written precision and accepts one that rounds to zero', (_name, shape) => {
+    const below = refusal(shape(-0.00001));
+    const rounded = refusal(shape(-0.000004));
+    expect([below.error instanceof ValidationError, below.data, rounded.error]).toStrictEqual([true, '', undefined]);
   });
 });
