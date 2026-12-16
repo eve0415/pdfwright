@@ -1,0 +1,178 @@
+import { describe, expect, it } from 'vitest';
+
+import { ResourceLimitError } from '../error/resourceLimitError.ts';
+
+import { HeldBytes } from './heldBytes.ts';
+import { RenderMemory } from './renderMemory.ts';
+
+// The ledger refuses with the reason its maker gives it; these tests give one that no sub-limit uses, so that which limit refused is visible.
+const TOTAL_REASON = 'max-processed-bytes';
+
+describe('HeldBytes', () => {
+  it('counts reservations up to its bound, refuses one byte more without counting it, and names the holder', () => {
+    const held = new HeldBytes({ maxBytes: 30, reason: TOTAL_REASON });
+    held.reserve(12, 'The fonts');
+    held.reserve(18, 'The outlines');
+    expect(held.usedBytes).toBe(30);
+    const over = (): void => {
+      held.reserve(1, 'The kept content');
+    };
+    expect(over).toThrow(ResourceLimitError);
+    expect(over).toThrow(expect.objectContaining({ reason: TOTAL_REASON }));
+    expect(over).toThrow(/The kept content/);
+    expect(held.usedBytes).toBe(30);
+    held.release(12);
+    held.reserve(11, 'The fonts');
+    expect(held.usedBytes).toBe(29);
+    expect(held.peakBytes).toBe(30);
+    held.release(29);
+    expect(held.usedBytes).toBe(0);
+  });
+
+  it('refuses nothing without a bound', () => {
+    const held = new HeldBytes();
+    held.reserve(Number.MAX_SAFE_INTEGER - 1, 'A holder');
+    held.reserve(1, 'A holder');
+    expect(held.usedBytes).toBe(Number.MAX_SAFE_INTEGER);
+    expect(held.room).toBe(Number.POSITIVE_INFINITY);
+    expect(() => {
+      held.reserve(1, 'A holder');
+    }).toThrow(RangeError);
+    expect(held.usedBytes).toBe(Number.MAX_SAFE_INTEGER);
+  });
+
+  it('refuses to release more than is reserved and leaves the count unchanged', () => {
+    const held = new HeldBytes();
+    held.reserve(8, 'A holder');
+    expect(() => {
+      held.release(9);
+    }).toThrow(RangeError);
+    expect(held.usedBytes).toBe(8);
+  });
+
+  it.each([-1, 0.5, Number.NaN, Number.POSITIVE_INFINITY, Number.MAX_SAFE_INTEGER + 1])('rejects %s bytes before counting anything', bytes => {
+    const held = new HeldBytes({ maxBytes: 100, reason: TOTAL_REASON });
+    held.reserve(3, 'A holder');
+    expect(() => {
+      held.reserve(bytes, 'A holder');
+    }).toThrow(RangeError);
+    expect(() => {
+      held.release(bytes);
+    }).toThrow(RangeError);
+    expect(held.usedBytes).toBe(3);
+  });
+});
+
+describe('HeldAccount', () => {
+  it('counts its bytes at its multiplier under a bound, rounding the total up, and gives back exactly what it took in uneven steps', () => {
+    const held = new HeldBytes({ maxBytes: 1000, reason: TOTAL_REASON });
+    const fonts = held.account('The fonts', { numerator: 11, denominator: 10 });
+    fonts.reserve(7);
+    // ceil(7 × 1.1) = 8, then ceil(16 × 1.1) = 18 and ceil(19 × 1.1) = 21, not 8 + 10 + 4 = 22 per step.
+    expect([fonts.rawBytes, fonts.countedBytes, held.usedBytes]).toEqual([7, 8, 8]);
+    fonts.reserve(9);
+    expect([fonts.rawBytes, fonts.countedBytes, held.usedBytes]).toEqual([16, 18, 18]);
+    fonts.reserve(3);
+    expect([fonts.rawBytes, fonts.countedBytes, held.usedBytes]).toEqual([19, 21, 21]);
+    fonts.release(5);
+    expect([fonts.rawBytes, fonts.countedBytes, held.usedBytes]).toEqual([14, 16, 16]);
+    fonts.release(14);
+    expect([fonts.rawBytes, fonts.countedBytes, held.usedBytes, fonts.peakBytes]).toEqual([0, 0, 0, 19]);
+  });
+
+  it('reads no multiplier without a bound', () => {
+    const held = new HeldBytes();
+    const fonts = held.account('The fonts', { numerator: 8, denominator: 5 });
+    fonts.reserve(10);
+    expect([fonts.countedBytes, held.usedBytes]).toEqual([10, 10]);
+  });
+
+  it('refuses at the multiplied figure, at the bound and one byte past it, leaving the account unchanged', () => {
+    const held = new HeldBytes({ maxBytes: 16, reason: TOTAL_REASON });
+    const content = held.account('The kept content', { numerator: 8, denominator: 5 });
+    // 10 bytes at 8/5 are 16, which fits; 11 are ceil(17.6) = 18, which does not.
+    content.reserve(10);
+    expect(held.usedBytes).toBe(16);
+    content.release(10);
+    content.reserve(4);
+    const over = (): void => {
+      content.reserve(7);
+    };
+    expect(over).toThrow(expect.objectContaining({ reason: TOTAL_REASON }));
+    expect([content.rawBytes, content.countedBytes, held.usedBytes]).toEqual([4, 7, 7]);
+  });
+
+  it('refuses releasing more than the holder reserved, though the ledger holds more for others', () => {
+    const held = new HeldBytes();
+    const fonts = held.account('The fonts');
+    const outlines = held.account('The outlines');
+    fonts.reserve(5);
+    outlines.reserve(20);
+    expect(() => {
+      fonts.release(6);
+    }).toThrow(RangeError);
+    expect([fonts.rawBytes, held.usedBytes]).toEqual([5, 25]);
+  });
+
+  it.each([
+    { numerator: 9, denominator: 10 },
+    { numerator: 1, denominator: 0 },
+    { numerator: 1.5, denominator: 1 },
+  ])('rejects the multiplier %o', multiplier => {
+    expect(() => new HeldBytes().account('A holder', multiplier)).toThrow(RangeError);
+  });
+});
+
+describe('maxRenderBytes as a sub-limit', () => {
+  it('refuses with max-render-bytes when it has less room than the ledger, at its limit and one byte past it', () => {
+    const held = new HeldBytes({ maxBytes: 100, reason: TOTAL_REASON });
+    const memory = new RenderMemory({ maxRenderBytes: 40 }, held);
+    held.account('The fonts').reserve(30);
+    memory.reserve(40);
+    expect([memory.usedBytes, held.usedBytes]).toEqual([40, 70]);
+    const over = (): void => {
+      memory.reserve(1);
+    };
+    expect(over).toThrow(ResourceLimitError);
+    expect(over).toThrow(expect.objectContaining({ reason: 'max-render-bytes' }));
+    expect([memory.usedBytes, held.usedBytes]).toEqual([40, 70]);
+    memory.release(40);
+    expect(held.usedBytes).toBe(30);
+  });
+
+  it('refuses with the ledger reason when the ledger has less room, at its bound and one byte past it', () => {
+    const held = new HeldBytes({ maxBytes: 100, reason: TOTAL_REASON });
+    const memory = new RenderMemory({ maxRenderBytes: 60 }, held);
+    const fonts = held.account('The fonts');
+    fonts.reserve(50);
+    memory.reserve(50);
+    const over = (): void => {
+      memory.reserve(1);
+    };
+    expect(over).toThrow(expect.objectContaining({ reason: TOTAL_REASON }));
+    expect(() => {
+      memory.ensure(1);
+    }).toThrow(expect.objectContaining({ reason: TOTAL_REASON }));
+    expect([memory.usedBytes, held.usedBytes]).toEqual([50, 100]);
+    fonts.release(1);
+    memory.reserve(1);
+    expect([memory.usedBytes, held.usedBytes]).toEqual([51, 100]);
+  });
+
+  it('refuses with max-render-bytes when both have the same room', () => {
+    const held = new HeldBytes({ maxBytes: 50, reason: TOTAL_REASON });
+    const memory = new RenderMemory({ maxRenderBytes: 50 }, held);
+    memory.reserve(20);
+    expect(() => {
+      memory.reserve(31);
+    }).toThrow(expect.objectContaining({ reason: 'max-render-bytes' }));
+  });
+
+  it('counts holder bytes against the ledger but not against maxRenderBytes', () => {
+    const held = new HeldBytes({ maxBytes: 1000, reason: TOTAL_REASON });
+    const memory = new RenderMemory({ maxRenderBytes: 40 }, held);
+    held.account('The outlines').reserve(500);
+    memory.reserve(40);
+    expect([memory.usedBytes, memory.peakBytes, held.usedBytes, held.peakBytes]).toEqual([40, 40, 540, 540]);
+  });
+});

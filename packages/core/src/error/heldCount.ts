@@ -7,3 +7,12 @@ export interface HeldCount {
   reserve(bytes: number): void;
   release(bytes: number): void;
 }
+
+/**
+ * How much more a holder holds in the engine than it counts, as a ratio of positive safe integers at least 1, so that a ledger bounding held memory can count the holder at `ceil(counted × numerator / denominator)` and every runtime computes the same figure.
+ * A ledger reads it only while it has a bound of its own, so that the counts a holder takes and the work it is charged for do not depend on it.
+ */
+export interface HeldMultiplier {
+  readonly numerator: number;
+  readonly denominator: number;
+}
