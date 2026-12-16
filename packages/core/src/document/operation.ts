@@ -34,6 +34,12 @@ export interface OperationLimits {
 /** Whether a caller's `shouldStop` option is a function; what it returns is checked when it is called rather than trusted. */
 export const isStopCallback = (value: unknown): value is () => CallbackResult => typeof value === 'function';
 
+// The `shouldStop` callbacks running now, each called from inside the one before.
+let asking = 0;
+
+/** The number of `shouldStop` callbacks running now, each called from inside the one before; 0 outside any. */
+export const askLevel = (): number => asking;
+
 /**
  * The check of a caller's `shouldStop` callback: a result of `false` lets the work go on, and any other result, a promise included, stops it with ResourceLimitError reason `stopped`, as does a throw, whose value is the error's cause.
  * A check run while the callback is running, because the callback called the library, lets the work go on, so that the callback cannot recurse through the meter.
@@ -45,12 +51,14 @@ export const stopCheck = (shouldStop: () => CallbackResult): StopCheck => {
       return;
     }
     running = true;
+    asking++;
     let result: unknown;
     try {
       result = shouldStop();
     } catch (error: unknown) {
       throw new ResourceLimitError('stopped', 'shouldStop threw, which stops the operation', undefined, { cause: error });
     } finally {
+      asking--;
       running = false;
     }
     if (result !== false) {

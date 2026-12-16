@@ -472,7 +472,7 @@ describe('shouldStop', () => {
       expect([saved.kind, written, events]).toStrictEqual(['streamed', bytes, asked]);
     });
 
-    it('lets a shouldStop read the document it is asked for between the ask before a read and that read', () => {
+    it('lets a shouldStop read the document at the ask before a read that no parse or decode of the document is in progress for, as a read of content stream data is', () => {
       const plain = renderPage(loadDocument(segmentsOf(bytes, 4096)), 0, SIZE);
       const events: Array<string> = [];
       let observed: LoadedDocument | undefined;
@@ -492,6 +492,93 @@ describe('shouldStop', () => {
       // Each ask reads the five pages of the content stream, a read of its own that asks nothing, before the render's read it was asked for goes on.
       const asked = ['ask', 'read', 'read', 'read', 'read', 'read', 'inner 5'];
       expect([rendered.rgba, events]).toStrictEqual([plain.rgba, [...asked, ...Array.from({ length: 5 }, () => [...asked, 'read']).flat()]]);
+    });
+
+    describe('asked while an object stream is decoded', () => {
+      // Object stream 10 holds two members of 9,000 bytes each, so that its decode reads several pages of the source, none kept as parsed objects, and names its filters through object 30, an empty array, so that the decode reads another object while it is in progress.
+      const packed = buildPdf([
+        {
+          xref: 'stream',
+          objects: [
+            { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+            { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+            { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 10 10]>>' },
+            { number: 30, body: '[]' },
+          ],
+          objectStreams: [
+            {
+              number: 10,
+              dictionary: '/Filter 30 0 R',
+              members: [
+                { number: 20, body: `(${'a'.repeat(9000)})` },
+                { number: 21, body: `(${'b'.repeat(9000)})` },
+              ],
+            },
+          ],
+          trailer: '/Root 1 0 R',
+        },
+      ]).bytes;
+      const plain = loadDocument(packed);
+      const expected = [plain.get(pdfReference(20, 0)), plain.get(pdfReference(21, 0))];
+
+      // Loads `packed` with a shouldStop that, at ask `at` of the next get, counting the ask when it starts as 1, runs `inner` on the document once.
+      const armed = (at: number, inner: (document: LoadedDocument) => void) => {
+        let asks = Number.NEGATIVE_INFINITY;
+        let loaded: LoadedDocument | undefined;
+        const document = loadDocument(pagedSource(packed, []), {
+          ...PAGING,
+          parsedObjectCacheBytes: 0,
+          shouldStop: () => {
+            if (++asks === at && loaded !== undefined) {
+              inner(loaded);
+            }
+            return false;
+          },
+        });
+        loaded = document;
+        asks = 0;
+        return document;
+      };
+
+      it('lets the callback read the document at the ask when a call starts, its own decode reading another object included', () => {
+        const nested: Array<unknown> = [];
+        const document = armed(1, inner => {
+          nested.push(inner.get(pdfReference(21, 0)));
+        });
+        expect([document.get(pdfReference(20, 0)), nested]).toStrictEqual([expected[0], [expected[1]]]);
+      });
+
+      // Ask 2 comes before the first read of the source that the decode of object stream 10 makes.
+      it('refuses a read of the document from inside the callback with should-stop-reentry, and the decode goes on', () => {
+        const nested: Array<unknown> = [];
+        const document = armed(2, inner => {
+          try {
+            nested.push(inner.get(pdfReference(21, 0)));
+          } catch (error: unknown) {
+            nested.push(error instanceof InvalidArgumentError ? error.reason : error);
+          }
+        });
+        const outer = document.get(pdfReference(20, 0));
+        // Once the decode has returned, the same read is served.
+        expect([outer, nested, document.get(pdfReference(21, 0))]).toStrictEqual([expected[0], ['should-stop-reentry'], expected[1]]);
+      });
+
+      it('stops the call with the refusal as the cause when the callback lets it escape', () => {
+        const document = armed(2, inner => {
+          inner.get(pdfReference(21, 0));
+        });
+        let thrown: unknown;
+        try {
+          document.get(pdfReference(20, 0));
+        } catch (error: unknown) {
+          thrown = error;
+        }
+        expect(thrown).toBeInstanceOf(ResourceLimitError);
+        expect(thrown).toStrictEqual(expect.objectContaining({ reason: 'stopped' }));
+        const cause = thrown instanceof ResourceLimitError ? thrown.cause : undefined;
+        expect(cause).toBeInstanceOf(InvalidArgumentError);
+        expect(cause instanceof InvalidArgumentError ? cause.reason : undefined).toBe('should-stop-reentry');
+      });
     });
   });
 });
