@@ -619,9 +619,9 @@ describe('operands held', () => {
 
   it('counts an operand nested deeper than the call stack walks', () => {
     expect([
-      operandHeldBytes(firstOperand(`${'['.repeat(1000)}${']'.repeat(1000)}`, 1000)),
-      operandHeldBytes(firstOperand(`${'['.repeat(1001)}${']'.repeat(1001)}`, 1001)),
-    ]).toStrictEqual([272_000, 272_272]);
+      operandHeldBytes(firstOperand(`${'['.repeat(16_383)}${']'.repeat(16_383)}`, 16_383)),
+      operandHeldBytes(firstOperand(`${'['.repeat(16_384)}${']'.repeat(16_384)}`, 16_384)),
+    ]).toStrictEqual([4_456_176, 4_456_448]);
   });
 
   it('holds the operands before an operator until it has run, the ones it does not take included', () => {
@@ -655,6 +655,21 @@ describe('operands held', () => {
     ]);
   });
 
+  it('keeps the operands before a BI without ID, with its parameters, on the stack for the operator that follows', () => {
+    expect([heldAt(['/A BI /W 1 g']), heldAt(['/A /B BI /W 1 /H 2 g'])]).toStrictEqual([
+      [
+        ['BI', 770],
+        ['g', 433],
+        ['end', 0],
+      ],
+      [
+        ['BI', 1540],
+        ['g', 866],
+        ['end', 0],
+      ],
+    ]);
+  });
+
   it('gives back what it holds when the caller stops early or reading throws', () => {
     const stopped = heldRecorder();
     for (const operation of readTransientContent([latin1Bytes('0 1 m 2 3 4 l')], 32, undefined, undefined, stopped)) {
@@ -668,6 +683,7 @@ describe('operands held', () => {
       }
     };
     expect(read).toThrow(ParseError);
+    expect(read).toThrow(expect.objectContaining({ offset: 10 }));
     expect([stopped.current(), thrown.current()]).toStrictEqual([0, 0]);
   });
 });
