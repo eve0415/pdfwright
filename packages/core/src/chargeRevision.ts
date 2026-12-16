@@ -5,6 +5,7 @@
  *
  * The revision is raised whenever identical input and options are charged differently, including to correct an undercount or an overcharge; a change to a charge that no pinned figure reaches adds a figure with it.
  * They include loading a file after 3,000 bytes of junk, which searches for its header past the first 1,024 bytes, and one followed by a comment of 5,000 bytes, which searches for startxref before the last 4,096.
+ * They include loading a file whose startxref points at 70,000 bytes of white space before its cross-reference section, which loading charges as it skips them.
  * The figures also include a repeated endstream search in a block beyond the index's retention bound, and `decodeStream` of a stream whose Length is wrong, followed by 3,000 bytes after the last endstream keyword, which the first search reads backward.
  * They include a walk once per state that selects long ColorSpace resource names without drawing under them, then draws twice in each of 1,180 distinct DeviceN states.
  * They also cover a soft mask whose group's content crosses a page side that ends inside a pixel, clipped to the page box, and one whose group's fill and stroke, knocked out, end inside that pixel and are cut to the page box.
@@ -49,4 +50,4 @@
  * They include `get` of a member of a Flate object stream, of an object outside it and of the member again, at a `maxPinnedObjectStreamBytes` of 0 inside one budget's entry, which decodes the stream once and holds it for the rest of the entry.
  * They include `get` of an object outside a Flate object stream and of a member of it, at a `maxPinnedObjectStreamBytes` of 0, after an earlier operation read that member, which decodes the stream again because it was held only for the earlier operation.
  */
-export const CHARGE_REVISION: number = 59;
+export const CHARGE_REVISION: number = 60;
