@@ -45,7 +45,7 @@ const data = syntheticTrueType({
   characters: [[0x41, 1]],
 });
 
-// A simple TrueType font, object 10, whose descriptor 11 embeds the program as FontFile2 in stream 12, and object 13, which no font reads, in a document whose cache of parsed objects keeps only the object parsed last.
+// A simple TrueType font, object 10, whose descriptor 11 embeds the program as FontFile2 in stream 12, and object 13, which no font reads, in a document that holds only the object parsed last in an operation and none between operations.
 const document = () => {
   const loaded = loadDocument(
     buildPdf([
@@ -153,7 +153,7 @@ const cffBox = (x0: number, y0: number, x1: number, y1: number): GlyphPath => ({
   points: Float64Array.of(x0, y0, x1, y0, x1, y1, x0, y1, x0, y0),
 });
 
-// A Type1C simple font, object 10, whose descriptor and Encoding are written in it: the descriptor embeds the program as FontFile3 in stream 12 and holds an array of 100 empty dictionaries, and the Encoding names codes 0x41 and 0x42 A and B, so that the program's built-in encoding selects every other code. Object 13 is read by no font, in a document whose cache of parsed objects keeps only the object parsed last.
+// A Type1C simple font, object 10, whose descriptor and Encoding are written in it: the descriptor embeds the program as FontFile3 in stream 12 and holds an array of 100 empty dictionaries, and the Encoding names codes 0x41 and 0x42 A and B, so that the program's built-in encoding selects every other code. Object 13 is read by no font, in a document that holds only the object parsed last in an operation and none between operations.
 const directDescriptorDocument = () =>
   fontDocument(
     [
@@ -191,7 +191,7 @@ const PARSED_LAST = 9998;
 const PADDED_FONTS = 40;
 const DESCRIPTOR_ITEMS = 5000;
 
-// A page that selects PADDED_FONTS simple fonts, objects 200 on, each with a descriptor written in it that holds an array of DESCRIPTOR_ITEMS empty dictionaries and embeds no program, and shows one code in each; then draws image PARSED_LAST, so that the document's cache of parsed objects, which keeps only the object parsed last, holds it rather than a font, and then image SENTINEL.
+// A page that selects PADDED_FONTS simple fonts, objects 200 on, each with a descriptor written in it that holds an array of DESCRIPTOR_ITEMS empty dictionaries and embeds no program, and shows one code in each; then draws image PARSED_LAST, so that the document, which holds only the object parsed last in an operation and none between operations, holds it rather than a font, and then image SENTINEL.
 const paddedDescriptorsPage = (): Uint8Array => {
   const image = streamBody('/Type/XObject/Subtype/Image/Width 1/Height 1/BitsPerComponent 8/ColorSpace/DeviceGray', '\u0080');
   const objects: Array<TestObject> = [
