@@ -3939,6 +3939,8 @@ const chargeMeasurements = () => {
           },
         };
       }),
+    // The original file stays in the source, read again for the read of the result and charged no processed bytes.
+    'save.pagedIncremental': () => chargedPaged(document => edited(document).save({ mode: 'incremental' }).toBytes()),
     'checkPdfX4.paints': () => charged(paints, document => checkPdfX4(document)),
     'checkPdfX4.paintsWithoutCache': () =>
       chargedOn(() => {
