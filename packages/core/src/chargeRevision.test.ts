@@ -1,4 +1,4 @@
-import type { Budget, LoadOptions, LoadedDocument, PagePaint, PdfDirectObject, SaveOptions } from '@pdfwright/core';
+import type { Budget, LoadOptions, LoadWarning, LoadedDocument, PagePaint, PdfDirectObject, SaveOptions } from '@pdfwright/core';
 import type { RenderPageOptions } from '@pdfwright/core/render';
 import type { TestObject } from '@pdfwright/core/testing';
 
@@ -67,6 +67,7 @@ const expectedInputs = {
   imageRowsSource: '218218ac1e578240aa34ad6b9ad7c9530062256b83fe6ff43490b093c29f2911',
   unfilteredImageRowsSource: 'f1255a47dcaa56183b5880fa76c2deed295c6fd167d6d70d22e3ff8879eee398',
   failedPredictorImageSource: '165d6062cccf1dfc11346a97e6bce781cdb2d7b362b44987c508b995eab7d0fd',
+  trailerStepImageSource: '4121b1c49854e9b1379394aeff23877a1f03f5020917da5f45b119fe82ddb5f8',
   colorSpaceRangeImageSource: '20e409c2d75eaee8fdf8be259f937ebdb62db5fe1ecd4a4cff6359ab9309dc2e',
   wrongLengthSource: '2df71fd1dfbecc6319bc429506ac5a81cbb527b44730b6b4c121326635dd00b3',
   blankRunSource: '3de8dc4e698c80408d1bf8cba23411e45ad2635bf435bca2ea3bac8fd9e8707d',
@@ -282,6 +283,7 @@ const expectedInputs = {
   pagedStreamSource: '69f598d370e0135c96e8e07232fb0650da75b266e15675c47c8b40b7aa0475cc',
   pagedFilteredSource: 'a36ab79a0a0bb9dd789fb0cb3f3709ce4041f45770c67f61caa87b0b446036c9',
   pagedJpegSource: '99e82221d842ba9d1d9397802fe25f6ce1d5a1873a0e94462c0d3020b4d8532a',
+  pagedContentSource: '66216b9fc713ee9389406e585e4f833c1f1add715724ce1dd98da80202c011c6',
 };
 
 // A one-page PDF: catalog 1, page tree 2, page 3 with content stream 4, then `objects`.
@@ -967,6 +969,20 @@ const failedPredictorImageSource = (): Uint8Array<ArrayBuffer> => {
   ]);
 };
 
+// A DeviceGray image of 256 by 256 samples behind FlateDecode then ASCIIHexDecode, whose inflated data is the 131,072 hexadecimal digits of the samples, two chunks of 65,536 bytes, so that the last row ends where the ASCIIHexDecode stage's first chunk does, then 262,144 spaces, which ASCIIHexDecode ignores (ISO 32000-1:2008, 7.4.2), and the EOD marker: the step past the last row decodes one more chunk of spaces and is refused the next.
+const trailerStepImageSource = (): Uint8Array<ArrayBuffer> => {
+  const samples = Uint8Array.from({ length: 65_536 }, (_, index) => (index * 37 + Math.floor(index / 256) * 11) % 256);
+  return onePage('', FILL, [
+    {
+      number: 10,
+      body: streamBody(
+        '/Type/XObject/Subtype/Image/Width 256/Height 256/ColorSpace/DeviceGray/BitsPerComponent 8/Filter[/FlateDecode/ASCIIHexDecode]',
+        latin1Text(deflateZlib(latin1Bytes(`${samples.toHex()}${' '.repeat(262_144)}>`))),
+      ),
+    },
+  ]);
+};
+
 // An unfiltered image of 2 by 2 samples of 3 components in `space`.
 const rgbImage = (space: string) =>
   streamBody(`/Type/XObject/Subtype/Image/Width 2/Height 2/BitsPerComponent 8/ColorSpace${space}`, latin1Text(new Uint8Array(12)));
@@ -1040,6 +1056,9 @@ const pagedJpegSource = (): Uint8Array<ArrayBuffer> => {
     ),
   ]);
 };
+
+// A page whose unfiltered content stream, 820 fills of a square of 100 pixels, runs across four pages of a source read in pages of 4,096 bytes.
+const pagedContentSource = (): Uint8Array<ArrayBuffer> => renderSource('', `${FILL}\n`.repeat(820));
 
 // `objectsSource` with the Length of its cross-reference stream, which loading reads, replaced by the power of ten with as many digits, so that loading searches for its endstream.
 const xrefLengthSource = (): Uint8Array<ArrayBuffer> => {
@@ -3036,7 +3055,8 @@ interface Opened {
 }
 
 // The processed bytes a call charges a budget that lists the documents it was opened with, after checking that a budget of exactly that many bytes lets it run and one byte fewer refuses it.
-const chargedOn = (open: () => Opened): number => {
+// `tail` is what the call charges after its last charge that can refuse it: the step past an image's last row, which a refusal ends without error, so a budget of `tail` bytes fewer lets the call run too, and one byte fewer than that refuses it.
+const chargedOn = (open: () => Opened, tail = 0): number => {
   const run = (maxProcessedBytes?: number) => {
     const { documents, call } = open();
     const budget = createBudget(documents, maxProcessedBytes === undefined ? {} : { maxProcessedBytes });
@@ -3047,15 +3067,16 @@ const chargedOn = (open: () => Opened): number => {
     return budget.processedBytes.spent;
   };
   const spent = run();
+  const limits = tail === 0 ? [spent, spent - 1] : [spent, spent - tail, spent - tail - 1];
   expect(
-    [refusedForBytes(() => run(spent)), refusedForBytes(() => run(spent - 1))],
+    limits.map(limit => refusedForBytes(() => run(limit))),
     'A budget of the charge must run the call and one byte fewer refuse it.',
-  ).toStrictEqual([false, true]);
+  ).toStrictEqual(limits.map((_limit, index) => index === limits.length - 1));
   return spent;
 };
 
-// The processed bytes `call` charges a budget on a freshly loaded document.
-const charged = (input: Input, call: (document: LoadedDocument) => void): number =>
+// The processed bytes `call` charges a budget on a freshly loaded document, `tail` of them after its last charge that can refuse it.
+const charged = (input: Input, call: (document: LoadedDocument) => void, tail = 0): number =>
   chargedOn(() => {
     const document = loadDocument(input);
     return {
@@ -3064,7 +3085,7 @@ const charged = (input: Input, call: (document: LoadedDocument) => void): number
         call(document);
       },
     };
-  });
+  }, tail);
 
 const chargedFormWalk = (input: Input, limits: Pick<LoadOptions, 'maxObjectValues'> = {}): number =>
   chargedOn(() => {
@@ -3188,6 +3209,7 @@ const inputs = {
   imageRowsSource: imageRowsSource(),
   unfilteredImageRowsSource: unfilteredImageRowsSource(),
   failedPredictorImageSource: failedPredictorImageSource(),
+  trailerStepImageSource: trailerStepImageSource(),
   colorSpaceRangeImageSource: colorSpaceRangeImageSource(),
   wrongLengthSource: wrongLengthSource(),
   blankRunSource: blankRunSource(),
@@ -3412,6 +3434,7 @@ const inputs = {
   pagedStreamSource: pagedStreamSource(),
   pagedFilteredSource: pagedFilteredSource(),
   pagedJpegSource: pagedJpegSource(),
+  pagedContentSource: pagedContentSource(),
 };
 
 // `bytes`, `pagedStreamSource` unless given, as a RandomAccessSource read in pages of 4,096 bytes, whose read runs `before` with its offset first.
@@ -3617,6 +3640,73 @@ const spentDuringPagedJpegRead = (): number => {
   return budget.processedBytes.spent;
 };
 
+// A budget whose entry holds an entry of a second budget whose maxSourceReadBytes is one byte short of what rendering `pagedContentSource` read in pages of 4,096 bytes asks the source for, which refuses the read of the content's last page as the lexer reaches it, after the fills before it are charged.
+const refusedPagedContentRead = (): number => {
+  const asking = pagedStream(inputs.pagedContentSource);
+  const asked = createBudget([asking]);
+  asked.run(() => renderPage(asking, 0, { size: PPI_72 }));
+  const document = pagedStream(inputs.pagedContentSource);
+  const budget = createBudget([document]);
+  let refusal: unknown;
+  budget.run(() => {
+    try {
+      createBudget([document], { maxSourceReadBytes: asked.sourceReadBytes.spent - 1 }).run(() => renderPage(document, 0, { size: PPI_72 }));
+    } catch (error: unknown) {
+      refusal = error;
+    }
+  });
+  expect(refusal, "The inner budget must refuse the read of the content's last page.").toBeInstanceOf(ResourceLimitError);
+  expect(refusal).toMatchObject({ reason: 'max-source-read-bytes' });
+  return budget.processedBytes.spent;
+};
+
+// The processed bytes of rendering `pagedContentSource` read in pages of 4,096 bytes when the source's read of the content's second page, as the lexer reaches it, makes a decode of stream 22 of `pagedStreamSource` in memory under the same budget, whose maxProcessedBytes leaves room for all of that decode, for what the render charged before the read and for one byte less than the render's first charge after it: the render is refused at that charge, one byte past the limit.
+const spentDuringPagedContentRead = (): number => {
+  const text = latin1Text(inputs.pagedContentSource);
+  const secondPage = (Math.floor((text.indexOf('stream\n', text.indexOf('4 0 obj')) + 7) / 4096) + 1) * 4096;
+  // The source of `pagedContentSource` whose read of the content's second page runs `atRead`.
+  const readingAt = (atRead: () => void) => {
+    let reads = 0;
+    let armed = false;
+    const document = pagedStream(inputs.pagedContentSource, offset => {
+      if (armed && offset === secondPage) {
+        reads++;
+        atRead();
+      }
+    });
+    document.read(pdfReference(4, 0), { streamData: 'omit' });
+    armed = true;
+    return { document, reads: () => reads };
+  };
+  const measured = loadDocument(inputs.pagedStreamSource);
+  const otherBudget = createBudget([measured]);
+  otherBudget.run(() => measured.decodeStream(pdfReference(22, 0)));
+  // What the render alone charged before the read, and then, under a limit of that, at its first charge after the read, which it refuses.
+  let spentAtRead = 0;
+  const alone = readingAt(() => {
+    spentAtRead = aloneBudget.processedBytes.spent;
+  });
+  const aloneBudget = createBudget([alone.document]);
+  aloneBudget.run(() => renderPage(alone.document, 0, { size: PPI_72 }));
+  const atLimit = readingAt(() => undefined);
+  const atLimitBudget = createBudget([atLimit.document], { maxProcessedBytes: spentAtRead });
+  expect(
+    [alone.reads(), refusedForBytes(() => atLimitBudget.run(() => renderPage(atLimit.document, 0, { size: PPI_72 }))), atLimit.reads()],
+    'The render must read the second page once, and charge after it.',
+  ).toStrictEqual([1, true, 1]);
+  const firstCharge = atLimitBudget.processedBytes.spent - spentAtRead;
+  const other = loadDocument(inputs.pagedStreamSource);
+  const limit = spentAtRead + otherBudget.processedBytes.spent + firstCharge - 1;
+  const shared = readingAt(() => other.decodeStream(pdfReference(22, 0)));
+  const budget = createBudget([shared.document, other], { maxProcessedBytes: limit });
+  const refused = refusedForBytes(() => budget.run(() => renderPage(shared.document, 0, { size: PPI_72 })));
+  expect(
+    [refused, shared.reads(), budget.processedBytes.spent],
+    'The budget must refuse the render one byte past its limit after the read of the second page.',
+  ).toStrictEqual([true, 1, limit + 1]);
+  return budget.processedBytes.spent;
+};
+
 // The structure bytes of placing the first page of `input` into a new document, measured in the budgeted call that `charged` makes.
 const placedStructureBytes = (input: Input): number => {
   let structureBytes = 0;
@@ -3710,6 +3800,8 @@ const chargeMeasurements = () => {
     'decodeStream.pagedReadSpent': spentDuringPagedRead,
     'renderPage.pagedJpegReadRefused': refusedPagedJpegRead,
     'renderPage.pagedJpegReadSpent': spentDuringPagedJpegRead,
+    'renderPage.pagedContentReadRefused': refusedPagedContentRead,
+    'renderPage.pagedContentReadSpent': spentDuringPagedContentRead,
     'set.segments': () =>
       charged(inputs.objectsSource, document => {
         document.set(pdfReference(22, 0), {
@@ -3827,6 +3919,22 @@ const chargeMeasurements = () => {
           },
         };
       }),
+    'imageRows.trailerStep': () =>
+      charged(
+        inputs.trailerStepImageSource,
+        document => {
+          const warnings: Array<LoadWarning> = [];
+          const rows = Array.from(
+            document.imageRows(pdfReference(10, 0), {
+              onWarning: warning => {
+                warnings.push(warning);
+              },
+            }),
+          );
+          expect({ rows: rows.length, warnings }).toStrictEqual({ rows: 256, warnings: [] });
+        },
+        65_536,
+      ),
     'imageRows.colorSpaceRangeCall': () =>
       charged(inputs.colorSpaceRangeImageSource, document => {
         document.imageRows(pdfReference(10, 0));

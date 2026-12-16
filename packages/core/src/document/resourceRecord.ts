@@ -247,8 +247,8 @@ export const createContentHooks = (resources: ResourceRecord, records: DocumentR
         },
       };
     },
-    prepareText: (font, text, placeMarks) => {
-      const run = fontRecord(records, font).prepareText(text, placeMarks);
+    prepareText: (font, text, placeMarks, missingGlyph) => {
+      const run = fontRecord(records, font).prepareText(text, placeMarks, missingGlyph);
       return {
         ...run,
         commit: () => {
