@@ -541,6 +541,16 @@ describe('path shapes', () => {
     expect(ends).toStrictEqual(['0 1000000000', '-1000000000 0', '0 -1000000000']);
   });
 
+  it('ends the last piece at the start plus the sweep, not at the sweep divided and multiplied back', () => {
+    // Here (sweep * 3) / 3 differs from the sweep by about 3e-14 degrees, which would move the end off the axis.
+    expect(
+      written(p => p.arc(0, 0, 1e9, 242.6539975756137, -242.6539975756137), 10)
+        .trim()
+        .split('\n')
+        .at(-1),
+    ).toBe('643350523.8181624562 909565412.9700650442 1000000000 491130468.3773029 1000000000 0 c');
+  });
+
   it('reduces the start angle to one turn before adding the sweep to it', () => {
     expect([written(p => p.arc(0, 0, 10, 1e20, 90)), written(p => p.arc(0, 0, 10, 1e17, 90))]).toStrictEqual([
       '1.73648 -9.84808 m\n7.17542 -8.88905 10.80711 -3.70246 9.84808 1.73648 c\n',
