@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vitest';
 import { loadDocument } from '../document/loadDocument.ts';
 import { streamBody } from '../testing/pdfBuilder.ts';
 import { textPdfBytes } from '../testing/textPdf.ts';
+import { unreadableContentDocument } from '../testing/unreadableContent.ts';
 
 import { renderPage } from './renderPage.ts';
 
@@ -271,5 +272,35 @@ describe('warnings forwarded from the interpreter', () => {
       const page = render({ content: '0 0 4 re 1 0 rg 0 0 5 re 1 rg' });
       expect(page.warnings.map(({ detail }) => detail)).toStrictEqual(['re at offset 6 of content stream 0', 'rg at offset 13 of content stream 0']);
     });
+  });
+});
+
+describe('reasons of forwarded warnings', () => {
+  it('gives each warning forwarded from the interpreter the reason of the error behind it', () => {
+    // The font is not drawn because no glyph is shown with it, so its warning is the interpreter's alone.
+    expect(renderPage(unreadableContentDocument(), 0).warnings).toStrictEqual([
+      { kind: 'content-unreadable', detail: 'content stream 0 cannot be read: invalid zlib header', reason: 'stream-data' },
+      { kind: 'content-unreadable', detail: 'content stream 1 cannot be read: the JBIG2Decode filter is not supported for decoding', reason: 'stream-filter' },
+      { kind: 'content-unreadable', detail: "the page's Contents cannot be read: object 7 is not at its cross-reference offset", reason: 'xref-entry-offset' },
+      { kind: 'content-unreadable', detail: 'an object cannot be read: object 8 is not at its cross-reference offset', reason: 'xref-entry-offset' },
+      { kind: 'content-unreadable', detail: 'an object cannot be read: unexpected keyword endobj' },
+      {
+        kind: 'content-unreadable',
+        detail: 'Do at offset 15 of content stream 2: the stream cannot be read: the JBIG2Decode filter is not supported for decoding',
+        reason: 'stream-filter',
+      },
+      {
+        kind: 'content-unreadable',
+        detail: 'Do at offset 21 of content stream 2: the stream cannot be read: a stream filter is not a name',
+        reason: 'stream-filter',
+      },
+      {
+        kind: 'content-unreadable',
+        detail: 'the optional content configuration reads 1 objects that cannot be read, the first: object 12 is not at its cross-reference offset',
+        reason: 'xref-entry-offset',
+      },
+      { kind: 'font-not-drawn', detail: 'font 15.0: object 14 is not at its cross-reference offset', reason: 'xref-entry-offset' },
+      { kind: 'content-unreadable', detail: 'Tj at offset 80 of content stream 2: no font is set' },
+    ]);
   });
 });
