@@ -1,7 +1,10 @@
+import type { HeldCount, HeldMultiplier } from '../../error/heldCount.ts';
 import type { GlyphOutlineResult } from './fontOutlines.ts';
 
 /** A result a GlyphOutlineCache keeps: any GlyphOutlineResult but `refused`, which fontOutlines keeps apart. */
 export type CachedGlyphResult = Exclude<GlyphOutlineResult, { readonly kind: 'refused' }>;
+
+import { HeldMirror } from '../../error/heldCount.ts';
 
 import { pathBytes } from './glyphPath.ts';
 
@@ -26,6 +29,9 @@ export const cachedBytes = (key: string, result: CachedGlyphResult): number =>
   2 * key.length +
   (result.kind === 'outline' ? OUTLINE_BYTES + pathBytes(result.path) : result.kind === 'cannot-draw' ? CANNOT_DRAW_BYTES + 2 * result.detail.length : 0);
 
+/** What a held-bytes ledger with a bound of its own counts the cache at: 1.1 times what it counts, the most it was measured to hold (`cachedBytes`). */
+export const GLYPH_OUTLINE_HELD: HeldMultiplier = { numerator: 11, denominator: 10 };
+
 /** What a font whose results the cache keeps is counted as, once however many of its results are kept: 128 bytes and 2 bytes for each character of its instance key. */
 export const cachedFontBytes = (instance: string): number => FONT_BYTES + 2 * instance.length;
 
@@ -45,6 +51,7 @@ interface FontRecord {
  * The glyph outlines of one document's fonts, read once each while they fit: each result fontOutlines gives for a glyph, an outline or a reason it cannot be drawn, kept under the font's instance key and the glyph's index in its program.
  * Each font with a result kept has a number of its own, which the keys of its entries hold in place of its instance key, so that looking a glyph up or keeping one builds, hashes and compares no string as long as that key, which for a font written directly in a resource dictionary holds the resource name in hexadecimal and so can pass 100,000 characters. The number is found by the font object passed, and through the instance key only the first time that object is passed or once the font's last result was evicted, so that the objects of one instance key share their results. Numbers are not reused.
  * It holds at most `maxBytes` (DEFAULT_GLYPH_OUTLINE_CACHE_BYTES by default) as `cachedBytes` and `cachedFontBytes` count them, so up to about 1.1 times that in memory: a font is counted while any of its results is kept, a result that would pass the bound evicts the least recently used results until it fits, and a result that does not fit with its font in the bound is not kept. It is dropped with the object, which a caller makes for one document, since font keys name objects of one document only.
+ * With `held`, it takes through it what a result counts once it has evicted the results that make room for it and before keeping it, giving back what it evicts, and everything at `releaseHeld`.
  */
 export class GlyphOutlineCache {
   readonly maxBytes: number;
@@ -55,9 +62,16 @@ export class GlyphOutlineCache {
   private readonly records = new WeakMap<CachedFont, FontRecord>();
   private nextId = 0;
   private bytes = 0;
+  private readonly held: HeldMirror;
 
-  constructor(maxBytes: number = DEFAULT_GLYPH_OUTLINE_CACHE_BYTES) {
+  constructor(maxBytes: number = DEFAULT_GLYPH_OUTLINE_CACHE_BYTES, held?: HeldCount) {
     this.maxBytes = maxBytes;
+    this.held = new HeldMirror(held);
+  }
+
+  /** Gives back what the cache took through `held`, when its caller drops it. */
+  releaseHeld(): void {
+    this.held.to(0);
   }
 
   /** The bytes the kept results and their fonts count for. */
@@ -107,6 +121,7 @@ export class GlyphOutlineCache {
     const cost = cachedBytes(key, result);
     const fontCost = cachedFontBytes(record.instance);
     if (cost + fontCost > this.maxBytes) {
+      this.held.to(this.bytes);
       return;
     }
     for (const [oldest, kept] of this.entries) {
@@ -115,6 +130,9 @@ export class GlyphOutlineCache {
       }
       this.remove(oldest, kept);
     }
+    // What was evicted is given back before the result is taken, so that a refusal of the result leaves the count at what is kept.
+    this.held.to(this.bytes);
+    this.held.to(this.bytes + cost + (record.entries > 0 ? 0 : fontCost));
     if (record.entries === 0) {
       this.fonts.set(record.instance, record);
       this.numbered.set(record.id, record);

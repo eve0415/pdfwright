@@ -781,15 +781,15 @@ describe('streams whose Lengths do not hold, under a budget smaller than the fil
   it('reads on under the same budget past white space after a found endstream that one call cannot charge', () => {
     const bytes = spacesAfterEndstream(1);
     const tries = triesUnder(bytes, 8192, 20);
-    // Nine tries are refused reading backward from the end of the file for the last keyword, each charged what the parse charges before it searches, eight blocks, the last of which it is refused at, and the rest of the parse, which is counted when it ends; the first also reads the 298 bytes of the last block. Eight more are refused reading the spaces after endstream, each charged the budget and the rest of the parse. Each reads on where the last stopped, and the eighteenth reads the object.
+    // Eight tries are refused reading backward from the end of the file for the last keyword, each charged 1,436 bytes for the rest of the read, the parse counted when it ends, and eight blocks, the last of which it is refused at; the first reads the 298 bytes of the last block in place of a full one. Eight more are refused reading the spaces after endstream, each charged the budget and the rest of the parse. Each reads on where the last stopped, and the seventeenth reads the object; each try is charged as the same file in one array charges it, since a parse across segments charges each byte once.
     expect(tries.map(([outcome, charged]) => [outcome, charged])).toStrictEqual([
-      ['max-processed-bytes', 9010 + 298],
-      ...Array.from({ length: 8 }, () => ['max-processed-bytes', 9010]),
+      ['max-processed-bytes', 1436 + 298 + 7 * 1024],
+      ...Array.from({ length: 7 }, () => ['max-processed-bytes', 1436 + 8 * 1024]),
       ...Array.from({ length: 8 }, () => ['max-processed-bytes', 8605]),
-      ['read', 5092],
+      ['read', 1438],
     ]);
-    // Each try looks at no more segments than hold the bytes it charges and the window of 4,096 bytes the parse copies.
-    expect(tries.filter(([, charged, looked]) => looked > Math.ceil(charged / 64) + 4096 / 64)).toStrictEqual([]);
+    // Each try looks at no more segments than hold the bytes it charges.
+    expect(tries.filter(([, charged, looked]) => looked > Math.ceil(charged / 64))).toStrictEqual([]);
   });
 
   it('reads each at about the cost of its own data, whatever was searched before', () => {
@@ -1065,7 +1065,7 @@ describe('document limits', () => {
 describe('what a load spent', () => {
   const pageBytes = 4096;
   const paging = { sourcePageBytes: pageBytes, sourceCacheBytes: 2 * pageBytes } as const satisfies LoadOptions;
-  // A page whose indirect Resources holds an array of about 20,000 bytes, after 30 strings of 2,000 bytes: loading parses that one object over several parse windows, which start at 4,096 bytes and double, and reads the file across many pages of 4,096 bytes.
+  // A page whose indirect Resources holds an array of about 20,000 bytes, after 30 strings of 2,000 bytes: loading parses that one object once over the pages of 4,096 bytes it spans, and reads the file across many such pages.
   const large = buildPdf([
     {
       xref: 'classic',
@@ -1109,12 +1109,12 @@ describe('what a load spent', () => {
   it('charges a RandomAccessSource what the same file costs as segments of sourcePageBytes, and reports the bytes it asked of the source', () => {
     const asked = { bytes: 0 };
     const spent = [countedSource(asked), pageSegments, large].map(input => loadDocument(input, paging).loadSpent);
-    // A RandomAccessSource is read and charged as the same file in segments of sourcePageBytes, so the source is compared with the segments and never with the single array, which charges less.
+    // A RandomAccessSource is read and charged as the same file in segments of sourcePageBytes, and a parse across segments is charged each byte once, as in the single array.
     expect([...spent, asked.bytes]).toStrictEqual([
-      { processedBytes: 1_108_103, sourceReadBytes: 140_231 },
-      { processedBytes: 1_108_103, sourceReadBytes: 0 },
+      { processedBytes: 452_826, sourceReadBytes: 110_879 },
       { processedBytes: 452_826, sourceReadBytes: 0 },
-      140_231,
+      { processedBytes: 452_826, sourceReadBytes: 0 },
+      110_879,
     ]);
   });
 

@@ -16,7 +16,7 @@ import { segmentReads } from '../testing/segmentReads.ts';
 
 import { ByteSource } from './byteSource.ts';
 import { DEFAULT_MAX_TOKEN_BYTES, Lexer } from './lexer.ts';
-import { parseObject } from './parseObject.ts';
+import { chargeLexer, parseObject } from './parseObject.ts';
 import { WindowEndError } from './windowEndError.ts';
 
 const encode = (text: string): Uint8Array => Uint8Array.from(text, character => character.codePointAt(0) ?? 0);
@@ -77,15 +77,16 @@ const unchargedAttempts = (limit: number, needed: number) => {
   const seen: Array<number> = [];
   const parse = (): string => {
     try {
-      longSource().parseAt(5, { warn: ignore, maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES }, meter, (window, local) => {
-        seen.push(window.bytes.length - local);
+      longSource().parseAt(5, { warn: ignore, maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES }, meter, (window, local, _context, parseMeter) => {
+        const length = (window.spans?.length ?? window.bytes.length) - local;
+        seen.push(length);
         if (seen.length > 5) {
           throw new Error('retried past a refusal');
         }
-        if (window.bytes.length - local < needed) {
+        if (length < needed) {
           throw new WindowEndError();
         }
-        meter.charge(needed - 1);
+        parseMeter.charge(needed - 1);
       });
       return 'parsed';
     } catch (error: unknown) {
@@ -93,6 +94,21 @@ const unchargedAttempts = (limit: number, needed: number) => {
     }
   };
   return { outcome: parse(), seen };
+};
+
+// The bytes and end of the string token a parse at 20 reads, and what it charges.
+const stringAt20 = (source: ByteSource) => {
+  const meter = processedBytesBudget(Number.MAX_SAFE_INTEGER);
+  const token = source.parseAt(20, { warn: ignore, maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES }, meter, (window, local, context, parseMeter) => {
+    const lexer = new Lexer(window, local, context);
+    try {
+      const next = lexer.next();
+      return next.kind === 'string' ? [[...next.bytes], window.base + next.end] : [];
+    } finally {
+      chargeLexer(parseMeter, lexer);
+    }
+  });
+  return [token, meter.used];
 };
 
 const joined = (views: ReadonlyArray<Uint8Array>): string => views.map(view => new TextDecoder('latin1').decode(view)).join('');
@@ -166,16 +182,17 @@ describe('segmented byte source', () => {
     expect(all.map(([start, end]) => source.segmentsSpanned(start, end))).toStrictEqual(all.map(([start, end]) => source.views(start, end).length));
   });
 
-  it('serves the segment that contains an offset and copies a window across segments', () => {
+  it('serves the segment that contains an offset and copies a range across segments', () => {
     const source = new ByteSource(chunked(bytes, 10));
     const window = source.window(15);
     expect([window.base, window.bytes.length, window.final]).toStrictEqual([10, 10, false]);
     const last = source.window(bytes.length - 1);
     expect([last.base, last.final]).toStrictEqual([80, true]);
-    const copy = source.copy(5, 30);
-    expect([copy.base, joined([copy.bytes]), copy.final]).toStrictEqual([5, text.slice(5, 30), false]);
-    const end = source.copy(70, 1000);
-    expect([end.bytes.length, end.final]).toStrictEqual([text.length - 70, true]);
+    expect([joined([source.slice(5, 30)]), source.slice(70, 1000).length, joined([source.slice(70)])]).toStrictEqual([
+      text.slice(5, 30),
+      text.length - 70,
+      text.slice(70),
+    ]);
   });
 
   it('finds the last pattern across segment boundaries', () => {
@@ -244,16 +261,8 @@ describe('segmented byte source', () => {
 
   it('clamps offsets outside the source', () => {
     const source = new ByteSource(chunked(bytes, 10));
-    const copy = source.copy(-5, 10);
     const last = source.window(bytes.length + 10);
-    expect([source.byteAt(-1), copy.base, joined([copy.bytes]), copy.copied, last.base, last.final]).toStrictEqual([
-      undefined,
-      0,
-      text.slice(0, 10),
-      true,
-      80,
-      true,
-    ]);
+    expect([source.byteAt(-1), joined([source.slice(-5, 10)]), last.base, last.final]).toStrictEqual([undefined, text.slice(0, 10), 80, true]);
   });
 
   it('serves an empty source', () => {
@@ -262,7 +271,7 @@ describe('segmented byte source', () => {
     expect([source.length, source.byteAt(0), source.views(0, 1), window.bytes.length, window.final]).toStrictEqual([0, undefined, [], 0, true]);
   });
 
-  it('grows the copied window until an object larger than it fits, warning once', () => {
+  it('parses an object larger than a segment once more over a view of the segments, warning once', () => {
     // The duplicate key comes first, so that every attempt that runs out of bytes reads it again.
     const large = encode(`<</D 1 /D 2 /S (${'x'.repeat(10_000)})>>`);
     const expected: Array<LoadWarning> = [];
@@ -270,6 +279,20 @@ describe('segmented byte source', () => {
     const warnings: Array<LoadWarning> = [];
     expect([parsed(new ByteSource(chunked(large, 1000)), 0, warnings), warnings]).toStrictEqual([whole, expected]);
     expect(expected.map(warning => warning.code)).toStrictEqual(['duplicate-key']);
+  });
+
+  // ISO 32000-1:2008, 7.3.4.2, Table 3: an escape, an octal code, a REVERSE SOLIDUS before an end-of-line marker and an end-of-line marker alone each decode the same when a segment ends inside them.
+  it.each([
+    { name: 'a REVERSE SOLIDUS ending the segment before n', head: '(ab\\', tail: 'ncd)', decoded: 'ab\ncd' },
+    { name: 'an octal code split after its first digit', head: String.raw`(a\1`, tail: '01b)', decoded: 'aAb' },
+    { name: 'a REVERSE SOLIDUS ending the segment before CR LF', head: '(a\\', tail: '\r\nb)', decoded: 'ab' },
+    { name: 'a CR ending the segment after a REVERSE SOLIDUS before LF', head: '(a\\\r', tail: '\nb)', decoded: 'ab' },
+    { name: 'a CR ending the segment before LF', head: '(a\r', tail: '\nb)', decoded: 'a\nb' },
+  ])('decodes a literal string across segments on $name, charged as in one segment', ({ head, tail, decoded }) => {
+    const bytes = encode(`${' '.repeat(20)}${head}${tail} `);
+    const cut = 20 + head.length;
+    expect(stringAt20(new ByteSource([bytes.subarray(0, cut), bytes.subarray(cut)]))).toStrictEqual(stringAt20(new ByteSource(bytes)));
+    expect(stringAt20(new ByteSource(bytes))[0]).toStrictEqual([[...encode(decoded)], cut + tail.length]);
   });
 
   it.each([true, false])('gives the parse a context that keeps keyword spellings when the caller asks: %s', keywordSpelling => {
@@ -355,7 +378,7 @@ describe('segmented byte source', () => {
     { needed: 101, seen: [5, 101], outcome: 'parsed' },
     { needed: 102, seen: [5, 101], outcome: 'max-processed-bytes' },
   ])(
-    'copies a window of one byte more than the budget has left, and refuses a parse that runs out of it: $needed bytes needed of 100 left',
+    'parses over a view of one byte more than the budget has left, and refuses a parse that runs out of it: $needed bytes needed of 100 left',
     ({ needed, seen, outcome }) => {
       expect(unchargedAttempts(100, needed)).toStrictEqual({ outcome, seen });
     },
@@ -364,23 +387,25 @@ describe('segmented byte source', () => {
   it.each([
     { left: 4, seen: [5] },
     { left: 5, seen: [5, 6] },
-  ])('refuses before copying a window when the parse ran out of more bytes than the budget has left: $left left', ({ left, seen }) => {
+  ])('refuses without a second attempt when the parse ran out of more bytes than the budget has left: $left left', ({ left, seen }) => {
     expect(unchargedAttempts(left, 1000)).toStrictEqual({ outcome: 'max-processed-bytes', seen });
   });
 
-  it('sizes each copied window by what the budget has left after the attempts before it charged', () => {
+  it('charges nothing for the attempt cut short at the end of its segment, and ends the view by what the budget has left', () => {
     const meter = processedBytesBudget(10_000);
     const seen: Array<number> = [];
     const run = (): void => {
-      longSource().parseAt(5, { warn: ignore, maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES }, meter, (window, local) => {
-        seen.push(window.bytes.length - local);
+      longSource().parseAt(5, { warn: ignore, maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES }, meter, (window, local, _context, parseMeter) => {
+        const length = (window.spans?.length ?? window.bytes.length) - local;
+        seen.push(length);
         // Each attempt is charged the bytes it read, as a parse of an indirect object is charged when it ends.
-        meter.charge(window.bytes.length - local);
+        parseMeter.charge(length);
         throw new WindowEndError();
       });
     };
+    expect(run).toThrow(ResourceLimitError);
+    expect([seen, meter.used]).toStrictEqual([[5, 10_001], 10_001]);
     expect(run).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
-    expect(seen).toStrictEqual([5, 4096, 5900]);
   });
 });
 
@@ -407,7 +432,7 @@ describe('properties', () => {
         expect({
           bytes: Array.from({ length: data.length + 2 }, (_, offset) => source.byteAt(offset - 1)),
           views: source.views(start, end).flatMap(view => [...view]),
-          copy: [...source.copy(start, end).bytes],
+          copy: Array.from(source.slice(start, end)),
           chunks: [...source.chunks(start, end)].flatMap(chunk => [...chunk]),
           indexes: source.indexesOf([...wanted]),
           last: source.lastIndexOf([...wanted]),

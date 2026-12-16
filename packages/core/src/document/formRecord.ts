@@ -1,6 +1,7 @@
 import type { OptionalContentObjects } from '../content/optionalContent.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfObject } from '../object/pdfObject.ts';
+import type { SourceData } from '../save/emitter.ts';
 import type { EditedObjects } from './editedObjects.ts';
 import type { LoadedDocument } from './loadDocument.ts';
 import type { BoxName } from './loadedPage.ts';
@@ -72,6 +73,8 @@ export type FormCatalogEdit = (catalog: PdfDictionaryEntries, objects: FormCatal
 /** Allocates an object number before visiting its references, so cycles and shared objects require one number each. */
 export interface FormObjects {
   readonly firstNewObject?: number;
+  /** What the writer does with copied stream data still in a paged source: reads it now, for output written outside any operation, or keeps it as a range that the target's save reads. */
+  readonly sourceData: SourceData;
   readonly reserve: () => number;
   readonly write: (number: number, value: PdfObject) => void;
   readonly copies: Map<object, number>;

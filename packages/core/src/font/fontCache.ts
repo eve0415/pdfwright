@@ -49,19 +49,20 @@ export class FontCache {
     retention: FontRetention,
     diagnostics: 'all' | 'rendering' = 'all',
     held?: HeldCount,
+    keptHeld?: HeldCount,
   ) {
     const cmaps = new CMapResolver(source, provider);
     const includeToUnicodeWarnings = diagnostics === 'all';
     this.keeping =
       retention === 'whole-call'
         ? new WholeCallFonts(source, cmaps, includeToUnicodeWarnings)
-        : new BoundedFonts(source, cmaps, includeToUnicodeWarnings, held);
+        : new BoundedFonts(source, cmaps, includeToUnicodeWarnings, held, keptHeld);
     this.compared = this.keeping.compared;
   }
 
   /**
-   * Gives back what the cache took through the `held` it was made with, which its maker calls when the call ends.
-   * With `least-recently-used` retention it takes, for each successful load of a composite font that builds its W and W2 lookups, the bytes cidMetrics takes for them (ISO 32000-1:2008, 9.7.4.3), and keeps them taken until this is called, since a lookup the cache keeps for the font's identity, or one a dropped model the content still draws with holds, stays held for the call; a load that fails gives back what it took. With `whole-call` retention it takes nothing.
+   * Gives back what the cache took through the `held` and `keptHeld` it was made with, which its maker calls when the call ends.
+   * With `least-recently-used` retention it takes, for each successful load of a composite font that builds its W and W2 lookups, the bytes cidMetrics takes for them (ISO 32000-1:2008, 9.7.4.3), and keeps them taken until this is called, since a lookup the cache keeps for the font's identity, or one a dropped model the content still draws with holds, stays held for the call; a load that fails gives back what it took. Through `keptHeld` it takes what the kept models and the records of dropped fonts count, once a load or a model's growth has added to them and the models past MAX_FONT_CACHE_BYTES are dropped, so a load is counted once read, since what a load holds is known only as it reads. With `whole-call` retention it takes nothing.
    */
   releaseHeld(): void {
     this.keeping.releaseHeld();

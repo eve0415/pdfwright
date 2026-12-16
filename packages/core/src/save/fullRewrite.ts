@@ -374,11 +374,8 @@ export class FullRewriter {
     const { source } = this.input.store;
     if (fileSpan !== undefined) {
       const { start, end } = fileSpan;
-      // A value across segments is copied in one read, which its parse shows the source allows; for a source read in pages, that read leaves the page cache as it is.
-      if (source.segmentsSpanned(start, end) > 1) {
-        return source.copy(start, end).bytes;
-      }
-      return source.views(start, end)[0] ?? new Uint8Array();
+      const [view, second] = source.views(start, end);
+      return view !== undefined && second === undefined ? view : source.slice(start, end);
     }
     const warnings: Array<SaveWarning> = [];
     const context = this.mergeContext(objectNumber, warning => {
@@ -699,7 +696,7 @@ export class FullRewriter {
       // Packing already charged each rewritten original. Both layouts can reread it from the bounded cache or the source, and every byte a reread asks of the source counts against the save's own allowance (CWE-770).
       const reread = {
         ...operationBudgets({ maxProcessedBytes: Number.POSITIVE_INFINITY, maxImageBytes: this.input.maxImageBytes, stops: this.input.stops }),
-        sourceReads: currentSourceReads(),
+        ...currentSourceReads(),
       };
       const skipped = this.writeLayout(packed, reread);
       if (skipped !== undefined) {

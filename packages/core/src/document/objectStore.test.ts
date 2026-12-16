@@ -120,17 +120,6 @@ class ObjectStore extends ObjectStoreOutsideOperation {
   }
 }
 
-// Records the length of every window copied out of the segments.
-class CopyCountingSource extends ByteSource {
-  readonly copied: Array<number> = [];
-
-  override copy(start: number, end: number): ReturnType<ByteSource['copy']> {
-    const window = super.copy(start, end);
-    this.copied.push(window.bytes.length);
-    return window;
-  }
-}
-
 const literal = (text: string): PdfObject => ({ kind: 'string', bytes: new TextEncoder().encode(text), encoding: 'literal' });
 
 // Object streams 10 to 14 whose DecodeParms is object 7, a null, which every decode resolves once.
@@ -381,13 +370,12 @@ describe('object store', () => {
       expect(reads.map(({ data: read }) => read)).toStrictEqual(orders.map(() => readStreams(pdf, 8).data));
     });
 
-    it('reads such streams from a source held in segments as from one buffer, without copying their data into a window', () => {
+    it('reads such streams from a source held in segments as from one buffer', () => {
       const pdf = farEndstream(8, 20_000);
-      const source = new CopyCountingSource(
+      const source = new ByteSource(
         Array.from({ length: Math.ceil(pdf.bytes.length / 256) }, (_, index) => pdf.bytes.subarray(index * 256, index * 256 + 256)),
       );
       expect(readStreams(pdf, 8, source).data).toStrictEqual(readStreams(pdf, 8).data);
-      expect(Math.max(0, ...source.copied)).toBeLessThan(20_000);
     });
   });
 
@@ -1394,7 +1382,7 @@ describe('object store', () => {
     ]);
   });
 
-  // An object past whose first 1,024 warnings a key repeats, read from one segment and from segments too small to hold it, which a parse reads again in larger windows.
+  // An object past whose first 1,024 warnings a key repeats, read from one segment and from segments too small to hold it, which a parse reads again over the segments.
   it.each([
     { label: 'one segment', segments: 1 },
     { label: 'segments of 64 bytes', segments: 64 },

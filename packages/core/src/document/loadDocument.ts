@@ -19,7 +19,7 @@ import type { ImageRows, ImageRowsOptions } from './imageRows.ts';
 import type { LoadedPage, ObjectResolver } from './loadedPage.ts';
 import type { DecodedStream, DecodeStreamOptions, EncodedStream } from './loadedStreams.ts';
 import type { ObjectStore } from './objectStore.ts';
-import type { OperationLimits } from './operation.ts';
+import type { OperationLimits, SourceAllowance } from './operation.ts';
 import type { PageEntry } from './pageTree.ts';
 import type { DocumentStructure, LoadPathProbe, LoadSession, ReadStructure, SaveBase } from './readStructure.ts';
 import type { ResourceNumbers } from './resourceRecord.ts';
@@ -71,6 +71,7 @@ import {
   isStopCallback,
   operationSpent,
   readInSteps,
+  registerSourceOwner,
   stopCheck,
   withOperation,
 } from './operation.ts';
@@ -132,7 +133,7 @@ export interface LoadOptions {
    */
   sourceCacheBytes?: number;
   /**
-   * For a RandomAccessSource, the most bytes one operation may ask the source's `read` for, each page counted by its length every time it is read, a page the cache dropped and read again included, and each range read whole by its length; loading is one operation too. Unbounded by default and when `Infinity`, the value `limits` reports for an unbounded allowance.
+   * For a RandomAccessSource, the most bytes one operation may ask the source's `read` for, each page counted by its length every time it is read, a page the cache dropped and read again included, and each range read whole by its length; loading is one operation too. A read of this source made by an operation on another document, such as a save or render of a target holding stream data copied from this document with streamData 'view', also counts against it, as an allowance of its own for each such operation. Unbounded by default and when `Infinity`, the value `limits` reports for an unbounded allowance.
    * Unlike what `maxProcessedBytes` counts, what this counts depends on `sourceCacheBytes` and on the pages earlier calls left in the cache, so the call it refuses does too. `createBudget` makes a budget that charges several calls to one allowance no larger than this. Past it, ResourceLimitError with reason `max-source-read-bytes`, before the read's array is allocated or the source is asked.
    * Never reached for a Uint8Array or an array of them, which are not read; a value other than a non-negative safe integer or `Infinity` throws InvalidArgumentError for any input.
    */
@@ -401,10 +402,10 @@ const stopChecks = (shouldStop: unknown): ReadonlyArray<StopCheck> => {
 
 const DEFAULT_SOURCE_PAGE_BYTES = 1024 * 1024;
 const DEFAULT_SOURCE_CACHE_BYTES = 16 * 1024 * 1024;
-// House limit, not a PDF rule: a page holds at least the 4,096 bytes a parse that runs out of its window copies first, and the cache at least two pages, so that a read across a page boundary finds both pages kept.
+// House limit, not a PDF rule: a page holds at least 4,096 bytes, and the cache at least two pages, so that a read across a page boundary finds both pages kept.
 const MIN_SOURCE_PAGE_BYTES = 4096;
 
-const sourcePaging = (options: LoadOptions): SourcePaging => {
+const sourcePaging = (options: LoadOptions, allowance: SourceAllowance): SourcePaging => {
   const pageBytes = options.sourcePageBytes ?? DEFAULT_SOURCE_PAGE_BYTES;
   if (!Number.isSafeInteger(pageBytes) || pageBytes < MIN_SOURCE_PAGE_BYTES) {
     throw new InvalidArgumentError(
@@ -421,7 +422,13 @@ const sourcePaging = (options: LoadOptions): SourcePaging => {
       'options.sourceCacheBytes',
     );
   }
-  return { pageBytes, cacheBytes, chargeRead: chargeSourceRead };
+  return {
+    pageBytes,
+    cacheBytes,
+    chargeRead: length => {
+      chargeSourceRead(length, allowance);
+    },
+  };
 };
 
 const sessionOptions = (options: LoadOptions, sourceLength: number): LoadSession['options'] => {
@@ -962,7 +969,7 @@ const resourcesAbsence = (store: ObjectResolver): ((entry: PageEntry) => boolean
 /**
  * Reads a PDF from its bytes, held as one array or as the segments of an earlier save, borrowing segments even in shared or resizable memory at their current lengths. A single array in shared or resizable memory is copied; stream data is read as a view or ordered spans of the input.
  * The document and its saves keep views of the bytes, which keep each whole buffer reachable, so the bytes must not change or be transferred while either is in use. Reading a borrowed buffer that was detached or shrunk below its retained range throws InvalidArgumentError with reason `detached-input`, including when a save reads its chunks.
- * Given a RandomAccessSource instead, the document reads the file on demand in pages of `sourcePageBytes`, keeping at most `sourceCacheBytes` of them, and reads the bytes of a stream only when they are used; every read of the same range must return the same bytes for as long as the document is in use. Such a document saves as a StreamedSavedPdf whose every read reads the bytes it keeps from the source again, the original file of an incremental update or the unchanged objects and the stream data of a full rewrite, so the source must keep returning them for as long as any save of the document is read, even after the document has been collected. Copying or placing its pages throws InvalidArgumentError with reason `paged-source`.
+ * Given a RandomAccessSource instead, the document reads the file on demand in pages of `sourcePageBytes`, keeping at most `sourceCacheBytes` of them, and reads the bytes of a stream only when they are used; every read of the same range must return the same bytes for as long as the document is in use. Such a document saves as a StreamedSavedPdf whose every read reads the bytes it keeps from the source again, the original file of an incremental update or the unchanged objects and the stream data of a full rewrite, so the source must keep returning them for as long as any save of the document is read, even after the document has been collected. Its pages can be copied and placed: stream data copied with `streamData: 'view'` stays in the source and is read whenever the target reads it, counted against this document's `maxSourceReadBytes` as an allowance of its own for each operation on the target, so the source must also keep returning those bytes for as long as such a target or its saves are read; `streamData: 'copy'` reads the data into the target during the call.
  * An input with a `read` property is read as a RandomAccessSource; one without a `byteLength` that is a non-negative safe integer, whose `read` is not a function, or whose `maxReadBytes` is not a safe integer of at least `sourcePageBytes`, throws InvalidArgumentError with reason `random-access-source`. A `read` that throws refuses the read with ResourceLimitError reason `source-read-failed`, the thrown value as `cause`; one that returns anything other than the number of bytes asked for, a promise included, throws InvalidArgumentError with reason `source-read-result`; and one that reads the document or the source again is refused with reason `source-read-reentry`, which leaving `read` refuses the read as any other throw does. A read past the operation's `maxSourceReadBytes` is refused before its array is allocated, with ResourceLimitError reason `max-source-read-bytes`. A read whose array cannot be allocated is refused before the source is asked, with ResourceLimitError reason `source-read-allocation-failed` and the engine's RangeError as `cause`; one longer than the source's `maxReadBytes` is refused before that, with reason `max-read-bytes`.
  * Objects are normally parsed on demand. Damage of the kinds `LoadWarningCode` names is repaired and reported as a load warning; cross-reference data that does not describe the file is rebuilt by scanning it, as far as `headerValidation` checks it at load.
  * A page whose Resources does not parse or is not a dictionary loads, and reading its resources throws ParseError. Content interpretation and inspection report one that does not parse or is neither a dictionary nor a stream on that page, and comparison reports one that does not parse as undecodable, compares no resources on that page, and compares its fonts as if that page had none.
@@ -970,25 +977,31 @@ const resourcesAbsence = (store: ObjectResolver): ((entry: PageEntry) => boolean
  * Encrypted documents throw EncryptedDocumentError.
  */
 export const loadDocument = (input: Uint8Array | ReadonlyArray<Uint8Array> | RandomAccessSource, options: LoadOptions = {}): LoadedDocument => {
-  const source = new ByteSource(input, isOfferedSource(input) ? sourcePaging(options) : undefined);
   // A null from an untyped caller leaves the allowance unbounded, as a null leaves every other limit at its default, and so does the Infinity that `limits` reports for it.
   const sourceReadBytes: unknown = options.maxSourceReadBytes;
+  const maxSourceReadBytes =
+    sourceReadBytes === undefined || sourceReadBytes === null || sourceReadBytes === Number.POSITIVE_INFINITY
+      ? Number.POSITIVE_INFINITY
+      : count(options.maxSourceReadBytes, 0, 'maxSourceReadBytes');
+  // What the source's reads count against when an operation on another document makes them, which holds neither the source's pages nor the document.
+  const allowance: SourceAllowance = { maxSourceReadBytes };
+  const source = new ByteSource(input, isOfferedSource(input) ? sourcePaging(options, allowance) : undefined);
+  registerSourceOwner(source, allowance);
   const limits = {
     maxProcessedBytes: count(options.maxProcessedBytes, defaultMaxProcessedBytes(source.length), 'maxProcessedBytes'),
     maxImageBytes: count(options.maxImageBytes, defaultMaxImageBytes(source.length), 'maxImageBytes'),
-    maxSourceReadBytes:
-      sourceReadBytes === undefined || sourceReadBytes === null || sourceReadBytes === Number.POSITIVE_INFINITY
-        ? Number.POSITIVE_INFINITY
-        : count(options.maxSourceReadBytes, 0, 'maxSourceReadBytes'),
+    maxSourceReadBytes,
     stops: stopChecks(options.shouldStop),
   };
   const maxLoadProcessedBytes = count(options.maxLoadProcessedBytes, limits.maxProcessedBytes, 'maxLoadProcessedBytes');
   // The exhaustion message names the option that set the load's allowance, so it names maxProcessedBytes when maxLoadProcessedBytes defaulted to it.
   const processedBytesOption = options.maxLoadProcessedBytes === undefined ? 'maxProcessedBytes' : 'maxLoadProcessedBytes';
   // The source stands for the document until it exists, so a load made inside another document's operation has its own budget. The load spends its own allowance, and the document keeps `limits` for every later call.
-  return withOperation([source], { ...limits, maxProcessedBytes: maxLoadProcessedBytes, processedBytesOption }, () =>
-    load(source, { options, limits, maxLoadProcessedBytes }),
-  );
+  return withOperation([source], { ...limits, maxProcessedBytes: maxLoadProcessedBytes, processedBytesOption }, () => {
+    const document = load(source, { options, limits, maxLoadProcessedBytes });
+    registerSourceOwner(document, allowance);
+    return document;
+  });
 };
 
 const load = (

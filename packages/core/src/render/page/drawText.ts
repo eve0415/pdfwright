@@ -1,6 +1,7 @@
 import type { DrawGlyph } from '../../content/interpreter.ts';
 import type { Matrix } from '../../content/matrix.ts';
 import type { DocumentInternals } from '../../document/documentInternals.ts';
+import type { HeldCount } from '../../error/heldCount.ts';
 import type { DrawFont } from '../../font/drawFont.ts';
 import type { PdfDirectObject, PdfObject } from '../../object/pdfObject.ts';
 import type { CannotDrawReason, FontOutlines, KeptProgram } from '../glyph/fontOutlines.ts';
@@ -188,6 +189,7 @@ export const shapePath = (shape: GlyphShape, matrix: Matrix): DevicePath => {
  * Each font entry and its outlines are keyed by the font's identity serial. When the document's object revision changes, the entries, outlines and unpinned programs are dropped.
  * A font identity with a provider answer keeps its request and answer across those refreshes, and one whose answer is a program keeps drawing from it without reading the program its descriptor names after the edit, so that an edit giving the font a program of its own reaches it at its next selection. New identities reuse answers by font key and serialized request, and a call with no edits can take the key's first answer without reading the request again.
  * Each distinct request of a key, the first included, charges 256 bytes plus two bytes per code unit of its serialized request before the provider is asked, so that the request strings kept, one for each answer, are bounded by the processed-bytes meter. Programs are counted separately by the program store. The answers last for the call, while the association with a font identity lasts only as long as that identity is held.
+ * With `held`, the outline cache takes what it counts through `held.outlines` and the program store through `held.programs`, as each grows and drops, and `releaseHeld` gives back both.
  */
 export class TextDrawer {
   private readonly document: DocumentInternals;
@@ -211,6 +213,7 @@ export class TextDrawer {
   private revision: number;
   // The object revision when the call began, so that while no edit has been made a font key's answer is taken without reading its request again.
   private readonly firstRevision: number;
+  private readonly outlinesHeld: HeldCount | undefined;
 
   constructor(
     document: DocumentInternals,
@@ -218,16 +221,24 @@ export class TextDrawer {
     warn: (kind: RenderWarningKind, subject: string, detail: string, reason?: string) => void,
     maxProgramBytes: number = DEFAULT_FONT_PROGRAM_BYTES,
     keptStateScaleBytes: number = DEFAULT_KEPT_STATE_SCALE_BYTES,
+    held?: { readonly outlines: HeldCount; readonly programs: HeldCount },
   ) {
     this.document = document;
     this.provider = provider;
     this.warn = warn;
-    this.programs = new FontPrograms(maxProgramBytes);
+    this.programs = new FontPrograms(maxProgramBytes, held?.programs);
+    this.outlinesHeld = held?.outlines;
     this.revision = document.objects.objectRevision;
     this.firstRevision = this.revision;
     this.outlineBytes = scaledBound(DEFAULT_GLYPH_OUTLINE_CACHE_BYTES, keptStateScaleBytes);
     this.maxFonts = scaledCount(MAX_KEPT_FONTS, keptStateScaleBytes);
-    this.cache = new GlyphOutlineCache(this.outlineBytes);
+    this.cache = new GlyphOutlineCache(this.outlineBytes, this.outlinesHeld);
+  }
+
+  /** Gives back what the outline cache and the program store took through `held`, when the call ends. */
+  releaseHeld(): void {
+    this.cache.releaseHeld();
+    this.programs.releaseHeld();
   }
 
   /** Drops what was read under an earlier object revision; called before the fonts of each glyph paint or text clip are looked up. */
@@ -235,7 +246,8 @@ export class TextDrawer {
     const revision = this.document.objects.objectRevision;
     if (revision !== this.revision) {
       this.revision = revision;
-      this.cache = new GlyphOutlineCache(this.outlineBytes);
+      this.cache.releaseHeld();
+      this.cache = new GlyphOutlineCache(this.outlineBytes, this.outlinesHeld);
       this.fonts = new Map();
       this.lastFont = undefined;
       this.programs.dropUnpinned();

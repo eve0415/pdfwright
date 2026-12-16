@@ -35,6 +35,11 @@ export class DroppedFontRecords {
     this.forgetting = forgetting;
   }
 
+  /** The bytes the kept records count together. */
+  get size(): number {
+    return this.recordBytes;
+  }
+
   /** Takes the record of `key` out, charging the running operation its count first unless `charged` is false; undefined when none is kept. */
   take(key: string, charged: boolean): DroppedRecord | undefined {
     const record = this.records.get(key);

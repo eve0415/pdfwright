@@ -1,5 +1,7 @@
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 
+import { HeldBytes } from './heldBytes.ts';
+
 interface RenderLimits {
   /** Maximum area of a pixel buffer, by default 2,097,152 pixels. */
   readonly maxPixels?: number | undefined;
@@ -13,19 +15,24 @@ const checkBytes = (bytes: number): void => {
   }
 };
 
-/** Tracks peak buffer bytes independently of the area limit on pixel buffers. */
+/**
+ * Tracks peak buffer bytes independently of the area limit on pixel buffers.
+ * `maxRenderBytes` is a sub-limit of the call's HeldBytes ledger: each reservation counts against both, and one that does not fit is refused by the one with less room left, with its own reason, `max-render-bytes` for this one, which also refuses where the two have the same room. Without a ledger given it reserves through one with no bound, so that `maxRenderBytes` decides alone.
+ */
 export class RenderMemory {
   private readonly maxPixels: number;
   private readonly maxRenderBytes: number;
+  private readonly held: HeldBytes;
   private used = 0;
   private peak = 0;
 
-  constructor({ maxPixels = 2_097_152, maxRenderBytes = 33_554_432 }: RenderLimits = {}) {
+  constructor({ maxPixels = 2_097_152, maxRenderBytes = 33_554_432 }: RenderLimits = {}, held: HeldBytes = new HeldBytes()) {
     if (!Number.isSafeInteger(maxPixels) || maxPixels < 0 || !Number.isSafeInteger(maxRenderBytes) || maxRenderBytes < 0) {
       throw new RangeError('Invalid render limits.');
     }
     this.maxPixels = maxPixels;
     this.maxRenderBytes = maxRenderBytes;
+    this.held = held;
   }
 
   /** Bytes reserved and not yet released, by callbacks and by reservations alike. */
@@ -47,14 +54,17 @@ export class RenderMemory {
   /** Throws what `reserve` throws when `bytes` more would not fit beside what is reserved, and counts nothing, so that a buffer can be granted only while the scratch work inside it still fits. */
   ensure(bytes: number): void {
     checkBytes(bytes);
-    if (bytes > this.maxRenderBytes - this.used) {
+    const room = this.maxRenderBytes - this.used;
+    if (bytes > room && room <= this.held.room) {
       throw new ResourceLimitError('max-render-bytes', 'The live render buffers exceed the render byte limit.');
     }
+    this.held.ensure(bytes, 'The render buffers');
   }
 
   /** Counts bytes until a matching release, refusing them before counting anything when they do not fit. */
   reserve(bytes: number): void {
     this.ensure(bytes);
+    this.held.reserve(bytes, 'The render buffers');
     this.used += bytes;
     this.peak = Math.max(this.peak, this.used);
   }
@@ -65,6 +75,7 @@ export class RenderMemory {
     if (bytes > this.used) {
       throw new RangeError('A render release exceeds the reserved bytes.');
     }
+    this.held.release(bytes);
     this.used -= bytes;
   }
 
