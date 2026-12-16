@@ -22,7 +22,7 @@ import { deflateZlib } from '../flate/deflate.ts';
 import { walkPaints } from '../inspect/paints/walkPaints.ts';
 import { pt } from '../length/length.ts';
 import { readMetadata } from '../metadata/readMetadata.ts';
-import { pdfReference } from '../object/pdfObject.ts';
+import { pdfName, pdfReference } from '../object/pdfObject.ts';
 import { renderPage } from '../render/renderPage.ts';
 import { gammaCurveTag, iccProfileBytes, sampledCurveTag } from '../testing/iccProfileBytes.ts';
 import { dcJpeg } from '../testing/jpegFixture.ts';
@@ -322,6 +322,22 @@ const readUnder = (body: string, maxProcessedBytes: number, reads: Array<readonl
   return () => createBudget([document], { maxProcessedBytes }).run(() => document.read(pdfReference(4, 0)));
 };
 
+// The processed bytes the read of object 4 charges from the same file in one array.
+const readCharge = (body: string): number => {
+  let low = 0;
+  let high = 1 << 24;
+  while (low < high) {
+    const middle = Math.floor((low + high) / 2);
+    const document = loadDocument(objectFile(body));
+    if (outcomeOf(() => createBudget([document], { maxProcessedBytes: middle }).run(() => document.read(pdfReference(4, 0)))) === 'max-processed-bytes') {
+      low = middle + 1;
+    } else {
+      high = middle;
+    }
+  }
+  return low;
+};
+
 describe('loading from a random-access source', () => {
   it('renders, reads and charges as the same file given as an array of segments of the page size, but for the copies read and encodedStream make of data across pages', () => {
     const bytes = filePdf([5000, 300, 7000]);
@@ -500,31 +516,48 @@ describe('loading from a random-access source', () => {
     );
   });
 
+  // A parse across pages lexes no further than one byte past the processed bytes left, so a long or unterminated string is refused at that byte rather than read to its end (CWE-770).
   it.each(['in a dictionary', 'after endstream', 'after endstream, unterminated'] as const)(
-    'refuses a literal string %s that runs across pages before reading a window of more than one byte past the processed bytes left',
+    'refuses a literal string %s that runs across pages, reading no page past the one that holds the byte one past the processed bytes left',
     shape => {
       const reads: Array<readonly [number, number]> = [];
-      expect(readUnder(literals[shape], 13_000, reads)).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
-      expect(reads.filter(([, length]) => length > 13_001)).toStrictEqual([]);
+      const start = latin1Text(objectFile(literals[shape])).indexOf('4 0 obj');
+      const refusal = refusedBy(readUnder(literals[shape], 13_000, reads));
+      expect([refusal instanceof ResourceLimitError, refusal?.reason]).toStrictEqual([true, 'max-processed-bytes']);
+      expect([reads.every(([offset, length]) => length <= PAGE && offset <= start + 13_000), reads]).toStrictEqual([
+        true,
+        [
+          [PAGE, PAGE],
+          [2 * PAGE, PAGE],
+          [3 * PAGE, PAGE],
+        ],
+      ]);
     },
   );
 
   it.each([
     // A string where endobj belongs is damage, which the read reports once the parse that finds it is charged.
-    ['in a dictionary', 48_636, 'dictionary'],
+    ['in a dictionary', 20_414, 'dictionary'],
     ['after endstream', 20_415, 'ParseError'],
-  ] as const)('reads a literal string %s under the %i processed bytes it is charged, and refuses it with one byte fewer', (shape, charged, read) => {
-    expect([outcomeOf(readUnder(literals[shape], charged)), outcomeOf(readUnder(literals[shape], charged - 1))]).toStrictEqual([read, 'max-processed-bytes']);
-  });
+  ] as const)(
+    'reads a literal string %s across pages under the %i processed bytes the same file in one array charges, and refuses it with one byte fewer',
+    (shape, charged, read) => {
+      expect([readCharge(literals[shape]), outcomeOf(readUnder(literals[shape], charged)), outcomeOf(readUnder(literals[shape], charged - 1))]).toStrictEqual([
+        charged,
+        read,
+        'max-processed-bytes',
+      ]);
+    },
+  );
 
   it.each(['object', 'trailer'] as const)(
-    'refuses, in a reconstruction, a literal string in the %s that runs across pages before reading a window of more than one byte past the processed bytes left',
+    'refuses, in a reconstruction, a literal string in the %s that runs across pages, in reads of at most a page',
     place => {
       const reads: Array<readonly [number, number]> = [];
       expect(
         refusedBy(() => loadDocument(sourceOf(damagedWithString(place, 262_144), reads), { maxLoadProcessedBytes: 13_000, sourcePageBytes: PAGE })),
       ).toStrictEqual(expect.objectContaining({ reason: 'max-processed-bytes' }));
-      expect(reads.filter(([, length]) => length > 13_001)).toStrictEqual([]);
+      expect(reads.filter(([, length]) => length > PAGE)).toStrictEqual([]);
     },
   );
 
@@ -532,15 +565,18 @@ describe('loading from a random-access source', () => {
     ['object', 27_154],
     ['trailer', 27_307],
   ] as const)(
-    'reconstructs a file with a literal string in the %s across pages under the %i processed bytes the same file in one array needs, and refuses it with one byte fewer',
+    'reconstructs a file with a literal string in the %s across pages, in reads of at most a page, under the %i processed bytes the same file in one array needs, and refuses it with one byte fewer',
     (place, charged) => {
       const bytes = damagedWithString(place, 20_000);
-      const paged = (maxLoadProcessedBytes: number) => refusedBy(() => loadDocument(sourceOf(bytes), { maxLoadProcessedBytes, sourcePageBytes: PAGE }))?.reason;
+      const reads: Array<readonly [number, number]> = [];
+      const paged = (maxLoadProcessedBytes: number) =>
+        refusedBy(() => loadDocument(sourceOf(bytes, reads), { maxLoadProcessedBytes, sourcePageBytes: PAGE }))?.reason;
       expect([loadCharge(maxLoadProcessedBytes => loadDocument(bytes, { maxLoadProcessedBytes })), paged(charged), paged(charged - 1)]).toStrictEqual([
         charged,
         undefined,
         'max-processed-bytes',
       ]);
+      expect(reads.filter(([, length]) => length > PAGE)).toStrictEqual([]);
     },
   );
 
@@ -1364,15 +1400,10 @@ describe('a full rewrite of a document read from a random-access source', () => 
     const document = loadDocument(sourceOf(manyObjects(), reads), { sourcePageBytes: PAGE });
     reads.length = 0;
     document.save({ mode: 'full', fileIdentifier: [latin1Bytes('first'), latin1Bytes('second')] });
-    // The last 4,096 bytes and the bytes after startxref, then a window of a page from each of the five objects whose header runs across a page boundary, such as object 148 at byte 4,092.
+    // The last 4,096 bytes and the bytes after startxref. The objects whose header runs across a page boundary, such as object 148 at byte 4,092, are parsed from the pages the cache holds, and no gap is read again.
     expect(reads).toStrictEqual([
       [44_165, PAGE],
       [48_239, 22],
-      [4092, PAGE],
-      [8180, PAGE],
-      [12_268, PAGE],
-      [20_472, PAGE],
-      [24_560, PAGE],
     ]);
   });
 
@@ -1406,8 +1437,8 @@ describe('a full rewrite of a document read from a random-access source', () => 
       [20_480, PAGE],
       [24_576, PAGE],
       [28_672, PAGE],
-      [32_651, PAGE],
-      [32_651, 2 * PAGE],
+      [32_768, PAGE],
+      [36_864, PAGE],
       [36_864, PAGE],
       [0, PAGE],
       [16_384, PAGE],
@@ -1416,12 +1447,13 @@ describe('a full rewrite of a document read from a random-access source', () => 
     ]);
   });
 
-  it('reads a value it writes again across pages of the source in one read, past the page cache', () => {
+  it('reads a value it writes again across pages of the source a page at a time, past the page cache', () => {
     const reads: Array<readonly [number, number]> = [];
     const document = loadDocument(sourceOf(rewrittenFile('stream'), reads), REREAD);
     reads.length = 0;
     document.save(GENERATE);
-    // The dictionary of object 6 runs from byte 32,659 to byte 38,680, across two pages, and is read again as [32_659, 6021] once the cache of two pages no longer holds it.
+    expect(reads.filter(([, length]) => length > PAGE)).toStrictEqual([]);
+    // The dictionary of object 6 runs from byte 32,659 to byte 38,680, across two pages, and is read again as [32_659, PAGE] and [36_755, 1925] once the cache of two pages no longer holds it.
     expect(reads).toStrictEqual([
       [35_035, PAGE],
       [39_089, 42],
@@ -1432,16 +1464,18 @@ describe('a full rewrite of a document read from a random-access source', () => 
       [20_480, PAGE],
       [24_576, PAGE],
       [28_672, PAGE],
-      [32_651, PAGE],
-      [32_651, 6480],
+      [32_768, PAGE],
+      [36_864, 2267],
       [36_864, 2267],
       [0, PAGE],
       [PAGE, PAGE],
       [16_384, PAGE],
       [28_672, PAGE],
       [20_309, 28],
-      [32_659, 6021],
+      [32_768, PAGE],
       [36_864, 2267],
+      [32_659, PAGE],
+      [36_755, 1925],
       [0, PAGE],
       [15, 44],
       [204, 3892],
@@ -1755,7 +1789,7 @@ const lengthOverData = (declared: number, data: string) => {
   return { bytes: latin1Bytes(built.text.replace(/startxref\s+\d+/u, 'startxref 7')), start: built.offsets.get(4) ?? 0 };
 };
 
-// A file whose classic cross-reference section, read in one window, runs from the keyword xref at `start` through the `>>` of its trailer dictionary, `length` bytes across three pages.
+// A file whose classic cross-reference section runs from the keyword xref at `start` through the `>>` of its trailer dictionary, `length` bytes across three pages.
 const longSection = () => {
   const objects: Array<TestObject> = [
     { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
@@ -1768,6 +1802,17 @@ const longSection = () => {
   const start = Number(/startxref\s+(\d+)/u.exec(text)?.[1]);
   return { bytes: latin1Bytes(text), start, length: text.indexOf('>>', text.indexOf('trailer', start)) + 2 - start };
 };
+
+// Objects 1 to 601 of a document, which `longSection` gives.
+const firstObjects = (document: LoadedDocument) => Array.from({ length: 601 }, (_, index) => document.get(pdfReference(index + 1, 0)));
+
+// The processed bytes a load and a read of object 4 charge.
+const loadAndReadCharge = (load: (maxProcessedBytes: number) => LoadedDocument): number =>
+  loadCharge(maxProcessedBytes => {
+    const document = load(maxProcessedBytes);
+    document.get(pdfReference(4, 0));
+    return document;
+  });
 
 describe('a read of the source too long to hold', () => {
   // 2^50 bytes, past the length of any ArrayBuffer an engine allocates, so the array for a read of all of it cannot be created (ECMA-262 16th edition (ES2025), 6.2.9.1).
@@ -1830,39 +1875,28 @@ describe('a read of the source too long to hold', () => {
     expect(reads.filter(([, length]) => length > 9999)).toStrictEqual([]);
   });
 
-  // The limit at the limit and one past it on the parse path: a parse that runs out of a page copies windows from the object's start, which grow no longer than maxReadBytes while that still holds more.
-  it.each<readonly [string, boolean]>([
-    ['intact', false],
-    ['damaged', true],
-  ])('reads an object of maxReadBytes bytes across a page boundary, %s, as without the bound', (_name, damaged) => {
-    const { bytes, start } = straddling(PAGE, damaged);
-    // The object starts more than half a page before the page ends, so the first window a parse copies, twice what the page has left, would be longer than a page.
-    expect([start > 0, start < PAGE / 2]).toStrictEqual([true, true]);
-    const reads: Array<readonly [number, number]> = [];
-    const object = loadDocument({ ...sourceOf(bytes, reads), maxReadBytes: PAGE }, { sourcePageBytes: PAGE }).get(pdfReference(4, 0));
-    expect(object).toStrictEqual(loadDocument(bytes).get(pdfReference(4, 0)));
-    expect(reads.filter(([, length]) => length > PAGE)).toStrictEqual([]);
-    // A parse is charged the bytes it reads, not the length of its window, so the smaller window charges the load and the read as the larger one does.
-    const charge = (source: RandomAccessSource): number =>
-      loadCharge(maxProcessedBytes => {
-        const document = loadDocument(source, { maxProcessedBytes, sourcePageBytes: PAGE });
-        document.get(pdfReference(4, 0));
-        return document;
-      });
-    expect(charge({ ...sourceOf(bytes), maxReadBytes: PAGE })).toBe(charge(sourceOf(bytes)));
-  });
-
-  it.each<readonly [string, boolean]>([
-    ['intact', false],
-    ['damaged', true],
-  ])('refuses an object one byte longer than maxReadBytes across a page boundary, %s, with max-read-bytes', (_name, damaged) => {
-    const { bytes, start } = straddling(PAGE + 1, damaged);
-    const reads: Array<readonly [number, number]> = [];
-    const read = () => loadDocument({ ...sourceOf(bytes, reads), maxReadBytes: PAGE }, { sourcePageBytes: PAGE }).get(pdfReference(4, 0));
-    expect(read).toThrow(ResourceLimitError);
-    expect(read).toThrow(expect.objectContaining({ reason: 'max-read-bytes', offset: start }));
-    expect(reads.filter(([, length]) => length > PAGE)).toStrictEqual([]);
-  });
+  // A parse that runs out of the page it starts in lexes on through the source a page at a time (ISO 32000-1:2008, 7.2: tokens end at white space and delimiters, not at a page), so an object as long as a page and one a byte longer, across a page boundary, are read in reads of at most a page and charged as the same file in one array, each byte once, whatever maxReadBytes says.
+  it.for([
+    { length: PAGE, damaged: false },
+    { length: PAGE, damaged: true },
+    { length: PAGE + 1, damaged: false },
+    { length: PAGE + 1, damaged: true },
+  ])(
+    'reads an object of $length bytes across a page boundary, damaged: $damaged, in reads of at most a page and charged as in one array',
+    ({ length, damaged }) => {
+      const { bytes, start } = straddling(length, damaged);
+      expect([start > 0, start < PAGE / 2, start + length > PAGE]).toStrictEqual([true, true, true]);
+      const reads: Array<readonly [number, number]> = [];
+      const object = loadDocument({ ...sourceOf(bytes, reads), maxReadBytes: PAGE }, { sourcePageBytes: PAGE }).get(pdfReference(4, 0));
+      expect(object).toStrictEqual(loadDocument(bytes).get(pdfReference(4, 0)));
+      expect(reads.filter(([, read]) => read > PAGE)).toStrictEqual([]);
+      const whole = loadAndReadCharge(maxProcessedBytes => loadDocument(bytes, { maxProcessedBytes }));
+      expect([
+        loadAndReadCharge(maxProcessedBytes => loadDocument(sourceOf(bytes), { maxProcessedBytes, sourcePageBytes: PAGE })),
+        loadAndReadCharge(maxProcessedBytes => loadDocument(segmentsOf(bytes, PAGE), { maxProcessedBytes })),
+      ]).toStrictEqual([whole, whole]);
+    },
+  );
 
   // A reconstruction reads the declared end of the data through the source, so a Length that points past maxReadBytes makes it search for endstream rather than ask for a window that long (ISO 32000-1:2008, 7.3.8.2, Table 5, Length).
   it('reconstructs a short stream whose Length points past maxReadBytes as without the bound', () => {
@@ -1885,21 +1919,81 @@ describe('a read of the source too long to hold', () => {
     expect(reads.filter(([, length]) => length > PAGE)).toStrictEqual([]);
   });
 
-  it('loads a file whose classic cross-reference section is as long as maxReadBytes', () => {
+  it('loads a file whose classic cross-reference section runs across three pages in reads of at most a page, whatever maxReadBytes says', () => {
     const { bytes, length } = longSection();
     expect(length).toBeGreaterThan(2 * PAGE);
     const reads: Array<readonly [number, number]> = [];
-    expect(loadDocument({ ...sourceOf(bytes, reads), maxReadBytes: length }, { sourcePageBytes: PAGE }).pageCount).toBe(0);
-    expect(reads.filter(([, read]) => read > length)).toStrictEqual([]);
+    const paged = loadDocument({ ...sourceOf(bytes, reads), maxReadBytes: PAGE }, { sourcePageBytes: PAGE });
+    expect(reads.filter(([, read]) => read > PAGE)).toStrictEqual([]);
+    const whole = loadDocument(bytes);
+    expect([paged.pageCount, firstObjects(paged)]).toStrictEqual([whole.pageCount, firstObjects(whole)]);
   });
 
-  it('refuses a file whose classic cross-reference section is one byte longer than maxReadBytes with max-read-bytes at its keyword xref', () => {
-    const { bytes, start, length } = longSection();
+  // A save reads the original trailer and the original value of an object it writes again from the source (ISO 32000-1:2008, 7.5.6), a page at a time, so syntax a load read past maxReadBytes saves too.
+  const originalSyntaxSaves = {
+    incrementally: { mode: 'incremental' },
+    'as a full rewrite': { mode: 'full' },
+    'with generated object streams': GENERATE,
+  } as const satisfies Record<string, SaveOptions>;
+  it.for(
+    [
+      {
+        // A classic trailer longer than a page, saved after setting a small object.
+        shape: 'a trailer longer than a page',
+        pad: PAGE + 1000,
+        length: 30,
+        edit: (document: LoadedDocument) => {
+          document.set(pdfReference(4, 0), { kind: 'null' });
+        },
+        // A full rewrite writes the trailer from its parsed entries, not from its original syntax.
+        saves: ['incrementally'] as const,
+      },
+      {
+        // An object whose value of a page and one byte crosses a page boundary, set to the value it holds.
+        shape: 'an object set across a page boundary',
+        pad: 1,
+        length: PAGE + 17,
+        edit: (document: LoadedDocument) => {
+          document.set(pdfReference(4, 0), document.get(pdfReference(4, 0)));
+        },
+        saves: ['incrementally', 'as a full rewrite', 'with generated object streams'] as const,
+      },
+      {
+        // The same object left as it is while another object is set.
+        shape: 'an object kept across a page boundary',
+        pad: 1,
+        length: PAGE + 17,
+        edit: (document: LoadedDocument) => {
+          document.set(pdfReference(2, 0), document.get(pdfReference(2, 0)));
+        },
+        // Only packing it into an object stream writes its original syntax again rather than leaving it in the source.
+        saves: ['with generated object streams'] as const,
+      },
+    ].flatMap(({ saves, ...shape }) => saves.map(save => ({ ...shape, save }))),
+  )('saves $shape $save in reads of at most a page, writing what the same file in one array writes', ({ pad, length, edit, save }) => {
+    const options = originalSyntaxSaves[save];
+    const { bytes } = buildPdf([
+      {
+        xref: 'classic',
+        trailer: `/Root 1 0 R/Pad (${'t'.repeat(pad)})`,
+        objects: [
+          { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+          { number: 2, body: '<</Type/Pages/Kids[]/Count 0>>' },
+          // `4 0 obj\n<</Pad (`, `)>>` and `\nendobj\n` take 27 bytes, of which the value holds 11.
+          { number: 4, body: `<</Pad (${'x'.repeat(length - 27)})>>` },
+        ],
+      },
+    ]);
     const reads: Array<readonly [number, number]> = [];
-    const load = () => loadDocument({ ...sourceOf(bytes, reads), maxReadBytes: length - 1 }, { sourcePageBytes: PAGE });
-    expect(load).toThrow(ResourceLimitError);
-    expect(load).toThrow(expect.objectContaining({ reason: 'max-read-bytes', offset: start }));
-    expect(reads.filter(([, read]) => read > length - 1)).toStrictEqual([]);
+    const paged = loadDocument({ ...sourceOf(bytes, reads), maxReadBytes: PAGE }, { sourcePageBytes: PAGE });
+    const saved = written(paged, edit, options);
+    expect(saved).toStrictEqual(written(loadDocument(bytes), edit, options));
+    expect(reads.filter(([, read]) => read > PAGE)).toStrictEqual([]);
+    const reloaded = loadDocument(saved.bytes);
+    expect([reloaded.get(pdfReference(4, 0)), reloaded.structure.trailer.get(pdfName('Pad').bytes)]).toStrictEqual([
+      paged.get(pdfReference(4, 0)),
+      { kind: 'string', bytes: latin1Bytes('t'.repeat(pad)), encoding: 'literal' },
+    ]);
   });
 
   it("keeps a RangeError the source's read throws as source-read-failed, its cause", () => {
@@ -1972,8 +2066,8 @@ describe('the bytes an operation asks the source for', () => {
       roundRobin(document);
     });
     // Each of the 24 reads of a state parses its object again from the source, which the cache of two pages no longer holds.
-    expect([reads.length, total(reads)]).toStrictEqual([47, 262_355]);
-    expect(budget.sourceReadBytes).toStrictEqual({ limit: Number.POSITIVE_INFINITY, spent: 262_355, remaining: Number.POSITIVE_INFINITY });
+    expect([reads.length, total(reads)]).toStrictEqual([47, 182_399]);
+    expect(budget.sourceReadBytes).toStrictEqual({ limit: Number.POSITIVE_INFINITY, spent: 182_399, remaining: Number.POSITIVE_INFINITY });
     const segmented = loadDocument(segmentsOf(bytes, PAGE), { parsedObjectCacheBytes: 0 });
     const held = createBudget([segmented]);
     held.run(() => {
@@ -1984,13 +2078,13 @@ describe('the bytes an operation asks the source for', () => {
 
   it("refuses the read past a budget's maxSourceReadBytes before asking the source for it, and runs an entry that reads exactly that", () => {
     const fits = loaded();
-    const budget = createBudget([fits.document], { maxSourceReadBytes: 262_355 });
+    const budget = createBudget([fits.document], { maxSourceReadBytes: 182_399 });
     budget.run(() => {
       roundRobin(fits.document);
     });
-    expect(budget.sourceReadBytes).toStrictEqual({ limit: 262_355, spent: 262_355, remaining: 0 });
+    expect(budget.sourceReadBytes).toStrictEqual({ limit: 182_399, spent: 182_399, remaining: 0 });
     const refused = loaded();
-    const tight = createBudget([refused.document], { maxSourceReadBytes: 262_354 });
+    const tight = createBudget([refused.document], { maxSourceReadBytes: 182_398 });
     const run = (): void => {
       tight.run(() => {
         roundRobin(refused.document);
@@ -2008,7 +2102,7 @@ describe('the bytes an operation asks the source for', () => {
     renderPage(document, 0, SIZE);
     const renderBytes = total(reads);
     // The render reads the content and the eight states, more than the load reads.
-    expect([total(loadReads), renderBytes]).toStrictEqual([43_456, 88_888]);
+    expect([total(loadReads), renderBytes]).toStrictEqual([43_456, 62_236]);
     const load = (maxSourceReadBytes: number) => (): LoadedDocument => loadDocument(sourceOf(bytes), { ...paging, maxSourceReadBytes });
     expect(load(43_455)).toThrow(ResourceLimitError);
     expect(load(43_455)).toThrow(expect.objectContaining({ reason: 'max-source-read-bytes' }));
@@ -2023,12 +2117,12 @@ describe('the bytes an operation asks the source for', () => {
   });
 
   it("shares a budget's allowance across its entries, capped at the documents' own, and runs a later entry that reads nothing", () => {
-    const own = loaded({ maxSourceReadBytes: 88_888 });
-    expect(createBudget([own.document], { maxSourceReadBytes: 1_000_000 }).sourceReadBytes.limit).toBe(88_888);
+    const own = loaded({ maxSourceReadBytes: 62_236 });
+    expect(createBudget([own.document], { maxSourceReadBytes: 1_000_000 }).sourceReadBytes.limit).toBe(62_236);
     const { document } = loaded();
-    const budget = createBudget([document], { maxSourceReadBytes: 2 * 88_888 - 1 });
+    const budget = createBudget([document], { maxSourceReadBytes: 2 * 62_236 - 1 });
     budget.run(() => renderPage(document, 0, SIZE));
-    expect(budget.sourceReadBytes.spent).toBe(88_888);
+    expect(budget.sourceReadBytes.spent).toBe(62_236);
     const again = (): void => {
       budget.run(() => renderPage(document, 0, SIZE));
     };
@@ -2040,9 +2134,9 @@ describe('the bytes an operation asks the source for', () => {
   it('charges an entry made inside an entry of another budget against both allowances', () => {
     const fits = loaded();
     roundRobin(fits.document);
-    expect(total(fits.reads)).toBe(262_355);
+    expect(total(fits.reads)).toBe(182_399);
     const { document, reads } = loaded();
-    const outer = createBudget([document], { maxSourceReadBytes: 262_354 });
+    const outer = createBudget([document], { maxSourceReadBytes: 182_398 });
     const inner = createBudget([document]);
     const run = (): void => {
       outer.run(() => {

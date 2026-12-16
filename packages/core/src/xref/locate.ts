@@ -123,8 +123,8 @@ const chargedLastIndexOf = (source: ByteSource, pattern: ReadonlyArray<number>, 
 // ISO 32000-1:2008, 7.5.2: "The first line of a PDF file shall be a header consisting of the 5 characters %PDF– followed by a version number of the form 1.N, where N is a digit between 0 and 7." PDF 2.0 headers share the form, so any digit.digit version is read.
 // Readers also accept a header after leading bytes, so the first 1,024 bytes and then the rest of the file are searched, the rest a block at a time and charged.
 export const locateHeader = (source: ByteSource): HeaderLocation | undefined => {
-  const head = source.copy(0, HEADER_SEARCH);
-  let position = indexOf(head.bytes, HEADER, 0);
+  const head = source.slice(0, HEADER_SEARCH);
+  let position = indexOf(head, HEADER, 0);
   if (position < 0) {
     // A header that starts in the head but ends past it is found by the rest of the search.
     position = chargedIndexOf(source, HEADER, HEADER_SEARCH - HEADER.length + 1);
@@ -141,14 +141,14 @@ export const locateHeader = (source: ByteSource): HeaderLocation | undefined => 
 const readStartxref = (source: ByteSource, keyword: number, maxTokenBytes: number): StartxrefLocation | undefined => {
   const meter = currentMeter();
   try {
-    return source.parseAt(keyword, quiet(maxTokenBytes), meter, (window, local, context) => {
+    return source.parseAt(keyword, quiet(maxTokenBytes), meter, (window, local, context, parseMeter) => {
       const lexer = new Lexer(window, local, context);
       try {
         lexer.next();
         const offset = lexer.next();
         return offset.kind === 'integer' && offset.value >= 0 ? { keyword, offset: offset.value } : undefined;
       } finally {
-        chargeLexer(meter, lexer);
+        chargeLexer(parseMeter, lexer);
       }
     });
   } catch (error: unknown) {
@@ -161,10 +161,10 @@ const readStartxref = (source: ByteSource, keyword: number, maxTokenBytes: numbe
 
 // ISO 32000-1:2008, 7.5.5: "Conforming readers should read a PDF file from its end." The last startxref counts, since linearized and updated files contain earlier ones, and bytes after %%EOF are tolerated.
 export const locateStartxref = (source: ByteSource, maxTokenBytes: number = DEFAULT_MAX_TOKEN_BYTES): StartxrefLocation | undefined => {
-  const tail = source.copy(source.length - TRAILER_SEARCH, source.length);
-  const position = lastIndexOf(tail.bytes, STARTXREF);
+  const tailStart = Math.max(source.length - TRAILER_SEARCH, 0);
+  const position = lastIndexOf(source.slice(tailStart), STARTXREF);
   // Before the last 4,096 bytes, the rest of the source is searched backward a block at a time and charged, including a keyword that ends in those bytes.
-  const keyword = position < 0 ? chargedLastIndexOf(source, STARTXREF, tail.base) : tail.base + position;
+  const keyword = position < 0 ? chargedLastIndexOf(source, STARTXREF, tailStart) : tailStart + position;
   return keyword < 0 ? undefined : readStartxref(source, keyword, maxTokenBytes);
 };
 
@@ -188,9 +188,8 @@ export const hasDataAfter = (source: ByteSource, offset: number): boolean => {
 
 /** End of the %%EOF marker belonging to the located startxref, if present. */
 export const locatedEofEnd = (source: ByteSource, keyword: number): number | undefined => {
-  const { bytes, base } = source.copy(keyword, keyword + 256);
-  const position = indexOf(bytes, EOF, 0);
-  return position < 0 ? undefined : base + position + EOF.length;
+  const position = indexOf(source.slice(keyword, keyword + 256), EOF, 0);
+  return position < 0 ? undefined : Math.max(keyword, 0) + position + EOF.length;
 };
 
 type ProbeLimits = Pick<FileParseLimits, 'maxObjectValues' | 'maxTokenBytes'>;
@@ -228,12 +227,12 @@ const objectHeaderAt = (lexer: Lexer, local: number): boolean => {
 const startsStreamSection = (source: ByteSource, offset: number, limits: ProbeLimits): boolean => {
   const meter = currentMeter();
   try {
-    return source.parseAt(offset, quiet(limits.maxTokenBytes), meter, (window, local, context) => {
+    return source.parseAt(offset, quiet(limits.maxTokenBytes), meter, (window, local, context, parseMeter) => {
       const lexer = new Lexer(window, local, context);
       try {
         return objectHeaderAt(lexer, local) && isXrefStreamDictionary(lexer, limits);
       } finally {
-        chargeLexer(meter, lexer);
+        chargeLexer(parseMeter, lexer);
       }
     });
   } catch (error: unknown) {

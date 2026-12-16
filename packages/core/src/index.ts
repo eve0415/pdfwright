@@ -219,7 +219,16 @@ export type { Separation, SeparationOptions } from './document/separation.ts';
 export type { ImageInput, ImageDecodeParms, PrepareFlateImageOptions, PrepareImageLimits, PrepareJpegImageOptions } from './document/encodedImage.ts';
 export { prepareFlateImage, prepareJpegImage } from './document/encodedImage.ts';
 export { prepareImage } from './document/image.ts';
-export type { ImageColorSpace, ImageLayout, ImageOptions, ImageSourceOptions, PdfImage, PreparedImage, PrepareImageOptions } from './document/image.ts';
+export type {
+  ImageAlpha,
+  ImageColorSpace,
+  ImageLayout,
+  ImageOptions,
+  ImageSourceOptions,
+  PdfImage,
+  PreparedImage,
+  PrepareImageOptions,
+} from './document/image.ts';
 export type { GroupOptions, PdfGroup } from './document/group.ts';
 export type { DocumentPieceInfoInput, PieceData, PieceDataEntries, PieceInfoInput } from './document/pieceInfo.ts';
 export type { BufferedSavedPdf, SavedPdf, StreamedSavedPdf } from './write/savedPdf.ts';

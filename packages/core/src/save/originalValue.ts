@@ -46,5 +46,5 @@ export const originalValue = (store: ObjectStore, objectNumber: number): Origina
   if (source?.kind !== 'file') {
     return undefined;
   }
-  return annotateOriginal(store.source.copy(source.valueStart, source.stream?.dictionaryEnd ?? source.valueEnd).bytes, store.parseLimits);
+  return annotateOriginal(store.source.slice(source.valueStart, source.stream?.dictionaryEnd ?? source.valueEnd), store.parseLimits);
 };

@@ -60,5 +60,8 @@
  * They include `renderPage` of a page whose Contents array holds an object that does not parse before a stream that fills a rectangle, which the render goes on to read, interpret and draw.
  * They include `renderPage` of a page an edit set with 20 annotations written in its Annots array, each charged before it is read, and `renderPage` and `extractText` of Type 0 fonts whose Encoding a `cmapProvider` supplies, each file charged its bytes before it is parsed.
  * They include `imageRows` with `onWarning` of an image behind FlateDecode then ASCIIHexDecode whose last row ends on a chunk boundary before 256 KiB of spaces, whose step past the last row decodes one more chunk and is refused the next.
+ * They include the `imageRows` call and a read of every row, inside one entry, of a grey baseline JPEG of 64 by 64 samples alone behind DCTDecode and behind FlateDecode then DCTDecode, whose call decodes the FlateDecode data and reads the JPEG's headers.
+ * They include `renderPage` of a page that draws a grey JPEG under a DecodeParms ColorTransform of -1, which is charged its data and refused before its headers are read.
+ * They include `get` of an object whose parse runs out of the page it starts in and goes on over the pages of such a source, charged each byte once as in one array, and the same `get` under a budget whose `maxProcessedBytes` it passes once the source's read of the object's second page has decoded another document's stream under the same budget, refused one byte past the limit when the parse charges what it read, and `get` of a longer object under a budget whose `maxProcessedBytes` that decode leaves short of the bytes before the second page, refused once that read returns, before the parse reads another page.
  */
-export const CHARGE_REVISION: number = 66;
+export const CHARGE_REVISION: number = 68;

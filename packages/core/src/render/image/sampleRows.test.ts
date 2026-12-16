@@ -764,13 +764,19 @@ describe('openSampleRows', () => {
       const { internals, streams } = load([
         { dictionary: '/Width 17/Height 9/BitsPerComponent 8/Filter/DCTDecode/DecodeParms<</ColorTransform 2>>', data: JPEG },
         { dictionary: '/Width 17/Height 9/BitsPerComponent 8/Filter/DCTDecode/DecodeParms<</ColorTransform 1>>', data: JPEG },
+        { dictionary: '/Width 17/Height 9/BitsPerComponent 8/Filter/DCTDecode/DecodeParms<</ColorTransform -1>>', data: JPEG },
+        { dictionary: '/Width 17/Height 9/BitsPerComponent 8/Filter/DCTDecode/DecodeParms<</ColorTransform 0>>', data: JPEG },
       ]);
       const open = (index: number): Measured<Array<Array<number>>> =>
         measured(() => take(rowsOf(openSampleRows(internals, at(streams, index), optionsOf(JPEG_GRID))), 9));
-      expect(() => open(0)).toThrow(ParseError);
-      expect(() => open(0)).toThrow(expect.objectContaining({ reason: 'stream-filter' }));
+      // 2 and -1 are one past each end of the values Table 13 allows; -1 is refused, not read as an absent entry.
+      for (const index of [0, 2]) {
+        expect(() => open(index)).toThrow(ParseError);
+        expect(() => open(index)).toThrow(expect.objectContaining({ reason: 'stream-filter' }));
+      }
       // ColorTransform is ignored for one component.
       expect(open(1).result).toStrictEqual(JPEG_ROWS);
+      expect(open(3).result).toStrictEqual(JPEG_ROWS);
     });
 
     it("throws ParseError image-invalid for a JPEG whose components are not the colour space's", () => {

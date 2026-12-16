@@ -1,7 +1,9 @@
 import type { WorkMeter } from '../error/workBudget.ts';
+import type { StreamFilter } from '../filter/decodeStream.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfObject, PdfReference } from '../object/pdfObject.ts';
 import type { ReadonlyPdfObject } from '../object/publicObject.ts';
+import type { StreamBytes } from '../object/streamBytes.ts';
 import type { LoadWarning } from '../parse/loadWarning.ts';
 import type { EditedObjects } from './editedObjects.ts';
 import type { Follow, ShowObject } from './loadedStreams.ts';
@@ -11,8 +13,10 @@ import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
+import { processedBytesBudget } from '../error/workBudget.ts';
 import { cutRows } from '../filter/cutRows.ts';
-import { readStreamFilters } from '../filter/decodeStream.ts';
+import { decodeOwnedStream, readStreamFilters } from '../filter/decodeStream.ts';
+import { jpegRows, openJpegRows, readColorTransform } from '../filter/jpegRows.ts';
 import { predictorRowBytes } from '../filter/predictor.ts';
 import { checkedPredictors, streamedChunks } from '../filter/streamedChunks.ts';
 import { pdfName } from '../object/pdfObject.ts';
@@ -20,32 +24,41 @@ import { inMemory } from '../object/publicObject.ts';
 import { isSourceStreamBytes, readStreamBytes, streamSpans } from '../object/streamBytes.ts';
 
 import { FilterOutputMeter, isIndirectReadObserver, observedFollow, resolveStream } from './loadedStreams.ts';
-import { runningMeter } from './operation.ts';
+import { currentMeter, runningMeter } from './operation.ts';
 
 /** Options for reading an image's rows. An invalid value throws InvalidArgumentError with reason `stream-options`. */
 export interface ImageRowsOptions {
   /**
    * Largest image row, and largest row of each FlateDecode or LZWDecode predictor in the chain, in bytes; 4,194,304 (4 MiB) by default.
    * An image row holds Width × components × BitsPerComponent bits rounded up to whole bytes, and a predictor row Columns × Colors × BitsPerComponent bits of its DecodeParms, without a PNG row's tag byte. Past it, the call throws ResourceLimitError with reason `max-row-bytes` before any data is read.
+   * For an image whose last filter is DCTDecode, the image row is the JPEG frame's width times its components, one byte each, which the call reads from the frame header before it returns, whatever Width says; the decoder's own bound on one MCU row stays the 4 MiB of `DecodeJpegOptions.maxRowBytes`.
    */
   readonly maxRowBytes?: number;
   /**
    * Most bytes the read of rows may process, counted as `LoadOptions.maxProcessedBytes` counts them; by default, and at most, the document's `maxProcessedBytes`, so it can only lower that bound.
    * It bounds every row the generator reads, inside a budget's entry or not, and a row read inside an entry also charges the entry. Past it, reading a row throws ResourceLimitError with reason `max-processed-bytes`.
+   * For an image whose last filter is DCTDecode, the call decodes the filters before it whole, which it bounds on their own, throwing from the call; the rows are then bounded by it again.
    */
   readonly maxProcessedBytes?: number;
   /**
    * Largest sum of the bytes the filters and predictors produce, counted as `DecodeStreamOptions.maxFilterOutputBytes` counts them, but only up to the chunk of up to 64 KiB that holds the last row and, with `onWarning`, the step after it, since the read decodes no further; no limit by default. Neither the encoded data nor the copy of data no filter decodes counts.
    * It bounds every row the generator reads, inside a budget's entry or not. Past it, reading a row throws ResourceLimitError with reason `max-filter-output-bytes`, unless `maxProcessedBytes` has the same bytes left or fewer, which then throws its own error; the step after the last row ends without error and without warnings instead.
+   * For an image whose last filter is DCTDecode, it bounds the output of the filters before it, which the call decodes whole, throwing from the call; the samples the JPEG decodes do not count (ISO 32000-1:2008, 7.4.8).
    */
   readonly maxFilterOutputBytes?: number;
   /**
+   * Largest buffer of quantized coefficients that the JPEG of an image whose last filter is DCTDecode may keep, in bytes, counted as `DecodeJpegOptions.maxCoefficientBytes` counts it; 33,554,432 (32 MiB) by default, as `decodeJpeg`'s. A progressive frame, or a sequential frame coded in several scans, keeps 128 bytes per block of every component's grid padded to whole MCUs; a sequential frame in one scan keeps none.
+   * Past it, the call throws ResourceLimitError with reason `max-coefficient-bytes` before any row is decoded. A value that is not a positive safe integer throws InvalidArgumentError with reason `stream-options`, for any image.
+   */
+  readonly maxCoefficientBytes?: number;
+  /**
    * Which FlateDecode or LZWDecode predictor rows the read accepts: `within-image-row`, the default, those no longer than the image row, for every predictor in the chain, refusing a longer one with ResourceLimitError `predictor-row-bytes` before any data is read; `any`, every row maxRowBytes allows.
    * ISO 32000-1:2008, 7.4.4.3, Table 8 gives a predictor its own Colors, BitsPerComponent and Columns, so its rows can differ from the image's; a shorter row is read in either mode.
+   * The filters before DCTDecode, which are decoded whole, are read in either mode, as `renderPage` reads them.
    */
   readonly predictorRows?: 'within-image-row' | 'any';
   /**
-   * Called by the call, before it follows each indirect reference after the stream itself, cache hits included: F, then Filter and its items, then DecodeParms and its items (ISO 32000-1:2008, 7.3.8.2, Table 5), then Width, Height, ImageMask, BitsPerComponent and, unless ImageMask is true, ColorSpace and what counting its components reads (8.9.5.1, Table 89): the family name, an ICCBased stream and its N, a DeviceN names array or an Indexed hival, but not a Range or a Lab dictionary, then the decoder values of every filter, which are Predictor, Colors, BitsPerComponent, Columns and EarlyChange (7.4.4.3, Table 8) and the Crypt filter's Name (7.4.10, Table 14).
+   * Called by the call, before it follows each indirect reference after the stream itself, cache hits included: F, then Filter and its items, then DecodeParms and its items (ISO 32000-1:2008, 7.3.8.2, Table 5), then Width, Height, ImageMask, BitsPerComponent and, unless ImageMask is true, ColorSpace and what counting its components reads (8.9.5.1, Table 89): the family name, an ICCBased stream and its N, a DeviceN names array or an Indexed hival, but not a Range or a Lab dictionary, then the decoder values of every filter, which are Predictor, Colors, BitsPerComponent, Columns and EarlyChange (7.4.4.3, Table 8), the Crypt filter's Name (7.4.10, Table 14) and DCTDecode's ColorTransform (7.4.8, Table 13).
    * A reference that appears several times is reported each time it is followed, and each `read` returns the object its own follow resolves, so two references to one object can give two equal objects, as when the document keeps no parsed object. Reading the rows follows nothing more and reports nothing. Not reported: an indirect Length, which is read with the stream, and the objects that the generated data of an image `convertToCmyk` converted is produced from.
    * `reference` is a fresh copy, and `read` returns the object the call resolves, resolving it at most once: a later call returns the same object or throws the same error. When the callback throws or returns a deferred result before calling `read`, `read` resolves nothing and throws the error the call throws. The object is borrowed from the document: leave it, its contents and its byte arrays unchanged, since a change can reach this read and later reads of the document. An edit of the document from the callback is not refused, and one made while the call runs can leave it inconsistent. From a RandomAccessSource, the data `read` gives of a stream across pages, such as an ICCBased profile, is read into new arrays without charging that copy, so that a callback that calls `read` charges the call as one that does not; a first call after the call returns reads it in an operation of its own, as `read` of the document does.
    * A throw refuses the call before it returns and propagates unchanged. The callback is synchronous: a result whose work runs when it is consumed, such as the promise of an async callback, a thenable, an iterator or an async iterable, throws InvalidArgumentError with reason `read-observer-callback`, and a value that is not a function throws InvalidArgumentError with reason `stream-options`.
@@ -54,6 +67,7 @@ export interface ImageRowsOptions {
   /**
    * Called with each FlateDecode trailer warning `decodeStream` gives for the same data: `flate-truncated-trailer`, `flate-checksum-mismatch` or `flate-trailing-data` (RFC 1950, 2.2 and 2.3), in the order `decodeStream` gives them.
    * With this callback, once the last row of an image whose filters include FlateDecode is yielded, the read takes one step more when it is asked for the row after it, as a `for…of` loop asks: it decodes what each filter has left, the trailer included, while the filters and predictors produce at most 65,536 bytes more. When every filter has reached its end within that step, the generator calls this callback synchronously with each warning, in the call that ends it; otherwise, as when decoded data runs on past Height rows beyond that bound, it reports none. A read without this callback, one of an image with no FlateDecode filter, or one that stops at the last row takes no step and reports nothing.
+   * For an image whose last filter is DCTDecode, the filters before it are decoded whole by the call, so no step is taken: their warnings are given in the call of the generator that ends it once the last row is yielded, and none when the read stops before.
    * The step's output is charged like any other, and a limit, a `shouldStop` stop or damage that the step meets ends it without error and without warnings, since every row came first; a failure of the engine or of the document's source is thrown.
    * A throw ends the read and propagates unchanged; a value that is not a function throws InvalidArgumentError with reason `stream-options` from the call.
    */
@@ -61,6 +75,9 @@ export interface ImageRowsOptions {
 }
 
 const DEFAULT_MAX_ROW_BYTES = 4_194_304;
+
+// As decodeJpeg's default.
+const DEFAULT_MAX_COEFFICIENT_BYTES = 33_554_432;
 
 // The most bytes the filters and predictors may produce in the step after the last row, one chunk of the stages' output.
 const TRAILER_STEP_BYTES = 65_536;
@@ -79,7 +96,7 @@ const BITS_PER_COMPONENT = pdfName('BitsPerComponent').bytes;
 const IMAGE_MASK = pdfName('ImageMask').bytes;
 const COLOR_SPACE = pdfName('ColorSpace').bytes;
 
-// ISO 32000-1:2008, 7.4.1, Table 6: the filters a row read decodes, each of which decodes as a stream; DCTDecode, JPXDecode, JBIG2Decode and CCITTFaxDecode decode only to images and are refused, as is any filter this library does not implement.
+// ISO 32000-1:2008, 7.4.1, Table 6: the filters a row read decodes as a stream; of the filters that decode only to images, DCTDecode is read as the last filter, and JPXDecode, JBIG2Decode and CCITTFaxDecode are refused, as is any filter this library does not implement.
 const STREAM_FILTERS: ReadonlySet<string> = new Set(['FlateDecode', 'LZWDecode', 'ASCIIHexDecode', 'ASCII85Decode', 'RunLengthDecode', 'Crypt']);
 
 // What the read holds besides the rows it is cutting: each filter's working bytes and a predictor's rows, bounded by MAX_FILTER_STAGES and maxRowBytes, which are checked before the read starts, so nothing is refused here.
@@ -87,8 +104,12 @@ const HELD = { reserve: (): void => undefined, release: (): void => undefined };
 
 const invalid = (detail: string): ParseError => new ParseError(`the image ${detail}`, 0, 'image-invalid');
 
-// The option `name` of `options`, undefined when absent, or a non-negative safe integer.
-const readCount = (options: unknown, name: 'maxRowBytes' | 'maxProcessedBytes' | 'maxFilterOutputBytes'): number | undefined => {
+// The option `name` of `options`, undefined when absent, or a safe integer of at least `least`.
+const readCount = (
+  options: unknown,
+  name: 'maxRowBytes' | 'maxProcessedBytes' | 'maxFilterOutputBytes' | 'maxCoefficientBytes',
+  least = 0,
+): number | undefined => {
   if (options === null || typeof options !== 'object') {
     throw new InvalidArgumentError('image row options must be an object', 'stream-options');
   }
@@ -101,14 +122,18 @@ const readCount = (options: unknown, name: 'maxRowBytes' | 'maxProcessedBytes' |
         ? 'maxProcessedBytes' in options
           ? options.maxProcessedBytes
           : undefined
-        : 'maxFilterOutputBytes' in options
-          ? options.maxFilterOutputBytes
-          : undefined;
+        : name === 'maxFilterOutputBytes'
+          ? 'maxFilterOutputBytes' in options
+            ? options.maxFilterOutputBytes
+            : undefined
+          : 'maxCoefficientBytes' in options
+            ? options.maxCoefficientBytes
+            : undefined;
   if (value === undefined) {
     return undefined;
   }
-  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) {
-    throw new InvalidArgumentError(`${name} must be a non-negative safe integer`, 'stream-options');
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < least) {
+    throw new InvalidArgumentError(`${name} must be a ${least === 0 ? 'non-negative' : 'positive'} safe integer`, 'stream-options');
   }
   return value;
 };
@@ -172,10 +197,87 @@ const readGeometry = (follow: Follow, entries: PdfDictionaryEntries): Geometry =
   return { width, height, components, bitsPerComponent: bits.value };
 };
 
+interface JpegImage {
+  readonly stream: Extract<PdfObject, { kind: 'stream' }>;
+  readonly filters: ReadonlyArray<StreamFilter>;
+  readonly follow: Follow;
+  readonly deref: Follow;
+  readonly components: number;
+  readonly bitsPerComponent: number;
+  readonly maxRowBytes: number;
+  readonly maxDecodedBytes: number;
+  readonly maxProcessedBytes: number | undefined;
+  readonly maxFilterOutputBytes: number | undefined;
+  readonly maxCoefficientBytes: number;
+  readonly onWarning: ((warning: LoadWarning) => void) | undefined;
+}
+
+// An image whose last filter is DCTDecode: the filters before it are decoded whole and the JPEG's headers read here, so that the frame, which its rows follow, is checked before the call returns, as renderPage reads it.
+const openJpegImage = (image: JpegImage): (() => Generator<Uint8Array<ArrayBuffer>>) => {
+  const { stream, filters, maxRowBytes, maxDecodedBytes, maxProcessedBytes, maxFilterOutputBytes } = image;
+  // ISO 32000-1:2008, 7.4.8: DCTDecode decodes to 8 bits per component.
+  if (image.bitsPerComponent !== 8) {
+    throw invalid('BitsPerComponent is not 8, which DCTDecode decodes to');
+  }
+  // The filters before DCTDecode are decoded whole, as decodeStream decodes them, so the image row does not bound their predictor rows.
+  for (const parameters of checkedPredictors(filters, image.follow)) {
+    checkRow(predictorRowBytes(parameters), 'a predictor row', maxRowBytes);
+  }
+  const colorTransform = readColorTransform(filters.at(-1)?.parameters, image.follow);
+  const encoded = readStreamBytes(stream.data);
+  const warnings: Array<LoadWarning> = [];
+  let data: StreamBytes = encoded;
+  if (filters.length > 1) {
+    // The JPEG decoder reads its data whole, so the filters before it are decoded here, charged to the call as decodeStream charges them, within maxProcessedBytes and maxFilterOutputBytes when they are set (CWE-409).
+    const operation = currentMeter();
+    const meter = maxProcessedBytes === undefined ? operation : processedBytesBudget(maxProcessedBytes, [operation]);
+    data = decodeOwnedStream(
+      { kind: 'stream', dictionary: stream.dictionary, data: encoded },
+      {
+        maxDecodedBytes,
+        meter,
+        ...(maxFilterOutputBytes === undefined ? null : { outputMeter: new FilterOutputMeter(maxFilterOutputBytes, meter) }),
+        warn: warning => {
+          warnings.push(warning);
+        },
+        deref: image.deref,
+      },
+      true,
+      undefined,
+    ).data;
+  }
+  const opened = openJpegRows(data, {
+    colorTransform,
+    maxDecodedBytes,
+    maxCoefficientBytes: image.maxCoefficientBytes,
+    channels: image.components,
+    scaleOf: undefined,
+  });
+  // The rows follow the frame, which takes precedence over Width and Height, as renderPage reads it; ISO 32000-1:2008, 7.4.8 and 8.9.5.1 do not say which applies.
+  const { jpeg } = opened;
+  checkRow(jpeg.width * jpeg.components, 'an image row', maxRowBytes);
+  const { onWarning } = image;
+  return function* (): Generator<Uint8Array<ArrayBuffer>> {
+    const meter = runningMeter;
+    // Data that no filter before DCTDecode decoded is read again for the rows, and charged here; the filters' input and output were charged to the call.
+    if (filters.length === 1) {
+      meter.charge(encoded.byteLength);
+    }
+    // The JPEG's own output is charged to the read's budgets, and not counted against maxFilterOutputBytes.
+    yield* jpegRows(opened, meter, HELD);
+    if (onWarning !== undefined) {
+      for (const warning of warnings) {
+        onWarning(warning);
+      }
+    }
+  };
+};
+
 /**
  * Opens the rows of the image XObject `reference` names, inside the running operation: resolves the stream, checks its filters, reads its geometry, checks `options` and every row size against maxRowBytes, and reads the decode parameters its filters read, telling `options.onIndirectRead` of each follow, so that every refusal that needs no data is thrown here.
  * Returns the reading itself, to run inside the steps of a read: it charges the encoded bytes once and each filter's output to the running meter, and nothing for the rows it copies out of the data, and yields Height rows of ceil(Width × components × BitsPerComponent / 8) bytes (ISO 32000-1:2008, 8.9.3), each a fresh array, reading no chunk past the last row; with `options.onWarning`, it then takes the step that option describes when it is asked for the row after the last.
  * A filter that ends or fails reads the output of the filters before it on only while each is within `maxDecodedBytes`, the document's limit on a filter's output, as streamedChunks describes.
+ * DCTDecode is read as the last filter only: the call decodes the filters before it whole and reads the JPEG's headers, checking BitsPerComponent 8, the frame's components against the colour space's, its coefficient bytes against `options.maxCoefficientBytes` and its row against maxRowBytes, and the reading yields the frame's rows through the decoder `renderPage` uses, charging the encoded bytes of data no filter decoded, the coefficient bytes of each scan and each MCU row's output to the running meter.
  */
 export const openImageRows = (
   objects: EditedObjects,
@@ -187,6 +289,7 @@ export const openImageRows = (
   const maxRowBytes = readCount(options, 'maxRowBytes') ?? DEFAULT_MAX_ROW_BYTES;
   const predictorRows = readPredictorRows(options);
   const maxFilterOutputBytes = readCount(options, 'maxFilterOutputBytes');
+  const maxCoefficientBytes = readCount(options, 'maxCoefficientBytes', 1) ?? DEFAULT_MAX_COEFFICIENT_BYTES;
   const observer = typeof options === 'object' && options !== null && 'onIndirectRead' in options ? options.onIndirectRead : undefined;
   if (observer !== undefined && !isIndirectReadObserver(observer)) {
     throw new InvalidArgumentError('onIndirectRead must be a function', 'stream-options');
@@ -210,11 +313,28 @@ export const openImageRows = (
   const follow = observer === undefined ? deref : observedFollow(resolve, observer, show);
   const stream = resolveStream(objects, reference, follow);
   const filters = readStreamFilters(stream, follow);
-  const refused = filters.find(({ name }) => !STREAM_FILTERS.has(name));
+  const dct = filters.at(-1)?.name === 'DCTDecode';
+  const refused = filters.find(({ name }, index) => !STREAM_FILTERS.has(name) && !(dct && index === filters.length - 1));
   if (refused !== undefined) {
     throw new UnsupportedFeatureError(`the ${refused.name} filter is not supported for reading rows`, 'stream-filter');
   }
   const { width, height, components, bitsPerComponent } = readGeometry(follow, stream.dictionary);
+  if (dct) {
+    return openJpegImage({
+      stream,
+      filters,
+      follow,
+      deref,
+      components,
+      bitsPerComponent,
+      maxRowBytes,
+      maxDecodedBytes,
+      maxProcessedBytes: readCount(options, 'maxProcessedBytes'),
+      maxFilterOutputBytes,
+      maxCoefficientBytes,
+      onWarning,
+    });
+  }
   // ISO 32000-1:2008, 8.9.3: each row starts on a byte boundary.
   const size = Math.ceil((width * components * bitsPerComponent) / 8);
   checkRow(size, 'an image row', maxRowBytes);
