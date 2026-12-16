@@ -1,3 +1,7 @@
+import type { HeldCount } from '../../error/heldCount.ts';
+
+import { HeldMirror } from '../../error/heldCount.ts';
+
 /**
  * The bytes a FontPrograms store counts by default: 25,165,824 (24 MiB).
  * Embedded programs are nearly always subsets, which count far less. Among whole programs it holds one program at the default `maxDecodedBytes` of 16 MiB with the charset of 65,535 glyphs, or the single face of Noto Sans CJK Regular or Bold as a CIDFontType0C program (counted 18.4 and 18.9 MiB), or IPAGothic as a TrueType program (counted 7.3 MiB) three times over as separate streams; two of the Noto faces, or one with IPAGothic, do not fit together. Each TrueType program can count up to 3,670,016 bytes more for the component glyphs it keeps for reuse, as its composite glyphs are read.
@@ -15,6 +19,7 @@ interface Held<Value> {
  * The font programs one caller keeps, each counted at the bytes its caller states, at most `maxBytes` (DEFAULT_FONT_PROGRAM_BYTES by default) in all.
  * A value is kept under a key, a string or the Uint8Array it was read from, compared by identity. A pinned value stays until the store is dropped or a value is added in its place under its key; any other is dropped, least recently used first, when a value added or grown needs its room. A value that does not fit beside the pinned ones, even with every other value dropped, is not kept, and nothing is dropped for it.
  * A key that is a Uint8Array keeps the whole buffer it lies in alive, which `bufferBytes` gives a caller to count.
+ * With `held`, it takes through it what a value counts, and the bytes `reserve` makes room for until the next change, once it has dropped the values that make room for them and before the value is kept or grown, giving back what it drops, and everything at `releaseHeld`.
  */
 export class FontPrograms<Value> {
   readonly maxBytes: number;
@@ -23,9 +28,16 @@ export class FontPrograms<Value> {
   private pinnedBytes = 0;
   // The buffers that values pinned under a Uint8Array key lie in.
   private readonly pinnedBuffers = new WeakSet<ArrayBufferLike>();
+  private readonly heldBytes: HeldMirror;
 
-  constructor(maxBytes: number = DEFAULT_FONT_PROGRAM_BYTES) {
+  constructor(maxBytes: number = DEFAULT_FONT_PROGRAM_BYTES, held?: HeldCount) {
     this.maxBytes = maxBytes;
+    this.heldBytes = new HeldMirror(held);
+  }
+
+  /** Gives back what the store took through `held`, when its caller drops it. */
+  releaseHeld(): void {
+    this.heldBytes.to(0);
   }
 
   /** The bytes the kept values count for. */
@@ -71,6 +83,7 @@ export class FontPrograms<Value> {
     }
     // The check above is the one makeRoom makes once `previous` is removed, so the room is always made.
     this.makeRoom(bytes, undefined);
+    this.heldBytes.to(this.held + bytes);
     this.entries.set(key, { value, bytes, pinned });
     this.held += bytes;
     if (pinned) {
@@ -91,6 +104,7 @@ export class FontPrograms<Value> {
     if (!this.makeRoom(bytes, key)) {
       return false;
     }
+    this.heldBytes.to(this.held + bytes);
     held.bytes += bytes;
     this.held += bytes;
     if (held.pinned) {
@@ -101,7 +115,11 @@ export class FontPrograms<Value> {
 
   /** Drops unpinned values least recently used first until `bytes` more fit; false, with nothing dropped, when they cannot fit beside the pinned values. */
   reserve(bytes: number): boolean {
-    return this.makeRoom(bytes, undefined);
+    if (!this.makeRoom(bytes, undefined)) {
+      return false;
+    }
+    this.heldBytes.to(this.held + bytes);
+    return true;
   }
 
   /** Drops every unpinned value. */
@@ -111,6 +129,7 @@ export class FontPrograms<Value> {
         this.remove(key, held);
       }
     }
+    this.heldBytes.to(this.held);
   }
 
   private remove(key: string | Uint8Array, held: Held<Value>): void {

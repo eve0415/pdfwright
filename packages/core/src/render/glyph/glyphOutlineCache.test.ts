@@ -2,6 +2,9 @@ import type { CachedGlyphResult } from './glyphOutlineCache.ts';
 
 import { describe, expect, it } from 'vitest';
 
+import { ResourceLimitError } from '../../error/resourceLimitError.ts';
+import { HeldBytes } from '../heldBytes.ts';
+
 import { cachedBytes, cachedFontBytes, DEFAULT_GLYPH_OUTLINE_CACHE_BYTES, GlyphOutlineCache } from './glyphOutlineCache.ts';
 
 // Fonts of instance keys of 2 characters, each counted as 132 bytes while a result of it is kept. A cache numbers its fonts from 0 in the order it first keeps a result of each, so the first font's results are kept under keys such as 0#1.
@@ -378,5 +381,57 @@ describe('GlyphOutlineCache', () => {
     expect(cache.get(F1, 1)).toBe(kept);
     expect(cache.get(F1, 2)?.kind).toBe('type3');
     expect(cache.size).toBe(132 + 700 + 102);
+  });
+});
+
+describe('GlyphOutlineCache with a held count', () => {
+  it('takes what a result counts once eviction has made room for it, gives back what it evicts, and everything at releaseHeld', () => {
+    // Room for one font of 132 bytes and two results of 700.
+    const held = new HeldBytes().account('The glyph outline cache');
+    const cache = new GlyphOutlineCache(1532, held);
+    const steps: Array<[number, number]> = [];
+    const step = (): void => {
+      steps.push([cache.size, held.rawBytes]);
+    };
+    cache.set(F1, 1, unit(1));
+    step();
+    cache.set(F1, 2, unit(2));
+    step();
+    // A third result of F1 evicts the first.
+    cache.set(F1, 3, unit(3));
+    step();
+    // A result of F2 needs its font's 132 bytes too, which evicts both results of F1 and F1 with them.
+    cache.set(F2, 1, unit(1));
+    step();
+    // A result past the bound alone replaces F2's first and keeps nothing.
+    cache.set(F2, 1, outline(1, 1000));
+    step();
+    cache.set(F3, 1, unit(1));
+    cache.releaseHeld();
+    step();
+    expect(steps).toStrictEqual([
+      [832, 832],
+      [1532, 1532],
+      [1532, 1532],
+      [832, 832],
+      [0, 0],
+      [832, 0],
+    ]);
+    expect(held.peakBytes).toBe(1532);
+  });
+
+  it('keeps nothing new when the ledger refuses, having given back what it evicted', () => {
+    const ledger = new HeldBytes({ maxBytes: 1400, reason: 'max-processed-bytes' });
+    const held = ledger.account('The glyph outline cache');
+    const cache = new GlyphOutlineCache(1532, held);
+    cache.set(F1, 1, unit(1));
+    ledger.account('Another holder').reserve(500);
+    // 832 + 700 would pass the 1,400 the ledger has with 500 taken elsewhere.
+    const over = (): void => {
+      cache.set(F1, 2, unit(2));
+    };
+    expect(over).toThrow(ResourceLimitError);
+    expect(over).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
+    expect([cache.size, held.rawBytes, cache.get(F1, 2)]).toStrictEqual([832, 832, undefined]);
   });
 });

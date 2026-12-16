@@ -16,3 +16,26 @@ export interface HeldMultiplier {
   readonly numerator: number;
   readonly denominator: number;
 }
+
+/** Keeps what a cache has taken through a HeldCount equal to the bytes it counts, taking or giving back the difference at each change, so that the cache reserves as it grows and releases as it evicts or drops; with no HeldCount it does nothing. */
+export class HeldMirror {
+  private readonly held: HeldCount | undefined;
+  private taken = 0;
+
+  constructor(held?: HeldCount) {
+    this.held = held;
+  }
+
+  /** Takes or gives back the difference between `bytes` and what is taken, so that `bytes` are taken. */
+  to(bytes: number): void {
+    if (this.held === undefined) {
+      return;
+    }
+    if (bytes > this.taken) {
+      this.held.reserve(bytes - this.taken);
+    } else if (bytes < this.taken) {
+      this.held.release(this.taken - bytes);
+    }
+    this.taken = bytes;
+  }
+}
