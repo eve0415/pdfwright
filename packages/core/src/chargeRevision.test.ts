@@ -3503,6 +3503,45 @@ const chargeMeasurements = () => {
           },
         };
       }),
+    // Object stream 90 costs 518 bytes and stream 91 costs 525, so the bound pins stream 90 alone, and reading stream 91 leaves it pinned.
+    'get.compressedOverPinnedBound': () =>
+      chargedOn(() => {
+        const document = loadDocument(inputs.twoObjectStreamsSource, { parsedObjectCacheBytes: 0, maxPinnedObjectStreamBytes: 518 });
+        return {
+          documents: [document],
+          call: () => {
+            for (const number of [20, 21, 20]) {
+              document.get(pdfReference(number, 0));
+            }
+          },
+        };
+      }),
+    'get.compressedHeldPastPinnedBound': () =>
+      chargedOn(() => {
+        const document = loadDocument(inputs.twoObjectStreamsSource, { parsedObjectCacheBytes: 0, maxPinnedObjectStreamBytes: 0 });
+        return {
+          documents: [document],
+          call: () => {
+            for (const number of [20, 1, 20]) {
+              document.get(pdfReference(number, 0));
+            }
+          },
+        };
+      }),
+    // The first read, an operation of its own, decodes object stream 90 and keeps it for that operation only, so the measured read of its member decodes it again.
+    'get.compressedAfterHeldOperation': () =>
+      chargedOn(() => {
+        const document = loadDocument(inputs.twoObjectStreamsSource, { parsedObjectCacheBytes: 0, maxPinnedObjectStreamBytes: 0 });
+        document.get(pdfReference(20, 0));
+        return {
+          documents: [document],
+          call: () => {
+            for (const number of [1, 20]) {
+              document.get(pdfReference(number, 0));
+            }
+          },
+        };
+      }),
     'read.pagedStream': () => chargedPaged(document => document.read(pdfReference(22, 0))),
     'read.pagedStreamDictionary': () => chargedPaged(document => document.read(pdfReference(22, 0), { streamData: 'omit' })),
     'encodedStream.pagedStream': () => chargedPaged(document => document.encodedStream(pdfReference(22, 0))),

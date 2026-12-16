@@ -45,5 +45,8 @@
  * They include `convertToCmyk`, whose check before each pass, in that call or a later one on the same document, decodes an ICC profile stream it has read before only when the stream was replaced or parsed again since, or names its Filter or DecodeParms through a reference.
  * They include a full save, read with `toBytes`, of a document whose image `convertToCmyk` converted, which generates the converted image once to write the file and derive its identifier, and once more for the read. When the save discards a packed layout for the unpacked one, it keeps the image length it measured, so it generates the image again only to derive an identifier.
  * They include `renderPage` of a 200 by 200 page, under a `maxRenderBytes` that fits one row of the accumulating scan's scratch and not the whole box's, of a triangle filled and stroked, filled through a shading pattern and filled through a tiling pattern, of a fill under a text clip and of two fills under a triangular clip, each drawn and charged for what follows its first scan.
+ * They include `get` of members of two Flate object streams in turn, the first again last, at a `maxPinnedObjectStreamBytes` that the first stream fits alone and the second does not, which leaves the first stream pinned when the second is read.
+ * They include `get` of a member of a Flate object stream, of an object outside it and of the member again, at a `maxPinnedObjectStreamBytes` of 0 inside one budget's entry, which decodes the stream once and holds it for the rest of the entry.
+ * They include `get` of an object outside a Flate object stream and of a member of it, at a `maxPinnedObjectStreamBytes` of 0, after an earlier operation read that member, which decodes the stream again because it was held only for the earlier operation.
  */
-export const CHARGE_REVISION: number = 58;
+export const CHARGE_REVISION: number = 59;
