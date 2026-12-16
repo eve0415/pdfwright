@@ -317,16 +317,20 @@ export class ObjectStore {
     if (object.value.kind === 'stream' && !isUint8Array(object.value.data)) {
       this.streamKeys.set(object.value.data, object.objectNumber);
     }
+    const key = operationKey();
     // CWE-770: the parsed objects kept between operations cost at most the budget, so one that alone costs more is kept only while the operation that read it runs.
     if (cost > this.context.parsedObjectCacheBytes) {
       if (earlier !== undefined) {
         this.cache.delete(object.objectNumber);
       }
-      const key = operationKey();
       if (key !== undefined) {
         this.heldObjects.set(key, object);
       }
       return;
+    }
+    // A copy held by a parse nested in this one would otherwise be served once the cache evicts this copy.
+    if (key !== undefined && this.heldObjects.get(key)?.objectNumber === object.objectNumber) {
+      this.heldObjects.delete(key);
     }
     this.cache.set({ object, cost, older: undefined, newer: undefined });
     this.cached += cost;

@@ -1717,6 +1717,40 @@ describe('the budget of parsed objects', () => {
       [3, 26, 102, 23, 101, 3, 23],
     ]);
   });
+
+  it('serves the cached copy of an object, not the one held for the operation, after a parse nested in its own parse found it too large to cache', () => {
+    // As above, the parse of in-file stream 3 parses it again through its Length 26 in stream 102 and DecodeParms 23 in stream 101, and the inner copy's data runs to the endstream keyword, taking in the four spaces the 3 bytes of the outer copy leave out.
+    const pdf = buildPdf([
+      {
+        xref: 'stream',
+        objects: [
+          { number: 3, body: '<< /Length 26 0 R >>\nstream\nxyz    \nendstream' },
+          { number: 7, body: '(an ordinary cache entry)' },
+        ],
+        objectStreams: [
+          { number: 101, members: [{ number: 23, body: '<< >>' }], dictionary: '/DecodeParms 3 0 R' },
+          { number: 102, members: [{ number: 26, body: '3' }], dictionary: '/DecodeParms 23 0 R' },
+        ],
+      },
+    ]);
+    // A segment boundary after xyz leaves the outer copy's data in one segment, a view that costs nothing, and splits the inner copy's across two, so the inner copy costs 928 + 640 = 1,568, more than the budget, and is held, while the outer copy costs 928 and is cached. The first x in the file starts xyz.
+    const cut = pdf.bytes.indexOf(0x78) + 3;
+    const context = contextOf([], { parsedObjectCacheBytes: 1300 });
+    const source = new ByteSource([pdf.bytes.subarray(0, cut), pdf.bytes.subarray(cut)]);
+    const chain = readSectionChain(source, { startxref: lastSection(pdf.sections), shift: 0 }, context);
+    const store = new ObjectStore(source, ObjectIndex.fromSections(searchOrder(chain)), context);
+    // Object 7 costs 40 × 25 + 128 = 1,128, so reading it evicts the cached copy of 3 before 3 is read again.
+    const read = (): ReadonlyArray<string> =>
+      inOperation(() => {
+        const first = data(store.resolve(3, 0));
+        store.resolve(7, 0);
+        return [first, data(store.resolve(3, 0))];
+      });
+    expect([read(), read()]).toStrictEqual([
+      ['xyz', 'xyz'],
+      ['xyz', 'xyz'],
+    ]);
+  });
 });
 
 describe('nested resolution', () => {
