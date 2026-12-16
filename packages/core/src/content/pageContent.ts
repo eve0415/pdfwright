@@ -31,7 +31,8 @@ const label = (index: number): string => `content stream ${String(index)}`;
 
 /**
  * Decodes the streams of a page's Contents entry, a stream or an array of streams (ISO 32000-1:2008, 7.7.3.3, Table 30), in order.
- * A stream that cannot be decoded is left out and reported; together the streams are held under the document's maxDecodedBytes, past which ResourceLimitError is thrown.
+ * An item that cannot be read, is not a stream or cannot be decoded is left out and reported, and the items after it are still read (7.8.2); a null item, or a reference to a missing object, is skipped without a report (7.3.10).
+ * Together the streams are held under the document's maxDecodedBytes, past which ResourceLimitError is thrown.
  */
 export const pageContent = (document: DocumentInternals, page: PageEntry): PageContent => {
   const problems: Array<ContentProblem> = [];
@@ -43,7 +44,17 @@ export const pageContent = (document: DocumentInternals, page: PageEntry): PageC
     const items = contents?.kind === 'array' ? contents.items : [dictionary.kind === 'dictionary' ? dictionary.entries.get(CONTENTS) : undefined];
     let total = 0;
     for (const [index, item] of items.entries()) {
-      const stream = document.objects.deref(item);
+      let stream;
+      try {
+        stream = document.objects.deref(item);
+      } catch (error: unknown) {
+        if (!unreadable(error)) {
+          throw error;
+        }
+        // 7.8.2: the page's content is the concatenation of its streams, so one that cannot be read leaves the others to be read.
+        problems.push(problem(`${label(index)} cannot be read: ${error.message}`, error.reason));
+        continue;
+      }
       // 7.3.10: a reference to a missing object is a reference to null, which contributes no content.
       if (stream === undefined || stream.kind === 'null') {
         continue;
