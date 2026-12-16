@@ -231,14 +231,6 @@ const isBoundary = (byte: number | undefined): boolean => byte === undefined || 
 
 const isDigit = (byte: number | undefined): boolean => byte !== undefined && byte >= 0x30 && byte <= 0x39;
 
-const skipDigitsBack = (source: ByteSource, end: number): number => {
-  let position = end;
-  while (position > 0 && isDigit(source.byteAt(position - 1))) {
-    position--;
-  }
-  return position;
-};
-
 const skipDigitsForward = (source: ByteSource, start: number): number => {
   let position = start;
   while (isDigit(source.byteAt(position))) {
@@ -255,32 +247,50 @@ const latin1 = (bytes: Uint8Array): string => {
   return text;
 };
 
-const skipWhitespaceBack = (source: ByteSource, end: number): number => {
-  let position = end;
-  while (position > 0 && isWhitespace(source.byteAt(position - 1) ?? 0)) {
-    position--;
-  }
-  return position;
-};
+// CWE-834: a walk back from one keyword obj has no length bound of its own, and its bytes lie before the keyword, which the scan has charged already, so it charges nothing; it asks the running operation's stop checks each time it has walked another STOP_POLL_BYTES, counted on its own, so that it moves no ask of the charged work after it.
+class WalkBack {
+  private readonly source: ByteSource;
+  private walked = 0;
 
-// Walks back from the keyword obj over white space, the generation, white space and the object number, which must follow a delimiter, white space or the start of the file.
+  constructor(source: ByteSource) {
+    this.source = source;
+  }
+
+  // The first offset of the run of bytes that `matches` accepts ending at `end`.
+  skip(end: number, matches: (byte: number | undefined) => boolean): number {
+    let position = end;
+    while (position > 0 && matches(this.source.byteAt(position - 1))) {
+      position--;
+      this.walked++;
+      if (this.walked % STOP_POLL_BYTES === 0) {
+        currentMeter().poll();
+      }
+    }
+    return position;
+  }
+}
+
+const isWhitespaceByte = (byte: number | undefined): boolean => isWhitespace(byte ?? 0);
+
+// ISO 32000-1:2008, 7.3.10: walks back from the keyword obj over white space, the generation, white space and the object number, which must follow a delimiter, white space or the start of the file.
 const headerStart = (source: ByteSource, keyword: number): number | undefined => {
   if (!isBoundary(source.byteAt(keyword + 3))) {
     return undefined;
   }
-  const generationEnd = skipWhitespaceBack(source, keyword);
+  const walk = new WalkBack(source);
+  const generationEnd = walk.skip(keyword, isWhitespaceByte);
   if (generationEnd === keyword) {
     return undefined;
   }
-  const generationStart = skipDigitsBack(source, generationEnd);
+  const generationStart = walk.skip(generationEnd, isDigit);
   if (generationStart === generationEnd) {
     return undefined;
   }
-  const numberEnd = skipWhitespaceBack(source, generationStart);
+  const numberEnd = walk.skip(generationStart, isWhitespaceByte);
   if (numberEnd === generationStart) {
     return undefined;
   }
-  const numberStart = skipDigitsBack(source, numberEnd);
+  const numberStart = walk.skip(numberEnd, isDigit);
   if (numberStart === numberEnd || !isBoundary(source.byteAt(numberStart - 1)) || numberEnd - numberStart > 10) {
     return undefined;
   }
