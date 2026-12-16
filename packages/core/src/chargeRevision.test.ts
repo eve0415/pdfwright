@@ -195,6 +195,7 @@ const expectedInputs = {
   evictedClipProgramSource: '7c6622058290c07e64bf9c43bf62f2252dfddac5d899dda9b5779235458acab0',
   evictedClipProvided: 'cc6606869778be90bcb6d775ecc16e793f5ca70081392aa34173cb5175a50252',
   forwardedWarningsSource: '10ee8a1364a343451a64e1f2e4af957af72bd98f2630867a589b09ec5d694136',
+  unreadableContentsItemSource: 'f69a8752140db10b309cbfbf6a236ce9f48239d4358165786b9b036f9a14a7c0',
   reloadedFontSource: '1c7228f4afdbddbaf5e0b1e49d1b52ec50b77c597af1ed18c9bcb2772422b9d4',
   reloadedProgramSource: '7d7aa95cf94e555dd7b27606e549272edb65ee459d5af7b3171ac108522733e9',
   droppedTextSource: '975497f84ab950be02acac9aaed965bdf22462e4308d54d773de02db2b34855c',
@@ -2665,6 +2666,22 @@ const forwardedWarningsSource = (): Uint8Array<ArrayBuffer> =>
     },
   ]).bytes;
 
+// A page whose Contents is [4 0 R 5 0 R], where object 4 does not parse and stream 5 fills a rectangle, so that the render reports the first item and goes on to read, interpret and draw the second (ISO 32000-1:2008, 7.8.2).
+const unreadableContentsItemSource = (): Uint8Array<ArrayBuffer> =>
+  buildPdf([
+    {
+      xref: 'classic',
+      trailer: '/Root 1 0 R',
+      objects: [
+        { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+        { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+        { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 40 30]/Resources<<>>/Contents[4 0 R 5 0 R]>>' },
+        { number: 4, body: '<</A [ 1 2' },
+        { number: 5, body: streamBody('', '1 0 0 rg 3 4 30 20 re f') },
+      ],
+    },
+  ]).bytes;
+
 // An axial shading painted three times with sh, whose Function, a calculator program, is built and evaluated at the first paint, and each later paint charges its evaluation again without running it.
 const repeatedShadingSource = (): Uint8Array<ArrayBuffer> =>
   renderSource('/Shading<</Sh 10 0 R>>', 'q 3 4 30 20 re W n /Sh sh /Sh sh /Sh sh Q', [
@@ -3327,6 +3344,7 @@ const inputs = {
   refusedShadingBuildSource: refusedShadingBuildSource(),
   clippedFillLimitSource: clippedFillLimitSource(),
   forwardedWarningsSource: forwardedWarningsSource(),
+  unreadableContentsItemSource: unreadableContentsItemSource(),
   reloadedFontSource: reloadedFontSource(),
   reloadedProgramSource: reloadedProgramSource(),
   droppedTextSource: droppedTextSource(),
@@ -4139,6 +4157,7 @@ const chargeMeasurements = () => {
         fontProvider: () => inputs.evictedClipProvided,
       }),
     'renderPage.forwardedWarnings': () => rendered(inputs.forwardedWarningsSource),
+    'renderPage.unreadableContentsItem': () => rendered(inputs.unreadableContentsItemSource),
     'renderPage.keptFontEntries': () => rendered(inputs.keptFontEntriesSource),
     'renderPage.longFilterName': () => rendered(inputs.longFilterNameSource),
     'renderPage.rowCacheMisses': () => drawn(inputs.rowCacheMissesSource),
