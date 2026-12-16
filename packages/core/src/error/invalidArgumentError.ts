@@ -8,7 +8,7 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `color-conversion` — An incremental save cannot carry the colour conversion.
  * - `xref-entry-offset` — An incremental save of a document loaded with `headerValidation: 'on-read'` would keep a cross-reference entry whose offset does not hold its object.
  * - `invalid-save-options` — The save options are not an object or name an invalid save mode.
- * - `invalid-image-options` — Image input mixes raw, encoded or prepared fields, names an invalid filter or supplies invalid limits.
+ * - `invalid-image-options` — Image input mixes raw, encoded or prepared fields, names an invalid filter or alpha, or supplies invalid limits.
  * - `image-data-length` — Flate image data does not fill the declared row layout.
  * - `image-predictor-layout` — Flate predictor parameters disagree with the image layout.
  * - `image-jpeg-layout` — A JPEG frame disagrees with the declared image layout.

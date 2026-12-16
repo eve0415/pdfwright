@@ -4,9 +4,10 @@ import type { Separation, SeparationRecord } from './separation.ts';
 
 import { borrowBytes } from '../bytes/fixedBytes.ts';
 import { isUint8Array, isUint8ClampedArray } from '../bytes/isUint8Array.ts';
+import { allocate } from '../error/allocation.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ValidationError } from '../error/validationError.ts';
-import { deflateZlib } from '../flate/deflate.ts';
+import { ZlibDeflater, deflateZlib } from '../flate/deflate.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfInteger, pdfName, pdfReference } from '../object/pdfObject.ts';
 
@@ -23,7 +24,10 @@ export interface ImageSamples {
   decodeParms?: never;
 }
 
-/** Pixel dimensions with raw samples. Ordinary images use 8-bit components, stencils use packed 1-bit rows, and a gray soft mask may have its own dimensions (ISO 32000-1:2008, 8.9.5.1 and 11.6.5). Invalid raw layouts throw ValidationError. */
+/** Whether raw 8-bit samples carry alpha: `'none'`, the default, or `'last'`, one straight (unpremultiplied) alpha byte after each pixel's colour components, as in RGBA. Interleaved alpha is written as the colour samples plus a same-size DeviceGray soft mask without Matte, or as the colour samples alone when every alpha is 255 (ISO 32000-1:2008, 11.6.5.2 and 11.6.5.3, Table 145). */
+export type ImageAlpha = 'none' | 'last';
+
+/** Pixel dimensions with raw samples. Ordinary images use 8-bit components, stencils use packed 1-bit rows, and a gray soft mask may have its own dimensions (ISO 32000-1:2008, 8.9.5.1 and 11.6.5). Invalid raw layouts throw ValidationError; an invalid `alpha`, and `alpha: 'last'` with a soft mask or a stencil, throw InvalidArgumentError with reason `invalid-image-options`. */
 export type ImageOptions = ImageSamples & {
   /** Direct registration may omit the prepared source or set it to undefined. */
   source?: undefined;
@@ -37,10 +41,13 @@ export type ImageOptions = ImageSamples & {
     | {
         /** Eight-bit samples in a named colour space. Separation bytes are ink amounts, 255 meaning tint 1 (ISO 32000-1:2008, 8.6.6.4, NOTE 5). */ colorSpace: ImageColorSpace;
         bitsPerComponent: 8;
+        /** `'last'` reads one alpha byte after each pixel's colour components, so the samples hold width × height × (components + 1) bytes; it cannot be combined with `softMask`. */
+        alpha?: ImageAlpha;
       }
     | {
         /** One-bit stencil painted with the current nonstroking colour. DCTDecode is not accepted for stencils. */ colorSpace: 'ImageMask';
         bitsPerComponent: 1;
+        alpha?: never;
       }
   );
 
@@ -56,9 +63,11 @@ export interface ImageLayout {
   readonly bitsPerComponent: 1 | 8;
 }
 
-/** Pixel dimensions and raw samples to encode once, independently of a document's colour spaces. Invalid dimensions, sample lengths or component layouts throw ValidationError without a reason; encoded data fields throw InvalidArgumentError with reason `invalid-image-options`. */
+/** Pixel dimensions and raw samples to encode once, independently of a document's colour spaces. Invalid dimensions, sample lengths or component layouts throw ValidationError without a reason; encoded data fields, an invalid `alpha`, and `alpha: 'last'` with a soft mask or 1-bit samples throw InvalidArgumentError with reason `invalid-image-options`. */
 export type PrepareImageOptions = ImageSamples &
   ImageLayout & {
+    /** `'last'` reads one alpha byte after each pixel's `components` colour bytes, so RGBA is `components: 3, alpha: 'last'`; the samples then hold width × height × (components + 1) bytes. */
+    alpha?: ImageAlpha;
     /** Optional 8-bit gray alpha samples with independent dimensions (ISO 32000-1:2008, 11.6.5.3). */
     softMask?: ImageSamples & { width: number; height: number };
   };
@@ -93,6 +102,7 @@ export interface ImageSourceOptions {
   decodeParms?: never;
   bitsPerComponent?: never;
   softMask?: never;
+  alpha?: never;
 }
 
 export interface SoftMaskRecord extends ImageEncoding {
@@ -138,6 +148,9 @@ const checkedSamples = (samples: unknown, expected: number, lengthError: string)
 };
 
 const checkImageInputOptions = (input: ImageInput): void => {
+  if ('alpha' in input && !('samples' in input)) {
+    throw new InvalidArgumentError('interleaved alpha applies to raw samples only', 'invalid-image-options');
+  }
   if ('samples' in input) {
     if ('data' in input || 'filter' in input || 'decodeParms' in input) {
       throw new InvalidArgumentError('image samples cannot be combined with encoded data fields', 'invalid-image-options');
@@ -156,7 +169,54 @@ const refuseEncodedImage = (): never => {
   throw new InvalidArgumentError('encoded image data must be prepared with prepareFlateImage or prepareJpegImage', 'invalid-image-options');
 };
 
-export const encodeImage = (options: ImagePreparation, encodeData: EncodeImageData = refuseEncodedImage): PreparedImageRecord => {
+// Deflates one plane of interleaved 8-bit samples, `count` bytes at `offset` in every pixel of `stride` bytes, de-interleaving one row at a time into a reused buffer. The output is deflateZlib's for the plane joined (flate/deflate.ts:68-71).
+const deflatePlane = (
+  bytes: Uint8Array,
+  width: number,
+  { offset, count, stride }: { offset: number; count: number; stride: number },
+): Uint8Array<ArrayBuffer> => {
+  const row = allocate(Uint8Array, width * count, 'an image sample row');
+  const deflater = new ZlibDeflater();
+  for (let start = 0; start < bytes.length; start += width * stride) {
+    let target = 0;
+    for (let source = start + offset; target < row.length; source += stride - count) {
+      for (const end = source + count; source < end; source += 1) {
+        row[target] = bytes[source] ?? 0;
+        target += 1;
+      }
+    }
+    deflater.write(row);
+  }
+  return deflater.finish();
+};
+
+const isOpaque = (bytes: Uint8Array, offset: number, stride: number): boolean => {
+  for (let index = offset; index < bytes.length; index += stride) {
+    if (bytes[index] !== 255) {
+      return false;
+    }
+  }
+  return true;
+};
+
+const imageAlpha = (options: ImagePreparation & { readonly alpha?: ImageAlpha }): boolean => {
+  if (!('alpha' in options)) {
+    return false;
+  }
+  const alpha: unknown = options.alpha;
+  if (alpha !== undefined && alpha !== 'none' && alpha !== 'last') {
+    throw new InvalidArgumentError("image alpha must be 'none' or 'last'", 'invalid-image-options');
+  }
+  if (alpha === 'last' && (options.bitsPerComponent !== 8 || options.softMask !== undefined)) {
+    throw new InvalidArgumentError('interleaved alpha requires 8-bit samples and no soft mask', 'invalid-image-options');
+  }
+  return alpha === 'last';
+};
+
+export const encodeImage = (
+  options: ImagePreparation & { readonly alpha?: ImageAlpha },
+  encodeData: EncodeImageData = refuseEncodedImage,
+): PreparedImageRecord => {
   const { width, height, components, bitsPerComponent, softMask } = options;
   if (!validDimension(width) || !validDimension(height)) {
     throw new ValidationError('image dimensions must be positive integers');
@@ -165,9 +225,20 @@ export const encodeImage = (options: ImagePreparation, encodeData: EncodeImageDa
     throw new ValidationError('image component count or bit depth is invalid');
   }
   checkImageInputOptions(options);
+  const alpha = imageAlpha(options);
   // ISO 32000-1:2008, 8.9.3: components are interleaved per pixel and each row starts on a byte boundary.
-  const expected = bitsPerComponent === 1 ? Math.ceil(width / 8) * height : width * height * components;
+  const expected = bitsPerComponent === 1 ? Math.ceil(width / 8) * height : width * height * (alpha ? components + 1 : components);
   const bytes = 'samples' in options ? checkedSamples(options.samples, expected, 'image sample length does not match dimensions and colour space') : undefined;
+  if (alpha && bytes !== undefined) {
+    // The colour plane is deflated and released before the alpha plane, so one deflater is live at a time.
+    const stride = components + 1;
+    const data = deflatePlane(bytes, width, { offset: 0, count: components, stride });
+    // ISO 32000-1:2008, 11.6.5.2 and 11.6.5.3, Table 145: straight alpha is a same-size DeviceGray soft mask without Matte; an opaque image needs none.
+    const mask: SoftMaskRecord | undefined = isOpaque(bytes, components, stride)
+      ? undefined
+      : { width, height, data: deflatePlane(bytes, width, { offset: components, count: 1, stride }), filter: 'FlateDecode' };
+    return { width, height, components, bitsPerComponent, data, filter: 'FlateDecode', softMask: mask };
+  }
   // ISO 32000-1:2008, 11.6.5.3, Table 145: a soft mask is DeviceGray; without Matte its dimensions are independent of the image's.
   let mask: SoftMaskRecord | undefined;
   if (softMask !== undefined) {
@@ -238,6 +309,7 @@ export const createImageRecord = (
       'samples' in options ||
       'bitsPerComponent' in options ||
       'softMask' in options ||
+      'alpha' in options ||
       'data' in options ||
       'filter' in options ||
       'decodeParms' in options)
