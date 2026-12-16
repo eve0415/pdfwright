@@ -62,6 +62,15 @@ describe('editedObjectsHeldBytes', () => {
     const source = internalsOf(loadDocument(textPdfBytes({ pages: [{ content: '' }] })))?.objects.store.source;
     expect(source === undefined ? undefined : editedObjectsHeldBytes(changes, source)).toBe(128 + 224 + 1185 + 1279);
   });
+
+  it('counts an array of a million items, wider than the arguments one call can take', () => {
+    const count = 1_000_000;
+    const items = Array.from({ length: count }, (): PdfDirectObject => ({ kind: 'integer', value: 1 }));
+    const changes = new Map<number, ObjectChange>([[1, { generation: 0, value: { kind: 'array', items } }]]);
+    const source = internalsOf(loadDocument(textPdfBytes({ pages: [{ content: '' }] })))?.objects.store.source;
+    // 128 for the entry, 16 + 256 + n × 16 for the array and 16 + 80 for each integer.
+    expect(source === undefined ? undefined : editedObjectsHeldBytes(changes, source)).toBe(128 + 16 + 256 + count * 16 + count * 96);
+  });
 });
 
 describe('what a render counts of the document', () => {

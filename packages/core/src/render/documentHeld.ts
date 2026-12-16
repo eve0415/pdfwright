@@ -73,7 +73,9 @@ export const editedObjectsHeldBytes = (changes: ReadonlyMap<number, ObjectChange
           if (!seen.has(item.items)) {
             seen.add(item.items);
             bytes += OPERAND_ARRAY_BYTES + item.items.length * OPERAND_SLOT_BYTES;
-            pending.push(...item.items);
+            for (const entry of item.items) {
+              pending.push(entry);
+            }
           }
           break;
         case 'dictionary':
