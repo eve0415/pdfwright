@@ -2,10 +2,11 @@ import type { InspectWarningCode } from '../content/inspectWarning.ts';
 import type { InterpretOptions } from '../content/interpreter.ts';
 import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { LoadedDocument } from '../document/loadDocument.ts';
+import type { PagePlacement } from '../document/pageGeometry.ts';
 import type { CMapProvider } from '../font/cmap/cmapProvider.ts';
 import type { IccProfile } from '../icc/iccProfile.ts';
 import type { PdfDictionaryEntries } from '../object/pdfObject.ts';
-import type { RenderSize } from './page/deviceSpace.ts';
+import type { DeviceSpace, RenderSize } from './page/deviceSpace.ts';
 import type { FontProvider } from './page/drawText.ts';
 import type { RenderWarning, RenderWarningKind } from './page/renderWarnings.ts';
 
@@ -31,6 +32,7 @@ import { pdfName } from '../object/pdfObject.ts';
 import { MAX_COLORANT_NAME_BYTES, MAX_OMITTED_COLORANTS, OmittedColorants } from './colour/omittedColorants.ts';
 import { KEPT_SPACES_HELD, RenderColours } from './colour/renderColour.ts';
 import { compositeOntoPaper } from './composite.ts';
+import { holdDocument } from './documentHeld.ts';
 import { GLYPH_OUTLINE_HELD } from './glyph/glyphOutlineCache.ts';
 import { HeldBytes } from './heldBytes.ts';
 import { ImageReads } from './image/imageReads.ts';
@@ -495,7 +497,7 @@ const render = (
   options: RenderPageOptions,
   observe: (memory: RenderMemory) => void,
   given: RenderInterpretation | undefined,
-  held: HeldBytes,
+  ledger: HeldBytes | undefined,
 ): RenderedPage => {
   const settings = checked(options);
   const { keptStateScaleBytes } = settings;
@@ -508,12 +510,35 @@ const render = (
     );
   }
   const { maxPixels, maxRenderBytes } = settings;
+  const held = ledger ?? new HeldBytes();
   const memory = new RenderMemory({ maxPixels, maxRenderBytes }, held);
   // The holders other than the render buffers take through the ledger only while it has a bound of its own, so that without one they do no counting work and nothing they decide depends on it.
   const holding = held.limited ? held : undefined;
   observe(memory);
   const geometry = readPageGeometry(document, pageIndex, settings.box);
   const device = deviceSpace(geometry, settings.size, memory);
+  const { width, height } = device;
+  const release = holding === undefined ? undefined : holdDocument(document, parts, holding, width * height * 4);
+  try {
+    return paintPage(parts, pageIndex, options, settings, interpretation, memory, holding, geometry, device);
+  } finally {
+    release?.();
+  }
+};
+
+// Draws the page's content and chosen annotations into a new page buffer, with the holders other than the render buffers taking through `holding` when it is given.
+const paintPage = (
+  parts: DocumentInternals,
+  pageIndex: number,
+  options: RenderPageOptions,
+  settings: Checked,
+  interpretation: RenderInterpretation,
+  memory: RenderMemory,
+  holding: HeldBytes | undefined,
+  geometry: PagePlacement,
+  device: DeviceSpace,
+): RenderedPage => {
+  const { keptStateScaleBytes } = settings;
   const { width, height } = device;
   const rgba = new Uint8ClampedArray(width * height * 4);
   // ISO 32000-1:2008, 11.4.7: the page group is an isolated group composited onto the paper, so the page is drawn onto a transparent buffer, which a page on paper is composited onto opaque white at the end; a paint blended with what lies below it sees the page's own content there, never the paper.
@@ -669,7 +694,7 @@ export const renderPageInterpreted = (
   options: RenderPageOptions,
   observe: (memory: RenderMemory) => void,
   interpretation: RenderInterpretation | undefined,
-  held: HeldBytes = new HeldBytes(),
+  held?: HeldBytes,
 ): RenderedPage => {
   const given: unknown = options;
   if (typeof given !== 'object' || given === null || Array.isArray(given)) {

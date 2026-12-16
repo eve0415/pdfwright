@@ -1,3 +1,4 @@
+import type { ElasticCount } from '../error/heldCount.ts';
 import type { WorkMeter } from '../error/workBudget.ts';
 import type { BlankRun, ByteSource } from './byteSource.ts';
 
@@ -119,9 +120,19 @@ export class EndstreamIndex {
   readonly source: ByteSource;
   private readonly maxKeptBytes: number;
   private kept = 0;
+  // The count of the call running that the entries kept take through, and what it has taken.
+  private holding: { readonly count: ElasticCount; taken: number } | undefined = undefined;
   private readonly reserve = (bytes: number): boolean => {
     if (this.kept + bytes > this.maxKeptBytes) {
       return false;
+    }
+    const { holding } = this;
+    if (holding !== undefined) {
+      if (bytes > holding.count.room) {
+        return false;
+      }
+      holding.count.reserve(bytes);
+      holding.taken += bytes;
     }
     this.kept += bytes;
     return true;
@@ -145,6 +156,26 @@ export class EndstreamIndex {
   constructor(source: ByteSource, maxKeptBytes: number = MAX_KEPT_BYTES) {
     this.source = source;
     this.maxKeptBytes = maxKeptBytes;
+  }
+  /**
+   * Takes the bytes the index keeps through `count`, the call's count of what it holds, until the function returned is called, which gives them back and returns to the count attached before; what it keeps already is taken at once, refused as `count` refuses it.
+   * While it is attached, the index keeps no entry that does not fit in the count's room, as it keeps none past its own bound, so that a search that needs it reads and charges it again.
+   */
+  holdIn(count: ElasticCount): () => void {
+    count.reserve(this.kept);
+    const previous = this.holding;
+    this.holding = { count, taken: this.kept };
+    return () => {
+      const own = this.holding;
+      this.holding = previous;
+      if (own !== undefined && own.taken > 0) {
+        own.count.release(own.taken);
+      }
+      if (previous !== undefined && this.kept > previous.taken) {
+        previous.count.reserve(this.kept - previous.taken);
+        previous.taken = this.kept;
+      }
+    };
   }
 
   /** The bytes counted against the retention bound. */

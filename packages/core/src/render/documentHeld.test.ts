@@ -1,0 +1,116 @@
+import type { ObjectChange } from '../document/editedObjects.ts';
+import type { PdfDirectObject } from '../object/pdfObject.ts';
+import type { RenderPageOptions } from './renderPage.ts';
+
+import { describe, expect, it } from 'vitest';
+
+import { createBudget } from '../document/budget.ts';
+import { internalsOf } from '../document/documentInternals.ts';
+import { loadDocument } from '../document/loadDocument.ts';
+import { parsedDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
+import { textPdfBytes } from '../testing/textPdf.ts';
+
+import { editedObjectsHeldBytes } from './documentHeld.ts';
+import { HeldBytes } from './heldBytes.ts';
+import { renderPageInterpreted } from './renderPage.ts';
+
+const OPTIONS: RenderPageOptions = { size: { kind: 'resolution', pixelsPerInch: 72 } };
+
+// A bound no page here comes near, with a reason no limit of these pages uses, so that the ledger refuses nothing and every holder takes through it.
+const LARGE = { maxBytes: 2 ** 40, reason: 'max-processed-bytes' } as const;
+
+const latin1 = (text: string): Uint8Array => Uint8Array.from(text, character => character.charCodeAt(0));
+
+// What each holder took at its peak in a render of the first page of `document` under `held`.
+const peaks = (document: ReturnType<typeof loadDocument>, held: HeldBytes): Record<string, number> => {
+  createBudget([document]).run(() => renderPageInterpreted(document, 0, OPTIONS, () => undefined, undefined, held));
+  return Object.fromEntries(held.accounts.map(({ holder, peakBytes }) => [holder, peakBytes]));
+};
+
+describe('editedObjectsHeldBytes', () => {
+  it('counts each edit, its value as an operand is counted, a stream with its data, and items several values share once', () => {
+    const shared: Array<PdfDirectObject> = [{ kind: 'integer', value: 1 }];
+    const changes = new Map<number, ObjectChange>([
+      // 128 for the entry alone.
+      [1, { generation: 0, deleted: true }],
+      // 128, and 16 + 80 for the integer.
+      [2, { generation: 0, value: { kind: 'integer', value: 5 } }],
+      // 128, 16 + 256 + 3 × 16 for the array, 16 + 320 + 1 for /A, 16 + 256 + 16 and 16 + 80 for the shared array and its integer, and 16 for the shared array's second slot alone.
+      [
+        3,
+        {
+          generation: 0,
+          value: {
+            kind: 'array',
+            items: [
+              { kind: 'name', bytes: latin1('A') },
+              { kind: 'array', items: shared },
+              { kind: 'array', items: shared },
+            ],
+          },
+        },
+      ],
+      // 128 and 3 bytes of data, and 16 + 512 for the dictionary, 192 + 320 + 2 × 6 for its key Length and 16 + 80 for its value.
+      [
+        4,
+        {
+          generation: 0,
+          value: { kind: 'stream', dictionary: parsedDictionaryEntries([[latin1('Length'), { kind: 'integer', value: 3 }]]), data: latin1('abc') },
+        },
+      ],
+    ]);
+    const source = internalsOf(loadDocument(textPdfBytes({ pages: [{ content: '' }] })))?.objects.store.source;
+    expect(source === undefined ? undefined : editedObjectsHeldBytes(changes, source)).toBe(128 + 224 + 1185 + 1279);
+  });
+});
+
+describe('what a render counts of the document', () => {
+  it('counts the cross-reference index, the warnings and the edited objects at the start of the call', () => {
+    // The page has no Resources, which loading warns of once.
+    const document = loadDocument(textPdfBytes({ pages: [{ content: '' }] }));
+    document.object({ kind: 'integer', value: 7 });
+    const counted = peaks(document, new HeldBytes(LARGE));
+    expect([document.warnings.length, internalsOf(document)?.objects.store.index.size]).toStrictEqual([1, 5]);
+    expect([counted['The cross-reference index'], counted['The document warnings'], counted['The edited objects']]).toStrictEqual([16 * 5, 1280, 224]);
+  });
+
+  it('counts the pages a random-access source keeps, and reads them again where the bound has the cache drop them', () => {
+    const file = textPdfBytes({ pages: [{ content: `0 g 0 0 1 1 re f ${'% '.repeat(6000)} 1 0 0 rg 1 0 1 1 re f`, entries: '/CropBox[0 0 4 2]' }] });
+    // A source of the file, read in pages of 4,096 bytes with two of them kept, that counts its reads.
+    const paged = (): { readonly document: ReturnType<typeof loadDocument>; readonly reads: () => number } => {
+      let reads = 0;
+      const source = {
+        byteLength: file.length,
+        read: (offset: number, target: Uint8Array): number => {
+          reads++;
+          target.set(file.subarray(offset, offset + target.length));
+          return target.length;
+        },
+      };
+      return { document: loadDocument(source, { sourcePageBytes: 4096, sourceCacheBytes: 8192 }), reads: () => reads };
+    };
+    expect(peaks(paged().document, new HeldBytes(LARGE))['The source page cache']).toBe(8192);
+    // The reads each render makes after the load, and what it draws, at the counted peak of 18,800 bytes and at 9,800, where the pages kept make room for the rest.
+    const read = (maxBytes: number): readonly [number, Array<number>] => {
+      const { document, reads } = paged();
+      const loaded = reads();
+      const page = renderPageInterpreted(document, 0, OPTIONS, () => undefined, undefined, new HeldBytes({ maxBytes, reason: 'max-processed-bytes' }));
+      return [reads() - loaded, [...page.rgba]];
+    };
+    const [atPeak, below] = [read(18_800), read(9800)];
+    expect([atPeak[0], below[0], below[1]]).toStrictEqual([3, 18, atPeak[1]]);
+  });
+
+  it('counts what the index of endstream keywords keeps, and keeps only what fits under the bound, drawing the same', () => {
+    // The content stream's Length of 3 does not hold, so reading the page finds its end through the index.
+    const text = new TextDecoder('latin1').decode(textPdfBytes({ pages: [{ content: '0 g 0 0 1 1 re f', resources: '', entries: '/CropBox[0 0 4 2]' }] }));
+    const document = (): ReturnType<typeof loadDocument> => loadDocument(latin1(text.replace('/Length 16', '/Length 3 ')));
+    const kept = (maxBytes: number): readonly [number | undefined, Array<number>] => {
+      const held = new HeldBytes({ maxBytes, reason: 'max-processed-bytes' });
+      const page = renderPageInterpreted(document(), 0, OPTIONS, () => undefined, undefined, held);
+      return [held.accounts.find(({ holder }) => holder === 'The endstream index')?.peakBytes, [...page.rgba]];
+    };
+    const [all, part] = [kept(7346), kept(7345)];
+    expect([all[0], part[0], part[1]]).toStrictEqual([450, 322, all[1]]);
+  });
+});
