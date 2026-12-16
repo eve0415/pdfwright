@@ -47,7 +47,7 @@ Eight-bit samples have one byte per component, in pixel order; a stencil packs e
 An optional `softMask: { width, height, samples }` has one gray byte per pixel and its own dimensions.
 With `alpha: 'last'`, 8-bit samples carry one straight (unpremultiplied) alpha byte after each pixel's colour components, so RGBA from `pngToRgba8` or a canvas `ImageData` is `colorSpace: 'DeviceRGB', alpha: 'last'`; the image is written as its colour samples plus a same-size DeviceGray soft mask without Matte (ISO 32000-1:2008, 11.6.5.3, Table 145).
 When every alpha is 255 the image is written without an SMask, so it composites through any soft mask in the graphics state, unlike one given an explicit all-255 `softMask`, which overrides that soft mask (ISO 32000-1:2008, 8.9.5.1, Table 89, SMask).
-`alpha` defaults to `'none'`; `alpha: 'last'` beside a `softMask` or with `'ImageMask'`, and any other value, throw `InvalidArgumentError` with reason `invalid-image-options`.
+`alpha` defaults to `'none'`; `alpha: 'last'` beside a `softMask` or with `'ImageMask'`, `alpha` on a `softMask`, and any other value, throw `InvalidArgumentError` with reason `invalid-image-options`.
 Image and soft-mask samples accept `Uint8Array` and `Uint8ClampedArray`; other array types throw `InvalidArgumentError` with reason `invalid-stream-data`.
 Invalid dimensions, sample lengths or bit depths throw `ValidationError` without a reason.
 

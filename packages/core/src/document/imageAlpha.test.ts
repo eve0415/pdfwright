@@ -195,6 +195,20 @@ describe('interleaved alpha under a soft mask in the graphics state', () => {
 });
 
 describe('interleaved alpha refusals', () => {
+  it('refuses alpha on a soft mask in every preparation', () => {
+    const softMask = { width: 1, height: 1, samples: Uint8Array.of(9) };
+    Object.assign(softMask, { alpha: 'last' });
+    const attempts = [
+      () => prepareImage({ width: 1, height: 1, components: 1, bitsPerComponent: 8, samples: Uint8Array.of(1), softMask }),
+      () => createDocument().image({ width: 1, height: 1, colorSpace: 'DeviceGray', bitsPerComponent: 8, samples: Uint8Array.of(1), softMask }),
+      () => prepareFlateImage({ width: 1, height: 1, components: 1, bitsPerComponent: 8, data: deflateZlib(Uint8Array.of(1)), softMask }),
+    ];
+    for (const attempt of attempts) {
+      expect(attempt).toThrow(InvalidArgumentError);
+      expect(attempt).toThrow(expect.objectContaining({ reason: 'invalid-image-options' }));
+    }
+  });
+
   // One packed byte per row plus one alpha byte per pixel would fit 8 by 1 here, so only the bit depth refuses it.
   it('refuses interleaved alpha on a stencil', () => {
     const registered = { width: 8, height: 1, colorSpace: 'ImageMask', bitsPerComponent: 1, samples: new Uint8Array(9) } as const;

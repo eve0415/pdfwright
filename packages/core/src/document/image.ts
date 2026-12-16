@@ -27,7 +27,7 @@ export interface ImageSamples {
 /** Whether raw 8-bit samples carry alpha: `'none'`, the default, or `'last'`, one straight (unpremultiplied) alpha byte after each pixel's colour components, as in RGBA. Interleaved alpha is written as the colour samples plus a same-size DeviceGray soft mask without Matte (ISO 32000-1:2008, 8.9.5.1, Table 89, and 11.6.5.3, Table 145). When every alpha is 255 the image is written without an SMask, so it composites through any soft mask in the graphics state, unlike one given an explicit all-255 `softMask`, which overrides that soft mask (ISO 32000-1:2008, 8.9.5.1, Table 89, SMask). */
 export type ImageAlpha = 'none' | 'last';
 
-/** Pixel dimensions with raw samples. Ordinary images use 8-bit components, stencils use packed 1-bit rows, and a gray soft mask may have its own dimensions (ISO 32000-1:2008, 8.9.5.1 and 11.6.5). Invalid raw layouts throw ValidationError; an invalid `alpha`, and `alpha: 'last'` with a soft mask or a stencil, throw InvalidArgumentError with reason `invalid-image-options`. */
+/** Pixel dimensions with raw samples. Ordinary images use 8-bit components, stencils use packed 1-bit rows, and a gray soft mask may have its own dimensions (ISO 32000-1:2008, 8.9.5.1 and 11.6.5). Invalid raw layouts throw ValidationError; an invalid `alpha`, `alpha: 'last'` with a soft mask or a stencil, and `alpha` on a soft mask, throw InvalidArgumentError with reason `invalid-image-options`. */
 export type ImageOptions = ImageSamples & {
   /** Direct registration may omit the prepared source or set it to undefined. */
   source?: undefined;
@@ -63,7 +63,7 @@ export interface ImageLayout {
   readonly bitsPerComponent: 1 | 8;
 }
 
-/** Pixel dimensions and raw samples to encode once, independently of a document's colour spaces. Invalid dimensions, sample lengths or component layouts throw ValidationError without a reason; encoded data fields, an invalid `alpha`, and `alpha: 'last'` with a soft mask or 1-bit samples throw InvalidArgumentError with reason `invalid-image-options`. */
+/** Pixel dimensions and raw samples to encode once, independently of a document's colour spaces. Invalid dimensions, sample lengths or component layouts throw ValidationError without a reason; encoded data fields, an invalid `alpha`, `alpha: 'last'` with a soft mask or 1-bit samples, and `alpha` on a soft mask throw InvalidArgumentError with reason `invalid-image-options`. */
 export type PrepareImageOptions = ImageSamples &
   ImageLayout & {
     /** `'last'` reads one alpha byte after each pixel's `components` colour bytes, so RGBA is `components: 3, alpha: 'last'`; the samples then hold width × height × (components + 1) bytes. */
@@ -246,6 +246,9 @@ export const encodeImage = (
     const lengthError = 'soft mask sample length does not match its dimensions';
     if (!validDimension(maskWidth) || !validDimension(maskHeight)) {
       throw new ValidationError(lengthError);
+    }
+    if ('alpha' in softMask) {
+      throw new InvalidArgumentError('a soft mask has no interleaved alpha', 'invalid-image-options');
     }
     checkImageInputOptions(softMask);
     const encoding: ImageEncoding =
