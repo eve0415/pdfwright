@@ -688,6 +688,28 @@ describe('content.text', () => {
     expect(extractText(loadDocument(document.save().toBytes()), 0).glyphs.map(glyph => [glyph.text, glyph.cid])).toStrictEqual([['A', 1]]);
   });
 
+  it('accepts text white and overprinted in overprint mode 1 when missingGlyph notdef leaves it nothing to draw, and writes nothing for it', () => {
+    // FONT does not map U+200D, a default-ignorable that missingGlyph notdef drops, while it maps A.
+    const [shown, unshown] = [true, false].map(show =>
+      drawn((content, font) => {
+        content.fillColor(cmyk(0, 0, 0, 0));
+        content.graphicsState({ overprintFill: true, overprintMode: 1 });
+        content.text(text => {
+          text.font(font, 9);
+          if (show) {
+            text.show('\u{200D}', { missingGlyph: 'notdef' });
+          }
+          const paint = (): void => {
+            text.show('A', { missingGlyph: 'notdef' });
+          };
+          expect(paint).toThrow(ValidationError);
+          expect(paint).toThrow(expect.objectContaining({ reason: 'invisible-overprint' }));
+        });
+      }),
+    );
+    expect(shown).toBe(unshown);
+  });
+
   it.each([
     [16_383, [16_383]],
     [16_384, [16_383, 1]],

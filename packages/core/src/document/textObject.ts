@@ -239,12 +239,13 @@ export const writeTextObject = (context: TextObjectContext, draw: (text: TextBui
       if (!hasShowableText(text)) {
         return;
       }
-      // Rendering mode 0 fills the glyphs (9.3.6, Table 106), so text is checked as a fill is, before anything is recorded, and the check is recorded only for text that paints.
-      const record = context.checkFill(options);
+      // prepareText records nothing until commit, and text whose characters all draw nothing, such as unmapped default-ignorables under missingGlyph notdef, yields no codes and is not checked as paint.
       const run = context.prepareText(font, text, placeMarks, missingGlyph);
       if (run.codes.length === 0) {
         return;
       }
+      // Rendering mode 0 fills the glyphs (9.3.6, Table 106), so text is checked as a fill is, before anything is recorded, and the check is recorded only for text that paints.
+      const record = context.checkFill(options);
       const state = context.state();
       const commands = showCommands(
         run,
