@@ -100,6 +100,12 @@ describe('readme remote-source example', () => {
     await expect(renderRemotePage(bytes.length, () => Promise.reject(failure), 0, CHUNK, 16)).rejects.toBe(failure);
   });
 
+  it('refuses a fetched range whose length is not the one it asked for', async () => {
+    // A server that ignores Range answers every request with the whole file.
+    const bytes = remotePdf(20_000, 0, 0, 0);
+    await expect(renderRemotePage(bytes.length, () => Promise.resolve(bytes.slice(0)), 0, CHUNK, 16)).rejects.toThrow(RangeError);
+  });
+
   describe('properties', () => {
     it('renders as from memory when the cache holds as many chunks as a call reads, and refuses the call otherwise', async () => {
       await fc.assert(

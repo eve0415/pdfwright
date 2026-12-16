@@ -77,7 +77,13 @@ export const renderRemotePage = async (
             }
             chunks.delete(unused);
           }
-          chunks.set(index, await fetchRange(index * chunkBytes, Math.min(chunkBytes, byteLength - index * chunkBytes)));
+          const length = Math.min(chunkBytes, byteLength - index * chunkBytes);
+          // A server that ignores `Range` answers with the whole file (RFC 9110, 14.2), which would fill the chunk with the wrong bytes.
+          const chunk = await fetchRange(index * chunkBytes, length);
+          if (chunk.length !== length) {
+            throw new RangeError(`chunk ${String(index)} holds ${String(chunk.length)} bytes, not ${String(length)}`, { cause: error });
+          }
+          chunks.set(index, chunk);
         }
       }
     }
