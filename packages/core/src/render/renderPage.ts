@@ -564,10 +564,10 @@ const render = (
         drawer.draw(event);
         return undefined;
       },
-      warning: ({ code, detail }) => {
+      warning: ({ code, detail, reason }) => {
         const found = forwarded(code, detail);
         if (found !== undefined) {
-          pending.add(found.kind, found.subject, detail);
+          pending.add(found.kind, found.subject, detail, reason);
         }
       },
     });

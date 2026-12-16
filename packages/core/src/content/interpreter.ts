@@ -15,7 +15,7 @@ import type { FillRule } from './clip.ts';
 import type { ContentOperand, ContentOperation, InlineImage, SpannedContentOperation } from './contentOperations.ts';
 import type { FontSelection } from './fontSelections.ts';
 import type { InlineImageSpace } from './inlineImageEnd.ts';
-import type { InspectWarning, InspectWarningCode } from './inspectWarning.ts';
+import type { InspectWarning, InspectWarningCode, InspectWarningReason } from './inspectWarning.ts';
 import type { Matrix } from './matrix.ts';
 import type { OperandStorage } from './operands.ts';
 import type { OptionalContent } from './optionalContent.ts';
@@ -29,7 +29,7 @@ import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { shownValue } from '../error/shownValue.ts';
 import { drawFont } from '../font/drawFont.ts';
 import { FontCache } from '../font/fontCache.ts';
-import { decodedBytes, dictionaryOf, latin1, numberOf, numbersOf } from '../font/fontValues.ts';
+import { decodedBytesOrError, dictionaryOf, latin1, numberOf, numbersOf } from '../font/fontValues.ts';
 import { fontKey, fontResourceOwner, graphicsStateFontOwner, pageResourcesOwner } from '../font/loadFont.ts';
 import { nameIs } from '../object/nameBytes.ts';
 import { nullEntriesOf, parsedDictionaryEntries, repeatsKeys, storesNull } from '../object/pdfDictionaryEntries.ts';
@@ -44,7 +44,7 @@ import { FontSelections } from './fontSelections.ts';
 import { FormMemo } from './formMemo.ts';
 import { GraphicsStateOperands } from './graphicsStateOperands.ts';
 import { endsWhereRenderersEnd } from './inlineImageEnd.ts';
-import { InspectWarnings } from './inspectWarning.ts';
+import { inspectWarning, InspectWarnings } from './inspectWarning.ts';
 import { IDENTITY, multiply, transformPoint } from './matrix.ts';
 import { checkOperands } from './operands.ts';
 import { pageContent } from './pageContent.ts';
@@ -1600,18 +1600,19 @@ class Interpreter {
   }
 
   // Sends every warning to the handler or keeps the first reports and counts the rest.
-  private report(code: InspectWarningCode, detail: string): void {
+  private report(code: InspectWarningCode, detail: string, reason: InspectWarningReason | undefined): void {
     this.noted++;
     const { warning: handler } = this.handlers;
     if (handler !== undefined) {
-      handler({ code, detail });
+      handler(inspectWarning(code, detail, reason));
     } else {
-      this.warnings.add(code, detail);
+      this.warnings.add(code, detail, reason);
     }
   }
 
-  warn(code: InspectWarningCode, detail: string, incomplete: boolean): void {
-    this.report(code, detail);
+  // `reason` is the reason of the error the warning is built from, where it carries one.
+  warn(code: InspectWarningCode, detail: string, incomplete: boolean, reason?: InspectWarningReason): void {
+    this.report(code, detail, reason);
     if (incomplete) {
       this.complete = false;
     }
@@ -1626,7 +1627,7 @@ class Interpreter {
     for (const warning of membership.warnings) {
       if (!this.reportedWarnings.has(warning)) {
         this.reportedWarnings.add(warning);
-        this.report(warning.code, warning.detail);
+        this.report(warning.code, warning.detail, warning.reason);
       }
     }
     this.complete &&= membership.complete;
@@ -1656,7 +1657,7 @@ class Interpreter {
       if (!unreadable(error)) {
         throw error;
       }
-      this.warn('content-unreadable', `an object cannot be read: ${error.message}`, true);
+      this.warn('content-unreadable', `an object cannot be read: ${error.message}`, true, error.reason);
       return undefined;
     }
   }
@@ -1699,7 +1700,7 @@ class Interpreter {
         throw error;
       }
       this.failedCallouts++;
-      this.warn('font-unreadable', `font ${font}: ${error.message}`, true);
+      this.warn('font-unreadable', `font ${font}: ${error.message}`, true, error.reason);
       return undefined;
     }
   }
@@ -1744,7 +1745,7 @@ class Interpreter {
       if (!unreadable(error)) {
         throw error;
       }
-      this.warn('content-unreadable', `the content cannot be read further: ${error.message}`, true);
+      this.warn('content-unreadable', `the content cannot be read further: ${error.message}`, true, error.reason);
     } finally {
       // Also release the current read on an early exit and for a run of a single stream.
       memo?.endReads(firstRead, streams.length);
@@ -2293,7 +2294,7 @@ class Interpreter {
       if (!unreadable(error)) {
         throw error;
       }
-      this.warn('content-unreadable', `an object cannot be read: ${error.message}`, true);
+      this.warn('content-unreadable', `an object cannot be read: ${error.message}`, true, error.reason);
       return undefined;
     }
   }
@@ -2364,8 +2365,8 @@ class Interpreter {
         meter.pollWhenDue(pending);
       },
     };
-    const data = decodedBytes(this.document, stream, keeping ? counted : meter);
-    if (typeof data !== 'string') {
+    const data = decodedBytesOrError(this.document, stream, keeping ? counted : meter);
+    if (!unreadable(data)) {
       if (keeping) {
         if (this.maxKeptContentBytes === undefined || this.keptBytes + data.byteLength <= this.maxKeptContentBytes) {
           this.keptContent.set(key, { data, charged });
@@ -2376,7 +2377,7 @@ class Interpreter {
       }
       return data;
     }
-    this.warn('content-unreadable', `${where}: the stream cannot be read: ${data}`, true);
+    this.warn('content-unreadable', `${where}: the stream cannot be read: ${data.message}`, true, data.reason);
     return undefined;
   }
 
@@ -3861,7 +3862,7 @@ class Interpreter {
         if (this.draw === undefined || !unreadable(error)) {
           throw error;
         }
-        this.warn('content-unreadable', `${where} cannot be drawn further: ${error.message}`, true);
+        this.warn('content-unreadable', `${where} cannot be drawn further: ${error.message}`, true, error.reason);
       }
     }
   }
@@ -4266,7 +4267,7 @@ const pageResources = (
     if (!unreadable(error)) {
       throw error;
     }
-    interpreter.warn('content-unreadable', `the Resources of the page cannot be read: ${error.message}`, true);
+    interpreter.warn('content-unreadable', `the Resources of the page cannot be read: ${error.message}`, true, error.reason);
     return { resources: undefined, owner: referenceKey(page.reference) };
   }
 };
@@ -4320,8 +4321,8 @@ const interpretWith = (
   const { resources, owner } = pageResources(interpreter, page, { document, cache: options.inheritance ?? createInheritedCache() });
   interpreter.setPage({ resources, owner });
   const content = pageContent(document, page);
-  for (const problem of content.problems) {
-    interpreter.warn('content-unreadable', problem, true);
+  for (const { detail, reason } of content.problems) {
+    interpreter.warn('content-unreadable', detail, true, reason);
   }
   const scope: Scope = {
     resources,

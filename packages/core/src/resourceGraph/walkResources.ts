@@ -1,5 +1,6 @@
 import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { PageEntry } from '../document/pageTree.ts';
+import type { ParseReason } from '../error/parseError.ts';
 import type { FontOwner } from '../font/loadFont.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObject.ts';
@@ -50,10 +51,11 @@ const referenceOf = (value: PdfDirectObject | undefined): PdfReference | undefin
 /** The page entry a walk reached an object from. */
 export type WalkEntry = 'Resources' | 'Annots' | 'AcroForm';
 
-/** An object a walk could not parse, and the page entry it was reached from. */
+/** An object a walk could not parse, and the page entry it was reached from: `reason` is the error's message, and `errorReason` the ParseError's reason where it carries one. */
 export interface UnreadableObject {
   readonly from: WalkEntry;
   readonly reason: string;
+  readonly errorReason?: ParseReason;
 }
 
 /**
@@ -181,7 +183,11 @@ class Walk {
     if (!(error instanceof ParseError) && !(this.handlers.tolerateStreamResolutionDepth && isUnreadableObject(error))) {
       throw error;
     }
-    this.unreadable.push({ from: this.from, reason: error.message });
+    this.unreadable.push(
+      error instanceof ParseError && error.reason !== undefined
+        ? { from: this.from, reason: error.message, errorReason: error.reason }
+        : { from: this.from, reason: error.message },
+    );
   }
 
   // Every indirect object is resolved at most once per walk, including those an annotation's appearance dictionary names several times.

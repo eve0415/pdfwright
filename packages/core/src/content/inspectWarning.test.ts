@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { PageWarnings } from './inspectWarning.ts';
+import { InspectWarnings, PageWarnings } from './inspectWarning.ts';
 
 describe('page warnings', () => {
   it('compares the full details of warnings that look equal after shortening', () => {
@@ -90,5 +90,32 @@ describe('page warnings', () => {
     ]);
     expect(Object.is(result[0], result[2])).toBe(true);
     expect(Object.is(result[1], result[2])).toBe(false);
+  });
+});
+
+describe('reasons of warnings', () => {
+  it('keeps the reason given with a warning and adds no reason key to a warning given none', () => {
+    const kept = new InspectWarnings();
+    kept.add('content-unreadable', 'a', 'xref-entry-offset');
+    kept.add('content-unreadable', 'b');
+    expect(kept.kept).toStrictEqual([
+      { code: 'content-unreadable', detail: 'a', reason: 'xref-entry-offset' },
+      { code: 'content-unreadable', detail: 'b' },
+    ]);
+  });
+
+  it.each([['distinct'], ['with-repeats']] as const)('keeps the reason of the first report of a page warning, %s', mode => {
+    const warnings = new PageWarnings(mode);
+    warnings.add('content-unreadable', 'a', 0, 'stream-data');
+    warnings.add('content-unreadable', 'b');
+    warnings.add('content-unreadable', 'a', 0, 'stream-filter');
+    warnings.add('content-unreadable', 'c', 1, 'stream-filter');
+    const first = { code: 'content-unreadable', detail: 'a', reason: 'stream-data' };
+    expect(warnings.result()).toStrictEqual([
+      first,
+      { code: 'content-unreadable', detail: 'b' },
+      ...(mode === 'with-repeats' ? [first] : []),
+      { code: 'content-unreadable', detail: 'c', reason: 'stream-filter' },
+    ]);
   });
 });

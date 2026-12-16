@@ -28,8 +28,10 @@ import { FontCache } from '../font/fontCache.ts';
 import { inOperationOf } from '../testing/inOperation.ts';
 import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 import { textPdf, textPdfBytes } from '../testing/textPdf.ts';
+import { UNREADABLE_CONTENT_WARNINGS, unreadableContentInternals } from '../testing/unreadableContent.ts';
 
 import { interpretPage as interpretPageRaw } from './interpreter.ts';
+import { OptionalContent } from './optionalContent.ts';
 
 const interpretPage = inOperationOf(interpretPageRaw);
 
@@ -2206,6 +2208,24 @@ describe('fonts an edit changes during the call', () => {
     expect([shownAfterEdit(33), shownAfterEdit(35)]).toStrictEqual([
       ['Helvetica', 'Courier'],
       ['Helvetica', 'Helvetica'],
+    ]);
+  });
+});
+
+describe('reasons of warnings', () => {
+  it('gives each warning from a caught error the reason that error carries, and none when it carries none, whether kept or sent to the handler', () => {
+    const reported: Array<InspectWarning> = [];
+    const handled = unreadableContentInternals();
+    interpretPage(handled, 0, {
+      optionalContent: new OptionalContent(handled, 'default'),
+      warning: warning => {
+        reported.push(warning);
+      },
+    });
+    const kept = unreadableContentInternals();
+    expect([interpretPage(kept, 0, { optionalContent: new OptionalContent(kept, 'default') }).warnings, reported]).toStrictEqual([
+      UNREADABLE_CONTENT_WARNINGS,
+      UNREADABLE_CONTENT_WARNINGS,
     ]);
   });
 });

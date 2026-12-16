@@ -106,7 +106,7 @@ describe('annotations whose normal appearance is not drawn', () => {
       expect([blank(page), page.warnings]).toStrictEqual([
         true,
         [
-          { kind: 'content-unreadable', detail: 'the appearance of annotation 0: the stream cannot be read: invalid zlib header' },
+          { kind: 'content-unreadable', detail: 'the appearance of annotation 0: the stream cannot be read: invalid zlib header', reason: 'stream-data' },
           noAppearance('1 annotation (Square) has no normal appearance that can be drawn, and is not drawn'),
         ],
       ]);
@@ -151,7 +151,11 @@ describe('annotations whose normal appearance is not drawn', () => {
 
     // Object 201 is an appearance whose filter cannot be decoded.
     const UNDECODABLE: TestObject = { number: 201, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 10 10]/Filter/FlateDecode', 'garbage') };
-    const undecodableWarning = { kind: 'content-unreadable', detail: 'the appearance of annotation 0: the stream cannot be read: invalid zlib header' };
+    const undecodableWarning = {
+      kind: 'content-unreadable',
+      detail: 'the appearance of annotation 0: the stream cannot be read: invalid zlib header',
+      reason: 'stream-data',
+    };
 
     it('warns of a widget whose appearance cannot be decoded as one with no normal appearance that can be drawn', () => {
       const page = render({

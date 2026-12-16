@@ -205,6 +205,8 @@ The chain checks raise these errors:
 | An unknown filter or unsupported predictor                                                     | `UnsupportedFeatureError` | `stream-filter` |
 | A first-position Crypt that needs decryption                                                   | `UnsupportedFeatureError` | `crypt-filter`  |
 
+A warning of `listColorants`, `walkPaints`, `extractText` or `renderPage` built from one of these errors carries its reason without its class, so a warning's `stream-filter` has either meaning ([Inspecting a file](inspecting.md#errors)).
+
 The decoded read throws `ParseError` with reason `stream-data` for filtered data that is damaged or cut short, such as a deflate stream that ends inside a block, an LZWDecode code that is not in the table or a PNG predictor tag above 4. Its `offset` counts bytes in the input of the filter that fails, except that an error in FlateDecode's deflate data counts from the byte after the 2-byte zlib header (RFC 1950, 2.2) and a PNG predictor's tag error counts in the predictor's input, the output of the filter whose DecodeParms it reads (ISO 32000-1:2008, 7.4.4.4).
 
 A mismatched reference into the source file throws a `ParseError` whose `name` is `'GenerationMismatchError'` by default, and the subclass is not exported. With `generationMismatch: 'null'`, it reads as absent. A mismatched reference to an object that was set follows the same policy, because a changed object keeps its generation (ISO 32000-1:2008, 7.5.6). A mismatched reference to an added object reads as absent, as it did before the object was added, since the file holds no object of that number, and a reference to a deleted object reads as absent at any generation, as one to a free entry does (7.3.10).
