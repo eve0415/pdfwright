@@ -150,6 +150,9 @@ const droppedType3 = (string: string): ReadonlyArray<number> =>
 // What the font cache holds for a page showing one code in font F, whose CIDFont holds `metrics`.
 const lookupsOf = (metrics: string): ReadonlyArray<number> => heldByFonts(composite('BT /F 1 Tf <0041> Tj ET', metrics));
 
+// The bytes held at the paint of a page showing one code in font F, whose CIDFont holds `metrics`, through the font cache the interpretation makes for itself, and after the call.
+const ownLookupsOf = (metrics: string): ReadonlyArray<number> => heldAtPaints(composite('BT /F 1 Tf <0041> Tj ET', metrics));
+
 // What the font cache holds for a page selecting font F twice, whose CIDFont holds `metrics` and names descriptor 122, which does not parse, so that each Tf loads the font again after building its lookups, and the load fails.
 const failingLookupsOf = (metrics: string): ReadonlyArray<number> =>
   heldByFonts({
@@ -266,6 +269,14 @@ describe('what the interpretation holds', () => {
       lookupsOf('/W2[1[-1000 250 772] 10 20 -950 500 880]'),
       lookupsOf('/W2[1[-1000 250 772 -900 300 800] 10 20 -950 500 880]'),
     ]).toStrictEqual(counted.map(bytes => [bytes, bytes, 0]));
+  });
+
+  it('counts the W lookups of the font cache it makes for itself while the page is interpreted, and gives them back when it ends', () => {
+    // The string's operand, 16, 320 and a byte a byte, beside the lookups.
+    expect([ownLookupsOf('/W[1[500]]'), ownLookupsOf('/W[1[500 600]]')]).toStrictEqual([
+      [16 + 320 + 2 + 1024 + 144 + 1024, 0],
+      [16 + 320 + 2 + 1024 + 2 * 144 + 1024, 0],
+    ]);
   });
 
   it('gives back the W and W2 lookups of a load that fails, at each read of the font', () => {
