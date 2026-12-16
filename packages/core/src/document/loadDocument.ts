@@ -252,7 +252,7 @@ export interface ReadOptions {
 export interface LoadedDocument {
   /** A copy of the structure, so that changing it cannot change what a save writes. */
   readonly structure: DocumentStructure;
-  /** The warnings so far, in the order they were reported; objects read after loading can add more. The first 1,024 are kept, and one final `warnings-truncated` warning counts the rest, repeats included. */
+  /** The warnings so far, in the order they were reported; objects read after loading can add more, each call adding those it reported when it ends, and none when it ends with an error for which `mustPropagate` returns true. The first 1,024 are kept, and one final `warnings-truncated` warning counts the rest, repeats included. */
   readonly warnings: ReadonlyArray<LoadWarning>;
   /** The limits the document was loaded with, frozen. */
   readonly limits: DocumentLimits;
