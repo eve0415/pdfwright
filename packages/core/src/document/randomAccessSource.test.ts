@@ -2103,6 +2103,46 @@ describe('a call refused by a failed read of the source', () => {
       expect(await retried(reusableFile('object stream'), options, use, prepare)).toStrictEqual(pinned);
     },
   );
+
+  it('reports again, in the call made again, the warning of an object the document kept before the call and the refused attempt pushed out of the cache of parsed objects', () => {
+    // A cache of 40,000 bytes keeps content stream 4 from a get before the render, and the first image, read late in the render, pushes it out.
+    const options: LoadOptions = { ...paging, parsedObjectCacheBytes: 40_000 };
+    const thrown = new Error('the store is unreachable');
+    const counted = failingOnce(reusableFile(), thrown);
+    const fresh = loadDocument(counted.source, options);
+    fresh.get(pdfReference(4, 0));
+    counted.arm(0);
+    const expected = renderPage(fresh, 0, SIZE);
+    const failing = failingOnce(reusableFile(), thrown);
+    const document = loadDocument(failing.source, options);
+    document.get(pdfReference(4, 0));
+    failing.arm(counted.reads());
+    const refusal = (() => {
+      try {
+        renderPage(document, 0, SIZE);
+      } catch (error: unknown) {
+        return error;
+      }
+      return undefined;
+    })();
+    expect(refusal).toBeInstanceOf(ResourceLimitError);
+    expect(refusal).toStrictEqual(expect.objectContaining({ reason: 'source-read-failed', cause: thrown }));
+    expect(document.warnings.map(({ code, objectNumber }) => `${code} ${String(objectNumber)}`)).toStrictEqual(['stream-length-recovered 4']);
+    expect(renderPage(document, 0, SIZE)).toStrictEqual(expected);
+    expect(fresh.warnings.map(({ code, objectNumber }) => `${code} ${String(objectNumber)}`)).toStrictEqual([
+      'stream-length-recovered 4',
+      'duplicate-key 6',
+      'dangling-reference 99',
+      'duplicate-key 8',
+    ]);
+    expect(document.warnings.map(({ code, objectNumber }) => `${code} ${String(objectNumber)}`)).toStrictEqual([
+      'stream-length-recovered 4',
+      'stream-length-recovered 4',
+      'duplicate-key 6',
+      'dangling-reference 99',
+      'duplicate-key 8',
+    ]);
+  });
 });
 
 // A file whose catalog's Metadata, object 3, is an unfiltered stream of `length` spaces, read from a source that holds only the bytes around that data, with the cross-reference table after it (ISO 32000-1:2008, 7.5.4); `reads` records each read as its offset and length.
