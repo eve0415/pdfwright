@@ -655,7 +655,7 @@ describe('operands held', () => {
     ]);
   });
 
-  it('keeps the operands before a BI without ID, with its parameters, on the stack for the operator that follows', () => {
+  it('holds the operands before a BI without ID only while the BI is given, and its parameters until the operator that follows has run', () => {
     expect([heldAt(['/A BI /W 1 g']), heldAt(['/A /B BI /W 1 /H 2 g'])]).toStrictEqual([
       [
         ['BI', 770],
