@@ -1,5 +1,6 @@
 import type { LoadedDocument } from '../document/loadDocument.ts';
 import type { PdfObject } from '../object/pdfObject.ts';
+import type { RandomAccessSource } from '../parse/sourcePages.ts';
 import type { TestObject, TestSection } from '../testing/pdfBuilder.ts';
 
 import fc from 'fast-check';
@@ -823,15 +824,14 @@ const retainedValues = (writer: FullRewriter): number => {
   return count;
 };
 
-const rewrite = (section: TestSection, generate: boolean) => {
-  const document = loadDocument(buildPdf([section]).bytes, { parsedObjectCacheBytes: 0 });
-  document.set(pdfReference(4, 0), pdfInteger(713));
+// A writer that rewrites `document` whole, as a save does, reading the source with at most `maxSourceReadBytes` on each read of a streamed result.
+const fullRewriter = (document: LoadedDocument, generate: boolean, maxSourceReadBytes?: number): FullRewriter => {
   const internals = internalsOf(document);
   if (internals === undefined) {
     throw new Error('the loaded document has no object store');
   }
-  const { objects, structure, base, maxProcessedBytes, maxImageBytes, maxSourceReadBytes } = internals;
-  const writer = new FullRewriter(
+  const { objects, structure, base, maxProcessedBytes, maxImageBytes } = internals;
+  return new FullRewriter(
     {
       store: objects.store,
       changes: objects.changes,
@@ -847,11 +847,17 @@ const rewrite = (section: TestSection, generate: boolean) => {
       warnings: [],
       maxProcessedBytes,
       maxImageBytes,
-      maxSourceReadBytes,
+      maxSourceReadBytes: maxSourceReadBytes ?? internals.maxSourceReadBytes,
       owner: document,
     },
     generate,
   );
+};
+
+const rewrite = (section: TestSection, generate: boolean) => {
+  const document = loadDocument(buildPdf([section]).bytes, { parsedObjectCacheBytes: 0 });
+  document.set(pdfReference(4, 0), pdfInteger(713));
+  const writer = fullRewriter(document, generate);
   const saved = withDocumentOperation(document, () => writer.write());
   return { retained: retainedValues(writer), digest: hex(md5(saved.toBytes())) };
 };
@@ -864,5 +870,58 @@ describe('full rewrite retention', () => {
     const generated = rewrite(section, true);
     expect(generated.digest).toBe(digest);
     expect([rewrite(section, false).retained, generated.retained]).toStrictEqual([preserved, 1]);
+  });
+});
+
+// Content stream data of 9,000 bytes that differ from their neighbours, whose wrong Length makes the rewrite write the stream again rather than copy it, so that its data reaches the emitter as source stream data.
+const pagedData = Array.from({ length: 9000 }, (_, index) => String.fromCharCode(0x61 + ((index * 7) % 26))).join('');
+const pagedFile = classic([catalog, pages, page, { number: 4, body: `<</Length 5>>\nstream\n${pagedData}\nendstream` }]);
+// The data runs from byte 236 to byte 9,236 of the file, so a read of it touches three pages of 4,096 bytes.
+const DATA_PIECES = [
+  [236, 3860],
+  [4096, 4096],
+  [8192, 1044],
+];
+
+// The file read in pages of 4,096 bytes with two of them cached, logging each read of the source.
+const pagedSource = (reads: Array<readonly [number, number]>): RandomAccessSource => ({
+  byteLength: pagedFile.length,
+  read(offset, target) {
+    reads.push([offset, target.length]);
+    target.set(pagedFile.subarray(offset, offset + target.length));
+    return target.length;
+  },
+});
+
+// The rewrite of the paged file, with the reads it asks of the source after the write.
+const pagedRewrite = (maxSourceReadBytes?: number) => {
+  const reads: Array<readonly [number, number]> = [];
+  const document = loadDocument(pagedSource(reads), { sourcePageBytes: 4096, sourceCacheBytes: 8192 });
+  const saved = withDocumentOperation(document, () => fullRewriter(document, false, maxSourceReadBytes).write());
+  reads.length = 0;
+  return { reads, saved };
+};
+
+describe('full rewrite of a document read from a RandomAccessSource', () => {
+  it('leaves rewritten stream data in the source, read again a page at a time on each read of the save and not for its length', () => {
+    const fromBytes = loadDocument(pagedFile);
+    const expected = withDocumentOperation(fromBytes, () => fullRewriter(fromBytes, false).write());
+    const { reads, saved } = pagedRewrite();
+    const length = saved.byteLength;
+    const afterLength = [...reads];
+    const bytes = saved.toBytes();
+    const afterBytes = [...reads];
+    const chunks = saved.chunks;
+    expect([expected.kind, saved.kind, length]).toStrictEqual(['buffered', 'streamed', 9418]);
+    expect([bytes, Uint8Array.from(chunks.flatMap(chunk => [...chunk]))]).toStrictEqual([expected.toBytes(), expected.toBytes()]);
+    expect([afterLength, afterBytes, reads]).toStrictEqual([[], DATA_PIECES, [...DATA_PIECES, ...DATA_PIECES]]);
+  });
+
+  it('gives each read of the save the maxSourceReadBytes it was written with: it fits at the bytes the data reads and not at one byte less', () => {
+    const { saved: fits } = pagedRewrite(9000);
+    expect(fits.toBytes()).toStrictEqual(pagedRewrite().saved.toBytes());
+    const { saved: short } = pagedRewrite(8999);
+    expect(() => short.toBytes()).toThrow(ResourceLimitError);
+    expect(() => short.toBytes()).toThrow(expect.objectContaining({ reason: 'max-source-read-bytes' }));
   });
 });
