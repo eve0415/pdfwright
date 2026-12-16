@@ -16,7 +16,7 @@ const COLOR_TRANSFORM = pdfName('ColorTransform').bytes;
 
 type Deref = (value: PdfDirectObject | undefined) => PdfObject | undefined;
 
-/** The DecodeParms ColorTransform of a DCTDecode filter, 0 or 1, or undefined when absent, null or -1; any other value throws ParseError `stream-filter`. */
+/** The DecodeParms ColorTransform of a DCTDecode filter, 0 or 1, or undefined when absent or null; any other value throws ParseError `stream-filter`. */
 export const readColorTransform = (parameters: PdfDictionaryEntries | undefined, deref: Deref): 0 | 1 | undefined => {
   const value = deref(parameters?.get(COLOR_TRANSFORM));
   if (value === undefined || value.kind === 'null') {
@@ -25,9 +25,6 @@ export const readColorTransform = (parameters: PdfDictionaryEntries | undefined,
   const number = numberOf(value);
   if (number === undefined || !Number.isSafeInteger(number)) {
     throw new ParseError('the decode parameter ColorTransform is not an integer', 0, 'stream-filter');
-  }
-  if (number === -1) {
-    return undefined;
   }
   if (number !== 0 && number !== 1) {
     throw new ParseError('the DCTDecode ColorTransform is not 0 or 1', 0, 'stream-filter');

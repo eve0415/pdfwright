@@ -166,6 +166,7 @@ const expectedInputs = {
   rgbSoftMaskEntriesSource: '2e7a43ae5420f28296c4a7fd66ebb0e89a3942e81115eae58b21f21eb7b90d2c',
   d1ColourImageSource: 'fa910bba35cd305a91334829130efc4a4e2db5f36c6f279cbf9e10683853f79a',
   cutJpegSource: '66a08917a9571cb8d986c4e3472bd54731e5f5d2abac8d34f0623fa727ddf99b',
+  colorTransformJpegSource: 'c5769c13217cc88d1233e356f755a3a679b36576ecc80df71d26bcf837c68d41',
   reducedSubsampledJpegSource: 'af2ea5858bf65f7693410a479cb1da42b3bee75c32aab2159e780d70d9104617',
   eighthJpegSoftMaskSource: '46571194b659994f786af28758d62bfe26de37f403576681875ed6070f4373b5',
   parentCycleSource: '76adb84e74090b268dedcaac918df33edf4bc682c8f916e50deafebbb8bf6ef9',
@@ -2014,6 +2015,15 @@ const cutJpegSource = (): Uint8Array<ArrayBuffer> =>
     ),
   ]);
 
+// The same JPEG whole, under a DecodeParms ColorTransform of -1, which ISO 32000-1:2008, 7.4.8, Table 13 does not define: the image is charged its data and refused before its headers are read.
+const colorTransformJpegSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource('/XObject<</Im 10 0 R>>', 'q 16 0 0 24 4 7 cm /Im Do Q', [
+    imageObject(
+      '/Width 16/Height 24/ColorSpace/DeviceGray/BitsPerComponent 8/Filter/DCTDecode/DecodeParms<</ColorTransform -1>>',
+      dcJpeg({ width: 16, height: 24, differences: [20, -35, 50, -12, 9, 30] }),
+    ),
+  ]);
+
 // A DeviceRGB baseline JPEG of 32 by 32 samples with 2 by 2 subsampled chroma, four MCUs of six data units, drawn onto 3 by 3 pixels: 3 cells along each axis span fewer than the 16 samples a chroma data unit covers, so it is decoded at full scale, charged its two MCU rows of 16 rows of 96 bytes, and reduced.
 const reducedSubsampledJpegSource = (): Uint8Array<ArrayBuffer> =>
   renderSource('/XObject<</Im 10 0 R>>', 'q 3 0 0 3 4 7 cm /Im Do Q', [
@@ -3389,6 +3399,7 @@ const inputs = {
   ),
   d1ColourImageSource: d1ColourImageSource(),
   cutJpegSource: cutJpegSource(),
+  colorTransformJpegSource: colorTransformJpegSource(),
   reducedSubsampledJpegSource: reducedSubsampledJpegSource(),
   eighthJpegSoftMaskSource: eighthJpegSoftMaskSource(),
   parentChainSource: parentChainSource(),
@@ -4389,6 +4400,7 @@ const chargeMeasurements = () => {
     'renderPage.rgbSoftMaskEntries': () => rendered(inputs.rgbSoftMaskEntriesSource),
     'renderPage.d1ColourImage': () => rendered(inputs.d1ColourImageSource),
     'renderPage.cutJpeg': () => rendered(inputs.cutJpegSource),
+    'renderPage.colorTransformJpeg': () => rendered(inputs.colorTransformJpegSource),
     'renderPage.reducedSubsampledJpeg': () => drawn(inputs.reducedSubsampledJpegSource),
     'renderPage.eighthJpegSoftMask': () => drawn(inputs.eighthJpegSoftMaskSource),
     'renderPage.parentChain': () => drawn(inputs.parentChainSource, { annotations: 'printable' }),

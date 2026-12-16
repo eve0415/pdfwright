@@ -1034,9 +1034,10 @@ describe('imageRows', () => {
       expect(() => document.imageRows(reference)).toThrow(expect.objectContaining({ reason: 'image-invalid' }));
     });
 
-    it('refuses a ColorTransform other than 0 or 1 with stream-filter from the call (ISO 32000-1:2008, 7.4.8, Table 13)', () => {
+    // 2 and -1 are one past each end of the values Table 13 allows.
+    it.each([2, -1])('refuses a ColorTransform of %i with stream-filter from the call (ISO 32000-1:2008, 7.4.8, Table 13)', value => {
       const document = load();
-      const reference = addImage(document, { ...dct('DeviceRGB', 32, 16), ...colorTransform(2) }, SUBSAMPLED);
+      const reference = addImage(document, { ...dct('DeviceRGB', 32, 16), ...colorTransform(value) }, SUBSAMPLED);
       expect(() => document.imageRows(reference)).toThrow(ParseError);
       expect(() => document.imageRows(reference)).toThrow(expect.objectContaining({ reason: 'stream-filter' }));
     });
