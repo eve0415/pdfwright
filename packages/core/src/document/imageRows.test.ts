@@ -998,6 +998,23 @@ describe('imageRows', () => {
       );
     });
 
+    it('reads a predictor before DCTDecode whose row, the whole JPEG, is longer than the frame row, under predictorRows within-image-row, within maxRowBytes only', () => {
+      const document = load();
+      const reference = addImage(
+        document,
+        {
+          ...dct('DeviceGray', 16, 24, ['FlateDecode', 'DCTDecode']),
+          DecodeParms: pdfArray([pdfDictionary(dictionaryOf({ Predictor: pdfInteger(12), Columns: pdfInteger(GREY.length) })), { kind: 'null' }]),
+        },
+        deflateZlib(pngEncode([GREY], 1, () => 2)),
+      );
+      expect(GREY.length).toBeGreaterThan(16);
+      expect(readRows(document, reference)).toStrictEqual(decoded(GREY));
+      expect(readRows(document, reference, { maxRowBytes: GREY.length })).toStrictEqual(decoded(GREY));
+      expect(() => document.imageRows(reference, { maxRowBytes: GREY.length - 1 })).toThrow(ResourceLimitError);
+      expect(() => document.imageRows(reference, { maxRowBytes: GREY.length - 1 })).toThrow(expect.objectContaining({ reason: 'max-row-bytes' }));
+    });
+
     it('refuses DCTDecode before another filter from the call', () => {
       const document = load();
       const reference = addImage(document, dct('DeviceGray', 16, 24, ['DCTDecode', 'FlateDecode']), deflateZlib(GREY));
