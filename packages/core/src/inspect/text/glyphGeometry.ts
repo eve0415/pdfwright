@@ -4,7 +4,7 @@ import type { Matrix } from '../../content/matrix.ts';
 import type { FontGlyph, FontModel, Rectangle } from '../../font/fontModel.ts';
 
 import { glyphDisplacement } from '../../content/interpreter.ts';
-import { multiply, transformPoint } from '../../content/matrix.ts';
+import { multiply, multiplyAt, transformPoint } from '../../content/matrix.ts';
 
 /** Where a glyph is painted, in the page's default user space. */
 export interface GlyphGeometry {
@@ -34,12 +34,6 @@ const degenerate = ([p, q, r, t]: Matrix): boolean => {
   const largest = Math.sqrt((sum + Math.sqrt(Math.max(0, sum * sum - 4 * determinant * determinant))) / 2);
   return determinant < DEGENERATE_DETERMINANT || largest === 0 || determinant / largest < SMALLEST_EM;
 };
-
-/**
- * The text rendering matrix of ISO 32000-1:2008, 9.4.4: Trm = [Tfs×Th 0 0 Tfs 0 Trise] × Tm × CTM, mapping text space to the page's default user space.
- */
-export const textRenderingMatrix = (state: GraphicsState, textMatrix: Matrix): Matrix =>
-  multiply([state.fontSize * state.horizontalScaling, 0, 0, state.fontSize, 0, state.rise], multiply(textMatrix, state.ctm));
 
 // The linear part of a matrix applied to a vector.
 const transformVector = ([a, b, c, d]: Matrix, x: number, y: number): readonly [number, number] => [a * x + c * y, b * x + d * y];
@@ -187,16 +181,18 @@ const verticalBox = (glyph: FontGlyph | undefined, state: GraphicsState): TextBo
 };
 
 /**
- * The advance box of a glyph shown with the text matrix `textMatrix` (ISO 32000-1:2008, 9.4.4), or of a string that could not be split when `glyph` is undefined, which then has no size.
+ * The advance box of a glyph shown with the text matrix that `textMatrix` holds at `at` to `at + 5`, at 0 when omitted (ISO 32000-1:2008, 9.4.4), or of a string that could not be split when `glyph` is undefined, which then has no size.
  * `origin` is the text position: origin 0 in horizontal writing, origin 1 in vertical writing. `advance` is the glyph's own displacement, without the TJ numbers after it, transformed by Tm × CTM.
  * Quad corners are, in text space, the origin side's bottom, the far side's bottom, the far side's top and the origin side's top in horizontal writing, and the left bottom, right bottom, right top and left top in vertical writing.
  */
 export const glyphGeometry = (
   font: FontModel,
   glyph: FontGlyph | undefined,
-  { state, textMatrix }: { state: GraphicsState; textMatrix: Matrix },
+  { state, textMatrix, at = 0 }: { state: GraphicsState; textMatrix: ArrayLike<number>; at?: number },
 ): GlyphGeometry => {
-  const trm = textRenderingMatrix(state, textMatrix);
+  // The text rendering matrix of 9.4.4, Trm = [Tfs×Th 0 0 Tfs 0 Trise] × Tm × CTM, mapping text space to the page's default user space.
+  const toPage = multiplyAt(textMatrix, at, state.ctm);
+  const trm = multiply([state.fontSize * state.horizontalScaling, 0, 0, state.fontSize, 0, state.rise], toPage);
   const box = font.writingMode === 1 ? verticalBox(glyph, state) : horizontalBox(font, glyph, state);
   const [dx, dy] = box.displacement ?? [0, 0];
   // In vertical writing the glyph's origin 0 lies at −v from the text position (9.2.4).
@@ -205,7 +201,7 @@ export const glyphGeometry = (
   const measured: TextRectangle = ink === undefined ? box.core : [ink[0] - vx, ink[1] - vy, ink[2] - vx, ink[3] - vy];
   return {
     origin: transformPoint(trm, 0, 0),
-    advance: transformVector(multiply(textMatrix, state.ctm), dx, dy),
+    advance: transformVector(toPage, dx, dy),
     quad: quadOf(trm, box.rectangle),
     core: quadOf(trm, measured),
     coreInner: quadOf(trm, inset(measured)),

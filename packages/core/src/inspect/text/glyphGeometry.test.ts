@@ -39,8 +39,8 @@ it.each<{ name: string; textMatrix: Matrix; expected: Quad }>([
 ])('maps all four advance-box corners ($name)', ({ textMatrix, expected }) => {
   const quads: Array<Quad> = [];
   inOperationOf(interpretPage)(verticalGlyph, 0, {
-    text: ({ font, state, glyphs }) => {
-      for (const { glyph } of glyphs) {
+    text: ({ font, state, shown }) => {
+      for (const glyph of shown.glyphs) {
         quads.push(glyphGeometry(font, glyph, { state, textMatrix }).quad);
       }
     },
@@ -52,8 +52,8 @@ it('marks an em thinner than half a unit as degenerate', () => {
   const thin = [0.5, 0.499];
   const seen: Array<boolean> = [];
   inOperationOf(interpretPage)(verticalGlyph, 0, {
-    text: ({ font, state, glyphs }) => {
-      for (const { glyph } of glyphs) {
+    text: ({ font, state, shown }) => {
+      for (const glyph of shown.glyphs) {
         for (const width of thin) {
           seen.push(glyphGeometry(font, glyph, { state, textMatrix: [width, 0, 0, 1, 0, 0] }).degenerate);
         }
@@ -79,9 +79,9 @@ it('uses a Type 3 ink box up to 16 em tall and falls back for oversized or zero-
   });
   const cores: Array<Quad> = [];
   inOperationOf(interpretPage)(document, 0, {
-    text: ({ font, state, glyphs }) => {
-      for (const { glyph, textMatrix } of glyphs) {
-        cores.push(glyphGeometry(font, glyph, { state, textMatrix }).core);
+    text: ({ font, state, shown }) => {
+      for (const [index, glyph] of shown.glyphs.entries()) {
+        cores.push(glyphGeometry(font, glyph, { state, textMatrix: shown.textMatrices, at: 6 * index }).core);
       }
     },
   });
@@ -117,9 +117,9 @@ it('maps the advance box between the glyph-space extent’s lowest and highest c
   });
   const quads: Array<Quad> = [];
   inOperationOf(interpretPage)(document, 0, {
-    text: ({ font, state, glyphs }) => {
-      for (const { glyph, textMatrix } of glyphs) {
-        quads.push(glyphGeometry(font, glyph, { state, textMatrix }).quad);
+    text: ({ font, state, shown }) => {
+      for (const [index, glyph] of shown.glyphs.entries()) {
+        quads.push(glyphGeometry(font, glyph, { state, textMatrix: shown.textMatrices, at: 6 * index }).quad);
       }
     },
   });

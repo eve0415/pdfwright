@@ -24,6 +24,7 @@ import type { RawPath } from './rawPath.ts';
 import { createInheritedCache, inherited } from '../document/loadedPage.ts';
 import { currentMeter, pollStop, withCredit } from '../document/operation.ts';
 import { ancestorsOf } from '../document/pageTree.ts';
+import { allocate } from '../error/allocation.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { shownValue } from '../error/shownValue.ts';
@@ -45,7 +46,7 @@ import { FormMemo } from './formMemo.ts';
 import { GraphicsStateOperands } from './graphicsStateOperands.ts';
 import { endsWhereRenderersEnd } from './inlineImageEnd.ts';
 import { inspectWarning, InspectWarnings } from './inspectWarning.ts';
-import { IDENTITY, multiply, transformPoint } from './matrix.ts';
+import { IDENTITY, multiply, multiplyAt, transformPoint } from './matrix.ts';
 import { checkOperands } from './operands.ts';
 import { pageContent } from './pageContent.ts';
 import { PathBuilder } from './path.ts';
@@ -347,6 +348,32 @@ export interface DrawGlyph {
   readonly positionKnown: boolean;
 }
 
+/** The glyphs of one text paint: the glyphs the string showed, and the font and the text state that `drawGlyphAt` places each with. */
+export interface DrawGlyphs {
+  readonly font: DrawFont;
+  readonly shown: ShownGlyphs;
+  /** [Tfs×Th 0 0 Tfs 0 Trise] of ISO 32000-1:2008, 9.4.4. */
+  readonly textScale: Matrix;
+  readonly ctm: Matrix;
+  readonly writingMode: 0 | 1;
+}
+
+/** Glyph `index` of a text paint with its text rendering matrix, Trm = [Tfs×Th 0 0 Tfs 0 Trise] × Tm × CTM (ISO 32000-1:2008, 9.4.4), from its origin 0, which vertical writing puts at −v from the text position (9.2.4); undefined past the last glyph. */
+export const drawGlyphAt = ({ font, shown, textScale, ctm, writingMode }: DrawGlyphs, index: number): DrawGlyph | undefined => {
+  const glyph = shown.glyphs[index];
+  if (glyph === undefined) {
+    return undefined;
+  }
+  const matrix = multiply(textScale, multiplyAt(shown.textMatrices, 6 * index, ctm));
+  const vertical = writingMode === 1 ? glyph.vertical : undefined;
+  return {
+    font,
+    glyph,
+    matrix: vertical === undefined ? matrix : multiply([1, 0, 0, 1, -vertical.vx, -vertical.vy], matrix),
+    positionKnown: shown.positionKnown[index] === 1,
+  };
+};
+
 /**
  * One clipping path the current clip is the intersection of, linked to the clip it intersects (ISO 32000-1:2008, 8.5.4): a path W or W* made, a form's BBox under the form's matrix (8.10.1), or the glyphs a text object showed in render modes 4 to 7, whose outlines are combined into one path at ET (9.3.6).
  * Nodes are shared, so a consumer can key what it computes for a clip by the node.
@@ -424,13 +451,18 @@ export interface ColorSelectEvent {
   readonly skippable: boolean;
 }
 
-/** A shown glyph, with the text matrix in force when it is painted. */
-export interface ShownGlyph {
-  readonly glyph: FontGlyph;
-  readonly textMatrix: Matrix;
-  /** False after a glyph whose displacement is unknown or a string that could not be split, until a text-positioning operator sets the position again. */
-  readonly positionKnown: boolean;
+/**
+ * The glyphs one string shows, with the text matrix in force when each is painted, packed so that a string of n glyphs holds the font's array of its glyphs, 6 × n numbers and n bytes, rather than an object and a matrix for each glyph.
+ * Glyph i's text matrix is `textMatrices[6i]` to `textMatrices[6i + 5]`, [a b c d e f] as ISO 32000-1:2008, 8.3.4 writes it.
+ */
+export interface ShownGlyphs {
+  readonly glyphs: ReadonlyArray<FontGlyph>;
+  readonly textMatrices: Float64Array;
+  /** For each glyph, 0 after a glyph whose displacement is unknown or a string that could not be split, until a text-positioning operator sets the position again, and 1 otherwise. */
+  readonly positionKnown: Uint8Array;
 }
+
+const NO_SHOWN_GLYPHS: ShownGlyphs = { glyphs: [], textMatrices: new Float64Array(0), positionKnown: new Uint8Array(0) };
 
 /** One string shown by Tj, ', " or one string of a TJ array, with the glyphs it split into and the state they were shown in. Text shown inside a Type 3 glyph procedure is painting of the glyph, reported by paint events only. */
 export interface TextShowEvent {
@@ -441,7 +473,7 @@ export interface TextShowEvent {
   /** The text matrix where the string begins, after the TJ numbers before it, and whether that position is known; the first glyph has the same, and a string that could not be split has no glyphs to carry it. */
   readonly textMatrix: Matrix;
   readonly positionKnown: boolean;
-  readonly glyphs: ReadonlyArray<ShownGlyph>;
+  readonly shown: ShownGlyphs;
   /** Why the string could not be split into glyphs, when it could not. */
   readonly unsplit: Exclude<FontString, { readonly kind: 'glyphs' }> | undefined;
   readonly state: GraphicsState;
@@ -470,7 +502,7 @@ export interface CoverEvent {
 export interface GlyphDrawnEvent {
   /** The `sequence` of the TextShowEvent that showed the glyph. */
   readonly text: number;
-  /** The glyph's index in that event's `glyphs`. */
+  /** The glyph's index in that event's `shown.glyphs`. */
   readonly glyph: number;
   readonly described: 'd0' | 'd1' | undefined;
   readonly paints: number;
@@ -507,7 +539,7 @@ export interface MissingAppearanceEvent {
 /** What a paint draws: a path filled or stroked by the fill rule, the glyphs of text in a font other than Type 3, whose glyph procedures report their own paints, an image XObject or image mask with its dictionary, an inline image with its parameters under their full key names (Table 93), or a shading. */
 export type DrawShape =
   | { readonly kind: 'path'; readonly path: RawPath; readonly rule: FillRule }
-  | { readonly kind: 'glyphs'; readonly glyphs: ReadonlyArray<DrawGlyph> }
+  | { readonly kind: 'glyphs'; readonly glyphs: DrawGlyphs }
   | { readonly kind: 'image'; readonly image: PdfStream; readonly reference: PdfReference | undefined }
   | { readonly kind: 'inline-image'; readonly image: InlineImage<MemoryStreamBytes>; readonly parameters: PdfDictionaryEntries }
   | { readonly kind: 'shading'; readonly shading: PdfObject; readonly reference: PdfReference | undefined };
@@ -3243,10 +3275,11 @@ class Interpreter {
     const procedures = this.showString(step, use, value, adjustment);
     // The procedures run with the selection held, not the model, which each glyph takes again, so that no frame keeps a model while a procedure runs.
     if (procedures !== undefined) {
-      for (const [index, shown] of procedures.glyphs.entries()) {
+      const { shown } = procedures;
+      for (let index = 0; index < shown.glyphs.length; index++) {
         this.glyphProcedure(
           step,
-          { use, shown, hidden: procedures.hidden },
+          { use, shown, index, hidden: procedures.hidden },
           procedures.page === undefined ? undefined : { text: procedures.page, glyph: index },
         );
       }
@@ -3259,7 +3292,7 @@ class Interpreter {
     use: FontUse,
     value: PdfDirectObject | undefined,
     adjustment: number | undefined,
-  ): { readonly glyphs: ReadonlyArray<ShownGlyph>; readonly hidden: Hiding; readonly page: number | undefined } | undefined {
+  ): { readonly shown: ShownGlyphs; readonly hidden: Hiding; readonly page: number | undefined } | undefined {
     const { scope } = step;
     const string = value?.kind === 'string' ? value.bytes : new Uint8Array();
     const font = this.fontModel(use);
@@ -3272,16 +3305,31 @@ class Interpreter {
     const { renderMode } = this.state;
     const drawGlyphs = font.type3 !== undefined && renderMode !== 3;
     const drawn = this.draw !== undefined && font.type3 === undefined;
-    const glyphs: Array<ShownGlyph> | undefined = drawGlyphs || drawn || (scope.pageText && this.handlers.text !== undefined) ? [] : undefined;
+    const kept = drawGlyphs || drawn || (scope.pageText && this.handlers.text !== undefined);
     const remaining = this.glyphBudget();
     const split: FontString = this.font(font.key, () => font.glyphs(string, remaining, this.codespace)) ?? {
       kind: 'undecodable',
       reason: 'the font cannot be read',
     };
+    let glyphs: ShownGlyphs | undefined = kept ? NO_SHOWN_GLYPHS : undefined;
     if (split.kind === 'glyphs') {
-      this.claimGlyphs(split.glyphs.length);
+      const count = split.glyphs.length;
+      this.claimGlyphs(count);
+      // The string's glyphs are kept as the font's array of them and two typed arrays, a slot, six numbers and a byte a glyph, rather than an object and a matrix each, since one string can show up to maxGlyphs glyphs.
+      if (kept) {
+        glyphs = {
+          glyphs: split.glyphs,
+          textMatrices: allocate(Float64Array, 6 * count, 'the text matrices of a shown string'),
+          positionKnown: allocate(Uint8Array, count, 'the positions of a shown string'),
+        };
+      }
+      let index = 0;
       for (const glyph of split.glyphs) {
-        glyphs?.push({ glyph, textMatrix: this.textMatrix, positionKnown: this.positionKnown });
+        if (glyphs !== undefined) {
+          glyphs.textMatrices.set(this.textMatrix, 6 * index);
+          glyphs.positionKnown[index] = this.positionKnown ? 1 : 0;
+        }
+        index++;
         const displacement = glyphDisplacement(glyph, font.writingMode, this.state);
         if (displacement === undefined) {
           this.positionKnown = false;
@@ -3311,7 +3359,7 @@ class Interpreter {
           adjustment,
           textMatrix,
           positionKnown,
-          glyphs: glyphs ?? [],
+          shown: glyphs ?? NO_SHOWN_GLYPHS,
           unsplit: split.kind === 'glyphs' ? undefined : split,
           state: this.state,
           context: scope.context,
@@ -3323,7 +3371,7 @@ class Interpreter {
     }
     // 9.3.6: "Only a value of 3 for text rendering mode shall have any effect on text displayed in a Type 3 font", so in every other mode each glyph is drawn.
     if (drawGlyphs && glyphs !== undefined) {
-      return { glyphs, hidden, page: scope.pageText && this.handlers.glyph !== undefined ? text : undefined };
+      return { shown: glyphs, hidden, page: scope.pageText && this.handlers.glyph !== undefined ? text : undefined };
     }
     return undefined;
   }
@@ -3339,52 +3387,56 @@ class Interpreter {
   }
 
   // The glyphs a text paint draws, each with its text rendering matrix (9.4.4), which a clipping render mode also adds to the text object's clip.
-  private glyphShape(font: FontModel, glyphs: ReadonlyArray<ShownGlyph>, clips: boolean): DrawShape {
+  private glyphShape(font: FontModel, shown: ShownGlyphs, clips: boolean): DrawShape {
     const { fontSize, horizontalScaling, rise, ctm } = this.state;
-    const scale: Matrix = [fontSize * horizontalScaling, 0, 0, fontSize, 0, rise];
     const drawing = this.drawFontOf(font);
-    const drawn = glyphs.map(({ glyph, textMatrix, positionKnown }) => {
-      const matrix = multiply(scale, multiply(textMatrix, ctm));
-      const vertical = font.writingMode === 1 ? glyph.vertical : undefined;
-      return { font: drawing, glyph, matrix: vertical === undefined ? matrix : multiply([1, 0, 0, 1, -vertical.vx, -vertical.vy], matrix), positionKnown };
-    });
+    const glyphs: DrawGlyphs = { font: drawing, shown, textScale: [fontSize * horizontalScaling, 0, 0, fontSize, 0, rise], ctm, writingMode: font.writingMode };
+    const count = shown.glyphs.length;
     // 9.3.6 combines the accumulated outlines "if any", so a string that added none leaves the clip as it is.
     // A clip keeps its glyphs until Q or the end of its stream, so the glyphs kept are bounded over the page, glyph procedures included, and charged as they are kept.
-    if (clips && drawn.length > 0) {
-      if (this.clipGlyphCount + drawn.length > this.maxClipGlyphs) {
+    if (clips && count > 0) {
+      if (this.clipGlyphCount + count > this.maxClipGlyphs) {
         throw new ResourceLimitError('clip-glyphs', `a page adds more than ${String(this.maxClipGlyphs)} glyphs to clips`);
       }
       // The font's counted bytes are counted once for each text object, at the first of its glyphs the text object adds.
       const fontBytes = this.clipFonts?.fonts.has(drawing) !== true ? drawing.counted : 0;
       if (
         this.maxClipPathBytes !== undefined &&
-        this.clipPathBytes + (this.pendingClipGlyphs + drawn.length) * CLIP_GLYPH_HEAP_BYTES + this.pendingClipFontBytes + fontBytes > this.maxClipPathBytes
+        this.clipPathBytes + (this.pendingClipGlyphs + count) * CLIP_GLYPH_HEAP_BYTES + this.pendingClipFontBytes + fontBytes > this.maxClipPathBytes
       ) {
         throw new ResourceLimitError('clip-paths', `the clipping paths a page keeps hold more than ${String(this.maxClipPathBytes)} bytes of path and glyphs`);
       }
-      currentMeter().charge(drawn.length * CLIP_GLYPH_BYTES);
-      this.clipGlyphCount += drawn.length;
-      this.pendingClipGlyphs += drawn.length;
+      currentMeter().charge(count * CLIP_GLYPH_BYTES);
+      this.clipGlyphCount += count;
+      this.pendingClipGlyphs += count;
       if (fontBytes > 0) {
         this.clipFonts ??= { fonts: new Set(), bytes: 0 };
         this.clipFonts.fonts.add(drawing);
         this.clipFonts.bytes += fontBytes;
         this.pendingClipFontBytes += fontBytes;
       }
+      // A clip keeps each glyph as its own object, which CLIP_GLYPH_HEAP_BYTES counts.
       this.clipGlyphs ??= [];
-      for (const glyph of drawn) {
-        this.clipGlyphs.push(glyph);
+      for (let index = 0; index < count; index++) {
+        const glyph = drawGlyphAt(glyphs, index);
+        if (glyph !== undefined) {
+          this.clipGlyphs.push(glyph);
+        }
       }
     }
-    return { kind: 'glyphs', glyphs: drawn };
+    return { kind: 'glyphs', glyphs };
   }
 
   // 9.6.5: "the current transformation matrix (CTM) shall be the concatenation of the font matrix (FontMatrix in the current font dictionary) and the text space that was in effect at the time the text-showing operator was invoked".
   private glyphProcedure(
     step: Step,
-    { use, shown: { glyph, textMatrix }, hidden }: { use: FontUse; shown: ShownGlyph; hidden: Hiding },
+    { use, shown, index, hidden }: { use: FontUse; shown: ShownGlyphs; index: number; hidden: Hiding },
     pageGlyph: Pick<GlyphDrawnEvent, 'text' | 'glyph'> | undefined,
   ): void {
+    const glyph = shown.glyphs[index];
+    if (glyph === undefined) {
+      return;
+    }
     const name = glyph.glyphName;
     const painted = this.paintGlyph(step, use, name, hidden);
     if (painted === undefined) {
@@ -3395,7 +3447,7 @@ class Interpreter {
       return;
     }
     const { fontSize, horizontalScaling, rise, ctm } = this.state;
-    const textSpace = multiply([fontSize * horizontalScaling, 0, 0, fontSize, 0, rise], multiply(textMatrix, ctm));
+    const textSpace = multiply([fontSize * horizontalScaling, 0, 0, fontSize, 0, rise], multiplyAt(shown.textMatrices, 6 * index, ctm));
     const reference = value?.kind === 'reference' ? value : undefined;
     this.repeatedKeys(this.quietly(font.reference));
     if (font.charProcs !== undefined) {

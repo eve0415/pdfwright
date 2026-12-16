@@ -97,7 +97,7 @@ const textRun = (content: string, objects: ReadonlyArray<TestObject> = [], resou
 const round = (value: number): number => Math.round(value * 1e6) / 1e6;
 
 // The glyphs a text-show event shows, without their positions.
-const shownGlyphs = (text: TextShowEvent | undefined): Array<FontGlyph> | undefined => text?.glyphs.map(({ glyph }) => glyph);
+const shownGlyphs = (text: TextShowEvent | undefined): Array<FontGlyph> | undefined => (text === undefined ? undefined : [...text.shown.glyphs]);
 
 // Text as ASCIIHexDecode data, without its end marker.
 const hex = (text: string): string => [...latin1Bytes(text)].map(byte => byte.toString(16).padStart(2, '0')).join('');
@@ -107,7 +107,11 @@ const rectangles = (count: number): string => Array.from({ length: count }, (_, 
 
 // The translation of the text matrix at each shown glyph: where the glyph's origin is in unscaled text space.
 const positions = (texts: ReadonlyArray<TextShowEvent>): Array<readonly [number, number]> =>
-  texts.flatMap(text => text.glyphs.map(({ textMatrix }) => [round(textMatrix[4]), round(textMatrix[5])] as const));
+  texts.flatMap(text =>
+    text.shown.glyphs.map(
+      (_, index) => [round(text.shown.textMatrices[6 * index + 4] ?? Number.NaN), round(text.shown.textMatrices[6 * index + 5] ?? Number.NaN)] as const,
+    ),
+  );
 
 // A name space by its name, an array space by its family name.
 const spaceName = (use: ColorSpaceUse): string => {
@@ -377,7 +381,7 @@ describe('text state', () => {
 
   it('loses the position after a glyph of unknown width until the next positioning operator', () => {
     const { texts } = textRun('BT /U 10 Tf (AA) Tj 10 10 Td (A) Tj ET', [{ number: 105, body: '<</Type/Font/Subtype/Type1/BaseFont/Unknown>>' }], '');
-    expect(texts.flatMap(text => text.glyphs.map(glyph => glyph.positionKnown))).toStrictEqual([true, false, true]);
+    expect(texts.flatMap(text => [...text.shown.positionKnown].map(known => known === 1))).toStrictEqual([true, false, true]);
   });
 
   it('adds up the TJ numbers between two strings and moves the first string by the numbers before it', () => {
@@ -500,7 +504,7 @@ describe('codespace checks', () => {
     try {
       interpretPage(document, 0, {
         text: event => {
-          shown.push(event.glyphs.length);
+          shown.push(event.shown.glyphs.length);
         },
       });
     } catch (error: unknown) {
@@ -530,7 +534,7 @@ describe('codespace checks', () => {
       interpretPage(document, 0, {
         annotations: 'all',
         text: event => {
-          shown.push(event.glyphs.length);
+          shown.push(event.shown.glyphs.length);
         },
       });
     } catch (error: unknown) {
@@ -551,7 +555,7 @@ describe('codespace checks', () => {
       interpretPage(document, index, {
         fonts,
         text: event => {
-          glyphs.push(event.glyphs.length);
+          glyphs.push(event.shown.glyphs.length);
         },
       });
       return glyphs;
@@ -570,7 +574,7 @@ describe('codespace checks', () => {
     const shown: Array<number> = [];
     interpretPage(document, 0, {
       text: event => {
-        shown.push(event.glyphs.length);
+        shown.push(event.shown.glyphs.length);
       },
     });
     expect(shown).toStrictEqual(Array.from({ length: 6 }, () => 166_500));
@@ -2147,7 +2151,7 @@ describe('glyphs counted against maxGlyphs', () => {
   it('counts the glyphs of text shown in render mode 3, which paints nothing', () => {
     const page = { content: 'BT /F1 10 Tf 3 Tr (AA) Tj (A) Tj ET', resources: FONT_RESOURCES };
     const { paints, texts } = run(page, [], { maxGlyphs: 3 });
-    expect([paints.length, texts.map(text => text.glyphs.length)]).toStrictEqual([0, [2, 1]]);
+    expect([paints.length, texts.map(text => text.shown.glyphs.length)]).toStrictEqual([0, [2, 1]]);
     expect(() => run(page, [], { maxGlyphs: 2 })).toThrow(ResourceLimitError);
     expect(() => run(page, [], { maxGlyphs: 2 })).toThrow(expect.objectContaining({ reason: 'max-glyphs' }));
   });
@@ -2162,7 +2166,7 @@ describe('glyphs counted against maxGlyphs', () => {
       { number: 141, body: streamBody('', '1000 0 d0 BT /H 10 Tf <00430044> Tj ET') },
     ];
     const page = { content: 'BT /H 10 Tf <00410042> Tj /T3 10 Tf (a) Tj /H 10 Tf <0045> Tj ET', resources: '/Font<</H 102 0 R/T3 140 0 R>>' };
-    expect(run(page, objects, { maxGlyphs: 6 }).texts.map(text => text.glyphs.length)).toStrictEqual([2, 1, 1]);
+    expect(run(page, objects, { maxGlyphs: 6 }).texts.map(text => text.shown.glyphs.length)).toStrictEqual([2, 1, 1]);
     expect(() => run(page, objects, { maxGlyphs: 5 })).toThrow(ResourceLimitError);
     expect(() => run(page, objects, { maxGlyphs: 5 })).toThrow(expect.objectContaining({ reason: 'max-glyphs' }));
   });
