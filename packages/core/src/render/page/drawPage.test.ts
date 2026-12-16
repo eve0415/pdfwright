@@ -422,10 +422,10 @@ describe('content that cannot be read', () => {
   const GREEN = '0 1 0 rg 2 5 1 1 re f';
 
   it.each([
-    ['a stream whose data does not decode', streamBody('/Filter/FlateDecode', 'not flate data')],
-    ['a stream with a filter the library does not decode', streamBody('/Filter/JPXDecode', BLUE)],
-    ['an object that is not a stream', '<</Length 0>>'],
-  ])('leaves out %s, warns of it by its place in Contents, and draws the streams around it', (_name, broken) => {
+    ['a stream whose data does not decode', streamBody('/Filter/FlateDecode', 'not flate data'), { reason: 'stream-data' }],
+    ['a stream with a filter the library does not decode', streamBody('/Filter/JPXDecode', BLUE), { reason: 'stream-filter' }],
+    ['an object that is not a stream', '<</Length 0>>', {}],
+  ])('leaves out %s, warns of it by its place in Contents with the reason of the error behind it, and draws the streams around it', (_name, broken, reason) => {
     // The second of three content streams is unreadable, so its blue is not drawn and the third stream's green is.
     const page = render({
       entries: '/Contents[100 0 R 101 0 R 102 0 R]',
@@ -440,7 +440,7 @@ describe('content that cannot be read', () => {
       [2, 0, 0, 255, 0, 255],
     ]);
     const detail: unknown = expect.stringContaining('content stream 1');
-    expect(page.warnings).toStrictEqual([{ kind: 'content-unreadable', detail }]);
+    expect(page.warnings).toStrictEqual([{ kind: 'content-unreadable', detail, ...reason }]);
   });
 
   it('draws what precedes a token that cannot be read in a content stream, and nothing after it', () => {

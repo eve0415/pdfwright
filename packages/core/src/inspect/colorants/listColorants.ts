@@ -9,7 +9,7 @@ import type { AlternateSummary, ColorantKind, ColorantsBudget, SpaceColorant } f
 
 import { compareBytes } from '../../bytes/compareBytes.ts';
 import { DefaultColorSpaces } from '../../content/defaultColorSpace.ts';
-import { MAX_INSPECT_WARNINGS, PageWarnings } from '../../content/inspectWarning.ts';
+import { inspectWarning, MAX_INSPECT_WARNINGS, PageWarnings } from '../../content/inspectWarning.ts';
 import { INSPECTION_KEPT_CONTENT_LIMITS, interpretPage, interpreterLimits, paintAlpha } from '../../content/interpreter.ts';
 import { OptionalContent, optionalContentMode } from '../../content/optionalContent.ts';
 import { unreadable } from '../../content/unreadable.ts';
@@ -227,7 +227,7 @@ class PageScan {
   }
 
   warn(warning: InspectWarning, incomplete: boolean): void {
-    this.warnings.add(warning.code, warning.detail, this.warningPhase);
+    this.warnings.add(warning.code, warning.detail, this.warningPhase, warning.reason);
     if (incomplete) {
       this.complete = false;
     }
@@ -241,7 +241,7 @@ class PageScan {
       if (!unreadable(error)) {
         throw error;
       }
-      this.warn({ code: 'content-unreadable', detail: `an object cannot be read: ${error.message}` }, true);
+      this.warn(inspectWarning('content-unreadable', `an object cannot be read: ${error.message}`, error.reason), true);
       return undefined;
     }
   }
@@ -265,7 +265,7 @@ class PageScan {
       if (!unreadable(error)) {
         throw error;
       }
-      this.warn({ code: 'colorspace-unreadable', detail: `a colour space cannot be read: ${error.message}` }, true);
+      this.warn(inspectWarning('colorspace-unreadable', `a colour space cannot be read: ${error.message}`, error.reason), true);
     }
     // Colorants a DeviceN space's Colorants dictionary only lists are declared as such once, when the space is first read, whatever the operation.
     const components: Array<SpaceColorant> = [];
@@ -539,7 +539,7 @@ const scanResources = ({ document, cache }: Scan, index: number, scan: PageScan)
       throw error;
     }
     // In the words content interpretation reports it with, so that the page carries the warning once.
-    scan.warn({ code: 'content-unreadable', detail: `the Resources of the page cannot be read: ${error.message}` }, true);
+    scan.warn(inspectWarning('content-unreadable', `the Resources of the page cannot be read: ${error.message}`, error.reason), true);
   }
   try {
     scan.separationInfo(dictionaryOf(document.objects.deref(page.reference)));
@@ -547,7 +547,7 @@ const scanResources = ({ document, cache }: Scan, index: number, scan: PageScan)
     if (!unreadable(error)) {
       throw error;
     }
-    scan.warn({ code: 'content-unreadable', detail: `the page cannot be read: ${error.message}` }, true);
+    scan.warn(inspectWarning('content-unreadable', `the page cannot be read: ${error.message}`, error.reason), true);
   }
   const unread = walkResources(document, page, {
     resources: found?.value,
@@ -559,12 +559,12 @@ const scanResources = ({ document, cache }: Scan, index: number, scan: PageScan)
         if (!unreadable(error)) {
           throw error;
         }
-        scan.warn({ code: 'content-unreadable', detail: `a resource cannot be read: ${error.message}` }, true);
+        scan.warn(inspectWarning('content-unreadable', `a resource cannot be read: ${error.message}`, error.reason), true);
       }
     },
   });
   for (const object of unread) {
-    scan.warn({ code: 'content-unreadable', detail: object.reason }, true);
+    scan.warn(inspectWarning('content-unreadable', object.reason, object.errorReason), true);
   }
 };
 
@@ -589,8 +589,8 @@ const scanPage = (context: Scan, index: number, warnings: PageWarnings): PageCol
     drawn: event => {
       scan.drawn(event);
     },
-    warning: ({ code, detail }) => {
-      warnings.add(code, detail, 1);
+    warning: ({ code, detail, reason }) => {
+      warnings.add(code, detail, 1, reason);
     },
   });
   if (!result.complete) {

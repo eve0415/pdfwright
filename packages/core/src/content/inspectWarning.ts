@@ -1,3 +1,5 @@
+import type { ParseReason } from '../error/parseError.ts';
+import type { UnsupportedFeatureReason } from '../error/unsupportedFeatureError.ts';
 import type { FontWarningCode } from '../font/fontModel.ts';
 
 import { copiedText, cutDetail, truncatedDetail } from '../warning/warningText.ts';
@@ -28,7 +30,19 @@ export type InspectWarningCode =
 export interface InspectWarning {
   readonly code: InspectWarningCode;
   readonly detail: string;
+  /**
+   * The `reason` of the ParseError or UnsupportedFeatureError the warning was built from, present only when the warning comes from such an error and that error carries a reason; `detail` reads the same either way.
+   * `stream-filter` is the one name both unions share: from ParseError it means a stream's filter chain or decode parameters are malformed (ISO 32000-1:2008, 7.3.8.2, Table 5), and from UnsupportedFeatureError that the stream names a filter pdfwright does not decode (7.4.1, Table 6) or a Predictor that ISO 32000-1:2008, 7.4.4.4, Table 10 does not define.
+   */
+  readonly reason?: ParseReason | UnsupportedFeatureReason;
 }
+
+/** The reason an InspectWarning can carry. */
+export type InspectWarningReason = NonNullable<InspectWarning['reason']>;
+
+/** A warning that carries `reason` when one is given and has no `reason` key otherwise. */
+export const inspectWarning = (code: InspectWarningCode, detail: string, reason?: InspectWarningReason): InspectWarning =>
+  reason === undefined ? { code, detail } : { code, detail, reason };
 
 export const MAX_INSPECT_WARNINGS = 1024;
 // A detail as cutDetail keeps it, its tail shared with an equal one in `tails` when given.
@@ -61,9 +75,9 @@ export class InspectWarnings {
     return this.#dropped;
   }
 
-  add(code: InspectWarningCode, detail: string): void {
+  add(code: InspectWarningCode, detail: string, reason?: InspectWarningReason): void {
     if (this.#kept.length < MAX_INSPECT_WARNINGS) {
-      this.#kept.push({ code, detail: keptDetail(detail) });
+      this.#kept.push(inspectWarning(code, keptDetail(detail), reason));
     } else {
       this.#dropped++;
     }
@@ -96,8 +110,8 @@ export class PageWarnings {
     return this.#distinct.length + this.#repeats.length;
   }
 
-  // Phases preserve the result order when inspection and interpretation report warnings in the same pass.
-  add(code: InspectWarningCode, detail: string, phase = 0): void {
+  // Phases preserve the result order when inspection and interpretation report warnings in the same pass. A repeat keeps the first report's reason.
+  add(code: InspectWarningCode, detail: string, phase = 0, reason?: InspectWarningReason): void {
     const sequence = this.#sequence++;
     const keys = this.#keys.get(code);
     const known = keys?.get(detail);
@@ -120,7 +134,7 @@ export class PageWarnings {
       this.#repeats.pop();
       this.#omitted++;
     }
-    const report: Report = { warning: { code, detail: keptDetail(detail, this.#tails) }, phase, sequence };
+    const report: Report = { warning: inspectWarning(code, keptDetail(detail, this.#tails), reason), phase, sequence };
     if (keys === undefined) {
       this.#keys.set(code, new Map([[detail, report]]));
     } else {

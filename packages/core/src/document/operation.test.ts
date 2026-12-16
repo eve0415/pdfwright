@@ -665,6 +665,7 @@ describe('every public entry point that takes a document', () => {
     'inflateChunks',
     'inflateRaw',
     'inflateZlib',
+    'lineBreaks',
     'listFontFaces',
     'loadDocument',
     'matchText',
