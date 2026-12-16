@@ -827,15 +827,37 @@ const placedBox = rect(pt(0), pt(0), pt(10), pt(20));
 const UPDATE = { mode: 'incremental', fileIdentifier: [latin1Bytes('first'), latin1Bytes('second')] } satisfies SaveOptions;
 type StreamData = 'view' | 'copy';
 
-// The first page of `source` placed into a created document and drawn on its only page.
-const placedIntoCreated = (source: LoadedDocument, streamData: StreamData) => {
+// The pages `indices` of `source`, the first unless given, placed into a created document and drawn on its only page.
+const placedIntoCreated = (source: LoadedDocument, streamData: StreamData, indices: ReadonlyArray<number> = [0]) => {
   const target = createDocument();
-  const form = placePage(target, source, 0, { streamData });
+  const forms = indices.map(index => placePage(target, source, index, { streamData }));
   target.addPage({ mediaBox: placedBox }).draw(content => {
-    content.form(form, [1, 0, 0, 1, 0, 0]);
+    for (const form of forms) {
+      content.form(form, [1, 0, 0, 1, 0, 0]);
+    }
   });
   return target;
 };
+// A file of two pages that each draw an unfiltered image of their own, of 30,000 bytes across eight pages of 4,096 bytes.
+const twoImagesFile = (): Uint8Array<ArrayBuffer> =>
+  buildPdf([
+    {
+      xref: 'classic',
+      trailer: '/Root 1 0 R',
+      objects: [
+        { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+        { number: 2, body: '<</Type/Pages/Kids[3 0 R 6 0 R]/Count 2>>' },
+        ...[3, 6].flatMap(page => [
+          {
+            number: page,
+            body: `<</Type/Page/Parent 2 0 R/MediaBox[0 0 10 20]/Contents ${String(page + 1)} 0 R/Resources<</XObject<</Im ${String(page + 2)} 0 R>>>>>>`,
+          },
+          { number: page + 1, body: streamBody('', 'q 10 0 0 20 0 0 cm /Im Do Q') },
+          { number: page + 2, body: imageBody('raw', 300, 300, page) },
+        ]),
+      ],
+    },
+  ]).bytes;
 // The first page of `source` placed into `target`, loaded, and drawn over its first page.
 const placedIntoLoaded = (source: LoadedDocument, target: LoadedDocument, streamData: StreamData): LoadedDocument => {
   const form = placePage(target, source, 0, { streamData });
@@ -899,23 +921,29 @@ describe('copying and placing pages of a document read from a random-access sour
     }
   });
 
-  it("counts the reads a created target's save makes of data copied by view against the source's maxSourceReadBytes, a fresh allowance for each save, at their count and one byte under it", () => {
-    const bytes = placedFile();
+  it("counts the reads a created target's save makes of data copied by view from every page placed against the source's maxSourceReadBytes, one fresh allowance for each save, at their count and one byte under it", () => {
+    const bytes = twoImagesFile();
     const reads: Array<readonly [number, number]> = [];
     const load = (maxSourceReadBytes = Number.POSITIVE_INFINITY): LoadedDocument =>
       loadDocument(sourceOf(bytes, reads), { sourcePageBytes: PAGE, sourceCacheBytes: 2 * PAGE, maxSourceReadBytes });
-    const measured = placedIntoCreated(load(), 'view');
+    // What the save asks the source for with the pages `indices` placed.
+    const askedFor = (indices: ReadonlyArray<number>): number => {
+      const target = placedIntoCreated(load(), 'view', indices);
+      reads.length = 0;
+      target.save();
+      return total(reads);
+    };
+    const asked = askedFor([0, 1]);
+    // Each page's form alone reads less than the allowance that refuses both, so the allowance spans the save rather than each form.
+    expect(Math.max(askedFor([0]), askedFor([1]))).toBeLessThan(asked - 1);
+    const expected = placedIntoCreated(loadDocument(bytes), 'view', [0, 1]).save().toBytes();
     reads.length = 0;
-    const expected = measured.save().toBytes();
-    const asked = total(reads);
-    expect(expected).toStrictEqual(placedIntoCreated(loadDocument(bytes), 'view').save().toBytes());
-    reads.length = 0;
-    const fits = placedIntoCreated(load(asked), 'view');
-    // The load and the placement each read less than the save, so the save is what the allowance refuses.
+    const fits = placedIntoCreated(load(asked), 'view', [0, 1]);
+    // The load and the placements each read less than the save, so the save is what the allowance refuses.
     expect(total(reads)).toBeLessThan(asked - 1);
     expect([fits.save().toBytes(), fits.save().toBytes()]).toStrictEqual([expected, expected]);
     reads.length = 0;
-    const short = placedIntoCreated(load(asked - 1), 'view');
+    const short = placedIntoCreated(load(asked - 1), 'view', [0, 1]);
     expect(total(reads)).toBeLessThan(asked - 1);
     const refused = refusedBy(() => short.save());
     expect(refused).toBeInstanceOf(ResourceLimitError);
