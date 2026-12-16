@@ -4,6 +4,7 @@ import { allocate, allocateBytes } from '../error/allocation.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
+import { shownValue } from '../error/shownValue.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { undoPredictor } from '../filter/predictor.ts';
 import { inflateZlib } from '../flate/inflate.ts';
@@ -676,10 +677,23 @@ const PIXEL_WRITERS = {
 /**
  * Converts a decoded PNG to 8-bit RGBA with straight (unassociated) alpha, four bytes per pixel in image order.
  * 16-bit samples are reduced to their high byte (`v >> 8`), which can differ by one from the rounding PNG Third Edition, 13.12 describes; 1-, 2- and 4-bit samples are scaled exactly. Palette entries and tRNS supply colour and alpha, a colour key is matched at the stored sample depth, and no gamma or colour-space conversion is applied.
- * An output array the engine cannot allocate throws ResourceLimitError with reason `allocation-failed`.
+ * A `width` or `height` that is not a non-negative safe integer throws InvalidArgumentError with reason `decoded-png` and `argument` `png.width` or `png.height`, and width × height × 4 past 2^53 − 1 throws it with `argument` `png`, before anything is allocated. An output array the engine cannot allocate throws ResourceLimitError with reason `allocation-failed`.
  */
 export const pngToRgba8 = (png: DecodedPng): Uint8Array<ArrayBuffer> => {
+  for (const name of ['width', 'height'] as const) {
+    const value = png[name];
+    if (!Number.isSafeInteger(value) || value < 0) {
+      throw new InvalidArgumentError(`pngToRgba8: ${name} ${shownValue(value)} is not a non-negative safe integer`, 'decoded-png', `png.${name}`);
+    }
+  }
   const pixels = png.width * png.height;
+  if (!Number.isSafeInteger(pixels * 4)) {
+    throw new InvalidArgumentError(
+      `pngToRgba8: ${String(png.width)} × ${String(png.height)} pixels of four bytes each pass 2^53 − 1 bytes`,
+      'decoded-png',
+      'png',
+    );
+  }
   const output = allocateBytes(pixels * 4, 'the RGBA pixels of a PNG');
   PIXEL_WRITERS[png.colorType](png, pixels, output);
   return output;
