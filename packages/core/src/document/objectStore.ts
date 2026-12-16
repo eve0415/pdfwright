@@ -27,7 +27,7 @@ import { ABSENT, COMPRESSED, IN_FILE, headerMatches } from '../xref/objectIndex.
 import { decodeObjectStream, parseMember } from '../xref/objectStream.ts';
 
 import { absorbRejection, deferred } from './deferredResult.ts';
-import { currentMeter, mustPropagate, operationKey } from './operation.ts';
+import { askLevel, currentMeter, mustPropagate, operationKey } from './operation.ts';
 import { RecencyMap } from './recencyMap.ts';
 
 /** Runs a read that one object's parse makes of other objects, so that a caller can count it apart from the parse. */
@@ -173,7 +173,7 @@ export class ObjectStore {
   readonly source: ByteSource;
   readonly index: ObjectIndex;
   private readonly context: StoreContext;
-  // Parsed objects and joined stream data, least recently used first, costing at most parsedObjectCacheBytes apart from the object added last, and, after an object is added again by a parse nested in its own parse, apart from those added after its earlier place until the next add.
+  // Parsed objects and joined stream data, least recently used first, costing at most parsedObjectCacheBytes.
   private readonly cache = new RecencyMap<number | symbol, Cached>(cacheKey);
   private readonly streamKeys = new WeakMap<SegmentedStreamBytes | SourceStreamBytes, number | symbol>();
   private cached = 0;
@@ -185,12 +185,16 @@ export class ObjectStore {
   private pinnedCost = 0;
   // For each running operation, keyed as operationKey gives it, the stream read last of those that alone cost more than maxPinnedObjectStreamBytes, released with the operation's budgets.
   private readonly held = new WeakMap<WeakKey, { readonly objectNumber: number; readonly stream: DecodedObjectStream }>();
+  // For each running operation, keyed as operationKey gives it, the parsed object read last of those that alone cost more than parsedObjectCacheBytes, released with the operation's budgets.
+  private readonly heldObjects = new WeakMap<WeakKey, StoredObject>();
   // In-file objects being parsed.
   private readonly resolving = new Set<number>();
   // Object streams being decoded, from the end of the stream object's parse until the decode returns; a parse nested in the decode does not clear it.
   private readonly decoding = new Set<number>();
   // Parses and decodes in progress, each nested in the one before; at most MAX_RESOLUTION_DEPTH.
   private depth = 0;
+  // The number of shouldStop callbacks that were running when the outermost parse or decode in progress started.
+  private depthAsk = 0;
   private readonly duplicateKeys = new Set<number>();
   // How the source writes each object asked about, and whether each object stream asked about can hold regular members.
   private readonly spellings = new Map<number, Spelling>();
@@ -215,13 +219,17 @@ export class ObjectStore {
     this.beforeRead = context.beforeRead;
   }
 
-  // Refuses a read of the store's objects made from inside beforeRead or from inside the read of a RandomAccessSource, whether a cache would serve it or not.
+  // Refuses a read of the store's objects made from inside beforeRead, from inside the read of a RandomAccessSource, or from inside a shouldStop asked while a parse or decode of the store is in progress, whether a cache would serve it or not.
   private enter(): void {
     if (this.observing) {
       throw new InvalidArgumentError('the beforeRead callback read an object of the document it observes', 'read-observer-reentry');
     }
     if (this.source.pages?.busy === true) {
       throw new InvalidArgumentError("the source's read read an object of the document it serves", 'source-read-reentry');
+    }
+    // A read made from a shouldStop asked during a parse or decode would find that one in progress and take it for a cycle.
+    if (this.depth > 0 && askLevel() > this.depthAsk) {
+      throw new InvalidArgumentError('a shouldStop callback read an object of a document while the document was resolving one', 'should-stop-reentry');
     }
   }
 
@@ -304,7 +312,7 @@ export class ObjectStore {
     return names !== undefined && bytes.length <= 127 && names.get(String.fromCharCode(...bytes)) === bytes;
   }
 
-  // Adds a parsed object as the most recently used, then trims the cache to its budget without evicting that object.
+  // Adds a parsed object as the most recently used, then trims the cache to its budget without evicting that object. An object that alone costs more than the budget is not cached and leaves the cached ones in place: it is held for the rest of the running operation, until the operation reads another such object.
   private remember(object: StoredObject): void {
     // A parse nested in a parse of the same object adds it twice; the later copy takes the earlier one's place in the order and replaces its cost.
     const earlier = this.cachedObject(object.objectNumber);
@@ -312,24 +320,53 @@ export class ObjectStore {
       this.cached -= earlier.cost;
     }
     const cost = objectCost(object, this.source);
-    this.cache.set({ object, cost, older: undefined, newer: undefined });
     if (object.value.kind === 'stream' && !isUint8Array(object.value.data)) {
       this.streamKeys.set(object.value.data, object.objectNumber);
     }
+    const key = operationKey();
+    // CWE-770: the parsed objects kept between operations cost at most the budget, so one that alone costs more is kept only while the operation that read it runs.
+    if (cost > this.context.parsedObjectCacheBytes) {
+      if (earlier !== undefined) {
+        this.cache.delete(object.objectNumber);
+      }
+      if (key !== undefined) {
+        this.heldObjects.set(key, object);
+      }
+      return;
+    }
+    // A copy held by a parse nested in this one would otherwise be served once the cache evicts this copy.
+    if (key !== undefined && this.heldObjects.get(key)?.objectNumber === object.objectNumber) {
+      this.heldObjects.delete(key);
+    }
+    this.cache.set({ object, cost, older: undefined, newer: undefined });
     this.cached += cost;
     this.trim(object.objectNumber);
   }
 
-  // Evicts entries other than `kept`, least recently used first, until the cache is within its budget; each eviction removes one entry, so the work is constant per entry added.
+  // Evicts entries other than `kept`, least recently used first, until the cache is within its budget, which `kept` alone never costs more than; each eviction removes one entry and `kept` is passed once, so the work is constant per entry added.
   private trim(kept: number | symbol): void {
-    for (let oldest = this.cache.oldest(); oldest !== undefined; oldest = this.cache.oldest()) {
-      const key = cacheKey(oldest);
-      if (this.cached <= this.context.parsedObjectCacheBytes || key === kept) {
-        return;
+    for (let entry = this.cache.oldest(); entry !== undefined && this.cached > this.context.parsedObjectCacheBytes;) {
+      // Deleting an entry clears its links, so the next one is read first.
+      const next = entry.newer;
+      const key = cacheKey(entry);
+      if (key !== kept) {
+        this.cache.delete(key);
+        this.cached -= entry.cost;
       }
-      this.cache.delete(key);
-      this.cached -= oldest.cost;
+      entry = next;
     }
+  }
+
+  // The parsed object held for the running operation, for one that alone costs more than the budget.
+  private heldObject(objectNumber: number): StoredObject | undefined {
+    const key = operationKey();
+    const held = key === undefined ? undefined : this.heldObjects.get(key);
+    return held?.objectNumber === objectNumber ? held : undefined;
+  }
+
+  // The parsed object from the cache, or held for the running operation, without making it the most recently used.
+  private keptObject(objectNumber: number): StoredObject | undefined {
+    return this.cachedObject(objectNumber)?.object ?? this.heldObject(objectNumber);
   }
 
   private cachedObject(objectNumber: number): CachedObject | undefined {
@@ -421,6 +458,9 @@ export class ObjectStore {
         'stream-resolution-depth',
         `resolving stream Length, Filter or DecodeParms entries nests more than ${String(MAX_RESOLUTION_DEPTH)} object parses and object-stream decodes`,
       );
+    }
+    if (this.depth === 0) {
+      this.depthAsk = askLevel();
     }
     this.depth++;
   }
@@ -554,7 +594,7 @@ export class ObjectStore {
     if (entry.type !== COMPRESSED) {
       return undefined;
     }
-    if (this.cachedObject(objectNumber) === undefined) {
+    if (this.keptObject(objectNumber) === undefined) {
       this.announceObject(objectNumber);
     }
     const stream = this.objectStream(entry.location);
@@ -663,6 +703,10 @@ export class ObjectStore {
     if (hit !== undefined) {
       this.cache.setNewest(hit);
       return hit.object;
+    }
+    const held = this.heldObject(objectNumber);
+    if (held !== undefined) {
+      return held;
     }
     const object = this.parse(objectNumber, 'skip', aside);
     // Only a stream lacks anything a later read needs, so any other object is cached as load caches it.
@@ -776,7 +820,7 @@ export class ObjectStore {
 
   // An object of the file that the store keeps parsed, with the tokens of its value read again and nothing built from them: the same answer as reading it again whole, for the bytes of the value alone. Undefined for an object the store does not keep.
   private scanned(objectNumber: number, lengthOf: (objectNumber: number) => number | undefined): Reread | undefined {
-    const kept = this.cachedObject(objectNumber)?.object;
+    const kept = this.keptObject(objectNumber);
     if (kept?.source.kind !== 'file') {
       return undefined;
     }
@@ -906,7 +950,7 @@ export class ObjectStore {
     if (kept !== undefined) {
       return kept;
     }
-    const value = this.cachedObject(streamNumber)?.object.value ?? this.reread(streamNumber, 'read', length => this.lengthInFile(length)).value;
+    const value = this.keptObject(streamNumber)?.value ?? this.reread(streamNumber, 'read', length => this.lengthInFile(length)).value;
     // What a decode reads besides the stream is read as a Length is: from an object of the file, which the store's caches are not asked for.
     const deref = (item: PdfDirectObject | undefined): PdfObject | undefined => {
       if (item?.kind !== 'reference') {
@@ -915,7 +959,7 @@ export class ObjectStore {
       if (this.index.get(item.objectNumber).type !== IN_FILE) {
         throw new ParseError(`object stream ${String(streamNumber)} is decoded with an object that is no object of the file`, 0);
       }
-      return this.cachedObject(item.objectNumber)?.object.value ?? this.leaf(item.objectNumber).value;
+      return this.keptObject(item.objectNumber)?.value ?? this.leaf(item.objectNumber).value;
     };
     this.announceStream(streamNumber);
     const stream = decodeObjectStream(streamNumber, value, { ...this.context, warn: quietly, deref }, currentMeter());
@@ -986,6 +1030,10 @@ export class ObjectStore {
     if (hit !== undefined) {
       this.cache.setNewest(hit);
       return hit.object;
+    }
+    const held = this.heldObject(objectNumber);
+    if (held !== undefined) {
+      return held;
     }
     const object = this.parse(objectNumber);
     if (object !== undefined) {

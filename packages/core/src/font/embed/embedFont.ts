@@ -14,7 +14,7 @@ import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { shownValue } from '../../error/shownValue.ts';
 import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts';
-import { MissingGlyphError, ValidationError } from '../../error/validationError.ts';
+import { ValidationError } from '../../error/validationError.ts';
 import { listFonts } from '../../inspect/fonts/listFonts.ts';
 import { hasUnitsPerEmScale } from '../cff/cffFontMatrix.ts';
 import { openTypeInternalsOf } from '../fontFile/openTypeInternals.ts';
@@ -44,8 +44,6 @@ export interface EmbedFontOptions {
 
 const RIGHTS = new Set<string>(['from-font', 'granted']);
 const WRITING_MODES = new Set<string>(['horizontal', 'vertical']);
-
-const codePointLabel = (codePoint: number): string => `U+${codePoint.toString(16).toUpperCase().padStart(4, '0')}`;
 
 interface PreparedCodes {
   readonly codes: Uint8Array;
@@ -175,18 +173,8 @@ const createFontRecord = (font: OpenTypeFont, internals: OpenTypeInternals, prog
           commit: prepared.commit,
         };
       },
-      prepareText: (text, placeMarks) => {
-        const run = textRun(
-          text,
-          font,
-          internals,
-          placeMarks,
-          program.glyphBounds,
-          (codePoint, index) => {
-            throw new MissingGlyphError(`the font maps no glyph to ${codePointLabel(codePoint)} at index ${String(index)}`, codePoint, index);
-          },
-          selections,
-        );
+      prepareText: (text, placeMarks, missingGlyph) => {
+        const run = textRun(text, font, internals, placeMarks, program.glyphBounds, missingGlyph, selections);
         return { ...prepare(run.units), spans: run.spans };
       },
     }),

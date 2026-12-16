@@ -39,7 +39,7 @@ const PROGRAM = syntheticTrueType({ name: 'Mapped', glyphs: [{ advance: 500 }, {
 const FORMS = 40;
 const DESCRIPTOR_ITEMS = 5000;
 const SENTINEL = 9999;
-// An image drawn before SENTINEL, so that the document's cache of parsed objects, which keeps only the object parsed last, holds it rather than a form when SENTINEL is read.
+// An image drawn before SENTINEL, so that the document, which holds only the object parsed last in an operation and none between operations, holds it rather than a form when SENTINEL is read.
 const PARSED_LAST = 9998;
 const IMAGE = streamBody('/Type/XObject/Subtype/Image/Width 1/Height 1/BitsPerComponent 8/ColorSpace/DeviceGray', '\u0080');
 

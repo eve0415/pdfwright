@@ -45,6 +45,7 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `glyph-source-text` — Source text is not a well-formed UTF-16 string.
  * - `glyph-font` — A glyph run uses invalid font metrics or a font that is not embedded in this document.
  * - `text-marks` — The mark placement mode is unsupported.
+ * - `text-missing-glyph` — The `missingGlyph` mode of `show` is unsupported.
  * - `layout-tag` — An OpenType script or language system tag is not one to four printable ASCII characters.
  * - `font-face-required` — A font collection was read without a face to select.
  * - `font-face` — A face index or PostScript name selects no face of the font file, or a face index is not a safe integer of 0 or more.
@@ -59,6 +60,7 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `source-paging` — `sourcePageBytes` is not a safe integer of at least 4,096, or `sourceCacheBytes` is not a safe integer of at least twice `sourcePageBytes`.
  * - `source-read-result` — The `read` of a loaded document's RandomAccessSource returned something other than the number of bytes asked for, such as a short count or a promise. `mustPropagate` returns true for it.
  * - `source-read-reentry` — The `read` of a loaded document's RandomAccessSource read the document it serves, or the source, again.
+ * - `should-stop-reentry` — A `shouldStop` callback read an object of a loaded document while that document was parsing an object or decoding an object stream.
  * - `paged-source` — A full rewrite, `copyPage` or `placePage` was asked to copy from a document loaded from a RandomAccessSource, which holds no bytes to copy.
  * - `render-document` — `renderPage` was given a value `loadDocument` did not return.
  * - `render-page-index` — `renderPage` was given a page index that is not the index of a page of the document.
@@ -110,6 +112,7 @@ export type InvalidArgumentReason =
   | 'glyph-source-text'
   | 'glyph-font'
   | 'text-marks'
+  | 'text-missing-glyph'
   | 'layout-tag'
   | 'font-face-required'
   | 'font-face'
@@ -124,6 +127,7 @@ export type InvalidArgumentReason =
   | 'source-paging'
   | 'source-read-result'
   | 'source-read-reentry'
+  | 'should-stop-reentry'
   | 'paged-source'
   | 'render-document'
   | 'render-page-index'

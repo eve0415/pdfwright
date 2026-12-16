@@ -1140,7 +1140,7 @@ describe('the work of the inspections that do not walk paints', () => {
   // The charges and warnings of these inspections before the walk read objects again: nothing of the walk's checks runs for them, whatever the cache holds.
   it.each([
     [0, [36_662, 3], [24_361, 4], [39_321, 4]],
-    [4096, [34_790, 3], [24_361, 4], [37_449, 4]],
+    [4096, [23_262, 1], [9516, 1], [24_618, 1]],
   ])('charges and warns as before with a cache of %d bytes', (cache, colorants, text, fonts) => {
     expect([
       charged(cache, document => {
@@ -1298,7 +1298,7 @@ describe('colours selected again', () => {
   // An ICCBased space whose profile stream, object 102, repeats a key, which each parse of it reports; the form's padding pushes it out of a cache of 600 bytes.
   it.each([
     [8 * 1024 * 1024, 5751, 1],
-    [600, 19_409, 2],
+    [600, 22_622, 2],
   ])(
     'resolves a colour again that reads an indirect object, which a cache of %d bytes can drop between two selections',
     (parsedObjectCacheBytes, spent, documentWarnings) => {

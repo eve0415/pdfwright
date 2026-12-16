@@ -1,10 +1,12 @@
 import type { EncodedGlyphRun, GlyphCluster } from '../font/embed/glyphRun.ts';
-import type { PreparedText } from '../font/embed/textRun.ts';
+import type { MissingGlyph, PreparedText } from '../font/embed/textRun.ts';
 import type { TextOptions } from '../font/fontFile/textOptions.ts';
 import type { ContentNumber, PaintOptions } from './contentBuilder.ts';
 import type { DrawGlyphsOptions } from './drawGlyphs.ts';
 import type { PdfFont } from './fontRecord.ts';
 
+import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
+import { shownValue } from '../error/shownValue.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { isVariationSelector } from '../font/fontFile/openTypeInternals.ts';
 import { shouldPlaceMarks } from '../font/fontFile/textOptions.ts';
@@ -12,8 +14,16 @@ import { add, pt } from '../length/length.ts';
 
 import { actualTextStart, glyphCommands } from './drawGlyphs.ts';
 
-/** Paint and mark placement options for `show`. */
-export type ShowTextOptions = PaintOptions & TextOptions;
+/** Paint, mark placement and missing-glyph options for `show`. */
+export interface ShowTextOptions extends PaintOptions, TextOptions {
+  /**
+   * What `show` does with a character the font maps to no glyph. `throw`, the default, throws MissingGlyphError before anything is written or recorded.
+   * `notdef` draws the font's glyph 0 (.notdef) in its place with the advance `textWidth` measures for it, under a code whose ToUnicode text is the character, so `extractText` returns it with `notdef: true` and reason `notdef`, and `matchText` reports the glyph as `missing-glyph`; an unpaired surrogate is drawn the same way with U+FFFD as its text. An unmapped character with the Default_Ignorable_Code_Point property, such as U+200B, U+200D, U+2060 or U+FEFF, is drawn as nothing, as `textWidth` gives it no advance (UAX #44, 5.3, Table 9); `splitByFont` still reports it as covered by no font, and extraction does not return it, except inside a cluster that `show` writes with ActualText, whose text keeps it. With a vertical handle, .notdef is drawn upright, since it has no vertical alternate.
+   * `show` does not report what it replaced: `splitByFont` or `font.hasGlyph` finds such characters beforehand. PDF/A-2 forbids a text-showing operator that references .notdef (ISO 19005-2:2011, 6.2.11.8, as veraPDF rule 6.2.11.8-1 states it); PDF/X-4 (ISO 15930-7) does not.
+   * Any other value throws InvalidArgumentError with reason `text-missing-glyph`.
+   */
+  readonly missingGlyph?: 'throw' | 'notdef';
+}
 
 /**
  * Writes the operators of one text object, between the BT and ET that `content.text` writes (ISO 32000-1:2008, 9.4).
@@ -44,7 +54,7 @@ export interface TextBuilder {
    * With marks: 'leave', these marks draw after the base at their nominal advances, preserving the source text without the space introduced by positioning. An invalid marks value throws InvalidArgumentError with reason text-marks.
    * NFC is confined to clusters with attached nonspacing or enclosing marks and code points assigned by Unicode 16.0. It preserves singleton mappings and explicit variation sequences. A variation selector with nothing before it is dropped.
    * Uses two-byte codes in strings of at most 32,767 bytes (Annex C, Table C.1) with Tj and TJ (9.4.3). Uses ActualText for clusters with positioned marks or multiple glyphs after composition, and ToUnicode for other glyphs.
-   * A combining cluster over 256 UTF-16 code units throws ResourceLimitError with reason glyph-cluster-text. Unmapped characters, including default-ignorable characters and unpaired surrogates, throw MissingGlyphError before `show` writes text or records glyphs.
+   * A combining cluster over 256 UTF-16 code units throws ResourceLimitError with reason glyph-cluster-text. Unmapped characters, including default-ignorable characters and unpaired surrogates, throw MissingGlyphError before `show` writes text or records glyphs, unless missingGlyph is 'notdef'.
    * Reads no GSUB, GPOS or GDEF and applies no kerning or ligatures. Use `drawGlyphs` for fully shaped text.
    * White paint that overprint mode 1 would leave invisible throws ValidationError reason `invisible-overprint`, as `fill` does, unless acknowledged.
    */
@@ -72,11 +82,21 @@ export interface TextObjectContext {
   /** The current text state knowledge, which the text object updates. */
   readonly state: () => TextStateKnowledge;
   readonly registerFont: (font: PdfFont) => string;
-  readonly prepareText: (font: PdfFont, text: string, placeMarks: boolean) => PreparedText;
+  readonly prepareText: (font: PdfFont, text: string, placeMarks: boolean, missingGlyph: MissingGlyph) => PreparedText;
   readonly prepareGlyphs: (font: PdfFont, clusters: ReadonlyArray<GlyphCluster>) => EncodedGlyphRun;
   /** Throws for a fill that is invisible white, and otherwise returns what records any requirement on inherited state, to call once the paint is written. */
   readonly checkFill: (options: PaintOptions | undefined) => () => void;
 }
+
+const missingGlyphMode = (value: unknown): MissingGlyph => {
+  if (value === undefined || value === 'throw') {
+    return 'throw';
+  }
+  if (value === 'notdef') {
+    return 'notdef';
+  }
+  throw new InvalidArgumentError(`missingGlyph ${shownValue(value)} is neither 'throw' nor 'notdef'`, 'text-missing-glyph');
+};
 
 // ISO 32000-1:2008, Annex C, Table C.1 limits a string to 32,767 bytes, which holds 16,383 two-byte codes.
 const MAX_STRING_CODES = 16_383;
@@ -211,6 +231,7 @@ export const writeTextObject = (context: TextObjectContext, draw: (text: TextBui
     show: (text: string, options?: ShowTextOptions): void => {
       live();
       const placeMarks = shouldPlaceMarks(options?.marks);
+      const missingGlyph = missingGlyphMode(options?.missingGlyph);
       if (font === undefined) {
         throw new ValidationError('a text object shows text only after font sets one in it', 'text-object');
       }
@@ -218,12 +239,13 @@ export const writeTextObject = (context: TextObjectContext, draw: (text: TextBui
       if (!hasShowableText(text)) {
         return;
       }
-      // Rendering mode 0 fills the glyphs (9.3.6, Table 106), so text is checked as a fill is, before anything is recorded, and the check is recorded only for text that paints.
-      const record = context.checkFill(options);
-      const run = context.prepareText(font, text, placeMarks);
+      // prepareText records nothing until commit, and text whose characters all draw nothing, such as unmapped default-ignorables under missingGlyph notdef, yields no codes and is not checked as paint.
+      const run = context.prepareText(font, text, placeMarks, missingGlyph);
       if (run.codes.length === 0) {
         return;
       }
+      // Rendering mode 0 fills the glyphs (9.3.6, Table 106), so text is checked as a fill is, before anything is recorded, and the check is recorded only for text that paints.
+      const record = context.checkFill(options);
       const state = context.state();
       const commands = showCommands(
         run,

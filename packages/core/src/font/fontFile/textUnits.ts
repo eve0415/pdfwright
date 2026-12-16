@@ -24,6 +24,12 @@ const isSurrogate = (codePoint: number): boolean => codePoint >= 0xd8_00 && code
 export const baseGlyph = (font: OpenTypeFont, codePoint: number): number => (isSurrogate(codePoint) ? 0 : font.glyphId(codePoint));
 
 /**
+ * Whether a unit draws nothing and adds no advance: a character with the Default_Ignorable_Code_Point property that the font leaves unmapped, of which UAX #44, 5.3, Table 9 says that such characters "should be ignored in rendering (unless explicitly supported)".
+ * A variant the font's format 14 subtable gives the character is its glyph, and so is drawn.
+ */
+export const isUnmappedIgnorable = (glyph: number, codePoint: number): boolean => glyph === 0 && isDefaultIgnorable(codePoint);
+
+/**
  * The glyph of a character and the variation selector after it, when the font's format 14 subtable lists the sequence (OpenType 1.9.1, cmap, format 14): the variant of a non-default entry, or the character's own glyph for a default one; undefined when the sequence is not listed or the character is an unpaired surrogate.
  * A variant outside the font is ignored, as `textWidth` ignores it.
  */

@@ -5,7 +5,6 @@ import type { SourceReader } from '../parse/sourcePages.ts';
 import { ByteWriter } from '../bytes/byteWriter.ts';
 import { checkByteLength } from '../bytes/fixedBytes.ts';
 import { isUint8Array } from '../bytes/isUint8Array.ts';
-import { pollStop } from '../document/operation.ts';
 import { isSourceStreamBytes, streamSpans } from '../object/streamBytes.ts';
 
 /** A repeatable stream of `length` bytes, generated again on every read. */
@@ -30,11 +29,7 @@ export const emittedChunks = function* (parts: ReadonlyArray<EmittedPart>): Gene
     } else if ('produce' in part) {
       yield* part.produce();
     } else {
-      // A source read charges only the source-read budget, which asks no stop check, so each page asks it here before the next is read.
-      for (const piece of part.reader.pieces(part.start, part.start + part.length)) {
-        pollStop();
-        yield piece;
-      }
+      yield* part.reader.pieces(part.start, part.start + part.length);
     }
   }
 };

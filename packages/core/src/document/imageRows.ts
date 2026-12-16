@@ -1,6 +1,8 @@
+import type { WorkMeter } from '../error/workBudget.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfObject, PdfReference } from '../object/pdfObject.ts';
 import type { ReadonlyPdfObject } from '../object/publicObject.ts';
+import type { LoadWarning } from '../parse/loadWarning.ts';
 import type { EditedObjects } from './editedObjects.ts';
 import type { Follow, ShowObject } from './loadedStreams.ts';
 
@@ -33,8 +35,8 @@ export interface ImageRowsOptions {
    */
   readonly maxProcessedBytes?: number;
   /**
-   * Largest sum of the bytes the filters and predictors produce, counted as `DecodeStreamOptions.maxFilterOutputBytes` counts them, but only up to the chunk of up to 64 KiB that holds the last row, since the read decodes no further; no limit by default. Neither the encoded data nor the copy of data no filter decodes counts.
-   * It bounds every row the generator reads, inside a budget's entry or not. Past it, reading a row throws ResourceLimitError with reason `max-filter-output-bytes`, unless `maxProcessedBytes` has the same bytes left or fewer, which then throws its own error.
+   * Largest sum of the bytes the filters and predictors produce, counted as `DecodeStreamOptions.maxFilterOutputBytes` counts them, but only up to the chunk of up to 64 KiB that holds the last row and, with `onWarning`, the step after it, since the read decodes no further; no limit by default. Neither the encoded data nor the copy of data no filter decodes counts.
+   * It bounds every row the generator reads, inside a budget's entry or not. Past it, reading a row throws ResourceLimitError with reason `max-filter-output-bytes`, unless `maxProcessedBytes` has the same bytes left or fewer, which then throws its own error; the step after the last row ends without error and without warnings instead.
    */
   readonly maxFilterOutputBytes?: number;
   /**
@@ -49,9 +51,27 @@ export interface ImageRowsOptions {
    * A throw refuses the call before it returns and propagates unchanged. The callback is synchronous: a result whose work runs when it is consumed, such as the promise of an async callback, a thenable, an iterator or an async iterable, throws InvalidArgumentError with reason `read-observer-callback`, and a value that is not a function throws InvalidArgumentError with reason `stream-options`.
    */
   readonly onIndirectRead?: (reference: Readonly<PdfReference>, read: () => ReadonlyPdfObject) => void;
+  /**
+   * Called with each FlateDecode trailer warning `decodeStream` gives for the same data: `flate-truncated-trailer`, `flate-checksum-mismatch` or `flate-trailing-data` (RFC 1950, 2.2 and 2.3), in the order `decodeStream` gives them.
+   * With this callback, once the last row of an image whose filters include FlateDecode is yielded, the read takes one step more when it is asked for the row after it, as a `for…of` loop asks: it decodes what each filter has left, the trailer included, while the filters and predictors produce at most 65,536 bytes more. When every filter has reached its end within that step, the generator calls this callback synchronously with each warning, in the call that ends it; otherwise, as when decoded data runs on past Height rows beyond that bound, it reports none. A read without this callback, one of an image with no FlateDecode filter, or one that stops at the last row takes no step and reports nothing.
+   * The step's output is charged like any other, and a limit, a `shouldStop` stop or damage that the step meets ends it without error and without warnings, since every row came first; a failure of the engine or of the document's source is thrown.
+   * A throw ends the read and propagates unchanged; a value that is not a function throws InvalidArgumentError with reason `stream-options` from the call.
+   */
+  readonly onWarning?: (warning: LoadWarning) => void;
 }
 
 const DEFAULT_MAX_ROW_BYTES = 4_194_304;
+
+// The most bytes the filters and predictors may produce in the step after the last row, one chunk of the stages' output.
+const TRAILER_STEP_BYTES = 65_536;
+
+// What the step after the last row throws on to its caller: a failure of the engine or of the source, which ends the operation whatever the read has yielded, where a limit, a stop or damage only ends the step.
+const FAILURES: ReadonlySet<string> = new Set(['allocation-failed', 'source-read-failed', 'source-read-allocation-failed', 'read-refused']);
+
+const isWarningCallback = (value: unknown): value is (warning: LoadWarning) => void => typeof value === 'function';
+
+const endsStep = (error: unknown): boolean =>
+  error instanceof ParseError || error instanceof UnsupportedFeatureError || (error instanceof ResourceLimitError && !FAILURES.has(error.reason));
 
 const WIDTH = pdfName('Width').bytes;
 const HEIGHT = pdfName('Height').bytes;
@@ -154,7 +174,7 @@ const readGeometry = (follow: Follow, entries: PdfDictionaryEntries): Geometry =
 
 /**
  * Opens the rows of the image XObject `reference` names, inside the running operation: resolves the stream, checks its filters, reads its geometry, checks `options` and every row size against maxRowBytes, and reads the decode parameters its filters read, telling `options.onIndirectRead` of each follow, so that every refusal that needs no data is thrown here.
- * Returns the reading itself, to run inside the steps of a read: it charges the encoded bytes once and each filter's output to the running meter, and nothing for the rows it copies out of the data, and yields Height rows of ceil(Width × components × BitsPerComponent / 8) bytes (ISO 32000-1:2008, 8.9.3), each a fresh array, reading no chunk past the last row.
+ * Returns the reading itself, to run inside the steps of a read: it charges the encoded bytes once and each filter's output to the running meter, and nothing for the rows it copies out of the data, and yields Height rows of ceil(Width × components × BitsPerComponent / 8) bytes (ISO 32000-1:2008, 8.9.3), each a fresh array, reading no chunk past the last row; with `options.onWarning`, it then takes the step that option describes when it is asked for the row after the last.
  * A filter that ends or fails reads the output of the filters before it on only while each is within `maxDecodedBytes`, the document's limit on a filter's output, as streamedChunks describes.
  */
 export const openImageRows = (
@@ -170,6 +190,10 @@ export const openImageRows = (
   const observer = typeof options === 'object' && options !== null && 'onIndirectRead' in options ? options.onIndirectRead : undefined;
   if (observer !== undefined && !isIndirectReadObserver(observer)) {
     throw new InvalidArgumentError('onIndirectRead must be a function', 'stream-options');
+  }
+  const onWarning = typeof options === 'object' && options !== null && 'onWarning' in options ? options.onWarning : undefined;
+  if (onWarning !== undefined && !isWarningCallback(onWarning)) {
+    throw new InvalidArgumentError('onWarning must be a function', 'stream-options');
   }
   // Each reference the call meets is resolved once, here, so that the decode, which meets the same references, reads the values that were checked; two references to one object are resolved apart, as decodeStream resolves them. The observer is told of every follow the call makes, one of a reference already resolved included, and the decode's own lookups are not followed again.
   const followed = new Map<PdfReference, PdfObject>();
@@ -219,15 +243,61 @@ export const openImageRows = (
     meter.charge(data.byteLength);
     // CWE-409: the filters' output, which a whitespace-padded ASCIIHexDecode input (ISO 32000-1:2008, 7.4.2) can make far larger than the rows, is bounded across every step of the read when maxFilterOutputBytes is set; the encoded data is charged only to the step's budgets, as decodeStream counts them.
     const outputMeter = maxFilterOutputBytes === undefined ? meter : new FilterOutputMeter(maxFilterOutputBytes, meter);
+    // The meter the stages charge, which the step after the last row bounds.
+    let stageMeter: WorkMeter = outputMeter;
+    const warnings: Array<LoadWarning> = [];
     // The predictor rows were checked against the image row when the read was opened.
     const chunks = streamedChunks(data, filters, {
-      meter: outputMeter,
+      meter: {
+        get remaining(): number {
+          return stageMeter.remaining;
+        },
+        charge: (bytes: number): void => {
+          stageMeter.charge(bytes);
+        },
+        refuse: (): never => stageMeter.refuse(),
+        poll: (): void => {
+          stageMeter.poll();
+        },
+        pollWhenDue: (pending?: number): void => {
+          stageMeter.pollWhenDue(pending);
+        },
+      },
       memory: HELD,
       deref,
-      warn: () => undefined,
+      // Held until every stage has ended, so that a warning a stage gives before the last row is reported only when the stages after it end too.
+      warn: warning => {
+        warnings.push(warning);
+      },
       maxDecodedBytes,
       maxPredictorRowBytes: Number.POSITIVE_INFINITY,
-    });
-    yield* cutRows(chunks, size, height);
+    })[Symbol.iterator]();
+    try {
+      // cutRows stops at the last row without closing the chunks, so that the step after it can read on.
+      yield* cutRows({ [Symbol.iterator]: () => ({ next: () => chunks.next() }) }, size, height);
+      // FlateDecode is the only filter that warns, and with no filter that decodes, nothing would bound the step, since data copied unfiltered charges no output.
+      if (onWarning === undefined || !filters.some(({ name }) => name === 'FlateDecode')) {
+        return;
+      }
+      // RFC 1950, 2.3: a decompressor checks the Adler-32 that follows the deflate data, so the step reads on to each FlateDecode trailer, bounded so that data running on past the last row costs at most one chunk of output.
+      stageMeter = new FilterOutputMeter(TRAILER_STEP_BYTES, outputMeter);
+      let ended = false;
+      try {
+        while (!ended) {
+          ended = chunks.next().done === true;
+        }
+      } catch (error: unknown) {
+        if (!endsStep(error)) {
+          throw error;
+        }
+      }
+      if (ended) {
+        for (const warning of warnings) {
+          onWarning(warning);
+        }
+      }
+    } finally {
+      chunks.return(undefined);
+    }
   };
 };

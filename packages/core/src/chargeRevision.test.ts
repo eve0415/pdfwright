@@ -1,4 +1,4 @@
-import type { Budget, LoadOptions, LoadedDocument, PagePaint, PdfDirectObject, SaveOptions } from '@pdfwright/core';
+import type { Budget, LoadOptions, LoadWarning, LoadedDocument, PagePaint, PdfDirectObject, SaveOptions } from '@pdfwright/core';
 import type { RenderPageOptions } from '@pdfwright/core/render';
 import type { TestObject } from '@pdfwright/core/testing';
 
@@ -67,6 +67,7 @@ const expectedInputs = {
   imageRowsSource: '218218ac1e578240aa34ad6b9ad7c9530062256b83fe6ff43490b093c29f2911',
   unfilteredImageRowsSource: 'f1255a47dcaa56183b5880fa76c2deed295c6fd167d6d70d22e3ff8879eee398',
   failedPredictorImageSource: '165d6062cccf1dfc11346a97e6bce781cdb2d7b362b44987c508b995eab7d0fd',
+  trailerStepImageSource: '4121b1c49854e9b1379394aeff23877a1f03f5020917da5f45b119fe82ddb5f8',
   colorSpaceRangeImageSource: '20e409c2d75eaee8fdf8be259f937ebdb62db5fe1ecd4a4cff6359ab9309dc2e',
   wrongLengthSource: '2df71fd1dfbecc6319bc429506ac5a81cbb527b44730b6b4c121326635dd00b3',
   blankRunSource: '3de8dc4e698c80408d1bf8cba23411e45ad2635bf435bca2ea3bac8fd9e8707d',
@@ -266,7 +267,7 @@ const expectedInputs = {
   maskThinRowSource: '893c2dd2c568a11fb24cfa9f7e36f8cae586bcb31e4a60ec3899483bc9a82ebf',
   maskKnockoutSideSource: 'f56469fd5a9c01739f7c50c015df3834ab6de8dfdae775b2d768635d5eb76976',
   profileGroupsSource: 'e412202c5ae91507e0d3ca60c9673ea62ed0016593f07a6ffc8061aa22d29f6d',
-  reparsedColorantSource: '560a68a9d2a7cbc42fc8eb0ead28845812f0f7afbfe962ccaa91f2c9f8dd93a7',
+  reparsedColorantSource: 'c589698e4c8653e3f92792cf8099a8fcdfcbe18c8e5f9780612ae8cb54f0ee24',
   parentFieldEditSource: '6a96ea2ebf8e584c562904dec60c32e2fde358156b2da8c2c0b8e2e69d78ad3b',
   providerAskedAgainSource: '4082f1570bcc4837db23c33bab92d729b91413680e5059d8152a72ecb7fcb007',
   providerEmbedsProgramSource: '3c0537dd2a880dc77d476ea20acfaf07f78f824cbe3043f120fab2fee4a36a65',
@@ -281,6 +282,7 @@ const expectedInputs = {
   keptGraphicsStatesSource: '112f9f2cce9f8b2a30a0bfaed13d3d5b45fe3ef082f2b0370f66687cfb0b453c',
   pagedStreamSource: '69f598d370e0135c96e8e07232fb0650da75b266e15675c47c8b40b7aa0475cc',
   pagedFilteredSource: 'a36ab79a0a0bb9dd789fb0cb3f3709ce4041f45770c67f61caa87b0b446036c9',
+  pagedJpegSource: '99e82221d842ba9d1d9397802fe25f6ce1d5a1873a0e94462c0d3020b4d8532a',
 };
 
 // A one-page PDF: catalog 1, page tree 2, page 3 with content stream 4, then `objects`.
@@ -966,6 +968,20 @@ const failedPredictorImageSource = (): Uint8Array<ArrayBuffer> => {
   ]);
 };
 
+// A DeviceGray image of 256 by 256 samples behind FlateDecode then ASCIIHexDecode, whose inflated data is the 131,072 hexadecimal digits of the samples, two chunks of 65,536 bytes, so that the last row ends where the ASCIIHexDecode stage's first chunk does, then 262,144 spaces, which ASCIIHexDecode ignores (ISO 32000-1:2008, 7.4.2), and the EOD marker: the step past the last row decodes one more chunk of spaces and is refused the next.
+const trailerStepImageSource = (): Uint8Array<ArrayBuffer> => {
+  const samples = Uint8Array.from({ length: 65_536 }, (_, index) => (index * 37 + Math.floor(index / 256) * 11) % 256);
+  return onePage('', FILL, [
+    {
+      number: 10,
+      body: streamBody(
+        '/Type/XObject/Subtype/Image/Width 256/Height 256/ColorSpace/DeviceGray/BitsPerComponent 8/Filter[/FlateDecode/ASCIIHexDecode]',
+        latin1Text(deflateZlib(latin1Bytes(`${samples.toHex()}${' '.repeat(262_144)}>`))),
+      ),
+    },
+  ]);
+};
+
 // An unfiltered image of 2 by 2 samples of 3 components in `space`.
 const rgbImage = (space: string) =>
   streamBody(`/Type/XObject/Subtype/Image/Width 2/Height 2/BitsPerComponent 8/ColorSpace${space}`, latin1Text(new Uint8Array(12)));
@@ -1028,6 +1044,17 @@ const correctedAcrossBlanksSource = (): Uint8Array<ArrayBuffer> => {
 // A page beside stream 22, whose ASCIIHexDecode data, the hexadecimal digits of 5,000 bytes and its EOD marker, runs across three pages of a source read in pages of 4,096 bytes.
 const pagedFilteredSource = (): Uint8Array<ArrayBuffer> =>
   onePage('', FILL, [{ number: 22, body: streamBody('/Filter/ASCIIHexDecode', `${'7061676564'.repeat(1000)}>`) }]);
+
+// A grey baseline JPEG of 512 by 800 samples, its DC terms about 90 above and below 128 in turn, drawn onto 40 by 30 pixels: its data, object 10, runs across three pages of a source read in pages of 4,096 bytes, its entropy-coded data starting in the first.
+const pagedJpegSource = (): Uint8Array<ArrayBuffer> => {
+  const targets = Array.from({ length: 64 * 100 }, (_, index) => (index % 2 === 0 ? 90 : -90) + ((index * 37) % 61) - 30);
+  return renderSource('/XObject<</Im 10 0 R>>', 'q 40 0 0 30 0 0 cm /Im Do Q', [
+    imageObject(
+      '/Width 512/Height 800/ColorSpace/DeviceGray/BitsPerComponent 8/Filter/DCTDecode',
+      dcJpeg({ width: 512, height: 800, differences: targets.map((target, index) => target - (targets[index - 1] ?? 0)) }),
+    ),
+  ]);
+};
 
 // `objectsSource` with the Length of its cross-reference stream, which loading reads, replaced by the power of ten with as many digits, so that loading searches for its endstream.
 const xrefLengthSource = (): Uint8Array<ArrayBuffer> => {
@@ -1493,7 +1520,8 @@ const reparsedColorantSource = (): Uint8Array<ArrayBuffer> =>
     { number: 9, body: '/ASCIIHexDecode' },
     // The calculator program {dup dup}.
     { number: 10, body: streamBody('/FunctionType 4/Domain[0 1]/Range[0 1 0 1 0 1]/Filter 9 0 R', `${latin1Bytes('{dup dup}').toHex()}>`) },
-    { number: 20, body: `[/CalRGB 21 0 R${' '.repeat(200_000)}]` },
+    // Object 20's 1,635 bytes of syntax cost 65,528 of the cache's 65,536 bytes, so reading it pushes every other object out.
+    { number: 20, body: `[/CalRGB 21 0 R${' '.repeat(1619)}]` },
     { number: 21, body: '<</WhitePoint[0.9505 1 1.089]>>' },
   ]);
 
@@ -3023,7 +3051,8 @@ interface Opened {
 }
 
 // The processed bytes a call charges a budget that lists the documents it was opened with, after checking that a budget of exactly that many bytes lets it run and one byte fewer refuses it.
-const chargedOn = (open: () => Opened): number => {
+// `tail` is what the call charges after its last charge that can refuse it: the step past an image's last row, which a refusal ends without error, so a budget of `tail` bytes fewer lets the call run too, and one byte fewer than that refuses it.
+const chargedOn = (open: () => Opened, tail = 0): number => {
   const run = (maxProcessedBytes?: number) => {
     const { documents, call } = open();
     const budget = createBudget(documents, maxProcessedBytes === undefined ? {} : { maxProcessedBytes });
@@ -3034,15 +3063,16 @@ const chargedOn = (open: () => Opened): number => {
     return budget.processedBytes.spent;
   };
   const spent = run();
+  const limits = tail === 0 ? [spent, spent - 1] : [spent, spent - tail, spent - tail - 1];
   expect(
-    [refusedForBytes(() => run(spent)), refusedForBytes(() => run(spent - 1))],
+    limits.map(limit => refusedForBytes(() => run(limit))),
     'A budget of the charge must run the call and one byte fewer refuse it.',
-  ).toStrictEqual([false, true]);
+  ).toStrictEqual(limits.map((_limit, index) => index === limits.length - 1));
   return spent;
 };
 
-// The processed bytes `call` charges a budget on a freshly loaded document.
-const charged = (input: Input, call: (document: LoadedDocument) => void): number =>
+// The processed bytes `call` charges a budget on a freshly loaded document, `tail` of them after its last charge that can refuse it.
+const charged = (input: Input, call: (document: LoadedDocument) => void, tail = 0): number =>
   chargedOn(() => {
     const document = loadDocument(input);
     return {
@@ -3051,7 +3081,7 @@ const charged = (input: Input, call: (document: LoadedDocument) => void): number
         call(document);
       },
     };
-  });
+  }, tail);
 
 const chargedFormWalk = (input: Input, limits: Pick<LoadOptions, 'maxObjectValues'> = {}): number =>
   chargedOn(() => {
@@ -3175,6 +3205,7 @@ const inputs = {
   imageRowsSource: imageRowsSource(),
   unfilteredImageRowsSource: unfilteredImageRowsSource(),
   failedPredictorImageSource: failedPredictorImageSource(),
+  trailerStepImageSource: trailerStepImageSource(),
   colorSpaceRangeImageSource: colorSpaceRangeImageSource(),
   wrongLengthSource: wrongLengthSource(),
   blankRunSource: blankRunSource(),
@@ -3398,6 +3429,7 @@ const inputs = {
   inheritedTintSource: inheritedTintSource(4096, 'after'),
   pagedStreamSource: pagedStreamSource(),
   pagedFilteredSource: pagedFilteredSource(),
+  pagedJpegSource: pagedJpegSource(),
 };
 
 // `bytes`, `pagedStreamSource` unless given, as a RandomAccessSource read in pages of 4,096 bytes, whose read runs `before` with its offset first.
@@ -3520,6 +3552,75 @@ const spentDuringPagedRead = (): number => {
   return budget.processedBytes.spent;
 };
 
+// A budget whose entry holds an entry of a second budget whose maxSourceReadBytes is one byte short of what rendering `pagedJpegSource` read in pages of 4,096 bytes asks the source for, which refuses the read of the JPEG's last page as the rows read its scan again, after the rows before it are charged.
+const refusedPagedJpegRead = (): number => {
+  const asking = pagedStream(inputs.pagedJpegSource);
+  const asked = createBudget([asking]);
+  asked.run(() => renderPage(asking, 0, { size: PPI_72 }));
+  const document = pagedStream(inputs.pagedJpegSource);
+  const budget = createBudget([document]);
+  let refusal: unknown;
+  budget.run(() => {
+    try {
+      createBudget([document], { maxSourceReadBytes: asked.sourceReadBytes.spent - 1 }).run(() => renderPage(document, 0, { size: PPI_72 }));
+    } catch (error: unknown) {
+      refusal = error;
+    }
+  });
+  expect(refusal, "The inner budget must refuse the read of the JPEG's last page.").toBeInstanceOf(ResourceLimitError);
+  expect(refusal).toMatchObject({ reason: 'max-source-read-bytes' });
+  return budget.processedBytes.spent;
+};
+
+// The processed bytes of rendering `pagedJpegSource` read in pages of 4,096 bytes when the source's read of the JPEG's third page, as the rows read its scan again, makes a decode of stream 22 of `pagedStreamSource` in memory under the same budget, whose maxProcessedBytes leaves room for all of that decode and for one byte less than what the render charges up to the next MCU row: the JPEG, decoded at an eighth of its size, charges 64 bytes for each MCU row of one row, and the render is refused at that charge, one byte past the limit.
+const spentDuringPagedJpegRead = (): number => {
+  const text = latin1Text(inputs.pagedJpegSource);
+  const thirdPage = (Math.floor((text.indexOf('stream\n', text.indexOf('/DCTDecode')) + 7) / 4096) + 2) * 4096;
+  // The source of `pagedJpegSource` whose second read of the JPEG's third page after `arm` runs `atRead`.
+  const armedAt = (atRead: () => void) => {
+    let reads = 0;
+    let armed = false;
+    const document = pagedStream(inputs.pagedJpegSource, offset => {
+      if (armed && offset === thirdPage) {
+        reads++;
+        if (reads === 2) {
+          atRead();
+        }
+      }
+    });
+    document.read(pdfReference(10, 0), { streamData: 'omit' });
+    return {
+      document,
+      arm: () => {
+        armed = true;
+      },
+      reads: () => reads,
+    };
+  };
+  const measured = loadDocument(inputs.pagedStreamSource);
+  const otherBudget = createBudget([measured]);
+  otherBudget.run(() => measured.decodeStream(pdfReference(22, 0)));
+  let spentAtRead = 0;
+  const alone = armedAt(() => {
+    spentAtRead = aloneBudget.processedBytes.spent;
+  });
+  const aloneBudget = createBudget([alone.document]);
+  alone.arm();
+  aloneBudget.run(() => renderPage(alone.document, 0, { size: PPI_72 }));
+  const other = loadDocument(inputs.pagedStreamSource);
+  // After the read, the reduction takes the row it decodes, 16 bytes, and the next row is charged 8 before its MCU row charges 64.
+  const limit = spentAtRead + otherBudget.processedBytes.spent + 16 + 8 + 64 - 1;
+  const shared = armedAt(() => other.decodeStream(pdfReference(22, 0)));
+  const budget = createBudget([shared.document, other], { maxProcessedBytes: limit });
+  shared.arm();
+  const refused = refusedForBytes(() => budget.run(() => renderPage(shared.document, 0, { size: PPI_72 })));
+  expect(
+    [refused, shared.reads(), budget.processedBytes.spent],
+    'The budget must refuse the render one byte past its limit after the second read of the third page.',
+  ).toStrictEqual([true, 2, limit + 1]);
+  return budget.processedBytes.spent;
+};
+
 // The structure bytes of placing the first page of `input` into a new document, measured in the budgeted call that `charged` makes.
 const placedStructureBytes = (input: Input): number => {
   let structureBytes = 0;
@@ -3609,11 +3710,20 @@ const chargeMeasurements = () => {
           },
         };
       }),
+    // The first read, an operation of its own, parses object 20 and holds it for that operation only, since it alone costs more than the empty cache; the measured read parses it again from the pinned stream 90.
+    'get.afterHeldObjectOperation': () =>
+      chargedOn(() => {
+        const document = loadDocument(inputs.twoObjectStreamsSource, { parsedObjectCacheBytes: 0 });
+        document.get(pdfReference(20, 0));
+        return { documents: [document], call: () => document.get(pdfReference(20, 0)) };
+      }),
     'read.pagedStream': () => chargedPaged(document => document.read(pdfReference(22, 0))),
     'read.pagedStreamDictionary': () => chargedPaged(document => document.read(pdfReference(22, 0), { streamData: 'omit' })),
     'encodedStream.pagedStream': () => chargedPaged(document => document.encodedStream(pdfReference(22, 0))),
     'decodeStream.pagedReadRefused': refusedPagedRead,
     'decodeStream.pagedReadSpent': spentDuringPagedRead,
+    'renderPage.pagedJpegReadRefused': refusedPagedJpegRead,
+    'renderPage.pagedJpegReadSpent': spentDuringPagedJpegRead,
     'set.segments': () =>
       charged(inputs.objectsSource, document => {
         document.set(pdfReference(22, 0), {
@@ -3731,6 +3841,22 @@ const chargeMeasurements = () => {
           },
         };
       }),
+    'imageRows.trailerStep': () =>
+      charged(
+        inputs.trailerStepImageSource,
+        document => {
+          const warnings: Array<LoadWarning> = [];
+          const rows = Array.from(
+            document.imageRows(pdfReference(10, 0), {
+              onWarning: warning => {
+                warnings.push(warning);
+              },
+            }),
+          );
+          expect({ rows: rows.length, warnings }).toStrictEqual({ rows: 256, warnings: [] });
+        },
+        65_536,
+      ),
     'imageRows.colorSpaceRangeCall': () =>
       charged(inputs.colorSpaceRangeImageSource, document => {
         document.imageRows(pdfReference(10, 0));
