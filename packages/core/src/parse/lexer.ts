@@ -33,8 +33,8 @@ export interface LexWindow {
   readonly final: boolean;
   /** Length of the whole source, so that a position past it ends a non-final window without asking for more bytes. */
   readonly sourceLength?: number;
-  /** Whether `bytes` is a copy rather than a view of the source, so that values kept from it must be copied out. */
-  readonly copied?: boolean;
+  /** The bytes as spans, such as the segments or pages of a source a parse crosses, which the lexer reads in place of `bytes`. */
+  readonly spans?: SpanView;
 }
 
 /** Default source bytes per name, number or keyword token. */
@@ -233,7 +233,6 @@ export class Lexer {
   readonly source: ByteView;
   readonly base: number;
   readonly final: boolean;
-  readonly copied: boolean;
   private readonly sourceLength: number;
   private readonly spans: SpanView | undefined;
   readonly context: LexContext;
@@ -247,13 +246,12 @@ export class Lexer {
   private peeked: Token | undefined = undefined;
   private second: Token | undefined = undefined;
 
-  constructor(window: LexWindow, start: number, context: LexContext, spans?: SpanView) {
+  constructor(window: LexWindow, start: number, context: LexContext, spans: SpanView | undefined = window.spans) {
     this.bytes = window.bytes;
     this.source = spans ?? window.bytes;
     this.spans = spans;
     this.base = window.base;
     this.final = window.final;
-    this.copied = window.copied === true;
     this.sourceLength = window.sourceLength ?? Number.POSITIVE_INFINITY;
     this.position = start;
     this.context = context;
@@ -277,6 +275,20 @@ export class Lexer {
       this.scanned += Math.max(0, position - this.scanFrom);
       this.scanFrom = -1;
     }
+  }
+
+  /** The byte at `position`, or undefined past the window. */
+  byte(position: number): number | undefined {
+    return this.spans === undefined ? this.bytes[position] : this.spans.at(position);
+  }
+
+  /** The first position from `from` on in the window that holds `byte`, or -1. */
+  indexOf(byte: number, from: number): number {
+    const { spans } = this;
+    if (spans === undefined) {
+      return this.bytes.indexOf(byte, from);
+    }
+    return from < spans.length ? spans.indexOf(byte, Math.max(from, 0), spans.length) : -1;
   }
 
   /** Copies the spelling of a token. */

@@ -400,7 +400,7 @@ const stopChecks = (shouldStop: unknown): ReadonlyArray<StopCheck> => {
 
 const DEFAULT_SOURCE_PAGE_BYTES = 1024 * 1024;
 const DEFAULT_SOURCE_CACHE_BYTES = 16 * 1024 * 1024;
-// House limit, not a PDF rule: a page holds at least the 4,096 bytes a parse that runs out of its window copies first, and the cache at least two pages, so that a read across a page boundary finds both pages kept.
+// House limit, not a PDF rule: a page holds at least 4,096 bytes, and the cache at least two pages, so that a read across a page boundary finds both pages kept.
 const MIN_SOURCE_PAGE_BYTES = 4096;
 
 const sourcePaging = (options: LoadOptions): SourcePaging => {

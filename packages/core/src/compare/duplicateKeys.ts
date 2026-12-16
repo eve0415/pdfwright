@@ -75,7 +75,7 @@ export const trailerDuplicateKeys = (document: DocumentInternals): Map<string, D
     return new Map<string, DuplicateKey>();
   }
   const { store } = document.objects;
-  const { bytes } = store.source.copy(base.trailerStart, base.trailerEnd);
+  const bytes = store.source.slice(base.trailerStart, base.trailerEnd);
   return duplicatesIn(annotateOriginal(bytes, store.parseLimits).node);
 };
 
