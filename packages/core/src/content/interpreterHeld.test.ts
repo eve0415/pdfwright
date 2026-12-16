@@ -295,9 +295,9 @@ describe('what the interpretation holds', () => {
   });
 });
 
-// What kept.clips holds at each paint of `content` and after the interpretation.
-const clipsAtPaints = (content: string): ReadonlyArray<number> => {
-  const document = loadDocument(textPdfBytes({ pages: [{ content }] }));
+// What kept.clips holds at each paint of `content` and after the interpretation, with the page's `resources` and the document's `objects`.
+const clipsAtPaints = (content: string, resources?: string, objects: ReadonlyArray<TestObject> = []): ReadonlyArray<number> => {
+  const document = loadDocument(textPdfBytes({ pages: [{ content, ...(resources === undefined ? null : { resources }) }], objects }));
   const parts = internalsOf(document);
   if (parts === undefined) {
     throw new Error('the document has no internals');
@@ -331,5 +331,22 @@ describe('the clipping paths kept, through kept.clips', () => {
     // ISO 32000-1:2008, 8.4.2 and 8.5.4: Q restores the clipping path the q saved. The n that ends each clip is itself a paint, made before its clip is kept.
     expect(clipsAtPaints('q 0 0 1 1 re W n 0 g 0 0 1 1 re f Q 0 0 1 1 re f')).toStrictEqual([0, 69, 0, 0]);
     expect(clipsAtPaints('q 0 0 1 1 re W n q 0 0 1 1 re W n 0 0 1 1 re f Q 0 0 1 1 re f Q 0 0 1 1 re f')).toStrictEqual([0, 69, 138, 69, 0, 0]);
+  });
+
+  it('takes the glyphs a clipping text mode adds, CLIP_GLYPH_HEAP_BYTES each, and their font once, before the text object ends', () => {
+    // ISO 32000-1:2008, 9.3.6: the glyphs of a string shown in mode 7 are added to the clip that ET sets, so the paint of the string shown after them in mode 0 sees them held; the font's counted bytes are taken at the first glyph of the text object, and the clip ET makes of them is given back when the stream ends.
+    const font = '/Font<</F 100 0 R>>';
+    const objects = [{ number: 100, body: '<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>' }];
+    // What the content interpreter counts for Helvetica's draw font, DrawFont `counted`.
+    const fontBytes = 1171;
+    expect([
+      clipsAtPaints('BT /F 1 Tf 7 Tr (A) Tj 0 Tr (A) Tj ET', font, objects),
+      clipsAtPaints('BT /F 1 Tf 7 Tr (AB) Tj 0 Tr (A) Tj ET', font, objects),
+      clipsAtPaints('BT /F 1 Tf 7 Tr (AB) Tj (A) Tj 0 Tr (A) Tj ET', font, objects),
+    ]).toStrictEqual([
+      [164 + fontBytes, 0],
+      [2 * 164 + fontBytes, 0],
+      [3 * 164 + fontBytes, 0],
+    ]);
   });
 });
