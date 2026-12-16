@@ -999,6 +999,19 @@ const GENERATE = { mode: 'full', objectStreams: 'generate' } as const satisfies 
 // Paging of two pages kept and no parsed object, so that a packed save reads its rewritten objects again from the source.
 const REREAD = { sourcePageBytes: PAGE, sourceCacheBytes: 2 * PAGE, parsedObjectCacheBytes: 0 } as const satisfies LoadOptions;
 
+// A file of one page and 1,000 small objects, so that a full rewrite checks a gap between each two of the objects it keeps.
+const manyObjects = (): Uint8Array<ArrayBuffer> =>
+  buildPdf([
+    {
+      xref: 'classic',
+      trailer: '/Root 1 0 R',
+      objects: [
+        ...pageObjects([content(0, 0, false)]),
+        ...Array.from({ length: 1000 }, (_, index) => ({ number: 5 + index, body: `<</N ${String(index)}>>` })),
+      ],
+    },
+  ]).bytes;
+
 describe('a full rewrite of a document read from a random-access source', () => {
   it.for([
     { xref: 'classic', pageBytes: PAGE },
@@ -1116,6 +1129,23 @@ describe('a full rewrite of a document read from a random-access source', () => 
         expect(reads.length).toBe(1);
       }
     }
+  });
+
+  it('checks the gaps between the objects it keeps through the page cache rather than reading each again from the source', () => {
+    const reads: Array<readonly [number, number]> = [];
+    const document = loadDocument(sourceOf(manyObjects(), reads), { sourcePageBytes: PAGE });
+    reads.length = 0;
+    document.save({ mode: 'full', fileIdentifier: [latin1Bytes('first'), latin1Bytes('second')] });
+    // The last 4,096 bytes and the bytes after startxref, then a window of a page from each of the five objects whose header runs across a page boundary, such as object 148 at byte 4,092.
+    expect(reads).toStrictEqual([
+      [44_165, PAGE],
+      [48_239, 22],
+      [4092, PAGE],
+      [8180, PAGE],
+      [12_268, PAGE],
+      [20_472, PAGE],
+      [24_560, PAGE],
+    ]);
   });
 });
 

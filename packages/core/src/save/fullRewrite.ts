@@ -311,25 +311,9 @@ export class FullRewriter {
     }
   }
 
+  // ISO 32000-1:2008, 7.2.3: white space and comments, read through the segments, which for a source read in pages are the pages the objects were parsed from.
   private gapIsBlank(from: number, to: number): boolean {
-    if (to - from > MAX_GAP) {
-      return false;
-    }
-    const { bytes } = this.input.store.source.copy(from, to);
-    for (let index = 0; index < bytes.length; index++) {
-      const byte = bytes[index] ?? 0;
-      if (isWhitespace(byte)) {
-        continue;
-      }
-      if (byte !== 0x25) {
-        return false;
-      }
-      // ISO 32000-1:2008, 7.2.3: a comment runs to the end of the line.
-      while (index < bytes.length && bytes[index] !== 0x0a && bytes[index] !== 0x0d) {
-        index++;
-      }
-    }
-    return true;
+    return to - from <= MAX_GAP && this.input.store.source.blankEnd(from, true, to) >= to;
   }
 
   private writeRuns(): void {
