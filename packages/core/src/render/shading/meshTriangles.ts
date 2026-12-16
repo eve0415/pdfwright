@@ -3,6 +3,7 @@ import type { Bounds } from '../path.ts';
 import type { MeshPlan, MeshWork, ShadingBox } from './shadeBand.ts';
 
 import { MeshBitReader, validateMeshBits } from '../../colorConvert/meshBits.ts';
+import { allocate } from '../../error/allocation.ts';
 import { ParseError } from '../../error/parseError.ts';
 
 /** The processed bytes each point a mesh reads is charged: its two coordinates, as a path point is. */
@@ -262,8 +263,8 @@ class MeshDrawer {
       return;
     }
     this.work.withBytes(VERTEX_BYTES * perRow * 2, () => {
-      let previous = new Float64Array(slot(perRow));
-      let current = new Float64Array(slot(perRow));
+      let previous = allocate(Float64Array, slot(perRow), "a row of a lattice's vertices");
+      let current = allocate(Float64Array, slot(perRow), "a row of a lattice's vertices");
       let rows = 0;
       while (reader.remainingBits >= bits * perRow) {
         for (let column = 0; column < perRow; column++) {

@@ -10,6 +10,7 @@ import type { FillSurface, FlatPart } from './pageRender.ts';
 import type { RenderWarningKind } from './renderWarnings.ts';
 
 import { multiply } from '../../content/matrix.ts';
+import { allocate } from '../../error/allocation.ts';
 import { ParseError } from '../../error/parseError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts';
@@ -232,7 +233,7 @@ export class ClipChain {
     const { memory, charges } = this.surface;
     memory.reserve(pixels);
     try {
-      const mask = { bounds: box, coverage: new Uint8Array(pixels) };
+      const mask = { bounds: box, coverage: allocate(Uint8Array, pixels, "a clip's mask") };
       fill(mask);
       if (parent.mask !== undefined) {
         charges.cells(pixels);
@@ -387,7 +388,7 @@ export class ClipChain {
     }
     charges.cells(pixels);
     memory.withBytes(pixels, () => {
-      const coverage = new Uint8Array(pixels);
+      const coverage = allocate(Uint8Array, pixels, "a clip glyph's coverage");
       chargedScan(this.surface, flat, band, coverage, 'overlapping');
       const stride = mask.bounds.right - mask.bounds.left;
       const width = band.right - band.left;

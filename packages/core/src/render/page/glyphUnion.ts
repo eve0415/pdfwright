@@ -8,7 +8,9 @@ import type { CompositeTarget, FillSurface } from './pageRender.ts';
 import type { RenderCharges } from './renderCharges.ts';
 import type { RenderWarningKind } from './renderWarnings.ts';
 
+import { allocate } from '../../error/allocation.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
+import { mustPropagate } from '../../error/workBudget.ts';
 import { blendModeOf } from '../blend.ts';
 import { bandPixels, intersectBounds } from '../path.ts';
 
@@ -226,7 +228,7 @@ export class GlyphUnion {
     try {
       this.grow(run, area);
     } catch (error: unknown) {
-      if (!(error instanceof ResourceLimitError) || run.box === undefined) {
+      if (!(error instanceof ResourceLimitError) || mustPropagate(error) || run.box === undefined) {
         throw error;
       }
       const { colour } = run;
@@ -250,7 +252,7 @@ export class GlyphUnion {
     this.reserved = size;
     this.memory.release(held);
     this.charges.cells(size);
-    const bytes = new Uint8Array(size);
+    const bytes = allocate(Uint8Array, size, "a glyph's union");
     if (old !== undefined) {
       const width = box.right - box.left;
       const oldWidth = old.right - old.left;
