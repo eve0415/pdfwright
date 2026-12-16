@@ -7,6 +7,7 @@ import type { PdfFont } from './fontRecord.ts';
 import type { PdfForm } from './formRecord.ts';
 import type { PdfGroup } from './group.ts';
 import type { PdfImage } from './image.ts';
+import type { PathCommand } from './pathShape.ts';
 import type { Separation } from './separation.ts';
 import type { TextBuilder, TextStateKnowledge } from './textObject.ts';
 
@@ -16,6 +17,7 @@ import { formatLength } from '../length/length.ts';
 import { decimalRational, formatRational } from '../number/decimal.ts';
 import { formatNumber } from '../number/formatNumber.ts';
 
+import { arcCommands, ellipseCommands } from './pathShape.ts';
 import { writeTextObject } from './textObject.ts';
 
 /** A PDF content operand expressed as a JavaScript number or exact `Length`; ISO 32000-1:2008, 8.3 defines the current user-space units. */
@@ -97,13 +99,27 @@ export interface ContentHooks {
   maxDepth?: number;
 }
 
-/** Adds move, line, cubic curve, rectangle, and close operators to a path using `ContentNumber` coordinates under ISO 32000-1:2008, 8.5.2. */
+/**
+ * Adds move, line, cubic curve, rectangle, and close operators to a path using `ContentNumber` coordinates under ISO 32000-1:2008, 8.5.2, and circles, ellipses and arcs built from them.
+ * PDF has no arc operator, so `circle`, `ellipse` and `arc` write cubic Bézier curves (8.5.2.2); a quarter turn is one curve, whose largest radial error is 2.7253 × 10⁻⁴ of the radius.
+ * A non-finite number throws InvalidArgumentError, as for the other operators, and a radius that is negative at the written precision throws ValidationError; nothing is written when either is thrown.
+ */
 export interface PathBuilder {
   moveTo: (...coordinates: [ContentNumber, ContentNumber]) => PathBuilder;
   lineTo: (...coordinates: [ContentNumber, ContentNumber]) => PathBuilder;
   curveTo: (...coordinates: [ContentNumber, ContentNumber, ContentNumber, ContentNumber, ContentNumber, ContentNumber]) => PathBuilder;
   rect: (...coordinates: [ContentNumber, ContentNumber, ContentNumber, ContentNumber]) => PathBuilder;
   close: () => PathBuilder;
+  /** Appends a circle about (`cx`, `cy`) as a closed subpath, as `rect` does: a move to (`cx` + `r`, `cy`), four curves counter-clockwise with control distance 4(√2 − 1)/3 × `r`, and a close. */
+  circle: (...shape: [cx: ContentNumber, cy: ContentNumber, r: ContentNumber]) => PathBuilder;
+  /** Appends an ellipse about (`cx`, `cy`) with radius `rx` along x and `ry` along y as a closed subpath, in the same way as `circle`; rotate it with `content.transform`. */
+  ellipse: (...shape: [cx: ContentNumber, cy: ContentNumber, rx: ContentNumber, ry: ContentNumber]) => PathBuilder;
+  /**
+   * Appends an arc of radius `r` about (`cx`, `cy`) from `startAngle` through `sweepAngle`, both in degrees, measured from the positive x axis, a positive sweep turning towards the positive y axis (counter-clockwise in user space).
+   * It begins with a line from the current point to the arc's start, or with a move there when the path has no current point, and adds one curve for each piece of at most 90°; a sweep of 0 writes only that line or move, and a sweep beyond ±360° draws one full turn.
+   * Piece ends at multiples of 90° lie exactly on the axes, and the arc leaves its subpath open.
+   */
+  arc: (...shape: [cx: ContentNumber, cy: ContentNumber, r: ContentNumber, startAngle: number, sweepAngle: number]) => PathBuilder;
 }
 
 /** Writes page or form graphics operators, including paths, colour, images, and groups; invalid numeric or paint states raise ValidationError, including reason `invisible-overprint`, under ISO 32000-1:2008, 8.4–8.7. */
@@ -315,8 +331,18 @@ export const createContentBuilder = (fractionDigits: number, hooks: ContentHooks
     const [whole = '', fraction = ''] = value.split('.');
     return BigInt(whole + fraction.padEnd(fractionDigits, '0'));
   };
+  const line = (operator: string, operands: ReadonlyArray<ContentNumber>): string =>
+    `${operands.map(value => number(value)).join(' ')}${operands.length === 0 ? '' : ' '}${operator}\n`;
   const emit = (operator: string, operands: Array<ContentNumber> = []): void => {
-    push(`${operands.map(value => number(value)).join(' ')}${operands.length === 0 ? '' : ' '}${operator}\n`);
+    push(line(operator, operands));
+  };
+  // Formats every operator of a shape before writing any, so an operand that cannot be written leaves the content as it was.
+  const emitShape = (commands: ReadonlyArray<PathCommand>): void => {
+    const lines = commands.map(([operator, operands]) => line(operator, operands));
+    for (const text of lines) {
+      push(text);
+    }
+    pathOpen = true;
   };
   const nonnegative = (value: ContentNumber, name: string): void => {
     if (Number(number(value)) < 0) {
@@ -429,6 +455,26 @@ export const createContentBuilder = (fractionDigits: number, hooks: ContentHooks
       outsideText();
       emit('h');
       pathOpen = true;
+      return pathBuilder;
+    },
+    circle: (cx, cy, r): PathBuilder => {
+      outsideText();
+      nonnegative(r, 'circle radius');
+      emitShape(ellipseCommands(cx, cy, r, r));
+      return pathBuilder;
+    },
+    ellipse: (cx, cy, rx, ry): PathBuilder => {
+      outsideText();
+      nonnegative(rx, 'ellipse radius');
+      nonnegative(ry, 'ellipse radius');
+      emitShape(ellipseCommands(cx, cy, rx, ry));
+      return pathBuilder;
+    },
+    // A path under construction has a current point (ISO 32000-1:2008, 8.5.2.1), which the arc joins with a line, as PostScript's arc operator does.
+    arc: (cx, cy, r, startAngle, sweepAngle): PathBuilder => {
+      outsideText();
+      nonnegative(r, 'arc radius');
+      emitShape(arcCommands(cx, cy, r, startAngle, sweepAngle, pathOpen ? 'l' : 'm'));
       return pathBuilder;
     },
   };

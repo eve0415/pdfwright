@@ -25,6 +25,9 @@ let valueNamed: (entries: PdfDictionaryEntries, name: string) => PdfDirectObject
 // Calls `visit` with each name an instance stores with a value other than null, uncopied, and with the value, in the order entries() yields them.
 let visitEntries: (entries: PdfDictionaryEntries, visit: (nameBytes: Uint8Array, value: PdfDirectObject) => void) => void = () => undefined;
 
+// Calls `visit` with each name an instance stores and its value, null values included, uncopied.
+let visitStored: (entries: PdfDictionaryEntries, visit: (nameBytes: Uint8Array, value: PdfDirectObject) => void) => void = () => undefined;
+
 // Whether a value is an instance of the class, proxies excepted, found without running any code of the value's own.
 let isEntries: (value: unknown) => value is PdfDictionaryEntries;
 
@@ -67,6 +70,11 @@ export class PdfDictionaryEntries {
         if (value.kind !== 'null') {
           visit(key, value);
         }
+      }
+    };
+    visitStored = (entries, visit) => {
+      for (const { key, value } of entries.values.values()) {
+        visit(key, value);
       }
     };
     isEntries = (value): value is PdfDictionaryEntries => typeof value === 'object' && value !== null && #nulls in value;
@@ -137,6 +145,11 @@ export const storesNull = (entries: PdfDictionaryEntries, nameBytes: Uint8Array)
 
 /** The number of entries stored with a null value, which read as absent and which `entries()` walks past without yielding; a dictionary that is not an instance of the class stores none that its `entries()` does not yield. Internal: not exported from the package. */
 export const nullEntriesOf = (entries: ReadonlyPdfDictionary): number => (isEntries(entries) ? nullCount(entries) : 0);
+
+/** Calls `visit` with each name and value an instance of the class stores, null values included, in the order `entries()` yields the others; the names are its stored bytes rather than copies, which `visit` must not change. Internal: not exported from the package. */
+export const forEachStoredEntry = (entries: PdfDictionaryEntries, visit: (nameBytes: Uint8Array, value: PdfDirectObject) => void): void => {
+  visitStored(entries, visit);
+};
 
 /** Builds entries from keys a parser read, without the validation and copying that keys from callers get; a later key replaces an earlier equal one. */
 export const parsedDictionaryEntries = (entries: ReadonlyArray<readonly [Uint8Array, PdfDirectObject]>): PdfDictionaryEntries => {
