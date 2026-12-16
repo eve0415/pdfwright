@@ -153,7 +153,7 @@ The ten-page peak measured 110.3 MB against a 120 MB ceiling, and a smaller file
 The borrowed value stays valid while the document is in use. Keep the value and its contents unchanged, including dictionary keys and byte arrays, and keep their buffers attached. A repeat read reuses the same parsed object while it is cached. After eviction another read parses it again.
 
 Changing a cached value can make later reads and inspections silently wrong, even when a full save still copies the object's untouched source bytes.
-The read-only types allow some values taken from a borrowed object to be assigned to mutable types, so use `get(reference)` or `ownedCopy(value)` for a copy you can change. `set` and `object` take a borrowed value as it is, since they copy what they are given. `ownedCopy` reads no document and charges no budget; it shares a stream's data, which stays borrowed.
+The read-only types allow some values taken from a borrowed object to be assigned to mutable types, so use `get(reference)` or `ownedCopy(value)` for a copy you can change. `set`, `object` and a loaded page's `addResource` take a borrowed value as it is, since they copy what they are given. `ownedCopy` reads no document and charges no budget; it shares a stream's data, which stays borrowed.
 
 A borrowed stream holds its bytes as stored, including ordered spans when the data crosses input segments. A converted image generates fresh bytes on each read. The read leaves `/F`, `/Filter` and `/DecodeParms` as written and returns streams even when those entries make `encodedStream` reject them. Parsing still resolves an indirect `/Length`, which can require decoding an object stream.
 
