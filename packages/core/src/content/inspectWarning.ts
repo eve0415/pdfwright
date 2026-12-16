@@ -32,7 +32,7 @@ export interface InspectWarning {
   readonly detail: string;
   /**
    * The `reason` of the ParseError or UnsupportedFeatureError the warning was built from, present only when the warning comes from such an error and that error carries a reason; `detail` reads the same either way.
-   * `stream-filter` is the one name both unions share: from ParseError it means a stream's filter chain or decode parameters are malformed (ISO 32000-1:2008, 7.3.8.2, Table 5), and from UnsupportedFeatureError that the stream names a filter pdfwright does not decode (7.4.1, Table 6).
+   * `stream-filter` is the one name both unions share: from ParseError it means a stream's filter chain or decode parameters are malformed (ISO 32000-1:2008, 7.3.8.2, Table 5), and from UnsupportedFeatureError that the stream names a filter pdfwright does not decode (7.4.1, Table 6) or a Predictor that ISO 32000-1:2008, 7.4.4.4, Table 10 does not define.
    */
   readonly reason?: ParseReason | UnsupportedFeatureReason;
 }

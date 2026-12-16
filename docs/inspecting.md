@@ -21,7 +21,7 @@ Completeness still accounts for omitted warnings.
 
 A warning of `listColorants`, `walkPaints` or `extractText` that comes from a `ParseError` or `UnsupportedFeatureError` carries that error's `reason` in `reason`, and a warning from an error without one, or from no error, has no `reason` key; `detail` reads the same either way.
 A caller can therefore tell an object whose cross-reference entry does not hold its header under `headerValidation: 'on-read'` (`xref-entry-offset`) from damaged filtered data (`stream-data`) without reading `detail`.
-`stream-filter` is the one name both errors give: from `ParseError` it means a malformed filter chain or decode parameters (ISO 32000-1:2008, 7.3.8.2, Table 5), and from `UnsupportedFeatureError` a filter the library does not decode (7.4.1, Table 6), as the [stream reads](editing.md#reading-objects-and-streams) report it.
+`stream-filter` is the one name both errors give: from `ParseError` it means a malformed filter chain or decode parameters (ISO 32000-1:2008, 7.3.8.2, Table 5), and from `UnsupportedFeatureError` a filter the library does not decode (7.4.1, Table 6) or a Predictor that ISO 32000-1:2008, 7.4.4.4, Table 10 does not define, as the [stream reads](editing.md#reading-objects-and-streams) report it.
 A repeated warning keeps the first report's reason.
 Two kinds of warning have none: an optional content membership's warning that it reads an object that cannot be read, which reports no error of its own, and a `font-unreadable` warning for a font read with problems, such as an Encoding CMap that cannot be decoded, rather than for a font that cannot be read at all.
 
