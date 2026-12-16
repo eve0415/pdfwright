@@ -3,6 +3,7 @@ import type { InvalidObjectReason } from '../object/pdfObject.ts';
 import type { LoadWarning } from './loadWarning.ts';
 
 import { ByteWriter } from '../bytes/byteWriter.ts';
+import { ChunkedByteWriter } from '../bytes/chunkedByteWriter.ts';
 import { byteAt, SpanView } from '../bytes/spanView.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
@@ -583,8 +584,8 @@ export class Lexer {
         break;
       }
     }
-    // ISO 32000-1:2008, 7.3.4.2: each escape sequence and end-of-line marker stands for at most as many bytes as it occupies, so the string holds no more bytes than the window has left after its opening parenthesis.
-    const output = new ByteWriter(this.source.length - start - 1);
+    // ISO 32000-1:2008, 7.3.4.2 sets no length for a literal string, so its bytes are written in chunks and joined once at their exact length.
+    const output = new ChunkedByteWriter('a literal string');
     let depth = 1;
     let index = start + 1;
     for (;;) {
@@ -624,7 +625,7 @@ export class Lexer {
     return { kind: 'string', bytes: output.toUint8Array(), encoding: 'literal', start, end: index };
   }
 
-  private readEscape(position: number, output: ByteWriter, start: number): number {
+  private readEscape(position: number, output: ChunkedByteWriter, start: number): number {
     const { bytes, spans } = this;
     const letter = (spans === undefined ? bytes[position] : spans.at(position)) ?? 0;
     const simple = ESCAPES.get(letter);

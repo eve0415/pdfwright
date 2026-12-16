@@ -169,12 +169,15 @@ describe('pdf lexer', () => {
       [{ kind: 'string', bytes: encode('Cross'), encoding: 'literal', start: 6, end: 13 }, 13],
       [{ kind: 'string', bytes: encode('By'), encoding: 'literal', start: 14, end: 18 }, 18],
     ]);
-    expect(slices).toBe(1);
+    expect(slices).toBe(0);
   });
 
-  it('grows an escaped literal string no further than the bytes its window has left after the opening parenthesis', () => {
-    // 298 decoded bytes pass the writer's first 256, and 301 bytes of the 307-byte window follow the parenthesis at 5, where doubling would reach 512.
-    const bytes = encode(`     (\\n${'a'.repeat(297)}) `);
+  // ISO 32000-1:2008, 7.3.4.2 sets no length for a literal string, so an escaped one is written into chunks that double from 256 bytes up to 65,536 and are joined once into an array of its exact length.
+  it.each([
+    { decoded: 298, chunks: [256, 512] },
+    { decoded: 200_000, chunks: [256, 512, 1024, 2048, 4096, 8192, 16_384, 32_768, 65_536, 65_536, 65_536] },
+  ])('writes an escaped literal string of $decoded decoded bytes in chunks joined once at its exact length', ({ decoded, chunks }) => {
+    const bytes = encode(`     (\\n${'a'.repeat(decoded - 1)}) `);
     const views = [byteView(bytes), byteView({ byteLength: bytes.length, spans: [bytes.subarray(0, 150), bytes.subarray(150)] })];
     const lengths: Array<number> = [];
     const NativeUint8Array = Uint8Array;
@@ -204,7 +207,7 @@ describe('pdf lexer', () => {
         vi.unstubAllGlobals();
       }
     })();
-    const expected = [{ kind: 'string', bytes: encode(`\n${'a'.repeat(297)}`), encoding: 'literal', start: 5, end: 306 }, [256, 301]];
+    const expected = [{ kind: 'string', bytes: encode(`\n${'a'.repeat(decoded - 1)}`), encoding: 'literal', start: 5, end: 8 + decoded }, [...chunks, decoded]];
     expect(read).toStrictEqual([expected, expected]);
   });
 
