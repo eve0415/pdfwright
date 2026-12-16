@@ -4,6 +4,7 @@ import {
   InvalidArgumentError,
   PdfDictionaryEntries,
   ResourceLimitError,
+  compareDocuments,
   convertToCmyk,
   createBudget,
   createDocument,
@@ -722,6 +723,136 @@ describe('budgets across entries', () => {
     const error = refusedBy(() => outer.run(() => inner.run(() => document.decodeStream(checksum))));
     // Both budgets refuse with the same reason, and only the message names which limit applied.
     expect([error.reason, error.message.includes(`(${String(trailerCost + checksumCost - 1)} bytes)`)]).toStrictEqual(['max-processed-bytes', true]);
+  });
+});
+
+// A page whose content stream shows text, so that extracting its text charges processed bytes.
+const shownText = `BT /F1 12 Tf 10 10 Td ${'(Hello) Tj '.repeat(400)}ET`;
+const shown = buildPdf([
+  {
+    xref: 'classic',
+    objects: [
+      { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+      { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+      { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]/Resources<</Font<</F1 5 0 R>>>>/Contents 4 0 R>>' },
+      { number: 4, body: streamBody('', shownText) },
+      { number: 5, body: '<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>' },
+    ],
+    trailer: '/Root 1 0 R',
+  },
+]).bytes;
+
+// The limit a ResourceLimitError's message names, which is all that tells two processed-bytes refusals apart.
+const namedLimit = (error: ResourceLimitError): string | undefined => /\((\d+) bytes\)/u.exec(error.message)?.[1];
+
+// One entry of `call` that the budget of `options` over `listed` refuses, then the budget's two processed-bytes readings and the outcomes of a later entry that charges nothing and of one that extracts the page's text again.
+const afterRefusal = (listed: LoadedDocument, options: BudgetOptions, call: () => void) => {
+  const budget = createBudget([listed], options);
+  const error = refusedBy(() => {
+    budget.run(call);
+  });
+  const { limit, spent, remaining } = budget.processedBytes;
+  let called = 0;
+  const free = refusal(() => {
+    budget.run(() => {
+      called++;
+    });
+  });
+  const charging = refusal(() => budget.run(() => extractText(listed, 0)));
+  return { reason: error.reason, named: namedLimit(error), spent, runOut: spent > limit, noRoom: remaining === 0, free, called, charging };
+};
+
+describe('reading whether a budget has run out', () => {
+  const extractCost = (() => {
+    const document = loadDocument(shown);
+    return spending(document, () => extractText(document, 0));
+  })();
+  // A cap of half the call's cost refuses at the first charge that passes it, which counts in full against the budget.
+  const cap = Math.floor(extractCost / 2);
+  const reached = (() => {
+    const document = loadDocument(shown);
+    const budget = createBudget([document]);
+    refusedBy(() => budget.run(() => extractText(document, 0, { maxProcessedBytes: cap })));
+    return budget.processedBytes.spent;
+  })();
+  const compareCost = (() => {
+    const [a, b] = [loadDocument(shown), loadDocument(shown)];
+    return spending(a, () => compareDocuments(a, b));
+  })();
+
+  it('measures a cap that refuses before the budget is reached, at a charge short of the whole call', () => {
+    expect([cap < reached - 1, reached < extractCost]).toStrictEqual([true, true]);
+  });
+
+  it("reads spent > limit only when the budget's own limit has run out, whichever limit threw, and remaining === 0 at the limit, where only an entry that charges nothing still runs", () => {
+    const capped = (document: LoadedDocument) => () => extractText(document, 0, { maxProcessedBytes: cap });
+    const [a, b, atLimit, pastLimit] = [loadDocument(shown), loadDocument(shown), loadDocument(shown), loadDocument(shown)];
+    expect([
+      // The cap binds and the budget has room left.
+      afterRefusal(a, { maxProcessedBytes: 4 * extractCost }, capped(a)),
+      // No cap: the budget binds.
+      afterRefusal(b, { maxProcessedBytes: extractCost - 1 }, () => extractText(b, 0)),
+      // The cap binds, and its refused charge reaches the budget's limit exactly, or passes it by one byte.
+      afterRefusal(atLimit, { maxProcessedBytes: reached }, capped(atLimit)),
+      afterRefusal(pastLimit, { maxProcessedBytes: reached - 1 }, capped(pastLimit)),
+    ]).toStrictEqual([
+      { reason: 'max-processed-bytes', named: String(cap), spent: reached, runOut: false, noRoom: false, free: 'done', called: 1, charging: 'done' },
+      {
+        reason: 'max-processed-bytes',
+        named: String(extractCost - 1),
+        spent: extractCost,
+        runOut: true,
+        noRoom: true,
+        free: 'ResourceLimitError max-processed-bytes',
+        called: 0,
+        charging: 'ResourceLimitError max-processed-bytes',
+      },
+      {
+        reason: 'max-processed-bytes',
+        named: String(cap),
+        spent: reached,
+        runOut: false,
+        noRoom: true,
+        free: 'done',
+        called: 1,
+        charging: 'ResourceLimitError max-processed-bytes',
+      },
+      {
+        reason: 'max-processed-bytes',
+        named: String(cap),
+        spent: reached,
+        runOut: true,
+        noRoom: true,
+        free: 'ResourceLimitError max-processed-bytes',
+        called: 0,
+        charging: 'ResourceLimitError max-processed-bytes',
+      },
+    ]);
+  });
+
+  it('reads the same way for a call on a listed and an unlisted document, which runs under the smaller document limit inside the entry', () => {
+    const ownLimit = Math.floor(compareCost / 2);
+    const [a, b] = [loadDocument(shown), loadDocument(shown, { maxProcessedBytes: ownLimit, maxLoadProcessedBytes: compareCost })];
+    const [c, d] = [loadDocument(shown), loadDocument(shown)];
+    const { spent: ownSpent, ...own } = afterRefusal(a, {}, () => compareDocuments(a, b));
+    expect([
+      // The unlisted document's limit binds, and the budget has room left, though the refused charge counted against it in full.
+      { ...own, passedOwn: ownSpent > ownLimit },
+      // The budget binds.
+      afterRefusal(c, { maxProcessedBytes: compareCost - 1 }, () => compareDocuments(c, d)),
+    ]).toStrictEqual([
+      { reason: 'max-processed-bytes', named: String(ownLimit), runOut: false, noRoom: false, free: 'done', called: 1, charging: 'done', passedOwn: true },
+      {
+        reason: 'max-processed-bytes',
+        named: String(compareCost - 1),
+        spent: compareCost,
+        runOut: true,
+        noRoom: true,
+        free: 'ResourceLimitError max-processed-bytes',
+        called: 0,
+        charging: 'ResourceLimitError max-processed-bytes',
+      },
+    ]);
   });
 });
 
