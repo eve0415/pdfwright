@@ -25,7 +25,7 @@ export interface BudgetOptions {
 /**
  * How much of one limit a budget has used, read when it is asked for.
  * Read from `Budget.processedBytes`, `spent > limit` means this budget's processed bytes have run out, so its next entry is refused before `run` starts, and `remaining === 0` means every further charge of a byte or more is refused; at `spent === limit` an entry that charges nothing still runs.
- * Both readings are of this budget alone, and exact for processed bytes only. A call's own `maxProcessedBytes`, the limits of a document the budget does not list, as in `compareDocuments` with one of its documents listed, or an enclosing budget can refuse a call, and an enclosing budget or capped call that has run out can refuse an entry, while this budget reads `spent <= limit`; the refused charge counts here in full too, so it can pass this budget's limit as well.
+ * Both readings are of this budget alone, and exact for processed bytes only. A call's own `maxProcessedBytes`, an enclosing budget, or the limits of a document the budget does not list (as in `compareDocuments` with only one of its documents listed) can refuse a call while this budget still reads `spent <= limit`, and an enclosing budget or capped call that has run out can refuse an entry the same way. A refused charge still counts here in full, so it can take this budget past its limit too.
  * An image or source-read refusal refuses only that charge and leaves later entries running, so `spent > limit` read from `imageBytes` or `sourceReadBytes` does not mean an entry will be refused.
  */
 export interface BudgetUse {
