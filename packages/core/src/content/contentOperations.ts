@@ -528,12 +528,14 @@ const borrowedImage = (data: MemoryStreamBytes): MemoryStreamBytes => data;
 /**
  * Reads operations with offsets and inline image views in their original spans.
  * Equal names of one stream share one array for at most 128 names of at most 127 bytes, as with `bounded`.
+ * `held`, where given, is used as readTransientContent uses it.
  */
 export const readContentByteSpans = (
   content: StreamBytes | ReadonlyArray<StreamBytes>,
   maxNesting: number,
+  held?: HeldCount,
 ): Generator<SpannedContentOperation<MemoryStreamBytes>, ReadonlyArray<ContentOperand>> =>
-  spannedOperations(content, maxNesting, undefined, 'bounded', 'fresh', borrowedImage);
+  spannedOperations(content, maxNesting, undefined, 'bounded', 'fresh', borrowedImage, undefined, undefined, held);
 
 const isStreamList = (content: StreamBytes | ReadonlyArray<StreamBytes>): content is ReadonlyArray<StreamBytes> => Array.isArray(content);
 

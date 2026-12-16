@@ -3562,9 +3562,11 @@ class Interpreter {
   // 9.6.5: a glyph procedure's first operator is d0 or d1.
   private described(data: StreamBytes): 'd0' | 'd1' | undefined {
     try {
-      const first = readContentByteSpans(data, this.document.maxNesting).next();
-      const operator = first.done === true ? undefined : first.value.operator;
-      return operator === 'd0' || operator === 'd1' ? operator : undefined;
+      // Returning from the loop closes the reader, which gives back what it holds for the operands before the first operator.
+      for (const { operator } of readContentByteSpans(data, this.document.maxNesting, this.held)) {
+        return operator === 'd0' || operator === 'd1' ? operator : undefined;
+      }
+      return undefined;
     } catch (error: unknown) {
       if (unreadable(error)) {
         return undefined;
