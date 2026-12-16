@@ -1,3 +1,4 @@
+import type { WorkBudget } from '../error/workBudget.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfObject } from '../object/pdfObject.ts';
 import type { ByteSource } from '../parse/byteSource.ts';
@@ -12,7 +13,7 @@ import { currentMeter } from '../document/operation.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
-import { STOP_POLL_BYTES, WorkBudget } from '../error/workBudget.ts';
+import { STOP_POLL_BYTES } from '../error/workBudget.ts';
 import { deepEqual } from '../object/deepEqual.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { valueDigest } from '../object/valueDigest.ts';
@@ -22,7 +23,6 @@ import { parseIndirectObject } from '../parse/indirectObject.ts';
 import { Lexer } from '../parse/lexer.ts';
 import { HeldWarnings } from '../parse/loadWarning.ts';
 import { VALUE_WEIGHT, chargeLexer, fileValueLimit, parseObject } from '../parse/parseObject.ts';
-import { WindowEndError } from '../parse/windowEndError.ts';
 
 import { refuseEncryption } from './encryption.ts';
 import { ObjectIndex } from './objectIndex.ts';
@@ -469,57 +469,6 @@ class Replay {
   }
 }
 
-// The bytes a window read from the source first holds when a parse runs out of the segment it started in, as ByteSource.parseAt copies.
-const MIN_WINDOW = 4096;
-
-/**
- * A budget that holds what one attempt at a parse charges until the attempt is kept, so that an attempt a window cut short is not charged, and charges `outer` once its charges pass what `outer` has left, so that `outer` throws its own error then.
- */
-class StagedBudget extends WorkBudget {
-  private readonly outer: WorkBudget;
-  private charged = 0;
-
-  constructor(outer: WorkBudget) {
-    super(outer.remaining, 'max-processed-bytes', 'a staged parse passed its budget');
-    this.outer = outer;
-  }
-
-  override charge(steps: number): void {
-    this.used += steps;
-    if (this.used > this.limit) {
-      this.commit();
-    }
-    this.pollWhenDue();
-  }
-
-  // The stop checks of `outer` run as its charges would reach each multiple with what the attempt holds, so that a long parse is asked as it goes, and not again when the attempt is charged.
-  override pollWhenDue(pending = 0): void {
-    this.outer.pollWhenDue(this.used - this.charged + pending);
-  }
-
-  override poll(): void {
-    this.outer.poll();
-  }
-
-  override refuse(): never {
-    this.commit();
-    return this.outer.refuse();
-  }
-
-  override error(): ResourceLimitError {
-    return this.outer.error();
-  }
-
-  /** Charges `outer` what the attempt has charged since the last commit. */
-  commit(): void {
-    const steps = this.used - this.charged;
-    this.charged = this.used;
-    if (steps > 0) {
-      this.outer.charge(steps);
-    }
-  }
-}
-
 class Scanner {
   private readonly source: ByteSource;
   private readonly context: RecoveryContext;
@@ -556,30 +505,11 @@ class Scanner {
   }
 
   /**
-   * Runs `parse` at `offset` in the segment or page that holds it, and, while it reaches the end of a window before the end of the file, again over larger windows copied from the source; stream data is read from the source, so a window holds an object only up to its data.
-   * Only the attempt that completes, or that fails other than by running out of bytes, is charged, as one parse over the whole file would be; an attempt is cut short at the end of its window only after reading what that parse reads up to there, so a budget it passes that parse passes too.
-   * Each copied window ends where ByteSource.nextWindowEnd says for the running operation's meter, which the attempts cut short leave as it was.
+   * Runs `parse` at `offset` as ByteSource.parseAt runs it, quietly: stream data is read from the source, so a parse holds an object only up to its data.
+   * Only the attempt that completes, or that fails other than by running out of its segment, is charged, as one parse over the whole file would be.
    */
   private parseWhole<T>(offset: number, parse: (window: LexWindow, local: number, context: LexContext, meter: WorkBudget) => T): T {
-    const meter = currentMeter();
-    let window = this.source.window(offset);
-    let size = Math.max(MIN_WINDOW, 2 * (window.base + window.bytes.length - offset));
-    for (;;) {
-      const staged = new StagedBudget(meter);
-      try {
-        const result = parse(window, offset - window.base, quiet(this.context.maxTokenBytes), staged);
-        staged.commit();
-        return result;
-      } catch (error: unknown) {
-        if (!(error instanceof WindowEndError) || window.final) {
-          staged.commit();
-          throw error;
-        }
-      }
-      const { bytes, base, final } = this.source.copy(offset, this.source.nextWindowEnd(offset, size, window, meter));
-      window = { bytes, base, final, sourceLength: this.source.length };
-      size *= 2;
-    }
+    return this.source.parseAt(offset, quiet(this.context.maxTokenBytes), currentMeter(), parse);
   }
 
   private parseObjectAt(offset: number): ParsedIndirectObject | undefined {
@@ -632,7 +562,7 @@ class Scanner {
   private object(header: number, keyword: number): number {
     const object = this.parseObjectAt(header);
     if (object === undefined) {
-      const digits = this.source.copy(header, skipDigitsForward(this.source, header)).bytes;
+      const digits = this.source.slice(header, skipDigitsForward(this.source, header));
       this.unreadable.add(Number(latin1(digits)));
       return keyword + OBJ.length;
     }

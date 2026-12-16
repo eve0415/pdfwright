@@ -8,6 +8,8 @@ import { isSourceStreamBytes, memoryStreamBytes } from '../object/streamBytes.ts
 import { latin1Bytes } from '../testing/pdfBuilder.ts';
 
 import { ByteSource } from './byteSource.ts';
+import { DEFAULT_MAX_TOKEN_BYTES, Lexer } from './lexer.ts';
+import { chargeLexer, parseObject } from './parseObject.ts';
 import { SourcePages } from './sourcePages.ts';
 
 const sourceOf = (bytes: Uint8Array, reads: Array<readonly [number, number]> = []): RandomAccessSource => ({
@@ -25,6 +27,35 @@ const segmentsOf = (bytes: Uint8Array, size: number): Array<Uint8Array> =>
 // 9,000 bytes of `a` with `endstream` from 4,090, across offsets 4,096 and 4,097, white space and a comment from 8,186 to 8,195, across 8,192 and 8,194, and `x` from there to the end.
 const file = latin1Bytes(`${'a'.repeat(4090)}endstream${'a'.repeat(4087)}   %ab\n   ${'x'.repeat(804)}`);
 
+// The value a parse at 4,000 reads and what it charges.
+const parsedAt4000 = (source: ByteSource) => {
+  const meter = new WorkBudget(1_000_000, 'max-processed-bytes', 'test');
+  const value = source.parseAt(4000, { warn: () => undefined, maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES }, meter, (window, local, context, parseMeter) => {
+    const lexer = new Lexer(window, local, context);
+    try {
+      return parseObject(lexer, 64);
+    } finally {
+      chargeLexer(parseMeter, lexer);
+    }
+  });
+  return [value, meter.used];
+};
+
+// The bytes and end of the string token a parse at `offset` reads, and what it charges.
+const stringAt = (source: ByteSource, offset: number) => {
+  const meter = new WorkBudget(1_000_000, 'max-processed-bytes', 'test');
+  const token = source.parseAt(offset, { warn: () => undefined, maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES }, meter, (window, local, context, parseMeter) => {
+    const lexer = new Lexer(window, local, context);
+    try {
+      const next = lexer.next();
+      return next.kind === 'string' ? [[...next.bytes], window.base + next.end] : [];
+    } finally {
+      chargeLexer(parseMeter, lexer);
+    }
+  });
+  return [token, meter.used];
+};
+
 describe('a source read in pages', () => {
   it.each([4096, 4097])('reads as the segment array of pages of %i bytes', size => {
     const paged = new ByteSource(sourceOf(file), { pageBytes: size, cacheBytes: 2 * size });
@@ -40,7 +71,7 @@ describe('a source read in pages', () => {
       spanned: [source.segmentsSpanned(0, size), source.segmentsSpanned(0, size + 1), source.segmentsSpanned(size - 1, 2 * size + 1)],
       window: (({ base, bytes, final }) => [base, bytes.length, final])(source.window(size)),
       last: (({ base, bytes, final }) => [base, bytes.length, final])(source.window(8999)),
-      copy: Array.from(source.copy(4088, 4101).bytes),
+      copy: Array.from(source.slice(4088, 4101)),
     });
     expect(read(paged)).toStrictEqual(read(segmented));
     expect(read(paged)).toStrictEqual({
@@ -64,7 +95,7 @@ describe('a source read in pages', () => {
     for (const offset of [0, 4096, 1, 8192, 4097, 2]) {
       source.byteAt(offset);
     }
-    source.copy(100, 200);
+    source.slice(100, 200);
     source.byteAt(3);
     expect(reads).toStrictEqual([
       [0, 4096],
@@ -73,6 +104,45 @@ describe('a source read in pages', () => {
       [4096, 4096],
       [0, 4096],
       [100, 100],
+    ]);
+  });
+
+  // A dictionary of three pages from 4,000, in a file of five pages: the attempt in page 0 reads it into the cache and runs out of it, and the parse over the view takes page 0 from the cache and reads pages 1 and 2 past it, each once, and no page after the one where the dictionary ends (ISO 32000-1:2008, 7.2).
+  it('parses a value across pages reading each page it reaches once, in reads of at most a page, as a parse of the file in one array', () => {
+    const text = `${' '.repeat(4000)}<</A (${'p'.repeat(5000)}) /B [${'1 '.repeat(1500)}]>>${' '.repeat(10_000)}`;
+    const bytes = latin1Bytes(text);
+    const reads: Array<readonly [number, number]> = [];
+    const paged = parsedAt4000(new ByteSource(sourceOf(bytes, reads), { pageBytes: 4096, cacheBytes: 8192 }));
+    expect([bytes.length > 4 * 4096, text.indexOf('>>') + 2 < 3 * 4096, paged, reads]).toStrictEqual([
+      true,
+      true,
+      parsedAt4000(new ByteSource(bytes)),
+      [
+        [0, 4096],
+        [4096, 4096],
+        [8192, 4096],
+      ],
+    ]);
+  });
+
+  // ISO 32000-1:2008, 7.3.4.2, Table 3: an escape, an octal code, a REVERSE SOLIDUS before an end-of-line marker and an end-of-line marker alone each decode the same when a page ends inside them, each page read once.
+  it.each([
+    { name: 'a REVERSE SOLIDUS as the last byte of a page before n', head: '(ab\\', tail: 'ncd)', decoded: 'ab\ncd' },
+    { name: 'an octal code split after its first digit', head: String.raw`(a\1`, tail: '01b)', decoded: 'aAb' },
+    { name: 'a REVERSE SOLIDUS as the last byte of a page before CR LF', head: '(a\\', tail: '\r\nb)', decoded: 'ab' },
+    { name: 'a CR ending a page after a REVERSE SOLIDUS before LF', head: '(a\\\r', tail: '\nb)', decoded: 'ab' },
+    { name: 'a CR ending a page before LF', head: '(a\r', tail: '\nb)', decoded: 'a\nb' },
+  ])('decodes a literal string across pages on $name, as in one array', ({ head, tail, decoded }) => {
+    const start = 4096 - head.length;
+    const bytes = latin1Bytes(`${' '.repeat(start)}${head}${tail}${' '.repeat(5000)}`);
+    const reads: Array<readonly [number, number]> = [];
+    const paged = stringAt(new ByteSource(sourceOf(bytes, reads), { pageBytes: 4096, cacheBytes: 8192 }), start);
+    expect([paged, reads]).toStrictEqual([
+      [[[...latin1Bytes(decoded)], 4096 + tail.length], stringAt(new ByteSource(bytes), start)[1]],
+      [
+        [0, 4096],
+        [4096, 4096],
+      ],
     ]);
   });
 

@@ -3,6 +3,7 @@ import type { InvalidObjectReason } from '../object/pdfObject.ts';
 import type { LoadWarning } from './loadWarning.ts';
 
 import { ByteWriter } from '../bytes/byteWriter.ts';
+import { ChunkedByteWriter } from '../bytes/chunkedByteWriter.ts';
 import { byteAt, SpanView } from '../bytes/spanView.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
@@ -32,8 +33,8 @@ export interface LexWindow {
   readonly final: boolean;
   /** Length of the whole source, so that a position past it ends a non-final window without asking for more bytes. */
   readonly sourceLength?: number;
-  /** Whether `bytes` is a copy rather than a view of the source, so that values kept from it must be copied out. */
-  readonly copied?: boolean;
+  /** The bytes as spans, such as the segments or pages of a source a parse crosses, which the lexer reads in place of `bytes`. */
+  readonly spans?: SpanView;
 }
 
 /** Default source bytes per name, number or keyword token. */
@@ -232,7 +233,6 @@ export class Lexer {
   readonly source: ByteView;
   readonly base: number;
   readonly final: boolean;
-  readonly copied: boolean;
   private readonly sourceLength: number;
   private readonly spans: SpanView | undefined;
   readonly context: LexContext;
@@ -246,13 +246,12 @@ export class Lexer {
   private peeked: Token | undefined = undefined;
   private second: Token | undefined = undefined;
 
-  constructor(window: LexWindow, start: number, context: LexContext, spans?: SpanView) {
+  constructor(window: LexWindow, start: number, context: LexContext, spans: SpanView | undefined = window.spans) {
     this.bytes = window.bytes;
     this.source = spans ?? window.bytes;
     this.spans = spans;
     this.base = window.base;
     this.final = window.final;
-    this.copied = window.copied === true;
     this.sourceLength = window.sourceLength ?? Number.POSITIVE_INFINITY;
     this.position = start;
     this.context = context;
@@ -276,6 +275,20 @@ export class Lexer {
       this.scanned += Math.max(0, position - this.scanFrom);
       this.scanFrom = -1;
     }
+  }
+
+  /** The byte at `position`, or undefined past the window. */
+  byte(position: number): number | undefined {
+    return this.spans === undefined ? this.bytes[position] : this.spans.at(position);
+  }
+
+  /** The first position from `from` on in the window that holds `byte`, or -1. */
+  indexOf(byte: number, from: number): number {
+    const { spans } = this;
+    if (spans === undefined) {
+      return this.bytes.indexOf(byte, from);
+    }
+    return from < spans.length ? spans.indexOf(byte, Math.max(from, 0), spans.length) : -1;
   }
 
   /** Copies the spelling of a token. */
@@ -583,8 +596,8 @@ export class Lexer {
         break;
       }
     }
-    // ISO 32000-1:2008, 7.3.4.2: each escape sequence and end-of-line marker stands for at most as many bytes as it occupies, so the string holds no more bytes than the window has left after its opening parenthesis.
-    const output = new ByteWriter(this.source.length - start - 1);
+    // ISO 32000-1:2008, 7.3.4.2 sets no length for a literal string, so its bytes are written in chunks and joined once at their exact length.
+    const output = new ChunkedByteWriter('a literal string');
     let depth = 1;
     let index = start + 1;
     for (;;) {
@@ -624,7 +637,7 @@ export class Lexer {
     return { kind: 'string', bytes: output.toUint8Array(), encoding: 'literal', start, end: index };
   }
 
-  private readEscape(position: number, output: ByteWriter, start: number): number {
+  private readEscape(position: number, output: ChunkedByteWriter, start: number): number {
     const { bytes, spans } = this;
     const letter = (spans === undefined ? bytes[position] : spans.at(position)) ?? 0;
     const simple = ESCAPES.get(letter);

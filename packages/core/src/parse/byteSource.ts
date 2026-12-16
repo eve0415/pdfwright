@@ -1,19 +1,42 @@
-import type { WorkMeter } from '../error/workBudget.ts';
+import type { LocatedSpan } from '../bytes/spanView.ts';
+import type { WorkBudget, WorkMeter } from '../error/workBudget.ts';
 import type { StreamBytes } from '../object/streamBytes.ts';
 import type { LexContext, LexWindow } from './lexer.ts';
 import type { RandomAccessSource, SourcePaging } from './sourcePages.ts';
 
 import { borrowBytes, checkByteLength, fixedBytes } from '../bytes/fixedBytes.ts';
 import { isUint8Array } from '../bytes/isUint8Array.ts';
+import { SpanView } from '../bytes/spanView.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { SourceStreamBytes, streamBytesFromSpans, streamDescriptorBytes } from '../object/streamBytes.ts';
 
 import { isWhitespace } from './characterClass.ts';
 import { HeldWarnings } from './loadWarning.ts';
 import { isOfferedSource, SourcePages } from './sourcePages.ts';
+import { StagedBudget } from './stagedBudget.ts';
 import { WindowEndError } from './windowEndError.ts';
 
-const MIN_COPY = 4096;
+const EMPTY = new Uint8Array();
+
+// A span of the source with the index of the segment it lies in.
+interface KeptSpan extends LocatedSpan {
+  readonly index: number;
+}
+
+// Runs `run` with the warnings it reports held as HeldWarnings holds them, and replays them once it returns, so that those of a run that throws are dropped.
+const heldWarnings = <T>(context: LexContext, run: (context: LexContext) => T): T => {
+  const warnings = new HeldWarnings();
+  const result = run({
+    ...context,
+    warn: warning => {
+      warnings.add(warning);
+    },
+  });
+  warnings.replay(warning => {
+    context.warn(warning);
+  });
+  return result;
+};
 
 /** Where a read of white space and comments ended, and whether it ended inside a comment. */
 export interface BlankRun {
@@ -23,7 +46,7 @@ export interface BlankRun {
 
 /**
  * The bytes of a file held as one or more segments, such as the chunks of a saved PDF, which are never joined, or read on demand from a RandomAccessSource in pages of `paging.pageBytes`, which behave as the segments of the same file split at every page.
- * Parsing runs inside the segment that holds an offset; an object that crosses into the next segment is parsed again from a copied window.
+ * Parsing runs inside the segment that holds an offset; an object that crosses into the next segment is parsed again, once, over a view of the segments from its offset, which reads each page of a source read on demand as the lexer reaches it.
  */
 export class ByteSource {
   readonly length: number;
@@ -195,21 +218,63 @@ export class ByteSource {
     return { bytes, base, final: base + bytes.length >= this.length, sourceLength: this.length };
   }
 
-  /** A copy of the bytes from `start` to `end` (clipped to the source), for parsing across segment boundaries. */
-  copy(start: number, end: number): LexWindow {
+  /** A new array holding the bytes from `start` to `end`, clipped to the source; for a source read on demand, read past the page cache in reads of a page from `start` on, the last shorter, so that no read is longer than a page and a range no longer than one is read in one. */
+  slice(start: number, end: number = this.length): Uint8Array {
     const from = Math.max(start, 0);
-    const to = Math.min(end, this.length);
-    if (this.pages !== undefined) {
-      // Read past the page cache, so that a window never evicts the pages around it.
-      return { bytes: this.pages.readRange(from, Math.max(from, to), false), base: from, final: to >= this.length, sourceLength: this.length, copied: true };
+    const to = Math.max(from, Math.min(end, this.length));
+    const { pages } = this;
+    const bytes = new Uint8Array(to - from);
+    if (pages !== undefined) {
+      for (let offset = from; offset < to; offset += pages.pageBytes) {
+        bytes.set(pages.readRange(offset, Math.min(to, offset + pages.pageBytes), false), offset - from);
+      }
+      return bytes;
     }
-    const bytes = new Uint8Array(Math.max(to - from, 0));
     let offset = 0;
     for (const view of this.views(from, to)) {
       bytes.set(view, offset);
       offset += view.length;
     }
-    return { bytes, base: from, final: to >= this.length, sourceLength: this.length, copied: true };
+    return bytes;
+  }
+
+  /**
+   * A window for a parse at `offset` that lexes the bytes before `end` through a SpanView of the segments that hold them, each clipped to that range, and is final only when `end` is the end of the source.
+   * A source read on demand gives a page the cache keeps as it is, without reading it or changing which page the cache drops next, and reads any other page past the cache when the lexer first reaches it, keeping the two read last, so that a parse holds no more than those two beside the cache and reads no page past the one where it stops.
+   * Once such a read returns, the lexer is stopped with WindowEndError, and `exhausted` is set, when the bytes from `offset` to the page it read are more than `meter` has left, since the read may have run other work charged to the same budget and the parse charges each of those bytes once it ends (CWE-770).
+   */
+  private spanWindow(offset: number, end: number, meter: WorkMeter): { readonly window: LexWindow; readonly exhausted: () => boolean } {
+    const { pages } = this;
+    let exhausted = false;
+    let last: KeptSpan | undefined;
+    let before: KeptSpan | undefined;
+    const span = (index: number): KeptSpan => {
+      const base = this.start(index);
+      let bytes: Uint8Array;
+      if (pages === undefined) {
+        bytes = this.segment(index);
+      } else {
+        const kept = pages.kept(index);
+        bytes = kept ?? pages.readRange(base, Math.min(base + pages.pageBytes, this.length), true);
+        if (kept === undefined && base - offset > meter.remaining) {
+          exhausted = true;
+          throw new WindowEndError();
+        }
+      }
+      const from = Math.max(offset - base, 0);
+      return { index, bytes: bytes.subarray(from, Math.min(end - base, bytes.length)), start: base + from - offset };
+    };
+    const spans = new SpanView({
+      byteLength: end - offset,
+      locateSpan: position => {
+        const index = this.segmentIndex(offset + position);
+        if (last?.index !== index) {
+          [last, before] = [before?.index === index ? before : span(index), last];
+        }
+        return last;
+      },
+    });
+    return { window: { bytes: EMPTY, spans, base: offset, final: end >= this.length, sourceLength: this.length }, exhausted: () => exhausted };
   }
 
   /** How many segments hold the bytes from `start` to `end`: the number of views `views` returns for them, without making them. */
@@ -321,49 +386,46 @@ export class ByteSource {
   }
 
   /**
-   * Where the next copied window of a parse at `offset` that ran out of `window` ends: `offset + size`, held to the most bytes one read of a source read in pages may ask for while that still holds more than `window`, so that a parse of no more bytes than that is never refused, and to one byte more than `meter` has left.
-   * Once `window` reaches the read's limit, the larger read is asked for and refused with ResourceLimitError reason `max-read-bytes`; once it reaches one byte past what `meter` has left, `meter` refuses before any read (CWE-770).
-   * The parse must charge `meter`, by the time it ends, at least each byte of the source it reads from `offset` on, so that a parse that runs out of a window holding one byte more than `meter` has left would be refused when it ends.
+   * Runs `parse` at `offset` in the segment that holds it, and, when it reaches the end of that segment before the end of the source, once more over the bytes from `offset` through a SpanView of the segments that hold them (ISO 32000-1:2008, 7.2: tokens end at white space and delimiters, not at the end of a segment or page).
+   * The first attempt is charged to a StagedBudget that charges `meter` only once it is kept, so a parse that crosses a segment is charged what its one parse over the view charges, each byte once.
+   * The view ends one byte past what `meter` has left, so that a parse that reaches its end, having read more bytes than `meter` can charge, is refused with `meter`'s error rather than read on, as is one whose read of a page past the cache leaves `meter` less than the bytes before that page (CWE-770); `parse` must therefore charge `meter`, by the time it ends, at least each byte of the source it reads from `offset` on.
+   * The warnings of an attempt are held as HeldWarnings holds them and replayed once it returns; those of an attempt that throws are dropped, so each is reported once.
    */
-  nextWindowEnd(offset: number, size: number, window: LexWindow, meter: WorkMeter): number {
-    const room = offset + meter.remaining + 1;
-    const end = window.base + window.bytes.length;
-    if (room <= end) {
+  parseAt<T>(
+    offset: number,
+    context: LexContext,
+    meter: WorkBudget,
+    parse: (window: LexWindow, local: number, context: LexContext, meter: WorkBudget) => T,
+  ): T {
+    const window = this.window(offset);
+    const local = offset - window.base;
+    if (window.final) {
+      return heldWarnings(context, held => parse(window, local, held, meter));
+    }
+    const staged = new StagedBudget(meter);
+    try {
+      const result = heldWarnings(context, held => parse(window, local, held, staged));
+      staged.commit();
+      return result;
+    } catch (error: unknown) {
+      if (!(error instanceof WindowEndError)) {
+        staged.commit();
+        throw error;
+      }
+    }
+    const end = Math.min(this.length, offset + meter.remaining + 1);
+    // The attempt read to the end of its segment, so a parse over a view that ends no later would run out of it too.
+    if (end <= window.base + window.bytes.length) {
       meter.refuse();
     }
-    const held = offset + (this.pages?.maxReadBytes ?? Number.POSITIVE_INFINITY);
-    return Math.min(held > end ? Math.min(offset + size, held) : offset + size, room);
-  }
-
-  /**
-   * Runs `parse` at `offset` in the segment that holds it, and again over larger copied windows while it reaches the end of a window before the end of the source.
-   * The warnings of an attempt are held as HeldWarnings holds them and replayed once it returns; those of an attempt that ran out of bytes are dropped, so each is reported once.
-   * Each copied window ends where nextWindowEnd says, so `parse` must charge `meter` as nextWindowEnd requires.
-   */
-  parseAt<T>(offset: number, context: LexContext, meter: WorkMeter, parse: (window: LexWindow, local: number, context: LexContext) => T): T {
-    let window = this.window(offset);
-    let size = Math.max(MIN_COPY, 2 * (window.base + window.bytes.length - offset));
-    for (;;) {
-      const warnings = new HeldWarnings();
-      const buffered: LexContext = {
-        ...context,
-        warn: warning => {
-          warnings.add(warning);
-        },
-      };
-      try {
-        const result = parse(window, offset - window.base, buffered);
-        warnings.replay(warning => {
-          context.warn(warning);
-        });
-        return result;
-      } catch (error: unknown) {
-        if (!(error instanceof WindowEndError) || window.final) {
-          throw error;
-        }
+    const { window: view, exhausted } = this.spanWindow(offset, end, meter);
+    try {
+      return heldWarnings(context, held => parse(view, 0, held, meter));
+    } catch (error: unknown) {
+      if (error instanceof WindowEndError && (!view.final || exhausted())) {
+        meter.refuse();
       }
-      window = this.copy(offset, this.nextWindowEnd(offset, size, window, meter));
-      size *= 2;
+      throw error;
     }
   }
 }

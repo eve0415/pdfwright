@@ -8,13 +8,12 @@ import type { LexContext, LexWindow, Token } from './lexer.ts';
 import type { LoadWarning } from './loadWarning.ts';
 import type { FileParseLimits } from './parseObject.ts';
 
+import { byteRange } from '../bytes/spanView.ts';
 import { ParseError } from '../error/parseError.ts';
 
 import { isWhitespace } from './characterClass.ts';
 import { Lexer } from './lexer.ts';
-import { HeldWarnings } from './loadWarning.ts';
 import { chargeLexer, fileValueLimit, parseObject } from './parseObject.ts';
-import { WindowEndError } from './windowEndError.ts';
 
 /** Where an indirect object's bytes are: absolute offsets in the file. `clean` is false when parsing it raised a warning. */
 export interface FileSource {
@@ -54,7 +53,7 @@ const isKeyword = (token: Token, keyword: string): boolean => token.kind === 'ke
 
 const matchesAt = (lexer: Lexer, position: number, pattern: ReadonlyArray<number>): boolean => {
   for (let index = 0; index < pattern.length; index++) {
-    if (lexer.atEnd(position + index) || lexer.bytes[position + index] !== pattern[index]) {
+    if (lexer.atEnd(position + index) || lexer.byte(position + index) !== pattern[index]) {
       return false;
     }
   }
@@ -82,10 +81,10 @@ const readHeader = (lexer: Lexer): ObjectHeader => {
 const dataStartAfter = (lexer: Lexer, keywordEnd: number): number => {
   let position = keywordEnd;
   // Readers skip spaces and tabs a writer put between the keyword and the end-of-line marker.
-  while (!lexer.atEnd(position) && (lexer.bytes[position] === 0x20 || lexer.bytes[position] === 0x09)) {
+  while (!lexer.atEnd(position) && (lexer.byte(position) === 0x20 || lexer.byte(position) === 0x09)) {
     position++;
   }
-  const first = lexer.atEnd(position) ? undefined : lexer.bytes[position];
+  const first = lexer.atEnd(position) ? undefined : lexer.byte(position);
   if (first !== 0x0a && first !== 0x0d) {
     lexer.warn({ code: 'stream-keyword-eol', detail: 'the keyword stream is not followed by an end-of-line marker' }, keywordEnd);
     return keywordEnd;
@@ -96,7 +95,7 @@ const dataStartAfter = (lexer: Lexer, keywordEnd: number): number => {
   if (first === 0x0a) {
     return position + 1;
   }
-  if (!lexer.atEnd(position + 1) && lexer.bytes[position + 1] === 0x0a) {
+  if (!lexer.atEnd(position + 1) && lexer.byte(position + 1) === 0x0a) {
     return position + 2;
   }
   lexer.warn({ code: 'stream-keyword-cr', detail: 'the keyword stream is followed by a CARRIAGE RETURN alone' }, position);
@@ -113,7 +112,7 @@ interface DataEnding {
 
 const endstreamAfterData = (lexer: Lexer, dataEnd: number, endstreams: EndstreamIndex | undefined, meter: WorkBudget): DataEnding => {
   if (endstreams !== undefined) {
-    // The bytes where the Length points are read from the index's source, so that a window grows to hold them only once endstream is known to start there.
+    // The bytes where the Length points are read from the index's source, so that the lexer reads up to them only once endstream is known to start there.
     const { source } = endstreams;
     let at = lexer.base + dataEnd;
     if (source.byteAt(at) === 0x0d) {
@@ -127,13 +126,13 @@ const endstreamAfterData = (lexer: Lexer, dataEnd: number, endstreams: Endstream
     return { position: keyword - lexer.base, found, read: 0 };
   }
   let position = dataEnd;
-  if (!lexer.atEnd(position) && lexer.bytes[position] === 0x0d) {
+  if (!lexer.atEnd(position) && lexer.byte(position) === 0x0d) {
     position++;
   }
-  if (!lexer.atEnd(position) && lexer.bytes[position] === 0x0a) {
+  if (!lexer.atEnd(position) && lexer.byte(position) === 0x0a) {
     position++;
   }
-  while (!lexer.atEnd(position) && isWhitespace(lexer.bytes[position] ?? 0)) {
+  while (!lexer.atEnd(position) && isWhitespace(lexer.byte(position) ?? 0)) {
     position++;
   }
   return { position, found: matchesAt(lexer, position, ENDSTREAM), read: position - dataEnd };
@@ -157,7 +156,7 @@ const ENDOBJ = [0x65, 0x6e, 0x64, 0x6f, 0x62, 0x6a];
 
 const followedByEndobj = (lexer: Lexer, endstream: number): boolean => {
   let position = endstream + ENDSTREAM.length;
-  while (!lexer.atEnd(position) && isWhitespace(lexer.bytes[position] ?? 0)) {
+  while (!lexer.atEnd(position) && isWhitespace(lexer.byte(position) ?? 0)) {
     position++;
   }
   return matchesAt(lexer, position, ENDOBJ);
@@ -175,13 +174,13 @@ const searchEndstream = (lexer: Lexer, dataStart: number, context: IndirectObjec
     }
     return found - lexer.base;
   }
-  const { bytes } = lexer;
+  const { length } = lexer.source;
   const found: Array<number> = [];
   let searched = dataStart;
-  for (let position = bytes.indexOf(ENDSTREAM[0] ?? 0, dataStart); found.length < 2; position = bytes.indexOf(ENDSTREAM[0] ?? 0, position + 1)) {
+  for (let position = lexer.indexOf(ENDSTREAM[0] ?? 0, dataStart); found.length < 2; position = lexer.indexOf(ENDSTREAM[0] ?? 0, position + 1)) {
     if (position < 0) {
-      lexer.atEnd(bytes.length);
-      searched = bytes.length;
+      lexer.atEnd(length);
+      searched = length;
       break;
     }
     if (matchesAt(lexer, position, ENDSTREAM)) {
@@ -233,7 +232,7 @@ const streamExtent = (
     meter.charge(endstream.read);
   }
   const found = searchEndstream(lexer, dataStart, context, meter);
-  const dataEnd = dataEndBefore(offset => lexer.bytes[offset], dataStart, found);
+  const dataEnd = dataEndBefore(offset => lexer.byte(offset), dataStart, found);
   warnRecovered(lexer, length, dataStart, dataEnd - dataStart);
   return { dataStart, dataEnd, endstreamEnd: found + ENDSTREAM.length };
 };
@@ -275,46 +274,17 @@ interface Ending {
 // A token read from the source, with its offsets in the source.
 type SourceToken = Pick<Token, 'kind'> & { readonly keyword: string | undefined; readonly start: number; readonly end: number };
 
-// Reads the token at `offset`, which white space and comments do not precede: in `window` while it is a copy that holds it, and otherwise from the source.
-// A read that runs out of a window is charged only by the read that succeeds, so each byte of the token is charged once however many windows it took.
-const tokenAt = (source: ByteSource, window: LexWindow, offset: number, context: LexContext, meter: WorkBudget): SourceToken => {
-  const read = (bytes: LexWindow, local: number, readContext: LexContext): SourceToken => {
+// Reads the token at `offset`, which white space and comments do not precede, from the source, charging each byte of it once however many segments it crosses.
+const tokenAt = (source: ByteSource, offset: number, context: LexContext, meter: WorkBudget): SourceToken =>
+  source.parseAt(offset, context, meter, (bytes, local, readContext, readMeter) => {
     const lexer = new Lexer(bytes, local, readContext);
-    let charged = true;
     try {
       const token = lexer.next();
       return { kind: token.kind, keyword: token.kind === 'keyword' ? token.keyword : undefined, start: lexer.base + token.start, end: lexer.base + token.end };
-    } catch (error: unknown) {
-      charged = !(error instanceof WindowEndError);
-      throw error;
     } finally {
-      if (charged) {
-        chargeLexer(meter, lexer);
-      }
+      chargeLexer(readMeter, lexer);
     }
-  };
-  const local = offset - window.base;
-  if (window.copied === true && local >= 0 && local < window.bytes.length) {
-    const warnings = new HeldWarnings();
-    try {
-      const token = read(window, local, {
-        ...context,
-        warn: warning => {
-          warnings.add(warning);
-        },
-      });
-      warnings.replay(warning => {
-        context.warn(warning);
-      });
-      return token;
-    } catch (error: unknown) {
-      if (!(error instanceof WindowEndError)) {
-        throw error;
-      }
-    }
-  }
-  return source.parseAt(offset, context, meter, read);
-};
+  });
 
 // The end of the white space and comments from `offset` on, each byte of which is read once and charged once.
 const blankEnd = (source: ByteSource, offset: number, meter: WorkBudget): number => {
@@ -351,7 +321,7 @@ const endingInSource = (
   if (!found) {
     return undefined;
   }
-  return endingAfter(source, window, keyword + ENDSTREAM.length, { context, meter, endstreams: undefined });
+  return endingAfter(source, keyword + ENDSTREAM.length, { context, meter, endstreams: undefined });
 };
 
 /**
@@ -360,7 +330,6 @@ const endingInSource = (
  */
 const endingAfter = (
   source: ByteSource,
-  window: LexWindow,
   endstreamEnd: number,
   { context, meter, endstreams }: { readonly context: LexContext; readonly meter: WorkBudget; readonly endstreams: EndstreamIndex | undefined },
 ): Ending => {
@@ -371,14 +340,14 @@ const endingAfter = (
     return endstreams.commentEnd(offset, meter).end;
   };
   // ISO 32000-1:2008, 7.3.10: endobj closes the object, and a missing one is repaired where the next structure starts.
-  const closing = tokenAt(source, window, blank(endstreamEnd), context, meter);
+  const closing = tokenAt(source, blank(endstreamEnd), context, meter);
   if (closing.kind === 'keyword' && closing.keyword === 'endobj') {
     return { endstreamEnd, objectEnd: closing.end };
   }
   let next = closing.kind === 'eof' || (closing.kind === 'keyword' && ['xref', 'trailer', 'startxref'].includes(closing.keyword ?? ''));
   if (closing.kind === 'integer') {
-    const generation = tokenAt(source, window, blank(closing.end), context, meter);
-    const obj = tokenAt(source, window, blank(generation.end), context, meter);
+    const generation = tokenAt(source, blank(closing.end), context, meter);
+    const obj = tokenAt(source, blank(generation.end), context, meter);
     next = generation.kind === 'integer' && obj.kind === 'keyword' && obj.keyword === 'obj';
   }
   if (!next) {
@@ -472,7 +441,7 @@ const parseFrom = (
       }
       const dataEnd = dataEndBefore(offset => whole.byteAt(offset), base + dataStart, keyword);
       warnRecovered(lexer, length, dataStart, dataEnd - base - dataStart);
-      return fromSource(whole, dataEnd, endingAfter(whole, window, keyword + ENDSTREAM.length, { context: lexer.context, meter, endstreams }));
+      return fromSource(whole, dataEnd, endingAfter(whole, keyword + ENDSTREAM.length, { context: lexer.context, meter, endstreams }));
     }
     const extent = streamExtent(lexer, { dataStart, length }, context, meter);
     let data: StreamBytes;
@@ -481,11 +450,8 @@ const parseFrom = (
     } else if (whole !== undefined) {
       data = whole.streamBytes(base + extent.dataStart, base + extent.dataEnd, meter);
     } else {
-      // Data from a copied window is copied out, so that keeping the object does not keep the whole window alive.
-      if (lexer.copied) {
-        meter.charge(extent.dataEnd - extent.dataStart);
-      }
-      data = lexer.copied ? lexer.bytes.slice(extent.dataStart, extent.dataEnd) : lexer.bytes.subarray(extent.dataStart, extent.dataEnd);
+      // A window is a view of the source, its segments or its pages as spans, so the data is a view of it, as a segment array lends one.
+      data = byteRange(lexer.source, extent.dataStart, extent.dataEnd);
     }
     value = { kind: 'stream', dictionary: direct.entries, data };
     stream = { dictionaryEnd: base + valueEnd, dataStart: base + extent.dataStart, dataEnd: base + extent.dataEnd };

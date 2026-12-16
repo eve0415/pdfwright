@@ -104,8 +104,8 @@ const objectContext = (context: LexContext, source: ByteSource, reading: Reading
 
 const parseInSource = (source: ByteSource, offset: number, reading: Reading = 'window'): ParsedIndirectObject => {
   const meter = unlimited();
-  return source.parseAt(offset, { warn: ignore, maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES, names: new Map() }, meter, (window, local, context) =>
-    parseIndirectObject(window, local, objectContext(context, source, reading), meter),
+  return source.parseAt(offset, { warn: ignore, maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES, names: new Map() }, meter, (window, local, context, parseMeter) =>
+    parseIndirectObject(window, local, objectContext(context, source, reading), parseMeter),
   );
 };
 
@@ -116,22 +116,11 @@ const parseCollecting = (source: ByteSource, reading: Reading = 'window'): Resul
     warnings.push(warning);
   };
   const meter = unlimited();
-  const parsedObject = source.parseAt(7, { warn, maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES, names: new Map() }, meter, (window, local, context) =>
-    parseIndirectObject(window, local, objectContext(context, source, reading), meter),
+  const parsedObject = source.parseAt(7, { warn, maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES, names: new Map() }, meter, (window, local, context, parseMeter) =>
+    parseIndirectObject(window, local, objectContext(context, source, reading), parseMeter),
   );
   return { object: parsedObject, warnings };
 };
-
-// Records the length of every window copied out of the segments.
-class CopyCountingSource extends ByteSource {
-  readonly copied: Array<number> = [];
-
-  override copy(start: number, end: number): ReturnType<ByteSource['copy']> {
-    const window = super.copy(start, end);
-    this.copied.push(window.bytes.length);
-    return window;
-  }
-}
 
 const dataOf = (object: ParsedIndirectObject): Uint8Array => (object.value.kind === 'stream' ? heldContiguousBytes(object.value.data) : new Uint8Array());
 
@@ -150,19 +139,14 @@ const lengthEntry = (result: Result): PdfDirectObject | undefined =>
 // White space longer than the segment that `splitAround` cuts out of it.
 const SPACES = 65_536;
 
-// What a parse charged and the lengths of the windows it copied.
-interface CountedRead {
-  readonly charged: number;
-  readonly copied: ReadonlyArray<number>;
-}
-
-const readCounting = (segments: ReadonlyArray<Uint8Array>, reading: 'window' | 'source', budget = Number.MAX_SAFE_INTEGER): CountedRead => {
-  const source = new CopyCountingSource(segments);
+// What a parse charged.
+const readCounting = (segments: ReadonlyArray<Uint8Array>, reading: 'window' | 'source', budget = Number.MAX_SAFE_INTEGER): number => {
+  const source = new ByteSource(segments);
   const meter = processedBytesBudget(budget);
-  source.parseAt(0, { warn: ignore, maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES, names: new Map() }, meter, (window, local, context) =>
-    parseIndirectObject(window, local, objectContext(context, source, reading), meter),
+  source.parseAt(0, { warn: ignore, maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES, names: new Map() }, meter, (window, local, context, parseMeter) =>
+    parseIndirectObject(window, local, objectContext(context, source, reading), parseMeter),
   );
-  return { charged: meter.used, copied: source.copied };
+  return meter.used;
 };
 
 // Cuts at `at` and 4,096 bytes later, so that the white space runs through a segment of its own.
@@ -184,6 +168,16 @@ const endobjAfterSpaces = (spaces: number): Uint8Array => encode(`1 0 obj <</Len
 
 // A one-byte stream with `spaces` spaces before endstream.
 const endstreamAfterSpaces = (spaces: number): Uint8Array => encode(`1 0 obj <</Length 1>> stream\nx\n${' '.repeat(spaces)}endstream\nendobj\n`);
+
+// What a parse of the object at the start of `input` charges, reading as `reading`.
+const chargedReading = (input: ReadonlyArray<Uint8Array>, reading: 'window' | 'source'): number => {
+  const source = new ByteSource(input);
+  const meter = unlimited();
+  source.parseAt(0, { warn: ignore, maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES, names: new Map() }, meter, (window, local, context, parseMeter) =>
+    parseIndirectObject(window, local, objectContext(context, source, reading), parseMeter),
+  );
+  return meter.used;
+};
 
 describe('indirect object parser', () => {
   it('reads the header, the value and the extent of an object', () => {
@@ -280,8 +274,8 @@ describe('indirect object parser', () => {
       const source = new ByteSource(encode('1 0 obj <<>> stream\nabc'));
       const parse = (): ParsedIndirectObject => {
         const meter = unlimited();
-        return source.parseAt(0, { warn: ignore, maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES, names: new Map() }, meter, (window, local, lexContext) =>
-          parseIndirectObject(window, local, objectContext(lexContext, source, reading), meter),
+        return source.parseAt(0, { warn: ignore, maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES, names: new Map() }, meter, (window, local, lexContext, parseMeter) =>
+          parseIndirectObject(window, local, objectContext(lexContext, source, reading), parseMeter),
         );
       };
       expect(parse).toThrow(ParseError);
@@ -306,7 +300,8 @@ describe('indirect object parser', () => {
       0,
       { warn: ignore, maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES, names: new Map() },
       meter,
-      (window, local, context) => parseIndirectObject(window, local, { ...context, maxNesting: 256, maxObjectValues: DEFAULT_MAX_OBJECT_VALUES }, meter),
+      (window, local, context, parseMeter) =>
+        parseIndirectObject(window, local, { ...context, maxNesting: 256, maxObjectValues: DEFAULT_MAX_OBJECT_VALUES }, parseMeter),
     );
     expect([data({ object, warnings: [] }), object.source.objectEnd]).toStrictEqual(['0123456789', bytes.length - 1]);
   });
@@ -340,23 +335,33 @@ describe('indirect object parser', () => {
     expect(data(parse(missingEndobj))).toBe('x');
   });
 
-  it('reads a Length past the end of the source in the segment itself and copies data out of copied windows', () => {
+  it('reads a Length past the end of the source in the segment itself, and takes data across segments as views of them', () => {
     const first = encode('1 0 obj <</Length 999999>> stream\nabc\nendstream endobj\n');
     const second = encode('2 0 obj <</Length 10>> stream\n0123');
     const third = encode('456789\nendstream endobj\n');
     const source = new ByteSource([first, second, third]);
     const inSegment = dataOf(parseInSource(source, 0));
-    const across = dataOf(parseInSource(source, first.length));
-    expect([inSegment.buffer === first.buffer, across.buffer.byteLength]).toStrictEqual([true, 10]);
+    const across = parseInSource(source, first.length).value;
+    const spans = across.kind === 'stream' && !isUint8Array(across.data) && 'spans' in across.data ? across.data.spans : [];
+    expect([
+      inSegment.buffer === first.buffer,
+      spans.map(span => [new TextDecoder('latin1').decode(span), span.buffer === second.buffer, span.buffer === third.buffer]),
+    ]).toStrictEqual([
+      true,
+      [
+        ['0123', true, false],
+        ['456789', false, true],
+      ],
+    ]);
   });
 
-  it('reading from the source, takes data that one segment holds as a view of it, and copies no window holding the data', () => {
+  it('reading from the source, takes data that one segment holds as a view of it', () => {
     const data = Uint8Array.from({ length: 20_000 }, (_, index) => index % 251);
     const head = encode(`1 0 obj <</Length ${String(data.length)}>> stream\n`);
     const tail = encode('\nendstream\nendobj\n');
     // The dictionary and the endstream keyword both cross a segment boundary, and the data has a segment of its own.
     const segments = [head.subarray(0, 10), head.subarray(10), data, tail.subarray(0, 4), tail.subarray(4)];
-    const source = new CopyCountingSource(segments);
+    const source = new ByteSource(segments);
     const object = parseInSource(source, 0, 'source');
     const read = dataOf(object);
     expect([read.buffer === data.buffer, read.byteOffset, read.length, object.source.objectEnd, object.source.clean]).toStrictEqual([
@@ -366,57 +371,30 @@ describe('indirect object parser', () => {
       head.length + data.length + tail.length - 1,
       true,
     ]);
-    expect(Math.max(...source.copied)).toBeLessThan(data.length);
   });
 
-  it('reading from the source, copies no more windows than reading windows alone when a window holds the ending', () => {
-    const whole = encode('1 0 obj <</Length 40>> stream\n0123456789012345678901234567890123456789\nendstream\nendobj\n');
-    const segments = Array.from({ length: Math.ceil(whole.length / 16) }, (_, index) => whole.subarray(index * 16, index * 16 + 16));
-    const copied = (reading: 'window' | 'source'): ReadonlyArray<number> => {
-      const source = new CopyCountingSource(segments);
-      parseInSource(source, 0, reading);
-      return source.copied;
-    };
-    expect(copied('source')).toStrictEqual(copied('window'));
-  });
-
-  it('reading from the source, charges less than reading windows when the ending runs out of the segment that holds the data', () => {
+  it('charges reading from the source and from the window as one segment when the ending runs out of the segment that holds the data', () => {
     const whole = encode(`1 0 obj <</Length 5>> stream\nhello\nendstream${' '.repeat(3000)}endobj\n`);
     // The cut falls in the white space before endobj, so the segment holds the data but not the ending.
     const segments = [whole.subarray(0, whole.length - 10), whole.subarray(whole.length - 10)];
-    const charged = (reading: 'window' | 'source'): number => {
-      const source = new ByteSource(segments);
-      const meter = unlimited();
-      source.parseAt(0, { warn: ignore, maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES, names: new Map() }, meter, (window, local, context) =>
-        parseIndirectObject(window, local, objectContext(context, source, reading), meter),
-      );
-      return meter.used;
-    };
-    expect(charged('source')).toBeLessThan(charged('window'));
+    const one = chargedReading([whole], 'window');
+    expect([chargedReading(segments, 'source'), chargedReading(segments, 'window'), chargedReading([whole], 'source')]).toStrictEqual([one, one, one]);
   });
 
   describe('reading an ending split across segments from the source', () => {
-    it('charges white space before endobj once, as one window does, and copies no window', () => {
+    it('charges white space before endobj once, as one window does', () => {
       const whole = endobjAfterSpaces(SPACES);
       const segments = splitAround(whole, whole.length - SPACES - 'endobj\n'.length - 'endstream'.length);
-      const { charged, copied } = readCounting(segments, 'source');
-      expect([charged, copied, charged - readCounting([endobjAfterSpaces(0)], 'window').charged]).toStrictEqual([
-        readCounting([whole], 'window').charged,
-        [],
-        SPACES,
-      ]);
+      const charged = readCounting(segments, 'source');
+      expect([charged, charged - readCounting([endobjAfterSpaces(0)], 'window')]).toStrictEqual([readCounting([whole], 'window'), SPACES]);
       expect(underBudgets(segments, charged)).toStrictEqual(['read', 'max-processed-bytes']);
     });
 
-    it('charges white space before endstream once and copies no window', () => {
+    it('charges white space before endstream once', () => {
       const whole = endstreamAfterSpaces(SPACES);
       const segments = splitAround(whole, whole.indexOf(0x78) + 1);
-      const { charged, copied } = readCounting(segments, 'source');
-      expect([charged, copied, charged - readCounting([endstreamAfterSpaces(0)], 'source').charged]).toStrictEqual([
-        readCounting([whole], 'source').charged,
-        [],
-        SPACES,
-      ]);
+      const charged = readCounting(segments, 'source');
+      expect([charged, charged - readCounting([endstreamAfterSpaces(0)], 'source')]).toStrictEqual([readCounting([whole], 'source'), SPACES]);
       expect(underBudgets(segments, charged)).toStrictEqual(['read', 'max-processed-bytes']);
     });
   });
@@ -465,7 +443,7 @@ describe('indirect object parser', () => {
 });
 
 describe('properties', () => {
-  // The data repeats a short pattern to a drawn length, so that objects both smaller and larger than the first copied window (4,096 bytes) occur.
+  // The data repeats a short pattern to a drawn length, so that objects both smaller and larger than a segment occur.
   const object = fc
     .tuple(fc.integer({ min: 0, max: 10_000 }), fc.uint8Array({ minLength: 1, maxLength: 16 }), fc.constantFrom('exact', 'missing', 'wrong'))
     .map(([length, pattern, declared]) => {
@@ -540,8 +518,8 @@ describe('processed bytes', () => {
     const charged = (data: string): number => {
       const source = new ByteSource(encode(`1 0 obj <<>> stream\n${data}\nendstream\nendobj\n`));
       const meter = unlimited();
-      source.parseAt(0, { warn: ignore, maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES, names: new Map() }, meter, (window, local, lexContext) =>
-        parseIndirectObject(window, local, objectContext(lexContext, source, reading), meter),
+      source.parseAt(0, { warn: ignore, maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES, names: new Map() }, meter, (window, local, lexContext, parseMeter) =>
+        parseIndirectObject(window, local, objectContext(lexContext, source, reading), parseMeter),
       );
       return meter.used;
     };
@@ -552,8 +530,8 @@ describe('processed bytes', () => {
   const chargedFor = (text: string, reading: Reading, endstreams?: EndstreamIndex): number => {
     const source = new ByteSource(encode(text));
     const meter = unlimited();
-    source.parseAt(0, { warn: ignore, maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES, names: new Map() }, meter, (window, local, lexContext) =>
-      parseIndirectObject(window, local, objectContext(lexContext, source, reading, endstreams ?? new EndstreamIndex(source)), meter),
+    source.parseAt(0, { warn: ignore, maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES, names: new Map() }, meter, (window, local, lexContext, parseMeter) =>
+      parseIndirectObject(window, local, objectContext(lexContext, source, reading, endstreams ?? new EndstreamIndex(source)), parseMeter),
     );
     return meter.used;
   };

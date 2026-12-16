@@ -664,7 +664,7 @@ export class ObjectStore {
           this.context.warn(warning);
         },
       };
-      const parsed = this.source.parseAt(entry.location, context, meter, (window, local, lexContext) =>
+      const parsed = this.source.parseAt(entry.location, context, meter, (window, local, lexContext, parseMeter) =>
         parseIndirectObject(
           window,
           local,
@@ -678,7 +678,7 @@ export class ObjectStore {
             source: this.source,
             data,
           },
-          meter,
+          parseMeter,
         ),
       );
       if (parsed.objectNumber !== objectNumber || parsed.generation !== entry.generation) {
@@ -789,7 +789,7 @@ export class ObjectStore {
       },
     };
     const meter = currentMeter();
-    const parsed = this.source.parseAt(entry.location, context, meter, (window, local, lexContext) =>
+    const parsed = this.source.parseAt(entry.location, context, meter, (window, local, lexContext, parseMeter) =>
       parseIndirectObject(
         window,
         local,
@@ -805,7 +805,7 @@ export class ObjectStore {
           source: this.source,
           data,
         },
-        meter,
+        parseMeter,
       ),
     );
     if (parsed.objectNumber !== objectNumber || parsed.generation !== entry.generation) {
@@ -840,14 +840,14 @@ export class ObjectStore {
       },
     };
     const meter = currentMeter();
-    this.source.parseAt(source.valueStart, context, meter, (window, local, lexContext) => {
+    this.source.parseAt(source.valueStart, context, meter, (window, local, lexContext, parseMeter) => {
       const lexer = new Lexer(window, local, lexContext);
       try {
         for (let token = lexer.peek(); token.kind !== 'eof' && window.base + token.start < end; token = lexer.peek()) {
           lexer.next();
         }
       } finally {
-        chargeLexer(meter, lexer);
+        chargeLexer(parseMeter, lexer);
       }
     });
     // What the parse recorded says whether an integer has endobj after it: without the keyword, the object ends where its value does.

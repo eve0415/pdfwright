@@ -22,7 +22,7 @@ const entryType = (lexer: Lexer, token: Token): 'free' | 'file' | undefined => {
   if (token.kind !== 'keyword' || token.keyword !== 'other' || token.end - token.start !== 1) {
     return undefined;
   }
-  const letter = lexer.bytes[token.start];
+  const letter = lexer.byte(token.start);
   if (letter === 0x6e) {
     return 'file';
   }
@@ -33,16 +33,16 @@ const CR = 0x0d;
 const LF = 0x0a;
 
 // The end of the line that holds an entry, after the first CR LF, CR or LF following its type, and at most `limit`, where the next token starts.
-const lineEnd = (bytes: Uint8Array, from: number, limit: number): number => {
+const lineEnd = (lexer: Lexer, from: number, limit: number): number => {
   let position = from;
   while (position < limit) {
-    const byte = bytes[position];
+    const byte = lexer.byte(position);
     position++;
     if (byte === LF) {
       return position;
     }
     if (byte === CR) {
-      return bytes[position] === LF ? position + 1 : position;
+      return lexer.byte(position) === LF ? position + 1 : position;
     }
   }
   return limit;
@@ -66,7 +66,7 @@ const parseSection = (lexer: Lexer, context: IndirectObjectContext): ClassicSect
       throw new ParseError('malformed cross-reference subsection header', lexer.base + token.start);
     }
     if (previousStart !== undefined) {
-      lengths.add(lineEnd(lexer.bytes, previousEnd, token.start) - previousStart);
+      lengths.add(lineEnd(lexer, previousEnd, token.start) - previousStart);
     }
     previousStart = undefined;
     for (let index = 0; index < count.value; index++) {
@@ -95,7 +95,7 @@ const parseSection = (lexer: Lexer, context: IndirectObjectContext): ClassicSect
   }
   if (previousStart !== undefined) {
     // The last entry of a subsection ends at its end-of-line, so blank lines before the next subsection or the keyword trailer are not part of it; the lexer is just past that keyword.
-    lengths.add(lineEnd(lexer.bytes, previousEnd, lexer.position - 'trailer'.length) - previousStart);
+    lengths.add(lineEnd(lexer, previousEnd, lexer.position - 'trailer'.length) - previousStart);
   }
   const trailerToken = lexer.peek();
   const trailer = parseObject(lexer, context.maxNesting, fileValueLimit(context));
@@ -116,12 +116,12 @@ const parseSection = (lexer: Lexer, context: IndirectObjectContext): ClassicSect
 /** Reads the classic cross-reference section whose keyword xref is at `offset`, after any white space. */
 export const readClassicSection = (source: ByteSource, offset: number, context: IndirectObjectContext): ClassicSection => {
   const meter = currentMeter();
-  return source.parseAt(offset, context, meter, (window, local, lexContext) => {
+  return source.parseAt(offset, context, meter, (window, local, lexContext, parseMeter) => {
     const lexer = new Lexer(window, local, lexContext);
     try {
       return parseSection(lexer, context);
     } finally {
-      chargeLexer(meter, lexer);
+      chargeLexer(parseMeter, lexer);
     }
   });
 };
