@@ -1716,6 +1716,13 @@ describe('the budget of parsed objects', () => {
       [3, 26, 102, 23, 101, 3],
       [3, 26, 102, 23, 101, 3, 23],
     ]);
+    // The outer copy costs 1,568, which a budget of that cost caches in place of the inner copy and one byte less holds only for the operation, so the later operation parses 3 again.
+    const twice = (budget: number): ReadonlyArray<number> =>
+      parses(pdf, budget, [[3], [3]], new ByteSource([pdf.bytes.subarray(0, cut), pdf.bytes.subarray(cut)]));
+    expect([twice(1568), twice(1567)]).toStrictEqual([
+      [3, 26, 102, 23, 101, 3],
+      [3, 26, 102, 23, 101, 3, 3],
+    ]);
   });
 
   it('serves the cached copy of an object, not the one held for the operation, after a parse nested in its own parse found it too large to cache', () => {
