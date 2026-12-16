@@ -54,6 +54,7 @@ import {
   ResourceLimitError,
   UnsupportedFeatureError,
   walkPaints,
+  wrapText,
 } from '@pdfwright/core';
 import { encodePng, renderPage } from '@pdfwright/core/render';
 import { BuildPdfError, buildPdf, latin1Bytes, latin1Text, streamBody } from '@pdfwright/core/testing';
@@ -208,6 +209,7 @@ describe('public API', () => {
         'srgbProfileBytes',
         'subtract',
         'walkPaints',
+        'wrapText',
         'writeGtsPdfxOutputIntent',
         'writePdfX4Metadata',
       ],
@@ -682,6 +684,16 @@ describe('@pdfwright/core', () => {
       // @ts-expect-error -- a caller without type checking can pass any strictness.
       lineBreaks('a', { strictness: 'anywhere' });
     }).toThrow(expect.objectContaining({ name: 'InvalidArgumentError', reason: 'line-break-input' }));
+  });
+
+  it('wraps a text into lines at its break opportunities with a measure', () => {
+    // A is 600 units and the unmapped space takes the 500 of .notdef, so `AA AA` is 2900 units at size 1000.
+    const font = syntheticFont(0);
+    expect(wrapText('AA AA A', segment => font.textWidth(segment, 1000), 2900)).toStrictEqual([
+      { text: 'AA AA ', start: 0, end: 6, width: 2900 },
+      { text: 'A', start: 6, end: 7, width: 600 },
+    ]);
+    expect(() => wrapText('A', () => Number.NaN, 2900)).toThrow(expect.objectContaining({ name: 'InvalidArgumentError', reason: 'wrap-text-width' }));
   });
 
   it('lists the faces of a font file and reads the one it names', () => {

@@ -436,6 +436,8 @@ const propagatedArguments = {
   'font-face': false,
   'font-language': false,
   'line-break-input': false,
+  'wrap-text-input': false,
+  'wrap-text-width': false,
   'budget-documents': false,
   'budget-options': false,
   'budget-callback': false,

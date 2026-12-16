@@ -1,3 +1,4 @@
+import type { HeldCount } from '../error/heldCount.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfDirectObject } from '../object/pdfObject.ts';
 import type { CidFontSubtype, DescendantFont, VerticalMetrics } from './fontModel.ts';
@@ -56,8 +57,12 @@ export interface MetricFormat<T> {
 }
 
 // The bytes one entry of W, and one of W2, is charged before it is built, more than it holds: the entry's numbers and their columns while the table is built, then its bounds and metric. On Node 26, over tables of 32,769 entries with integer and real metrics, a built W entry held about 12 bytes and a W2 entry 60 to 115, between about 0.08 and 0.6 bytes for each byte charged.
+// The same figures are what a W or W2 lookup is counted as holding for each entry, through the `held` cidMetrics is given.
 const W_ENTRY_BYTES = 144;
 const W2_ENTRY_BYTES = 192;
+
+/** The bytes a W or W2 lookup holds beside its entries, counted through the `held` cidMetrics is given: the closure, its MappingTable and the headers of the table's typed arrays, the metrics array, and the entry of the font cache's map that keeps the lookup. On Node 26 a lookup of one entry held about 772 bytes in W and 868 in W2 with such an entry, and of 4,096 entries about 12 bytes an entry in W and 108 in W2 beside them. */
+export const METRIC_LOOKUP_BYTES = 1024;
 
 // ISO 32000-1:2008, Annex C, Table C.1: 65,535 is the "Maximum value of a CID (character identifier)".
 const MAX_CID = 65_535;
@@ -91,13 +96,16 @@ const metricLookup =
  * In a `c [ … ]` group, a value that is not a number ends that group: the metrics before it are kept, the rest of its array is dropped, and reading goes on with the next group. Numbers left over after the last complete metric of such an array are dropped, and so are the metrics of CIDs past 65,535, the largest CID of Annex C, Table C.1, so a group starting past it gives none and reading goes on with the next group. A `cfirst clast m` group is one entry whatever CIDs it spans, and is kept as it is.
  * The whole reading ends, keeping the groups before it, at a starting CID that is not a number whose value is a non-negative integer, and at a `cfirst clast m` group whose clast is not a number whose value is an integer no less than cfirst, or which is not followed by `size` numbers.
  * Each group's entries are charged to the operation, `entryBytes` each, before they are built, duplicates included.
+ * `held`, where given, takes METRIC_LOOKUP_BYTES before the reading starts and `entryBytes` for each entry of a group before the group is built, as it is charged: at least what the lookup holds, since `entryBytes` is more than an entry holds while the table is built and after.
  */
 export const cidMetrics = <T>(
   source: FontSource,
   value: PdfDirectObject | undefined,
   { size, make, entryBytes }: MetricFormat<T>,
+  held?: HeldCount,
 ): ((cid: number) => T | undefined) => {
   const meter = currentMeter();
+  held?.reserve(METRIC_LOOKUP_BYTES);
   const array = source.objects.deref(value);
   const items = array?.kind === 'array' ? array.items.map(item => source.objects.deref(item)) : [];
   // The entries as ranges of 2-byte codes whose value is the CID, for MappingTable, and the metric of each.
@@ -121,6 +129,7 @@ export const cidMetrics = <T>(
     if (next?.kind === 'array') {
       const numbers = groupNumbers(source, next.items, first, size);
       meter.charge((numbers.length / size) * entryBytes);
+      held?.reserve((numbers.length / size) * entryBytes);
       for (let group = 0; group < numbers.length; group += size) {
         const cid = first + group / size;
         entry(cid, cid, make(numbers.slice(group, group + size)));
@@ -134,6 +143,7 @@ export const cidMetrics = <T>(
       break;
     }
     meter.charge(entryBytes);
+    held?.reserve(entryBytes);
     entry(first, last, make(numbers.map(number => number ?? 0)));
     index += 2 + size;
   }
@@ -144,9 +154,9 @@ export const cidMetrics = <T>(
   );
 };
 
-/** A CIDFont's width for a CID in glyph space: from W, else DW, whose "Default value: 1000" (Table 117). */
-export const cidWidths = (source: FontSource, descendant: PdfDictionaryEntries): ((cid: number) => number) => {
-  const table = cidMetrics(source, descendant.get(WIDTH_ARRAY), { size: 1, make: ([width = 0]) => width, entryBytes: W_ENTRY_BYTES });
+/** A CIDFont's width for a CID in glyph space: from W, else DW, whose "Default value: 1000" (Table 117). `held` is taken as cidMetrics takes it. */
+export const cidWidths = (source: FontSource, descendant: PdfDictionaryEntries, held?: HeldCount): ((cid: number) => number) => {
+  const table = cidMetrics(source, descendant.get(WIDTH_ARRAY), { size: 1, make: ([width = 0]) => width, entryBytes: W_ENTRY_BYTES }, held);
   const fallback = numberOf(source.objects.deref(descendant.get(DEFAULT_WIDTH))) ?? 1000;
   return cid => table(cid) ?? fallback;
 };
@@ -178,13 +188,19 @@ export const cidToGid = (source: FontSource, descendant: PdfDictionaryEntries): 
 
 /**
  * A CIDFont's writing mode 1 metrics for a CID with horizontal width `w0`, in glyph space (ISO 32000-1:2008, 9.7.4.3): from W2, whose groups are "the vertical component of the vertical displacement vector w1 … followed by the horizontal and vertical components for the position vector v", else from DW2, "Default value: [ 880 −1000 ]" (Table 117), whose position vector's horizontal component "shall be half the glyph width".
+ * `held` is taken as cidMetrics takes it.
  */
-export const cidVertical = (source: FontSource, descendant: PdfDictionaryEntries): ((cid: number, w0: number) => VerticalMetrics) => {
-  const table = cidMetrics(source, descendant.get(VERTICAL_ARRAY), {
-    size: 3,
-    make: ([w1 = 0, vx = 0, vy = 0]): VerticalMetrics => ({ w1, vx, vy }),
-    entryBytes: W2_ENTRY_BYTES,
-  });
+export const cidVertical = (source: FontSource, descendant: PdfDictionaryEntries, held?: HeldCount): ((cid: number, w0: number) => VerticalMetrics) => {
+  const table = cidMetrics(
+    source,
+    descendant.get(VERTICAL_ARRAY),
+    {
+      size: 3,
+      make: ([w1 = 0, vx = 0, vy = 0]): VerticalMetrics => ({ w1, vx, vy }),
+      entryBytes: W2_ENTRY_BYTES,
+    },
+    held,
+  );
   const defaults = numbersOf(source, descendant.get(DEFAULT_VERTICAL));
   const [vy, w1] = defaults?.length === 2 ? defaults : [880, -1000];
   return (cid, w0) => table(cid) ?? { w1: w1 ?? -1000, vx: w0 / 2, vy: vy ?? 880 };
