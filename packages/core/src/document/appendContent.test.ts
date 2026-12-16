@@ -145,7 +145,7 @@ describe('appending page content', () => {
     expect(append).toThrow(expect.objectContaining({ reason: 'allocation-failed', length: Number.MAX_SAFE_INTEGER }));
   });
 
-  it.each([-1, 1.5, Number.NaN])('refuses raw content whose length is %d with InvalidArgumentError invalid-stream-data', length => {
+  it.each([-1, 1.5, Number.NaN, 2 ** 53])('refuses raw content whose length is %d with InvalidArgumentError invalid-stream-data', length => {
     const document = load(page('/Resources<<>>'));
     const reported = new Proxy(latin1Bytes('n'), { get: (_, key) => (key === 'length' ? length : undefined) });
     const append = () => {
@@ -153,6 +153,19 @@ describe('appending page content', () => {
     };
     expect(append).toThrow(InvalidArgumentError);
     expect(append).toThrow(expect.objectContaining({ reason: 'invalid-stream-data' }));
+  });
+
+  it('appends empty raw content as an empty stream, after a separating newline when the page has content', () => {
+    const plain = load(page('/Contents 4 0 R/Resources<<>>'));
+    plain.page(0).appendContent(new Uint8Array(), { isolate: false });
+    const empty = load(page('/Resources<<>>'));
+    empty.page(0).appendContent(new Uint8Array(), { isolate: false });
+    expect([object(plain, 3), content(plain, 5), object(empty, 3), content(empty, 5)]).toStrictEqual([
+      '<</Type/Page/Parent 2 0 R/Contents[4 0 R 5 0 R]/Resources<<>>>>',
+      '\n',
+      '<</Type/Page/Parent 2 0 R/Resources<<>>/Contents 5 0 R>>',
+      '',
+    ]);
   });
 
   it('writes the raw bytes it checked when a proxy changes them after the check', () => {
