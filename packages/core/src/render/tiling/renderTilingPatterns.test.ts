@@ -337,6 +337,13 @@ describe('the render memory a tile reserves', () => {
   // The tile of the 2 by 2 BBox, 4 bytes a pixel and a record of 1,024 bytes, is granted only with 9 bytes a pixel and 1,288 bytes still free beside it: 16 + 1,024 + 36 + 1,288 = 2,364 bytes, the page's own buffer being bounded by maxPixels instead.
   const content = '0 1 0 rg 0 0 8 4 re f /Pattern cs /P scn 0 0 8 4 re f';
   const objects = [tiling(10, 1, '/BBox[0 0 2 2]/XStep 4/YStep 4', '1 0 0 rg 0 0 2 2 re f')];
+  // The warnings a render under `maxHeldBytes` gives, and whether each says the tile would pass maxHeldBytes.
+  const kinds = (maxHeldBytes: number) =>
+    drawn(8, 4, '/Pattern<</P 10 0 R>>', content, objects, { maxHeldBytes }).warnings.map(({ kind, detail, reason }) => ({
+      kind,
+      reason,
+      tile: detail.endsWith('its tile would pass maxHeldBytes'),
+    }));
 
   it('draws the cell where the tile fits maxRenderBytes, and the pattern flat one byte under', () => {
     const fits = drawn(8, 4, '/Pattern<</P 10 0 R>>', content, objects, { maxRenderBytes: 2364 });
@@ -351,6 +358,14 @@ describe('the render memory a tile reserves', () => {
       },
     ]);
     expect(pixels(refused)[0]).toStrictEqual([128, 128, 128, 255]);
+  });
+
+  it('grants the tile at the least maxHeldBytes that holds it beside what the call holds, and draws the pattern flat one byte under, naming maxHeldBytes', () => {
+    // At 2,668 the tile is granted and the fill inside the cell, which needs more, is skipped.
+    expect([kinds(2668), kinds(2667)]).toStrictEqual([
+      [{ kind: 'paint-not-drawn', reason: 'max-held-bytes', tile: false }],
+      [{ kind: 'pattern-approximated', reason: 'max-held-bytes', tile: true }],
+    ]);
   });
 });
 

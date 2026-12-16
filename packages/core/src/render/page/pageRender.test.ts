@@ -132,10 +132,15 @@ describe('withWork', () => {
   ])('charges the work counted before %s the records, reporting a budget the charge passes unless the refusal ends the call', (_name, held, reason) => {
     // The meter has no room, so that charging the segments counted passes it.
     const meter = processedBytesBudget(0);
-    expect(() =>
+    let thrown: unknown;
+    try {
       withBudgets({ meter, images: imageBytesBudget(0), sourceReads: sourceReadBytesBudget(0), charged: new WeakSet(), sourceAllowances: new WeakMap() }, () =>
         withWork(new RenderCharges(), work => strokePath(line(0, 100), { width: 1, cap: 'round' }, work), held()),
-      ),
-    ).toThrow(expect.objectContaining({ name: 'ResourceLimitError', reason }));
+      );
+    } catch (error: unknown) {
+      thrown = error;
+    }
+    expect(thrown).toBeInstanceOf(ResourceLimitError);
+    expect(thrown).toMatchObject({ reason });
   });
 });
