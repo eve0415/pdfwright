@@ -31,55 +31,8 @@ export interface LineBreak {
   readonly kind: LineBreakKind;
 }
 
-type LineBreakClass =
-  | 'AK'
-  | 'AL'
-  | 'AP'
-  | 'AS'
-  | 'B2'
-  | 'BA'
-  | 'BB'
-  | 'BK'
-  | 'CB'
-  | 'CJ'
-  | 'CL'
-  | 'CM'
-  | 'CP'
-  | 'CR'
-  | 'EB'
-  | 'EM'
-  | 'EX'
-  | 'GL'
-  | 'H2'
-  | 'H3'
-  | 'HH'
-  | 'HL'
-  | 'HY'
-  | 'ID'
-  | 'IN'
-  | 'IS'
-  | 'JL'
-  | 'JT'
-  | 'JV'
-  | 'LF'
-  | 'NL'
-  | 'NS'
-  | 'NU'
-  | 'OP'
-  | 'PO'
-  | 'PR'
-  | 'QU'
-  | 'RI'
-  | 'SP'
-  | 'SY'
-  | 'VF'
-  | 'VI'
-  | 'WJ'
-  | 'ZW'
-  | 'ZWJ';
-
-// The classes the generated table can hold, which are those of LineBreak.txt less AI, SA, SG and XX, which LB1 resolves (see the table's header).
-const CLASSES: ReadonlySet<string> = new Set<LineBreakClass>([
+// The classes the generated table can hold, which are those of LineBreak.txt less AI, SA, SG and XX, which LB1 resolves (see the table's header), in the order of the indexes the unit arrays store.
+const CLASS_NAMES = [
   'AK',
   'AL',
   'AP',
@@ -125,13 +78,34 @@ const CLASSES: ReadonlySet<string> = new Set<LineBreakClass>([
   'WJ',
   'ZW',
   'ZWJ',
-]);
+] as const;
 
-const isClass = (value: string): value is LineBreakClass => CLASSES.has(value);
+type LineBreakClass = (typeof CLASS_NAMES)[number];
 
-type Quote = 'Pi' | 'Pf' | undefined;
+const CLASS_INDEXES: ReadonlyMap<string, number> = new Map(CLASS_NAMES.map((name, index) => [name, index]));
 
-type EastAsianWidth = 'A' | 'F' | 'W' | 'H' | undefined;
+const classIndex = (name: LineBreakClass): number => CLASS_INDEXES.get(name) ?? 0;
+
+const AL = classIndex('AL');
+const CM = classIndex('CM');
+const CJ = classIndex('CJ');
+const NS = classIndex('NS');
+const ZWJ = classIndex('ZWJ');
+
+// The East_Asian_Width values the rules read, as the unit arrays store them, with 0 for any other.
+const WIDTH_A = 1;
+const WIDTH_F = 2;
+const WIDTH_W = 3;
+const WIDTH_H = 4;
+
+// The flags of a unit, as the unit arrays store them.
+const QUOTE_PI = 1;
+const QUOTE_PF = 2;
+const UNASSIGNED_PICTOGRAPHIC_FLAG = 4;
+// The strictness level allows a break before this NS or EX character, which LB13, LB16 and LB21 would otherwise forbid.
+const BREAK_BEFORE = 8;
+// The unit's last code point is a zero width joiner (LB8a).
+const ENDS_WITH_JOINER = 16;
 
 interface Ranges<T> {
   readonly firsts: Int32Array;
@@ -170,8 +144,9 @@ const find = <T>(table: Ranges<T>, codePoint: number): T | undefined => {
 };
 
 interface Tables {
-  readonly classes: Ranges<{ readonly lineBreak: LineBreakClass; readonly quote: Quote }>;
-  readonly widths: Ranges<EastAsianWidth>;
+  // The class index and quote flag of each range.
+  readonly classes: Ranges<{ readonly index: number; readonly quote: number }>;
+  readonly widths: Ranges<number>;
   readonly pictographic: Ranges<true>;
 }
 
@@ -182,29 +157,25 @@ const loaded = (): Tables =>
   (tables ??= {
     classes: ranges(LINE_BREAK_CLASSES, field => {
       const [name = '', quote] = field.split('_');
-      if (!isClass(name)) {
+      const index = CLASS_INDEXES.get(name);
+      if (index === undefined) {
         throw new Error(`unknown line break class ${field}`);
       }
-      return { lineBreak: name, quote: quote === 'Pi' || quote === 'Pf' ? quote : undefined };
+      return { index, quote: quote === 'Pi' ? QUOTE_PI : quote === 'Pf' ? QUOTE_PF : 0 };
     }),
-    widths: ranges(EAST_ASIAN_WIDTHS, field => (field === 'A' || field === 'F' || field === 'W' || field === 'H' ? field : undefined)),
+    widths: ranges(EAST_ASIAN_WIDTHS, field => (field === 'A' ? WIDTH_A : field === 'F' ? WIDTH_F : field === 'W' ? WIDTH_W : field === 'H' ? WIDTH_H : 0)),
     pictographic: ranges(UNASSIGNED_PICTOGRAPHIC, () => true as const),
   });
 
-// A character and the combining marks and zero width joiners UAX #14 LB9 attaches to it, which the rules from LB11 on read as one character of the base's class.
-interface Unit {
-  readonly start: number;
-  // The class of the base before LB10, whose CM or ZWJ the rules from LB11 on read as AL.
-  readonly base: LineBreakClass;
-  readonly lineBreak: LineBreakClass;
-  readonly codePoint: number;
-  readonly quote: Quote;
-  readonly eastAsianWidth: EastAsianWidth;
-  readonly unassignedPictographic: boolean;
-  // Whether the strictness level allows a break before this NS or EX character, which LB13, LB16 and LB21 would otherwise forbid.
-  readonly breakBefore: boolean;
-  // Whether the unit's last code point is a zero width joiner (LB8a).
-  endsWithJoiner: boolean;
+// The units of a text in parallel arrays, one entry per unit: a character and the combining marks and zero width joiners UAX #14 LB9 attaches to it, which the rules from LB11 on read as one character of the base's class.
+interface Units {
+  readonly starts: Int32Array;
+  readonly codePoints: Int32Array;
+  // The class index of the base before LB10, whose CM or ZWJ the rules from LB11 on read as AL.
+  readonly bases: Uint8Array;
+  readonly classes: Uint8Array;
+  readonly widths: Uint8Array;
+  readonly flags: Uint8Array;
 }
 
 // CSS Text 3, 5.2: the characters `normal` and `loose` allow a break before, and those only `loose` does.
@@ -230,7 +201,7 @@ const LOOSE_BREAK_BEFORE: ReadonlySet<number> = new Set([
 ]);
 
 // UAX #14 LB9: the classes that take no combining marks.
-const NO_BASE: ReadonlySet<LineBreakClass> = new Set(['BK', 'CR', 'LF', 'NL', 'SP', 'ZW']);
+const NO_BASE: ReadonlySet<number> = new Set((['BK', 'CR', 'LF', 'NL', 'SP', 'ZW'] as const).map(classIndex));
 const HARD: ReadonlySet<LineBreakClass> = new Set(['BK', 'CR', 'LF', 'NL']);
 const LB15A_BEFORE: ReadonlySet<LineBreakClass> = new Set(['BK', 'CR', 'LF', 'NL', 'OP', 'QU', 'GL', 'SP', 'ZW']);
 const LB15B_AFTER: ReadonlySet<LineBreakClass> = new Set(['SP', 'GL', 'WJ', 'CL', 'QU', 'CP', 'EX', 'IS', 'SY', 'BK', 'CR', 'LF', 'NL', 'ZW']);
@@ -239,57 +210,59 @@ const KOREAN: ReadonlySet<LineBreakClass> = new Set(['JL', 'JV', 'JT', 'H2', 'H3
 
 const isLetter = (lineBreak: LineBreakClass): boolean => lineBreak === 'AL' || lineBreak === 'HL';
 const isHyphen = (lineBreak: LineBreakClass): boolean => lineBreak === 'HY' || lineBreak === 'HH';
-const isEastAsian = (unit: Unit): boolean => unit.eastAsianWidth === 'F' || unit.eastAsianWidth === 'W' || unit.eastAsianWidth === 'H';
-const isWideOrAmbiguous = (unit: Unit): boolean => unit.eastAsianWidth === 'A' || unit.eastAsianWidth === 'F' || unit.eastAsianWidth === 'W';
-const isDottedCircle = (unit: Unit): boolean => unit.base === 'AL' && unit.codePoint === 0x25_cc;
-// UAX #14 LB28a: AK, U+25CC DOTTED CIRCLE and AS.
-const isAksara = (unit: Unit): boolean => unit.lineBreak === 'AK' || unit.lineBreak === 'AS' || isDottedCircle(unit);
 
 const isStrictness = (value: unknown): value is LineBreakStrictness => value === 'strict' || value === 'normal' || value === 'loose';
 
-const units = (text: string, strictness: LineBreakStrictness): Array<Unit> => {
+const units = (text: string, strictness: LineBreakStrictness): Units => {
   const { classes, widths, pictographic } = loaded();
   const breakBefore = strictness === 'loose' ? LOOSE_BREAK_BEFORE : strictness === 'normal' ? NORMAL_BREAK_BEFORE : new Set<number>();
-  const result: Array<Unit> = [];
+  // A text has at most one unit per code unit, so the arrays are cut to the count at the end.
+  const starts = new Int32Array(text.length);
+  const codePoints = new Int32Array(text.length);
+  const bases = new Uint8Array(text.length);
+  const unitClasses = new Uint8Array(text.length);
+  const eastAsianWidths = new Uint8Array(text.length);
+  const flags = new Uint8Array(text.length);
+  let count = 0;
   for (let offset = 0; offset < text.length;) {
     // A lone surrogate is its own code point, of class SG, which LB1 resolves to AL.
     const codePoint = text.codePointAt(offset) ?? 0;
     const entry = find(classes, codePoint);
-    const original = entry?.lineBreak ?? 'AL';
-    const previous = result.at(-1);
-    if ((original === 'CM' || original === 'ZWJ') && previous !== undefined && !NO_BASE.has(previous.base)) {
-      previous.endsWithJoiner = original === 'ZWJ';
-    } else if (original === 'CM' || original === 'ZWJ') {
-      // LB10: as U+0041, with East_Asian_Width Na and not Extended_Pictographic.
-      result.push({
-        start: offset,
-        base: original,
-        lineBreak: 'AL',
-        codePoint,
-        quote: undefined,
-        eastAsianWidth: undefined,
-        unassignedPictographic: false,
-        breakBefore: false,
-        endsWithJoiner: original === 'ZWJ',
-      });
+    const original = entry?.index ?? AL;
+    const previous = count - 1;
+    if ((original === CM || original === ZWJ) && previous >= 0 && !NO_BASE.has(bases[previous] ?? AL)) {
+      flags[previous] = original === ZWJ ? (flags[previous] ?? 0) | ENDS_WITH_JOINER : (flags[previous] ?? 0) & ~ENDS_WITH_JOINER;
     } else {
-      // LB1 resolves CJ to NS. `loose` allows a break before it as before the characters it names, so that only LB16 and LB21 are relaxed and the rules after it still read NS.
-      const lineBreak = original === 'CJ' ? 'NS' : original;
-      result.push({
-        start: offset,
-        base: lineBreak,
-        lineBreak,
-        codePoint,
-        quote: entry?.quote,
-        eastAsianWidth: find(widths, codePoint),
-        unassignedPictographic: find(pictographic, codePoint) === true,
-        breakBefore: breakBefore.has(codePoint) || (strictness === 'loose' && original === 'CJ'),
-        endsWithJoiner: false,
-      });
+      starts[count] = offset;
+      codePoints[count] = codePoint;
+      if (original === CM || original === ZWJ) {
+        // LB10: as U+0041, with East_Asian_Width Na and not Extended_Pictographic.
+        bases[count] = original;
+        unitClasses[count] = AL;
+        flags[count] = original === ZWJ ? ENDS_WITH_JOINER : 0;
+      } else {
+        // LB1 resolves CJ to NS. `loose` allows a break before it as before the characters it names, so that only LB16 and LB21 are relaxed and the rules after it still read NS.
+        const cj = original === CJ;
+        bases[count] = cj ? NS : original;
+        unitClasses[count] = cj ? NS : original;
+        eastAsianWidths[count] = find(widths, codePoint) ?? 0;
+        flags[count] =
+          (entry?.quote ?? 0) |
+          (find(pictographic, codePoint) === true ? UNASSIGNED_PICTOGRAPHIC_FLAG : 0) |
+          (breakBefore.has(codePoint) || (strictness === 'loose' && cj) ? BREAK_BEFORE : 0);
+      }
+      count++;
     }
     offset += codePoint > 0xff_ff ? 2 : 1;
   }
-  return result;
+  return {
+    starts: starts.subarray(0, count),
+    codePoints: codePoints.subarray(0, count),
+    bases: bases.subarray(0, count),
+    classes: unitClasses.subarray(0, count),
+    widths: eastAsianWidths.subarray(0, count),
+    flags: flags.subarray(0, count),
+  };
 };
 
 // The strictness a call asks for, after checking its arguments as a caller without type checking can pass them.
@@ -331,8 +304,16 @@ const strictnessOf = (text: unknown, options: unknown): LineBreakStrictness => {
 export const lineBreaks = (text: string, options?: LineBreakOptions): Array<LineBreak> => {
   const strictness = strictnessOf(text, options);
   const loose = strictness === 'loose';
-  const list = units(text, strictness);
-  const count = list.length;
+  const { starts, codePoints, bases, classes, widths, flags } = units(text, strictness);
+  const count = starts.length;
+  // The class of the unit at an index, or undefined before the first unit and after the last.
+  const classAt = (index: number): LineBreakClass | undefined => CLASS_NAMES[classes[index] ?? -1];
+  const has = (index: number, flag: number): boolean => ((flags[index] ?? 0) & flag) !== 0;
+  const isEastAsian = (index: number): boolean => widths[index] === WIDTH_F || widths[index] === WIDTH_W || widths[index] === WIDTH_H;
+  const isWideOrAmbiguous = (index: number): boolean => widths[index] === WIDTH_A || widths[index] === WIDTH_F || widths[index] === WIDTH_W;
+  const isDottedCircle = (index: number): boolean => bases[index] === AL && codePoints[index] === 0x25_cc;
+  // UAX #14 LB28a: AK, U+25CC DOTTED CIRCLE and AS.
+  const isAksara = (index: number): boolean => classAt(index) === 'AK' || classAt(index) === 'AS' || isDottedCircle(index);
   // For each unit, the index of the last unit at or before it that is not SP, or -1: the start of the `X SP*` the rules read.
   const beforeSpaces = new Int32Array(count);
   // For each unit, whether it ends `NU (SY | IS)*` (LB25).
@@ -340,27 +321,27 @@ export const lineBreaks = (text: string, options?: LineBreakOptions): Array<Line
   // For each unit, the number of RI units that end at it (LB30a).
   const indicators = new Int32Array(count);
   for (let index = 0; index < count; index++) {
-    const unit = list[index];
-    const lineBreak = unit?.lineBreak;
+    const lineBreak = classAt(index);
     beforeSpaces[index] = lineBreak === 'SP' ? (index === 0 ? -1 : (beforeSpaces[index - 1] ?? -1)) : index;
     numeric[index] = lineBreak === 'NU' || ((lineBreak === 'SY' || lineBreak === 'IS') && index > 0 && numeric[index - 1] === 1) ? 1 : 0;
     indicators[index] = lineBreak === 'RI' ? (index === 0 ? 0 : (indicators[index - 1] ?? 0)) + 1 : 0;
   }
-  const looseAfterPrefix = (unit: Unit): boolean => loose && unit.lineBreak === 'PR' && isWideOrAmbiguous(unit);
-  const looseBeforeSuffix = (unit: Unit): boolean => loose && unit.lineBreak === 'PO' && isWideOrAmbiguous(unit);
+  const looseAfterPrefix = (index: number): boolean => loose && classAt(index) === 'PR' && isWideOrAmbiguous(index);
+  const looseBeforeSuffix = (index: number): boolean => loose && classAt(index) === 'PO' && isWideOrAmbiguous(index);
 
   // The rules of UAX #14, 6.1 and 6.2, in order, for the position between units index - 1 and index: undefined where no break is allowed.
   const decide = (index: number): LineBreakKind | undefined => {
-    const before = list[index - 1];
-    const after = list[index];
-    if (before === undefined || after === undefined) {
+    const before = index - 1;
+    const after = index;
+    const a = classAt(before);
+    const b = classAt(after);
+    if (a === undefined || b === undefined) {
       return undefined;
     }
-    const a = before.lineBreak;
-    const b = after.lineBreak;
-    const next = list[index + 1];
-    const previous = list[index - 2];
-    const spaced = list[beforeSpaces[index - 1] ?? -1];
+    const next = classAt(index + 1);
+    const previous = classAt(index - 2);
+    const spacedIndex = beforeSpaces[index - 1] ?? -1;
+    const spaced = classAt(spacedIndex);
     // LB4, LB5: hard line breaks.
     if (a === 'BK') {
       return 'mandatory';
@@ -376,11 +357,11 @@ export const lineBreaks = (text: string, options?: LineBreakOptions): Array<Line
       return undefined;
     }
     // LB8: ZW SP* ÷.
-    if (spaced?.lineBreak === 'ZW') {
+    if (spaced === 'ZW') {
       return 'allowed';
     }
     // LB8a: ZWJ ×.
-    if (before.endsWithJoiner) {
+    if (has(before, ENDS_WITH_JOINER)) {
       return undefined;
     }
     // LB11, LB12, LB12a.
@@ -388,26 +369,26 @@ export const lineBreaks = (text: string, options?: LineBreakOptions): Array<Line
       return undefined;
     }
     // LB13, where `loose` allows a break before U+FF01 and U+FF1F.
-    if (b === 'CL' || b === 'CP' || (b === 'EX' && !after.breakBefore) || b === 'SY') {
+    if (b === 'CL' || b === 'CP' || (b === 'EX' && !has(after, BREAK_BEFORE)) || b === 'SY') {
       return undefined;
     }
     // LB14: OP SP* ×.
-    if (spaced?.lineBreak === 'OP') {
+    if (spaced === 'OP') {
       return undefined;
     }
     // LB15a: (sot | BK | CR | LF | NL | OP | QU | GL | SP | ZW) [\p{Pi}&QU] SP* ×.
-    if (spaced?.lineBreak === 'QU' && spaced.quote === 'Pi') {
-      const opener = list[(beforeSpaces[index - 1] ?? 0) - 1];
-      if (opener === undefined || LB15A_BEFORE.has(opener.lineBreak)) {
+    if (spaced === 'QU' && has(spacedIndex, QUOTE_PI)) {
+      const opener = classAt(spacedIndex - 1);
+      if (opener === undefined || LB15A_BEFORE.has(opener)) {
         return undefined;
       }
     }
     // LB15b: × [\p{Pf}&QU] (SP | GL | WJ | CL | QU | CP | EX | IS | SY | BK | CR | LF | NL | ZW | eot).
-    if (b === 'QU' && after.quote === 'Pf' && (next === undefined || LB15B_AFTER.has(next.lineBreak))) {
+    if (b === 'QU' && has(after, QUOTE_PF) && (next === undefined || LB15B_AFTER.has(next))) {
       return undefined;
     }
     // LB15c: SP ÷ IS NU.
-    if (a === 'SP' && b === 'IS' && next?.lineBreak === 'NU') {
+    if (a === 'SP' && b === 'IS' && next === 'NU') {
       return 'allowed';
     }
     // LB15d: × IS.
@@ -415,11 +396,11 @@ export const lineBreaks = (text: string, options?: LineBreakOptions): Array<Line
       return undefined;
     }
     // LB16: (CL | CP) SP* × NS, where `normal` and `loose` allow a break before some NS characters.
-    if ((spaced?.lineBreak === 'CL' || spaced?.lineBreak === 'CP') && b === 'NS' && !after.breakBefore) {
+    if ((spaced === 'CL' || spaced === 'CP') && b === 'NS' && !has(after, BREAK_BEFORE)) {
       return undefined;
     }
     // LB17: B2 SP* × B2.
-    if (spaced?.lineBreak === 'B2' && b === 'B2') {
+    if (spaced === 'B2' && b === 'B2') {
       return undefined;
     }
     // LB18: SP ÷.
@@ -427,14 +408,14 @@ export const lineBreaks = (text: string, options?: LineBreakOptions): Array<Line
       return 'allowed';
     }
     // LB19: × [QU - \p{Pi}], [QU - \p{Pf}] ×.
-    if ((b === 'QU' && after.quote !== 'Pi') || (a === 'QU' && before.quote !== 'Pf')) {
+    if ((b === 'QU' && !has(after, QUOTE_PI)) || (a === 'QU' && !has(before, QUOTE_PF))) {
       return undefined;
     }
     // LB19a: quotation marks break only between East Asian characters.
-    if (b === 'QU' && (!isEastAsian(before) || next === undefined || !isEastAsian(next))) {
+    if (b === 'QU' && (!isEastAsian(before) || next === undefined || !isEastAsian(index + 1))) {
       return undefined;
     }
-    if (a === 'QU' && (!isEastAsian(after) || previous === undefined || !isEastAsian(previous))) {
+    if (a === 'QU' && (!isEastAsian(after) || previous === undefined || !isEastAsian(index - 2))) {
       return undefined;
     }
     // LB20: ÷ CB, CB ÷.
@@ -442,16 +423,16 @@ export const lineBreaks = (text: string, options?: LineBreakOptions): Array<Line
       return 'allowed';
     }
     // LB20a: (sot | BK | CR | LF | NL | SP | ZW | CB | GL) (HY | HH) × (AL | HL).
-    if (isHyphen(a) && isLetter(b) && (previous === undefined || LB20A_BEFORE.has(previous.lineBreak))) {
+    if (isHyphen(a) && isLetter(b) && (previous === undefined || LB20A_BEFORE.has(previous))) {
       return undefined;
     }
     // LB21, where `normal` and `loose` allow a break before some NS characters, and `loose` before U+2010 and U+2013 after ID.
-    const hyphenAfterIdeograph = loose && a === 'ID' && (after.codePoint === 0x20_10 || after.codePoint === 0x20_13);
-    if (((b === 'BA' || b === 'HH') && !hyphenAfterIdeograph) || b === 'HY' || (b === 'NS' && !after.breakBefore) || a === 'BB') {
+    const hyphenAfterIdeograph = loose && a === 'ID' && (codePoints[after] === 0x20_10 || codePoints[after] === 0x20_13);
+    if (((b === 'BA' || b === 'HH') && !hyphenAfterIdeograph) || b === 'HY' || (b === 'NS' && !has(after, BREAK_BEFORE)) || a === 'BB') {
       return undefined;
     }
     // LB21a: HL (HY | HH) × [^HL].
-    if (previous?.lineBreak === 'HL' && isHyphen(a) && b !== 'HL') {
+    if (previous === 'HL' && isHyphen(a) && b !== 'HL') {
       return undefined;
     }
     // LB21b: SY × HL.
@@ -481,7 +462,7 @@ export const lineBreaks = (text: string, options?: LineBreakOptions): Array<Line
     if (suffix && (numeric[index - 1] === 1 || ((a === 'CL' || a === 'CP') && numeric[index - 2] === 1))) {
       return undefined;
     }
-    if (prefix && (b === 'NU' || (b === 'OP' && (next?.lineBreak === 'NU' || (next?.lineBreak === 'IS' && list[index + 2]?.lineBreak === 'NU'))))) {
+    if (prefix && (b === 'NU' || (b === 'OP' && (next === 'NU' || (next === 'IS' && classAt(index + 2) === 'NU'))))) {
       return undefined;
     }
     if (b === 'NU' && (a === 'HY' || a === 'IS' || numeric[index - 1] === 1)) {
@@ -507,8 +488,8 @@ export const lineBreaks = (text: string, options?: LineBreakOptions): Array<Line
     if (
       (a === 'AP' && isAksara(after)) ||
       (isAksara(before) && (b === 'VF' || b === 'VI')) ||
-      (a === 'VI' && previous !== undefined && isAksara(previous) && (b === 'AK' || isDottedCircle(after))) ||
-      (isAksara(before) && isAksara(after) && next?.lineBreak === 'VF')
+      (a === 'VI' && isAksara(index - 2) && (b === 'AK' || isDottedCircle(after))) ||
+      (isAksara(before) && isAksara(after) && next === 'VF')
     ) {
       return undefined;
     }
@@ -525,7 +506,7 @@ export const lineBreaks = (text: string, options?: LineBreakOptions): Array<Line
       return undefined;
     }
     // LB30b: EB × EM, [\p{Extended_Pictographic}&\p{Cn}] × EM.
-    if (b === 'EM' && (a === 'EB' || before.unassignedPictographic)) {
+    if (b === 'EM' && (a === 'EB' || has(before, UNASSIGNED_PICTOGRAPHIC_FLAG))) {
       return undefined;
     }
     // LB31.
@@ -536,7 +517,7 @@ export const lineBreaks = (text: string, options?: LineBreakOptions): Array<Line
   for (let index = 1; index < count; index++) {
     const kind = decide(index);
     if (kind !== undefined) {
-      breaks.push({ offset: list[index]?.start ?? 0, kind });
+      breaks.push({ offset: starts[index] ?? 0, kind });
     }
   }
   // LB3: ! eot.
