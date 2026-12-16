@@ -38,7 +38,7 @@ export const inMemory = (value: HeldPdfObject): PdfObject => {
  * An array or dictionary that contains itself throws InvalidArgumentError `cyclic-object`, an array with a hole or an undefined item InvalidArgumentError `sparse-array`, and shared containers that expand past the copy limits ResourceLimitError `repeated-values`. A dictionary that is not a `PdfDictionaryEntries` has its names checked as `PdfDictionaryEntries.set` checks them, and one over 127 bytes or holding a zero byte throws InvalidArgumentError (ISO 32000-1:2008, 7.3.5 and Annex C, Table C.1).
  */
 export function ownedCopy(value: ReadonlyPdfDirectObject): PdfDirectObject;
-/** A copy of a PDF object, a stream included, that the caller owns and can change, as described on the signature above. */
+/** A copy of a PDF object, a stream included, that the caller owns and can change. A stream's dictionary is copied and its data is shared, so leave the data's bytes unchanged and its buffers attached. */
 export function ownedCopy(value: ReadonlyPdfObject): PdfObject;
 export function ownedCopy(value: ReadonlyPdfObject): PdfObject {
   return cloneObject(value);
