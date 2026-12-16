@@ -1803,6 +1803,18 @@ describe('jpeg multi-scan limits', () => {
     expect(stepsFailure(() => decodeJpeg(filledEnd(1_000_000), { maxDecodeSteps: 128 }))).toBe('max-decode-steps');
   });
 
+  it('counts fill bytes before the marker that ends a scan other than the last while reading the headers', () => {
+    // DQT, DQT, DHT, DHT, SOF and three DRI and SOS pairs, with each scan's entropy-coded bytes, take 353 steps; 500 fill bytes before the second scan's DRI marker take 500 more.
+    const filledBetween = multiScanJpeg(IMAGE, [{ group: [0] }, { group: [1], before: [Array.from({ length: 500 }, () => 0xff)] }, { group: [2] }], {
+      quantization: [Q_EIGHT, Q1_EIGHT],
+    });
+    expect(stepsFailure(() => decodeJpeg(BYTES, { maxDecodeSteps: 353 }))).toBeUndefined();
+    expect(stepsFailure(() => decodeJpeg(BYTES, { maxDecodeSteps: 352 }))).toBe('max-decode-steps');
+    expect(storedRows(filledBetween)).toStrictEqual(dcOnlyRows(IMAGE));
+    expect(stepsFailure(() => decodeJpeg(filledBetween, { maxDecodeSteps: 853 }))).toBeUndefined();
+    expect(stepsFailure(() => decodeJpeg(filledBetween, { maxDecodeSteps: 852 }))).toBe('max-decode-steps');
+  });
+
   it('refuses entropy-coded data past the limit as work, and reports data within it that has no end as truncated', () => {
     const before = headerSteps({ segments: 5, quantizationTables: 1, huffmanValues: [1, 1], entropy: 0 });
     expect(failure(() => decodeJpeg(unterminated(1000), { maxDecodeSteps: before + 1000 }))).toStrictEqual({ type: 'parse', reason: 'image-truncated' });
