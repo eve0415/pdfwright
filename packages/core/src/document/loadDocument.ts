@@ -69,6 +69,8 @@ import {
   defaultMaxImageBytes,
   defaultMaxProcessedBytes,
   isStopCallback,
+  mustPropagate,
+  observeCalls,
   operationSpent,
   readInSteps,
   registerSourceOwner,
@@ -505,6 +507,19 @@ class LoadedPdf implements LoadedDocument {
     this.objects = new EditedObjects(parts.read.store);
     this.log = parts.log;
     this.pages = parts.pages;
+    const { store } = parts.read;
+    // A call that an error every tolerant reader lets through ends, such as a failed read of the source, drops the warnings it reported and what the store came to keep during it of the objects they name, so that the call made again reports them again as it does on a fresh document.
+    observeCalls(this, () => {
+      const since = store.beginCall();
+      const end = this.log.call();
+      return ended => {
+        if (ended !== undefined && mustPropagate(ended.error)) {
+          store.forget(end('drop'), since);
+        } else {
+          end('keep');
+        }
+      };
+    });
     registerFontHost(this, this.handles.fontHost);
     registerFormRecords(this, this.handles.records.forms);
     registerInternals(this, {

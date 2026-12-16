@@ -1,4 +1,5 @@
 import type { ReadonlyPdfObject } from '../object/publicObject.ts';
+import type { LoadWarning } from '../parse/loadWarning.ts';
 import type { RandomAccessSource } from '../parse/sourcePages.ts';
 import type { RenderPageOptions } from '../render/renderPage.ts';
 import type { TestObject } from '../testing/pdfBuilder.ts';
@@ -20,6 +21,7 @@ import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { deflateZlib } from '../flate/deflate.ts';
 import { walkPaints } from '../inspect/paints/walkPaints.ts';
+import { extractText } from '../inspect/text/extractText.ts';
 import { pt } from '../length/length.ts';
 import { readMetadata } from '../metadata/readMetadata.ts';
 import { pdfName, pdfReference } from '../object/pdfObject.ts';
@@ -27,6 +29,7 @@ import { renderPage } from '../render/renderPage.ts';
 import { gammaCurveTag, iccProfileBytes, sampledCurveTag } from '../testing/iccProfileBytes.ts';
 import { dcJpeg } from '../testing/jpegFixture.ts';
 import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
+import { syntheticTrueType } from '../testing/syntheticTrueType.ts';
 
 import { createBudget } from './budget.ts';
 import { loadDocument } from './loadDocument.ts';
@@ -1720,6 +1723,263 @@ describe('a refused read of the source', () => {
     expect(cause).toBeInstanceOf(InvalidArgumentError);
     expect(cause).toMatchObject({ reason: 'source-read-reentry' });
   });
+});
+
+// A file of one page that draws a rectangle, text in an embedded TrueType font whose program runs across two pages of the source, a Flate image, a Flate image whose data ends before its Height, which the render reports, and a form that draws text in the same font. Reading it after the load warns twice: its content stream's Length is short, and the first image's dictionary repeats Decode.
+const reusableFile = (): Uint8Array<ArrayBuffer> => {
+  const program = syntheticTrueType({
+    name: 'Shapes',
+    glyphs: [
+      { advance: 500 },
+      { advance: 500, box: [40, 0, 460, 700] },
+      {
+        advance: 600,
+        box: [0, 0, 600, 700],
+        contours: [
+          [
+            [0, 0, true],
+            [300, 700, false],
+            [600, 0, true],
+          ],
+        ],
+      },
+    ],
+    characters: [
+      [0x41, 1],
+      [0x42, 2],
+    ],
+  });
+  const drawing = `0.2 0.4 0.6 rg 0 0 5 5 re f BT /F1 8 Tf 1 2 Td (AB) Tj ET q 10 0 0 20 0 0 cm /Im Do Q q 5 0 0 5 0 0 cm /Short Do Q /Fm Do\n%${'p'.repeat(7000)}\n1 0 0 rg 5 15 5 5 re f`;
+  return buildPdf([
+    {
+      xref: 'classic',
+      trailer: '/Root 1 0 R',
+      objects: [
+        { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+        { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+        {
+          number: 3,
+          body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 10 20]/Contents 4 0 R/Resources<</Font<</F1 5 0 R>>/XObject<</Im 8 0 R/Short 9 0 R/Fm 10 0 R>>>>>>',
+        },
+        { number: 4, body: `<</Length 10>>\nstream\n${drawing}\nendstream` },
+        {
+          number: 5,
+          body: '<</Type/Font/Subtype/TrueType/BaseFont/Shapes/Encoding/WinAnsiEncoding/FirstChar 65/LastChar 66/Widths[500 600]/FontDescriptor 6 0 R>>',
+        },
+        { number: 6, body: '<</Type/FontDescriptor/FontName/Shapes/Flags 32/Flags 32/Ascent 800/Descent -200/MissingWidth 99 0 R/FontFile2 7 0 R>>' },
+        { number: 7, body: streamBody('', latin1Text(program)) },
+        {
+          number: 8,
+          body: streamBody(
+            '/Type/XObject/Subtype/Image/Width 100/Height 300/ColorSpace/DeviceGray/BitsPerComponent 8/Filter/FlateDecode/Decode[0 1]/Decode[1 0]',
+            latin1Text(deflateZlib(noise(30_000, 3))),
+          ),
+        },
+        {
+          number: 9,
+          body: streamBody(
+            '/Type/XObject/Subtype/Image/Width 50/Height 60/ColorSpace/DeviceGray/BitsPerComponent 8/Filter/FlateDecode',
+            latin1Text(deflateZlib(noise(1500, 5))),
+          ),
+        },
+        {
+          number: 10,
+          body: streamBody(
+            '/Type/XObject/Subtype/Form/BBox[0 0 10 20]/Resources<</Font<</F1 5 0 R>>>>',
+            `BT /F1 6 Tf 2 12 Td (BA) Tj ET\n%${'f'.repeat(16_000)}`,
+          ),
+        },
+      ],
+    },
+  ]).bytes;
+};
+
+// A source over `bytes` whose `arm(k)` restarts its count of reads and makes its k-th read from then on throw `thrown`, once; `reads` is the count since the last arm.
+const failingOnce = (bytes: Uint8Array, thrown: unknown) => {
+  let reads = 0;
+  let failing = 0;
+  const source: RandomAccessSource = {
+    byteLength: bytes.length,
+    read(offset, target) {
+      reads++;
+      if (reads === failing) {
+        throw thrown;
+      }
+      target.set(bytes.subarray(offset, offset + target.length));
+      return target.length;
+    },
+  };
+  return {
+    source,
+    arm: (k: number): void => {
+      reads = 0;
+      failing = k;
+    },
+    reads: (): number => reads,
+  };
+};
+
+const sha256 = async (bytes: Uint8Array<ArrayBuffer>): Promise<string> => hex(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)));
+
+// What a call gives a reader: the bytes it returns, pixels or a saved file, and everything else it returns.
+interface Retried {
+  readonly bytes: Uint8Array<ArrayBuffer>;
+  readonly value: unknown;
+}
+
+// Runs one call of the library, such as a save or a read of its result, which a test may make again once it is refused.
+type Step = <T>(call: () => T) => T;
+
+const savedRetried = (step: Step, saved: SavedPdf): Retried => ({ bytes: step(() => saved.toBytes()), value: { mode: saved.mode, warnings: saved.warnings } });
+
+// Each use of a document, made of the calls that `step` runs: a save and the read of its result, and a placement into a new document, its save and the read of that.
+const retriedCalls = {
+  renderPage: (document: LoadedDocument, step: Step): Retried => {
+    const { rgba, warnings } = step(() => renderPage(document, 0, SIZE));
+    return { bytes: new Uint8Array(rgba), value: warnings };
+  },
+  extractText: (document: LoadedDocument, step: Step): Retried => ({ bytes: new Uint8Array(0), value: step(() => extractText(document, 0)) }),
+  'a full save': (document: LoadedDocument, step: Step): Retried =>
+    savedRetried(
+      step,
+      step(() => document.save({ mode: 'full' })),
+    ),
+  'an incremental save': (document: LoadedDocument, step: Step): Retried =>
+    savedRetried(
+      step,
+      step(() => document.save(UPDATE)),
+    ),
+  'placePage copying the data': (document: LoadedDocument, step: Step): Retried => {
+    const target = step(() => placedIntoCreated(document, 'copy'));
+    return savedRetried(
+      step,
+      step(() => target.save()),
+    );
+  },
+  'placePage leaving the data in the source': (document: LoadedDocument, step: Step): Retried => {
+    const target = step(() => placedIntoCreated(document, 'view'));
+    return savedRetried(
+      step,
+      step(() => target.save()),
+    );
+  },
+};
+
+// A refused call: its reason and cause, and the document's warnings before the call and after the refusal.
+interface Refusal {
+  readonly reason: string;
+  readonly cause: unknown;
+  readonly before: ReadonlyArray<LoadWarning>;
+  readonly after: ReadonlyArray<LoadWarning>;
+}
+
+// Runs each call once and, when it is refused with ResourceLimitError, records the refusal in `refusals` and makes the call again.
+const retrying =
+  (document: LoadedDocument, refusals: Array<Refusal>): Step =>
+  call => {
+    const before = document.warnings;
+    try {
+      return call();
+    } catch (error: unknown) {
+      if (!(error instanceof ResourceLimitError)) {
+        throw error;
+      }
+      refusals.push({ reason: error.reason, cause: error.cause, before, after: document.warnings });
+      return call();
+    }
+  };
+
+const once: Step = call => call();
+
+describe('a call refused by a failed read of the source', () => {
+  const bytes = reusableFile();
+  const paging: LoadOptions = { sourcePageBytes: PAGE, sourceCacheBytes: 2 * PAGE };
+
+  // The call's result and the document's warnings after it, with the bytes and the rest of the result as SHA-256 digests and each warning as its code and object number, recorded from a call on the file loaded from one array.
+  const recorded = {
+    renderPage: {
+      reads: 21,
+      bytes: 'b0034c2c326b9e1eafb7c53817a0fff1dd91a670cebb212025619f365c0a3df2',
+      value: '22183b750d21dca3e8f13f4adb42d0fbe440cd59e755ece4816e8c103e470221',
+      documentWarnings: ['stream-length-recovered 4', 'duplicate-key 6', 'dangling-reference 99', 'duplicate-key 8'],
+    },
+    extractText: {
+      reads: 11,
+      bytes: 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
+      value: '3148d80e257af88094380bdde10c18fb819e6246f8d553cd5bdafaf136dafe86',
+      documentWarnings: ['stream-length-recovered 4', 'duplicate-key 6', 'dangling-reference 99', 'duplicate-key 8'],
+    },
+    'a full save': {
+      reads: 35,
+      bytes: 'dccf736db2f69c85973008a56b06deffc9c8e2eca33a673c61cfe88560c2de46',
+      value: '1bc7d66128713d89944f4b7a91a1e901f1a3510e514f0807c6536aa8fac91df3',
+      documentWarnings: ['stream-length-recovered 4', 'duplicate-key 6', 'duplicate-key 8', 'stream-length-recovered 4', 'duplicate-key 6', 'duplicate-key 8'],
+    },
+    'an incremental save': {
+      reads: 15,
+      bytes: '44d7ff7662479cc23bac51791fa6d0f96d3066404eb93501d4bea5cc2295a1fe',
+      value: '0acb17cb3c1bf3060aea8346f18f5fcc70c865e76447b55ddce906fd583bd55b',
+      documentWarnings: [],
+    },
+    'placePage copying the data': {
+      reads: 26,
+      bytes: 'c506dc1d83a62326777919ba82d5ffed17d71e89344835e51e33e68ed4511360',
+      value: '1bc7d66128713d89944f4b7a91a1e901f1a3510e514f0807c6536aa8fac91df3',
+      documentWarnings: ['stream-length-recovered 4', 'duplicate-key 6', 'duplicate-key 8', 'stream-length-recovered 4'],
+    },
+    'placePage leaving the data in the source': {
+      reads: 26,
+      bytes: 'c506dc1d83a62326777919ba82d5ffed17d71e89344835e51e33e68ed4511360',
+      value: '1bc7d66128713d89944f4b7a91a1e901f1a3510e514f0807c6536aa8fac91df3',
+      documentWarnings: ['stream-length-recovered 4', 'duplicate-key 6', 'duplicate-key 8', 'stream-length-recovered 4'],
+    },
+  } satisfies Record<keyof typeof retriedCalls, { reads: number; bytes: string; value: string; documentWarnings: Array<string> }>;
+
+  const uses = [
+    'renderPage',
+    'extractText',
+    'a full save',
+    'an incremental save',
+    'placePage copying the data',
+    'placePage leaving the data in the source',
+  ] as const satisfies Array<keyof typeof retriedCalls>;
+
+  it.for(uses)(
+    'gives, with the call its k-th read refused made again, for every k up to the reads it makes, what %s gives on a fresh document, and leaves the warnings as they were after the refusal and as a fresh document has them after the use',
+    async key => {
+      const use = retriedCalls[key];
+      const fresh = loadDocument(bytes);
+      const expected = { result: use(fresh, once), warnings: fresh.warnings };
+      const thrown = new Error('the store is unreachable');
+      const counted = failingOnce(bytes, thrown);
+      const measured = loadDocument(counted.source, paging);
+      counted.arm(0);
+      expect({ result: use(measured, once), warnings: measured.warnings }).toStrictEqual(expected);
+      const reads = counted.reads();
+      expect({
+        reads,
+        bytes: await sha256(expected.result.bytes),
+        value: await sha256(latin1Bytes(JSON.stringify(expected.result.value))),
+        documentWarnings: expected.warnings.map(({ code, objectNumber }) => `${code} ${String(objectNumber)}`),
+      }).toStrictEqual(recorded[key]);
+      for (let k = 1; k <= reads + 1; k++) {
+        const failing = failingOnce(bytes, thrown);
+        const document = loadDocument(failing.source, paging);
+        failing.arm(k);
+        const refusals: Array<Refusal> = [];
+        const result = use(document, retrying(document, refusals));
+        expect({ k, refusals: refusals.map(({ reason, cause }) => ({ reason, cause })) }).toStrictEqual({
+          k,
+          refusals: k <= reads ? [{ reason: 'source-read-failed', cause: thrown }] : [],
+        });
+        for (const { before, after } of refusals) {
+          expect({ k, after }).toStrictEqual({ k, after: before });
+        }
+        expect({ k, result }).toStrictEqual({ k, result: expected.result });
+        expect({ k, warnings: document.warnings }).toStrictEqual({ k, warnings: expected.warnings });
+      }
+    },
+  );
 });
 
 // A file whose catalog's Metadata, object 3, is an unfiltered stream of `length` spaces, read from a source that holds only the bytes around that data, with the cross-reference table after it (ISO 32000-1:2008, 7.5.4); `reads` records each read as its offset and length.
