@@ -14,6 +14,7 @@ import {
   readMetadata,
   rect,
 } from '@pdfwright/core';
+import { renderPage } from '@pdfwright/core/render';
 import { buildPdf, latin1Bytes, latin1Text, streamBody } from '@pdfwright/core/testing';
 import { deflate, Z_FIXED } from 'pako';
 import { describe, expect, it } from 'vitest';
@@ -115,6 +116,42 @@ const inflated = (blocks: number): Array<[string, number]> => {
       rows.next();
     }),
   ];
+};
+
+// `bytes` cut into segments of `size` bytes, the last shorter.
+const segmentsOf = (bytes: Uint8Array, size: number): Array<Uint8Array> =>
+  Array.from({ length: Math.ceil(bytes.length / size) }, (_, index) => bytes.subarray(index * size, (index + 1) * size));
+
+const PAGING = { sourcePageBytes: 4096, sourceCacheBytes: 8192 } as const;
+const SIZE = { size: { kind: 'fit', width: 4, height: 4 } } as const;
+
+// A RandomAccessSource over `bytes` that records each read in `events` and its length in `lengths`.
+const pagedSource = (bytes: Uint8Array, events: Array<string>, lengths: Array<number> = []) => ({
+  byteLength: bytes.length,
+  read(offset: number, target: Uint8Array): number {
+    events.push('read');
+    lengths.push(target.length);
+    target.set(bytes.subarray(offset, offset + target.length));
+    return target.length;
+  },
+});
+
+// The asks of a shouldStop and the reads of a RandomAccessSource over `bytes` in pages of 4,096 bytes with two kept, in the order they happen, during a load and during a render of its page; the callback answers true at its ask number `stopAt`, counted across both.
+const pagedEvents = (bytes: Uint8Array, stopAt = Number.POSITIVE_INFINITY): { load: Array<string>; render: Array<string>; ended: string } => {
+  const events: Array<string> = [];
+  let asks = 0;
+  const shouldStop = (): boolean => {
+    events.push('ask');
+    return ++asks >= stopAt;
+  };
+  let document: LoadedDocument | undefined;
+  const loading = outcome(() => {
+    document = loadDocument(pagedSource(bytes, events), { ...PAGING, shouldStop });
+  });
+  const load = events.splice(0);
+  const loaded = document;
+  const ended = loaded === undefined ? loading : outcome(() => renderPage(loaded, 0, SIZE));
+  return { load, render: events.splice(0), ended };
 };
 
 describe('shouldStop', () => {
@@ -364,5 +401,184 @@ describe('shouldStop', () => {
     const done = read();
     stop = true;
     expect([done, read()]).toStrictEqual(['done', 'stopped']);
+  });
+  describe('on a RandomAccessSource', () => {
+    // A page whose content runs across five pages of the source, so that loading and rendering it read pages the cache of two has dropped; every call charges less than 65,536 bytes, so no charge asks.
+    const bytes = pdf(`0 0 1 rg\n%${'p'.repeat(20_000)}\n0 0 5 5 re f\n`);
+
+    it('asks once before each read of the source, on top of what the same file in segments asks', () => {
+      const segmented = counter();
+      const document = loadDocument(segmentsOf(bytes, 4096), { shouldStop: segmented.shouldStop });
+      const segmentedAsks = [segmented.state.calls, segmented.during(Number.POSITIVE_INFINITY, () => renderPage(document, 0, SIZE))[1]];
+      // Each call asks when it starts, and each of the five pages it reads is asked for right before it is read.
+      const asked = ['ask', ...Array.from({ length: 5 }, () => ['ask', 'read']).flat()];
+      expect([segmentedAsks, pagedEvents(bytes)]).toStrictEqual([[1, 1], { load: asked, render: asked, ended: 'done' }]);
+    });
+
+    // Ask 3 comes before loading's second read, and ask 8 before rendering's first, after loading's ask when it starts, its five reads and rendering's ask when it starts.
+    it.each([
+      [3, 1],
+      [8, 5],
+    ])('stops at its ask %i, before a read, with %i reads made and none after', (stopAt, reads) => {
+      const { load, render, ended } = pagedEvents(bytes, stopAt);
+      const events = [...load, ...render];
+      expect([ended, events.at(-1), events.filter(event => event === 'ask').length, events.filter(event => event === 'read').length]).toStrictEqual([
+        'stopped',
+        'ask',
+        stopAt,
+        reads,
+      ]);
+    });
+    it('stops at the ask before a read before charging the read, so the stop wins over a maxSourceReadBytes the read would pass', () => {
+      const plain: Array<number> = [];
+      loadDocument(pagedSource(bytes, [], plain), PAGING);
+      const first = plain[0] ?? Number.NaN;
+      const lengths: Array<number> = [];
+      let asks = 0;
+      // Ask 3 comes before the second read, which an allowance of exactly the first read's length refuses once charged.
+      const ended = outcome(() => {
+        loadDocument(pagedSource(bytes, [], lengths), { ...PAGING, maxSourceReadBytes: first, shouldStop: () => ++asks >= 3 });
+      });
+      expect([ended, lengths]).toStrictEqual(['stopped', [first]]);
+    });
+    it('asks the shouldStop of a budget once before each read its entry makes', () => {
+      const events: Array<string> = [];
+      const document = loadDocument(pagedSource(bytes, events), PAGING);
+      const budget = createBudget([document], {
+        shouldStop: () => {
+          events.push('ask');
+          return false;
+        },
+      });
+      events.length = 0;
+      budget.run(() => renderPage(document, 0, SIZE));
+      // The entry asks when it starts, and so does the render inside it.
+      expect(events).toStrictEqual(['ask', 'ask', ...Array.from({ length: 5 }, () => ['ask', 'read']).flat()]);
+    });
+
+    it('asks once when a read of a streamed save starts and once before each read of the source it makes', () => {
+      const events: Array<string> = [];
+      const document = loadDocument(pagedSource(bytes, events), {
+        ...PAGING,
+        shouldStop: () => {
+          events.push('ask');
+          return false;
+        },
+      });
+      const saved = document.save({ mode: 'incremental' });
+      events.length = 0;
+      const written = saved.toBytes();
+      const asked = ['ask', ...Array.from({ length: Math.ceil(bytes.length / 4096) }, () => ['ask', 'read']).flat()];
+      expect([saved.kind, written, events]).toStrictEqual(['streamed', bytes, asked]);
+    });
+
+    it('lets a shouldStop read the document at the ask before a read that no parse or decode of the document is in progress for, as a read of content stream data is', () => {
+      const plain = renderPage(loadDocument(segmentsOf(bytes, 4096)), 0, SIZE);
+      const events: Array<string> = [];
+      let observed: LoadedDocument | undefined;
+      const document = loadDocument(pagedSource(bytes, events), {
+        ...PAGING,
+        shouldStop: () => {
+          events.push('ask');
+          const before = events.length;
+          observed?.get(pdfReference(4, 0));
+          events.push(`inner ${String(events.slice(before).length)}`);
+          return false;
+        },
+      });
+      observed = document;
+      events.length = 0;
+      const rendered = renderPage(document, 0, SIZE);
+      // Each ask reads the five pages of the content stream, a read of its own that asks nothing, before the render's read it was asked for goes on.
+      const asked = ['ask', 'read', 'read', 'read', 'read', 'read', 'inner 5'];
+      expect([rendered.rgba, events]).toStrictEqual([plain.rgba, [...asked, ...Array.from({ length: 5 }, () => [...asked, 'read']).flat()]]);
+    });
+
+    describe('asked while an object stream is decoded', () => {
+      // Object stream 10 holds two members of 9,000 bytes each, so that its decode reads several pages of the source, none kept as parsed objects, and names its filters through object 30, an empty array, so that the decode reads another object while it is in progress.
+      const packed = buildPdf([
+        {
+          xref: 'stream',
+          objects: [
+            { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+            { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+            { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 10 10]>>' },
+            { number: 30, body: '[]' },
+          ],
+          objectStreams: [
+            {
+              number: 10,
+              dictionary: '/Filter 30 0 R',
+              members: [
+                { number: 20, body: `(${'a'.repeat(9000)})` },
+                { number: 21, body: `(${'b'.repeat(9000)})` },
+              ],
+            },
+          ],
+          trailer: '/Root 1 0 R',
+        },
+      ]).bytes;
+      const plain = loadDocument(packed);
+      const expected = [plain.get(pdfReference(20, 0)), plain.get(pdfReference(21, 0))];
+
+      // Loads `packed` with a shouldStop that, at ask `at` of the next get, counting the ask when it starts as 1, runs `inner` on the document once.
+      const armed = (at: number, inner: (document: LoadedDocument) => void) => {
+        let asks = Number.NEGATIVE_INFINITY;
+        let loaded: LoadedDocument | undefined;
+        const document = loadDocument(pagedSource(packed, []), {
+          ...PAGING,
+          parsedObjectCacheBytes: 0,
+          shouldStop: () => {
+            if (++asks === at && loaded !== undefined) {
+              inner(loaded);
+            }
+            return false;
+          },
+        });
+        loaded = document;
+        asks = 0;
+        return document;
+      };
+
+      it('lets the callback read the document at the ask when a call starts, its own decode reading another object included', () => {
+        const nested: Array<unknown> = [];
+        const document = armed(1, inner => {
+          nested.push(inner.get(pdfReference(21, 0)));
+        });
+        expect([document.get(pdfReference(20, 0)), nested]).toStrictEqual([expected[0], [expected[1]]]);
+      });
+
+      // Ask 2 comes before the first read of the source that the decode of object stream 10 makes.
+      it('refuses a read of the document from inside the callback with should-stop-reentry, and the decode goes on', () => {
+        const nested: Array<unknown> = [];
+        const document = armed(2, inner => {
+          try {
+            nested.push(inner.get(pdfReference(21, 0)));
+          } catch (error: unknown) {
+            nested.push(error instanceof InvalidArgumentError ? error.reason : error);
+          }
+        });
+        const outer = document.get(pdfReference(20, 0));
+        // Once the decode has returned, the same read is served.
+        expect([outer, nested, document.get(pdfReference(21, 0))]).toStrictEqual([expected[0], ['should-stop-reentry'], expected[1]]);
+      });
+
+      it('stops the call with the refusal as the cause when the callback lets it escape', () => {
+        const document = armed(2, inner => {
+          inner.get(pdfReference(21, 0));
+        });
+        let thrown: unknown;
+        try {
+          document.get(pdfReference(20, 0));
+        } catch (error: unknown) {
+          thrown = error;
+        }
+        expect(thrown).toBeInstanceOf(ResourceLimitError);
+        expect(thrown).toStrictEqual(expect.objectContaining({ reason: 'stopped' }));
+        const cause = thrown instanceof ResourceLimitError ? thrown.cause : undefined;
+        expect(cause).toBeInstanceOf(InvalidArgumentError);
+        expect(cause instanceof InvalidArgumentError ? cause.reason : undefined).toBe('should-stop-reentry');
+      });
+    });
   });
 });
