@@ -82,14 +82,14 @@ export type ImageColorSpaceFamily = (typeof IMAGE_FAMILIES)[number];
 
 /**
  * How the rows of an image are laid out, as the call resolves it before it returns.
- * The samples are codes: Decode, which maps them to colour components (ISO 32000-1:2008, 8.9.5.2), is the caller's to read from the image dictionary and apply, after averaging when the caller downscales, since the mapping is linear. A DeviceGray image with `/Decode [1 0]` reads code 0 as white and the largest code as black, the reverse of the default, and an image mask with it paints where a sample is 1 rather than 0 (8.9.6.2).
+ * The samples are codes, and Decode (ISO 32000-1:2008, 8.9.5.2) is the caller's to read from the image dictionary and apply. An Indexed image's samples are indices into its lookup table (8.6.6.3): Decode maps each sample to its index (8.9.5.2, Table 90), and the caller looks each index up in the table and averages the base-space colours after that, never the samples. For every other family Decode maps the codes to colour components, and since the mapping is linear the caller applies it after averaging when it downscales. A DeviceGray image with `/Decode [1 0]` reads code 0 as white and the largest code as black, the reverse of the default, and an image mask with it paints where a sample is 1 rather than 0 (8.9.6.2).
  */
 export interface ImageRowsLayout {
   /** Samples in a row: Width, or for an image whose last filter is DCTDecode the JPEG frame's width. */
   readonly width: number;
   /** Rows: Height, or for an image whose last filter is DCTDecode the JPEG frame's height. */
   readonly height: number;
-  /** Components of each sample: 1 for an image mask and for an Indexed space, whose samples are indices into its lookup table (8.6.6.3), N for ICCBased, the number of colorant names for DeviceN, 3 for Lab, and the device or CIE-based space's own count otherwise. */
+  /** Components of each sample: 1 for an image mask and for an Indexed space, whose samples are indices into its lookup table (8.6.6.3), 1 for a Separation space, which has one colorant (8.6.6.4), N for ICCBased, the number of colorant names for DeviceN, 3 for Lab, and the device or CIE-based space's own count otherwise. */
   readonly components: number;
   /** Bits of each component: BitsPerComponent, 1 for an image mask, and 8 for an image whose last filter is DCTDecode. */
   readonly bitsPerComponent: number;
