@@ -1,4 +1,5 @@
 import type { Matrix } from '../content/matrix.ts';
+import type { HeldCount } from '../error/heldCount.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfDirectObject, PdfReference } from '../object/pdfObject.ts';
 import type { CodespaceBudget } from './cmap/cmap.ts';
@@ -115,7 +116,12 @@ export type FontEncodingSummary =
 
 /** The glyphs of a shown string; or why the string cannot be split, when the font's encoding is a predefined CMap no provider supplied or cannot be read. */
 export type FontString =
-  | { readonly kind: 'glyphs'; readonly glyphs: ReadonlyArray<FontGlyph> }
+  | {
+      readonly kind: 'glyphs';
+      readonly glyphs: ReadonlyArray<FontGlyph>;
+      /** The bytes taken through the `held` the split was given for the glyphs it made for this string alone, which the caller gives back once it drops the glyphs; 0 without one. */
+      readonly held: number;
+    }
   | { readonly kind: 'cmap-unavailable'; readonly cmap: string }
   | { readonly kind: 'undecodable'; readonly reason: string };
 
@@ -165,6 +171,9 @@ export interface FontModel {
    * The text is looked up on the first call for each distinct code and kept with the model, which is read for one call, so the glyphs hold none; the text of a string destination is built then, so a caller that never asks builds none, while the strings of a bfrange array destination are decoded when the CMap is parsed. The first call for a mapped code charges the running operation's meter before building its text, and throws OperationScopeError outside one.
    */
   readonly toUnicodeText: (glyph: FontGlyph) => string | undefined;
-  /** Splits a shown string into its codes, checking maxGlyphs before each glyph is appended and counting a composite font's codespace checks in `codespace`, the count of the page. */
-  readonly glyphs: (string: Uint8Array, maxGlyphs: number, codespace: CodespaceBudget) => FontString;
+  /**
+   * Splits a shown string into its codes, checking maxGlyphs before each glyph is appended and counting a composite font's codespace checks in `codespace`, the count of the page.
+   * `held`, where given, takes the bytes of each glyph the split makes for this string alone before it is made, the model keeping no store of glyphs for reuse, or a composite font's store holding MAX_CACHED_CODES codes: STRING_SIMPLE_GLYPH_BYTES or STRING_COMPOSITE_GLYPH_BYTES for each distinct code, and STRING_GLYPH_STORE_BYTES more with the first. The result's `held` gives the total; a split that throws gives it back first. A glyph a model keeps for reuse is counted by its font cache instead.
+   */
+  readonly glyphs: (string: Uint8Array, maxGlyphs: number, codespace: CodespaceBudget, held?: HeldCount) => FontString;
 }

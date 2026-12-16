@@ -1,4 +1,5 @@
 import type { EditedObjects } from '../document/editedObjects.ts';
+import type { HeldCount } from '../error/heldCount.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfDirectObject } from '../object/pdfObject.ts';
 import type { CMapResolver } from './cmap/cmapResolver.ts';
@@ -14,6 +15,26 @@ import { instanceKey } from './drawFont.ts';
 import { DroppedFontRecords } from './droppedFontRecords.ts';
 import { BYTES_OBJECT_BYTES, loadFont } from './loadFont.ts';
 import { ReadSet } from './readSet.ts';
+
+// The bytes one load takes through the cache's `held` for the W and W2 lookups it builds.
+class MetricsHeld implements HeldCount {
+  private readonly held: HeldCount;
+  bytes = 0;
+
+  constructor(held: HeldCount) {
+    this.held = held;
+  }
+
+  reserve(bytes: number): void {
+    this.held.reserve(bytes);
+    this.bytes += bytes;
+  }
+
+  release(bytes: number): void {
+    this.held.release(bytes);
+    this.bytes -= bytes;
+  }
+}
 
 /** The counted bytes of fonts a FontCache keeps (see `FontCache`). */
 export const MAX_FONT_CACHE_BYTES: number = 16 * 1024 * 1024;
@@ -71,9 +92,13 @@ export class BoundedFonts implements ReadRecorder {
   /** The comparisons of direct font values the cache has made (DirectFontValues `compared`). */
   readonly compared: DirectFontComparisons;
   private readonly dropListeners = new Set<FontDropListener>();
+  private readonly held: HeldCount | undefined;
+  // The bytes taken through `held` for the W and W2 lookups of every load that succeeded, kept until releaseHeld, since a lookup the map no longer keeps can still be held by a model the content draws with.
+  private heldMetrics = 0;
 
-  constructor(source: FontSource & { readonly objects: EditedObjects }, cmaps: CMapResolver, includeToUnicodeWarnings: boolean) {
+  constructor(source: FontSource & { readonly objects: EditedObjects }, cmaps: CMapResolver, includeToUnicodeWarnings: boolean, held?: HeldCount) {
     this.source = source;
+    this.held = held;
     this.cmaps = cmaps;
     this.includeToUnicodeWarnings = includeToUnicodeWarnings;
     this.compared = this.values.compared;
@@ -97,6 +122,12 @@ export class BoundedFonts implements ReadRecorder {
         store: objects.store,
       },
     };
+  }
+
+  /** Gives back what the cache took through `held` for the W and W2 lookups it keeps, when its call ends. */
+  releaseHeld(): void {
+    this.held?.release(this.heldMetrics);
+    this.heldMetrics = 0;
   }
 
   /** Calls `listener` with each model the cache drops, and the bytes the model counted then, until the function returned is called. */
@@ -222,6 +253,7 @@ export class BoundedFonts implements ReadRecorder {
     if (!same && identitySerial === 0 && this.forgot) {
       reads.everything();
     }
+    const metricsHeld = this.held === undefined ? undefined : new MetricsHeld(this.held);
     const context: LoadContext = {
       source: this.recordingSource,
       cmaps: this.cmaps,
@@ -238,6 +270,7 @@ export class BoundedFonts implements ReadRecorder {
       identity,
       origins: this.origins,
       metrics,
+      metricsHeld,
       recording: { reads, recorder: this },
     };
     const parts = { key, identity, identitySerial, reads, loadRevision: checked };
@@ -251,6 +284,14 @@ export class BoundedFonts implements ReadRecorder {
       // A load that fails after the font's kept model or record was let go leaves nothing of the serial it took, so a later load of the key takes a new one when the call was edited.
       if (!loaded && (record !== undefined || changed)) {
         this.forgot = true;
+      }
+      // A load that fails keeps none of the lookups it built.
+      if (metricsHeld !== undefined) {
+        if (loaded) {
+          this.heldMetrics += metricsHeld.bytes;
+        } else {
+          metricsHeld.release(metricsHeld.bytes);
+        }
       }
     }
     if (metrics.built !== undefined) {

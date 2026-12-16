@@ -1,4 +1,5 @@
 import type { EditedObjects } from '../document/editedObjects.ts';
+import type { HeldCount } from '../error/heldCount.ts';
 import type { PdfDirectObject } from '../object/pdfObject.ts';
 import type { FontDropListener, FontRead } from './boundedFonts.ts';
 import type { CMapProvider } from './cmap/cmapProvider.ts';
@@ -19,6 +20,7 @@ export type FontRetention = 'least-recently-used' | 'whole-call';
 interface FontKeeping {
   font(value: PdfDirectObject, key: string, read: FontRead): FontModel;
   onDrop(listener: FontDropListener): () => void;
+  releaseHeld(): void;
   readonly compared: DirectFontComparisons;
 }
 
@@ -46,12 +48,23 @@ export class FontCache {
     provider: CMapProvider | undefined,
     retention: FontRetention,
     diagnostics: 'all' | 'rendering' = 'all',
+    held?: HeldCount,
   ) {
     const cmaps = new CMapResolver(source, provider);
     const includeToUnicodeWarnings = diagnostics === 'all';
     this.keeping =
-      retention === 'whole-call' ? new WholeCallFonts(source, cmaps, includeToUnicodeWarnings) : new BoundedFonts(source, cmaps, includeToUnicodeWarnings);
+      retention === 'whole-call'
+        ? new WholeCallFonts(source, cmaps, includeToUnicodeWarnings)
+        : new BoundedFonts(source, cmaps, includeToUnicodeWarnings, held);
     this.compared = this.keeping.compared;
+  }
+
+  /**
+   * Gives back what the cache took through the `held` it was made with, which its maker calls when the call ends.
+   * With `least-recently-used` retention it takes, for each successful load of a composite font that builds its W and W2 lookups, the bytes cidMetrics takes for them (ISO 32000-1:2008, 9.7.4.3), and keeps them taken until this is called, since a lookup the cache keeps for the font's identity, or one a dropped model the content still draws with holds, stays held for the call; a load that fails gives back what it took. With `whole-call` retention it takes nothing.
+   */
+  releaseHeld(): void {
+    this.keeping.releaseHeld();
   }
 
   /** Calls `listener` with each model the cache drops, and the bytes the model counted then, until the function returned is called. */

@@ -37,6 +37,11 @@ export class WholeCallFonts {
     return nothing;
   }
 
+  /** A whole-call cache takes nothing through a HeldCount, so it gives nothing back. */
+  releaseHeld(): void {
+    nothing();
+  }
+
   font(value: PdfDirectObject, key: string): FontModel {
     const kept = this.fonts.get(key);
     if (kept !== undefined) {
@@ -60,6 +65,7 @@ export class WholeCallFonts {
         identity,
         origins: this.origins,
         metrics: { kept: undefined, built: undefined },
+        metricsHeld: undefined,
         recording: undefined,
       },
       value,

@@ -3571,6 +3571,27 @@ const spentDuringPagedRead = (): number => {
   return budget.processedBytes.spent;
 };
 
+// A budget whose entry holds an entry of a second budget whose maxSourceReadBytes is one byte short of what a full save with generated object streams of the edited `pagedStreamSource` asks the source for, which refuses the save's last read of the source, made as it writes a rewritten object again under a meter of its own, and charges the first budget everything the save charged before that read.
+const refusedPagedPackedSave = (): number => {
+  const packed = { mode: 'full', objectStreams: 'generate' } as const satisfies SaveOptions;
+  const asking = edited(pagedStream());
+  const asked = createBudget([asking]);
+  asked.run(() => asking.save(packed));
+  const document = edited(pagedStream());
+  const budget = createBudget([document]);
+  let refusal: unknown;
+  budget.run(() => {
+    try {
+      createBudget([document], { maxSourceReadBytes: asked.sourceReadBytes.spent - 1 }).run(() => document.save(packed));
+    } catch (error: unknown) {
+      refusal = error;
+    }
+  });
+  expect(refusal, "The inner budget must refuse the save's last read of the source.").toBeInstanceOf(ResourceLimitError);
+  expect(refusal).toMatchObject({ reason: 'max-source-read-bytes' });
+  return budget.processedBytes.spent;
+};
+
 // A budget whose entry holds an entry of a second budget whose maxSourceReadBytes is one byte short of what rendering `pagedJpegSource` read in pages of 4,096 bytes asks the source for, which refuses the read of the JPEG's last page as the rows read its scan again, after the rows before it are charged.
 const refusedPagedJpegRead = (): number => {
   const asking = pagedStream(inputs.pagedJpegSource);
@@ -4190,6 +4211,10 @@ const chargeMeasurements = () => {
       }),
     // The original file stays in the source, read again for the read of the result and charged no processed bytes.
     'save.pagedIncremental': () => chargedPaged(document => edited(document).save({ mode: 'incremental' }).toBytes()),
+    // The unchanged objects stay in the source, read again for the read of the result and charged no processed bytes; the packed save reads the objects it writes again from the source.
+    'save.pagedFull': () => chargedPaged(document => edited(document).save({ mode: 'full' }).toBytes()),
+    'save.pagedFullPacked': () => chargedPaged(document => edited(document).save({ mode: 'full', objectStreams: 'generate' }).toBytes()),
+    'save.pagedFullPackedReadRefused': refusedPagedPackedSave,
     'checkPdfX4.paints': () => charged(paints, document => checkPdfX4(document)),
     'checkPdfX4.paintsWithoutCache': () =>
       chargedOn(() => {

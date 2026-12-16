@@ -23,6 +23,7 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `invalid-object-stream-mode` — The save options name an invalid object-stream mode.
  * - `object-streams-incremental` — An incremental save requests generation of object streams.
  * - `object-number-limit` — A save would exceed the largest supported object number.
+ * - `table-offset-limit` — A save would write a cross-reference table entry for an offset above 9,999,999,999, which the entry's ten digits cannot hold.
  * - `invalid-object-number` — A candidate object number or the first generated object stream number is not a positive safe integer.
  * - `object-number-in-use` — A candidate object number reaches or exceeds the first generated object stream number.
  * - `duplicate-object-number` — An object number is offered more than once for object-stream generation.
@@ -51,6 +52,8 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `font-face` — A face index or PostScript name selects no face of the font file, or a face index is not a safe integer of 0 or more.
  * - `font-language` — `embedFont` was given a language system for a horizontal handle, or one other than the language system of the vertical handle it already issued for the font.
  * - `line-break-input` — `lineBreaks` was given a text that is not a string, options that are not an object, or a `strictness` other than `strict`, `normal` and `loose`, which `argument` names.
+ * - `wrap-text-input` — `wrapText` was given a text that is not a string, a measure that is not a function, or a `maxWidth` that is not a number of 0 or more, which `argument` names.
+ * - `wrap-text-width` — The measure given to `wrapText` returned a value that is not a finite number of 0 or more.
  * - `budget-documents` — `createBudget` was given no document, or a value `loadDocument` did not return.
  * - `budget-options` — `createBudget` was given options that are not a plain object, that name a limit that is not a non-negative safe integer, or whose `shouldStop` is not a function.
  * - `budget-callback` — A budget entry's callback is not a function, or returned a value whose work runs when it is consumed: a thenable, an iterator or an async iterable.
@@ -61,7 +64,7 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `source-read-result` — The `read` of a loaded document's RandomAccessSource returned something other than the number of bytes asked for, such as a short count or a promise. `mustPropagate` returns true for it.
  * - `source-read-reentry` — The `read` of a loaded document's RandomAccessSource read the document it serves, or the source, again.
  * - `should-stop-reentry` — A `shouldStop` callback read an object of a loaded document while that document was parsing an object or decoding an object stream.
- * - `paged-source` — A full rewrite, `copyPage` or `placePage` was asked to copy from a document loaded from a RandomAccessSource, which holds no bytes to copy.
+ * - `paged-source` — `copyPage` or `placePage` was asked to copy from a document loaded from a RandomAccessSource, which holds no bytes to copy.
  * - `render-document` — `renderPage` was given a value `loadDocument` did not return.
  * - `render-page-index` — `renderPage` was given a page index that is not the index of a page of the document.
  * - `render-options` — `renderPage` was given options that are not an object, or an option outside its domain, which `argument` names.
@@ -90,6 +93,7 @@ export type InvalidArgumentReason =
   | 'invalid-object-stream-mode'
   | 'object-streams-incremental'
   | 'object-number-limit'
+  | 'table-offset-limit'
   | 'invalid-object-number'
   | 'object-number-in-use'
   | 'duplicate-object-number'
@@ -118,6 +122,8 @@ export type InvalidArgumentReason =
   | 'font-face'
   | 'font-language'
   | 'line-break-input'
+  | 'wrap-text-input'
+  | 'wrap-text-width'
   | 'budget-documents'
   | 'budget-options'
   | 'budget-callback'
