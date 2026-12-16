@@ -9,17 +9,20 @@ import { textPdfBytes } from '../../testing/textPdf.ts';
 
 import { RenderColours } from './renderColour.ts';
 
-// Object 20, a Separation space that is drawn, and object 21, a Separation space whose tint transform, object 99, does not exist, so that it is refused.
+// A stitching function of 85 Type 2 functions, whose 86 function objects count 264,192 bytes.
+const STITCHING = `<</FunctionType 3/Domain[0 1]/Functions[${'<</FunctionType 2/Domain[0 1]/C0[1]/C1[0]/N 1>>'.repeat(85)}]/Bounds[${Array.from({ length: 84 }, (_, bound) => String((bound + 1) / 85)).join(' ')}]/Encode[${'0 1 '.repeat(85)}]>>`;
+// Object 20, a Separation space that is drawn, and object 21, a Separation space whose tint transform, object 60, counts past what the kept spaces may count, so that it is refused.
 const SPACES = textPdfBytes({
   pages: [{ content: '0 0 1 1 re f' }],
   objects: [
     { number: 20, body: '[/Separation/Spot/DeviceGray<</FunctionType 2/Domain[0 1]/C0[1]/C1[0]/N 1>>]' },
-    { number: 21, body: '[/Separation/Other/DeviceGray 99 0 R]' },
+    { number: 21, body: '[/Separation/Big/DeviceGray 60 0 R]' },
+    { number: 60, body: STITCHING },
   ],
 });
 
 describe('the kept spaces, through held', () => {
-  it('gives back every kept space as the spaces are dropped to make room, before the space that dropped them is taken', () => {
+  it('gives back every kept space as the spaces are dropped to make room for a space whose build is then refused, keeping nothing', () => {
     const totals: Array<number> = [];
     let current = 0;
     const held = {
@@ -37,8 +40,8 @@ describe('the kept spaces, through held', () => {
       if (internals === undefined) {
         throw new Error('the document has no internals');
       }
-      // At a keptStateScaleBytes of 131,072 one space is kept, so keeping the refused space drops the drawn one.
-      const colours = new RenderColours(internals, { keptStateScaleBytes: 131_072, held });
+      // At a keptStateScaleBytes of 262,144 the kept spaces and a space being built count at most 131,072 bytes together, so the drawn space is dropped to make room for the refused one, whose tint transform alone counts past that bound.
+      const colours = new RenderColours(internals, { keptStateScaleBytes: 262_144, held });
       const seen: Array<[string, number]> = [];
       interpretPage(internals, 0, {
         paint: event => {
@@ -50,13 +53,13 @@ describe('the kept spaces, through held', () => {
       });
       return seen;
     });
-    // The drawn space counts 5,207 bytes and the refused one 825; what is taken falls to 0 at the drop, before the refused space is taken.
+    // The drawn space counts 5,207 bytes, all given back at the drop, and the refused space counts nothing.
     expect([kinds, totals]).toStrictEqual([
       [
         ['colour', 5207],
-        ['unreadable', 825],
+        ['unreadable', 0],
       ],
-      [5207, 0, 825],
+      [5207, 0],
     ]);
   });
 });
