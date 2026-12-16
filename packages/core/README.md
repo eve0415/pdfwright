@@ -45,6 +45,8 @@ Both modes use the same trailer `ID` when `fileIdentifier` is supplied or an XMP
 `document.image(options)` accepts raw `ImageOptions`: positive integer `width` and `height`, `samples`, and either an 8-bit `colorSpace` (`'DeviceGray'`, `'DeviceRGB'`, `'DeviceCMYK'` or a Separation from this document) or `'ImageMask'` with `bitsPerComponent: 1`.
 Eight-bit samples have one byte per component, in pixel order; a stencil packs each row into `Math.ceil(width / 8)` bytes.
 An optional `softMask: { width, height, samples }` has one gray byte per pixel and its own dimensions.
+With `alpha: 'last'`, 8-bit samples carry one straight (unpremultiplied) alpha byte after each pixel's colour components, so RGBA from `pngToRgba8` or a canvas `ImageData` is `colorSpace: 'DeviceRGB', alpha: 'last'`; the image is written as its colour samples plus a same-size DeviceGray soft mask without Matte, or without a soft mask when every alpha is 255 (ISO 32000-1:2008, 11.6.5.3).
+`alpha` defaults to `'none'`; `alpha: 'last'` beside a `softMask` or with `'ImageMask'`, and any other value, throw `InvalidArgumentError` with reason `invalid-image-options`.
 Image and soft-mask samples accept `Uint8Array` and `Uint8ClampedArray`; other array types throw `InvalidArgumentError` with reason `invalid-stream-data`.
 Invalid dimensions, sample lengths or bit depths throw `ValidationError` without a reason.
 
@@ -72,7 +74,8 @@ for (const document of documents) {
 const saved = documents.map(document => document.save());
 ```
 
-`PrepareImageOptions` takes the same dimensions, raw samples and optional raw soft mask, with `components` instead of `colorSpace`: 1 for gray or Separation, 3 for RGB, 4 for CMYK, and 1 for a 1-bit stencil.
+`PrepareImageOptions` takes the same dimensions, raw samples, optional raw soft mask and `alpha`, with `components` instead of `colorSpace`: 1 for gray or Separation, 3 for RGB, 4 for CMYK, and 1 for a 1-bit stencil.
+`components` counts colour components only, so RGBA is `components: 3, alpha: 'last'` and CMYK with alpha is `components: 4, alpha: 'last'`.
 Attaching requires a matching colour space and bit depth; a mismatch, a forged source handle or a Separation from another document throws `ValidationError` without a reason.
 Supplying raw or encoded image fields alongside a prepared source throws `InvalidArgumentError` with reason `invalid-image-options`.
 The returned `PdfImage` belongs to the attaching document; the prepared source can be shared by created and loaded documents, including different documents' Separations.
@@ -100,7 +103,7 @@ const image = document.image({ source, colorSpace: 'DeviceCMYK' });
 `prepareFlateImage` takes `{ width, height, components, bitsPerComponent, data, decodeParms?, softMask? }`, and `prepareJpegImage` the same with `bitsPerComponent: 8` and no `decodeParms`; the function names the image's filter, so a `filter` or `samples` field on the image throws `InvalidArgumentError` with reason `invalid-image-options`.
 The soft mask of either is an `ImageInput`: `{ samples }`, `{ data, filter: 'FlateDecode', decodeParms? }` or `{ data, filter: 'DCTDecode' }`, with its own `width` and `height`.
 Encoded `data` must be a `Uint8Array`; raw samples also accept `Uint8ClampedArray`.
-Raw and encoded fields cannot be combined, even when a field is `undefined` (`InvalidArgumentError`, `invalid-image-options`).
+Raw and encoded fields cannot be combined, even when a field is `undefined` (`InvalidArgumentError`, `invalid-image-options`); `alpha` is a raw field.
 `prepareImage` and `document.image` accept raw samples only, for the image and its soft mask; encoded data there throws `InvalidArgumentError` with reason `invalid-image-options`.
 A consumer that only imports `createDocument`, `loadDocument` or `prepareImage` does not bundle JPEG decoding or encoded image validation; one that imports `prepareFlateImage` or `prepareJpegImage` bundles both, since either accepts a Flate or JPEG soft mask.
 
@@ -1418,7 +1421,7 @@ Why an argument was refused, for the refusals reported by `InvalidArgumentError.
 - `color-conversion` — An incremental save cannot carry the colour conversion.
 - `xref-entry-offset` — An incremental save of a document loaded with `headerValidation: 'on-read'` would keep a cross-reference entry whose offset does not hold its object.
 - `invalid-save-options` — The save options are not an object or name an invalid save mode.
-- `invalid-image-options` — Image input mixes raw, encoded or prepared fields, names an invalid filter or supplies invalid limits.
+- `invalid-image-options` — Image input mixes raw, encoded or prepared fields, names an invalid filter or alpha, or supplies invalid limits.
 - `image-data-length` — Flate image data does not fill the declared row layout.
 - `image-predictor-layout` — Flate predictor parameters disagree with the image layout.
 - `image-jpeg-layout` — A JPEG frame disagrees with the declared image layout.
