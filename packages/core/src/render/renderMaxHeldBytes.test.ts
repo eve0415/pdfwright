@@ -125,6 +125,10 @@ describe('renderPage maxHeldBytes', () => {
       ],
       [['transparency-approximated', 'max-held-bytes']],
     ]);
+    // The detail names the option that refused the buffer.
+    expect(renderPage(loadDocument(group), 0, { ...OPTIONS, maxHeldBytes: 3473 }).warnings.map(({ detail }) => detail)).toStrictEqual([
+      expect.stringMatching(/since its buffer would pass maxHeldBytes$/u),
+    ]);
   });
 
   it('ends the page when the colour resolver, which a paint reaches, would pass it, rather than skipping that paint', () => {

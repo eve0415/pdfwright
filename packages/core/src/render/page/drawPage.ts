@@ -56,6 +56,7 @@ import { chargeOutlinePoints, glyphSubpaths, shapePath } from './drawText.ts';
 import { GlyphUnion } from './glyphUnion.ts';
 import { GeometryError, fillDevicePath } from './pageRender.ts';
 import { FUNCTION_LIMITS, paintStream } from './paintColour.ts';
+import { bufferLimitName } from './renderWarnings.ts';
 import { referenceSubject } from './warningSubject.ts';
 
 /** The limits that bound one object: an object past one is skipped with `paint-not-drawn` and the page goes on. A `max-held-bytes` refusal skips the object only when the reservation refused is one the paint owns, its drawing buffers (isPaintRefusal); one the call owns ends the page. */
@@ -475,7 +476,7 @@ export class PageDrawer {
         warn(
           'transparency-approximated',
           `${subject}:buffer`,
-          `${group} drawn directly at the folded alpha${event.softMask === undefined ? '' : ', unmasked'}, since its buffer would pass maxRenderBytes${also.map(words => `, ${words}`).join('')}`,
+          `${group} drawn directly at the folded alpha${event.softMask === undefined ? '' : ', unmasked'}, since its buffer would pass ${bufferLimitName(skip.reason)}${also.map(words => `, ${words}`).join('')}`,
           skip.reason,
         );
       }
@@ -503,7 +504,7 @@ export class PageDrawer {
       this.parts.warn(
         'transparency-approximated',
         `${subject}:isolated`,
-        `${group} drawn directly, since its buffer would pass maxRenderBytes, so what is blended inside it is blended with what lies below it`,
+        `${group} drawn directly, since its buffer would pass ${bufferLimitName(reason)}, so what is blended inside it is blended with what lies below it`,
         reason,
       );
     }
@@ -773,7 +774,11 @@ export class PageDrawer {
       if (skip === undefined) {
         throw error;
       }
-      this.drawHeldFlat(held, error instanceof ResourceLimitError ? 'its tile would pass maxRenderBytes' : 'its cell cannot be read', skip.reason);
+      this.drawHeldFlat(
+        held,
+        error instanceof ResourceLimitError ? `its tile would pass ${bufferLimitName(error.reason)}` : 'its cell cannot be read',
+        skip.reason,
+      );
       return { depth: 0, tile: undefined };
     }
     if (typeof tile === 'string') {
@@ -885,7 +890,7 @@ export class PageDrawer {
           if (!(error instanceof ResourceLimitError)) {
             throw error;
           }
-          this.drawHeldFlat(cell.held, 'its tile would pass maxRenderBytes', error.reason);
+          this.drawHeldFlat(cell.held, `its tile would pass ${bufferLimitName(error.reason)}`, error.reason);
           return;
         }
         folded = 4 * pixels;
