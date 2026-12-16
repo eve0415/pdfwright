@@ -957,6 +957,8 @@ The revision is raised whenever identical input and options are charged differen
 
 A refused call leaves the document as it was: `setMetadata`, `writeGtsPdfxOutputIntent`, `preparePdfX4Pages`, `convertToCmyk` and `appendContent` undo the edits they made before the refusal. `set`, `delete`, `object`, `replaceStreamData`, `setBox` and `setLastModified` read what they need before their one edit; `addResource` numbers a new stream before it reads other pages' resources, which loading has already read once.
 
+A call on a loaded document that ends with an error for which `mustPropagate` returns true, such as `ResourceLimitError` with reason `source-read-failed` when the `read` of its `RandomAccessSource` throws, or `stopped`, leaves the document's warnings as they were before the call: it drops the warnings the call reported, and forgets what it came to keep during the call of each object that the first 1,024 of those warnings name, whether a parsed object, a decoded object stream or a reference to an absent object, which it reports once. The same call made again then returns what it returns on a freshly loaded document, and `warnings` holds afterwards what it holds after that call on a freshly loaded document, so a caller whose source could not serve a read can fetch the bytes and make the call again. Each call made again is charged afresh, and can charge less than the first, since what the document kept of objects that reported nothing stays kept. A save and a read of its result are separate calls: when `toBytes` is refused, read the same result again rather than saving again. A call that ends with any other error, such as `ParseError`, keeps the warnings it reported.
+
 ## Reading font files
 
 ```ts
