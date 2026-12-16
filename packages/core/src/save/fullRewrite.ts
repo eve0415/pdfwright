@@ -711,7 +711,8 @@ export class FullRewriter {
     }
     const details = { mode: 'full', warnings: this.warnings } as const;
     const parts = this.emitter.finishParts();
-    if (this.input.produced.size === 0 && parts.every(isUint8Array)) {
+    // A document read from a RandomAccessSource saves as a StreamedSavedPdf even when it keeps no byte in the source, so that its saves share one type.
+    if (this.input.store.source.pages === undefined && this.input.produced.size === 0 && parts.every(isUint8Array)) {
       return savedPdf(parts, details);
     }
     return streamedPdf(parts, {

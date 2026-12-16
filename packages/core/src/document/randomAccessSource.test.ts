@@ -1012,6 +1012,14 @@ const manyObjects = (): Uint8Array<ArrayBuffer> =>
     },
   ]).bytes;
 
+// The document with each of its four objects replaced by its own value.
+const replaced = (document: LoadedDocument): LoadedDocument => {
+  for (const number of [1, 2, 3, 4]) {
+    document.set(pdfReference(number, 0), document.get(pdfReference(number, 0)));
+  }
+  return document;
+};
+
 describe('a full rewrite of a document read from a random-access source', () => {
   it.for([
     { xref: 'classic', pageBytes: PAGE },
@@ -1128,6 +1136,15 @@ describe('a full rewrite of a document read from a random-access source', () => 
         expect(error?.reason).toBe('stopped');
         expect(reads.length).toBe(1);
       }
+    }
+  });
+
+  it('rewrites a document whose every object was replaced as a streamed save of the bytes the same file held in one array writes', () => {
+    const bytes = filePdf([10]);
+    for (const options of [{ mode: 'full' }, GENERATE] as const) {
+      const saved = replaced(loadDocument(sourceOf(bytes), { sourcePageBytes: PAGE })).save(options);
+      const expected = replaced(loadDocument(bytes)).save(options);
+      expect([saved.kind, saved.toBytes()]).toStrictEqual(['streamed', expected.toBytes()]);
     }
   });
 
