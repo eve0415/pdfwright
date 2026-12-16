@@ -263,6 +263,18 @@ describe('the CMaps a cmapProvider supplies', () => {
     ]).toStrictEqual([2000, 2000]);
   });
 
+  it('charges a file before parsing it, so that a file past the CMap entry limit is refused for the processed bytes when they run out first', () => {
+    // 66,000 entries, past the 65,536 a CMap may define, in blocks of 100 so that the operand limit is not reached first.
+    const oversized = `1 begincodespacerange <0000> <FFFF> endcodespacerange ${`100 begincidchar ${'<0041> 7 '.repeat(100)}endcidchar `.repeat(660)}`;
+    const cmapProvider: CMapProvider = { cmap: name => (name === 'Child' ? latin1Bytes(oversized) : undefined) };
+    const rendered = (maxProcessedBytes?: number): RenderedPage =>
+      renderPage(providedPage(), 0, { size: PROVIDED_SIZE, cmapProvider, ...(maxProcessedBytes === undefined ? null : { maxProcessedBytes }) });
+    expect(() => rendered()).toThrow(ResourceLimitError);
+    expect(() => rendered()).toThrow(expect.objectContaining({ reason: 'cmap-entries' }));
+    expect(() => rendered(100_000)).toThrow(ResourceLimitError);
+    expect(() => rendered(100_000)).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
+  });
+
   it('renders at a maxProcessedBytes of what the render charges and refuses one byte under it, which smaller files fit', () => {
     const total = chargedWithProvider(1000, renderedWith);
     expect(() => renderedUnder(1000, total)).not.toThrow();
