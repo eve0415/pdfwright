@@ -24,7 +24,7 @@ export interface ImageSamples {
   decodeParms?: never;
 }
 
-/** Whether raw 8-bit samples carry alpha: `'none'`, the default, or `'last'`, one straight (unpremultiplied) alpha byte after each pixel's colour components, as in RGBA. Interleaved alpha is written as the colour samples plus a same-size DeviceGray soft mask without Matte, or as the colour samples alone when every alpha is 255 (ISO 32000-1:2008, 11.6.5.2 and 11.6.5.3, Table 145). */
+/** Whether raw 8-bit samples carry alpha: `'none'`, the default, or `'last'`, one straight (unpremultiplied) alpha byte after each pixel's colour components, as in RGBA. Interleaved alpha is written as the colour samples plus a same-size DeviceGray soft mask without Matte (ISO 32000-1:2008, 8.9.5.1, Table 89, and 11.6.5.3, Table 145). When every alpha is 255 the image is written without an SMask, so it composites through any soft mask in the graphics state, unlike one given an explicit all-255 `softMask`, which overrides that soft mask (ISO 32000-1:2008, 8.9.5.1, Table 89, SMask). */
 export type ImageAlpha = 'none' | 'last';
 
 /** Pixel dimensions with raw samples. Ordinary images use 8-bit components, stencils use packed 1-bit rows, and a gray soft mask may have its own dimensions (ISO 32000-1:2008, 8.9.5.1 and 11.6.5). Invalid raw layouts throw ValidationError; an invalid `alpha`, and `alpha: 'last'` with a soft mask or a stencil, throw InvalidArgumentError with reason `invalid-image-options`. */
@@ -233,7 +233,7 @@ export const encodeImage = (
     // The colour plane is deflated and released before the alpha plane, so one deflater is live at a time.
     const stride = components + 1;
     const data = deflatePlane(bytes, width, { offset: 0, count: components, stride });
-    // ISO 32000-1:2008, 11.6.5.2 and 11.6.5.3, Table 145: straight alpha is a same-size DeviceGray soft mask without Matte; an opaque image needs none.
+    // ISO 32000-1:2008, 8.9.5.1, Table 89, and 11.6.5.3, Table 145: straight alpha is a same-size DeviceGray soft mask without Matte. When every alpha is 255 no SMask is written, so the image composites through any soft mask in the graphics state, which an SMask would override (Table 89, SMask).
     const mask: SoftMaskRecord | undefined = isOpaque(bytes, components, stride)
       ? undefined
       : { width, height, data: deflatePlane(bytes, width, { offset: components, count: 1, stride }), filter: 'FlateDecode' };

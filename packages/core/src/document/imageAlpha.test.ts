@@ -1,4 +1,5 @@
 import type { PdfImage } from './image.ts';
+import type { LoadedDocument } from './loadDocument.ts';
 import type { PdfDocument } from './pdfDocument.ts';
 
 import fc from 'fast-check';
@@ -8,9 +9,13 @@ import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { deflateZlib } from '../flate/deflate.ts';
 import { pt } from '../length/length.ts';
+import { renderPage } from '../render/renderPage.ts';
+import { streamBody } from '../testing/pdfBuilder.ts';
+import { textPdfBytes } from '../testing/textPdf.ts';
 
 import { prepareFlateImage } from './encodedImage.ts';
 import { prepareImage } from './image.ts';
+import { loadDocument } from './loadDocument.ts';
 import { createDocument } from './pdfDocument.ts';
 import { rect } from './rect.ts';
 
@@ -76,7 +81,7 @@ const colorOf = (components: number): Uint8Array => Uint8Array.from({ length: 6 
 const varyingAlpha = Uint8Array.of(255, 0, 77, 128, 200, 31);
 
 describe.each(entries)('%s with interleaved alpha', (_name, attach) => {
-  // ISO 32000-1:2008, 11.6.5.2 and 11.6.5.3, Table 145: straight alpha is a same-size DeviceGray soft mask without Matte.
+  // ISO 32000-1:2008, 8.9.5.1, Table 89, and 11.6.5.3, Table 145: straight alpha is a same-size DeviceGray soft mask without Matte.
   it.each(['DeviceGray', 'DeviceRGB', 'DeviceCMYK'] as const)('writes %s samples with alpha as the colour samples and a same-size soft mask', colorSpace => {
     const components = componentsOf[colorSpace];
     const color = colorOf(components);
@@ -93,7 +98,7 @@ describe.each(entries)('%s with interleaved alpha', (_name, attach) => {
     expect(savedWith(attach, { width: 3, height: 2, colorSpace: 'DeviceRGB', samples: clamped, alpha: 'last' })).toStrictEqual(split);
   });
 
-  // ISO 32000-1:2008, 11.6.5.3: a soft mask of all 255 leaves every sample opaque, as no soft mask does; one alpha below 255 needs one.
+  // An alpha of all 255 is written without an SMask, which composites differently from an all-255 SMask only under a soft mask in the graphics state (ISO 32000-1:2008, 8.9.5.1, Table 89, SMask), as the render test below shows; one alpha below 255 needs one.
   it('writes no soft mask when every alpha is 255, and one when the last alpha is 254', () => {
     const color = colorOf(3);
     const opaque = new Uint8Array(6).fill(255);
@@ -132,6 +137,60 @@ describe.each(entries)('%s with interleaved alpha', (_name, attach) => {
     const attempt = () => savedWith(attach, { width: 3, height: 2, colorSpace: 'DeviceRGB', samples: interleave(colorOf(3), varyingAlpha, 3), ...fields });
     expect(attempt).toThrow(InvalidArgumentError);
     expect(attempt).toThrow(expect.objectContaining({ reason: 'invalid-image-options' }));
+  });
+});
+
+// A 6 by 1 point page whose content sets a luminosity soft mask of 153 over columns 0 to 2, 51 over column 3 and 0 over columns 4 and 5, rendered at one pixel per point.
+const maskedPage = (): Uint8Array =>
+  textPdfBytes({
+    pages: [{ content: '/Sm gs', mediaBox: '0 0 6 1', resources: '/ExtGState<</Sm<</SMask<</S/Luminosity/G 5 0 R>>>>>>' }],
+    objects: [
+      {
+        number: 5,
+        body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 6 1]/Group<</S/Transparency/CS/DeviceGray>>', '0.6 g 0 0 3 1 re f 0.2 g 3 0 1 1 re f'),
+      },
+    ],
+  });
+const RED = [255, 0, 0, 255];
+const WHITE = [255, 255, 255, 255];
+// Opaque red at coverage c over white is (255, 255 − c, 255 − c) (ISO 32000-1:2008, 11.3.6).
+const red = (coverage: number) => [255, 255 - coverage, 255 - coverage, 255];
+const redSamples = (components: 3 | 4) =>
+  Uint8Array.from({ length: 6 * components }, (_, index) => (index % components === 0 || index % components === 3 ? 255 : 0));
+
+const pixelsWith = (register: (document: LoadedDocument) => PdfImage): Array<Array<number>> => {
+  const document = loadDocument(maskedPage());
+  const handle = register(document);
+  document.page(0).appendContent(
+    content => {
+      content.image(handle, [6, 0, 0, 1, 0, 0]);
+    },
+    { isolate: false },
+  );
+  const page = renderPage(loadDocument(document.save().toBytes()), 0, { size: { kind: 'resolution', pixelsPerInch: 72 } });
+  return Array.from({ length: page.width * page.height }, (_, index) => Array.from(page.rgba.subarray(index * 4, index * 4 + 4)));
+};
+
+describe('interleaved alpha under a soft mask in the graphics state', () => {
+  // ISO 32000-1:2008, 8.9.5.1, Table 89, SMask: an SMask "shall override the current soft mask in the graphics state", while without one "the current soft mask in the graphics state may still apply".
+  it('composites an all-255 alpha through the soft mask, and an explicit all-255 soft mask over it', () => {
+    const opaque = new Uint8Array(6).fill(255);
+    expect([
+      pixelsWith(document => document.image({ width: 6, height: 1, colorSpace: 'DeviceRGB', bitsPerComponent: 8, samples: redSamples(4), alpha: 'last' })),
+      pixelsWith(document =>
+        document.image({
+          width: 6,
+          height: 1,
+          colorSpace: 'DeviceRGB',
+          bitsPerComponent: 8,
+          samples: redSamples(3),
+          softMask: { width: 6, height: 1, samples: opaque },
+        }),
+      ),
+    ]).toStrictEqual([
+      [red(153), red(153), red(153), red(51), WHITE, WHITE],
+      [RED, RED, RED, RED, RED, RED],
+    ]);
   });
 });
 
