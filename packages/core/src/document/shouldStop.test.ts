@@ -125,11 +125,12 @@ const segmentsOf = (bytes: Uint8Array, size: number): Array<Uint8Array> =>
 const PAGING = { sourcePageBytes: 4096, sourceCacheBytes: 8192 } as const;
 const SIZE = { size: { kind: 'fit', width: 4, height: 4 } } as const;
 
-// A RandomAccessSource over `bytes` that records each read in `events`.
-const pagedSource = (bytes: Uint8Array, events: Array<string>) => ({
+// A RandomAccessSource over `bytes` that records each read in `events` and its length in `lengths`.
+const pagedSource = (bytes: Uint8Array, events: Array<string>, lengths: Array<number> = []) => ({
   byteLength: bytes.length,
   read(offset: number, target: Uint8Array): number {
     events.push('read');
+    lengths.push(target.length);
     target.set(bytes.subarray(offset, offset + target.length));
     return target.length;
   },
@@ -427,6 +428,18 @@ describe('shouldStop', () => {
         stopAt,
         reads,
       ]);
+    });
+    it('stops at the ask before a read before charging the read, so the stop wins over a maxSourceReadBytes the read would pass', () => {
+      const plain: Array<number> = [];
+      loadDocument(pagedSource(bytes, [], plain), PAGING);
+      const first = plain[0] ?? Number.NaN;
+      const lengths: Array<number> = [];
+      let asks = 0;
+      // Ask 3 comes before the second read, which an allowance of exactly the first read's length refuses once charged.
+      const ended = outcome(() => {
+        loadDocument(pagedSource(bytes, [], lengths), { ...PAGING, maxSourceReadBytes: first, shouldStop: () => ++asks >= 3 });
+      });
+      expect([ended, lengths]).toStrictEqual(['stopped', [first]]);
     });
     it('asks the shouldStop of a budget once before each read its entry makes', () => {
       const events: Array<string> = [];
