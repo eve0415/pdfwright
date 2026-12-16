@@ -7,6 +7,7 @@ import { describe, expect, it } from 'vitest';
 
 import { ByteWriter } from '../bytes/byteWriter.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
+import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { processedBytesBudget } from '../error/workBudget.ts';
 import { decodeStream } from '../filter/decodeStream.ts';
 import { inflateZlib } from '../flate/inflate.ts';
@@ -197,6 +198,20 @@ const readPredicted = (entries: ReadonlyMap<number, Entry>, size: number): Reado
   );
   return readXrefStream(new ByteSource(latin1Bytes(`9 0 obj\n${latin1Text(value)}\nendobj\n`)), 0, context).entries;
 };
+
+describe('cross-reference stream data', () => {
+  // One row of the largest safe width asks for an array every runtime refuses, without the test holding one.
+  it('throws ResourceLimitError allocation-failed with the bytes asked for when the rows cannot be allocated', () => {
+    let refusal: unknown;
+    try {
+      streamData([{ objectNumber: 1, type: 1, field: 15, generation: 0 }], [Number.MAX_SAFE_INTEGER - 1, 0]);
+    } catch (error: unknown) {
+      refusal = error;
+    }
+    expect(refusal).toBeInstanceOf(ResourceLimitError);
+    expect(refusal).toMatchObject({ reason: 'allocation-failed', length: Number.MAX_SAFE_INTEGER });
+  });
+});
 
 describe('predicted cross-reference streams', () => {
   it('writes one-byte offsets as rows that each subtract the row above, wrapping below zero', () => {

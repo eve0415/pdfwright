@@ -8,6 +8,7 @@ import fc from 'fast-check';
 import { describe, expect, it, vi } from 'vitest';
 
 import { pdfDate } from '../date/pdfDate.ts';
+import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { ValidationError } from '../error/validationError.ts';
@@ -131,6 +132,40 @@ describe('appending page content', () => {
     expect(() => {
       document.page(0).appendContent(proxied, { isolate: false });
     }).toThrow(expect.objectContaining({ constructor: ValidationError, reason: 'raw-content-unchecked' }));
+  });
+
+  it('throws ResourceLimitError allocation-failed with the bytes asked for when raw content reports more bytes than can be allocated', () => {
+    const document = load(page('/Resources<<>>'));
+    // Only the length is read before the copy is allocated.
+    const reported = new Proxy(latin1Bytes('n'), { get: (_, key) => (key === 'length' ? Number.MAX_SAFE_INTEGER : undefined) });
+    const append = () => {
+      document.page(0).appendContent(reported);
+    };
+    expect(append).toThrow(ResourceLimitError);
+    expect(append).toThrow(expect.objectContaining({ reason: 'allocation-failed', length: Number.MAX_SAFE_INTEGER }));
+  });
+
+  it.each([-1, 1.5, Number.NaN, 2 ** 53])('refuses raw content whose length is %d with InvalidArgumentError invalid-stream-data', length => {
+    const document = load(page('/Resources<<>>'));
+    const reported = new Proxy(latin1Bytes('n'), { get: (_, key) => (key === 'length' ? length : undefined) });
+    const append = () => {
+      document.page(0).appendContent(reported);
+    };
+    expect(append).toThrow(InvalidArgumentError);
+    expect(append).toThrow(expect.objectContaining({ reason: 'invalid-stream-data' }));
+  });
+
+  it('appends empty raw content as an empty stream, after a separating newline when the page has content', () => {
+    const plain = load(page('/Contents 4 0 R/Resources<<>>'));
+    plain.page(0).appendContent(new Uint8Array(), { isolate: false });
+    const empty = load(page('/Resources<<>>'));
+    empty.page(0).appendContent(new Uint8Array(), { isolate: false });
+    expect([object(plain, 3), content(plain, 5), object(empty, 3), content(empty, 5)]).toStrictEqual([
+      '<</Type/Page/Parent 2 0 R/Contents[4 0 R 5 0 R]/Resources<<>>>>',
+      '\n',
+      '<</Type/Page/Parent 2 0 R/Resources<<>>/Contents 5 0 R>>',
+      '',
+    ]);
   });
 
   it('writes the raw bytes it checked when a proxy changes them after the check', () => {
