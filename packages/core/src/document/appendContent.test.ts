@@ -8,6 +8,7 @@ import fc from 'fast-check';
 import { describe, expect, it, vi } from 'vitest';
 
 import { pdfDate } from '../date/pdfDate.ts';
+import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { ValidationError } from '../error/validationError.ts';
@@ -131,6 +132,27 @@ describe('appending page content', () => {
     expect(() => {
       document.page(0).appendContent(proxied, { isolate: false });
     }).toThrow(expect.objectContaining({ constructor: ValidationError, reason: 'raw-content-unchecked' }));
+  });
+
+  it('throws ResourceLimitError allocation-failed with the bytes asked for when raw content reports more bytes than can be allocated', () => {
+    const document = load(page('/Resources<<>>'));
+    // Only the length is read before the copy is allocated.
+    const reported = new Proxy(latin1Bytes('n'), { get: (_, key) => (key === 'length' ? Number.MAX_SAFE_INTEGER : undefined) });
+    const append = () => {
+      document.page(0).appendContent(reported);
+    };
+    expect(append).toThrow(ResourceLimitError);
+    expect(append).toThrow(expect.objectContaining({ reason: 'allocation-failed', length: Number.MAX_SAFE_INTEGER }));
+  });
+
+  it.each([-1, 1.5, Number.NaN])('refuses raw content whose length is %d with InvalidArgumentError invalid-stream-data', length => {
+    const document = load(page('/Resources<<>>'));
+    const reported = new Proxy(latin1Bytes('n'), { get: (_, key) => (key === 'length' ? length : undefined) });
+    const append = () => {
+      document.page(0).appendContent(reported);
+    };
+    expect(append).toThrow(InvalidArgumentError);
+    expect(append).toThrow(expect.objectContaining({ reason: 'invalid-stream-data' }));
   });
 
   it('writes the raw bytes it checked when a proxy changes them after the check', () => {

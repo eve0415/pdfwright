@@ -11,6 +11,7 @@ import type { PathCommand } from './pathShape.ts';
 import type { Separation } from './separation.ts';
 import type { TextBuilder, TextStateKnowledge } from './textObject.ts';
 
+import { allocate } from '../error/allocation.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { formatLength } from '../length/length.ts';
@@ -259,7 +260,7 @@ const normalizeGraphicsState = (options: GraphicsStateOptions, state: CurrentGra
 
 /** Wraps content in q and Q to save and restore the graphics state (ISO 32000-1:2008, 8.4.2). */
 export const isolateContent = (data: Uint8Array): Uint8Array => {
-  const isolated = new Uint8Array(data.length + 4);
+  const isolated = allocate(Uint8Array, data.length + 4, 'the isolated content');
   isolated.set([0x71, 0x0a], 0);
   isolated.set(data, 2);
   isolated.set([0x51, 0x0a], data.length + 2);
