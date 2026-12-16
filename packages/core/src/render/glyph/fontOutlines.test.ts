@@ -1360,7 +1360,7 @@ const ALL_CODES = Uint8Array.from({ length: 256 }, (_, code) => code);
 // The program of `writtenInFont`.
 const NAMED_PROGRAM = cffTable({ glyphs: NAMED_GLYPHS, keying: { kind: 'name', encoding: ROTATED } });
 
-// The result for each code from 0 to 255 and the processed bytes making the outlines and reading them charge, for the font `font` of a document of its own whose cache of parsed objects keeps only the object parsed last, so that each object the outlines read is parsed and charged again, read through outlineFont or, `asWritten`, through the same OutlineFont with the FontDescriptor and Encoding entries as written; with `provided`, the outlines are read from the program in place of the descriptor's, as for a program fontProvider gives.
+// The result for each code from 0 to 255 and the processed bytes making the outlines and reading them charge, for the font `font` of a document of its own that holds only the object parsed last in an operation and none between operations, so that each object the outlines read is parsed and charged again, read through outlineFont or, `asWritten`, through the same OutlineFont with the FontDescriptor and Encoding entries as written; with `provided`, the outlines are read from the program in place of the descriptor's, as for a program fontProvider gives.
 const everyCode = (
   font: string,
   objects: ReadonlyArray<TestObject>,

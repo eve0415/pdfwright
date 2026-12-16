@@ -640,7 +640,7 @@ describe('what fontProvider gave, in a call with no edit', () => {
         },
       }),
     );
-    expect({ asked, charged: budget.processedBytes.spent }).toStrictEqual({ asked: ['Foo', 'Bar'], charged: 49_583 });
+    expect({ asked, charged: budget.processedBytes.spent }).toStrictEqual({ asked: ['Foo', 'Bar'], charged: 52_518 });
   });
 });
 
