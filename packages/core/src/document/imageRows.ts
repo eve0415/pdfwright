@@ -253,7 +253,7 @@ const openJpegImage = (image: JpegImage): (() => Generator<Uint8Array<ArrayBuffe
     channels: image.components,
     scaleOf: undefined,
   });
-  // The rows follow the frame, which takes precedence over Width and Height, as PDFium, pdf.js and MuPDF read it; ISO 32000-1:2008, 7.4.8 and 8.9.5.1 do not say which applies.
+  // The rows follow the frame, which takes precedence over Width and Height, as renderPage reads it; ISO 32000-1:2008, 7.4.8 and 8.9.5.1 do not say which applies.
   const { jpeg } = opened;
   checkRow(jpeg.width * jpeg.components, 'an image row', maxRowBytes);
   const { onWarning } = image;
