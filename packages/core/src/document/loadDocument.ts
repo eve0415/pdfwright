@@ -133,7 +133,7 @@ export interface LoadOptions {
    */
   sourceCacheBytes?: number;
   /**
-   * For a RandomAccessSource, the most bytes one operation may ask the source's `read` for, each page counted by its length every time it is read, a page the cache dropped and read again included, and each range read whole by its length; loading is one operation too. Unbounded by default and when `Infinity`, the value `limits` reports for an unbounded allowance.
+   * For a RandomAccessSource, the most bytes one operation may ask the source's `read` for, each page counted by its length every time it is read, a page the cache dropped and read again included, and each range read whole by its length; loading is one operation too. A read of this source made by an operation on another document, such as a save or render of a target holding stream data copied from this document with streamData 'view', also counts against it, as an allowance of its own for each such operation. Unbounded by default and when `Infinity`, the value `limits` reports for an unbounded allowance.
    * Unlike what `maxProcessedBytes` counts, what this counts depends on `sourceCacheBytes` and on the pages earlier calls left in the cache, so the call it refuses does too. `createBudget` makes a budget that charges several calls to one allowance no larger than this. Past it, ResourceLimitError with reason `max-source-read-bytes`, before the read's array is allocated or the source is asked.
    * Never reached for a Uint8Array or an array of them, which are not read; a value other than a non-negative safe integer or `Infinity` throws InvalidArgumentError for any input.
    */
