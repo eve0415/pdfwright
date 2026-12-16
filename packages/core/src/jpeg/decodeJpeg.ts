@@ -8,6 +8,7 @@ import type { Component, EntropyReader, Frame, HuffmanTable, ScanComponent, Segm
 import { borrowBytes } from '../bytes/fixedBytes.ts';
 import { isUint8Array } from '../bytes/isUint8Array.ts';
 import { byteAt, byteView, SpanView } from '../bytes/spanView.ts';
+import { allocateBytes } from '../error/allocation.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
@@ -773,7 +774,7 @@ const rowBytes = (frame: Frame, blockSize: BlockSize): number => {
 const rowPlanes = (frame: Frame, mcuColumns: number, blockSize: BlockSize): Array<Plane> =>
   frame.components.map(component => {
     const width = mcuColumns * component.horizontal * blockSize;
-    return { width, samples: new Uint8Array(width * component.vertical * blockSize) };
+    return { width, samples: allocateBytes(width * component.vertical * blockSize, "an MCU row of a JPEG component's samples") };
   });
 
 const createBlockTransform = () => ({
@@ -868,7 +869,7 @@ const renderRow = (
   width: number,
 ): Uint8Array<ArrayBuffer> => {
   const { frame } = scan;
-  const output = new Uint8Array(width * frame.components.length);
+  const output = allocateBytes(width * frame.components.length, 'a row of JPEG samples');
   upsample(frame, planes, localY, output);
   if (scan.conversion === 'ycbcr') {
     convertYcbcr(output, 3);
@@ -1417,6 +1418,7 @@ const decodeWith = (data: ByteView, options: DecodeJpegOptions, rowByRow: boolea
  * A progressive frame's scans follow T.81's progression: a component's first DC scan before its AC scans, one first scan for each coefficient, and each refinement one bit below the scan before it; AC scans and refinements may be absent, so a file of DC scans alone is decoded.
  * Each component is upsampled to the frame's largest factors by replication, the nearest-neighbour rule libjpeg uses with fancy upsampling off where each factor divides the largest one (libjpeg refuses other ratios); libjpeg's default "fancy" upsampling interpolates 2:1 chroma instead, so its samples can differ by a few levels near edges in a subsampled component.
  * Lossless, hierarchical, arithmetic-coded and 12-bit files and frames of 2 or more than 4 components throw UnsupportedFeatureError with a `jpeg-*` reason; malformed files, including an interleaved MCU of more than 10 data units, a Huffman table that a scan selects whose code lengths oversubscribe the tree, a DC Huffman table that a scan selects listing a category above 11, a component coded in no scan, a sequential component coded in two, and a progressive scan out of order, throw ParseError with an `image-*` reason; files past `maxDecodedBytes`, `maxRowBytes`, `maxCoefficientBytes`, `maxScans` or `maxDecodeSteps` throw ResourceLimitError; invalid options throw InvalidArgumentError.
+ * A coefficient buffer, row buffer or ICC profile within its limit that the engine cannot allocate throws ResourceLimitError with reason `allocation-failed`.
  */
 export const decodeJpeg = (input: MemoryStreamBytes, options: DecodeJpegOptions = {}): DecodedJpeg => decodeWith(inputView(input), options, false);
 

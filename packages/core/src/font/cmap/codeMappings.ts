@@ -1,5 +1,7 @@
 import type { CMapCode } from './mappingTable.ts';
 
+import { allocate } from '../../error/allocation.ts';
+
 import { MappingTable } from './mappingTable.ts';
 
 // Text of UTF-16 code units, each lone surrogate read as U+FFFD (ECMAScript, String.prototype.toWellFormed).
@@ -12,15 +14,21 @@ export interface UnicodeText {
   readonly text: () => string;
 }
 
-/** A typed array that grows by doubling, for what a CMap file defines while it is read. */
-export class GrowingArray<T extends Uint8Array | Uint16Array> {
-  private readonly allocate: (length: number) => T;
+/** A typed array that grows by doubling, for what a CMap file defines while it is read; an array the engine cannot allocate throws ResourceLimitError with reason `allocation-failed`, `what` naming it. */
+export class GrowingArray<T extends Uint8Array<ArrayBuffer> | Uint16Array<ArrayBuffer>> {
+  private readonly Type: { new (length: number): T; readonly BYTES_PER_ELEMENT: number };
+  private readonly what: string;
   private data: T;
   length: number = 0;
 
-  constructor(allocate: (length: number) => T, capacity: number) {
-    this.allocate = allocate;
-    this.data = allocate(capacity);
+  constructor(Type: { new (length: number): T; readonly BYTES_PER_ELEMENT: number }, capacity: number, what: string) {
+    this.Type = Type;
+    this.what = what;
+    this.data = this.allocate(capacity);
+  }
+
+  private allocate(length: number): T {
+    return allocate(this.Type, length, this.what);
   }
 
   push(values: ArrayLike<number>): void {
@@ -126,7 +134,7 @@ export class UnicodeColumns {
   private readonly starts: Array<number> = [];
   private readonly counts: Array<number> = [];
   private readonly strings: Array<number> = [];
-  private readonly units: GrowingArray<Uint16Array> = new GrowingArray(length => new Uint16Array(length), 64);
+  private readonly units: GrowingArray<Uint16Array<ArrayBuffer>> = new GrowingArray(Uint16Array, 64, 'the code units of CMap destinations');
   private entries: number = 0;
 
   /** Each array destination's strings, each other mapping one: the entries a usecmap chain counts. */
@@ -177,10 +185,10 @@ export class UnicodeColumns {
       }
     }
     const packed = {
-      starts: new Uint32Array(order.length),
-      counts: new Uint16Array(order.length),
-      strings: new Uint32Array(stringTotal),
-      units: new Uint16Array(unitTotal),
+      starts: allocate(Uint32Array, order.length, 'the starts of packed CMap destinations'),
+      counts: allocate(Uint16Array, order.length, 'the lengths of packed CMap destinations'),
+      strings: allocate(Uint32Array, stringTotal, 'the strings of packed CMap destinations'),
+      units: allocate(Uint16Array, unitTotal, 'the code units of packed CMap destinations'),
     };
     let unitAt = 0;
     let stringAt = 0;

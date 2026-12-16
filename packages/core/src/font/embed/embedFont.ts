@@ -10,6 +10,7 @@ import type { VerticalSelections } from './verticalText.ts';
 
 import { withDocumentOperation } from '../../document/documentInternals.ts';
 import { fontHostOf } from '../../document/fontRecord.ts';
+import { allocateBytes } from '../../error/allocation.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { shownValue } from '../../error/shownValue.ts';
@@ -68,7 +69,7 @@ const createFontRecord = (font: OpenTypeFont, internals: OpenTypeInternals, prog
     const additions: Array<EncodedTextUnit> = [];
     let bytes = unicodeBytes;
     let copied = programBytes;
-    const codes = new Uint8Array(2 * units.length);
+    const codes = allocateBytes(2 * units.length, "the codes of a text's units");
     for (const [index, unit] of units.entries()) {
       // The first glyph for a source uses the source string itself as its key unless the code is for a positioned mark.
       let key = unit.positioned === true ? markKey(unit.glyph) : unit.text;

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { createColorTransform } from '../color/createColorTransform.ts';
 import { iccProfile, lut8 } from '../color/testing/iccProfiles.ts';
+import { ResourceLimitError } from '../error/resourceLimitError.ts';
 
 import { convertImageRow, imageByteRows, readImageSample } from './imageRows.ts';
 
@@ -12,6 +13,11 @@ const destination = iccProfile({
   pcsToDevice: { 0: lut8(3, 4, ([red = 0, green = 0, blue = 0]) => [red * 255, green * 255, blue * 255, (1 - red) * 255]) },
 });
 const transform = createColorTransform({ kind: 'icc', profile: source }, destination, { intent: 'relativeColorimetric', blackPointCompensation: false });
+
+// 2^48 pixels of four output bytes each, 2^50 bytes, past the memory any engine maps for one array (ECMA-262 16th edition (ES2025), 6.2.9.1).
+const convertTooMuch = (): void => {
+  convertImageRow(new Uint8Array(0), { width: 2 ** 48, channels: 3, bits: 8, transform, decode: undefined });
+};
 
 describe('image row samples', () => {
   // ISO 32000-1:2008, 8.9.3: samples occupy the high-order bits first, including both bytes of a 16-bit component.
@@ -72,6 +78,11 @@ describe('image row samples', () => {
         matte: { values: [0.2, 0.4, 0.6], alpha: Float64Array.of(0, 0.5, 0.25, 1) },
       }),
     ).toStrictEqual(Uint8Array.of(51, 102, 153, 204, 89, 158, 227, 166, 0, 255, 0, 255, 17, 34, 51, 238));
+  });
+
+  it('throws ResourceLimitError allocation-failed with the bytes of a converted row the engine cannot allocate', () => {
+    expect(convertTooMuch).toThrow(ResourceLimitError);
+    expect(convertTooMuch).toThrow(expect.objectContaining({ reason: 'allocation-failed', length: 2 ** 50 }));
   });
 
   it('borrows complete rows and assembles rows split across spans without changing their bytes', () => {

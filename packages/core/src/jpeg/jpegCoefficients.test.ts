@@ -2,7 +2,9 @@ import type { Frame } from './jpegSyntax.ts';
 
 import { describe, expect, it } from 'vitest';
 
-import { coefficientBytes, nonInterleavedGrid, paddedGrids } from './jpegCoefficients.ts';
+import { ResourceLimitError } from '../error/resourceLimitError.ts';
+
+import { allocateCoefficients, coefficientBytes, nonInterleavedGrid, paddedGrids } from './jpegCoefficients.ts';
 
 // A frame of the given size whose components take the sampling factor bytes in order, as frameHeader returns it for three or four components.
 const frameOf = (width: number, height: number, sampling: ReadonlyArray<number>): Frame => {
@@ -24,6 +26,11 @@ const nonInterleaved = (frame: Frame): Array<string> =>
 
 const padded = (frame: Frame): Array<string> => paddedGrids(frame).map(grid => `${String(grid.columns)}x${String(grid.rows)}`);
 
+// A forged frame of 2^24 × 2^25 pixels has 2^43 blocks of 64 two-byte coefficients, 2^50 bytes, past the memory any engine maps for one array (ECMA-262 16th edition (ES2025), 6.2.9.1).
+const allocateTooMuch = (): void => {
+  allocateCoefficients(frameOf(2 ** 24, 2 ** 25, [0x11]));
+};
+
 describe('jpeg coefficient grids', () => {
   // The non-interleaved grids are libjpeg-turbo 2.1.5's width_in_blocks × height_in_blocks for the same frames, read through jpeg_read_coefficients.
   it.each([
@@ -39,5 +46,10 @@ describe('jpeg coefficient grids', () => {
     expect(coefficientBytes(frameOf(25, 17, [0x32, 0x21, 0x11]))).toBe(36 * 128);
     // Four components sampled 3 × 3 over 65,535 × 65,535 pixels: 2,731 × 2,731 MCUs of 9 blocks each, past 2³².
     expect(coefficientBytes(frameOf(65_535, 65_535, [0x33, 0x33, 0x33, 0x33]))).toBe(34_368_127_488);
+  });
+
+  it('throws ResourceLimitError allocation-failed with the bytes of a coefficient buffer the engine cannot allocate', () => {
+    expect(allocateTooMuch).toThrow(ResourceLimitError);
+    expect(allocateTooMuch).toThrow(expect.objectContaining({ reason: 'allocation-failed', length: 2 ** 50 }));
   });
 });

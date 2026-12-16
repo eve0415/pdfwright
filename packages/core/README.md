@@ -306,7 +306,7 @@ const rgba = pngToRgba8(png);
 - `palette` (RGB byte triples), `paletteAlpha` (an indexed image's `tRNS` table, which may be shorter than the palette) and `transparentColor` (a grey or truecolour image's `tRNS` key, in stored sample values) describe transparency.
 - `iccProfile` (`{ name, profile }`, the inflated `iCCP` profile as bytes), `srgbIntent` (the `sRGB` rendering intent), `gamma` (the `gAMA` value as stored, gamma × 100,000) and `chromaticities` (the eight `cHRM` values as stored, × 100,000) are passed through as data and never applied.
 
-`pngToRgba8(png: DecodedPng): Uint8Array` converts a decoded PNG to 8-bit RGBA with straight (unassociated) alpha, four bytes per pixel. 1-, 2- and 4-bit samples are scaled exactly (× 255, × 85, × 17), 16-bit samples are reduced to their high byte (`v >> 8`, which can differ by one from the rounding PNG Third Edition, 13.12 describes), palette entries and `tRNS` supply colour and alpha, and a colour key is matched at the stored sample depth.
+`pngToRgba8(png: DecodedPng): Uint8Array` converts a decoded PNG to 8-bit RGBA with straight (unassociated) alpha, four bytes per pixel. 1-, 2- and 4-bit samples are scaled exactly (× 255, × 85, × 17), 16-bit samples are reduced to their high byte (`v >> 8`, which can differ by one from the rounding PNG Third Edition, 13.12 describes), palette entries and `tRNS` supply colour and alpha, and a colour key is matched at the stored sample depth. Before it allocates anything, it throws `InvalidArgumentError` with reason `'decoded-png'` for a `width` or `height` that is not a non-negative safe integer, with `argument` `png.width` or `png.height`, and for a width × height × 4 byte count past 2^53 − 1, with `argument` `png`; an output array the engine cannot allocate throws `ResourceLimitError` with reason `'allocation-failed'`.
 
 An unknown ancillary chunk and bytes after `IEND` are ignored.
 
@@ -1438,7 +1438,7 @@ Noto Sans CJK JP (Debian's fonts-noto-cjk 20240730) draws the ordinary glyphs fo
 
 Why an argument was refused, for the refusals reported by `InvalidArgumentError.reason`.
 
-`InvalidArgumentError.argument` names the argument refused where the refusal names one: a parameter's name, followed by the path to the option or field within it, such as `options.size.width`. The `render-options`, `render-page-index`, `png-page`, `png-options`, `resample-rows` and `resample-options` refusals carry it. So does the refusal of a `headerValidation` other than `'all'` and `'on-read'` in `loadDocument`'s options, which has no reason.
+`InvalidArgumentError.argument` names the argument refused where the refusal names one: a parameter's name, followed by the path to the option or field within it, such as `options.size.width`. The `render-options`, `render-page-index`, `png-page`, `png-options`, `decoded-png`, `resample-rows` and `resample-options` refusals carry it. So does the refusal of a `headerValidation` other than `'all'` and `'on-read'` in `loadDocument`'s options, which has no reason.
 
 - `metadata-history` — An incremental save would keep superseded metadata in an earlier revision.
 - `signed-document` — The requested edit or save mode would invalidate signatures without permission.
@@ -1506,6 +1506,7 @@ Why an argument was refused, for the refusals reported by `InvalidArgumentError.
 - `render-options` — `renderPage` was given options that are not an object, or an option outside its domain, which `argument` names.
 - `png-page` — `encodePng` was given a page that is not an object, or whose `width`, `height` or `rgba` no PNG can be encoded from, which `argument` names.
 - `png-options` — `encodePng` was given options that are not an object, or an option outside its domain, which `argument` names.
+- `decoded-png` — `pngToRgba8` was given a PNG whose `width` or `height` is not a non-negative safe integer, which `argument` names, or whose width × height × 4 bytes pass 2^53 − 1, with `argument` `png`.
 - `resample-rows` — `resampleRows` was given rows that are not iterable, or a row that is not a `Uint8Array` of the row size its options give; `argument` is `rows`.
 - `resample-options` — `resampleRows` was given options that are not an object, an option outside its domain, or a target larger than the source on either axis, which `argument` names.
 - `page-box-name` — `LoadedPage.geometry` was given a box that is not MediaBox, CropBox, BleedBox, TrimBox or ArtBox.

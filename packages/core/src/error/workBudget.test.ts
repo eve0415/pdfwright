@@ -456,6 +456,7 @@ const propagatedArguments = {
   'render-options': false,
   'png-page': false,
   'png-options': false,
+  'decoded-png': false,
   'resample-rows': false,
   'resample-options': false,
   'page-box-name': false,

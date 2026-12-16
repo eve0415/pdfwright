@@ -1,3 +1,4 @@
+import { allocateBytes } from '../error/allocation.ts';
 import { InvalidProfileError } from '../error/invalidProfileError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
@@ -209,6 +210,12 @@ const readStructure = <Buffer extends ArrayBufferLike>(source: Uint8Array, retai
   return { header, tags, identity, bytes, warnings };
 };
 
-export const parseIccStructure = (source: Uint8Array): IccStructure<ArrayBuffer> => readStructure(source, bytes => Uint8Array.from(bytes));
+const copyProfile = (bytes: Uint8Array): Uint8Array<ArrayBuffer> => {
+  const copy = allocateBytes(bytes.length, 'a copy of an ICC profile');
+  copy.set(bytes);
+  return copy;
+};
+
+export const parseIccStructure = (source: Uint8Array): IccStructure<ArrayBuffer> => readStructure(source, copyProfile);
 
 export const parseBorrowedIccStructure = (source: Uint8Array): IccStructure<ArrayBufferLike> => readStructure(source, bytes => bytes);

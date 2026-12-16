@@ -182,7 +182,7 @@ export const NO_CMAP_PROBLEMS: CMapProblems = new CMapProblems(undefined);
 export class ProblemLog {
   private readonly codes: Array<number> = [];
   private readonly values: Array<number> = [];
-  private readonly shown = new GrowingArray(length => new Uint8Array(length), 16);
+  private readonly shown = new GrowingArray(Uint8Array, 16, 'the codes of CMap problems');
   private ending: string | undefined = undefined;
 
   fixed(detail: FixedDetail): void {
