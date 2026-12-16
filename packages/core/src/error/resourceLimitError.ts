@@ -102,6 +102,7 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `render-image-weights` — Weights the box filter of one image or mask drawn by renderPage counts along its axes, each a count of samples times cells times 255, at most 2^53 − 1 so that it stays exact.
  * - `render-path-segments` — Line and close segments in a flattened path or stroke outline, at most 65,536.
  * - `repeated-values` — Values copied or written again because an array or dictionary occurs more than once in one value, at most 16,777,216 for a write once the value has passed 4,194,304 values, or 65,536 for a copy once it has passed 1,000,000.
+ * - `resample-weights` — Weights the box filter of `resampleRows` sums: the source's samples times 65,025, or along either axis a count of source samples times target samples, at most 2^53 − 1 so that they stay exact.
  * - `sampled-function-entries` — Entries in the sample table of a PDF function.
  * - `shading-function-bytes` — Bytes renderPage counts the Functions of one shading as holding while it builds them to sample them, with the outputs of their samples, or the transfer function of one soft mask while it builds it, at most 4 MiB.
  * - `stream-resolution-depth` — Parses and object-stream decodes nested in one another while resolving streams' Length, Filter or DecodeParms, at most 32.
@@ -210,6 +211,7 @@ export type ResourceLimitReason =
   | 'render-image-weights'
   | 'render-path-segments'
   | 'repeated-values'
+  | 'resample-weights'
   | 'sampled-function-entries'
   | 'shading-function-bytes'
   | 'stream-resolution-depth'

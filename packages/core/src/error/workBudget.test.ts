@@ -377,6 +377,7 @@ const propagatedLimits = {
   'render-image-weights': false,
   'render-path-segments': false,
   'repeated-values': false,
+  'resample-weights': false,
   'sampled-function-entries': false,
   'shading-function-bytes': false,
   'stream-resolution-depth': false,
@@ -453,6 +454,8 @@ const propagatedArguments = {
   'render-options': false,
   'png-page': false,
   'png-options': false,
+  'resample-rows': false,
+  'resample-options': false,
   'page-box-name': false,
 } as const satisfies Record<InvalidArgumentReason, boolean>;
 

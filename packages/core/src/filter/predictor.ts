@@ -1,5 +1,6 @@
 import type { WorkMeter } from '../error/workBudget.ts';
 
+import { allocateBytes } from '../error/allocation.ts';
 import { ParseError } from '../error/parseError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 
@@ -135,7 +136,7 @@ const undoPng = (data: Uint8Array, parameters: PredictorParameters, meter: WorkM
   const bytesPerPixel = Math.max(1, Math.ceil((parameters.colors * parameters.bitsPerComponent) / 8));
   const rowCount = Math.ceil(data.length / (rowBytes + 1));
   meter?.charge(data.length - rowCount);
-  const output = new Uint8Array(data.length - rowCount);
+  const output = allocateBytes(data.length - rowCount, 'the data a PNG predictor undoes');
   let previous = -1;
   for (let row = 0; row < rowCount; row++) {
     const input = row * (rowBytes + 1);
@@ -202,7 +203,8 @@ export const wholeTiffComponents = ({ colors, bitsPerComponent, columns }: Predi
 const undoTiff = (data: Uint8Array, parameters: PredictorParameters, meter: WorkMeter | undefined): Uint8Array<ArrayBuffer> => {
   const rowBytes = predictorRowBytes(parameters);
   meter?.charge(data.byteLength);
-  const output = Uint8Array.from(data);
+  const output = allocateBytes(data.length, 'the data a TIFF predictor undoes');
+  output.set(data);
   for (let start = 0; start < output.length; start += rowBytes) {
     const row = output.subarray(start, start + rowBytes);
     undoTiffComponents(row, parameters.colors, parameters.bitsPerComponent, 0, wholeTiffComponents(parameters, row.length));

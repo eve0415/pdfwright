@@ -2,6 +2,7 @@ import type { Matrix } from '../../content/matrix.ts';
 import type { CompositeTarget, PageRender, PartCoverage } from '../page/pageRender.ts';
 import type { Bounds, Point } from '../path.ts';
 
+import { allocate } from '../../error/allocation.ts';
 import { clipCoverage } from '../clip.ts';
 import { GeometryError } from '../page/pageRender.ts';
 import { bandPixels, intersectBounds, pixelBounds } from '../path.ts';
@@ -272,7 +273,7 @@ export const withImageCoverage = <T>(page: PageRender, toDevice: Matrix, use: (p
   }
   page.charges.cells(2 * pixels);
   return page.memory.withBytes(pixels, () => {
-    const coverage = new Uint8Array(pixels);
+    const coverage = allocate(Uint8Array, pixels, "an image's coverage");
     const tolerance = gridTolerance(page);
     const line = hairlineOf(toDevice);
     const covered = line === undefined ? coverCentres(toDevice, band, coverage, tolerance) : coverHairline(line, band, coverage, tolerance, page.target);

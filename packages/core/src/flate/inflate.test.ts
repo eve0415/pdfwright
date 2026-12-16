@@ -130,6 +130,18 @@ describe('inflate output', () => {
     expect(latin1(output.toUint8Array())).toBe(expected);
   });
 
+  // A back-reference that takes the output to 2^50 bytes, a power of two the buffer doubles to from 256, past the memory any engine maps for one array (ECMA-262 16th edition (ES2025), 6.2.9.1).
+  it('throws ResourceLimitError allocation-failed with the bytes of the buffer it could not grow to', () => {
+    const output = new InflateOutput(2 ** 52, undefined);
+    output.push(0x61);
+    const copy = () => {
+      output.copy(1, 2 ** 50 - 1, 0);
+    };
+    expect(copy).toThrow(ResourceLimitError);
+    expect(copy).toThrow(expect.objectContaining({ reason: 'allocation-failed', length: 2 ** 50 }));
+    expect(output.length).toBe(1);
+  });
+
   it('runs the stop checks once the literals written reach each further 65,536 bytes, before the byte that reaches it is written', () => {
     const bytes = literals(200_000);
     const seen: Array<number> = [];

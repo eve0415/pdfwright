@@ -1,3 +1,5 @@
+import { allocateBytes } from '../error/allocation.ts';
+
 export class ByteWriter {
   private buffer = new Uint8Array(256);
   private used = 0;
@@ -20,7 +22,7 @@ export class ByteWriter {
     while (capacity < needed) {
       capacity *= 2;
     }
-    const grown = new Uint8Array(capacity);
+    const grown = allocateBytes(capacity, 'the written bytes');
     grown.set(this.buffer);
     this.buffer = grown;
   }
@@ -50,7 +52,9 @@ export class ByteWriter {
   }
 
   toUint8Array(): Uint8Array<ArrayBuffer> {
-    return this.buffer.slice(0, this.used);
+    const bytes = allocateBytes(this.used, 'the written bytes');
+    bytes.set(this.buffer.subarray(0, this.used));
+    return bytes;
   }
 
   drain(): Uint8Array<ArrayBuffer> {

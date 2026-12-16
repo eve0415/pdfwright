@@ -11,6 +11,7 @@ import type { RenderCharges } from './renderCharges.ts';
 import type { RenderWarningKind } from './renderWarnings.ts';
 
 import { currentMeter } from '../../document/operation.ts';
+import { allocate } from '../../error/allocation.ts';
 import { isExhausted } from '../../error/workBudget.ts';
 import { clipCoverage, stretchPageEdge } from '../clip.ts';
 import { compositeBand, compositeColours, compositeKnockout } from '../composite.ts';
@@ -252,7 +253,7 @@ const scanPart = (surface: FillSurface, clip: Clip, source: FlatSource): PartCov
     surface.charges.cells(pixels);
     surface.memory.reserve(pixels);
     try {
-      const coverage = new Uint8Array(pixels);
+      const coverage = allocate(Uint8Array, pixels, "a path's coverage");
       const page = target.partialPage;
       // While a soft mask's group is drawn, a clipped path's coverage of the page's partial last column and row is stretched to the part on the page, both scanned with the same sample of a thin last row.
       const stretched = clipped === undefined ? undefined : page;

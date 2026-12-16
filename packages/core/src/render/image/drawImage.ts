@@ -1,19 +1,22 @@
 import type { DrawShape, PaintEvent } from '../../content/interpreter.ts';
 import type { Matrix } from '../../content/matrix.ts';
+import type { CellGrid, Span } from '../../resample/boxReducer.ts';
 import type { ColourConverter, RenderSpace, SampleRowConverter } from '../colour/renderColour.ts';
 import type { CompositeTarget, PageRender, PartCoverage } from '../page/pageRender.ts';
 import type { Srgb } from '../page/paintColour.ts';
 import type { Bounds, Point } from '../path.ts';
-import type { CellGrid, Span } from './boxReducer.ts';
 import type { ImageDescription, SampleStream } from './imageDescription.ts';
 import type { IgnoredEntry, ImagePlan, MaskPlan } from './imagePlan.ts';
 import type { ReducedCells, SampleRows } from './sampleRows.ts';
 
+import { allocate } from '../../error/allocation.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { ParseError } from '../../error/parseError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts';
 import { isSourceRefusal } from '../../error/workBudget.ts';
+import { BoxReducer } from '../../resample/boxReducer.ts';
+import { rowBytes, unpackRow } from '../../resample/samples.ts';
 import { rowCacheSlots } from '../colour/renderColour.ts';
 import { inverse, singular } from '../inverseMatrix.ts';
 import { GeometryError } from '../page/pageRender.ts';
@@ -21,12 +24,11 @@ import { MIDDLE_GREY, paintStream } from '../page/paintColour.ts';
 import { namedReference, referenceSubject } from '../page/warningSubject.ts';
 import { bandPixels } from '../path.ts';
 
-import { BoxReducer } from './boxReducer.ts';
 import { gridLine, gridTolerance, imageBand, pastLine, squareMeetsBand, withImageCoverage } from './imageCoverage.ts';
 import { describeImage } from './imageDescription.ts';
 import { maskWords, matteCodes, planOf } from './imagePlan.ts';
 import { openSampleRows } from './sampleRows.ts';
-import { alphaRow, colourKeyRow, rowBytes, unblendRow, unpackRow } from './samples.ts';
+import { alphaRow, colourKeyRow, unblendRow } from './samples.ts';
 
 /**
  * An image a paint draws: the paint event, its image or inline image shape, the matrix from the image's unit square to device space (the CTM followed by the device matrix, ISO 32000-1:2008, 8.9.4), the paint's fill alpha folded with the enclosing groups' from 0 to 255, for a stencil mask the fill colour it paints in sRGB (8.9.6.2), a pattern's flat colour included, undefined where the fill paints nothing and for every image that is not a stencil mask, and what readies the frame it is composited into for its blend mode, called once the image is known to draw and before its coverage is reserved.
@@ -335,7 +337,7 @@ const composite = (
   page.charges.cells(pixels);
   page.charges.planeSamples(mask === undefined ? pixels : 2 * pixels);
   page.memory.withBytes(width * 4, () => {
-    const colours = new Uint8Array(width * 4);
+    const colours = allocate(Uint8Array, width * 4, "a row of an image's sampled colours");
     const [a, b, c, d, e, f] = fromDevice;
     const axes = axesOf(toDevice, fromDevice);
     const tolerance = gridTolerance(page);
@@ -693,7 +695,7 @@ const drawCovered = (
     try {
       const colourPlane: Plane = {
         grid,
-        cells: new Uint8Array(windowCells(grid) * 4),
+        cells: allocate(Uint8Array, windowCells(grid) * 4, "an image's cells"),
         channels: 4,
         smooth: smoothingOf(grid, description.width, description.height, description.interpolate),
       };
@@ -705,7 +707,7 @@ const drawCovered = (
       if (maskGrid !== undefined && mask !== undefined && !failures.some(endsAll)) {
         maskPlane = {
           grid: maskGrid,
-          cells: new Uint8Array(windowCells(maskGrid)),
+          cells: allocate(Uint8Array, windowCells(maskGrid), "an image mask's cells"),
           channels: 1,
           smooth: smoothingOf(maskGrid, mask.image.width, mask.image.height, description.interpolate),
         };
@@ -759,7 +761,7 @@ const readColour = (
   const { window } = grid;
   const width = window.columns.end - window.columns.start;
   const converter = space === undefined ? undefined : makeConverter(page, plan, space, indices || ownBits ? source.bits : 8, windowCells(grid));
-  const conversion = new Uint8Array(width * 4);
+  const conversion = allocate(Uint8Array, width * 4, "a row of an image's converted cells");
   const reducer = new BoxReducer(source.width, source.height, grid, reducerChannels, (row, codes, alpha) => {
     const offset = (row - window.rows.start) * width * 4;
     const out = cells.subarray(offset, offset + width * 4);
@@ -779,10 +781,11 @@ const readColour = (
   });
   const { columns } = reducer;
   const samples = columns.end - columns.start;
-  const codes = new Uint8Array(samples * channels);
-  const srgb = indices ? new Uint8Array(samples * 4) : undefined;
-  const packed = indices ? new Uint8Array(samples * 3) : undefined;
-  const alpha = plan.colourKey !== undefined || lockStep !== undefined || space === undefined ? new Uint8Array(samples) : undefined;
+  const codes = allocate(Uint8Array, samples * channels, "a row of an image's codes");
+  const srgb = indices ? allocate(Uint8Array, samples * 4, "a row of an image's colours") : undefined;
+  const packed = indices ? allocate(Uint8Array, samples * 3, "a row of an image's packed colours") : undefined;
+  const alpha =
+    plan.colourKey !== undefined || lockStep !== undefined || space === undefined ? allocate(Uint8Array, samples, "a row of an image's alpha") : undefined;
   const mode = indices || ownBits ? 'indices' : 'codes';
   // Whether the error that ended the reading came from the mask's rows, read in step with the image's, and how many of the mask's rows were read.
   const failed = { mask: false, maskRows: 0 };
@@ -882,8 +885,8 @@ const readMask = (
       cells.set(alpha, (row - grid.window.rows.start) * width);
     });
     const samples = reducer.columns.end - reducer.columns.start;
-    const zeros = new Uint8Array(samples);
-    const alpha = new Uint8Array(samples);
+    const zeros = allocate(Uint8Array, samples, "a row of an image mask's codes");
+    const alpha = allocate(Uint8Array, samples, "a row of an image mask's alpha");
     const read = readRows(page, source.rows, reducer.rows.end, (row, index) => {
       if (!draw || index < reducer.rows.start) {
         return;

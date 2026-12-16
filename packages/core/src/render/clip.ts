@@ -2,6 +2,8 @@ import type { Bounds, FlatPath, Point } from './path.ts';
 import type { RenderMemory } from './renderMemory.ts';
 import type { CoverageMode } from './scan.ts';
 
+import { allocate } from '../error/allocation.ts';
+
 import { bandPixels, intersectBounds, pathBounds, pixelBounds, samePoint } from './path.ts';
 import { rectangleCoverage, scanCoverage } from './scan.ts';
 
@@ -80,7 +82,7 @@ export const withClip = <T>(parent: Clip, path: FlatPath, band: Bounds, memory: 
     return use(rectangleClip(bounds));
   }
   return memory.withBytes(pixels, () => {
-    const coverage = new Uint8Array(pixels);
+    const coverage = allocate(Uint8Array, pixels, "a clip's mask");
     scanCoverage(path, bounds, coverage, memory, mode);
     const mask = { bounds, coverage };
     if (parent.mask !== undefined) {

@@ -7,6 +7,7 @@ import type { RandomAccessSource, SourcePaging } from './sourcePages.ts';
 import { borrowBytes, checkByteLength, fixedBytes } from '../bytes/fixedBytes.ts';
 import { isUint8Array } from '../bytes/isUint8Array.ts';
 import { SpanView } from '../bytes/spanView.ts';
+import { allocateBytes } from '../error/allocation.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { SourceStreamBytes, streamBytesFromSpans, streamDescriptorBytes } from '../object/streamBytes.ts';
 
@@ -226,7 +227,7 @@ export class ByteSource {
     const from = Math.max(start, 0);
     const to = Math.max(from, Math.min(end, this.length));
     const { pages } = this;
-    const bytes = new Uint8Array(to - from);
+    const bytes = allocateBytes(to - from, 'the copy of a range of the file');
     if (pages !== undefined) {
       for (let offset = from; offset < to; offset += pages.pageBytes) {
         bytes.set(pages.readRange(offset, Math.min(to, offset + pages.pageBytes), false), offset - from);

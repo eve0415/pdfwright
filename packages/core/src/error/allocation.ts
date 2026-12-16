@@ -18,6 +18,10 @@ export const checkAllocationLength = (length: number, what: string): void => {
   }
 };
 
+// ECMA-262 16th edition (ES2025), 6.2.9.1 and 25.1.3.1: with the length checked first, the RangeError the specification leaves is CreateByteDataBlock's when the block cannot be created, past the engine's largest length or the memory it can map. An engine can also throw a RangeError for a call stack exhausted at the constructor's call, as `LoadOptions.maxNesting` documents for deep values, and that is reported the same way.
+const refusal = (error: RangeError, bytes: number, what: string): ResourceLimitError =>
+  new ResourceLimitError('allocation-failed', `${what} of ${String(bytes)} bytes could not be allocated`, undefined, { cause: error, length: bytes });
+
 /**
  * A new typed array or ArrayBuffer of `length` elements, `what` naming it in the error.
  * A length that is not a non-negative safe integer throws AllocationLengthError. A RangeError from the constructor then throws ResourceLimitError reason `allocation-failed`, with the engine's error as `cause` and `length` in bytes.
@@ -32,10 +36,21 @@ export const allocate = <T extends ArrayBuffer | ArrayBufferView<ArrayBuffer>>(
   try {
     return new Type(length);
   } catch (error: unknown) {
-    // ECMA-262 16th edition (ES2025), 6.2.9.1 and 25.1.3.1: with the length checked above, the RangeError the specification leaves is CreateByteDataBlock's when the block cannot be created, past the engine's largest length or the memory it can map. An engine can also throw a RangeError for a call stack exhausted at this call, as `LoadOptions.maxNesting` documents for deep values, and that is reported the same way.
     if (error instanceof RangeError) {
-      const bytes = length * (Type.BYTES_PER_ELEMENT ?? 1);
-      throw new ResourceLimitError('allocation-failed', `${what} of ${String(bytes)} bytes could not be allocated`, undefined, { cause: error, length: bytes });
+      throw refusal(error, length * (Type.BYTES_PER_ELEMENT ?? 1), what);
+    }
+    throw error;
+  }
+};
+
+/** As `allocate` for a Uint8Array, constructing only Uint8Array so that a call site reached many times a parse stays monomorphic. */
+export const allocateBytes = (length: number, what: string): Uint8Array<ArrayBuffer> => {
+  checkAllocationLength(length, what);
+  try {
+    return new Uint8Array(length);
+  } catch (error: unknown) {
+    if (error instanceof RangeError) {
+      throw refusal(error, length, what);
     }
     throw error;
   }

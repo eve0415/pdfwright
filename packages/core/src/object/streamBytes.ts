@@ -5,6 +5,7 @@ import type { StreamBytes as MemoryStreamBytes } from './publicObject.ts';
 
 import { borrowBytes, checkByteLength, fixedBytes } from '../bytes/fixedBytes.ts';
 import { isUint8Array } from '../bytes/isUint8Array.ts';
+import { allocateBytes } from '../error/allocation.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 
 export type { MemoryStreamBytes };
@@ -189,7 +190,7 @@ export const heldContiguousBytes = (bytes: StreamBytes, meter?: CopyMeter): Uint
 const joinStreamSpans = (bytes: SegmentedStreamBytes, meter?: CopyMeter): Uint8Array<ArrayBuffer> => {
   const input = retainStreamBytes(bytes);
   meter?.charge(input.byteLength);
-  const joined = new Uint8Array(input.byteLength);
+  const joined = allocateBytes(input.byteLength, 'the joined stream data');
   let offset = 0;
   for (const span of streamSpans(input)) {
     joined.set(span, offset);
@@ -200,13 +201,20 @@ const joinStreamSpans = (bytes: SegmentedStreamBytes, meter?: CopyMeter): Uint8A
 
 type CopyMeter = Pick<WorkMeter, 'charge'>;
 
+// A new array holding the bytes of `bytes`.
+const copyArray = (bytes: Uint8Array): Uint8Array<ArrayBuffer> => {
+  const copy = allocateBytes(bytes.length, 'the copy of the stream data');
+  copy.set(bytes);
+  return copy;
+};
+
 /** A new array holding all of the data in a paged source, which no source counts as its own, charged its length before any of it is read, as a copy of data held in memory is; data across pages is read a span at a time, as `span` reads it, so that no read asks the source for more than a page. */
 export const copySourceSpans = (bytes: SourceStreamBytes, meter: CopyMeter): Uint8Array<ArrayBuffer> => {
   meter.charge(bytes.byteLength);
   if (bytes.spanCount === 1) {
     return bytes.owned();
   }
-  const copy = new Uint8Array(bytes.byteLength);
+  const copy = allocateBytes(bytes.byteLength, 'the copy of the stream data');
   let offset = 0;
   for (let index = 0; index < bytes.spanCount; index++) {
     const span = bytes.span(index);
@@ -219,7 +227,7 @@ export const copySourceSpans = (bytes: SourceStreamBytes, meter: CopyMeter): Uin
 /** Copies a contiguous array or joins the spans into one owned array. */
 export const copyContiguousStreamBytes = (bytes: StreamBytes, meter: CopyMeter): Uint8Array<ArrayBuffer> => {
   meter.charge(bytes.byteLength);
-  return isUint8Array(bytes) ? Uint8Array.from(bytes) : isSourceStreamBytes(bytes) ? bytes.owned() : joinStreamSpans(bytes);
+  return isUint8Array(bytes) ? copyArray(bytes) : isSourceStreamBytes(bytes) ? bytes.owned() : joinStreamSpans(bytes);
 };
 
 /** The estimated space of a segmented value's wrapper and views. */
@@ -322,7 +330,7 @@ export const retainStreamBytes = (bytes: unknown, meter?: CopyMeter): StreamByte
 export const copyStreamBytes = (bytes: StreamBytes, meter: CopyMeter): MemoryStreamBytes<ArrayBuffer> => {
   meter.charge(bytes.byteLength);
   if (isUint8Array(bytes)) {
-    return Uint8Array.from(checkByteLength(bytes));
+    return copyArray(checkByteLength(bytes));
   }
   if (isSourceStreamBytes(bytes)) {
     if (bytes.spanCount === 1) {
@@ -336,7 +344,7 @@ export const copyStreamBytes = (bytes: StreamBytes, meter: CopyMeter): MemoryStr
   }
   meter.charge(streamDescriptorBytes(bytes.spans.length));
   return streamBytesFromSpans(
-    streamSpans(bytes).map(span => Uint8Array.from(span)),
+    streamSpans(bytes).map(span => copyArray(span)),
     bytes.byteLength,
   );
 };

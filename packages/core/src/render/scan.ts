@@ -1,6 +1,8 @@
 import type { Bounds, FlatPath, Point } from './path.ts';
 import type { RenderMemory } from './renderMemory.ts';
 
+import { allocate } from '../error/allocation.ts';
+
 import { bandPixels, intersectBounds, pathBounds, pixelBounds } from './path.ts';
 
 // A signed integer per cell keeps addition exact for the path's segment limit, regardless of edge order.
@@ -292,7 +294,7 @@ const scanOverlaps = (
   const order = new CrossingOrder();
   sortCrossings(edges, topOf, order);
   const active: Array<Crossing> = [];
-  const cells = new Float64Array(box.right - box.left);
+  const cells = allocate(Float64Array, box.right - box.left, 'the cells of a scanned row');
   const stride = band.right - band.left;
   const evenOdd = path.fillRule === 'even-odd';
   const thinRow = thinSample === undefined ? undefined : Math.floor(thinSample);
@@ -414,7 +416,7 @@ const scanRows = (path: FlatPath, box: Bounds, band: Bounds, coverage: Uint8Arra
   });
   edges.sort((a, b) => a.first - b.first);
   const width = box.right - box.left;
-  const cells = new Float64Array(width);
+  const cells = allocate(Float64Array, width, 'the cells of a scanned row');
   const stride = band.right - band.left;
   const evenOdd = path.fillRule === 'even-odd';
   const touched: Touched = { first: Infinity, last: -Infinity };
@@ -507,7 +509,7 @@ export const scanCoverage = (
       scanRows(path, box, band, coverage);
       return;
     }
-    const cells = new Float64Array(width * height);
+    const cells = allocate(Float64Array, width * height, "the cells of a path's box");
     visitEdges(path, (top, bottom, sign) => {
       edge(cells, box, top, bottom, sign);
     });
