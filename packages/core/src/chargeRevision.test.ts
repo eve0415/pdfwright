@@ -3489,6 +3489,20 @@ const segments = segmentsAt(inputs.objectsSource, [
   ['stream\n', 5],
 ]);
 const paintsSegments = segmentsAt(paints, [['/S0 cs', 0]]);
+// The input and options of each pinned loadDocument charge.
+const loads = new Map<string, readonly [Input, LoadOptions?]>([
+  ['loadDocument.paints', [paints]],
+  ['loadDocument.objectStreams', [inputs.objectsSource]],
+  ['loadDocument.wrongLength', [inputs.xrefLengthSource]],
+  ['loadDocument.recovered', [inputs.recoverySource, recoveryOptions]],
+  ['loadDocument.recoveredSegments', [recoverySegments, recoveryOptions]],
+  ['loadDocument.junkBeforeHeader', [inputs.junkBeforeHeaderSource]],
+  ['loadDocument.startxrefBeforeTail', [inputs.startxrefBeforeTailSource]],
+  ['loadDocument.blankBeforeSection', [inputs.blankBeforeSectionSource]],
+  ['loadDocument.correctedAcrossBlanks', [inputs.correctedAcrossBlanksSource]],
+  ['loadDocument.segments', [segments]],
+  ['loadDocument.headersOnRead', [inputs.objectsSource, { headerValidation: 'on-read' }]],
+]);
 const text = inputs.textSource;
 const twoEntries = (): readonly [number, number] => {
   const document = loadDocument(paints);
@@ -3705,17 +3719,7 @@ const placedStructureBytes = (input: Input): number => {
 // The measurement of each pinned charge by its name, each made in a test of its own.
 const chargeMeasurements = () => {
   const charges = {
-    'loadDocument.paints': () => loadCharge(paints),
-    'loadDocument.objectStreams': () => loadCharge(inputs.objectsSource),
-    'loadDocument.wrongLength': () => loadCharge(inputs.xrefLengthSource),
-    'loadDocument.recovered': () => loadCharge(inputs.recoverySource, recoveryOptions),
-    'loadDocument.recoveredSegments': () => loadCharge(recoverySegments, recoveryOptions),
-    'loadDocument.junkBeforeHeader': () => loadCharge(inputs.junkBeforeHeaderSource),
-    'loadDocument.startxrefBeforeTail': () => loadCharge(inputs.startxrefBeforeTailSource),
-    'loadDocument.blankBeforeSection': () => loadCharge(inputs.blankBeforeSectionSource),
-    'loadDocument.correctedAcrossBlanks': () => loadCharge(inputs.correctedAcrossBlanksSource),
-    'loadDocument.segments': () => loadCharge(segments),
-    'loadDocument.headersOnRead': () => loadCharge(inputs.objectsSource, { headerValidation: 'on-read' }),
+    ...Object.fromEntries([...loads].map(([key, [input, options]]) => [key, () => loadCharge(input, options)])),
     'get.stream': () => charged(inputs.objectsSource, document => document.get(pdfReference(22, 0))),
     'get.streamHeaderOnRead': () =>
       chargedOn(() => {
@@ -4580,6 +4584,14 @@ it.for(Object.entries(expectedCharges).map(([key, charge]) => ({ key, charge }))
   { timeout: 60_000 },
   ({ key, charge }) => {
     expect(measurements.get(key)?.(), 'Raise CHARGE_REVISION and record the new charges when a change to charges is intended.').toBe(charge);
+  },
+);
+
+// The pins stay measured by bisection, so that what a load reports cannot move them.
+it.for([...loads].map(([key, [input, options]]) => ({ key, input, options, charge: new Map(Object.entries(expectedCharges)).get(key) })))(
+  'reports the pinned processed bytes of $key as what the load spent',
+  ({ input, options, charge }) => {
+    expect(loadDocument(input, options).loadSpent).toStrictEqual({ processedBytes: charge, sourceReadBytes: 0 });
   },
 );
 
