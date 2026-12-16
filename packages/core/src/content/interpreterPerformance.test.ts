@@ -29,7 +29,7 @@ describe('content interpretation cost', () => {
     const time = elapsed(() => {
       interpretPage(document, 0, {
         text: event => {
-          glyphs += event.glyphs.length;
+          glyphs += event.shown.glyphs.length;
         },
       });
     });

@@ -17,7 +17,7 @@ import { inOperation } from '../testing/inOperation.ts';
 import { latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 import { textPdf, textPdfBytes } from '../testing/textPdf.ts';
 
-import { CLIP_GLYPH_BYTES, interpretPage, MAX_CLIP_GLYPHS, paintAlpha } from './interpreter.ts';
+import { CLIP_GLYPH_BYTES, drawGlyphAt, interpretPage, MAX_CLIP_GLYPHS, paintAlpha } from './interpreter.ts';
 import { OptionalContent } from './optionalContent.ts';
 import { PATH_CLOSE, PATH_CURVE, PATH_LINE, PATH_MOVE } from './rawPath.ts';
 
@@ -101,7 +101,12 @@ const textSummary = (text: TextShowEvent): string =>
   [
     text.sequence,
     latin1Text(text.string),
-    text.glyphs.map(({ glyph, textMatrix }) => `${String(glyph.code)}@${String(round(textMatrix[4]))},${String(round(textMatrix[5]))}`).join(' '),
+    text.shown.glyphs
+      .map(
+        (glyph, index) =>
+          `${String(glyph.code)}@${String(round(text.shown.textMatrices[6 * index + 4] ?? Number.NaN))},${String(round(text.shown.textMatrices[6 * index + 5] ?? Number.NaN))}`,
+      )
+      .join(' '),
   ].join(' ');
 
 // Interprets the rich page with paint and text handlers and whatever `options` add, and reports what inspection sees and the processed bytes the interpretation charged.
@@ -192,7 +197,12 @@ const shapeText = (shape: DrawShape): string => {
       return `${shape.rule} ${pathText(shape.path)}`;
     }
     case 'glyphs': {
-      return `glyphs ${shape.glyphs.map(({ glyph, matrix }) => `${String(glyph.code)}@${matrixText(matrix)}`).join(' ')}`;
+      return `glyphs ${shape.glyphs.shown.glyphs
+        .map((_, index) => {
+          const drawn = drawGlyphAt(shape.glyphs, index);
+          return drawn === undefined ? 'missing' : `${String(drawn.glyph.code)}@${matrixText(drawn.matrix)}`;
+        })
+        .join(' ')}`;
     }
     case 'image': {
       return `image ${String(shape.reference?.objectNumber)}`;
