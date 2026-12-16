@@ -1,4 +1,4 @@
-import type { FlatPath } from '../path.ts';
+import type { FlatPath, HeldRecords } from '../path.ts';
 
 import { describe, expect, it } from 'vitest';
 
@@ -9,6 +9,7 @@ import { imageBytesBudget, processedBytesBudget, sourceReadBytesBudget, structur
 import { textPdfBytes } from '../../testing/textPdf.ts';
 import { compositeBand } from '../composite.ts';
 import { DashPattern } from '../dash.ts';
+import { HeldBytes } from '../heldBytes.ts';
 import { bandPixels, checkPoint } from '../path.ts';
 import { RenderMemory } from '../renderMemory.ts';
 import { renderPage } from '../renderPage.ts';
@@ -113,5 +114,33 @@ describe('withWork', () => {
     expect(thrown).toBeInstanceOf(ResourceLimitError);
     expect(thrown).toMatchObject({ reason: 'max-structure-bytes' });
     expect([meter.used, outer.used]).toStrictEqual([33 * 16, 33 * 16]);
+  });
+
+  // A bound of 800 bytes admits the round-capped stroke outline's subpath record, 320 bytes, and five of its segments' records, 96 bytes each, so that the sixth is refused after five segments are counted, with a reservation of one paint's own drawing buffers (RenderMemory) or of the call's (a holder's account).
+  it.each([
+    ['maxRenderBytes refuses', (): HeldRecords => new RenderMemory({ maxRenderBytes: 800 }), 'max-processed-bytes'],
+    [
+      'maxHeldBytes refuses, as one paint owns,',
+      (): HeldRecords => new RenderMemory({}, new HeldBytes({ maxBytes: 800, reason: 'max-held-bytes' })),
+      'max-processed-bytes',
+    ],
+    [
+      'maxHeldBytes refuses, as the call owns,',
+      (): HeldRecords => new HeldBytes({ maxBytes: 800, reason: 'max-held-bytes' }).account('The records'),
+      'max-held-bytes',
+    ],
+  ])('charges the work counted before %s the records, reporting a budget the charge passes unless the refusal ends the call', (_name, held, reason) => {
+    // The meter has no room, so that charging the segments counted passes it.
+    const meter = processedBytesBudget(0);
+    let thrown: unknown;
+    try {
+      withBudgets({ meter, images: imageBytesBudget(0), sourceReads: sourceReadBytesBudget(0), charged: new WeakSet(), sourceAllowances: new WeakMap() }, () =>
+        withWork(new RenderCharges(), work => strokePath(line(0, 100), { width: 1, cap: 'round' }, work), held()),
+      );
+    } catch (error: unknown) {
+      thrown = error;
+    }
+    expect(thrown).toBeInstanceOf(ResourceLimitError);
+    expect(thrown).toMatchObject({ reason });
   });
 });

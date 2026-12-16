@@ -337,6 +337,13 @@ describe('the render memory a tile reserves', () => {
   // The tile of the 2 by 2 BBox, 4 bytes a pixel and a record of 1,024 bytes, is granted only with 9 bytes a pixel and 1,288 bytes still free beside it: 16 + 1,024 + 36 + 1,288 = 2,364 bytes, the page's own buffer being bounded by maxPixels instead.
   const content = '0 1 0 rg 0 0 8 4 re f /Pattern cs /P scn 0 0 8 4 re f';
   const objects = [tiling(10, 1, '/BBox[0 0 2 2]/XStep 4/YStep 4', '1 0 0 rg 0 0 2 2 re f')];
+  // The warnings a render under `maxHeldBytes` gives, and whether each says the tile would pass maxHeldBytes.
+  const kinds = (maxHeldBytes: number) =>
+    drawn(8, 4, '/Pattern<</P 10 0 R>>', content, objects, { maxHeldBytes }).warnings.map(({ kind, detail, reason }) => ({
+      kind,
+      reason,
+      tile: detail.endsWith('its tile would pass maxHeldBytes'),
+    }));
 
   it('draws the cell where the tile fits maxRenderBytes, and the pattern flat one byte under', () => {
     const fits = drawn(8, 4, '/Pattern<</P 10 0 R>>', content, objects, { maxRenderBytes: 2364 });
@@ -351,6 +358,41 @@ describe('the render memory a tile reserves', () => {
       },
     ]);
     expect(pixels(refused)[0]).toStrictEqual([128, 128, 128, 255]);
+  });
+
+  it('grants the tile at the least maxHeldBytes that holds it beside what the call holds, and draws the pattern flat one byte under, naming maxHeldBytes', () => {
+    // At 2,668 the tile is granted and the fill inside the cell, which needs more, is skipped.
+    expect([kinds(2668), kinds(2667)]).toStrictEqual([
+      [{ kind: 'paint-not-drawn', reason: 'max-held-bytes', tile: false }],
+      [{ kind: 'pattern-approximated', reason: 'max-held-bytes', tile: true }],
+    ]);
+  });
+
+  it('folds the copies of an overlapping cell at the least maxHeldBytes that holds the fold beside what the call keeps, and draws the pattern flat one byte under, naming maxHeldBytes', () => {
+    // The cell, 400 by 1 repeated every 399, holds an axial shading clipped to one pixel. Its Function's outputs, kept for the call once evaluated, stay held after the ledger refuses the shading's own paint, which needs more, so that folding its copies, 4 bytes for each of 399 pixels, is granted at 19,112 and refused at 19,111, where the tile was granted. The paint through the tile, and the flat colour in its place, are skipped at both.
+    const shading = '/Shading<</S<</ShadingType 2/ColorSpace/DeviceRGB/Coords[0 0 400 0]/Function<</FunctionType 2/Domain[0 1]/C0[1 0 0]/C1[0 0 1]/N 1>>>>>>';
+    const folded = (maxHeldBytes: number) =>
+      drawn(
+        800,
+        1,
+        '/Pattern<</P 10 0 R>>',
+        '0 1 0 rg 0 0 800 1 re f /Pattern cs /P scn 0 0 800 1 re f',
+        [tiling(10, 1, `/Resources<<${shading}>>/BBox[0 0 400 1]/XStep 399/YStep 1`, '0 0 1 1 re W n /S sh')],
+        {
+          maxHeldBytes,
+        },
+      ).warnings.map(({ kind, detail, reason }) => ({ kind, reason, tile: detail.endsWith('its tile would pass maxHeldBytes') }));
+    expect([folded(19_112), folded(19_111)]).toStrictEqual([
+      [
+        { kind: 'paint-not-drawn', reason: 'max-held-bytes', tile: false },
+        { kind: 'paint-not-drawn', reason: 'max-held-bytes', tile: false },
+      ],
+      [
+        { kind: 'paint-not-drawn', reason: 'max-held-bytes', tile: false },
+        { kind: 'pattern-approximated', reason: 'max-held-bytes', tile: true },
+        { kind: 'paint-not-drawn', reason: 'max-held-bytes', tile: false },
+      ],
+    ]);
   });
 });
 

@@ -2,10 +2,11 @@ import type { InspectWarningCode } from '../content/inspectWarning.ts';
 import type { InterpretOptions } from '../content/interpreter.ts';
 import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { LoadedDocument } from '../document/loadDocument.ts';
+import type { PagePlacement } from '../document/pageGeometry.ts';
 import type { CMapProvider } from '../font/cmap/cmapProvider.ts';
 import type { IccProfile } from '../icc/iccProfile.ts';
 import type { PdfDictionaryEntries } from '../object/pdfObject.ts';
-import type { RenderSize } from './page/deviceSpace.ts';
+import type { DeviceSpace, RenderSize } from './page/deviceSpace.ts';
 import type { FontProvider } from './page/drawText.ts';
 import type { RenderWarning, RenderWarningKind } from './page/renderWarnings.ts';
 
@@ -32,6 +33,7 @@ import { pdfName } from '../object/pdfObject.ts';
 import { MAX_COLORANT_NAME_BYTES, MAX_OMITTED_COLORANTS, OmittedColorants } from './colour/omittedColorants.ts';
 import { KEPT_SPACES_HELD, RenderColours } from './colour/renderColour.ts';
 import { compositeOntoPaper } from './composite.ts';
+import { holdDocument } from './documentHeld.ts';
 import { GLYPH_OUTLINE_HELD } from './glyph/glyphOutlineCache.ts';
 import { HeldBytes } from './heldBytes.ts';
 import { ImageReads } from './image/imageReads.ts';
@@ -87,6 +89,11 @@ export interface RenderPageOptions {
   readonly maxPixels?: number;
   /** The most bytes the rendering buffers other than the page's may hold at once, by default 33,554,432 (32 MiB); an object whose buffers would pass it is skipped with a `paint-not-drawn` warning, an image whose own buffers would pass it is drawn as a grey placeholder with an `image-over-limit` warning, a transparency group whose buffer would pass it is drawn directly, and unmasked when it has a soft mask, and a soft mask whose buffers would pass it is not applied, each with a `transparency-approximated` warning. */
   readonly maxRenderBytes?: number;
+  /**
+   * The most bytes the call may hold at once as its holders count them, a non-negative safe integer; absent, the default, it bounds nothing. It counts the page's pixels, the drawing buffers `maxRenderBytes` counts, the caches the call keeps across paints, at the multiples of what they count that docs/rendering.md gives, what the content interpreter holds of operands, shown glyphs, dash arrays, fonts, clipping paths and kept content, and what the document holds during the call: its caches of parsed objects and decoded object streams and, for a document read from a RandomAccessSource, its cache of pages and its index of `endstream` keywords, as full as they are, and its cross-reference index, the warnings it kept when loadDocument returned and its edited objects, as they are when the call starts. The count is of deterministic figures, not of the heap, so identical input and options are counted identically, and docs/rendering.md lists what it leaves out.
+   * When a reservation does not fit, the document's caches first drop what they keep, least recently used first, to be read and charged again when next needed. A reservation of one paint's drawing buffers that still does not fit skips that paint with a `paint-not-drawn` warning whose reason is `max-held-bytes`, as `maxRenderBytes` does, an image's drawing it as the grey placeholder with an `image-over-limit` warning, a transparency group's buffer drawing the group directly and a soft mask's leaving the paints under it unmasked, each with a `transparency-approximated` warning; any other ends the page with ResourceLimitError `max-held-bytes`, whose detail names the holder, which every tolerant reader lets through (`mustPropagate`).
+   */
+  readonly maxHeldBytes?: number;
   /** The most bytes the call may process, capped by the document's own limit; beside the content and objects read and the drawing work, each warning of the content interpreter of a kind a render warning reports, repeats included, is charged one byte for each UTF-16 code unit of its detail. */
   readonly maxProcessedBytes?: number;
   /** The content operations the page may execute, counting those of a form, tiling pattern cell, Type 3 glyph procedure, soft-mask group or annotation appearance each time it is drawn, by default 10,000,000 as for `walkPaints`; past it ResourceLimitError `max-operations` ends the page. Lowering it bounds the time spent on content that draws little or nothing, such as operators the renderer ignores, which the processed-bytes meter charges only their bytes. */
@@ -336,6 +343,7 @@ interface Checked {
   readonly fontProvider: FontProvider | undefined;
   readonly maxPixels: number | undefined;
   readonly maxRenderBytes: number | undefined;
+  readonly maxHeldBytes: number | undefined;
   readonly maxFontBytes: number | undefined;
   readonly maxCoefficientBytes: number;
   readonly predictorRows: 'within-image-row' | 'any';
@@ -399,6 +407,7 @@ const checked = (options: RenderPageOptions): Checked => {
     fontProvider: options.fontProvider,
     maxPixels: count('maxPixels', options.maxPixels),
     maxRenderBytes: count('maxRenderBytes', options.maxRenderBytes),
+    maxHeldBytes: count('maxHeldBytes', options.maxHeldBytes),
     maxFontBytes: count('maxFontBytes', options.maxFontBytes),
     maxCoefficientBytes:
       options.maxCoefficientBytes === undefined ? DEFAULT_COEFFICIENT_BYTES : positiveCount('maxCoefficientBytes', options.maxCoefficientBytes),
@@ -496,7 +505,7 @@ const render = (
   options: RenderPageOptions,
   observe: (memory: RenderMemory) => void,
   given: RenderInterpretation | undefined,
-  held: HeldBytes,
+  ledger: HeldBytes | undefined,
 ): RenderedPage => {
   const settings = checked(options);
   const { keptStateScaleBytes } = settings;
@@ -508,13 +517,36 @@ const render = (
       'pageIndex',
     );
   }
-  const { maxPixels, maxRenderBytes } = settings;
+  const { maxPixels, maxRenderBytes, maxHeldBytes } = settings;
+  const held = ledger ?? new HeldBytes(maxHeldBytes === undefined ? undefined : { maxBytes: maxHeldBytes, reason: 'max-held-bytes' });
   const memory = new RenderMemory({ maxPixels, maxRenderBytes }, held);
   // The holders other than the render buffers take through the ledger only while it has a bound of its own, so that without one they do no counting work and nothing they decide depends on it.
   const holding = held.limited ? held : undefined;
   observe(memory);
   const geometry = readPageGeometry(document, pageIndex, settings.box);
   const device = deviceSpace(geometry, settings.size, memory);
+  const { width, height } = device;
+  const release = holding === undefined ? undefined : holdDocument(parts, holding, width * height * 4);
+  try {
+    return paintPage(parts, pageIndex, options, settings, interpretation, memory, holding, geometry, device);
+  } finally {
+    release?.();
+  }
+};
+
+// Draws the page's content and chosen annotations into a new page buffer, with the holders other than the render buffers taking through `holding` when it is given.
+const paintPage = (
+  parts: DocumentInternals,
+  pageIndex: number,
+  options: RenderPageOptions,
+  settings: Checked,
+  interpretation: RenderInterpretation,
+  memory: RenderMemory,
+  holding: HeldBytes | undefined,
+  geometry: PagePlacement,
+  device: DeviceSpace,
+): RenderedPage => {
+  const { keptStateScaleBytes } = settings;
   const { width, height } = device;
   const rgba = allocate(Uint8ClampedArray, width * height * 4, 'the page buffer');
   // ISO 32000-1:2008, 11.4.7: the page group is an isolated group composited onto the paper, so the page is drawn onto a transparent buffer, which a page on paper is composited onto opaque white at the end; a paint blended with what lies below it sees the page's own content there, never the paper.
@@ -647,7 +679,7 @@ const render = (
  * Paints in the colorants `omitColorants` names are left out, as if the page did not paint them, except inside a soft mask's group (ISO 32000-1:2008, 11.7.3).
  * Paths, text and clips are drawn with anti-aliasing; paints and transparency groups are blended under their blend modes (ISO 32000-1:2008, 11.3.5) in sRGB, a transparency group below alpha 1, under a soft mask, under a blend mode other than Normal or isolated is composited as a unit, and soft masks a graphics state sets are applied (ISO 32000-1:2008, 11.4, 11.6), shadings are drawn point by point and tiling patterns from their cells (8.7.3, 8.7.4), while knockout groups are approximated, and so are patterns where they cannot be drawn so, images are decoded and drawn over the pixels whose centres they cover, enlarged by the nearest sample unless they request interpolation and reduced by box averaging, those that cannot be decoded as grey placeholders, and a font whose program cannot be drawn is drawn from `fontProvider` or as grey boxes, each with a warning.
  * Each page can hold at most 65,536 dash and colour values in arrays of more than 4 values created by content across its current and saved graphics states in all open streams, with shared arrays counted once. Past that it throws ResourceLimitError `graphics-state-operands`.
- * Throws InvalidArgumentError with reason `render-document` for a document this library did not load, `render-page-index` for a page index that is not a page, and `render-options` for options that are not an object (an array included) and an option outside its domain, a limit option of `null` among them, and `detached-input` for an `omitColorants` item whose buffer is detached or that is out of bounds of a shrunk resizable buffer, its `argument` naming the page index, the option or the item, such as `options.size.width`; ResourceLimitError `max-render-pixels` before anything is allocated for a page past `maxPixels`, `allocation-failed` for the page buffer `maxPixels` granted or a buffer `maxRenderBytes` granted that the engine refuses to allocate, and for the processed-bytes meter, the interpreter's limits and the colour resolver's; and what `fontProvider` throws, unchanged. An object past a limit that bounds one object, or that cannot be read, is skipped with a `paint-not-drawn` warning, except that a transparency group whose buffer would pass `maxRenderBytes` is drawn directly, and unmasked when it has a soft mask, and a soft mask past such a limit or that cannot be read is not applied and the paints under it are drawn unmasked, each with a `transparency-approximated` warning; a soft mask whose clip in force at its gs fails so as the mask begins is warned of with `paint-not-drawn` instead, and nothing under that clip is drawn.
+ * Throws InvalidArgumentError with reason `render-document` for a document this library did not load, `render-page-index` for a page index that is not a page, and `render-options` for options that are not an object (an array included) and an option outside its domain, a limit option of `null` among them, and `detached-input` for an `omitColorants` item whose buffer is detached or that is out of bounds of a shrunk resizable buffer, its `argument` naming the page index, the option or the item, such as `options.size.width`; ResourceLimitError `max-render-pixels` before anything is allocated for a page past `maxPixels`, `allocation-failed` for the page buffer `maxPixels` granted or a buffer `maxRenderBytes` granted that the engine refuses to allocate, `max-held-bytes` for a reservation other than a paint's drawing buffers that `maxHeldBytes` refuses once the document's caches have dropped what they keep, and for the processed-bytes meter, the interpreter's limits and the colour resolver's; and what `fontProvider` throws, unchanged. An object past a limit that bounds one object, `maxHeldBytes` refusing its drawing buffers included, or that cannot be read, is skipped with a `paint-not-drawn` warning, except that a transparency group whose buffer would pass `maxRenderBytes` or `maxHeldBytes` is drawn directly, and unmasked when it has a soft mask, and a soft mask past such a limit or that cannot be read is not applied and the paints under it are drawn unmasked, each with a `transparency-approximated` warning; a soft mask whose clip in force at its gs fails so as the mask begins is warned of with `paint-not-drawn` instead, and nothing under that clip is drawn.
  */
 export const renderPage = (document: LoadedDocument, pageIndex: number, options: RenderPageOptions = {}): RenderedPage =>
   renderPageObserved(document, pageIndex, options, () => undefined);
@@ -661,7 +693,7 @@ export const renderPageObserved = (
 ): RenderedPage => renderPageInterpreted(document, pageIndex, options, observe, undefined);
 
 /**
- * renderPageObserved with `interpretation` in place of the limits renderPage gives the content interpretation, which `keptStateScaleBytes` scales when it is undefined, so that a test can compare a render with and without one of them, and with `held` as the call's held-bytes ledger in place of one with no bound, so that a test can read what each holder takes and gives back.
+ * renderPageObserved with `interpretation` in place of the limits renderPage gives the content interpretation, which `keptStateScaleBytes` scales when it is undefined, so that a test can compare a render with and without one of them, and with `held` as the call's held-bytes ledger in place of the one `maxHeldBytes` makes, which it then does not read, so that a test can read what each holder takes and gives back.
  * A ledger with a bound of its own makes the caches kept across paints and the content interpreter's holders take through it as well as the render buffers.
  */
 export const renderPageInterpreted = (
@@ -670,7 +702,7 @@ export const renderPageInterpreted = (
   options: RenderPageOptions,
   observe: (memory: RenderMemory) => void,
   interpretation: RenderInterpretation | undefined,
-  held: HeldBytes = new HeldBytes(),
+  held?: HeldBytes,
 ): RenderedPage => {
   const given: unknown = options;
   if (typeof given !== 'object' || given === null || Array.isArray(given)) {

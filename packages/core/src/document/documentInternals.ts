@@ -26,6 +26,8 @@ export interface DocumentInternals {
   /** The check of the document's `shouldStop`, which every operation on the document runs; none without one. */
   readonly stops?: ReadonlyArray<StopCheck> | undefined;
   readonly maxNesting: number;
+  /** The warnings the document kept when loading returned, which later operations add to. */
+  readonly loadWarnings: number;
   /** The most steps of repeated work one colour conversion may spend on content that carriers paint. */
   readonly maxCarrierScanSteps: number;
   /** Selects a PDF 1.6 header for a full rewrite when the source declares a later version. */

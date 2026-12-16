@@ -1,5 +1,8 @@
+import type { HeldAccount } from './heldBytes.ts';
+
 import { describe, expect, it } from 'vitest';
 
+import { isPaintRefusal } from '../error/heldCount.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 
 import { HeldBytes } from './heldBytes.ts';
@@ -180,5 +183,97 @@ describe('maxRenderBytes as a sub-limit', () => {
     held.account('The outlines').reserve(500);
     memory.reserve(40);
     expect([memory.usedBytes, memory.peakBytes, held.usedBytes, held.peakBytes]).toEqual([40, 40, 540, 540]);
+  });
+});
+
+// An elastic holder keeping entries of the given sizes, oldest first, which drops its oldest entries when asked and records each request.
+const keeper = (held: HeldBytes, holder: string, sizes: ReadonlyArray<number>, asked: Array<readonly [string, number]>): HeldAccount => {
+  const kept = [...sizes];
+  const account = held.elastic(holder, bytes => {
+    asked.push([holder, bytes]);
+    let dropped = 0;
+    for (let size = kept.shift(); size !== undefined; size = dropped >= bytes ? undefined : kept.shift()) {
+      account.release(size);
+      dropped += size;
+    }
+  });
+  for (const size of sizes) {
+    account.reserve(size);
+  }
+  return account;
+};
+
+describe('HeldBytes with elastic holders', () => {
+  it('asks the elastic holders, in the order they were made, to drop what a reservation lacks before refusing it, and no more', () => {
+    const held = new HeldBytes({ maxBytes: 30, reason: TOTAL_REASON });
+    const asked: Array<readonly [string, number]> = [];
+    const first = keeper(held, 'The first cache', [4, 4, 4], asked);
+    const second = keeper(held, 'The second cache', [6, 6], asked);
+    expect([held.room, held.roomAfterDropping]).toStrictEqual([6, 30]);
+    // 13 bytes lack 7: the first cache drops two entries of 4, and the second is not asked.
+    held.reserve(13, 'The page buffer');
+    expect([asked, first.countedBytes, second.countedBytes, held.usedBytes]).toStrictEqual([[['The first cache', 7]], 4, 12, 29]);
+    // 6 bytes lack 5: the first cache drops its last entry of 4, which leaves 1 to the second, which drops an entry of 6.
+    held.reserve(6, 'The fonts');
+    expect([asked.slice(1), first.countedBytes, second.countedBytes, held.usedBytes]).toStrictEqual([
+      [
+        ['The first cache', 5],
+        ['The second cache', 1],
+      ],
+      0,
+      6,
+      25,
+    ]);
+  });
+
+  it('refuses a reservation that does not fit once every elastic holder has dropped everything, counting nothing for it', () => {
+    const held = new HeldBytes({ maxBytes: 30, reason: TOTAL_REASON });
+    const cache = keeper(held, 'The cache', [10, 10], []);
+    held.reserve(5, 'The fonts');
+    const over = (): void => {
+      held.reserve(26, 'The page buffer');
+    };
+    expect(over).toThrow(ResourceLimitError);
+    expect(over).toThrow(expect.objectContaining({ reason: TOTAL_REASON }));
+    expect([cache.countedBytes, held.usedBytes]).toStrictEqual([0, 5]);
+    held.reserve(25, 'The page buffer');
+    expect(held.usedBytes).toBe(30);
+  });
+
+  it('does not ask an elastic holder to drop for its own reservation', () => {
+    const held = new HeldBytes({ maxBytes: 20, reason: TOTAL_REASON });
+    const asked: Array<readonly [string, number]> = [];
+    const first = keeper(held, 'The first cache', [8], asked);
+    keeper(held, 'The second cache', [8], asked);
+    first.reserve(6);
+    expect([asked, held.usedBytes]).toStrictEqual([[['The second cache', 2]], 14]);
+  });
+
+  it('marks the refusal of a paint reservation as one, and not that of a call reservation', () => {
+    const held = new HeldBytes({ maxBytes: 10, reason: TOTAL_REASON });
+    const refusalOf = (tier: 'paint' | 'call'): Error | undefined => {
+      try {
+        held.reserve(11, 'A holder', tier);
+      } catch (error: unknown) {
+        return error instanceof Error ? error : undefined;
+      }
+      return undefined;
+    };
+    expect([refusalOf('paint'), refusalOf('call')].map(error => [error instanceof ResourceLimitError, isPaintRefusal(error)])).toStrictEqual([
+      [true, true],
+      [true, false],
+    ]);
+  });
+
+  it('refuses render buffers past maxRenderBytes even where the elastic holders could drop enough for them, and drops for those within it', () => {
+    const held = new HeldBytes({ maxBytes: 30, reason: TOTAL_REASON });
+    const cache = keeper(held, 'The cache', [5, 5, 5, 5, 5], []);
+    const memory = new RenderMemory({ maxRenderBytes: 10 }, held);
+    const over = (): void => {
+      memory.reserve(11);
+    };
+    expect(over).toThrow(expect.objectContaining({ reason: 'max-render-bytes' }));
+    memory.reserve(10);
+    expect([cache.countedBytes, held.usedBytes]).toStrictEqual([20, 30]);
   });
 });

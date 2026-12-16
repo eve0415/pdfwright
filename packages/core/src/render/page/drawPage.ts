@@ -24,6 +24,7 @@ import { drawGlyphAt, FILLING_MODES, STROKING_MODES, ownPaintAlpha } from '../..
 import { multiply } from '../../content/matrix.ts';
 import { currentMeter } from '../../document/operation.ts';
 import { allocate } from '../../error/allocation.ts';
+import { isPaintRefusal } from '../../error/heldCount.ts';
 import { ParseError } from '../../error/parseError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts';
@@ -55,14 +56,16 @@ import { chargeOutlinePoints, glyphSubpaths, shapePath } from './drawText.ts';
 import { GlyphUnion } from './glyphUnion.ts';
 import { GeometryError, fillDevicePath } from './pageRender.ts';
 import { FUNCTION_LIMITS, paintStream } from './paintColour.ts';
+import { bufferLimitName } from './renderWarnings.ts';
 import { referenceSubject } from './warningSubject.ts';
 
-/** The limits that bound one object: an object past one is skipped with `paint-not-drawn` and the page goes on. */
+/** The limits that bound one object: an object past one is skipped with `paint-not-drawn` and the page goes on. A `max-held-bytes` refusal skips the object only when the reservation refused is one the paint owns, its drawing buffers (isPaintRefusal); one the call owns ends the page. */
 const OBJECT_LIMITS: ReadonlySet<string> = new Set([
   'flatten-depth',
   'render-path-segments',
   'render-dash-steps',
   'max-render-bytes',
+  'max-held-bytes',
   'glyph-outline-points',
   'glyph-outline-contours',
   'glyph-outline-depth',
@@ -104,7 +107,8 @@ const unreadable = (error: unknown): error is ParseError | UnsupportedFeatureErr
 // Why an error skips one object, or undefined when it ends the page.
 const skipped = (error: unknown): { readonly reason: string | undefined } | undefined => {
   if (error instanceof ResourceLimitError) {
-    return OBJECT_LIMITS.has(error.reason) ? { reason: error.reason } : undefined;
+    const { reason } = error;
+    return OBJECT_LIMITS.has(reason) && (reason !== 'max-held-bytes' || isPaintRefusal(error)) ? { reason } : undefined;
   }
   if (error instanceof ParseError || error instanceof UnsupportedFeatureError) {
     return { reason: error.reason };
@@ -472,7 +476,7 @@ export class PageDrawer {
         warn(
           'transparency-approximated',
           `${subject}:buffer`,
-          `${group} drawn directly at the folded alpha${event.softMask === undefined ? '' : ', unmasked'}, since its buffer would pass maxRenderBytes${also.map(words => `, ${words}`).join('')}`,
+          `${group} drawn directly at the folded alpha${event.softMask === undefined ? '' : ', unmasked'}, since its buffer would pass ${bufferLimitName(skip.reason)}${also.map(words => `, ${words}`).join('')}`,
           skip.reason,
         );
       }
@@ -500,7 +504,7 @@ export class PageDrawer {
       this.parts.warn(
         'transparency-approximated',
         `${subject}:isolated`,
-        `${group} drawn directly, since its buffer would pass maxRenderBytes, so what is blended inside it is blended with what lies below it`,
+        `${group} drawn directly, since its buffer would pass ${bufferLimitName(reason)}, so what is blended inside it is blended with what lies below it`,
         reason,
       );
     }
@@ -770,7 +774,11 @@ export class PageDrawer {
       if (skip === undefined) {
         throw error;
       }
-      this.drawHeldFlat(held, error instanceof ResourceLimitError ? 'its tile would pass maxRenderBytes' : 'its cell cannot be read', skip.reason);
+      this.drawHeldFlat(
+        held,
+        error instanceof ResourceLimitError ? `its tile would pass ${bufferLimitName(error.reason)}` : 'its cell cannot be read',
+        skip.reason,
+      );
       return { depth: 0, tile: undefined };
     }
     if (typeof tile === 'string') {
@@ -882,7 +890,7 @@ export class PageDrawer {
           if (!(error instanceof ResourceLimitError)) {
             throw error;
           }
-          this.drawHeldFlat(cell.held, 'its tile would pass maxRenderBytes', error.reason);
+          this.drawHeldFlat(cell.held, `its tile would pass ${bufferLimitName(error.reason)}`, error.reason);
           return;
         }
         folded = 4 * pixels;
