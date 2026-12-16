@@ -12,9 +12,9 @@ import { ParseError } from '../error/parseError.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { mm } from '../length/length.ts';
 import { pdfInteger, pdfName, pdfReference } from '../object/pdfObject.ts';
-import { buildPdf, streamBody } from '../testing/pdfBuilder.ts';
+import { buildPdf, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 
-import { objectText } from './inspectSaved.ts';
+import { objectText, streamBytes } from './inspectSaved.ts';
 import { loadDocument } from './loadDocument.ts';
 import { ObjectStore } from './objectStore.ts';
 import { rect } from './rect.ts';
@@ -406,6 +406,62 @@ describe('page resources', () => {
       pages,
       [2, 2, 1],
     ]);
+  });
+});
+
+// Objects 9 to 13 hold one value of each kind that addResource takes, and object 12's array refers to object 9.
+const resourceValues: ReadonlyArray<TestObject> = [
+  { number: 9, body: '0.25' },
+  { number: 10, body: '(Spot)' },
+  { number: 11, body: '<</A<</B[1 2]>>/C/D>>' },
+  { number: 12, body: '[/Separation/Spot/DeviceCMYK 9 0 R]' },
+  { number: 13, body: streamBody('/Subtype/Form', 'q Q') },
+];
+
+// The Properties resource a saved file names, followed through a reference, as text with any stream data after it.
+const savedResource = (bytes: Uint8Array, name: Uint8Array): string => {
+  const document = loadDocument(bytes);
+  const category = document.page(0).resources().get(pdfName('Properties').bytes);
+  const entry = category?.kind === 'dictionary' ? category.entries.get(name) : undefined;
+  const value = entry?.kind === 'reference' ? document.get(entry) : entry;
+  if (value === undefined) {
+    throw new Error('the saved page names no such resource');
+  }
+  return value.kind === 'stream' ? `${objectText(value)} ${latin1Text(streamBytes(value))}` : objectText(value);
+};
+
+describe('adding a resource', () => {
+  it.each([
+    ['a real', 9, '0.25'],
+    ['a string', 10, '(Spot)'],
+    ['a nested dictionary', 11, '<</A<</B[1 2]>>/C/D>>'],
+    ['an array', 12, '[/Separation /Spot /DeviceCMYK 9 0 R]'],
+    ['a stream', 13, '<</Subtype/Form/Length 3>> q Q'],
+  ])('saves %s borrowed from read as it saves the same value from get', (_, number, saved) => {
+    const reference = pdfReference(number, 0);
+    const borrowing = load('', resourceValues);
+    const owning = load('', resourceValues);
+    const borrowedName = borrowing.page(0).addResource('Properties', borrowing.read(reference));
+    const ownedName = owning.page(0).addResource('Properties', owning.get(reference));
+    const bytes = borrowing.save().toBytes();
+    expect([latin1Text(borrowedName), savedResource(bytes, borrowedName), bytes]).toStrictEqual([latin1Text(ownedName), saved, owning.save().toBytes()]);
+  });
+
+  it('keeps the value it was given when the caller changes that value afterwards', () => {
+    const changed = load('', resourceValues);
+    const unchanged = load('', resourceValues);
+    const value = changed.get(pdfReference(11, 0));
+    changed.page(0).addResource('Properties', value);
+    unchanged.page(0).addResource('Properties', unchanged.get(pdfReference(11, 0)));
+    if (value.kind !== 'dictionary') {
+      throw new Error('expected a dictionary');
+    }
+    value.entries.set(pdfName('C').bytes, pdfInteger(5));
+    const inner = value.entries.get(pdfName('A').bytes);
+    if (inner?.kind === 'dictionary') {
+      inner.entries.delete(pdfName('B').bytes);
+    }
+    expect(changed.save().toBytes()).toStrictEqual(unchanged.save().toBytes());
   });
 });
 

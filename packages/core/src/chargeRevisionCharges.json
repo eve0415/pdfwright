@@ -1,5 +1,5 @@
 {
-  "revision": 57,
+  "revision": 59,
   "nodeCharges": {
     "searchEndstream.unkeptBlock": 1024,
     "decodeStream.unkeptEndstream": 1455,
@@ -22,6 +22,9 @@
     "get.segments": 2543,
     "get.compressedSegments": 8743,
     "get.compressedPastPinnedBound": 22094,
+    "get.compressedOverPinnedBound": 20367,
+    "get.compressedHeldPastPinnedBound": 13673,
+    "get.compressedAfterHeldOperation": 8042,
     "read.pagedStream": 11586,
     "read.pagedStreamDictionary": 1586,
     "encodedStream.pagedStream": 11586,
@@ -48,8 +51,8 @@
     "imageRows.flatePngCall": 3395,
     "imageRows.flatePng": 99225,
     "imageRows.flatePngInBudget": 102620,
-    "imageRows.unfiltered": 40960,
-    "imageRows.identityCrypt": 40960,
+    "imageRows.unfiltered": 20480,
+    "imageRows.identityCrypt": 20480,
     "imageRows.longPredictorRow": 136841,
     "imageRows.failedPredictor": 135246,
     "imageRows.failedMiddleFilter": 200535,

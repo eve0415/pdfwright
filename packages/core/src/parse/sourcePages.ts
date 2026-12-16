@@ -2,6 +2,7 @@ import type { CallbackResult } from '../document/deferredResult.ts';
 import type { RangeReader } from '../object/streamBytes.ts';
 
 import { absorbRejection } from '../document/deferredResult.ts';
+import { checkAllocationLength } from '../error/allocation.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { shownValue } from '../error/shownValue.ts';
@@ -129,8 +130,10 @@ export class SourcePages implements RangeReader {
     return this.held.has(bytes.buffer);
   }
 
-  // Reads `length` bytes from `offset` into a new array through the source's read, refusing a read made while one runs, one longer than the source accepts, one its charge refuses, an array that cannot be allocated, any result other than the count asked for, and a throw.
+  // Reads `length` bytes from `offset` into a new array through the source's read, throwing AllocationLengthError for a length that is not a non-negative safe integer, and refusing a read made while one runs, one longer than the source accepts, one its charge refuses, an array that cannot be allocated, any result other than the count asked for, and a throw.
   private fill(offset: number, length: number): Uint8Array<ArrayBuffer> {
+    // A length that is not a non-negative safe integer is a defect of the caller, refused before it is charged, since a negative charge would credit the budget.
+    checkAllocationLength(length, "the source's read");
     if (length === 0) {
       return new Uint8Array(0);
     }

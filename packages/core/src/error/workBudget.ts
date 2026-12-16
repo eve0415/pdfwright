@@ -271,7 +271,7 @@ export const sourceReadBytesBudget = (limit: number, enclosing: ReadonlyArray<Wo
 export const structureBytesBudget = (limit: number): WorkBudget =>
   new WorkBudget(limit, 'max-structure-bytes', `the placement processes more than maxStructureBytes (${String(limit)} bytes) reading objects it does not copy`);
 
-/** Whether an error is one of an operation's budgets running out, a placement's structure budget included, a stop a `shouldStop` callback asked for, a read the document's `beforeRead` callback refused, or a read of its RandomAccessSource that threw, was longer than the source accepts, past the operation's `maxSourceReadBytes` or whose array could not be allocated, which every tolerant reader must let through. */
+/** Whether an error is one of an operation's budgets running out, a placement's structure budget included, a stop a `shouldStop` callback asked for, a read the document's `beforeRead` callback refused, or a read of its RandomAccessSource that threw, was longer than the source accepts, past the operation's `maxSourceReadBytes` or whose array could not be allocated, or any other array the engine could not allocate, which every tolerant reader must let through. */
 export const isExhausted = (error: unknown): error is ResourceLimitError =>
   error instanceof ResourceLimitError &&
   (error.reason === 'max-processed-bytes' ||
@@ -282,4 +282,5 @@ export const isExhausted = (error: unknown): error is ResourceLimitError =>
     error.reason === 'max-read-bytes' ||
     error.reason === 'max-source-read-bytes' ||
     error.reason === 'source-read-failed' ||
-    error.reason === 'source-read-allocation-failed');
+    error.reason === 'source-read-allocation-failed' ||
+    error.reason === 'allocation-failed');

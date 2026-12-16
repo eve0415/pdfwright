@@ -28,6 +28,7 @@ import { searchedBytes } from '../testing/searchedBytes.ts';
 import { ObjectIndex } from '../xref/objectIndex.ts';
 import { readSectionChain as readSectionChainRaw, searchOrder } from '../xref/sectionChain.ts';
 
+import { createBudget } from './budget.ts';
 import { EditedObjects } from './editedObjects.ts';
 import { loadDocument } from './loadDocument.ts';
 import { heapEstimate, ObjectStore as ObjectStoreOutsideOperation, syntaxLength } from './objectStore.ts';
@@ -1526,24 +1527,85 @@ describe('pinned object streams', () => {
     ]);
   });
 
-  it('keeps the stream read last decoded at a bound of 0, whatever its cost', () => {
+  it('pins a stream that costs the bound alone and none that costs one byte more, which a later operation decodes again', () => {
+    // Stream 10 costs 320 + 100 + 64 = 484. Each read is an operation of its own, and reading object 1 between them takes member 20 out of the cache of parsed objects.
+    const pdf = pinnedStreams([100]);
+    expect([
+      pinnedReads(pdf, [20, 1, 20], { maxPinnedObjectStreamBytes: 484 }).decoded,
+      pinnedReads(pdf, [20, 1, 20], { maxPinnedObjectStreamBytes: 483 }).decoded,
+    ]).toStrictEqual([[10], [10, 10]]);
+  });
+
+  it('pins no stream between operations at a bound of 0, and holds the stream read last for the rest of the running operation', () => {
     const pdf = pinnedStreams([100, 300]);
-    const decodes = (sequence: ReadonlyArray<number>): number => {
+    const decodes = (operations: ReadonlyArray<ReadonlyArray<number>>): number => {
       const { store, decodes: count } = countingStoreOf(pdf, 0, 0);
-      inOperation(() => {
-        for (const number of sequence) {
-          store.objectStream(number);
-        }
-      });
+      for (const sequence of operations) {
+        inOperation(() => {
+          for (const number of sequence) {
+            store.objectStream(number);
+          }
+        });
+      }
       return count();
     };
-    expect([decodes([10, 10, 11, 11]), decodes([10, 11, 10, 11])]).toStrictEqual([2, 4]);
+    expect([decodes([[10, 10]]), decodes([[10], [10]]), decodes([[10, 11, 10]]), decodes([[10, 10, 11, 11]])]).toStrictEqual([1, 2, 3, 2]);
+  });
+
+  it('leaves the pinned streams in place when it reads a stream that alone costs more than the bound', () => {
+    // Streams 10 and 11 cost 484 each and fit a bound of 1,000 together; stream 12 costs 320 + 3,000 + 64 = 3,384, and each read is an operation of its own.
+    expect(pinnedReads(pinnedStreams([100, 100, 3000]), [20, 21, 22, 20, 21, 22], { maxPinnedObjectStreamBytes: 1000 }).decoded).toStrictEqual([
+      10, 11, 12, 12,
+    ]);
+  });
+
+  it('offers a stream that alone costs more than the bound to the spare pool, which serves it to a later operation when it fits', () => {
+    const pdf = pinnedStreams([100, 100, 3000]);
+    const decodes = (parsedObjectCacheBytes: number): number => {
+      const { store, decodes: count } = countingStoreOf(pdf, parsedObjectCacheBytes, 1000);
+      for (const number of [12, 12]) {
+        inOperation(() => store.objectStream(number));
+      }
+      return count();
+    };
+    // Stream 12 costs 3,384, which a spare pool of 3,384 bytes holds and one of 3,383 does not.
+    expect([decodes(3384), decodes(3383)]).toStrictEqual([1, 2]);
+  });
+
+  it('holds a stream that alone costs more than the bound across the entries of a budget, and decodes it again outside them', () => {
+    const pdf = pinnedStreams([100]);
+    const decodes = (inBudget: boolean): ReadonlyArray<number> => {
+      const decoded: Array<number> = [];
+      const document = loadDocument(pdf.bytes, {
+        parsedObjectCacheBytes: 0,
+        maxPinnedObjectStreamBytes: 0,
+        beforeRead: read => {
+          if (read.kind === 'object-stream') {
+            decoded.push(read.objectNumber);
+          }
+        },
+      });
+      const budget = createBudget([document]);
+      const read = (number: number): void => {
+        if (inBudget) {
+          budget.run(() => document.get(pdfReference(number, 0)));
+        } else {
+          document.get(pdfReference(number, 0));
+        }
+      };
+      for (const number of [20, 1, 20]) {
+        read(number);
+      }
+      return decoded;
+    };
+    expect([decodes(true), decodes(false)]).toStrictEqual([[10], [10, 10]]);
   });
 
   it('moves a stream that leaves the pinned ones by its cost to the spare pool, which serves it without decoding it again', () => {
     const pdf = pinnedStreams([100, 300]);
     const decodes = (parsedObjectCacheBytes: number): number => {
-      const { store, decodes: count } = countingStoreOf(pdf, parsedObjectCacheBytes, 0);
+      // Streams 10 and 11 cost 484 and 684, each within a bound of 1,000 and 1,168 together, so reading stream 11 moves stream 10 out of the pinned ones.
+      const { store, decodes: count } = countingStoreOf(pdf, parsedObjectCacheBytes, 1000);
       inOperation(() => {
         for (const number of [10, 11, 10]) {
           store.objectStream(number);
