@@ -149,7 +149,9 @@ describe('resampleRows', () => {
 
   it('refuses a row that is not a Uint8Array', () => {
     const rows = attempt([Uint8ClampedArray.of(1, 2, 3)], gray(3, 1, 1, 1));
-    expect(() => rows.next()).toThrow(expect.objectContaining({ reason: 'resample-rows', argument: 'rows' }));
+    expect(() => rows.next()).toThrow(InvalidArgumentError);
+    const again = attempt([Uint8ClampedArray.of(1, 2, 3)], gray(3, 1, 1, 1));
+    expect(() => again.next()).toThrow(expect.objectContaining({ reason: 'resample-rows', argument: 'rows' }));
   });
 
   it('keeps a target at the source size, sample for sample', () => {
@@ -216,6 +218,7 @@ describe('resampleRows', () => {
   });
 
   it('refuses rows that are not iterable', () => {
+    expect(() => attempt({}, gray(1, 1, 1, 1))).toThrow(InvalidArgumentError);
     expect(() => attempt({}, gray(1, 1, 1, 1))).toThrow(expect.objectContaining({ reason: 'resample-rows', argument: 'rows' }));
   });
 
@@ -259,6 +262,7 @@ describe('resampleRows', () => {
       ['width × targetWidth', gray(SIDE + 1, 1, SIDE + 1, 1)],
     ])('refuses %s one past the limit before asking for a row', (_, options) => {
       const pulls: Array<number> = [];
+      expect(() => resampleRows(untouched(pulls), options)).toThrow(ResourceLimitError);
       expect(() => resampleRows(untouched(pulls), options)).toThrow(expect.objectContaining({ reason: 'resample-weights' }));
       expect(pulls).toStrictEqual([]);
     });
