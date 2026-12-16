@@ -1,3 +1,4 @@
+import type { LocatedSpan } from '../bytes/spanView.ts';
 import type { WorkMeter } from '../error/workBudget.ts';
 import type { SourceReader } from '../parse/sourcePages.ts';
 import type { StreamBytes as MemoryStreamBytes } from './publicObject.ts';
@@ -23,6 +24,11 @@ export interface RangeReader {
   readonly pastCache: SourceReader;
   /** A new array holding the bytes from `start` to `end`, read past the source's page cache; `held` marks one that stands for a view of the source, which the source counts as its own memory. */
   readRange(start: number, end: number, held: boolean): Uint8Array<ArrayBuffer>;
+}
+
+/** A span of data in a source read in pages, with its index among the data's spans. */
+interface KeptSpan extends LocatedSpan {
+  readonly index: number;
 }
 
 /** Where data still in a source read in pages lies: the source's reads past its page cache, and the bytes from `start` to `end`. */
@@ -67,6 +73,30 @@ export class SourceStreamBytes {
     const { pageBytes } = this.reader;
     const page = Math.floor(this.start / pageBytes) + index;
     return this.reader.readRange(Math.max(this.start, page * pageBytes), Math.min(this.end, (page + 1) * pageBytes), this.spanCount === 1);
+  }
+
+  /**
+   * A layout of the data for a SpanView that reads each span the data has as views of page-sized segments when a reader reaches it, as `span` reads it, outside the source's page cache.
+   * It keeps the two spans read last, so that a reader moving between neighbouring spans, as one reading a marker split across them does, reads neither again; a span it has dropped is read again when a reader comes back to it.
+   */
+  pagedLayout(): { readonly byteLength: number; readonly locateSpan: (position: number) => LocatedSpan } {
+    const { pageBytes } = this.reader;
+    const first = Math.floor(this.start / pageBytes);
+    let last: KeptSpan | undefined;
+    let before: KeptSpan | undefined;
+    return {
+      byteLength: this.byteLength,
+      locateSpan: position => {
+        const index = Math.floor((this.start + position) / pageBytes) - first;
+        if (last?.index !== index) {
+          [last, before] = [
+            before?.index === index ? before : { index, bytes: this.span(index), start: Math.max(this.start, (first + index) * pageBytes) - this.start },
+            last,
+          ];
+        }
+        return last;
+      },
+    };
   }
 
   /** A new array holding all of the data; within one page it stands for the view a segment would give. */

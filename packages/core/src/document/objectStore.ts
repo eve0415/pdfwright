@@ -27,7 +27,7 @@ import { ABSENT, COMPRESSED, IN_FILE, headerMatches } from '../xref/objectIndex.
 import { decodeObjectStream, parseMember } from '../xref/objectStream.ts';
 
 import { absorbRejection, deferred } from './deferredResult.ts';
-import { currentMeter, mustPropagate, operationKey } from './operation.ts';
+import { askLevel, currentMeter, mustPropagate, operationKey } from './operation.ts';
 import { RecencyMap } from './recencyMap.ts';
 
 /** Runs a read that one object's parse makes of other objects, so that a caller can count it apart from the parse. */
@@ -193,6 +193,8 @@ export class ObjectStore {
   private readonly decoding = new Set<number>();
   // Parses and decodes in progress, each nested in the one before; at most MAX_RESOLUTION_DEPTH.
   private depth = 0;
+  // The number of shouldStop callbacks that were running when the outermost parse or decode in progress started.
+  private depthAsk = 0;
   private readonly duplicateKeys = new Set<number>();
   // How the source writes each object asked about, and whether each object stream asked about can hold regular members.
   private readonly spellings = new Map<number, Spelling>();
@@ -217,13 +219,17 @@ export class ObjectStore {
     this.beforeRead = context.beforeRead;
   }
 
-  // Refuses a read of the store's objects made from inside beforeRead or from inside the read of a RandomAccessSource, whether a cache would serve it or not.
+  // Refuses a read of the store's objects made from inside beforeRead, from inside the read of a RandomAccessSource, or from inside a shouldStop asked while a parse or decode of the store is in progress, whether a cache would serve it or not.
   private enter(): void {
     if (this.observing) {
       throw new InvalidArgumentError('the beforeRead callback read an object of the document it observes', 'read-observer-reentry');
     }
     if (this.source.pages?.busy === true) {
       throw new InvalidArgumentError("the source's read read an object of the document it serves", 'source-read-reentry');
+    }
+    // A read made from a shouldStop asked during a parse or decode would find that one in progress and take it for a cycle.
+    if (this.depth > 0 && askLevel() > this.depthAsk) {
+      throw new InvalidArgumentError('a shouldStop callback read an object of a document while the document was resolving one', 'should-stop-reentry');
     }
   }
 
@@ -452,6 +458,9 @@ export class ObjectStore {
         'stream-resolution-depth',
         `resolving stream Length, Filter or DecodeParms entries nests more than ${String(MAX_RESOLUTION_DEPTH)} object parses and object-stream decodes`,
       );
+    }
+    if (this.depth === 0) {
+      this.depthAsk = askLevel();
     }
     this.depth++;
   }
