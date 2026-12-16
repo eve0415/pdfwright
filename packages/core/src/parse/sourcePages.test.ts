@@ -2,11 +2,13 @@ import type { RandomAccessSource } from './sourcePages.ts';
 
 import { describe, expect, it } from 'vitest';
 
+import { AllocationLengthError } from '../error/allocation.ts';
 import { WorkBudget } from '../error/workBudget.ts';
 import { isSourceStreamBytes, memoryStreamBytes } from '../object/streamBytes.ts';
 import { latin1Bytes } from '../testing/pdfBuilder.ts';
 
 import { ByteSource } from './byteSource.ts';
+import { SourcePages } from './sourcePages.ts';
 
 const sourceOf = (bytes: Uint8Array, reads: Array<readonly [number, number]> = []): RandomAccessSource => ({
   byteLength: bytes.length,
@@ -91,5 +93,21 @@ describe('a source read in pages', () => {
       128 + 256 * 3,
     ]);
     expect([memoryStreamBytes(inside), memoryStreamBytes(across)]).toStrictEqual(views);
+  });
+});
+
+describe('a range read of the source', () => {
+  it.each([
+    ['a negative', 10, 5],
+    ['a fractional', 0, 1.5],
+  ])('throws AllocationLengthError for %s length before charging it or asking the source', (_, start, end) => {
+    const reads: Array<readonly [number, number]> = [];
+    const charges: Array<number> = [];
+    const pages = new SourcePages(sourceOf(file, reads), { pageBytes: 4096, cacheBytes: 8192, chargeRead: length => charges.push(length) });
+    const read = () => pages.readRange(start, end, false);
+    expect(read).toThrow(AllocationLengthError);
+    expect(read).toThrow(expect.objectContaining({ length: end - start }));
+    expect(Array.from(pages.readRange(4, 8, false))).toStrictEqual(Array.from(file.subarray(4, 8)));
+    expect({ reads, charges }).toStrictEqual({ reads: [[4, 4]], charges: [4] });
   });
 });

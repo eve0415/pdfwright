@@ -123,7 +123,7 @@ export const rewritePageColors = (document: LoadedDocument, options: RewriteColo
     }
     const content = pageContent(internals, entry);
     if (content.problems.length > 0) {
-      throw new ValidationError(`page content cannot be converted: ${content.problems.join('; ')}`, 'color-operator');
+      throw new ValidationError(`page content cannot be converted: ${content.problems.map(problem => problem.detail).join('; ')}`, 'color-operator');
     }
     const decoded = combineContentStreams(content.streams);
     const resources = document.page(index).resources();

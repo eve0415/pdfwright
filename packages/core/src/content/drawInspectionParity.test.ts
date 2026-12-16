@@ -15,7 +15,7 @@ import { PdfDictionaryEntries } from '../object/pdfObject.ts';
 import { streamBody } from '../testing/pdfBuilder.ts';
 import { textPdfBytes } from '../testing/textPdf.ts';
 
-// The inspection entries interpret content without a draw handler, so what a draw handler alone is given must leave their output, warnings and charges as they are. Each figure below was recorded before the soft mask events were extended, on pages with transparency groups and soft masks set in every kind of stream.
+// The inspection entries interpret content without a draw handler, so what a draw handler alone is given must leave their output, warnings and charges as they are. Each figure below was recorded before the soft mask events were extended, on pages with transparency groups and soft masks set in every kind of stream. The undecodable group's digests were recorded again when its warning gained the reason of the error behind it, and its charges are those first recorded.
 
 const isDictionaryEntries = (entry: unknown): entry is PdfDictionaryEntries =>
   typeof entry === 'object' && entry !== null && Reflect.getPrototypeOf(entry) === PdfDictionaryEntries.prototype;
@@ -175,10 +175,10 @@ const RECORDED: ReadonlyMap<string, ReadonlyArray<string>> = new Map([
   [
     'undecodable group',
     [
-      'walkPaints 6aed34e0f8134e0d 5012 [content-unreadable]',
-      'walkPaints once-per-state f12b29d66a31df49 5012 [content-unreadable]',
-      'extractText 0249e98dea10b412 4290 [content-unreadable]',
-      'listColorants f22bd51c97764a4a 30244 [content-unreadable]',
+      'walkPaints be83536e7f43b9a0 5012 [content-unreadable]',
+      'walkPaints once-per-state af5a80976d3959c5 5012 [content-unreadable]',
+      'extractText 41b02166e0a3b3a8 4290 [content-unreadable]',
+      'listColorants 2e6c7c310a5a5275 30244 [content-unreadable]',
       'listFonts 569c48edb21887ec 31629 []',
     ],
   ],

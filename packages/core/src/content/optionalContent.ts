@@ -1,7 +1,7 @@
 import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
-import type { InspectWarning } from './inspectWarning.ts';
+import type { InspectWarning, InspectWarningReason } from './inspectWarning.ts';
 
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
@@ -10,6 +10,7 @@ import { nameOf } from '../font/fontValues.ts';
 import { repeatsKeys } from '../object/pdfDictionaryEntries.ts';
 import { pdfName } from '../object/pdfObject.ts';
 
+import { inspectWarning } from './inspectWarning.ts';
 import { unreadable } from './unreadable.ts';
 
 const ROOT = pdfName('Root').bytes;
@@ -131,8 +132,13 @@ const unpackExpression = (packed: number): ExpressionRead => {
   return { value: code === 3 ? 'malformed' : stateOf(code), height: (packed >> 2) & 63, notes: packed >> 8, reached: Infinity };
 };
 
-// Takes the message of the error an object raised, the only part of it any reading reports.
-type Failed = (message: string) => void;
+// The message and reason of the error an object raised, the only parts of it any reading reports.
+interface Failure {
+  readonly message: string;
+  readonly reason: InspectWarningReason | undefined;
+}
+
+type Failed = (failure: Failure) => void;
 
 const NONE: Membership = { visibility: 'none', warnings: [], complete: true, contested: false };
 
@@ -204,8 +210,8 @@ export const checkOptionalContentEntries = (count: number): void => {
 class Reads {
   private readonly objects: OptionalContentObjects;
   private entries = 0;
-  // The object store keeps no record of an object that failed to parse, so the failure is kept here rather than parsing the object again at each reference: its message alone, since the error would keep its stack too.
-  private readonly failures = new Map<string, string>();
+  // The object store keeps no record of an object that failed to parse, so the failure is kept here rather than parsing the object again at each reference: its message and reason alone, since the error would keep its stack too.
+  private readonly failures = new Map<string, Failure>();
 
   constructor(objects: OptionalContentObjects) {
     this.objects = objects;
@@ -241,8 +247,9 @@ class Reads {
       if (!unreadable(error)) {
         throw error;
       }
-      this.failures.set(key, error.message);
-      failed(error.message);
+      const failure = { message: error.message, reason: error.reason };
+      this.failures.set(key, failure);
+      failed(failure);
       return undefined;
     }
   }
@@ -354,20 +361,23 @@ export const readOptionalContentConfiguration = (
 
 const readConfiguration = (reads: Reads, value: PdfDirectObject | undefined): OptionalContentConfiguration | undefined => {
   let failures = 0;
-  let firstFailure = '';
-  const failed = (message: string): void => {
+  let firstFailure: Failure | undefined;
+  const failed = (failure: Failure): void => {
     failures += 1;
-    firstFailure ||= message;
+    if (firstFailure === undefined || firstFailure.message === '') {
+      firstFailure = failure;
+    }
   };
   const warnings: Array<InspectWarning> = [];
   const unreadableWarnings = (): Array<InspectWarning> =>
-    failures === 0
+    firstFailure === undefined
       ? []
       : [
-          {
-            code: 'content-unreadable',
-            detail: `the optional content configuration reads ${String(failures)} objects that cannot be read, the first: ${firstFailure}`,
-          },
+          inspectWarning(
+            'content-unreadable',
+            `the optional content configuration reads ${String(failures)} objects that cannot be read, the first: ${firstFailure.message}`,
+            firstFailure.reason,
+          ),
         ];
   const properties = reads.read(value, failed);
   if (properties === undefined) {
@@ -521,8 +531,8 @@ export class OptionalContent {
   private defaultConfiguration(): OptionalContentConfiguration | undefined {
     if (this.configuration === null) {
       const warnings: Array<InspectWarning> = [];
-      const catalog = this.reads.read(this.document.structure.trailer.get(ROOT), message => {
-        warnings.push({ code: 'content-unreadable', detail: `the document catalog cannot be read: ${message}` });
+      const catalog = this.reads.read(this.document.structure.trailer.get(ROOT), ({ message, reason }) => {
+        warnings.push(inspectWarning('content-unreadable', `the document catalog cannot be read: ${message}`, reason));
       });
       if (warnings.length > 0) {
         this.configuration = unreadableConfiguration(warnings);

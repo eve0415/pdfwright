@@ -75,7 +75,7 @@ const decode = <Data extends StreamBytes>(
   stream: PdfStream,
   decoder: (value: PdfStream, context: DecodeContext) => Data,
   meter: WorkMeter = currentMeter(),
-): Data | string => {
+): Data | ParseError | UnsupportedFeatureError => {
   try {
     return decoder(stream, {
       maxDecodedBytes: source.maxDecodedBytes,
@@ -88,15 +88,22 @@ const decode = <Data extends StreamBytes>(
     });
   } catch (error) {
     if (error instanceof ParseError || error instanceof UnsupportedFeatureError) {
-      return error.message;
+      return error;
     }
     throw error;
   }
 };
 
+const messageOf = <Data extends StreamBytes>(data: Data | ParseError | UnsupportedFeatureError): Data | string =>
+  data instanceof ParseError || data instanceof UnsupportedFeatureError ? data.message : data;
+
 /** A stream's decoded data, or the reason it cannot be decoded; decoded data past `maxDecodedBytes` throws ResourceLimitError. */
-export const decodedData = (source: FontSource, stream: PdfStream): Uint8Array | string => decode(source, stream, decodeStream);
+export const decodedData = (source: FontSource, stream: PdfStream): Uint8Array | string => messageOf(decode(source, stream, decodeStream));
 
 /** Decoded bytes for readers that can read an unfiltered stream directly from its spans; `meter`, the operation's by default, is charged the raw data and each filter's output, and the objects Filter and DecodeParms name are read under the operation's. */
 export const decodedBytes = (source: FontSource, stream: PdfStream, meter?: WorkMeter): StreamBytes | string =>
+  messageOf(decode(source, stream, decodeStreamBytes, meter));
+
+/** Decoded bytes as decodedBytes reads them, or the error that stopped the decoding, for a reader that reports the error's reason. */
+export const decodedBytesOrError = (source: FontSource, stream: PdfStream, meter?: WorkMeter): StreamBytes | ParseError | UnsupportedFeatureError =>
   decode(source, stream, decodeStreamBytes, meter);

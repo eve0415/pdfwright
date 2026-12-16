@@ -1,6 +1,7 @@
 import type { ProcessedBytesOption, StopCheck, WorkBudget, WorkMeter } from '../error/workBudget.ts';
 import type { CallbackResult } from './deferredResult.ts';
 
+import { AllocationLengthError } from '../error/allocation.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { CreditedBudget, imageBytesBudget, isExhausted, processedBytesBudget, sourceReadBytesBudget } from '../error/workBudget.ts';
 import { isSourceRefusal } from '../parse/sourcePages.ts';
@@ -15,8 +16,9 @@ export class OperationScopeError extends Error {
   }
 }
 
-/** Whether an error must pass through every tolerant reader: an operation's budget running out, a read the document's beforeRead refused, a read of its RandomAccessSource that failed, or work running outside an operation. */
-export const mustPropagate = (error: unknown): boolean => error instanceof OperationScopeError || isExhausted(error) || isSourceRefusal(error);
+/** Whether an error must pass through every tolerant reader: an operation's budget running out, a read the document's beforeRead refused, a read of its RandomAccessSource that failed, work running outside an operation, or an allocation asked for with a length that is not a non-negative safe integer. */
+export const mustPropagate = (error: unknown): boolean =>
+  error instanceof OperationScopeError || error instanceof AllocationLengthError || isExhausted(error) || isSourceRefusal(error);
 
 /** The limits of one operation: bytes processed, decoded image bytes that colour conversion reads, and bytes asked of a RandomAccessSource's read. */
 export interface OperationLimits {
@@ -174,6 +176,12 @@ export const chargeSourceRead = (length: number): void => {
 export const pollStop = (): void => {
   active?.budgets.meter.poll();
 };
+
+/**
+ * A key for state kept for the rest of the running operation, as `charged` keeps the images charged in it; undefined outside an operation.
+ * It is the operation's image budget, which stays the same through `withinBudget`, `withCredit` and a cap opened inside the operation, is shared by a call nested in a call on the same documents, by every call and entry of a budget scope that charges the scope alone and by the steps of one read run in steps outside a scope, and differs between separate calls, so that state kept under it lives as long as the operation, the scope's budgets or the read.
+ */
+export const operationKey = (): WeakKey | undefined => active?.budgets.images;
 
 /** The running operation's meter, when a helper can also be called independently of a document. */
 export const optionalCurrentMeter = (): WorkBudget | undefined => active?.budgets.meter;

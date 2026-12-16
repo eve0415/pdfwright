@@ -12,6 +12,7 @@ import fograBytes from '../../../../tests/fixtures/icc/fogra28l.icc?icc-bytes';
 import srgbBytes from '../../../../tests/fixtures/icc/sRGB.icm?icc-bytes';
 import { compareDocuments } from '../compare/compareDocuments.ts';
 import { pdfDate } from '../date/pdfDate.ts';
+import { AllocationLengthError } from '../error/allocation.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
@@ -39,6 +40,7 @@ import {
   currentMeter,
   defaultMaxImageBytes,
   defaultMaxProcessedBytes,
+  mustPropagate,
   operationBudgets,
   OperationScopeError,
   withBudgets,
@@ -274,6 +276,13 @@ describe('a call on another document made inside an operation', () => {
       });
     });
     expect([inner, result]).toStrictEqual(['done', 'done']);
+  });
+});
+
+describe('mustPropagate', () => {
+  it('passes an allocation asked for with an invalid length through tolerant readers, and not an ordinary error', () => {
+    expect(mustPropagate(new AllocationLengthError(-1, 'a test array'))).toBe(true);
+    expect(mustPropagate(new Error('a test array'))).toBe(false);
   });
 });
 

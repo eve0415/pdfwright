@@ -11,7 +11,7 @@ const atLimit = (): WorkBudget => {
 };
 
 describe('WorkBudget', () => {
-  it('recognizes only processed-byte, image-byte and structure-byte exhaustion and refused reads', () => {
+  it('recognizes only processed-byte, image-byte and structure-byte exhaustion, stops, refused reads and failed allocations', () => {
     expect(
       [
         new ResourceLimitError('max-processed-bytes', 'bytes'),
@@ -19,12 +19,13 @@ describe('WorkBudget', () => {
         new ResourceLimitError('max-structure-bytes', 'structure'),
         new ResourceLimitError('read-refused', 'refused'),
         new ResourceLimitError('stopped', 'stopped'),
+        new ResourceLimitError('allocation-failed', 'allocation'),
         new ResourceLimitError('max-operations', 'operations'),
         new Error('bytes'),
         { reason: 'max-processed-bytes' },
         null,
       ].map(isExhausted),
-    ).toStrictEqual([true, true, true, true, true, false, false, false, false]);
+    ).toStrictEqual([true, true, true, true, true, true, false, false, false, false]);
   });
 
   it('keeps remaining work at zero after charges exceed the limit', () => {

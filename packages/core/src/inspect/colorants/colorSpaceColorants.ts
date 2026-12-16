@@ -1,8 +1,9 @@
-import type { InspectWarning } from '../../content/inspectWarning.ts';
+import type { InspectWarning, InspectWarningReason } from '../../content/inspectWarning.ts';
 import type { ObjectResolver } from '../../document/loadedPage.ts';
 import type { PdfDictionaryEntries } from '../../object/pdfDictionaryEntries.ts';
 import type { PdfObject } from '../../object/pdfObject.ts';
 
+import { inspectWarning } from '../../content/inspectWarning.ts';
 import { unreadable } from '../../content/unreadable.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { dictionaryOf, latin1, numberOf } from '../../font/fontValues.ts';
@@ -150,13 +151,13 @@ class Reader {
       if (!unreadable(error)) {
         throw error;
       }
-      this.unreadable(`an object of a colour space cannot be read: ${error.message}`);
+      this.unreadable(`an object of a colour space cannot be read: ${error.message}`, error.reason);
       return undefined;
     }
   }
 
-  private unreadable(detail: string): void {
-    this.warnings.push({ code: 'colorspace-unreadable', detail });
+  private unreadable(detail: string, reason?: InspectWarningReason): void {
+    this.warnings.push(inspectWarning('colorspace-unreadable', detail, reason));
   }
 
   alternate(space: PdfObject | undefined, tint: PdfObject | undefined): AlternateSummary {
@@ -169,7 +170,7 @@ class Reader {
       if (!unreadable(error)) {
         throw error;
       }
-      this.unreadable(`the alternate space or tint transform of a colorant cannot be read: ${error.message}`);
+      this.unreadable(`the alternate space or tint transform of a colorant cannot be read: ${error.message}`, error.reason);
     }
     return { family: family?.kind === 'name' ? latin1(family.bytes) : 'unknown', definition: hex(md5(latin1Bytes(text))) };
   }
