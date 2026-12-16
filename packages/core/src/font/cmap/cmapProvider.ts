@@ -1,6 +1,7 @@
 /**
  * Supplies predefined CMap files, which pdfwright does not bundle apart from Identity-H and Identity-V.
  * A caller loads the files it needs, such as Adobe's `cmap-resources` and `mapping-resources-pdf` repositories publish them, before it inspects a document; the call is synchronous because text extraction is.
+ * Each file returned is charged to the call that asked one processed byte for each of its bytes before it is parsed, once for each name in a call, as an unfiltered embedded CMap's data is when it is decoded.
  */
 export interface CMapProvider {
   /**

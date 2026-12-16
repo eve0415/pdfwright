@@ -1,12 +1,12 @@
-import type { TestObject } from '../testing/pdfBuilder.ts';
+import type { TestObject, TestSection } from '../testing/pdfBuilder.ts';
 import type { RenderedPage } from './renderPage.ts';
 
 import { describe, expect, it } from 'vitest';
 
 import { loadDocument } from '../document/loadDocument.ts';
-import { streamBody } from '../testing/pdfBuilder.ts';
+import { buildPdf, streamBody } from '../testing/pdfBuilder.ts';
 import { textPdfBytes } from '../testing/textPdf.ts';
-import { unreadableContentDocument, unreadableResourcesDocument } from '../testing/unreadableContent.ts';
+import { loadMisplaced, unreadableContentDocument, unreadableResourcesDocument } from '../testing/unreadableContent.ts';
 
 import { renderPage } from './renderPage.ts';
 
@@ -281,7 +281,7 @@ describe('reasons of forwarded warnings', () => {
     expect(renderPage(unreadableContentDocument(), 0).warnings).toStrictEqual([
       { kind: 'content-unreadable', detail: 'content stream 0 cannot be read: invalid zlib header', reason: 'stream-data' },
       { kind: 'content-unreadable', detail: 'content stream 1 cannot be read: the JBIG2Decode filter is not supported for decoding', reason: 'stream-filter' },
-      { kind: 'content-unreadable', detail: "the page's Contents cannot be read: object 7 is not at its cross-reference offset", reason: 'xref-entry-offset' },
+      { kind: 'content-unreadable', detail: 'content stream 3 cannot be read: object 7 is not at its cross-reference offset', reason: 'xref-entry-offset' },
       { kind: 'content-unreadable', detail: 'an object cannot be read: object 8 is not at its cross-reference offset', reason: 'xref-entry-offset' },
       { kind: 'content-unreadable', detail: 'an object cannot be read: unexpected keyword endobj' },
       {
@@ -307,6 +307,47 @@ describe('reasons of forwarded warnings', () => {
   it('gives the warning forwarded for Resources that cannot be read the reason of the error behind it', () => {
     expect(renderPage(unreadableResourcesDocument(), 0).warnings).toStrictEqual([
       { kind: 'content-unreadable', detail: 'the Resources of the page cannot be read: invalid zlib header', reason: 'stream-data' },
+    ]);
+  });
+});
+
+// A 10 by 10 point page whose Contents is [5 0 R 6 0 R]: object 5 is `first`, and stream 6 fills the lower half of the page red.
+const contentsAfterItem = (first: string) =>
+  [
+    {
+      xref: 'classic',
+      objects: [
+        { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+        { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+        { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 10 10]/Contents[5 0 R 6 0 R]>>' },
+        { number: 5, body: first },
+        { number: 6, body: streamBody('', '1 0 0 rg 0 0 10 5 re f') },
+      ],
+      trailer: '/Root 1 0 R',
+    },
+  ] as const satisfies Array<TestSection>;
+
+// Five white rows above five red rows, in RGBA.
+const LOWER_HALF_RED = new Uint8ClampedArray(10 * 10 * 4).map((_, index) => (index >= 10 * 5 * 4 && (index % 4 === 1 || index % 4 === 2) ? 0 : 255));
+
+const RENDER_OPTIONS = { size: { kind: 'resolution', pixelsPerInch: 72 } } as const;
+
+describe('an item of Contents that cannot be read', () => {
+  // ISO 32000-1:2008, 7.8.2: the page's content is the concatenation of its streams, so the streams after one that cannot be read are still drawn.
+  it('is left out with its own warning, and the streams after it are drawn', () => {
+    const page = renderPage(loadDocument(buildPdf(contentsAfterItem('<</A [ 1 2')).bytes), 0, RENDER_OPTIONS);
+    expect([page.rgba, page.warnings]).toStrictEqual([
+      LOWER_HALF_RED,
+      [{ kind: 'content-unreadable', detail: 'content stream 0 cannot be read: unexpected keyword endobj' }],
+    ]);
+  });
+
+  it('is left out with the reason of the error behind it under headerValidation on-read, and the streams after it are drawn', () => {
+    // Object 5 would fill the page green, but its cross-reference entry points one byte past its header.
+    const page = renderPage(loadMisplaced(contentsAfterItem(streamBody('', '0 1 0 rg 0 0 10 10 re f')), [5]), 0, RENDER_OPTIONS);
+    expect([page.rgba, page.warnings]).toStrictEqual([
+      LOWER_HALF_RED,
+      [{ kind: 'content-unreadable', detail: 'content stream 0 cannot be read: object 5 is not at its cross-reference offset', reason: 'xref-entry-offset' }],
     ]);
   });
 });

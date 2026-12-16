@@ -126,6 +126,7 @@ const expectedInputs = {
   tilingPatternReachSource: '0681649f9a6afdff50fa04a9c74798b79b40bcc80265e5e0acb088fe12b1c345',
   rowScannedFillStrokeSource: '5dadd25507fe414358bfe16ef80150a17ece9bf04c39dcce57becf44bf799fe8',
   rowScannedShadingSource: 'b6111174ecd20c18ca5576247a83e644cf1a9236f6044b2ec28fba5d2b92cc13',
+  editedAnnotationsSource: '6c8adb713f1be467f0af65c18b38a49cfd5a784cc871549d1d365a7b4eeb937b',
   rowScannedTilingSource: '4a3f4a528c881a1f85db88cb50f86e69b2a19ae625bed52cb58574d3584d0937',
   rowScannedTextClipSource: 'f34952cc3371e9d81ddfde71909a1c304f411aaf82d56e710eaaffdded2b29b4',
   rowScannedMaskClipSource: 'ce81d2ba04f47c159a64bc2b6d0678efc125d85fa5cd3c01405619f4d4168986',
@@ -195,6 +196,7 @@ const expectedInputs = {
   evictedClipProgramSource: '7c6622058290c07e64bf9c43bf62f2252dfddac5d899dda9b5779235458acab0',
   evictedClipProvided: 'cc6606869778be90bcb6d775ecc16e793f5ca70081392aa34173cb5175a50252',
   forwardedWarningsSource: '10ee8a1364a343451a64e1f2e4af957af72bd98f2630867a589b09ec5d694136',
+  unreadableContentsItemSource: 'f69a8752140db10b309cbfbf6a236ce9f48239d4358165786b9b036f9a14a7c0',
   reloadedFontSource: '1c7228f4afdbddbaf5e0b1e49d1b52ec50b77c597af1ed18c9bcb2772422b9d4',
   reloadedProgramSource: '7d7aa95cf94e555dd7b27606e549272edb65ee459d5af7b3171ac108522733e9',
   droppedTextSource: '975497f84ab950be02acac9aaed965bdf22462e4308d54d773de02db2b34855c',
@@ -2665,6 +2667,22 @@ const forwardedWarningsSource = (): Uint8Array<ArrayBuffer> =>
     },
   ]).bytes;
 
+// A page whose Contents is [4 0 R 5 0 R], where object 4 does not parse and stream 5 fills a rectangle, so that the render reports the first item and goes on to read, interpret and draw the second (ISO 32000-1:2008, 7.8.2).
+const unreadableContentsItemSource = (): Uint8Array<ArrayBuffer> =>
+  buildPdf([
+    {
+      xref: 'classic',
+      trailer: '/Root 1 0 R',
+      objects: [
+        { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+        { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+        { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 40 30]/Resources<<>>/Contents[4 0 R 5 0 R]>>' },
+        { number: 4, body: '<</A [ 1 2' },
+        { number: 5, body: streamBody('', '1 0 0 rg 3 4 30 20 re f') },
+      ],
+    },
+  ]).bytes;
+
 // An axial shading painted three times with sh, whose Function, a calculator program, is built and evaluated at the first paint, and each later paint charges its evaluation again without running it.
 const repeatedShadingSource = (): Uint8Array<ArrayBuffer> =>
   renderSource('/Shading<</Sh 10 0 R>>', 'q 3 4 30 20 re W n /Sh sh /Sh sh /Sh sh Q', [
@@ -2735,6 +2753,31 @@ const gbEucProvider = {
           '/CIDSystemInfo 3 dict dup begin /Registry (Adobe) def /Ordering (GB1) def /Supplement 0 def end def /CMapName /GB-EUC-H def 1 begincodespacerange <0000> <FFFF> endcodespacerange 1 begincidrange <0000> <FFFF> 0 endcidrange',
         )
       : undefined,
+};
+
+// A page with a fill and no Annots, which `editAnnotations` sets to a copy holding annotations.
+const editedAnnotationsSource = (): Uint8Array<ArrayBuffer> => onePage('', FILL, []);
+
+// A Square annotation with no appearance whose OC entry names missing object 9000 + index.
+const editedAnnotation = (index: number) =>
+  pdfDictionary(
+    new PdfDictionaryEntries([
+      [latin1Bytes('Type'), pdfName('Annot')],
+      [latin1Bytes('Subtype'), pdfName('Square')],
+      [latin1Bytes('F'), pdfInteger(4)],
+      [latin1Bytes('Rect'), pdfArray([pdfInteger(0), pdfInteger(0), pdfInteger(5), pdfInteger(5)])],
+      [latin1Bytes('OC'), pdfReference(9000 + index, 0)],
+    ]),
+  );
+
+// Sets page 3 of `document` to a copy whose Annots array, written in the page dictionary, holds 20 such annotations.
+const editAnnotations = (document: LoadedDocument): void => {
+  const page = document.get(pdfReference(3, 0));
+  assert(page.kind === 'dictionary', 'Object 3 must be the page.');
+  document.set(
+    pdfReference(3, 0),
+    pdfDictionary(withEntry(page.entries, 'Annots', pdfArray(Array.from({ length: 20 }, (_, index) => editedAnnotation(index))))),
+  );
 };
 
 // A Type 0 font whose Encoding and ToUnicode CMaps each name a parent stream through UseCMap: the page shows codes mapped by the child, by the parent, by the parent's notdef range alone and by neither, so lookups search the parent; the Encoding child adds a codespace range and repeats one of its parent's.
@@ -3205,6 +3248,7 @@ const inputs = {
   tilingPatternReachSource: tilingPatternReachSource(),
   rowScannedFillStrokeSource: rowScannedFillStrokeSource(),
   rowScannedShadingSource: rowScannedShadingSource(),
+  editedAnnotationsSource: editedAnnotationsSource(),
   rowScannedTilingSource: rowScannedTilingSource(),
   rowScannedTextClipSource: rowScannedTextClipSource(),
   rowScannedMaskClipSource: rowScannedMaskClipSource(),
@@ -3327,6 +3371,7 @@ const inputs = {
   refusedShadingBuildSource: refusedShadingBuildSource(),
   clippedFillLimitSource: clippedFillLimitSource(),
   forwardedWarningsSource: forwardedWarningsSource(),
+  unreadableContentsItemSource: unreadableContentsItemSource(),
   reloadedFontSource: reloadedFontSource(),
   reloadedProgramSource: reloadedProgramSource(),
   droppedTextSource: droppedTextSource(),
@@ -3939,6 +3984,8 @@ const chargeMeasurements = () => {
           },
         };
       }),
+    // The original file stays in the source, read again for the read of the result and charged no processed bytes.
+    'save.pagedIncremental': () => chargedPaged(document => edited(document).save({ mode: 'incremental' }).toBytes()),
     'checkPdfX4.paints': () => charged(paints, document => checkPdfX4(document)),
     'checkPdfX4.paintsWithoutCache': () =>
       chargedOn(() => {
@@ -4055,6 +4102,18 @@ const chargeMeasurements = () => {
     'renderPage.tilingPatternReach': () => drawn(inputs.tilingPatternReachSource),
     'renderPage.rowScannedFillStroke': () => drawn(inputs.rowScannedFillStrokeSource, { maxRenderBytes: 103_842 }),
     'renderPage.rowScannedShading': () => drawn(inputs.rowScannedShadingSource, { maxRenderBytes: 200_000 }),
+    'renderPage.editedAnnotations': () =>
+      chargedOn(() => {
+        const document = loadDocument(inputs.editedAnnotationsSource);
+        editAnnotations(document);
+        return {
+          documents: [document],
+          call: () => {
+            renderPage(document, 0, { size: PPI_72 });
+          },
+        };
+      }),
+    'renderPage.providedCMap': () => rendered(inputs.predefinedOrderingSource, { cmapProvider: gbEucProvider }),
     'renderPage.rowScannedTiling': () => drawn(inputs.rowScannedTilingSource, { maxRenderBytes: 201_424 }),
     'renderPage.rowScannedTextClip': () => rendered(inputs.rowScannedTextClipSource, { maxRenderBytes: 66_984 }),
     'renderPage.rowScannedMaskClip': () => drawn(inputs.rowScannedMaskClipSource, { maxRenderBytes: 130_512 }),
@@ -4139,6 +4198,7 @@ const chargeMeasurements = () => {
         fontProvider: () => inputs.evictedClipProvided,
       }),
     'renderPage.forwardedWarnings': () => rendered(inputs.forwardedWarningsSource),
+    'renderPage.unreadableContentsItem': () => rendered(inputs.unreadableContentsItemSource),
     'renderPage.keptFontEntries': () => rendered(inputs.keptFontEntriesSource),
     'renderPage.longFilterName': () => rendered(inputs.longFilterNameSource),
     'renderPage.rowCacheMisses': () => drawn(inputs.rowCacheMissesSource),

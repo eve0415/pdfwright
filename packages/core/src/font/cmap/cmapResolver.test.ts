@@ -49,7 +49,7 @@ describe('resolved CMaps', () => {
 
   it('reports a CMap the provider supplies as empty or unparsable bytes as unavailable', () => {
     const resolver = new CMapResolver(fontDocument(), provider({ Empty: '', Garbage: 'not a CMap )]>> at all' }));
-    expect([resolver.named('Empty'), resolver.named('Garbage')]).toStrictEqual([
+    expect(inOperation(() => [resolver.named('Empty'), resolver.named('Garbage')])).toStrictEqual([
       { kind: 'unavailable', name: 'Empty' },
       { kind: 'unavailable', name: 'Garbage' },
     ]);
@@ -58,12 +58,11 @@ describe('resolved CMaps', () => {
   it('parses a CMap the provider supplies once, and follows its usecmap through the provider', () => {
     const files = provider({ Parent: PARENT, Child: '/Parent usecmap /WMode 1 def 1 begincidchar <0041> 7 endcidchar' });
     const resolver = new CMapResolver(fontDocument(), files);
-    const child = cmapOf(resolver.named('Child'));
+    const child = cmapOf(inOperation(() => resolver.named('Child')));
     expect(inOperation(() => [child.mapped({ value: 0x41, length: 2 }), child.mapped({ value: 0x42, length: 2 }), child.writingMode])).toStrictEqual([
       7, 166, 1,
     ]);
-    resolver.named('Child');
-    resolver.named('Parent');
+    inOperation(() => [resolver.named('Child'), resolver.named('Parent')]);
     expect(files.cmap).toHaveBeenCalledTimes(2);
   });
 
@@ -77,7 +76,7 @@ describe('resolved CMaps', () => {
       },
     });
     using fromCharCode = vi.spyOn(String, 'fromCharCode');
-    let last = resolver.named('C0');
+    let last = inOperation(() => resolver.named('C0'));
     for (let index = 1; index < count; index++) {
       last = inOperation(() => resolver.named(`C${String(index)}`));
     }
@@ -88,12 +87,12 @@ describe('resolved CMaps', () => {
 
   it('reports a usecmap cycle as unreadable', () => {
     const resolver = new CMapResolver(fontDocument(), provider({ A: '/B usecmap', B: '/A usecmap' }));
-    expect(resolver.named('A').kind).toBe('unreadable');
+    expect(inOperation(() => resolver.named('A')).kind).toBe('unreadable');
   });
 
   it('keeps a CMap whose usecmap names a CMap that is not available, and records the name', () => {
     const files = provider({ Child: '/UniJIS-UTF16-H usecmap 1 begincodespacerange <0000> <FFFF> endcodespacerange' });
-    const child = cmapOf(new CMapResolver(fontDocument(), files).named('Child'));
+    const child = cmapOf(inOperation(() => new CMapResolver(fontDocument(), files).named('Child')));
     expect(child.unavailableParent).toBe('UniJIS-UTF16-H');
     expect(child.mapped({ value: 0x41, length: 2 })).toBeUndefined();
   });
@@ -137,7 +136,7 @@ const chain = (length: number): CMapProvider => {
 };
 
 // The first CMap of a chain of `length`, resolved in a document whose maxNesting is 8.
-const resolveChain = (length: number): CMapResult => new CMapResolver(fontDocument([], { maxNesting: 8 }), chain(length)).named('C0');
+const resolveChain = (length: number): CMapResult => inOperation(() => new CMapResolver(fontDocument([], { maxNesting: 8 }), chain(length)).named('C0'));
 
 describe('resolved CMaps, at their limits', () => {
   it('resolves a usecmap chain as deep as maxNesting and throws ResourceLimitError for one CMap more', () => {
@@ -192,9 +191,9 @@ describe('resolved CMaps, at their limits', () => {
         );
       },
     });
-    let result = resolver.named('C0');
+    let result = inOperation(() => resolver.named('C0'));
     for (let index = 1; index <= length; index++) {
-      result = resolver.named(`C${String(index)}`);
+      result = inOperation(() => resolver.named(`C${String(index)}`));
     }
     const cmap = cmapOf(result);
     expect(result.kind === 'cmap' ? Array.from(result.problems, problem => problem.detail) : result.kind).toStrictEqual(
@@ -215,10 +214,10 @@ describe('resolved CMaps, at their limits', () => {
     using keys = vi.spyOn(String, 'fromCharCode');
     // A 2-byte range's key is its code length followed by the bytes of its bounds; the name WMode is five characters too.
     const rangeKeys = (): number => keys.mock.calls.filter(call => call.length === 5 && call[0] === 2).length;
-    const parent = cmapOf(resolver.named('Parent'));
+    const parent = cmapOf(inOperation(() => resolver.named('Parent')));
     const parentKeys = rangeKeys();
     keys.mockClear();
-    const children = [cmapOf(resolver.named('A')), cmapOf(resolver.named('B')), cmapOf(resolver.named('C'))];
+    const children = inOperation(() => [cmapOf(resolver.named('A')), cmapOf(resolver.named('B')), cmapOf(resolver.named('C'))]);
     expect([parentKeys, rangeKeys()]).toStrictEqual([1000, 0]);
     const bytes = Uint8Array.of(3, 0xe7);
     expect([parent, ...children].map(cmap => [cmap.writingMode, cmap.read(bytes, 0, { checks: 0 })])).toStrictEqual(

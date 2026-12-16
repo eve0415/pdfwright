@@ -17,9 +17,6 @@ export interface RandomAccessSource {
   readonly maxReadBytes?: number;
 }
 
-/** Whether an error is a RandomAccessSource's read returning what it must not, which every tolerant reader lets through as it lets an exhausted budget through. */
-export const isSourceRefusal = (error: unknown): boolean => error instanceof InvalidArgumentError && error.reason === 'source-read-result';
-
 /** The refusal of `what`, which copies bytes of the source, for a document loaded from a RandomAccessSource. */
 export const pagedSourceError = (what: string): InvalidArgumentError =>
   new InvalidArgumentError(`${what} copies bytes of the source, which a document loaded from a RandomAccessSource does not hold`, 'paged-source');
