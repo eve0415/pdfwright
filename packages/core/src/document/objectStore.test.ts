@@ -708,16 +708,17 @@ describe('object store', () => {
     // The parses of stream object 14 under a budget of `parsedObjectCacheBytes`.
     const parsesOf14 = (parsedObjectCacheBytes: number): number => {
       const parsed: Array<number> = [];
-      class ParseCountingStore extends ObjectStore {
-        override parse(objectNumber: number): ReturnType<ObjectStore['parse']> {
-          parsed.push(objectNumber);
-          return super.parse(objectNumber);
-        }
-      }
-      const context = contextOf([], { parsedObjectCacheBytes });
+      const context = {
+        ...contextOf([], { parsedObjectCacheBytes }),
+        beforeRead: (read: SourceRead): undefined => {
+          if (read.kind === 'object') {
+            parsed.push(read.objectNumber);
+          }
+        },
+      };
       const source = new ByteSource(pdf.bytes);
       const chain = readSectionChain(source, { startxref: lastSection(pdf.sections), shift: 0 }, context);
-      const store = new ParseCountingStore(source, ObjectIndex.fromSections(searchOrder(chain)), context);
+      const store = new ObjectStore(source, ObjectIndex.fromSections(searchOrder(chain)), context);
       for (const number of [20, 22, 24, 26]) {
         store.resolve(number, 0);
       }
