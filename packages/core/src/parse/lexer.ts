@@ -5,6 +5,7 @@ import type { LoadWarning } from './loadWarning.ts';
 import { ByteWriter } from '../bytes/byteWriter.ts';
 import { ChunkedByteWriter } from '../bytes/chunkedByteWriter.ts';
 import { byteAt, SpanView } from '../bytes/spanView.ts';
+import { allocateBytes } from '../error/allocation.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { STOP_POLL_BYTES } from '../error/workBudget.ts';
@@ -157,7 +158,7 @@ const plainName = (bytes: Uint8Array, from: number, to: number): boolean => {
 
 // An owned copy of bytes[from, to), whatever subclass of Uint8Array `bytes` is.
 const copyBytes = (bytes: Uint8Array, from: number, to: number): Uint8Array => {
-  const copy = new Uint8Array(to - from);
+  const copy = allocateBytes(to - from, 'the bytes of a name');
   for (let offset = 0; offset < copy.length; offset++) {
     copy[offset] = bytes[from + offset] ?? 0;
   }
@@ -633,7 +634,7 @@ export class Lexer {
     for (let end = body; end < first.length; end++) {
       const byte = first[end];
       if (byte === 0x29) {
-        const copy = new Uint8Array(end - body);
+        const copy = allocateBytes(end - body, 'the bytes of a literal string');
         for (let offset = 0; offset < copy.length; offset++) {
           copy[offset] = first[body + offset] ?? 0;
         }
