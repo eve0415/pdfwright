@@ -103,7 +103,7 @@ describe('a render under a held-bytes ledger with a bound', () => {
       'The font metrics lookups': [0, 0],
       'The font cache': [8235, 0],
       'The optional content': [776, 0],
-      'The content interpretation': [722, 0],
+      'The content interpretation': [724, 0],
       'The clipping paths': [2417, 0],
       // The form's 21 bytes of content kept at its second draw, beside the records of it and of the mask group, each decoded once, 512 bytes each.
       'The kept content': [1045, 0],

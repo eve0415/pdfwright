@@ -16,6 +16,9 @@ import { textPdfBytes } from '../testing/textPdf.ts';
 
 import { interpretPage } from './interpreter.ts';
 
+// What a shown string's own arrays count while it is shown: 16 bytes a byte of the string, and, when its glyphs are kept for a paint, 49 a glyph and 256 for the arrays.
+const arrays = (bytes: number, glyphs?: number): number => 16 * bytes + (glyphs === undefined ? 0 : 49 * glyphs + 256);
+
 // The bytes held at each paint, or with `peak` the most held since the paint before it, and after the interpretation, with a draw handler, without which the line style a renderer alone needs is not read; `onPaint` runs after each paint is noted, with the document and the number of paints so far. With `uncountedFonts`, fonts are read through a cache made without a count, so that only the interpretation's own holders are counted.
 const heldAtPaints = (
   page: { readonly content: string; readonly resources: string; readonly objects: ReadonlyArray<TestObject> },
@@ -143,6 +146,17 @@ const type3Pair = (content: string) => {
 const shownCodes = (values: ReadonlyArray<number>, before = '', after = ''): ReadonlyArray<number> =>
   heldAtPaints(composite(`BT /F 1 Tf ${before}${codes(values)} Tj ET${after}`), { uncountedFonts: true });
 
+// The bytes held at each paint of a page showing `string` in Helvetica, font F, object 120, with fonts read through a cache made without a count.
+const shownHelvetica = (string: string): ReadonlyArray<number> =>
+  heldAtPaints(
+    {
+      content: `BT /F 1 Tf (${string}) Tj ET`,
+      resources: '/Font<</F 120 0 R>>',
+      objects: [{ number: 120, body: '<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>' }],
+    },
+    { uncountedFonts: true },
+  );
+
 // The bytes held at each paint of a page showing `string` in Type 3 font A once B has dropped it from the font cache while a saved graphics state selects it, with fonts read through a cache made without a count.
 const droppedType3 = (string: string): ReadonlyArray<number> =>
   heldAtPaints(type3Pair(`BT /A 1 Tf ET q BT /B 1 Tf ET Q BT 0 0 Td (${string}) Tj ET`), { uncountedFonts: true });
@@ -196,12 +210,13 @@ describe('what the interpretation holds', () => {
   });
 
   it('holds the operands before a glyph procedure’s first operator while it reads how the procedure describes the glyph, before the glyph is painted', () => {
+    // The string of one code that shows the glyph stays held beside them while its procedure runs.
     expect([
       heldAtPaints(glyph('[[] []] 1000 0 d0 0 0 500 700 re f'), {}, undefined, 'peak'),
       heldAtPaints(glyph('[[] []] [[] [] []] 1000 0 d0 0 0 500 700 re f'), {}, undefined, 'peak'),
     ]).toStrictEqual([
-      [1345, 1345, 0],
-      [2433, 2433, 0],
+      [1345 + arrays(1, 1), 1345 + arrays(1, 1), 0],
+      [2433 + arrays(1, 1), 2433 + arrays(1, 1), 0],
     ]);
   });
 
@@ -227,35 +242,45 @@ describe('what the interpretation holds', () => {
   });
 
   it('holds the glyphs a composite font makes for one string past the codes it keeps until the string is done, each distinct code once', () => {
-    // The operand of each string is held at its paint too: 16, 320 and a byte a byte. The font keeps the glyphs of 16,384 codes; each further distinct code is 720 bytes, and the first 256 more for the string's map.
+    // The operand of each string is held at its paint too, 16, 320 and a byte a byte, and its own arrays. The font keeps the glyphs of 16,384 codes; each further distinct code is 720 bytes, and the first 256 more for the string's map.
     expect([shownCodes(upTo(16_384)), shownCodes(upTo(16_385)), shownCodes([...upTo(16_386), 16_385])]).toStrictEqual([
-      [16 + 320 + 32_768, 0],
-      [16 + 320 + 32_770 + 256 + 720, 0],
-      [16 + 320 + 32_774 + 256 + 2 * 720, 0],
+      [16 + 320 + 32_768 + arrays(32_768, 16_384), 0],
+      [16 + 320 + 32_770 + arrays(32_770, 16_385) + 256 + 720, 0],
+      [16 + 320 + 32_774 + arrays(32_774, 16_387) + 256 + 2 * 720, 0],
+    ]);
+  });
+
+  it('holds a shown string’s glyph slots, a byte of the string each, and its text matrices, a glyph each, until the string is done', () => {
+    // The kept glyphs of Helvetica count in its font cache, so each string holds its operand, 16 + 320 and a byte a byte, its slots at 16 bytes a byte, and its text matrices and positions at 49 bytes a glyph and 256 for the two arrays.
+    // In the Type 0 font each glyph takes two bytes of the string, so its slots count twice its glyphs and its text matrices once.
+    expect([shownHelvetica('abc'), shownHelvetica('abcdefg'), shownCodes(upTo(3))]).toStrictEqual([
+      [16 + 320 + 3 + 16 * 3 + 49 * 3 + 256, 0],
+      [16 + 320 + 7 + 16 * 7 + 49 * 7 + 256, 0],
+      [16 + 320 + 6 + 16 * 6 + 49 * 3 + 256, 0],
     ]);
   });
 
   it('holds the glyphs a composite font makes for one string that a text clip keeps until the interpretation ends', () => {
-    // In mode 0 the glyphs are given back once the string is painted; in mode 7 the string paints nothing and its clip keeps them past the fill.
+    // In mode 0 the glyphs are given back once the string is painted; in mode 7 the string paints nothing and its clip keeps them past the fill, while the string's own arrays are given back.
     expect([
       shownCodes(upTo(16_385), '0 Tr ', ' 0 0 1 1 re f'),
       shownCodes(upTo(16_385), '7 Tr ', ' 0 0 1 1 re f'),
       shownCodes(upTo(16_386), '7 Tr ', ' 0 0 1 1 re f'),
     ]).toStrictEqual([
-      [16 + 320 + 32_770 + 256 + 720, 0, 0],
+      [16 + 320 + 32_770 + arrays(32_770, 16_385) + 256 + 720, 0, 0],
       [256 + 720, 0],
       [256 + 2 * 720, 0],
     ]);
   });
 
   it('holds the glyphs a Type 3 font the font cache dropped makes for one string until its glyph procedures are done, each distinct code once', () => {
-    // The model the cache keeps counts its glyphs in the cache instead, so the string holds only its operand.
+    // The model the cache keeps counts its glyphs in the cache instead, so the string holds only its operand and its own arrays.
     const kept = heldAtPaints(type3Pair('BT /A 1 Tf 0 0 Td (A) Tj ET'), { uncountedFonts: true });
     // Each distinct code is 512 bytes, the first 256 more for the string's map. A glyph of code 65 makes its text paint and its procedure's fill, and one of code 66, which has no procedure, its text paint alone.
-    const aba = 16 + 320 + 3 + 256 + 2 * 512;
+    const aba = 16 + 320 + 3 + arrays(3, 3) + 256 + 2 * 512;
     expect([kept, droppedType3('A'), droppedType3('ABA')]).toStrictEqual([
-      [16 + 320 + 1, 16 + 320 + 1, 0],
-      [16 + 320 + 1 + 256 + 512, 16 + 320 + 1 + 256 + 512, 0],
+      [16 + 320 + 1 + arrays(1, 1), 16 + 320 + 1 + arrays(1, 1), 0],
+      [16 + 320 + 1 + arrays(1, 1) + 256 + 512, 16 + 320 + 1 + arrays(1, 1) + 256 + 512, 0],
       [aba, aba, aba, aba, aba, 0],
     ]);
   });
@@ -272,10 +297,10 @@ describe('what the interpretation holds', () => {
   });
 
   it('counts the W lookups of the font cache it makes for itself while the page is interpreted, and gives them back when it ends', () => {
-    // The string's operand, 16, 320 and a byte a byte, beside the lookups.
+    // The string's operand, 16, 320 and a byte a byte, and its own arrays, beside the lookups.
     expect([ownLookupsOf('/W[1[500]]'), ownLookupsOf('/W[1[500 600]]')]).toStrictEqual([
-      [16 + 320 + 2 + 1024 + 144 + 1024, 0],
-      [16 + 320 + 2 + 1024 + 2 * 144 + 1024, 0],
+      [16 + 320 + 2 + arrays(2, 1) + 1024 + 144 + 1024, 0],
+      [16 + 320 + 2 + arrays(2, 1) + 1024 + 2 * 144 + 1024, 0],
     ]);
   });
 
@@ -287,10 +312,10 @@ describe('what the interpretation holds', () => {
   });
 
   it('gives back the glyphs a split made for its string when the split throws', () => {
-    // Under maxGlyphs of 16,385 the split makes the glyph of code 16,384 for the string, then refuses the next; under 16,386 the string is shown.
+    // Under maxGlyphs of 16,385 the split makes the glyph of code 16,384 for the string, then refuses the next; under 16,386 the string is shown. With no handler its glyphs are not kept, so its own arrays are its slots alone.
     expect([refusedCodes(upTo(16_386), 16_385), refusedCodes(upTo(16_386), 16_386)]).toStrictEqual([
-      [16 + 320 + 32_772 + 256 + 720, 0, 'max-glyphs'],
-      [16 + 320 + 32_772 + 256 + 2 * 720, 0, undefined],
+      [16 + 320 + 32_772 + arrays(32_772) + 256 + 720, 0, 'max-glyphs'],
+      [16 + 320 + 32_772 + arrays(32_772) + 256 + 2 * 720, 0, undefined],
     ]);
   });
 });

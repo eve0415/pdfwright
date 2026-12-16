@@ -288,14 +288,14 @@ describe('the render memory of a d1 glyph under a soft mask', () => {
     ]);
   });
 
-  // maxHeldBytes counts the page buffer and the rest of what the call holds beside the render memory, 30,372 bytes more here, so the union is refused at 33,793 and widened at 33,794 as at 3,421 and 3,422 above; its refusal is one paint's own, which unites in parts rather than skipping the path.
+  // maxHeldBytes counts the page buffer and the rest of what the call holds beside the render memory, 30,693 bytes more here, so the union is refused at 34,114 and widened at 34,115 as at 3,421 and 3,422 above; its refusal is one paint's own, which unites in parts rather than skipping the path.
   it('starts the union again where maxHeldBytes refuses to widen it, as maxRenderBytes does, and widens it at one byte more', () => {
     const bytes = pageBytes(`/C gs ${shown('G')}`, 600);
     const drawn = (maxHeldBytes: number) => {
       const page = renderPage(loadDocument(bytes), 0, { size: PPI_72, maxHeldBytes });
       return { pixels: pixelsOf(page), warnings: page.warnings.map(({ kind, detail, reason }) => ({ kind, union: detail === GLYPH_UNION_DETAIL, reason })) };
     };
-    expect([drawn(33_793), drawn(33_794)]).toStrictEqual([
+    expect([drawn(34_114), drawn(34_115)]).toStrictEqual([
       { pixels: grid(PIXELS, ...farRows('T', true)), warnings: [{ kind: 'transparency-approximated', union: true, reason: 'max-held-bytes' }] },
       { pixels: grid(PIXELS, ...farRows('F', false)), warnings: [{ kind: 'paint-not-drawn', union: false, reason: 'max-held-bytes' }] },
     ]);
