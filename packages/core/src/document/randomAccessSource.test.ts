@@ -935,6 +935,29 @@ describe('an incremental save of a document read from a random-access source', (
       await expect(streamed(saved.toStream())).rejects.toThrow(expect.objectContaining({ reason: 'max-source-read-bytes' }));
     },
   );
+
+  it("asks the document's shouldStop after each page a synchronous read of the result reads, and stops before reading the next", () => {
+    const bytes = savedFile('classic', true);
+    const reads: Array<readonly [number, number]> = [];
+    let armed = false;
+    let stop = false;
+    const source = sourceOf(bytes, reads, () => {
+      stop = armed;
+      return undefined;
+    });
+    const document = loadDocument(source, { sourcePageBytes: PAGE, shouldStop: () => stop });
+    const saved = document.save({ mode: 'incremental' });
+    for (const read of [() => saved.toBytes(), () => saved.chunks]) {
+      reads.length = 0;
+      stop = false;
+      armed = true;
+      const error = refusedBy(read);
+      armed = false;
+      expect(error).toBeInstanceOf(ResourceLimitError);
+      expect(error?.reason).toBe('stopped');
+      expect(reads).toStrictEqual([[0, PAGE]]);
+    }
+  });
 });
 
 describe('a refused read of the source', () => {
