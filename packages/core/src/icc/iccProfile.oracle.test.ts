@@ -194,7 +194,7 @@ const paintsIn = async (file: string): Promise<Map<string, Paint>> => {
     }
     const content = pageContent(internals, entry);
     if (content.problems.length > 0) {
-      throw new Error(content.problems.join('; '));
+      throw new Error(content.problems.map(problem => problem.detail).join('; '));
     }
     readPagePaints({ streams: content.streams, maxNesting: internals.maxNesting, page: page + 1, paints });
   }
