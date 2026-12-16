@@ -1833,7 +1833,7 @@ type Step = <T>(call: () => T) => T;
 
 const savedRetried = (step: Step, saved: SavedPdf): Retried => ({ bytes: step(() => saved.toBytes()), value: { mode: saved.mode, warnings: saved.warnings } });
 
-// Each use of a document, made of the calls that `step` runs: a save and the read of its result, and a placement into a new document, its save and the read of that.
+// Each use of a document, made of the calls that `step` runs: a save and the read of its result, content stream 4 and descriptor 6 set to what reading them gives and an incremental save, and a placement into a new document, its save and the read of that.
 const retriedCalls = {
   renderPage: (document: LoadedDocument, step: Step): Retried => {
     const { rgba, warnings } = step(() => renderPage(document, 0, SIZE));
@@ -1845,11 +1845,16 @@ const retriedCalls = {
       step,
       step(() => document.save({ mode: 'full' })),
     ),
-  'an incremental save': (document: LoadedDocument, step: Step): Retried =>
-    savedRetried(
+  'an incremental save': (document: LoadedDocument, step: Step): Retried => {
+    step(() => {
+      document.set(pdfReference(4, 0), document.get(pdfReference(4, 0)));
+      document.set(pdfReference(6, 0), document.get(pdfReference(6, 0)));
+    });
+    return savedRetried(
       step,
       step(() => document.save(UPDATE)),
-    ),
+    );
+  },
   'placePage copying the data': (document: LoadedDocument, step: Step): Retried => {
     const target = step(() => placedIntoCreated(document, 'copy'));
     return savedRetried(
@@ -1972,10 +1977,10 @@ describe('a call refused by a failed read of the source', () => {
       documentWarnings: ['stream-length-recovered 4', 'duplicate-key 6', 'duplicate-key 8', 'stream-length-recovered 4', 'duplicate-key 6', 'duplicate-key 8'],
     },
     'an incremental save': {
-      reads: 15,
-      bytes: '44d7ff7662479cc23bac51791fa6d0f96d3066404eb93501d4bea5cc2295a1fe',
+      reads: 21,
+      bytes: 'df014d3636576381b980a92c9d2656ee8779d5f9c0eb60a6b1e6f75396ea745f',
       value: '0acb17cb3c1bf3060aea8346f18f5fcc70c865e76447b55ddce906fd583bd55b',
-      documentWarnings: [],
+      documentWarnings: ['stream-length-recovered 4', 'duplicate-key 6'],
     },
     'placePage copying the data': {
       reads: 26,
