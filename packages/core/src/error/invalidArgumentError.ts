@@ -49,6 +49,7 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `font-face-required` — A font collection was read without a face to select.
  * - `font-face` — A face index or PostScript name selects no face of the font file, or a face index is not a safe integer of 0 or more.
  * - `font-language` — `embedFont` was given a language system for a horizontal handle, or one other than the language system of the vertical handle it already issued for the font.
+ * - `line-break-input` — `lineBreaks` was given a text that is not a string, options that are not an object, or a `strictness` other than `strict`, `normal` and `loose`, which `argument` names.
  * - `budget-documents` — `createBudget` was given no document, or a value `loadDocument` did not return.
  * - `budget-options` — `createBudget` was given options that are not a plain object, that name a limit that is not a non-negative safe integer, or whose `shouldStop` is not a function.
  * - `budget-callback` — A budget entry's callback is not a function, or returned a value whose work runs when it is consumed: a thenable, an iterator or an async iterable.
@@ -113,6 +114,7 @@ export type InvalidArgumentReason =
   | 'font-face-required'
   | 'font-face'
   | 'font-language'
+  | 'line-break-input'
   | 'budget-documents'
   | 'budget-options'
   | 'budget-callback'
