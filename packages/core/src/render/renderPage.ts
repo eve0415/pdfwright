@@ -83,7 +83,7 @@ export interface RenderPageOptions {
   readonly fontProvider?: FontProvider;
   /** Supplies predefined CMaps that Type 0 fonts name, as for text extraction. */
   readonly cmapProvider?: CMapProvider;
-  /** The most pixels the page buffer may hold, by default 2,097,152; past it ResourceLimitError `max-render-pixels` is thrown before anything is allocated. */
+  /** The most pixels the page buffer may hold, by default 2,097,152; past it ResourceLimitError `max-render-pixels` is thrown before anything is allocated. An area whose RGBA bytes, four a pixel, would pass 2^53 − 1 throws `max-render-pixels` whatever this is, so any value above 2,251,799,813,685,247 acts as that value, and a page buffer this admits that the engine cannot allocate throws ResourceLimitError `allocation-failed`. */
   readonly maxPixels?: number;
   /** The most bytes the rendering buffers other than the page's may hold at once, by default 33,554,432 (32 MiB); an object whose buffers would pass it is skipped with a `paint-not-drawn` warning, an image whose own buffers would pass it is drawn as a grey placeholder with an `image-over-limit` warning, a transparency group whose buffer would pass it is drawn directly, and unmasked when it has a soft mask, and a soft mask whose buffers would pass it is not applied, each with a `transparency-approximated` warning. */
   readonly maxRenderBytes?: number;
