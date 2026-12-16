@@ -178,6 +178,19 @@ const storedZlib = (bytes: Uint8Array): Uint8Array<ArrayBuffer> => {
 // The bytes of a stored zlib stream before its block's data.
 const STORED_HEADER = 7;
 
+// A zlib stream holding `bytes` in stored blocks of up to 1,024 bytes, the last one final (RFC 1950, 2.2; RFC 1951, 3.2.4), so that its encoded data runs alongside its decoded data and inflating a chunk of output reads little input past it.
+const storedBlocksZlib = (bytes: Uint8Array): Uint8Array<ArrayBuffer> => {
+  const parts: Array<Uint8Array> = [Uint8Array.of(0x78, 0x01)];
+  for (let at = 0; at < bytes.length; at += 1024) {
+    const block = bytes.subarray(at, at + 1024);
+    const length = block.length;
+    parts.push(Uint8Array.of(at + 1024 >= bytes.length ? 1 : 0, length & 0xff, length >> 8, ~length & 0xff, (~length >> 8) & 0xff), block);
+  }
+  const check = adler32(bytes);
+  parts.push(Uint8Array.of(check >>> 24, (check >>> 16) & 0xff, (check >>> 8) & 0xff, check & 0xff));
+  return concat(parts);
+};
+
 // A zlib stream holding `bytes` as literals in one final fixed Huffman block (RFC 1950, 2.2; RFC 1951, 3.2.6), whose codes are packed from their most significant bit.
 const fixedLiteralsZlib = (bytes: Uint8Array): Uint8Array<ArrayBuffer> => {
   const output: Array<number> = [];
@@ -261,6 +274,27 @@ const readWarnings = (document: LoadedDocument, reference: PdfReference, options
     }),
   );
   return { ...read, warnings };
+};
+
+// The rows a read of every row with onWarning yields, calling `afterRows` once it has `height` of them, what it throws, and the warnings it gives.
+const readCallingAfterRows = (document: LoadedDocument, reference: PdfReference, height: number, afterRows: () => void) => {
+  const rows: Array<Uint8Array> = [];
+  const warnings: Array<LoadWarning> = [];
+  try {
+    for (const row of document.imageRows(reference, {
+      onWarning: warning => {
+        warnings.push(warning);
+      },
+    })) {
+      rows.push(row);
+      if (rows.length === height) {
+        afterRows();
+      }
+    }
+  } catch (error: unknown) {
+    return { rows, error, warnings };
+  }
+  return { rows, error: undefined, warnings };
 };
 
 // What `run` returns, or what it throws.
@@ -1454,6 +1488,83 @@ describe('imageRows', () => {
         without: encoded.length + 65_536,
         with: encoded.length + 65_536,
       });
+    });
+
+    // A document read in pages of 4,096 bytes whose object 4 is a DeviceGray image of 100 by 600 samples behind FlateDecode, whose stored blocks hold the 60,000 bytes of `pagedRows`, which end in the stage's first chunk of 65,536 bytes, and 20,000 bytes more with a wrong Adler-32, so that the step past the last row reads pages that no row needed.
+    const pagedRows = sampleRows(100, 600, 149);
+    const pagedImage = buildPdf([
+      {
+        xref: 'classic',
+        trailer: '/Root 1 0 R',
+        objects: [
+          { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+          { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+          { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 10 10]>>' },
+          {
+            number: 4,
+            body: streamBody(
+              '/Type/XObject/Subtype/Image/Width 100/Height 600/ColorSpace/DeviceGray/BitsPerComponent 8/Filter/FlateDecode',
+              latin1Text(damagedLast(storedBlocksZlib(concat([...pagedRows, ...sampleRows(100, 200, 151)])))),
+            ),
+          },
+        ],
+      },
+    ]).bytes;
+    const PAGING = { sourcePageBytes: 4096, sourceCacheBytes: 8192 } as const;
+
+    // A RandomAccessSource over the document that calls `onRead` before each read.
+    const pagedSource = (onRead: () => void) => ({
+      byteLength: pagedImage.length,
+      read(offset: number, target: Uint8Array): number {
+        onRead();
+        target.set(pagedImage.subarray(offset, offset + target.length));
+        return target.length;
+      },
+    });
+
+    it('throws a failure of the source that the step past the last row meets, after every row', () => {
+      const state = { failing: false };
+      const document = loadDocument(
+        pagedSource(() => {
+          if (state.failing) {
+            throw new Error('the source is gone');
+          }
+        }),
+        PAGING,
+      );
+      const {
+        rows: read,
+        error,
+        warnings,
+      } = readCallingAfterRows(document, pdfReference(4, 0), 600, () => {
+        state.failing = true;
+      });
+      expect({ read, warnings }).toStrictEqual({ read: pagedRows, warnings: [] });
+      expect(error).toBeInstanceOf(ResourceLimitError);
+      expect(error).toMatchObject({ reason: 'source-read-failed' });
+    });
+
+    it('ends without error and without warnings when a shouldStop stop meets the step past the last row', () => {
+      expect(
+        loadDocument(pagedImage)
+          .decodeStream(pdfReference(4, 0))
+          .warnings.map(({ code }) => code),
+      ).toStrictEqual(['flate-checksum-mismatch']);
+      // Armed once every row is read, so that the step's first read of the source passes and the ask before its second stops.
+      const state = { armed: false, stop: false };
+      const document = loadDocument(
+        pagedSource(() => {
+          state.stop ||= state.armed;
+        }),
+        PAGING,
+      );
+      const budget = createBudget([document], { shouldStop: () => state.stop });
+      const read = budget.run(() =>
+        readCallingAfterRows(document, pdfReference(4, 0), 600, () => {
+          state.armed = true;
+        }),
+      );
+      expect({ read, stop: state.stop }).toStrictEqual({ read: { rows: pagedRows, error: undefined, warnings: [] }, stop: true });
     });
 
     it.each<readonly [string, Entries, Uint8Array]>([
