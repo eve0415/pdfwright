@@ -2060,6 +2060,15 @@ describe('the load allowance', () => {
     },
   );
 
+  it('reconstructs a file whose cross-reference table startxref points at was replaced by 1 MiB of NUL bytes, charging the run to the skip and the scan once each', () => {
+    // ISO 32000-1:2008, 7.5.5: startxref points at the first NUL byte and no section follows the run, so the 64 correction candidates in the run are rejected without lexing it and the load falls through to reconstruction.
+    const { text } = buildPdf([{ xref: 'classic', objects: [catalog, ...onePageTree], trailer: '/Root 1 0 R' }]);
+    const at = Number(/startxref\n(\d+)\n/u.exec(text)?.[1]);
+    const bytes = latin1Bytes(`${text.slice(0, at)}${'\u0000'.repeat(1_048_576)}${text.slice(text.indexOf('trailer', at))}`);
+    const document = loadDocument(bytes, { maxLoadProcessedBytes: 3 * 1_048_576 });
+    expect([...summary(document), document.pageCount]).toStrictEqual(['reconstructed', ['xref-reconstructed'], 1]);
+  });
+
   it('lets the load spend more than maxProcessedBytes, which still caps every later call', () => {
     const bytes = allowanceFiles.reconstructed;
     const charge = smallestAllowance(allowance => loadDocument(bytes, { maxProcessedBytes: allowance }));
