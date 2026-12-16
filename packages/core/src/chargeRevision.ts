@@ -50,5 +50,6 @@
  * They include `get` of members of two Flate object streams in turn, the first again last, at a `maxPinnedObjectStreamBytes` that the first stream fits alone and the second does not, which leaves the first stream pinned when the second is read.
  * They include `get` of a member of a Flate object stream, of an object outside it and of the member again, at a `maxPinnedObjectStreamBytes` of 0 inside one budget's entry, which decodes the stream once and holds it for the rest of the entry.
  * They include `get` of an object outside a Flate object stream and of a member of it, at a `maxPinnedObjectStreamBytes` of 0, after an earlier operation read that member, which decodes the stream again because it was held only for the earlier operation.
+ * They include `renderPage` and `extractText` of Type 0 fonts whose Encoding a `cmapProvider` supplies, each file charged its bytes before it is parsed.
  */
-export const CHARGE_REVISION: number = 60;
+export const CHARGE_REVISION: number = 61;

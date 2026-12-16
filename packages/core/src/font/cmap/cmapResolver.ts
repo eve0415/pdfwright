@@ -4,6 +4,7 @@ import type { CMapProblems } from './cmapProblems.ts';
 import type { CMapProvider } from './cmapProvider.ts';
 import type { ParsedCMap } from './parseCMap.ts';
 
+import { currentMeter } from '../../document/operation.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { pdfName } from '../../object/pdfObject.ts';
 import { decodedData, latin1 } from '../fontValues.ts';
@@ -40,7 +41,7 @@ const definesNothing = (parsed: ParsedCMap): boolean =>
 
 /**
  * Resolves the CMaps of one document: Identity-H and Identity-V built in, other names through the caller's provider (a file that defines nothing counts as not supplied), embedded CMap streams from the document, each with the CMap its usecmap operator or UseCMap entry names.
- * Results are cached by name and by stream reference. A usecmap cycle makes every CMap on it unreadable; a chain deeper than the document's `maxNesting` throws ResourceLimitError, and so does a stream that decodes past `maxDecodedBytes` or a CMap past its entry limit.
+ * Results are cached by name and by stream reference. Each file the provider supplies is charged to the running operation one processed byte for each of its bytes before it is parsed, once for each name, as an unfiltered embedded CMap stream's data is when it is decoded. A usecmap cycle makes every CMap on it unreadable; a chain deeper than the document's `maxNesting` throws ResourceLimitError, and so does a stream that decodes past `maxDecodedBytes` or a CMap past its entry limit.
  */
 export class CMapResolver {
   private readonly document: FontSource;
@@ -86,6 +87,8 @@ export class CMapResolver {
       if (bytes === undefined) {
         return { kind: 'unavailable', name };
       }
+      // CWE-770: a provider's file is charged before it is parsed, as an embedded CMap stream's decoded bytes are when it is decoded, so that the CMaps it builds are bounded by the processed bytes left.
+      currentMeter().charge(bytes.length);
       const parsed = parseCMap(bytes, this.document.maxNesting);
       if (definesNothing(parsed)) {
         return { kind: 'unavailable', name };

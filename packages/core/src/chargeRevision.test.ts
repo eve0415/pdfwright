@@ -4055,6 +4055,7 @@ const chargeMeasurements = () => {
     'renderPage.tilingPatternReach': () => drawn(inputs.tilingPatternReachSource),
     'renderPage.rowScannedFillStroke': () => drawn(inputs.rowScannedFillStrokeSource, { maxRenderBytes: 103_842 }),
     'renderPage.rowScannedShading': () => drawn(inputs.rowScannedShadingSource, { maxRenderBytes: 200_000 }),
+    'renderPage.providedCMap': () => rendered(inputs.predefinedOrderingSource, { cmapProvider: gbEucProvider }),
     'renderPage.rowScannedTiling': () => drawn(inputs.rowScannedTilingSource, { maxRenderBytes: 201_424 }),
     'renderPage.rowScannedTextClip': () => rendered(inputs.rowScannedTextClipSource, { maxRenderBytes: 66_984 }),
     'renderPage.rowScannedMaskClip': () => drawn(inputs.rowScannedMaskClipSource, { maxRenderBytes: 130_512 }),
