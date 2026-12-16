@@ -1,4 +1,4 @@
-import type { Budget, LoadOptions, LoadedDocument, PagePaint, PdfDirectObject, SaveOptions } from '@pdfwright/core';
+import type { Budget, LoadOptions, LoadWarning, LoadedDocument, PagePaint, PdfDirectObject, SaveOptions } from '@pdfwright/core';
 import type { RenderPageOptions } from '@pdfwright/core/render';
 import type { TestObject } from '@pdfwright/core/testing';
 
@@ -67,6 +67,7 @@ const expectedInputs = {
   imageRowsSource: '218218ac1e578240aa34ad6b9ad7c9530062256b83fe6ff43490b093c29f2911',
   unfilteredImageRowsSource: 'f1255a47dcaa56183b5880fa76c2deed295c6fd167d6d70d22e3ff8879eee398',
   failedPredictorImageSource: '165d6062cccf1dfc11346a97e6bce781cdb2d7b362b44987c508b995eab7d0fd',
+  trailerStepImageSource: '4121b1c49854e9b1379394aeff23877a1f03f5020917da5f45b119fe82ddb5f8',
   colorSpaceRangeImageSource: '20e409c2d75eaee8fdf8be259f937ebdb62db5fe1ecd4a4cff6359ab9309dc2e',
   wrongLengthSource: '2df71fd1dfbecc6319bc429506ac5a81cbb527b44730b6b4c121326635dd00b3',
   blankRunSource: '3de8dc4e698c80408d1bf8cba23411e45ad2635bf435bca2ea3bac8fd9e8707d',
@@ -962,6 +963,20 @@ const failedPredictorImageSource = (): Uint8Array<ArrayBuffer> => {
       body: streamBody(
         '/Type/XObject/Subtype/Image/Width 1/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8/Filter[/FlateDecode/ASCIIHexDecode/ASCIIHexDecode]',
         latin1Text(deflateZlib(latin1Bytes(`47${'30'.repeat(65_535)}${' '.repeat(1_048_576)}G`))),
+      ),
+    },
+  ]);
+};
+
+// A DeviceGray image of 256 by 256 samples behind FlateDecode then ASCIIHexDecode, whose inflated data is the 131,072 hexadecimal digits of the samples, two chunks of 65,536 bytes, so that the last row ends where the ASCIIHexDecode stage's first chunk does, then 262,144 spaces, which ASCIIHexDecode ignores (ISO 32000-1:2008, 7.4.2), and the EOD marker: the step past the last row decodes one more chunk of spaces and is refused the next.
+const trailerStepImageSource = (): Uint8Array<ArrayBuffer> => {
+  const samples = Uint8Array.from({ length: 65_536 }, (_, index) => (index * 37 + Math.floor(index / 256) * 11) % 256);
+  return onePage('', FILL, [
+    {
+      number: 10,
+      body: streamBody(
+        '/Type/XObject/Subtype/Image/Width 256/Height 256/ColorSpace/DeviceGray/BitsPerComponent 8/Filter[/FlateDecode/ASCIIHexDecode]',
+        latin1Text(deflateZlib(latin1Bytes(`${samples.toHex()}${' '.repeat(262_144)}>`))),
       ),
     },
   ]);
@@ -3036,7 +3051,8 @@ interface Opened {
 }
 
 // The processed bytes a call charges a budget that lists the documents it was opened with, after checking that a budget of exactly that many bytes lets it run and one byte fewer refuses it.
-const chargedOn = (open: () => Opened): number => {
+// `tail` is what the call charges after its last charge that can refuse it: the step past an image's last row, which a refusal ends without error, so a budget of `tail` bytes fewer lets the call run too, and one byte fewer than that refuses it.
+const chargedOn = (open: () => Opened, tail = 0): number => {
   const run = (maxProcessedBytes?: number) => {
     const { documents, call } = open();
     const budget = createBudget(documents, maxProcessedBytes === undefined ? {} : { maxProcessedBytes });
@@ -3047,15 +3063,16 @@ const chargedOn = (open: () => Opened): number => {
     return budget.processedBytes.spent;
   };
   const spent = run();
+  const limits = tail === 0 ? [spent, spent - 1] : [spent, spent - tail, spent - tail - 1];
   expect(
-    [refusedForBytes(() => run(spent)), refusedForBytes(() => run(spent - 1))],
+    limits.map(limit => refusedForBytes(() => run(limit))),
     'A budget of the charge must run the call and one byte fewer refuse it.',
-  ).toStrictEqual([false, true]);
+  ).toStrictEqual(limits.map((_limit, index) => index === limits.length - 1));
   return spent;
 };
 
-// The processed bytes `call` charges a budget on a freshly loaded document.
-const charged = (input: Input, call: (document: LoadedDocument) => void): number =>
+// The processed bytes `call` charges a budget on a freshly loaded document, `tail` of them after its last charge that can refuse it.
+const charged = (input: Input, call: (document: LoadedDocument) => void, tail = 0): number =>
   chargedOn(() => {
     const document = loadDocument(input);
     return {
@@ -3064,7 +3081,7 @@ const charged = (input: Input, call: (document: LoadedDocument) => void): number
         call(document);
       },
     };
-  });
+  }, tail);
 
 const chargedFormWalk = (input: Input, limits: Pick<LoadOptions, 'maxObjectValues'> = {}): number =>
   chargedOn(() => {
@@ -3188,6 +3205,7 @@ const inputs = {
   imageRowsSource: imageRowsSource(),
   unfilteredImageRowsSource: unfilteredImageRowsSource(),
   failedPredictorImageSource: failedPredictorImageSource(),
+  trailerStepImageSource: trailerStepImageSource(),
   colorSpaceRangeImageSource: colorSpaceRangeImageSource(),
   wrongLengthSource: wrongLengthSource(),
   blankRunSource: blankRunSource(),
@@ -3823,6 +3841,22 @@ const chargeMeasurements = () => {
           },
         };
       }),
+    'imageRows.trailerStep': () =>
+      charged(
+        inputs.trailerStepImageSource,
+        document => {
+          const warnings: Array<LoadWarning> = [];
+          const rows = Array.from(
+            document.imageRows(pdfReference(10, 0), {
+              onWarning: warning => {
+                warnings.push(warning);
+              },
+            }),
+          );
+          expect({ rows: rows.length, warnings }).toStrictEqual({ rows: 256, warnings: [] });
+        },
+        65_536,
+      ),
     'imageRows.colorSpaceRangeCall': () =>
       charged(inputs.colorSpaceRangeImageSource, document => {
         document.imageRows(pdfReference(10, 0));

@@ -55,5 +55,6 @@
  * They include `get` of a member of a Flate object stream at a `parsedObjectCacheBytes` of 0, after an earlier operation read that member, which parses it again because it was held only for the earlier operation.
  * They include `renderPage` of a page whose Contents array holds an object that does not parse before a stream that fills a rectangle, which the render goes on to read, interpret and draw.
  * They include `renderPage` of a page an edit set with 20 annotations written in its Annots array, each charged before it is read, and `renderPage` and `extractText` of Type 0 fonts whose Encoding a `cmapProvider` supplies, each file charged its bytes before it is parsed.
+ * They include `imageRows` with `onWarning` of an image behind FlateDecode then ASCIIHexDecode whose last row ends on a chunk boundary before 256 KiB of spaces, whose step past the last row decodes one more chunk and is refused the next.
  */
-export const CHARGE_REVISION: number = 64;
+export const CHARGE_REVISION: number = 65;
