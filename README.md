@@ -206,7 +206,7 @@ The read-only types allow some values taken from a borrowed object to be assigne
 
 ## Inspecting a file
 
-These functions read a loaded document without changing it. Damaged content never makes them throw: what cannot be read becomes a warning or a problem.
+These functions read a loaded document without changing it. Damaged content never makes them throw: what cannot be read becomes a warning or a problem. A warning built from a `ParseError` or `UnsupportedFeatureError` carries that error's `reason`, so a caller can act on why something could not be read without matching its `detail`.
 
 - `listFonts` lists each font dictionary the pages reach, with its embedding, subset tag and encoding.
 - `listColorants` lists each page's colorants as painted, selected or only declared.
