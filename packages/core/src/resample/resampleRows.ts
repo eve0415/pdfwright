@@ -16,7 +16,7 @@ export interface ResampleRowsOptions {
   readonly width: number;
   /** Source rows, a positive safe integer. */
   readonly height: number;
-  /** Colour components of each sample, a positive safe integer, not counting alpha. */
+  /** Colour components of each sample, a positive safe integer, not counting alpha, for which width × channels × bitsPerComponent, channels counting alpha, the bits of a row, is a safe integer. */
   readonly components: number;
   /** Bits of each component and of alpha: 1, 2, 4, 8 or 16, packed from the most significant bit, each row starting on a byte and a 16-bit value taking two bytes, high byte first (ISO 32000-1:2008, 8.9.3). */
   readonly bitsPerComponent: number;
@@ -76,9 +76,6 @@ export const resampleRows = (rows: Iterable<Uint8Array>, options: ResampleRowsOp
   }
   const alpha = alphaOption === 'last';
   const channels = components + (alpha ? 1 : 0);
-  if (!Number.isSafeInteger(width * channels * bits)) {
-    throw refusedOption('components', components, `a count whose rows of ${String(width)} samples hold a safe integer of bits`);
-  }
   const targetWidth = positive('targetWidth', options.targetWidth);
   if (targetWidth > width) {
     throw refusedOption('targetWidth', targetWidth, `at most the width, ${String(width)}`);
@@ -93,6 +90,10 @@ export const resampleRows = (rows: Iterable<Uint8Array>, options: ResampleRowsOp
       'resample-weights',
       `resampleRows: the weights of ${String(width)} by ${String(height)} samples onto ${String(targetWidth)} by ${String(targetHeight)} pass 2^53 - 1`,
     );
+  }
+  // Past the weights check, a row of bits that is not a safe integer can only come of `components`.
+  if (!Number.isSafeInteger(width * channels * bits)) {
+    throw refusedOption('components', components, `a count whose rows of ${String(width)} samples hold a safe integer of bits`);
   }
   const bytes = rowBytes(width, channels, bits);
   const grid: CellGrid = {

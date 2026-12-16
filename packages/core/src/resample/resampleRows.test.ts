@@ -186,10 +186,23 @@ describe('resampleRows', () => {
     ['bitsPerComponent', 'options.bitsPerComponent', { ...gray(3, 1, 1, 1), bitsPerComponent: 3 }],
     ['alpha', 'options.alpha', { ...gray(3, 1, 1, 1), alpha: 'first' }],
     ['targetWidth', 'options.targetWidth', { ...gray(3, 1, 1, 1), targetWidth: 0 }],
+    // 562,949,953,421,312 components of 16 bits make a row of 2^53 bits.
+    [
+      'components one past a safe integer of bits in a row',
+      'options.components',
+      { ...gray(1, 1, 1, 1), bitsPerComponent: 16, components: 562_949_953_421_312 },
+    ],
   ])('refuses %s outside its domain before asking for a row', (_, argument, options) => {
     const pulls: Array<number> = [];
     expect(() => attempt(untouched(pulls), options)).toThrow(InvalidArgumentError);
     expect(() => attempt(untouched(pulls), options)).toThrow(expect.objectContaining({ reason: 'resample-options', argument }));
+    expect(pulls).toStrictEqual([]);
+  });
+
+  it('accepts components at a safe integer of bits in a row without asking for a row', () => {
+    // floor((2^53 − 1) / 16) components of 16 bits; its working sums cannot be allocated, so no row is asked for.
+    const pulls: Array<number> = [];
+    expect(() => resampleRows(untouched(pulls), { ...gray(1, 1, 1, 1), bitsPerComponent: 16, components: 562_949_953_421_311 })).not.toThrow();
     expect(pulls).toStrictEqual([]);
   });
 
@@ -246,6 +259,14 @@ describe('resampleRows', () => {
       ['width × targetWidth', gray(SIDE + 1, 1, SIDE + 1, 1)],
     ])('refuses %s one past the limit before asking for a row', (_, options) => {
       const pulls: Array<number> = [];
+      expect(() => resampleRows(untouched(pulls), options)).toThrow(expect.objectContaining({ reason: 'resample-weights' }));
+      expect(pulls).toStrictEqual([]);
+    });
+
+    it('blames a width whose weights pass 2^53 − 1 on the weights rather than on components, though its rows of 16-bit samples pass 2^53 bits', () => {
+      const pulls: Array<number> = [];
+      const options = { ...gray(2 ** 50, 1, 1, 1), bitsPerComponent: 16 };
+      expect(() => resampleRows(untouched(pulls), options)).toThrow(ResourceLimitError);
       expect(() => resampleRows(untouched(pulls), options)).toThrow(expect.objectContaining({ reason: 'resample-weights' }));
       expect(pulls).toStrictEqual([]);
     });
