@@ -324,7 +324,7 @@ export interface LoadedDocument {
   image: (options: ImageOptions | ImageSourceOptions) => PdfImage;
   /** A transparency group for content appended to this document's pages. */
   group: (options: GroupOptions, render: (content: ContentBuilder) => void) => PdfGroup;
-  /** Saves the document with its changes as chunks: views of the source and new buffers. */
+  /** Saves the document with its changes as chunks: views of the source and new buffers. A document read from a RandomAccessSource saves only incrementally, as a StreamedSavedPdf that reads the original bytes from the source again at every read; a full rewrite throws InvalidArgumentError with reason `paged-source`. */
   save: (options?: SaveOptions) => SavedPdf;
   /** A fresh copy of the document catalog. */
   catalog: () => PdfDictionaryEntries;
@@ -838,9 +838,6 @@ class LoadedPdf implements LoadedDocument {
   }
 
   save(options: SaveOptions = {}): SavedPdf {
-    if (this.objects.store.source.pages !== undefined) {
-      throw pagedSourceError('save');
-    }
     return this.operation(() => this.write(options));
   }
 
@@ -873,6 +870,9 @@ class LoadedPdf implements LoadedDocument {
         !generate && this.sourceStructure.status === 'intact' && rewriteReason === undefined && this.objects.store.checkHeaders() === undefined
           ? 'incremental'
           : 'full';
+    }
+    if (mode === 'full' && this.objects.store.source.pages !== undefined) {
+      throw pagedSourceError('save');
     }
     if (mode === 'full' && options.invalidateSignatures !== true) {
       if (
@@ -947,7 +947,7 @@ const resourcesAbsence = (store: ObjectResolver): ((entry: PageEntry) => boolean
 /**
  * Reads a PDF from its bytes, held as one array or as the segments of an earlier save, borrowing segments even in shared or resizable memory at their current lengths. A single array in shared or resizable memory is copied; stream data is read as a view or ordered spans of the input.
  * The document and its saves keep views of the bytes, which keep each whole buffer reachable, so the bytes must not change or be transferred while either is in use. Reading a borrowed buffer that was detached or shrunk below its retained range throws InvalidArgumentError with reason `detached-input`, including when a save reads its chunks.
- * Given a RandomAccessSource instead, the document reads the file on demand in pages of `sourcePageBytes`, keeping at most `sourceCacheBytes` of them, and reads the bytes of a stream only when they are used; every read of the same range must return the same bytes for as long as the document is in use. Such a document cannot be saved, nor its pages copied or placed: those throw InvalidArgumentError with reason `paged-source`.
+ * Given a RandomAccessSource instead, the document reads the file on demand in pages of `sourcePageBytes`, keeping at most `sourceCacheBytes` of them, and reads the bytes of a stream only when they are used; every read of the same range must return the same bytes for as long as the document is in use. Such a document saves only as an incremental update, a StreamedSavedPdf whose every read reads the original bytes from the source again, so the source must keep returning them for as long as any save of the document is read, even after the document has been collected. A full rewrite of it, and copying or placing its pages, throw InvalidArgumentError with reason `paged-source`.
  * An input with a `read` property is read as a RandomAccessSource; one without a `byteLength` that is a non-negative safe integer, whose `read` is not a function, or whose `maxReadBytes` is not a safe integer of at least `sourcePageBytes`, throws InvalidArgumentError with reason `random-access-source`. A `read` that throws refuses the read with ResourceLimitError reason `source-read-failed`, the thrown value as `cause`; one that returns anything other than the number of bytes asked for, a promise included, throws InvalidArgumentError with reason `source-read-result`; and one that reads the document or the source again is refused with reason `source-read-reentry`, which leaving `read` refuses the read as any other throw does. A read past the operation's `maxSourceReadBytes` is refused before its array is allocated, with ResourceLimitError reason `max-source-read-bytes`. A read whose array cannot be allocated is refused before the source is asked, with ResourceLimitError reason `source-read-allocation-failed` and the engine's RangeError as `cause`; one longer than the source's `maxReadBytes` is refused before that, with reason `max-read-bytes`.
  * Objects are normally parsed on demand. Damage of the kinds `LoadWarningCode` names is repaired and reported as a load warning; cross-reference data that does not describe the file is rebuilt by scanning it, as far as `headerValidation` checks it at load.
  * A page whose Resources does not parse or is not a dictionary loads, and reading its resources throws ParseError. Content interpretation and inspection report one that does not parse or is neither a dictionary nor a stream on that page, and comparison reports one that does not parse as undecodable, compares no resources on that page, and compares its fonts as if that page had none.

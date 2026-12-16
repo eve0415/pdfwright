@@ -119,8 +119,8 @@ export class PdfEmitter {
     }
   }
 
-  // Reserves the space of a range of the source without reading it, unless a hash is being fed, which reads the range once now.
-  private source({ reader, start, end }: SourceRange): void {
+  /** Reserves the space of a range of a source read in pages without reading it, unless a hash is being fed, which reads the range once now. */
+  source({ reader, start, end }: SourceRange): void {
     this.flush();
     if (this.hashing !== undefined) {
       let at = this.flushed;

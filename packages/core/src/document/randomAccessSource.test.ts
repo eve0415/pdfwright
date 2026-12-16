@@ -2,7 +2,7 @@ import type { ReadonlyPdfObject } from '../object/publicObject.ts';
 import type { RandomAccessSource } from '../parse/sourcePages.ts';
 import type { RenderPageOptions } from '../render/renderPage.ts';
 import type { TestObject } from '../testing/pdfBuilder.ts';
-import type { LoadOptions, LoadedDocument } from './loadDocument.ts';
+import type { LoadOptions, LoadedDocument, SaveOptions } from './loadDocument.ts';
 import type { DecodedStream } from './loadedStreams.ts';
 
 import fc from 'fast-check';
@@ -19,6 +19,7 @@ import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { deflateZlib } from '../flate/deflate.ts';
 import { walkPaints } from '../inspect/paints/walkPaints.ts';
+import { pt } from '../length/length.ts';
 import { readMetadata } from '../metadata/readMetadata.ts';
 import { pdfReference } from '../object/pdfObject.ts';
 import { renderPage } from '../render/renderPage.ts';
@@ -30,6 +31,7 @@ import { loadDocument } from './loadDocument.ts';
 import { createDocument } from './pdfDocument.ts';
 import { copyPage } from './place/copyPage.ts';
 import { placePage } from './place/placePage.ts';
+import { rect } from './rect.ts';
 
 const PAGE = 4096;
 const SIZE: RenderPageOptions = { size: { kind: 'fit', width: 12, height: 24 } };
@@ -810,20 +812,121 @@ describe('loading from a random-access source', () => {
     expect(kept.map((read, index) => read() === later[index])).toStrictEqual([true, true]);
   });
 
-  it('refuses to save, copy or place pages from a paged source before it reads anything', () => {
+  it('refuses a full save and copying or placing pages from a paged source before it reads anything', () => {
     const reads: Array<readonly [number, number]> = [];
     const document = loadDocument(sourceOf(filePdf([10]), reads), { sourcePageBytes: PAGE });
     const before = reads.length;
-    expect(() => document.save()).toThrow(InvalidArgumentError);
+    expect(() => document.save({ mode: 'full' })).toThrow(InvalidArgumentError);
     expect(() => document.save({ mode: 'full' })).toThrow(expect.objectContaining({ reason: 'paged-source' }));
-    expect(() => document.save({ mode: 'incremental' })).toThrow(expect.objectContaining({ reason: 'paged-source' }));
+    // Generating object streams makes 'auto' a full rewrite.
+    expect(() => document.save({ objectStreams: 'generate' })).toThrow(expect.objectContaining({ reason: 'paged-source' }));
     expect(() => copyPage(createDocument(), document, 0)).toThrow(expect.objectContaining({ reason: 'paged-source' }));
     expect(() => copyPage(createDocument(), document, 0, { streamData: 'copy' })).toThrow(expect.objectContaining({ reason: 'paged-source' }));
     expect(() => placePage(createDocument(), document, 0)).toThrow(expect.objectContaining({ reason: 'paged-source' }));
     expect(reads.length).toBe(before);
-    // The same file held in memory saves.
-    expect(loadDocument(filePdf([10])).save().mode).toBe('incremental');
   });
+});
+
+// A file whose content stream, object 4, runs across six pages of the source, four of them data alone, with a file identifier so that an update derives its second one, ending with or without the end-of-line after %%EOF.
+const savedFile = (xref: 'classic' | 'stream', endOfLine: boolean): Uint8Array => {
+  const { bytes } = buildPdf([
+    {
+      xref,
+      trailer: '/Root 1 0 R/ID[<00112233445566778899aabbccddeeff><ffeeddccbbaa99887766554433221100>]',
+      objects: pageObjects([content(0, 20_000, false)]),
+    },
+  ]);
+  return endOfLine ? bytes : bytes.subarray(0, -1);
+};
+const edits = {
+  none: () => undefined,
+  contentAndBox: (document: LoadedDocument) => {
+    document.replaceStreamData(pdfReference(4, 0), latin1Bytes('0.5 g 0 0 20 20 re f'), { filter: 'FlateDecode' });
+    document.page(0).setBox('MediaBox', rect(pt(0), pt(0), pt(30), pt(40)));
+  },
+} satisfies Record<string, (document: LoadedDocument) => void>;
+const saves = [{ mode: 'incremental' }, {}, { fileIdentifier: [latin1Bytes('first'), latin1Bytes('second')] }] as const satisfies Array<SaveOptions>;
+// What a save of `document` after `edit` writes, with its mode and warnings.
+const written = (document: LoadedDocument, edit: (document: LoadedDocument) => void, options: SaveOptions) => {
+  edit(document);
+  const saved = document.save(options);
+  return { mode: saved.mode, warnings: saved.warnings, bytes: saved.toBytes() };
+};
+// The processed bytes the save and a read of it charge a budget on `document`.
+const charge = (document: LoadedDocument, edit: (document: LoadedDocument) => void, options: SaveOptions): number => {
+  edit(document);
+  const budget = createBudget([document]);
+  budget.run(() => {
+    document.save(options).toBytes();
+  });
+  return budget.processedBytes.spent;
+};
+
+describe('an incremental save of a document read from a random-access source', () => {
+  it.for([
+    { xref: 'classic', endOfLine: true, pageBytes: PAGE },
+    { xref: 'classic', endOfLine: false, pageBytes: PAGE + 1 },
+    { xref: 'stream', endOfLine: true, pageBytes: PAGE + 1 },
+    { xref: 'stream', endOfLine: false, pageBytes: PAGE },
+  ] as const)(
+    'writes the bytes the same file held in one array writes, charged as the file in segments of the page size, a $xref file at pages of $pageBytes bytes',
+    ({ xref, endOfLine, pageBytes }) => {
+      const bytes = savedFile(xref, endOfLine);
+      for (const edit of Object.values(edits)) {
+        for (const options of saves) {
+          const paged = loadDocument(sourceOf(bytes), { sourcePageBytes: pageBytes });
+          expect(written(paged, edit, options)).toStrictEqual(written(loadDocument(bytes), edit, options));
+          const charges = [loadDocument(sourceOf(bytes), { sourcePageBytes: pageBytes }), loadDocument(segmentsOf(bytes, pageBytes))].map(document =>
+            charge(document, edit, options),
+          );
+          expect(charges[0]).toBe(charges[1]);
+        }
+      }
+      // Without changes the update is the file itself, kept as the source's bytes rather than in memory.
+      expect(loadDocument(sourceOf(bytes), { sourcePageBytes: pageBytes }).save().kind).toBe('streamed');
+      expect(loadDocument(bytes).save().kind).toBe('buffered');
+    },
+  );
+
+  it('reads the original bytes again at every read of the result, a page at a time past the page cache, and none for byteLength', async () => {
+    const bytes = savedFile('classic', true);
+    const reads: Array<readonly [number, number]> = [];
+    const document = loadDocument(sourceOf(bytes, reads), { sourcePageBytes: PAGE, sourceCacheBytes: 2 * PAGE, parsedObjectCacheBytes: 0 });
+    const catalog = document.get(pdfReference(1, 0));
+    reads.length = 0;
+    const saved = document.save({ mode: 'incremental' });
+    expect([saved.byteLength, reads]).toStrictEqual([bytes.length, []]);
+    const pages = Array.from({ length: Math.ceil(bytes.length / PAGE) }, (_, index) => [index * PAGE, Math.min(PAGE, bytes.length - index * PAGE)]);
+    expect(saved.toBytes()).toStrictEqual(bytes);
+    expect(reads).toStrictEqual(pages);
+    reads.length = 0;
+    expect(new Uint8Array(await new Response(saved.toStream()).arrayBuffer())).toStrictEqual(bytes);
+    expect(reads).toStrictEqual(pages);
+    // The cache of two pages still holds the page of the catalog, which reads through the cache would have dropped.
+    reads.length = 0;
+    expect(document.get(pdfReference(1, 0))).toStrictEqual(catalog);
+    expect(reads).toStrictEqual([]);
+  });
+
+  it.for(['none', 'contentAndBox'] as const)(
+    "counts each read of the result against the document's maxSourceReadBytes, at the file's length and one byte under it, after edit %s",
+    async key => {
+      const bytes = savedFile('classic', true);
+      const loadReads: Array<readonly [number, number]> = [];
+      const load = (maxSourceReadBytes: number): LoadedDocument => loadDocument(sourceOf(bytes, loadReads), { sourcePageBytes: PAGE, maxSourceReadBytes });
+      const expected = written(loadDocument(bytes), edits[key], { mode: 'incremental' }).bytes;
+      expect(written(load(bytes.length), edits[key], { mode: 'incremental' }).bytes).toStrictEqual(expected);
+      loadReads.length = 0;
+      const tight = load(bytes.length - 1);
+      // The load reads less than the file, so the read of the result is what the allowance refuses.
+      expect(total(loadReads)).toBeLessThan(bytes.length - 1);
+      edits[key](tight);
+      const saved = tight.save({ mode: 'incremental' });
+      expect(() => saved.toBytes()).toThrow(ResourceLimitError);
+      expect(() => saved.toBytes()).toThrow(expect.objectContaining({ reason: 'max-source-read-bytes' }));
+      await expect(new Response(saved.toStream()).arrayBuffer()).rejects.toThrow(expect.objectContaining({ reason: 'max-source-read-bytes' }));
+    },
+  );
 });
 
 describe('a refused read of the source', () => {
