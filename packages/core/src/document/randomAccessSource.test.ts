@@ -1147,6 +1147,50 @@ describe('a full rewrite of a document read from a random-access source', () => 
       [24_560, PAGE],
     ]);
   });
+
+  it('reads a value it writes again across pages of the source in one read, past the page cache', () => {
+    const reads: Array<readonly [number, number]> = [];
+    const document = loadDocument(sourceOf(rewrittenFile('stream'), reads), REREAD);
+    reads.length = 0;
+    document.save(GENERATE);
+    // The dictionary of object 6 runs from byte 32,659 to byte 38,680, across two pages, and is read again as [32_659, 6021] once the cache of two pages no longer holds it.
+    expect(reads).toStrictEqual([
+      [35_035, PAGE],
+      [39_089, 42],
+      [16_384, PAGE],
+      [28_672, PAGE],
+      [36_864, 2267],
+      [16_384, PAGE],
+      [20_480, PAGE],
+      [24_576, PAGE],
+      [28_672, PAGE],
+      [32_651, PAGE],
+      [32_651, 6480],
+      [36_864, 2267],
+      [0, PAGE],
+      [PAGE, PAGE],
+      [16_384, PAGE],
+      [28_672, PAGE],
+      [20_309, 28],
+      [32_659, 6021],
+      [36_864, 2267],
+      [0, PAGE],
+      [15, 44],
+      [204, 3892],
+      [PAGE, PAGE],
+      [8192, PAGE],
+      [12_288, PAGE],
+      [16_384, 3916],
+      [38_719, 109],
+      [16_384, PAGE],
+      [28_672, PAGE],
+      [20_309, 28],
+      [20_345, 135],
+      [20_480, PAGE],
+      [24_576, PAGE],
+      [28_672, 3961],
+    ]);
+  });
 });
 
 describe('a refused read of the source', () => {

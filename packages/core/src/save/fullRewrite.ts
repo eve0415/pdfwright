@@ -86,17 +86,6 @@ const blank = (chunks: Iterable<Uint8Array>): boolean => {
   return true;
 };
 
-// The `length` bytes of `pieces`, joined into one new array.
-const joined = (pieces: Iterable<Uint8Array>, length: number): Uint8Array => {
-  const bytes = new Uint8Array(length);
-  let offset = 0;
-  for (const piece of pieces) {
-    bytes.set(piece, offset);
-    offset += piece.length;
-  }
-  return bytes;
-};
-
 const ignore = (): void => {
   // The values serialized here are new, so nothing is resolved against an original.
 };
@@ -385,12 +374,11 @@ export class FullRewriter {
     const { source } = this.input.store;
     if (fileSpan !== undefined) {
       const { start, end } = fileSpan;
-      // A value across pages of a source read in pages is read past its page cache a page at a time, so that no read is longer than a page; one within a page is a view of it.
-      if (source.pages !== undefined && source.segmentsSpanned(start, end) > 1) {
-        return joined(source.pages.pastCache.pieces(start, end), end - start);
+      // A value across segments is copied in one read, which its parse shows the source allows; for a source read in pages, that read leaves the page cache as it is.
+      if (source.segmentsSpanned(start, end) > 1) {
+        return source.copy(start, end).bytes;
       }
-      const [view, second] = source.views(start, end);
-      return view !== undefined && second === undefined ? view : source.copy(start, end).bytes;
+      return source.views(start, end)[0] ?? new Uint8Array();
     }
     const warnings: Array<SaveWarning> = [];
     const context = this.mergeContext(objectNumber, warning => {
