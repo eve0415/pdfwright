@@ -64,7 +64,7 @@ export interface RenderPageOptions {
   readonly box?: RenderBox;
   /** `default` (the default) hides the optional content the document's default configuration turns off; `print` does so too, except that a group whose usage dictionary has a Print PrintState takes that state, as some renderers print it; `ignore` draws everything. */
   readonly optionalContent?: 'default' | 'ignore' | 'print';
-  /** Which annotations' normal appearances are drawn over the page: those displayed on a screen, neither Hidden nor NoView (`view`, the default), those that print (`printable`), or none. */
+  /** Which annotations' normal appearances are drawn over the page: those displayed on a screen, neither Hidden nor NoView (`view`, the default), those that print (`printable`), or none. Each annotation of an Annots array an edit set, written in a page dictionary an edit set or as an object an edit set or added, is charged 1,024 processed bytes before it is read, since no parse charges it. */
   readonly annotations?: 'view' | 'printable' | 'none';
   /** `honour` (the default) converts device colours through the document's output intent profile; `ignore` reads none. */
   readonly outputIntent?: 'honour' | 'ignore';
