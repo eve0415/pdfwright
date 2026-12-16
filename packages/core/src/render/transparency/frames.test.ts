@@ -713,6 +713,21 @@ describe('render memory', () => {
     expect({ held, inner, outer: scene.memory.usedBytes }).toStrictEqual({ held: RESERVED + 4 * 12 + 1024, inner: RESERVED, outer: 0 });
   });
 
+  it('throws ResourceLimitError allocation-failed with the bytes of a granted buffer the engine cannot allocate, and gives back its reservation', () => {
+    // 2^49 pixels: their buffer of 2^51 bytes fits a render memory with no bound, while every engine refuses to allocate it, and the bytes the grant weighs stay below 2^53.
+    const huge: Bounds = { left: 0, top: 0, right: 2 ** 24, bottom: 2 ** 25 };
+    const scene = sceneOf({ maxRenderBytes: UNLIMITED });
+    let refusal: unknown;
+    try {
+      scene.run(() => scene.frames.groupEntry(huge, 255));
+    } catch (error: unknown) {
+      refusal = error;
+    }
+    expect(refusal).toBeInstanceOf(ResourceLimitError);
+    expect(refusal).toMatchObject({ reason: 'allocation-failed', length: 2 ** 51 });
+    expect({ used: scene.memory.usedBytes, depth: scene.frames.depth }).toStrictEqual({ used: 0, depth: 0 });
+  });
+
   it('gives back the reservation when charging the pixels throws', () => {
     const scene = sceneOf({ maxProcessedBytes: 0 });
     const refuse = (): void => {

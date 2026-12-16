@@ -10,6 +10,7 @@ import type { RenderMemory } from '../renderMemory.ts';
 import type { SoftMasks } from './softMasks.ts';
 
 import { currentMeter } from '../../document/operation.ts';
+import { allocate } from '../../error/allocation.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import {
   blendBandIn,
@@ -260,7 +261,7 @@ export class Frames {
   /**
    * A group's buffer over `box`, composited back at `alpha` from 0 to 255 under `blendMode`: granted only when its four bytes a pixel and its record fit on the render memory with FILL_HEADROOM_BYTES a pixel and FILL_RECORD_BYTES still free beside them, then reserved, its pixels charged as composited, and allocated fully transparent. A non-isolated group's buffer takes in its backdrop only once something is blended into it (`readyBackdrop`).
    * Under a blend mode other than Normal the innermost frame is first made to hold its own backdrop (`readyBackdrop`), since the group's result is blended with all that lies below it.
-   * Throws ResourceLimitError `max-render-bytes` when the memory refuses, having reserved nothing for the group, and releases its reservation when anything after it throws.
+   * Throws ResourceLimitError `max-render-bytes` when the memory refuses, having reserved nothing for the group, and releases its reservation when anything after it throws, such as ResourceLimitError `allocation-failed` when the engine refuses to allocate the buffer the memory granted.
    */
   groupEntry(box: Bounds, alpha: number, mask?: CoverageMask, blendMode: BlendMode = 'Normal', isolated = false): FrameEntry {
     if (blendMode !== 'Normal') {
@@ -272,7 +273,7 @@ export class Frames {
     this.memory.reserve(reserved);
     try {
       this.charges.cells(pixels);
-      const raster = { rgba: new Uint8ClampedArray(4 * pixels), box };
+      const raster = { rgba: allocate(Uint8ClampedArray, 4 * pixels, "a transparency group's buffer"), box };
       const { colourMode, colorants } = this.frame;
       return {
         kind: 'buffer',
@@ -300,7 +301,7 @@ export class Frames {
 
   /**
    * A soft mask's frame over `box` (ISO 32000-1:2008, 11.6.5.2), granted only when its buffer of four bytes a pixel, its record, and the byte a pixel and the record the mask is kept in fit on the render memory with FILL_HEADROOM_BYTES a pixel and FILL_RECORD_BYTES still free beside them. The mask's bytes are held by the soft masks from then until the mask is dropped; the buffer and its record are reserved until the frame is popped, its pixels charged as composited, and it starts opaque in the backdrop colour for Luminosity, transparent for Alpha.
-   * Throws ResourceLimitError `max-render-bytes` when the memory refuses, having reserved nothing, and releases the buffer's reservation when anything after it throws.
+   * Throws ResourceLimitError `max-render-bytes` when the memory refuses, having reserved nothing, and releases the buffer's reservation when anything after it throws, such as ResourceLimitError `allocation-failed` when the engine refuses to allocate the buffer the memory granted.
    */
   maskEntry(box: Bounds, build: MaskBuild): FrameEntry {
     const pixels = bandPixels(box);
@@ -311,7 +312,7 @@ export class Frames {
     this.memory.reserve(reserved);
     try {
       this.charges.cells(pixels);
-      const rgba = new Uint8ClampedArray(4 * pixels);
+      const rgba = allocate(Uint8ClampedArray, 4 * pixels, "a soft mask's group buffer");
       if (build.luminosity) {
         const [red, green, blue] = build.backdrop;
         for (let at = 0; at < rgba.length; at += 4) {
@@ -473,7 +474,7 @@ export class Frames {
       this.memory.reserve(GROUP_ALPHA_BYTES * pixels);
       try {
         this.charges.cells(pixels);
-        const groupAlpha = new Float32Array(pixels);
+        const groupAlpha = allocate(Float32Array, pixels, "a transparency group's alpha");
         underlayBackdrop(frame.raster, below.raster, groupAlpha);
         frame.groupAlpha = groupAlpha;
       } catch (error: unknown) {
@@ -487,7 +488,7 @@ export class Frames {
     const pixels = bandPixels(box);
     this.charges.cells(pixels);
     currentMeter().charge(KEPT_MASK_CHARGE_BYTES);
-    const bytes = new Uint8Array(pixels);
+    const bytes = allocate(Uint8Array, pixels, 'a soft mask');
     reduceMask(rgba, bytes, build.table, build.luminosity);
     this.masks.keep(build.begin, { bytes, box, outside: build.outside });
   }

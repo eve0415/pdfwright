@@ -23,6 +23,7 @@ import type { RenderWarningKind } from './renderWarnings.ts';
 import { drawGlyphAt, FILLING_MODES, STROKING_MODES, ownPaintAlpha } from '../../content/interpreter.ts';
 import { multiply } from '../../content/matrix.ts';
 import { currentMeter } from '../../document/operation.ts';
+import { allocate } from '../../error/allocation.ts';
 import { ParseError } from '../../error/parseError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts';
@@ -836,7 +837,7 @@ export class PageDrawer {
     memory.reserve(reserved);
     try {
       charges.cells(pixels);
-      const rgba = new Uint8ClampedArray(4 * pixels);
+      const rgba = allocate(Uint8ClampedArray, 4 * pixels, "a tiling pattern's tile");
       const box = { left: 0, top: 0, right: width, bottom: height };
       const frames = new Frames({ rgba, width, height, memory, charges, colours, masks: new SoftMasks(memory), pageBox: box, warn });
       const surface: FillSurface = { target: frames.target, memory, charges, guard: { left: -1, top: -1, right: width + 1, bottom: height + 1 } };
@@ -886,7 +887,7 @@ export class PageDrawer {
         }
         folded = 4 * pixels;
         charges.cells(tile.width * tile.height);
-        tile = foldTile(tile, new Uint8ClampedArray(folded));
+        tile = foldTile(tile, allocate(Uint8ClampedArray, folded, "a tiling pattern's folded tile"));
       }
       if (cell.distorted) {
         // ISO 32000-1:2008, Table 75: a TilingType 2 cell "shall not be distorted", its spacing varying by up to a device pixel so that XStep and YStep are achieved on average; here it is spaced as TilingType 1 is.
@@ -1000,7 +1001,7 @@ export class PageDrawer {
         const pixels = bandPixels(band);
         memory.withBytes(pixels * 4, () => {
           charges.cells(pixels);
-          const colours = new Uint8Array(pixels * 4);
+          const colours = allocate(Uint8Array, pixels * 4, 'the colours of a tiled band');
           sampleTile(tile, band, colours);
           target.compositeColours(band, coverage, colours, colour[3]);
         });
@@ -1225,7 +1226,7 @@ export class PageDrawer {
       composite: (band, coverage, colour) => {
         const pixels = bandPixels(band);
         memory.withBytes(pixels * 4, () => {
-          const colours = new Uint8Array(pixels * 4);
+          const colours = allocate(Uint8Array, pixels * 4, 'the colours of a shaded band');
           shadeBand(shading.plan, toDevice, band, colours, shading.options, work);
           target.compositeColours(band, coverage, colours, colour[3]);
         });

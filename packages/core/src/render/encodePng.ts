@@ -1,6 +1,7 @@
 import type { DeflateOptions } from '../flate/deflate.ts';
 
 import { isUint8Array, isUint8ClampedArray } from '../bytes/isUint8Array.ts';
+import { allocate } from '../error/allocation.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { paeth } from '../filter/predictor.ts';
 import { createDeflateStream } from '../flate/deflate.ts';
@@ -158,7 +159,7 @@ const compressRows = (
 ): Array<Uint8Array<ArrayBuffer>> => {
   const deflater = createDeflateStream({ level });
   const parts: Array<Uint8Array<ArrayBuffer>> = [];
-  const buffer = new Uint8Array(Math.min(filteredBytes, FILTER_CHUNK_BYTES));
+  const buffer = allocate(Uint8Array, Math.min(filteredBytes, FILTER_CHUNK_BYTES), 'a chunk of filtered PNG rows');
   let used = 0;
   const flush = (): void => {
     parts.push(...deflater.push(buffer));
@@ -242,7 +243,7 @@ const bigEndian = (values: ReadonlyArray<number>): Uint8Array<ArrayBuffer> => {
 
 const assemblePng = (width: number, height: number, colorType: 2 | 6, compressed: ReadonlyArray<Uint8Array>): Uint8Array<ArrayBuffer> => {
   const length = compressed.reduce((sum, part) => sum + part.length, 0);
-  const png = new Uint8Array(PNG_OVERHEAD + length);
+  const png = allocate(Uint8Array, PNG_OVERHEAD + length, 'a PNG file');
   const view = new DataView(png.buffer);
   png.set(SIGNATURE);
   let offset = SIGNATURE.length;

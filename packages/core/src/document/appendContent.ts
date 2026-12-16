@@ -10,6 +10,8 @@ import type { RegisteredResource, ResourceNumbers, ResourcePrefix, ResourceRecor
 
 import { readContentByteSpans } from '../content/contentOperations.ts';
 import { checkOperands } from '../content/operands.ts';
+import { allocate } from '../error/allocation.ts';
+import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { ValidationError } from '../error/validationError.ts';
@@ -401,12 +403,16 @@ export const appendPageContent = (context: ContentContext, page: PageEntry, requ
     data = built(context, page, request.content, request.isolate, catalogEdits);
   } else {
     // One copy, so the bytes written are the bytes checked; set reads indexed bytes and never calls the content's own iterator.
-    data = new Uint8Array(request.content.length);
+    const { length } = request.content;
+    if (!Number.isSafeInteger(length) || length < 0) {
+      throw new InvalidArgumentError('raw content must be a Uint8Array', 'invalid-stream-data');
+    }
+    data = allocate(Uint8Array, length, 'the raw content');
     data.set(request.content);
     checkRawContent(data, request.isolate);
   }
   const existing = existingContents(context, page);
-  const appended = existing.length > 0 && !request.isolate ? new Uint8Array(data.length + 1) : data;
+  const appended = existing.length > 0 && !request.isolate ? allocate(Uint8Array, data.length + 1, 'the appended content') : data;
   if (appended !== data) {
     appended[0] = 0x0a;
     appended.set(data, 1);

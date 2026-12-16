@@ -1,6 +1,7 @@
 import type { ByteWriter } from '../bytes/byteWriter.ts';
 import type { PdfDirectObject } from '../object/pdfObject.ts';
 
+import { allocate } from '../error/allocation.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ZlibDeflater } from '../flate/deflate.ts';
 import { parsedDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
@@ -113,7 +114,7 @@ class RowWriter {
 }
 
 export const streamData = (entries: ReadonlyArray<Entry>, widths: readonly [number, number]): Uint8Array => {
-  const rows = new RowWriter(new Uint8Array(entries.length * (1 + widths[0] + widths[1])), widths);
+  const rows = new RowWriter(allocate(Uint8Array, entries.length * (1 + widths[0] + widths[1]), 'the cross-reference stream rows'), widths);
   for (const entry of entries) {
     rows.put(entry);
   }

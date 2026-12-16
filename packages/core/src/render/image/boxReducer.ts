@@ -1,3 +1,5 @@
+import { allocate } from '../../error/allocation.ts';
+
 /** A range of cells or samples, from `start` up to but not including `end`. */
 export interface Span {
   readonly start: number;
@@ -64,10 +66,13 @@ export class BoxReducer {
     this.#sink = sink;
     const cells = window.columns.end - window.columns.start;
     this.#stride = channels + 1;
-    this.#across = new Float64Array(cells * this.#stride);
-    this.#spare = [new Float64Array(cells * this.#stride), new Float64Array(cells * this.#stride)];
-    this.#codes = new Uint8Array(cells * channels);
-    this.#alpha = new Uint8Array(cells);
+    this.#across = allocate(Float64Array, cells * this.#stride, 'the sums of a row of cells');
+    this.#spare = [
+      allocate(Float64Array, cells * this.#stride, 'the sums of a row of cells'),
+      allocate(Float64Array, cells * this.#stride, 'the sums of a row of cells'),
+    ];
+    this.#codes = allocate(Uint8Array, cells * channels, 'the codes of a row of cells');
+    this.#alpha = allocate(Uint8Array, cells, 'the alpha of a row of cells');
     this.#emitted = window.rows.start;
     this.columns = {
       start: Math.floor((window.columns.start * width) / grid.columns),
@@ -162,7 +167,7 @@ export class BoxReducer {
         return open.sums;
       }
     }
-    const sums = this.#spare.pop() ?? new Float64Array(this.#across.length);
+    const sums = this.#spare.pop() ?? allocate(Float64Array, this.#across.length, 'the sums of a row of cells');
     sums.fill(0);
     this.#open.push({ row: cellRow, sums });
     return sums;
