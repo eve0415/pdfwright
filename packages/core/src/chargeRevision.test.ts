@@ -3516,6 +3516,18 @@ const chargeMeasurements = () => {
           },
         };
       }),
+    'get.compressedHeldPastPinnedBound': () =>
+      chargedOn(() => {
+        const document = loadDocument(inputs.twoObjectStreamsSource, { parsedObjectCacheBytes: 0, maxPinnedObjectStreamBytes: 0 });
+        return {
+          documents: [document],
+          call: () => {
+            for (const number of [20, 1, 20]) {
+              document.get(pdfReference(number, 0));
+            }
+          },
+        };
+      }),
     'read.pagedStream': () => chargedPaged(document => document.read(pdfReference(22, 0))),
     'read.pagedStreamDictionary': () => chargedPaged(document => document.read(pdfReference(22, 0), { streamData: 'omit' })),
     'encodedStream.pagedStream': () => chargedPaged(document => document.encodedStream(pdfReference(22, 0))),
