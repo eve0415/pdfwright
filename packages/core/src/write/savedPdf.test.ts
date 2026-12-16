@@ -1,10 +1,13 @@
+import type { RandomAccessSource } from '../parse/sourcePages.ts';
 import type { SaveWarning } from '../save/saveWarning.ts';
 import type { SavedPdf } from './savedPdf.ts';
 
 import { describe, expect, it } from 'vitest';
 
-import { currentMeter, OperationScopeError } from '../document/operation.ts';
+import { chargeSourceRead, currentMeter, OperationScopeError } from '../document/operation.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
+import { ResourceLimitError } from '../error/resourceLimitError.ts';
+import { SourcePages } from '../parse/sourcePages.ts';
 
 import { savedPdf, streamedPdf } from './savedPdf.ts';
 
@@ -106,11 +109,12 @@ const counted = (): CountedOutput => {
 describe('streamed saved PDFs', () => {
   it('generates the output again for each read, and every read agrees', () => {
     const counter = counted();
-    const saved = streamedPdf(counter.produce, {
+    const saved = streamedPdf([{ length: 6, produce: counter.produce }], {
       mode: 'full',
       warnings: [],
       maxProcessedBytes: Number.MAX_SAFE_INTEGER,
       maxImageBytes: Number.MAX_SAFE_INTEGER,
+      maxSourceReadBytes: 0,
       owner: {},
     });
     const reads = [saved.chunks, saved.byteLength, saved.toBytes(), saved.toBytes(), saved.measureByteLength()];
@@ -122,11 +126,12 @@ describe('streamed saved PDFs', () => {
 
   it('keeps a frozen copy of the warnings', () => {
     const warnings = [warning];
-    const saved = streamedPdf(counted().produce, {
+    const saved = streamedPdf([{ length: 6, produce: counted().produce }], {
       mode: 'incremental',
       warnings,
       maxProcessedBytes: Number.MAX_SAFE_INTEGER,
       maxImageBytes: Number.MAX_SAFE_INTEGER,
+      maxSourceReadBytes: 0,
       owner: {},
     });
     warnings.push({ code: 'junk-dropped', detail: 'dropped' });
@@ -136,11 +141,12 @@ describe('streamed saved PDFs', () => {
   // WHATWG Streams: a read of an empty stream calls pull, whose enqueue fulfils that read directly, and the next pull waits until the promise pull returned has settled.
   it('generates chunks only as the stream is read', async () => {
     const counter = counted();
-    const reader = streamedPdf(counter.produce, {
+    const reader = streamedPdf([{ length: 6, produce: counter.produce }], {
       mode: 'full',
       warnings: [],
       maxProcessedBytes: Number.MAX_SAFE_INTEGER,
       maxImageBytes: Number.MAX_SAFE_INTEGER,
+      maxSourceReadBytes: 0,
       owner: {},
     })
       .toStream()
@@ -164,11 +170,25 @@ describe('processed bytes of streamed reads', () => {
   const exhausted: unknown = expect.objectContaining({ name: 'ResourceLimitError', reason: 'max-processed-bytes' });
 
   it('gives every read its own budget of the save limit: each fits at the bytes one generation charges and none at one byte less', async () => {
-    const fits = streamedPdf(charging, { mode: 'full', warnings: [], maxProcessedBytes: 6, maxImageBytes: Number.MAX_SAFE_INTEGER, owner: {} });
+    const fits = streamedPdf([{ length: 6, produce: charging }], {
+      mode: 'full',
+      warnings: [],
+      maxProcessedBytes: 6,
+      maxImageBytes: Number.MAX_SAFE_INTEGER,
+      maxSourceReadBytes: 0,
+      owner: {},
+    });
     const whole = Uint8Array.of(1, 2, 3, 4, 5, 6);
     const reads = [fits.toBytes(), fits.toBytes(), joined(fits.chunks), joined(await readAll(fits.toStream())), joined(await readAll(fits.toStream()))];
     expect([reads, fits.byteLength, fits.measureByteLength()]).toStrictEqual([[whole, whole, whole, whole, whole], 6, 6]);
-    const short = streamedPdf(charging, { mode: 'full', warnings: [], maxProcessedBytes: 5, maxImageBytes: Number.MAX_SAFE_INTEGER, owner: {} });
+    const short = streamedPdf([{ length: 6, produce: charging }], {
+      mode: 'full',
+      warnings: [],
+      maxProcessedBytes: 5,
+      maxImageBytes: Number.MAX_SAFE_INTEGER,
+      maxSourceReadBytes: 0,
+      owner: {},
+    });
     for (const read of [() => short.toBytes(), () => short.chunks, () => short.byteLength, () => short.measureByteLength()]) {
       expect(read).toThrow(exhausted);
     }
@@ -176,12 +196,85 @@ describe('processed bytes of streamed reads', () => {
   });
 
   it('keeps no meter installed between the chunks a stream reader pulls', async () => {
-    const reader = streamedPdf(charging, { mode: 'full', warnings: [], maxProcessedBytes: 6, maxImageBytes: Number.MAX_SAFE_INTEGER, owner: {} })
+    const reader = streamedPdf([{ length: 6, produce: charging }], {
+      mode: 'full',
+      warnings: [],
+      maxProcessedBytes: 6,
+      maxImageBytes: Number.MAX_SAFE_INTEGER,
+      maxSourceReadBytes: 0,
+      owner: {},
+    })
       .toStream()
       .getReader();
     await reader.read();
     expect(() => currentMeter()).toThrow(OperationScopeError);
     await reader.cancel();
+  });
+});
+
+// 10,000 bytes that differ from their neighbours, read in pages of 4,096 bytes, each read charged to the running read of the save; the part from 100 to 9,000 touches three pages.
+const file = Uint8Array.from({ length: 10_000 }, (_, index) => (index * 7) % 251);
+const PIECES = [
+  [100, 3996],
+  [4096, 4096],
+  [8192, 808],
+];
+
+// A save of two bytes, the source's bytes from 100 to 9,000 and one byte, each read of which may ask the source for `maxSourceReadBytes`.
+const sourceSave = (maxSourceReadBytes: number) => {
+  const reads: Array<readonly [number, number]> = [];
+  const source: RandomAccessSource = {
+    byteLength: file.length,
+    read(offset, target) {
+      reads.push([offset, target.length]);
+      target.set(file.subarray(offset, offset + target.length));
+      return target.length;
+    },
+  };
+  const pages = new SourcePages(source, { pageBytes: 4096, cacheBytes: 8192, chargeRead: chargeSourceRead });
+  const saved = streamedPdf([Uint8Array.of(1, 2), { length: 8900, reader: pages.pastCache, start: 100 }, Uint8Array.of(3)], {
+    mode: 'incremental',
+    warnings: [],
+    maxProcessedBytes: 0,
+    maxImageBytes: 0,
+    maxSourceReadBytes,
+    owner: {},
+  });
+  return { reads, saved };
+};
+
+describe('source parts of streamed reads', () => {
+  const whole = Uint8Array.from([1, 2, ...file.subarray(100, 9000), 3]);
+
+  it('gives the length of a source part without reading the source, and charges none of the source reads', () => {
+    const { reads, saved } = sourceSave(0);
+    expect([saved.byteLength, saved.measureByteLength(), reads]).toStrictEqual([8903, 8903, []]);
+  });
+
+  it('reads the part again from the source on every read, one read per page it touches', async () => {
+    const { reads, saved } = sourceSave(8900);
+    const bytes = saved.toBytes();
+    const afterBytes = [...reads];
+    const chunks = saved.chunks;
+    const afterChunks = [...reads];
+    const streamed = await readAll(saved.toStream());
+    expect([bytes, joined(chunks), joined(streamed), streamed.map(chunk => chunk.length)]).toStrictEqual([whole, whole, whole, [2, 3996, 4096, 808, 1]]);
+    expect([afterBytes, afterChunks, reads]).toStrictEqual([PIECES, [...PIECES, ...PIECES], [...PIECES, ...PIECES, ...PIECES]]);
+  });
+
+  it('gives every read its own budget of maxSourceReadBytes: each fits at the bytes the part reads and none at one byte less', async () => {
+    const { saved: fits } = sourceSave(8900);
+    expect([fits.toBytes(), joined(fits.chunks), joined(await readAll(fits.toStream())), fits.toBytes()]).toStrictEqual([whole, whole, whole, whole]);
+    const { saved: short, reads } = sourceSave(8899);
+    for (const read of [() => short.toBytes(), () => short.chunks]) {
+      expect(read).toThrow(ResourceLimitError);
+      expect(read).toThrow(expect.objectContaining({ reason: 'max-source-read-bytes' }));
+    }
+    const streamed = readAll(short.toStream());
+    await expect(streamed).rejects.toThrow(ResourceLimitError);
+    await expect(readAll(short.toStream())).rejects.toThrow(expect.objectContaining({ reason: 'max-source-read-bytes' }));
+    // Each read is refused before it asks the source for its last piece.
+    expect(reads).toStrictEqual(Array.from({ length: 6 }, () => PIECES.slice(0, 2)).flat());
   });
 });
 
@@ -194,10 +287,15 @@ it('passes joined PDF bytes to an ArrayBuffer-backed byte consumer', () => {
   const saves: ReadonlyArray<SavedPdf> = [
     savedPdf(chunks),
     streamedPdf(
-      function* () {
-        yield* chunks;
-      },
-      { mode: 'full', warnings: [], maxProcessedBytes: 3, maxImageBytes: 3, owner: {} },
+      [
+        {
+          length: 3,
+          *produce() {
+            yield* chunks;
+          },
+        },
+      ],
+      { mode: 'full', warnings: [], maxProcessedBytes: 3, maxImageBytes: 3, maxSourceReadBytes: 0, owner: {} },
     ),
   ];
   for (const saved of saves) {

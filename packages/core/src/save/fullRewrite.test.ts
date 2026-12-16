@@ -830,7 +830,7 @@ const rewrite = (section: TestSection, generate: boolean) => {
   if (internals === undefined) {
     throw new Error('the loaded document has no object store');
   }
-  const { objects, structure, base, maxProcessedBytes, maxImageBytes } = internals;
+  const { objects, structure, base, maxProcessedBytes, maxImageBytes, maxSourceReadBytes } = internals;
   const writer = new FullRewriter(
     {
       store: objects.store,
@@ -847,6 +847,7 @@ const rewrite = (section: TestSection, generate: boolean) => {
       warnings: [],
       maxProcessedBytes,
       maxImageBytes,
+      maxSourceReadBytes,
       owner: document,
     },
     generate,

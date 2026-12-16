@@ -1,6 +1,10 @@
+import type { RandomAccessSource } from '../parse/sourcePages.ts';
+
 import { describe, expect, it } from 'vitest';
 
+import { WorkBudget } from '../error/workBudget.ts';
 import { createMd5 } from '../hash/md5.ts';
+import { ByteSource } from '../parse/byteSource.ts';
 
 import { emittedChunks, PdfEmitter } from './emitter.ts';
 
@@ -126,5 +130,76 @@ describe('emitted parts', () => {
     const emitter = new PdfEmitter();
     emitter.writer.writeAscii('a');
     expect(emitter.hashed()).toBeUndefined();
+  });
+});
+
+// 10,000 bytes that differ from their neighbours, read in pages of 4,096 bytes; the stream data from 100 to 9,000 touches three pages.
+const file = Uint8Array.from({ length: 10_000 }, (_, index) => (index * 7) % 251);
+
+const pagedData = () => {
+  const reads: Array<readonly [number, number]> = [];
+  const source: RandomAccessSource = {
+    byteLength: file.length,
+    read(offset, target) {
+      reads.push([offset, target.length]);
+      target.set(file.subarray(offset, offset + target.length));
+      return target.length;
+    },
+  };
+  const data = new ByteSource(source, { pageBytes: 4096, cacheBytes: 8192 }).streamBytes(100, 9000, new WorkBudget(1_000_000, 'max-processed-bytes', 'test'));
+  reads.length = 0;
+  return { reads, data };
+};
+
+const PIECES = [
+  [100, 3996],
+  [4096, 4096],
+  [8192, 808],
+];
+
+describe('stream data still in a source read in pages', () => {
+  it('is left in the source as a part an emitter of parts reads nothing for, and read again on every read of the parts, one read per page it touches', () => {
+    const { reads, data } = pagedData();
+    const emitter = new PdfEmitter('part');
+    emitter.writer.writeAscii('a');
+    emitter.data(data);
+    emitter.writer.writeAscii('b');
+    const { offset } = emitter;
+    const parts = emitter.finishParts();
+    const whileEmitting = [...reads];
+    const chunks = [...emittedChunks(parts)];
+    const again = [...emittedChunks(parts)];
+    expect({ offset, whileEmitting, parts: parts.length, lengths: chunks.map(chunk => chunk.length), reads }).toStrictEqual({
+      offset: 8902,
+      whileEmitting: [],
+      parts: 3,
+      lengths: [1, 3996, 4096, 808, 1],
+      reads: [...PIECES, ...PIECES],
+    });
+    expect([Uint8Array.from(chunks.flatMap(chunk => [...chunk])), again]).toStrictEqual([Uint8Array.from([0x61, ...file.subarray(100, 9000), 0x62]), chunks]);
+  });
+
+  it('is read once while an emitter of parts feeds a hash, which then holds every byte of it', () => {
+    const { reads, data } = pagedData();
+    const emitter = new PdfEmitter('part');
+    emitter.writer.writeAscii('a');
+    emitter.hashFrom(createMd5());
+    emitter.data(data);
+    const hash = emitter.hashed();
+    const parts = emitter.finishParts();
+    expect([reads, hash === undefined ? undefined : [...hash.digest()], parts.length]).toStrictEqual([
+      PIECES,
+      [...createMd5().update(file.subarray(100, 9000)).digest()],
+      2,
+    ]);
+  });
+
+  it('is read into arrays as it is emitted by an emitter of arrays', () => {
+    const { reads, data } = pagedData();
+    const emitter = new PdfEmitter();
+    emitter.data(data);
+    const whileEmitting = [...reads];
+    const chunks = emitter.finish();
+    expect([whileEmitting, Uint8Array.from(chunks.flatMap(chunk => [...chunk])), reads]).toStrictEqual([PIECES, file.slice(100, 9000), PIECES]);
   });
 });

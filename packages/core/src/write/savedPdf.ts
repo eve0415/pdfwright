@@ -1,8 +1,11 @@
 import type { OperationLimits } from '../document/operation.ts';
+import type { EmittedPart } from '../save/emitter.ts';
 import type { SaveWarning } from '../save/saveWarning.ts';
 
 import { checkByteLength } from '../bytes/fixedBytes.ts';
+import { isUint8Array } from '../bytes/isUint8Array.ts';
 import { readInSteps, withRead } from '../document/operation.ts';
+import { emittedChunks } from '../save/emitter.ts';
 
 /**
  * A saved PDF held as ordered chunks with views of the source file, segmented stream spans, contiguous stream data of 16,384 bytes or more, and new buffers.
@@ -24,7 +27,7 @@ export interface BufferedSavedPdf {
 
 /**
  * A repeatable full save whose Flate image bytes are generated while `toStream` is read; `toBytes` and `chunks` materialize output, while no fixed output-size limit is imposed by this type under ISO 32000-1:2008, 7.5.
- * Each read (`chunks`, `byteLength`, `toBytes`, `measureByteLength`, or one `toStream` stream) generates the output again under its own budget of the document's maxProcessedBytes.
+ * Each read (`chunks`, `byteLength`, `toBytes`, `measureByteLength`, or one `toStream` stream) generates the output again under its own budget of the document's maxProcessedBytes, and of its maxSourceReadBytes for the bytes the read asks of a RandomAccessSource, which `byteLength` and `measureByteLength` never ask.
  * A read other than `toStream` made inside an entry of a budget on the document (`createBudget`) is charged to the budget instead.
  * The save holds its document weakly: it keeps the document alive only through a generated stream that reads the document as it is written, such as a converted image XObject. Once the document has been collected, every later read still generates the same output, under budgets of its own.
  */
@@ -83,26 +86,42 @@ export const savedPdf = (input: ReadonlyArray<Uint8Array>, details: SaveDetails 
   };
 };
 
-/** What a streamed save reads with: its document, whose running budget entry a synchronous read charges, and the limits each read has outside one. */
+/** What a streamed save reads with: its document, whose running budget entry a synchronous read charges, and the limits each read has outside one, among them the document's maxSourceReadBytes, which every byte a read asks of the source counts against. */
 export interface StreamedReads extends OperationLimits {
   readonly owner: object;
+  readonly maxSourceReadBytes: number;
 }
 
-/** A repeatable save whose output is generated as the reader consumes it; it holds its document weakly, so that the save itself does not keep the document alive. */
-export const streamedPdf = (generate: () => Generator<Uint8Array>, details: SaveDetails & StreamedReads): StreamedSavedPdf => {
+/**
+ * A repeatable save of `parts` whose output is generated as the reader consumes it; it holds its document weakly, so that the save itself does not keep the document alive.
+ * Each read generates the produced parts again and reads the source parts again from the source; `byteLength` and `measureByteLength` generate the produced parts and add the lengths of the others without reading the source.
+ */
+export const streamedPdf = (parts: ReadonlyArray<EmittedPart>, details: SaveDetails & StreamedReads): StreamedSavedPdf => {
   // No closure below may hold `details`, which holds the document.
   const owner = new WeakRef(details.owner);
-  const limits = { maxProcessedBytes: details.maxProcessedBytes, maxImageBytes: details.maxImageBytes, stops: details.stops };
+  const limits = {
+    maxProcessedBytes: details.maxProcessedBytes,
+    maxImageBytes: details.maxImageBytes,
+    maxSourceReadBytes: details.maxSourceReadBytes,
+    stops: details.stops,
+  };
+  const generate = (): Generator<Uint8Array> => emittedChunks(parts);
   // A synchronous read generates the whole output in one step, charged to an entry of a budget on the document when one is running. Every running entry or cap holds its documents, so a document that has been collected has none, and the read has budgets of its own, as it would outside an entry.
-  const read = <T>(consume: (chunks: Generator<Uint8Array>) => T): T => {
+  const read = <T>(run: () => T): T => {
     const held = owner.deref();
-    return withRead(held === undefined ? [] : [held], limits, () => consume(generate()));
+    return withRead(held === undefined ? [] : [held], limits, run);
   };
   const length = (): number =>
-    read(chunks => {
+    read(() => {
       let total = 0;
-      for (const chunk of chunks) {
-        total += chunk.length;
+      for (const part of parts) {
+        if (isUint8Array(part) || !('produce' in part)) {
+          total += part.length;
+        } else {
+          for (const chunk of part.produce()) {
+            total += chunk.length;
+          }
+        }
       }
       return total;
     });
@@ -111,13 +130,13 @@ export const streamedPdf = (generate: () => Generator<Uint8Array>, details: Save
     mode: details.mode,
     warnings: Object.freeze([...details.warnings]),
     get chunks(): ReadonlyArray<Uint8Array> {
-      return read(chunks => [...chunks]);
+      return read(() => [...generate()]);
     },
     get byteLength(): number {
       return length();
     },
     toBytes: (): Uint8Array<ArrayBuffer> => {
-      const chunks = read(generated => [...generated]);
+      const chunks = read(() => [...generate()]);
       const bytes = new Uint8Array(chunks.reduce((sum, chunk) => sum + chunk.length, 0));
       let offset = 0;
       for (const chunk of chunks) {
