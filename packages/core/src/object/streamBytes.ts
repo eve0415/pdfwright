@@ -114,6 +114,12 @@ export class SourceStreamBytes {
     return { reader: this.reader.pastCache, start: this.start, end: this.end };
   }
 
+  /** The same data read through the source's reads past its page cache alone, holding neither the cache nor the document, for a holder that can outlive the source's document, such as a target holding the data copied by view; a range it reads is never one the source counts as its own. */
+  pastCacheOnly(): SourceStreamBytes {
+    const { pageBytes, pastCache } = this.reader;
+    return new SourceStreamBytes({ pageBytes, pastCache, readRange: (start, end) => pastCache.read(start, end - start) }, this.start, this.end);
+  }
+
   /** The same data, with `around` run before and after each read of the source. */
   readAround(around: () => void): SourceStreamBytes {
     const { reader } = this;
@@ -193,6 +199,22 @@ const joinStreamSpans = (bytes: SegmentedStreamBytes, meter?: CopyMeter): Uint8A
 };
 
 type CopyMeter = Pick<WorkMeter, 'charge'>;
+
+/** A new array holding all of the data in a paged source, which no source counts as its own, charged its length before any of it is read, as a copy of data held in memory is; data across pages is read a span at a time, as `span` reads it, so that no read asks the source for more than a page. */
+export const copySourceSpans = (bytes: SourceStreamBytes, meter: CopyMeter): Uint8Array<ArrayBuffer> => {
+  meter.charge(bytes.byteLength);
+  if (bytes.spanCount === 1) {
+    return bytes.owned();
+  }
+  const copy = new Uint8Array(bytes.byteLength);
+  let offset = 0;
+  for (let index = 0; index < bytes.spanCount; index++) {
+    const span = bytes.span(index);
+    copy.set(span, offset);
+    offset += span.byteLength;
+  }
+  return copy;
+};
 
 /** Copies a contiguous array or joins the spans into one owned array. */
 export const copyContiguousStreamBytes = (bytes: StreamBytes, meter: CopyMeter): Uint8Array<ArrayBuffer> => {

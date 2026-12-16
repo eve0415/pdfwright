@@ -3626,6 +3626,76 @@ const refusedPagedPackedSave = (): number => {
   return budget.processedBytes.spent;
 };
 
+// An update of `targetSource` that writes the ID it is given, so that its save reads nothing of a source for one.
+const PLACED_UPDATE = { mode: 'incremental', fileIdentifier: [latin1Bytes('first'), latin1Bytes('second')] } satisfies SaveOptions;
+
+// `targetSource` with the first page of `pagedJpegSource`, read in pages of 4,096 bytes under `maxSourceReadBytes`, placed with `streamData` and drawn over its page, and the update that saves it; `reads` collects the length of each read of the source.
+const placedPaged = (streamData: 'view' | 'copy', maxSourceReadBytes = Number.POSITIVE_INFINITY, reads: Array<number> = []) => {
+  const bytes = inputs.pagedJpegSource;
+  const from = loadDocument(
+    {
+      byteLength: bytes.length,
+      read: (offset, target) => {
+        reads.push(target.length);
+        target.set(bytes.subarray(offset, offset + target.length));
+        return target.length;
+      },
+    },
+    { sourcePageBytes: 4096, maxSourceReadBytes },
+  );
+  const into = loadDocument(inputs.targetSource);
+  return {
+    from,
+    into,
+    place: () => {
+      const form = placePage(into, from, 0, { streamData });
+      into.page(0).appendContent(content => {
+        content.form(form, [1, 0, 0, 1, 0, 0]);
+      });
+      return into.save(PLACED_UPDATE);
+    },
+  };
+};
+
+// The processed bytes of placing the first page of `pagedJpegSource` with `streamData` into `targetSource`, drawing it, saving the target and reading the save, charged to a budget that lists both.
+const placedPagedCharge = (streamData: 'view' | 'copy'): number =>
+  chargedOn(() => {
+    const { from, into, place } = placedPaged(streamData);
+    return {
+      documents: [from, into],
+      call: () => {
+        place().toBytes();
+      },
+    };
+  });
+
+// The processed bytes a budget on `targetSource` is charged for rendering its page over which the first page of `pagedJpegSource` was drawn, the JPEG copied by view, when the source's maxSourceReadBytes is one byte short of what that render asks the source for, which refuses the read of the JPEG's last page as the rows read its scan again, after the rows before it are charged.
+const refusedPagedView = (): number => {
+  const reads: Array<number> = [];
+  const sum = (): number => reads.reduce((total, length) => total + length, 0);
+  const measured = placedPaged('view', Number.POSITIVE_INFINITY, reads);
+  measured.place();
+  reads.length = 0;
+  renderPage(measured.into, 0, { size: PPI_72 });
+  const asked = sum();
+  reads.length = 0;
+  const { into, place } = placedPaged('view', asked - 1, reads);
+  place();
+  expect(sum(), 'The load and the placement must read less than the render.').toBeLessThan(asked - 1);
+  const budget = createBudget([into]);
+  let refusal: unknown;
+  budget.run(() => {
+    try {
+      renderPage(into, 0, { size: PPI_72 });
+    } catch (error: unknown) {
+      refusal = error;
+    }
+  });
+  expect(refusal, "The source's allowance must refuse the render.").toBeInstanceOf(ResourceLimitError);
+  expect(refusal).toMatchObject({ reason: 'max-source-read-bytes' });
+  return budget.processedBytes.spent;
+};
+
 // A budget whose entry holds an entry of a second budget whose maxSourceReadBytes is one byte short of what rendering `pagedJpegSource` read in pages of 4,096 bytes asks the source for, which refuses the read of the JPEG's last page as the rows read its scan again, after the rows before it are charged.
 const refusedPagedJpegRead = (): number => {
   const asking = pagedStream(inputs.pagedJpegSource);
@@ -4291,6 +4361,10 @@ const chargeMeasurements = () => {
     'placePage.arrayStructureBytes': () => placePage(createDocument(), loadDocument(inputs.indirectContentsSource), 0).placement.structureBytes,
     'placePage.segments': () => drawnPlacement(paintsSegments, inputs.objectsSource),
     'placePage.loadedTarget': () => drawnPlacement(inputs.placeSource, inputs.targetSource),
+    // The JPEG's data stays in the source and is read again for the read of the save; with 'copy' the placement reads it into the target a page at a time.
+    'placePage.pagedView': () => placedPagedCharge('view'),
+    'placePage.pagedCopy': () => placedPagedCharge('copy'),
+    'placePage.pagedViewRenderRefused': refusedPagedView,
     'convertToCmyk.paints': () => charged(paints, document => convertToCmyk(document, conversionOptions)),
     // A second conversion of the same document reads the profiles the first one read, so whether those reads are charged again is pinned here.
     'convertToCmyk.secondCall': () =>

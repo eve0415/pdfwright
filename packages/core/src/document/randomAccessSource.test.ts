@@ -2,6 +2,7 @@ import type { ReadonlyPdfObject } from '../object/publicObject.ts';
 import type { RandomAccessSource } from '../parse/sourcePages.ts';
 import type { RenderPageOptions } from '../render/renderPage.ts';
 import type { TestObject } from '../testing/pdfBuilder.ts';
+import type { SavedPdf } from '../write/savedPdf.ts';
 import type { LoadOptions, LoadedDocument, SaveOptions } from './loadDocument.ts';
 import type { DecodedStream } from './loadedStreams.ts';
 
@@ -848,16 +849,226 @@ describe('loading from a random-access source', () => {
     expect(later).toStrictEqual([profile, profile]);
     expect(kept.map((read, index) => read() === later[index])).toStrictEqual([true, true]);
   });
+});
 
-  it('refuses copying or placing pages from a paged source before it reads anything', () => {
+// A file whose page draws an unfiltered image of 30,000 bytes, its data across eight pages of 4,096 bytes, and whose every other object fits in one page.
+const placedFile = (): Uint8Array<ArrayBuffer> => filePdf([10], imageBody('raw', 300, 300, 7));
+// The pages of the source that hold only the image's data.
+const dataPages = (bytes: Uint8Array, pageBytes: number): Array<number> => {
+  const { start, end } = dataOf(bytes);
+  return Array.from({ length: Math.floor(end / pageBytes) - Math.ceil(start / pageBytes) }, (_, index) => Math.ceil(start / pageBytes) + index);
+};
+const placedBox = rect(pt(0), pt(0), pt(10), pt(20));
+// An update that writes the ID it is given, so that its save derives none and reads nothing of the source for it.
+const UPDATE = { mode: 'incremental', fileIdentifier: [latin1Bytes('first'), latin1Bytes('second')] } satisfies SaveOptions;
+type StreamData = 'view' | 'copy';
+
+// The pages `indices` of `source`, the first unless given, placed into a created document and drawn on its only page.
+const placedIntoCreated = (source: LoadedDocument, streamData: StreamData, indices: ReadonlyArray<number> = [0]) => {
+  const target = createDocument();
+  const forms = indices.map(index => placePage(target, source, index, { streamData }));
+  target.addPage({ mediaBox: placedBox }).draw(content => {
+    for (const form of forms) {
+      content.form(form, [1, 0, 0, 1, 0, 0]);
+    }
+  });
+  return target;
+};
+// A file of two pages that each draw an unfiltered image of their own, of 30,000 bytes across eight pages of 4,096 bytes.
+const twoImagesFile = (): Uint8Array<ArrayBuffer> =>
+  buildPdf([
+    {
+      xref: 'classic',
+      trailer: '/Root 1 0 R',
+      objects: [
+        { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+        { number: 2, body: '<</Type/Pages/Kids[3 0 R 6 0 R]/Count 2>>' },
+        ...[3, 6].flatMap(page => [
+          {
+            number: page,
+            body: `<</Type/Page/Parent 2 0 R/MediaBox[0 0 10 20]/Contents ${String(page + 1)} 0 R/Resources<</XObject<</Im ${String(page + 2)} 0 R>>>>>>`,
+          },
+          { number: page + 1, body: streamBody('', 'q 10 0 0 20 0 0 cm /Im Do Q') },
+          { number: page + 2, body: imageBody('raw', 300, 300, page) },
+        ]),
+      ],
+    },
+  ]).bytes;
+// The first page of `source` placed into `target`, loaded, and drawn over its first page.
+const placedIntoLoaded = (source: LoadedDocument, target: LoadedDocument, streamData: StreamData): LoadedDocument => {
+  const form = placePage(target, source, 0, { streamData });
+  target.page(0).appendContent(content => {
+    content.form(form, [1, 0, 0, 1, 0, 0]);
+  });
+  return target;
+};
+// What a save gives a reader: its mode, its warnings and its bytes.
+const savedOutcome = (saved: SavedPdf) => ({ mode: saved.mode, warnings: saved.warnings, bytes: saved.toBytes() });
+
+describe('copying and placing pages of a document read from a random-access source', () => {
+  it.for([PAGE, PAGE + 1])(
+    'places and copies as the same file in one array writes, charged and reported as the file in segments of the page size, at pages of %i bytes',
+    pageBytes => {
+      const bytes = placedFile();
+      const paged = (): LoadedDocument => loadDocument(sourceOf(bytes), { sourcePageBytes: pageBytes });
+      const segmented = (): LoadedDocument => loadDocument(segmentsOf(bytes, pageBytes));
+      const array = (): LoadedDocument => loadDocument(bytes);
+      for (const streamData of ['view', 'copy'] as const) {
+        expect(savedOutcome(placedIntoCreated(paged(), streamData).save())).toStrictEqual(savedOutcome(placedIntoCreated(array(), streamData).save()));
+        for (const options of [UPDATE, { mode: 'full' }, {}] as const) {
+          const saved = placedIntoLoaded(paged(), loadDocument(filePdf([10])), streamData).save(options);
+          expect(savedOutcome(saved)).toStrictEqual(savedOutcome(placedIntoLoaded(array(), loadDocument(filePdf([10])), streamData).save(options)));
+          // Data copied by view stays in the source, so the target's save reads it again at every read.
+          expect(saved.kind).toBe(streamData === 'view' ? 'streamed' : 'buffered');
+        }
+        // A copy's report counts a view for each segment the data spans, so it equals the report of the segment array, not that of one array.
+        expect(copyPage(createDocument(), paged(), 0, { streamData })).toStrictEqual(copyPage(createDocument(), segmented(), 0, { streamData }));
+        const charges = [paged(), segmented()].map(source => {
+          const target = loadDocument(filePdf([10]));
+          const budget = createBudget([source, target]);
+          budget.run(() => {
+            copyPage(createDocument(), source, 0, { streamData });
+            placePage(createDocument(), source, 0, { streamData });
+            placedIntoLoaded(source, target, streamData).save(UPDATE).toBytes();
+          });
+          return budget.processedBytes.spent;
+        });
+        expect(charges[0]).toBe(charges[1]);
+      }
+    },
+  );
+
+  it("leaves data copied by view in the source until the target's save, and reads data copied by copy during the placement, a page at a time under a maxReadBytes of a page", () => {
+    const bytes = placedFile();
+    const data = dataPages(bytes, PAGE).map(page => [page * PAGE, PAGE]);
+    expect(data.length).toBeGreaterThan(0);
+    for (const streamData of ['view', 'copy'] as const) {
+      const reads: Array<readonly [number, number]> = [];
+      const source = loadDocument({ ...sourceOf(bytes, reads), maxReadBytes: PAGE }, { sourcePageBytes: PAGE, sourceCacheBytes: 2 * PAGE });
+      reads.length = 0;
+      const target = placedIntoCreated(source, streamData);
+      const placing = [...reads];
+      reads.length = 0;
+      const saved = target.save().toBytes();
+      expect(saved).toStrictEqual(placedIntoCreated(loadDocument(bytes), streamData).save().toBytes());
+      expect([...placing, ...reads].filter(([offset, length]) => length > PAGE - (offset % PAGE))).toStrictEqual([]);
+      expect(data.filter(read => !(streamData === 'view' ? reads : placing).some(([offset]) => offset === read[0]))).toStrictEqual([]);
+      expect(data.filter(read => (streamData === 'view' ? placing : reads).some(([offset]) => offset === read[0]))).toStrictEqual([]);
+    }
+  });
+
+  it("counts the reads copyPage makes of data copied by copy against the source's maxSourceReadBytes, at their count and one byte under it", () => {
+    const bytes = placedFile();
     const reads: Array<readonly [number, number]> = [];
-    const document = loadDocument(sourceOf(filePdf([10]), reads), { sourcePageBytes: PAGE });
-    const before = reads.length;
-    expect(() => copyPage(createDocument(), document, 0)).toThrow(InvalidArgumentError);
-    expect(() => copyPage(createDocument(), document, 0)).toThrow(expect.objectContaining({ reason: 'paged-source' }));
-    expect(() => copyPage(createDocument(), document, 0, { streamData: 'copy' })).toThrow(expect.objectContaining({ reason: 'paged-source' }));
-    expect(() => placePage(createDocument(), document, 0)).toThrow(expect.objectContaining({ reason: 'paged-source' }));
-    expect(reads.length).toBe(before);
+    const load = (maxSourceReadBytes = Number.POSITIVE_INFINITY): LoadedDocument =>
+      loadDocument(sourceOf(bytes, reads), { sourcePageBytes: PAGE, sourceCacheBytes: 2 * PAGE, maxSourceReadBytes });
+    const unbounded = load();
+    reads.length = 0;
+    const expected = copyPage(createDocument(), unbounded, 0, { streamData: 'copy' });
+    const asked = total(reads);
+    reads.length = 0;
+    const fits = load(asked);
+    // The load reads less than the copy, so the copy is what the allowance refuses.
+    expect(total(reads)).toBeLessThan(asked - 1);
+    expect(copyPage(createDocument(), fits, 0, { streamData: 'copy' })).toStrictEqual(expected);
+    const short = load(asked - 1);
+    const refused = refusedBy(() => copyPage(createDocument(), short, 0, { streamData: 'copy' }));
+    expect(refused).toBeInstanceOf(ResourceLimitError);
+    expect(refused?.reason).toBe('max-source-read-bytes');
+  });
+
+  it("counts the reads a created target's save makes of data copied by view from every page placed against the source's maxSourceReadBytes, one fresh allowance for each save, at their count and one byte under it", () => {
+    const bytes = twoImagesFile();
+    const reads: Array<readonly [number, number]> = [];
+    const load = (maxSourceReadBytes = Number.POSITIVE_INFINITY): LoadedDocument =>
+      loadDocument(sourceOf(bytes, reads), { sourcePageBytes: PAGE, sourceCacheBytes: 2 * PAGE, maxSourceReadBytes });
+    // What the save asks the source for with the pages `indices` placed.
+    const askedFor = (indices: ReadonlyArray<number>): number => {
+      const target = placedIntoCreated(load(), 'view', indices);
+      reads.length = 0;
+      target.save();
+      return total(reads);
+    };
+    const asked = askedFor([0, 1]);
+    // Each page's form alone reads less than the allowance that refuses both, so the allowance spans the save rather than each form.
+    expect(Math.max(askedFor([0]), askedFor([1]))).toBeLessThan(asked - 1);
+    const expected = placedIntoCreated(loadDocument(bytes), 'view', [0, 1]).save().toBytes();
+    reads.length = 0;
+    const fits = placedIntoCreated(load(asked), 'view', [0, 1]);
+    // The load and the placements each read less than the save, so the save is what the allowance refuses.
+    expect(total(reads)).toBeLessThan(asked - 1);
+    expect([fits.save().toBytes(), fits.save().toBytes()]).toStrictEqual([expected, expected]);
+    reads.length = 0;
+    const short = placedIntoCreated(load(asked - 1), 'view', [0, 1]);
+    expect(total(reads)).toBeLessThan(asked - 1);
+    const refused = refusedBy(() => short.save());
+    expect(refused).toBeInstanceOf(ResourceLimitError);
+    expect(refused?.reason).toBe('max-source-read-bytes');
+  });
+
+  it("counts the reads of a loaded target's save of data copied by view against the source's maxSourceReadBytes and the target's own, each read with fresh allowances, at their count and one byte under it", async () => {
+    const bytes = placedFile();
+    const reads: Array<readonly [number, number]> = [];
+    const place = (sourceLimit = Number.POSITIVE_INFINITY, targetLimit = Number.POSITIVE_INFINITY): SavedPdf =>
+      placedIntoLoaded(
+        loadDocument(sourceOf(bytes, reads), { sourcePageBytes: PAGE, sourceCacheBytes: 2 * PAGE, maxSourceReadBytes: sourceLimit }),
+        loadDocument(filePdf([10]), { maxSourceReadBytes: targetLimit }),
+        'view',
+      ).save(UPDATE);
+    const measured = place();
+    reads.length = 0;
+    const expected = measured.toBytes();
+    const asked = total(reads);
+    expect(expected).toStrictEqual(
+      placedIntoLoaded(loadDocument(bytes), loadDocument(filePdf([10])), 'view')
+        .save(UPDATE)
+        .toBytes(),
+    );
+    for (const [sourceLimit, targetLimit] of [
+      [asked, Number.POSITIVE_INFINITY],
+      [Number.POSITIVE_INFINITY, asked],
+    ] as const) {
+      reads.length = 0;
+      const saved = place(sourceLimit, targetLimit);
+      expect(total(reads)).toBeLessThan(asked - 1);
+      expect([saved.toBytes(), await streamed(saved.toStream()), saved.toBytes()]).toStrictEqual([expected, expected, expected]);
+    }
+    for (const [sourceLimit, targetLimit] of [
+      [asked - 1, Number.POSITIVE_INFINITY],
+      [Number.POSITIVE_INFINITY, asked - 1],
+    ] as const) {
+      reads.length = 0;
+      const saved = place(sourceLimit, targetLimit);
+      expect(total(reads)).toBeLessThan(asked - 1);
+      expect(() => saved.toBytes()).toThrow(ResourceLimitError);
+      expect(() => saved.toBytes()).toThrow(expect.objectContaining({ reason: 'max-source-read-bytes' }));
+      await expect(streamed(saved.toStream())).rejects.toThrow(expect.objectContaining({ reason: 'max-source-read-bytes' }));
+    }
+  });
+
+  it("asks a loaded target's shouldStop after each page a synchronous read of its save reads of data copied by view, and stops before reading the next", () => {
+    const bytes = placedFile();
+    const reads: Array<readonly [number, number]> = [];
+    let armed = false;
+    let stop = false;
+    const source = loadDocument(
+      sourceOf(bytes, reads, () => {
+        stop = armed;
+        return undefined;
+      }),
+      { sourcePageBytes: PAGE },
+    );
+    const saved = placedIntoLoaded(source, loadDocument(filePdf([10]), { shouldStop: () => stop }), 'view').save(UPDATE);
+    for (const read of [() => saved.toBytes(), () => saved.chunks]) {
+      reads.length = 0;
+      stop = false;
+      armed = true;
+      const error = refusedBy(read);
+      armed = false;
+      expect(error).toBeInstanceOf(ResourceLimitError);
+      expect(error?.reason).toBe('stopped');
+      expect(reads).toHaveLength(1);
+    }
   });
 });
 

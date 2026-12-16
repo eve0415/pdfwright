@@ -355,6 +355,7 @@ const built = (
     copies: context.placed.copiedNumbers,
     catalogEdits,
     firstNewObject: context.objects.size,
+    sourceData: 'part',
     reserve: () => context.objects.add({ kind: 'null' }).objectNumber,
     write: (id, value) => {
       context.objects.setOwned(pdfReference(id, 0), value);

@@ -448,7 +448,6 @@ const propagatedArguments = {
   'source-read-result': true,
   'source-read-reentry': false,
   'should-stop-reentry': false,
-  'paged-source': false,
   'render-document': false,
   'render-page-index': false,
   'render-options': false,
