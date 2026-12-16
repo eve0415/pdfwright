@@ -725,7 +725,7 @@ const readPage = (bytes: Uint8Array): ReadPage => {
     const shown: Array<{ readonly font: FontModel; readonly glyph: FontGlyph }> = [];
     interpretPage(internals, 0, {
       text: event => {
-        shown.push(...event.glyphs.map(({ glyph }) => ({ font: event.font, glyph })));
+        shown.push(...event.shown.glyphs.map(glyph => ({ font: event.font, glyph })));
         return undefined;
       },
     });

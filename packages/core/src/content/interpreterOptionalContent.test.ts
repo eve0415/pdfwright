@@ -118,7 +118,7 @@ describe('optional content in marked content', () => {
   it('hides text but moves the text position past it', () => {
     // 8.11.3.1: "the current text position shall be updated even for text wrapped in optional content".
     const { texts, paints } = run(page('BT /F1 10 Tf /OC /Off BDC (A) Tj EMC (A) Tj ET'));
-    expect(texts.map(text => [text.hidden, text.glyphs.map(glyph => glyph.textMatrix[4])])).toStrictEqual([
+    expect(texts.map(text => [text.hidden, text.shown.glyphs.map((_, index) => text.shown.textMatrices[6 * index + 4])])).toStrictEqual([
       [true, [0]],
       [false, [6.67]],
     ]);
@@ -127,7 +127,7 @@ describe('optional content in marked content', () => {
 
   it('counts hidden text against maxGlyphs, since its glyphs still move the text position', () => {
     const hidden = page('BT /F1 10 Tf /OC /Off BDC (AA) Tj (A) Tj EMC ET');
-    expect(run(hidden, [], { maxGlyphs: 3 }).texts.map(text => [text.hidden, text.glyphs.length])).toStrictEqual([
+    expect(run(hidden, [], { maxGlyphs: 3 }).texts.map(text => [text.hidden, text.shown.glyphs.length])).toStrictEqual([
       [true, 2],
       [true, 1],
     ]);

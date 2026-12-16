@@ -34,6 +34,12 @@ export interface OperationLimits {
 /** Whether a caller's `shouldStop` option is a function; what it returns is checked when it is called rather than trusted. */
 export const isStopCallback = (value: unknown): value is () => CallbackResult => typeof value === 'function';
 
+// The `shouldStop` callbacks running now, each called from inside the one before.
+let asking = 0;
+
+/** The number of `shouldStop` callbacks running now, each called from inside the one before; 0 outside any. */
+export const askLevel = (): number => asking;
+
 /**
  * The check of a caller's `shouldStop` callback: a result of `false` lets the work go on, and any other result, a promise included, stops it with ResourceLimitError reason `stopped`, as does a throw, whose value is the error's cause.
  * A check run while the callback is running, because the callback called the library, lets the work go on, so that the callback cannot recurse through the meter.
@@ -45,12 +51,14 @@ export const stopCheck = (shouldStop: () => CallbackResult): StopCheck => {
       return;
     }
     running = true;
+    asking++;
     let result: unknown;
     try {
       result = shouldStop();
     } catch (error: unknown) {
       throw new ResourceLimitError('stopped', 'shouldStop threw, which stops the operation', undefined, { cause: error });
     } finally {
+      asking--;
       running = false;
     }
     if (result !== false) {
@@ -160,11 +168,12 @@ export const withCredit = <A extends ReadonlyArray<unknown>, T>(credit: number, 
 };
 
 /**
- * Charges `length` bytes that a read of a RandomAccessSource is about to ask for to the running operation's source-read budget, refusing the read before its array is allocated when they do not fit.
- * CWE-770: the bytes are counted before the read allocates them.
+ * Runs the stop checks of the running operation's meter, then charges `length` bytes that a read of a RandomAccessSource is about to ask for to the running operation's source-read budget, refusing the read before its array is allocated when they do not fit.
+ * CWE-770: the bytes are counted before the read allocates them. A stop leaves before anything is charged, so the read it ends costs nothing against the allowance.
  */
 export const chargeSourceRead = (length: number): void => {
-  const { sourceReads } = running().budgets;
+  const { meter, sourceReads } = running().budgets;
+  meter.poll();
   if (length > sourceReads.remaining) {
     sourceReads.refuse();
   }

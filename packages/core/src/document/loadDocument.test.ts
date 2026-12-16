@@ -1146,13 +1146,6 @@ describe('copies handed out', () => {
   });
 });
 
-const directValue = (value: PdfObject): PdfDirectObject => {
-  if (value.kind === 'stream') {
-    throw new Error('the fixture holds no streams');
-  }
-  return value;
-};
-
 describe('edits made with borrowed values', () => {
   const values = buildPdf([
     {
@@ -1206,21 +1199,29 @@ describe('edits made with borrowed values', () => {
   });
 
   it('saves borrowed values placed in a dictionary through ownedCopy as it saves the same values from get', () => {
-    const edited = (take: (document: LoadedDocument, reference: PdfReference) => PdfObject): Uint8Array => {
+    const edited = (take: (document: LoadedDocument) => readonly [PdfObject, ReadonlyArray<PdfDirectObject>]): Uint8Array => {
       const document = loadDocument(values.bytes);
-      const dictionary = take(document, nested);
+      const [dictionary, items] = take(document);
       if (dictionary.kind !== 'dictionary') {
         throw new Error('the fixture must hold a dictionary');
       }
-      dictionary.entries.set(pdfName('R').bytes, directValue(take(document, real)));
-      dictionary.entries.set(pdfName('S').bytes, directValue(take(document, string)));
-      dictionary.entries.set(pdfName('C').bytes, directValue(take(document, array)));
+      items.forEach((item, index) => {
+        dictionary.entries.set(pdfName(`I${String(index)}`).bytes, item);
+      });
       document.set(nested, dictionary);
       return document.save({ mode: 'full' }).toBytes();
     };
-    const fromRead = edited((document, reference) => ownedCopy(document.read(reference)));
-    expect(fromRead).toStrictEqual(edited((document, reference) => document.get(reference)));
-    expect(written(loadDocument(fromRead).get(nested))).toBe('<</N<</A 1>>/B[1 (t)]/R 2.5/S(s)/C[1 2.5 (s) /N <</A 1>>]>>');
+    // The items of a borrowed array are typed as direct values, so their owned copies go into a dictionary with no narrowing.
+    const fromRead = edited(document => {
+      const borrowed = document.read(array);
+      return [ownedCopy(document.read(nested)), borrowed.kind === 'array' ? borrowed.items.map(item => ownedCopy(item)) : []];
+    });
+    const fromGet = edited(document => {
+      const owned = document.get(array);
+      return [document.get(nested), owned.kind === 'array' ? owned.items : []];
+    });
+    expect(fromRead).toStrictEqual(fromGet);
+    expect(written(loadDocument(fromRead).get(nested))).toBe('<</N<</A 1>>/B[1 (t)]/I0 1/I1 2.5/I2(s)/I3/N/I4<</A 1>>>>');
   });
 
   it('leaves the borrowed value unchanged when its owned copy is changed', () => {

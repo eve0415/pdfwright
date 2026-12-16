@@ -17,7 +17,7 @@ export interface BudgetOptions {
   readonly maxSourceReadBytes?: number;
   /**
    * Asked whether to stop the work under way inside the budget's entries, as `LoadOptions.shouldStop` is asked inside one call: when an entry, and each call inside it, starts, and as the work goes on. The `shouldStop` of each of the budget's documents is asked too.
-   * Returning true stops the entry with ResourceLimitError reason `stopped`, and false lets it go on; any other result stops it as true does, and a throw stops it with the thrown value as the error's `cause`. A value that is not a function throws InvalidArgumentError with reason `budget-options`.
+   * Returning true stops the entry with ResourceLimitError reason `stopped`, and false lets it go on; any other result stops it as true does, and a throw stops it with the thrown value as the error's `cause`. A call the callback makes itself is not stopped by it, and a read of a document's objects from inside it is refused as for `LoadOptions.shouldStop`. A value that is not a function throws InvalidArgumentError with reason `budget-options`.
    */
   readonly shouldStop?: () => boolean;
 }
