@@ -1,7 +1,15 @@
+import type { InvalidArgumentReason } from './invalidArgumentError.ts';
+import type { ResourceLimitReason } from './resourceLimitError.ts';
+
 import { describe, expect, it } from 'vitest';
 
+import { OperationScopeError } from '../document/operation.ts';
+
+import { AllocationLengthError } from './allocation.ts';
+import { InvalidArgumentError } from './invalidArgumentError.ts';
+import { ParseError } from './parseError.ts';
 import { ResourceLimitError } from './resourceLimitError.ts';
-import { CreditedBudget, NestedBudget, WorkBudget, isExhausted, processedBytesBudget } from './workBudget.ts';
+import { CreditedBudget, NestedBudget, WorkBudget, isExhausted, mustPropagate, processedBytesBudget } from './workBudget.ts';
 
 const atLimit = (): WorkBudget => {
   const budget = new WorkBudget(5, 'max-operations', 'operation budget exhausted');
@@ -265,5 +273,215 @@ describe('stop checks', () => {
       [0, 0],
       [0, 0],
     ]);
+  });
+});
+
+// Every reason, with whether a tolerant reader must let it through, written out here rather than read from the implementation; the satisfies clauses fail to type-check when a reason is added or removed.
+const propagatedLimits = {
+  'alignment-steps': false,
+  'allocation-failed': true,
+  'calculator-procedure-depth': false,
+  'calculator-stack-values': false,
+  'calculator-tokens': false,
+  'carrier-walk-steps': false,
+  'clip-glyphs': false,
+  'clip-paths': false,
+  'cmap-chain-entries': false,
+  'cmap-entries': false,
+  'cmap-variation-entries': false,
+  'codespace-checks': false,
+  'color-function-samples': false,
+  'color-space-depth': false,
+  'colorants-entries': false,
+  'content-operands': false,
+  'content-stream-depth': false,
+  'cover-comparisons': false,
+  'flatten-depth': false,
+  'font-character-codes': false,
+  'font-charstring-steps': false,
+  'font-program-bytes': false,
+  'font-unicode-bytes': false,
+  'glyph-run-glyphs': false,
+  'glyph-run-text': false,
+  'glyph-cluster-text': false,
+  'function-cycle': false,
+  'function-depth': false,
+  'function-objects': false,
+  'glyph-component-depth': false,
+  'glyph-outline-components': false,
+  'glyph-outline-contours': false,
+  'glyph-outline-depth': false,
+  'glyph-outline-points': false,
+  'graphics-state-depth': false,
+  'graphics-state-operands': false,
+  'icc-clut-entries': false,
+  'icc-tags': false,
+  'image-working-bytes': false,
+  'inline-image-working-bytes': false,
+  'marked-content-depth': false,
+  'max-carrier-scan-steps': false,
+  'max-coefficient-bytes': false,
+  'max-content-bytes': false,
+  'max-copied-bytes': false,
+  'max-copied-objects': false,
+  'max-coverage-records': false,
+  'max-decode-steps': false,
+  'max-decoded-bytes': false,
+  'max-filter-output-bytes': false,
+  'max-font-bytes': false,
+  'max-font-faces': false,
+  'max-font-name-records': false,
+  'max-font-tables': false,
+  'max-generated-xref-entries': false,
+  'max-glyphs': false,
+  'max-icc-profile-bytes': false,
+  'max-image-bytes': true,
+  'max-native-bytes': false,
+  'max-nesting': false,
+  'max-object-stream-members': false,
+  'max-object-values': false,
+  'max-operations': false,
+  'max-output-bytes': false,
+  'max-page-tree-depth': false,
+  'max-processed-bytes': true,
+  'max-read-bytes': true,
+  'max-recovered-objects': false,
+  'max-render-bytes': false,
+  'max-render-pixels': false,
+  'max-row-bytes': false,
+  'max-scans': false,
+  'max-source-read-bytes': true,
+  'max-structure-bytes': true,
+  'max-table-gap-entries': false,
+  'max-token-bytes': false,
+  'max-vertical-lookups': false,
+  'max-vertical-substitutions': false,
+  'max-xmp-bytes': false,
+  'max-xmp-tokens': false,
+  'mesh-working-bytes': false,
+  'native-artboard-count': false,
+  'native-group-depth': false,
+  'object-values': false,
+  'optional-content-entries': false,
+  'path-points': false,
+  'predictor-row-bytes': false,
+  'read-refused': true,
+  'recursive-form': false,
+  stopped: true,
+  'source-read-failed': true,
+  'source-read-allocation-failed': true,
+  'reference-cycle-steps': false,
+  'reference-depth': false,
+  'render-dash-steps': false,
+  'render-filter-stages': false,
+  'render-image-weights': false,
+  'render-path-segments': false,
+  'repeated-values': false,
+  'sampled-function-entries': false,
+  'shading-function-bytes': false,
+  'stream-resolution-depth': false,
+  'type3-glyph-read-steps': false,
+  'visibility-expression-depth': false,
+  'xmp-attributes': false,
+  'xmp-depth': false,
+} as const satisfies Record<ResourceLimitReason, boolean>;
+
+const propagatedArguments = {
+  'metadata-history': false,
+  'signed-document': false,
+  'color-conversion': false,
+  'xref-entry-offset': false,
+  'invalid-save-options': false,
+  'invalid-image-options': false,
+  'image-data-length': false,
+  'image-predictor-layout': false,
+  'image-jpeg-layout': false,
+  'image-jpeg-dimensions': false,
+  'image-jpeg-dnl': false,
+  'image-jpeg-color-transform': false,
+  'image-jpeg-jfif-version': false,
+  'image-jpeg-sampling': false,
+  'image-jpeg-trailing-data': false,
+  'invalid-image-data': false,
+  'invalid-form-matrix': false,
+  'invalid-object-stream-mode': false,
+  'object-streams-incremental': false,
+  'object-number-limit': false,
+  'invalid-object-number': false,
+  'object-number-in-use': false,
+  'duplicate-object-number': false,
+  'not-a-stream': false,
+  'invalid-stream-data': false,
+  'detached-input': false,
+  'invalid-rational': false,
+  'cyclic-object': false,
+  'sparse-array': false,
+  'stream-options': false,
+  'glyph-cluster': false,
+  'glyph-cluster-index': false,
+  'glyph-cluster-boundary': false,
+  'glyph-cluster-order': false,
+  'glyph-cluster-start': false,
+  'glyph-run-range': false,
+  'glyph-direction': false,
+  'glyph-id': false,
+  'glyph-position': false,
+  'glyph-source-text': false,
+  'glyph-font': false,
+  'text-marks': false,
+  'layout-tag': false,
+  'font-face-required': false,
+  'font-face': false,
+  'font-language': false,
+  'line-break-input': false,
+  'budget-documents': false,
+  'budget-options': false,
+  'budget-callback': false,
+  'read-observer-callback': false,
+  'read-observer-reentry': false,
+  'random-access-source': false,
+  'source-paging': false,
+  'source-read-result': true,
+  'source-read-reentry': false,
+  'paged-source': false,
+  'render-document': false,
+  'render-page-index': false,
+  'render-options': false,
+  'png-page': false,
+  'png-options': false,
+  'page-box-name': false,
+} as const satisfies Record<InvalidArgumentReason, boolean>;
+
+const isLimitReason = (key: string): key is ResourceLimitReason => Object.hasOwn(propagatedLimits, key);
+const isArgumentReason = (key: string): key is InvalidArgumentReason => Object.hasOwn(propagatedArguments, key);
+
+describe('mustPropagate', () => {
+  it('lets through exactly the listed ResourceLimitError reasons', () => {
+    const verdicts = Object.keys(propagatedLimits)
+      .filter(isLimitReason)
+      .map(reason => [reason, mustPropagate(new ResourceLimitError(reason, 'a test limit'))]);
+    expect(Object.fromEntries(verdicts)).toStrictEqual(propagatedLimits);
+  });
+
+  it('lets through InvalidArgumentError with reason source-read-result and no other reason', () => {
+    const verdicts = Object.keys(propagatedArguments)
+      .filter(isArgumentReason)
+      .map(reason => [reason, mustPropagate(new InvalidArgumentError('a test argument', reason))]);
+    expect(Object.fromEntries(verdicts)).toStrictEqual(propagatedArguments);
+    expect(mustPropagate(new InvalidArgumentError('a test argument'))).toBe(false);
+  });
+
+  it('lets through no other error, nor an object that only carries a listed reason', () => {
+    expect(
+      [
+        new ParseError('a test parse', 0, 'image-truncated'),
+        new OperationScopeError(),
+        new AllocationLengthError(-1, 'a test array'),
+        new Error('max-processed-bytes'),
+        { reason: 'max-processed-bytes' },
+        { reason: 'source-read-result' },
+        null,
+      ].map(mustPropagate),
+    ).toStrictEqual([false, false, false, false, false, false, false]);
   });
 });

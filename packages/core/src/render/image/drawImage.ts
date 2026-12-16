@@ -13,7 +13,7 @@ import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { ParseError } from '../../error/parseError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts';
-import { isSourceRefusal } from '../../parse/sourcePages.ts';
+import { isSourceRefusal } from '../../error/workBudget.ts';
 import { rowCacheSlots } from '../colour/renderColour.ts';
 import { inverse, singular } from '../inverseMatrix.ts';
 import { GeometryError } from '../page/pageRender.ts';

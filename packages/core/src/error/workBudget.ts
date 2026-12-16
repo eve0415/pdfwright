@@ -1,5 +1,6 @@
 import type { ResourceLimitReason } from './resourceLimitError.ts';
 
+import { InvalidArgumentError } from './invalidArgumentError.ts';
 import { ResourceLimitError } from './resourceLimitError.ts';
 
 /** The budget a decoder checks before writing output and charges for the bytes it produces, and polls for a stop where it works without charging or charges only once it ends. */
@@ -284,3 +285,19 @@ export const isExhausted = (error: unknown): error is ResourceLimitError =>
     error.reason === 'source-read-failed' ||
     error.reason === 'source-read-allocation-failed' ||
     error.reason === 'allocation-failed');
+
+/** Whether an error is a RandomAccessSource's read returning what it must not, which every tolerant reader lets through as it lets an exhausted budget through. */
+export const isSourceRefusal = (error: unknown): boolean => error instanceof InvalidArgumentError && error.reason === 'source-read-result';
+
+/**
+ * Whether a reader that tolerates damage must let `error` through rather than report it as damage and go on, as every such reader in this library does.
+ * It is true for ResourceLimitError with one of these reasons, each of which ends the operation rather than a part of the input:
+ * - `max-processed-bytes`, `max-image-bytes`, `max-source-read-bytes` and `max-structure-bytes`, a budget of the operation or of a placement running out;
+ * - `stopped`, a `shouldStop` callback stopping the work;
+ * - `read-refused`, the document's `beforeRead` callback refusing a read;
+ * - `max-read-bytes`, `source-read-failed` and `source-read-allocation-failed`, a read of the document's RandomAccessSource longer than it accepts, throwing, or whose array could not be allocated;
+ * - `allocation-failed`, any other array the engine could not allocate.
+ *
+ * It is also true for InvalidArgumentError with reason `source-read-result`, a read of the RandomAccessSource returning something other than the number of bytes asked for. It is false for every other value, every other reason of those two classes included.
+ */
+export const mustPropagate = (error: unknown): boolean => isExhausted(error) || isSourceRefusal(error);
