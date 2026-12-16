@@ -147,6 +147,12 @@ const running = (): Operation => {
 /** The meter of the running operation; throws OperationScopeError outside one, so a path without a scope fails rather than going uncharged. */
 export const currentMeter = (): WorkBudget => running().budgets.meter;
 
+/** What the running operation has charged so far: the processed bytes its base meter counts, without the caps a call on its documents adds, and the bytes asked of a RandomAccessSource's read; throws OperationScopeError outside one. */
+export const operationSpent = (): { readonly processedBytes: number; readonly sourceReadBytes: number } => {
+  const { base, budgets } = running();
+  return { processedBytes: base.used, sourceReadBytes: budgets.sourceReads.used };
+};
+
 /**
  * Runs `run` with every charge to the running operation's meter counted against `budget` as well, so that the work `run` does stops at whichever runs out first.
  * The joint meter has no limit of its own, and on a tie the operation's meter throws, so `budget` refuses only work the operation's meter has room for.
