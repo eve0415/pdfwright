@@ -2,6 +2,7 @@ import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfObject } from '../object/pdfObject.ts';
 
 import { compareBytes } from '../bytes/compareBytes.ts';
+import { allocateBytes } from '../error/allocation.ts';
 import { forEachEntry, nullEntriesOf } from '../object/pdfDictionaryEntries.ts';
 
 /** A value's canonical form (`writtenForm`), and the steps `deepEqual` takes comparing the value with an equal one, with the value on the left and on the right. */
@@ -44,7 +45,7 @@ class Writer {
     while (size < this.length + bytes) {
       size *= 2;
     }
-    const grown = new Uint8Array(size);
+    const grown = allocateBytes(size, "a value's written form");
     grown.set(this.buffer.subarray(0, this.length));
     this.buffer = grown;
     this.view = new DataView(grown.buffer);
@@ -80,7 +81,9 @@ class Writer {
   }
 
   result(): Uint8Array {
-    return this.buffer.slice(0, this.length);
+    const bytes = allocateBytes(this.length, "a value's written form");
+    bytes.set(this.buffer.subarray(0, this.length));
+    return bytes;
   }
 }
 

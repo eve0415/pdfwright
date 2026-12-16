@@ -4,6 +4,7 @@ import type { MemoryStreamBytes, StreamBytes } from '../object/streamBytes.ts';
 
 import { ByteWriter } from '../bytes/byteWriter.ts';
 import { currentMeter } from '../document/operation.ts';
+import { allocateBytes } from '../error/allocation.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { ValidationError } from '../error/validationError.ts';
@@ -80,7 +81,7 @@ const graySamples = (config: {
   const { data, width, height, bits, outputBits, decode, gray } = config;
   const inputRowBytes = Math.ceil((width * 3 * bits) / 8);
   const outputRowBytes = width * (outputBits / 8);
-  const output = new Uint8Array(outputRowBytes * height);
+  const output = allocateBytes(outputRowBytes * height, 'the gray samples of an inline luminosity image');
   const inputMaximum = 2 ** bits - 1;
   const outputMaximum = 2 ** outputBits - 1;
   let row = 0;

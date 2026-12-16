@@ -9,6 +9,7 @@ import type { RenderCharges } from './renderCharges.ts';
 import type { RenderWarningKind } from './renderWarnings.ts';
 
 import { allocate } from '../../error/allocation.ts';
+import { isPaintRefusal } from '../../error/heldCount.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { mustPropagate } from '../../error/workBudget.ts';
 import { blendModeOf } from '../blend.ts';
@@ -223,12 +224,12 @@ export class GlyphUnion {
     }
   }
 
-  // Widens the union to `area`; when the render memory refuses the wider union, the run so far is composited and the union starts again at `area`, which only then may be refused, and the page is warned once, under one subject, with the reason of the limit, that the glyph's paths were masked in parts.
+  // Widens the union to `area`; when the render memory refuses the wider union, maxHeldBytes refusing it as one paint's own included, the run so far is composited and the union starts again at `area`, which only then may be refused, and the page is warned once, under one subject, with the reason of the limit, that the glyph's paths were masked in parts.
   private widen(run: Run, area: Bounds): void {
     try {
       this.grow(run, area);
     } catch (error: unknown) {
-      if (!(error instanceof ResourceLimitError) || mustPropagate(error) || run.box === undefined) {
+      if (!(error instanceof ResourceLimitError) || (mustPropagate(error) && !isPaintRefusal(error)) || run.box === undefined) {
         throw error;
       }
       const { colour } = run;

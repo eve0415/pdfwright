@@ -1,6 +1,7 @@
 import type { ByteView } from '../bytes/spanView.ts';
 
 import { byteAt, SpanView } from '../bytes/spanView.ts';
+import { allocateBytes } from '../error/allocation.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 
@@ -80,7 +81,7 @@ export const assembleIccProfile = (chunks: IccChunks, offset: number, maxBytes: 
   if (assembly === 'check') {
     return undefined;
   }
-  const profile = new Uint8Array(length);
+  const profile = allocateBytes(length, 'a JPEG ICC profile');
   let position = 0;
   for (const { data, start, end } of parts) {
     if (SpanView.is(data)) {

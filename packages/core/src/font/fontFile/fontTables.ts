@@ -1,5 +1,6 @@
 import type { NameTable } from './fontMetrics.ts';
 
+import { allocateBytes } from '../../error/allocation.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { ParseError } from '../../error/parseError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
@@ -87,8 +88,12 @@ const truncated = (what: string, offset: number): ParseError => new ParseError(`
 
 const invalid = (what: string, offset: number): ParseError => new ParseError(what, offset, 'font-invalid');
 
-// A copy that owns its memory: new Uint8Array copies the elements, where slice on a subclass such as Node.js Buffer returns a view.
-const copyOf = (bytes: Uint8Array): Uint8Array => new Uint8Array(bytes);
+// A copy that owns its memory, where slice on a subclass such as Node.js Buffer returns a view.
+const copyOf = (bytes: Uint8Array): Uint8Array => {
+  const copy = allocateBytes(bytes.length, 'a copy of a font table');
+  copy.set(bytes);
+  return copy;
+};
 
 const checkTableCount = (count: number, limits: FontFileLimits): void => {
   if (count > limits.maxFontTables) {

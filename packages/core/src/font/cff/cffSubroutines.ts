@@ -1,6 +1,8 @@
 import type { CffIndex, CffLayout } from './cffTable.ts';
 import type { CharstringOwner, CharstringVisitor } from './charstring.ts';
 
+import { allocateBytes } from '../../error/allocation.ts';
+
 import { fdIndexOf, objectAt } from './cffTable.ts';
 import { CharstringRefusalError, subroutineBias, walkGlyph } from './charstring.ts';
 
@@ -42,6 +44,14 @@ const type2Integer = (value: number): Array<number> => {
 
 const rangeOf = (table: Uint8Array, layout: CffLayout, owner: CharstringOwner): readonly [number, number] =>
   objectAt(table, owner.kind === 'glyph' ? layout.charStrings : owner.kind === 'global' ? layout.globalSubrs : owner.subrs, owner.index);
+
+// A copy of table[start, end) that owns its memory, clamped as subarray clamps.
+const copyRange = (table: Uint8Array, start: number, end: number): Uint8Array => {
+  const range = table.subarray(start, end);
+  const copy = allocateBytes(range.length, 'a charstring');
+  copy.set(range);
+  return copy;
+};
 
 const localsOf = (table: Uint8Array, layout: CffLayout, glyph: number): CffIndex | undefined =>
   layout.fontDicts[fdIndexOf(table, layout, glyph)]?.privateDict.subrs;
@@ -196,7 +206,7 @@ export const planSubroutines = (
     const [start, end] = rangeOf(table, layout, owner);
     const owned = sites.get(ownerKey(owner));
     if (owned === undefined) {
-      return table.slice(start, end);
+      return copyRange(table, start, end);
     }
     const subrs = localIndexOf(owner);
     const parts: Array<Uint8Array> = [];
@@ -211,7 +221,10 @@ export const planSubroutines = (
       }
     }
     parts.push(table.subarray(copied, end));
-    const bytes = new Uint8Array(parts.reduce((sum, part) => sum + part.length, 0));
+    const bytes = allocateBytes(
+      parts.reduce((sum, part) => sum + part.length, 0),
+      'a renumbered charstring',
+    );
     let offset = 0;
     for (const part of parts) {
       bytes.set(part, offset);
@@ -258,6 +271,6 @@ export const wholePlan = (table: Uint8Array, layout: CffLayout, glyphs: Readonly
     steps: 0,
     globals: all(layout.globalSubrs.count),
     locals: new Map([...used].map(subrs => [subrs, all(subrs.count)] as const)),
-    charstring: owner => table.slice(...rangeOf(table, layout, owner)),
+    charstring: owner => copyRange(table, ...rangeOf(table, layout, owner)),
   };
 };

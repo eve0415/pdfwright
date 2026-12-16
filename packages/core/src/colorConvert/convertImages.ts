@@ -17,6 +17,7 @@ import type { SourceSpace } from './sourceSpace.ts';
 import { createColorTransform } from '../color/createColorTransform.ts';
 import { internalsOf } from '../document/documentInternals.ts';
 import { chargeImage } from '../document/operation.ts';
+import { allocate, allocateBytes } from '../error/allocation.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
@@ -290,7 +291,7 @@ const maskRanges = (scan: ImageScan, image: PdfStream, config: { channels: numbe
 export const stencilRow = (row: Uint8Array, config: { width: number; channels: number; bits: number; ranges: ReadonlyArray<number> }): Uint8Array => {
   const { width, channels, bits, ranges } = config;
   // ISO 32000-1:2008, 8.9.6.4 tests the raw samples before Decode; 8.9.6.2 makes stencil bit 1 transparent by default.
-  const stencil = new Uint8Array(Math.ceil(width / 8));
+  const stencil = allocateBytes(Math.ceil(width / 8), 'a stencil row of a colour-keyed image');
   for (let pixel = 0; pixel < width; pixel++) {
     let keyed = true;
     for (let channel = 0; channel < channels; channel++) {
@@ -412,7 +413,7 @@ class ImageChunkCursor {
   }
 
   take(length: number): Uint8Array {
-    const output = new Uint8Array(length);
+    const output = allocateBytes(length, 'an encoded image row');
     let filled = 0;
     while (filled < length) {
       this.advance();
@@ -468,12 +469,12 @@ const imageRows = function* (scan: ImageScan, image: PdfStream, geometry: ImageG
   chargeImageRead({ image: geometry, declared: geometry.inputRow * geometry.height, encoded: image.data });
   const chunks = flate ? flateImageChunks(image.data, expected) : streamSpans(image.data);
   const cursor = new ImageChunkCursor(chunks);
-  let previous: Uint8Array = new Uint8Array(geometry.inputRow);
+  let previous: Uint8Array = allocateBytes(geometry.inputRow, 'the row before the first image row');
   for (let row = 0; row < geometry.height; row++) {
     const encoded = cursor.take(encodedRow);
     let decoded: Uint8Array = encoded;
     if (settings.predictor >= 10) {
-      const pair = new Uint8Array(geometry.inputRow + 1 + encodedRow);
+      const pair = allocateBytes(geometry.inputRow + 1 + encodedRow, 'an image row and the row before it');
       pair.set(previous, 1);
       pair.set(encoded, geometry.inputRow + 1);
       decoded = undoPredictor(pair, settings, undefined).subarray(geometry.inputRow);
@@ -497,7 +498,11 @@ const alphaRow = (row: Uint8Array, matte: SoftMaskMatte): Float64Array => {
   const start = matte.decode[0] ?? 0;
   const end = matte.decode[1] ?? 1;
   // ISO 32000-1:2008, 8.9.5.2 and 11.6.5.3: soft-mask samples map through the mask's Decode array to alpha.
-  return Float64Array.from({ length: width }, (_, pixel) => start + (readImageSample(row, pixel, bits) / maximum) * (end - start));
+  const alpha = allocate(Float64Array, width, "a row of a soft mask's alpha");
+  for (let pixel = 0; pixel < width; pixel++) {
+    alpha[pixel] = start + (readImageSample(row, pixel, bits) / maximum) * (end - start);
+  }
+  return alpha;
 };
 
 /** Pairs each image row with the matte and alpha its samples were preblended with. */

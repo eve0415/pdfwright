@@ -1,3 +1,4 @@
+import type { ElasticCount } from '../error/heldCount.ts';
 import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
 import type { SegmentedStreamBytes, SourceStreamBytes, StreamBytes } from '../object/streamBytes.ts';
 import type { ByteSource } from '../parse/byteSource.ts';
@@ -209,8 +210,12 @@ export class ObjectStore {
   private readonly dangling = new Map<number, number>();
   // The number of calls on the document begun so far, which dates what the store keeps.
   private calls = 0;
-  // Where each stream whose Length does not hold ends: the load's index of the source when it has one, else one of the store's own.
-  private readonly endstreams: EndstreamIndex;
+  /** Where each stream whose Length does not hold ends: the load's index of the source when it has one, else one of the store's own. */
+  readonly endstreams: EndstreamIndex;
+  // The count of the call running that the parsed objects, the spare streams and the pinned streams take through, and what it has taken.
+  private holding: { readonly count: ElasticCount; taken: number } | undefined = undefined;
+  // Whether the caches are being brought within the count, during which they are not asked to drop anything more.
+  private settling = false;
   private readonly beforeRead: ((read: SourceRead) => CallbackResult) | undefined;
   // Whether beforeRead is running, during which no object of the store may be read.
   private observing = false;
@@ -347,6 +352,7 @@ export class ObjectStore {
     this.cache.set({ object, since: this.calls, cost, older: undefined, newer: undefined });
     this.cached += cost;
     this.trim(object.objectNumber);
+    this.settleHeld();
   }
 
   // Evicts entries other than `kept`, least recently used first, until the cache is within its budget, which `kept` alone never costs more than; each eviction removes one entry and `kept` is passed once, so the work is constant per entry added.
@@ -420,6 +426,7 @@ export class ObjectStore {
       this.cached += cost;
       this.cache.setNewest(added);
       this.trim(cacheKey(added));
+      this.settleHeld();
     }
     return joined;
   };
@@ -449,6 +456,7 @@ export class ObjectStore {
       this.cache.delete(key);
       this.cached -= entry.cost;
     }
+    this.settleHeld();
   }
 
   // Decoded data is free while it is a view of a file held in memory, as stream data is; data a source read in pages read for the decode is memory of the pool's own and counts, as decoded data does. Each member costs its entry in the member table, and the stream its own entry, so that no stream is free.
@@ -534,6 +542,7 @@ export class ObjectStore {
         this.held.set(key, { objectNumber, stream: decoded.stream });
       }
       this.keepSpare(objectNumber, { decoded, cost, since });
+      this.settleHeld();
       return decoded.stream;
     }
     this.pinned.set(objectNumber, { decoded, cost, since });
@@ -546,7 +555,94 @@ export class ObjectStore {
       this.pinnedCost -= oldest.cost;
       this.keepSpare(oldestNumber, oldest);
     }
+    this.settleHeld();
     return decoded.stream;
+  }
+
+  /**
+   * Takes what the parsed objects, the spare streams and the pinned streams cost through `count`, the call's count of what it holds, until the function returned is called, which gives it all back and returns to the count attached before, so that a call made inside another on the same document counts the caches in its own count.
+   * The caches keep what fits in the count's room: as they grow, and when they are attached, they drop what does not fit, least recently used first, the parsed objects before the spare streams and those before the pinned streams, and `dropHeld` drops what another holder needs. What they drop is read and charged again when it is next used.
+   */
+  holdIn(count: ElasticCount): () => void {
+    const previous = this.holding;
+    this.holding = { count, taken: 0 };
+    this.settleHeld();
+    return () => {
+      const own = this.holding;
+      this.holding = previous;
+      if (own !== undefined && own.taken > 0) {
+        own.count.release(own.taken);
+      }
+      this.settleHeld();
+    };
+  }
+
+  /** Drops what the caches keep, least recently used first, as `holdIn` orders them, until they cost `bytes` less or keep nothing, and gives back what they dropped. Nothing is dropped while the caches are being brought within the count. */
+  dropHeld(bytes: number): void {
+    if (this.holding === undefined || this.settling) {
+      return;
+    }
+    const target = this.heldCost() - bytes;
+    this.settling = true;
+    try {
+      while (this.heldCost() > target && this.dropOldest()) {
+        // Each step drops one entry.
+      }
+    } finally {
+      this.settling = false;
+    }
+    this.settleHeld();
+  }
+
+  // What the parsed objects, the spare streams and the pinned streams cost together.
+  private heldCost(): number {
+    return this.cached + this.spareCost + this.pinnedCost;
+  }
+
+  // Drops the parsed object or join used least recently, or else the spare stream, or else the pinned stream; false when none is kept.
+  private dropOldest(): boolean {
+    const entry = this.cache.oldest();
+    if (entry !== undefined) {
+      this.cache.delete(cacheKey(entry));
+      this.cached -= entry.cost;
+      return true;
+    }
+    const [spare] = this.spare;
+    if (spare !== undefined) {
+      this.spare.delete(spare[0]);
+      this.spareCost -= spare[1].cost;
+      return true;
+    }
+    const [pinned] = this.pinned;
+    if (pinned !== undefined) {
+      this.pinned.delete(pinned[0]);
+      this.pinnedCost -= pinned[1].cost;
+      return true;
+    }
+    return false;
+  }
+
+  // Brings what the count has taken to what the caches cost, dropping first what does not fit in its room.
+  private settleHeld(): void {
+    const holding = this.holding;
+    if (holding === undefined || this.settling) {
+      return;
+    }
+    this.settling = true;
+    try {
+      while (this.heldCost() - holding.taken > holding.count.room && this.dropOldest()) {
+        // Each step drops one entry.
+      }
+      const cost = this.heldCost();
+      if (cost > holding.taken) {
+        holding.count.reserve(cost - holding.taken);
+      } else if (cost < holding.taken) {
+        holding.count.release(holding.taken - cost);
+      }
+      holding.taken = cost;
+    } finally {
+      this.settling = false;
+    }
   }
 
   // Adds a stream that left the pinned ones to the spare pool, then evicts the other spare streams, least recently used first, until the pool is within its budget. A stream costing more than the whole budget is dropped instead, so that it does not empty the pool.

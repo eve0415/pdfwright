@@ -5,6 +5,7 @@ import type { ImageLayout, ImagePreparation, ImageSamples, PreparedImage } from 
 
 import { borrowBytes } from '../bytes/fixedBytes.ts';
 import { isUint8Array } from '../bytes/isUint8Array.ts';
+import { allocateBytes } from '../error/allocation.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
@@ -185,7 +186,8 @@ const validateEncodedImage = (input: ImageInput, layout: ImageLayout, context: I
   }
   const bytes = borrowBytes(input.data);
   context.meter.charge(bytes.length);
-  const data = new Uint8Array(bytes);
+  const data = allocateBytes(bytes.length, 'a copy of encoded image data');
+  data.set(bytes);
   try {
     if (input.filter === 'FlateDecode') {
       return flateEncoding(data, input, layout, context);

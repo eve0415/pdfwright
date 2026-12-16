@@ -1,3 +1,4 @@
+import type { ElasticCount } from '../error/heldCount.ts';
 import type { WorkMeter } from '../error/workBudget.ts';
 import type { BlankRun, ByteSource } from './byteSource.ts';
 
@@ -71,6 +72,11 @@ class BlockPages implements BlockLinks {
     this.reserve = reserve;
   }
 
+  /** Drops every page of links. */
+  clear(): void {
+    this.pages.clear();
+  }
+
   get(block: number): number {
     const link = this.pages.get(Math.floor(block / LINK_PAGE_BLOCKS))?.[block % LINK_PAGE_BLOCKS] ?? 0;
     return link > 0 ? block + link : link;
@@ -119,9 +125,21 @@ export class EndstreamIndex {
   readonly source: ByteSource;
   private readonly maxKeptBytes: number;
   private kept = 0;
+  // The count of the call running that the entries kept take through, and what it has taken.
+  private holding: { readonly count: ElasticCount; taken: number } | undefined = undefined;
+  // The searches and scans running, during which nothing the index keeps is dropped.
+  private running = 0;
   private readonly reserve = (bytes: number): boolean => {
     if (this.kept + bytes > this.maxKeptBytes) {
       return false;
+    }
+    const { holding } = this;
+    if (holding !== undefined) {
+      if (bytes > holding.count.room) {
+        return false;
+      }
+      holding.count.reserve(bytes);
+      holding.taken += bytes;
     }
     this.kept += bytes;
     return true;
@@ -146,6 +164,73 @@ export class EndstreamIndex {
     this.source = source;
     this.maxKeptBytes = maxKeptBytes;
   }
+  /**
+   * Takes the bytes the index keeps through `count`, the call's count of what it holds, until the function returned is called, which gives them back and returns to the count attached before.
+   * While it is attached, the index keeps no entry that does not fit in the count's room, as it keeps none past its own bound; when it is attached, or the count attached before is restored, and what it keeps does not fit, and when `dropHeld` asks, it drops everything it keeps, so that a search that needs an entry again reads and charges it again.
+   */
+  holdIn(count: ElasticCount): () => void {
+    const previous = this.holding;
+    this.holding = { count, taken: 0 };
+    this.settleHeld();
+    return () => {
+      const own = this.holding;
+      this.holding = previous;
+      if (own !== undefined && own.taken > 0) {
+        own.count.release(own.taken);
+      }
+      this.settleHeld();
+    };
+  }
+
+  /** Drops everything the index keeps and gives it back to the count attached, unless a search or scan is running. */
+  dropHeld(): void {
+    if (this.holding === undefined || this.running > 0) {
+      return;
+    }
+    this.dropAll();
+    this.settleHeld();
+  }
+
+  // Brings what the count has taken to the bytes kept, dropping everything kept first when it does not fit in the count's room.
+  private settleHeld(): void {
+    const holding = this.holding;
+    if (holding === undefined) {
+      return;
+    }
+    if (this.kept - holding.taken > holding.count.room && this.running === 0) {
+      this.dropAll();
+    }
+    if (this.kept > holding.taken) {
+      holding.count.reserve(this.kept - holding.taken);
+    } else if (this.kept < holding.taken) {
+      holding.count.release(holding.taken - this.kept);
+    }
+    holding.taken = this.kept;
+  }
+
+  // Returns the index to the state of one that has read nothing.
+  private dropAll(): void {
+    this.kept = 0;
+    this.last = undefined;
+    this.backward = undefined;
+    this.emptyKeywordBlocks.clear();
+    this.keywords.clear();
+    this.lastUnkept = undefined;
+    this.pendingSearch = undefined;
+    this.pendingBlank = undefined;
+    this.blankBlocks.clear();
+    this.comments.clear();
+  }
+
+  // Runs one search or scan, during which nothing kept is dropped.
+  private run<T>(work: () => T): T {
+    this.running++;
+    try {
+      return work();
+    } finally {
+      this.running--;
+    }
+  }
 
   /** The bytes counted against the retention bound. */
   get keptBytes(): number {
@@ -161,6 +246,10 @@ export class EndstreamIndex {
    * Data can contain the bytes "endstream", so of the first two occurrences from `dataStart` on, the one followed by endobj after white space is preferred, else the first, as readers recover such a stream.
    */
   search(dataStart: number, meter: WorkMeter): number | undefined {
+    return this.run(() => this.searchAt(dataStart, meter));
+  }
+
+  private searchAt(dataStart: number, meter: WorkMeter): number | undefined {
     const search = this.pendingSearch?.from === dataStart ? this.pendingSearch : { from: dataStart };
     this.pendingSearch = search;
     const found = this.searchFrom(search, meter);
@@ -189,6 +278,10 @@ export class EndstreamIndex {
 
   /** The first byte from `offset` on that is not white space, or the length of the source (ISO 32000-1:2008, 7.2.3), with the bytes this scan charges to `meter`. */
   blankEnd(offset: number, meter: WorkMeter): BlankReach {
+    return this.run(() => this.blankEndAt(offset, meter));
+  }
+
+  private blankEndAt(offset: number, meter: WorkMeter): BlankReach {
     const scan = this.pendingBlank?.from === offset ? this.pendingBlank : { from: offset };
     this.pendingBlank = scan;
     const reach = this.blankFrom(offset, meter, scan);
@@ -228,6 +321,10 @@ export class EndstreamIndex {
 
   /** The first byte from `offset` on that is neither white space nor part of a comment (ISO 32000-1:2008, 7.2.3), with the bytes this scan charges to `meter`. */
   commentEnd(offset: number, meter: WorkMeter): BlankReach {
+    return this.run(() => this.commentEndAt(offset, meter));
+  }
+
+  private commentEndAt(offset: number, meter: WorkMeter): BlankReach {
     const known = this.comments.get(offset);
     if (typeof known === 'number') {
       return { end: known, read: 0 };

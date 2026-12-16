@@ -1,3 +1,4 @@
+import { allocate, allocateBytes } from '../../error/allocation.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { shownValue } from '../../error/shownValue.ts';
 
@@ -217,12 +218,12 @@ const units = (text: string, strictness: LineBreakStrictness): Units => {
   const { classes, widths, pictographic } = loaded();
   const breakBefore = strictness === 'loose' ? LOOSE_BREAK_BEFORE : strictness === 'normal' ? NORMAL_BREAK_BEFORE : new Set<number>();
   // A text has at most one unit per code unit, so the arrays are cut to the count at the end.
-  const starts = new Int32Array(text.length);
-  const codePoints = new Int32Array(text.length);
-  const bases = new Uint8Array(text.length);
-  const unitClasses = new Uint8Array(text.length);
-  const eastAsianWidths = new Uint8Array(text.length);
-  const flags = new Uint8Array(text.length);
+  const starts = allocate(Int32Array, text.length, "the starts of a text's units");
+  const codePoints = allocate(Int32Array, text.length, "the code points of a text's units");
+  const bases = allocateBytes(text.length, "the base classes of a text's units");
+  const unitClasses = allocateBytes(text.length, "the line break classes of a text's units");
+  const eastAsianWidths = allocateBytes(text.length, "the East Asian widths of a text's units");
+  const flags = allocateBytes(text.length, "the flags of a text's units");
   let count = 0;
   for (let offset = 0; offset < text.length;) {
     // A lone surrogate is its own code point, of class SG, which LB1 resolves to AL.
@@ -315,11 +316,11 @@ export const lineBreaks = (text: string, options?: LineBreakOptions): Array<Line
   // UAX #14 LB28a: AK, U+25CC DOTTED CIRCLE and AS.
   const isAksara = (index: number): boolean => classAt(index) === 'AK' || classAt(index) === 'AS' || isDottedCircle(index);
   // For each unit, the index of the last unit at or before it that is not SP, or -1: the start of the `X SP*` the rules read.
-  const beforeSpaces = new Int32Array(count);
+  const beforeSpaces = allocate(Int32Array, count, 'the unit before the spaces at each unit');
   // For each unit, whether it ends `NU (SY | IS)*` (LB25).
-  const numeric = new Uint8Array(count);
+  const numeric = allocateBytes(count, 'the numeric runs ending at each unit');
   // For each unit, the number of RI units that end at it (LB30a).
-  const indicators = new Int32Array(count);
+  const indicators = allocate(Int32Array, count, 'the regional indicators ending at each unit');
   for (let index = 0; index < count; index++) {
     const lineBreak = classAt(index);
     beforeSpaces[index] = lineBreak === 'SP' ? (index === 0 ? -1 : (beforeSpaces[index - 1] ?? -1)) : index;

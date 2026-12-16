@@ -530,6 +530,7 @@ class LoadedPdf implements LoadedDocument {
       maxDecodedBytes: parts.maxDecodedBytes,
       ...parts.limits,
       maxNesting: parts.maxNesting,
+      loadWarnings: parts.log.warnings.length,
       maxCarrierScanSteps: parts.maxCarrierScanSteps,
       lowerPdfX4Version: catalogLowered => {
         this.pdfx4Version = true;

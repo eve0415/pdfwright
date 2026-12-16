@@ -130,7 +130,7 @@ class CMapReader {
   ordering: Uint8Array | undefined = undefined;
   supplement: number | undefined = undefined;
   hasSystemInfo = false;
-  private readonly codespaces = new GrowingArray(length => new Uint8Array(length), 16);
+  private readonly codespaces = new GrowingArray(Uint8Array, 16, 'the bounds of CMap codespace ranges');
   private codespaceCount = 0;
   private readonly cids = cidColumns();
   private readonly notdefs = cidColumns();

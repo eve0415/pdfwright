@@ -10,6 +10,7 @@ import type { IgnoredEntry, ImagePlan, MaskPlan } from './imagePlan.ts';
 import type { ReducedCells, SampleRows } from './sampleRows.ts';
 
 import { allocate } from '../../error/allocation.ts';
+import { isPaintRefusal } from '../../error/heldCount.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { ParseError } from '../../error/parseError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
@@ -42,7 +43,7 @@ export interface ImagePaint {
   readonly ready: () => void;
 }
 
-// The limits that bound one image's decoding and buffers: past one, the image is drawn as the placeholder with `image-over-limit`.
+// The limits that bound one image's decoding and buffers: past one, the image is drawn as the placeholder with `image-over-limit`, as it is when maxHeldBytes refuses its buffers as the paint's own.
 const IMAGE_LIMITS: ReadonlySet<string> = new Set([
   'max-decoded-bytes',
   'max-coefficient-bytes',
@@ -93,7 +94,9 @@ const reasonOf = (error: Error): string | undefined => ('reason' in error && typ
 // How one image's error changes what is drawn, or undefined when it does not: a limit that bounds one image gives the placeholder, damage the rows read before it or else the placeholder, a filter or feature that cannot be decoded the placeholder, and every other error, the image budget and the processed-bytes meter among them, propagates.
 const outcomeOf = (error: unknown, rowsRead: number): Failure | undefined => {
   if (error instanceof ResourceLimitError) {
-    return IMAGE_LIMITS.has(error.reason) ? { kind: 'placeholder', warning: 'image-over-limit', why: error.message, reason: error.reason } : undefined;
+    return IMAGE_LIMITS.has(error.reason) || (error.reason === 'max-held-bytes' && isPaintRefusal(error))
+      ? { kind: 'placeholder', warning: 'image-over-limit', why: error.message, reason: error.reason }
+      : undefined;
   }
   if (error instanceof ParseError || error instanceof UnsupportedFeatureError || (error instanceof InvalidArgumentError && !isSourceRefusal(error))) {
     const reason = reasonOf(error);
