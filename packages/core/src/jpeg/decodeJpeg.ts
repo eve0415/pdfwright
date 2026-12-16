@@ -564,6 +564,8 @@ interface ScanExtent {
   readonly end: number;
   /** The marker that ends the entropy-coded data, undefined when the data ends first. */
   readonly marker: number | undefined;
+  /** The offset of the last 0xFF before that marker's code, past the fill bytes that precede it, or `end` when `marker` is undefined. */
+  readonly markerStart: number;
   readonly restarts: number;
   readonly invalidSkippedOffset: number | undefined;
 }
@@ -656,7 +658,7 @@ const scanEnd = (data: ByteView, start: number, steps: WorkBudget, restartInterv
       break;
     }
     if (endsAtData && markerPosition >= data.length) {
-      return { end: position, marker: undefined, restarts, invalidSkippedOffset };
+      return { end: position, marker: undefined, markerStart: position, restarts, invalidSkippedOffset };
     }
     marker ??= byte(data, markerPosition);
     if (marker === 0 || (marker >= 0xd0 && marker <= 0xd7)) {
@@ -671,11 +673,11 @@ const scanEnd = (data: ByteView, start: number, steps: WorkBudget, restartInterv
       position = markerPosition + 1;
       continue;
     }
-    return { end: position, marker, restarts, invalidSkippedOffset };
+    return { end: position, marker, markerStart: markerPosition - 1, restarts, invalidSkippedOffset };
   }
   // The bytes walked are charged first, so data past the steps left is refused as work rather than reported as truncated; data that ends within them ends the scan when `endsAtData`, and its bytes are charged as a scan's are.
   if (endsAtData && stop === data.length) {
-    return { end: stop, marker: undefined, restarts, invalidSkippedOffset };
+    return { end: stop, marker: undefined, markerStart: stop, restarts, invalidSkippedOffset };
   }
   steps.charge(stop - start);
   return invalid(data.length, 'missing end of image', 'image-truncated');
@@ -1084,15 +1086,17 @@ const defineNumberOfLines = (input: {
   readonly state: ParserState;
   readonly data: ByteView;
   readonly end: number;
+  readonly markerStart: number;
   readonly frame: JpegFrame;
   readonly limits: Limits;
 }): number => {
-  const { state, data, end, frame, limits } = input;
+  const { state, data, end, markerStart, frame, limits } = input;
   // ITU-T T.81 (1992), B.2.1 and B.2.5: DNL immediately follows the first scan, defines or redefines Y, and has Ld = 4 and NL from 1 to 65535.
   if (state.scans.length !== 0) {
     return invalid(end, 'define number of lines segment follows a later scan');
   }
-  const marker = markerAt(data, end, state);
+  chargeSegments(state, markerStart - end);
+  const marker = markerAt(data, markerStart, state);
   const bounds = segment(data, marker.next);
   chargeSegments(state, 1);
   if (bounds.end - bounds.start !== 2 || word(data, bounds.start) === 0) {
@@ -1138,9 +1142,17 @@ const indexScan = (input: { readonly state: ParserState; readonly data: ByteView
   if (blockSize === 1 && progressive !== undefined && progressive.spectralStart > 0) {
     maxSkippedRestarts = restartInterval === 0 ? 0 : Math.floor((scanBlocks(frame, components) - 1) / restartInterval);
   }
-  const { end, marker, restarts, invalidSkippedOffset } = scanEnd(data, start, state.steps, restartInterval, limits.endsAtData, maxSkippedRestarts);
+  const { end, marker, markerStart, restarts, invalidSkippedOffset } = scanEnd(
+    data,
+    start,
+    state.steps,
+    restartInterval,
+    limits.endsAtData,
+    maxSkippedRestarts,
+  );
   state.steps.charge(end - start);
-  let next = end;
+  // ITU-T T.81 (1992), B.1.1.2: the marker that ends the scan is read from the last of the fill bytes before it, which scanEnd has walked, so that a source read in pages is not read again from the first; they are charged where markerAt would charge them.
+  let next = markerStart;
   if (marker === undefined) {
     // Only a sequential frame whose first scan codes every component of a frame of known height gives rows as its scan is decoded; any other frame needs data past this scan before its first row.
     if (!first || sequential === undefined || sequential.length !== count || frame.height === 0) {
@@ -1148,7 +1160,7 @@ const indexScan = (input: { readonly state: ParserState; readonly data: ByteView
     }
     state.endedAtData = true;
   } else if (marker === 0xdc) {
-    next = defineNumberOfLines({ state, data, end, frame, limits });
+    next = defineNumberOfLines({ state, data, end, markerStart, frame, limits });
   } else if (frame.height === 0) {
     // ITU-T T.81 (1992), B.2.2 and B.2.5: DNL is mandatory when Y = 0.
     return invalid(end, 'frame of height 0 has no define number of lines segment');
@@ -1164,6 +1176,9 @@ const indexScan = (input: { readonly state: ParserState; readonly data: ByteView
       state.latched[scanned.index] = scanned.quantization;
     }
     state.scans.push({ kind: 'sequential', data, start, end, components: sequential, restartInterval, restarts });
+  }
+  if (marker !== 0xdc) {
+    chargeSegments(state, markerStart - end);
   }
   state.segmentAfterScan = false;
   return next;

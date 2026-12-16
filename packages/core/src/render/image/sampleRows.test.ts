@@ -873,6 +873,27 @@ describe('openSampleRows', () => {
       expect(reads.filter(inData)).toStrictEqual(SPANS.slice(0, 3));
     });
 
+    it('reads the pages up to the EOI marker once when fill bytes over more than two pages precede it (ITU-T T.81 (1992), B.1.1.2), and then the scan again', () => {
+      const rows = 13;
+      const plain = jpegOf(rows, 0);
+      // 12,500 fill bytes before the EOI marker run over more than the two pages the layout keeps.
+      const jpeg = Uint8Array.from([...plain.subarray(0, -2), ...Array.from({ length: 12_500 }, () => 0xff), 0xff, 0xd9]);
+      const data = new Uint8Array(LENGTH).fill(0x6a);
+      data.set(jpeg);
+      const bytes = fileOf(rows, data);
+      const sos = plain.findIndex((byte, index) => byte === 0xff && plain[index + 1] === 0xda);
+      const scan = [sos + 2 + 256 * (plain[sos + 2] ?? 0) + (plain[sos + 3] ?? 0), plain.length - 2] as const;
+      expect([startOf(bytes), spanAt(scan[0]), spanAt(scan[1] - 1), spanAt(jpeg.length - 1)]).toStrictEqual([START, 0, 0, 3]);
+      const reads: Array<readonly [number, number]> = [];
+      const paged = loaded(loadDocument(pagedSource(bytes, reads), { sourcePageBytes: PAGED_JPEG_PAGE }), 1);
+      reads.length = 0;
+      const read = ({ internals, streams }: Loaded) => measured(() => drain(rowsOf(openSampleRows(internals, at(streams, 0), optionsOf(gridOf(rows))))));
+      const run = read(paged);
+      expect(run).toStrictEqual(read(loaded(loadDocument(segmentsOf(bytes)), 1)));
+      expect(run.result).toStrictEqual(expectedRows(rows));
+      expect(reads.filter(inData)).toStrictEqual([...SPANS.slice(0, 4), SPANS[0]]);
+    });
+
     it('reads the JPEG within a maxSourceReadBytes of what it asks for, and refuses its last read one byte past it after yielding the rows decoded before that read', () => {
       const { bytes, rows } = pagedJpeg(THIRD_END - PAGED_JPEG_PAGE / 2);
       const reads: Array<readonly [number, number]> = [];
