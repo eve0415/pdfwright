@@ -1,6 +1,6 @@
 import { describe, expect, expectTypeOf, it } from 'vitest';
 
-import { AllocationLengthError, allocate } from './allocation.ts';
+import { AllocationLengthError, allocate, allocateBytes } from './allocation.ts';
 import { ResourceLimitError } from './resourceLimitError.ts';
 
 describe('allocate', () => {
@@ -50,5 +50,32 @@ describe('allocate', () => {
       }
     }
     expect(() => allocate(Refusing, 4, 'the bytes')).toThrow(TypeError);
+  });
+});
+
+describe('allocateBytes', () => {
+  it('returns a new Uint8Array of the length asked for, zero included', () => {
+    const bytes = allocateBytes(3, 'the bytes');
+    expectTypeOf(bytes).toEqualTypeOf<Uint8Array<ArrayBuffer>>();
+    expect([bytes, allocateBytes(0, 'nothing')]).toStrictEqual([new Uint8Array(3), new Uint8Array(0)]);
+  });
+
+  // 2^50 bytes, past the memory any engine maps for one array, as randomAccessSource.test.ts relies on in every runtime.
+  it('throws ResourceLimitError allocation-failed with the bytes asked for and the engine refusal as cause', () => {
+    let refusal: unknown;
+    try {
+      allocateBytes(2 ** 50, 'the bytes');
+    } catch (error: unknown) {
+      refusal = error;
+    }
+    expect(refusal).toBeInstanceOf(ResourceLimitError);
+    expect(refusal).toMatchObject({ reason: 'allocation-failed', length: 2 ** 50 });
+    expect(refusal instanceof ResourceLimitError ? refusal.cause : undefined).toBeInstanceOf(RangeError);
+  });
+
+  it.each([-1, 1.5, Number.NaN, 2 ** 53])('throws AllocationLengthError, not ResourceLimitError, for the length %d', length => {
+    const ask = () => allocateBytes(length, 'the bytes');
+    expect(ask).toThrow(AllocationLengthError);
+    expect(ask).toThrow(expect.objectContaining({ length }));
   });
 });
