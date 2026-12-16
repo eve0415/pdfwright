@@ -564,6 +564,8 @@ interface ScanExtent {
   readonly end: number;
   /** The marker that ends the entropy-coded data, undefined when the data ends first. */
   readonly marker: number | undefined;
+  /** The offset of the last 0xFF before that marker's code, past the fill bytes that precede it, or `end` when `marker` is undefined. */
+  readonly markerStart: number;
   readonly restarts: number;
   readonly invalidSkippedOffset: number | undefined;
 }
@@ -656,7 +658,7 @@ const scanEnd = (data: ByteView, start: number, steps: WorkBudget, restartInterv
       break;
     }
     if (endsAtData && markerPosition >= data.length) {
-      return { end: position, marker: undefined, restarts, invalidSkippedOffset };
+      return { end: position, marker: undefined, markerStart: position, restarts, invalidSkippedOffset };
     }
     marker ??= byte(data, markerPosition);
     if (marker === 0 || (marker >= 0xd0 && marker <= 0xd7)) {
@@ -671,11 +673,11 @@ const scanEnd = (data: ByteView, start: number, steps: WorkBudget, restartInterv
       position = markerPosition + 1;
       continue;
     }
-    return { end: position, marker, restarts, invalidSkippedOffset };
+    return { end: position, marker, markerStart: markerPosition - 1, restarts, invalidSkippedOffset };
   }
   // The bytes walked are charged first, so data past the steps left is refused as work rather than reported as truncated; data that ends within them ends the scan when `endsAtData`, and its bytes are charged as a scan's are.
   if (endsAtData && stop === data.length) {
-    return { end: stop, marker: undefined, restarts, invalidSkippedOffset };
+    return { end: stop, marker: undefined, markerStart: stop, restarts, invalidSkippedOffset };
   }
   steps.charge(stop - start);
   return invalid(data.length, 'missing end of image', 'image-truncated');
@@ -1084,15 +1086,17 @@ const defineNumberOfLines = (input: {
   readonly state: ParserState;
   readonly data: ByteView;
   readonly end: number;
+  readonly markerStart: number;
   readonly frame: JpegFrame;
   readonly limits: Limits;
 }): number => {
-  const { state, data, end, frame, limits } = input;
+  const { state, data, end, markerStart, frame, limits } = input;
   // ITU-T T.81 (1992), B.2.1 and B.2.5: DNL immediately follows the first scan, defines or redefines Y, and has Ld = 4 and NL from 1 to 65535.
   if (state.scans.length !== 0) {
     return invalid(end, 'define number of lines segment follows a later scan');
   }
-  const marker = markerAt(data, end, state);
+  chargeSegments(state, markerStart - end);
+  const marker = markerAt(data, markerStart, state);
   const bounds = segment(data, marker.next);
   chargeSegments(state, 1);
   if (bounds.end - bounds.start !== 2 || word(data, bounds.start) === 0) {
@@ -1138,9 +1142,17 @@ const indexScan = (input: { readonly state: ParserState; readonly data: ByteView
   if (blockSize === 1 && progressive !== undefined && progressive.spectralStart > 0) {
     maxSkippedRestarts = restartInterval === 0 ? 0 : Math.floor((scanBlocks(frame, components) - 1) / restartInterval);
   }
-  const { end, marker, restarts, invalidSkippedOffset } = scanEnd(data, start, state.steps, restartInterval, limits.endsAtData, maxSkippedRestarts);
+  const { end, marker, markerStart, restarts, invalidSkippedOffset } = scanEnd(
+    data,
+    start,
+    state.steps,
+    restartInterval,
+    limits.endsAtData,
+    maxSkippedRestarts,
+  );
   state.steps.charge(end - start);
-  let next = end;
+  // ITU-T T.81 (1992), B.1.1.2: the marker that ends the scan is read from the last of the fill bytes before it, which scanEnd has walked, so that a source read in pages is not read again from the first; they are charged where markerAt would charge them.
+  let next = markerStart;
   if (marker === undefined) {
     // Only a sequential frame whose first scan codes every component of a frame of known height gives rows as its scan is decoded; any other frame needs data past this scan before its first row.
     if (!first || sequential === undefined || sequential.length !== count || frame.height === 0) {
@@ -1148,7 +1160,7 @@ const indexScan = (input: { readonly state: ParserState; readonly data: ByteView
     }
     state.endedAtData = true;
   } else if (marker === 0xdc) {
-    next = defineNumberOfLines({ state, data, end, frame, limits });
+    next = defineNumberOfLines({ state, data, end, markerStart, frame, limits });
   } else if (frame.height === 0) {
     // ITU-T T.81 (1992), B.2.2 and B.2.5: DNL is mandatory when Y = 0.
     return invalid(end, 'frame of height 0 has no define number of lines segment');
@@ -1164,6 +1176,9 @@ const indexScan = (input: { readonly state: ParserState; readonly data: ByteView
       state.latched[scanned.index] = scanned.quantization;
     }
     state.scans.push({ kind: 'sequential', data, start, end, components: sequential, restartInterval, restarts });
+  }
+  if (marker !== 0xdc) {
+    chargeSegments(state, markerStart - end);
   }
   state.segmentAfterScan = false;
   return next;
@@ -1279,16 +1294,18 @@ const positiveInteger = (value: number | undefined, fallback: number, name: stri
   return resolved;
 };
 
-// decodeJpeg and decodeJpegRows: `rowByRow` lifts the bound maxDecodedBytes puts on the output samples, which a caller holding one row at a time does not hold; `scaleOf`, when given, picks the scale in place of `options.scale` once the frame header is read.
-const decodeWith = (input: MemoryStreamBytes, options: DecodeJpegOptions, rowByRow: boolean, scaleOf?: JpegScaleChooser): DecodedJpeg => {
-  let data: ByteView;
+// The encoded bytes a caller passes, as the reader the decoder reads them through.
+const inputView = (input: MemoryStreamBytes): ByteView => {
   if (isUint8Array(input)) {
     // Reading the SOI of a detached contiguous input has always reported a truncated JPEG.
     byte(input, 0);
-    data = borrowBytes(input);
-  } else {
-    data = byteView(retainStreamBytes(input));
+    return borrowBytes(input);
   }
+  return byteView(retainStreamBytes(input));
+};
+
+// decodeJpeg and decodeJpegRows: `rowByRow` lifts the bound maxDecodedBytes puts on the output samples, which a caller holding one row at a time does not hold; `scaleOf`, when given, picks the scale in place of `options.scale` once the frame header is read.
+const decodeWith = (data: ByteView, options: DecodeJpegOptions, rowByRow: boolean, scaleOf?: JpegScaleChooser): DecodedJpeg => {
   if (byte(data, 0) !== 0xff || byte(data, 1) !== 0xd8) {
     return invalid(0, 'missing start of image');
   }
@@ -1401,7 +1418,7 @@ const decodeWith = (input: MemoryStreamBytes, options: DecodeJpegOptions, rowByR
  * Each component is upsampled to the frame's largest factors by replication, the nearest-neighbour rule libjpeg uses with fancy upsampling off where each factor divides the largest one (libjpeg refuses other ratios); libjpeg's default "fancy" upsampling interpolates 2:1 chroma instead, so its samples can differ by a few levels near edges in a subsampled component.
  * Lossless, hierarchical, arithmetic-coded and 12-bit files and frames of 2 or more than 4 components throw UnsupportedFeatureError with a `jpeg-*` reason; malformed files, including an interleaved MCU of more than 10 data units, a Huffman table that a scan selects whose code lengths oversubscribe the tree, a DC Huffman table that a scan selects listing a category above 11, a component coded in no scan, a sequential component coded in two, and a progressive scan out of order, throw ParseError with an `image-*` reason; files past `maxDecodedBytes`, `maxRowBytes`, `maxCoefficientBytes`, `maxScans` or `maxDecodeSteps` throw ResourceLimitError; invalid options throw InvalidArgumentError.
  */
-export const decodeJpeg = (input: MemoryStreamBytes, options: DecodeJpegOptions = {}): DecodedJpeg => decodeWith(input, options, false);
+export const decodeJpeg = (input: MemoryStreamBytes, options: DecodeJpegOptions = {}): DecodedJpeg => decodeWith(inputView(input), options, false);
 
 /** A JPEG read by decodeJpegRows, the bytes its rows hold while one MCU row is decoded, the row planes of one MCU row and one output row, and the output rows one MCU row gives, which `rows` decodes together before yielding the first of them. */
 export interface RowByRowJpeg {
@@ -1415,8 +1432,12 @@ export interface RowByRowJpeg {
  * A frame of height 0 takes its height from DNL within the 65535-line format limit alone. `scaleOf`, when given, picks the scale from the frame components' sampling factors once the frame header is read, in place of `options.scale`.
  * Data that ends inside the entropy-coded data of a sequential frame in one scan, short of its EOI marker, ends the scan there instead of being refused: `rows` yields the rows of every MCU row decoded before the end and then throws ParseError `image-truncated`, or every row when the data holds the whole scan. A progressive frame, or one in several scans, cut short is refused as decodeJpeg refuses it.
  */
-export const decodeJpegRows = (input: MemoryStreamBytes, options: DecodeJpegOptions = {}, scaleOf?: JpegScaleChooser): RowByRowJpeg => {
-  const jpeg = decodeWith(input, options, true, scaleOf);
+export const decodeJpegRows = (input: MemoryStreamBytes, options: DecodeJpegOptions = {}, scaleOf?: JpegScaleChooser): RowByRowJpeg =>
+  decodeViewRows(inputView(input), options, scaleOf);
+
+/** decodeJpegRows over a byte view the library made, such as a SpanView that reads data in a source read in pages a page at a time as the decoder reaches it, so that no page after the one that holds the EOI marker is read (ITU-T T.81 (1992), B.2.1). */
+export const decodeViewRows = (data: ByteView, options: DecodeJpegOptions, scaleOf?: JpegScaleChooser): RowByRowJpeg => {
+  const jpeg = decodeWith(data, options, true, scaleOf);
   const band = bands.get(jpeg);
   return { jpeg, bandBytes: band?.bytes ?? 0, bandRows: band?.rows ?? 1 };
 };
