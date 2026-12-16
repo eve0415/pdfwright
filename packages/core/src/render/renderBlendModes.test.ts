@@ -254,6 +254,29 @@ describe('blend modes in transparency groups', () => {
     },
   );
 
+  // Under maxHeldBytes the same group alpha is granted at 5,525 bytes, beside what the call holds; one byte less blends the fill with the group's own content, with the warning naming maxHeldBytes.
+  it.each([
+    [5525, [143, 61, 41, 255], []],
+    [5524, [153, 76, 102, 255], [{ kind: 'transparency-approximated', reason: 'max-held-bytes', named: true }]],
+  ] as const)(
+    'takes in the backdrop of a non-isolated group at maxHeldBytes %d only where the ledger grants its group alpha',
+    (maxHeldBytes, expected, warnings) => {
+      const page = render(
+        `${BACKDROP} 0 0 16 2 re f /H5 gs /G Do`,
+        { resources: `${HALF}/XObject<</G 100 0 R>>`, objects: [groupForm('/I false', `/M1 gs ${SOURCE} ${square(3)}`, `/Resources<<${STATES}>>`)] },
+        { maxHeldBytes },
+      );
+      expect([
+        row(page, 0)[3],
+        page.warnings.map(({ kind, reason, detail }) => ({
+          kind,
+          reason,
+          named: detail.endsWith('since its buffer would pass maxHeldBytes with the group alpha it takes in its backdrop with'),
+        })),
+      ]).toStrictEqual([expected, warnings]);
+    },
+  );
+
   // G and H are non-isolated groups at ca 0.5, H inside G, each holding a Multiply fill at ca 1, H's on column 3 and G's, after H ends, on column 8; q is 128 of 255. Readying H's fill takes in G's backdrop first, which maxRenderBytes refuses here, so H's fill multiplies a transparent backdrop and gives cs, which H composites into G at q and G onto cb at q: (178, 89, 77). Once H's buffer is released the memory would grant G's group alpha, but a group refused its backdrop never takes it in, so G's own fill on column 8 also multiplies a transparent backdrop and gives cs, which G composites onto cb at q, (1 − q) cb + q cs = (153, 76, 102), where taking it in would give (1 − q) cb + q (82, 20, 31) = (143, 61, 41).
   // The box of each group is the page's 32 pixels. 3,900 bytes grants both buffers but not G's group alpha beside them, which needs the two buffers and their records, 2 × (4 × 32 + 1,024) = 2,304 bytes, and the group alpha with 9 bytes a pixel and 1,288 bytes still free, 13 × 32 + 1,288 = 1,704 bytes, 4,008 bytes in all; beside G's buffer alone it fits.
   it('never takes in the backdrop of a group whose backdrop was refused, after memory is released inside it', () => {
@@ -301,6 +324,26 @@ describe('blend modes in transparency groups', () => {
       { maxRenderBytes },
     );
     expect([row(page, 0)[3], page.warnings]).toStrictEqual([expected, warnings]);
+  });
+
+  // Under maxHeldBytes the same buffer is granted at 5,321 bytes, beside what the call holds; one byte less draws the group directly, so that the Multiply fill blends with cb, with the warning naming maxHeldBytes.
+  it.each([
+    [5321, [102, 51, 153, 255], []],
+    [5320, [82, 20, 31, 255], [{ kind: 'transparency-approximated', reason: 'max-held-bytes', named: true }]],
+  ] as const)('draws an isolated group at alpha 1 holding a Multiply fill at maxHeldBytes %d', (maxHeldBytes, expected, warnings) => {
+    const page = render(
+      `${BACKDROP} 0 0 16 2 re f /G Do`,
+      { resources: `${STATES}/XObject<</G 100 0 R>>`, objects: [groupForm('/I true', `/M1 gs ${SOURCE} ${square(3)}`, `/Resources<<${STATES}>>`)] },
+      { maxHeldBytes },
+    );
+    expect([
+      row(page, 0)[3],
+      page.warnings.map(({ kind, reason, detail }) => ({
+        kind,
+        reason,
+        named: detail.startsWith('the transparency group 100 0 R is drawn directly, since its buffer would pass maxHeldBytes, so '),
+      })),
+    ]).toStrictEqual([expected, warnings]);
   });
 
   // A group drawn under Multiply at alpha 1 is composited as a unit, its Normal fill cs blended with cb: (82, 20, 31), where drawing it directly would give cs.
