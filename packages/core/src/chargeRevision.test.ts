@@ -3503,6 +3503,19 @@ const chargeMeasurements = () => {
           },
         };
       }),
+    // Object stream 90 costs 518 bytes and stream 91 costs 525, so the bound pins stream 90 alone, and reading stream 91 leaves it pinned.
+    'get.compressedOverPinnedBound': () =>
+      chargedOn(() => {
+        const document = loadDocument(inputs.twoObjectStreamsSource, { parsedObjectCacheBytes: 0, maxPinnedObjectStreamBytes: 518 });
+        return {
+          documents: [document],
+          call: () => {
+            for (const number of [20, 21, 20]) {
+              document.get(pdfReference(number, 0));
+            }
+          },
+        };
+      }),
     'read.pagedStream': () => chargedPaged(document => document.read(pdfReference(22, 0))),
     'read.pagedStreamDictionary': () => chargedPaged(document => document.read(pdfReference(22, 0), { streamData: 'omit' })),
     'encodedStream.pagedStream': () => chargedPaged(document => document.encodedStream(pdfReference(22, 0))),
