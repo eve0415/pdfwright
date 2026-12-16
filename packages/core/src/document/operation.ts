@@ -3,8 +3,7 @@ import type { CallbackResult } from './deferredResult.ts';
 
 import { AllocationLengthError } from '../error/allocation.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
-import { CreditedBudget, imageBytesBudget, isExhausted, processedBytesBudget, sourceReadBytesBudget } from '../error/workBudget.ts';
-import { isSourceRefusal } from '../parse/sourcePages.ts';
+import { CreditedBudget, imageBytesBudget, mustPropagate as mustPropagatePublic, processedBytesBudget, sourceReadBytesBudget } from '../error/workBudget.ts';
 
 import { absorbRejection } from './deferredResult.ts';
 
@@ -16,9 +15,9 @@ export class OperationScopeError extends Error {
   }
 }
 
-/** Whether an error must pass through every tolerant reader: an operation's budget running out, a read the document's beforeRead refused, a read of its RandomAccessSource that failed, work running outside an operation, or an allocation asked for with a length that is not a non-negative safe integer. */
+/** Whether an error must pass through every tolerant reader of this library: one the exported `mustPropagate` lets through, or one of the internal errors of a defect in the library, work running outside an operation or an allocation asked for with a length that is not a non-negative safe integer. */
 export const mustPropagate = (error: unknown): boolean =>
-  error instanceof OperationScopeError || error instanceof AllocationLengthError || isExhausted(error) || isSourceRefusal(error);
+  error instanceof OperationScopeError || error instanceof AllocationLengthError || mustPropagatePublic(error);
 
 /** The limits of one operation: bytes processed, decoded image bytes that colour conversion reads, and bytes asked of a RandomAccessSource's read. */
 export interface OperationLimits {
