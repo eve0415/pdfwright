@@ -1,3 +1,5 @@
+import { allocateBytes } from '../../error/allocation.ts';
+
 /** A table to write: its tag, its length in bytes, and a function that fills a view of exactly that length. */
 export interface SfntTable {
   readonly tag: string;
@@ -28,7 +30,7 @@ export const writeSfnt = (tables: ReadonlyArray<SfntTable>): Uint8Array => {
   for (const table of sorted) {
     size += padded(table.length);
   }
-  const font = new Uint8Array(size);
+  const font = allocateBytes(size, 'a font program');
   const view = new DataView(font.buffer);
   const power = sorted.length === 0 ? 0 : 2 ** Math.floor(Math.log2(sorted.length));
   view.setUint32(0, 0x00_01_00_00);

@@ -1,6 +1,8 @@
 import type { SubroutinePlan } from './cffSubroutines.ts';
 import type { CffIndex, CffLayout, CffOperator, CffPrivateDict } from './cffTable.ts';
 
+import { allocateBytes } from '../../error/allocation.ts';
+
 import { planSubroutines } from './cffSubroutines.ts';
 import { fdIndexOf } from './cffTable.ts';
 
@@ -69,7 +71,7 @@ class ProgramWriter {
 
   constructor(table: Uint8Array, length: number) {
     this.table = table;
-    this.bytes = new Uint8Array(length);
+    this.bytes = allocateBytes(length, 'a subset CFF table');
   }
 
   write(bytes: ArrayLike<number>): void {

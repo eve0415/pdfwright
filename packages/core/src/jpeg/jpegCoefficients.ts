@@ -1,6 +1,8 @@
 import type { ByteView } from '../bytes/spanView.ts';
 import type { Component, EntropyReader, Frame, HuffmanTable, ScanComponent } from './jpegSyntax.ts';
 
+import { allocate } from '../error/allocation.ts';
+
 import { entropyReader, invalid, ZIGZAG } from './jpegSyntax.ts';
 
 /** A grid of 8 × 8 blocks. */
@@ -57,9 +59,9 @@ export const scanBlocks = (frame: Frame, components: ReadonlyArray<{ readonly in
   return mcus * components.reduce((sum, scanned) => sum + scanned.component.horizontal * scanned.component.vertical, 0);
 };
 
-/** Allocates one zeroed buffer per component, storing either DC alone or all 64 coefficients per block of its padded grid in natural order. */
+/** Allocates one zeroed buffer per component, storing either DC alone or all 64 coefficients per block of its padded grid in natural order; a buffer the engine cannot allocate throws ResourceLimitError with reason `allocation-failed`. */
 export const allocateCoefficients = (frame: Frame, coefficientsPerBlock: 1 | 64 = 64): Array<Int16Array> =>
-  paddedGrids(frame).map(grid => new Int16Array(grid.columns * grid.rows * coefficientsPerBlock));
+  paddedGrids(frame).map(grid => allocate(Int16Array, grid.columns * grid.rows * coefficientsPerBlock, "a JPEG component's coefficients"));
 
 const INT16_MIN = -32_768;
 const INT16_MAX = 32_767;

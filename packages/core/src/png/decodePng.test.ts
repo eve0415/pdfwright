@@ -555,6 +555,26 @@ const truecolor = (channels: 1 | 2, samples: Array<number>): DecodedPng => ({
   chromaticities: undefined,
 });
 
+// 2^24 × 2^24 pixels of four bytes each, 2^50 bytes, past the memory any engine maps for one array (ECMA-262 16th edition (ES2025), 6.2.9.1).
+const convertTooMuch = (): void => {
+  pngToRgba8({ ...truecolor(1, []), width: 2 ** 24, height: 2 ** 24 });
+};
+
+// 2^51 − 1 pixels of four bytes each, 2^53 − 4 bytes, the largest count a width gives that does not pass 2^53 − 1.
+const convertAtLimit = (): void => {
+  pngToRgba8({ ...truecolor(1, []), width: 2 ** 51 - 1, height: 1 });
+};
+
+// The reason and argument of the InvalidArgumentError converting these dimensions throws, or the name of another error, or `returned`.
+const refusal = (width: number, height: number): Array<string | undefined> => {
+  try {
+    pngToRgba8({ ...truecolor(1, []), width, height });
+  } catch (error: unknown) {
+    return error instanceof InvalidArgumentError ? [error.reason, error.argument] : [error instanceof Error ? error.name : 'thrown'];
+  }
+  return ['returned'];
+};
+
 describe('converting decoded PNG to 8-bit RGBA', () => {
   it('scales low bit depths exactly and reduces 16-bit samples by their high byte', () => {
     expect(rgba({ width: 2, height: 1, colorType: 0, bitDepth: 1, samples: [0, 1] })).toStrictEqual([0, 0, 0, 255, 255, 255, 255, 255]);
@@ -591,6 +611,50 @@ describe('converting decoded PNG to 8-bit RGBA', () => {
     expect(rgba({ width: 3, height: 1, colorType: 3, bitDepth: 2, samples: [0, 1, 2], before })).toStrictEqual([
       10, 20, 30, 0, 40, 50, 60, 128, 70, 80, 90, 200,
     ]);
+  });
+
+  it('throws ResourceLimitError allocation-failed with the bytes of an RGBA buffer the engine cannot allocate', () => {
+    expect(convertTooMuch).toThrow(ResourceLimitError);
+    expect(convertTooMuch).toThrow(expect.objectContaining({ reason: 'allocation-failed', length: 2 ** 50 }));
+  });
+
+  it('refuses dimensions that are not non-negative safe integers, naming the field', () => {
+    // 2^53 − 1 passes the per-field check and is then refused by the byte count, which names `png` alone.
+    expect([
+      refusal(Number.NaN, 1),
+      refusal(-1, 1),
+      refusal(0, 1),
+      refusal(1, 0),
+      refusal(2 ** 53, 1),
+      refusal(2 ** 53 - 1, 1),
+      refusal(1, 1.1),
+      refusal(1, Number.POSITIVE_INFINITY),
+    ]).toStrictEqual([
+      ['decoded-png', 'png.width'],
+      ['decoded-png', 'png.width'],
+      ['returned'],
+      ['returned'],
+      ['decoded-png', 'png.width'],
+      ['decoded-png', 'png'],
+      ['decoded-png', 'png.height'],
+      ['decoded-png', 'png.height'],
+    ]);
+  });
+
+  it('refuses a byte count past 2^53 - 1 and asks the engine for one at 2^53 - 4', () => {
+    // 2^27 × 2^27 × 4 is 2^56 bytes, and 2^51 × 1 × 4 is 2^53, the first count past 2^53 − 1 a width gives.
+    for (const [width, height] of [
+      [2 ** 27, 2 ** 27],
+      [2 ** 51, 1],
+    ] as const) {
+      const convert = (): void => {
+        pngToRgba8({ ...truecolor(1, []), width, height });
+      };
+      expect(convert).toThrow(InvalidArgumentError);
+      expect(convert).toThrow(expect.objectContaining({ reason: 'decoded-png', argument: 'png' }));
+    }
+    expect(convertAtLimit).toThrow(ResourceLimitError);
+    expect(convertAtLimit).toThrow(expect.objectContaining({ reason: 'allocation-failed', length: 2 ** 53 - 4 }));
   });
 
   it('reads each truecolour pixel from its own channels only, with the channels it lacks as zero', () => {

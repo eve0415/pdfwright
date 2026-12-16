@@ -15,6 +15,7 @@ import { sourceEvaluator } from '../color/profilePipeline.ts';
 import { readContentByteSpans } from '../content/contentOperations.ts';
 import { pageContent } from '../content/pageContent.ts';
 import { internalsOf } from '../document/documentInternals.ts';
+import { allocateBytes } from '../error/allocation.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
@@ -324,8 +325,8 @@ const grayImage = (scan: MaskScan, image: PdfStream, rgbToGray: (values: Readonl
   if (data.byteLength !== inputRowBytes * height) {
     throw new ValidationError('luminosity image sample count is invalid', 'color-space');
   }
-  const output = new Uint8Array(outputRowBytes * height);
-  const stencil = ranges === undefined ? undefined : new Uint8Array(stencilRowBytes * height);
+  const output = allocateBytes(outputRowBytes * height, 'the gray samples of a luminosity image');
+  const stencil = ranges === undefined ? undefined : allocateBytes(stencilRowBytes * height, 'the stencil mask of a luminosity image');
   const decode = imageDecode(scan, image);
   // A gray image cannot keep a soft mask preblended with an RGB Matte, so the image is refused once the later passes have checked the rest of the paint.
   if (preblendedSoftMask(scan, image, { width, height })) {
