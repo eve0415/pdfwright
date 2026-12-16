@@ -24,6 +24,7 @@ const examples = [
   ['## Rendering a page', '../render/renderExample.ts'],
   ['### Rendering in little memory', '../render/smallMemoryExample.ts'],
   ['### Reading from a random-access source', '../render/randomAccessExample.ts'],
+  ['### Serving a remote source', '../render/remoteSourceExample.ts'],
   ['## Setting metadata', '../metadata/metadataExample.ts'],
   ['## Colour conversion and PDF/X-4 checks', '../colorConvert/printConversionExample.ts'],
   ['## Fixture PDFs for tests', '../testing/fixtureExample.ts'],
