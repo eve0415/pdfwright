@@ -41,6 +41,21 @@ const parsedAt4000 = (source: ByteSource) => {
   return [value, meter.used];
 };
 
+// The bytes and end of the string token a parse at `offset` reads, and what it charges.
+const stringAt = (source: ByteSource, offset: number) => {
+  const meter = new WorkBudget(1_000_000, 'max-processed-bytes', 'test');
+  const token = source.parseAt(offset, { warn: () => undefined, maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES }, meter, (window, local, context, parseMeter) => {
+    const lexer = new Lexer(window, local, context);
+    try {
+      const next = lexer.next();
+      return next.kind === 'string' ? [[...next.bytes], window.base + next.end] : [];
+    } finally {
+      chargeLexer(parseMeter, lexer);
+    }
+  });
+  return [token, meter.used];
+};
+
 describe('a source read in pages', () => {
   it.each([4096, 4097])('reads as the segment array of pages of %i bytes', size => {
     const paged = new ByteSource(sourceOf(file), { pageBytes: size, cacheBytes: 2 * size });
@@ -106,6 +121,27 @@ describe('a source read in pages', () => {
         [0, 4096],
         [4096, 4096],
         [8192, 4096],
+      ],
+    ]);
+  });
+
+  // ISO 32000-1:2008, 7.3.4.2, Table 3: an escape, an octal code, a REVERSE SOLIDUS before an end-of-line marker and an end-of-line marker alone each decode the same when a page ends inside them, each page read once.
+  it.each([
+    { name: 'a REVERSE SOLIDUS as the last byte of a page before n', head: '(ab\\', tail: 'ncd)', decoded: 'ab\ncd' },
+    { name: 'an octal code split after its first digit', head: String.raw`(a\1`, tail: '01b)', decoded: 'aAb' },
+    { name: 'a REVERSE SOLIDUS as the last byte of a page before CR LF', head: '(a\\', tail: '\r\nb)', decoded: 'ab' },
+    { name: 'a CR ending a page after a REVERSE SOLIDUS before LF', head: '(a\\\r', tail: '\nb)', decoded: 'ab' },
+    { name: 'a CR ending a page before LF', head: '(a\r', tail: '\nb)', decoded: 'a\nb' },
+  ])('decodes a literal string across pages on $name, as in one array', ({ head, tail, decoded }) => {
+    const start = 4096 - head.length;
+    const bytes = latin1Bytes(`${' '.repeat(start)}${head}${tail}${' '.repeat(5000)}`);
+    const reads: Array<readonly [number, number]> = [];
+    const paged = stringAt(new ByteSource(sourceOf(bytes, reads), { pageBytes: 4096, cacheBytes: 8192 }), start);
+    expect([paged, reads]).toStrictEqual([
+      [[[...latin1Bytes(decoded)], 4096 + tail.length], stringAt(new ByteSource(bytes), start)[1]],
+      [
+        [0, 4096],
+        [4096, 4096],
       ],
     ]);
   });
