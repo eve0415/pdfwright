@@ -286,6 +286,8 @@ const expectedInputs = {
   pagedFilteredSource: 'a36ab79a0a0bb9dd789fb0cb3f3709ce4041f45770c67f61caa87b0b446036c9',
   pagedJpegSource: '99e82221d842ba9d1d9397802fe25f6ce1d5a1873a0e94462c0d3020b4d8532a',
   pagedContentSource: '66216b9fc713ee9389406e585e4f833c1f1add715724ce1dd98da80202c011c6',
+  refusedReadSource: 'c5768cd04e70c57973b7df6e2b50edc702a29e38eb3d1348f25fb36f62a532d0',
+  spareStreamSource: 'f85eb11defbb71b6d39a37fe8b1b3ac5305a978a10c67e9955834c41e5a4eb36',
   pagedParseSource: '727757d825b69c92927df77ef2bc56adf57623440bdef92c15217e9f83610d75',
   pagedLongParseSource: 'c8c1b4884aa09bb95f9ee7925877134a70b7cbec55f1a94cc43176a899754a5c',
 };
@@ -1074,6 +1076,41 @@ const pagedJpegSource = (): Uint8Array<ArrayBuffer> => {
 
 // A page whose unfiltered content stream, 820 fills of a square of 100 pixels, runs across four pages of a source read in pages of 4,096 bytes.
 const pagedContentSource = (): Uint8Array<ArrayBuffer> => renderSource('', `${FILL}\n`.repeat(820));
+
+// A page whose content stream, object 4, declares a Length of 10 and fills a square and draws object 10, an unfiltered grey image of 100 by 100 samples whose data runs across three pages of a source read in pages of 4,096 bytes; a string of 5,000 bytes, object 11, follows it, so that a load reads none of the data's second page.
+const refusedReadSource = (): Uint8Array<ArrayBuffer> => {
+  const text = latin1Text(
+    renderSource('/XObject<</Im 10 0 R>>', `${FILL} q 40 0 0 30 0 0 cm /Im Do Q`, [
+      imageObject(
+        '/Width 100/Height 100/ColorSpace/DeviceGray/BitsPerComponent 8',
+        Uint8Array.from({ length: 10_000 }, (_, index) => (index * 37) % 251),
+      ),
+      { number: 11, body: `(${'p'.repeat(5000)})` },
+    ]),
+  );
+  return latin1Bytes(text.replace(/\/Length \d+/u, '/Length 10'));
+};
+
+// A page with a cross-reference stream whose content sets ExtGState 20, a member of Flate object stream 90, fills a square and draws object 10, an unfiltered grey image of 100 by 100 samples whose data runs across three pages of a source read in pages of 4,096 bytes; a string of 5,000 bytes, object 11, follows it, so that a load reads none of the data's second page.
+const spareStreamSource = (): Uint8Array<ArrayBuffer> =>
+  buildPdf([
+    {
+      xref: 'stream',
+      trailer: '/Root 1 0 R',
+      objects: [
+        { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+        { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+        { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 40 30]/Resources<</ExtGState<</GS 20 0 R>>/XObject<</Im 10 0 R>>>>/Contents 4 0 R>>' },
+        { number: 4, body: streamBody('', `/GS gs ${FILL} q 40 0 0 30 0 0 cm /Im Do Q`) },
+        imageObject(
+          '/Width 100/Height 100/ColorSpace/DeviceGray/BitsPerComponent 8',
+          Uint8Array.from({ length: 10_000 }, (_, index) => (index * 37) % 251),
+        ),
+        { number: 11, body: `(${'p'.repeat(5000)})` },
+      ],
+      objectStreams: [{ number: 90, members: [{ number: 20, body: '<</Type/ExtGState/ca 0.5>>' }], encoding: 'flate' }],
+    },
+  ]).bytes;
 
 // A page beside object 22, a dictionary whose literal string of 10,000 bytes runs from the first page of a source read in pages of 4,096 bytes across the second into the third; the second holds no header nor cross-reference data, so a load does not read it.
 const pagedParseSource = (): Uint8Array<ArrayBuffer> => onePage('', FILL, [{ number: 22, body: `<</Pad (${'p'.repeat(10_000)})>>` }]);
@@ -3467,12 +3504,14 @@ const inputs = {
   pagedFilteredSource: pagedFilteredSource(),
   pagedJpegSource: pagedJpegSource(),
   pagedContentSource: pagedContentSource(),
+  refusedReadSource: refusedReadSource(),
+  spareStreamSource: spareStreamSource(),
   pagedParseSource: pagedParseSource(),
   pagedLongParseSource: pagedLongParseSource(),
 };
 
 // `bytes`, `pagedStreamSource` unless given, as a RandomAccessSource read in pages of 4,096 bytes, whose read runs `before` with its offset first.
-const pagedStream = (bytes = inputs.pagedStreamSource, before?: (offset: number) => void): LoadedDocument =>
+const pagedStream = (bytes = inputs.pagedStreamSource, before?: (offset: number) => void, options: LoadOptions = {}): LoadedDocument =>
   loadDocument(
     {
       byteLength: bytes.length,
@@ -3482,7 +3521,7 @@ const pagedStream = (bytes = inputs.pagedStreamSource, before?: (offset: number)
         return target.length;
       },
     },
-    { sourcePageBytes: 4096 },
+    { ...options, sourcePageBytes: 4096 },
   );
 
 // The processed bytes `call` charges a budget on `pagedStream` freshly loaded.
@@ -3785,6 +3824,109 @@ const refusedPagedContentRead = (): number => {
   return budget.processedBytes.spent;
 };
 
+// The processed bytes of rendering `refusedReadSource`, read in pages of 4,096 bytes, again after the source's read of the image data's second page threw in the first render, which had parsed and kept the content stream whose short Length it reported: the refused render drops that warning and what it kept of the stream, so the render made again parses the stream again.
+const renderAfterRefusedRead = (): number => {
+  const text = latin1Text(inputs.refusedReadSource);
+  const secondPage = (Math.floor((text.indexOf('stream\n', text.indexOf('10 0 obj')) + 7) / 4096) + 1) * 4096;
+  return chargedOn(() => {
+    const thrown = new Error('the read failed');
+    let failing = false;
+    const document = pagedStream(inputs.refusedReadSource, offset => {
+      if (failing && offset === secondPage) {
+        failing = false;
+        throw thrown;
+      }
+    });
+    failing = true;
+    let refusal: unknown;
+    try {
+      renderPage(document, 0, { size: PPI_72 });
+    } catch (error: unknown) {
+      refusal = error;
+    }
+    expect(refusal, "The source's read of the data's second page must refuse the render.").toBeInstanceOf(ResourceLimitError);
+    expect(refusal).toMatchObject({ reason: 'source-read-failed', cause: thrown });
+    expect(document.warnings).toStrictEqual([]);
+    return {
+      documents: [document],
+      call: () => {
+        renderPage(document, 0, { size: PPI_72 });
+      },
+    };
+  });
+};
+
+// The processed bytes of rendering `spareStreamSource`, read in pages of 4,096 bytes at a maxPinnedObjectStreamBytes of 0 and a parsedObjectCacheBytes of 2,000, again after the source's read of the image data's second page threw in a second render: the first render decoded object stream 90 into the spare pool, the image pushed its member out of the cache, and the refused render read the stream from the spare pool without decoding it, so it keeps the stream and the render made again does not decode it.
+const renderAfterRefusedSpareRead = (): number => {
+  const text = latin1Text(inputs.spareStreamSource);
+  const secondPage = (Math.floor((text.indexOf('stream\n', text.indexOf('10 0 obj')) + 7) / 4096) + 1) * 4096;
+  return chargedOn(() => {
+    const thrown = new Error('the read failed');
+    let failing = false;
+    const document = pagedStream(
+      inputs.spareStreamSource,
+      offset => {
+        if (failing && offset === secondPage) {
+          failing = false;
+          throw thrown;
+        }
+      },
+      { maxPinnedObjectStreamBytes: 0, parsedObjectCacheBytes: 2000 },
+    );
+    renderPage(document, 0, { size: PPI_72 });
+    failing = true;
+    let refusal: unknown;
+    try {
+      renderPage(document, 0, { size: PPI_72 });
+    } catch (error: unknown) {
+      refusal = error;
+    }
+    expect(refusal, "The source's read of the data's second page must refuse the render.").toBeInstanceOf(ResourceLimitError);
+    expect(refusal).toMatchObject({ reason: 'source-read-failed', cause: thrown });
+    return {
+      documents: [document],
+      call: () => {
+        renderPage(document, 0, { size: PPI_72 });
+      },
+    };
+  });
+};
+
+// The processed bytes of rendering `spareStreamSource`, read in pages of 4,096 bytes at a sourceCacheBytes of 8,192, a maxPinnedObjectStreamBytes of 0 and a parsedObjectCacheBytes of 2,000, again after the source's read of the page holding object stream 90 threw in a second render: the first render decoded the stream into the spare pool and the image pushed that page out of the page cache, so the refused render's parse of the stream object, which reading the stream from the spare pool makes again, fails before it reaches the image, the stream stays in the pool and the render made again does not decode it.
+const renderAfterRefusedSpareDecodeRead = (): number => {
+  const streamPage = Math.floor(latin1Text(inputs.spareStreamSource).indexOf('90 0 obj') / 4096) * 4096;
+  return chargedOn(() => {
+    const thrown = new Error('the read failed');
+    let failing = false;
+    const document = pagedStream(
+      inputs.spareStreamSource,
+      offset => {
+        if (failing && offset === streamPage) {
+          failing = false;
+          throw thrown;
+        }
+      },
+      { sourceCacheBytes: 8192, maxPinnedObjectStreamBytes: 0, parsedObjectCacheBytes: 2000 },
+    );
+    renderPage(document, 0, { size: PPI_72 });
+    failing = true;
+    let refusal: unknown;
+    try {
+      renderPage(document, 0, { size: PPI_72 });
+    } catch (error: unknown) {
+      refusal = error;
+    }
+    expect(refusal, "The source's read of the object stream's page must refuse the render.").toBeInstanceOf(ResourceLimitError);
+    expect(refusal).toMatchObject({ reason: 'source-read-failed', cause: thrown });
+    return {
+      documents: [document],
+      call: () => {
+        renderPage(document, 0, { size: PPI_72 });
+      },
+    };
+  });
+};
+
 // The processed bytes of rendering `pagedContentSource` read in pages of 4,096 bytes when the source's read of the content's second page, as the lexer reaches it, makes a decode of stream 22 of `pagedStreamSource` in memory under the same budget, whose maxProcessedBytes leaves room for all of that decode, for what the render charged before the read and for one byte less than the render's first charge after it: the render is refused at that charge, one byte past the limit.
 const spentDuringPagedContentRead = (): number => {
   const text = latin1Text(inputs.pagedContentSource);
@@ -4010,6 +4152,9 @@ const chargeMeasurements = () => {
     'renderPage.pagedJpegReadSpent': spentDuringPagedJpegRead,
     'renderPage.pagedContentReadRefused': refusedPagedContentRead,
     'renderPage.pagedContentReadSpent': spentDuringPagedContentRead,
+    'renderPage.afterRefusedRead': renderAfterRefusedRead,
+    'renderPage.afterRefusedSpareRead': renderAfterRefusedSpareRead,
+    'renderPage.afterRefusedSpareDecodeRead': renderAfterRefusedSpareDecodeRead,
     'get.pagedParse': pagedParse,
     'get.pagedParseReadSpent': spentDuringPagedParse,
     'get.pagedParseReadExhausted': spentWhenPagedReadExhausts,

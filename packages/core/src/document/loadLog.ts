@@ -21,16 +21,30 @@ interface Held {
   readonly warned: boolean;
 }
 
+// What a running call has reported: its first MAX_LOAD_WARNINGS warnings as keptWarning keeps them, and for the rest their count, whether one of them makes the structure tolerated and the objects the unreadable ones name.
+interface CallReports {
+  readonly held: Array<Held>;
+  dropped: number;
+  tolerates: boolean;
+  readonly unreadable: Array<number>;
+}
+
+/** How a call ended for its warnings: `keep` reports them, as warn and note would have, and `drop` drops them. */
+export type CallOutcome = 'keep' | 'drop';
+
 /**
  * Collects load warnings and decides whether they make the structure tolerated.
  * It keeps the first MAX_LOAD_WARNINGS warnings as keptWarning keeps them and counts the rest, repeats included, so that the warnings it holds do not grow with the warnings a document reports: at most MAX_LOAD_WARNINGS + 1 details of at most 1,024 bytes each and MAX_LOAD_WARNINGS keys of at most 256 bytes each, about 1.25 MiB in all.
  * A warning it does not keep still makes the structure tolerated and still names its unreadable object, so that beside the warnings it holds one number for each `recovery-unreadable-object` warning.
+ * The warnings reported during a call are held, as many as an attempt holds, until the call ends (`call`).
  */
 export class LoadLog {
   tolerated = false;
   readonly #kept: Array<LoadWarning> = [];
   #dropped = 0;
   readonly #unreadable: Array<number> = [];
+  // The reports of the running calls, the innermost last.
+  readonly #calls: Array<CallReports> = [];
 
   /** A copy of the kept warnings in the order they were reported, then a `warnings-truncated` warning counting the rest when any were not kept. */
   get warnings(): Array<LoadWarning> {
@@ -43,14 +57,66 @@ export class LoadLog {
   }
 
   warn(warning: LoadWarning): void {
-    this.note(warning);
-    if (!INTACT_CODES.has(warning.code)) {
-      this.tolerated = true;
-    }
+    this.#report(warning, true);
   }
 
   /** Records a warning about a deviation no common reader reports, which leaves the status as it is. */
   note(warning: LoadWarning): void {
+    this.#report(warning, false);
+  }
+
+  /**
+   * Starts a call, during which the warnings reported are held as an attempt holds them, and returns what ends it: with `keep` it reports them, in the order they came, to the call it runs in or else to the log, and with `drop` it drops them and returns the objects the warnings it held name.
+   * Calls nest, and each ends before the call it runs in.
+   */
+  call(): (outcome: CallOutcome) => ReadonlySet<number> {
+    const reports: CallReports = { held: [], dropped: 0, tolerates: false, unreadable: [] };
+    this.#calls.push(reports);
+    return outcome => {
+      if (this.#calls.at(-1) === reports) {
+        this.#calls.pop();
+      }
+      if (outcome === 'drop') {
+        return new Set(reports.held.flatMap(({ warning }) => (warning.objectNumber === undefined ? [] : [warning.objectNumber])));
+      }
+      for (const { warning, warned } of reports.held) {
+        this.#report(warning, warned);
+      }
+      const outer = this.#calls.at(-1);
+      if (outer === undefined) {
+        this.#dropped += reports.dropped;
+        this.tolerated ||= reports.tolerates;
+        this.#unreadable.push(...reports.unreadable);
+      } else {
+        outer.dropped += reports.dropped;
+        outer.tolerates ||= reports.tolerates;
+        outer.unreadable.push(...reports.unreadable);
+      }
+      return new Set();
+    };
+  }
+
+  // Holds a warning for the running call, or records it when none runs.
+  #report(warning: LoadWarning, warned: boolean): void {
+    const reports = this.#calls.at(-1);
+    if (reports === undefined) {
+      this.#record(warning);
+      if (warned && !INTACT_CODES.has(warning.code)) {
+        this.tolerated = true;
+      }
+    } else if (reports.held.length < MAX_LOAD_WARNINGS) {
+      reports.held.push({ warning: keptWarning(warning), warned });
+    } else {
+      reports.dropped++;
+      reports.tolerates ||= warned && !INTACT_CODES.has(warning.code);
+      const object = unreadableObject(warning);
+      if (object !== undefined) {
+        reports.unreadable.push(object);
+      }
+    }
+  }
+
+  #record(warning: LoadWarning): void {
     const unreadable = unreadableObject(warning);
     if (unreadable !== undefined) {
       this.#unreadable.push(unreadable);

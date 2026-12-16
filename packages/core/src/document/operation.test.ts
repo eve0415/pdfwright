@@ -41,12 +41,16 @@ import {
   defaultMaxImageBytes,
   defaultMaxProcessedBytes,
   mustPropagate,
+  observeCalls,
   operationBudgets,
   OperationScopeError,
+  readInSteps,
+  stopCheck,
   withBudgets,
   withCap,
   withinBudget,
   withOperation,
+  withRead,
   withScope,
 } from './operation.ts';
 import { createDocument } from './pdfDocument.ts';
@@ -234,6 +238,98 @@ const outcomeOf = (run: () => void): string => {
     return error instanceof ResourceLimitError ? error.reason : String(error);
   }
 };
+
+// An owner that records, in `events`, every call that begins on it and how it ended: the error's message, or 'returned'.
+const observedOwner = (name: string, events: Array<string>): object => {
+  const owner = {};
+  observeCalls(owner, () => {
+    events.push(`${name} begins`);
+    return ended => {
+      events.push(`${name} ends ${ended === undefined ? 'returned' : ended.error instanceof Error ? ended.error.message : 'thrown'}`);
+    };
+  });
+  return owner;
+};
+
+describe('call observers', () => {
+  it('tells each document a call names, once however often named, that it begins and how it ended, the document named last first', () => {
+    const events: Array<string> = [];
+    const a = observedOwner('a', events);
+    const b = observedOwner('b', events);
+    expect(withOperation([a, b, a], budget(10), () => 7)).toBe(7);
+    expect(() =>
+      withOperation([b], budget(10), () => {
+        throw new RangeError('refused');
+      }),
+    ).toThrow(RangeError);
+    expect(events).toStrictEqual(['a begins', 'b begins', 'b ends returned', 'a ends returned', 'b begins', 'b ends refused']);
+  });
+
+  it('tells a document of a call nested in a call on it only when the nested call is not part of the running one', () => {
+    const events: Array<string> = [];
+    const a = observedOwner('a', events);
+    const b = observedOwner('b', events);
+    withOperation([a], budget(10), () => {
+      withOperation([a], budget(10), () => undefined);
+      withOperation([a, b], budget(10), () => undefined);
+    });
+    expect(events).toStrictEqual(['a begins', 'a begins', 'b begins', 'b ends returned', 'a ends returned', 'a ends returned']);
+  });
+
+  it('tells a document of each read of deferred work, and of no call refused before it begins', () => {
+    const events: Array<string> = [];
+    const a = observedOwner('a', events);
+    withRead([a], budget(10), () => undefined);
+    const stopping = { ...budget(10), stops: [stopCheck(() => true)] } satisfies OperationLimits;
+    expect(() => {
+      withOperation([a], stopping, () => undefined);
+    }).toThrow(ResourceLimitError);
+    expect(() => {
+      withOperation([a], stopping, () => undefined);
+    }).toThrow(expect.objectContaining({ reason: 'stopped' }));
+    expect(events).toStrictEqual(['a begins', 'a ends returned']);
+  });
+
+  it('tells a document of each step of a read in steps as a call of its own, the step a failed read refuses ending with its error', () => {
+    const events: Array<string> = [];
+    const a = observedOwner('a', events);
+    const produce = function* (): Generator<number> {
+      events.push('first row');
+      yield 1;
+      events.push('second row');
+      yield 2;
+      throw new ResourceLimitError('source-read-failed', 'the third row');
+    };
+    const rows: Array<number> = [];
+    const refusal = (() => {
+      try {
+        for (const row of readInSteps(produce, [a], budget(10))) {
+          rows.push(row);
+        }
+      } catch (error: unknown) {
+        return error;
+      }
+      return undefined;
+    })();
+    expect(refusal).toBeInstanceOf(ResourceLimitError);
+    expect(refusal).toStrictEqual(expect.objectContaining({ reason: 'source-read-failed' }));
+    expect(rows).toStrictEqual([1, 2]);
+    expect(events).toStrictEqual([
+      'a begins',
+      'a ends returned',
+      'a begins',
+      'first row',
+      'a ends returned',
+      'a begins',
+      'second row',
+      'a ends returned',
+      'a begins',
+      'a ends the third row',
+      'a begins',
+      'a ends returned',
+    ]);
+  });
+});
 
 describe('a call on another document made inside an operation', () => {
   const tight = 100_000;
