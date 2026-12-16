@@ -68,6 +68,38 @@ const editedArray = (count: number): LoadedDocument => {
   return document;
 };
 
+// The same page whose Annots entry is a reference to object 50, an array written in the file holding `count` annotations.
+const fileArray = (count: number): LoadedDocument =>
+  loadDocument(
+    textPdfBytes({
+      pages: [{ content: '0 0 5 5 re f', mediaBox: '0 0 10 10', entries: '/Annots 50 0 R' }],
+      objects: [
+        { number: 50, body: `[${Array.from({ length: count }, (_, index) => annotationText(index)).join('')}]` },
+        { number: 100, body: '<</Type/OCG/Name(G)>>' },
+      ],
+      catalog: CATALOG,
+    }),
+  );
+
+// The page of `fileArray` left as read, with object 50 set by an edit to an array holding `count` annotations.
+const arrayOnly = (count: number): LoadedDocument => {
+  const document = fileArray(0);
+  document.set(pdfReference(50, 0), pdfArray(Array.from({ length: count }, (_, index) => annotation(index))));
+  return document;
+};
+
+// The page of `fileArray`, its object 50 holding `count` annotations as read, set by an edit that adds an unrelated entry.
+const pageOnly = (count: number): LoadedDocument => {
+  const document = fileArray(count);
+  const page = document.get(pdfReference(3, 0));
+  if (page.kind !== 'dictionary') {
+    throw new Error('object 3 must be the page');
+  }
+  page.entries.set(pdfName('Rotate').bytes, pdfInteger(0));
+  document.set(pdfReference(3, 0), page);
+  return document;
+};
+
 const charged = (document: LoadedDocument, call: (document: LoadedDocument) => void): number => {
   const budget = createBudget([document]);
   budget.run(() => {
@@ -111,6 +143,16 @@ describe('the annotations of an Annots array an edit set', () => {
       renderFileRead: 0,
       // What the walk charged before annotations an edit set were charged, a byte for each byte of the annotations' syntax, which this leaves alone.
       walkFileRead: 3 * annotationText(2).length,
+    });
+  });
+
+  it('charges a render for the annotations of an array an edit set that a page left as read names, and nothing for those of an array read from the file that an edited page names', () => {
+    expect({
+      arrayOnly: delta(arrayOnly, rendered),
+      pageOnly: delta(pageOnly, rendered),
+    }).toStrictEqual({
+      arrayOnly: 3 * 1024,
+      pageOnly: delta(fileArray, rendered),
     });
   });
 
