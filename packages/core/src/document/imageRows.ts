@@ -1,11 +1,9 @@
-import type { WorkMeter } from '../error/workBudget.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfObject, PdfReference } from '../object/pdfObject.ts';
 import type { ReadonlyPdfObject } from '../object/publicObject.ts';
 import type { EditedObjects } from './editedObjects.ts';
 import type { Follow, ShowObject } from './loadedStreams.ts';
 
-import { isUint8Array } from '../bytes/isUint8Array.ts';
 import { componentCount } from '../content/defaultColorSpace.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ParseError } from '../error/parseError.ts';
@@ -156,7 +154,7 @@ const readGeometry = (follow: Follow, entries: PdfDictionaryEntries): Geometry =
 
 /**
  * Opens the rows of the image XObject `reference` names, inside the running operation: resolves the stream, checks its filters, reads its geometry, checks `options` and every row size against maxRowBytes, and reads the decode parameters its filters read, telling `options.onIndirectRead` of each follow, so that every refusal that needs no data is thrown here.
- * Returns the reading itself, to run inside the steps of a read: it charges the encoded bytes and each filter's output to the running meter as decodeStream charges them, and yields Height rows of ceil(Width × components × BitsPerComponent / 8) bytes (ISO 32000-1:2008, 8.9.3), each a fresh array, reading no chunk past the last row.
+ * Returns the reading itself, to run inside the steps of a read: it charges the encoded bytes once and each filter's output to the running meter, and nothing for the rows it copies out of the data, and yields Height rows of ceil(Width × components × BitsPerComponent / 8) bytes (ISO 32000-1:2008, 8.9.3), each a fresh array, reading no chunk past the last row.
  * A filter that ends or fails reads the output of the filters before it on only while each is within `maxDecodedBytes`, the document's limit on a filter's output, as streamedChunks describes.
  */
 export const openImageRows = (
@@ -207,8 +205,6 @@ export const openImageRows = (
       );
     }
   }
-  // A chain of no filter that decodes gives the stream's own bytes, which decodeStream charges once more for the copy it returns, unless they are a single array a producer generated.
-  const decodes = filters.some(({ name }) => name !== 'Crypt');
   // The producer is the one the stream has now, so that an edit before the first row, which can drop or replace it, cannot pair its data with these filters and this geometry.
   const generate = objects.streamGenerator(reference.objectNumber);
   return function* (): Generator<Uint8Array<ArrayBuffer>> {
@@ -221,7 +217,7 @@ export const openImageRows = (
       streamSpans(data);
     }
     meter.charge(data.byteLength);
-    // CWE-409: the filters' output, which a whitespace-padded ASCIIHexDecode input (ISO 32000-1:2008, 7.4.2) can make far larger than the rows, is bounded across every step of the read when maxFilterOutputBytes is set; the encoded data and a copy no filter produces are charged only to the step's budgets, as decodeStream counts them.
+    // CWE-409: the filters' output, which a whitespace-padded ASCIIHexDecode input (ISO 32000-1:2008, 7.4.2) can make far larger than the rows, is bounded across every step of the read when maxFilterOutputBytes is set; the encoded data is charged only to the step's budgets, as decodeStream counts them.
     const outputMeter = maxFilterOutputBytes === undefined ? meter : new FilterOutputMeter(maxFilterOutputBytes, meter);
     // The predictor rows were checked against the image row when the read was opened.
     const chunks = streamedChunks(data, filters, {
@@ -232,19 +228,6 @@ export const openImageRows = (
       maxDecodedBytes,
       maxPredictorRowBytes: Number.POSITIVE_INFINITY,
     });
-    const copied = decodes || (generated !== undefined && isUint8Array(generated)) ? chunks : chargedCopy(chunks, data.byteLength, meter);
-    yield* cutRows(copied, size, height);
+    yield* cutRows(chunks, size, height);
   };
-};
-
-// The chunks, with `bytes` charged before the first, which comes after any refusal of the chain.
-const chargedCopy = function* (chunks: Iterable<Uint8Array>, bytes: number, meter: WorkMeter): Generator<Uint8Array> {
-  let charged = false;
-  for (const chunk of chunks) {
-    if (!charged) {
-      meter.charge(bytes);
-      charged = true;
-    }
-    yield chunk;
-  }
 };

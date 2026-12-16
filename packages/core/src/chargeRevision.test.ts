@@ -927,7 +927,7 @@ const imageRowsSource = (): Uint8Array<ArrayBuffer> =>
     },
   ]);
 
-// Two DeviceGray images of 128 by 128 samples whose data runs 4,096 bytes past the last row, object 10 unfiltered and object 11 behind the Identity crypt filter alone, which passes the data through unchanged (ISO 32000-1:2008, 7.4.10): a read of their rows decodes nothing, and is charged the copy of the whole data that decodeStream returns.
+// Two DeviceGray images of 128 by 128 samples whose data runs 4,096 bytes past the last row, object 10 unfiltered and object 11 behind the Identity crypt filter alone, which passes the data through unchanged (ISO 32000-1:2008, 7.4.10): a read of their rows decodes nothing, and is charged the encoded data once, trailing bytes included.
 const unfilteredImageRowsSource = (): Uint8Array<ArrayBuffer> => {
   const data = latin1Text(Uint8Array.from({ length: 128 * 128 + 4096 }, (_, index) => (index * 37 + Math.floor(index / 128) * 11) % 256));
   const image = '/Type/XObject/Subtype/Image/Width 128/Height 128/ColorSpace/DeviceGray/BitsPerComponent 8';
