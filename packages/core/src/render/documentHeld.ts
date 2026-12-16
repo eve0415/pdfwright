@@ -1,0 +1,151 @@
+import type { DocumentInternals } from '../document/documentInternals.ts';
+import type { ObjectChange } from '../document/editedObjects.ts';
+import type { PdfDirectObject } from '../object/pdfObject.ts';
+import type { ByteSource } from '../parse/byteSource.ts';
+import type { HeldBytes } from './heldBytes.ts';
+
+import { isUint8Array } from '../bytes/isUint8Array.ts';
+import {
+  OPERAND_ARRAY_BYTES,
+  OPERAND_BYTE_ARRAY_BYTES,
+  OPERAND_DICTIONARY_BYTES,
+  OPERAND_ENTRY_BYTES,
+  OPERAND_REFERENCE_BYTES,
+  OPERAND_SCALAR_BYTES,
+  OPERAND_SLOT_BYTES,
+} from '../content/contentOperations.ts';
+import { forEachStoredEntry } from '../object/pdfDictionaryEntries.ts';
+import { isSourceStreamBytes, streamDescriptorBytes } from '../object/streamBytes.ts';
+
+/** The bytes the cross-reference index holds for each object number it has an entry for (docs/rendering.md, A document read from a random-access source). */
+export const XREF_ENTRY_BYTES = 16;
+
+/** The bytes each warning the document kept when loading returned is counted at: 1,280, the 1.25 MiB measured for the 1,024 warnings a document keeps at most, divided among them (docs/rendering.md, Memory). */
+export const LOAD_WARNING_BYTES = 1280;
+
+/** The bytes an edited object's entry is counted at beside its value: its slot in the map of changes and the change object, which holds the generation and the value. */
+export const EDIT_ENTRY_BYTES = 128;
+
+/**
+ * The bytes the document's edited objects are counted at: EDIT_ENTRY_BYTES each, a deletion included, and each value as the content interpreter counts an operand (`operandHeldBytes`), a stream as its dictionary and its data, the data's bytes unless it is a view of the source, which the document holds anyway, or the views a segmented one keeps.
+ * An array's items or a dictionary's entries that several values share are counted once, so that values sharing their parts cannot make the walk longer than the parts it counts; the walk keeps a stack of its own.
+ */
+export const editedObjectsHeldBytes = (changes: ReadonlyMap<number, ObjectChange>, source: ByteSource): number => {
+  let bytes = 0;
+  const seen = new WeakSet<object>();
+  const pending: Array<PdfDirectObject> = [];
+  for (const change of changes.values()) {
+    bytes += EDIT_ENTRY_BYTES;
+    if ('deleted' in change) {
+      continue;
+    }
+    const { value } = change;
+    if (value.kind === 'stream') {
+      const { data } = value;
+      bytes += isUint8Array(data)
+        ? source.holds(data)
+          ? 0
+          : data.byteLength
+        : streamDescriptorBytes(isSourceStreamBytes(data) ? data.spanCount : data.spans.length);
+      pending.push({ kind: 'dictionary', entries: value.dictionary });
+    } else {
+      pending.push(value);
+    }
+    for (let item = pending.pop(); item !== undefined; item = pending.pop()) {
+      bytes += OPERAND_SLOT_BYTES;
+      switch (item.kind) {
+        case 'null':
+        case 'boolean':
+        case 'integer':
+        case 'real':
+          bytes += OPERAND_SCALAR_BYTES;
+          break;
+        case 'reference':
+          bytes += OPERAND_REFERENCE_BYTES;
+          break;
+        case 'name':
+        case 'string':
+        case 'invalid':
+          bytes += OPERAND_BYTE_ARRAY_BYTES + item.bytes.length;
+          break;
+        case 'array':
+          if (!seen.has(item.items)) {
+            seen.add(item.items);
+            bytes += OPERAND_ARRAY_BYTES + item.items.length * OPERAND_SLOT_BYTES;
+            for (const entry of item.items) {
+              pending.push(entry);
+            }
+          }
+          break;
+        case 'dictionary':
+          if (!seen.has(item.entries)) {
+            seen.add(item.entries);
+            bytes += OPERAND_DICTIONARY_BYTES;
+            forEachStoredEntry(item.entries, (key, entry) => {
+              bytes += OPERAND_ENTRY_BYTES + OPERAND_BYTE_ARRAY_BYTES + 2 * key.length;
+              pending.push(entry);
+            });
+          }
+          break;
+      }
+    }
+  }
+  return bytes;
+};
+
+/**
+ * Takes through `held`, the call's ledger, what the document holds while a render runs and the page buffer's `pageBytes`, until the function returned is called, which gives it all back.
+ * The document's caches, its parsed objects with its spare and pinned object streams, for a document read from a RandomAccessSource the pages its cache keeps, and its index of `endstream` keywords, are elastic: they are counted at their live fill as they grow and shrink, keep only what fits, and drop what they keep, least recently used first and the index all at once, before the ledger refuses another holder.
+ * The holders no earlier call changes are counted at their size when the call starts: the cross-reference index, at XREF_ENTRY_BYTES for each object number; the warnings the document kept when loading returned, at LOAD_WARNING_BYTES each, those later operations added being left out, as the 1,024 the document keeps at most bound them; and the edited objects, as editedObjectsHeldBytes counts them. A refusal of any of these ends the call with the ledger's reason, naming the holder.
+ */
+export const holdDocument = (parts: DocumentInternals, held: HeldBytes, pageBytes: number): (() => void) => {
+  const { store } = parts.objects;
+  const releases: Array<() => void> = [];
+  const releaseAll = (): void => {
+    for (let release = releases.pop(); release !== undefined; release = releases.pop()) {
+      release();
+    }
+  };
+  try {
+    releases.push(
+      store.holdIn(
+        held.elastic('The parsed-object caches', bytes => {
+          store.dropHeld(bytes);
+        }),
+      ),
+    );
+    const pages = store.source.pages;
+    if (pages !== undefined) {
+      releases.push(
+        pages.holdIn(
+          held.elastic('The source page cache', bytes => {
+            pages.dropHeld(bytes);
+          }),
+        ),
+      );
+    }
+    const fixed = (holder: string, bytes: number): void => {
+      const account = held.account(holder);
+      account.reserve(bytes);
+      releases.push(() => {
+        account.release(bytes);
+      });
+    };
+    fixed('The cross-reference index', XREF_ENTRY_BYTES * store.index.size);
+    fixed('The document warnings', LOAD_WARNING_BYTES * parts.loadWarnings);
+    fixed('The edited objects', editedObjectsHeldBytes(parts.objects.changes, store.source));
+    const { endstreams } = store;
+    releases.push(
+      endstreams.holdIn(
+        held.elastic('The endstream index', () => {
+          endstreams.dropHeld();
+        }),
+      ),
+    );
+    fixed('The page buffer', pageBytes);
+  } catch (error: unknown) {
+    releaseAll();
+    throw error;
+  }
+  return releaseAll;
+};

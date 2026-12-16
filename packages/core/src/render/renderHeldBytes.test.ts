@@ -85,9 +85,16 @@ describe('a render under a held-bytes ledger with a bound', () => {
     expect(counted.warnings).toStrictEqual([]);
     expect(held.usedBytes).toBe(0);
     // The ledger's peak, after each holder's multiplier, so that a changed or swapped multiplier moves it.
-    expect(held.peakBytes).toBe(35_763);
+    expect(held.peakBytes).toBe(77_283);
     // Each holder's peak, before its multiplier, and what it still takes after the call.
     expect(Object.fromEntries(held.accounts.map(({ holder, peakBytes, rawBytes }) => [holder, [peakBytes, rawBytes]]))).toStrictEqual({
+      // The document's parsed objects as the call fills its caches, its 16 object numbers at 16 bytes each, and the 4 by 2 pixels of the page buffer.
+      'The parsed-object caches': [42_280, 0],
+      'The cross-reference index': [256, 0],
+      'The document warnings': [0, 0],
+      'The edited objects': [0, 0],
+      'The endstream index': [0, 0],
+      'The page buffer': [32, 0],
       'The glyph outline cache': [819, 0],
       'The font programs': [1964, 0],
       'The colour resolver': [5847, 0],

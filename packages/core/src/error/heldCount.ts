@@ -39,3 +39,22 @@ export class HeldMirror {
     this.taken = bytes;
   }
 }
+
+/**
+ * A HeldCount for a holder that can drop what it keeps and read it again, such as a document's caches: it takes no more than `room` beyond what it has taken, so that its own growth never makes the ledger refuse, and the ledger asks it to drop what it keeps before refusing another holder.
+ */
+export interface ElasticCount extends HeldCount {
+  /** The bytes that can still be taken without the ledger dropping what another holder keeps or refusing: unbounded without a bound. */
+  readonly room: number;
+}
+
+// The refusals of reservations that one paint owns, which skip that paint rather than end the call.
+const paintRefusals = new WeakSet<object>();
+
+/** Marks `error` as the refusal of a reservation one paint owns, such as its drawing buffers, which skips that paint as `max-render-bytes` does, where a refusal of anything else ends the call. */
+export const markPaintRefusal = (error: object): void => {
+  paintRefusals.add(error);
+};
+
+/** Whether `error` is a refusal markPaintRefusal marked. */
+export const isPaintRefusal = (error: unknown): boolean => typeof error === 'object' && error !== null && paintRefusals.has(error);

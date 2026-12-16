@@ -174,7 +174,7 @@ describe('renderPage option domains', () => {
     expect(refusals(providers, option('fontProvider'))).toStrictEqual(refusedWith(providers.length, 'render-options', 'options.fontProvider'));
   });
 
-  it.each(['maxPixels', 'maxRenderBytes', 'maxProcessedBytes', 'maxOperations', 'maxContentBytes', 'maxGlyphs', 'keptStateScaleBytes'])(
+  it.each(['maxPixels', 'maxRenderBytes', 'maxHeldBytes', 'maxProcessedBytes', 'maxOperations', 'maxContentBytes', 'maxGlyphs', 'keptStateScaleBytes'])(
     'refuses a %s that is not a non-negative safe integer, naming it',
     name => {
       const values = [-1, -MAX, 0.5, 1.5, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, 2 ** 53, Number.MAX_VALUE, '10', [10], true, 10n];
@@ -191,6 +191,7 @@ describe('renderPage option domains', () => {
   it.each([
     'maxPixels',
     'maxRenderBytes',
+    'maxHeldBytes',
     'maxProcessedBytes',
     'maxFontBytes',
     'maxOperations',

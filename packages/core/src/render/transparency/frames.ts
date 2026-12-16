@@ -28,6 +28,7 @@ import {
   compositeNonIsolated,
   underlayBackdrop,
 } from '../composite.ts';
+import { bufferLimitName } from '../page/renderWarnings.ts';
 import { bandPixels, FLAT_SUBPATH_BYTES, HELD_SEGMENT_BYTES, SUBPATH_POINT_BYTES, SUBPATH_RECORD_BYTES } from '../path.ts';
 
 import { KEPT_MASK_CHARGE_BYTES, KEPT_MASK_RECORD_BYTES, reduceMask } from './softMasks.ts';
@@ -439,7 +440,7 @@ export class Frames {
 
   /**
    * Makes the innermost frame hold its backdrop when it is the buffer of a non-isolated group that does not yet (ISO 32000-1:2008, 11.4.8), so that what is blended into it is blended with all that lies below the group: the enclosing frames are readied first, outermost first, and each such buffer is composited onto the frame below it as underlayBackdrop composites it, its group alpha reserved on the render memory at GROUP_ALPHA_BYTES a pixel before it is allocated, granted only with FILL_HEADROOM_BYTES a pixel and FILL_RECORD_BYTES still free beside it so that a fill over the group's whole box still fits, and its pixels charged as composited.
-   * A frame that already holds its backdrop, an isolated group's, a soft mask's and the page's are left as they are. Where the render memory refuses a group alpha, that frame and those inside it keep blending with their own content alone, never asking again, with one `transparency-approximated` warning for the page under the subject `backdrop` whose reason is `max-render-bytes`.
+   * A frame that already holds its backdrop, an isolated group's, a soft mask's and the page's are left as they are. Where the render memory refuses a group alpha, that frame and those inside it keep blending with their own content alone, never asking again, with one `transparency-approximated` warning for the page under the subject `backdrop` whose reason is `max-render-bytes`, or `max-held-bytes` where `maxHeldBytes` refuses it.
    */
   readyBackdrop(): void {
     const frames = [this.page, ...this.levels.flatMap(level => (level.entry.kind === 'buffer' ? [level.entry.frame] : []))];
@@ -466,7 +467,7 @@ export class Frames {
         this.warn(
           'transparency-approximated',
           'backdrop',
-          "the paints in a non-isolated transparency group are blended with the group's own content alone, not with what lies below the group, since its buffer would pass maxRenderBytes with the group alpha it takes in its backdrop with",
+          `the paints in a non-isolated transparency group are blended with the group's own content alone, not with what lies below the group, since its buffer would pass ${bufferLimitName(error.reason)} with the group alpha it takes in its backdrop with`,
           error.reason,
         );
         return;

@@ -272,7 +272,7 @@ export const sourceReadBytesBudget = (limit: number, enclosing: ReadonlyArray<Wo
 export const structureBytesBudget = (limit: number): WorkBudget =>
   new WorkBudget(limit, 'max-structure-bytes', `the placement processes more than maxStructureBytes (${String(limit)} bytes) reading objects it does not copy`);
 
-/** Whether an error is one of an operation's budgets running out, a placement's structure budget included, a stop a `shouldStop` callback asked for, a read the document's `beforeRead` callback refused, or a read of its RandomAccessSource that threw, was longer than the source accepts, past the operation's `maxSourceReadBytes` or whose array could not be allocated, or any other array the engine could not allocate, which every tolerant reader must let through. */
+/** Whether an error is one of an operation's budgets running out, a placement's structure budget included, a stop a `shouldStop` callback asked for, a read the document's `beforeRead` callback refused, or a read of its RandomAccessSource that threw, was longer than the source accepts, past the operation's `maxSourceReadBytes` or whose array could not be allocated, or any other array the engine could not allocate, or a call's `maxHeldBytes` refusing what the call would hold, which every tolerant reader must let through; the renderer alone skips a paint whose own drawing buffers `maxHeldBytes` refuses (isPaintRefusal). */
 export const isExhausted = (error: unknown): error is ResourceLimitError =>
   error instanceof ResourceLimitError &&
   (error.reason === 'max-processed-bytes' ||
@@ -284,7 +284,8 @@ export const isExhausted = (error: unknown): error is ResourceLimitError =>
     error.reason === 'max-source-read-bytes' ||
     error.reason === 'source-read-failed' ||
     error.reason === 'source-read-allocation-failed' ||
-    error.reason === 'allocation-failed');
+    error.reason === 'allocation-failed' ||
+    error.reason === 'max-held-bytes');
 
 /** Whether an error is a RandomAccessSource's read returning what it must not, which every tolerant reader lets through as it lets an exhausted budget through. */
 export const isSourceRefusal = (error: unknown): boolean => error instanceof InvalidArgumentError && error.reason === 'source-read-result';
@@ -296,7 +297,8 @@ export const isSourceRefusal = (error: unknown): boolean => error instanceof Inv
  * - `stopped`, a `shouldStop` callback stopping the work;
  * - `read-refused`, the document's `beforeRead` callback refusing a read;
  * - `max-read-bytes`, `source-read-failed` and `source-read-allocation-failed`, a read of the document's RandomAccessSource longer than it accepts, throwing, or whose array could not be allocated;
- * - `allocation-failed`, any other array the engine could not allocate.
+ * - `allocation-failed`, any other array the engine could not allocate;
+ * - `max-held-bytes`, a call's `maxHeldBytes` refusing what the call would hold at once.
  *
  * It is also true for InvalidArgumentError with reason `source-read-result`, a read of the RandomAccessSource returning something other than the number of bytes asked for. It is false for every other value, every other reason of those two classes included.
  * It judges only these two classes, so a reader that skips damaged parts tolerates only a PdfwrightError for which it is false and rethrows every other error, such as a TypeError from a defect.
