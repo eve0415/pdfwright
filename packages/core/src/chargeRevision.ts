@@ -43,6 +43,7 @@
  * They include `renderPage` in `optionalContent: 'print'` of a group whose View usage, named by a usage application dictionary with Event Print, is read to note the state that dictionary would give.
  * They include the `imageRows` call on an image in an ICCBased space whose profile's Range is indirect and on one in a Lab space whose dictionary is indirect, neither of which counting the components reads.
  * They include an incremental save, after an object is added, of a document that keeps no parsed object, which reads no page whose boundaries are direct and whose dictionary and page tree nodes it does not change.
+ * They include an incremental save, read with `toBytes`, of a document read from a RandomAccessSource in pages of 4,096 bytes, whose original bytes stay in the source and are read again for the read.
  * They include `checkPdfX4` of a document that keeps no parsed object, whose rules that search every reachable object share one walk of them and read the appearances, glyph descriptions and action types it meets only when a rule asks.
  * They include `convertToCmyk`, whose check before each pass, in that call or a later one on the same document, decodes an ICC profile stream it has read before only when the stream was replaced or parsed again since, or names its Filter or DecodeParms through a reference.
  * They include a full save, read with `toBytes`, of a document whose image `convertToCmyk` converted, which generates the converted image once to write the file and derive its identifier, and once more for the read. When the save discards a packed layout for the unpacked one, it keeps the image length it measured, so it generates the image again only to derive an identifier.
@@ -51,5 +52,6 @@
  * They include `get` of a member of a Flate object stream, of an object outside it and of the member again, at a `maxPinnedObjectStreamBytes` of 0 inside one budget's entry, which decodes the stream once and holds it for the rest of the entry.
  * They include `get` of an object outside a Flate object stream and of a member of it, at a `maxPinnedObjectStreamBytes` of 0, after an earlier operation read that member, which decodes the stream again because it was held only for the earlier operation.
  * They include `renderPage` of a page whose Contents array holds an object that does not parse before a stream that fills a rectangle, which the render goes on to read, interpret and draw.
+ * They include `renderPage` of a page an edit set with 20 annotations written in its Annots array, each charged before it is read, and `renderPage` and `extractText` of Type 0 fonts whose Encoding a `cmapProvider` supplies, each file charged its bytes before it is parsed.
  */
-export const CHARGE_REVISION: number = 61;
+export const CHARGE_REVISION: number = 62;

@@ -467,7 +467,7 @@ describe('borrowed loaded objects', () => {
 });
 
 describe('@pdfwright/core', () => {
-  it('reads a document from a RandomAccessSource in pages as from the same bytes in memory, and refuses to save it', () => {
+  it('reads a document from a RandomAccessSource in pages as from the same bytes in memory, and saves it incrementally as those bytes save', () => {
     const { bytes } = buildPdf([
       {
         xref: 'classic',
@@ -493,8 +493,8 @@ describe('@pdfwright/core', () => {
     // The data crosses the first page boundary, so it is read as the two spans the same file split into pages of 4,096 bytes gives.
     const start = latin1Text(bytes).indexOf('stream\n') + 'stream\n'.length;
     expect(paged.encodedStream(contents).data).toStrictEqual({ byteLength: 5023, spans: [bytes.slice(start, 4096), bytes.slice(4096, start + 5023)] });
-    expect(() => paged.save()).toThrow(InvalidArgumentError);
-    expect(() => paged.save()).toThrow(expect.objectContaining({ reason: 'paged-source' }));
+    const saved = paged.save();
+    expect([saved.kind, saved.mode, saved.toBytes()]).toStrictEqual(['streamed', 'incremental', loadDocument(bytes).save().toBytes()]);
   });
 
   it('reports the limits a document was loaded with, which a caller can use to only tighten a per-call limit', () => {

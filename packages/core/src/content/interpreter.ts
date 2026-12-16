@@ -161,6 +161,12 @@ const RESOURCE_CHAIN_BYTES = 512;
 /** The processed bytes charged per dictionary when a resource chain is built past MAX_KEPT_RESOURCE_CHAINS in `all` mode, beside RESOURCE_CHAIN_BYTES. */
 const RESOURCE_CHAIN_ENTRY_BYTES = 16;
 
+/**
+ * The processed bytes charged for each annotation of a page's Annots array that an edit set, written in a page dictionary an edit set or as an object an edit set or added, before the annotation is read, in every call that reads annotations (CWE-770, CWE-400).
+ * No parse charges such an array or the annotations written in it, and no `maxObjectValues` bounds its length, while the optional content reader keeps a membership for the OC entry of each annotation it reads. Measured under V8 in Node 26 as heap and ArrayBuffer bytes after a forced collection, rendering 50,000 such annotations held about 499 bytes each when each OC entry named a missing object and 816 when each was a membership dictionary written directly with warnings of its own, at most 0.80 bytes for each byte this charges.
+ */
+const EDITED_ANNOTATION_BYTES = 1024;
+
 // The key of a chain extended by a stream that has no resources, which a weak map cannot take as `undefined`.
 const NO_RESOURCES: Readonly<Record<string, never>> = Object.freeze({});
 
@@ -3833,9 +3839,15 @@ class Interpreter {
 
   // 12.5.5: the normal appearance of each chosen annotation, a single stream or the state of a subdictionary that AS names, drawn under the matrix AA; an appearance that is missing or that a reader constructs is reported.
   drawAnnotations(page: PageEntry, pageScope: Scope, mode: 'printable' | 'all' | 'view'): void {
-    const annotations = this.deref(dictionaryOf(this.deref(page.reference))?.get(ANNOTS));
+    const entry = dictionaryOf(this.deref(page.reference))?.get(ANNOTS);
+    const annotations = this.deref(entry);
+    const { changes } = this.document.objects;
+    const edited = changes.has(entry?.kind === 'reference' ? entry.objectNumber : page.reference.objectNumber);
     let needAppearances: boolean | undefined;
     for (const [index, item] of annotations?.kind === 'array' ? annotations.items.entries() : []) {
+      if (edited) {
+        currentMeter().charge(EDITED_ANNOTATION_BYTES);
+      }
       const annotation = dictionaryOf(this.deref(item));
       const flags = this.deref(annotation?.get(FLAGS));
       const { printable, hidden: hiddenFlag, noView } = annotationFlags(flags);

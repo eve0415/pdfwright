@@ -2,7 +2,9 @@ import type { ObjectChange, TrailerChange } from '../document/editedObjects.ts';
 import type { ObjectStore } from '../document/objectStore.ts';
 import type { DocumentStructure, SaveBase } from '../document/readStructure.ts';
 import type { StopCheck } from '../error/workBudget.ts';
-import type { SavedPdf } from '../write/savedPdf.ts';
+import type { ByteSource } from '../parse/byteSource.ts';
+import type { SaveDetails, SavedPdf } from '../write/savedPdf.ts';
+import type { EmittedPart } from './emitter.ts';
 import type { OriginalValue } from './originalValue.ts';
 import type { NumberedStream } from './producedStream.ts';
 import type { SaveWarning } from './saveWarning.ts';
@@ -13,7 +15,6 @@ import { isUint8Array } from '../bytes/isUint8Array.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { createMd5 } from '../hash/md5.ts';
 import { PdfDictionaryEntries, pdfArray, pdfInteger, pdfName } from '../object/pdfObject.ts';
-import { pagedSourceError } from '../parse/sourcePages.ts';
 import { savedPdf, streamedPdf } from '../write/savedPdf.ts';
 import { FREE } from '../xref/objectIndex.ts';
 import { MAX_OBJECT_NUMBER } from '../xref/xrefSection.ts';
@@ -240,6 +241,33 @@ const writeStreamSection = (emitter: PdfEmitter, input: SaveInput, request: Sect
   return offset;
 };
 
+// ISO 32000-1:2008, 7.5.6: the original file, unchanged. A file held in memory is emitted as views of its arrays; a source read in pages is one part, read again from the source at every read of the output, past its page cache.
+const emitOriginal = (emitter: PdfEmitter, source: ByteSource): void => {
+  const { pages } = source;
+  if (pages !== undefined) {
+    emitter.source({ reader: pages.pastCache, start: 0, end: source.length });
+    return;
+  }
+  for (const segment of source.inMemory() ?? []) {
+    emitter.view(segment);
+  }
+};
+
+// The saved file: buffered when every part is an array and no stream is produced, else streamed, so that each read generates the produced streams and reads the source parts again.
+const output = (parts: ReadonlyArray<EmittedPart>, input: SaveInput, details: SaveDetails): SavedPdf => {
+  if (input.produced.size === 0 && parts.every(isUint8Array)) {
+    return savedPdf(parts, details);
+  }
+  return streamedPdf(parts, {
+    ...details,
+    maxProcessedBytes: input.maxProcessedBytes,
+    maxImageBytes: input.maxImageBytes,
+    maxSourceReadBytes: input.maxSourceReadBytes,
+    stops: input.stops,
+    owner: input.owner,
+  });
+};
+
 /**
  * Appends the changes to the source as an incremental update in the format of the section startxref names: after a classic section a classic section and trailer, after a cross-reference stream a cross-reference stream.
  * pdfwright writes the same section format as the newest section, keeping the Prev chain's format consistent.
@@ -257,13 +285,12 @@ export const incrementalSave = (input: SaveInput): SavedPdf => {
   const warn = (warning: SaveWarning): void => {
     warnings.push(warning);
   };
-  const segments = store.source.inMemory();
-  if (segments === undefined) {
-    throw pagedSourceError('save');
-  }
+  const emitter = new PdfEmitter('part');
+  emitOriginal(emitter, store.source);
+  const details = { mode: 'incremental', warnings } as const;
   // Without changes the source is the update; a caller who supplies a file identifier gets an update section that carries it.
   if (input.changes.size === 0 && input.trailerChanges.length === 0 && input.fileIdentifier === 'derive') {
-    return savedPdf(segments, { mode: 'incremental', warnings });
+    return output(emitter.finishParts(), input, details);
   }
   // The update's cross-reference stream takes the number Size, above every object it writes.
   if (structure.lastSectionKind === 'stream') {
@@ -272,10 +299,6 @@ export const incrementalSave = (input: SaveInput): SavedPdf => {
   // Annex F, Table F.1, L: "A mismatch indicates that the file is not linearized and shall be treated as ordinary PDF, ignoring linearization information."
   if (structure.linearized) {
     warn({ code: 'linearization-invalidated', detail: 'the update makes the file an ordinary PDF; its linearization data no longer applies' });
-  }
-  const emitter = new PdfEmitter('part');
-  for (const segment of segments) {
-    emitter.view(segment);
   }
   const last = store.source.byteAt(store.source.length - 1);
   if (last !== 0x0a && last !== 0x0d) {
@@ -292,17 +315,5 @@ export const incrementalSave = (input: SaveInput): SavedPdf => {
   const xrefOffset = structure.lastSectionKind === 'stream' ? writeStreamSection(emitter, input, request) : writeClassicSection(emitter, input, request);
   // The offset of the last cross-reference section counts from the header, like the sections it was read from.
   writeFooter(emitter.writer, xrefOffset - (input.base?.shift ?? 0));
-  const details = { mode: 'incremental', warnings } as const;
-  const parts = emitter.finishParts();
-  if (input.produced.size === 0 && parts.every(isUint8Array)) {
-    return savedPdf(parts, details);
-  }
-  return streamedPdf(parts, {
-    ...details,
-    maxProcessedBytes: input.maxProcessedBytes,
-    maxImageBytes: input.maxImageBytes,
-    maxSourceReadBytes: input.maxSourceReadBytes,
-    stops: input.stops,
-    owner: input.owner,
-  });
+  return output(emitter.finishParts(), input, details);
 };

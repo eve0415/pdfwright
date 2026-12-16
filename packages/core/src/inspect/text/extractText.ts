@@ -170,7 +170,7 @@ export interface PageText {
 
 /** Controls annotation appearances, predefined CMaps, and the limits on a page: annotations default to none, maxGlyphs to one million, maxOperations to 10,000,000 and maxContentBytes to 256 MiB; exceeding a limit raises ResourceLimitError under ISO 32000-1:2008, 9.7 and 12.5.3. */
 export interface ExtractTextOptions {
-  /** Which annotations' normal appearances are read after the page content: none (the default), those that print (ISO 32000-1:2008, 12.5.3, Table 165), or all. */
+  /** Which annotations' normal appearances are read after the page content: none (the default), those that print (ISO 32000-1:2008, 12.5.3, Table 165), or all. Each annotation of an Annots array an edit set, written in a page dictionary an edit set or as an object an edit set or added, is charged 1,024 processed bytes before it is read, since no parse charges it. */
   readonly annotations?: 'printable' | 'none' | 'all';
   /** Supplies predefined CMaps other than Identity-H and Identity-V, and registry–ordering–UCS2 maps. */
   readonly cmapProvider?: CMapProvider;

@@ -126,6 +126,7 @@ const expectedInputs = {
   tilingPatternReachSource: '0681649f9a6afdff50fa04a9c74798b79b40bcc80265e5e0acb088fe12b1c345',
   rowScannedFillStrokeSource: '5dadd25507fe414358bfe16ef80150a17ece9bf04c39dcce57becf44bf799fe8',
   rowScannedShadingSource: 'b6111174ecd20c18ca5576247a83e644cf1a9236f6044b2ec28fba5d2b92cc13',
+  editedAnnotationsSource: '6c8adb713f1be467f0af65c18b38a49cfd5a784cc871549d1d365a7b4eeb937b',
   rowScannedTilingSource: '4a3f4a528c881a1f85db88cb50f86e69b2a19ae625bed52cb58574d3584d0937',
   rowScannedTextClipSource: 'f34952cc3371e9d81ddfde71909a1c304f411aaf82d56e710eaaffdded2b29b4',
   rowScannedMaskClipSource: 'ce81d2ba04f47c159a64bc2b6d0678efc125d85fa5cd3c01405619f4d4168986',
@@ -2754,6 +2755,31 @@ const gbEucProvider = {
       : undefined,
 };
 
+// A page with a fill and no Annots, which `editAnnotations` sets to a copy holding annotations.
+const editedAnnotationsSource = (): Uint8Array<ArrayBuffer> => onePage('', FILL, []);
+
+// A Square annotation with no appearance whose OC entry names missing object 9000 + index.
+const editedAnnotation = (index: number) =>
+  pdfDictionary(
+    new PdfDictionaryEntries([
+      [latin1Bytes('Type'), pdfName('Annot')],
+      [latin1Bytes('Subtype'), pdfName('Square')],
+      [latin1Bytes('F'), pdfInteger(4)],
+      [latin1Bytes('Rect'), pdfArray([pdfInteger(0), pdfInteger(0), pdfInteger(5), pdfInteger(5)])],
+      [latin1Bytes('OC'), pdfReference(9000 + index, 0)],
+    ]),
+  );
+
+// Sets page 3 of `document` to a copy whose Annots array, written in the page dictionary, holds 20 such annotations.
+const editAnnotations = (document: LoadedDocument): void => {
+  const page = document.get(pdfReference(3, 0));
+  assert(page.kind === 'dictionary', 'Object 3 must be the page.');
+  document.set(
+    pdfReference(3, 0),
+    pdfDictionary(withEntry(page.entries, 'Annots', pdfArray(Array.from({ length: 20 }, (_, index) => editedAnnotation(index))))),
+  );
+};
+
 // A Type 0 font whose Encoding and ToUnicode CMaps each name a parent stream through UseCMap: the page shows codes mapped by the child, by the parent, by the parent's notdef range alone and by neither, so lookups search the parent; the Encoding child adds a codespace range and repeats one of its parent's.
 const useCMapChainSource = (): Uint8Array<ArrayBuffer> =>
   onePage('/Font<</F1 10 0 R>>', 'BT /F1 10 Tf 10 100 Td <80010041004290018002> Tj ET', [
@@ -3222,6 +3248,7 @@ const inputs = {
   tilingPatternReachSource: tilingPatternReachSource(),
   rowScannedFillStrokeSource: rowScannedFillStrokeSource(),
   rowScannedShadingSource: rowScannedShadingSource(),
+  editedAnnotationsSource: editedAnnotationsSource(),
   rowScannedTilingSource: rowScannedTilingSource(),
   rowScannedTextClipSource: rowScannedTextClipSource(),
   rowScannedMaskClipSource: rowScannedMaskClipSource(),
@@ -3957,6 +3984,8 @@ const chargeMeasurements = () => {
           },
         };
       }),
+    // The original file stays in the source, read again for the read of the result and charged no processed bytes.
+    'save.pagedIncremental': () => chargedPaged(document => edited(document).save({ mode: 'incremental' }).toBytes()),
     'checkPdfX4.paints': () => charged(paints, document => checkPdfX4(document)),
     'checkPdfX4.paintsWithoutCache': () =>
       chargedOn(() => {
@@ -4073,6 +4102,18 @@ const chargeMeasurements = () => {
     'renderPage.tilingPatternReach': () => drawn(inputs.tilingPatternReachSource),
     'renderPage.rowScannedFillStroke': () => drawn(inputs.rowScannedFillStrokeSource, { maxRenderBytes: 103_842 }),
     'renderPage.rowScannedShading': () => drawn(inputs.rowScannedShadingSource, { maxRenderBytes: 200_000 }),
+    'renderPage.editedAnnotations': () =>
+      chargedOn(() => {
+        const document = loadDocument(inputs.editedAnnotationsSource);
+        editAnnotations(document);
+        return {
+          documents: [document],
+          call: () => {
+            renderPage(document, 0, { size: PPI_72 });
+          },
+        };
+      }),
+    'renderPage.providedCMap': () => rendered(inputs.predefinedOrderingSource, { cmapProvider: gbEucProvider }),
     'renderPage.rowScannedTiling': () => drawn(inputs.rowScannedTilingSource, { maxRenderBytes: 201_424 }),
     'renderPage.rowScannedTextClip': () => rendered(inputs.rowScannedTextClipSource, { maxRenderBytes: 66_984 }),
     'renderPage.rowScannedMaskClip': () => drawn(inputs.rowScannedMaskClipSource, { maxRenderBytes: 130_512 }),
