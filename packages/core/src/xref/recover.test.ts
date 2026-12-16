@@ -87,6 +87,14 @@ const searchedObjectStream = (spaces: number): string =>
 // The catalog, `padding` NUL bytes and a trailer, which a reconstruction finds by scanning the whole file.
 const padded = (padding: number): string => `%PDF-1.7\n1 0 obj\n<</Type/Catalog>>\nendobj\n${'\0'.repeat(padding)}trailer\n<</Root 1 0 R>>\n`;
 
+// A stray keyword obj after the catalog, with `walked` bytes of `before` between it and the endobj of the catalog, and 3 × 65,536 NUL bytes, which the scan charges, between it and the trailer.
+const strayObj = (before: (walked: number) => string, walked: number): string =>
+  `%PDF-1.7\n1 0 obj\n<</Type/Catalog>>\nendobj${before(walked)}obj\n${'\0'.repeat(3 * 65_536)}trailer\n<</Root 1 0 R>>\n`;
+// White space only, which ends the walk back at the generation: no header.
+const blankRun = (walked: number): string => '\0'.repeat(walked);
+// A line feed, an object number of `walked` − 3 digits, too many for one, and ` 0 `, which ends the walk back at the object number.
+const longNumber = (walked: number): string => `\n${'1'.repeat(walked - 3)} 0 `;
+
 // Two top-level copies of object 1, a string of 1000 a's and then `later`.
 const copies = (later: string): string => `%PDF-1.4\n1 0 obj (${'a'.repeat(1000)}) endobj\n1 0 obj (${later}) endobj\n`;
 
@@ -338,6 +346,18 @@ describe('cross-reference reconstruction', () => {
       [7, 7],
       [19, 19],
     ]);
+  });
+
+  it.each([
+    ['white space', 3 * 65_536 - 1, 2, blankRun],
+    ['white space', 3 * 65_536, 3, blankRun],
+    ['white space and digits', 3 * 65_536 - 1, 2, longNumber],
+    ['white space and digits', 3 * 65_536, 3, longNumber],
+  ])('walking back over %s from a keyword obj, %i bytes of it, asks %i times besides the asks of its charges', (_, walked, asks, before) => {
+    // The scan charged the bytes walked back over already, so the walk charges nothing and moves no ask of the 3 × 65,536 bytes charged after it.
+    const text = strayObj(before, walked);
+    const [count, due] = asksDuring(text);
+    expect([count - due, reconstruct(text).reconstruction.objects]).toStrictEqual([asks, 1]);
   });
 
   it('charges each block of the file its scan searches, once', () => {

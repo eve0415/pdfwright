@@ -81,6 +81,7 @@ describe('page content', () => {
       stream(110, '0 g', '/Filter/NoSuchFilter'),
       { detail: 'content stream 0 cannot be read: the NoSuchFilter filter is not supported for decoding', reason: 'stream-filter' },
     ],
+    ['does not parse', { number: 110, body: '<</A [ 1 2' }, { detail: 'content stream 0 cannot be read: unexpected keyword endobj' }],
     [
       'has damaged Flate data',
       stream(110, 'xyz', '/Filter/FlateDecode'),
@@ -108,7 +109,7 @@ describe('page content', () => {
       [
         { detail: 'content stream 0 cannot be read: invalid zlib header', reason: 'stream-data' },
         { detail: 'content stream 1 cannot be read: the JBIG2Decode filter is not supported for decoding', reason: 'stream-filter' },
-        { detail: "the page's Contents cannot be read: object 7 is not at its cross-reference offset", reason: 'xref-entry-offset' },
+        { detail: 'content stream 3 cannot be read: object 7 is not at its cross-reference offset', reason: 'xref-entry-offset' },
       ],
     ]);
   });
