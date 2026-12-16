@@ -38,6 +38,7 @@ import {
   listFontFaces,
   listFonts,
   loadDocument,
+  mustPropagate,
   ownedCopy,
   parseOpenTypeFont,
   pdfDate,
@@ -167,6 +168,7 @@ describe('public API', () => {
         'md5',
         'mm',
         'multiply',
+        'mustPropagate',
         'negate',
         'orderGlyphs',
         'ownedCopy',
@@ -217,6 +219,19 @@ describe('public API', () => {
 });
 
 const integers = (...values: ReadonlyArray<number>) => values.map(value => ({ kind: 'integer', value }));
+
+// The PdfwrightError `run` throws; anything else it throws is thrown on.
+const thrown = (run: () => void): PdfwrightError | undefined => {
+  try {
+    run();
+  } catch (error: unknown) {
+    if (error instanceof PdfwrightError) {
+      return error;
+    }
+    throw error;
+  }
+  return undefined;
+};
 
 const expectExhausted = (operation: () => void): void => {
   expect(operation).toThrow(ResourceLimitError);
@@ -503,6 +518,31 @@ describe('@pdfwright/core', () => {
     expect(tightened(4)().data).toStrictEqual(latin1Bytes('abcd'));
     expect(tightened(3)).toThrow(ResourceLimitError);
     expect(tightened(3)).toThrow(expect.objectContaining({ reason: 'max-decoded-bytes' }));
+  });
+
+  it('tells the errors a tolerant reader lets through from a refusal it may tolerate', () => {
+    const { bytes } = buildPdf([
+      {
+        xref: 'classic',
+        trailer: '/Root 1 0 R',
+        objects: [
+          { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+          { number: 2, body: '<</Type/Pages/Kids[]/Count 0>>' },
+          { number: 3, body: streamBody('', 'abcd') },
+        ],
+      },
+    ]);
+    const stream = pdfReference(3, 0);
+    const document = loadDocument(bytes);
+    const decodeLimit = thrown(() => document.decodeStream(stream, { maxDecodedBytes: 3 }));
+    const budgetLimit = thrown(() => createBudget([document], { maxProcessedBytes: 3 }).run(() => document.decodeStream(stream)));
+    const shortRead = thrown(() => loadDocument({ byteLength: bytes.length, read: (_offset, target) => target.length - 1 }));
+    expect([decodeLimit, budgetLimit, shortRead]).toStrictEqual([
+      expect.objectContaining({ reason: 'max-decoded-bytes' }),
+      expect.objectContaining({ reason: 'max-processed-bytes' }),
+      expect.objectContaining({ reason: 'source-read-result' }),
+    ]);
+    expect([decodeLimit, budgetLimit, shortRead].map(mustPropagate)).toStrictEqual([false, true, true]);
   });
 
   it('reads the encoded and decoded bytes of a loaded stream', () => {

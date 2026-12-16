@@ -280,9 +280,17 @@ describe('a call on another document made inside an operation', () => {
 });
 
 describe('mustPropagate', () => {
-  it('passes an allocation asked for with an invalid length through tolerant readers, and not an ordinary error', () => {
-    expect(mustPropagate(new AllocationLengthError(-1, 'a test array'))).toBe(true);
-    expect(mustPropagate(new Error('a test array'))).toBe(false);
+  it('passes the internal errors of a library defect and those the exported predicate passes through tolerant readers, and not an ordinary error or a tolerated limit', () => {
+    expect(
+      [
+        new AllocationLengthError(-1, 'a test array'),
+        new OperationScopeError(),
+        new ResourceLimitError('stopped', 'a test stop'),
+        new InvalidArgumentError('a test read', 'source-read-result'),
+        new ResourceLimitError('max-decoded-bytes', 'a test limit'),
+        new Error('a test array'),
+      ].map(mustPropagate),
+    ).toStrictEqual([true, true, true, true, false, false]);
   });
 });
 
@@ -627,7 +635,7 @@ describe('every public entry point that takes a document', () => {
     compareDocuments: document => core.compareDocuments(document, loadDocument(variant, { maxProcessedBytes: budget })),
   } as const satisfies Record<TakesDocument, (document: LoadedDocument) => void>;
 
-  // The function exports that take no loaded document: values, bytes, profiles, created documents, or text already extracted. loadDocument is an operation of its own, tested above.
+  // The function exports that take no loaded document: values, bytes, profiles, created documents, text already extracted, or a caught error. loadDocument is an operation of its own, tested above.
   const takesNoDocument = [
     'EncryptedDocumentError',
     'InvalidArgumentError',
@@ -672,6 +680,7 @@ describe('every public entry point that takes a document', () => {
     'md5',
     'mm',
     'multiply',
+    'mustPropagate',
     'negate',
     'orderGlyphs',
     'ownedCopy',
