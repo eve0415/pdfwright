@@ -45,6 +45,7 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `glyph-source-text` — Source text is not a well-formed UTF-16 string.
  * - `glyph-font` — A glyph run uses invalid font metrics or a font that is not embedded in this document.
  * - `text-marks` — The mark placement mode is unsupported.
+ * - `text-missing-glyph` — The `missingGlyph` mode of `show` is unsupported.
  * - `layout-tag` — An OpenType script or language system tag is not one to four printable ASCII characters.
  * - `font-face-required` — A font collection was read without a face to select.
  * - `font-face` — A face index or PostScript name selects no face of the font file, or a face index is not a safe integer of 0 or more.
@@ -110,6 +111,7 @@ export type InvalidArgumentReason =
   | 'glyph-source-text'
   | 'glyph-font'
   | 'text-marks'
+  | 'text-missing-glyph'
   | 'layout-tag'
   | 'font-face-required'
   | 'font-face'

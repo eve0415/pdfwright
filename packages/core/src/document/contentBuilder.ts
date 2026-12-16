@@ -1,5 +1,5 @@
 import type { EncodedGlyphRun, GlyphCluster } from '../font/embed/glyphRun.ts';
-import type { PreparedText } from '../font/embed/textRun.ts';
+import type { MissingGlyph, PreparedText } from '../font/embed/textRun.ts';
 import type { Length } from '../length/length.ts';
 import type { Rational } from '../number/decimal.ts';
 import type { DeviceColor } from './color.ts';
@@ -86,7 +86,7 @@ export interface ContentHooks {
   registerGroup?: (group: PdfGroup) => string;
   registerForm?: (form: PdfForm) => { readonly name: string; readonly reset: string };
   registerFont?: (font: PdfFont) => string;
-  prepareText?: (font: PdfFont, text: string, placeMarks: boolean) => PreparedText;
+  prepareText?: (font: PdfFont, text: string, placeMarks: boolean, missingGlyph: MissingGlyph) => PreparedText;
   prepareGlyphs?: (font: PdfFont, clusters: ReadonlyArray<GlyphCluster>) => EncodedGlyphRun;
   // The blending colour space paint is composited in; DeviceCMYK when omitted.
   blendingSpace?: BlendingSpace;
@@ -633,11 +633,11 @@ export const createContentBuilder = (fractionDigits: number, hooks: ContentHooks
               }
               return name;
             },
-            prepareText: (font, text, placeMarks) => {
+            prepareText: (font, text, placeMarks, missingGlyph) => {
               if (hooks.prepareText === undefined) {
                 throw new ValidationError('this content has no document to encode text with');
               }
-              return hooks.prepareText(font, text, placeMarks);
+              return hooks.prepareText(font, text, placeMarks, missingGlyph);
             },
             prepareGlyphs: (font, clusters) => {
               if (hooks.prepareGlyphs === undefined) {
