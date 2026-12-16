@@ -1165,6 +1165,46 @@ describe('a full rewrite of a document read from a random-access source', () => 
     ]);
   });
 
+  it('stops reading the bytes after %%EOF at the first that is not white space, and drops them', () => {
+    const bytes = latin1Bytes(`${latin1Text(rewrittenFile('classic'))}${' '.repeat(3 * PAGE)}`);
+    const reads: Array<readonly [number, number]> = [];
+    const document = loadDocument(sourceOf(bytes, reads), REREAD);
+    reads.length = 0;
+    const saved = document.save({ mode: 'full', fileIdentifier: [latin1Bytes('first'), latin1Bytes('second')] });
+    expect(saved.warnings).toStrictEqual([
+      { code: 'junk-dropped', detail: '12309 bytes after the located %%EOF are left out, including any incomplete update or objects there' },
+    ]);
+    // The search for startxref reads the pages of the white space back from the end. After the 256 bytes that hold %%EOF, the check of the bytes after it stops at the comment there, in a page the cache holds, and reads no page of the white space.
+    expect(reads).toStrictEqual([
+      [47_226, PAGE],
+      [45_056, PAGE],
+      [40_960, PAGE],
+      [36_864, PAGE],
+      [32_768, PAGE],
+      [38_992, 256],
+      [0, PAGE],
+      [16_384, PAGE],
+      [28_672, PAGE],
+      [49_152, 2170],
+      [45_056, PAGE],
+      [40_960, PAGE],
+      [36_864, PAGE],
+      [32_768, PAGE],
+      [28_672, PAGE],
+      [16_384, PAGE],
+      [20_480, PAGE],
+      [24_576, PAGE],
+      [28_672, PAGE],
+      [32_651, PAGE],
+      [32_651, 2 * PAGE],
+      [36_864, PAGE],
+      [0, PAGE],
+      [16_384, PAGE],
+      [28_672, PAGE],
+      [20_309, 28],
+    ]);
+  });
+
   it('reads a value it writes again across pages of the source in one read, past the page cache', () => {
     const reads: Array<readonly [number, number]> = [];
     const document = loadDocument(sourceOf(rewrittenFile('stream'), reads), REREAD);
