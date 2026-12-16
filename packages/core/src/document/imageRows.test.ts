@@ -17,8 +17,10 @@ import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { adler32 } from '../flate/adler32.ts';
 import { deflateZlib } from '../flate/deflate.ts';
 import { walkPaints } from '../inspect/paints/walkPaints.ts';
+import { decodeJpeg, decodeJpegRows } from '../jpeg/decodeJpeg.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfInteger, pdfName, pdfReference, pdfString } from '../object/pdfObject.ts';
+import { DC_CATEGORIES, dcBits, dcJpeg, entropyBytes, jpeg, layout, Q_EIGHT, segment, sof, sos } from '../testing/jpegFixture.ts';
 import { buildPdf, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 import { atCuts, atEveryCut, cutPositions } from '../testing/streamCuts.ts';
 
@@ -391,6 +393,23 @@ const convert = (document: LoadedDocument): void => {
   convertToCmyk(document, { sourceRgbProfile: srgbBytes, outputProfile: fograBytes, outputIntent: { outputConditionIdentifier: 'FOGRA28' } });
 };
 
+// The rows decodeJpeg gives for `data`, under `colorTransform` when it is given.
+const decoded = (data: Uint8Array, colorTransform?: 0 | 1): Array<Uint8Array> => [
+  ...decodeJpeg(data, colorTransform === undefined ? {} : { colorTransform }).rows(),
+];
+
+// A DCTDecode image of `width` by `height` samples of 8 bits in the device space `space`, behind `filters`.
+const dct = (space: string, width: number, height: number, filters: ReadonlyArray<string> = ['DCTDecode']) => ({
+  Width: pdfInteger(width),
+  Height: pdfInteger(height),
+  ColorSpace: pdfName(space),
+  BitsPerComponent: pdfInteger(8),
+  Filter: pdfArray(filters.map(name => pdfName(name))),
+});
+
+// DecodeParms giving a ColorTransform of `value` (ISO 32000-1:2008, 7.4.8, Table 13).
+const colorTransform = (value: number) => ({ DecodeParms: pdfDictionary(dictionaryOf({ ColorTransform: pdfInteger(value) })) });
+
 describe('imageRows', () => {
   describe('predictors', () => {
     it.each([
@@ -749,7 +768,7 @@ describe('imageRows', () => {
   });
 
   describe('refusals', () => {
-    it.each(['DCTDecode', 'JPXDecode', 'JBIG2Decode', 'CCITTFaxDecode', 'BrotliDecode'])('refuses %s from the call, before any row is read', name => {
+    it.each(['JPXDecode', 'JBIG2Decode', 'CCITTFaxDecode', 'BrotliDecode'])('refuses %s from the call, before any row is read', name => {
       const document = load();
       const reference = addImage(document, { ...gray(2, 2), Filter: pdfArray([pdfName('ASCIIHexDecode'), pdfName(name)]) }, Uint8Array.of(0x3e));
       expect(() => document.imageRows(reference)).toThrow(UnsupportedFeatureError);
@@ -866,6 +885,248 @@ describe('imageRows', () => {
     });
   });
 
+  describe('DCTDecode', () => {
+    interface Frame {
+      readonly width: number;
+      readonly height: number;
+      readonly sampling?: ReadonlyArray<number>;
+    }
+
+    // The DC differences, in decoding order, of a frame whose every data unit is one level, 128 plus a target that differs between neighbours and between components, so that rows of different data units differ and a colour transform changes the samples (ITU-T T.81 (1992), A.2.3 and F.1.2.1).
+    const differencesOf = (frame: Frame): Array<number> => {
+      const { factors, mcuColumns, mcuRows } = layout(frame);
+      const last = factors.map(() => 0);
+      const differences: Array<number> = [];
+      for (let mcu = 0; mcu < mcuColumns * mcuRows; mcu++) {
+        for (const [component, factor] of factors.entries()) {
+          for (let unit = 0; unit < factor.horizontal * factor.vertical; unit++) {
+            const target = ((differences.length * 37) % 61) - 30 + component * 13;
+            differences.push(target - (last[component] ?? 0));
+            last[component] = target;
+          }
+        }
+      }
+      return differences;
+    };
+
+    const sequential = (frame: Frame, before?: ReadonlyArray<ReadonlyArray<number>>): Uint8Array =>
+      dcJpeg({ ...frame, differences: differencesOf(frame), ...(before === undefined ? null : { before }) });
+
+    // The same data units as a progressive frame (SOF2) of one grey component with a single DC first scan (ITU-T T.81 (1992), G.1.2.1), which keeps the coefficients of every data unit until its rows are read.
+    const progressive = (frame: Frame): Uint8Array =>
+      jpeg(
+        [Q_EIGHT, DC_CATEGORIES, sof({ ...frame, components: [[1, 0x11, 0]], marker: 0xc2 }), sos([[1, 0x00]], [0, 0, 0])],
+        entropyBytes(differencesOf(frame).map(dcBits).join('')),
+      );
+
+    const GREY = sequential({ width: 16, height: 24 });
+    const SUBSAMPLED = sequential({ width: 32, height: 16, sampling: [0x22, 0x11, 0x11] });
+    // Adobe Technical Note #5116: an APP14 segment of "Adobe", version 100, two flag words, then the transform, 2 for YCCK.
+    const ADOBE_YCCK = segment(0xee, [0x41, 0x64, 0x6f, 0x62, 0x65, 0, 100, 0, 0, 0, 0, 2]);
+    const CMYK_FRAME = { width: 16, height: 8, sampling: [0x11, 0x11, 0x11, 0x11] };
+    const CMYK = sequential(CMYK_FRAME, [ADOBE_YCCK]);
+    const PROGRESSIVE = progressive({ width: 16, height: 16 });
+
+    it('decodes every fixture to rows its colour transform changes, so that a read under the wrong transform differs', () => {
+      expect(decoded(SUBSAMPLED)).not.toStrictEqual(decoded(SUBSAMPLED, 0));
+      expect(decoded(CMYK)).not.toStrictEqual(decoded(sequential(CMYK_FRAME)));
+    });
+
+    it.each<readonly [string, string, Uint8Array, Entries, () => Array<Uint8Array>]>([
+      ['a grey frame', 'DeviceGray', GREY, {}, () => decoded(GREY)],
+      ['a 4:2:0 YCbCr frame, converted to RGB under the absent ColorTransform’s default of 1', 'DeviceRGB', SUBSAMPLED, {}, () => decoded(SUBSAMPLED)],
+      ['the same frame under ColorTransform 0, as stored', 'DeviceRGB', SUBSAMPLED, colorTransform(0), () => decoded(SUBSAMPLED, 0)],
+      ['a YCCK frame that an Adobe marker converts to CMYK over ColorTransform 0', 'DeviceCMYK', CMYK, colorTransform(0), () => decoded(CMYK)],
+      ['a progressive frame', 'DeviceGray', PROGRESSIVE, {}, () => decoded(PROGRESSIVE)],
+    ])('yields the rows decodeJpeg gives for %s (ISO 32000-1:2008, 7.4.8)', (_name, space, data, entries, expected) => {
+      const document = load();
+      const { width, height } = decodeJpeg(data);
+      const reference = addImage(document, { ...dct(space, width, height), ...entries }, data);
+      expect(readRows(document, reference)).toStrictEqual(expected());
+    });
+
+    it('decodes the filters before DCTDecode first', () => {
+      const document = load();
+      const reference = addImage(document, dct('DeviceGray', 16, 24, ['FlateDecode', 'DCTDecode']), deflateZlib(GREY));
+      expect(readRows(document, reference)).toStrictEqual(decoded(GREY));
+    });
+
+    it.each([
+      ['wider and taller than', 8, 8],
+      ['narrower and shorter than', 40, 40],
+    ])('yields the rows of a frame %s Width and Height, which the frame takes precedence over', (_name, width, height) => {
+      const document = load();
+      const rows = readRows(document, addImage(document, dct('DeviceGray', width, height), GREY));
+      expect(rows.map(row => row.length)).toStrictEqual(Array.from({ length: 24 }, () => 16));
+      expect(rows).toStrictEqual(decoded(GREY));
+    });
+
+    it.each<readonly [string, string, Uint8Array, number]>([
+      ['a grey frame 16 samples wide', 'DeviceGray', GREY, 16],
+      ['an RGB frame 32 samples wide', 'DeviceRGB', SUBSAMPLED, 96],
+    ])('reads %s under a maxRowBytes of its row and refuses it a byte lower from the call, whatever Width says', (_name, space, data, row) => {
+      const document = load();
+      const reference = addImage(document, dct(space, 1000, 2), data);
+      expect(readRows(document, reference, { maxRowBytes: row })).toStrictEqual(decoded(data));
+      expect(() => document.imageRows(reference, { maxRowBytes: row - 1 })).toThrow(ResourceLimitError);
+      expect(() => document.imageRows(reference, { maxRowBytes: row - 1 })).toThrow(expect.objectContaining({ reason: 'max-row-bytes' }));
+    });
+
+    it('reads a progressive frame under a maxCoefficientBytes of its coefficient bytes and refuses it a byte lower from the call', () => {
+      const document = load();
+      const reference = addImage(document, dct('DeviceGray', 16, 16), PROGRESSIVE);
+      // Four blocks of 64 coefficients of 2 bytes each.
+      expect(decodeJpeg(PROGRESSIVE).coefficientBytes).toBe(512);
+      expect(readRows(document, reference, { maxCoefficientBytes: 512 })).toStrictEqual(decoded(PROGRESSIVE));
+      expect(() => document.imageRows(reference, { maxCoefficientBytes: 511 })).toThrow(ResourceLimitError);
+      expect(() => document.imageRows(reference, { maxCoefficientBytes: 511 })).toThrow(expect.objectContaining({ reason: 'max-coefficient-bytes' }));
+      // A sequential frame in one scan keeps no coefficients.
+      const grey = addImage(document, dct('DeviceGray', 16, 24), GREY);
+      expect(readRows(document, grey, { maxCoefficientBytes: 1 })).toStrictEqual(decoded(GREY));
+    });
+
+    it("counts the output of the filters before DCTDecode against maxFilterOutputBytes, and not the JPEG's own rows", () => {
+      const large = sequential({ width: 64, height: 64 });
+      const document = load();
+      const reference = addImage(document, dct('DeviceGray', 64, 64, ['ASCIIHexDecode', 'DCTDecode']), new TextEncoder().encode(`${large.toHex()}>`));
+      // The ASCIIHexDecode output is the JPEG, far shorter than the 4,096 bytes of its rows.
+      expect(large.length).toBeLessThan(1024);
+      expect(readRows(document, reference, { maxFilterOutputBytes: large.length })).toStrictEqual(decoded(large));
+      expect(() => document.imageRows(reference, { maxFilterOutputBytes: large.length - 1 })).toThrow(ResourceLimitError);
+      expect(() => document.imageRows(reference, { maxFilterOutputBytes: large.length - 1 })).toThrow(
+        expect.objectContaining({ reason: 'max-filter-output-bytes' }),
+      );
+    });
+
+    it('refuses DCTDecode before another filter from the call', () => {
+      const document = load();
+      const reference = addImage(document, dct('DeviceGray', 16, 24, ['DCTDecode', 'FlateDecode']), deflateZlib(GREY));
+      expect(() => document.imageRows(reference)).toThrow(UnsupportedFeatureError);
+      expect(() => document.imageRows(reference)).toThrow(expect.objectContaining({ reason: 'stream-filter' }));
+    });
+
+    it.each<readonly [string, Uint8Array, Entries]>([
+      ['an RGB frame in DeviceGray', SUBSAMPLED, dct('DeviceGray', 32, 16)],
+      ['a grey frame in DeviceRGB', GREY, dct('DeviceRGB', 16, 24)],
+      ['a BitsPerComponent of 4', GREY, { ...dct('DeviceGray', 16, 24), BitsPerComponent: pdfInteger(4) }],
+      ['an image mask', GREY, { ...dct('DeviceGray', 16, 24), ImageMask: { kind: 'boolean', value: true }, BitsPerComponent: pdfInteger(1) }],
+    ])('refuses %s with image-invalid from the call', (_name, data, entries) => {
+      const document = load();
+      const reference = addImage(document, entries, data);
+      expect(() => document.imageRows(reference)).toThrow(ParseError);
+      expect(() => document.imageRows(reference)).toThrow(expect.objectContaining({ reason: 'image-invalid' }));
+    });
+
+    it('refuses a ColorTransform other than 0 or 1 with stream-filter from the call (ISO 32000-1:2008, 7.4.8, Table 13)', () => {
+      const document = load();
+      const reference = addImage(document, { ...dct('DeviceRGB', 32, 16), ...colorTransform(2) }, SUBSAMPLED);
+      expect(() => document.imageRows(reference)).toThrow(ParseError);
+      expect(() => document.imageRows(reference)).toThrow(expect.objectContaining({ reason: 'stream-filter' }));
+    });
+
+    it('refuses damaged data of a filter before DCTDecode from the call', () => {
+      const document = load();
+      const reference = addImage(document, dct('DeviceGray', 16, 24, ['FlateDecode', 'DCTDecode']), deflateZlib(GREY).subarray(0, 20));
+      expect(() => document.imageRows(reference)).toThrow(ParseError);
+      expect(() => document.imageRows(reference)).toThrow(expect.objectContaining({ reason: 'stream-data' }));
+    });
+
+    it('yields the rows of a sequential scan decoded before its data ends, then throws image-truncated', () => {
+      const cut = GREY.subarray(0, GREY.length - 6);
+      const expected = rowsUntilError(decodeJpegRows(cut).jpeg.rows());
+      expect(expected.rows.length).toBe(8);
+      const document = load();
+      const read = readUntilError(document, addImage(document, dct('DeviceGray', 16, 24), cut));
+      expect(read.rows).toStrictEqual(expected.rows);
+      expect(read.error).toBeInstanceOf(ParseError);
+      expect(read.error).toMatchObject({ reason: 'image-truncated' });
+    });
+
+    it('gives onWarning the FlateDecode trailer warnings of a filter before DCTDecode once every row is yielded', () => {
+      const document = load();
+      const reference = addImage(document, dct('DeviceGray', 16, 24, ['FlateDecode', 'DCTDecode']), damagedLast(deflateZlib(GREY)));
+      const warnings: Array<string> = [];
+      const rows: Array<Uint8Array> = [];
+      const atLastRow: Array<number> = [];
+      for (const row of document.imageRows(reference, {
+        onWarning: warning => {
+          warnings.push(warning.code);
+        },
+      })) {
+        rows.push(row);
+        if (rows.length === 24) {
+          atLastRow.push(warnings.length);
+        }
+      }
+      expect({ rows, warnings, atLastRow }).toStrictEqual({ rows: decoded(GREY), warnings: ['flate-checksum-mismatch'], atLastRow: [0] });
+      expect(document.decodeStream(reference, { imageFilters: 'stop' }).warnings.map(({ code }) => code)).toStrictEqual(['flate-checksum-mismatch']);
+    });
+
+    it('reports an indirect ColorTransform to onIndirectRead and reads under it', () => {
+      const document = loadDocument(
+        buildPdf([
+          {
+            xref: 'classic',
+            trailer: '/Root 1 0 R',
+            objects: [
+              { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+              { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+              { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 10 10]>>' },
+              {
+                number: 4,
+                body: streamBody(
+                  '/Type/XObject/Subtype/Image/Width 32/Height 16/ColorSpace/DeviceRGB/BitsPerComponent 8/Filter/DCTDecode/DecodeParms<</ColorTransform 5 0 R>>',
+                  latin1Text(SUBSAMPLED),
+                ),
+              },
+              { number: 5, body: '0' },
+            ],
+          },
+        ]).bytes,
+      );
+      expect(observe(onIndirectRead => readRows(document, pdfReference(4, 0), { onIndirectRead }))).toStrictEqual([[5], decoded(SUBSAMPLED, 0)]);
+    });
+
+    it('reads a JPEG alone in a source read in pages no further than the page that holds its EOI marker', () => {
+      const PAGE = 4096;
+      const data = new Uint8Array(6 * PAGE).fill(0x6a);
+      data.set(GREY);
+      const bytes = buildPdf([
+        {
+          xref: 'classic',
+          trailer: '/Root 1 0 R',
+          objects: [
+            { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+            { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+            { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 10 10]>>' },
+            {
+              number: 4,
+              body: streamBody('/Type/XObject/Subtype/Image/Width 16/Height 24/ColorSpace/DeviceGray/BitsPerComponent 8/Filter/DCTDecode', latin1Text(data)),
+            },
+          ],
+        },
+      ]).bytes;
+      const start = latin1Text(bytes).indexOf(latin1Text(GREY));
+      const reads: Array<number> = [];
+      const document = loadDocument(
+        {
+          byteLength: bytes.length,
+          read(offset: number, target: Uint8Array): number {
+            reads.push(offset);
+            target.set(bytes.subarray(offset, offset + target.length));
+            return target.length;
+          },
+        },
+        { sourcePageBytes: PAGE, sourceCacheBytes: 2 * PAGE },
+      );
+      reads.length = 0;
+      expect(readRows(document, pdfReference(4, 0))).toStrictEqual(decoded(GREY));
+      const end = (Math.floor((start + GREY.length - 1) / PAGE) + 1) * PAGE;
+      expect(reads.filter(offset => offset >= end)).toStrictEqual([]);
+      expect(reads.filter(offset => offset >= start)).not.toStrictEqual([]);
+    });
+  });
+
   describe('limits', () => {
     it('reads an image row of maxRowBytes and refuses one a byte longer from the call', () => {
       const document = load();
@@ -931,17 +1192,27 @@ describe('imageRows', () => {
       expect(() => document.imageRows(pastLimit)).toThrow(expect.objectContaining({ reason: 'max-row-bytes' }));
     });
 
-    it.each([null, false, 17, 'options', { maxRowBytes: -1 }, { maxRowBytes: 0.5 }, { maxRowBytes: '8' }, { predictorRows: 'none' }, { predictorRows: true }])(
-      'refuses the options %j',
-      options => {
-        const document = load();
-        const reference = addImage(document, gray(1, 1), Uint8Array.of(1));
-        const objects = internalObjects(document);
-        const open = () => withDocumentOperation(document, () => openImageRows(objects, reference, Number.MAX_SAFE_INTEGER, options));
-        expect(open).toThrow(InvalidArgumentError);
-        expect(open).toThrow(expect.objectContaining({ reason: 'stream-options' }));
-      },
-    );
+    it.each([
+      null,
+      false,
+      17,
+      'options',
+      { maxRowBytes: -1 },
+      { maxRowBytes: 0.5 },
+      { maxRowBytes: '8' },
+      { predictorRows: 'none' },
+      { predictorRows: true },
+      { maxCoefficientBytes: 0 },
+      { maxCoefficientBytes: 1.5 },
+      { maxCoefficientBytes: '8' },
+    ])('refuses the options %j', options => {
+      const document = load();
+      const reference = addImage(document, gray(1, 1), Uint8Array.of(1));
+      const objects = internalObjects(document);
+      const open = () => withDocumentOperation(document, () => openImageRows(objects, reference, Number.MAX_SAFE_INTEGER, options));
+      expect(open).toThrow(InvalidArgumentError);
+      expect(open).toThrow(expect.objectContaining({ reason: 'stream-options' }));
+    });
   });
 
   describe('charges', () => {

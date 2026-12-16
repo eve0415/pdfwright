@@ -68,6 +68,7 @@ const expectedInputs = {
   unfilteredImageRowsSource: 'f1255a47dcaa56183b5880fa76c2deed295c6fd167d6d70d22e3ff8879eee398',
   failedPredictorImageSource: '165d6062cccf1dfc11346a97e6bce781cdb2d7b362b44987c508b995eab7d0fd',
   trailerStepImageSource: '4121b1c49854e9b1379394aeff23877a1f03f5020917da5f45b119fe82ddb5f8',
+  dctImageRowsSource: 'be946f7135f6efd3e132af28b0078d84e2b68b52daf355a463f422fdc578d810',
   colorSpaceRangeImageSource: '20e409c2d75eaee8fdf8be259f937ebdb62db5fe1ecd4a4cff6359ab9309dc2e',
   wrongLengthSource: '2df71fd1dfbecc6319bc429506ac5a81cbb527b44730b6b4c121326635dd00b3',
   blankRunSource: '3de8dc4e698c80408d1bf8cba23411e45ad2635bf435bca2ea3bac8fd9e8707d',
@@ -980,6 +981,17 @@ const trailerStepImageSource = (): Uint8Array<ArrayBuffer> => {
         latin1Text(deflateZlib(latin1Bytes(`${samples.toHex()}${' '.repeat(262_144)}>`))),
       ),
     },
+  ]);
+};
+
+// A grey baseline JPEG of 64 by 64 samples, its DC terms about 90 above and below 128 in turn, as object 10 alone behind DCTDecode and as object 11 behind FlateDecode then DCTDecode: reading its rows charges the JPEG's own output, and for object 11 the call is charged the FlateDecode decode of its data first.
+const dctImageRowsSource = (): Uint8Array<ArrayBuffer> => {
+  const targets = Array.from({ length: 64 }, (_, index) => (index % 2 === 0 ? 90 : -90) + ((index * 37) % 61) - 30);
+  const jpeg = dcJpeg({ width: 64, height: 64, differences: targets.map((target, index) => target - (targets[index - 1] ?? 0)) });
+  const image = '/Type/XObject/Subtype/Image/Width 64/Height 64/ColorSpace/DeviceGray/BitsPerComponent 8';
+  return onePage('', FILL, [
+    { number: 10, body: streamBody(`${image}/Filter/DCTDecode`, latin1Text(jpeg)) },
+    { number: 11, body: streamBody(`${image}/Filter[/FlateDecode/DCTDecode]`, latin1Text(deflateZlib(jpeg))) },
   ]);
 };
 
@@ -3210,6 +3222,7 @@ const inputs = {
   unfilteredImageRowsSource: unfilteredImageRowsSource(),
   failedPredictorImageSource: failedPredictorImageSource(),
   trailerStepImageSource: trailerStepImageSource(),
+  dctImageRowsSource: dctImageRowsSource(),
   colorSpaceRangeImageSource: colorSpaceRangeImageSource(),
   wrongLengthSource: wrongLengthSource(),
   blankRunSource: blankRunSource(),
@@ -3935,6 +3948,16 @@ const chargeMeasurements = () => {
         },
         65_536,
       ),
+    ...Object.fromEntries(
+      Object.entries({ dct: 10, dctAfterFlate: 11 }).map(([name, number]) => [
+        `imageRows.${name}`,
+        () =>
+          charged(inputs.dctImageRowsSource, document => {
+            const rows = Array.from(document.imageRows(pdfReference(number, 0)));
+            expect(rows.map(row => row.length)).toStrictEqual(Array.from({ length: 64 }, () => 64));
+          }),
+      ]),
+    ),
     'imageRows.colorSpaceRangeCall': () =>
       charged(inputs.colorSpaceRangeImageSource, document => {
         document.imageRows(pdfReference(10, 0));
