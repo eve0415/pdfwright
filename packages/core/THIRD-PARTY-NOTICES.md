@@ -133,6 +133,7 @@ This profile is made available by the International Color Consortium, and may be
 - Use: the characters whose Vertical_Orientation is Tu or Tr, which text comparison expects to find drawn with vertical alternates, generated into `src/inspect/text/verticalOrientation.ts` by `scripts/generateVerticalOrientation.ts`, which keeps the Tu and Tr lines and drops their comments.
 - Source: <https://www.unicode.org/Public/18.0.0/ucd/EastAsianWidth.txt>, Unicode 18.0.0 (sha256 `a0cf29eacd00cfcaec4381c6b7c281685f18dbb4e7ff82b4076ccb342ca839aa`).
 - Use: the characters whose East_Asian_Width is F or W, whose glyphs text comparison expects to be one em wide, generated into `src/inspect/text/eastAsianWidth.ts` by `scripts/generateEastAsianWidth.ts`, which keeps the F and W ranges and drops the rest.
+- Use: also the characters whose East_Asian_Width is A, F, W or H, which line breaking reads, generated into `src/font/lineBreak/lineBreakProperties.ts` by `scripts/generateLineBreak.ts`, which keeps those ranges and drops the rest.
 - Source: <https://www.unicode.org/Public/18.0.0/ucd/UnicodeData.txt>, Unicode 18.0.0 (sha256 `0736451de439ae7baf1425136617da495e09ee5afbe6e394374db7009ea08950`).
 - Use: `scripts/generateCombiningClasses.ts` keeps the Mn, Mc and Me code points and the Below and Above canonical combining classes for Mn and Me in `src/font/fontFile/combiningClasses.ts`.
 - Source: <https://www.unicode.org/Public/18.0.0/ucd/DerivedCoreProperties.txt>, Unicode 18.0.0 (sha256 `09c928886a178fcafd93c29e4bd59073a058e5a100b716d425cb563ab50f68c9`).
@@ -141,6 +142,12 @@ This profile is made available by the International Color Consortium, and may be
 - Use: `scripts/generateCombiningClasses.ts` keeps the ranges assigned by Unicode 16.0 in `src/font/fontFile/combiningClasses.ts` for canonical composition.
 - Source: <https://www.unicode.org/Public/18.0.0/ucd/Scripts.txt>, Unicode 18.0.0 (sha256 `0071fd81b6aeae25f6e8bce8efec3066a6476a91b49bdb2f52dc76e817862a6a`).
 - Use: the Unicode Script of each character that vertical text chooses OpenType `vert` substitutions by, generated into `src/font/embed/unicodeScripts.ts` by `scripts/generateUnicodeScripts.ts`, which keeps the Common, Inherited, Latin, Greek, Cyrillic, Han, Hiragana, Katakana, Hangul and Bopomofo ranges and drops the rest.
+- Source: <https://www.unicode.org/Public/18.0.0/ucd/LineBreak.txt>, Unicode 18.0.0 (sha256 `ae8cf1970c73f3f1a12d77852df96c4b2b1723ca8b388e36bb5739250c6849de`).
+- Use: the Line_Break class of each character that `lineBreaks` reads, generated into `src/font/lineBreak/lineBreakProperties.ts` by `scripts/generateLineBreak.ts`, which resolves AI, SA, SG and XX as UAX #14 LB1 gives in the absence of other criteria, splits QU by General_Category, leaves out AL, the class of every code point it does not list, and drops the comments.
+- Source: <https://www.unicode.org/Public/18.0.0/ucd/extracted/DerivedGeneralCategory.txt>, Unicode 18.0.0 (sha256 `d6b151d2d40ee9b1876d26f417980f45ffae47b6055ccf7203cb31f07a030f94`).
+- Use: `scripts/generateLineBreak.ts` reads the General_Category values Mn, Mc, Pi, Pf and Cn to resolve and split the Line_Break classes and to find the unassigned Extended_Pictographic code points in `src/font/lineBreak/lineBreakProperties.ts`.
+- Source: <https://www.unicode.org/Public/18.0.0/ucd/emoji/emoji-data.txt>, Unicode 18.0.0 (sha256 `80d00f8e616a0ef27fd6b8de3b758c06383b5d917e2977709578e68baf733bf1`).
+- Use: `scripts/generateLineBreak.ts` keeps the Extended_Pictographic code points that are unassigned in `src/font/lineBreak/lineBreakProperties.ts`.
 - Copyright: "© 2026 Unicode®, Inc.".
 - Licence: Unicode License v3, which each file points to through <https://www.unicode.org/terms_of_use.html>, the text of <https://www.unicode.org/license.txt> (sha256 `e7a93b009565cfce55919a381437ac4db883e9da2126fa28b91d12732bc53d96`):
 
