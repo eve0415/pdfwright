@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { createBudget } from '../document/budget.ts';
 import { loadDocument } from '../document/loadDocument.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
+import { streamBody } from '../testing/pdfBuilder.ts';
 import { textPdfBytes } from '../testing/textPdf.ts';
 
 import { renderPage } from './renderPage.ts';
@@ -86,6 +87,43 @@ describe('renderPage maxHeldBytes', () => {
     expect([18_200, 24_000].map(maxHeldBytes => rendered({ maxRenderBytes: 6000, maxHeldBytes }).warnings)).toStrictEqual([
       [['paint-not-drawn', 'max-render-bytes']],
       [['paint-not-drawn', 'max-render-bytes']],
+    ]);
+  });
+
+  it('draws an image whose buffers it refuses as the placeholder, as maxRenderBytes does, and the image one byte above', () => {
+    // A 2 by 1 image whose ASCIIHexDecode filter reserves its stage's buffers, which are most of what the call holds.
+    const image = textPdfBytes({
+      pages: [{ content: 'q 4 0 0 2 0 0 cm /Im Do Q', resources: '/XObject<</Im 10 0 R>>', entries: '/CropBox[0 0 4 2]' }],
+      objects: [
+        {
+          number: 10,
+          body: streamBody('/Type/XObject/Subtype/Image/Width 2/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8/Filter/ASCIIHexDecode', '00FF>'),
+        },
+      ],
+    });
+    expect([
+      rendered({ maxHeldBytes: 131_764 }, image).warnings,
+      rendered({ maxHeldBytes: 131_763 }, image).warnings,
+      rendered({ maxRenderBytes: 1000 }, image).warnings,
+    ]).toStrictEqual([[], [['image-over-limit', 'max-held-bytes']], [['image-over-limit', 'max-render-bytes']]]);
+  });
+
+  it('draws a transparency group whose buffer it refuses directly, as maxRenderBytes does, and buffers it one byte above', () => {
+    // A form drawn at alpha 0.5 as a transparency group of two overlapping fills.
+    const group = textPdfBytes({
+      pages: [{ content: '/A gs /Fm Do', resources: '/ExtGState<</A<</ca 0.5/CA 0.5>>>>/XObject<</Fm 10 0 R>>', entries: '/CropBox[0 0 4 2]' }],
+      objects: [
+        { number: 10, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 4 2]/Group<</S/Transparency>>', '1 0 0 rg 0 0 2 2 re f 0 0 1 rg 1 0 2 2 re f') },
+      ],
+    });
+    // At 3,474 the buffer is granted and the two fills inside it, which need more, are skipped; at 3,473 the buffer is refused and the fills are drawn directly.
+    expect([3478, 3474, 3473].map(maxHeldBytes => rendered({ maxHeldBytes }, group).warnings)).toStrictEqual([
+      [],
+      [
+        ['paint-not-drawn', 'max-held-bytes'],
+        ['paint-not-drawn', 'max-held-bytes'],
+      ],
+      [['transparency-approximated', 'max-held-bytes']],
     ]);
   });
 

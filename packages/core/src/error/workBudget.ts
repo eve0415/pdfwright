@@ -1,6 +1,5 @@
 import type { ResourceLimitReason } from './resourceLimitError.ts';
 
-import { isPaintRefusal } from './heldCount.ts';
 import { InvalidArgumentError } from './invalidArgumentError.ts';
 import { ResourceLimitError } from './resourceLimitError.ts';
 
@@ -273,11 +272,10 @@ export const sourceReadBytesBudget = (limit: number, enclosing: ReadonlyArray<Wo
 export const structureBytesBudget = (limit: number): WorkBudget =>
   new WorkBudget(limit, 'max-structure-bytes', `the placement processes more than maxStructureBytes (${String(limit)} bytes) reading objects it does not copy`);
 
-/** Whether an error is one of an operation's budgets running out, a placement's structure budget included, a stop a `shouldStop` callback asked for, a read the document's `beforeRead` callback refused, or a read of its RandomAccessSource that threw, was longer than the source accepts, past the operation's `maxSourceReadBytes` or whose array could not be allocated, or any other array the engine could not allocate, or a call's `maxHeldBytes` refusing a reservation the call owns, which every tolerant reader must let through; a refusal of a reservation one paint owns skips that paint instead (isPaintRefusal). */
+/** Whether an error is one of an operation's budgets running out, a placement's structure budget included, a stop a `shouldStop` callback asked for, a read the document's `beforeRead` callback refused, or a read of its RandomAccessSource that threw, was longer than the source accepts, past the operation's `maxSourceReadBytes` or whose array could not be allocated, or any other array the engine could not allocate, or a call's `maxHeldBytes` refusing what the call would hold, which every tolerant reader must let through; the renderer alone skips a paint whose own drawing buffers `maxHeldBytes` refuses (isPaintRefusal). */
 export const isExhausted = (error: unknown): error is ResourceLimitError =>
   error instanceof ResourceLimitError &&
-  ((error.reason === 'max-held-bytes' && !isPaintRefusal(error)) ||
-    error.reason === 'max-processed-bytes' ||
+  (error.reason === 'max-processed-bytes' ||
     error.reason === 'max-image-bytes' ||
     error.reason === 'max-structure-bytes' ||
     error.reason === 'stopped' ||
@@ -286,7 +284,8 @@ export const isExhausted = (error: unknown): error is ResourceLimitError =>
     error.reason === 'max-source-read-bytes' ||
     error.reason === 'source-read-failed' ||
     error.reason === 'source-read-allocation-failed' ||
-    error.reason === 'allocation-failed');
+    error.reason === 'allocation-failed' ||
+    error.reason === 'max-held-bytes');
 
 /** Whether an error is a RandomAccessSource's read returning what it must not, which every tolerant reader lets through as it lets an exhausted budget through. */
 export const isSourceRefusal = (error: unknown): boolean => error instanceof InvalidArgumentError && error.reason === 'source-read-result';

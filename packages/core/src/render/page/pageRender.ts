@@ -12,6 +12,7 @@ import type { RenderWarningKind } from './renderWarnings.ts';
 
 import { currentMeter } from '../../document/operation.ts';
 import { allocate } from '../../error/allocation.ts';
+import { isPaintRefusal } from '../../error/heldCount.ts';
 import { isExhausted } from '../../error/workBudget.ts';
 import { clipCoverage, stretchPageEdge } from '../clip.ts';
 import { compositeBand, compositeColours, compositeKnockout } from '../composite.ts';
@@ -126,7 +127,7 @@ export interface FillSurface {
 
 /**
  * Runs `run` with a fresh count of geometry work, whose records are taken through `held` when given, and charges what it counted when `run` returns or throws, so that work a limit ends is paid for as work that completes is.
- * When a budget of the operation stopped `run`, as a round arc's dropped points can, that budget's error is the one thrown, even if charging the counted work then passes another budget's limit.
+ * When a budget of the operation stopped `run`, as a round arc's dropped points can, that budget's error is the one thrown, even if charging the counted work then passes another budget's limit; a refusal of one paint's drawing buffers by `maxHeldBytes` is not such a budget, so that it is charged as `max-render-bytes` is.
  */
 export const withWork = <T>(charges: RenderCharges, run: (work: GeometryWork) => T, held?: HeldRecords): T => {
   const work = geometryWork(held);
@@ -134,7 +135,7 @@ export const withWork = <T>(charges: RenderCharges, run: (work: GeometryWork) =>
   try {
     result = run(work);
   } catch (error: unknown) {
-    if (!isExhausted(error)) {
+    if (!isExhausted(error) || isPaintRefusal(error)) {
       charges.work(work);
       throw error;
     }

@@ -480,14 +480,14 @@ describe('mustPropagate', () => {
     expect(mustPropagate(new InvalidArgumentError('a test argument'))).toBe(false);
   });
 
-  it('lets through a max-held-bytes refusal of what the call holds, and not one of what one paint holds, which skips that paint', () => {
+  it('judges max-held-bytes by its reason alone, including a refusal the renderer marks as one of a paint', () => {
     const paint = new ResourceLimitError('max-held-bytes', 'The render buffers would hold more');
     markPaintRefusal(paint);
     expect([
       mustPropagate(new ResourceLimitError('max-held-bytes', 'The page buffer would hold more')),
       mustPropagate(paint),
       isExhausted(paint),
-    ]).toStrictEqual([true, false, false]);
+    ]).toStrictEqual([true, true, true]);
   });
 
   it('lets through no other error, nor an object that only carries a listed reason', () => {
