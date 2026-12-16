@@ -131,8 +131,11 @@ describe('lineBreaks', () => {
   it('refuses a text that is not a string, options that are not an object and an unknown strictness', () => {
     expect(() => untyped(42)).toThrow(InvalidArgumentError);
     expect(() => untyped(42)).toThrow(expect.objectContaining({ reason: 'line-break-input', argument: 'text' }));
+    expect(() => untyped('a', null)).toThrow(InvalidArgumentError);
     expect(() => untyped('a', null)).toThrow(expect.objectContaining({ reason: 'line-break-input', argument: 'options' }));
+    expect(() => untyped('a', 'loose')).toThrow(InvalidArgumentError);
     expect(() => untyped('a', 'loose')).toThrow(expect.objectContaining({ reason: 'line-break-input', argument: 'options' }));
+    expect(() => untyped('a', { strictness: 'anywhere' })).toThrow(InvalidArgumentError);
     expect(() => untyped('a', { strictness: 'anywhere' })).toThrow(expect.objectContaining({ reason: 'line-break-input', argument: 'options.strictness' }));
     expect([untyped('a', {}), untyped('a', { strictness: undefined })]).toStrictEqual([[{ offset: 1, kind: 'mandatory' }], [{ offset: 1, kind: 'mandatory' }]]);
   });
