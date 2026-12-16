@@ -27,6 +27,7 @@ import { allocate } from '../../error/allocation.ts';
 import { ParseError } from '../../error/parseError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts';
+import { isExhausted } from '../../error/workBudget.ts';
 import { dictionaryOf, numberOf, numbersOf } from '../../font/fontValues.ts';
 import { nameIs } from '../../object/nameBytes.ts';
 import { pdfName } from '../../object/pdfObject.ts';
@@ -57,12 +58,13 @@ import { GeometryError, fillDevicePath } from './pageRender.ts';
 import { FUNCTION_LIMITS, paintStream } from './paintColour.ts';
 import { referenceSubject } from './warningSubject.ts';
 
-/** The limits that bound one object: an object past one is skipped with `paint-not-drawn` and the page goes on. */
+/** The limits that bound one object: an object past one is skipped with `paint-not-drawn` and the page goes on. A `max-held-bytes` refusal skips the object only when the reservation refused is one the paint owns, its drawing buffers; one the call owns, which isExhausted takes, ends the page. */
 const OBJECT_LIMITS: ReadonlySet<string> = new Set([
   'flatten-depth',
   'render-path-segments',
   'render-dash-steps',
   'max-render-bytes',
+  'max-held-bytes',
   'glyph-outline-points',
   'glyph-outline-contours',
   'glyph-outline-depth',
@@ -104,7 +106,8 @@ const unreadable = (error: unknown): error is ParseError | UnsupportedFeatureErr
 // Why an error skips one object, or undefined when it ends the page.
 const skipped = (error: unknown): { readonly reason: string | undefined } | undefined => {
   if (error instanceof ResourceLimitError) {
-    return OBJECT_LIMITS.has(error.reason) ? { reason: error.reason } : undefined;
+    const { reason } = error;
+    return OBJECT_LIMITS.has(reason) && !isExhausted(error) ? { reason } : undefined;
   }
   if (error instanceof ParseError || error instanceof UnsupportedFeatureError) {
     return { reason: error.reason };

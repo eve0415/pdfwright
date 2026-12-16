@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vitest';
 import { OperationScopeError } from '../document/operation.ts';
 
 import { AllocationLengthError } from './allocation.ts';
+import { markPaintRefusal } from './heldCount.ts';
 import { InvalidArgumentError } from './invalidArgumentError.ts';
 import { ParseError } from './parseError.ts';
 import { ResourceLimitError } from './resourceLimitError.ts';
@@ -334,6 +335,7 @@ const propagatedLimits = {
   'max-font-tables': false,
   'max-generated-xref-entries': false,
   'max-glyphs': false,
+  'max-held-bytes': true,
   'max-icc-profile-bytes': false,
   'max-image-bytes': true,
   'max-native-bytes': false,
@@ -476,6 +478,16 @@ describe('mustPropagate', () => {
       .map(reason => [reason, mustPropagate(new InvalidArgumentError('a test argument', reason))]);
     expect(Object.fromEntries(verdicts)).toStrictEqual(propagatedArguments);
     expect(mustPropagate(new InvalidArgumentError('a test argument'))).toBe(false);
+  });
+
+  it('lets through a max-held-bytes refusal of what the call holds, and not one of what one paint holds, which skips that paint', () => {
+    const paint = new ResourceLimitError('max-held-bytes', 'The render buffers would hold more');
+    markPaintRefusal(paint);
+    expect([
+      mustPropagate(new ResourceLimitError('max-held-bytes', 'The page buffer would hold more')),
+      mustPropagate(paint),
+      isExhausted(paint),
+    ]).toStrictEqual([true, false, false]);
   });
 
   it('lets through no other error, nor an object that only carries a listed reason', () => {
