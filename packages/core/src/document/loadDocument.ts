@@ -19,7 +19,7 @@ import type { ImageRowsOptions } from './imageRows.ts';
 import type { LoadedPage, ObjectResolver } from './loadedPage.ts';
 import type { DecodedStream, DecodeStreamOptions, EncodedStream } from './loadedStreams.ts';
 import type { ObjectStore } from './objectStore.ts';
-import type { OperationLimits } from './operation.ts';
+import type { OperationLimits, SourceAllowance } from './operation.ts';
 import type { PageEntry } from './pageTree.ts';
 import type { DocumentStructure, LoadPathProbe, LoadSession, ReadStructure, SaveBase } from './readStructure.ts';
 import type { ResourceNumbers } from './resourceRecord.ts';
@@ -71,6 +71,7 @@ import {
   isStopCallback,
   operationSpent,
   readInSteps,
+  registerSourceOwner,
   stopCheck,
   withOperation,
 } from './operation.ts';
@@ -402,7 +403,7 @@ const DEFAULT_SOURCE_CACHE_BYTES = 16 * 1024 * 1024;
 // House limit, not a PDF rule: a page holds at least the 4,096 bytes a parse that runs out of its window copies first, and the cache at least two pages, so that a read across a page boundary finds both pages kept.
 const MIN_SOURCE_PAGE_BYTES = 4096;
 
-const sourcePaging = (options: LoadOptions): SourcePaging => {
+const sourcePaging = (options: LoadOptions, allowance: SourceAllowance): SourcePaging => {
   const pageBytes = options.sourcePageBytes ?? DEFAULT_SOURCE_PAGE_BYTES;
   if (!Number.isSafeInteger(pageBytes) || pageBytes < MIN_SOURCE_PAGE_BYTES) {
     throw new InvalidArgumentError(
@@ -419,7 +420,13 @@ const sourcePaging = (options: LoadOptions): SourcePaging => {
       'options.sourceCacheBytes',
     );
   }
-  return { pageBytes, cacheBytes, chargeRead: chargeSourceRead };
+  return {
+    pageBytes,
+    cacheBytes,
+    chargeRead: length => {
+      chargeSourceRead(length, allowance);
+    },
+  };
 };
 
 const sessionOptions = (options: LoadOptions, sourceLength: number): LoadSession['options'] => {
@@ -968,25 +975,31 @@ const resourcesAbsence = (store: ObjectResolver): ((entry: PageEntry) => boolean
  * Encrypted documents throw EncryptedDocumentError.
  */
 export const loadDocument = (input: Uint8Array | ReadonlyArray<Uint8Array> | RandomAccessSource, options: LoadOptions = {}): LoadedDocument => {
-  const source = new ByteSource(input, isOfferedSource(input) ? sourcePaging(options) : undefined);
   // A null from an untyped caller leaves the allowance unbounded, as a null leaves every other limit at its default, and so does the Infinity that `limits` reports for it.
   const sourceReadBytes: unknown = options.maxSourceReadBytes;
+  const maxSourceReadBytes =
+    sourceReadBytes === undefined || sourceReadBytes === null || sourceReadBytes === Number.POSITIVE_INFINITY
+      ? Number.POSITIVE_INFINITY
+      : count(options.maxSourceReadBytes, 0, 'maxSourceReadBytes');
+  // What the source's reads count against when an operation on another document makes them, which holds neither the source's pages nor the document.
+  const allowance: SourceAllowance = { maxSourceReadBytes };
+  const source = new ByteSource(input, isOfferedSource(input) ? sourcePaging(options, allowance) : undefined);
+  registerSourceOwner(source, allowance);
   const limits = {
     maxProcessedBytes: count(options.maxProcessedBytes, defaultMaxProcessedBytes(source.length), 'maxProcessedBytes'),
     maxImageBytes: count(options.maxImageBytes, defaultMaxImageBytes(source.length), 'maxImageBytes'),
-    maxSourceReadBytes:
-      sourceReadBytes === undefined || sourceReadBytes === null || sourceReadBytes === Number.POSITIVE_INFINITY
-        ? Number.POSITIVE_INFINITY
-        : count(options.maxSourceReadBytes, 0, 'maxSourceReadBytes'),
+    maxSourceReadBytes,
     stops: stopChecks(options.shouldStop),
   };
   const maxLoadProcessedBytes = count(options.maxLoadProcessedBytes, limits.maxProcessedBytes, 'maxLoadProcessedBytes');
   // The exhaustion message names the option that set the load's allowance, so it names maxProcessedBytes when maxLoadProcessedBytes defaulted to it.
   const processedBytesOption = options.maxLoadProcessedBytes === undefined ? 'maxProcessedBytes' : 'maxLoadProcessedBytes';
   // The source stands for the document until it exists, so a load made inside another document's operation has its own budget. The load spends its own allowance, and the document keeps `limits` for every later call.
-  return withOperation([source], { ...limits, maxProcessedBytes: maxLoadProcessedBytes, processedBytesOption }, () =>
-    load(source, { options, limits, maxLoadProcessedBytes }),
-  );
+  return withOperation([source], { ...limits, maxProcessedBytes: maxLoadProcessedBytes, processedBytesOption }, () => {
+    const document = load(source, { options, limits, maxLoadProcessedBytes });
+    registerSourceOwner(document, allowance);
+    return document;
+  });
 };
 
 const load = (

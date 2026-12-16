@@ -699,7 +699,7 @@ export class FullRewriter {
       // Packing already charged each rewritten original. Both layouts can reread it from the bounded cache or the source, and every byte a reread asks of the source counts against the save's own allowance (CWE-770).
       const reread = {
         ...operationBudgets({ maxProcessedBytes: Number.POSITIVE_INFINITY, maxImageBytes: this.input.maxImageBytes, stops: this.input.stops }),
-        sourceReads: currentSourceReads(),
+        ...currentSourceReads(),
       };
       const skipped = this.writeLayout(packed, reread);
       if (skipped !== undefined) {
