@@ -177,7 +177,7 @@ export const pollStop = (): void => {
 
 /**
  * A key for state kept for the rest of the running operation, as `charged` keeps the images charged in it; undefined outside an operation.
- * It is the operation's image budget, which stays the same through `withinBudget`, `withCredit` and a cap opened inside the operation, is shared by a call nested in a call on the same documents and by every call and entry of a budget scope that charges the scope alone, and differs between separate calls, so that state kept under it lives as long as the operation or the scope's budgets.
+ * It is the operation's image budget, which stays the same through `withinBudget`, `withCredit` and a cap opened inside the operation, is shared by a call nested in a call on the same documents, by every call and entry of a budget scope that charges the scope alone and by the steps of one read run in steps outside a scope, and differs between separate calls, so that state kept under it lives as long as the operation, the scope's budgets or the read.
  */
 export const operationKey = (): WeakKey | undefined => active?.budgets.images;
 
