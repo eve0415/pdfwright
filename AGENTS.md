@@ -74,7 +74,7 @@ Tests are colocated with the code they test, and the file suffix decides where a
 
 When identical input and options produce different written bytes, raise the `OUTPUT_REVISION` of each package whose written bytes change and re-record its pinned hashes, including when correcting output. A core change that moves an Illustrator hash raises both revisions.
 
-When identical input and options produce different pixels from `renderPage` or different PNG bytes from `encodePng`, raise `RENDER_REVISION` in `@pdfwright/core` and re-record its pinned hashes, including when correcting output. A change to `deflateZlib` that moves PNG bytes raises it, and raises `OUTPUT_REVISION` too when PDF bytes move; a change anywhere else in core that moves a render hash raises it.
+When identical input and options produce different pixels from `renderPage`, different PNG bytes from `encodePng` or different codes from `resampleRows`, raise `RENDER_REVISION` in `@pdfwright/core` and re-record its pinned hashes, including when correcting output. A change to `deflateZlib` that moves PNG bytes raises it, and raises `OUTPUT_REVISION` too when PDF bytes move; a change anywhere else in core that moves a render hash raises it.
 
 `CHARGE_REVISION` in `@pdfwright/core` follows one rule. The revision is raised whenever identical input and options are charged differently, including to correct an undercount or an overcharge; a change to a charge that no pinned figure reaches adds a figure with it. Re-record the charges in the same change. A change that adds a charge site adds a figure that the test pins and that moves with that site.
 
