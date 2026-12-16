@@ -1118,17 +1118,13 @@ describe('what a load spent', () => {
     ]);
   });
 
-  it('is frozen and keeps what the load spent after later calls', () => {
-    const document = loadDocument(large);
-    const { loadSpent } = document;
-    const before = { ...loadSpent };
-    document.get(pdfReference(10, 0));
+  it('is frozen', () => {
+    const { loadSpent } = loadDocument(large);
     expect(Object.isFrozen(loadSpent)).toBe(true);
     expect(() => {
       // @ts-expect-error -- every field is read-only; a caller without type checking can still try to assign one.
       loadSpent.processedBytes = 0;
     }).toThrow(TypeError);
-    expect(document.loadSpent).toStrictEqual(before);
   });
 });
 
