@@ -1,5 +1,6 @@
 import type { ParseReason } from '../error/parseError.ts';
 
+import { allocate, allocateBytes } from '../error/allocation.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
@@ -505,7 +506,10 @@ const readDatastream = (data: Uint8Array, header: Header, context: { readonly st
 };
 
 const concatenate = (parts: ReadonlyArray<Uint8Array>): Uint8Array => {
-  const output = new Uint8Array(parts.reduce((sum, part) => sum + part.length, 0));
+  const output = allocateBytes(
+    parts.reduce((sum, part) => sum + part.length, 0),
+    'the joined PNG image data',
+  );
   let written = 0;
   for (const part of parts) {
     output.set(part, written);
@@ -549,7 +553,7 @@ const decodeSamples = (input: {
   if (filtered.length !== filteredLength) {
     fail(datastream.firstIdat, 'image data is shorter than the header declares', 'image-truncated');
   }
-  const samples = header.bitDepth === 16 ? new Uint16Array(sampleCount) : new Uint8Array(sampleCount);
+  const samples = header.bitDepth === 16 ? allocate(Uint16Array, sampleCount, 'the PNG samples') : allocateBytes(sampleCount, 'the PNG samples');
   unfilter({ filtered, header, samples, offset: datastream.firstIdat });
   const { palette } = datastream.state;
   if (palette !== undefined && header.info.colorType === 'indexed') {
@@ -561,6 +565,7 @@ const decodeSamples = (input: {
 /**
  * Decodes a PNG datastream (PNG Third Edition, W3C, which ISO/IEC 15948 standardises): every colour type and bit depth, PLTE and tRNS, Adam7 interlacing, CRC and Adler-32 verification, and the iCCP, sRGB, gAMA and cHRM chunks.
  * Malformed files throw ParseError with an `image-*` reason; an unknown critical chunk throws UnsupportedFeatureError with reason `png-critical-chunk`; an image past `maxDecodedBytes` throws ResourceLimitError; unknown ancillary chunks and bytes after IEND are ignored.
+ * An array within `maxDecodedBytes` that the engine cannot allocate throws ResourceLimitError with reason `allocation-failed`.
  */
 export const decodePng = (data: Uint8Array, options: DecodePngOptions = {}): DecodedPng<ArrayBuffer> => {
   const maxBytes = maxBytesOption(options);
@@ -671,10 +676,11 @@ const PIXEL_WRITERS = {
 /**
  * Converts a decoded PNG to 8-bit RGBA with straight (unassociated) alpha, four bytes per pixel in image order.
  * 16-bit samples are reduced to their high byte (`v >> 8`), which can differ by one from the rounding PNG Third Edition, 13.12 describes; 1-, 2- and 4-bit samples are scaled exactly. Palette entries and tRNS supply colour and alpha, a colour key is matched at the stored sample depth, and no gamma or colour-space conversion is applied.
+ * An output array the engine cannot allocate throws ResourceLimitError with reason `allocation-failed`.
  */
 export const pngToRgba8 = (png: DecodedPng): Uint8Array<ArrayBuffer> => {
   const pixels = png.width * png.height;
-  const output = new Uint8Array(pixels * 4);
+  const output = allocateBytes(pixels * 4, 'the RGBA pixels of a PNG');
   PIXEL_WRITERS[png.colorType](png, pixels, output);
   return output;
 };
