@@ -1900,13 +1900,20 @@ interface Pinned {
   readonly documentWarnings: ReadonlyArray<string>;
 }
 
-// Makes `use` on `bytes` loaded with `options` from a source whose k-th read throws once, for every k up to the reads the use makes and one past them, each call refused made again, checks what it gives against `use` on the file loaded from one array, and returns what that gives as Pinned records it.
-const retried = async (bytes: Uint8Array, options: LoadOptions, use: (document: LoadedDocument, step: Step) => Retried): Promise<Pinned> => {
+// Makes `use` on `bytes` loaded with `options` from a source whose k-th read throws once, for every k up to the reads the use makes and one past them, each call refused made again, checks what it gives against `use` on the file loaded from one array, and returns what that gives as Pinned records it. `prepare` runs on each document after its load and before the source counts reads.
+const retried = async (
+  bytes: Uint8Array,
+  options: LoadOptions,
+  use: (document: LoadedDocument, step: Step) => Retried,
+  prepare: (document: LoadedDocument) => void = () => undefined,
+): Promise<Pinned> => {
   const fresh = loadDocument(bytes, options);
+  prepare(fresh);
   const expected = { result: use(fresh, once), warnings: fresh.warnings };
   const thrown = new Error('the store is unreachable');
   const counted = failingOnce(bytes, thrown);
   const measured = loadDocument(counted.source, options);
+  prepare(measured);
   counted.arm(0);
   expect({ result: use(measured, once), warnings: measured.warnings }).toStrictEqual(expected);
   const reads = counted.reads();
@@ -1919,6 +1926,7 @@ const retried = async (bytes: Uint8Array, options: LoadOptions, use: (document: 
   for (let k = 1; k <= reads + 1; k++) {
     const failing = failingOnce(bytes, thrown);
     const document = loadDocument(failing.source, options);
+    prepare(document);
     failing.arm(k);
     const refusals: Array<Refusal> = [];
     const result = use(document, retrying(document, refusals));
@@ -1933,6 +1941,11 @@ const retried = async (bytes: Uint8Array, options: LoadOptions, use: (document: 
     expect({ k, warnings: document.warnings }).toStrictEqual({ k, warnings: expected.warnings });
   }
   return record;
+};
+
+// Extracts the text of the first page, as a call before the one a test refuses.
+const textFirst = (document: LoadedDocument): void => {
+  extractText(document, 0);
 };
 
 describe('a call refused by a failed read of the source', () => {
@@ -1994,6 +2007,8 @@ describe('a call refused by a failed read of the source', () => {
     },
   );
 
+  const spareAfterText: LoadOptions = { ...paging, maxPinnedObjectStreamBytes: 0, parsedObjectCacheBytes: 2000 };
+
   // The uses that read the font and its descriptor, members of object stream 20, which the store keeps decoded among the pinned streams, or at a maxPinnedObjectStreamBytes of 0 in the spare pool.
   const inStream = {
     'pinned renderPage': {
@@ -2036,12 +2051,56 @@ describe('a call refused by a failed read of the source', () => {
         documentWarnings: ['stream-length-recovered 4', 'flate-checksum-mismatch undefined', 'duplicate-key 6', 'dangling-reference 99', 'duplicate-key 8'],
       },
     },
-  } satisfies Record<string, { options: LoadOptions; use: (document: LoadedDocument, step: Step) => Retried; pinned: Pinned }>;
+    // A first extractText decodes object stream 20 into the spare pool and reports its checksum; the cache of 2,000 bytes then holds none of its members, so the call refused reads the stream from the spare pool.
+    'spare renderPage after extractText': {
+      options: spareAfterText,
+      use: retriedCalls.renderPage,
+      prepare: textFirst,
+      pinned: {
+        reads: 24,
+        bytes: 'b0034c2c326b9e1eafb7c53817a0fff1dd91a670cebb212025619f365c0a3df2',
+        value: '22183b750d21dca3e8f13f4adb42d0fbe440cd59e755ece4816e8c103e470221',
+        documentWarnings: [
+          'stream-length-recovered 4',
+          'flate-checksum-mismatch undefined',
+          'duplicate-key 6',
+          'dangling-reference 99',
+          'duplicate-key 8',
+          'stream-length-recovered 4',
+          'duplicate-key 6',
+          'duplicate-key 8',
+        ],
+      },
+    },
+    'spare extractText after extractText': {
+      options: spareAfterText,
+      use: retriedCalls.extractText,
+      prepare: textFirst,
+      pinned: {
+        reads: 13,
+        bytes: 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
+        value: '3148d80e257af88094380bdde10c18fb819e6246f8d553cd5bdafaf136dafe86',
+        documentWarnings: [
+          'stream-length-recovered 4',
+          'flate-checksum-mismatch undefined',
+          'duplicate-key 6',
+          'dangling-reference 99',
+          'duplicate-key 8',
+          'stream-length-recovered 4',
+          'duplicate-key 6',
+          'duplicate-key 8',
+        ],
+      },
+    },
+  } satisfies Record<
+    string,
+    { options: LoadOptions; use: (document: LoadedDocument, step: Step) => Retried; prepare?: (document: LoadedDocument) => void; pinned: Pinned }
+  >;
 
-  it.for(Object.entries(inStream).map(([name, entry]) => ({ name, ...entry })))(
+  it.for(Object.entries(inStream).map(([name, entry]) => ({ name, prepare: undefined, ...entry })))(
     'gives, with the call its k-th read refused made again, what $name gives on a fresh document whose font lies in an object stream, and leaves the warnings as a fresh document has them',
-    async ({ options, use, pinned }) => {
-      expect(await retried(reusableFile('object stream'), options, use)).toStrictEqual(pinned);
+    async ({ options, use, prepare, pinned }) => {
+      expect(await retried(reusableFile('object stream'), options, use, prepare)).toStrictEqual(pinned);
     },
   );
 });

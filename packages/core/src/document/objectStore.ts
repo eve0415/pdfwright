@@ -510,11 +510,22 @@ export class ObjectStore {
       return held.stream;
     }
     const spare = this.spare.get(objectNumber);
-    if (spare !== undefined) {
+    let decoded: Decoded;
+    if (spare === undefined) {
+      decoded = this.decode(objectNumber);
+    } else {
       this.spare.delete(objectNumber);
       this.spareCost -= spare.cost;
+      try {
+        decoded = this.decode(objectNumber, spare.decoded);
+      } catch (error: unknown) {
+        // A read refused while reading the spare form's objects leaves it in the pool, so that the call made again reads it from there and does not decode it again.
+        this.keepSpare(objectNumber, spare);
+        throw error;
+      }
     }
-    const decoded = this.decode(objectNumber, spare?.decoded);
+    // A spare form read again keeps the count of the call that decoded it, whose warnings it reported, so that forgetting a later call does not drop it.
+    const since = spare !== undefined && decoded === spare.decoded ? spare.since : this.calls;
     // Pinned after decoding, since a decode that resolves a member of another object stream pins that stream first.
     const cost = this.decodedCost(decoded.stream);
     // CWE-770: ISO 32000-1:2008, 7.5.7 sets no bound on an object stream's decoded size, so the streams kept between operations are bounded by their cost as well as their number, and one that alone costs more than the bound is kept only while the operation that read it runs.
@@ -522,10 +533,10 @@ export class ObjectStore {
       if (key !== undefined) {
         this.held.set(key, { objectNumber, stream: decoded.stream });
       }
-      this.keepSpare(objectNumber, { decoded, cost, since: this.calls });
+      this.keepSpare(objectNumber, { decoded, cost, since });
       return decoded.stream;
     }
-    this.pinned.set(objectNumber, { decoded, cost, since: this.calls });
+    this.pinned.set(objectNumber, { decoded, cost, since });
     this.pinnedCost += cost;
     for (const [oldestNumber, oldest] of this.pinned) {
       if (this.pinned.size <= PINNED_STREAMS && this.pinnedCost <= this.context.maxPinnedObjectStreamBytes) {
