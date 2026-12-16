@@ -328,3 +328,29 @@ describe('FontSelections with a held count', () => {
     expect(taken.peakBytes).toBe(13 * MIB);
   });
 });
+
+describe('FontSelections and its font cache on one held count', () => {
+  it('counts a model the cache drops while a state selects it once, the cache giving it back before the reserve takes it', () => {
+    const taken = new HeldBytes().account('The fonts');
+    const selections = new FontSelections(taken);
+    const steps = inOperation(() => {
+      const cache = new FontCache(fontDocument(FONT_OBJECTS), undefined, 'least-recently-used', 'all', undefined, taken);
+      const stop = cache.onDrop((model, bytes) => {
+        selections.dropped(model, bytes);
+      });
+      const load = (number: number): FontModel => cache.font(pdfReference(number, 0), `${String(number)}.0`);
+      held(selections, load(10));
+      load(11);
+      const before = taken.rawBytes;
+      // Font 20 counts more than the cache keeps, so it drops fonts 10 and 11, keeping a record of each, and the reserve takes font 10, which a state selects.
+      load(20);
+      stop();
+      const after = taken.rawBytes;
+      cache.releaseHeld();
+      return [before, after, selections.reservedBytes, taken.rawBytes];
+    });
+    selections.releaseHeld();
+    // Fonts 10 and 11 count 4,891 bytes each, font 20 16,782,582 and a record 596. The peak is font 20 beside font 11, not yet dropped, the record of font 10 and font 10 in the reserve, once: 16,782,582 + 4,891 + 596 + 4,891.
+    expect([...steps, taken.rawBytes, taken.peakBytes]).toStrictEqual([9782, 16_782_582 + 2 * 596 + 4891, 4891, 4891, 0, 16_792_960]);
+  });
+});

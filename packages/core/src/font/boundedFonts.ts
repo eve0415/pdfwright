@@ -352,6 +352,8 @@ export class BoundedFonts implements ReadRecorder {
     this.sharing.delete(kept);
     kept.sharedByEdits.length = 0;
     this.bytes -= counted.bytes;
+    // Given back before the drop listeners run, so that a model the selections' reserve takes is not counted by both at once.
+    this.heldKept.to(this.bytes + this.records.size);
     residency.kept = false;
     for (const empty of residency.onDrop) {
       empty();
