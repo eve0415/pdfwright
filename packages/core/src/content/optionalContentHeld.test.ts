@@ -115,6 +115,22 @@ describe('what an optional content reader holds', () => {
     ]);
   });
 
+  it('counts each visibility expression read through a reference once, however many memberships name it', () => {
+    // Membership dictionaries 20 and 21 name expression 30, And of A and B, and 22 names expression 31, Or of A and B; each is visible, and a VE makes the shared membership a contested one.
+    const objects = [
+      { number: 20, body: '<</Type/OCMD/VE 30 0 R>>' },
+      { number: 21, body: '<</Type/OCMD/VE 30 0 R>>' },
+      { number: 22, body: '<</Type/OCMD/VE 31 0 R>>' },
+      { number: 30, body: '[/And 10 0 R 11 0 R]' },
+      { number: 31, body: '[/Or 10 0 R 11 0 R]' },
+    ];
+    // A's and B's groups, 96 each, and the shared membership, 192; each expression read adds its entry, 96, and each membership dictionary its own, 96.
+    expect([heldAfter(objects, [20]), heldAfter(objects, [20, 21, 22])]).toStrictEqual([
+      [CONFIGURATION + 2 * 96 + 192 + 96 + 96, 0],
+      [CONFIGURATION + 2 * 96 + 192 + 2 * 96 + 3 * 96, 0],
+    ]);
+  });
+
   it('counts an object it cannot read with its failure’s message, once however often it is named', () => {
     // 20 names object 14, which does not parse, and so keeps a warning of 86 code units for it; 21 names it beside A and reads the failure kept.
     const objects = [
