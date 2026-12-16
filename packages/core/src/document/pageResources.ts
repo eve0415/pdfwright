@@ -1,5 +1,5 @@
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
-import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObject.ts';
+import type { PdfDirectObject, PdfObject, PdfReference, ReadonlyPdfObject } from '../object/pdfObject.ts';
 import type { ObjectResolver } from './loadedPage.ts';
 import type { PageEntry } from './pageTree.ts';
 
@@ -17,7 +17,7 @@ export type ResourceCategory = 'ExtGState' | 'ColorSpace' | 'Pattern' | 'Shading
 export interface ResourceObjects extends ObjectResolver {
   get: (reference: PdfReference) => PdfObject;
   set: (reference: PdfReference, value: PdfObject) => void;
-  add: (value: PdfObject) => PdfReference;
+  add: (value: ReadonlyPdfObject) => PdfReference;
   /** Whether the object was added since loading, so that no object of the source file names it. */
   added: (objectNumber: number) => boolean;
 }
@@ -261,11 +261,11 @@ export const takenNames = (context: ResourceContext, page: PageEntry, category: 
 export const addPageResource = (
   context: ResourceContext,
   page: PageEntry,
-  request: { category: ResourceCategory; value: PdfObject; prefix?: string },
+  request: { category: ResourceCategory; value: ReadonlyPdfObject; prefix?: string },
 ): Uint8Array<ArrayBuffer> => {
   const name = freeName(takenNames(context, page, request.category), request.prefix ?? DEFAULT_PREFIXES[request.category]);
-  // ISO 32000-1:2008, 7.3.8.1: "All streams shall be indirect objects".
-  const value = request.value.kind === 'stream' ? context.objects.add(request.value) : request.value;
+  // ISO 32000-1:2008, 7.3.8.1: "All streams shall be indirect objects". A direct value, which may be borrowed, is copied only after the Resources is read, so a Resources that does not parse is refused first; storing it copies it again.
+  const value = request.value.kind === 'stream' ? context.objects.add(request.value) : cloneDirect(request.value);
   addPageResources(context, page, [{ category: request.category, name, value }]);
   return name;
 };

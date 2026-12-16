@@ -27,7 +27,7 @@ import { ABSENT, COMPRESSED, IN_FILE, headerMatches } from '../xref/objectIndex.
 import { decodeObjectStream, parseMember } from '../xref/objectStream.ts';
 
 import { absorbRejection, deferred } from './deferredResult.ts';
-import { currentMeter, mustPropagate } from './operation.ts';
+import { currentMeter, mustPropagate, operationKey } from './operation.ts';
 import { RecencyMap } from './recencyMap.ts';
 
 /** Runs a read that one object's parse makes of other objects, so that a caller can count it apart from the parse. */
@@ -37,7 +37,7 @@ export interface StoreContext extends ObjectStreamContext {
   readonly generationMismatch: 'error' | 'null';
   /** Approximate budget, in bytes, of each of the cache of parsed objects and the pool of spare decoded object streams; the object streams used last are kept decoded outside both. */
   readonly parsedObjectCacheBytes: number;
-  /** Approximate budget, in bytes, of the at most four decoded object streams used last, counted as the spare pool counts them; the stream used last is kept whatever its cost. */
+  /** Approximate budget, in bytes, of the at most four decoded object streams used last, counted as the spare pool counts them; a stream that alone costs more is kept only for the rest of the operation that read it. */
   readonly maxPinnedObjectStreamBytes: number;
   /** Called before each parse of an object of the source and each decode of an object stream; a throw refuses the read. */
   readonly beforeRead?: ((read: SourceRead) => CallbackResult) | undefined;
@@ -180,9 +180,11 @@ export class ObjectStore {
   // Decoded object streams that left the pinned ones, least recently used first, in a pool of their own that costs at most parsedObjectCacheBytes; parsed objects and spare streams never evict each other.
   private readonly spare = new Map<number, CachedStream>();
   private spareCost = 0;
-  // At most PINNED_STREAMS decoded object streams used last, least recently used first, kept outside the cache and its budget so that reading members of up to that many streams in turn decodes each once, costing at most maxPinnedObjectStreamBytes apart from the stream used last.
+  // At most PINNED_STREAMS decoded object streams used last, least recently used first, kept outside the cache and its budget so that reading members of up to that many streams in turn decodes each once, costing at most maxPinnedObjectStreamBytes.
   private readonly pinned = new Map<number, CachedStream>();
   private pinnedCost = 0;
+  // For each running operation, keyed as operationKey gives it, the stream read last of those that alone cost more than maxPinnedObjectStreamBytes, released with the operation's budgets.
+  private readonly held = new WeakMap<WeakKey, { readonly objectNumber: number; readonly stream: DecodedObjectStream }>();
   // In-file objects being parsed.
   private readonly resolving = new Set<number>();
   // Object streams being decoded, from the end of the stream object's parse until the decode returns; a parse nested in the decode does not clear it.
@@ -443,9 +445,10 @@ export class ObjectStore {
   }
 
   /**
-   * The decoded object stream `objectNumber`. Up to four streams used last stay decoded outside the cache and do not count against parsedObjectCacheBytes; those used least recently leave them while they cost more than maxPinnedObjectStreamBytes together, and the stream used last stays whatever its cost.
+   * The decoded object stream `objectNumber`. Up to four streams used last stay decoded outside the cache and do not count against parsedObjectCacheBytes; those used least recently leave them while they cost more than maxPinnedObjectStreamBytes together.
+   * A stream that alone costs more than maxPinnedObjectStreamBytes is not pinned and leaves the pinned ones in place: it is held for the rest of the running operation, until the operation reads another such stream, and offered to the spare pool.
    * A stream that leaves the pinned ones joins a spare pool of its own, bounded by the same number of bytes as the parsed objects, and is read from there without decoding it again.
-   * Warnings from decoding a stream are reported when it is decoded, so a stream read again from the pinned ones or from the spare pool reports none of them again.
+   * Warnings from decoding a stream are reported when it is decoded, so a stream read again from the pinned ones, the stream held for the operation or the spare pool reports none of them again.
    */
   objectStream(objectNumber: number): DecodedObjectStream {
     // Reached only through parse and memberSyntax, which refuse a read made from inside beforeRead.
@@ -455,6 +458,11 @@ export class ObjectStore {
       this.pinned.set(objectNumber, pinned);
       return pinned.decoded.stream;
     }
+    const key = operationKey();
+    const held = key === undefined ? undefined : this.held.get(key);
+    if (held?.objectNumber === objectNumber) {
+      return held.stream;
+    }
     const spare = this.spare.get(objectNumber);
     if (spare !== undefined) {
       this.spare.delete(objectNumber);
@@ -463,11 +471,18 @@ export class ObjectStore {
     const decoded = this.decode(objectNumber, spare?.decoded);
     // Pinned after decoding, since a decode that resolves a member of another object stream pins that stream first.
     const cost = this.decodedCost(decoded.stream);
+    // CWE-770: ISO 32000-1:2008, 7.5.7 sets no bound on an object stream's decoded size, so the streams kept between operations are bounded by their cost as well as their number, and one that alone costs more than the bound is kept only while the operation that read it runs.
+    if (cost > this.context.maxPinnedObjectStreamBytes) {
+      if (key !== undefined) {
+        this.held.set(key, { objectNumber, stream: decoded.stream });
+      }
+      this.keepSpare(objectNumber, { decoded, cost });
+      return decoded.stream;
+    }
     this.pinned.set(objectNumber, { decoded, cost });
     this.pinnedCost += cost;
-    // CWE-770: ISO 32000-1:2008, 7.5.7 sets no bound on an object stream's decoded size, so the streams kept are bounded by their cost as well as their number.
     for (const [oldestNumber, oldest] of this.pinned) {
-      if (oldestNumber === objectNumber || (this.pinned.size <= PINNED_STREAMS && this.pinnedCost <= this.context.maxPinnedObjectStreamBytes)) {
+      if (this.pinned.size <= PINNED_STREAMS && this.pinnedCost <= this.context.maxPinnedObjectStreamBytes) {
         break;
       }
       this.pinned.delete(oldestNumber);
@@ -881,7 +896,13 @@ export class ObjectStore {
 
   // A decoded object stream from where the store keeps it, without moving it there, or decoded for `decoded` alone.
   private decodedStream(streamNumber: number, decoded: Map<number, DecodedObjectStream>): DecodedObjectStream {
-    const kept = this.pinned.get(streamNumber)?.decoded.stream ?? this.spare.get(streamNumber)?.decoded.stream ?? decoded.get(streamNumber);
+    const key = operationKey();
+    const held = key === undefined ? undefined : this.held.get(key);
+    const kept =
+      this.pinned.get(streamNumber)?.decoded.stream ??
+      (held?.objectNumber === streamNumber ? held.stream : undefined) ??
+      this.spare.get(streamNumber)?.decoded.stream ??
+      decoded.get(streamNumber);
     if (kept !== undefined) {
       return kept;
     }

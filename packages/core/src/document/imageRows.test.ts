@@ -274,6 +274,22 @@ const chargeOf = (run: () => void): number => {
   return budgets.meter.used;
 };
 
+// The processed bytes reading the first `count` rows charges once the call has opened them.
+const rowsCharge = (document: LoadedDocument, reference: PdfReference, count: number): number => {
+  const objects = internalObjects(document);
+  const rows = withDocumentOperation(document, () => openImageRows(objects, reference, Number.MAX_SAFE_INTEGER));
+  return chargeOf(() => {
+    let read = 0;
+    for (const _row of rows()) {
+      read += 1;
+      if (read === count) {
+        break;
+      }
+    }
+    expect(read).toBe(count);
+  });
+};
+
 // The processed bytes decoding the stream charges, and those of reading its rows once the call has opened them.
 const charges = (document: LoadedDocument, reference: PdfReference) => {
   const objects = internalObjects(document);
@@ -874,9 +890,6 @@ describe('imageRows', () => {
 
   describe('charges', () => {
     it.each<readonly [string, Entries, (rows: ReadonlyArray<Uint8Array>) => StreamBytes]>([
-      ['no filter', {}, rows => concat(rows)],
-      ['no filter on segmented data', {}, rows => atCuts(concat(rows), [5, 40])],
-      ['the identity Crypt filter', { Filter: pdfName('Crypt') }, rows => concat(rows)],
       [
         'FlateDecode with a PNG predictor',
         flate({ Predictor: pdfInteger(15), Colors: pdfInteger(3), Columns: pdfInteger(4) }),
@@ -899,10 +912,46 @@ describe('imageRows', () => {
       expect(rows).toBe(decoded);
     });
 
-    it.each<readonly [string, (data: Uint8Array<ArrayBuffer>) => ReadonlyArray<Uint8Array<ArrayBuffer>>]>([
-      ['one array, which decodeStream returns without a copy', data => [data]],
-      ['two arrays, which decodeStream joins in a copy', data => [data.slice(0, 5), data.slice(5)]],
-    ])('charges a read of every row what decodeStream charges, for an unfiltered generated stream of %s', (_name, split) => {
+    // ISO 32000-1:2008, 7.4.10: the Identity crypt filter passes the data through unchanged, so with it alone, as with no filter, nothing decodes, and the read is charged the encoded bytes once, as a read through a filter that decodes is, and nothing for the rows it copies out of them.
+    // An RGB image of 4 by 6 samples: 72 bytes of rows, followed by 29 bytes past the last row in the longer data.
+    it.each<readonly [string, number, Entries, (data: Uint8Array<ArrayBuffer>) => StreamBytes, number]>([
+      ['no filter', 0, {}, data => data, 72],
+      ['no filter', 29, {}, data => data, 101],
+      ['no filter on segmented data', 0, {}, data => atCuts(data, [5, 40]), 72],
+      ['no filter on segmented data', 29, {}, data => atCuts(data, [5, 40]), 101],
+      ['the identity Crypt filter', 0, { Filter: pdfName('Crypt') }, data => data, 72],
+      ['the identity Crypt filter', 29, { Filter: pdfName('Crypt') }, data => data, 101],
+    ])('charges the encoded bytes once for %s, with %i bytes past the last row', (_name, past, entries, encode, encoded) => {
+      const rows = sampleRows(12, 6, 43);
+      const data = concat([...rows, sampleRows(past, 1, 7)[0] ?? new Uint8Array()]);
+      const document = load();
+      const reference = addImage(document, { ...rgb(4, 6), ...entries }, encode(data));
+      expect(readRows(document, reference)).toStrictEqual(rows);
+      expect({ every: rowsCharge(document, reference, 6), first: rowsCharge(document, reference, 1) }).toStrictEqual({ every: encoded, first: encoded });
+    });
+
+    it.each([
+      ['no filter', {}],
+      ['the identity Crypt filter', { Filter: pdfName('Crypt') }],
+    ])('reads the rows of an image with %s at a maxProcessedBytes of its encoded bytes beyond the call, and refuses them one byte below', (_name, entries) => {
+      const rows = sampleRows(12, 6, 43);
+      const data = concat([...rows, sampleRows(29, 1, 7)[0] ?? new Uint8Array()]);
+      const document = load();
+      const reference = addImage(document, { ...rgb(4, 6), ...entries }, data);
+      const call = chargeOf(() => {
+        document.imageRows(reference);
+      });
+      const read = (maxProcessedBytes: number) => readRows(document, reference, { maxProcessedBytes });
+      expect(read(call + 101)).toStrictEqual(rows);
+      expect(() => read(call + 100)).toThrow(ResourceLimitError);
+      expect(() => read(call + 100)).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
+    });
+
+    // A producer's 12 bytes are charged once, whether it yields one array or two, with the 640 bytes generating the data charges for the descriptor of two arrays (128 + 256 × 2, as streamDescriptorBytes estimates it).
+    it.each<readonly [string, (data: Uint8Array<ArrayBuffer>) => ReadonlyArray<Uint8Array<ArrayBuffer>>, number]>([
+      ['one array', data => [data], 12],
+      ['two arrays', data => [data.slice(0, 5), data.slice(5)], 652],
+    ])('charges a read of every row the data once, for an unfiltered generated stream of %s', (_name, split, charged) => {
       const document = load();
       const rows = sampleRows(4, 3, 67);
       const entries = { Type: pdfName('XObject'), Subtype: pdfName('Image'), ...gray(4, 3) };
@@ -911,8 +960,7 @@ describe('imageRows', () => {
         yield* split(concat(rows));
       });
       expect(readRows(document, reference)).toStrictEqual(rows);
-      const { decoded, rows: charged } = charges(document, reference);
-      expect(charged).toBe(decoded);
+      expect(rowsCharge(document, reference, 3)).toBe(charged);
     });
 
     it('charges only the chunk of decoded data that holds the last row', () => {
