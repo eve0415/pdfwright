@@ -11,7 +11,7 @@ import { EAST_ASIAN_WIDTHS, LINE_BREAK_CLASSES, UNASSIGNED_PICTOGRAPHIC } from '
  *
  * `normal` and `loose` are the rule sets CSS gives Chinese and Japanese text. For text of other writing systems the breaks CSS allows only in Chinese and Japanese (the first item of `normal`, and the centred punctuation, PO and PR items of `loose`) would be forbidden, so `strict` is the level that matches CSS `normal` there.
  *
- * CSS forbids a break before a PO and after a PR whose East_Asian_Width is A, F or W except under `loose`, but the untailored algorithm keeps such a PO after a closing bracket only when a number comes before the bracket, and such a PR before an opening bracket only when a number follows it (LB25), so `strict` and `normal` allow a break between ） and ％ in `（五十）％` and between ￥ and （ in `￥（概算）`.
+ * CSS forbids a break before a PO and after a PR whose East_Asian_Width is A, F or W except under `loose`, but `strict` and `normal` follow the untailored algorithm there and allow one wherever no rule of UAX #14 keeps the pair together, as between ー and ％ in `ー％` (NS), between ！ and ％ in `！％` (EX), between ） and ％ in `（五十）％` (LB25 keeps a PO after a closing bracket only when a number precedes it) and between ￥ and （ in `￥（概算）`.
  */
 export type LineBreakStrictness = 'strict' | 'normal' | 'loose';
 
