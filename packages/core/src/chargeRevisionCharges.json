@@ -24,6 +24,7 @@
     "get.compressedPastPinnedBound": 22094,
     "get.compressedOverPinnedBound": 20367,
     "get.compressedHeldPastPinnedBound": 13673,
+    "get.compressedAfterHeldOperation": 8042,
     "read.pagedStream": 11586,
     "read.pagedStreamDictionary": 1586,
     "encodedStream.pagedStream": 11586,
