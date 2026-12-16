@@ -1,5 +1,6 @@
 import type { PdfDirectObject, PdfReference } from '../object/pdfObject.ts';
 import type { StreamBytes } from '../object/publicObject.ts';
+import type { LoadWarning } from '../parse/loadWarning.ts';
 import type { ImageRowsOptions } from './imageRows.ts';
 import type { LoadedDocument, LoadOptions } from './loadDocument.ts';
 
@@ -240,6 +241,27 @@ const rowsUntilError = (generator: Iterable<Uint8Array>) => {
 };
 
 const readUntilError = (document: LoadedDocument, reference: PdfReference) => rowsUntilError(document.imageRows(reference));
+
+// `data` with its last byte changed, which for a zlib stream damages the Adler-32 of the inflated data (RFC 1950, 2.2).
+const damagedLast = (data: Uint8Array): Uint8Array<ArrayBuffer> => {
+  const damaged = Uint8Array.from(data);
+  damaged[damaged.length - 1] = (damaged.at(-1) ?? 0) ^ 0xff;
+  return damaged;
+};
+
+// The rows read, what the read throws, and every warning onWarning is given, in order.
+const readWarnings = (document: LoadedDocument, reference: PdfReference, options?: ImageRowsOptions) => {
+  const warnings: Array<LoadWarning> = [];
+  const read = rowsUntilError(
+    document.imageRows(reference, {
+      ...options,
+      onWarning: warning => {
+        warnings.push(warning);
+      },
+    }),
+  );
+  return { ...read, warnings };
+};
 
 // What `run` returns, or what it throws.
 const outcome = <T>(run: () => T): { readonly value: T } | { readonly error: unknown } => {
@@ -1302,6 +1324,215 @@ describe('imageRows', () => {
         }
       },
     );
+  });
+
+  describe('warnings', () => {
+    const rows = sampleRows(6, 4, 31);
+    // 1,024 rows of 64 bytes with a PNG predictor, whose 65,536 samples end exactly at the end of the predictor's one chunk.
+    const alignedRows = sampleRows(64, 1024, 113);
+
+    it.each<readonly [string, Entries, ReadonlyArray<Uint8Array>, Uint8Array, ReadonlyArray<string>]>([
+      ['a FlateDecode stream whose Adler-32 is wrong', flate(), rows, damagedLast(deflateZlib(concat(rows))), ['flate-checksum-mismatch']],
+      ['a FlateDecode stream without its Adler-32', flate(), rows, deflateZlib(concat(rows)).subarray(0, -4), ['flate-truncated-trailer']],
+      ['bytes after a FlateDecode stream', flate(), rows, concat([deflateZlib(concat(rows)), Uint8Array.of(0x6a, 0x75, 0x6e, 0x6b)]), ['flate-trailing-data']],
+      [
+        'ASCIIHexDecode then a FlateDecode stream whose Adler-32 is wrong',
+        { Filter: pdfArray([pdfName('ASCIIHexDecode'), pdfName('FlateDecode')]) },
+        rows,
+        new TextEncoder().encode(`${damagedLast(deflateZlib(concat(rows))).toHex()}>`),
+        ['flate-checksum-mismatch'],
+      ],
+      [
+        'a FlateDecode stream with a PNG predictor whose rows end on a 64 KiB boundary and whose Adler-32 is wrong',
+        flate({ Predictor: pdfInteger(15), Columns: pdfInteger(64) }),
+        alignedRows,
+        damagedLast(deflateZlib(pngEncode(alignedRows, 1, row => row % 5))),
+        ['flate-checksum-mismatch'],
+      ],
+      ['an intact FlateDecode stream', flate(), rows, deflateZlib(concat(rows)), []],
+    ])('reports to onWarning, after the last row, what decodeStream warns of %s', (_name, entries, expected, data, codes) => {
+      const document = load();
+      const first = expected[0] ?? new Uint8Array();
+      const reference = addImage(document, { ...gray(first.length, expected.length), ...entries }, data);
+      const { warnings } = document.decodeStream(reference);
+      expect(warnings.map(({ code }) => code)).toStrictEqual(codes);
+      expect(readWarnings(document, reference)).toStrictEqual({ rows: expected, error: undefined, warnings });
+    });
+
+    it('reports nothing to a read that stops at the last row, though the FlateDecode stage ended before it', () => {
+      const document = load();
+      // 64 rows of 64 bytes with a PNG predictor, whose stage yields its one partial chunk, holding every row, only once the FlateDecode stage has read its trailer.
+      const predicted = alignedRows.slice(0, 64);
+      const reference = addImage(
+        document,
+        { ...gray(64, 64), ...flate({ Predictor: pdfInteger(15), Columns: pdfInteger(64) }) },
+        damagedLast(deflateZlib(pngEncode(predicted, 1, row => row % 5))),
+      );
+      const warnings: Array<LoadWarning> = [];
+      const generator = document.imageRows(reference, {
+        onWarning: warning => {
+          warnings.push(warning);
+        },
+      });
+      const read = Array.from({ length: 64 }, () => {
+        const step = generator.next();
+        return step.done === true ? undefined : step.value;
+      });
+      generator.return(undefined);
+      expect({ read, warnings }).toStrictEqual({ read: predicted, warnings: [] });
+    });
+
+    // A DeviceGray image of 256 by 256 samples behind FlateDecode then ASCIIHexDecode, whose inflated data is the 131,072 hexadecimal digits of the samples, two chunks of 65,536 bytes, so that the last row ends where the ASCIIHexDecode stage's first chunk does, then `pad` spaces, which ASCIIHexDecode ignores (ISO 32000-1:2008, 7.4.2), and the EOD marker, with a wrong Adler-32.
+    const alignedSamples = sampleRows(256, 256, 127);
+    const paddedChain = (pad: number): Uint8Array<ArrayBuffer> =>
+      damagedLast(deflateZlib(new TextEncoder().encode(`${concat(alignedSamples).toHex()}${' '.repeat(pad)}>`)));
+    const paddedEntries = { ...gray(256, 256), Filter: pdfArray([pdfName('FlateDecode'), pdfName('ASCIIHexDecode')]) };
+
+    // The rows, error and warnings of a read of every row of that image, and what the read charges once the call has opened it.
+    const paddedRead = (pad: number) => {
+      const document = load();
+      const encoded = paddedChain(pad);
+      const reference = addImage(document, paddedEntries, encoded);
+      const objects = internalObjects(document);
+      const warnings: Array<string> = [];
+      const open = withDocumentOperation(document, () =>
+        openImageRows(objects, reference, Number.MAX_SAFE_INTEGER, {
+          onWarning: (warning: LoadWarning) => {
+            warnings.push(warning.code);
+          },
+        }),
+      );
+      let read: ReturnType<typeof rowsUntilError> = { rows: [], error: undefined };
+      const charged = chargeOf(() => {
+        read = rowsUntilError(open());
+      });
+      return { ...read, warnings, past: charged - encoded.length };
+    };
+
+    // Up to the last row, the read decodes two chunks of inflated digits and one chunk of samples, 196,608 bytes.
+    it('reaches the trailer when the step past the last row decodes 65,536 bytes, and reports nothing when it would decode one more', () => {
+      // The third inflated chunk holds 65,535 spaces and the EOD marker, after which the FlateDecode stage reads its trailer.
+      expect(paddedRead(65_535)).toStrictEqual({ rows: alignedSamples, error: undefined, warnings: ['flate-checksum-mismatch'], past: 196_608 + 65_536 });
+      // The EOD marker lies in a fourth inflated chunk of one byte, which the step decodes and is not charged for.
+      expect(paddedRead(65_536)).toStrictEqual({ rows: alignedSamples, error: undefined, warnings: [], past: 196_608 + 65_536 });
+    });
+
+    it('decodes at most 65,536 bytes past a last row that ends on a chunk boundary before a MiB of spaces', () => {
+      expect(paddedRead(1_048_576)).toStrictEqual({ rows: alignedSamples, error: undefined, warnings: [], past: 196_608 + 65_536 });
+    });
+
+    it.each<readonly [string, number, number, number]>([
+      ['256 rows of 256 bytes and 1 byte more, whose last row ends where the first chunk does', 256, 256, 1],
+      ['600 rows of 100 bytes and 10,000 bytes more, which run into a second chunk', 100, 600, 10_000],
+    ])('reports to onWarning a wrong Adler-32 of a FlateDecode stream whose data holds %s', (_name, width, height, extra) => {
+      const document = load();
+      const expected = sampleRows(width, height, 137);
+      const reference = addImage(
+        document,
+        { ...gray(width, height), ...flate() },
+        damagedLast(deflateZlib(concat([...expected, Uint8Array.from({ length: extra }, (_, index) => index % 251)]))),
+      );
+      const { warnings } = document.decodeStream(reference);
+      expect(warnings.map(({ code }) => code)).toStrictEqual(['flate-checksum-mismatch']);
+      expect(readWarnings(document, reference)).toStrictEqual({ rows: expected, error: undefined, warnings });
+    });
+
+    it('takes no step past the last row of an image with no FlateDecode filter', () => {
+      const document = load();
+      const tallRows = sampleRows(100, 2000, 139);
+      const encoded = new TextEncoder().encode(`${concat(tallRows).toHex()}>`);
+      const reference = addImage(document, { ...gray(100, 1), Filter: pdfName('ASCIIHexDecode') }, encoded);
+      const objects = internalObjects(document);
+      const read = (options: ImageRowsOptions) => {
+        const open = withDocumentOperation(document, () => openImageRows(objects, reference, Number.MAX_SAFE_INTEGER, options));
+        return chargeOf(() => {
+          expect(Array.from(open())).toStrictEqual([tallRows[0]]);
+        });
+      };
+      // The row lies in the ASCIIHexDecode stage's first chunk of 65,536 bytes.
+      expect({ without: read({}), with: read({ onWarning: () => undefined }) }).toStrictEqual({
+        without: encoded.length + 65_536,
+        with: encoded.length + 65_536,
+      });
+    });
+
+    it.each<readonly [string, Entries, Uint8Array]>([
+      [
+        'a deflate stream cut after the last row, inside its final block',
+        flate(),
+        storedZlib(concat([...rows, Uint8Array.of(1, 2, 3, 4, 5, 6)])).subarray(0, STORED_HEADER + 26),
+      ],
+      [
+        'a damaged predictor row after the last row',
+        flate({ Predictor: pdfInteger(12), Columns: pdfInteger(6) }),
+        // A fifth row tagged 7, which no PNG filter type is.
+        deflateZlib(concat([pngEncode(rows, 1, () => 1), Uint8Array.of(7, 0, 0, 0, 0, 0, 0)])),
+      ],
+    ])('ends without error and without warnings when the step past the last row meets %s', (_name, entries, data) => {
+      const document = load();
+      const reference = addImage(document, { ...gray(6, 4), ...entries }, data);
+      expect(() => document.decodeStream(reference)).toThrow(ParseError);
+      expect(readWarnings(document, reference)).toStrictEqual({ rows, error: undefined, warnings: [] });
+    });
+
+    it('reads on past the last row only with onWarning', () => {
+      const document = load();
+      const encoded = deflateZlib(concat(sampleRows(1000, 200, 47)));
+      const reference = addImage(document, { ...gray(100, 1), ...flate() }, encoded);
+      const objects = internalObjects(document);
+      const read = (options: ImageRowsOptions) => {
+        const open = withDocumentOperation(document, () => openImageRows(objects, reference, Number.MAX_SAFE_INTEGER, options));
+        return chargeOf(() => {
+          expect(Array.from(open())).toHaveLength(1);
+        });
+      };
+      // The step inflates a second chunk of 65,536 bytes and is refused the third.
+      expect({ without: read({}), with: read({ onWarning: () => undefined }) }).toStrictEqual({
+        without: encoded.length + 65_536,
+        with: encoded.length + 131_072,
+      });
+    });
+
+    it('ends without error when the step past the last row meets maxProcessedBytes', () => {
+      const document = load();
+      const tallRows = sampleRows(100, 2000, 131);
+      const encoded = deflateZlib(concat(tallRows));
+      const reference = addImage(document, { ...gray(100, 1), ...flate() }, encoded);
+      const call = chargeOf(() => {
+        document.imageRows(reference);
+      });
+      // The row's chunk is charged within the limit, and the step's first chunk passes it.
+      expect(readWarnings(document, reference, { maxProcessedBytes: call + encoded.length + 65_536 })).toStrictEqual({
+        rows: [tallRows[0]],
+        error: undefined,
+        warnings: [],
+      });
+    });
+
+    it('ends the read with the error onWarning throws, after every row', () => {
+      const document = load();
+      const reference = addImage(document, { ...gray(6, 4), ...flate() }, damagedLast(deflateZlib(concat(rows))));
+      const thrown = new Error('stop here');
+      const generator = document.imageRows(reference, {
+        onWarning: () => {
+          throw thrown;
+        },
+      });
+      expect(rowsUntilError(generator)).toStrictEqual({ rows, error: thrown });
+      expect(generator.next()).toStrictEqual({ done: true, value: undefined });
+    });
+
+    it.each([1, 'onWarning', null, {}])('refuses the option onWarning %j from the call, before it resolves the stream', value => {
+      const document = load();
+      const reference = addImage(document, gray(1, 1), Uint8Array.of(1));
+      // Object 3 is a page, which the call would refuse as not-a-stream once it resolved it.
+      for (const target of [reference, pdfReference(3, 0)]) {
+        // @ts-expect-error -- a caller without type checking can pass any value.
+        const open = () => document.imageRows(target, { onWarning: value });
+        expect(open).toThrow(InvalidArgumentError);
+        expect(open).toThrow(expect.objectContaining({ reason: 'stream-options' }));
+      }
+    });
   });
 
   describe('64 KiB chunks', () => {

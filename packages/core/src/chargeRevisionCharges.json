@@ -1,5 +1,5 @@
 {
-  "revision": 64,
+  "revision": 65,
   "nodeCharges": {
     "searchEndstream.unkeptBlock": 1024,
     "decodeStream.unkeptEndstream": 1455,
@@ -61,6 +61,7 @@
     "imageRows.longPredictorRow": 136841,
     "imageRows.failedPredictor": 135246,
     "imageRows.failedMiddleFilter": 200535,
+    "imageRows.trailerStep": 266349,
     "imageRows.colorSpaceRangeCall": 5554,
     "walkPaints.editedFontEveryDraw": 58727482,
     "walkPaints.editedFontOncePerState": 58716456,
