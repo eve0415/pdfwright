@@ -1,5 +1,5 @@
 import type { EditedObjects } from '../document/editedObjects.ts';
-import type { HeldCount } from '../error/heldCount.ts';
+import type { HeldCount, HeldMultiplier } from '../error/heldCount.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfDirectObject } from '../object/pdfObject.ts';
 import type { CMapResolver } from './cmap/cmapResolver.ts';
@@ -9,6 +9,7 @@ import type { FontSource } from './fontValues.ts';
 import type { CidMetrics, LoadContext, MetricsSlot, ReadRecorder, Residency, StoredTables } from './loadFont.ts';
 
 import { currentMeter } from '../document/operation.ts';
+import { HeldMirror } from '../error/heldCount.ts';
 
 import { DirectFontValues } from './directFontValues.ts';
 import { instanceKey } from './drawFont.ts';
@@ -38,6 +39,9 @@ class MetricsHeld implements HeldCount {
 
 /** The counted bytes of fonts a FontCache keeps (see `FontCache`). */
 export const MAX_FONT_CACHE_BYTES: number = 16 * 1024 * 1024;
+
+/** What a held-bytes ledger with a bound of its own counts a FontCache's `keptHeld`, and the dropped models graphics states keep, at: 1.03 times what they take, the most the kept models, the records of dropped fonts and the dropped models graphics states keep were measured to hold beside their counts (docs/rendering.md, Memory). */
+export const FONT_CACHE_HELD: HeldMultiplier = { numerator: 103, denominator: 100 };
 
 /** Why a FontCache reads a font: `selection` for a selection by content and every other read, and `released` for the first read of a font again for a selection of the content interpreter after its reserve of dropped fonts let the font go, which the cache charges without the count of the font's record, since it makes again the reads of the Tf or gs that made the selection (see `FontCache`). */
 export type FontRead = 'selection' | 'released';
@@ -95,10 +99,19 @@ export class BoundedFonts implements ReadRecorder {
   private readonly held: HeldCount | undefined;
   // The bytes taken through `held` for the W and W2 lookups of every load that succeeded, kept until releaseHeld, since a lookup the map no longer keeps can still be held by a model the content draws with.
   private heldMetrics = 0;
+  // What is taken through `keptHeld` for the kept models and the records of dropped fonts, moved to what they count as the cache grows and drops.
+  private readonly heldKept: HeldMirror;
 
-  constructor(source: FontSource & { readonly objects: EditedObjects }, cmaps: CMapResolver, includeToUnicodeWarnings: boolean, held?: HeldCount) {
+  constructor(
+    source: FontSource & { readonly objects: EditedObjects },
+    cmaps: CMapResolver,
+    includeToUnicodeWarnings: boolean,
+    held?: HeldCount,
+    keptHeld?: HeldCount,
+  ) {
     this.source = source;
     this.held = held;
+    this.heldKept = new HeldMirror(keptHeld);
     this.cmaps = cmaps;
     this.includeToUnicodeWarnings = includeToUnicodeWarnings;
     this.compared = this.values.compared;
@@ -124,10 +137,11 @@ export class BoundedFonts implements ReadRecorder {
     };
   }
 
-  /** Gives back what the cache took through `held` for the W and W2 lookups it keeps, when its call ends. */
+  /** Gives back what the cache took through `held` for the W and W2 lookups it keeps, and through `keptHeld` for its models and records, when its call ends. */
   releaseHeld(): void {
     this.held?.release(this.heldMetrics);
     this.heldMetrics = 0;
+    this.heldKept.to(0);
   }
 
   /** Calls `listener` with each model the cache drops, and the bytes the model counted then, until the function returned is called. */
@@ -347,7 +361,7 @@ export class BoundedFonts implements ReadRecorder {
     }
   }
 
-  // Drops the least recently read models other than `key` until the counted bytes are within the bound.
+  // Drops the least recently read models other than `key` until the counted bytes are within the bound, then moves what is taken through `held` to what the models and records count.
   private drop(key: string): void {
     for (const [oldest, kept] of this.fonts) {
       if (this.bytes <= MAX_FONT_CACHE_BYTES) {
@@ -357,5 +371,6 @@ export class BoundedFonts implements ReadRecorder {
         this.forget(oldest, kept);
       }
     }
+    this.heldKept.to(this.bytes + this.records.size);
   }
 }

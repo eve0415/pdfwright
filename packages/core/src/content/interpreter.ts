@@ -1,7 +1,7 @@
 import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { InheritedCache } from '../document/loadedPage.ts';
 import type { PageEntry } from '../document/pageTree.ts';
-import type { HeldCount } from '../error/heldCount.ts';
+import type { HeldCount, HeldMultiplier } from '../error/heldCount.ts';
 import type { WorkMeter } from '../error/workBudget.ts';
 import type { FontRead } from '../font/boundedFonts.ts';
 import type { CodespaceBudget } from '../font/cmap/cmap.ts';
@@ -27,6 +27,7 @@ import { createInheritedCache, inherited } from '../document/loadedPage.ts';
 import { currentMeter, pollStop, withCredit } from '../document/operation.ts';
 import { ancestorsOf } from '../document/pageTree.ts';
 import { allocate } from '../error/allocation.ts';
+import { HeldMirror } from '../error/heldCount.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { shownValue } from '../error/shownValue.ts';
@@ -108,6 +109,9 @@ export const CLIP_GLYPH_BYTES = 48;
  * Measured under V8 in Node 26 as heap and ArrayBuffer bytes after a forced collection, at a paint after ET, with 10,000 to 60,000 glyphs of one string kept in a text clip against the same string in render mode 0: 159 to 164 bytes a glyph.
  */
 export const CLIP_GLYPH_HEAP_BYTES = 164;
+
+/** What a held-bytes ledger with a bound of its own counts `InterpretOptions.kept.clips` at: 1.1 times what it takes, above the 4.9 MiB the paths and text clip glyphs of the clipping paths kept were measured to hold at 4,718,592 bytes counted (docs/rendering.md, Memory). */
+export const CLIP_PATHS_HELD: HeldMultiplier = { numerator: 11, denominator: 10 };
 
 /** The default for `InterpretOptions.maxClipPaths`: 65,536 clipping paths, about 37 MB of heap at CLIP_PATH_BYTES and one point each. */
 export const MAX_CLIP_PATHS = 65_536;
@@ -706,7 +710,12 @@ export interface InterpretOptions extends InterpretHandlers {
    * Takes the bytes of what the interpretation holds of its operands, its copies of ExtGState dash arrays and the glyphs fonts make for one string alone, before it holds them, and gives them back when it drops them: operandHeldBytes for each operand from the time it is read until its operator has run, so that the operands before a Do stay counted while its form runs; dashCopyHeldBytes for each array of the `D` entry of a graphics state parameter dictionary that gs copies (ISO 32000-1:2008, 8.4.5, Table 58), until the interpretation ends; and what FontModel `glyphs` takes for the glyphs a shown string makes outside its font's store (9.4.3), until the string and the glyph procedures of a Type 3 font (9.6.5) are done, or, when the string adds them to a text clip (9.3.6), until the interpretation ends. Absent, nothing is counted.
    * The font cache made when `fonts` is absent takes through it too, as FontCache `releaseHeld` describes, and gives back when the interpretation ends; a cache passed as `fonts` takes through the HeldCount it was made with.
    */
-  readonly held?: HeldCount;
+  readonly held?: HeldCount | undefined;
+  /**
+   * The counts of what the interpretation keeps across operators, each taking what its holder counts and giving back what the holder drops once dropped and the rest when the interpretation ends. Absent, nothing is counted.
+   * `clips` takes what `maxClipPathBytes` counts of the clipping paths kept, their paths, text clip glyphs and the fonts of those glyphs, before a node or a glyph is kept, and gives back what a Q or the end of a stream drops; `content` takes the decoded content kept for later draws, and KEPT_CONTENT_RECORD_BYTES for each stream tracked for keeping, before the content is kept or the stream tracked; `fonts` takes what the selections' reserve of dropped fonts counts (MAX_HELD_FONT_BYTES), once a model enters it and the oldest past the bound are let go.
+   */
+  readonly kept?: { readonly clips: HeldCount; readonly content: HeldCount; readonly fonts: HeldCount } | undefined;
 }
 
 // 'view' is left out: inspection entries pass their own mode through, and it is accepted only with a draw handler.
@@ -1312,7 +1321,7 @@ class Interpreter {
   private page: Pick<Scope, 'resources' | 'owner'> = { resources: undefined, owner: '' };
   private readonly stateOperands = new GraphicsStateOperands();
   // The fonts graphics states select, counted by the state slots holding them as operand arrays are, and the dropped models they keep.
-  private readonly selections = new FontSelections();
+  private readonly selections: FontSelections;
   private stack: Array<GraphicsState> = [];
   private state: GraphicsState = INITIAL_STATE;
   private textMatrix: Matrix = IDENTITY;
@@ -1393,6 +1402,9 @@ class Interpreter {
   private decodedOnce = new Set<string>();
   private keptContent = new Map<string, KeptContent>();
   private keptBytes = 0;
+  // What is taken through `kept` for the content kept and the streams tracked, and for the clipping paths kept, moved to what each counts.
+  private readonly heldKept: HeldMirror;
+  private readonly heldClips: HeldMirror;
   private readonly maxKeptContentBytes: number | undefined;
   private readonly maxKeptContentRecords: number;
   private keptRevision: number;
@@ -1424,6 +1436,9 @@ class Interpreter {
     this.handlers = options;
     this.fonts = fonts;
     this.held = options.held;
+    this.selections = new FontSelections(options.kept?.fonts);
+    this.heldKept = new HeldMirror(options.kept?.content);
+    this.heldClips = new HeldMirror(options.kept?.clips);
     this.keptRevision = document.objects.objectRevision;
     this.keptStatesRevision = this.keptRevision;
     this.maxKeptStates = optionalLimit('maxKeptGraphicsStates', options.maxKeptGraphicsStates) ?? KEPT_GRAPHICS_STATES;
@@ -1471,9 +1486,20 @@ class Interpreter {
     ) {
       throw new ResourceLimitError('clip-paths', `the clipping paths a page keeps hold more than ${String(this.maxClipPathBytes)} bytes of path`);
     }
+    this.holdClips(bytes);
     currentMeter().charge(CLIP_PATH_BYTES);
     this.clipNodes++;
     this.clipPathBytes += bytes;
+  }
+
+  // Moves what is taken through `kept.clips` to what maxClipPathBytes counts of the clipping paths kept, with `more` bytes about to be kept.
+  private holdClips(more = 0): void {
+    this.heldClips.to(this.clipPathBytes + this.pendingClipGlyphs * CLIP_GLYPH_HEAP_BYTES + this.pendingClipFontBytes + more);
+  }
+
+  // Moves what is taken through `kept.content` to what the content kept and the streams tracked count, with `more` bytes about to be kept.
+  private holdKept(more = 0): void {
+    this.heldKept.to(this.keptBytes + this.decodedOnce.size * KEPT_CONTENT_RECORD_BYTES + more);
   }
 
   // The clip of a form's or a tiling cell's BBox under the matrix that maps it to page space (8.10.1; 8.7.3.1, Table 75).
@@ -2386,6 +2412,7 @@ class Interpreter {
       this.decodedOnce = new Set();
       this.keptContent = new Map();
       this.keptBytes = 0;
+      this.holdKept();
     }
     // An edited or added object's stream data can be an array its caller keeps and changes, which changes what the document reads (see `LoadedDocument.set`), so it is decoded on every draw. A stream read from the input is kept, since docs/editing.md says that a change to the input made during a call may not be seen until the next call.
     const key = reference === undefined || this.document.objects.changes.has(reference.objectNumber) ? undefined : referenceKey(reference);
@@ -2418,10 +2445,12 @@ class Interpreter {
     if (!unreadable(data)) {
       if (keeping) {
         if (this.maxKeptContentBytes === undefined || this.keptBytes + data.byteLength <= this.maxKeptContentBytes) {
+          this.holdKept(data.byteLength);
           this.keptContent.set(key, { data, charged });
           this.keptBytes += data.byteLength;
         }
       } else if (key !== undefined && !this.active.has(key) && this.decodedOnce.size < this.maxKeptContentRecords) {
+        this.holdKept(KEPT_CONTENT_RECORD_BYTES);
         this.decodedOnce.add(key);
       }
       return data;
@@ -2585,6 +2614,7 @@ class Interpreter {
       this.clipByteMarks = clipByteMarks;
       this.pendingClipGlyphs = pendingClipGlyphs;
       this.pendingClipFontBytes = pendingClipFontBytes;
+      this.holdClips();
       if (key !== undefined) {
         this.active.delete(key);
       }
@@ -2713,6 +2743,7 @@ class Interpreter {
       // A mark is pushed with each state q saves for a draw handler, so an unbalanced Q finds none and drops no node.
       this.clipNodes = this.clipMarks.pop() ?? this.clipNodes;
       this.clipPathBytes = this.clipByteMarks.pop() ?? this.clipPathBytes;
+      this.holdClips();
     } else if (operator === 'cm') {
       // 8.3.4: the operand matrix is premultiplied with the CTM.
       const matrix: Matrix = [number(values, 0), number(values, 1), number(values, 2), number(values, 3), number(values, 4), number(values, 5)];
@@ -2834,11 +2865,14 @@ class Interpreter {
     }
   }
 
-  /** Gives back what the interpretation took through `held` for its dash copies, when it ends. */
+  /** Gives back what the interpretation took through `held` and `kept`, when it ends. */
   releaseHeld(): void {
     this.held?.release(this.heldDashCopies + this.heldClipGlyphs);
     this.heldDashCopies = 0;
     this.heldClipGlyphs = 0;
+    this.selections.releaseHeld();
+    this.heldKept.to(0);
+    this.heldClips.to(0);
   }
 
   private textState(operator: string, values: ReadonlyArray<PdfDirectObject>, step: Step): boolean {
@@ -2868,6 +2902,7 @@ class Interpreter {
       this.textClip = false;
       this.pendingClipGlyphs -= this.clipGlyphs?.length ?? 0;
       this.pendingClipFontBytes -= this.clipFonts?.bytes ?? 0;
+      this.holdClips();
       this.clipGlyphs = undefined;
       this.clipFonts = undefined;
       this.textObject = this.textObjects++;
@@ -3462,6 +3497,7 @@ class Interpreter {
       ) {
         throw new ResourceLimitError('clip-paths', `the clipping paths a page keeps hold more than ${String(this.maxClipPathBytes)} bytes of path and glyphs`);
       }
+      this.holdClips(count * CLIP_GLYPH_HEAP_BYTES + fontBytes);
       currentMeter().charge(count * CLIP_GLYPH_BYTES);
       this.clipGlyphCount += count;
       this.pendingClipGlyphs += count;

@@ -294,3 +294,42 @@ describe('what the interpretation holds', () => {
     ]);
   });
 });
+
+// What kept.clips holds at each paint of `content` and after the interpretation.
+const clipsAtPaints = (content: string): ReadonlyArray<number> => {
+  const document = loadDocument(textPdfBytes({ pages: [{ content }] }));
+  const parts = internalsOf(document);
+  if (parts === undefined) {
+    throw new Error('the document has no internals');
+  }
+  let current = 0;
+  const seen: Array<number> = [];
+  const count = {
+    reserve: (bytes: number): void => {
+      current += bytes;
+    },
+    release: (bytes: number): void => {
+      current -= bytes;
+    },
+  };
+  const uncounted = { reserve: (): void => undefined, release: (): void => undefined };
+  withOperation([document], parts, () =>
+    interpretPage(parts, 0, {
+      kept: { clips: count, content: uncounted, fonts: uncounted },
+      paint: () => {
+        seen.push(current);
+        return undefined;
+      },
+      draw: () => undefined,
+    }),
+  );
+  return [...seen, current];
+};
+
+describe('the clipping paths kept, through kept.clips', () => {
+  it('takes a rectangle clip of 69 bytes, 5 verbs and 4 points, and gives back what each Q drops before the paint after it', () => {
+    // ISO 32000-1:2008, 8.4.2 and 8.5.4: Q restores the clipping path the q saved. The n that ends each clip is itself a paint, made before its clip is kept.
+    expect(clipsAtPaints('q 0 0 1 1 re W n 0 g 0 0 1 1 re f Q 0 0 1 1 re f')).toStrictEqual([0, 69, 0, 0]);
+    expect(clipsAtPaints('q 0 0 1 1 re W n q 0 0 1 1 re W n 0 0 1 1 re f Q 0 0 1 1 re f Q 0 0 1 1 re f')).toStrictEqual([0, 69, 138, 69, 0, 0]);
+  });
+});
