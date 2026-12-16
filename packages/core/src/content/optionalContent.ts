@@ -549,7 +549,7 @@ export class OptionalContent {
   private readonly mode: 'default' | 'print';
 
   /**
-   * `held`, where given, takes the bytes of what the reader keeps for its call before it keeps them, and releaseHeld gives them back: OC_ENTRY_BYTES for each entry of the maps it keeps, the state of each group its configuration lists and the print categories of each group a usage application dictionary with Event Print names (ISO 32000-1:2008, 8.11.4.3 and 8.11.4.4), and each group (8.11.2.1), visibility expression (8.11.2.2) and membership by reference or by dictionary it reads; OC_FAILURE_BYTES more and two bytes for each UTF-16 code unit of the message for each object it cannot read; OC_MEMBERSHIP_BYTES and the bytes of its warnings for its configuration, as OC_WARNING_BYTES gives them; and for each membership it makes, OC_MEMBERSHIP_BYTES, with, for one that keeps warnings of its own, OC_WARNING_SLOT_BYTES for each warning of the configuration it copies and the bytes of each of its own. Each figure is at least what it counts holds in V8, and identical input is counted identically by a freshly made reader.
+   * `held`, where given, takes the bytes of what the reader keeps for its call before it keeps them, and releaseHeld gives them back: OC_ENTRY_BYTES for each entry of the maps it keeps, the state of each group its configuration lists and the print categories of each group a usage application dictionary with Event Print names (ISO 32000-1:2008, 8.11.4.3 and 8.11.4.4), and each group (8.11.2.1), visibility expression (8.11.2.2) and membership by reference or by dictionary it reads; OC_FAILURE_BYTES more and two bytes for each UTF-16 code unit of the message for each object it cannot read; OC_MEMBERSHIP_BYTES for its configuration, with OC_ENTRY_BYTES and two bytes for each UTF-16 code unit of each intent it uses (8.11.2.3) and the bytes of its warnings, as OC_WARNING_BYTES gives them; and for each membership it makes, OC_MEMBERSHIP_BYTES, with, for one that keeps warnings of its own, OC_WARNING_SLOT_BYTES for each warning of the configuration it copies and the bytes of each of its own. Each figure is at least what it counts holds in V8, and identical input is counted identically by a freshly made reader.
    */
   constructor(document: Pick<DocumentInternals, 'objects' | 'structure'>, mode: 'default' | 'print' = 'default', held?: HeldCount) {
     this.document = document;
@@ -599,8 +599,10 @@ export class OptionalContent {
         const read = catalog?.kind === 'dictionary' ? readConfiguration(this.reads, catalog.entries.get(OC_PROPERTIES)) : undefined;
         this.configuration = read !== undefined && catalog?.kind === 'dictionary' && repeatsKeys(catalog.entries) ? { ...read, repeated: true } : read;
       }
-      if (this.configuration !== undefined) {
-        this.reads.take(OC_MEMBERSHIP_BYTES + warningsBytes(this.configuration.warnings));
+      if (this.reads.held !== undefined && this.configuration !== undefined) {
+        const { intents, warnings } = this.configuration;
+        const intentBytes = intents === 'all' ? 0 : [...intents].reduce((bytes, intent) => bytes + OC_ENTRY_BYTES + 2 * intent.length, 0);
+        this.reads.take(OC_MEMBERSHIP_BYTES + intentBytes + warningsBytes(warnings));
       }
     }
     return this.configuration;

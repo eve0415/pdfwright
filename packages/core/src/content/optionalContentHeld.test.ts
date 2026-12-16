@@ -1,3 +1,4 @@
+import type { PdfDirectObject } from '../object/pdfObject.ts';
 import type { TestObject } from '../testing/pdfBuilder.ts';
 
 import { describe, expect, it } from 'vitest';
@@ -17,10 +18,14 @@ const GROUPS: ReadonlyArray<TestObject> = [
 ];
 const CATALOG = '/OCProperties<</OCGs[10 0 R 11 0 R 12 0 R]/D<<>>>>';
 
-// The bytes one reader holds after reading the membership of each object number in turn, and after it gives them back.
-const heldAfter = (objects: ReadonlyArray<TestObject>, numbers: ReadonlyArray<number>, catalog = CATALOG): ReadonlyArray<number> => {
+// The configuration of CATALOG: 192, the View intent it uses by default, 96 and 2 bytes a code unit, and 96 for each of the three groups it lists.
+const CONFIGURATION = 584;
+
+// The bytes one reader holds after reading the membership of each object number in turn, by reference or, with `direct`, as the dictionary the object holds, and after it gives them back.
+const heldAfter = (objects: ReadonlyArray<TestObject>, numbers: ReadonlyArray<number>, catalog = CATALOG, direct = false): ReadonlyArray<number> => {
   let current = 0;
-  const content = new OptionalContent(textPdf({ pages: [{}], objects: [...GROUPS, ...objects], catalog }), 'default', {
+  const parts = textPdf({ pages: [{}], objects: [...GROUPS, ...objects], catalog });
+  const content = new OptionalContent(parts, 'default', {
     reserve: bytes => {
       current += bytes;
     },
@@ -28,75 +33,101 @@ const heldAfter = (objects: ReadonlyArray<TestObject>, numbers: ReadonlyArray<nu
       current -= bytes;
     },
   });
+  const valueOf = (number: number): PdfDirectObject => {
+    if (!direct) {
+      return pdfReference(number, 0);
+    }
+    const object = inOperation(() => parts.objects.resolve(number, 0));
+    if (object.kind !== 'dictionary') {
+      throw new Error(`object ${String(number)} is not a dictionary`);
+    }
+    return object;
+  };
   for (const number of numbers) {
-    inOperation(() => content.membership(pdfReference(number, 0)));
+    inOperation(() => content.membership(valueOf(number)));
   }
   const held = current;
   content.releaseHeld();
   return [held, current];
 };
 
-// The detail of the warning a membership dictionary written as object `number` gets for naming group U.
-const unlisted = (number: number): string =>
-  `the membership dictionary ${String(number)} 0 R reads an optional content group that OCProperties OCGs does not list, which has no effect`;
+// Membership dictionaries 20 and 21, each naming group U, which the configuration does not list, so that each keeps a warning of its own.
+const UNLISTED: ReadonlyArray<TestObject> = [20, 21].map(number => ({ number, body: '<</Type/OCMD/OCGs[13 0 R]>>' }));
 
 // A catalog whose default configuration's AS holds one usage application dictionary with Event Print naming `groups`.
 const asEntries = (groups: string): string => `/OCProperties<</OCGs[10 0 R 11 0 R 12 0 R]/D<</AS[<</Event/Print/Category[/Print]/OCGs[${groups}]>>]>>>>`;
 
-// The bytes a membership dictionary written as object `number` counts for the warning it keeps for reading an object that cannot be read.
-const unreadableWarning = (number: number): number =>
-  96 + 2 * `the membership dictionary ${String(number)} 0 R reads an object that cannot be read, which is ignored`.length;
+// A catalog whose default configuration has the Intent entry `intent`.
+const intents = (intent: string): string => `/OCProperties<</OCGs[10 0 R 11 0 R 12 0 R]/D<</Intent${intent}>>>>`;
 
 describe('what an optional content reader holds', () => {
   it('counts the configuration, each group and membership read once, and the visibility shared by memberships that raise no warning', () => {
-    // The configuration: 192, and 96 for each of the three groups it lists. Reading A: 96 for the group, 192 for the shared visible membership and 96 for A's entry by reference; B adds its group and its entry and shares the membership; reading A again adds nothing.
+    // Reading A: 96 for the group, 192 for the shared visible membership and 96 for A's entry by reference; B adds its group and its entry and shares the membership; reading A again adds nothing.
     expect([heldAfter([], [10]), heldAfter([], [10, 11, 10])]).toStrictEqual([
-      [864, 0],
-      [1056, 0],
+      [CONFIGURATION + 96 + 192 + 96, 0],
+      [CONFIGURATION + 2 * (96 + 96) + 192, 0],
+    ]);
+  });
+
+  it('counts a membership read from a dictionary written in place once for each dictionary', () => {
+    // 20 and 21 are separate dictionaries naming A, each counted at its entry, 96, and sharing the visible membership.
+    const direct = [20, 21].map(number => ({ number, body: '<</Type/OCMD/OCGs[10 0 R]>>' }));
+    expect([heldAfter(direct, [20], CATALOG, true), heldAfter(direct, [20, 21, 20], CATALOG, true)]).toStrictEqual([
+      [CONFIGURATION + 96 + 192 + 96, 0],
+      [CONFIGURATION + 96 + 192 + 2 * 96, 0],
     ]);
   });
 
   it('counts each membership that keeps a warning of its own with its warning, and the group it names once', () => {
-    // Each of 20 and 21 names U, which the configuration does not list: U's group read once, 96, and each dictionary's entry, 96, and membership, 192, with its warning, 96 and two bytes for each code unit of its detail.
-    const dictionaries = [20, 21].map(number => ({ number, body: '<</Type/OCMD/OCGs[13 0 R]>>' }));
-    const own = (number: number): number => 96 + 192 + 96 + 2 * unlisted(number).length;
-    expect([unlisted(20).length, heldAfter(dictionaries, [20]), heldAfter(dictionaries, [20, 21, 20])]).toStrictEqual([
-      122,
-      [480 + 96 + own(20), 0],
-      [480 + 96 + own(20) + own(21), 0],
+    // U's group is read once, 96; each dictionary adds its entry, 96, and a membership, 192, with its warning, 96 and two bytes for each of the 122 code units of its detail.
+    const own = 96 + 192 + 96 + 2 * 122;
+    expect([heldAfter(UNLISTED, [20]), heldAfter(UNLISTED, [20, 21, 20])]).toStrictEqual([
+      [CONFIGURATION + 96 + own, 0],
+      [CONFIGURATION + 96 + 2 * own, 0],
+    ]);
+  });
+
+  it('counts a slot for each warning of the configuration that a membership with warnings of its own copies', () => {
+    // BaseState OFF gives the configuration a warning of 62 code units; each membership copies it, 16, beside its own warning.
+    const catalog = '/OCProperties<</OCGs[10 0 R 11 0 R 12 0 R]/D<</BaseState/OFF>>>>';
+    const configuration = CONFIGURATION + 96 + 2 * 62;
+    const own = 96 + 192 + 16 + 96 + 2 * 122;
+    expect([heldAfter(UNLISTED, [20], catalog), heldAfter(UNLISTED, [20, 21], catalog)]).toStrictEqual([
+      [configuration + 96 + own, 0],
+      [configuration + 96 + 2 * own, 0],
+    ]);
+  });
+
+  it('counts each intent the configuration uses', () => {
+    // Design alone, 96 and 12, gives a warning of 85 code units, under which A has no effect; Design and View, 96 and 12 and 96 and 8, give one of 91, under which A is visible. Either way reading A counts its group, a shared membership and its entry.
+    const configuration = 192 + 3 * 96;
+    expect([heldAfter([], [10], intents('/Design')), heldAfter([], [10], intents('[/Design/View]'))]).toStrictEqual([
+      [configuration + 108 + 96 + 2 * 85 + 96 + 192 + 96, 0],
+      [configuration + 108 + 104 + 96 + 2 * 91 + 96 + 192 + 96, 0],
     ]);
   });
 
   it('counts the print categories of each listed group a usage application dictionary with Event Print names', () => {
-    // The configuration's AS names A, then A and B: one entry for each group named, 96 each.
+    // The configuration's AS names A, then A and B: one entry for each group named, 96 each. Reading C counts as reading A does without them.
     expect([heldAfter([], [12], asEntries('10 0 R')), heldAfter([], [12], asEntries('10 0 R 11 0 R 10 0 R'))]).toStrictEqual([
-      [864 + 96, 0],
-      [864 + 2 * 96, 0],
+      [CONFIGURATION + 96 + 192 + 96 + 96, 0],
+      [CONFIGURATION + 96 + 192 + 96 + 2 * 96, 0],
     ]);
   });
 
   it('counts an object it cannot read with its failure’s message, once however often it is named', () => {
-    // 20 names object 14, which does not parse, and so keeps the warning of an object that cannot be read; 21 names it beside A and reads the failure kept.
+    // 20 names object 14, which does not parse, and so keeps a warning of 86 code units for it; 21 names it beside A and reads the failure kept.
     const objects = [
       { number: 14, body: '<</Type/OCG' },
       { number: 20, body: '<</Type/OCMD/OCGs[14 0 R]>>' },
       { number: 21, body: '<</Type/OCMD/OCGs[14 0 R 10 0 R]>>' },
     ];
-    const parts = textPdf({ pages: [{}], objects: [...GROUPS, ...objects], catalog: CATALOG });
-    const message = ((): string => {
-      try {
-        inOperation(() => parts.objects.resolve(14, 0));
-      } catch (error: unknown) {
-        return error instanceof Error ? error.message : '';
-      }
-      return '';
-    })();
-    // The configuration, 480; the failure, 96, 64 and its message; and 20's entry and membership with its warning. 21 adds A's group, its entry and a membership with its warning, and nothing for the failure.
-    const once = 480 + 96 + 64 + 2 * message.length + 96 + 192 + unreadableWarning(20);
-    expect([message.length > 0, heldAfter(objects, [20]), heldAfter(objects, [20, 21, 20])]).toStrictEqual([
-      true,
-      [once, 0],
-      [once + 96 + 96 + 192 + unreadableWarning(21), 0],
+    // The failure, 96, 64 and two bytes for each of the 31 code units of its message; 20's entry and membership with its warning. 21 adds A's group, its entry and a membership with its warning, and nothing for the failure.
+    const failure = 96 + 64 + 2 * 31;
+    const unreadable = 96 + 2 * 86;
+    expect([heldAfter(objects, [20]), heldAfter(objects, [20, 21, 20])]).toStrictEqual([
+      [CONFIGURATION + failure + 96 + 192 + unreadable, 0],
+      [CONFIGURATION + failure + 96 + 192 + unreadable + 96 + 96 + 192 + unreadable, 0],
     ]);
   });
 });
