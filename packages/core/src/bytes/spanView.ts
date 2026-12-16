@@ -1,7 +1,7 @@
 import type { MemoryStreamBytes, SegmentedStreamBytes, StreamBytes } from '../object/streamBytes.ts';
 import type { ByteWriter } from './byteWriter.ts';
 
-import { memoryStreamBytes, streamBytesFromSpans, streamSpans } from '../object/streamBytes.ts';
+import { isSourceStreamBytes, memoryStreamBytes, streamBytesFromSpans, streamSpans } from '../object/streamBytes.ts';
 
 import { checkByteLength } from './fixedBytes.ts';
 import { isUint8Array } from './isUint8Array.ts';
@@ -203,7 +203,11 @@ export class SpanView {
 
 export type ByteView = Uint8Array | SpanView;
 
+/** A view of stream data; data still in a source read in pages across pages is read a page at a time as a reader reaches it, keeping the two pages read last, so that a reader that stops early reads no page after the one it stops in. */
 export const byteView = (data: StreamBytes): ByteView => {
+  if (isSourceStreamBytes(data) && data.spanCount > 1) {
+    return new SpanView(data.pagedLayout());
+  }
   const held = memoryStreamBytes(data);
   return isUint8Array(held) ? checkByteLength(held) : new SpanView(held);
 };

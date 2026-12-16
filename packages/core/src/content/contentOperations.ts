@@ -1,4 +1,5 @@
 import type { ByteView } from '../bytes/spanView.ts';
+import type { HeldCount } from '../error/heldCount.ts';
 import type { WorkBudget } from '../error/workBudget.ts';
 import type { PdfDirectObject } from '../object/pdfObject.ts';
 import type { MemoryStreamBytes, StreamBytes } from '../object/streamBytes.ts';
@@ -9,6 +10,7 @@ import { byteRange, byteView, checkCurrentBytes } from '../bytes/spanView.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
+import { forEachStoredEntry } from '../object/pdfDictionaryEntries.ts';
 import { heldContiguousBytes, retainStreamBytes, streamBytesFromSpans, streamSpans } from '../object/streamBytes.ts';
 import { DEFAULT_MAX_TOKEN_BYTES, lexerForView } from '../parse/lexer.ts';
 import { chargeLexer, parseObject } from '../parse/parseObject.ts';
@@ -104,6 +106,67 @@ const isOperator = (token: Token): token is Extract<Token, { kind: 'keyword' }> 
 const isStray = (token: Token): boolean =>
   token.kind === 'arrayClose' || token.kind === 'dictionaryClose' || (token.kind === 'invalid' && token.reason === 'stray-delimiter');
 
+/** The bytes the operand stack's slot of an operand, or an array operand's slot of a value, holds: a reference in a growing array's backing store with its slack. */
+export const OPERAND_SLOT_BYTES = 16;
+
+/** The bytes a null, boolean, integer or real operand value holds: an object of up to two fields, and the number a real keeps apart. */
+export const OPERAND_SCALAR_BYTES = 80;
+
+/** The bytes a reference operand value holds: an object of three fields. */
+export const OPERAND_REFERENCE_BYTES = 96;
+
+/** The bytes a name, string, invalid or stray-delimiter operand value holds beside one byte for each of its bytes: an object of up to three fields and the Uint8Array, ArrayBuffer and backing store of its bytes. Equal names a stream shares one array for are counted at each use. */
+export const OPERAND_BYTE_ARRAY_BYTES = 320;
+
+/** The bytes an array operand value holds beside its values' slots and values: an object, its items array, and the first backing store of a growing array. */
+export const OPERAND_ARRAY_BYTES = 256;
+
+/** The bytes a dictionary operand value holds beside its entries: an object, its entries object and its Map. */
+export const OPERAND_DICTIONARY_BYTES = 512;
+
+/** The bytes a dictionary operand's entry holds beside its key, its key's string and its value: the entry object and its slots in a growing Map. Its key is counted as a name value is, and the string the Map keys it by at one byte for each of its bytes. */
+export const OPERAND_ENTRY_BYTES = 192;
+
+/**
+ * The bytes the content interpreter counts for one operand on its operand stack (ISO 32000-1:2008, 7.8.2), its slot included, from the time it is read until its operator has run: OPERAND_SLOT_BYTES, and for the value and each value it holds, OPERAND_SCALAR_BYTES, OPERAND_REFERENCE_BYTES, OPERAND_BYTE_ARRAY_BYTES and one byte a byte, OPERAND_ARRAY_BYTES and OPERAND_SLOT_BYTES a value, or OPERAND_DICTIONARY_BYTES and, for each entry the dictionary stores, null values included, OPERAND_ENTRY_BYTES, its key at OPERAND_BYTE_ARRAY_BYTES and two bytes a byte.
+ * Each figure is at least what the value holds in V8; the figure depends on the operand alone, so identical content is counted identically. The walk keeps a stack of its own, so an operand nested as deep as `maxNesting` allows needs no call stack.
+ */
+export const operandHeldBytes = (operand: ContentOperand): number => {
+  let bytes = OPERAND_SLOT_BYTES;
+  const pending: Array<ContentOperand> = [operand];
+  for (let value = pending.pop(); value !== undefined; value = pending.pop()) {
+    switch (value.kind) {
+      case 'null':
+      case 'boolean':
+      case 'integer':
+      case 'real':
+        bytes += OPERAND_SCALAR_BYTES;
+        break;
+      case 'reference':
+        bytes += OPERAND_REFERENCE_BYTES;
+        break;
+      case 'name':
+      case 'string':
+      case 'invalid':
+      case 'stray-delimiter':
+        bytes += OPERAND_BYTE_ARRAY_BYTES + value.bytes.length;
+        break;
+      case 'array':
+        bytes += OPERAND_ARRAY_BYTES + value.items.length * OPERAND_SLOT_BYTES;
+        pending.push(...value.items);
+        break;
+      case 'dictionary':
+        bytes += OPERAND_DICTIONARY_BYTES;
+        forEachStoredEntry(value.entries, (key, entry) => {
+          bytes += OPERAND_ENTRY_BYTES + OPERAND_BYTE_ARRAY_BYTES + 2 * key.length;
+          pending.push(entry);
+        });
+        break;
+    }
+  }
+  return bytes;
+};
+
 // A stray delimiter reads as null where the inline image data length is computed from the parameters.
 /** The operands as values, a stray delimiter read as null, so that key and value pairs keep their places. */
 export const directValues = (operands: ReadonlyArray<ContentOperand>): Array<PdfDirectObject> =>
@@ -181,6 +244,11 @@ class OperationReader<Data extends MemoryStreamBytes> {
   private appendedInStream = false;
   private image: PendingImage | undefined = undefined;
   private open: OpenOperand | undefined = undefined;
+  private readonly held: HeldCount | undefined;
+  // The bytes taken through `held` for the operands on the stack, for those a BI waiting for its ID keeps, and for those of the operation yielded other than the stack itself, each given back when they are dropped.
+  private heldOperands = 0;
+  private heldImage = 0;
+  private heldYielded = 0;
 
   constructor(
     maxNesting: number,
@@ -189,6 +257,7 @@ class OperationReader<Data extends MemoryStreamBytes> {
     storage: OperationStorage,
     outputImage: (data: MemoryStreamBytes) => Data,
     irregularToken: LexContext['irregularToken'],
+    held?: HeldCount,
   ) {
     this.outputImage = outputImage;
     this.maxNesting = maxNesting;
@@ -196,6 +265,27 @@ class OperationReader<Data extends MemoryStreamBytes> {
     this.buffer = storage === 'reused' ? { operator: '', operands: this.operands, stream: 0, offset: 0, start: 0, endStream: 0, end: 0 } : undefined;
     this.names = names;
     this.irregularToken = irregularToken;
+    this.held = held;
+  }
+
+  /** Gives back every byte taken through `held` and not yet given back, when the reader is dropped. */
+  releaseHeld(): void {
+    this.held?.release(this.heldOperands + this.heldImage + this.heldYielded);
+    this.heldOperands = 0;
+    this.heldImage = 0;
+    this.heldYielded = 0;
+  }
+
+  // The bytes taken for the operands on the stack, which the caller now accounts for.
+  private takeHeld(): number {
+    const bytes = this.heldOperands;
+    this.heldOperands = 0;
+    return bytes;
+  }
+
+  private releaseYielded(): void {
+    this.held?.release(this.heldYielded);
+    this.heldYielded = 0;
   }
 
   // Only the last operand can be the name that a following CS or cs takes.
@@ -220,6 +310,11 @@ class OperationReader<Data extends MemoryStreamBytes> {
       this.firstOffset = offset;
     }
     this.appendedInStream = true;
+    if (this.held !== undefined) {
+      const bytes = operandHeldBytes(operand);
+      this.held.reserve(bytes);
+      this.heldOperands += bytes;
+    }
     this.operands.push(operand);
   }
 
@@ -312,6 +407,8 @@ class OperationReader<Data extends MemoryStreamBytes> {
           // ISO 32000-1:2008, 8.9.7: "BI and ID shall bracket a series of key-value pairs specifying the characteristics of the image, such as its dimensions and colour space; the image data shall follow between the ID and EI operators".
           if (operator === 'ID') {
             const parameters = this.take();
+            this.heldYielded = this.takeHeld() + this.heldImage;
+            this.heldImage = 0;
             const extent = inlineImageExtent(lexer, directValues(parameters), imageEnds);
             const data = this.outputImage(byteRange(bytes, extent.start, extent.end));
             const imageOperation: OperationBuffer<Data> = {
@@ -328,10 +425,13 @@ class OperationReader<Data extends MemoryStreamBytes> {
               imageOperation.imagePosition = { source: bytes, start: extent.start };
             }
             yield imageOperation;
+            this.releaseYielded();
             checkCurrentBytes(bytes);
             continue;
           }
           // Without ID the parameters stay on the operand stack for the operator that follows them.
+          this.heldYielded = this.heldImage;
+          this.heldImage = 0;
           yield {
             operator: 'BI',
             operands: image.operands,
@@ -341,11 +441,13 @@ class OperationReader<Data extends MemoryStreamBytes> {
             endStream: image.stream,
             end: image.offset + 2,
           };
+          this.releaseYielded();
           checkCurrentBytes(bytes);
         }
         const start = this.firstStream === stream ? this.firstOffset : token.start;
         if (operator === 'BI') {
           this.image = { operands: this.take(), stream, offset: token.start, start };
+          this.heldImage = this.takeHeld();
         } else if (buffer !== undefined) {
           buffer.operator = operator;
           buffer.operands = this.operands;
@@ -355,11 +457,14 @@ class OperationReader<Data extends MemoryStreamBytes> {
           buffer.endStream = stream;
           buffer.end = token.end;
           yield buffer;
+          this.held?.release(this.takeHeld());
           checkCurrentBytes(bytes);
           this.operands.length = 0;
           this.firstStream = -1;
         } else {
+          this.heldYielded = this.takeHeld();
           yield { operator, operands: this.take(), stream, offset: token.start, start, endStream: stream, end: token.end };
+          this.releaseYielded();
           checkCurrentBytes(bytes);
         }
       }
@@ -389,6 +494,8 @@ class OperationReader<Data extends MemoryStreamBytes> {
     const { image } = this;
     this.image = undefined;
     if (image !== undefined) {
+      this.heldYielded = this.heldImage;
+      this.heldImage = 0;
       yield {
         operator: 'BI',
         operands: image.operands,
@@ -398,7 +505,9 @@ class OperationReader<Data extends MemoryStreamBytes> {
         endStream: image.stream,
         end: image.offset + 2,
       };
+      this.releaseYielded();
     }
+    this.held?.release(this.takeHeld());
     return this.take();
   }
 }
@@ -419,12 +528,14 @@ const borrowedImage = (data: MemoryStreamBytes): MemoryStreamBytes => data;
 /**
  * Reads operations with offsets and inline image views in their original spans.
  * Equal names of one stream share one array for at most 128 names of at most 127 bytes, as with `bounded`.
+ * `held`, where given, is used as readTransientContent uses it.
  */
 export const readContentByteSpans = (
   content: StreamBytes | ReadonlyArray<StreamBytes>,
   maxNesting: number,
+  held?: HeldCount,
 ): Generator<SpannedContentOperation<MemoryStreamBytes>, ReadonlyArray<ContentOperand>> =>
-  spannedOperations(content, maxNesting, undefined, 'bounded', 'fresh', borrowedImage);
+  spannedOperations(content, maxNesting, undefined, 'bounded', 'fresh', borrowedImage, undefined, undefined, held);
 
 const isStreamList = (content: StreamBytes | ReadonlyArray<StreamBytes>): content is ReadonlyArray<StreamBytes> => Array.isArray(content);
 
@@ -440,16 +551,22 @@ const spannedOperations = function* <Data extends MemoryStreamBytes>(
   outputImage: (data: MemoryStreamBytes) => Data,
   irregularToken?: LexContext['irregularToken'],
   endStream?: EndStream,
+  held?: HeldCount,
 ): Generator<SpannedContentOperation<Data>, ReadonlyArray<ContentOperand>> {
-  const reader = new OperationReader(maxNesting, meter, names, storage, outputImage, irregularToken);
+  const reader = new OperationReader(maxNesting, meter, names, storage, outputImage, irregularToken, held);
   const streams = streamList(content);
   let rest: ReadonlyArray<ContentOperand> = [];
-  for (const [index, bytes] of streams.entries()) {
-    const last = index === streams.length - 1;
-    rest = yield* reader.read(bytes, index, last);
-    if (!last) {
-      endStream?.(index, reader.carriedName());
+  try {
+    for (const [index, bytes] of streams.entries()) {
+      const last = index === streams.length - 1;
+      rest = yield* reader.read(bytes, index, last);
+      if (!last) {
+        endStream?.(index, reader.carriedName());
+      }
     }
+  } finally {
+    // A caller that stops early, or a read that throws, drops the operands the reader still holds.
+    reader.releaseHeld();
   }
   return rest;
 };
@@ -459,18 +576,20 @@ const spannedOperations = function* <Data extends MemoryStreamBytes>(
  * Equal names of one stream share one array for at most 128 names of at most 127 bytes, as with `bounded`.
  * `irregularToken`, where given, is called as `LexContext.irregularToken` is, with offsets in the token's stream, before the operation the token is an operand of is given.
  * Between streams, `endStream` receives the index of the completed stream and the bytes of any name from that stream still pending as the last operand.
+ * `held`, where given, takes operandHeldBytes for each operand as it is put on the operand stack, and gives the bytes back once the operator after it has run, or once the reader is closed or throws.
  */
 export const readTransientContent = (
   content: ReadonlyArray<StreamBytes>,
   maxNesting: number,
   irregularToken?: LexContext['irregularToken'],
   endStream?: EndStream,
+  held?: HeldCount,
 ): Generator<SpannedContentOperation<MemoryStreamBytes>, ReadonlyArray<ContentOperand>> => {
   const first = content[0];
-  if (content.length === 1 && first !== undefined) {
+  if (content.length === 1 && first !== undefined && held === undefined) {
     return new OperationReader(maxNesting, undefined, 'bounded', 'reused', borrowedImage, irregularToken).read(first, 0, true);
   }
-  return spannedOperations(content, maxNesting, undefined, 'bounded', 'reused', borrowedImage, irregularToken, endStream);
+  return spannedOperations(content, maxNesting, undefined, 'bounded', 'reused', borrowedImage, irregularToken, endStream, held);
 };
 
 // Each operation past maxOperations is refused before it is yielded.

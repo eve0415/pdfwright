@@ -69,6 +69,7 @@ import {
   defaultMaxImageBytes,
   defaultMaxProcessedBytes,
   isStopCallback,
+  operationSpent,
   readInSteps,
   stopCheck,
   withOperation,
@@ -252,6 +253,11 @@ export interface LoadedDocument {
   readonly warnings: ReadonlyArray<LoadWarning>;
   /** The limits the document was loaded with, frozen. */
   readonly limits: DocumentLimits;
+  /**
+   * What loading the document charged, frozen: the processed bytes, which `maxLoadProcessedBytes` bounds, and the bytes asked of a RandomAccessSource's read, which `maxSourceReadBytes` bounds and which are 0 for bytes held in memory. Loading converts no image, so it charges no image bytes.
+   * A load that fails returns no document, and the error it throws, such as ResourceLimitError with reason `max-processed-bytes`, is its report.
+   */
+  readonly loadSpent: { readonly processedBytes: number; readonly sourceReadBytes: number };
   readonly pageCount: number;
   /** The page at a 0-based index; InvalidArgumentError when out of range. */
   page: (index: number) => LoadedPage;
@@ -301,8 +307,8 @@ export interface LoadedDocument {
   encodedStream: (reference: PdfReference) => EncodedStream;
   /**
    * Reads an image XObject's rows one at a time, top first, each `ceil(Width × components × BitsPerComponent / 8)` bytes of packed samples (ISO 32000-1:2008, 8.9.3), with the filters and their predictors undone, holding one row and each filter's working bytes rather than the decoded image, and for a converted image the whole encoded data the read generates. Each row is a fresh array the caller owns.
-   * The call resolves the stream, its filters, its geometry and the decode parameters its filters read, telling `options.onIndirectRead` of each indirect reference it follows, and checks `options`, those decode parameters and every row size, throwing what any of them refuses, as `decodeStream` would refuse the decode parameters, before it returns. Rows are decoded as the generator is read: each step runs under budgets of the document's limits, with `options.maxProcessedBytes` when it is lower, that the read keeps for itself across its steps, and a step run inside an entry of a budget from `createBudget` on the document charges that budget too, the image bytes of a conversion that generates the data included, which, once it has run out, refuses a step inside its entry before it decodes anything. A step run while a call on the document capped by its `maxProcessedBytes` option runs counts against that cap too. Through a filter that decodes, the read is charged the encoded data and every byte of each chunk of up to 64 KiB that a filter or predictor decodes, and decodes no chunk past the one that holds the last row, so a read of every row is charged less than `decodeStream` only when the decoded data runs past that chunk; with no filter or the Identity crypt filter alone, nothing decodes, and the read is charged the encoded data once, bytes past the last row included, and nothing for the copy `decodeStream` charges when it copies the data.
-   * Data that ends before Height rows yields every whole row and then throws ParseError with reason `image-truncated` whose offset is the length of the decoded data; a filter's own error for damaged data, such as a deflate stream cut short, ParseError with reason `stream-data` at the offset `decodeStream` reports, is thrown once the rows before it are yielded, unless every row came first. A filter that ends or fails reads on through the output of the filters before it, so that an earlier filter's error takes precedence as in `decodeStream`, but only while each of those outputs is within the document's `maxDecodedBytes`, past which `decodeStream` throws `max-decoded-bytes`; there the read throws the error of the filter that read on, or ends without one after that filter's end of data, and the rows it yielded stand, so it can yield rows `decodeStream` refuses. No chunk past the one that holds the last row is decoded, and damage after the last row is not reported.
+   * The call resolves the stream, its filters, its geometry and the decode parameters its filters read, telling `options.onIndirectRead` of each indirect reference it follows, and checks `options`, those decode parameters and every row size, throwing what any of them refuses, as `decodeStream` would refuse the decode parameters, before it returns. Rows are decoded as the generator is read: each step runs under budgets of the document's limits, with `options.maxProcessedBytes` when it is lower, that the read keeps for itself across its steps, and a step run inside an entry of a budget from `createBudget` on the document charges that budget too, the image bytes of a conversion that generates the data included, which, once it has run out, refuses a step inside its entry before it decodes anything. A step run while a call on the document capped by its `maxProcessedBytes` option runs counts against that cap too. Through a filter that decodes, the read is charged the encoded data and every byte of each chunk of up to 64 KiB that a filter or predictor decodes, and decodes no chunk past the one that holds the last row but, with `options.onWarning` and a FlateDecode filter in the chain, those of the step after it, which `ImageRowsOptions.onWarning` describes, of at most 64 KiB, so a read of every row is charged less than `decodeStream` only when the decoded data runs past them; with no filter or the Identity crypt filter alone, nothing decodes, and the read is charged the encoded data once, bytes past the last row included, and nothing for the copy `decodeStream` charges when it copies the data.
+   * Data that ends before Height rows yields every whole row and then throws ParseError with reason `image-truncated` whose offset is the length of the decoded data; a filter's own error for damaged data, such as a deflate stream cut short, ParseError with reason `stream-data` at the offset `decodeStream` reports, is thrown once the rows before it are yielded, unless every row came first. A filter that ends or fails reads on through the output of the filters before it, so that an earlier filter's error takes precedence as in `decodeStream`, but only while each of those outputs is within the document's `maxDecodedBytes`, past which `decodeStream` throws `max-decoded-bytes`; there the read throws the error of the filter that read on, or ends without one after that filter's end of data, and the rows it yielded stand, so it can yield rows `decodeStream` refuses. No chunk past the one that holds the last row is decoded without `options.onWarning`, and damage after the last row is not reported; with it, a limit, a stop or damage that the step after the last row meets ends the read without error, and FlateDecode trailer warnings go to `options.onWarning` only when every filter has reached its end within that step.
    * DCTDecode, JPXDecode, JBIG2Decode, CCITTFaxDecode and any filter this library does not implement throw UnsupportedFeatureError with reason `stream-filter` from the call.
    */
   imageRows: (reference: PdfReference, options?: ImageRowsOptions) => Generator<Uint8Array<ArrayBuffer>>;
@@ -451,6 +457,7 @@ interface LoadedParts {
   readonly maxCarrierScanSteps: number;
   readonly asciiOnlyColorants: boolean;
   readonly documentLimits: DocumentLimits;
+  readonly loadSpent: LoadedDocument['loadSpent'];
 }
 
 const VERSION = pdfName('Version').bytes;
@@ -474,6 +481,7 @@ class LoadedPdf implements LoadedDocument {
   private readonly maxDecodedBytes: number;
   private readonly operationLimits: OperationLimits & { readonly maxSourceReadBytes: number };
   private readonly documentLimits: DocumentLimits;
+  private readonly spent: LoadedDocument['loadSpent'];
   private pdfx4Version = false;
   private pdfx4CatalogLowered = false;
 
@@ -483,6 +491,7 @@ class LoadedPdf implements LoadedDocument {
     this.maxDecodedBytes = parts.maxDecodedBytes;
     this.operationLimits = parts.limits;
     this.documentLimits = parts.documentLimits;
+    this.spent = parts.loadSpent;
     this.sourceStructure = parts.read.structure;
     this.objects = new EditedObjects(parts.read.store);
     this.log = parts.log;
@@ -528,6 +537,10 @@ class LoadedPdf implements LoadedDocument {
 
   get limits(): DocumentLimits {
     return this.documentLimits;
+  }
+
+  get loadSpent(): LoadedDocument['loadSpent'] {
+    return this.spent;
   }
 
   separation(options: SeparationOptions): Separation {
@@ -1071,6 +1084,8 @@ const load = (
     status = 'tolerated';
   }
   const maxCarrierScanSteps = count(options.maxCarrierScanSteps, 16 * 1024 * 1024, 'maxCarrierScanSteps');
+  // Read once loading has done all its charged work, since constructing the document charges nothing.
+  const loadSpent = Object.freeze(operationSpent());
   return new LoadedPdf({
     read: { ...read, structure: { ...read.structure, status } },
     log,
@@ -1095,5 +1110,6 @@ const load = (
       maxSourceReadBytes: limits.maxSourceReadBytes,
       maxRecoveredObjects: session.options.maxRecoveredObjects,
     }),
+    loadSpent,
   });
 };

@@ -1,6 +1,7 @@
 import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { InheritedCache } from '../document/loadedPage.ts';
 import type { PageEntry } from '../document/pageTree.ts';
+import type { HeldCount } from '../error/heldCount.ts';
 import type { WorkMeter } from '../error/workBudget.ts';
 import type { FontRead } from '../font/boundedFonts.ts';
 import type { CodespaceBudget } from '../font/cmap/cmap.ts';
@@ -21,6 +22,7 @@ import type { OperandStorage } from './operands.ts';
 import type { OptionalContent } from './optionalContent.ts';
 import type { RawPath } from './rawPath.ts';
 
+import { byteAt, byteView } from '../bytes/spanView.ts';
 import { createInheritedCache, inherited } from '../document/loadedPage.ts';
 import { currentMeter, pollStop, withCredit } from '../document/operation.ts';
 import { ancestorsOf } from '../document/pageTree.ts';
@@ -35,7 +37,6 @@ import { fontKey, fontResourceOwner, graphicsStateFontOwner, pageResourcesOwner 
 import { nameIs } from '../object/nameBytes.ts';
 import { nullEntriesOf, parsedDictionaryEntries, repeatsKeys, storesNull } from '../object/pdfDictionaryEntries.ts';
 import { pdfName } from '../object/pdfObject.ts';
-import { streamSpans } from '../object/streamBytes.ts';
 import { annotationFlags } from '../resourceGraph/annotationFlags.ts';
 
 import { Clip, rectanglePath } from './clip.ts';
@@ -130,6 +131,15 @@ export const MAX_CONTENT_BYTES = 268_435_456;
 
 /** The decoded content kept for later draws by inspection and by rendering at its default keptStateScaleBytes: 4 MiB. */
 export const DEFAULT_KEPT_CONTENT_BYTES = 4_194_304;
+
+/** The bytes a copy of an ExtGState's dash array holds beside its values: the array, its backing store's header and slack, and its entry in the map that keeps one for each indirect ExtGState. */
+export const DASH_COPY_BYTES = 384;
+
+/** The bytes each value of a copied dash array holds: its slot, and the number V8 keeps apart for a value that is not a small integer once the array is frozen. */
+export const DASH_COPY_VALUE_BYTES = 32;
+
+/** The bytes the content interpreter counts for one copy of an ExtGState's dash array of `length` values, from before the copy is made until the interpretation ends: DASH_COPY_BYTES and DASH_COPY_VALUE_BYTES a value, at least what the copy holds in V8. */
+export const dashCopyHeldBytes = (length: number): number => DASH_COPY_BYTES + length * DASH_COPY_VALUE_BYTES;
 
 /** The default for `InterpretOptions.maxKeptGraphicsStates`, and its figure in rendering at the default keptStateScaleBytes: 4,096. */
 export const KEPT_GRAPHICS_STATES = 4096;
@@ -692,6 +702,10 @@ export interface InterpretOptions extends InterpretHandlers {
    * In `all` mode, every chain built past the first MAX_KEPT_RESOURCE_CHAINS is charged before it is built, whether earlier chains remain reachable or have been collected.
    */
   readonly resourceChains?: 'bounded' | 'all';
+  /**
+   * Takes the bytes of what the interpretation holds of its operands and its copies of ExtGState dash arrays, before it holds them, and gives them back when it drops them: operandHeldBytes for each operand from the time it is read until its operator has run, so that the operands before a Do stay counted while its form runs, and dashCopyHeldBytes for each array of the `D` entry of a graphics state parameter dictionary that gs copies (ISO 32000-1:2008, 8.4.5, Table 58), until the interpretation ends. Absent, nothing is counted.
+   */
+  readonly held?: HeldCount;
 }
 
 // 'view' is left out: inspection entries pass their own mode through, and it is accepted only with a draw handler.
@@ -1361,6 +1375,9 @@ class Interpreter {
   private readonly refusedParameters = new WeakMap<PdfDictionaryEntries, boolean>();
   private readonly dashes = new WeakMap<PdfDictionaryEntries, { readonly style: DashStyle; readonly direct: boolean }>();
   private readonly referencedDashes = new Map<string, ReadonlyArray<number>>();
+  private readonly held: HeldCount | undefined;
+  // The bytes taken through `held` for the dash arrays dashParameters copied, kept until the interpretation ends.
+  private heldDashCopies = 0;
   private readonly repeatedReported = new WeakSet<PdfDictionaryEntries>();
   // An extension can be reused while its parent chain and its Resources dictionary are both reachable. NO_RESOURCES is the key when there is no Resources dictionary.
   private chains = new WeakMap<ResourceChain, WeakMap<PdfDictionaryEntries | typeof NO_RESOURCES, ResourceChain>>();
@@ -1404,6 +1421,7 @@ class Interpreter {
     this.document = document;
     this.handlers = options;
     this.fonts = fonts;
+    this.held = options.held;
     this.keptRevision = document.objects.objectRevision;
     this.keptStatesRevision = this.keptRevision;
     this.maxKeptStates = optionalLimit('maxKeptGraphicsStates', options.maxKeptGraphicsStates) ?? KEPT_GRAPHICS_STATES;
@@ -1768,7 +1786,7 @@ class Interpreter {
       }
       const step = new Step(scope, firstRead);
       const storage: OperandStorage = { kind: 'known', values: [], surplus: 0 };
-      for (const operation of readTransientContent(streams, this.document.maxNesting, this.handlers.irregularToken, endStream)) {
+      for (const operation of readTransientContent(streams, this.document.maxNesting, this.handlers.irregularToken, endStream, this.held)) {
         if (++this.operations > this.maxOperations) {
           throw new ResourceLimitError('max-operations', `the page executes more than maxOperations (${String(this.maxOperations)}) content operations`);
         }
@@ -1973,23 +1991,14 @@ class Interpreter {
       if (index === streams.length - 1) {
         break;
       }
-      const spans = streamSpans(stream);
-      let comment = false;
-      let line = true;
-      for (let spanIndex = spans.length - 1; line && spanIndex >= 0; spanIndex--) {
-        const span = spans[spanIndex];
-        for (let position = (span?.length ?? 0) - 1; position >= 0; position--) {
-          const byte = span?.[position];
-          if (byte === 0x0a || byte === 0x0d) {
-            line = false;
-            break;
-          }
-          if (byte === 0x25) {
-            comment = true;
-            break;
-          }
+      // The last line is read backwards from the end, so that data in a source read in pages is read from its last page back only to the page where that line starts.
+      const bytes = byteView(stream);
+      for (let position = bytes.length - 1; position >= 0; position--) {
+        const byte = byteAt(bytes, position);
+        if (byte === 0x0a || byte === 0x0d) {
+          break;
         }
-        if (comment) {
+        if (byte === 0x25) {
           this.ambiguity(`content stream ${String(index)} ends in a comment that renderers carry into the next`);
           break;
         }
@@ -2792,11 +2801,16 @@ class Interpreter {
     const key = resource?.kind === 'reference' ? referenceKey(resource) : undefined;
     // A reparse or an edit can change the parsed identity. Share the saved array only as long as every number still agrees.
     const previous = (key === undefined ? known?.style.dash : this.referencedDashes.get(key)) ?? EMPTY_DASH;
-    let converted: Array<number> | undefined = previous.length === items.length ? undefined : [];
+    let converted: Array<number> | undefined;
+    if (previous.length !== items.length) {
+      this.countDashCopy(items.length);
+      converted = [];
+    }
     for (const [index, item] of items.entries()) {
       const length = numberOf(read(item)) ?? 0;
-      if (!Object.is(previous[index], length)) {
-        converted ??= previous.slice(0, index);
+      if (converted === undefined && !Object.is(previous[index], length)) {
+        this.countDashCopy(items.length);
+        converted = previous.slice(0, index);
       }
       converted?.push(length);
     }
@@ -2807,6 +2821,21 @@ class Interpreter {
       this.referencedDashes.set(key, dash);
     }
     return style;
+  }
+
+  // Takes the bytes of a copy of `length` dash values before it is made; a copy stays counted until the interpretation ends, since the call's map keeps one for each indirect ExtGState and a parsed inline one keeps its own for as long as the document holds the dictionary.
+  private countDashCopy(length: number): void {
+    if (this.held !== undefined) {
+      const bytes = dashCopyHeldBytes(length);
+      this.held.reserve(bytes);
+      this.heldDashCopies += bytes;
+    }
+  }
+
+  /** Gives back what the interpretation took through `held` for its dash copies, when it ends. */
+  releaseHeld(): void {
+    this.held?.release(this.heldDashCopies);
+    this.heldDashCopies = 0;
   }
 
   private textState(operator: string, values: ReadonlyArray<PdfDirectObject>, step: Step): boolean {
@@ -3524,9 +3553,11 @@ class Interpreter {
   // 9.6.5: a glyph procedure's first operator is d0 or d1.
   private described(data: StreamBytes): 'd0' | 'd1' | undefined {
     try {
-      const first = readContentByteSpans(data, this.document.maxNesting).next();
-      const operator = first.done === true ? undefined : first.value.operator;
-      return operator === 'd0' || operator === 'd1' ? operator : undefined;
+      // Returning from the loop closes the reader, which gives back what it holds for the operands before the first operator.
+      for (const { operator } of readContentByteSpans(data, this.document.maxNesting, this.held)) {
+        return operator === 'd0' || operator === 'd1' ? operator : undefined;
+      }
+      return undefined;
     } catch (error: unknown) {
       if (unreadable(error)) {
         return undefined;
@@ -4371,6 +4402,7 @@ export const interpretPage = (document: DocumentInternals, pageIndex: number, op
     return interpretWith(interpreter, document, page, options, annotations);
   } finally {
     stopKeeping();
+    interpreter.releaseHeld();
   }
 };
 
