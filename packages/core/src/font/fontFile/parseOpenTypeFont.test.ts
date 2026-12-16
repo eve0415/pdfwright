@@ -298,6 +298,16 @@ describe('TrueType font handles', () => {
     }
   });
 
+  it('gives an unmapped default-ignorable character no advance, with or without marks in the text', () => {
+    // U+2060 is mapped here to glyph 3 (500) and keeps its advance; U+0043 is unmapped but not default-ignorable and takes .notdef's 1000.
+    const font = parseOpenTypeFont(syntheticTrueType({ ...OPTIONS, characters: [...OPTIONS.characters, [0x20_60, 3]] }));
+    expect(['​', '‍', '﻿', '­', '\u{E0001}'].map(ignorable => font.textWidth(`A${ignorable}B`, 2048))).toStrictEqual([2100, 2100, 2100, 2100, 2100]);
+    expect([font.textWidth('A⁠B', 2048), font.textWidth('A​C‍B', 2048)]).toStrictEqual([2600, 3100]);
+    // U+0301 is an unmapped attached mark, measured as .notdef with marks: 'leave'; the ignorable inside its cluster and the one in a cluster of its own add nothing.
+    expect([font.textWidth('A‍́B', 2048, { marks: 'leave' }), font.textWidth('Á​B', 2048, { marks: 'leave' })]).toStrictEqual([3100, 3100]);
+    expect(font.textWidth('A‍́B', 2048)).toBe(2100);
+  });
+
   it('measures an unpaired surrogate using glyph zero even when the font maps it', () => {
     const font = parseOpenTypeFont(
       syntheticTrueType({
@@ -1205,14 +1215,27 @@ describe('properties', () => {
 
   it('measures unmarked text as the sum of its code point advances', () => {
     fc.assert(
-      fc.property(font, fc.array(fc.integer({ min: 0, max: 0x10_ff_ff }), { maxLength: 30 }), ({ options, characters }, extra) => {
-        const handle = parseOpenTypeFont(syntheticTrueType(options));
-        const codePoints = [...characters, ...extra].filter(
-          codePoint => (codePoint < 0xd8_00 || codePoint > 0xdf_ff) && !/\p{M}/u.test(String.fromCodePoint(codePoint)),
-        );
-        const sum = codePoints.reduce((total, codePoint) => total + handle.advanceWidth(handle.glyphId(codePoint)), 0);
-        expect(handle.textWidth(String.fromCodePoint(...codePoints), handle.unitsPerEm)).toBe(sum);
-      }),
+      fc.property(
+        font,
+        // Default-ignorable characters, which the generated fonts rarely map, are drawn often enough to reach the rule for unmapped ones.
+        fc.array(fc.oneof(fc.integer({ min: 0, max: 0x10_ff_ff }), fc.constantFrom(0x20_0b, 0x20_0d, 0x20_60, 0xfe_ff, 0xad, 0xe_00_01)), { maxLength: 30 }),
+        ({ options, characters }, extra) => {
+          const handle = parseOpenTypeFont(syntheticTrueType(options));
+          const codePoints = [...characters, ...extra].filter(
+            codePoint => (codePoint < 0xd8_00 || codePoint > 0xdf_ff) && !/\p{M}/u.test(String.fromCodePoint(codePoint)),
+          );
+          // An unmapped default-ignorable character adds nothing.
+          const sum = codePoints.reduce(
+            (total, codePoint) =>
+              handle.glyphId(codePoint) === 0 && /\p{Default_Ignorable_Code_Point}/u.test(String.fromCodePoint(codePoint))
+                ? total
+                : total + handle.advanceWidth(handle.glyphId(codePoint)),
+            0,
+          );
+          // The sum is divided by unitsPerEm before it is multiplied by the size, as textWidth documents, which need not give the sum back exactly.
+          expect(handle.textWidth(String.fromCodePoint(...codePoints), handle.unitsPerEm)).toBe((sum / handle.unitsPerEm) * handle.unitsPerEm);
+        },
+      ),
     );
   });
 });
