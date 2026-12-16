@@ -1934,13 +1934,26 @@ describe('lexing an unfiltered content stream from the source', () => {
     },
   );
 
-  it('renders content of exactly maxDecodedBytes, and refuses content one byte longer than it before reading any of its data', () => {
+  it('renders a content stream of exactly maxDecodedBytes, and refuses one a byte longer by the limit on a stream before reading any of its data', () => {
     const { bytes, spansOf } = contentFile([FOUR_PAGES]);
     const reads: Array<readonly [number, number]> = [];
     expect(renderPage(pagedFrom(bytes, reads, { maxDecodedBytes: FOUR_PAGES.length }), 0, SIZE).warnings).toStrictEqual([]);
     const document = pagedFrom(bytes, reads, { maxDecodedBytes: FOUR_PAGES.length - 1 });
     expect(refusedBy(() => renderPage(document, 0, SIZE))?.reason).toBe('max-decoded-bytes');
     expect(readsIn(reads, spansOf(4))).toStrictEqual([]);
+  });
+
+  it('renders content streams that sum to exactly maxDecodedBytes, and refuses them a byte past it by the limit on the page before reading any of their data', () => {
+    // A second stream of about two pages and a length of its own, so that each stream alone stays under the limit that their sum passes.
+    const second = `0 1 0 rg 1 10 2 5 re f\n${'q Q '.repeat(1500)}`;
+    const { bytes, spansOf } = contentFile([FOUR_PAGES, second]);
+    expect([spansOf(4).length, spansOf(5).length]).toStrictEqual([5, 2]);
+    const sum = FOUR_PAGES.length + second.length;
+    const reads: Array<readonly [number, number]> = [];
+    expect(renderPage(pagedFrom(bytes, reads, { maxDecodedBytes: sum }), 0, SIZE).warnings).toStrictEqual([]);
+    const document = pagedFrom(bytes, reads, { maxDecodedBytes: sum - 1 });
+    expect(refusedBy(() => renderPage(document, 0, SIZE))?.reason).toBe('max-decoded-bytes');
+    expect([readsIn(reads, spansOf(4)), readsIn(reads, spansOf(5))]).toStrictEqual([[], []]);
   });
 });
 
