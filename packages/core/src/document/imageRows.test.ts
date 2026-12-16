@@ -1,7 +1,7 @@
 import type { PdfDirectObject, PdfReference } from '../object/pdfObject.ts';
 import type { StreamBytes } from '../object/publicObject.ts';
 import type { LoadWarning } from '../parse/loadWarning.ts';
-import type { ImageRowsOptions } from './imageRows.ts';
+import type { ImageRowsLayout, ImageRowsOptions } from './imageRows.ts';
 import type { LoadedDocument, LoadOptions } from './loadDocument.ts';
 
 import fc from 'fast-check';
@@ -241,6 +241,28 @@ const lzwLiterals = (bytes: Uint8Array): Uint8Array<ArrayBuffer> => {
 const readRows = (document: LoadedDocument, reference: PdfReference, options?: ImageRowsOptions): Array<Uint8Array> => [
   ...document.imageRows(reference, options),
 ];
+
+// The layout fields of a read of rows.
+const layoutOf = ({ width, height, components, bitsPerComponent, rowBytes, colorSpaceFamily }: ImageRowsLayout): ImageRowsLayout => ({
+  width,
+  height,
+  components,
+  bitsPerComponent,
+  rowBytes,
+  colorSpaceFamily,
+});
+
+// An ICCBased space whose profile gives an indirect N of `components` (ISO 32000-1:2008, 8.6.5.5, Table 66).
+const iccBased = (document: LoadedDocument, components: number): PdfDirectObject =>
+  pdfArray([
+    pdfName('ICCBased'),
+    document.object({ kind: 'stream', dictionary: dictionaryOf({ N: document.object(pdfInteger(components)) }), data: new Uint8Array() }),
+  ]);
+
+// `count` colorant names, and a tint transform that reading the rows of an image does not read.
+const inkNames = (count: number) => pdfArray(Array.from({ length: count }, (_, index) => pdfName(`Ink${String(index)}`)));
+const tint = (document: LoadedDocument) =>
+  document.object({ kind: 'stream', dictionary: dictionaryOf({ FunctionType: pdfInteger(4) }), data: new Uint8Array() });
 
 // The rows read before the read throws, and what it throws.
 const rowsUntilError = (generator: Iterable<Uint8Array>) => {
@@ -767,6 +789,115 @@ describe('imageRows', () => {
     });
   });
 
+  describe('layout', () => {
+    // Each image's Width, Height, components, BitsPerComponent and row size differ from one another where its geometry allows, so that a field read from another fails.
+    it.each<readonly [string, (document: LoadedDocument) => Entries, ImageRowsLayout]>([
+      [
+        'a 16-bit DeviceGray image',
+        () => gray(3, 5, 16),
+        { width: 3, height: 5, components: 1, bitsPerComponent: 16, rowBytes: 6, colorSpaceFamily: 'DeviceGray' },
+      ],
+      ['a DeviceRGB image', () => rgb(2, 7), { width: 2, height: 7, components: 3, bitsPerComponent: 8, rowBytes: 6, colorSpaceFamily: 'DeviceRGB' }],
+      [
+        'a DeviceCMYK image',
+        () => ({ ...gray(3, 2), ColorSpace: pdfName('DeviceCMYK') }),
+        { width: 3, height: 2, components: 4, bitsPerComponent: 8, rowBytes: 12, colorSpaceFamily: 'DeviceCMYK' },
+      ],
+      [
+        'an ICCBased image of four components, as many as DeviceCMYK',
+        document => ({ ...gray(3, 2), ColorSpace: iccBased(document, 4) }),
+        { width: 3, height: 2, components: 4, bitsPerComponent: 8, rowBytes: 12, colorSpaceFamily: 'ICCBased' },
+      ],
+      [
+        'an ICCBased image of one component',
+        document => ({ ...gray(5, 2, 4), ColorSpace: iccBased(document, 1) }),
+        { width: 5, height: 2, components: 1, bitsPerComponent: 4, rowBytes: 3, colorSpaceFamily: 'ICCBased' },
+      ],
+      [
+        'an Indexed image over DeviceRGB, whose samples are one index each (ISO 32000-1:2008, 8.6.6.3)',
+        () => ({ ...gray(13, 3, 2), ColorSpace: pdfArray([pdfName('Indexed'), pdfName('DeviceRGB'), pdfInteger(3), pdfString(new Uint8Array(12))]) }),
+        { width: 13, height: 3, components: 1, bitsPerComponent: 2, rowBytes: 4, colorSpaceFamily: 'Indexed' },
+      ],
+      [
+        'a 1-bit DeviceGray image whose row rounds up to a byte (ISO 32000-1:2008, 8.9.3)',
+        () => gray(3, 4, 1),
+        { width: 3, height: 4, components: 1, bitsPerComponent: 1, rowBytes: 1, colorSpaceFamily: 'DeviceGray' },
+      ],
+      [
+        'an image mask, which has no colour space (ISO 32000-1:2008, 8.9.6.2)',
+        () => ({ Width: pdfInteger(10), Height: pdfInteger(3), ImageMask: { kind: 'boolean', value: true } }),
+        { width: 10, height: 3, components: 1, bitsPerComponent: 1, rowBytes: 2, colorSpaceFamily: undefined },
+      ],
+      [
+        'a Separation image',
+        document => ({ ...gray(6, 2, 4), ColorSpace: pdfArray([pdfName('Separation'), pdfName('Spot'), pdfName('DeviceCMYK'), tint(document)]) }),
+        { width: 6, height: 2, components: 1, bitsPerComponent: 4, rowBytes: 3, colorSpaceFamily: 'Separation' },
+      ],
+      [
+        'a DeviceN image of five colorants',
+        document => ({ ...gray(2, 3), ColorSpace: pdfArray([pdfName('DeviceN'), inkNames(5), pdfName('DeviceCMYK'), tint(document)]) }),
+        { width: 2, height: 3, components: 5, bitsPerComponent: 8, rowBytes: 10, colorSpaceFamily: 'DeviceN' },
+      ],
+      [
+        'a Lab image',
+        () => ({
+          ...gray(4, 2),
+          ColorSpace: pdfArray([pdfName('Lab'), pdfDictionary(dictionaryOf({ WhitePoint: pdfArray([pdfInteger(1), pdfInteger(1), pdfInteger(1)]) }))]),
+        }),
+        { width: 4, height: 2, components: 3, bitsPerComponent: 8, rowBytes: 12, colorSpaceFamily: 'Lab' },
+      ],
+    ])('gives the layout of %s, which its rows have', (_name, entries, expected) => {
+      const document = load();
+      const reference = addImage(document, entries(document), new Uint8Array(expected.rowBytes * expected.height));
+      const rows = document.imageRows(reference);
+      expect(layoutOf(rows)).toStrictEqual(expected);
+      expect([...rows].map(row => row.length)).toStrictEqual(Array.from({ length: expected.height }, () => expected.rowBytes));
+    });
+
+    it('gives the layout before the first row, reading nothing from the source and following nothing more', () => {
+      const bytes = buildPdf([
+        {
+          xref: 'classic',
+          trailer: '/Root 1 0 R',
+          objects: [
+            { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+            { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+            { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 10 10]>>' },
+            {
+              number: 4,
+              body: streamBody('/Type/XObject/Subtype/Image/Width 2/Height 3/BitsPerComponent 8/ColorSpace 5 0 R', latin1Text(concat(sampleRows(6, 3, 7)))),
+            },
+            { number: 5, body: '[6 0 R 7 0 R]' },
+            { number: 6, body: '/ICCBased' },
+            { number: 7, body: streamBody('/N 8 0 R', '') },
+            { number: 8, body: '3' },
+          ],
+        },
+      ]).bytes;
+      const reads: Array<number> = [];
+      const document = loadDocument({
+        byteLength: bytes.length,
+        read(offset: number, target: Uint8Array): number {
+          reads.push(offset);
+          target.set(bytes.subarray(offset, offset + target.length));
+          return target.length;
+        },
+      });
+      const image = pdfReference(4, 0);
+      const follows = [5, 6, 7, 8];
+      expect(observe(onIndirectRead => readRows(document, image, { onIndirectRead }))).toStrictEqual([follows, sampleRows(6, 3, 7)]);
+      const [numbers, rows] = observe(onIndirectRead => document.imageRows(image, { onIndirectRead }));
+      reads.length = 0;
+      const fields = layoutOf(rows);
+      expect([fields, reads, numbers]).toStrictEqual([
+        { width: 2, height: 3, components: 3, bitsPerComponent: 8, rowBytes: 6, colorSpaceFamily: 'ICCBased' },
+        [],
+        follows,
+      ]);
+      expect([[...rows], numbers]).toStrictEqual([sampleRows(6, 3, 7), follows]);
+    });
+  });
+
   describe('refusals', () => {
     it.each(['JPXDecode', 'JBIG2Decode', 'CCITTFaxDecode', 'BrotliDecode'])('refuses %s from the call, before any row is read', name => {
       const document = load();
@@ -959,6 +1090,17 @@ describe('imageRows', () => {
       const rows = readRows(document, addImage(document, dct('DeviceGray', width, height), GREY));
       expect(rows.map(row => row.length)).toStrictEqual(Array.from({ length: 24 }, () => 16));
       expect(rows).toStrictEqual(decoded(GREY));
+    });
+
+    it.each<readonly [string, string, Uint8Array, ImageRowsLayout]>([
+      ['a grey', 'DeviceGray', GREY, { width: 16, height: 24, components: 1, bitsPerComponent: 8, rowBytes: 16, colorSpaceFamily: 'DeviceGray' }],
+      ['an RGB', 'DeviceRGB', SUBSAMPLED, { width: 32, height: 16, components: 3, bitsPerComponent: 8, rowBytes: 96, colorSpaceFamily: 'DeviceRGB' }],
+      ['a CMYK', 'DeviceCMYK', CMYK, { width: 16, height: 8, components: 4, bitsPerComponent: 8, rowBytes: 64, colorSpaceFamily: 'DeviceCMYK' }],
+    ])('gives the layout of %s frame, not Width and Height, before the first row', (_name, space, data, expected) => {
+      const document = load();
+      const rows = document.imageRows(addImage(document, dct(space, 5, 7), data));
+      expect(layoutOf(rows)).toStrictEqual(expected);
+      expect([...rows].map(row => row.length)).toStrictEqual(Array.from({ length: expected.height }, () => expected.rowBytes));
     });
 
     it.each<readonly [string, string, Uint8Array, number]>([

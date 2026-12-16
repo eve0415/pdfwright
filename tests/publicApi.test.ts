@@ -2,6 +2,8 @@ import type {
   CreatedSaveOptions,
   DocumentLimits,
   EncodedStream,
+  ImageRows,
+  ImageRowsLayout,
   ImageRowsOptions,
   ObjectStreamMode,
   PdfDirectObject,
@@ -583,7 +585,17 @@ describe('@pdfwright/core', () => {
     // Two rows filtered with PNG Sub and Up.
     const reference = document.object({ kind: 'stream', dictionary, data: deflateZlib(Uint8Array.of(1, 10, 5, 5, 2, 1, 1, 1)) });
     const options: ImageRowsOptions = { maxRowBytes: 3 };
-    expect([...document.imageRows(reference, options)]).toStrictEqual([Uint8Array.of(10, 15, 20), Uint8Array.of(11, 16, 21)]);
+    const rows: ImageRows = document.imageRows(reference, options);
+    const { width, height, components, bitsPerComponent, rowBytes, colorSpaceFamily }: ImageRowsLayout = rows;
+    expect({ width, height, components, bitsPerComponent, rowBytes, colorSpaceFamily }).toStrictEqual({
+      width: 3,
+      height: 2,
+      components: 1,
+      bitsPerComponent: 8,
+      rowBytes: 3,
+      colorSpaceFamily: 'DeviceGray',
+    });
+    expect([...rows]).toStrictEqual([Uint8Array.of(10, 15, 20), Uint8Array.of(11, 16, 21)]);
     expect('imageRows' in created).toBe(false);
   });
 
@@ -1003,7 +1015,8 @@ it('declares newly allocated bytes with ArrayBuffer backing', () => {
     IterableIterator<[Bytes, Exclude<PdfObject, { kind: 'stream' }>]>
   >();
   expectTypeOf<ReturnType<Loaded['decodeStream']>['data']>().toEqualTypeOf<Bytes>();
-  expectTypeOf<ReturnType<Loaded['imageRows']>>().toEqualTypeOf<Generator<Bytes>>();
+  expectTypeOf<ReturnType<Loaded['imageRows']>>().toEqualTypeOf<ImageRows>();
+  expectTypeOf<ImageRows>().toExtend<Generator<Bytes>>();
   expectTypeOf<ReturnType<typeof joinSpans>>().toEqualTypeOf<Bytes>();
   expectTypeOf<ReturnType<Page['addResource']>>().toEqualTypeOf<Bytes>();
   expectTypeOf<Form['placement']['colorants']>().toEqualTypeOf<ReadonlyArray<Bytes>>();
