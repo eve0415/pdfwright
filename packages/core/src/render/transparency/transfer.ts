@@ -196,6 +196,7 @@ export class TransferTables {
       this.tables.delete(oldest);
       this.heldBytes -= bytes;
     }
+    this.held.to(this.heldBytes);
     this.held.to(this.heldBytes + entry.bytes);
     this.tables.set(key, entry);
     this.heldBytes += entry.bytes;

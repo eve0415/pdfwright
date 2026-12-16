@@ -130,6 +130,8 @@ export class GlyphOutlineCache {
       }
       this.remove(oldest, kept);
     }
+    // What was evicted is given back before the result is taken, so that a refusal of the result leaves the count at what is kept.
+    this.held.to(this.bytes);
     this.held.to(this.bytes + cost + (record.entries > 0 ? 0 : fontCost));
     if (record.entries === 0) {
       this.fonts.set(record.instance, record);

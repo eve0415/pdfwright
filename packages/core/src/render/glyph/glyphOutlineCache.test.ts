@@ -421,17 +421,17 @@ describe('GlyphOutlineCache with a held count', () => {
   });
 
   it('keeps nothing new when the ledger refuses, having given back what it evicted', () => {
-    const ledger = new HeldBytes({ maxBytes: 1400, reason: 'max-processed-bytes' });
+    const ledger = new HeldBytes({ maxBytes: 1600, reason: 'max-processed-bytes' });
     const held = ledger.account('The glyph outline cache');
-    const cache = new GlyphOutlineCache(1532, held);
+    const cache = new GlyphOutlineCache(2000, held);
     cache.set(F1, 1, unit(1));
-    ledger.account('Another holder').reserve(500);
-    // 832 + 700 would pass the 1,400 the ledger has with 500 taken elsewhere.
+    cache.set(F1, 2, unit(2));
+    // A result of 1,000 bytes evicts the first result of F1 to fit the cache, 832 + 1,000, which passes the 1,600 the ledger allows.
     const over = (): void => {
-      cache.set(F1, 2, unit(2));
+      cache.set(F1, 3, outline(3, 386));
     };
     expect(over).toThrow(ResourceLimitError);
     expect(over).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
-    expect([cache.size, held.rawBytes, cache.get(F1, 2)]).toStrictEqual([832, 832, undefined]);
+    expect([cache.size, held.rawBytes, ledger.usedBytes, cache.get(F1, 1), cache.get(F1, 3)]).toStrictEqual([832, 832, 832, undefined, undefined]);
   });
 });

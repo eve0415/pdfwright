@@ -19,7 +19,7 @@ interface Held<Value> {
  * The font programs one caller keeps, each counted at the bytes its caller states, at most `maxBytes` (DEFAULT_FONT_PROGRAM_BYTES by default) in all.
  * A value is kept under a key, a string or the Uint8Array it was read from, compared by identity. A pinned value stays until the store is dropped or a value is added in its place under its key; any other is dropped, least recently used first, when a value added or grown needs its room. A value that does not fit beside the pinned ones, even with every other value dropped, is not kept, and nothing is dropped for it.
  * A key that is a Uint8Array keeps the whole buffer it lies in alive, which `bufferBytes` gives a caller to count.
- * With `held`, it takes through it what a value counts, and the bytes `reserve` makes room for until the next change, once it has dropped the values that make room for them and before the value is kept or grown, giving back what it drops, and everything at `releaseHeld`.
+ * With `held`, it takes through it what a value counts, and the bytes `reserve` makes room for until the next change, once it has dropped the values that make room for them and given back what they counted, and before the value is kept or grown, and gives back everything at `releaseHeld`.
  */
 export class FontPrograms<Value> {
   readonly maxBytes: number;
@@ -83,6 +83,7 @@ export class FontPrograms<Value> {
     }
     // The check above is the one makeRoom makes once `previous` is removed, so the room is always made.
     this.makeRoom(bytes, undefined);
+    this.heldBytes.to(this.held);
     this.heldBytes.to(this.held + bytes);
     this.entries.set(key, { value, bytes, pinned });
     this.held += bytes;
@@ -104,6 +105,7 @@ export class FontPrograms<Value> {
     if (!this.makeRoom(bytes, key)) {
       return false;
     }
+    this.heldBytes.to(this.held);
     this.heldBytes.to(this.held + bytes);
     held.bytes += bytes;
     this.held += bytes;
@@ -118,6 +120,7 @@ export class FontPrograms<Value> {
     if (!this.makeRoom(bytes, undefined)) {
       return false;
     }
+    this.heldBytes.to(this.held);
     this.heldBytes.to(this.held + bytes);
     return true;
   }

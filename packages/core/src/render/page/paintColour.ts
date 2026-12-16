@@ -783,6 +783,7 @@ export class PaintColours {
       this.heldBytes -= this.shadings.get(oldest.value)?.bytes ?? 0;
       this.shadings.delete(oldest.value);
     }
+    this.held.to(this.heldBytes);
     this.held.to(this.heldBytes + colour.bytes);
     this.shadings.set(shading, colour);
     this.heldBytes += colour.bytes;
