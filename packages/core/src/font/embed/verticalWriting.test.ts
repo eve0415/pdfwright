@@ -336,6 +336,26 @@ describe('vertical show', () => {
     expect(glyphs(loadDocument(document.save().toBytes())).map(glyph => glyph.gid)).toStrictEqual([VERTICAL_GLYPHS.exclamation]);
   });
 
+  it.each([
+    ['Tu', '？', ''],
+    ['Tr', '［', ''],
+    // U+0903, a spacing mark that stays unattached, sends the whole string through the cluster path.
+    ['Tu', '？', 'ः'],
+  ] as const)(
+    'draws .notdef upright for an unmapped %s character %s followed by %j with missingGlyph notdef when the font has no vert feature',
+    (_orientation, character, after) => {
+      const document = saved(
+        (text, _horizontal, vertical) => {
+          text.font(vertical, 10);
+          text.show(`か${character}${after}`, { missingGlyph: 'notdef' });
+        },
+        undefined,
+        withoutVert,
+      );
+      expect(glyphs(document).map(glyph => [glyph.gid, glyph.text])).toStrictEqual([[1, 'か'], [0, character], ...(after === '' ? [] : [[0, after]])]);
+    },
+  );
+
   it('shows the composed form the font maps, mapped to the source text, and refuses a mark that stays attached whatever marks says', () => {
     const document = createDocument();
     const vertical = embedFont(document, FONT, { writingMode: 'vertical' });

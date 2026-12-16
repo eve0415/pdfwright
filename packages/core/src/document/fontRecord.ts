@@ -1,5 +1,5 @@
 import type { EncodedGlyphRun, GlyphCluster } from '../font/embed/glyphRun.ts';
-import type { PreparedText } from '../font/embed/textRun.ts';
+import type { MissingGlyph, PreparedText } from '../font/embed/textRun.ts';
 import type { VerticalSelections } from '../font/embed/verticalText.ts';
 import type { OpenTypeFont } from '../font/fontFile/parseOpenTypeFont.ts';
 import type { PdfObject } from '../object/pdfObject.ts';
@@ -52,7 +52,7 @@ export interface FontFace {
   /** Prepares validated glyph clusters without recording their CIDs until commit. */
   readonly prepareGlyphs: (clusters: ReadonlyArray<GlyphCluster>) => EncodedGlyphRun;
   /** Prepares a string's codes and mark positions without recording the CIDs until commit. */
-  readonly prepareText: (text: string, placeMarks: boolean) => PreparedText;
+  readonly prepareText: (text: string, placeMarks: boolean, missingGlyph: MissingGlyph) => PreparedText;
 }
 
 /** The handles issued for one parsed font in a document, at most one per writing mode, and the language system of the vertical one. */

@@ -1,10 +1,12 @@
 import type { OpenTypeFont } from '../font/fontFile/parseOpenTypeFont.ts';
 import type { ContentBuilder, PathBuilder } from './contentBuilder.ts';
 import type { PdfFont } from './fontRecord.ts';
+import type { TextBuilder } from './textObject.ts';
 
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
+import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { MissingGlyphError, ValidationError } from '../error/validationError.ts';
 import { inflateZlib } from '../flate/inflate.ts';
 import { embedFont } from '../font/embed/embedFont.ts';
@@ -14,11 +16,11 @@ import { extractText } from '../inspect/text/extractText.ts';
 import { matchText } from '../inspect/text/matchText.ts';
 import { pt } from '../length/length.ts';
 import { contiguousStreamBytes } from '../object/streamBytes.ts';
-import { buildPdf } from '../testing/pdfBuilder.ts';
+import { buildPdf, latin1Text } from '../testing/pdfBuilder.ts';
 import { syntheticTrueType } from '../testing/syntheticTrueType.ts';
 
 import { cmyk, gray } from './color.ts';
-import { entry, pageContent, pageResource, resolved, streamBytes } from './inspectSaved.ts';
+import { entry, objectText, pageContent, pageResource, resolved, streamBytes } from './inspectSaved.ts';
 import { loadDocument } from './loadDocument.ts';
 import { createDocument } from './pdfDocument.ts';
 import { rect } from './rect.ts';
@@ -91,6 +93,37 @@ const refusedText = (content: ContentBuilder): void => {
   expect(() => {
     content.text(() => undefined);
   }).toThrow(expect.objectContaining({ name: 'ValidationError', reason: 'text-object' }));
+};
+
+// A saved document whose page `render` drew in one text object, read back.
+const savedText = (render: (text: TextBuilder, font: PdfFont) => void, font: OpenTypeFont = FONT) => {
+  const document = createDocument();
+  const handle = embedFont(document, font);
+  document.addPage(PAGE).draw(content => {
+    content.text(text => {
+      render(text, handle);
+    });
+  });
+  return loadDocument(document.save().toBytes());
+};
+
+const glyphTexts = (document: ReturnType<typeof loadDocument>) =>
+  extractText(document, 0).glyphs.map(glyph => [glyph.gid, glyph.text, glyph.notdef, glyph.reason ?? null] as const);
+
+// The font's objects as a reader finds them through the page's F1: the dictionaries, the widths, the ToUnicode CMap, the CIDToGIDMap and the program.
+const fontObjects = (document: ReturnType<typeof loadDocument>) => {
+  const type0 = pageResource(document, 0, 'Font', 'F1');
+  const descendants = entry(document, type0, 'DescendantFonts');
+  const cidFont = resolved(document, descendants.kind === 'array' ? descendants.items[0] : undefined);
+  const descriptor = entry(document, cidFont, 'FontDescriptor');
+  return [
+    objectText(type0),
+    objectText(cidFont),
+    objectText(entry(document, cidFont, 'W')),
+    latin1Text(streamBytes(entry(document, type0, 'ToUnicode'))),
+    [...streamBytes(entry(document, cidFont, 'CIDToGIDMap'))],
+    [...streamBytes(entry(document, descriptor, 'FontFile2'))],
+  ];
 };
 
 describe('content.text', () => {
@@ -655,6 +688,28 @@ describe('content.text', () => {
     expect(extractText(loadDocument(document.save().toBytes()), 0).glyphs.map(glyph => [glyph.text, glyph.cid])).toStrictEqual([['A', 1]]);
   });
 
+  it('accepts text white and overprinted in overprint mode 1 when missingGlyph notdef leaves it nothing to draw, and writes nothing for it', () => {
+    // FONT does not map U+200D, a default-ignorable that missingGlyph notdef drops, while it maps A.
+    const [shown, unshown] = [true, false].map(show =>
+      drawn((content, font) => {
+        content.fillColor(cmyk(0, 0, 0, 0));
+        content.graphicsState({ overprintFill: true, overprintMode: 1 });
+        content.text(text => {
+          text.font(font, 9);
+          if (show) {
+            text.show('\u{200D}', { missingGlyph: 'notdef' });
+          }
+          const paint = (): void => {
+            text.show('A', { missingGlyph: 'notdef' });
+          };
+          expect(paint).toThrow(ValidationError);
+          expect(paint).toThrow(expect.objectContaining({ reason: 'invisible-overprint' }));
+        });
+      }),
+    );
+    expect(shown).toBe(unshown);
+  });
+
   it.each([
     [16_383, [16_383]],
     [16_384, [16_383, 1]],
@@ -725,6 +780,171 @@ describe('content.text', () => {
       [10, expect.closeTo(52, 5)],
       [expect.closeTo(10 + ((1100 / 2048) * 10 + 1) * 0.5, 5), expect.closeTo(52, 5)],
     ]);
+  });
+
+  describe('missingGlyph', () => {
+    // 1000 units to the em. U+FFFD has a glyph of its own, and U+0301 is an attached mark; U+200B, U+200D, U+2060 and U+FEFF are unmapped.
+    const NOTDEF_FONT = parseOpenTypeFont(
+      syntheticTrueType({
+        name: 'Notdef-Test',
+        unitsPerEm: 1000,
+        glyphs: [
+          { advance: 700, box: [50, 0, 650, 700] },
+          { advance: 600, box: [20, 0, 580, 700] },
+          { advance: 550, box: [40, 0, 510, 700] },
+          { advance: 900, box: [60, 0, 840, 700] },
+          { advance: 0, box: [-300, 750, -100, 850] },
+        ],
+        characters: [
+          [0x41, 1],
+          [0x42, 2],
+          [0xff_fd, 3],
+          [0x3_01, 4],
+        ],
+      }),
+    );
+
+    it('draws .notdef for an unmapped character, as drawGlyphs draws glyph 0 for it, with the pen where textWidth puts it', () => {
+      const document = savedText((text, font) => {
+        text.font(font, 9);
+        text.show('A\u{1F600}B', { missingGlyph: 'notdef' });
+        text.show('A');
+      });
+      expect(pageContent(document, 0)).toBe(['q', 'BT', '/F1 9 Tf', '<000100020003> Tj', '<0001> Tj', 'ET', 'Q', ''].join('\n'));
+      expect(glyphTexts(document)).toStrictEqual([
+        [1, 'A', false, null],
+        [0, '\u{1F600}', true, 'notdef'],
+        [2, 'B', false, null],
+        [1, 'A', false, null],
+      ]);
+      expect(extractText(document, 0).glyphs.at(-1)?.origin).toStrictEqual([expect.closeTo(FONT.textWidth('A\u{1F600}B', 9), 5), 0]);
+      // The library's own preflight reports the replaced character.
+      expect(matchText(extractText(document, 0), 'A\u{1F600}BA').differences.filter(difference => difference.kind === 'missing-glyph')).toStrictEqual([
+        { kind: 'missing-glyph', glyphs: [1], intendedIndex: 1 },
+      ]);
+      const position = (glyphId: number) => ({ glyphId, xAdvance: FONT.advanceWidth(glyphId), yAdvance: 0, xOffset: 0, yOffset: 0 });
+      const drawnGlyphs = savedText((text, font) => {
+        text.drawGlyphs(
+          font,
+          [
+            { text: 'A', glyphs: [position(1)] },
+            { text: '\u{1F600}', glyphs: [position(0)] },
+            { text: 'B', glyphs: [position(2)] },
+          ],
+          { size: 9 },
+        );
+      });
+      expect(fontObjects(document)).toStrictEqual(fontObjects(drawnGlyphs));
+    });
+
+    it('gives each unmapped character its own code wherever it stands, and a repeated one the same code', () => {
+      const document = savedText((text, font) => {
+        text.font(font, 9);
+        text.show('\u{1F600}A\u{1F601}\u{1F600}', { missingGlyph: 'notdef' });
+      });
+      expect(pageContent(document, 0)).toBe(['q', 'BT', '/F1 9 Tf', '<0001000200030001> Tj', 'ET', 'Q', ''].join('\n'));
+      expect(glyphTexts(document)).toStrictEqual([
+        [0, '\u{1F600}', true, 'notdef'],
+        [1, 'A', false, null],
+        [0, '\u{1F601}', true, 'notdef'],
+        [0, '\u{1F600}', true, 'notdef'],
+      ]);
+    });
+
+    it('maps .notdef drawn for an unpaired surrogate to U+FFFD, apart from the glyph the font gives U+FFFD', () => {
+      const document = savedText((text, font) => {
+        text.font(font, 10);
+        text.show('B\uD800A\uDC00️', { missingGlyph: 'notdef' });
+        text.show('�\uDBFF', { missingGlyph: 'notdef' });
+      }, NOTDEF_FONT);
+      expect(pageContent(document, 0)).toBe(['q', 'BT', '/F1 10 Tf', '<0001000200030004> Tj', '<00050002> Tj', 'ET', 'Q', ''].join('\n'));
+      expect(glyphTexts(document)).toStrictEqual([
+        [2, 'B', false, null],
+        [0, '�', true, 'notdef'],
+        [1, 'A', false, null],
+        [0, '�️', true, 'notdef'],
+        [3, '�', false, null],
+        [0, '�', true, 'notdef'],
+      ]);
+    });
+
+    it('replaces an unpaired surrogate with U+FFFD in the ActualText of the cluster it starts', () => {
+      const document = savedText((text, font) => {
+        text.font(font, 10);
+        text.show('\uD800\u0301', { missingGlyph: 'notdef' });
+      }, NOTDEF_FONT);
+      // The span's text is written as UTF-16BE, where an extraction would decode a surrogate left in it as U+FFFD too.
+      expect(pageContent(document, 0)).toContain('/Span << /ActualText <FEFFFFFD0301> >> BDC\n');
+      expect(extractText(document, 0).glyphs.map(glyph => [glyph.gid, glyph.notdef])).toStrictEqual([
+        [4, false],
+        [0, true],
+      ]);
+    });
+
+    it('draws nothing for an unmapped default-ignorable character and keeps the pen where textWidth puts it', () => {
+      expect(NOTDEF_FONT.textWidth('A​B', 10)).toBe(NOTDEF_FONT.textWidth('AB', 10));
+      const shownText = 'A​B‍⁠﻿';
+      const document = savedText((text, font) => {
+        text.font(font, 10);
+        text.show(shownText, { missingGlyph: 'notdef' });
+        text.show('A');
+      }, NOTDEF_FONT);
+      expect(pageContent(document, 0)).toBe(['q', 'BT', '/F1 10 Tf', '<00010002> Tj', '<0001> Tj', 'ET', 'Q', ''].join('\n'));
+      expect(extractText(document, 0).glyphs.map(glyph => [glyph.gid, glyph.text, glyph.origin[0]])).toStrictEqual([
+        [1, 'A', 0],
+        [2, 'B', 6],
+        [1, 'A', expect.closeTo(NOTDEF_FONT.textWidth(shownText, 10), 5)],
+      ]);
+      // The font maps U+200B to glyph 6, which is drawn, while U+200D is dropped.
+      expect(
+        glyphTexts(
+          savedText((text, font) => {
+            text.font(font, 9);
+            text.show('A​‍B', { missingGlyph: 'notdef' });
+          }),
+        ),
+      ).toStrictEqual([
+        [1, 'A', false, null],
+        [6, '​', false, null],
+        [2, 'B', false, null],
+      ]);
+    });
+
+    it('draws nothing for an unmapped default-ignorable character inside or after a cluster with a mark', () => {
+      const shownText = 'A​́‍B';
+      const document = savedText((text, font) => {
+        text.font(font, 10);
+        text.show(shownText, { missingGlyph: 'notdef' });
+        text.show('A');
+      }, NOTDEF_FONT);
+      const page = extractText(document, 0);
+      // A positioned mark is written before its base, from the base's origin.
+      expect(page.glyphs.map(glyph => glyph.gid)).toStrictEqual([4, 1, 2, 1]);
+      expect(page.actualText.map(span => span.text)).toStrictEqual(['A​́']);
+      expect(page.glyphs.at(-1)?.origin).toStrictEqual([expect.closeTo(NOTDEF_FONT.textWidth(shownText, 10), 5), 0]);
+    });
+
+    it.each([undefined, 'throw'] as const)('refuses an unmapped character with missingGlyph %s', missingGlyph => {
+      const run = () =>
+        savedText((text, font) => {
+          text.font(font, 9);
+          text.show('A\u{1F600}B', missingGlyph === undefined ? {} : { missingGlyph });
+        });
+      expect(run).toThrow(MissingGlyphError);
+      expect(run).toThrow(expect.objectContaining({ name: 'MissingGlyphError', reason: 'glyph-missing', codePoint: 0x1_f6_00, index: 1 }));
+    });
+
+    it.each(['A', ''])('refuses an invalid missingGlyph value, showing %j', shownText => {
+      const run = (): void => {
+        savedText((text, font) => {
+          text.font(font, 9);
+          // @ts-expect-error -- a value a caller without type checking can pass
+          text.show(shownText, { missingGlyph: 'box' });
+        });
+      };
+      expect(run).toThrow(InvalidArgumentError);
+      expect(run).toThrow(expect.objectContaining({ reason: 'text-missing-glyph' }));
+    });
   });
 
   describe('text state the content inherits', () => {
