@@ -4,6 +4,7 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * The limit or recursion guard that rejected an operation.
  *
  * - `alignment-steps` — Work steps spent aligning found and expected text.
+ * - `allocation-failed` — The engine refused to allocate a typed array or ArrayBuffer that every limit bounding it allowed; the engine's RangeError is the error's `cause`, and `length` gives the bytes asked for. It ends the operation as an exhausted budget does, so a run that a tolerant reader would otherwise have finished with a degraded result fails instead.
  * - `calculator-procedure-depth` — Nesting depth of braces in calculator function source, including the outer braces.
  * - `calculator-stack-values` — More than 100 values on the calculator operand stack, including the initial inputs.
  * - `calculator-tokens` — Tokens in calculator function source.
@@ -111,6 +112,7 @@ import { PdfwrightError } from './pdfwrightError.ts';
  */
 export type ResourceLimitReason =
   | 'alignment-steps'
+  | 'allocation-failed'
   | 'calculator-procedure-depth'
   | 'calculator-stack-values'
   | 'calculator-tokens'
@@ -223,7 +225,7 @@ export class ResourceLimitError extends PdfwrightError {
   readonly reason: ResourceLimitReason;
   /** The byte offset where the limit was exceeded, when the reader has one; for `max-read-bytes`, `source-read-failed` and `source-read-allocation-failed`, where the refused read started. */
   declare readonly offset?: number;
-  /** For `max-read-bytes`, `source-read-failed` and `source-read-allocation-failed`, the number of bytes the refused read asked for. */
+  /** For `max-read-bytes`, `source-read-failed` and `source-read-allocation-failed`, the number of bytes the refused read asked for; for `allocation-failed`, the bytes of the array that could not be allocated. */
   declare readonly length?: number;
 
   constructor(reason: ResourceLimitReason, message: string, offset?: number, options?: ErrorOptions & { readonly length?: number }) {

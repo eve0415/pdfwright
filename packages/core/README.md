@@ -1233,6 +1233,7 @@ Noto Sans CJK JP (Debian's fonts-noto-cjk 20240730) draws the ordinary glyphs fo
 `ResourceLimitError.reason` is a `ResourceLimitReason`.
 
 - `alignment-steps` — Work steps spent aligning found and expected text.
+- `allocation-failed` — The engine refused to allocate a typed array or ArrayBuffer that every limit bounding it allowed; the engine's RangeError is the error's `cause`, and `length` gives the bytes asked for. It ends the operation as an exhausted budget does, so a run that a tolerant reader would otherwise have finished with a degraded result fails instead.
 - `calculator-procedure-depth` — Nesting depth of braces in calculator function source, including the outer braces.
 - `calculator-stack-values` — More than 100 values on the calculator operand stack, including the initial inputs.
 - `calculator-tokens` — Tokens in calculator function source.
