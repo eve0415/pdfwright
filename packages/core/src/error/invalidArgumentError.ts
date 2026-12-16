@@ -8,7 +8,7 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `color-conversion` — An incremental save cannot carry the colour conversion.
  * - `xref-entry-offset` — An incremental save of a document loaded with `headerValidation: 'on-read'` would keep a cross-reference entry whose offset does not hold its object.
  * - `invalid-save-options` — The save options are not an object or name an invalid save mode.
- * - `invalid-image-options` — Image input mixes raw, encoded or prepared fields, names an invalid filter or supplies invalid limits.
+ * - `invalid-image-options` — Image input mixes raw, encoded or prepared fields, names an invalid filter or alpha, or supplies invalid limits.
  * - `image-data-length` — Flate image data does not fill the declared row layout.
  * - `image-predictor-layout` — Flate predictor parameters disagree with the image layout.
  * - `image-jpeg-layout` — A JPEG frame disagrees with the declared image layout.
@@ -23,6 +23,7 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `invalid-object-stream-mode` — The save options name an invalid object-stream mode.
  * - `object-streams-incremental` — An incremental save requests generation of object streams.
  * - `object-number-limit` — A save would exceed the largest supported object number.
+ * - `table-offset-limit` — A save would write a cross-reference table entry for an offset above 9,999,999,999, which the entry's ten digits cannot hold.
  * - `invalid-object-number` — A candidate object number or the first generated object stream number is not a positive safe integer.
  * - `object-number-in-use` — A candidate object number reaches or exceeds the first generated object stream number.
  * - `duplicate-object-number` — An object number is offered more than once for object-stream generation.
@@ -63,7 +64,7 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `source-read-result` — The `read` of a loaded document's RandomAccessSource returned something other than the number of bytes asked for, such as a short count or a promise. `mustPropagate` returns true for it.
  * - `source-read-reentry` — The `read` of a loaded document's RandomAccessSource read the document it serves, or the source, again.
  * - `should-stop-reentry` — A `shouldStop` callback read an object of a loaded document while that document was parsing an object or decoding an object stream.
- * - `paged-source` — A full rewrite, `copyPage` or `placePage` was asked to copy from a document loaded from a RandomAccessSource, which holds no bytes to copy.
+ * - `paged-source` — `copyPage` or `placePage` was asked to copy from a document loaded from a RandomAccessSource, which holds no bytes to copy.
  * - `render-document` — `renderPage` was given a value `loadDocument` did not return.
  * - `render-page-index` — `renderPage` was given a page index that is not the index of a page of the document.
  * - `render-options` — `renderPage` was given options that are not an object, or an option outside its domain, which `argument` names.
@@ -92,6 +93,7 @@ export type InvalidArgumentReason =
   | 'invalid-object-stream-mode'
   | 'object-streams-incremental'
   | 'object-number-limit'
+  | 'table-offset-limit'
   | 'invalid-object-number'
   | 'object-number-in-use'
   | 'duplicate-object-number'

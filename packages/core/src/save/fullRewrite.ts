@@ -12,7 +12,7 @@ import type { Entry } from './xrefWriter.ts';
 
 import { ByteWriter } from '../bytes/byteWriter.ts';
 import { isUint8Array } from '../bytes/isUint8Array.ts';
-import { currentMeter, operationBudgets, withBudgets } from '../document/operation.ts';
+import { currentMeter, currentSourceReads, operationBudgets, withBudgets } from '../document/operation.ts';
 import { versionNumber } from '../document/readStructure.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
@@ -33,7 +33,7 @@ import { canPackValue, indirectLengthNumber, MAX_MEMBER_BYTES, packObjectCandida
 import { originalValue } from './originalValue.ts';
 import { writeLengthObject, writeProducedStream } from './producedStream.ts';
 import { TRAILER_KEYS, copiedTrailerEntries, withTrailerChanges } from './trailerCopy.ts';
-import { idArray, predictedCoveringStream, writeCoveringTable } from './xrefWriter.ts';
+import { idArray, MAX_TABLE_OFFSET, predictedCoveringStream, writeCoveringTable } from './xrefWriter.ts';
 
 const TYPE = pdfName('Type').bytes;
 const LINEARIZED = pdfName('Linearized').bytes;
@@ -74,6 +74,16 @@ const typeOf = (value: PdfObject): string => {
   }
   const type = entries?.get(TYPE);
   return type?.kind === 'name' ? new TextDecoder('latin1').decode(type.bytes) : '';
+};
+
+// Whether every byte of `chunks` is white space, reading them only up to the first byte that is not.
+const blank = (chunks: Iterable<Uint8Array>): boolean => {
+  for (const chunk of chunks) {
+    if (chunk.some(byte => !isWhitespace(byte))) {
+      return false;
+    }
+  }
+  return true;
 };
 
 const ignore = (): void => {
@@ -178,12 +188,12 @@ export class FullRewriter {
     const { source } = this.input.store;
     const startxref = locateStartxref(source, this.input.store.parseLimits.maxTokenBytes);
     const eof = startxref === undefined ? undefined : locatedEofEnd(source, startxref.keyword);
-    const trailing = eof === undefined ? false : source.views(eof, source.length).some(view => view.some(byte => !isWhitespace(byte)));
+    const trailing = eof !== undefined && !blank(source.chunks(eof, source.length));
     if (this.input.structure.headerOffset > 0 || trailing) {
       this.warn({
         code: 'junk-dropped',
         detail: trailing
-          ? `${String(source.length - (eof ?? source.length))} bytes after the located %%EOF are left out, including any incomplete update or objects there`
+          ? `${String(source.length - eof)} bytes after the located %%EOF are left out, including any incomplete update or objects there`
           : 'bytes before the header are left out',
       });
     }
@@ -290,25 +300,9 @@ export class FullRewriter {
     }
   }
 
+  // ISO 32000-1:2008, 7.2.3: white space and comments, read through the segments, which for a source read in pages are the pages the objects were parsed from.
   private gapIsBlank(from: number, to: number): boolean {
-    if (to - from > MAX_GAP) {
-      return false;
-    }
-    const { bytes } = this.input.store.source.copy(from, to);
-    for (let index = 0; index < bytes.length; index++) {
-      const byte = bytes[index] ?? 0;
-      if (isWhitespace(byte)) {
-        continue;
-      }
-      if (byte !== 0x25) {
-        return false;
-      }
-      // ISO 32000-1:2008, 7.2.3: a comment runs to the end of the line.
-      while (index < bytes.length && bytes[index] !== 0x0a && bytes[index] !== 0x0d) {
-        index++;
-      }
-    }
-    return true;
+    return to - from <= MAX_GAP && this.input.store.source.blankEnd(from, true, to) >= to;
   }
 
   private writeRuns(): void {
@@ -341,8 +335,13 @@ export class FullRewriter {
           });
         }
       }
-      for (const view of source.views(first.start, end)) {
-        emitter.view(view);
+      // A source read in pages leaves the run in the source, read again at every read of the output, past its page cache.
+      if (source.pages === undefined) {
+        for (const view of source.views(first.start, end)) {
+          emitter.view(view);
+        }
+      } else {
+        emitter.source({ reader: source.pages.pastCache, start: first.start, end });
       }
       emitter.writer.writeByte(0x0a);
       index = next;
@@ -375,8 +374,11 @@ export class FullRewriter {
     const { source } = this.input.store;
     if (fileSpan !== undefined) {
       const { start, end } = fileSpan;
-      const [view, second] = source.views(start, end);
-      return view !== undefined && second === undefined ? view : source.copy(start, end).bytes;
+      // A value across segments is copied in one read, which its parse shows the source allows; for a source read in pages, that read leaves the page cache as it is.
+      if (source.segmentsSpanned(start, end) > 1) {
+        return source.copy(start, end).bytes;
+      }
+      return source.views(start, end)[0] ?? new Uint8Array();
     }
     const warnings: Array<SaveWarning> = [];
     const context = this.mergeContext(objectNumber, warning => {
@@ -503,6 +505,7 @@ export class FullRewriter {
   }
 
   // ISO 32000-1:2008, 7.5.8.1: "Beginning with PDF 1.5, cross-reference information may be stored in a cross-reference stream"; kept object streams need its type 2 entries (7.5.8).
+  // A source longer than a table entry's ten digits reach (7.5.4) gets a stream too, decided from the input alone so that the header and the section agree; a shorter source whose output still outgrows them is refused by the table writer.
   private writesStream(generate: boolean): boolean {
     const { sections } = this.input.structure;
     return (
@@ -510,7 +513,8 @@ export class FullRewriter {
       this.keptStreams ||
       versionNumber(this.version) >= 15 ||
       sections.some(section => section.kind === 'stream' || section.hybridStream !== undefined) ||
-      this.trailerKind() === 'stream'
+      this.trailerKind() === 'stream' ||
+      this.input.store.source.length > MAX_TABLE_OFFSET
     );
   }
 
@@ -692,8 +696,11 @@ export class FullRewriter {
       const { version } = this;
       const warningCount = this.warnings.length;
       const packed = this.pack(candidates);
-      // Packing already charged each rewritten original. Both layouts can reread it from the bounded cache or the source.
-      const reread = operationBudgets({ maxProcessedBytes: Number.POSITIVE_INFINITY, maxImageBytes: this.input.maxImageBytes, stops: this.input.stops });
+      // Packing already charged each rewritten original. Both layouts can reread it from the bounded cache or the source, and every byte a reread asks of the source counts against the save's own allowance (CWE-770).
+      const reread = {
+        ...operationBudgets({ maxProcessedBytes: Number.POSITIVE_INFINITY, maxImageBytes: this.input.maxImageBytes, stops: this.input.stops }),
+        sourceReads: currentSourceReads(),
+      };
       const skipped = this.writeLayout(packed, reread);
       if (skipped !== undefined) {
         this.entries = entries;
@@ -706,7 +713,8 @@ export class FullRewriter {
     }
     const details = { mode: 'full', warnings: this.warnings } as const;
     const parts = this.emitter.finishParts();
-    if (this.input.produced.size === 0 && parts.every(isUint8Array)) {
+    // A document read from a RandomAccessSource saves as a StreamedSavedPdf even when it keeps no byte in the source, so that its saves share one type.
+    if (this.input.store.source.pages === undefined && this.input.produced.size === 0 && parts.every(isUint8Array)) {
       return savedPdf(parts, details);
     }
     return streamedPdf(parts, {

@@ -39,7 +39,7 @@ The default `'preserve'` writes the same PDF 1.7 bytes as `save()` has always wr
 
 `document.image` compresses raw image samples and their optional soft mask once, then reuses the encoded bytes on every save. This work happens at registration in both created and loaded documents, even if the image is never drawn or the document is never saved.
 
-Use `prepareImage({ width, height, components, bitsPerComponent, samples, softMask? })` to share those bytes across documents, attaching with `document.image({ source, colorSpace })`. `prepareFlateImage` and `prepareJpegImage` prepare zlib and JPEG data the same way after validating it, and copy it into the PDF unchanged.
+Use `prepareImage({ width, height, components, bitsPerComponent, samples, alpha?, softMask? })` to share those bytes across documents, attaching with `document.image({ source, colorSpace })`. RGBA samples are `components: 3, alpha: 'last'`, written as the colour samples plus a same-size soft mask, or without one when every alpha is 255. `prepareFlateImage` and `prepareJpegImage` prepare zlib and JPEG data the same way after validating it, and copy it into the PDF unchanged.
 
 The prepared source keeps only encoded bytes after the call returns. The returned `PdfImage` belongs to its document, and attaching the same source and colour space again reuses that handle.
 

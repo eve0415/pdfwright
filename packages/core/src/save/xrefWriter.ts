@@ -1,6 +1,7 @@
 import type { ByteWriter } from '../bytes/byteWriter.ts';
 import type { PdfDirectObject } from '../object/pdfObject.ts';
 
+import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ZlibDeflater } from '../flate/deflate.ts';
 import { parsedDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfInteger, pdfName, pdfString } from '../object/pdfObject.ts';
@@ -15,8 +16,19 @@ export interface Entry {
 
 const pad = (value: number, width: number): string => String(value).padStart(width, '0');
 
+/** The largest offset a cross-reference table entry holds in its ten digits (ISO 32000-1:2008, 7.5.4). */
+export const MAX_TABLE_OFFSET = 9_999_999_999;
+
 // ISO 32000-1:2008, 7.5.4: "nnnnnnnnnn ggggg n eol", each entry exactly 20 bytes; the end-of-line here is SP LF.
-const tableLine = (entry: Omit<Entry, 'objectNumber'>): string => `${pad(entry.field, 10)} ${pad(entry.generation, 5)} ${entry.type === 1 ? 'n' : 'f'} \n`;
+const tableLine = (entry: Omit<Entry, 'objectNumber'>): string => {
+  if (entry.field > MAX_TABLE_OFFSET) {
+    throw new InvalidArgumentError(
+      `the save would write a cross-reference table entry for offset ${String(entry.field)}, above ${String(MAX_TABLE_OFFSET)}, the largest its ten digits hold`,
+      'table-offset-limit',
+    );
+  }
+  return `${pad(entry.field, 10)} ${pad(entry.generation, 5)} ${entry.type === 1 ? 'n' : 'f'} \n`;
+};
 
 // 7.5.4: "the table may contain other free entries that link back to object number 0 and have a generation number of 65,535, even though these entries are not in the linked list itself."
 const UNUSED = { type: 0, field: 0, generation: 65_535 } as const;

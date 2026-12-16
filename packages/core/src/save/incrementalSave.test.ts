@@ -1,6 +1,8 @@
 import type { LoadedDocument } from '../document/loadDocument.ts';
 import type { PdfObject } from '../object/publicObject.ts';
+import type { RandomAccessSource } from '../parse/sourcePages.ts';
 import type { TestPdf, TestSection } from '../testing/pdfBuilder.ts';
+import type { SavedPdf } from '../write/savedPdf.ts';
 
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
@@ -110,6 +112,40 @@ const addProduced = (document: LoadedDocument): void => {
     yield latin1Bytes('first');
     yield latin1Bytes('second');
   });
+};
+
+// A PDF 1.4 file of `length` bytes read in pages, blank but for a header, three objects and the classic table and trailer that index them at its start (ISO 32000-1:2008, 7.5.4), and startxref at its end; it ends in LF, so an update's first object starts at `length`.
+const longClassic = (length: number): RandomAccessSource => {
+  let front = '%PDF-1.4\n';
+  let table = 'xref\n0 4\n0000000000 65535 f \n';
+  for (const { number, body } of basePdfObjects.slice(0, 3)) {
+    table += `${String(front.length).padStart(10, '0')} 00000 n \n`;
+    front += `${String(number)} 0 obj\n${body}\nendobj\n`;
+  }
+  const end = latin1Bytes(`startxref\n${String(front.length)}\n%%EOF\n`);
+  const head = latin1Bytes(`${front}${table}trailer\n<</Size 4/Root 1 0 R>>\n`);
+  const start = length - end.length;
+  return {
+    byteLength: length,
+    read(offset, target) {
+      target.fill(0x20);
+      if (offset < head.length) {
+        target.set(head.subarray(offset, offset + target.length));
+      }
+      const from = Math.max(offset, start);
+      if (from < offset + target.length) {
+        target.set(end.subarray(from - start, offset + target.length - start), from - offset);
+      }
+      return target.length;
+    },
+  };
+};
+
+// The incremental save of longClassic after a change to its page, object 3.
+const editedLong = (length: number): SavedPdf => {
+  const document = loadDocument(longClassic(length));
+  document.page(0).setBox('TrimBox', rect(pt(10), pt(10), pt(600), pt(780)));
+  return document.save({ mode: 'incremental' });
 };
 
 describe('incremental save', () => {
@@ -563,6 +599,15 @@ describe('incremental save', () => {
     trimBox(document);
     const saved = document.save({ mode: 'incremental', fileIdentifier: fileIdentifier === 'derive' ? 'derive' : [...fileIdentifier] });
     expect([identifierOf(saved.toBytes()), lastTrailer(saved.toBytes()).includes('/ID')]).toStrictEqual([expected, expected !== undefined]);
+  });
+
+  // ISO 32000-1:2008, 7.5.4: a table entry holds an offset of at most 9,999,999,999, so an update after a table cannot write an object past it.
+  it('appends a changed object at offset 9,999,999,999 after a classic table and refuses one at 10,000,000,000', () => {
+    // The update at 9,999,999,990 also writes a ten-digit entry and an eleven-digit startxref, so the two are equally long; byteLength reads nothing of the source.
+    const fits = editedLong(9_999_999_999);
+    expect([fits.mode, fits.byteLength - 9_999_999_999]).toStrictEqual(['incremental', editedLong(9_999_999_990).byteLength - 9_999_999_990]);
+    expect(() => editedLong(10_000_000_000)).toThrow(InvalidArgumentError);
+    expect(() => editedLong(10_000_000_000)).toThrow(expect.objectContaining({ reason: 'table-offset-limit' }));
   });
 });
 

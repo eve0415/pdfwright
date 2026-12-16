@@ -703,7 +703,8 @@ export interface InterpretOptions extends InterpretHandlers {
    */
   readonly resourceChains?: 'bounded' | 'all';
   /**
-   * Takes the bytes of what the interpretation holds of its operands and its copies of ExtGState dash arrays, before it holds them, and gives them back when it drops them: operandHeldBytes for each operand from the time it is read until its operator has run, so that the operands before a Do stay counted while its form runs, and dashCopyHeldBytes for each array of the `D` entry of a graphics state parameter dictionary that gs copies (ISO 32000-1:2008, 8.4.5, Table 58), until the interpretation ends. Absent, nothing is counted.
+   * Takes the bytes of what the interpretation holds of its operands, its copies of ExtGState dash arrays and the glyphs fonts make for one string alone, before it holds them, and gives them back when it drops them: operandHeldBytes for each operand from the time it is read until its operator has run, so that the operands before a Do stay counted while its form runs; dashCopyHeldBytes for each array of the `D` entry of a graphics state parameter dictionary that gs copies (ISO 32000-1:2008, 8.4.5, Table 58), until the interpretation ends; and what FontModel `glyphs` takes for the glyphs a shown string makes outside its font's store (9.4.3), until the string and the glyph procedures of a Type 3 font (9.6.5) are done, or, when the string adds them to a text clip (9.3.6), until the interpretation ends. Absent, nothing is counted.
+   * The font cache made when `fonts` is absent takes through it too, as FontCache `releaseHeld` describes, and gives back when the interpretation ends; a cache passed as `fonts` takes through the HeldCount it was made with.
    */
   readonly held?: HeldCount;
 }
@@ -1376,8 +1377,9 @@ class Interpreter {
   private readonly dashes = new WeakMap<PdfDictionaryEntries, { readonly style: DashStyle; readonly direct: boolean }>();
   private readonly referencedDashes = new Map<string, ReadonlyArray<number>>();
   private readonly held: HeldCount | undefined;
-  // The bytes taken through `held` for the dash arrays dashParameters copied, kept until the interpretation ends.
+  // The bytes taken through `held` for the dash arrays dashParameters copied, and for the glyphs fonts made for strings alone that a text clip keeps, kept until the interpretation ends.
   private heldDashCopies = 0;
+  private heldClipGlyphs = 0;
   private readonly repeatedReported = new WeakSet<PdfDictionaryEntries>();
   // An extension can be reused while its parent chain and its Resources dictionary are both reachable. NO_RESOURCES is the key when there is no Resources dictionary.
   private chains = new WeakMap<ResourceChain, WeakMap<PdfDictionaryEntries | typeof NO_RESOURCES, ResourceChain>>();
@@ -2834,8 +2836,9 @@ class Interpreter {
 
   /** Gives back what the interpretation took through `held` for its dash copies, when it ends. */
   releaseHeld(): void {
-    this.held?.release(this.heldDashCopies);
+    this.held?.release(this.heldDashCopies + this.heldClipGlyphs);
     this.heldDashCopies = 0;
+    this.heldClipGlyphs = 0;
   }
 
   private textState(operator: string, values: ReadonlyArray<PdfDirectObject>, step: Step): boolean {
@@ -3307,16 +3310,24 @@ class Interpreter {
       this.positionKnown = false;
       return;
     }
-    const procedures = this.showString(step, use, value, adjustment);
-    // The procedures run with the selection held, not the model, which each glyph takes again, so that no frame keeps a model while a procedure runs.
-    if (procedures !== undefined) {
-      const { shown } = procedures;
-      for (let index = 0; index < shown.glyphs.length; index++) {
-        this.glyphProcedure(
-          step,
-          { use, shown, index, hidden: procedures.hidden },
-          procedures.page === undefined ? undefined : { text: procedures.page, glyph: index },
-        );
+    // The bytes taken for the glyphs the font made for this string alone, given back once the string and its glyph procedures are done.
+    const taken = this.held === undefined ? undefined : { bytes: 0 };
+    try {
+      const procedures = this.showString(step, use, value, adjustment, taken);
+      // The procedures run with the selection held, not the model, which each glyph takes again, so that no frame keeps a model while a procedure runs.
+      if (procedures !== undefined) {
+        const { shown } = procedures;
+        for (let index = 0; index < shown.glyphs.length; index++) {
+          this.glyphProcedure(
+            step,
+            { use, shown, index, hidden: procedures.hidden },
+            procedures.page === undefined ? undefined : { text: procedures.page, glyph: index },
+          );
+        }
+      }
+    } finally {
+      if (taken !== undefined) {
+        this.held?.release(taken.bytes);
       }
     }
   }
@@ -3327,6 +3338,7 @@ class Interpreter {
     use: FontUse,
     value: PdfDirectObject | undefined,
     adjustment: number | undefined,
+    taken: { bytes: number } | undefined,
   ): { readonly shown: ShownGlyphs; readonly hidden: Hiding; readonly page: number | undefined } | undefined {
     const { scope } = step;
     const string = value?.kind === 'string' ? value.bytes : new Uint8Array();
@@ -3342,12 +3354,15 @@ class Interpreter {
     const drawn = this.draw !== undefined && font.type3 === undefined;
     const kept = drawGlyphs || drawn || (scope.pageText && this.handlers.text !== undefined);
     const remaining = this.glyphBudget();
-    const split: FontString = this.font(font.key, () => font.glyphs(string, remaining, this.codespace)) ?? {
+    const split: FontString = this.font(font.key, () => font.glyphs(string, remaining, this.codespace, this.held)) ?? {
       kind: 'undecodable',
       reason: 'the font cannot be read',
     };
     let glyphs: ShownGlyphs | undefined = kept ? NO_SHOWN_GLYPHS : undefined;
     if (split.kind === 'glyphs') {
+      if (taken !== undefined) {
+        taken.bytes = split.held;
+      }
       const count = split.glyphs.length;
       this.claimGlyphs(count);
       // The string's glyphs are kept as the font's array of them and two typed arrays, a slot, six numbers and a byte a glyph, rather than an object and a matrix each, since one string can show up to maxGlyphs glyphs.
@@ -3376,7 +3391,13 @@ class Interpreter {
       this.positionKnown = false;
     }
     this.textClip ||= CLIPPING_MODES.has(renderMode) && string.length > 0;
+    const clipGlyphs = this.clipGlyphCount;
     const shape = drawn && glyphs !== undefined ? this.glyphShape(font, glyphs, CLIPPING_MODES.has(renderMode) && string.length > 0) : undefined;
+    // A text clip keeps the glyphs it adds until Q or the end of its stream, so the bytes of those made for this string alone stay taken until the interpretation ends.
+    if (taken !== undefined && this.clipGlyphCount > clipGlyphs) {
+      this.heldClipGlyphs += taken.bytes;
+      taken.bytes = 0;
+    }
     const hidden = this.hiddenIn(scope);
     if (font.type3 === undefined && string.length > 0) {
       const fill = FILLING_MODES.has(renderMode) ? this.state.fill : undefined;
@@ -4396,13 +4417,18 @@ export const interpretPage = (document: DocumentInternals, pageIndex: number, op
   ) {
     throw new InvalidArgumentError('forms once-per-state is refused with a select, text, cover, fontKey, glyph or draw handler');
   }
-  const interpreter = new Interpreter(document, options, options.fonts ?? new FontCache(document, undefined, 'least-recently-used'));
+  // A cache made here is the call's own, so it takes through `held` as the interpretation does and gives back when it ends.
+  const fonts = options.fonts ?? new FontCache(document, undefined, 'least-recently-used', 'all', options.held);
+  const interpreter = new Interpreter(document, options, fonts);
   const stopKeeping = interpreter.keepSelectedFonts();
   try {
     return interpretWith(interpreter, document, page, options, annotations);
   } finally {
     stopKeeping();
     interpreter.releaseHeld();
+    if (fonts !== options.fonts) {
+      fonts.releaseHeld();
+    }
   }
 };
 
