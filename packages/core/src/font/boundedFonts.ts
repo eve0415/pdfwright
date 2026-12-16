@@ -40,8 +40,8 @@ class MetricsHeld implements HeldCount {
 /** The counted bytes of fonts a FontCache keeps (see `FontCache`). */
 export const MAX_FONT_CACHE_BYTES: number = 16 * 1024 * 1024;
 
-/** What a held-bytes ledger with a bound of its own counts a FontCache's `keptHeld`, and the dropped models graphics states keep, at: 1.03 times what they take, the most the kept models, the records of dropped fonts and the dropped models graphics states keep were measured to hold beside their counts (docs/rendering.md, Memory). */
-export const FONT_CACHE_HELD: HeldMultiplier = { numerator: 103, denominator: 100 };
+/** What a held-bytes ledger with a bound of its own counts a FontCache's `keptHeld` at: 1.15 times what it takes, above the 18.3 MiB the kept models were measured to hold at 16 MiB counted, 1.03 times their count beside the ReadSet and entry of each, which their count leaves out and which add up to 1.9 MiB in a cache full of fonts (FontCache; docs/rendering.md, Memory); the records of dropped fonts, measured at 1.03 times their count, are counted at the same figure, which covers them. */
+export const FONT_CACHE_HELD: HeldMultiplier = { numerator: 115, denominator: 100 };
 
 /** Why a FontCache reads a font: `selection` for a selection by content and every other read, and `released` for the first read of a font again for a selection of the content interpreter after its reserve of dropped fonts let the font go, which the cache charges without the count of the font's record, since it makes again the reads of the Tf or gs that made the selection (see `FontCache`). */
 export type FontRead = 'selection' | 'released';

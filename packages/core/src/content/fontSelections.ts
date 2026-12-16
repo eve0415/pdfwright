@@ -1,4 +1,4 @@
-import type { HeldCount } from '../error/heldCount.ts';
+import type { HeldCount, HeldMultiplier } from '../error/heldCount.ts';
 import type { FontModel } from '../font/fontModel.ts';
 import type { PdfReference } from '../object/pdfObject.ts';
 
@@ -6,6 +6,9 @@ import { HeldMirror } from '../error/heldCount.ts';
 
 /** The counted bytes of dropped font models that graphics states still select, which a page interpretation keeps drawable: 16 MiB, the bound of the font cache itself. */
 export const MAX_HELD_FONT_BYTES: number = 16 * 1024 * 1024;
+
+/** What a held-bytes ledger with a bound of its own counts the reserve of dropped fonts at: 1.03 times what it takes, the 16.5 MiB the dropped models graphics states keep were measured to hold at MAX_HELD_FONT_BYTES counted (docs/rendering.md, Memory). */
+export const HELD_FONTS_HELD: HeldMultiplier = { numerator: 103, denominator: 100 };
 
 /**
  * A font as graphics states selected it: what the states read of it without its model, and the model while the font cache or the reserve of `FontSelections` keeps it.

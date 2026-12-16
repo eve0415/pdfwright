@@ -13,6 +13,7 @@ import { borrowBytes } from '../bytes/fixedBytes.ts';
 import { isUint8Array } from '../bytes/isUint8Array.ts';
 import { createColorTransform } from '../color/createColorTransform.ts';
 import { srgbColorSource } from '../color/srgbSource.ts';
+import { HELD_FONTS_HELD } from '../content/fontSelections.ts';
 import { CLIP_PATHS_HELD, DEFAULT_KEPT_CONTENT_BYTES, interpretPage, KEPT_GRAPHICS_STATES } from '../content/interpreter.ts';
 import { OptionalContent } from '../content/optionalContent.ts';
 import { internalsOf, processedBytesCap, withCappedDocumentOperation } from '../document/documentInternals.ts';
@@ -591,7 +592,7 @@ const render = (
           : {
               clips: holding.account('The clipping paths', CLIP_PATHS_HELD),
               content: holding.account('The kept content'),
-              fonts: holding.account('The dropped fonts kept', FONT_CACHE_HELD),
+              fonts: holding.account('The dropped fonts kept', HELD_FONTS_HELD),
             },
       annotations: settings.annotations,
       forms: 'every-draw',
