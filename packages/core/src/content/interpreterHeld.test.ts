@@ -7,6 +7,7 @@ import { describe, expect, it } from 'vitest';
 import { internalsOf } from '../document/documentInternals.ts';
 import { loadDocument } from '../document/loadDocument.ts';
 import { withOperation } from '../document/operation.ts';
+import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { MAX_FONT_CACHE_BYTES } from '../font/boundedFonts.ts';
 import { FontCache } from '../font/fontCache.ts';
 import { pdfArray, pdfInteger, pdfReference } from '../object/pdfObject.ts';
@@ -156,6 +157,33 @@ const failingLookupsOf = (metrics: string): ReadonlyArray<number> =>
     objects: [...composite('', `${metrics}/FontDescriptor 122 0 R`).objects, { number: 122, body: '<</Type/FontDescriptor' }],
   });
 
+// The most bytes the interpretation holds while it shows the string of 2-byte codes `values` in font F under `maxGlyphs`, what it holds after the call, and the reason of the ResourceLimitError it throws, with fonts read through a cache made without a count.
+const refusedCodes = (values: ReadonlyArray<number>, maxGlyphs: number): ReadonlyArray<unknown> => {
+  const page = composite(`BT /F 1 Tf ${codes(values)} Tj ET`);
+  const document = loadDocument(textPdfBytes({ pages: [{ content: page.content, resources: page.resources }], objects: page.objects }));
+  const parts = internalsOf(document);
+  if (parts === undefined) {
+    throw new Error('the document has no internals');
+  }
+  let current = 0;
+  let peak = 0;
+  const held = {
+    reserve: (bytes: number) => {
+      current += bytes;
+      peak = Math.max(peak, current);
+    },
+    release: (bytes: number) => {
+      current -= bytes;
+    },
+  };
+  try {
+    withOperation([document], parts, () => interpretPage(parts, 0, { fonts: new FontCache(parts, undefined, 'least-recently-used'), maxGlyphs, held }));
+    return [peak, current, undefined];
+  } catch (error: unknown) {
+    return [peak, current, error instanceof ResourceLimitError ? error.reason : error];
+  }
+};
+
 describe('what the interpretation holds', () => {
   it('holds the operands before a Do while its form runs, beside the form operator’s own', () => {
     expect([heldAtPaints(page('[[] []] /F Do', '0 0 1 1 re 7 f')), heldAtPaints(page('[[] []] [[] [] []] /F Do', '0 0 1 1 re 7 8 f'))]).toStrictEqual([
@@ -206,9 +234,14 @@ describe('what the interpretation holds', () => {
 
   it('holds the glyphs a composite font makes for one string that a text clip keeps until the interpretation ends', () => {
     // In mode 0 the glyphs are given back once the string is painted; in mode 7 the string paints nothing and its clip keeps them past the fill.
-    expect([shownCodes(upTo(16_385), '0 Tr ', ' 0 0 1 1 re f'), shownCodes(upTo(16_385), '7 Tr ', ' 0 0 1 1 re f')]).toStrictEqual([
+    expect([
+      shownCodes(upTo(16_385), '0 Tr ', ' 0 0 1 1 re f'),
+      shownCodes(upTo(16_385), '7 Tr ', ' 0 0 1 1 re f'),
+      shownCodes(upTo(16_386), '7 Tr ', ' 0 0 1 1 re f'),
+    ]).toStrictEqual([
       [16 + 320 + 32_770 + 256 + 720, 0, 0],
       [256 + 720, 0],
+      [256 + 2 * 720, 0],
     ]);
   });
 
@@ -239,6 +272,14 @@ describe('what the interpretation holds', () => {
     expect([failingLookupsOf('/W[1[500]]'), failingLookupsOf('/W[1[500 600]]')]).toStrictEqual([
       [1024 + 144 + 1024, 0, 0],
       [1024 + 2 * 144 + 1024, 0, 0],
+    ]);
+  });
+
+  it('gives back the glyphs a split made for its string when the split throws', () => {
+    // Under maxGlyphs of 16,385 the split makes the glyph of code 16,384 for the string, then refuses the next; under 16,386 the string is shown.
+    expect([refusedCodes(upTo(16_386), 16_385), refusedCodes(upTo(16_386), 16_386)]).toStrictEqual([
+      [16 + 320 + 32_772 + 256 + 720, 0, 'max-glyphs'],
+      [16 + 320 + 32_772 + 256 + 2 * 720, 0, undefined],
     ]);
   });
 });
