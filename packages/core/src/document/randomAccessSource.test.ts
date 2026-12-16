@@ -852,6 +852,14 @@ const written = (document: LoadedDocument, edit: (document: LoadedDocument) => v
   const saved = document.save(options);
   return { mode: saved.mode, warnings: saved.warnings, bytes: saved.toBytes() };
 };
+// The bytes `stream` gives, read to its end, rejecting with the error that ends it.
+const streamed = async (stream: ReadableStream<Uint8Array>): Promise<Uint8Array> => {
+  const chunks: Array<Uint8Array> = [];
+  for await (const chunk of stream) {
+    chunks.push(chunk);
+  }
+  return Uint8Array.from(chunks.flatMap(chunk => [...chunk]));
+};
 // The processed bytes the save and a read of it charge a budget on `document`.
 const charge = (document: LoadedDocument, edit: (document: LoadedDocument) => void, options: SaveOptions): number => {
   edit(document);
@@ -900,7 +908,7 @@ describe('an incremental save of a document read from a random-access source', (
     expect(saved.toBytes()).toStrictEqual(bytes);
     expect(reads).toStrictEqual(pages);
     reads.length = 0;
-    expect(new Uint8Array(await new Response(saved.toStream()).arrayBuffer())).toStrictEqual(bytes);
+    expect(await streamed(saved.toStream())).toStrictEqual(bytes);
     expect(reads).toStrictEqual(pages);
     // The cache of two pages still holds the page of the catalog, which reads through the cache would have dropped.
     reads.length = 0;
@@ -924,7 +932,7 @@ describe('an incremental save of a document read from a random-access source', (
       const saved = tight.save({ mode: 'incremental' });
       expect(() => saved.toBytes()).toThrow(ResourceLimitError);
       expect(() => saved.toBytes()).toThrow(expect.objectContaining({ reason: 'max-source-read-bytes' }));
-      await expect(new Response(saved.toStream()).arrayBuffer()).rejects.toThrow(expect.objectContaining({ reason: 'max-source-read-bytes' }));
+      await expect(streamed(saved.toStream())).rejects.toThrow(expect.objectContaining({ reason: 'max-source-read-bytes' }));
     },
   );
 });
