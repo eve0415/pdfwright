@@ -59,5 +59,7 @@
  * They include `renderPage` of a page whose Contents array holds an object that does not parse before a stream that fills a rectangle, which the render goes on to read, interpret and draw.
  * They include `renderPage` of a page an edit set with 20 annotations written in its Annots array, each charged before it is read, and `renderPage` and `extractText` of Type 0 fonts whose Encoding a `cmapProvider` supplies, each file charged its bytes before it is parsed.
  * They include `imageRows` with `onWarning` of an image behind FlateDecode then ASCIIHexDecode whose last row ends on a chunk boundary before 256 KiB of spaces, whose step past the last row decodes one more chunk and is refused the next.
+ * They include the `imageRows` call and a read of every row, inside one entry, of a grey baseline JPEG of 64 by 64 samples alone behind DCTDecode and behind FlateDecode then DCTDecode, whose call decodes the FlateDecode data and reads the JPEG's headers.
+ * They include `renderPage` of a page that draws a grey JPEG under a DecodeParms ColorTransform of -1, which is charged its data and refused before its headers are read.
  */
-export const CHARGE_REVISION: number = 66;
+export const CHARGE_REVISION: number = 67;

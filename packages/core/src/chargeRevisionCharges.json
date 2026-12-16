@@ -1,5 +1,5 @@
 {
-  "revision": 66,
+  "revision": 67,
   "nodeCharges": {
     "searchEndstream.unkeptBlock": 1024,
     "decodeStream.unkeptEndstream": 1455,
@@ -64,6 +64,8 @@
     "imageRows.failedPredictor": 135246,
     "imageRows.failedMiddleFilter": 200535,
     "imageRows.trailerStep": 266349,
+    "imageRows.dct": 6669,
+    "imageRows.dctAfterFlate": 7065,
     "imageRows.colorSpaceRangeCall": 5554,
     "walkPaints.editedFontEveryDraw": 58727482,
     "walkPaints.editedFontOncePerState": 58716456,
@@ -225,6 +227,7 @@
     "renderPage.rgbSoftMaskEntries": 6646,
     "renderPage.d1ColourImage": 9088,
     "renderPage.cutJpeg": 12356,
+    "renderPage.colorTransformJpeg": 3686,
     "renderPage.reducedSubsampledJpeg": 7367,
     "renderPage.eighthJpegSoftMask": 14491,
     "renderPage.parentChain": 9317,

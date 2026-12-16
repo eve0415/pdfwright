@@ -68,6 +68,7 @@ const expectedInputs = {
   unfilteredImageRowsSource: 'f1255a47dcaa56183b5880fa76c2deed295c6fd167d6d70d22e3ff8879eee398',
   failedPredictorImageSource: '165d6062cccf1dfc11346a97e6bce781cdb2d7b362b44987c508b995eab7d0fd',
   trailerStepImageSource: '4121b1c49854e9b1379394aeff23877a1f03f5020917da5f45b119fe82ddb5f8',
+  dctImageRowsSource: 'be946f7135f6efd3e132af28b0078d84e2b68b52daf355a463f422fdc578d810',
   colorSpaceRangeImageSource: '20e409c2d75eaee8fdf8be259f937ebdb62db5fe1ecd4a4cff6359ab9309dc2e',
   wrongLengthSource: '2df71fd1dfbecc6319bc429506ac5a81cbb527b44730b6b4c121326635dd00b3',
   blankRunSource: '3de8dc4e698c80408d1bf8cba23411e45ad2635bf435bca2ea3bac8fd9e8707d',
@@ -165,6 +166,7 @@ const expectedInputs = {
   rgbSoftMaskEntriesSource: '2e7a43ae5420f28296c4a7fd66ebb0e89a3942e81115eae58b21f21eb7b90d2c',
   d1ColourImageSource: 'fa910bba35cd305a91334829130efc4a4e2db5f36c6f279cbf9e10683853f79a',
   cutJpegSource: '66a08917a9571cb8d986c4e3472bd54731e5f5d2abac8d34f0623fa727ddf99b',
+  colorTransformJpegSource: 'c5769c13217cc88d1233e356f755a3a679b36576ecc80df71d26bcf837c68d41',
   reducedSubsampledJpegSource: 'af2ea5858bf65f7693410a479cb1da42b3bee75c32aab2159e780d70d9104617',
   eighthJpegSoftMaskSource: '46571194b659994f786af28758d62bfe26de37f403576681875ed6070f4373b5',
   parentCycleSource: '76adb84e74090b268dedcaac918df33edf4bc682c8f916e50deafebbb8bf6ef9',
@@ -980,6 +982,17 @@ const trailerStepImageSource = (): Uint8Array<ArrayBuffer> => {
         latin1Text(deflateZlib(latin1Bytes(`${samples.toHex()}${' '.repeat(262_144)}>`))),
       ),
     },
+  ]);
+};
+
+// A grey baseline JPEG of 64 by 64 samples, its DC terms about 90 above and below 128 in turn, as object 10 alone behind DCTDecode and as object 11 behind FlateDecode then DCTDecode: reading its rows charges the JPEG's own output, and for object 11 the call is charged the FlateDecode decode of its data first.
+const dctImageRowsSource = (): Uint8Array<ArrayBuffer> => {
+  const targets = Array.from({ length: 64 }, (_, index) => (index % 2 === 0 ? 90 : -90) + ((index * 37) % 61) - 30);
+  const jpeg = dcJpeg({ width: 64, height: 64, differences: targets.map((target, index) => target - (targets[index - 1] ?? 0)) });
+  const image = '/Type/XObject/Subtype/Image/Width 64/Height 64/ColorSpace/DeviceGray/BitsPerComponent 8';
+  return onePage('', FILL, [
+    { number: 10, body: streamBody(`${image}/Filter/DCTDecode`, latin1Text(jpeg)) },
+    { number: 11, body: streamBody(`${image}/Filter[/FlateDecode/DCTDecode]`, latin1Text(deflateZlib(jpeg))) },
   ]);
 };
 
@@ -1999,6 +2012,15 @@ const cutJpegSource = (): Uint8Array<ArrayBuffer> =>
     imageObject(
       '/Width 16/Height 24/ColorSpace/DeviceGray/BitsPerComponent 8/Filter/DCTDecode',
       dcJpeg({ width: 16, height: 24, differences: [20, -35, 50, -12, 9, 30] }).subarray(0, 155),
+    ),
+  ]);
+
+// The same JPEG whole, under a DecodeParms ColorTransform of -1, which ISO 32000-1:2008, 7.4.8, Table 13 does not define: the image is charged its data and refused before its headers are read.
+const colorTransformJpegSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource('/XObject<</Im 10 0 R>>', 'q 16 0 0 24 4 7 cm /Im Do Q', [
+    imageObject(
+      '/Width 16/Height 24/ColorSpace/DeviceGray/BitsPerComponent 8/Filter/DCTDecode/DecodeParms<</ColorTransform -1>>',
+      dcJpeg({ width: 16, height: 24, differences: [20, -35, 50, -12, 9, 30] }),
     ),
   ]);
 
@@ -3210,6 +3232,7 @@ const inputs = {
   unfilteredImageRowsSource: unfilteredImageRowsSource(),
   failedPredictorImageSource: failedPredictorImageSource(),
   trailerStepImageSource: trailerStepImageSource(),
+  dctImageRowsSource: dctImageRowsSource(),
   colorSpaceRangeImageSource: colorSpaceRangeImageSource(),
   wrongLengthSource: wrongLengthSource(),
   blankRunSource: blankRunSource(),
@@ -3376,6 +3399,7 @@ const inputs = {
   ),
   d1ColourImageSource: d1ColourImageSource(),
   cutJpegSource: cutJpegSource(),
+  colorTransformJpegSource: colorTransformJpegSource(),
   reducedSubsampledJpegSource: reducedSubsampledJpegSource(),
   eighthJpegSoftMaskSource: eighthJpegSoftMaskSource(),
   parentChainSource: parentChainSource(),
@@ -3956,6 +3980,16 @@ const chargeMeasurements = () => {
         },
         65_536,
       ),
+    ...Object.fromEntries(
+      Object.entries({ dct: 10, dctAfterFlate: 11 }).map(([name, number]) => [
+        `imageRows.${name}`,
+        () =>
+          charged(inputs.dctImageRowsSource, document => {
+            const rows = Array.from(document.imageRows(pdfReference(number, 0)));
+            expect(rows.map(row => row.length)).toStrictEqual(Array.from({ length: 64 }, () => 64));
+          }),
+      ]),
+    ),
     'imageRows.colorSpaceRangeCall': () =>
       charged(inputs.colorSpaceRangeImageSource, document => {
         document.imageRows(pdfReference(10, 0));
@@ -4391,6 +4425,7 @@ const chargeMeasurements = () => {
     'renderPage.rgbSoftMaskEntries': () => rendered(inputs.rgbSoftMaskEntriesSource),
     'renderPage.d1ColourImage': () => rendered(inputs.d1ColourImageSource),
     'renderPage.cutJpeg': () => rendered(inputs.cutJpegSource),
+    'renderPage.colorTransformJpeg': () => rendered(inputs.colorTransformJpegSource),
     'renderPage.reducedSubsampledJpeg': () => drawn(inputs.reducedSubsampledJpegSource),
     'renderPage.eighthJpegSoftMask': () => drawn(inputs.eighthJpegSoftMaskSource),
     'renderPage.parentChain': () => drawn(inputs.parentChainSource, { annotations: 'printable' }),
