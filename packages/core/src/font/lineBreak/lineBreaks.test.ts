@@ -1,5 +1,6 @@
 import type { LineBreak, LineBreakStrictness } from './lineBreaks.ts';
 
+import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
@@ -20,6 +21,9 @@ const byLevel = (text: string): Record<LineBreakStrictness, Array<number>> => ({
   normal: lineBreaks(text, { strictness: 'normal' }).map(({ offset }) => offset),
   loose: lineBreaks(text, { strictness: 'loose' }).map(({ offset }) => offset),
 });
+
+// The offsets in either list, in increasing order.
+const union = (left: ReadonlyArray<number>, right: ReadonlyArray<number>): Array<number> => [...new Set([...left, ...right])].toSorted((x, y) => x - y);
 
 describe('lineBreaks', () => {
   it('finds the breaks of every Unicode 18.0.0 LineBreakTest.txt case with the default strictness', () => {
@@ -85,6 +89,10 @@ describe('lineBreaks', () => {
     expect(byLevel('漢ぁ漢')).toStrictEqual({ strict: [2, 3], normal: [2, 3], loose: [1, 2, 3] });
     expect(byLevel('カッコー')).toStrictEqual({ strict: [2, 4], normal: [2, 4], loose: [1, 2, 3, 4] });
     expect(byLevel('」ぁ')).toStrictEqual({ strict: [2], normal: [2], loose: [1, 2] });
+    // Under loose a CJ character still reads as NS after it, so LB23a does not keep it before U+0025 PO.
+    expect(byLevel('ッ%')).toStrictEqual({ strict: [1, 2], normal: [1, 2], loose: [1, 2] });
+    // U+30FC is not of class ID, so loose allows no break between it and U+2013.
+    expect(byLevel('漢ー–漢')).toStrictEqual({ strict: [3, 4], normal: [3, 4], loose: [1, 3, 4] });
   });
 
   it('allows a break before the iteration marks and the centred punctuation, and between IN characters, only under loose', () => {
@@ -127,5 +135,19 @@ describe('lineBreaks', () => {
     expect(() => untyped('a', 'loose')).toThrow(expect.objectContaining({ reason: 'line-break-input', argument: 'options' }));
     expect(() => untyped('a', { strictness: 'anywhere' })).toThrow(expect.objectContaining({ reason: 'line-break-input', argument: 'options.strictness' }));
     expect([untyped('a', {}), untyped('a', { strictness: undefined })]).toStrictEqual([[{ offset: 1, kind: 'mandatory' }], [{ offset: 1, kind: 'mandatory' }]]);
+  });
+
+  describe('properties', () => {
+    // CJ, PO with East_Asian_Width Na and F, PR with Na and F, ID, NS, IN, BA and HH characters, among them those the levels name.
+    const character = fc.constantFrom('ッ', 'ー', '%', '％', '$', '￥', '漢', '々', '〜', '…', '–', '‐');
+
+    it('allows every break of strict under normal, and every break of normal under loose', () => {
+      fc.assert(
+        fc.property(fc.array(character, { maxLength: 12 }), characters => {
+          const { strict, normal, loose } = byLevel(characters.join(''));
+          expect([union(strict, normal), union(normal, loose)]).toStrictEqual([normal, loose]);
+        }),
+      );
+    });
   });
 });

@@ -271,8 +271,8 @@ const units = (text: string, strictness: LineBreakStrictness): Array<Unit> => {
         endsWithJoiner: original === 'ZWJ',
       });
     } else {
-      // LB1 resolves CJ to NS, and `loose` to ID as UAX #14, 8.2, Example 5 describes.
-      const lineBreak = original === 'CJ' ? (strictness === 'loose' ? 'ID' : 'NS') : original;
+      // LB1 resolves CJ to NS. `loose` allows a break before it as before the characters it names, so that only LB16 and LB21 are relaxed and the rules after it still read NS.
+      const lineBreak = original === 'CJ' ? 'NS' : original;
       result.push({
         start: offset,
         base: lineBreak,
@@ -281,7 +281,7 @@ const units = (text: string, strictness: LineBreakStrictness): Array<Unit> => {
         quote: entry?.quote,
         eastAsianWidth: find(widths, codePoint),
         unassignedPictographic: find(pictographic, codePoint) === true,
-        breakBefore: breakBefore.has(codePoint),
+        breakBefore: breakBefore.has(codePoint) || (strictness === 'loose' && original === 'CJ'),
         endsWithJoiner: false,
       });
     }
