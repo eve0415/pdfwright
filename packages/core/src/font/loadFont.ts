@@ -237,6 +237,40 @@ const GLYPH_STORE_BYTES = 256;
 const COMPOSITE_GLYPH_BYTES = 624;
 const PROCEDURE_BYTES = 256;
 
+/** The bytes a glyph a simple font makes for one string alone holds, counted through the `held` a split is given: SIMPLE_GLYPH_BYTES, which counts a kept glyph, and its entry in the string's own map of glyphs by code. */
+export const STRING_SIMPLE_GLYPH_BYTES: number = SIMPLE_GLYPH_BYTES + 64;
+
+/** The bytes a glyph a composite font makes for one string alone holds, counted through the `held` a split is given: COMPOSITE_GLYPH_BYTES, which counts a kept glyph, and its entry in the string's own map of glyphs by code, whose key is a string of the code's length and value. */
+export const STRING_COMPOSITE_GLYPH_BYTES: number = COMPOSITE_GLYPH_BYTES + 96;
+
+/** The bytes the map of glyphs one string alone keeps holds beside its entries, counted through the `held` a split is given when the string makes its first such glyph: GLYPH_STORE_BYTES. On Node 26 a glyph made for one string alone held at most about 430 bytes in a Type 3 font and 452 in a Type 0 font, its share of the map included. */
+export const STRING_GLYPH_STORE_BYTES: number = GLYPH_STORE_BYTES;
+
+// The bytes one split takes through `held` for the glyphs it makes for the string alone: given back at once if the split throws, else handed to the caller with the glyphs (FontString `held`).
+class Taken {
+  private readonly held: HeldCount;
+  bytes = 0;
+
+  constructor(held: HeldCount) {
+    this.held = held;
+  }
+
+  take(bytes: number): void {
+    this.held.reserve(bytes);
+    this.bytes += bytes;
+  }
+
+  during<T>(split: () => T): T {
+    try {
+      return split();
+    } catch (error: unknown) {
+      this.held.release(this.bytes);
+      this.bytes = 0;
+      throw error;
+    }
+  }
+}
+
 // Counts the direct values under `roots`, each dictionary walked once and no reference followed, leaving out the entries of `skipped` with the given keys.
 // A name value counts as a value alone and a key as an entry and its length when the document holds its byte array in its name table or edited objects (`shared`).
 // Every other name or key counts BYTES_OBJECT_BYTES and its length more. A null entry is stored and counted.
@@ -586,14 +620,18 @@ const simpleModel = (context: LoadContext, loaded: Loaded): ModelParts => {
   context.residency.onDrop.push(() => {
     glyphs = undefined;
   });
-  const glyphFor = (store: Map<number, FontGlyph>, code: number): FontGlyph => {
+  // A glyph made for the string alone, outside `glyphs`, is taken through `taken` before it is made.
+  const glyphFor = (store: Map<number, FontGlyph>, code: number, taken: Taken | undefined): FontGlyph => {
     let glyph = store.get(code);
     if (glyph === undefined) {
-      glyph = glyphOf(code);
-      store.set(code, glyph);
       if (store === glyphs) {
+        glyph = glyphOf(code);
         context.held(SIMPLE_GLYPH_BYTES);
+      } else {
+        taken?.take(store.size === 0 ? STRING_GLYPH_STORE_BYTES + STRING_SIMPLE_GLYPH_BYTES : STRING_SIMPLE_GLYPH_BYTES);
+        glyph = glyphOf(code);
       }
+      store.set(code, glyph);
     }
     return glyph;
   };
@@ -609,7 +647,7 @@ const simpleModel = (context: LoadContext, loaded: Loaded): ModelParts => {
       collectionMap: undefined,
       type3,
       ...embeddedTablesOf(context, kept),
-      glyphs: (string, maxGlyphs): FontString => {
+      glyphs: (string, maxGlyphs, _codespace, held): FontString => {
         if (string.length > maxGlyphs) {
           throw new ResourceLimitError('max-glyphs', `the shown string exceeds its remaining glyph budget (${String(maxGlyphs)})`);
         }
@@ -619,7 +657,12 @@ const simpleModel = (context: LoadContext, loaded: Loaded): ModelParts => {
           glyphs = store;
           context.held(GLYPH_STORE_BYTES);
         }
-        return { kind: 'glyphs', glyphs: [...string].map(code => glyphFor(store, code)) };
+        const taken = held === undefined || store === glyphs ? undefined : new Taken(held);
+        const shown =
+          taken === undefined
+            ? [...string].map(code => glyphFor(store, code, undefined))
+            : taken.during(() => [...string].map(code => glyphFor(store, code, taken)));
+        return { kind: 'glyphs', glyphs: shown, held: taken?.bytes ?? 0 };
       },
     },
   };
@@ -756,11 +799,12 @@ class CompositeGlyph implements FontGlyph {
   }
 }
 
-// A glyph is kept in `cache` for reuse while the model is kept and the cache holds fewer than MAX_CACHED_CODES codes, each reported to `held`; otherwise a glyph is kept for the string alone.
+// A glyph is kept in `cache` for reuse while the model is kept and the cache holds fewer than MAX_CACHED_CODES codes, each reported to `held`; otherwise a glyph is kept for the string alone, taken through `taken` before it is made.
 const splitComposite = (
   parts: CompositeParts,
   { cache, held, residency }: { readonly cache: Map<string, FontGlyph>; readonly held: (bytes: number) => void; readonly residency: Residency },
   input: { readonly string: Uint8Array; readonly codespace: CodespaceBudget; readonly maxGlyphs: number },
+  taken: Taken | undefined,
 ): Array<FontGlyph> => {
   const { string, codespace, maxGlyphs } = input;
   const shown: Array<FontGlyph> = [];
@@ -773,11 +817,13 @@ const splitComposite = (
     const key = `${valid ? '' : '!'}${String(code.length)}:${String(code.value)}`;
     let glyph = cache.get(key) ?? uncached?.get(key);
     if (glyph === undefined) {
-      glyph = new CompositeGlyph(parts, code, valid);
       if (residency.kept && cache.size < MAX_CACHED_CODES) {
+        glyph = new CompositeGlyph(parts, code, valid);
         cache.set(key, glyph);
         held(COMPOSITE_GLYPH_BYTES);
       } else {
+        taken?.take(uncached === undefined ? STRING_GLYPH_STORE_BYTES + STRING_COMPOSITE_GLYPH_BYTES : STRING_COMPOSITE_GLYPH_BYTES);
+        glyph = new CompositeGlyph(parts, code, valid);
         uncached ??= new Map();
         uncached.set(key, glyph);
       }
@@ -888,7 +934,7 @@ const compositeModel = (context: LoadContext, loaded: Loaded): ModelParts => {
       collectionMap: mapName === undefined ? undefined : { name: mapName, available: ucs2 !== undefined },
       type3: undefined,
       ...embeddedTablesOf(context, kept),
-      glyphs: (string, maxGlyphs, codespace): FontString => {
+      glyphs: (string, maxGlyphs, codespace, held): FontString => {
         if (result.kind === 'unavailable') {
           return { kind: 'cmap-unavailable', cmap: result.name };
         }
@@ -898,7 +944,12 @@ const compositeModel = (context: LoadContext, loaded: Loaded): ModelParts => {
         if (parts === undefined) {
           return { kind: 'undecodable', reason: 'the CMap cannot be read' };
         }
-        return { kind: 'glyphs', glyphs: splitComposite(parts, cache, { string, codespace, maxGlyphs }) };
+        if (held === undefined) {
+          return { kind: 'glyphs', glyphs: splitComposite(parts, cache, { string, codespace, maxGlyphs }, undefined), held: 0 };
+        }
+        const taken = new Taken(held);
+        const shown = taken.during(() => splitComposite(parts, cache, { string, codespace, maxGlyphs }, taken));
+        return { kind: 'glyphs', glyphs: shown, held: taken.bytes };
       },
     },
   };
