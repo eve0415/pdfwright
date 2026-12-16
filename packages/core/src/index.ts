@@ -43,6 +43,8 @@ export { embedFont } from './font/embed/embedFont.ts';
 export type { EmbedFontOptions } from './font/embed/embedFont.ts';
 export { splitByFont } from './font/embed/splitByFont.ts';
 export type { FontRun } from './font/embed/splitByFont.ts';
+export { lineBreaks } from './font/lineBreak/lineBreaks.ts';
+export type { LineBreak, LineBreakKind, LineBreakOptions, LineBreakStrictness } from './font/lineBreak/lineBreaks.ts';
 export type { PdfFont } from './document/fontRecord.ts';
 export { parseIccProfile } from './icc/iccProfile.ts';
 export type { IccProfile, LutTag, ParseIccProfileOptions } from './icc/iccProfile.ts';

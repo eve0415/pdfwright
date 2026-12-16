@@ -11,6 +11,7 @@ const ROOT = path.dirname(import.meta.dirname);
 const SOURCE = path.join(ROOT, 'packages', 'core', 'src');
 const EMBED = `${path.join(SOURCE, 'font', 'embed')}${path.sep}`;
 const PLACE = `${path.join(SOURCE, 'document', 'place')}${path.sep}`;
+const LINE_BREAK = `${path.join(SOURCE, 'font', 'lineBreak')}${path.sep}`;
 
 // The calls a caller makes without embedding a font: loading, creating, reading text and fonts, and reading a font file.
 const ROOTS = {
@@ -23,6 +24,9 @@ const ROOTS = {
 
 // The CMap name only the font writer emits, as a marker of its code in a bundle.
 const MARKER = 'Adobe-Identity-UCS';
+
+// A range of the Line_Break table, which only line breaking holds, as a marker of the table in a bundle.
+const LINE_BREAK_MARKER = '30FC;30FC;CJ';
 
 interface Bundled {
   /** Every module the bundler loaded for the export, by absolute path: what its static and dynamic imports reach, whether or not tree shaking keeps their code. */
@@ -59,14 +63,16 @@ const bundledFile = async (name: string, file: string): Promise<Bundled> => {
 
 describe('font writer reachability', () => {
   it.each(Object.entries(ROOTS))(
-    'keeps font/embed and the page copier in document/place out of the module graph and the bundle of %s',
+    'keeps font/embed, line breaking and the page copier in document/place out of the module graph and the bundle of %s',
     async (name, module) => {
       const { modules, code } = await bundled(name, module);
       // The graph is the one the bundler walked: every root reaches the error classes.
       expect(modules).toContain(path.join(SOURCE, 'error', 'pdfwrightError.ts'));
       expect(modules.filter(file => file.startsWith(EMBED))).toStrictEqual([]);
+      expect(modules.filter(file => file.startsWith(LINE_BREAK))).toStrictEqual([]);
       expect(modules.filter(file => file.startsWith(PLACE))).toStrictEqual([]);
       expect(code.includes(MARKER)).toBe(false);
+      expect(code.includes(LINE_BREAK_MARKER)).toBe(false);
     },
   );
 
@@ -108,6 +114,13 @@ describe('font writer reachability', () => {
     const reached = modules.filter(file => file.startsWith(SOURCE)).map(file => path.relative(SOURCE, file).split(path.sep).join('/'));
     expect(new Set(reached.map(file => file.split('/')[0]))).toStrictEqual(new Set(['bytes', 'content', 'error', 'object', 'parse', 'warning']));
     expect(reached.filter(file => file.startsWith('content/')).toSorted()).toStrictEqual(['content/contentOperations.ts', 'content/inlineImageData.ts']);
+  });
+
+  it('bundles the line break table only when lineBreaks is imported from the main entry', async () => {
+    const breaking = await bundled('lineBreaks', 'index.ts');
+    const loading = await bundled('loadDocument', 'index.ts');
+    expect(breaking.modules).toContain(path.join(LINE_BREAK, 'lineBreakProperties.ts'));
+    expect([breaking.code.includes(LINE_BREAK_MARKER), loading.code.includes(LINE_BREAK_MARKER)]).toStrictEqual([true, false]);
   });
 
   it('finds the interpreter in the module graph of extractText', async () => {

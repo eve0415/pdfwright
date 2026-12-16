@@ -33,6 +33,7 @@ import {
   extractText,
   glyphClustersFromShaping,
   inflateZlib,
+  lineBreaks,
   listColorants,
   listFontFaces,
   listFonts,
@@ -157,6 +158,7 @@ describe('public API', () => {
         'inflateChunks',
         'inflateRaw',
         'inflateZlib',
+        'lineBreaks',
         'listColorants',
         'listFontFaces',
         'listFonts',
@@ -627,6 +629,19 @@ describe('@pdfwright/core', () => {
     expect(embedFont(document, installable)).not.toBe(embedFont(createDocument(), installable));
     expect(() => embedFont(document, syntheticFont(2))).toThrow(ValidationError);
     expect(embedFont(document, syntheticFont(2), { embeddingRights: 'granted' })).toStrictEqual({ kind: 'PdfFont' });
+  });
+
+  it('finds the line break opportunities of a text under each strictness level', () => {
+    expect(lineBreaks('漢ぁ漢 a\n')).toStrictEqual([
+      { offset: 2, kind: 'allowed' },
+      { offset: 4, kind: 'allowed' },
+      { offset: 6, kind: 'mandatory' },
+    ]);
+    expect(lineBreaks('漢ぁ漢', { strictness: 'loose' }).map(({ offset }) => offset)).toStrictEqual([1, 2, 3]);
+    expect(() => {
+      // @ts-expect-error -- a caller without type checking can pass any strictness.
+      lineBreaks('a', { strictness: 'anywhere' });
+    }).toThrow(expect.objectContaining({ name: 'InvalidArgumentError', reason: 'line-break-input' }));
   });
 
   it('lists the faces of a font file and reads the one it names', () => {
