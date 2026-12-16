@@ -22,7 +22,12 @@ import { pt } from '../../length/length.ts';
 import { pdfDictionary, pdfReference } from '../../object/pdfObject.ts';
 import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../../testing/pdfBuilder.ts';
 import { textPdfBytes } from '../../testing/textPdf.ts';
-import { UNREADABLE_CONTENT_WARNINGS, unreadableContentDocument } from '../../testing/unreadableContent.ts';
+import {
+  UNREADABLE_CONTENT_WARNINGS,
+  UNREADABLE_RESOURCES_WARNINGS,
+  unreadableContentDocument,
+  unreadableResourcesDocument,
+} from '../../testing/unreadableContent.ts';
 import { listColorants } from '../colorants/listColorants.ts';
 import { listFonts } from '../fonts/listFonts.ts';
 import { extractText } from '../text/extractText.ts';
@@ -3835,15 +3840,37 @@ describe('direct fonts whose dictionaries an edit changes while a page is walked
   });
 });
 
+// The warning for objects the walk read that are not regularly written, `objects` naming them with their verb.
+const irregular = (objects: string): InspectWarning => ({
+  code: 'renderers-differ',
+  detail: `${objects} not regularly written: a number of more than 32 characters, a name renderers read differently, an integer without endobj, an object the cross-reference data has no entry for, a stream that does not end where its Length says, an object stream whose header or Length renderers read differently, or an object that cannot be read again`,
+});
+
 describe('reasons of warnings', () => {
   it('returns the warnings of the content interpreter with the reason of the error behind each', () => {
     expect(walkPaints(unreadableContentDocument(), 0, () => undefined).warnings).toStrictEqual([
       ...UNREADABLE_CONTENT_WARNINGS,
-      {
-        code: 'renderers-differ',
-        detail:
-          'objects 7, 8, 9, 12, 14 are not regularly written: a number of more than 32 characters, a name renderers read differently, an integer without endobj, an object the cross-reference data has no entry for, a stream that does not end where its Length says, an object stream whose header or Length renderers read differently, or an object that cannot be read again',
-      },
+      irregular('objects 7, 8, 9, 12, 14 are'),
+    ]);
+  });
+
+  it('returns the warnings of the objects the walk reads with the reason of the error behind each', () => {
+    const [resources = [], matrix = []] = UNREADABLE_RESOURCES_WARNINGS;
+    expect([0, 1].map(index => walkPaints(unreadableResourcesDocument(), index, () => undefined).warnings)).toStrictEqual([
+      [
+        ...resources,
+        {
+          code: 'renderers-differ',
+          detail: 'the page or a page tree node above it has a Parent that is not the node holding it, or a Resources entry that is null or not a dictionary',
+        },
+        irregular('object 6 is'),
+      ],
+      [
+        ...matrix,
+        // The lookup of the Indexed space, which the walk reads itself.
+        { code: 'content-unreadable', detail: 'an object cannot be read: object 9 is not at its cross-reference offset', reason: 'xref-entry-offset' },
+        irregular('objects 9, 13 are'),
+      ],
     ]);
   });
 });

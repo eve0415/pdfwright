@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest';
 import { loadDocument } from '../document/loadDocument.ts';
 import { streamBody } from '../testing/pdfBuilder.ts';
 import { textPdfBytes } from '../testing/textPdf.ts';
-import { unreadableContentDocument } from '../testing/unreadableContent.ts';
+import { unreadableContentDocument, unreadableResourcesDocument } from '../testing/unreadableContent.ts';
 
 import { renderPage } from './renderPage.ts';
 
@@ -301,6 +301,12 @@ describe('reasons of forwarded warnings', () => {
       },
       { kind: 'font-not-drawn', detail: 'font 15.0: object 14 is not at its cross-reference offset', reason: 'xref-entry-offset' },
       { kind: 'content-unreadable', detail: 'Tj at offset 80 of content stream 2: no font is set' },
+    ]);
+  });
+
+  it('gives the warning forwarded for Resources that cannot be read the reason of the error behind it', () => {
+    expect(renderPage(unreadableResourcesDocument(), 0).warnings).toStrictEqual([
+      { kind: 'content-unreadable', detail: 'the Resources of the page cannot be read: invalid zlib header', reason: 'stream-data' },
     ]);
   });
 });

@@ -17,7 +17,12 @@ import { pdfReference } from '../../object/pdfObject.ts';
 import { inOperation } from '../../testing/inOperation.ts';
 import { latin1Bytes, latin1Text, streamBody } from '../../testing/pdfBuilder.ts';
 import { textPdfBytes } from '../../testing/textPdf.ts';
-import { UNREADABLE_CONTENT_WARNINGS, unreadableContentDocument } from '../../testing/unreadableContent.ts';
+import {
+  UNREADABLE_CONTENT_WARNINGS,
+  UNREADABLE_RESOURCES_WARNINGS,
+  unreadableContentDocument,
+  unreadableResourcesDocument,
+} from '../../testing/unreadableContent.ts';
 
 import { listColorants } from './listColorants.ts';
 
@@ -1456,6 +1461,20 @@ describe('reasons of warnings', () => {
         },
         { code: 'content-unreadable', detail: 'unexpected keyword endobj' },
         { code: 'content-unreadable', detail: 'object 8 is not at its cross-reference offset', reason: 'xref-entry-offset' },
+      ],
+    ]);
+  });
+
+  it('returns the warnings of the page scan with the reason of the error behind each', () => {
+    const [resources = [], matrix = []] = UNREADABLE_RESOURCES_WARNINGS;
+    // The scan reports the unreadable Resources of page 0 in the interpreter's words, and the page keeps the interpreter's report.
+    expect(listColorants(unreadableResourcesDocument()).map(page => page.warnings)).toStrictEqual([
+      resources,
+      [
+        ...matrix,
+        { code: 'content-unreadable', detail: 'the page cannot be read: object 14 is not at its cross-reference offset', reason: 'xref-entry-offset' },
+        { code: 'content-unreadable', detail: 'an object cannot be read: object 12 is not at its cross-reference offset', reason: 'xref-entry-offset' },
+        { code: 'content-unreadable', detail: 'object 12 is not at its cross-reference offset', reason: 'xref-entry-offset' },
       ],
     ]);
   });
