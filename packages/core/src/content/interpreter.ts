@@ -1,6 +1,7 @@
 import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { InheritedCache } from '../document/loadedPage.ts';
 import type { PageEntry } from '../document/pageTree.ts';
+import type { HeldCount } from '../error/heldCount.ts';
 import type { WorkMeter } from '../error/workBudget.ts';
 import type { FontRead } from '../font/boundedFonts.ts';
 import type { CodespaceBudget } from '../font/cmap/cmap.ts';
@@ -692,6 +693,10 @@ export interface InterpretOptions extends InterpretHandlers {
    * In `all` mode, every chain built past the first MAX_KEPT_RESOURCE_CHAINS is charged before it is built, whether earlier chains remain reachable or have been collected.
    */
   readonly resourceChains?: 'bounded' | 'all';
+  /**
+   * Takes the bytes of what the interpretation holds of its operands, before it holds them, and gives them back when it drops them: operandHeldBytes for each operand from the time it is read until its operator has run, so that the operands before a Do stay counted while its form runs. Absent, nothing is counted.
+   */
+  readonly held?: HeldCount;
 }
 
 // 'view' is left out: inspection entries pass their own mode through, and it is accepted only with a draw handler.
@@ -1361,6 +1366,7 @@ class Interpreter {
   private readonly refusedParameters = new WeakMap<PdfDictionaryEntries, boolean>();
   private readonly dashes = new WeakMap<PdfDictionaryEntries, { readonly style: DashStyle; readonly direct: boolean }>();
   private readonly referencedDashes = new Map<string, ReadonlyArray<number>>();
+  private readonly held: HeldCount | undefined;
   private readonly repeatedReported = new WeakSet<PdfDictionaryEntries>();
   // An extension can be reused while its parent chain and its Resources dictionary are both reachable. NO_RESOURCES is the key when there is no Resources dictionary.
   private chains = new WeakMap<ResourceChain, WeakMap<PdfDictionaryEntries | typeof NO_RESOURCES, ResourceChain>>();
@@ -1404,6 +1410,7 @@ class Interpreter {
     this.document = document;
     this.handlers = options;
     this.fonts = fonts;
+    this.held = options.held;
     this.keptRevision = document.objects.objectRevision;
     this.keptStatesRevision = this.keptRevision;
     this.maxKeptStates = optionalLimit('maxKeptGraphicsStates', options.maxKeptGraphicsStates) ?? KEPT_GRAPHICS_STATES;
@@ -1768,7 +1775,7 @@ class Interpreter {
       }
       const step = new Step(scope, firstRead);
       const storage: OperandStorage = { kind: 'known', values: [], surplus: 0 };
-      for (const operation of readTransientContent(streams, this.document.maxNesting, this.handlers.irregularToken, endStream)) {
+      for (const operation of readTransientContent(streams, this.document.maxNesting, this.handlers.irregularToken, endStream, this.held)) {
         if (++this.operations > this.maxOperations) {
           throw new ResourceLimitError('max-operations', `the page executes more than maxOperations (${String(this.maxOperations)}) content operations`);
         }

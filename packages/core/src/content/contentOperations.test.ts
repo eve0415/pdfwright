@@ -17,7 +17,7 @@ import { latin1Bytes, latin1Text } from '../testing/pdfBuilder.ts';
 import { atCuts, atEveryCut, cutPositions, outcome as streamOutcome } from '../testing/streamCuts.ts';
 import { textPdf, textPdfBytes } from '../testing/textPdf.ts';
 
-import { readContent, readContentByteSpans, readContentOperations, readContentSpans, readTransientContent } from './contentOperations.ts';
+import { operandHeldBytes, readContent, readContentByteSpans, readContentOperations, readContentSpans, readTransientContent } from './contentOperations.ts';
 import { interpretPage as interpretPageRaw } from './interpreter.ts';
 
 const operations = (content: string | ReadonlyArray<string>): Array<ContentOperation> => [
@@ -533,6 +533,142 @@ describe('names shared within one stream', () => {
       [...Array<boolean>(128).fill(true), false, false],
       Array<boolean>(130).fill(true),
     ]);
+  });
+});
+
+// Counts the bytes taken and not given back, as a call's ledger would.
+const heldRecorder = (): { readonly current: () => number; reserve: (bytes: number) => void; release: (bytes: number) => void } => {
+  let current = 0;
+  return {
+    current: () => current,
+    reserve: bytes => {
+      current += bytes;
+    },
+    release: bytes => {
+      current -= bytes;
+    },
+  };
+};
+
+// The first operand of `text` followed by an operator, as readContentOperations parses it.
+const firstOperand = (text: string, maxNesting = 256): ContentOperand => {
+  const [operation] = readContentOperations(latin1Bytes(`${text} n`), { maxNesting });
+  const operand = operation?.operands[0];
+  if (operand === undefined) {
+    throw new Error(`no operand in ${text}`);
+  }
+  return operand;
+};
+
+// The bytes held while each operation is given, and after the reader is done.
+const heldAt = (content: ReadonlyArray<string>): ReadonlyArray<readonly [string, number]> => {
+  const held = heldRecorder();
+  const seen: Array<readonly [string, number]> = [];
+  for (const operation of readTransientContent(
+    content.map(text => latin1Bytes(text)),
+    32,
+    undefined,
+    undefined,
+    held,
+  )) {
+    seen.push([operation.operator, held.current()]);
+  }
+  return [...seen, ['end', held.current()]];
+};
+
+describe('operands held', () => {
+  it('counts each operand at its slot and every value it holds', () => {
+    const counted = [
+      '0',
+      '-2.5',
+      'true',
+      'null',
+      '1 0 R',
+      '(abc)',
+      '<0102>',
+      '/',
+      '/Name',
+      '1.2.3',
+      ')',
+      '[]',
+      '[0 (ab)]',
+      '[[] []]',
+      '<<>>',
+      '<</A 1/BC null>>',
+    ].map(text => [text, operandHeldBytes(firstOperand(text))]);
+    expect(counted).toStrictEqual([
+      ['0', 96],
+      ['-2.5', 96],
+      ['true', 96],
+      ['null', 96],
+      ['1 0 R', 112],
+      ['(abc)', 339],
+      ['<0102>', 338],
+      ['/', 336],
+      ['/Name', 340],
+      ['1.2.3', 341],
+      [')', 337],
+      ['[]', 272],
+      ['[0 (ab)]', 706],
+      ['[[] []]', 816],
+      ['<<>>', 528],
+      // The entry whose value is null is stored, and counted, though it reads as absent.
+      ['<</A 1/BC null>>', 1718],
+    ]);
+  });
+
+  it('counts an operand nested deeper than the call stack walks', () => {
+    expect([
+      operandHeldBytes(firstOperand(`${'['.repeat(1000)}${']'.repeat(1000)}`, 1000)),
+      operandHeldBytes(firstOperand(`${'['.repeat(1001)}${']'.repeat(1001)}`, 1001)),
+    ]).toStrictEqual([272_000, 272_272]);
+  });
+
+  it('holds the operands before an operator until it has run, the ones it does not take included', () => {
+    expect([heldAt(['0 1 m [[] []] /F Do 5 f']), heldAt(['0 1 2 m [[] []] [[] [] []] /F Do 5 6 f'])]).toStrictEqual([
+      [
+        ['m', 192],
+        ['Do', 1153],
+        ['f', 96],
+        ['end', 0],
+      ],
+      [
+        ['m', 288],
+        ['Do', 2241],
+        ['f', 192],
+        ['end', 0],
+      ],
+    ]);
+  });
+
+  it('holds operands across streams, and an inline image with its parameters and the operands before BI', () => {
+    expect([heldAt(['0 1', ' m']), heldAt(['/A BI /W 1 /H 1 /BPC 8 /CS /G ID \u0080 EI 0 g'])]).toStrictEqual([
+      [
+        ['m', 192],
+        ['end', 0],
+      ],
+      [
+        ['BI', 2313],
+        ['g', 96],
+        ['end', 0],
+      ],
+    ]);
+  });
+
+  it('gives back what it holds when the caller stops early or reading throws', () => {
+    const stopped = heldRecorder();
+    for (const operation of readTransientContent([latin1Bytes('0 1 m 2 3 4 l')], 32, undefined, undefined, stopped)) {
+      expect(operation.operator).toBe('m');
+      break;
+    }
+    const thrown = heldRecorder();
+    const read = (): void => {
+      for (const operation of readTransientContent([latin1Bytes('0 1 m 2 3 (abc')], 32, undefined, undefined, thrown)) {
+        expect(operation.operator).toBe('m');
+      }
+    };
+    expect(read).toThrow(ParseError);
+    expect([stopped.current(), thrown.current()]).toStrictEqual([0, 0]);
   });
 });
 
