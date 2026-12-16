@@ -593,17 +593,20 @@ export class OptionalContent {
       const catalog = this.reads.read(this.document.structure.trailer.get(ROOT), ({ message, reason }) => {
         warnings.push(inspectWarning('content-unreadable', `the document catalog cannot be read: ${message}`, reason));
       });
+      let configuration: OptionalContentConfiguration | undefined;
       if (warnings.length > 0) {
-        this.configuration = unreadableConfiguration(warnings);
+        configuration = unreadableConfiguration(warnings);
       } else {
         const read = catalog?.kind === 'dictionary' ? readConfiguration(this.reads, catalog.entries.get(OC_PROPERTIES)) : undefined;
-        this.configuration = read !== undefined && catalog?.kind === 'dictionary' && repeatsKeys(catalog.entries) ? { ...read, repeated: true } : read;
+        configuration = read !== undefined && catalog?.kind === 'dictionary' && repeatsKeys(catalog.entries) ? { ...read, repeated: true } : read;
       }
-      if (this.reads.held !== undefined && this.configuration !== undefined) {
-        const { intents, warnings } = this.configuration;
+      // Taken before the configuration is kept, so that a refused take leaves it unkept and the next membership reads and takes it again.
+      if (this.reads.held !== undefined && configuration !== undefined) {
+        const { intents, warnings: kept } = configuration;
         const intentBytes = intents === 'all' ? 0 : [...intents].reduce((bytes, intent) => bytes + OC_ENTRY_BYTES + 2 * intent.length, 0);
-        this.reads.take(OC_MEMBERSHIP_BYTES + intentBytes + warningsBytes(warnings));
+        this.reads.take(OC_MEMBERSHIP_BYTES + intentBytes + warningsBytes(kept));
       }
+      this.configuration = configuration;
     }
     return this.configuration;
   }
@@ -647,7 +650,6 @@ export class OptionalContent {
       }
       return shared;
     }
-    const warnings = [...configuration.warnings];
     const details: ReadonlyArray<readonly [Note, string]> = [
       ['unlisted', `${label} reads an optional content group that OCProperties OCGs does not list, which has no effect`],
       [
@@ -661,18 +663,14 @@ export class OptionalContent {
       ['malformed-expression', `${label} has a malformed visibility expression VE, so OCGs and P are used`],
       ['unknown-policy', `${label} has a visibility policy P other than AllOn, AnyOn, AnyOff and AllOff, which reads as AnyOn`],
     ];
-    for (const [note, detail] of details) {
-      if (hasNote(notes, note)) {
-        warnings.push(recovery(detail));
-      }
-    }
+    const own = details.flatMap(([note, detail]) => (hasNote(notes, note) ? [recovery(detail)] : []));
     if (hasNote(notes, 'unreadable')) {
-      warnings.push({ code: 'content-unreadable', detail: `${label} reads an object that cannot be read, which is ignored` });
+      own.push({ code: 'content-unreadable', detail: `${label} reads an object that cannot be read, which is ignored` });
     }
     if (this.reads.held !== undefined) {
-      const copied = configuration.warnings.length;
-      this.reads.take(OC_MEMBERSHIP_BYTES + copied * OC_WARNING_SLOT_BYTES + warningsBytes(warnings.slice(copied)));
+      this.reads.take(OC_MEMBERSHIP_BYTES + configuration.warnings.length * OC_WARNING_SLOT_BYTES + warningsBytes(own));
     }
+    const warnings = [...configuration.warnings, ...own];
     return { visibility, warnings, complete: configuration.complete && !hasNote(notes, 'unreadable') && !hasNote(notes, 'missing'), contested };
   }
 

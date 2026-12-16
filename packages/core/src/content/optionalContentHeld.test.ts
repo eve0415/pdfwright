@@ -131,6 +131,27 @@ describe('what an optional content reader holds', () => {
     ]);
   });
 
+  it('takes the configuration again at the next membership when its take is refused', () => {
+    // The configuration's own take is 192, 104 for the View intent and nothing for warnings; its three group states, 96 each, are taken before it, and again when it is read again.
+    const own = 192 + 104;
+    const taken: Array<number> = [];
+    let refused = false;
+    const content = new OptionalContent(textPdf({ pages: [{}], objects: GROUPS, catalog: CATALOG }), 'default', {
+      reserve: bytes => {
+        if (bytes === own && !refused) {
+          refused = true;
+          throw new RangeError('refused');
+        }
+        taken.push(bytes);
+      },
+      release: () => undefined,
+    });
+    expect(() => inOperation(() => content.membership(pdfReference(10, 0)))).toThrow(RangeError);
+    inOperation(() => content.membership(pdfReference(10, 0)));
+    // A's group, the shared membership and A's entry follow the configuration taken again.
+    expect(taken).toStrictEqual([96, 96, 96, 96, 96, 96, own, 96, 192, 96]);
+  });
+
   it('counts an object it cannot read with its failure’s message, once however often it is named', () => {
     // 20 names object 14, which does not parse, and so keeps a warning of 86 code units for it; 21 names it beside A and reads the failure kept.
     const objects = [
