@@ -114,6 +114,12 @@ export class SourceStreamBytes {
     return { reader: this.reader.pastCache, start: this.start, end: this.end };
   }
 
+  /** The same data read through the source's reads past its page cache alone, holding neither the cache nor the document, for a holder that can outlive the source's document, such as a target holding the data copied by view; a range it reads is never one the source counts as its own. */
+  pastCacheOnly(): SourceStreamBytes {
+    const { pageBytes, pastCache } = this.reader;
+    return new SourceStreamBytes({ pageBytes, pastCache, readRange: (start, end) => pastCache.read(start, end - start) }, this.start, this.end);
+  }
+
   /** The same data, with `around` run before and after each read of the source. */
   readAround(around: () => void): SourceStreamBytes {
     const { reader } = this;

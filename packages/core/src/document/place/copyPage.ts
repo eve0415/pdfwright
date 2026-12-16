@@ -1206,7 +1206,8 @@ const copyObject = (input: {
   const meter = currentMeter();
   const bytes = span === undefined ? value.data : source.store.source.streamBytes(span.start, span.end, meter);
   if (data?.join !== true) {
-    return { kind: 'stream', dictionary, data: bytes, views: true };
+    // Data left in a paged source holds only the source's reads past its cache, so that the target keeps neither the source's page cache nor its document alive.
+    return { kind: 'stream', dictionary, data: isSourceStreamBytes(bytes) ? bytes.pastCacheOnly() : bytes, views: true };
   }
   if (isUint8Array(bytes)) {
     meter.charge(bytes.byteLength);
