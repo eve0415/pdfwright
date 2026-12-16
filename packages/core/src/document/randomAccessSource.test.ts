@@ -1827,6 +1827,123 @@ describe('decoding a filtered stream from the source', () => {
   });
 });
 
+// A file of one page whose Contents are the unfiltered streams from object 4 on, one for each of `contents`, and whose resources name object 9, a form holding `form`, as /Fm.
+const contentFile = (contents: ReadonlyArray<string>, form = '') => {
+  const numbers = contents.map((_, index) => 4 + index);
+  const built = buildPdf([
+    {
+      xref: 'classic',
+      trailer: '/Root 1 0 R',
+      objects: [
+        { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+        { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+        {
+          number: 3,
+          body: `<</Type/Page/Parent 2 0 R/MediaBox[0 0 10 20]/Contents[${numbers.map(number => `${String(number)} 0 R`).join(' ')}]/Resources<</XObject<</Fm 9 0 R>>>>>>`,
+        },
+        ...contents.map((data, index) => ({ number: 4 + index, body: streamBody('', data) })),
+        { number: 9, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 10 20]', form) },
+      ],
+    },
+  ]);
+  // Each span of the data of stream `number` as a read of the source asks for it, the first from the data's start to the end of its page and each other a page or what is left of the data.
+  const spansOf = (number: number): Array<readonly [number, number]> => {
+    const [start, length] = streamDataOf(built, number);
+    const spans: Array<readonly [number, number]> = [];
+    for (let offset = start; offset < start + length; offset = (Math.floor(offset / PAGE) + 1) * PAGE) {
+      spans.push([offset, Math.min((Math.floor(offset / PAGE) + 1) * PAGE, start + length) - offset]);
+    }
+    return spans;
+  };
+  return { bytes: built.bytes, spansOf };
+};
+
+// A document loaded from a source over `bytes` that records its reads in `reads`, its streams' dictionaries already parsed, and the reads cleared.
+const pagedFrom = (bytes: Uint8Array, reads: Array<readonly [number, number]>, options: LoadOptions = {}): LoadedDocument => {
+  const document = loadDocument(sourceOf(bytes, reads), { sourcePageBytes: PAGE, ...options });
+  for (const number of [4, 5, 9]) {
+    document.read(pdfReference(number, 0), { streamData: 'omit' });
+  }
+  reads.length = 0;
+  return document;
+};
+
+// The reads that fall in the data whose spans are `spans`.
+const readsIn = (reads: ReadonlyArray<readonly [number, number]>, spans: ReadonlyArray<readonly [number, number]>) => {
+  const start = spans[0]?.[0] ?? 0;
+  const end = start + total(spans);
+  return reads.filter(([offset]) => offset >= start && offset < end);
+};
+
+// The pixels and warnings of the first page of `document` rendered.
+const rendered = (document: LoadedDocument) => {
+  const { rgba, warnings } = renderPage(document, 0, SIZE);
+  return { rgba: Array.from(rgba), warnings };
+};
+
+describe('lexing an unfiltered content stream from the source', () => {
+  // Content of about four pages: in each page's worth a rectangle of its own colour and place, then `q Q` pairs to fill it, so that tokens run across the source's pages.
+  const FOUR_PAGES = Array.from({ length: 4 }, (_, index) => {
+    const head = `${String(index / 3)} 0 ${String(1 - index / 3)} rg ${String(2 * index)} 0 2 20 re f\n`;
+    return head + 'q Q '.repeat(Math.floor((PAGE - head.length) / 4));
+  }).join('');
+
+  it('renders a content stream of four pages as the segment array does', () => {
+    const { bytes, spansOf } = contentFile([FOUR_PAGES]);
+    expect(spansOf(4)).toHaveLength(5);
+    const paged = rendered(pagedFrom(bytes, []));
+    expect(paged).toStrictEqual(rendered(loadDocument(segmentsOf(bytes, PAGE))));
+    expect(paged.warnings).toStrictEqual([]);
+  });
+
+  it.each<readonly [string, ReadonlyArray<string>, string, number]>([
+    ['a content stream', [FOUR_PAGES], '', 4],
+    ['a form', ['/Fm Do'], FOUR_PAGES, 9],
+  ])('reads no page of %s after the one where maxOperations ends the render', (_name, contents, form, number) => {
+    const { bytes, spansOf } = contentFile(contents, form);
+    const reads: Array<readonly [number, number]> = [];
+    const document = pagedFrom(bytes, reads);
+    expect(refusedBy(() => renderPage(document, 0, { ...SIZE, maxOperations: 64 }))?.reason).toBe('max-operations');
+    expect(readsIn(reads, spansOf(number))).toStrictEqual(spansOf(number).slice(0, 1));
+  });
+
+  it.each<readonly [string, (last: number) => string, number]>([
+    ['in its last page', () => '\n%c', 1],
+    ['in the page before its last', last => `\n%${'c'.repeat(PAGE - last + 100)}`, 2],
+  ])(
+    'reads a content stream that ends in a comment line starting %s backwards from its last page only to the line, before the walk reads it',
+    (_name, comment, back) => {
+      const other = '0 0 1 rg 0 0 5 5 re f';
+      // The length of the last span of the data when the comment line holds only its percent sign.
+      const last =
+        contentFile([`${FOUR_PAGES}\n%`, other])
+          .spansOf(4)
+          .at(-1)?.[1] ?? 0;
+      const { bytes, spansOf } = contentFile([FOUR_PAGES + comment(last), other]);
+      const spans = spansOf(4);
+      // The percent sign lies in the span `back` from the end.
+      const percent = (spans[0]?.[0] ?? 0) + FOUR_PAGES.length + 1;
+      const holding = spans.at(-back) ?? [0, 0];
+      expect([spans.length, percent >= holding[0] && percent < holding[0] + holding[1]]).toStrictEqual([5 + back - 1, true]);
+      const reads: Array<readonly [number, number]> = [];
+      const walk = walkPaints(pagedFrom(bytes, reads), 0, () => undefined);
+      expect(walk.warnings).toContainEqual(
+        expect.objectContaining({ code: 'renderers-differ', detail: 'content stream 0 ends in a comment that renderers carry into the next' }),
+      );
+      expect(readsIn(reads, spans)).toStrictEqual([...spans.slice(-back).toReversed(), ...spans]);
+    },
+  );
+
+  it('renders content of exactly maxDecodedBytes, and refuses content one byte longer than it before reading any of its data', () => {
+    const { bytes, spansOf } = contentFile([FOUR_PAGES]);
+    const reads: Array<readonly [number, number]> = [];
+    expect(renderPage(pagedFrom(bytes, reads, { maxDecodedBytes: FOUR_PAGES.length }), 0, SIZE).warnings).toStrictEqual([]);
+    const document = pagedFrom(bytes, reads, { maxDecodedBytes: FOUR_PAGES.length - 1 });
+    expect(refusedBy(() => renderPage(document, 0, SIZE))?.reason).toBe('max-decoded-bytes');
+    expect(readsIn(reads, spansOf(4))).toStrictEqual([]);
+  });
+});
+
 describe('the options and the source', () => {
   const bytes = filePdf([10]);
 

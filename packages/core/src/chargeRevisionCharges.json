@@ -1,5 +1,5 @@
 {
-  "revision": 65,
+  "revision": 66,
   "nodeCharges": {
     "searchEndstream.unkeptBlock": 1024,
     "decodeStream.unkeptEndstream": 1455,
@@ -35,6 +35,8 @@
     "decodeStream.pagedReadSpent": 33192,
     "renderPage.pagedJpegReadRefused": 29520,
     "renderPage.pagedJpegReadSpent": 47080,
+    "renderPage.pagedContentReadRefused": 164036,
+    "renderPage.pagedContentReadSpent": 81113,
     "set.segments": 640,
     "set.resizable": 1000,
     "decodeStream.none": 3283,
