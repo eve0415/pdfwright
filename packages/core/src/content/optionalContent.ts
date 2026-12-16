@@ -1,4 +1,5 @@
 import type { DocumentInternals } from '../document/documentInternals.ts';
+import type { HeldCount } from '../error/heldCount.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
 import type { InspectWarning, InspectWarningReason } from './inspectWarning.ts';
@@ -34,6 +35,25 @@ export const MAX_OPTIONAL_CONTENT_ENTRIES = 1_000_000;
 
 /** Nested arrays of one visibility expression, the outermost counting 1. */
 export const MAX_EXPRESSION_DEPTH = 32;
+
+/** The bytes a reader counts for an entry of a map it keeps for the call, the group states and print categories of its configuration, the groups, expressions and failures it read, and the memberships it read by reference or by dictionary: the entry and its slots in a growing map, and its key, a string of an object number and generation, or a weak reference to a dictionary. */
+export const OC_ENTRY_BYTES = 96;
+
+/** The bytes a reader counts beside OC_ENTRY_BYTES for each object it could not read, beside two bytes for each UTF-16 code unit of the failure's message: the failure's object of two fields and its message's header. */
+export const OC_FAILURE_BYTES = 64;
+
+/** The bytes a reader counts for its configuration and for each membership it makes, the six it shares among values that raise no warning of their own included: an object of up to ten fields and its warnings array. */
+export const OC_MEMBERSHIP_BYTES = 192;
+
+/** The bytes a reader counts for each warning its configuration or a membership of its own keeps, beside two bytes for each UTF-16 code unit of its detail: the warning's object and its detail's header; a membership that keeps the configuration's warnings counts OC_WARNING_SLOT_BYTES for each. */
+export const OC_WARNING_BYTES = 96;
+
+/** The bytes a reader counts for each of its configuration's warnings that a membership of its own copies: its slot in the membership's warnings array. */
+export const OC_WARNING_SLOT_BYTES = 16;
+
+// The bytes a reader counts for warnings it keeps.
+const warningsBytes = (warnings: ReadonlyArray<InspectWarning>): number =>
+  warnings.reduce((bytes, warning) => bytes + OC_WARNING_BYTES + 2 * warning.detail.length, 0);
 
 /** Whether content that names an optional content group or membership dictionary is drawn: `none` when the value has no effect on visibility. */
 export type Visibility = 'visible' | 'hidden' | 'none';
@@ -212,9 +232,34 @@ class Reads {
   private entries = 0;
   // The object store keeps no record of an object that failed to parse, so the failure is kept here rather than parsing the object again at each reference: its message and reason alone, since the error would keep its stack too.
   private readonly failures = new Map<string, Failure>();
+  /** Takes the bytes of what the reader keeps for the call before it keeps them; undefined counts nothing. */
+  readonly held: HeldCount | undefined;
+  // The bytes taken through `held`, given back when the reader's call ends.
+  private heldBytes = 0;
 
-  constructor(objects: OptionalContentObjects) {
+  constructor(objects: OptionalContentObjects, held?: HeldCount) {
     this.objects = objects;
+    this.held = held;
+  }
+
+  // Takes `bytes` through `held`, when there is one.
+  take(bytes: number): void {
+    if (this.held !== undefined) {
+      this.held.reserve(bytes);
+      this.heldBytes += bytes;
+    }
+  }
+
+  // Takes OC_ENTRY_BYTES for a key `map` does not hold yet, when there is a `held`.
+  takeEntry(map: ReadonlyMap<string, unknown>, key: string): void {
+    if (this.held !== undefined && !map.has(key)) {
+      this.take(OC_ENTRY_BYTES);
+    }
+  }
+
+  releaseHeld(): void {
+    this.held?.release(this.heldBytes);
+    this.heldBytes = 0;
   }
 
   get entryCount(): number {
@@ -247,6 +292,7 @@ class Reads {
       if (!unreadable(error)) {
         throw error;
       }
+      this.take(OC_ENTRY_BYTES + OC_FAILURE_BYTES + 2 * error.message.length);
       const failure = { message: error.message, reason: error.reason };
       this.failures.set(key, failure);
       failed(failure);
@@ -323,6 +369,7 @@ const printCategories = (reads: Reads, entries: PdfDictionaryEntries, states: Re
         continue;
       }
       reads.charge(categories.size);
+      reads.takeEntry(packedOf, key);
       let known = packedOf.get(key) ?? 0;
       for (const category of categories) {
         known = packCategory(known, category);
@@ -418,7 +465,9 @@ const readConfiguration = (reads: Reads, value: PdfDirectObject | undefined): Op
   // A group is listed by reference; a free or stale one lists nothing, since a membership naming it reads null.
   for (const group of groups) {
     if (group.kind === 'reference') {
-      states.set(keyOf(group.objectNumber, group.generation), base === 'OFF' ? 'off' : 'on');
+      const key = keyOf(group.objectNumber, group.generation);
+      reads.takeEntry(states, key);
+      states.set(key, base === 'OFF' ? 'off' : 'on');
     }
   }
   // 8.11.4.5: BaseState applies to all the groups, then the ON and OFF arrays adjust them; OFF is applied last, so a group both arrays list is off.
@@ -499,10 +548,18 @@ export class OptionalContent {
   private readonly active = new Map<string, number>();
   private readonly mode: 'default' | 'print';
 
-  constructor(document: Pick<DocumentInternals, 'objects' | 'structure'>, mode: 'default' | 'print' = 'default') {
+  /**
+   * `held`, where given, takes the bytes of what the reader keeps for its call before it keeps them, and releaseHeld gives them back: OC_ENTRY_BYTES for each entry of the maps it keeps, the state of each group its configuration lists and the print categories of each group a usage application dictionary with Event Print names (ISO 32000-1:2008, 8.11.4.3 and 8.11.4.4), and each group (8.11.2.1), visibility expression (8.11.2.2) and membership by reference or by dictionary it reads; OC_FAILURE_BYTES more and two bytes for each UTF-16 code unit of the message for each object it cannot read; OC_MEMBERSHIP_BYTES and the bytes of its warnings for its configuration, as OC_WARNING_BYTES gives them; and for each membership it makes, OC_MEMBERSHIP_BYTES, with, for one that keeps warnings of its own, OC_WARNING_SLOT_BYTES for each warning of the configuration it copies and the bytes of each of its own. Each figure is at least what it counts holds in V8, and identical input is counted identically by a freshly made reader.
+   */
+  constructor(document: Pick<DocumentInternals, 'objects' | 'structure'>, mode: 'default' | 'print' = 'default', held?: HeldCount) {
     this.document = document;
-    this.reads = new Reads(document.objects);
+    this.reads = new Reads(document.objects, held);
     this.mode = mode;
+  }
+
+  /** Gives back what the reader took through the `held` it was made with, which its maker calls when the call ends. */
+  releaseHeld(): void {
+    this.reads.releaseHeld();
   }
 
   /**
@@ -521,8 +578,10 @@ export class OptionalContent {
     }
     const membership = this.read(configuration, value, key);
     if (key !== undefined) {
+      this.reads.takeEntry(this.byReference, key);
       this.byReference.set(key, membership);
     } else if (value.kind === 'dictionary') {
+      this.reads.take(OC_ENTRY_BYTES);
       this.byIdentity.set(value.entries, membership);
     }
     return membership;
@@ -539,6 +598,9 @@ export class OptionalContent {
       } else {
         const read = catalog?.kind === 'dictionary' ? readConfiguration(this.reads, catalog.entries.get(OC_PROPERTIES)) : undefined;
         this.configuration = read !== undefined && catalog?.kind === 'dictionary' && repeatsKeys(catalog.entries) ? { ...read, repeated: true } : read;
+      }
+      if (this.configuration !== undefined) {
+        this.reads.take(OC_MEMBERSHIP_BYTES + warningsBytes(this.configuration.warnings));
       }
     }
     return this.configuration;
@@ -575,8 +637,12 @@ export class OptionalContent {
     // Without a warning of its own, a membership is the configuration's warnings and completeness with this visibility, so one object serves every value that gives it; one with warnings of its own keeps them, since a page reports each warning object once.
     if ((notes & WARNED_NOTES) === 0) {
       const index = (state === 'none' ? 0 : state === 'on' ? 2 : 4) + (contested ? 1 : 0);
-      const shared = this.plain[index] ?? { visibility, warnings: configuration.warnings, complete: configuration.complete, contested };
-      this.plain[index] = shared;
+      let shared = this.plain[index];
+      if (shared === undefined) {
+        this.reads.take(OC_MEMBERSHIP_BYTES);
+        shared = { visibility, warnings: configuration.warnings, complete: configuration.complete, contested };
+        this.plain[index] = shared;
+      }
       return shared;
     }
     const warnings = [...configuration.warnings];
@@ -600,6 +666,10 @@ export class OptionalContent {
     }
     if (hasNote(notes, 'unreadable')) {
       warnings.push({ code: 'content-unreadable', detail: `${label} reads an object that cannot be read, which is ignored` });
+    }
+    if (this.reads.held !== undefined) {
+      const copied = configuration.warnings.length;
+      this.reads.take(OC_MEMBERSHIP_BYTES + copied * OC_WARNING_SLOT_BYTES + warningsBytes(warnings.slice(copied)));
     }
     return { visibility, warnings, complete: configuration.complete && !hasNote(notes, 'unreadable') && !hasNote(notes, 'missing'), contested };
   }
@@ -655,6 +725,7 @@ export class OptionalContent {
       }
     }
     if (key !== undefined) {
+      this.reads.takeEntry(this.groups, key);
       this.groups.set(key, packGroup(state, own.bits));
     }
     trace.merge(own.bits);
@@ -780,6 +851,7 @@ export class OptionalContent {
       return read;
     }
     const stored = { ...read, reached: Infinity };
+    this.reads.takeEntry(this.expressions, key);
     this.expressions.set(key, packExpression(stored));
     return stored;
   }
