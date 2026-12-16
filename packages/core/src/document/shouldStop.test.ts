@@ -443,6 +443,22 @@ describe('shouldStop', () => {
       expect(events).toStrictEqual(['ask', 'ask', ...Array.from({ length: 5 }, () => ['ask', 'read']).flat()]);
     });
 
+    it('asks once when a read of a streamed save starts and once before each read of the source it makes', () => {
+      const events: Array<string> = [];
+      const document = loadDocument(pagedSource(bytes, events), {
+        ...PAGING,
+        shouldStop: () => {
+          events.push('ask');
+          return false;
+        },
+      });
+      const saved = document.save({ mode: 'incremental' });
+      events.length = 0;
+      const written = saved.toBytes();
+      const asked = ['ask', ...Array.from({ length: Math.ceil(bytes.length / 4096) }, () => ['ask', 'read']).flat()];
+      expect([saved.kind, written, events]).toStrictEqual(['streamed', bytes, asked]);
+    });
+
     it('lets a shouldStop read the document it is asked for between the ask before a read and that read', () => {
       const plain = renderPage(loadDocument(segmentsOf(bytes, 4096)), 0, SIZE);
       const events: Array<string> = [];
