@@ -525,8 +525,8 @@ describe('loading from a random-access source', () => {
   );
 
   it.each([
-    ['object', 27_401],
-    ['trailer', 27_554],
+    ['object', 27_154],
+    ['trailer', 27_307],
   ] as const)(
     'reconstructs a file with a literal string in the %s across pages under the %i processed bytes the same file in one array needs, and refuses it with one byte fewer',
     (place, charged) => {

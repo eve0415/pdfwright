@@ -6,6 +6,7 @@
  * The revision is raised whenever identical input and options are charged differently, including to correct an undercount or an overcharge; a change to a charge that no pinned figure reaches adds a figure with it.
  * They include loading a file after 3,000 bytes of junk, which searches for its header past the first 1,024 bytes, and one followed by a comment of 5,000 bytes, which searches for startxref before the last 4,096.
  * They include loading a file whose startxref points at 70,000 bytes of white space before its cross-reference section, which loading charges as it skips them.
+ * They include loading a file whose startxref points at a letter between runs of NUL bytes before its cross-reference section, whose correction rejects the candidates in the runs and at the letter without lexing from them.
  * The figures also include a repeated endstream search in a block beyond the index's retention bound, and `decodeStream` of a stream whose Length is wrong, followed by 3,000 bytes after the last endstream keyword, which the first search reads backward.
  * They include a walk once per state that selects long ColorSpace resource names without drawing under them, then draws twice in each of 1,180 distinct DeviceN states.
  * They also cover a soft mask whose group's content crosses a page side that ends inside a pixel, clipped to the page box, and one whose group's fill and stroke, knocked out, end inside that pixel and are cut to the page box.

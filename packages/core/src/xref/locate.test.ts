@@ -1,3 +1,5 @@
+import type { SectionStart } from './locate.ts';
+
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
@@ -264,6 +266,45 @@ describe('the white space before a section', () => {
     expect(result.error).toBeInstanceOf(ResourceLimitError);
     expect(result.error).toStrictEqual(expect.objectContaining({ reason: 'stopped' }));
     expect([result.asks, result.used]).toStrictEqual([2, 131_072]);
+  });
+});
+
+// `middle` between two runs of `blank` NUL bytes, and no section anywhere: every candidate within 64 bytes of the first byte of `middle` lies in a run or in `middle`.
+const between = (middle: string, blank: number): ByteSource => source(`${'\u0000'.repeat(blank)}${middle}${'\u0000'.repeat(blank)}`);
+
+describe('correction candidates', () => {
+  // ISO 32000-1:2008, 7.3.3 and 7.3.10: an object header starts with an integer, so a candidate whose byte cannot start a number is rejected before anything is lexed from it, and one whose first token is not an integer before the run after it is lexed.
+  it.each([
+    ['a regular byte', 'z', 0],
+    ['a literal string', '(', 0],
+    ['a hexadecimal string', '<', 0],
+    ['a comment', '%', 0],
+    ['a real number', '1.5', 3],
+  ])('charges the same for %s between runs of 10,000 and 20,000 NUL bytes', (_, middle, charge) => {
+    const probe = (blank: number): [SectionStart | undefined, number] => {
+      let found: SectionStart | undefined;
+      const used = chargeOf(() => {
+        found = sectionStartNearRaw(between(middle, blank), blank);
+      });
+      return [found, used];
+    };
+    expect([probe(10_000), probe(20_000)]).toStrictEqual([
+      [undefined, charge],
+      [undefined, charge],
+    ]);
+  });
+
+  it('reads a header whose object number starts with a plus sign as a section', () => {
+    const text = `+7 0 obj\n<</Type/XRef>>`;
+    expect([
+      sectionStartNear(source(text), 0),
+      sectionStartNear(source(`\u0000\u0000${text}`), 0),
+      sectionStartNear(source(`\u0000\u0000${text}`), 4),
+    ]).toStrictEqual([
+      { offset: 0, corrected: false },
+      { offset: 2, corrected: false },
+      { offset: 2, corrected: true },
+    ]);
   });
 });
 

@@ -70,6 +70,9 @@ const lastIndexOf = (bytes: Uint8Array, pattern: ReadonlyArray<number>): number 
 
 const isDigit = (byte: number | undefined): boolean => byte !== undefined && byte >= 0x30 && byte <= 0x39;
 
+// ISO 32000-1:2008, 7.3.3: the bytes a numeric object starts with, a digit, a sign or a period.
+const startsNumber = (byte: number | undefined): boolean => isDigit(byte) || byte === 0x2b || byte === 0x2d || byte === 0x2e;
+
 // CWE-400: a search past the fixed head or tail of the file charges each block of 1,024 bytes to the running operation before it reads it, so that it is refused at the budget rather than after reading the file.
 // The first occurrence of `pattern` that starts at `from` or later.
 const chargedIndexOf = (source: ByteSource, pattern: ReadonlyArray<number>, from: number): number => {
@@ -207,9 +210,13 @@ const isXrefStreamDictionary = (lexer: Lexer, limits: ProbeLimits): boolean => {
 const objectHeaderAt = (lexer: Lexer, local: number): boolean => {
   try {
     const number = lexer.next();
+    // A first token that is not an integer at the candidate rules it out before the generation is lexed, which could read a long run of white space after it.
+    if (number.start !== local || number.kind !== 'integer') {
+      return false;
+    }
     const generation = lexer.next();
     const keyword = lexer.next();
-    return number.start === local && number.kind === 'integer' && generation.kind === 'integer' && keyword.kind === 'keyword' && keyword.keyword === 'obj';
+    return generation.kind === 'integer' && keyword.kind === 'keyword' && keyword.keyword === 'obj';
   } catch (error: unknown) {
     if (isTokenLimit(error)) {
       return false;
@@ -246,7 +253,8 @@ const startsSection = (source: ByteSource, offset: number, limits: ProbeLimits):
   if (XREF.every((byte, index) => source.byteAt(offset + index) === byte)) {
     return !isRegular(source.byteAt(offset + 4) ?? 0);
   }
-  return startsStreamSection(source, offset, limits);
+  // ISO 32000-1:2008, 7.3.10 and 7.3.3: the header of a cross-reference stream starts with an integer, and a number starts with a digit, a sign or a period, so no other byte is lexed from, such as white space or the start of a string, whose token can run to the end of the file.
+  return startsNumber(source.byteAt(offset)) && startsStreamSection(source, offset, limits);
 };
 
 /** Finds the cross-reference section at `offset`, after white space, or else the nearest one within 64 bytes. */

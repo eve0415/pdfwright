@@ -14,6 +14,7 @@
     "loadDocument.junkBeforeHeader": 28286,
     "loadDocument.startxrefBeforeTail": 27262,
     "loadDocument.blankBeforeSection": 96238,
+    "loadDocument.correctedAcrossBlanks": 26238,
     "loadDocument.segments": 14147,
     "loadDocument.headersOnRead": 12583,
     "get.stream": 986,
