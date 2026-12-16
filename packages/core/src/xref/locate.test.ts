@@ -1,12 +1,20 @@
+import type { SectionStart } from './locate.ts';
+
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
-import { currentMeter, withOperation } from '../document/operation.ts';
+import { currentMeter, stopCheck, withOperation } from '../document/operation.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { ByteSource } from '../parse/byteSource.ts';
 import { inOperationOf } from '../testing/inOperation.ts';
 
-import { locateHeader as locateHeaderRaw, locatedEofEnd, locateStartxref as locateStartxrefRaw, sectionStartNear as sectionStartNearRaw } from './locate.ts';
+import {
+  hasDataAfter,
+  locateHeader as locateHeaderRaw,
+  locatedEofEnd,
+  locateStartxref as locateStartxrefRaw,
+  sectionStartNear as sectionStartNearRaw,
+} from './locate.ts';
 
 const locateHeader = inOperationOf(locateHeaderRaw);
 const locateStartxref = inOperationOf(locateStartxrefRaw);
@@ -193,6 +201,137 @@ describe('header and startxref location', () => {
     const page = source(text.replace('/Type/XRef', '/Type/Page'), chunk);
     expect(sectionStartNear(truncated, 100)).toBeUndefined();
     expect(sectionStartNear(page, 100)).toBeUndefined();
+  });
+});
+
+// The six white-space bytes of ISO 32000-1:2008, 7.2.2, Table 1, in an order that repeats none next to itself, `length` of them.
+const blankRun = (length: number): string => Array.from({ length }, (_, index) => '\u0000\t\n\f\r '[(index * 5) % 6]).join('');
+
+// How many times `run` asks its operation's stop check, counting from the start of `run` in a fresh operation, and the check stopping at its `stopAt`th ask.
+const asksOf = (run: () => void, stopAt = Number.POSITIVE_INFINITY): { readonly asks: number; readonly used: number; readonly error: unknown } => {
+  let asks = 0;
+  return withOperation(
+    [],
+    { maxProcessedBytes: Number.MAX_SAFE_INTEGER, maxImageBytes: Number.MAX_SAFE_INTEGER, stops: [stopCheck(() => ++asks >= stopAt)] },
+    () => {
+      // The ask an operation makes when it starts is not the run's.
+      asks = 0;
+      let thrown: unknown;
+      try {
+        run();
+      } catch (error: unknown) {
+        thrown = error;
+      }
+      return { asks, used: currentMeter().used, error: thrown };
+    },
+  );
+};
+
+// A classic section after `blank` bytes of white space.
+const blankBeforeXref = (blank: number): ByteSource => source(`${blankRun(blank)}xref\n0 1\n`);
+
+// `text` after a %%EOF marker.
+const afterEof = (text: string, chunk = 0): ByteSource => source(`%%EOF${text}`, chunk);
+
+describe('the white space before a section', () => {
+  it('charges each byte of white space it skips before a section, and refuses a skip past the budget', () => {
+    expect([0, 1, 3001].map(blank => chargeOf(() => sectionStartNearRaw(blankBeforeXref(blank), 0)))).toStrictEqual([0, 1, 3001]);
+    expect(chargeOf(() => sectionStartNearRaw(blankBeforeXref(3001), 0), 3001)).toBe(3001);
+    expect(() => chargeOf(() => sectionStartNearRaw(blankBeforeXref(3001), 0), 3000)).toThrow(ResourceLimitError);
+    expect(() => chargeOf(() => sectionStartNearRaw(blankBeforeXref(3001), 0), 3000)).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
+  });
+
+  it('charges the white space it skips across segments as one run', () => {
+    expect([1, 7, 1000, 1024].map(chunk => chargeOf(() => sectionStartNearRaw(source(`${blankRun(3001)}xref\n0 1\n`, chunk), 0)))).toStrictEqual([
+      3001, 3001, 3001, 3001,
+    ]);
+  });
+
+  // The skip starts in a fresh operation and is followed by the keyword xref, which charges nothing, so the asks are those of the skip alone.
+  it.each([
+    [65_535, 0],
+    [65_536, 1],
+    [3 * 65_536 - 1, 2],
+    [3 * 65_536, 3],
+  ])('asks whether to stop during a skip of %i bytes of white space %i times', (blank, asks) => {
+    const result = asksOf(() => {
+      expect(sectionStartNearRaw(source(`${'\u0000'.repeat(blank)}xref\n0 1\n`), 0)).toStrictEqual({ offset: blank, corrected: false });
+    });
+    expect(result).toStrictEqual({ asks, used: blank, error: undefined });
+  });
+
+  it('stops a skip into a long run of white space at the ask that returns true', () => {
+    // startxref points into 1 MiB of NUL bytes that ends at the end of the file; the check stops at its second ask, once 131,072 bytes are charged.
+    const result = asksOf(() => sectionStartNearRaw(source(`%PDF-1.7\n${'\u0000'.repeat(1_048_576)}`), 9), 2);
+    expect(result.error).toBeInstanceOf(ResourceLimitError);
+    expect(result.error).toStrictEqual(expect.objectContaining({ reason: 'stopped' }));
+    expect([result.asks, result.used]).toStrictEqual([2, 131_072]);
+  });
+});
+
+// `middle` between two runs of `blank` NUL bytes, and no section anywhere: every candidate within 64 bytes of the first byte of `middle` lies in a run or in `middle`.
+const between = (middle: string, blank: number): ByteSource => source(`${'\u0000'.repeat(blank)}${middle}${'\u0000'.repeat(blank)}`);
+
+describe('correction candidates', () => {
+  // ISO 32000-1:2008, 7.3.3 and 7.3.10: an object header starts with an integer, so a candidate whose byte cannot start a number is rejected before anything is lexed from it, and one whose first token is not an integer before the run after it is lexed.
+  it.each([
+    ['a regular byte', 'z', 0],
+    ['a literal string', '(', 0],
+    ['a hexadecimal string', '<', 0],
+    ['a comment', '%', 0],
+    ['a real number', '1.5', 3],
+  ])('charges the same for %s between runs of 10,000 and 20,000 NUL bytes', (_, middle, charge) => {
+    const probe = (blank: number): [SectionStart | undefined, number] => {
+      let found: SectionStart | undefined;
+      const used = chargeOf(() => {
+        found = sectionStartNearRaw(between(middle, blank), blank);
+      });
+      return [found, used];
+    };
+    expect([probe(10_000), probe(20_000)]).toStrictEqual([
+      [undefined, charge],
+      [undefined, charge],
+    ]);
+  });
+
+  it('reads a header whose object number starts with a plus sign as a section', () => {
+    const text = `+7 0 obj\n<</Type/XRef>>`;
+    expect([
+      sectionStartNear(source(text), 0),
+      sectionStartNear(source(`\u0000\u0000${text}`), 0),
+      sectionStartNear(source(`\u0000\u0000${text}`), 4),
+    ]).toStrictEqual([
+      { offset: 0, corrected: false },
+      { offset: 2, corrected: false },
+      { offset: 2, corrected: true },
+    ]);
+  });
+});
+
+describe('the bytes after %%EOF', () => {
+  it('finds a byte other than white space after an offset', () => {
+    expect(
+      [afterEof(''), afterEof('\r\n'), afterEof(blankRun(70_000)), afterEof(`${blankRun(70_000)}x`), afterEof(`${blankRun(70_000)}x`, 4096), afterEof('x')].map(
+        bytes => inOperationOf(hasDataAfter)(bytes, 5),
+      ),
+    ).toStrictEqual([false, false, false, true, true, true]);
+  });
+
+  it.each([
+    [65_535, 0],
+    [65_536, 1],
+    [3 * 65_536, 3],
+  ])('asks whether to stop as it reads %i bytes of white space, charging nothing', (blank, asks) => {
+    expect(asksOf(() => hasDataAfter(source(`%%EOF${'\u0000'.repeat(blank)}`), 5))).toStrictEqual({ asks, used: 0, error: undefined });
+  });
+
+  it('leaves charged work after it asked at its own multiples of 65,536 bytes', () => {
+    // The bytes read were charged already by the search for startxref, so they move no later ask: 65,536 bytes charged after them are asked once.
+    const result = asksOf(() => {
+      hasDataAfter(source(`%%EOF${'\u0000'.repeat(3 * 65_536)}`), 5);
+      currentMeter().charge(65_536);
+    });
+    expect(result).toStrictEqual({ asks: 4, used: 65_536, error: undefined });
   });
 });
 

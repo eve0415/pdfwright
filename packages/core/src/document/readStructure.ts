@@ -12,7 +12,7 @@ import { ParseError } from '../error/parseError.ts';
 import { parsedDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { refuseEncryption } from '../xref/encryption.ts';
-import { locateStartxref, locatedEofEnd } from '../xref/locate.ts';
+import { hasDataAfter, locateStartxref, locatedEofEnd } from '../xref/locate.ts';
 import { COMPRESSED, IN_FILE, ObjectIndex, validateHeaders } from '../xref/objectIndex.ts';
 import { reconstructIndex } from '../xref/recover.ts';
 import { readSectionChain, searchOrder } from '../xref/sectionChain.ts';
@@ -250,7 +250,7 @@ export const readFromChain = (session: LoadSession, header: HeaderLocation, prob
       const read = session.log.attempt(log => readWithShift(session, { header, startxref: startxref.offset, shift }, log, probe));
       if (eofEnd === undefined) {
         session.log.warn({ code: 'missing-eof', detail: 'the located startxref has no %%EOF marker', offset: startxref.keyword });
-      } else if (session.source.blankEnd(eofEnd, false) < session.source.length) {
+      } else if (hasDataAfter(session.source, eofEnd)) {
         session.log.warn({ code: 'trailing-data-after-eof', detail: 'non-whitespace bytes follow the located %%EOF marker', offset: eofEnd });
       }
       return read;

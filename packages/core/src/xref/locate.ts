@@ -5,6 +5,7 @@ import type { FileParseLimits } from '../parse/parseObject.ts';
 import { currentMeter } from '../document/operation.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
+import { STOP_POLL_BYTES } from '../error/workBudget.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { isRegular, isWhitespace } from '../parse/characterClass.ts';
 import { BLOCK_BYTES } from '../parse/endstreamIndex.ts';
@@ -69,6 +70,9 @@ const lastIndexOf = (bytes: Uint8Array, pattern: ReadonlyArray<number>): number 
 
 const isDigit = (byte: number | undefined): boolean => byte !== undefined && byte >= 0x30 && byte <= 0x39;
 
+// ISO 32000-1:2008, 7.3.3: the bytes a numeric object starts with, a digit, a sign or a period.
+const startsNumber = (byte: number | undefined): boolean => isDigit(byte) || byte === 0x2b || byte === 0x2d || byte === 0x2e;
+
 // CWE-400: a search past the fixed head or tail of the file charges each block of 1,024 bytes to the running operation before it reads it, so that it is refused at the budget rather than after reading the file.
 // The first occurrence of `pattern` that starts at `from` or later.
 const chargedIndexOf = (source: ByteSource, pattern: ReadonlyArray<number>, from: number): number => {
@@ -82,6 +86,24 @@ const chargedIndexOf = (source: ByteSource, pattern: ReadonlyArray<number>, from
     }
   }
   return -1;
+};
+
+// ISO 32000-1:2008, 7.5.5: startxref gives the offset of the xref keyword of the last cross-reference section (7.5.8.1 for a cross-reference stream, and Table 15 for Prev); white space before the section at that offset is skipped as recovery. CWE-400: the skip has no length bound of its own, so it charges each byte it skips as it reads them a block at a time, and is refused at the budget at most one block past it. The byte that ends the run is read without a charge.
+// The first offset from `offset` on that is not white space (7.2.2, Table 1), or the source's length.
+const chargedBlankEnd = (source: ByteSource, offset: number): number => {
+  if (!isWhitespace(source.byteAt(offset) ?? 1)) {
+    return offset;
+  }
+  const meter = currentMeter();
+  for (let start = offset; start < source.length; start += BLOCK_BYTES) {
+    const end = Math.min(start + BLOCK_BYTES, source.length);
+    const found = source.blankEnd(start, false, end);
+    meter.charge(found - start);
+    if (found < end) {
+      return found;
+    }
+  }
+  return source.length;
 };
 
 // The last occurrence of `pattern` that starts before `to`.
@@ -146,6 +168,24 @@ export const locateStartxref = (source: ByteSource, maxTokenBytes: number = DEFA
   return keyword < 0 ? undefined : readStartxref(source, keyword, maxTokenBytes);
 };
 
+/**
+ * Whether a byte other than white space lies from `offset` to the end of the source.
+ * The search for startxref charged the bytes before the last 4,096 of the source already and reads those 4,096 without a charge, so this charges nothing; CWE-834: it asks the running operation's stop checks each time it has read another STOP_POLL_BYTES, counted on its own, so that it moves no ask of the charged work after it.
+ */
+export const hasDataAfter = (source: ByteSource, offset: number): boolean => {
+  const meter = currentMeter();
+  for (let start = offset; start < source.length; start += STOP_POLL_BYTES) {
+    const end = Math.min(start + STOP_POLL_BYTES, source.length);
+    if (source.blankEnd(start, false, end) < end) {
+      return true;
+    }
+    if (end - start === STOP_POLL_BYTES) {
+      meter.poll();
+    }
+  }
+  return false;
+};
+
 /** End of the %%EOF marker belonging to the located startxref, if present. */
 export const locatedEofEnd = (source: ByteSource, keyword: number): number | undefined => {
   const { bytes, base } = source.copy(keyword, keyword + 256);
@@ -170,9 +210,13 @@ const isXrefStreamDictionary = (lexer: Lexer, limits: ProbeLimits): boolean => {
 const objectHeaderAt = (lexer: Lexer, local: number): boolean => {
   try {
     const number = lexer.next();
+    // A first token that is not an integer at the candidate rules it out before the generation is lexed, which could read a long run of white space after it.
+    if (number.start !== local || number.kind !== 'integer') {
+      return false;
+    }
     const generation = lexer.next();
     const keyword = lexer.next();
-    return number.start === local && number.kind === 'integer' && generation.kind === 'integer' && keyword.kind === 'keyword' && keyword.keyword === 'obj';
+    return generation.kind === 'integer' && keyword.kind === 'keyword' && keyword.keyword === 'obj';
   } catch (error: unknown) {
     if (isTokenLimit(error)) {
       return false;
@@ -209,15 +253,13 @@ const startsSection = (source: ByteSource, offset: number, limits: ProbeLimits):
   if (XREF.every((byte, index) => source.byteAt(offset + index) === byte)) {
     return !isRegular(source.byteAt(offset + 4) ?? 0);
   }
-  return startsStreamSection(source, offset, limits);
+  // ISO 32000-1:2008, 7.3.10 and 7.3.3: the header of a cross-reference stream starts with an integer, and a number starts with a digit, a sign or a period, so no other byte is lexed from, such as white space or the start of a string, whose token can run to the end of the file.
+  return startsNumber(source.byteAt(offset)) && startsStreamSection(source, offset, limits);
 };
 
 /** Finds the cross-reference section at `offset`, after white space, or else the nearest one within 64 bytes. */
 export const sectionStartNear = (source: ByteSource, offset: number, limits: ProbeLimits = DEFAULT_PROBE_LIMITS): SectionStart | undefined => {
-  let start = offset;
-  while (start < source.length && isWhitespace(source.byteAt(start) ?? 1)) {
-    start++;
-  }
+  const start = chargedBlankEnd(source, offset);
   if (startsSection(source, start, limits)) {
     return { offset: start, corrected: false };
   }
