@@ -4190,6 +4190,9 @@ const chargeMeasurements = () => {
       }),
     // The original file stays in the source, read again for the read of the result and charged no processed bytes.
     'save.pagedIncremental': () => chargedPaged(document => edited(document).save({ mode: 'incremental' }).toBytes()),
+    // The unchanged objects stay in the source, read again for the read of the result and charged no processed bytes; the packed save reads the objects it writes again from the source.
+    'save.pagedFull': () => chargedPaged(document => edited(document).save({ mode: 'full' }).toBytes()),
+    'save.pagedFullPacked': () => chargedPaged(document => edited(document).save({ mode: 'full', objectStreams: 'generate' }).toBytes()),
     'checkPdfX4.paints': () => charged(paints, document => checkPdfX4(document)),
     'checkPdfX4.paintsWithoutCache': () =>
       chargedOn(() => {
