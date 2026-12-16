@@ -419,6 +419,8 @@ export const createDocument = (options: DocumentOptions = {}): PdfDocument => {
       const formWriter: FormObjects = {
         copies: resourceNumbers.copiedNumbers,
         catalogEdits: new Set<FormCatalogEdit>(),
+        // The document is written outside any operation, so the forms' data still in a paged source is read as they are built.
+        sourceData: 'read',
         reserve: () => nextFormNumber++,
         write: (number, value) => {
           formObjects[number - formStart] = value;

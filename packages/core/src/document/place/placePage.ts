@@ -1,5 +1,6 @@
 import type { PdfDirectObject, PdfObject, PdfReference } from '../../object/pdfObject.ts';
 import type { StreamBytes } from '../../object/streamBytes.ts';
+import type { SourceData } from '../../save/emitter.ts';
 import type { FormObjects, FormRecord, PdfForm, PlacementReport } from '../formRecord.ts';
 import type { LoadedDocument } from '../loadDocument.ts';
 import type { BoxName, ObjectResolver, PlacementBoxes } from '../loadedPage.ts';
@@ -22,10 +23,9 @@ import { readTextString } from '../../metadata/documentInfo.ts';
 import { copyDictionaryWith, copyDirectWith } from '../../object/cloneObject.ts';
 import { PdfDictionaryEntries } from '../../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfName, pdfReal, pdfReference } from '../../object/pdfObject.ts';
-import { streamBytesFromSpans, streamDescriptorBytes, streamSpans } from '../../object/streamBytes.ts';
+import { isSourceStreamBytes, streamBytesFromSpans, streamDescriptorBytes, streamSpans } from '../../object/streamBytes.ts';
 import { DEFAULT_COPY_LIMITS, ValueWalk } from '../../object/valueWalk.ts';
 import { VALUE_WEIGHT } from '../../parse/parseObject.ts';
-import { pagedSourceError } from '../../parse/sourcePages.ts';
 import { internalsOf } from '../documentInternals.ts';
 import { formRecordsOf } from '../formRecord.ts';
 import { createInheritedCache, inherited, readPlacementBoxes } from '../loadedPage.ts';
@@ -303,6 +303,15 @@ const streamFromViews = (dictionary: PdfDictionaryEntries, chunks: ReadonlyArray
   return { kind: 'stream', dictionary, data };
 };
 
+// A copied stream as the target writes it: unless the writer reads it now, data in a paged source stays a range of the source, read when the target reads or saves it, and is charged the descriptor of the spans it stands for, as the views of a segment array are.
+const copiedStream = (dictionary: PdfDictionaryEntries, data: StreamBytes, sourceData: SourceData): Extract<PdfObject, { kind: 'stream' }> => {
+  if (sourceData === 'read' || !isSourceStreamBytes(data)) {
+    return streamFromViews(dictionary, streamSpans(data));
+  }
+  currentMeter().charge(streamDescriptorBytes(data.spanCount));
+  return { kind: 'stream', dictionary, data };
+};
+
 const formContents = (page: PageCopy): FormContents => {
   if (page.hasNonStreamContents()) {
     throw new ParseError('a member of the page Contents is not a stream', 0);
@@ -500,7 +509,7 @@ const materialize = (
     reference(group.id);
   }
   for (const { number, copy } of pending) {
-    objects.write(number, copy.kind === 'value' ? map(copy.value) : streamFromViews(dictionary(copy.dictionary), streamSpans(copy.data)));
+    objects.write(number, copy.kind === 'value' ? map(copy.value) : copiedStream(dictionary(copy.dictionary), copy.data, objects.sourceData));
   }
   registerOptionalContent(layers, objects, reference);
   return root;
@@ -523,15 +532,12 @@ const formRecord = (
  * Places a zero-based page of a loaded PDF as a Form XObject for use with `content.form` in the target.
  * The caller may place into a created or loaded document, including the source itself. The form's size includes source rotation and UserUnit.
  * Match the target page's blending colour space to the source page group's explicit blending space for the same appearance. 'isolated' separates the form from the target backdrop; 'as-page' keeps the original group's policy.
- * With streamData: 'view', changing the source input bytes after placement can change what the target saves.
+ * With streamData: 'view', changing the source input bytes after placement can change what the target saves. From a document loaded from a RandomAccessSource, that data is read from the source when the target reads it, as `CopyPageOptions.streamData` describes, and with 'copy' during the call.
  * Reachable optional content groups in the source configuration are registered with their default states on the first draw into a loaded target, or on save for a created target. Use optionalContent: 'refuse' to reject pages that use layers.
  * Throws UnsupportedFeatureError for refused optional content, incompatible layer configurations, external-file streams or streams generated on save; ResourceLimitError past a copy cap, maxStructureBytes or a decoding limit; ValidationError for a box with no area; and ParseError for unreadable page data, including a malformed box the placement reads: the chosen box, the MediaBox, the CropBox the chosen box defaults to, Rotate or UserUnit. A malformed box it does not read is ignored.
  * Throws InvalidArgumentError for an invalid document handle, page index or option. Drawing the returned form in a different target throws ValidationError with reason 'foreign-form'.
  */
 export const placePage = (target: PdfDocument | LoadedDocument, source: LoadedDocument, pageIndex: number, options: PlacePageOptions = {}): PdfForm => {
-  if (internalsOf(source)?.objects.store.source.pages !== undefined) {
-    throw pagedSourceError('placePage');
-  }
   const records = formRecordsOf(target);
   if (records === undefined) {
     throw new InvalidArgumentError('placePage: the target was not made by createDocument or loadDocument');

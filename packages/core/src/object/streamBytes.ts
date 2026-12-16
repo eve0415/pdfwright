@@ -194,6 +194,22 @@ const joinStreamSpans = (bytes: SegmentedStreamBytes, meter?: CopyMeter): Uint8A
 
 type CopyMeter = Pick<WorkMeter, 'charge'>;
 
+/** A new array holding all of the data in a paged source, which no source counts as its own, charged its length before any of it is read, as a copy of data held in memory is; data across pages is read a span at a time, as `span` reads it, so that no read asks the source for more than a page. */
+export const copySourceSpans = (bytes: SourceStreamBytes, meter: CopyMeter): Uint8Array<ArrayBuffer> => {
+  meter.charge(bytes.byteLength);
+  if (bytes.spanCount === 1) {
+    return bytes.owned();
+  }
+  const copy = new Uint8Array(bytes.byteLength);
+  let offset = 0;
+  for (let index = 0; index < bytes.spanCount; index++) {
+    const span = bytes.span(index);
+    copy.set(span, offset);
+    offset += span.byteLength;
+  }
+  return copy;
+};
+
 /** Copies a contiguous array or joins the spans into one owned array. */
 export const copyContiguousStreamBytes = (bytes: StreamBytes, meter: CopyMeter): Uint8Array<ArrayBuffer> => {
   meter.charge(bytes.byteLength);

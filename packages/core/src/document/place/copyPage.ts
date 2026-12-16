@@ -20,9 +20,8 @@ import { formatLength } from '../../length/length.ts';
 import { DEFAULT_FRACTION_DIGITS } from '../../number/formatNumber.ts';
 import { PdfDictionaryEntries, parsedDictionaryEntries } from '../../object/pdfDictionaryEntries.ts';
 import { pdfName, pdfReference } from '../../object/pdfObject.ts';
-import { heldContiguousBytes } from '../../object/streamBytes.ts';
+import { copySourceSpans, heldContiguousBytes, isSourceStreamBytes } from '../../object/streamBytes.ts';
 import { VALUE_WEIGHT } from '../../parse/parseObject.ts';
-import { pagedSourceError } from '../../parse/sourcePages.ts';
 import { internalsOf, withDocumentOperation } from '../documentInternals.ts';
 import { fontHostOf } from '../fontRecord.ts';
 import { effectiveBoxes, inherited, ownBox } from '../loadedPage.ts';
@@ -33,7 +32,10 @@ import { copyLookup, placementHostFor, placementHostOf } from './placementHost.t
 
 /** How `copyPage` copies a page's objects. */
 export interface CopyPageOptions {
-  /** 'view' (default) keeps unchanged stream data as views of the source's bytes, so changing the input bytes can change what the target saves. 'copy' gives the target its own stream data. */
+  /**
+   * 'view' (default) keeps unchanged stream data as views of the source's bytes, so changing the input bytes can change what the target saves. From a document loaded from a RandomAccessSource, such data stays in the source and is read whenever the target reads it, such as at each save of the target and each read of a streamed save, so the source must stay readable and return the same bytes for as long as the target or its saves are read. Those reads count against the operation that makes them and against the source document's `maxSourceReadBytes`, an allowance of its own for each such operation.
+   * 'copy' gives the target its own stream data, read during the call; from a RandomAccessSource it is read a page of `sourcePageBytes` at a time, so a source whose `maxReadBytes` is one page can be copied from, and the source is no longer needed for that data afterwards.
+   */
   readonly streamData?: 'view' | 'copy';
   /** The most objects one call copies anew; past it ResourceLimitError with reason `max-copied-objects` is thrown before anything is copied. Default 1,000,000. */
   readonly maxCopiedObjects?: number;
@@ -941,9 +943,6 @@ export const preparePageCopy = <Boxes, T>(
   if (internals === undefined) {
     throw new InvalidArgumentError('copyPage: the source was not read by loadDocument');
   }
-  if (internals.objects.store.source.pages !== undefined) {
-    throw pagedSourceError('copyPage');
-  }
   const fontHost = fontHostOf(target);
   if (fontHost === undefined) {
     throw new InvalidArgumentError('copyPage: the target was not made by createDocument or loadDocument');
@@ -1202,7 +1201,7 @@ const copyObject = (input: {
     const name = latin1(key);
     return name !== LENGTH && !(xobject && DROPPED.has(name));
   });
-  // Data read unchanged from the file, the only data with a span, is taken from the source's segments as views; ByteSource holds fixed buffers only. An edit's data is kept as the edit holds it.
+  // Data read unchanged from the file, the only data with a span, is taken from the source's segments as views, or from a paged source as a range read when the target reads it; ByteSource holds fixed buffers only. An edit's data is kept as the edit holds it.
   const span = data?.span;
   const meter = currentMeter();
   const bytes = span === undefined ? value.data : source.store.source.streamBytes(span.start, span.end, meter);
@@ -1213,7 +1212,8 @@ const copyObject = (input: {
     meter.charge(bytes.byteLength);
     return { kind: 'stream', dictionary, data: Uint8Array.from(bytes), views: false };
   }
-  return { kind: 'stream', dictionary, data: heldContiguousBytes(bytes, meter), views: false };
+  // Data in a paged source is read a page at a time, so that a source whose maxReadBytes is a page can be copied from.
+  return { kind: 'stream', dictionary, data: isSourceStreamBytes(bytes) ? copySourceSpans(bytes, meter) : heldContiguousBytes(bytes, meter), views: false };
 };
 
 // ISO 32000-1:2008, Table 110: the font types, whose dictionaries name the font in BaseFont (Tables 111, 112, 117 and 121).
