@@ -1,3 +1,4 @@
+import { allocateBytes } from '../../error/allocation.ts';
 import { md5 } from '../../hash/md5.ts';
 
 // The longest base name kept; the subset tag and its plus sign come before it.
@@ -46,7 +47,7 @@ export const nextTag = (tag: string): string => {
  */
 export const subsetTag = (program: Uint8Array, name: string, taken: ReadonlySet<string>): string => {
   const nameBytes = new TextEncoder().encode(name);
-  const input = new Uint8Array(program.length + nameBytes.length);
+  const input = allocateBytes(program.length + nameBytes.length, 'a font program and its name');
   input.set(program);
   input.set(nameBytes, program.length);
   let tag = String.fromCodePoint(...[...md5(input).subarray(0, 6)].map(byte => 0x41 + (byte % 26)));
