@@ -11,7 +11,7 @@ import { streamMd5 } from '../hash/streamMd5.ts';
 import { SourcePages } from '../parse/sourcePages.ts';
 import { seededBytes } from '../testing/seededBytes.ts';
 
-import { heldContiguousBytes, copyStreamBytes, retainStreamBytes, sameStreamBytes, SourceStreamBytes, streamSpans } from './streamBytes.ts';
+import { copySourceSpans, heldContiguousBytes, copyStreamBytes, retainStreamBytes, sameStreamBytes, SourceStreamBytes, streamSpans } from './streamBytes.ts';
 
 const split = (data: Uint8Array) => ({ byteLength: data.length, spans: [data.subarray(0, 2), data.subarray(2)] });
 
@@ -209,5 +209,24 @@ describe('the paged layout of data in a source read in pages', () => {
     view.at(2);
     view.at(3);
     expect(events).toStrictEqual(['around 0', 'around 1', 'around 1', 'around 2']);
+  });
+});
+
+describe('a copy of data in a source read in pages too long to hold', () => {
+  it('throws ResourceLimitError allocation-failed with the bytes of the copy, before reading any of the data', () => {
+    // 2^50 bytes, past the memory any engine maps for one array (ECMA-262 16th edition (ES2025), 6.2.9.1), from offset 3 of a source that claims them.
+    const reads: Array<readonly [number, number]> = [];
+    const source: RandomAccessSource = {
+      byteLength: 2 ** 51,
+      read(offset, target) {
+        reads.push([offset, target.length]);
+        return target.length;
+      },
+    };
+    const data = new SourceStreamBytes(new SourcePages(source, { pageBytes: 8, cacheBytes: 16 }), 3, 3 + 2 ** 50);
+    const copy = () => copySourceSpans(data, processedBytesBudget(2 ** 52));
+    expect(copy).toThrow(ResourceLimitError);
+    expect(copy).toThrow(expect.objectContaining({ reason: 'allocation-failed', length: 2 ** 50 }));
+    expect(reads).toStrictEqual([]);
   });
 });

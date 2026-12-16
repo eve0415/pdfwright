@@ -1,9 +1,16 @@
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
+import { ResourceLimitError } from '../error/resourceLimitError.ts';
+
 import { ByteWriter } from './byteWriter.ts';
 
 const latin1 = (bytes: Uint8Array): string => new TextDecoder('latin1').decode(bytes);
+
+// 2^50 bytes, a power of two the buffer doubles to from 256, past the memory any engine maps for one array (ECMA-262 16th edition (ES2025), 6.2.9.1).
+const writeTooMuch = (): void => {
+  new ByteWriter().writeRepeated(0x20, 2 ** 50);
+};
 
 describe('growable byte writer', () => {
   it('appends bytes and ASCII past its initial capacity', () => {
@@ -12,6 +19,11 @@ describe('growable byte writer', () => {
     writer.writeBytes(new Uint8Array(300).fill(0x7a));
     writer.writeAscii('xyz!');
     expect([writer.length, latin1(writer.toUint8Array())]).toStrictEqual([306, `ab${'z'.repeat(300)}xyz!`]);
+  });
+
+  it('throws ResourceLimitError allocation-failed with the bytes of the buffer it could not grow to', () => {
+    expect(writeTooMuch).toThrow(ResourceLimitError);
+    expect(writeTooMuch).toThrow(expect.objectContaining({ reason: 'allocation-failed', length: 2 ** 50 }));
   });
 
   it('reports the last byte written, and none before the first write or after draining', () => {

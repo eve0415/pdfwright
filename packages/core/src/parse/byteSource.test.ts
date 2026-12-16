@@ -1,6 +1,7 @@
 import type { WorkBudget } from '../error/workBudget.ts';
 import type { PdfDirectObject } from '../object/pdfObject.ts';
 import type { LoadWarning } from './loadWarning.ts';
+import type { RandomAccessSource } from './sourcePages.ts';
 
 import fc from 'fast-check';
 import { describe, expect, it, vi } from 'vitest';
@@ -481,5 +482,24 @@ describe('properties', () => {
         ]);
       }),
     );
+  });
+});
+
+describe('a copy of a range of a source read in pages too long to hold', () => {
+  it('throws ResourceLimitError allocation-failed with the bytes of the copy, before reading any of the range', () => {
+    // 2^50 bytes, past the memory any engine maps for one array (ECMA-262 16th edition (ES2025), 6.2.9.1), from offset 1 of a source that claims them.
+    const reads: Array<readonly [number, number]> = [];
+    const source: RandomAccessSource = {
+      byteLength: 2 ** 50 + 1,
+      read(offset, target) {
+        reads.push([offset, target.length]);
+        return target.length;
+      },
+    };
+    const bytes = new ByteSource(source, { pageBytes: 8, cacheBytes: 16 });
+    const copy = () => bytes.slice(1);
+    expect(copy).toThrow(ResourceLimitError);
+    expect(copy).toThrow(expect.objectContaining({ reason: 'allocation-failed', length: 2 ** 50 }));
+    expect(reads).toStrictEqual([]);
   });
 });

@@ -1,5 +1,6 @@
 import type { WorkMeter } from '../error/workBudget.ts';
 
+import { allocateBytes } from '../error/allocation.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 
 const prototype = Reflect.getPrototypeOf(Uint8Array.prototype);
@@ -74,5 +75,7 @@ export const fixedBytes = (bytes: Uint8Array, meter?: Pick<WorkMeter, 'charge'>)
     return view;
   }
   meter?.charge(view.length);
-  return new Uint8Array(view);
+  const copy = allocateBytes(view.length, 'the copy of the input bytes');
+  copy.set(view);
+  return copy;
 };

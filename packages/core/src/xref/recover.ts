@@ -10,6 +10,7 @@ import type { DecodedObjectStream, ObjectStreamContext } from './objectStream.ts
 import type { XrefEntry } from './xrefSection.ts';
 
 import { currentMeter } from '../document/operation.ts';
+import { allocate, allocateBytes } from '../error/allocation.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
@@ -115,19 +116,23 @@ class CopyTable {
 
   private grow(): void {
     this.capacity *= 2;
-    this.objectNumbers = grown(this.objectNumbers, new Uint32Array(this.capacity));
-    this.generations = grown(this.generations, new Uint32Array(this.capacity));
-    this.locations = grown(this.locations, new Float64Array(this.capacity));
-    this.carriers = grown(this.carriers, new Int32Array(this.capacity));
-    this.starts = grown(this.starts, new Float64Array(this.capacity));
-    this.ends = grown(this.ends, new Float64Array(this.capacity));
-    this.digests = grown(this.digests, new Uint32Array(this.capacity));
+    const what = 'the table of recovered copies';
+    this.objectNumbers = grown(this.objectNumbers, allocate(Uint32Array, this.capacity, what));
+    this.generations = grown(this.generations, allocate(Uint32Array, this.capacity, what));
+    this.locations = grown(this.locations, allocate(Float64Array, this.capacity, what));
+    this.carriers = grown(this.carriers, allocate(Int32Array, this.capacity, what));
+    this.starts = grown(this.starts, allocate(Float64Array, this.capacity, what));
+    this.ends = grown(this.ends, allocate(Float64Array, this.capacity, what));
+    this.digests = grown(this.digests, allocate(Uint32Array, this.capacity, what));
   }
 
   /** Every row, in order of object number and, within one object, in the order found: a stable radix sort of the object numbers, which fit in 32 bits, linear in the rows. */
   byObject(): Int32Array {
-    let order = Int32Array.from({ length: this.count }, (_, row) => row);
-    let sorted = new Int32Array(this.count);
+    let order = allocate(Int32Array, this.count, 'the order of recovered copies');
+    for (let row = 0; row < this.count; row++) {
+      order[row] = row;
+    }
+    let sorted = allocate(Int32Array, this.count, 'the order of recovered copies');
     for (let shift = 0; shift < 32; shift += RADIX_BITS) {
       const starts = new Uint32Array(RADIX + 1);
       for (const row of order) {
@@ -369,12 +374,13 @@ class KeptSpans {
   // `copies` are copies in this stream, sorted by start.
   constructor(data: Uint8Array, copies: ReadonlyArray<Copy>) {
     const distinct = copies.filter((copy, index) => index === 0 || copy.start !== copies[index - 1]?.start);
-    this.starts = Float64Array.from(distinct, copy => copy.start);
-    this.offsets = new Float64Array(distinct.length + 1);
+    this.starts = allocate(Float64Array, distinct.length, 'the starts of kept spans');
+    this.offsets = allocate(Float64Array, distinct.length + 1, 'the offsets of kept spans');
     for (const [index, copy] of distinct.entries()) {
+      this.starts[index] = copy.start;
       this.offsets[index + 1] = (this.offsets[index] ?? 0) + copy.end - copy.start;
     }
-    this.bytes = new Uint8Array(this.offsets[distinct.length] ?? 0);
+    this.bytes = allocateBytes(this.offsets[distinct.length] ?? 0, 'the kept spans of an object stream');
     for (const [index, copy] of distinct.entries()) {
       this.bytes.set(data.subarray(copy.start, copy.end), this.offsets[index]);
     }

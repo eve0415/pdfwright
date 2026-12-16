@@ -4,6 +4,7 @@ import type { SegmentedStreamBytes, SourceStreamBytes, StreamBytes } from '../ob
 import { borrowBytes, checkByteLength } from '../bytes/fixedBytes.ts';
 import { isUint8Array } from '../bytes/isUint8Array.ts';
 import { SpanCursor } from '../bytes/spanCursor.ts';
+import { allocateBytes } from '../error/allocation.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
@@ -23,7 +24,7 @@ export interface FlateWarning {
   readonly offset: number;
 }
 
-/** Caps decoded output at 256 MiB by default; invalid caps raise InvalidArgumentError without a reason and output past the cap raises ResourceLimitError under RFC 1950 and RFC 1951. */
+/** Caps decoded output at 256 MiB by default; invalid caps raise InvalidArgumentError without a reason and output past the cap raises ResourceLimitError under RFC 1950 and RFC 1951. An output buffer within the cap that the engine cannot allocate raises ResourceLimitError with reason `allocation-failed`. */
 export interface InflateOptions {
   /** Largest decoded size accepted, in bytes; larger output throws ResourceLimitError. Defaults to 256 MiB. */
   maxOutputBytes?: number;
@@ -157,7 +158,7 @@ export class InflateOutput {
     while (capacity < needed) {
       capacity *= 2;
     }
-    const grown = new Uint8Array(capacity);
+    const grown = allocateBytes(capacity, 'the inflated data');
     grown.set(this.buffer);
     this.buffer = grown;
     this.room = this.nextRoom();
@@ -214,7 +215,9 @@ export class InflateOutput {
   }
 
   toUint8Array(): Uint8Array<ArrayBuffer> {
-    return this.buffer.slice(0, this.used);
+    const bytes = allocateBytes(this.used, 'the inflated data');
+    bytes.set(this.buffer.subarray(0, this.used));
+    return bytes;
   }
 }
 
@@ -620,7 +623,13 @@ const scanThenDecodeChunks = function* (data: StreamBytes, limit: number, option
 /** Inflates a zlib stream with a 32 KiB history window and at most one 64 KiB output chunk; maxOutputBytes is validated when called, before iteration starts. The input is copied by default; with copyInput: false it is borrowed until iteration ends. */
 export const inflateChunks = (data: Uint8Array, options?: ChunkedInflateOptions): Generator<Uint8Array<ArrayBuffer>> => {
   const limit = maxOutputBytes(options);
-  return scanThenDecodeChunks(options?.copyInput === false ? borrowBytes(data) : Uint8Array.from(data), limit, options);
+  const input = borrowBytes(data);
+  if (options?.copyInput === false) {
+    return scanThenDecodeChunks(input, limit, options);
+  }
+  const copy = allocateBytes(input.length, 'the copy of the deflated data');
+  copy.set(input);
+  return scanThenDecodeChunks(copy, limit, options);
 };
 
 /** Inflates borrowed encoded stream data under the chunked output limit. */
