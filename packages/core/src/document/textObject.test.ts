@@ -925,12 +925,13 @@ describe('content.text', () => {
     });
 
     it.each([undefined, 'throw'] as const)('refuses an unmapped character with missingGlyph %s', missingGlyph => {
-      expect(() =>
+      const run = () =>
         savedText((text, font) => {
           text.font(font, 9);
           text.show('A\u{1F600}B', missingGlyph === undefined ? {} : { missingGlyph });
-        }),
-      ).toThrow(expect.objectContaining({ name: 'MissingGlyphError', reason: 'glyph-missing', codePoint: 0x1_f6_00, index: 1 }));
+        });
+      expect(run).toThrow(MissingGlyphError);
+      expect(run).toThrow(expect.objectContaining({ name: 'MissingGlyphError', reason: 'glyph-missing', codePoint: 0x1_f6_00, index: 1 }));
     });
 
     it.each(['A', ''])('refuses an invalid missingGlyph value, showing %j', shownText => {
