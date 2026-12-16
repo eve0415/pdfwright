@@ -12,7 +12,7 @@ import type { Entry } from './xrefWriter.ts';
 
 import { ByteWriter } from '../bytes/byteWriter.ts';
 import { isUint8Array } from '../bytes/isUint8Array.ts';
-import { currentMeter, operationBudgets, withBudgets } from '../document/operation.ts';
+import { currentMeter, currentSourceReads, operationBudgets, withBudgets } from '../document/operation.ts';
 import { versionNumber } from '../document/readStructure.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
@@ -74,6 +74,27 @@ const typeOf = (value: PdfObject): string => {
   }
   const type = entries?.get(TYPE);
   return type?.kind === 'name' ? new TextDecoder('latin1').decode(type.bytes) : '';
+};
+
+// Whether every byte of `chunks` is white space, reading them only up to the first byte that is not.
+const blank = (chunks: Iterable<Uint8Array>): boolean => {
+  for (const chunk of chunks) {
+    if (chunk.some(byte => !isWhitespace(byte))) {
+      return false;
+    }
+  }
+  return true;
+};
+
+// The `length` bytes of `pieces`, joined into one new array.
+const joined = (pieces: Iterable<Uint8Array>, length: number): Uint8Array => {
+  const bytes = new Uint8Array(length);
+  let offset = 0;
+  for (const piece of pieces) {
+    bytes.set(piece, offset);
+    offset += piece.length;
+  }
+  return bytes;
 };
 
 const ignore = (): void => {
@@ -178,12 +199,12 @@ export class FullRewriter {
     const { source } = this.input.store;
     const startxref = locateStartxref(source, this.input.store.parseLimits.maxTokenBytes);
     const eof = startxref === undefined ? undefined : locatedEofEnd(source, startxref.keyword);
-    const trailing = eof === undefined ? false : source.views(eof, source.length).some(view => view.some(byte => !isWhitespace(byte)));
+    const trailing = eof !== undefined && !blank(source.chunks(eof, source.length));
     if (this.input.structure.headerOffset > 0 || trailing) {
       this.warn({
         code: 'junk-dropped',
         detail: trailing
-          ? `${String(source.length - (eof ?? source.length))} bytes after the located %%EOF are left out, including any incomplete update or objects there`
+          ? `${String(source.length - eof)} bytes after the located %%EOF are left out, including any incomplete update or objects there`
           : 'bytes before the header are left out',
       });
     }
@@ -341,8 +362,13 @@ export class FullRewriter {
           });
         }
       }
-      for (const view of source.views(first.start, end)) {
-        emitter.view(view);
+      // A source read in pages leaves the run in the source, read again at every read of the output, past its page cache.
+      if (source.pages === undefined) {
+        for (const view of source.views(first.start, end)) {
+          emitter.view(view);
+        }
+      } else {
+        emitter.source({ reader: source.pages.pastCache, start: first.start, end });
       }
       emitter.writer.writeByte(0x0a);
       index = next;
@@ -375,6 +401,10 @@ export class FullRewriter {
     const { source } = this.input.store;
     if (fileSpan !== undefined) {
       const { start, end } = fileSpan;
+      // A value across pages of a source read in pages is read past its page cache a page at a time, so that no read is longer than a page; one within a page is a view of it.
+      if (source.pages !== undefined && source.segmentsSpanned(start, end) > 1) {
+        return joined(source.pages.pastCache.pieces(start, end), end - start);
+      }
       const [view, second] = source.views(start, end);
       return view !== undefined && second === undefined ? view : source.copy(start, end).bytes;
     }
@@ -692,8 +722,11 @@ export class FullRewriter {
       const { version } = this;
       const warningCount = this.warnings.length;
       const packed = this.pack(candidates);
-      // Packing already charged each rewritten original. Both layouts can reread it from the bounded cache or the source.
-      const reread = operationBudgets({ maxProcessedBytes: Number.POSITIVE_INFINITY, maxImageBytes: this.input.maxImageBytes, stops: this.input.stops });
+      // Packing already charged each rewritten original. Both layouts can reread it from the bounded cache or the source, and every byte a reread asks of the source counts against the save's own allowance (CWE-770).
+      const reread = {
+        ...operationBudgets({ maxProcessedBytes: Number.POSITIVE_INFINITY, maxImageBytes: this.input.maxImageBytes, stops: this.input.stops }),
+        sourceReads: currentSourceReads(),
+      };
       const skipped = this.writeLayout(packed, reread);
       if (skipped !== undefined) {
         this.entries = entries;

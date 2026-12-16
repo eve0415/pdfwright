@@ -876,8 +876,9 @@ describe('full rewrite retention', () => {
 // Content stream data of 9,000 bytes that differ from their neighbours, whose wrong Length makes the rewrite write the stream again rather than copy it, so that its data reaches the emitter as source stream data.
 const pagedData = Array.from({ length: 9000 }, (_, index) => String.fromCharCode(0x61 + ((index * 7) % 26))).join('');
 const pagedFile = classic([catalog, pages, page, { number: 4, body: `<</Length 5>>\nstream\n${pagedData}\nendstream` }]);
-// The data runs from byte 236 to byte 9,236 of the file, so a read of it touches three pages of 4,096 bytes.
-const DATA_PIECES = [
+// The unchanged objects 1 to 3 run from byte 15 to byte 206 of the file, within its first page, and the data from byte 236 to byte 9,236, so a read of it touches three pages of 4,096 bytes.
+const PIECES = [
+  [15, 191],
   [236, 3860],
   [4096, 4096],
   [8192, 1044],
@@ -903,7 +904,7 @@ const pagedRewrite = (maxSourceReadBytes?: number) => {
 };
 
 describe('full rewrite of a document read from a RandomAccessSource', () => {
-  it('leaves rewritten stream data in the source, read again a page at a time on each read of the save and not for its length', () => {
+  it('leaves the unchanged objects and rewritten stream data in the source, read again a page at a time on each read of the save and not for its length', () => {
     const fromBytes = loadDocument(pagedFile);
     const expected = withDocumentOperation(fromBytes, () => fullRewriter(fromBytes, false).write());
     const { reads, saved } = pagedRewrite();
@@ -914,13 +915,13 @@ describe('full rewrite of a document read from a RandomAccessSource', () => {
     const chunks = saved.chunks;
     expect([expected.kind, saved.kind, length]).toStrictEqual(['buffered', 'streamed', 9418]);
     expect([bytes, Uint8Array.from(chunks.flatMap(chunk => [...chunk]))]).toStrictEqual([expected.toBytes(), expected.toBytes()]);
-    expect([afterLength, afterBytes, reads]).toStrictEqual([[], DATA_PIECES, [...DATA_PIECES, ...DATA_PIECES]]);
+    expect([afterLength, afterBytes, reads]).toStrictEqual([[], PIECES, [...PIECES, ...PIECES]]);
   });
 
-  it('gives each read of the save the maxSourceReadBytes it was written with: it fits at the bytes the data reads and not at one byte less', () => {
-    const { saved: fits } = pagedRewrite(9000);
+  it('gives each read of the save the maxSourceReadBytes it was written with: it fits at the bytes the objects and the data read and not at one byte less', () => {
+    const { saved: fits } = pagedRewrite(9191);
     expect(fits.toBytes()).toStrictEqual(pagedRewrite().saved.toBytes());
-    const { saved: short } = pagedRewrite(8999);
+    const { saved: short } = pagedRewrite(9190);
     expect(() => short.toBytes()).toThrow(ResourceLimitError);
     expect(() => short.toBytes()).toThrow(expect.objectContaining({ reason: 'max-source-read-bytes' }));
   });

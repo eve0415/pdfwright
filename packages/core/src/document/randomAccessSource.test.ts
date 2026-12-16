@@ -813,15 +813,11 @@ describe('loading from a random-access source', () => {
     expect(kept.map((read, index) => read() === later[index])).toStrictEqual([true, true]);
   });
 
-  it('refuses a full save and copying or placing pages from a paged source before it reads anything', () => {
+  it('refuses copying or placing pages from a paged source before it reads anything', () => {
     const reads: Array<readonly [number, number]> = [];
     const document = loadDocument(sourceOf(filePdf([10]), reads), { sourcePageBytes: PAGE });
     const before = reads.length;
-    expect(() => document.save({ mode: 'full' })).toThrow(InvalidArgumentError);
-    expect(() => document.save({ mode: 'full' })).toThrow(expect.objectContaining({ reason: 'paged-source' }));
-    // Generating object streams makes 'auto' a full rewrite.
-    expect(() => document.save({ objectStreams: 'generate' })).toThrow(InvalidArgumentError);
-    expect(() => document.save({ objectStreams: 'generate' })).toThrow(expect.objectContaining({ reason: 'paged-source' }));
+    expect(() => copyPage(createDocument(), document, 0)).toThrow(InvalidArgumentError);
     expect(() => copyPage(createDocument(), document, 0)).toThrow(expect.objectContaining({ reason: 'paged-source' }));
     expect(() => copyPage(createDocument(), document, 0, { streamData: 'copy' })).toThrow(expect.objectContaining({ reason: 'paged-source' }));
     expect(() => placePage(createDocument(), document, 0)).toThrow(expect.objectContaining({ reason: 'paged-source' }));
@@ -959,6 +955,166 @@ describe('an incremental save of a document read from a random-access source', (
       expect(error).toBeInstanceOf(ResourceLimitError);
       expect(error?.reason).toBe('stopped');
       expect(reads).toStrictEqual([[0, PAGE]]);
+    }
+  });
+});
+
+// A file with a file identifier, so that a full rewrite derives its second one, holding a content stream of 20,000 bytes, a stream whose Length is 5 bytes short of its 12,288 bytes of data, which a full rewrite writes again, and a dictionary of 6,000 bytes, which generating object streams packs, each across pages of the source, and a comment after %%EOF, which a full rewrite leaves out; with a cross-reference stream, also an object stream of two members.
+const rewrittenFile = (xref: 'classic' | 'stream'): Uint8Array<ArrayBuffer> => {
+  const data = 'w'.repeat(3 * PAGE);
+  const { text } = buildPdf([
+    {
+      xref,
+      trailer: '/Root 1 0 R/ID[<00112233445566778899aabbccddeeff><ffeeddccbbaa99887766554433221100>]',
+      objects: [
+        ...pageObjects([content(0, 20_000, false)]),
+        { number: 5, body: `<</Kind/Short/Length ${String(data.length - 5)}>>\nstream\n${data}\nendstream` },
+        { number: 6, body: `<</Kind/Long/Pad (${'d'.repeat(6000)})>>` },
+        { number: 7, body: '<</Kind/Small>>' },
+      ],
+      ...(xref === 'stream'
+        ? {
+            objectStreams: [
+              {
+                number: 10,
+                members: [
+                  { number: 11, body: '<</Kind/First>>' },
+                  { number: 12, body: '[1 2 3]' },
+                ],
+              },
+            ],
+          }
+        : null),
+    },
+  ]);
+  return latin1Bytes(`${text}%junk after the end\n`);
+};
+const fullSaves = [
+  { mode: 'full' },
+  { mode: 'full', objectStreams: 'generate' },
+  { objectStreams: 'generate' },
+  { mode: 'full', fileIdentifier: [latin1Bytes('first'), latin1Bytes('second')] },
+] as const satisfies Array<SaveOptions>;
+const GENERATE = { mode: 'full', objectStreams: 'generate' } as const satisfies SaveOptions;
+// Paging of two pages kept and no parsed object, so that a packed save reads its rewritten objects again from the source.
+const REREAD = { sourcePageBytes: PAGE, sourceCacheBytes: 2 * PAGE, parsedObjectCacheBytes: 0 } as const satisfies LoadOptions;
+
+describe('a full rewrite of a document read from a random-access source', () => {
+  it.for([
+    { xref: 'classic', pageBytes: PAGE },
+    { xref: 'classic', pageBytes: PAGE + 1 },
+    { xref: 'stream', pageBytes: PAGE },
+    { xref: 'stream', pageBytes: PAGE + 1 },
+  ] as const)(
+    'writes the bytes the same file held in one array writes, charged as the file in segments of the page size, a $xref file at pages of $pageBytes bytes',
+    ({ xref, pageBytes }) => {
+      const bytes = rewrittenFile(xref);
+      for (const edit of Object.values(edits)) {
+        for (const options of fullSaves) {
+          const paged = loadDocument(sourceOf(bytes), { sourcePageBytes: pageBytes });
+          expect(written(paged, edit, options)).toStrictEqual(written(loadDocument(bytes), edit, options));
+          const charges = [loadDocument(sourceOf(bytes), { sourcePageBytes: pageBytes }), loadDocument(segmentsOf(bytes, pageBytes))].map(document =>
+            charge(document, edit, options),
+          );
+          expect(charges[0]).toBe(charges[1]);
+          expect([loadDocument(sourceOf(bytes), { sourcePageBytes: pageBytes }).save(options).kind, loadDocument(bytes).save(options).kind]).toStrictEqual([
+            'streamed',
+            'buffered',
+          ]);
+        }
+      }
+    },
+  );
+
+  it.for(fullSaves)(
+    'reads the kept objects again at every read of the result, a page at a time past the page cache, and none for byteLength, saved with %o',
+    async options => {
+      const bytes = rewrittenFile('stream');
+      const reads: Array<readonly [number, number]> = [];
+      const document = loadDocument(sourceOf(bytes, reads), REREAD);
+      const saved = document.save(options);
+      const expected = loadDocument(bytes).save(options).toBytes();
+      const catalog = document.get(pdfReference(1, 0));
+      reads.length = 0;
+      expect([saved.byteLength, reads]).toStrictEqual([expected.length, []]);
+      expect(saved.toBytes()).toStrictEqual(expected);
+      const first = [...reads];
+      expect(first.filter(([offset, length]) => length > PAGE - (offset % PAGE))).toStrictEqual([]);
+      expect(total(first)).toBeGreaterThan(0);
+      reads.length = 0;
+      expect(await streamed(saved.toStream())).toStrictEqual(expected);
+      expect(reads).toStrictEqual(first);
+      // The cache of two pages still holds the page of the catalog, which reads through the cache would have dropped.
+      reads.length = 0;
+      expect(document.get(pdfReference(1, 0))).toStrictEqual(catalog);
+      expect(reads).toStrictEqual([]);
+    },
+  );
+
+  it.for(['classic', 'stream'] as const)(
+    "counts every byte a packed save of a %s file asks the source for against the document's maxSourceReadBytes, the objects it reads again included, at that count and one byte under it",
+    xref => {
+      const bytes = rewrittenFile(xref);
+      const reads: Array<readonly [number, number]> = [];
+      const measured = loadDocument(sourceOf(bytes, reads), REREAD);
+      reads.length = 0;
+      measured.save(GENERATE);
+      const asked = total(reads);
+      const preserved = loadDocument(sourceOf(bytes, reads), REREAD);
+      reads.length = 0;
+      preserved.save({ mode: 'full' });
+      // The packed save reads its rewritten objects again, which the save that keeps the layout does not.
+      expect(asked).toBeGreaterThan(total(reads));
+      const expected = loadDocument(bytes).save(GENERATE).toBytes();
+      const load = (maxSourceReadBytes: number): LoadedDocument => loadDocument(sourceOf(bytes, reads), { ...REREAD, maxSourceReadBytes });
+      expect(load(asked).save(GENERATE).toBytes()).toStrictEqual(expected);
+      reads.length = 0;
+      const tight = load(asked - 1);
+      expect(total(reads)).toBeLessThan(asked - 1);
+      expect(() => tight.save(GENERATE)).toThrow(ResourceLimitError);
+      expect(() => load(asked - 1).save(GENERATE)).toThrow(expect.objectContaining({ reason: 'max-source-read-bytes' }));
+    },
+  );
+
+  it("charges a budget every byte a packed save asks the source for, the objects it reads again included, and refuses the save past the budget's maxSourceReadBytes", () => {
+    const bytes = rewrittenFile('stream');
+    const reads: Array<readonly [number, number]> = [];
+    const document = loadDocument(sourceOf(bytes, reads), REREAD);
+    const budget = createBudget([document]);
+    reads.length = 0;
+    budget.run(() => document.save(GENERATE));
+    const asked = total(reads);
+    expect(budget.sourceReadBytes.spent).toBe(asked);
+    const fits = loadDocument(sourceOf(bytes), REREAD);
+    expect(refusedBy(() => createBudget([fits], { maxSourceReadBytes: asked }).run(() => fits.save(GENERATE)))).toBeUndefined();
+    const short = loadDocument(sourceOf(bytes), REREAD);
+    const refused = refusedBy(() => createBudget([short], { maxSourceReadBytes: asked - 1 }).run(() => short.save(GENERATE)));
+    expect(refused?.reason).toBe('max-source-read-bytes');
+  });
+
+  it("asks the document's shouldStop after each page a synchronous read of the result reads, and stops before reading the next", () => {
+    const bytes = rewrittenFile('classic');
+    const reads: Array<readonly [number, number]> = [];
+    let armed = false;
+    let stop = false;
+    const source = sourceOf(bytes, reads, () => {
+      stop = armed;
+      return undefined;
+    });
+    const document = loadDocument(source, { sourcePageBytes: PAGE, shouldStop: () => stop });
+    for (const options of [{ mode: 'full' }, GENERATE] as const) {
+      stop = false;
+      const saved = document.save(options);
+      for (const read of [() => saved.toBytes(), () => saved.chunks]) {
+        reads.length = 0;
+        stop = false;
+        armed = true;
+        const error = refusedBy(read);
+        armed = false;
+        expect(error).toBeInstanceOf(ResourceLimitError);
+        expect(error?.reason).toBe('stopped');
+        expect(reads.length).toBe(1);
+      }
     }
   });
 });
