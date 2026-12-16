@@ -429,6 +429,7 @@ const propagatedArguments = {
   'glyph-source-text': false,
   'glyph-font': false,
   'text-marks': false,
+  'text-missing-glyph': false,
   'layout-tag': false,
   'font-face-required': false,
   'font-face': false,

@@ -1,3 +1,4 @@
+import type { ShowTextOptions } from '../../document/textObject.ts';
 import type { OpenTypeInternals } from '../fontFile/openTypeInternals.ts';
 import type { OpenTypeFont } from '../fontFile/parseOpenTypeFont.ts';
 import type { TrueTypeGlyphBounds } from '../trueType/glyphBounds.ts';
@@ -5,8 +6,9 @@ import type { MarkPlacement } from './markPlacement.ts';
 import type { VerticalSelections } from './verticalText.ts';
 
 import { VerticalTextError } from '../../error/unsupportedFeatureError.ts';
+import { MissingGlyphError } from '../../error/validationError.ts';
 import { hasVerticalAlternate } from '../../inspect/text/verticalAlternates.ts';
-import { hasMarkCodePoints, mapCluster, sourceClusters, textUnits } from '../fontFile/textUnits.ts';
+import { hasMarkCodePoints, isUnmappedIgnorable, mapCluster, sourceClusters, textUnits } from '../fontFile/textUnits.ts';
 
 import { markPlacer } from './markPlacement.ts';
 import { resolvedScriptTags } from './verticalText.ts';
@@ -37,7 +39,38 @@ export interface PreparedText {
   readonly commit: () => void;
 }
 
+/** What `show` does with a character its font maps to no glyph. */
+export type MissingGlyph = NonNullable<ShowTextOptions['missingGlyph']>;
+
 const codePointLabel = (codePoint: number): string => `U+${codePoint.toString(16).toUpperCase().padStart(4, '0')}`;
+
+/**
+ * The units drawn for mapped units, as `missingGlyph` says. With `throw`, an unmapped unit throws MissingGlyphError.
+ * With `notdef`, an unmapped default-ignorable character is left out, and any other unmapped character keeps glyph 0 (.notdef), with U+FFFD in place of an unpaired surrogate in its text, as `String.prototype.toWellFormed` replaces it (ECMA-262), so that its ToUnicode text is well-formed UTF-16.
+ */
+const drawnUnits = <Unit extends { readonly glyph: number; readonly codePoint: number; readonly index: number; readonly text: string }>(
+  units: ReadonlyArray<Unit>,
+  missingGlyph: MissingGlyph,
+): ReadonlyArray<Unit> => {
+  if (missingGlyph === 'notdef') {
+    return units.flatMap(unit =>
+      isUnmappedIgnorable(unit.glyph, unit.codePoint) ? [] : [unit.glyph === 0 ? { ...unit, text: unit.text.toWellFormed() } : unit],
+    );
+  }
+  for (const { glyph, codePoint, index } of units) {
+    if (glyph === 0) {
+      throw new MissingGlyphError(`the font maps no glyph to ${codePointLabel(codePoint)} at index ${String(index)}`, codePoint, index);
+    }
+  }
+  return units;
+};
+
+// The source text of a cluster, which holds an unpaired surrogate only under `missingGlyph: 'notdef'`.
+const clusterSource = (units: ReadonlyArray<{ readonly text: string }>): string =>
+  units
+    .map(unit => unit.text)
+    .join('')
+    .toWellFormed();
 
 /**
  * The vertical form of a character's glyph: its vertical alternate under the character's script tag.
@@ -67,6 +100,7 @@ const verticalForm = (
 
 /**
  * The glyphs and mark placements `show` records for a string. With `vertical`, the selections of a vertical handle, each glyph is replaced by its vertical form, and a combining mark left attached to its base after composition throws, whatever `placeMarks` says, since marks are positioned for horizontal text.
+ * An unmapped character throws MissingGlyphError with `missingGlyph: 'throw'`, before any vertical form is chosen; with `'notdef'` it is drawn as `drawnUnits` describes, and glyph 0 has no vertical form.
  */
 export const textRun = (
   text: string,
@@ -74,35 +108,30 @@ export const textRun = (
   internals: OpenTypeInternals,
   placeMarks: boolean,
   bounds: TrueTypeGlyphBounds['bounds'] | undefined,
-  missing: (codePoint: number, index: number) => never,
+  missingGlyph: MissingGlyph,
   vertical: VerticalSelections | undefined,
 ): TextRun => {
   const scripts = vertical === undefined ? undefined : resolvedScriptTags(text);
   if (!hasMarkCodePoints(text)) {
-    const units = textUnits(text, font);
-    for (const unit of units) {
-      if (unit.glyph === 0) {
-        missing(unit.codePoint, unit.index);
-      }
-    }
+    const units = drawnUnits(textUnits(text, font), missingGlyph);
     if (vertical === undefined || scripts === undefined) {
       return { units, spans: [] };
     }
-    return { units: units.map(unit => ({ glyph: verticalForm(vertical, scripts, unit.glyph, unit.codePoint, unit.index), text: unit.text })), spans: [] };
+    return {
+      units: units.map(unit => ({ glyph: unit.glyph === 0 ? 0 : verticalForm(vertical, scripts, unit.glyph, unit.codePoint, unit.index), text: unit.text })),
+      spans: [],
+    };
   }
   const units: Array<EncodedTextUnit> = [];
   const spans: Array<TextSpan> = [];
   const scale = 1000 / font.unitsPerEm;
   for (const cluster of sourceClusters(text)) {
-    const { glyphs, composed } = mapCluster(cluster.units, font, internals);
+    const mapping = mapCluster(cluster.units, font, internals);
+    const { composed } = mapping;
+    const glyphs = drawnUnits(mapping.glyphs, missingGlyph);
     const base = glyphs[0];
     if (base === undefined) {
       continue;
-    }
-    for (const glyph of glyphs) {
-      if (glyph.glyph === 0) {
-        missing(glyph.codePoint, glyph.index);
-      }
     }
     if (vertical !== undefined && scripts !== undefined) {
       const mark = glyphs.find(glyph => glyph.mark);
@@ -114,15 +143,18 @@ export const textRun = (
           mark.index,
         );
       }
-      const forms = glyphs.map(glyph => ({ ...glyph, glyph: verticalForm(vertical, scripts, glyph.glyph, glyph.codePoint, glyph.index) }));
+      const forms = glyphs.map(glyph => ({
+        ...glyph,
+        glyph: glyph.glyph === 0 ? 0 : verticalForm(vertical, scripts, glyph.glyph, glyph.codePoint, glyph.index),
+      }));
       if (glyphs.length === 1 && composed) {
-        units.push({ glyph: forms[0]?.glyph ?? 0, text: cluster.units.map(unit => unit.text).join('') });
+        units.push({ glyph: forms[0]?.glyph ?? 0, text: clusterSource(cluster.units) });
       } else if (glyphs.length === 1 || !composed) {
         units.push(...forms);
       } else {
         const start = units.length;
         units.push(...forms.map(form => ({ glyph: form.glyph, text: '' })));
-        spans.push({ start, end: units.length, text: cluster.units.map(unit => unit.text).join(''), marks: [] });
+        spans.push({ start, end: units.length, text: clusterSource(cluster.units), marks: [] });
       }
       continue;
     }
@@ -130,7 +162,7 @@ export const textRun = (
       units.push(...glyphs);
       continue;
     }
-    const source = cluster.units.map(unit => unit.text).join('');
+    const source = clusterSource(cluster.units);
     if (glyphs.length === 1) {
       units.push({ glyph: base.glyph, text: source });
       continue;
