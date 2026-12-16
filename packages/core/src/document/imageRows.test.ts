@@ -998,6 +998,17 @@ describe('imageRows', () => {
       );
     });
 
+    it('bounds the decode of the filters before DCTDecode by maxProcessedBytes from the call', () => {
+      const encoded = deflateZlib(GREY);
+      const document = load();
+      const reference = addImage(document, dct('DeviceGray', 16, 24, ['FlateDecode', 'DCTDecode']), encoded);
+      // The call processes the encoded bytes and the FlateDecode output, the JPEG; the rows, which the same option bounds again, are not read here.
+      const least = encoded.length + GREY.length;
+      expect(() => document.imageRows(reference, { maxProcessedBytes: least })).not.toThrow();
+      expect(() => document.imageRows(reference, { maxProcessedBytes: least - 1 })).toThrow(ResourceLimitError);
+      expect(() => document.imageRows(reference, { maxProcessedBytes: least - 1 })).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
+    });
+
     it('reads a predictor before DCTDecode whose row, the whole JPEG, is longer than the frame row, under predictorRows within-image-row, within maxRowBytes only', () => {
       const document = load();
       const reference = addImage(
