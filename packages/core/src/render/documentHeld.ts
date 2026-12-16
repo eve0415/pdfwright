@@ -1,6 +1,5 @@
 import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { ObjectChange } from '../document/editedObjects.ts';
-import type { LoadedDocument } from '../document/loadDocument.ts';
 import type { PdfDirectObject } from '../object/pdfObject.ts';
 import type { ByteSource } from '../parse/byteSource.ts';
 import type { HeldBytes } from './heldBytes.ts';
@@ -21,7 +20,7 @@ import { isSourceStreamBytes, streamDescriptorBytes } from '../object/streamByte
 /** The bytes the cross-reference index holds for each object number it has an entry for (docs/rendering.md, A document read from a random-access source). */
 export const XREF_ENTRY_BYTES = 16;
 
-/** The bytes each warning the document keeps is counted at: 1,280, the 1.25 MiB measured for the 1,024 warnings a document keeps at most, divided among them (docs/rendering.md, Memory). */
+/** The bytes each warning the document kept when loading returned is counted at: 1,280, the 1.25 MiB measured for the 1,024 warnings a document keeps at most, divided among them (docs/rendering.md, Memory). */
 export const LOAD_WARNING_BYTES = 1280;
 
 /** The bytes an edited object's entry is counted at beside its value: its slot in the map of changes and the change object, which holds the generation and the value. */
@@ -96,10 +95,10 @@ export const editedObjectsHeldBytes = (changes: ReadonlyMap<number, ObjectChange
 
 /**
  * Takes through `held`, the call's ledger, what the document holds while a render runs and the page buffer's `pageBytes`, until the function returned is called, which gives it all back.
- * The document's caches, its parsed objects with its spare and pinned object streams and, for a document read from a RandomAccessSource, the pages its cache keeps, are elastic: they are counted at their live fill as they grow and shrink, keep only what fits, and drop what they keep, least recently used first, before the ledger refuses another holder.
- * The holders no earlier call changes are counted at their size when the call starts: the cross-reference index, at XREF_ENTRY_BYTES for each object number; the warnings the document keeps, at LOAD_WARNING_BYTES each; and the edited objects, as editedObjectsHeldBytes counts them. The index of `endstream` keywords is counted at what it keeps as it grows, keeping no entry that does not fit. A refusal of any of these ends the call with the ledger's reason, naming the holder.
+ * The document's caches, its parsed objects with its spare and pinned object streams, for a document read from a RandomAccessSource the pages its cache keeps, and its index of `endstream` keywords, are elastic: they are counted at their live fill as they grow and shrink, keep only what fits, and drop what they keep, least recently used first and the index all at once, before the ledger refuses another holder.
+ * The holders no earlier call changes are counted at their size when the call starts: the cross-reference index, at XREF_ENTRY_BYTES for each object number; the warnings the document kept when loading returned, at LOAD_WARNING_BYTES each, those later operations added being left out, as the 1,024 the document keeps at most bound them; and the edited objects, as editedObjectsHeldBytes counts them. A refusal of any of these ends the call with the ledger's reason, naming the holder.
  */
-export const holdDocument = (document: LoadedDocument, parts: DocumentInternals, held: HeldBytes, pageBytes: number): (() => void) => {
+export const holdDocument = (parts: DocumentInternals, held: HeldBytes, pageBytes: number): (() => void) => {
   const { store } = parts.objects;
   const releases: Array<() => void> = [];
   const releaseAll = (): void => {
@@ -133,9 +132,16 @@ export const holdDocument = (document: LoadedDocument, parts: DocumentInternals,
       });
     };
     fixed('The cross-reference index', XREF_ENTRY_BYTES * store.index.size);
-    fixed('The document warnings', LOAD_WARNING_BYTES * document.warnings.length);
+    fixed('The document warnings', LOAD_WARNING_BYTES * parts.loadWarnings);
     fixed('The edited objects', editedObjectsHeldBytes(parts.objects.changes, store.source));
-    releases.push(store.endstreams.holdIn(held.account('The endstream index')));
+    const { endstreams } = store;
+    releases.push(
+      endstreams.holdIn(
+        held.elastic('The endstream index', () => {
+          endstreams.dropHeld();
+        }),
+      ),
+    );
     fixed('The page buffer', pageBytes);
   } catch (error: unknown) {
     releaseAll();

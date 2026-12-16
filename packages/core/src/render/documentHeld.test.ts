@@ -12,7 +12,7 @@ import { textPdfBytes } from '../testing/textPdf.ts';
 
 import { editedObjectsHeldBytes } from './documentHeld.ts';
 import { HeldBytes } from './heldBytes.ts';
-import { renderPageInterpreted } from './renderPage.ts';
+import { renderPage, renderPageInterpreted } from './renderPage.ts';
 
 const OPTIONS: RenderPageOptions = { size: { kind: 'resolution', pixelsPerInch: 72 } };
 
@@ -20,6 +20,23 @@ const OPTIONS: RenderPageOptions = { size: { kind: 'resolution', pixelsPerInch: 
 const LARGE = { maxBytes: 2 ** 40, reason: 'max-processed-bytes' } as const;
 
 const latin1 = (text: string): Uint8Array => Uint8Array.from(text, character => character.charCodeAt(0));
+
+// What a render of page `pageIndex` of `document` under `maxHeldBytes` draws and warns of, or the holder its refusal names.
+const outcome = (
+  document: ReturnType<typeof loadDocument>,
+  pageIndex: number,
+  maxHeldBytes: number,
+): readonly [Array<number>, Array<readonly [string, string | undefined]>] | string | undefined => {
+  try {
+    const page = renderPage(document, pageIndex, { ...OPTIONS, maxHeldBytes });
+    return [[...page.rgba], page.warnings.map(({ kind, reason }) => [kind, reason] as const)];
+  } catch (error: unknown) {
+    if (!(error instanceof Error)) {
+      throw error;
+    }
+    return /^(.+?) would hold more than /u.exec(error.message)?.[1];
+  }
+};
 
 // What each holder took at its peak in a render of the first page of `document` under `held`.
 const peaks = (document: ReturnType<typeof loadDocument>, held: HeldBytes): Record<string, number> => {
@@ -121,5 +138,44 @@ describe('what a render counts of the document', () => {
     };
     const [all, part] = [kept(7346), kept(7345)];
     expect([all[0], part[0], part[1]]).toStrictEqual([450, 322, all[1]]);
+  });
+
+  it('counts only the warnings the load recorded, so that a warning an earlier call added changes nothing', () => {
+    // The content stream's Length of 3 does not hold, which each read of it warns of.
+    const text = new TextDecoder('latin1').decode(textPdfBytes({ pages: [{ content: '0 g 0 0 1 1 re f', resources: '', entries: '/CropBox[0 0 4 2]' }] }));
+    const document = (): ReturnType<typeof loadDocument> => loadDocument(latin1(text.replace('/Length 16', '/Length 3 ')));
+    const warm = document();
+    renderPage(warm, 0, OPTIONS);
+    // 946 bytes is the least this page renders at on a fresh load, its fill skipped.
+    const cold = outcome(document(), 0, 946);
+    expect([warm.warnings.length, outcome(warm, 0, 946)]).toStrictEqual([1, cold]);
+    expect(cold).toMatchObject([expect.any(Array), [['paint-not-drawn', 'max-held-bytes']]]);
+  });
+
+  it('drops the endstream keywords an earlier call kept for another page before refusing, rendering as a fresh load does', () => {
+    // The second page's content stream has a Length of 3 that does not hold, which a render of it finds the end of through the index.
+    const text = new TextDecoder('latin1').decode(
+      textPdfBytes({
+        pages: [
+          { content: '0 g 0 0 1 1 re f', resources: '', entries: '/CropBox[0 0 4 2]' },
+          { content: '1 0 0 rg 0 0 1 1 re f', resources: '', entries: '/CropBox[0 0 4 2]' },
+        ],
+      }),
+    );
+    const document = (): ReturnType<typeof loadDocument> => loadDocument(latin1(text.replace('/Length 21', '/Length 3 ')));
+    // A fresh load on which a render of the second page has filled the index.
+    const warm = (): ReturnType<typeof loadDocument> => {
+      const loaded = document();
+      renderPage(loaded, 1, OPTIONS);
+      return loaded;
+    };
+    expect(internalsOf(warm())?.objects.store.endstreams.keptBytes).toBe(452);
+    // 528 bytes is the least the first page renders at on a fresh load, its fill skipped, and 1,432 the least it draws its fill at.
+    const cold = [528, 1432].map(maxHeldBytes => outcome(document(), 0, maxHeldBytes));
+    expect([528, 1432].map(maxHeldBytes => outcome(warm(), 0, maxHeldBytes))).toStrictEqual(cold);
+    expect(cold).toMatchObject([
+      [expect.any(Array), [['paint-not-drawn', 'max-held-bytes']]],
+      [expect.any(Array), []],
+    ]);
   });
 });
