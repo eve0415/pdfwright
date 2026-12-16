@@ -1,9 +1,10 @@
-import type { RenderPageOptions } from './renderPage.ts';
+import type { RenderedPage, RenderPageOptions } from './renderPage.ts';
 
 import { describe, expect, it } from 'vitest';
 
 import { createBudget } from '../document/budget.ts';
 import { loadDocument } from '../document/loadDocument.ts';
+import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 import { syntheticTrueType } from '../testing/syntheticTrueType.ts';
 import { textPdfBytes } from '../testing/textPdf.ts';
@@ -103,6 +104,22 @@ describe('a render under a held-bytes ledger with a bound', () => {
 
   it('gives back the clipping paths a Q drops, so that clips made and dropped in turn take what one takes, and nested ones what all take', () => {
     expect([clips(1, false), clips(3, false), clips(3, true)]).toStrictEqual([69, 69, 207]);
+  });
+
+  it('gives everything back when a limit ends the page inside the nested clips, after the form has drawn', () => {
+    const held = new HeldBytes(LARGE);
+    const document = loadDocument(everyCache);
+    // 44 operations end the page inside the second clip, after the form's three draws, as the peaks of the clipping paths and the kept content show.
+    const ended = (): RenderedPage => renderPageInterpreted(document, 0, { ...OPTIONS, maxOperations: 44 }, () => undefined, undefined, held);
+    expect(ended).toThrow(ResourceLimitError);
+    expect(ended).toThrow(expect.objectContaining({ reason: 'max-operations' }));
+    const peaks = Object.fromEntries(held.accounts.map(({ holder, peakBytes }) => [holder, peakBytes]));
+    expect([peaks['The clipping paths'], peaks['The kept content'], held.usedBytes, held.accounts.filter(({ rawBytes }) => rawBytes > 0)]).toStrictEqual([
+      138,
+      1045,
+      0,
+      [],
+    ]);
   });
 
   it('takes nothing beside the render buffers without a bound', () => {
