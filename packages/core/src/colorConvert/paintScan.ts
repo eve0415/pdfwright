@@ -2301,7 +2301,10 @@ class PaintScan {
     const page = this.pageRoot(index, entry);
     const content = pageContent(this.internals, entry);
     if (content.problems.length > 0) {
-      throw new ValidationError(`page content cannot be read: ${content.problems.join('; ')}`, this.mode === 'plan' ? 'color-operator' : 'color-space');
+      throw new ValidationError(
+        `page content cannot be read: ${content.problems.map(problem => problem.detail).join('; ')}`,
+        this.mode === 'plan' ? 'color-operator' : 'color-space',
+      );
     }
     const start = PAGE_START;
     const root: Invocation = {

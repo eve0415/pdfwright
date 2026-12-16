@@ -19,6 +19,7 @@ import { streamDescriptorBytes } from '../object/streamBytes.ts';
 import { inOperationOf } from '../testing/inOperation.ts';
 import { latin1Bytes, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 import { textPdfBytes } from '../testing/textPdf.ts';
+import { unreadableContentInternals } from '../testing/unreadableContent.ts';
 
 import { pageContent as pageContentRaw } from './pageContent.ts';
 
@@ -74,16 +75,42 @@ describe('page content', () => {
   });
 
   it.each([
-    ['is not a stream', { number: 110, body: '<</A 1>>' }],
-    ['has a filter that is not supported', stream(110, '0 g', '/Filter/NoSuchFilter')],
-  ])('reports an item of Contents that %s and reads the others', (_, item) => {
+    ['is not a stream', { number: 110, body: '<</A 1>>' }, { detail: 'content stream 0 cannot be read: content stream 0 is not a stream' }],
+    [
+      'has a filter that is not supported',
+      stream(110, '0 g', '/Filter/NoSuchFilter'),
+      { detail: 'content stream 0 cannot be read: the NoSuchFilter filter is not supported for decoding', reason: 'stream-filter' },
+    ],
+    [
+      'has damaged Flate data',
+      stream(110, 'xyz', '/Filter/FlateDecode'),
+      { detail: 'content stream 0 cannot be read: invalid zlib header', reason: 'stream-data' },
+    ],
+  ])('reports an item of Contents that %s, with the reason of the error behind it, and reads the others', (_, item, problem) => {
     const { streams, indexes, problems } = contentOf('/Contents[110 0 R 112 0 R]', [...STREAMS, item]);
-    expect([streams, indexes, problems]).toStrictEqual([[latin1Bytes('1 g')], [1], [expect.stringMatching(/^content stream 0 /u)]]);
+    expect([streams, indexes, problems]).toStrictEqual([[latin1Bytes('1 g')], [1], [problem]]);
   });
 
   it('reports Contents that cannot be parsed without throwing', () => {
     const { streams, problems } = contentOf('/Contents 120 0 R', [{ number: 120, body: '<</A (unterminated' }]);
-    expect([streams, problems]).toStrictEqual([[], [expect.stringMatching(/\bContents\b/u)]]);
+    expect([streams, problems]).toStrictEqual([[], [{ detail: "the page's Contents cannot be read: unterminated literal string" }]]);
+  });
+
+  it('gives each problem the reason of the error behind it', () => {
+    const document = unreadableContentInternals();
+    const [page] = document.pages;
+    if (page === undefined) {
+      throw new Error('the document has no page');
+    }
+    const { indexes, problems } = pageContent(document, page);
+    expect([indexes, problems]).toStrictEqual([
+      [2],
+      [
+        { detail: 'content stream 0 cannot be read: invalid zlib header', reason: 'stream-data' },
+        { detail: 'content stream 1 cannot be read: the JBIG2Decode filter is not supported for decoding', reason: 'stream-filter' },
+        { detail: "the page's Contents cannot be read: object 7 is not at its cross-reference offset", reason: 'xref-entry-offset' },
+      ],
+    ]);
   });
 
   it('reads streams that together decode to maxDecodedBytes and refuses one byte more', () => {

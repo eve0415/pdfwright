@@ -12,6 +12,7 @@ import { parsedDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfName, pdfReference } from '../object/pdfObject.ts';
 import { inOperation } from '../testing/inOperation.ts';
 import { textPdf } from '../testing/textPdf.ts';
+import { unreadableContentInternals } from '../testing/unreadableContent.ts';
 
 import { OptionalContent as OptionalContentOutsideOperation } from './optionalContent.ts';
 
@@ -857,6 +858,19 @@ describe('what a reader keeps of each reading', () => {
         { code: 'content-unreadable', detail: `the optional content configuration reads 1 objects that cannot be read, the first: ${message}` },
         unlistedWarning('the optional content group 10 0 R'),
       ],
+    ]);
+  });
+});
+
+describe('reasons of warnings', () => {
+  it('gives the warning for configuration objects that cannot be read the reason of the first', () => {
+    // The OCProperties of the document is an object whose cross-reference entry is misplaced.
+    expect(new OptionalContent(unreadableContentInternals()).membership(pdfReference(13, 0)).warnings).toStrictEqual([
+      {
+        code: 'content-unreadable',
+        detail: 'the optional content configuration reads 1 objects that cannot be read, the first: object 12 is not at its cross-reference offset',
+        reason: 'xref-entry-offset',
+      },
     ]);
   });
 });
