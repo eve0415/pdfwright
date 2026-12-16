@@ -69,6 +69,7 @@ import {
   defaultMaxImageBytes,
   defaultMaxProcessedBytes,
   isStopCallback,
+  operationSpent,
   readInSteps,
   stopCheck,
   withOperation,
@@ -252,6 +253,11 @@ export interface LoadedDocument {
   readonly warnings: ReadonlyArray<LoadWarning>;
   /** The limits the document was loaded with, frozen. */
   readonly limits: DocumentLimits;
+  /**
+   * What loading the document charged, frozen: the processed bytes, which `maxLoadProcessedBytes` bounds, and the bytes asked of a RandomAccessSource's read, which `maxSourceReadBytes` bounds and which are 0 for bytes held in memory. Loading converts no image, so it charges no image bytes.
+   * A load that fails returns no document, and the error it throws, such as ResourceLimitError with reason `max-processed-bytes`, is its report.
+   */
+  readonly loadSpent: { readonly processedBytes: number; readonly sourceReadBytes: number };
   readonly pageCount: number;
   /** The page at a 0-based index; InvalidArgumentError when out of range. */
   page: (index: number) => LoadedPage;
@@ -451,6 +457,7 @@ interface LoadedParts {
   readonly maxCarrierScanSteps: number;
   readonly asciiOnlyColorants: boolean;
   readonly documentLimits: DocumentLimits;
+  readonly loadSpent: LoadedDocument['loadSpent'];
 }
 
 const VERSION = pdfName('Version').bytes;
@@ -474,6 +481,7 @@ class LoadedPdf implements LoadedDocument {
   private readonly maxDecodedBytes: number;
   private readonly operationLimits: OperationLimits & { readonly maxSourceReadBytes: number };
   private readonly documentLimits: DocumentLimits;
+  private readonly spent: LoadedDocument['loadSpent'];
   private pdfx4Version = false;
   private pdfx4CatalogLowered = false;
 
@@ -483,6 +491,7 @@ class LoadedPdf implements LoadedDocument {
     this.maxDecodedBytes = parts.maxDecodedBytes;
     this.operationLimits = parts.limits;
     this.documentLimits = parts.documentLimits;
+    this.spent = parts.loadSpent;
     this.sourceStructure = parts.read.structure;
     this.objects = new EditedObjects(parts.read.store);
     this.log = parts.log;
@@ -528,6 +537,10 @@ class LoadedPdf implements LoadedDocument {
 
   get limits(): DocumentLimits {
     return this.documentLimits;
+  }
+
+  get loadSpent(): LoadedDocument['loadSpent'] {
+    return this.spent;
   }
 
   separation(options: SeparationOptions): Separation {
@@ -1071,6 +1084,8 @@ const load = (
     status = 'tolerated';
   }
   const maxCarrierScanSteps = count(options.maxCarrierScanSteps, 16 * 1024 * 1024, 'maxCarrierScanSteps');
+  // Read once loading has done all its charged work, since constructing the document charges nothing.
+  const loadSpent = Object.freeze(operationSpent());
   return new LoadedPdf({
     read: { ...read, structure: { ...read.structure, status } },
     log,
@@ -1095,5 +1110,6 @@ const load = (
       maxSourceReadBytes: limits.maxSourceReadBytes,
       maxRecoveredObjects: session.options.maxRecoveredObjects,
     }),
+    loadSpent,
   });
 };

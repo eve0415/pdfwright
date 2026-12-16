@@ -1062,6 +1062,72 @@ describe('document limits', () => {
   });
 });
 
+describe('what a load spent', () => {
+  const pageBytes = 4096;
+  const paging = { sourcePageBytes: pageBytes, sourceCacheBytes: 2 * pageBytes } as const satisfies LoadOptions;
+  // A page whose indirect Resources holds an array of about 20,000 bytes, after 30 strings of 2,000 bytes: loading parses that one object over several parse windows, which start at 4,096 bytes and double, and reads the file across many pages of 4,096 bytes.
+  const large = buildPdf([
+    {
+      xref: 'classic',
+      objects: [
+        catalog,
+        { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+        ...Array.from({ length: 30 }, (_, index) => ({ number: 10 + index, body: `(${'f'.repeat(2000)})` })),
+        { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 10 10]/Resources 4 0 R>>' },
+        { number: 4, body: `<</ProcSet[/PDF]/Big[${Array.from({ length: 3334 }, (_, index) => String(10_000 + index)).join(' ')}]>>` },
+      ],
+      trailer: '/Root 1 0 R',
+    },
+  ]).bytes;
+  // `large` read on demand, adding the length of each read to `asked.bytes`.
+  const countedSource = (asked: { bytes: number }): RandomAccessSource => ({
+    byteLength: large.length,
+    read(offset, target) {
+      asked.bytes += target.length;
+      target.set(large.subarray(offset, offset + target.length));
+      return target.length;
+    },
+  });
+  const pageSegments = Array.from({ length: Math.ceil(large.length / pageBytes) }, (_, index) => large.subarray(index * pageBytes, (index + 1) * pageBytes));
+  // The small file with its startxref past the end of the file, so that loading reconstructs it.
+  const reconstructed = latin1Bytes(base.text.replace(/startxref\n\d+/u, 'startxref\n999999'));
+
+  it.each([
+    { shape: 'an object larger than a parse window, from a RandomAccessSource', input: () => countedSource({ bytes: 0 }), status: 'intact' },
+    { shape: 'the same file as one array', input: () => large, status: 'intact' },
+    { shape: 'cross-reference streams whose Length does not hold', input: () => chain(2), status: 'tolerated' },
+    { shape: 'a startxref past the end of the file', input: () => reconstructed, status: 'reconstructed' },
+  ])('reports processed bytes that load $shape under exactly that maxLoadProcessedBytes and not one byte less', ({ input, status }) => {
+    const spent = loadDocument(input(), paging).loadSpent.processedBytes;
+    const atLimit = loadDocument(input(), { ...paging, maxLoadProcessedBytes: spent });
+    expect([atLimit.structure.status, atLimit.loadSpent.processedBytes]).toStrictEqual([status, spent]);
+    const below = () => loadDocument(input(), { ...paging, maxLoadProcessedBytes: spent - 1 });
+    expect(below).toThrow(ResourceLimitError);
+    expect(below).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
+  });
+
+  it('charges a RandomAccessSource what the same file costs as segments of sourcePageBytes, and reports the bytes it asked of the source', () => {
+    const asked = { bytes: 0 };
+    const spent = [countedSource(asked), pageSegments, large].map(input => loadDocument(input, paging).loadSpent);
+    // A RandomAccessSource is read and charged as the same file in segments of sourcePageBytes, so the source is compared with the segments and never with the single array, which charges less.
+    expect([...spent, asked.bytes]).toStrictEqual([
+      { processedBytes: 1_108_103, sourceReadBytes: 140_231 },
+      { processedBytes: 1_108_103, sourceReadBytes: 0 },
+      { processedBytes: 452_826, sourceReadBytes: 0 },
+      140_231,
+    ]);
+  });
+
+  it('is frozen', () => {
+    const { loadSpent } = loadDocument(large);
+    expect(Object.isFrozen(loadSpent)).toBe(true);
+    expect(() => {
+      // @ts-expect-error -- every field is read-only; a caller without type checking can still try to assign one.
+      loadSpent.processedBytes = 0;
+    }).toThrow(TypeError);
+  });
+});
+
 describe('save modes', () => {
   it('refuses an incremental save of a reconstructed document', () => {
     const document = load(withStartxref(base.text, 5));
