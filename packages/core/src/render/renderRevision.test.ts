@@ -1,8 +1,8 @@
-import type { FontProvider } from '@pdfwright/core/render';
+import type { FontProvider, ResampleRowsOptions } from '@pdfwright/core/render';
 import type { TestObject } from '@pdfwright/core/testing';
 
 import { deflateZlib, loadDocument } from '@pdfwright/core';
-import { RENDER_REVISION, encodePng, renderPage } from '@pdfwright/core/render';
+import { RENDER_REVISION, encodePng, renderPage, resampleRows } from '@pdfwright/core/render';
 import { buildPdf, latin1Bytes, latin1Text, streamBody } from '@pdfwright/core/testing';
 import { assert, expect, it } from 'vitest';
 
@@ -952,4 +952,57 @@ it('pins the render revision and the pixels and PNG bytes of fixed pages', async
     ),
   );
   assert.deepEqual(outputs, expected.hashes, revisionMessage);
+});
+
+// The source rows of the pinned resampling: 8-bit RGBA of 37 by 23 samples onto 10 by 7, 2-bit grey of 19 by 11 onto 6 by 5, and 16-bit RGB of 9 by 7 onto 4 by 3, each ratio off whole samples on both axes and each value computed in integers.
+const resampleSources = (): Array<{ rows: Array<Uint8Array<ArrayBuffer>>; options: ResampleRowsOptions }> => {
+  const rgba = Array.from({ length: 23 }, (_, y) =>
+    Uint8Array.from({ length: 37 * 4 }, (_, at) => {
+      const x = Math.floor(at / 4);
+      return at % 4 === 3 ? (x * 13 + y * 29) % 256 : (x * x * 31 + y * y * 17 + x * y * 7 + (at % 4) * 61) % 256;
+    }),
+  );
+  // 2-bit samples packed four to a byte from the most significant bit (ISO 32000-1:2008, 8.9.3).
+  const twoBit = Array.from({ length: 11 }, (_, y) => {
+    const row = new Uint8Array(5);
+    for (let x = 0; x < 19; x++) {
+      row[x >> 2] = (row[x >> 2] ?? 0) | (((x * x + y * 3) % 4) << (6 - (x & 3) * 2));
+    }
+    return row;
+  });
+  // 16-bit values written high byte first.
+  const sixteenBit = Array.from({ length: 7 }, (_, y) =>
+    Uint8Array.from({ length: 9 * 3 * 2 }, (_, at) => {
+      const x = Math.floor(at / 6);
+      const value = (x * x * 4099 + y * y * 257 + Math.floor((at % 6) / 2) * 12_345) % 65_536;
+      return at % 2 === 0 ? value >> 8 : value & 0xff;
+    }),
+  );
+  return [
+    { rows: rgba, options: { width: 37, height: 23, components: 3, bitsPerComponent: 8, alpha: 'last', targetWidth: 10, targetHeight: 7 } },
+    { rows: twoBit, options: { width: 19, height: 11, components: 1, bitsPerComponent: 2, targetWidth: 6, targetHeight: 5 } },
+    { rows: sixteenBit, options: { width: 9, height: 7, components: 3, bitsPerComponent: 16, targetWidth: 4, targetHeight: 3 } },
+  ];
+};
+
+const joined = (parts: ReadonlyArray<Uint8Array>): Uint8Array<ArrayBuffer> => {
+  const bytes = new Uint8Array(parts.reduce((length, part) => length + part.length, 0));
+  let at = 0;
+  for (const part of parts) {
+    bytes.set(part, at);
+    at += part.length;
+  }
+  return bytes;
+};
+
+it('pins the codes resampleRows gives for fixed rows', async () => {
+  expect(RENDER_REVISION, 'Set expected.revision to RENDER_REVISION and record the hashes for it.').toBe(expected.revision);
+  const sources = resampleSources();
+  assert.equal(
+    await sha256(joined(sources.flatMap(({ rows }) => rows))),
+    'febb1c6f93e1180e9103250962384579f77bed619d5ad45ec6c6a37e8e3d341e',
+    'An input fixture changed. Record its new hash and the resulting hash at the same RENDER_REVISION.',
+  );
+  const codes = joined(sources.flatMap(({ rows, options }) => Array.from(resampleRows(rows, options))));
+  assert.equal(await sha256(codes), expected.resampleRows, revisionMessage);
 });

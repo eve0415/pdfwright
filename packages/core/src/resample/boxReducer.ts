@@ -1,4 +1,4 @@
-import { allocate } from '../../error/allocation.ts';
+import { allocate } from '../error/allocation.ts';
 
 /** A range of cells or samples, from `start` up to but not including `end`. */
 export interface Span {

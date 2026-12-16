@@ -391,7 +391,7 @@ Each decoded filter's output and the final result must fit `maxDecodedBytes`, ev
 
 ## Byte outputs
 
-`md5`, `deflateRaw`, `deflateZlib`, `inflateRaw`, `srgbProfileBytes` and `serializeObject` return `Uint8Array<ArrayBuffer>`. The chunks from `createDeflateStream().push()`, `createDeflateStream().finish()` and `inflateChunks()`, and the `data` from `inflateZlib()`, have the same backing type. So does `encodePng` from `@pdfwright/core/render`, and the `rgba` of the page `renderPage` returns is a `Uint8ClampedArray<ArrayBuffer>`.
+`md5`, `deflateRaw`, `deflateZlib`, `inflateRaw`, `srgbProfileBytes` and `serializeObject` return `Uint8Array<ArrayBuffer>`. The chunks from `createDeflateStream().push()`, `createDeflateStream().finish()` and `inflateChunks()`, and the `data` from `inflateZlib()`, have the same backing type. So do `encodePng` and each row `resampleRows` yields, from `@pdfwright/core/render`, and the `rgba` of the page `renderPage` returns is a `Uint8ClampedArray<ArrayBuffer>`.
 
 `pdfName`, `pdfNameFromBytes`, `pdfString` and `pdfLiteralString` return objects with owned `Uint8Array<ArrayBuffer>` bytes. So do the keys from `PdfDictionaryEntries.entries()`, the name from `LoadedPage.addResource()`, and the colorant names from `listColorants()` and `form.placement.colorants`. In `@pdfwright/core/testing`, `latin1Bytes()` and `buildPdf().bytes` also return `Uint8Array<ArrayBuffer>`.
 
@@ -425,7 +425,7 @@ The reader borrows the input and keeps an index of its spans, and stopping early
 
 ## Rendering pages
 
-The subpath `@pdfwright/core/render` exports `renderPage(document, pageIndex, options?)`, which draws a page of a loaded document to 8-bit sRGB pixels with straight alpha, `encodePng(page, options?)`, which encodes them as a PNG, and `RENDER_REVISION`, with the types `RenderPageOptions`, `ColorantName`, `RenderSize`, `RenderBox`, `RenderedPage`, `RenderWarning`, `RenderWarningKind`, `FontProvider`, `MissingFont`, `MissingFontReason` and `EncodePngOptions`. `renderPage` runs inside one document operation and is bounded by `maxPixels`, `maxRenderBytes`, `maxProcessedBytes`, `maxFontBytes`, `maxOperations`, `maxContentBytes`, `maxGlyphs`, `maxCoefficientBytes` and `keptStateScaleBytes`, which scales the fixed bounds of the renderer's state kept across paints, though not the content interpreter's fonts, and the document's `maxImageBytes` and `maxDecodedBytes` bound the images it draws and its `maxSourceReadBytes` the bytes it asks a `RandomAccessSource` for; [Rendering pages](https://github.com/eve0415/pdfwright/blob/main/docs/rendering.md) gives what it draws and approximates, its options, limits, charges and warnings.
+The subpath `@pdfwright/core/render` exports `renderPage(document, pageIndex, options?)`, which draws a page of a loaded document to 8-bit sRGB pixels with straight alpha, `encodePng(page, options?)`, which encodes them as a PNG, `resampleRows(rows, options)`, which reduces rows of image samples with the box filter `renderPage` reduces images with, and `RENDER_REVISION`, with the types `RenderPageOptions`, `ColorantName`, `RenderSize`, `RenderBox`, `RenderedPage`, `RenderWarning`, `RenderWarningKind`, `FontProvider`, `MissingFont`, `MissingFontReason`, `EncodePngOptions` and `ResampleRowsOptions`. `renderPage` runs inside one document operation and is bounded by `maxPixels`, `maxRenderBytes`, `maxProcessedBytes`, `maxFontBytes`, `maxOperations`, `maxContentBytes`, `maxGlyphs`, `maxCoefficientBytes` and `keptStateScaleBytes`, which scales the fixed bounds of the renderer's state kept across paints, though not the content interpreter's fonts, and the document's `maxImageBytes` and `maxDecodedBytes` bound the images it draws and its `maxSourceReadBytes` the bytes it asks a `RandomAccessSource` for; [Rendering pages](https://github.com/eve0415/pdfwright/blob/main/docs/rendering.md) gives what it draws and approximates, its options, limits, charges and warnings.
 
 The content interpreter that `renderPage`, `walkPaints`, `extractText`, `listColorants` and `listFonts` (with `shownOn`, the default) run keeps in its graphics states the colour components that colour operators and colour space selections set, and under `renderPage` also the dash arrays `d` sets. A page holds at most 65,536 of these values at once in arrays of more than 4 values, across the current and saved graphics states of all open streams, an array that several states share counted once; a `Q`, a replacement or the end of a stream releases an array no state holds any longer. The operator whose array would pass the bound throws `ResourceLimitError` with reason `graphics-state-operands` before the array is built. Arrays of 4 values or fewer, such as device colours and short dash patterns, are not counted: the 65 content streams a page may nest, each with its current state and 64 saved ones and 2 ignored colour selections, hold at most 51,220 such values. Dash arrays from an ExtGState's `D` entry are kept with the ExtGState and not counted.
 
@@ -1417,6 +1417,7 @@ Noto Sans CJK JP (Debian's fonts-noto-cjk 20240730) draws the ordinary glyphs fo
 - `render-image-weights` — Weights the box filter of one image or mask drawn by renderPage counts along its axes, each a count of samples times cells times 255, at most 2^53 − 1 so that it stays exact.
 - `render-path-segments` — Line and close segments in a flattened path or stroke outline, at most 65,536.
 - `repeated-values` — Values copied or written again because an array or dictionary occurs more than once in one value, at most 16,777,216 for a write once the value has passed 4,194,304 values, or 65,536 for a copy once it has passed 1,000,000.
+- `resample-weights` — Weights the box filter of `resampleRows` sums: the source's samples times 65,025, or along either axis a count of source samples times target samples, at most 2^53 − 1 so that they stay exact.
 - `sampled-function-entries` — Entries in the sample table of a PDF function.
 - `shading-function-bytes` — Bytes renderPage counts the Functions of one shading as holding while it builds them to sample them, with the outputs of their samples, or the transfer function of one soft mask while it builds it, at most 4 MiB.
 - `stream-resolution-depth` — Parses and object-stream decodes nested in one another while resolving streams' Length, Filter or DecodeParms, at most 32.
@@ -1431,7 +1432,7 @@ Noto Sans CJK JP (Debian's fonts-noto-cjk 20240730) draws the ordinary glyphs fo
 
 Why an argument was refused, for the refusals reported by `InvalidArgumentError.reason`.
 
-`InvalidArgumentError.argument` names the argument refused where the refusal names one: a parameter's name, followed by the path to the option or field within it, such as `options.size.width`. The `render-options`, `render-page-index`, `png-page` and `png-options` refusals carry it. So does the refusal of a `headerValidation` other than `'all'` and `'on-read'` in `loadDocument`'s options, which has no reason.
+`InvalidArgumentError.argument` names the argument refused where the refusal names one: a parameter's name, followed by the path to the option or field within it, such as `options.size.width`. The `render-options`, `render-page-index`, `png-page`, `png-options`, `resample-rows` and `resample-options` refusals carry it. So does the refusal of a `headerValidation` other than `'all'` and `'on-read'` in `loadDocument`'s options, which has no reason.
 
 - `metadata-history` — An incremental save would keep superseded metadata in an earlier revision.
 - `signed-document` — The requested edit or save mode would invalidate signatures without permission.
@@ -1499,6 +1500,8 @@ Why an argument was refused, for the refusals reported by `InvalidArgumentError.
 - `render-options` — `renderPage` was given options that are not an object, or an option outside its domain, which `argument` names.
 - `png-page` — `encodePng` was given a page that is not an object, or whose `width`, `height` or `rgba` no PNG can be encoded from, which `argument` names.
 - `png-options` — `encodePng` was given options that are not an object, or an option outside its domain, which `argument` names.
+- `resample-rows` — `resampleRows` was given rows that are not iterable, or a row that is not a `Uint8Array` of the row size its options give; `argument` is `rows`.
+- `resample-options` — `resampleRows` was given options that are not an object, an option outside its domain, or a target larger than the source on either axis, which `argument` names.
 - `page-box-name` — `LoadedPage.geometry` was given a box that is not MediaBox, CropBox, BleedBox, TrimBox or ArtBox.
 
 ### `InvalidProfileReason`

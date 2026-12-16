@@ -58,7 +58,7 @@ import {
   walkPaints,
   wrapText,
 } from '@pdfwright/core';
-import { encodePng, renderPage } from '@pdfwright/core/render';
+import { encodePng, renderPage, resampleRows } from '@pdfwright/core/render';
 import { BuildPdfError, buildPdf, latin1Bytes, latin1Text, streamBody } from '@pdfwright/core/testing';
 import { readIllustratorPdf, writeIllustratorPdf } from '@pdfwright/illustrator';
 import { decompress } from 'fzstd';
@@ -215,7 +215,7 @@ describe('public API', () => {
         'writeGtsPdfxOutputIntent',
         'writePdfX4Metadata',
       ],
-      '@pdfwright/core/render': ['RENDER_REVISION', 'encodePng', 'renderPage'],
+      '@pdfwright/core/render': ['RENDER_REVISION', 'encodePng', 'renderPage', 'resampleRows'],
       '@pdfwright/core/testing': ['BuildPdfError', 'buildPdf', 'latin1Bytes', 'latin1Text', 'streamBody'],
       '@pdfwright/illustrator': ['IllustratorContainerError', 'OUTPUT_REVISION', 'readIllustratorPdf', 'writeIllustratorPdf'],
     });
@@ -850,6 +850,32 @@ describe('@pdfwright/core/render', () => {
     expect([png.width, png.height, png.colorType, png.bitDepth, [...png.samples]]).toStrictEqual([3, 2, 'rgb', 8, rgb]);
     expect([...pngToRgba8(png)]).toStrictEqual(rgba);
   });
+
+  it('reduces the rows of an image read with imageRows, its layout fields copied into the options', () => {
+    // An unfiltered DeviceGray image of 4 by 2 samples, reduced onto 2 by 1: each target sample is the mean of a block of 2 by 2.
+    const bytes = buildPdf([
+      {
+        xref: 'classic',
+        objects: [
+          { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+          { number: 2, body: '<</Type/Pages/Kids[]/Count 0>>' },
+          {
+            number: 3,
+            body: streamBody(
+              '/Type/XObject/Subtype/Image/Width 4/Height 2/ColorSpace/DeviceGray/BitsPerComponent 8',
+              latin1Text(Uint8Array.of(0, 10, 200, 100, 20, 30, 250, 251)),
+            ),
+          },
+        ],
+        trailer: '/Root 1 0 R',
+      },
+    ]).bytes;
+    const image = loadDocument(bytes).imageRows({ kind: 'reference', objectNumber: 3, generation: 0 });
+    const { width, height, components, bitsPerComponent } = image;
+    expect(Array.from(resampleRows(image, { width, height, components, bitsPerComponent, targetWidth: 2, targetHeight: 1 }), row => [...row])).toStrictEqual([
+      [15, 200],
+    ]);
+  });
 });
 
 describe('@pdfwright/core/testing', () => {
@@ -1023,6 +1049,7 @@ it('declares newly allocated bytes with ArrayBuffer backing', () => {
   expectTypeOf<Colorant['name']>().toEqualTypeOf<Bytes>();
   expectTypeOf<ReturnType<Render['renderPage']>['rgba']>().toEqualTypeOf<Uint8ClampedArray<ArrayBuffer>>();
   expectTypeOf<ReturnType<Render['encodePng']>>().toEqualTypeOf<Bytes>();
+  expectTypeOf<ReturnType<Render['resampleRows']>>().toEqualTypeOf<Generator<Bytes>>();
   expectTypeOf<NonNullable<RenderPageOptions['fontProvider']>>().toEqualTypeOf<FontProvider>();
   expectTypeOf<NonNullable<RenderPageOptions['omitColorants']>>().toEqualTypeOf<ReadonlyArray<ColorantName>>();
   expectTypeOf<ColorantName>().toEqualTypeOf<string | Uint8Array>();

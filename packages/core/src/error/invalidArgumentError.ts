@@ -69,6 +69,8 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `render-options` — `renderPage` was given options that are not an object, or an option outside its domain, which `argument` names.
  * - `png-page` — `encodePng` was given a page that is not an object, or whose `width`, `height` or `rgba` no PNG can be encoded from, which `argument` names.
  * - `png-options` — `encodePng` was given options that are not an object, or an option outside its domain, which `argument` names.
+ * - `resample-rows` — `resampleRows` was given rows that are not iterable, or a row that is not a `Uint8Array` of the row size its options give; `argument` is `rows`.
+ * - `resample-options` — `resampleRows` was given options that are not an object, an option outside its domain, or a target larger than the source on either axis, which `argument` names.
  * - `page-box-name` — `LoadedPage.geometry` was given a box that is not MediaBox, CropBox, BleedBox, TrimBox or ArtBox.
  */
 export type InvalidArgumentReason =
@@ -138,6 +140,8 @@ export type InvalidArgumentReason =
   | 'render-options'
   | 'png-page'
   | 'png-options'
+  | 'resample-rows'
+  | 'resample-options'
   | 'page-box-name';
 
 /** A caller supplied an argument or save mode this operation does not accept. */
