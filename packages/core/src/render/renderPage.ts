@@ -13,7 +13,8 @@ import { borrowBytes } from '../bytes/fixedBytes.ts';
 import { isUint8Array } from '../bytes/isUint8Array.ts';
 import { createColorTransform } from '../color/createColorTransform.ts';
 import { srgbColorSource } from '../color/srgbSource.ts';
-import { DEFAULT_KEPT_CONTENT_BYTES, interpretPage, KEPT_GRAPHICS_STATES } from '../content/interpreter.ts';
+import { HELD_FONTS_HELD } from '../content/fontSelections.ts';
+import { CLIP_PATHS_HELD, DEFAULT_KEPT_CONTENT_BYTES, interpretPage, KEPT_GRAPHICS_STATES } from '../content/interpreter.ts';
 import { OptionalContent } from '../content/optionalContent.ts';
 import { internalsOf, processedBytesCap, withCappedDocumentOperation } from '../document/documentInternals.ts';
 import { inherited } from '../document/loadedPage.ts';
@@ -21,14 +22,17 @@ import { currentMeter } from '../document/operation.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { shownValue } from '../error/shownValue.ts';
+import { FONT_CACHE_HELD } from '../font/boundedFonts.ts';
 import { FontCache } from '../font/fontCache.ts';
 import { dictionaryOf } from '../font/fontValues.ts';
 import { parseIccProfile } from '../icc/iccProfile.ts';
 import { pdfName } from '../object/pdfObject.ts';
 
 import { MAX_COLORANT_NAME_BYTES, MAX_OMITTED_COLORANTS, OmittedColorants } from './colour/omittedColorants.ts';
-import { RenderColours } from './colour/renderColour.ts';
+import { KEPT_SPACES_HELD, RenderColours } from './colour/renderColour.ts';
 import { compositeOntoPaper } from './composite.ts';
+import { GLYPH_OUTLINE_HELD } from './glyph/glyphOutlineCache.ts';
+import { HeldBytes } from './heldBytes.ts';
 import { ImageReads } from './image/imageReads.ts';
 import { DEFAULT_KEPT_STATE_SCALE_BYTES, scaledBound, scaledCount } from './keptStateScale.ts';
 import { ClipChain } from './page/clipChain.ts';
@@ -36,7 +40,7 @@ import { deviceSpace } from './page/deviceSpace.ts';
 import { PageDrawer } from './page/drawPage.ts';
 import { FontProviderError, TextDrawer } from './page/drawText.ts';
 import { MissingAppearances } from './page/missingAppearances.ts';
-import { PaintColours } from './page/paintColour.ts';
+import { PaintColours, SHADING_HELD } from './page/paintColour.ts';
 import { RenderCharges } from './page/renderCharges.ts';
 import { PendingWarnings, RenderWarnings } from './page/renderWarnings.ts';
 import { MAX_PATH_SEGMENTS } from './path.ts';
@@ -491,6 +495,7 @@ const render = (
   options: RenderPageOptions,
   observe: (memory: RenderMemory) => void,
   given: RenderInterpretation | undefined,
+  held: HeldBytes,
 ): RenderedPage => {
   const settings = checked(options);
   const { keptStateScaleBytes } = settings;
@@ -503,7 +508,9 @@ const render = (
     );
   }
   const { maxPixels, maxRenderBytes } = settings;
-  const memory = new RenderMemory({ maxPixels, maxRenderBytes });
+  const memory = new RenderMemory({ maxPixels, maxRenderBytes }, held);
+  // The holders other than the render buffers take through the ledger only while it has a bound of its own, so that without one they do no counting work and nothing they decide depends on it.
+  const holding = held.limited ? held : undefined;
   observe(memory);
   const geometry = readPageGeometry(document, pageIndex, settings.box);
   const device = deviceSpace(geometry, settings.size, memory);
@@ -514,7 +521,13 @@ const render = (
   const warn = warnings.add.bind(warnings);
   const { outputIntent, defaultCmykProfile } = settings;
   const omitColorants = settings.omitColorants === undefined ? undefined : new OmittedColorants(settings.omitColorants, parts);
-  const colours = new RenderColours(parts, { outputIntent, defaultCmykProfile, omitColorants, keptStateScaleBytes });
+  const colours = new RenderColours(parts, {
+    outputIntent,
+    defaultCmykProfile,
+    omitColorants,
+    keptStateScaleBytes,
+    held: holding?.account('The colour resolver', KEPT_SPACES_HELD),
+  });
   const charges = new RenderCharges();
   const frames = new Frames({ rgba, width, height, memory, charges, colours, masks: new SoftMasks(memory), pageBox: device.page, warn });
   const surface = {
@@ -524,9 +537,19 @@ const render = (
     guard: { left: -1, top: -1, right: width + 1, bottom: height + 1 },
   };
   const root = { rect: device.page };
-  const text = new TextDrawer(parts, settings.fontProvider, warn, settings.maxFontBytes, keptStateScaleBytes);
+  const text = new TextDrawer(
+    parts,
+    settings.fontProvider,
+    warn,
+    settings.maxFontBytes,
+    keptStateScaleBytes,
+    holding === undefined
+      ? undefined
+      : { outlines: holding.account('The glyph outline cache', GLYPH_OUTLINE_HELD), programs: holding.account('The font programs') },
+  );
   const chain = new ClipChain(surface, root, device.matrix, text, warn);
-  const paints = new PaintColours(colours, parts, warn, keptStateScaleBytes);
+  const paints = new PaintColours(colours, parts, warn, keptStateScaleBytes, holding?.account('The shading outputs', SHADING_HELD));
+  const transfers = new TransferTables(parts, keptStateScaleBytes, holding?.account('The transfer tables'));
   const drawer = new PageDrawer({
     surface,
     frames,
@@ -542,16 +565,35 @@ const render = (
     predictorRows: settings.predictorRows,
     images: new ImageReads(parts, keptStateScaleBytes),
     masks: frames.masks,
-    transfers: new TransferTables(parts, keptStateScaleBytes),
+    transfers,
     pageResources: pageResourcesOnce(parts, pageIndex),
     omitColorants,
   });
   const missing = new MissingAppearances(parts, pageIndex, keptStateScaleBytes);
   const pending = new PendingWarnings();
+  const fonts = new FontCache(
+    parts,
+    options.cmapProvider,
+    'least-recently-used',
+    'rendering',
+    holding?.account('The font metrics lookups'),
+    holding?.account('The font cache', FONT_CACHE_HELD),
+  );
+  const optionalContent =
+    settings.optionalContent === 'ignore' ? 'ignore' : new OptionalContent(parts, settings.optionalContent, holding?.account('The optional content'));
   try {
     interpretPage(parts, pageIndex, {
-      fonts: new FontCache(parts, options.cmapProvider, 'least-recently-used', 'rendering'),
-      optionalContent: settings.optionalContent === 'ignore' ? 'ignore' : new OptionalContent(parts, settings.optionalContent),
+      fonts,
+      optionalContent,
+      held: holding?.account('The content interpretation'),
+      kept:
+        holding === undefined
+          ? undefined
+          : {
+              clips: holding.account('The clipping paths', CLIP_PATHS_HELD),
+              content: holding.account('The kept content'),
+              fonts: holding.account('The dropped fonts kept', HELD_FONTS_HELD),
+            },
       annotations: settings.annotations,
       forms: 'every-draw',
       ...settings.content,
@@ -578,6 +620,14 @@ const render = (
       frames.release();
     } finally {
       chain.release();
+      text.releaseHeld();
+      colours.releaseHeld();
+      paints.releaseHeld();
+      transfers.releaseHeld();
+      fonts.releaseHeld();
+      if (optionalContent !== 'ignore') {
+        optionalContent.releaseHeld();
+      }
     }
   }
   if (settings.background === 'paper') {
@@ -609,13 +659,17 @@ export const renderPageObserved = (
   observe: (memory: RenderMemory) => void,
 ): RenderedPage => renderPageInterpreted(document, pageIndex, options, observe, undefined);
 
-/** renderPageObserved with `interpretation` in place of the limits renderPage gives the content interpretation, which `keptStateScaleBytes` scales when it is undefined, so that a test can compare a render with and without one of them. */
+/**
+ * renderPageObserved with `interpretation` in place of the limits renderPage gives the content interpretation, which `keptStateScaleBytes` scales when it is undefined, so that a test can compare a render with and without one of them, and with `held` as the call's held-bytes ledger in place of one with no bound, so that a test can read what each holder takes and gives back.
+ * A ledger with a bound of its own makes the caches kept across paints and the content interpreter's holders take through it as well as the render buffers.
+ */
 export const renderPageInterpreted = (
   document: LoadedDocument,
   pageIndex: number,
   options: RenderPageOptions,
   observe: (memory: RenderMemory) => void,
   interpretation: RenderInterpretation | undefined,
+  held: HeldBytes = new HeldBytes(),
 ): RenderedPage => {
   const given: unknown = options;
   if (typeof given !== 'object' || given === null || Array.isArray(given)) {
@@ -629,7 +683,7 @@ export const renderPageInterpreted = (
       if (parts === undefined) {
         throw new InvalidArgumentError('renderPage: the document was not loaded by loadDocument', 'render-document');
       }
-      return render(parts, document, pageIndex, options, observe, interpretation);
+      return render(parts, document, pageIndex, options, observe, interpretation, held);
     });
   } catch (error: unknown) {
     if (error instanceof FontProviderError) {

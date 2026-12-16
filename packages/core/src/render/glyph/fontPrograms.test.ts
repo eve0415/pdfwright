@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
+import { HeldBytes } from '../heldBytes.ts';
+
 import { DEFAULT_FONT_PROGRAM_BYTES, FontPrograms } from './fontPrograms.ts';
 
 // Which of `keys` a store keeps, and the bytes it counts for.
@@ -194,5 +196,39 @@ describe('FontPrograms', () => {
     store.dropUnpinned();
     expect(contents(store, ['p', 'a', 'b'])).toStrictEqual({ kept: ['p'], size: 10 });
     expect(store.pinnedSize).toBe(10);
+  });
+});
+
+describe('FontPrograms with a held count', () => {
+  it('takes what a value counts once room is made, and what reserve makes room for until the next change, giving back what it drops', () => {
+    const held = new HeldBytes().account('The font programs');
+    const store = new FontPrograms<string>(100, held);
+    const steps: Array<[number, number]> = [];
+    const step = (): void => {
+      steps.push([store.size, held.rawBytes]);
+    };
+    store.add('a', 'A', 40, false);
+    store.add('pinned', 'P', 30, true);
+    step();
+    // Room for 50 drops `a`; the 50 are taken before their value is kept.
+    expect(store.reserve(50)).toBe(true);
+    step();
+    store.add('b', 'B', 50, false);
+    step();
+    // Growing `b` by 20 drops nothing, since 100 fit.
+    expect(store.grow('b', 20)).toBe(true);
+    step();
+    store.dropUnpinned();
+    step();
+    store.releaseHeld();
+    step();
+    expect(steps).toStrictEqual([
+      [70, 70],
+      [30, 80],
+      [80, 80],
+      [100, 100],
+      [30, 30],
+      [30, 0],
+    ]);
   });
 });

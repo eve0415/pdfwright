@@ -15,11 +15,11 @@ import type { ObjectChange } from './editedObjects.ts';
 import type { FormCatalogEdit } from './formRecord.ts';
 import type { GroupOptions, PdfGroup } from './group.ts';
 import type { ImageOptions, ImageSourceOptions, PdfImage } from './image.ts';
-import type { ImageRowsOptions } from './imageRows.ts';
+import type { ImageRows, ImageRowsOptions } from './imageRows.ts';
 import type { LoadedPage, ObjectResolver } from './loadedPage.ts';
 import type { DecodedStream, DecodeStreamOptions, EncodedStream } from './loadedStreams.ts';
 import type { ObjectStore } from './objectStore.ts';
-import type { OperationLimits } from './operation.ts';
+import type { OperationLimits, SourceAllowance } from './operation.ts';
 import type { PageEntry } from './pageTree.ts';
 import type { DocumentStructure, LoadPathProbe, LoadSession, ReadStructure, SaveBase } from './readStructure.ts';
 import type { ResourceNumbers } from './resourceRecord.ts';
@@ -71,6 +71,7 @@ import {
   isStopCallback,
   operationSpent,
   readInSteps,
+  registerSourceOwner,
   stopCheck,
   withOperation,
 } from './operation.ts';
@@ -132,7 +133,7 @@ export interface LoadOptions {
    */
   sourceCacheBytes?: number;
   /**
-   * For a RandomAccessSource, the most bytes one operation may ask the source's `read` for, each page counted by its length every time it is read, a page the cache dropped and read again included, and each range read whole by its length; loading is one operation too. Unbounded by default and when `Infinity`, the value `limits` reports for an unbounded allowance.
+   * For a RandomAccessSource, the most bytes one operation may ask the source's `read` for, each page counted by its length every time it is read, a page the cache dropped and read again included, and each range read whole by its length; loading is one operation too. A read of this source made by an operation on another document, such as a save or render of a target holding stream data copied from this document with streamData 'view', also counts against it, as an allowance of its own for each such operation. Unbounded by default and when `Infinity`, the value `limits` reports for an unbounded allowance.
    * Unlike what `maxProcessedBytes` counts, what this counts depends on `sourceCacheBytes` and on the pages earlier calls left in the cache, so the call it refuses does too. `createBudget` makes a budget that charges several calls to one allowance no larger than this. Past it, ResourceLimitError with reason `max-source-read-bytes`, before the read's array is allocated or the source is asked.
    * Never reached for a Uint8Array or an array of them, which are not read; a value other than a non-negative safe integer or `Infinity` throws InvalidArgumentError for any input.
    */
@@ -307,12 +308,13 @@ export interface LoadedDocument {
   encodedStream: (reference: PdfReference) => EncodedStream;
   /**
    * Reads an image XObject's rows one at a time, top first, each `ceil(Width × components × BitsPerComponent / 8)` bytes of packed samples (ISO 32000-1:2008, 8.9.3), or for a DCTDecode image the JPEG frame's width times its components, with the filters and their predictors undone, holding one row and each filter's working bytes rather than the decoded image, and for a converted image the whole encoded data the read generates. Each row is a fresh array the caller owns.
+   * The generator carries the layout of the rows as `ImageRowsLayout` describes it, `width`, `height`, `components`, `bitsPerComponent`, `rowBytes` and `colorSpaceFamily`, which the call resolves before it returns, so reading them follows, charges and reports nothing; for a DCTDecode image, `width`, `height` and `rowBytes` give the JPEG frame. An Indexed image's samples are indices into its lookup table (ISO 32000-1:2008, 8.6.6.3): Decode maps each to its index (8.9.5.2, Table 90) and the caller expands it through the table before averaging; for every other family Decode is the caller's to apply to the codes, after averaging when it downscales, so a DeviceGray image with `/Decode [1 0]` reads code 0 as white.
    * The call resolves the stream, its filters, its geometry and the decode parameters its filters read, telling `options.onIndirectRead` of each indirect reference it follows, and checks `options`, those decode parameters and every row size, throwing what any of them refuses, as `decodeStream` would refuse the decode parameters, before it returns. Rows are decoded as the generator is read: each step runs under budgets of the document's limits, with `options.maxProcessedBytes` when it is lower, that the read keeps for itself across its steps, and a step run inside an entry of a budget from `createBudget` on the document charges that budget too, the image bytes of a conversion that generates the data included, which, once it has run out, refuses a step inside its entry before it decodes anything. A step run while a call on the document capped by its `maxProcessedBytes` option runs counts against that cap too. Through a filter that decodes, the read is charged the encoded data and every byte of each chunk of up to 64 KiB that a filter or predictor decodes, and decodes no chunk past the one that holds the last row but, with `options.onWarning` and a FlateDecode filter in the chain, those of the step after it, which `ImageRowsOptions.onWarning` describes, of at most 64 KiB, so a read of every row is charged less than `decodeStream` only when the decoded data runs past them; with no filter or the Identity crypt filter alone, nothing decodes, and the read is charged the encoded data once, bytes past the last row included, and nothing for the copy `decodeStream` charges when it copies the data.
    * Data that ends before Height rows yields every whole row and then throws ParseError with reason `image-truncated` whose offset is the length of the decoded data; a filter's own error for damaged data, such as a deflate stream cut short, ParseError with reason `stream-data` at the offset `decodeStream` reports, is thrown once the rows before it are yielded, unless every row came first. A filter that ends or fails reads on through the output of the filters before it, so that an earlier filter's error takes precedence as in `decodeStream`, but only while each of those outputs is within the document's `maxDecodedBytes`, past which `decodeStream` throws `max-decoded-bytes`; there the read throws the error of the filter that read on, or ends without one after that filter's end of data, and the rows it yielded stand, so it can yield rows `decodeStream` refuses. No chunk past the one that holds the last row is decoded without `options.onWarning`, and damage after the last row is not reported; with it, a limit, a stop or damage that the step after the last row meets ends the read without error, and FlateDecode trailer warnings go to `options.onWarning` only when every filter has reached its end within that step.
    * DCTDecode is read as the last filter, and its rows follow the JPEG frame, which takes precedence over Width and Height (ISO 32000-1:2008, 7.4.8 and 8.9.5.1 do not say which applies): the call decodes the filters before it whole, as `decodeStream` decodes them, charged to the call within `options.maxProcessedBytes` and `options.maxFilterOutputBytes`, and reads the JPEG's headers, throwing what `decodeJpeg` refuses in them, ParseError `image-invalid` for a BitsPerComponent other than 8 or a frame whose components are not the colour space's, ParseError `stream-filter` for a ColorTransform other than 0 or 1, and ResourceLimitError `max-row-bytes` for a frame row, its width times its components, past `options.maxRowBytes` and `max-coefficient-bytes` for coefficients past `options.maxCoefficientBytes`. The rows are the samples `decodeJpeg` decodes, one MCU row at a time, each charged before it is decoded, after the coefficient bytes of each scan of a frame that keeps them; the JPEG's own output does not count toward `options.maxFilterOutputBytes`. A sequential scan whose data ends early yields the rows decoded before it and then throws ParseError `image-truncated`. Data alone in a `RandomAccessSource` across pages is read a page at a time and no page after the one that holds the EOI marker is read, by the call for the headers and again by the rows.
    * JPXDecode, JBIG2Decode, CCITTFaxDecode, DCTDecode before another filter and any filter this library does not implement throw UnsupportedFeatureError with reason `stream-filter` from the call.
    */
-  imageRows: (reference: PdfReference, options?: ImageRowsOptions) => Generator<Uint8Array<ArrayBuffer>>;
+  imageRows: (reference: PdfReference, options?: ImageRowsOptions) => ImageRows;
   /**
    * Replaces an object in use, keeping its number and generation.
    * It copies the object, which can be a value borrowed from `read`, and makes fixed-length views of a stream's spans. It copies a single array in shared or resizable memory.
@@ -403,7 +405,7 @@ const DEFAULT_SOURCE_CACHE_BYTES = 16 * 1024 * 1024;
 // House limit, not a PDF rule: a page holds at least 4,096 bytes, and the cache at least two pages, so that a read across a page boundary finds both pages kept.
 const MIN_SOURCE_PAGE_BYTES = 4096;
 
-const sourcePaging = (options: LoadOptions): SourcePaging => {
+const sourcePaging = (options: LoadOptions, allowance: SourceAllowance): SourcePaging => {
   const pageBytes = options.sourcePageBytes ?? DEFAULT_SOURCE_PAGE_BYTES;
   if (!Number.isSafeInteger(pageBytes) || pageBytes < MIN_SOURCE_PAGE_BYTES) {
     throw new InvalidArgumentError(
@@ -420,7 +422,13 @@ const sourcePaging = (options: LoadOptions): SourcePaging => {
       'options.sourceCacheBytes',
     );
   }
-  return { pageBytes, cacheBytes, chargeRead: chargeSourceRead };
+  return {
+    pageBytes,
+    cacheBytes,
+    chargeRead: length => {
+      chargeSourceRead(length, allowance);
+    },
+  };
 };
 
 const sessionOptions = (options: LoadOptions, sourceLength: number): LoadSession['options'] => {
@@ -742,12 +750,12 @@ class LoadedPdf implements LoadedDocument {
     return this.operation(() => readEncodedStream(this.objects, reference));
   }
 
-  imageRows(reference: PdfReference, options?: ImageRowsOptions): Generator<Uint8Array<ArrayBuffer>> {
+  imageRows(reference: PdfReference, options?: ImageRowsOptions): ImageRows {
     const { maxProcessedBytes, rows } = this.operation(() => ({
       maxProcessedBytes: imageRowsMaxProcessedBytes(this.operationLimits.maxProcessedBytes, options),
       rows: openImageRows(this.objects, reference, this.maxDecodedBytes, options, this.shown),
     }));
-    return readInSteps(rows, [this], { ...this.operationLimits, maxProcessedBytes });
+    return Object.assign(readInSteps(rows, [this], { ...this.operationLimits, maxProcessedBytes }), rows.layout);
   }
 
   set(reference: PdfReference, value: PublicPdfObject | PublicReadonlyPdfObject): void {
@@ -961,7 +969,7 @@ const resourcesAbsence = (store: ObjectResolver): ((entry: PageEntry) => boolean
 /**
  * Reads a PDF from its bytes, held as one array or as the segments of an earlier save, borrowing segments even in shared or resizable memory at their current lengths. A single array in shared or resizable memory is copied; stream data is read as a view or ordered spans of the input.
  * The document and its saves keep views of the bytes, which keep each whole buffer reachable, so the bytes must not change or be transferred while either is in use. Reading a borrowed buffer that was detached or shrunk below its retained range throws InvalidArgumentError with reason `detached-input`, including when a save reads its chunks.
- * Given a RandomAccessSource instead, the document reads the file on demand in pages of `sourcePageBytes`, keeping at most `sourceCacheBytes` of them, and reads the bytes of a stream only when they are used; every read of the same range must return the same bytes for as long as the document is in use. Such a document saves as a StreamedSavedPdf whose every read reads the bytes it keeps from the source again, the original file of an incremental update or the unchanged objects and the stream data of a full rewrite, so the source must keep returning them for as long as any save of the document is read, even after the document has been collected. Copying or placing its pages throws InvalidArgumentError with reason `paged-source`.
+ * Given a RandomAccessSource instead, the document reads the file on demand in pages of `sourcePageBytes`, keeping at most `sourceCacheBytes` of them, and reads the bytes of a stream only when they are used; every read of the same range must return the same bytes for as long as the document is in use. Such a document saves as a StreamedSavedPdf whose every read reads the bytes it keeps from the source again, the original file of an incremental update or the unchanged objects and the stream data of a full rewrite, so the source must keep returning them for as long as any save of the document is read, even after the document has been collected. Its pages can be copied and placed: stream data copied with `streamData: 'view'` stays in the source and is read whenever the target reads it, counted against this document's `maxSourceReadBytes` as an allowance of its own for each operation on the target, so the source must also keep returning those bytes for as long as such a target or its saves are read; `streamData: 'copy'` reads the data into the target during the call.
  * An input with a `read` property is read as a RandomAccessSource; one without a `byteLength` that is a non-negative safe integer, whose `read` is not a function, or whose `maxReadBytes` is not a safe integer of at least `sourcePageBytes`, throws InvalidArgumentError with reason `random-access-source`. A `read` that throws refuses the read with ResourceLimitError reason `source-read-failed`, the thrown value as `cause`; one that returns anything other than the number of bytes asked for, a promise included, throws InvalidArgumentError with reason `source-read-result`; and one that reads the document or the source again is refused with reason `source-read-reentry`, which leaving `read` refuses the read as any other throw does. A read past the operation's `maxSourceReadBytes` is refused before its array is allocated, with ResourceLimitError reason `max-source-read-bytes`. A read whose array cannot be allocated is refused before the source is asked, with ResourceLimitError reason `source-read-allocation-failed` and the engine's RangeError as `cause`; one longer than the source's `maxReadBytes` is refused before that, with reason `max-read-bytes`.
  * Objects are normally parsed on demand. Damage of the kinds `LoadWarningCode` names is repaired and reported as a load warning; cross-reference data that does not describe the file is rebuilt by scanning it, as far as `headerValidation` checks it at load.
  * A page whose Resources does not parse or is not a dictionary loads, and reading its resources throws ParseError. Content interpretation and inspection report one that does not parse or is neither a dictionary nor a stream on that page, and comparison reports one that does not parse as undecodable, compares no resources on that page, and compares its fonts as if that page had none.
@@ -969,25 +977,31 @@ const resourcesAbsence = (store: ObjectResolver): ((entry: PageEntry) => boolean
  * Encrypted documents throw EncryptedDocumentError.
  */
 export const loadDocument = (input: Uint8Array | ReadonlyArray<Uint8Array> | RandomAccessSource, options: LoadOptions = {}): LoadedDocument => {
-  const source = new ByteSource(input, isOfferedSource(input) ? sourcePaging(options) : undefined);
   // A null from an untyped caller leaves the allowance unbounded, as a null leaves every other limit at its default, and so does the Infinity that `limits` reports for it.
   const sourceReadBytes: unknown = options.maxSourceReadBytes;
+  const maxSourceReadBytes =
+    sourceReadBytes === undefined || sourceReadBytes === null || sourceReadBytes === Number.POSITIVE_INFINITY
+      ? Number.POSITIVE_INFINITY
+      : count(options.maxSourceReadBytes, 0, 'maxSourceReadBytes');
+  // What the source's reads count against when an operation on another document makes them, which holds neither the source's pages nor the document.
+  const allowance: SourceAllowance = { maxSourceReadBytes };
+  const source = new ByteSource(input, isOfferedSource(input) ? sourcePaging(options, allowance) : undefined);
+  registerSourceOwner(source, allowance);
   const limits = {
     maxProcessedBytes: count(options.maxProcessedBytes, defaultMaxProcessedBytes(source.length), 'maxProcessedBytes'),
     maxImageBytes: count(options.maxImageBytes, defaultMaxImageBytes(source.length), 'maxImageBytes'),
-    maxSourceReadBytes:
-      sourceReadBytes === undefined || sourceReadBytes === null || sourceReadBytes === Number.POSITIVE_INFINITY
-        ? Number.POSITIVE_INFINITY
-        : count(options.maxSourceReadBytes, 0, 'maxSourceReadBytes'),
+    maxSourceReadBytes,
     stops: stopChecks(options.shouldStop),
   };
   const maxLoadProcessedBytes = count(options.maxLoadProcessedBytes, limits.maxProcessedBytes, 'maxLoadProcessedBytes');
   // The exhaustion message names the option that set the load's allowance, so it names maxProcessedBytes when maxLoadProcessedBytes defaulted to it.
   const processedBytesOption = options.maxLoadProcessedBytes === undefined ? 'maxProcessedBytes' : 'maxLoadProcessedBytes';
   // The source stands for the document until it exists, so a load made inside another document's operation has its own budget. The load spends its own allowance, and the document keeps `limits` for every later call.
-  return withOperation([source], { ...limits, maxProcessedBytes: maxLoadProcessedBytes, processedBytesOption }, () =>
-    load(source, { options, limits, maxLoadProcessedBytes }),
-  );
+  return withOperation([source], { ...limits, maxProcessedBytes: maxLoadProcessedBytes, processedBytesOption }, () => {
+    const document = load(source, { options, limits, maxLoadProcessedBytes });
+    registerSourceOwner(document, allowance);
+    return document;
+  });
 };
 
 const load = (

@@ -17,10 +17,6 @@ export interface RandomAccessSource {
   readonly maxReadBytes?: number;
 }
 
-/** The refusal of `what`, which copies bytes of the source, for a document loaded from a RandomAccessSource. */
-export const pagedSourceError = (what: string): InvalidArgumentError =>
-  new InvalidArgumentError(`${what} copies bytes of the source, which a document loaded from a RandomAccessSource does not hold`, 'paged-source');
-
 /** How a source read on demand is held: pages of `pageBytes`, at most `cacheBytes` of them kept between reads, each read's length given to `chargeRead`, when present, before its array is allocated. */
 export interface SourcePaging {
   readonly pageBytes: number;
