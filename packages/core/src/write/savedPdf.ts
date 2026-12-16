@@ -5,6 +5,7 @@ import type { SaveWarning } from '../save/saveWarning.ts';
 import { checkByteLength } from '../bytes/fixedBytes.ts';
 import { isUint8Array } from '../bytes/isUint8Array.ts';
 import { readInSteps, withRead } from '../document/operation.ts';
+import { allocate } from '../error/allocation.ts';
 import { emittedChunks } from '../save/emitter.ts';
 
 /**
@@ -19,7 +20,7 @@ export interface BufferedSavedPdf {
   /** How the file was written: as an update appended to the source, or in full. */
   readonly mode: 'incremental' | 'full';
   readonly warnings: ReadonlyArray<SaveWarning>;
-  /** Joins the chunks into one new array, which doubles the memory a large file needs. */
+  /** Joins the chunks into one new array, which doubles the memory a large file needs; an array the engine refuses to allocate throws ResourceLimitError reason `allocation-failed`. */
   toBytes: () => Uint8Array<ArrayBuffer>;
   /** Reads the same chunks, which must remain unchanged with their buffers attached. */
   toStream: () => ReadableStream<Uint8Array>;
@@ -37,7 +38,7 @@ export interface StreamedSavedPdf extends SaveDetails {
   /** Generates the whole output again on every read, as one array of chunks, which share memory with the document as a buffered save's chunks do, except bytes read from a RandomAccessSource, which are new arrays. */
   readonly chunks: ReadonlyArray<Uint8Array>;
   readonly byteLength: number;
-  /** Joins newly generated chunks into one new array. */
+  /** Joins newly generated chunks into one new array; an array the engine refuses to allocate throws ResourceLimitError reason `allocation-failed`. */
   readonly toBytes: () => Uint8Array<ArrayBuffer>;
   readonly toStream: () => ReadableStream<Uint8Array>;
   readonly measureByteLength: () => number;
@@ -63,7 +64,7 @@ export const savedPdf = (input: ReadonlyArray<Uint8Array>, details: SaveDetails 
     mode: details.mode,
     warnings: Object.freeze([...details.warnings]),
     toBytes: (): Uint8Array<ArrayBuffer> => {
-      const bytes = new Uint8Array(byteLength);
+      const bytes = allocate(Uint8Array, byteLength, 'the saved PDF');
       let offset = 0;
       for (const chunk of chunks) {
         bytes.set(checkByteLength(chunk), offset);
@@ -138,7 +139,11 @@ export const streamedPdf = (parts: ReadonlyArray<EmittedPart>, details: SaveDeta
     },
     toBytes: (): Uint8Array<ArrayBuffer> => {
       const chunks = read(() => [...generate()]);
-      const bytes = new Uint8Array(chunks.reduce((sum, chunk) => sum + chunk.length, 0));
+      const bytes = allocate(
+        Uint8Array,
+        chunks.reduce((sum, chunk) => sum + chunk.length, 0),
+        'the saved PDF',
+      );
       let offset = 0;
       for (const chunk of chunks) {
         bytes.set(checkByteLength(chunk), offset);

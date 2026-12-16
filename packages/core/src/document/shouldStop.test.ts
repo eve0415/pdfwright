@@ -252,6 +252,21 @@ describe('shouldStop', () => {
     expect(during(Number.POSITIVE_INFINITY, () => loadDocument(bytes, { shouldStop }))).toStrictEqual(['done', 7]);
   });
 
+  it('asks as a parse skips each 65,536 bytes of a run of white space inside an object, which it charges only once the object is read', () => {
+    // 3 × 65,536 NUL bytes between two entries of object 5, which loading does not read: reading it asks when the call starts and once for each 65,536 bytes of the run, before the parse charges the run.
+    const bytes = pdf('', [`<</A 1${'\u0000'.repeat(3 * 65_536)}/B 2>>`]);
+    // How reading object 5 from a fresh load ends when shouldStop answers false `allowed` times, with the calls made.
+    const read = (allowed: number): [string, number] => {
+      const { shouldStop, during } = counter();
+      const document = loadDocument(bytes, { shouldStop });
+      return during(allowed, () => document.get(pdfReference(5, 0)));
+    };
+    expect([read(Number.POSITIVE_INFINITY), read(3)]).toStrictEqual([
+      ['done', 4],
+      ['stopped', 4],
+    ]);
+  });
+
   it('stops on any answer but false, and on a throw, with the thrown value as the cause', () => {
     const bytes = pdf('');
     const answers = [true, undefined, 0, 'false', Promise.resolve(false)];

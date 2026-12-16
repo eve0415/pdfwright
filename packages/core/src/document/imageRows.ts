@@ -8,7 +8,7 @@ import type { LoadWarning } from '../parse/loadWarning.ts';
 import type { EditedObjects } from './editedObjects.ts';
 import type { Follow, ShowObject } from './loadedStreams.ts';
 
-import { componentCount } from '../content/defaultColorSpace.ts';
+import { colorSpaceFamily, componentCount } from '../content/defaultColorSpace.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
@@ -72,6 +72,40 @@ export interface ImageRowsOptions {
    * A throw ends the read and propagates unchanged; a value that is not a function throws InvalidArgumentError with reason `stream-options` from the call.
    */
   readonly onWarning?: (warning: LoadWarning) => void;
+}
+
+// ISO 32000-1:2008, 8.6.3, Table 62: the colour space families an image XObject may use, every family but Pattern (8.9.5.1, Table 89).
+const IMAGE_FAMILIES = ['DeviceGray', 'DeviceRGB', 'DeviceCMYK', 'CalGray', 'CalRGB', 'Lab', 'ICCBased', 'Indexed', 'Separation', 'DeviceN'] as const;
+
+/** The family of an image's colour space: its name, or the first element of its array (ISO 32000-1:2008, 8.6.3). */
+export type ImageColorSpaceFamily = (typeof IMAGE_FAMILIES)[number];
+
+/**
+ * How the rows of an image are laid out, as the call resolves it before it returns.
+ * The samples are codes, and Decode (ISO 32000-1:2008, 8.9.5.2) is the caller's to read from the image dictionary and apply. An Indexed image's samples are indices into its lookup table (8.6.6.3): Decode maps each sample to its index (8.9.5.2, Table 90), and the caller looks each index up in the table and averages the base-space colours after that, never the samples. For every other family Decode maps the codes to colour components, and since the mapping is linear the caller applies it after averaging when it downscales. A DeviceGray image with `/Decode [1 0]` reads code 0 as white and the largest code as black, the reverse of the default, and an image mask with it paints where a sample is 1 rather than 0 (8.9.6.2).
+ */
+export interface ImageRowsLayout {
+  /** Samples in a row: Width, or for an image whose last filter is DCTDecode the JPEG frame's width. */
+  readonly width: number;
+  /** Rows: Height, or for an image whose last filter is DCTDecode the JPEG frame's height. */
+  readonly height: number;
+  /** Components of each sample: 1 for an image mask and for an Indexed space, whose samples are indices into its lookup table (8.6.6.3), 1 for a Separation space, which has one colorant (8.6.6.4), N for ICCBased, the number of colorant names for DeviceN, 3 for Lab, and the device or CIE-based space's own count otherwise. */
+  readonly components: number;
+  /** Bits of each component: BitsPerComponent, 1 for an image mask, and 8 for an image whose last filter is DCTDecode. */
+  readonly bitsPerComponent: number;
+  /** Bytes of each row: ceil(width × components × bitsPerComponent / 8), each row starting on a byte (8.9.3). */
+  readonly rowBytes: number;
+  /** The family of ColorSpace, undefined for an image mask, which has none (8.9.6.2). */
+  readonly colorSpaceFamily: ImageColorSpaceFamily | undefined;
+}
+
+/** The rows of an image, top first, with their layout as fields the call resolved, so that reading a field follows, charges and reports nothing. */
+export interface ImageRows extends Generator<Uint8Array<ArrayBuffer>>, ImageRowsLayout {}
+
+/** The reading `openImageRows` returns, with the layout of its rows. */
+export interface OpenedImageRows {
+  (): Generator<Uint8Array<ArrayBuffer>>;
+  readonly layout: ImageRowsLayout;
 }
 
 const DEFAULT_MAX_ROW_BYTES = 4_194_304;
@@ -169,10 +203,11 @@ interface Geometry {
   readonly height: number;
   readonly components: number;
   readonly bitsPerComponent: number;
+  readonly colorSpaceFamily: ImageColorSpaceFamily | undefined;
 }
 
-// ISO 32000-1:2008, 8.9.5.1, Table 89: Width, Height, BitsPerComponent and ColorSpace; an image mask (ImageMask true) has one component, and its BitsPerComponent, if present, is 1.
-const readGeometry = (follow: Follow, entries: PdfDictionaryEntries): Geometry => {
+// ISO 32000-1:2008, 8.9.5.1, Table 89: Width, Height, BitsPerComponent and ColorSpace; an image mask (ImageMask true) has one component, and its BitsPerComponent, if present, is 1. The family is read through `resolved`, which finds what counting the components followed already resolved, so that it is neither followed nor reported again.
+const readGeometry = (follow: Follow, resolved: Follow, entries: PdfDictionaryEntries): Geometry => {
   const deref = (value: PdfObject | undefined): PdfObject | undefined => (value?.kind === 'reference' ? follow(value) : value);
   const width = positiveInteger(deref(entries.get(WIDTH)), 'Width');
   const height = positiveInteger(deref(entries.get(HEIGHT)), 'Height');
@@ -182,7 +217,7 @@ const readGeometry = (follow: Follow, entries: PdfDictionaryEntries): Geometry =
     if (bits !== undefined && bits.kind !== 'null' && !(bits.kind === 'integer' && bits.value === 1)) {
       throw invalid('mask BitsPerComponent is not 1');
     }
-    return { width, height, components: 1, bitsPerComponent: 1 };
+    return { width, height, components: 1, bitsPerComponent: 1, colorSpaceFamily: undefined };
   }
   // Table 89: "Valid values are 1, 2, 4, 8, and (PDF 1.5) 16".
   if (bits?.kind !== 'integer' || ![1, 2, 4, 8, 16].includes(bits.value)) {
@@ -191,10 +226,12 @@ const readGeometry = (follow: Follow, entries: PdfDictionaryEntries): Geometry =
   const space = deref(entries.get(COLOR_SPACE));
   // componentCount gives none for a Pattern space, which has no components of its own, or for a space it cannot read.
   const components = componentCount(deref, space);
-  if (components === undefined) {
+  const name = colorSpaceFamily(value => (value?.kind === 'reference' ? resolved(value) : value), space);
+  const family = IMAGE_FAMILIES.find(known => known === name);
+  if (components === undefined || family === undefined) {
     throw invalid('ColorSpace is not a colour space whose components can be counted');
   }
-  return { width, height, components, bitsPerComponent: bits.value };
+  return { width, height, components, bitsPerComponent: bits.value, colorSpaceFamily: family };
 };
 
 interface JpegImage {
@@ -204,6 +241,7 @@ interface JpegImage {
   readonly deref: Follow;
   readonly components: number;
   readonly bitsPerComponent: number;
+  readonly colorSpaceFamily: ImageColorSpaceFamily | undefined;
   readonly maxRowBytes: number;
   readonly maxDecodedBytes: number;
   readonly maxProcessedBytes: number | undefined;
@@ -213,7 +251,7 @@ interface JpegImage {
 }
 
 // An image whose last filter is DCTDecode: the filters before it are decoded whole and the JPEG's headers read here, so that the frame, which its rows follow, is checked before the call returns, as renderPage reads it.
-const openJpegImage = (image: JpegImage): (() => Generator<Uint8Array<ArrayBuffer>>) => {
+const openJpegImage = (image: JpegImage): OpenedImageRows => {
   const { stream, filters, maxRowBytes, maxDecodedBytes, maxProcessedBytes, maxFilterOutputBytes } = image;
   // ISO 32000-1:2008, 7.4.8: DCTDecode decodes to 8 bits per component.
   if (image.bitsPerComponent !== 8) {
@@ -255,9 +293,18 @@ const openJpegImage = (image: JpegImage): (() => Generator<Uint8Array<ArrayBuffe
   });
   // The rows follow the frame, which takes precedence over Width and Height, as renderPage reads it; ISO 32000-1:2008, 7.4.8 and 8.9.5.1 do not say which applies.
   const { jpeg } = opened;
-  checkRow(jpeg.width * jpeg.components, 'an image row', maxRowBytes);
+  const rowBytes = jpeg.width * jpeg.components;
+  checkRow(rowBytes, 'an image row', maxRowBytes);
   const { onWarning } = image;
-  return function* (): Generator<Uint8Array<ArrayBuffer>> {
+  const layout = {
+    width: jpeg.width,
+    height: jpeg.height,
+    components: image.components,
+    bitsPerComponent: 8,
+    rowBytes,
+    colorSpaceFamily: image.colorSpaceFamily,
+  };
+  const rows = function* (): Generator<Uint8Array<ArrayBuffer>> {
     const meter = runningMeter;
     // Data that no filter before DCTDecode decoded is read again for the rows, and charged here; the filters' input and output were charged to the call.
     if (filters.length === 1) {
@@ -271,11 +318,12 @@ const openJpegImage = (image: JpegImage): (() => Generator<Uint8Array<ArrayBuffe
       }
     }
   };
+  return Object.assign(rows, { layout });
 };
 
 /**
  * Opens the rows of the image XObject `reference` names, inside the running operation: resolves the stream, checks its filters, reads its geometry, checks `options` and every row size against maxRowBytes, and reads the decode parameters its filters read, telling `options.onIndirectRead` of each follow, so that every refusal that needs no data is thrown here.
- * Returns the reading itself, to run inside the steps of a read: it charges the encoded bytes once and each filter's output to the running meter, and nothing for the rows it copies out of the data, and yields Height rows of ceil(Width × components × BitsPerComponent / 8) bytes (ISO 32000-1:2008, 8.9.3), each a fresh array, reading no chunk past the last row; with `options.onWarning`, it then takes the step that option describes when it is asked for the row after the last.
+ * Returns the reading itself, with the layout of its rows as `layout`, to run inside the steps of a read: it charges the encoded bytes once and each filter's output to the running meter, and nothing for the rows it copies out of the data, and yields Height rows of ceil(Width × components × BitsPerComponent / 8) bytes (ISO 32000-1:2008, 8.9.3), each a fresh array, reading no chunk past the last row; with `options.onWarning`, it then takes the step that option describes when it is asked for the row after the last.
  * A filter that ends or fails reads the output of the filters before it on only while each is within `maxDecodedBytes`, the document's limit on a filter's output, as streamedChunks describes.
  * DCTDecode is read as the last filter only: the call decodes the filters before it whole and reads the JPEG's headers, checking BitsPerComponent 8, the frame's components against the colour space's, its coefficient bytes against `options.maxCoefficientBytes` and its row against maxRowBytes, and the reading yields the frame's rows through the decoder `renderPage` uses, charging the encoded bytes of data no filter decoded, the coefficient bytes of each scan and each MCU row's output to the running meter.
  */
@@ -285,7 +333,7 @@ export const openImageRows = (
   maxDecodedBytes: number,
   options: unknown = {},
   show: ShowObject = inMemory,
-): (() => Generator<Uint8Array<ArrayBuffer>>) => {
+): OpenedImageRows => {
   const maxRowBytes = readCount(options, 'maxRowBytes') ?? DEFAULT_MAX_ROW_BYTES;
   const predictorRows = readPredictorRows(options);
   const maxFilterOutputBytes = readCount(options, 'maxFilterOutputBytes');
@@ -318,7 +366,7 @@ export const openImageRows = (
   if (refused !== undefined) {
     throw new UnsupportedFeatureError(`the ${refused.name} filter is not supported for reading rows`, 'stream-filter');
   }
-  const { width, height, components, bitsPerComponent } = readGeometry(follow, stream.dictionary);
+  const { width, height, components, bitsPerComponent, colorSpaceFamily: family } = readGeometry(follow, deref, stream.dictionary);
   if (dct) {
     return openJpegImage({
       stream,
@@ -327,6 +375,7 @@ export const openImageRows = (
       deref,
       components,
       bitsPerComponent,
+      colorSpaceFamily: family,
       maxRowBytes,
       maxDecodedBytes,
       maxProcessedBytes: readCount(options, 'maxProcessedBytes'),
@@ -351,7 +400,8 @@ export const openImageRows = (
   }
   // The producer is the one the stream has now, so that an edit before the first row, which can drop or replace it, cannot pair its data with these filters and this geometry.
   const generate = objects.streamGenerator(reference.objectNumber);
-  return function* (): Generator<Uint8Array<ArrayBuffer>> {
+  const layout = { width, height, components, bitsPerComponent, rowBytes: size, colorSpaceFamily: family };
+  const rows = function* (): Generator<Uint8Array<ArrayBuffer>> {
     // Each step of the read can run under different budgets, so every charge goes to the meter of the step that makes it.
     const meter = runningMeter;
     const generated = generate?.();
@@ -420,4 +470,5 @@ export const openImageRows = (
       chunks.return(undefined);
     }
   };
+  return Object.assign(rows, { layout });
 };

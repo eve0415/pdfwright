@@ -70,6 +70,14 @@ describe('buffered saved PDFs', () => {
     expect([saved.byteLength, saved.toBytes()]).toStrictEqual([3, Uint8Array.of(1, 2, 3)]);
   });
 
+  // A chunk reporting the largest safe length asks toBytes for an array every runtime refuses, without the test holding one.
+  it('throws ResourceLimitError allocation-failed with the bytes asked for when the joined array cannot be allocated', () => {
+    const chunk = Object.defineProperty(Uint8Array.of(1), 'length', { value: Number.MAX_SAFE_INTEGER });
+    const join = savedPdf([chunk]).toBytes;
+    expect(join).toThrow(ResourceLimitError);
+    expect(join).toThrow(expect.objectContaining({ reason: 'allocation-failed', length: Number.MAX_SAFE_INTEGER }));
+  });
+
   it('streams every chunk on each read, and nothing for an empty save', async () => {
     const chunks = [Uint8Array.of(1, 2), new Uint8Array(), Uint8Array.of(3)];
     const saved = savedPdf(chunks);
@@ -122,6 +130,13 @@ describe('streamed saved PDFs', () => {
       [[Uint8Array.of(1, 2), Uint8Array.of(3), Uint8Array.of(4, 5, 6)], 6, Uint8Array.of(1, 2, 3, 4, 5, 6), Uint8Array.of(1, 2, 3, 4, 5, 6), 6],
       5,
     ]);
+  });
+
+  it('throws ResourceLimitError allocation-failed with the bytes asked for when the joined array cannot be allocated', () => {
+    const chunk = Object.defineProperty(Uint8Array.of(1), 'length', { value: Number.MAX_SAFE_INTEGER });
+    const saved = streamedPdf([chunk], { mode: 'full', warnings: [], maxProcessedBytes: 0, maxImageBytes: 0, maxSourceReadBytes: 0, owner: {} });
+    expect(saved.toBytes).toThrow(ResourceLimitError);
+    expect(saved.toBytes).toThrow(expect.objectContaining({ reason: 'allocation-failed', length: Number.MAX_SAFE_INTEGER }));
   });
 
   it('keeps a frozen copy of the warnings', () => {
