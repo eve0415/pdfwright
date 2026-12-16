@@ -1,5 +1,5 @@
 {
-  "revision": 61,
+  "revision": 62,
   "nodeCharges": {
     "searchEndstream.unkeptBlock": 1024,
     "decodeStream.unkeptEndstream": 1455,
@@ -104,8 +104,8 @@
     "extractText.writtenFontForm": 35202129,
     "extractText.cidWidths": 10599,
     "extractText.useCMapChain": 8389,
-    "extractText.largeCollectionCid": 5193,
-    "extractText.predefinedOrdering": 4404,
+    "extractText.largeCollectionCid": 5318,
+    "extractText.predefinedOrdering": 4625,
     "listColorants.paints": 19469,
     "listColorants.keptFonts": 128721028,
     "listColorants.sharedCMapProblems": 655582,
@@ -171,6 +171,8 @@
     "renderPage.tilingPatternReach": 12084,
     "renderPage.rowScannedFillStroke": 66825,
     "renderPage.rowScannedShading": 183927,
+    "renderPage.editedAnnotations": 21101,
+    "renderPage.providedCMap": 4748,
     "renderPage.rowScannedTiling": 34450,
     "renderPage.rowScannedTextClip": 33738,
     "renderPage.rowScannedMaskClip": 36397,

@@ -1,8 +1,9 @@
-import type { LoadedDocument } from '@pdfwright/core';
+import type { CMapProvider, LoadedDocument } from '@pdfwright/core';
+import type { RenderedPage } from '@pdfwright/core/render';
 
-import { createBudget, createDocument, embedFont, extractText, loadDocument, parseOpenTypeFont, pt, rect } from '@pdfwright/core';
+import { createBudget, createDocument, embedFont, extractText, loadDocument, parseOpenTypeFont, pt, rect, ResourceLimitError } from '@pdfwright/core';
 import { renderPage } from '@pdfwright/core/render';
-import { buildPdf, streamBody } from '@pdfwright/core/testing';
+import { buildPdf, latin1Bytes, streamBody } from '@pdfwright/core/testing';
 import { describe, expect, it, vi } from 'vitest';
 
 import { syntheticTrueType } from '../../testing/syntheticTrueType.ts';
@@ -210,5 +211,75 @@ describe('the charges of reading CMaps', () => {
     });
     const bytes = writer.save().toBytes();
     expect(charges(() => loadDocument(bytes))).toStrictEqual([37_747, 30_156]);
+  });
+});
+
+const PROVIDED_SIZE = { kind: 'fit', width: 32, height: 32 } as const;
+
+// A provider of Child, which names Parent through usecmap and maps codes 0041 and 0042, and Parent, which defines the codespace range, each followed by `padding` spaces, so that what the parse builds is the same at every padding.
+const paddedProvider = (padding: number): CMapProvider => {
+  const files = new Map([
+    ['Child', `/Parent usecmap 2 begincidchar <0041> 7 <0042> 8 endcidchar${' '.repeat(padding)}`],
+    ['Parent', `1 begincodespacerange <0000> <FFFF> endcodespacerange${' '.repeat(padding)}`],
+  ]);
+  return { cmap: name => (files.has(name) ? latin1Bytes(files.get(name) ?? '') : undefined) };
+};
+
+// A page showing a code in each of two fonts whose Encoding names Child.
+const providedPage = (): LoadedDocument =>
+  page('BT /A 12 Tf 10 100 Td <0041> Tj /B 12 Tf <0042> Tj ET', '/A 10 0 R/B 12 0 R', [
+    { number: 10, body: '<</Type/Font/Subtype/Type0/BaseFont/T/Encoding/Child/DescendantFonts[11 0 R]>>' },
+    { number: 11, body: DESCENDANT },
+    { number: 12, body: '<</Type/Font/Subtype/Type0/BaseFont/U/Encoding/Child/DescendantFonts[11 0 R]>>' },
+  ]);
+
+// The processed bytes `call` charges on `providedPage` with the provider padded by `padding`.
+const chargedWithProvider = (padding: number, call: (document: LoadedDocument, cmapProvider: CMapProvider) => void): number => {
+  const document = providedPage();
+  const budget = createBudget([document]);
+  budget.run(() => {
+    call(document, paddedProvider(padding));
+    return undefined;
+  });
+  return budget.processedBytes.spent;
+};
+
+const renderedWith = (document: LoadedDocument, cmapProvider: CMapProvider): void => {
+  renderPage(document, 0, { size: PROVIDED_SIZE, cmapProvider });
+};
+
+const extractedWith = (document: LoadedDocument, cmapProvider: CMapProvider): void => {
+  expect(extractText(document, 0, { cmapProvider }).glyphs.map(glyph => glyph.cid)).toStrictEqual([7, 8]);
+};
+
+const renderedUnder = (padding: number, maxProcessedBytes: number): RenderedPage =>
+  renderPage(providedPage(), 0, { size: PROVIDED_SIZE, cmapProvider: paddedProvider(padding), maxProcessedBytes });
+
+describe('the CMaps a cmapProvider supplies', () => {
+  it('charges each file it supplies one processed byte for each of its bytes, once a call however many fonts use it', () => {
+    expect([
+      chargedWithProvider(1000, renderedWith) - chargedWithProvider(0, renderedWith),
+      chargedWithProvider(1000, extractedWith) - chargedWithProvider(0, extractedWith),
+    ]).toStrictEqual([2000, 2000]);
+  });
+
+  it('charges a file before parsing it, so that a file past the CMap entry limit is refused for the processed bytes when they run out first', () => {
+    // 66,000 entries, past the 65,536 a CMap may define, in blocks of 100 so that the operand limit is not reached first.
+    const oversized = `1 begincodespacerange <0000> <FFFF> endcodespacerange ${`100 begincidchar ${'<0041> 7 '.repeat(100)}endcidchar `.repeat(660)}`;
+    const cmapProvider: CMapProvider = { cmap: name => (name === 'Child' ? latin1Bytes(oversized) : undefined) };
+    const rendered = (maxProcessedBytes?: number): RenderedPage =>
+      renderPage(providedPage(), 0, { size: PROVIDED_SIZE, cmapProvider, ...(maxProcessedBytes === undefined ? null : { maxProcessedBytes }) });
+    expect(() => rendered()).toThrow(ResourceLimitError);
+    expect(() => rendered()).toThrow(expect.objectContaining({ reason: 'cmap-entries' }));
+    expect(() => rendered(100_000)).toThrow(ResourceLimitError);
+    expect(() => rendered(100_000)).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
+  });
+
+  it('renders at a maxProcessedBytes of what the render charges and refuses one byte under it, which smaller files fit', () => {
+    const total = chargedWithProvider(1000, renderedWith);
+    expect(() => renderedUnder(1000, total)).not.toThrow();
+    expect(() => renderedUnder(999, total - 1)).not.toThrow();
+    expect(() => renderedUnder(1000, total - 1)).toThrow(ResourceLimitError);
+    expect(() => renderedUnder(1000, total - 1)).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
   });
 });

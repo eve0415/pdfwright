@@ -54,7 +54,7 @@ const colorantText = (bytes: Uint8Array): string | undefined => {
 
 /** Selects which annotations are walked, how optional content is read, and the interpreter limits of the page; an option outside its type throws InvalidArgumentError. */
 export interface WalkPaintsOptions {
-  /** Whose normal appearances are walked after the page content: those that print (ISO 32000-1:2008, 12.5.3, Table 165), all, or none, the default. */
+  /** Whose normal appearances are walked after the page content: those that print (ISO 32000-1:2008, 12.5.3, Table 165), all, or none, the default. Each annotation of an Annots array an edit set, written in a page dictionary an edit set or as an object an edit set or added, is charged 1,024 processed bytes before it is read, since no parse charges it. */
   readonly annotations?: 'printable' | 'none' | 'all';
   /** `default` reads optional content under the document's default configuration, as a printing application does (8.11.4.5); `print` does so too, except that a group OCProperties OCGs lists whose usage dictionary has a Print entry with a PrintState takes that state, ON or OFF (Table 102), as MuPDF 1.25.1 prints and `renderPage`'s `print` mode draws, where Ghostscript 10.05.1 with `-dPrinted` and pdf.js apply only OFF; `ignore` reads every paint as visible, as a reader without optional content support draws it. Default `default`. */
   readonly optionalContent?: 'default' | 'ignore' | 'print';
