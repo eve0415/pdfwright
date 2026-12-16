@@ -31,7 +31,7 @@ export const loadMisplaced = (sections: ReadonlyArray<TestSection>, misplaced: R
 
 /**
  * One page, loaded with `headerValidation: 'on-read'` so that a misplaced object fails where it is read with `xref-entry-offset`.
- * Contents is [4 0 R 5 0 R 6 0 R 7 0 R]: damaged Flate data, JBIG2Decode data, the stream that draws, and a misplaced object, which ends the reading of Contents after the stream that draws.
+ * Contents is [4 0 R 5 0 R 6 0 R 7 0 R]: damaged Flate data, JBIG2Decode data, the stream that draws, and a misplaced object, which, like the first two, is left out with a warning of its own.
  * That stream draws the forms X (misplaced), Y (an object that does not parse, for an error with no reason), Z (JBIG2Decode) and W (a Filter that is not a name), paints inside marked content whose optional content configuration is misplaced, and shows text in a font whose Widths is misplaced.
  * The colour space CS0, which no content selects, has a misplaced alternate space.
  */
@@ -120,7 +120,7 @@ export const unreadableContentInternals = (): DocumentInternals => {
 export const UNREADABLE_CONTENT_WARNINGS: ReadonlyArray<InspectWarning> = [
   { code: 'content-unreadable', detail: 'content stream 0 cannot be read: invalid zlib header', reason: 'stream-data' },
   { code: 'content-unreadable', detail: 'content stream 1 cannot be read: the JBIG2Decode filter is not supported for decoding', reason: 'stream-filter' },
-  { code: 'content-unreadable', detail: "the page's Contents cannot be read: object 7 is not at its cross-reference offset", reason: 'xref-entry-offset' },
+  { code: 'content-unreadable', detail: 'content stream 3 cannot be read: object 7 is not at its cross-reference offset', reason: 'xref-entry-offset' },
   { code: 'content-unreadable', detail: 'an object cannot be read: object 8 is not at its cross-reference offset', reason: 'xref-entry-offset' },
   { code: 'content-unreadable', detail: 'an object cannot be read: unexpected keyword endobj' },
   {

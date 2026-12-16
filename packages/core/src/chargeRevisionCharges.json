@@ -1,5 +1,5 @@
 {
-  "revision": 60,
+  "revision": 61,
   "nodeCharges": {
     "searchEndstream.unkeptBlock": 1024,
     "decodeStream.unkeptEndstream": 1455,
@@ -246,6 +246,7 @@
     "renderPage.evictedFontProgram": 19574,
     "renderPage.evictedClipProgram": 13071,
     "renderPage.forwardedWarnings": 1943,
+    "renderPage.unreadableContentsItem": 1731,
     "renderPage.keptFontEntries": 139544,
     "renderPage.longFilterName": 4168,
     "renderPage.rowCacheMisses": 8854,

@@ -57,7 +57,7 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `read-observer-reentry` — A loaded document's `beforeRead` callback read an object of the document it observes.
  * - `random-access-source` — A load input with a `read` property, which makes it a RandomAccessSource, has no `byteLength` that is a non-negative safe integer, has a `read` that is not a function, or has a `maxReadBytes` that is not a safe integer of at least `sourcePageBytes`.
  * - `source-paging` — `sourcePageBytes` is not a safe integer of at least 4,096, or `sourceCacheBytes` is not a safe integer of at least twice `sourcePageBytes`.
- * - `source-read-result` — The `read` of a loaded document's RandomAccessSource returned something other than the number of bytes asked for, such as a short count or a promise.
+ * - `source-read-result` — The `read` of a loaded document's RandomAccessSource returned something other than the number of bytes asked for, such as a short count or a promise. `mustPropagate` returns true for it.
  * - `source-read-reentry` — The `read` of a loaded document's RandomAccessSource read the document it serves, or the source, again.
  * - `paged-source` — A full rewrite, `copyPage` or `placePage` was asked to copy from a document loaded from a RandomAccessSource, which holds no bytes to copy.
  * - `render-document` — `renderPage` was given a value `loadDocument` did not return.
