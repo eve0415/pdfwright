@@ -4,6 +4,7 @@ import type { StreamBytes } from '../object/streamBytes.ts';
 import { checkByteLength } from '../bytes/fixedBytes.ts';
 import { isUint8Array } from '../bytes/isUint8Array.ts';
 import { SpanCursor } from '../bytes/spanCursor.ts';
+import { allocate, allocateBytes } from '../error/allocation.ts';
 import { isSourceStreamBytes } from '../object/streamBytes.ts';
 
 /** The matte a row was preblended with and the decoded soft-mask alpha of each of its pixels. */
@@ -46,8 +47,8 @@ const unblendPixel = (components: Float64Array, matte: ReadonlyArray<number>, al
 
 const convertRow16 = (input: Uint8Array, parameters: RowParameters, result: Uint8Array): void => {
   const { width, channels, transform } = parameters;
-  const source = new Uint16Array(width * channels);
-  const converted = new Uint16Array(width * 4);
+  const source = allocate(Uint16Array, width * channels, "a row of an image's 16-bit samples");
+  const converted = allocate(Uint16Array, width * 4, "a row of an image's converted 16-bit samples");
   for (let index = 0; index < source.length; index++) {
     source[index] = readImageSample(input, index, 16);
   }
@@ -80,7 +81,7 @@ const pixelDecoder = (parameters: RowParameters): ((input: Uint8Array, pixel: nu
 export const convertImageRow = (input: Uint8Array, parameters: RowParameters): Uint8Array => {
   const { width, bits, transform, decode, matte } = parameters;
   const outputBits = bits === 16 ? 16 : 8;
-  const result = new Uint8Array(width * 4 * (outputBits / 8));
+  const result = allocateBytes(width * 4 * (outputBits / 8), "a row of an image's converted samples");
   if (decode === undefined && matte === undefined && bits === 8) {
     transform.convertRow8(input, result, width);
     return result;
@@ -127,7 +128,7 @@ export const imageByteRows = function* (input: StreamBytes, rowBytes: number): G
       yield first;
       continue;
     }
-    const row = new Uint8Array(rowBytes);
+    const row = allocateBytes(rowBytes, 'an image row split across spans');
     row.set(first);
     let filled = first.length;
     while (filled < rowBytes) {

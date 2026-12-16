@@ -1,5 +1,6 @@
 import type { Xyz } from './iccStructure.ts';
 
+import { allocate } from '../error/allocation.ts';
 import { InvalidProfileError } from '../error/invalidProfileError.ts';
 
 import { iccSignature } from './iccSignature.ts';
@@ -40,7 +41,7 @@ const readSampledCurve = (view: DataView, offset: number, limit: number): ReadCu
   if (count === 1) {
     return { curve: { kind: 'gamma', gamma: view.getUint16(offset + 12) / 256 }, consumed: 14 };
   }
-  const values = new Uint16Array(count);
+  const values = allocate(Uint16Array, count, "an ICC curve's samples");
   for (let index = 0; index < count; index++) {
     values[index] = view.getUint16(offset + 12 + index * 2);
   }
