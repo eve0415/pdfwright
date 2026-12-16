@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest';
 
 const SOURCE = path.join(path.dirname(import.meta.dirname), 'packages', 'core', 'src');
 
-// The modules that route each typed array or ArrayBuffer whose length the input, a limit the caller can raise or a render reservation sets through `allocate` or `allocateBytes` (packages/core/src/error/allocation.ts), as #409, #410, #411 and #414 converted them, so that the engine's refusal is a ResourceLimitError with reason `allocation-failed` (CWE-755) rather than a bare RangeError.
+// The modules that route each typed array or ArrayBuffer whose length the input, a limit the caller can raise or a render reservation sets through `allocate` or `allocateBytes` (packages/core/src/error/allocation.ts), as #409, #410, #411 and #414 converted them and as render/renderPage.ts allocates the page buffer, so that the engine's refusal is a ResourceLimitError with reason `allocation-failed` (CWE-755) rather than a bare RangeError.
 const CONVERTED = [
   'bytes/byteWriter.ts',
   'bytes/fixedBytes.ts',
@@ -50,6 +50,7 @@ const CONVERTED = [
   'render/page/drawPath.ts',
   'render/page/glyphUnion.ts',
   'render/page/pageRender.ts',
+  'render/renderPage.ts',
   'render/scan.ts',
   'render/shading/meshTriangles.ts',
   'render/transparency/frames.ts',
