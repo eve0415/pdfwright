@@ -186,7 +186,7 @@ export class FullRewriter {
 
   private reportJunk(): void {
     const { source } = this.input.store;
-    const startxref = locateStartxref(source, this.input.store.parseLimits.maxTokenBytes);
+    const startxref = locateStartxref(source, this.input.store.parseLimits);
     const eof = startxref === undefined ? undefined : locatedEofEnd(source, startxref.keyword);
     const trailing = eof !== undefined && !blank(source.chunks(eof, source.length));
     if (this.input.structure.headerOffset > 0 || trailing) {

@@ -46,6 +46,7 @@ const read = (text: string, { offset = 0, chunk = 0, maxNesting = 256 }: ReadOpt
       // Classic sections report entry lengths through the result, not through warnings.
     },
     maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES,
+    maxObjectBytes: Number.POSITIVE_INFINITY,
     names: new Map(),
     maxNesting,
     maxObjectValues: DEFAULT_MAX_OBJECT_VALUES,

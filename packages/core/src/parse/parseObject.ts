@@ -1,6 +1,6 @@
 import type { WorkBudget } from '../error/workBudget.ts';
 import type { PdfDirectObject } from '../object/pdfObject.ts';
-import type { LexContext, Lexer, Token } from './lexer.ts';
+import type { LexLimits, Lexer, Token } from './lexer.ts';
 
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
@@ -69,7 +69,7 @@ const checkDepth = (depth: number, maxNesting: number): void => {
 export const DEFAULT_MAX_OBJECT_VALUES: number = 100_000;
 
 /** Limits shared by initial reads and re-parses of file objects. */
-export interface FileParseLimits extends Pick<LexContext, 'maxTokenBytes'> {
+export interface FileParseLimits extends LexLimits {
   readonly maxNesting: number;
   readonly maxObjectValues: number;
 }

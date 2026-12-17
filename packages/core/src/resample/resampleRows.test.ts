@@ -57,6 +57,10 @@ const recorded = (rows: ReadonlyArray<ReadonlyArray<number>>, events: Array<stri
 const blockValue = (x: number, y: number, component: number): number => (x * x * 7 + y * y * 13 + x * y * 3 + component * 89) % 256;
 const imageValue = (x: number, y: number, component: number): number => (x * x * 37 + y * y * 101 + x * y * 13 + component * 71 + x * 5) % 256;
 
+// Sample (x, y), component c, of the sources of the recorded codes, and an alpha with zeros for `alpha: 'last'`.
+const sourceValue = (x: number, y: number, component: number): number => (x * x * 7 + y * y * 13 + x * y * 3 + component * 89 + x * 5) % 256;
+const sourceAlpha = (x: number, y: number): number => [255, 0, 128, 0, 255, 64, 255][(x * 3 + y) % 7] ?? 0;
+
 // The codes of the next row a generator yields, or none once it is done.
 const nextCodes = (rows: Generator<Uint8Array>): Array<number> => {
   const step = rows.next();
@@ -353,6 +357,64 @@ describe('resampleRows', () => {
       [145, 173, 116, 106, 134, 162, 156, 99, 170, 157, 100, 171],
       [169, 154, 55, 151, 137, 80, 101, 172, 179, 80, 109, 116],
     ]);
+  });
+
+  describe('codes', () => {
+    // The codes were recorded from the reducer that looked up each sample's target samples by division, so that its horizontal pass can change without the comparison becoming one with itself.
+    it.each([
+      [
+        '8 by 4 RGB onto 2 by 2, a whole ratio',
+        8,
+        4,
+        3,
+        false,
+        2,
+        2,
+        [
+          [41, 130, 155, 135, 160, 121],
+          [128, 153, 114, 118, 111, 136],
+        ],
+      ],
+      [
+        '13 by 7 gray with alpha, some 0, onto 5 by 3',
+        13,
+        7,
+        1,
+        true,
+        5,
+        3,
+        [
+          [29, 145, 123, 140, 102, 123, 96, 153, 168, 109],
+          [163, 132, 147, 127, 155, 143, 97, 133, 117, 131],
+          [184, 133, 153, 144, 171, 144, 99, 123, 115, 170],
+        ],
+      ],
+      [
+        '11 by 3 gray onto 10 by 2',
+        11,
+        3,
+        1,
+        false,
+        10,
+        2,
+        [
+          [6, 22, 56, 105, 172, 115, 98, 152, 122, 162],
+          [41, 62, 99, 153, 147, 94, 159, 93, 161, 81],
+        ],
+      ],
+      ['7 by 2 samples of 5 components onto 3 by 1', 7, 2, 5, false, 3, 1, [[18, 107, 196, 29, 118, 93, 182, 88, 104, 156, 130, 109, 162, 141, 102]]],
+      ['6 by 5 RGB with alpha, some 0, onto 1 by 1', 6, 5, 3, true, 1, 1, [[121, 136, 138, 132]]],
+    ])('reduces %s', (_, width, height, components, alpha, targetWidth, targetHeight, codes) => {
+      const channels = components + (alpha ? 1 : 0);
+      const rows = Array.from({ length: height }, (_, y) =>
+        Array.from({ length: width * channels }, (_, at) =>
+          alpha && at % channels === components ? sourceAlpha(Math.floor(at / channels), y) : sourceValue(Math.floor(at / channels), y, at % channels),
+        ),
+      );
+      expect(resample(rows, { width, height, components, bitsPerComponent: 8, alpha: alpha ? 'last' : 'none', targetWidth, targetHeight })).toStrictEqual(
+        codes,
+      );
+    });
   });
 
   describe('properties', () => {

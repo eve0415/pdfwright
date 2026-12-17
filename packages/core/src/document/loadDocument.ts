@@ -100,6 +100,11 @@ export interface LoadOptions {
   maxObjectValues?: number;
   /** Most source bytes in one file-syntax name, number or keyword, including the slash and escapes in a name; default 65,536. */
   maxTokenBytes?: number;
+  /**
+   * Most decoded bytes of the literal strings, hexadecimal strings and names that one parse of file syntax allocates: an indirect object, an object-stream member, a trailer, a cross-reference stream dictionary, a parse made by the reconstruction of a damaged file, or a page's boxes read again at save. Counted as the bytes the values hold rather than their source bytes, which an octal escape makes up to four times as long and hexadecimal digits twice, and a name at its decoded length whether or not the document's table of shared names already holds it; each is checked before it is allocated. Stream data is not counted, and content streams are bounded by `maxDecodedBytes` instead.
+   * Unbounded by default and when `Infinity`, the value `limits` reports for an unbounded parse. Past it, ResourceLimitError with reason `max-object-bytes`, which fails the load when the trailer or the page tree passes it, and the read of an object that passes it later; a value other than a non-negative safe integer or `Infinity` throws InvalidArgumentError.
+   */
+  maxObjectBytes?: number;
   /** Most members one object stream may declare; default 100,000. */
   maxObjectStreamMembers?: number;
   /**
@@ -189,6 +194,8 @@ export interface DocumentLimits {
   readonly maxPageTreeDepth: number;
   readonly maxObjectValues: number;
   readonly maxTokenBytes: number;
+  /** `Infinity` when the option was absent, null or `Infinity`, which leaves the parse unbounded; the option accepts it back. */
+  readonly maxObjectBytes: number;
   readonly maxObjectStreamMembers: number;
   readonly maxPinnedObjectStreamBytes: number;
   readonly maxProcessedBytes: number;
@@ -316,7 +323,7 @@ export interface LoadedDocument {
    */
   encodedStream: (reference: PdfReference) => EncodedStream;
   /**
-   * Reads an image XObject's rows one at a time, top first, each `ceil(Width × components × BitsPerComponent / 8)` bytes of packed samples (ISO 32000-1:2008, 8.9.3), or for a DCTDecode image the JPEG frame's width times its components, with the filters and their predictors undone, holding one row and each filter's working bytes rather than the decoded image, and for a converted image the whole encoded data the read generates. Each row is a fresh array the caller owns.
+   * Reads an image XObject's rows one at a time, top first, each `ceil(Width × components × BitsPerComponent / 8)` bytes of packed samples (ISO 32000-1:2008, 8.9.3), or for a DCTDecode image the JPEG frame's width times its components, with the filters and their predictors undone, holding one row and each filter's working bytes rather than the decoded image, and for a converted image the whole encoded data the read generates. Each row is a fresh array the caller owns. A row the engine cannot allocate, which an `options.maxRowBytes` above the default can admit, throws ResourceLimitError with reason `allocation-failed` from the step that reads it, which `mustPropagate` lets through.
    * The generator carries the layout of the rows as `ImageRowsLayout` describes it, `width`, `height`, `components`, `bitsPerComponent`, `rowBytes` and `colorSpaceFamily`, which the call resolves before it returns, so reading them follows, charges and reports nothing; for a DCTDecode image, `width`, `height` and `rowBytes` give the JPEG frame. An Indexed image's samples are indices into its lookup table (ISO 32000-1:2008, 8.6.6.3): Decode maps each to its index (8.9.5.2, Table 90) and the caller expands it through the table before averaging; for every other family Decode is the caller's to apply to the codes, after averaging when it downscales, so a DeviceGray image with `/Decode [1 0]` reads code 0 as white.
    * The call resolves the stream, its filters, its geometry and the decode parameters its filters read, telling `options.onIndirectRead` of each indirect reference it follows, and checks `options`, those decode parameters and every row size, throwing what any of them refuses, as `decodeStream` would refuse the decode parameters, before it returns. Rows are decoded as the generator is read: each step runs under budgets of the document's limits, with `options.maxProcessedBytes` when it is lower, that the read keeps for itself across its steps, and a step run inside an entry of a budget from `createBudget` on the document charges that budget too, the image bytes of a conversion that generates the data included, which, once it has run out, refuses a step inside its entry before it decodes anything. A step run while a call on the document capped by its `maxProcessedBytes` option runs counts against that cap too. Through a filter that decodes, the read is charged the encoded data and every byte of each chunk of up to 64 KiB that a filter or predictor decodes, and decodes no chunk past the one that holds the last row but, with `options.onWarning` and a FlateDecode filter in the chain, those of the step after it, which `ImageRowsOptions.onWarning` describes, of at most 64 KiB, so a read of every row is charged less than `decodeStream` only when the decoded data runs past them; with no filter or the Identity crypt filter alone, nothing decodes, and the read is charged the encoded data once, bytes past the last row included, and nothing for the copy `decodeStream` charges when it copies the data.
    * Data that ends before Height rows yields every whole row and then throws ParseError with reason `image-truncated` whose offset is the length of the decoded data; a filter's own error for damaged data, such as a deflate stream cut short, ParseError with reason `stream-data` at the offset `decodeStream` reports, is thrown once the rows before it are yielded, unless every row came first. A filter that ends or fails reads on through the output of the filters before it, so that an earlier filter's error takes precedence as in `decodeStream`, but only while each of those outputs is within the document's `maxDecodedBytes`, past which `decodeStream` throws `max-decoded-bytes`; there the read throws the error of the filter that read on, or ends without one after that filter's end of data, and the rows it yielded stand, so it can yield rows `decodeStream` refuses. No chunk past the one that holds the last row is decoded without `options.onWarning`, and damage after the last row is not reported; with it, a limit, a stop or damage that the step after the last row meets ends the read without error, and FlateDecode trailer warnings go to `options.onWarning` only when every filter has reached its end within that step.
@@ -365,6 +372,12 @@ const count = (value: number | undefined, fallback: number, name: string): numbe
     throw new InvalidArgumentError(`${name} must be a non-negative integer`);
   }
   return result;
+};
+
+// A limit that is unbounded when absent, null from an untyped caller, as a null leaves every other limit at its default, or the Infinity that `limits` reports for it.
+const unboundedCount = (value: number | undefined, name: string): number => {
+  const given: unknown = value;
+  return given === undefined || given === null || given === Number.POSITIVE_INFINITY ? Number.POSITIVE_INFINITY : count(value, 0, name);
 };
 
 const headerValidation = (value: unknown): 'all' | 'on-read' => {
@@ -446,6 +459,7 @@ const sessionOptions = (options: LoadOptions, sourceLength: number): LoadSession
     maxNesting: count(options.maxNesting, 256, 'maxNesting'),
     maxObjectValues: count(options.maxObjectValues, DEFAULT_MAX_OBJECT_VALUES, 'maxObjectValues'),
     maxTokenBytes: count(options.maxTokenBytes, DEFAULT_MAX_TOKEN_BYTES, 'maxTokenBytes'),
+    maxObjectBytes: unboundedCount(options.maxObjectBytes, 'maxObjectBytes'),
     maxObjectStreamMembers: count(options.maxObjectStreamMembers, 100_000, 'maxObjectStreamMembers'),
     parsedObjectCacheBytes: count(options.parsedObjectCacheBytes, 8 * 1024 * 1024, 'parsedObjectCacheBytes'),
     generationMismatch: options.generationMismatch ?? 'error',
@@ -1002,18 +1016,8 @@ const resourcesAbsence = (store: ObjectResolver): ((entry: PageEntry) => boolean
  * Encrypted documents throw EncryptedDocumentError.
  */
 export const loadDocument = (input: Uint8Array | ReadonlyArray<Uint8Array> | RandomAccessSource, options: LoadOptions = {}): LoadedDocument => {
-  // A null from an untyped caller leaves the allowance unbounded, as a null leaves every other limit at its default, and so does the Infinity that `limits` reports for it.
-  const sourceReadBytes: unknown = options.maxSourceReadBytes;
-  const maxSourceReadBytes =
-    sourceReadBytes === undefined || sourceReadBytes === null || sourceReadBytes === Number.POSITIVE_INFINITY
-      ? Number.POSITIVE_INFINITY
-      : count(options.maxSourceReadBytes, 0, 'maxSourceReadBytes');
-  // A null leaves the cap unbounded, as it leaves every other limit at its default, and so does the Infinity that `limits` reports for it.
-  const heldBytes: unknown = options.maxHeldBytes;
-  const maxHeldBytes =
-    heldBytes === undefined || heldBytes === null || heldBytes === Number.POSITIVE_INFINITY
-      ? Number.POSITIVE_INFINITY
-      : count(options.maxHeldBytes, 0, 'maxHeldBytes');
+  const maxSourceReadBytes = unboundedCount(options.maxSourceReadBytes, 'maxSourceReadBytes');
+  const maxHeldBytes = unboundedCount(options.maxHeldBytes, 'maxHeldBytes');
   // What the source's reads count against when an operation on another document makes them, which holds neither the source's pages nor the document.
   const allowance: SourceAllowance = { maxSourceReadBytes };
   const source = new ByteSource(input, isOfferedSource(input) ? sourcePaging(options, allowance) : undefined);
@@ -1150,6 +1154,7 @@ const load = (
       maxPageTreeDepth,
       maxObjectValues: session.options.maxObjectValues,
       maxTokenBytes: session.options.maxTokenBytes,
+      maxObjectBytes: session.options.maxObjectBytes,
       maxObjectStreamMembers: session.options.maxObjectStreamMembers,
       maxPinnedObjectStreamBytes: session.options.maxPinnedObjectStreamBytes,
       maxProcessedBytes: limits.maxProcessedBytes,

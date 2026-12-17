@@ -1,5 +1,7 @@
 import type { Matrix } from '../../content/matrix.ts';
+import type { ParseReason } from '../../error/parseError.ts';
 import type { ResourceLimitReason } from '../../error/resourceLimitError.ts';
+import type { UnsupportedFeatureReason } from '../../error/unsupportedFeatureError.ts';
 import type { OutlineFont } from '../../font/drawFont.ts';
 import type { FontGlyph } from '../../font/fontModel.ts';
 import type { FontSource, PdfStream } from '../../font/fontValues.ts';
@@ -18,7 +20,7 @@ import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts'
 import { readDecodeInputs } from '../../filter/decodeStream.ts';
 import { CharstringRefusalError } from '../../font/cff/charstring.ts';
 import { readDescriptorEntry } from '../../font/fontDescriptor.ts';
-import { decodedData, latin1, nameOf } from '../../font/fontValues.ts';
+import { decodedDataOrError, latin1, nameOf } from '../../font/fontValues.ts';
 import { readPostNames } from '../../font/trueType/postNames.ts';
 import { findTable, sfntReader } from '../../font/trueType/sfnt.ts';
 import { pdfName } from '../../object/pdfObject.ts';
@@ -64,22 +66,25 @@ export type CannotDrawReason = 'not-embedded' | 'type1' | 'cff2' | 'unsupported-
 /** Why a font's program as a whole cannot be drawn: a CannotDrawReason other than `cid-unknown`, which concerns one code, with `damaged` meaning that the program or the object or stream that holds it cannot be read. */
 export type ProgramCannotDrawReason = Exclude<CannotDrawReason, 'cid-unknown'>;
 
+/** The reason of the ParseError or UnsupportedFeatureError that made a program or a glyph one that cannot be drawn, as `errorReason` gives it: present only when such an error with a reason was caught, so never for a program that is not embedded, a Type 1 program, or one refused without an error, such as an OpenType program whose only outlines are a CFF2 table. */
+export type CannotDrawErrorReason = ParseReason | UnsupportedFeatureReason;
+
 /**
  * Whether a font's program as a whole can be drawn, as FontOutlines `program` gives it:
  * - `drawable`: the program was read, or the font is a Type 3 font, whose glyphs are content streams; single glyphs may still give `cannot-draw`, for a charstring or glyf entry that cannot be read, a CID that is unknown, a charset or built-in encoding that is not read or cannot be read, or a CIDToGIDMap that cannot be read;
- * - `cannot-draw`: no glyph can be drawn from it, for the reason given, with a detail;
+ * - `cannot-draw`: no glyph can be drawn from it, for the reason given, with a detail and, when an error with a reason stopped the read, `errorReason`, such as `xref-entry-offset` for a FontFile2 object that is not at its cross-reference offset (ISO 32000-1:2008, 7.5.4 and 9.9);
  * - `not-kept`: the program, or what its glyphs need parsed from it, does not fit the bytes the FontPrograms store holds, with a detail saying how much it counts; its glyphs give `not-kept`.
  */
 export type ProgramStatus =
   | { readonly kind: 'drawable' }
-  | { readonly kind: 'cannot-draw'; readonly reason: ProgramCannotDrawReason; readonly detail: string }
+  | { readonly kind: 'cannot-draw'; readonly reason: ProgramCannotDrawReason; readonly detail: string; readonly errorReason?: CannotDrawErrorReason }
   | { readonly kind: 'not-kept'; readonly detail: string };
 
 /**
  * A glyph's outline, or why it has none:
  * - `outline`: the path in glyph space, whose units are a thousandth of text space (ISO 32000-1:2008, 9.2.4), the glyph's index in the program, `programAdvance`, the advance width the font program itself gives the glyph in glyph space (undefined for a TrueType program without horizontal metrics), and `pdfWidth`;
  * - `type3`: the font is a Type 3 font, whose glyphs are content streams (9.6.5);
- * - `cannot-draw`: the reason, a detail, the offset in the program when the reason is damage there, and `pdfWidth`, so that a box of the right size can stand in for the glyph;
+ * - `cannot-draw`: the reason, a detail, the offset in the program when the reason is damage there, `pdfWidth`, so that a box of the right size can stand in for the glyph, and `errorReason` when an error with a reason made the program or the glyph one that cannot be drawn;
  * - `refused`: reading the outline of the glyph at index `glyph` in the program passed a limit that bounds one outline, the ResourceLimitError `error` with a `glyph-outline-*` reason, and `pdfWidth`;
  * - `not-kept`: the program, or the cmap subtables or post names selecting the glyph need, does not fit the FontPrograms store, with a detail and `pdfWidth`.
  *
@@ -100,6 +105,7 @@ export type GlyphOutlineResult =
       readonly detail: string;
       readonly offset: number | undefined;
       readonly pdfWidth: number | undefined;
+      readonly errorReason?: CannotDrawErrorReason;
     }
   | { readonly kind: 'refused'; readonly glyph: number; readonly error: ResourceLimitError; readonly pdfWidth: number | undefined }
   | { readonly kind: 'not-kept'; readonly detail: string; readonly pdfWidth: number | undefined };
@@ -117,7 +123,12 @@ interface Refusal {
   readonly reason: CannotDrawReason | 'not-kept';
   readonly detail: string;
   readonly offset: number | undefined;
+  readonly errorReason?: CannotDrawErrorReason;
 }
+
+// The errorReason entry of a result for an error with `reason`, none when it has none.
+const errorReasonOf = (reason: CannotDrawErrorReason | undefined): { readonly errorReason?: CannotDrawErrorReason } =>
+  reason === undefined ? {} : { errorReason: reason };
 
 /** The outlines of one font's glyphs. */
 export interface FontOutlines {
@@ -132,10 +143,22 @@ export interface FontOutlines {
 type Program =
   | { readonly kind: 'cff'; readonly cff: CffOutlines; readonly tables: ((tag: string) => Uint8Array | undefined) | undefined }
   | { readonly kind: 'truetype'; readonly outlines: TrueTypeOutlines; readonly tables: (tag: string) => Uint8Array | undefined }
-  | { readonly kind: 'none'; readonly reason: ProgramCannotDrawReason; readonly detail: string; readonly offset: number | undefined }
+  | {
+      readonly kind: 'none';
+      readonly reason: ProgramCannotDrawReason;
+      readonly detail: string;
+      readonly offset: number | undefined;
+      readonly errorReason?: CannotDrawErrorReason;
+    }
   | { readonly kind: 'not-kept'; readonly detail: string };
 
-const none = (reason: ProgramCannotDrawReason, detail: string, offset?: number): Program => ({ kind: 'none', reason, detail, offset });
+const none = (reason: ProgramCannotDrawReason, detail: string, offset?: number, errorReason?: CannotDrawErrorReason): Program => ({
+  kind: 'none',
+  reason,
+  detail,
+  offset,
+  ...errorReasonOf(errorReason),
+});
 
 const notKept = (detail: string): Program => ({ kind: 'not-kept', detail });
 
@@ -208,13 +231,13 @@ const doesNotFit = (what: string, bytes: number, store: FontPrograms<KeptProgram
     ? `${what} counts ${String(bytes)} bytes, which does not fit the ${String(store.maxBytes)} bytes held for font programs`
     : `${what} counts ${String(bytes)} bytes, which does not fit the ${String(store.maxBytes)} bytes held for font programs beside the ${String(store.pinnedSize)} bytes of the programs fontProvider gave`;
 
-// The reason a program that fails to read cannot be drawn: damage for a ParseError, CFF2 or another unread feature for an UnsupportedFeatureError.
+// The reason a program that fails to read cannot be drawn: damage for a ParseError, CFF2 or another unread feature for an UnsupportedFeatureError, with the error's own reason, such as `font-invalid` or `font-cff-synthetic`.
 const refusal = (error: unknown): Program | undefined => {
   if (error instanceof ParseError) {
-    return none('damaged', error.message, error.offset);
+    return none('damaged', error.message, error.offset, error.reason);
   }
   if (error instanceof UnsupportedFeatureError) {
-    return none(error.reason === 'font-cff2' ? 'cff2' : 'unsupported-program', error.message);
+    return none(error.reason === 'font-cff2' ? 'cff2' : 'unsupported-program', error.message, undefined, error.reason);
   }
   return undefined;
 };
@@ -302,10 +325,11 @@ const descriptorEntries = (source: FontSource, font: OutlineFont): DescriptorEnt
 type ProgramLocation = { readonly kind: 'stream'; readonly key: string; readonly stream: PdfStream; readonly subtype: string } | Program;
 
 // ISO 32000-1:2008, Table 122 and Table 126: FontFile holds a Type 1 program, FontFile2 a TrueType program, and FontFile3 a program its Subtype names, Type1C and CIDFontType0C bare CFF and OpenType (PDF 1.6) an OpenType font.
-// The first of FontFile3 and FontFile2 that is a stream is read, FontFile only when neither is; an entry looked at whose object cannot be read, or a FontFile3 Subtype that cannot be read, makes the program one that cannot be read, `damaged`.
+// The first of FontFile3 and FontFile2 that is a stream is read, FontFile only when neither is; an entry looked at whose object cannot be read, or a FontFile3 Subtype that cannot be read, makes the program one that cannot be read, `damaged`, with the reason of the first such read's error, such as `xref-entry-offset` for an object that is not at its cross-reference offset (7.5.4).
 // The key names the entry and the stream's reference under the document's object revision, so that every descriptor naming one stream shares it.
 const locateProgram = (source: FontSource, descriptor: DescriptorEntries): ProgramLocation => {
-  const damage: Array<string> = [];
+  // The first read that fails, by its error's message and reason.
+  let damage: { readonly message: string; readonly reason: CannotDrawErrorReason | undefined } | undefined;
   const read = (value: PdfDirectObject | undefined): PdfObject | undefined => {
     try {
       return source.objects.deref(value);
@@ -313,7 +337,7 @@ const locateProgram = (source: FontSource, descriptor: DescriptorEntries): Progr
       if (!unreadable(error)) {
         throw error;
       }
-      damage.push(error.message);
+      damage ??= { message: error.message, reason: error.reason };
       return undefined;
     }
   };
@@ -325,9 +349,8 @@ const locateProgram = (source: FontSource, descriptor: DescriptorEntries): Progr
   const chosen = fontFile3 ?? stream(descriptor.fontFile2);
   const type1 = chosen === undefined && stream(descriptor.fontFile) !== undefined;
   const subtype = fontFile3 === undefined ? 'FontFile2' : nameOf(read(fontFile3.stream.dictionary.get(SUBTYPE)));
-  const [first] = damage;
-  if (first !== undefined) {
-    return none('damaged', `the font program cannot be read: ${first}`);
+  if (damage !== undefined) {
+    return none('damaged', `the font program cannot be read: ${damage.message}`, undefined, damage.reason);
   }
   if (chosen === undefined) {
     return type1 ? none('type1', 'the font embeds a Type 1 program, which is not read') : none('not-embedded', 'the font embeds no program');
@@ -369,17 +392,18 @@ const decodeProgram = (source: FontSource, location: Extract<ProgramLocation, { 
       }
     }
   }
-  let data: Uint8Array | string;
+  let data: Uint8Array | ParseError | UnsupportedFeatureError;
   try {
-    data = decodedData({ objects: source.objects, maxDecodedBytes: limit, maxNesting: source.maxNesting }, location.stream);
+    data = decodedDataOrError({ objects: source.objects, maxDecodedBytes: limit, maxNesting: source.maxNesting }, location.stream);
   } catch (error) {
     if (error instanceof ResourceLimitError && error.reason === 'max-decoded-bytes' && limit < source.maxDecodedBytes) {
       return { program: notKept(`the decoded font program passes the ${String(maxBytes)} bytes held for font programs`), data: new Uint8Array(0) };
     }
     throw error;
   }
-  if (typeof data === 'string') {
-    return { program: none('damaged', `the font program stream cannot be decoded: ${data}`), data: new Uint8Array(0) };
+  // A stream that cannot be decoded keeps the reason of the error, such as `stream-data` or `stream-filter` (ISO 32000-1:2008, 7.4).
+  if (data instanceof ParseError || data instanceof UnsupportedFeatureError) {
+    return { program: none('damaged', `the font program stream cannot be decoded: ${data.message}`, undefined, data.reason), data: new Uint8Array(0) };
   }
   const bytes = data;
   const { subtype } = location;
@@ -469,19 +493,20 @@ const unsupported = (detail: string): Refusal => ({ reason: 'unsupported-program
 const pdfWidthOf = (glyph: FontGlyph): number | undefined => (glyph.width === undefined ? undefined : glyph.width * 1000);
 
 // A cannot-draw result, with the code's width from the font dictionary.
-const cannotDraw = (glyph: FontGlyph, reason: CannotDrawReason, detail: string, offset?: number): GlyphOutlineResult => ({
+const cannotDraw = (glyph: FontGlyph, reason: CannotDrawReason, detail: string, offset?: number, errorReason?: CannotDrawErrorReason): GlyphOutlineResult => ({
   kind: 'cannot-draw',
   reason,
   detail,
   offset,
   pdfWidth: pdfWidthOf(glyph),
+  ...errorReasonOf(errorReason),
 });
 
 // A result for a glyph whose index cannot be found.
 const refusedResult = (glyph: FontGlyph, refusal: Refusal): GlyphOutlineResult =>
   refusal.reason === 'not-kept'
     ? { kind: 'not-kept', detail: refusal.detail, pdfWidth: pdfWidthOf(glyph) }
-    : cannotDraw(glyph, refusal.reason, refusal.detail, refusal.offset);
+    : cannotDraw(glyph, refusal.reason, refusal.detail, refusal.offset, refusal.errorReason);
 
 // The matrix from a program's units to glyph space, a thousand units to the text space unit.
 const toGlyphSpace = ([a, b, c, d, e, f]: Matrix): Matrix => [a * 1000, b * 1000, c * 1000, d * 1000, e * 1000, f * 1000];
@@ -495,7 +520,7 @@ const toGlyphSpace = ([a, b, c, d, e, f]: Matrix): Matrix => [a * 1000, b * 1000
  * A CID or name no glyph has selects glyph 0, .notdef, as does an index past the program's glyphs.
  * `replacement`, when given, is read in place of the program the descriptor embeds, as if the descriptor embedded it. For a simple font, an sfnt is read as a FontFile2 or FontFile3 OpenType program is, by its `CFF ` or glyf outlines, and anything else as a bare CFF program, FontFile3 Type1C, each through the selection above. For a Type 0 font only a CID-keyed CFF program is used, bare or in an sfnt, its charset mapping each CID to a glyph whatever the descendant's Subtype; any other program gives `unsupported-program`, or `cff2` for CFF2 outlines, for every glyph, since a CIDFontType2's CIDToGIDMap names glyphs of the program it was made for. A Type 3 font ignores it.
  * Results are kept in `cache` under the font's instance key (OutlineFont `instance`) whichever program gave them; a program that cannot be drawn as a whole keeps nothing there, so a replacement read after it can share the cache.
- * The program is kept in `programs`, a FontPrograms store, shared by every font that reads it: a program the descriptor embeds is keyed by its stream's reference under the document's object revision and read, through `decodedData` under the smaller of `maxDecodedBytes` and the bytes the store holds, when it is first needed and again, charged again, whenever the store has dropped it to make room for another; `replacement` is kept under the Uint8Array itself, pinned, so that it is never dropped and a Uint8Array given for several fonts is read and counted once; since it keeps the whole buffer it lies in alive, its data is counted as that buffer's length, once for all the programs pinned under views of one buffer. The fonts sharing a program share the cmap subtable lookups, post names and refused glyphs parsed from it, and the component glyphs a TrueType program keeps for reuse, which are counted as they are parsed or kept; a font keeps none of them itself, so a dropped program frees them. `programs` is a store of the returned value's own by default.
+ * The program is kept in `programs`, a FontPrograms store, shared by every font that reads it: a program the descriptor embeds is keyed by its stream's reference under the document's object revision and read, through `decodedDataOrError` under the smaller of `maxDecodedBytes` and the bytes the store holds, when it is first needed and again, charged again, whenever the store has dropped it to make room for another; `replacement` is kept under the Uint8Array itself, pinned, so that it is never dropped and a Uint8Array given for several fonts is read and counted once; since it keeps the whole buffer it lies in alive, its data is counted as that buffer's length, once for all the programs pinned under views of one buffer. The fonts sharing a program share the cmap subtable lookups, post names and refused glyphs parsed from it, and the component glyphs a TrueType program keeps for reuse, which are counted as they are parsed or kept; a font keeps none of them itself, so a dropped program frees them. `programs` is a store of the returned value's own by default.
  * Of the font descriptor, read once when the returned value is made, it keeps the symbolic and nonsymbolic Flags and the references of FontFile, FontFile2 and FontFile3, not the dictionary, so that what a font keeps does not grow with its descriptor.
  * A program the descriptor embeds whose stream states its decoded length, Length1 for FontFile2 or else DL, as a direct positive integer no greater than that limit, has the store make room for that length and PROGRAM_BYTES before it is decoded, dropping unpinned programs least recently used first, and nothing when the length does not fit beside the pinned programs; a length that understates leaves the rest to be dropped once the program is counted, and one that overstates drops programs that are then read again when needed, charged again.
  * A program, or a part of it parsed on demand, that does not fit the store beside its pinned programs gives `not-kept` for the program and for every glyph that needs it, and is not kept; so does a program decoding past the bytes the store holds when that is less than `maxDecodedBytes`. What cannot be drawn or kept is also remembered by the returned value, so that it is not read again for the font. A component glyph of a TrueType program is kept for reuse only once the store counts REUSED_UNIT_BYTES for each unit it counts against MAX_REUSED_POINTS, dropping other programs to make room; one that does not fit beside the pinned programs is not kept, and its glyph is drawn all the same, the component read again, charged again, wherever it is placed again.
@@ -612,7 +637,7 @@ export const fontOutlines = (
         return glyph.code;
       }
       if (encoding instanceof ParseError) {
-        return { reason: 'damaged', detail: encoding.message, offset: encoding.offset };
+        return { reason: 'damaged', detail: encoding.message, offset: encoding.offset, ...errorReasonOf(encoding.reason) };
       }
       return encoding.kind === 'encoding' ? (encoding.glyphs[glyph.code] ?? 0) : unsupported(encoding.detail);
     }
@@ -746,7 +771,7 @@ export const fontOutlines = (
       if (error instanceof CharstringRefusalError) {
         result = cannotDraw(glyph, 'damaged', error.message, error.offset);
       } else if (error instanceof ParseError) {
-        result = cannotDraw(glyph, 'damaged', error.message, error.offset);
+        result = cannotDraw(glyph, 'damaged', error.message, error.offset, error.reason);
       } else if (error instanceof ResourceLimitError && OUTLINE_LIMITS.includes(error.reason)) {
         // A refusal is kept only while it fits: the glyph's code costs a byte of an array of one per glyph, made on the first refusal, and the first error for each limit REFUSAL_ERROR_BYTES.
         const first = !kept.firstRefusals.has(error.reason);
@@ -776,7 +801,7 @@ export const fontOutlines = (
     program: () => {
       const { program } = programOf();
       if (program.kind === 'none') {
-        return { kind: 'cannot-draw', reason: program.reason, detail: program.detail };
+        return { kind: 'cannot-draw', reason: program.reason, detail: program.detail, ...errorReasonOf(program.errorReason) };
       }
       return program.kind === 'not-kept' ? { kind: 'not-kept', detail: program.detail } : { kind: 'drawable' };
     },
@@ -787,7 +812,7 @@ export const fontOutlines = (
       const kept = programOf();
       const chosen = kept.program;
       if (chosen.kind === 'none') {
-        return cannotDraw(glyph, chosen.reason, chosen.detail, chosen.offset);
+        return cannotDraw(glyph, chosen.reason, chosen.detail, chosen.offset, chosen.errorReason);
       }
       if (chosen.kind === 'not-kept') {
         return { kind: 'not-kept', detail: chosen.detail, pdfWidth: pdfWidthOf(glyph) };

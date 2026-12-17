@@ -53,6 +53,7 @@ const contextOf = (warnings: Array<LoadWarning>, options: StoreOptions = {}) => 
     warnings.push(warning);
   },
   maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES,
+  maxObjectBytes: Number.POSITIVE_INFINITY,
   names: new Map<string, Uint8Array>(),
   maxNesting: 256,
   maxObjectValues: DEFAULT_MAX_OBJECT_VALUES,
@@ -328,6 +329,7 @@ describe('object store', () => {
     const context = {
       warn: ignore,
       maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES,
+      maxObjectBytes: Number.POSITIVE_INFINITY,
       names: new Map(),
       maxNesting: 256,
       maxObjectValues: DEFAULT_MAX_OBJECT_VALUES,

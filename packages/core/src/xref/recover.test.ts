@@ -42,6 +42,7 @@ const contextOf = (
     warnings.push(warning);
   },
   maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES,
+  maxObjectBytes: Number.POSITIVE_INFINITY,
   names: new Map(),
   maxNesting: 256,
   maxObjectValues: DEFAULT_MAX_OBJECT_VALUES,
@@ -204,6 +205,7 @@ describe('cross-reference reconstruction', () => {
           // Only reconstruction and its search cost are under test.
         },
         maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES,
+        maxObjectBytes: Number.POSITIVE_INFINITY,
         names: new Map(),
         maxNesting: 256,
         maxObjectValues: DEFAULT_MAX_OBJECT_VALUES,
@@ -638,6 +640,7 @@ describe('cross-reference reconstruction', () => {
     const context = {
       warn: () => undefined,
       maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES,
+      maxObjectBytes: Number.POSITIVE_INFINITY,
       names: new Map(),
       maxNesting: 256,
       maxObjectValues: DEFAULT_MAX_OBJECT_VALUES,
@@ -663,6 +666,7 @@ describe('cross-reference reconstruction', () => {
       reconstructIndex(new ByteSource(latin1Bytes(text)), {
         warn: () => undefined,
         maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES,
+        maxObjectBytes: Number.POSITIVE_INFINITY,
         names: new Map(),
         maxNesting,
         maxObjectValues: DEFAULT_MAX_OBJECT_VALUES,
@@ -679,7 +683,12 @@ describe('cross-reference reconstruction', () => {
 // A value parsed from text.
 const parsed = (text: string): PdfObject =>
   parseObject(
-    new Lexer({ bytes: latin1Bytes(text), base: 0, final: true }, 0, { warn: () => undefined, maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES, names: new Map() }),
+    new Lexer({ bytes: latin1Bytes(text), base: 0, final: true }, 0, {
+      warn: () => undefined,
+      maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES,
+      maxObjectBytes: Number.POSITIVE_INFINITY,
+      names: new Map(),
+    }),
     256,
   );
 
@@ -911,6 +920,7 @@ describe('properties', () => {
   const context = {
     warn: () => undefined,
     maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES,
+    maxObjectBytes: Number.POSITIVE_INFINITY,
     names: new Map(),
     maxNesting: 256,
     maxObjectValues: DEFAULT_MAX_OBJECT_VALUES,
