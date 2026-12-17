@@ -3,7 +3,7 @@ import type { LineBreakStrictness } from './lineBreaks.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { shownValue } from '../../error/shownValue.ts';
 
-import { isStrictness, lineBreaks } from './lineBreaks.ts';
+import { lineBreaks, strictnessOption } from './lineBreaks.ts';
 
 /** Measures a piece of text, such as `(segment) => font.textWidth(segment, size)`: the width, a finite number of 0 or more, in the unit of `maxWidth`. */
 export type TextMeasure = (segment: string) => number;
@@ -40,24 +40,7 @@ const checkArguments = (text: unknown, measure: unknown, maxWidth: unknown, opti
   if (typeof maxWidth !== 'number' || Number.isNaN(maxWidth) || maxWidth < 0) {
     throw new InvalidArgumentError(`wrapText: maxWidth ${shownValue(maxWidth)} is not a number of 0 or more`, 'wrap-text-input', 'maxWidth');
   }
-  if (options === undefined) {
-    return 'strict';
-  }
-  if (typeof options !== 'object' || options === null) {
-    throw new InvalidArgumentError(`wrapText: options ${shownValue(options)} is not an object`, 'wrap-text-input', 'options');
-  }
-  const strictness = 'strictness' in options ? options.strictness : undefined;
-  if (strictness === undefined) {
-    return 'strict';
-  }
-  if (!isStrictness(strictness)) {
-    throw new InvalidArgumentError(
-      `wrapText: strictness ${shownValue(strictness)} is not 'strict', 'normal' or 'loose'`,
-      'wrap-text-input',
-      'options.strictness',
-    );
-  }
-  return strictness;
+  return strictnessOption(options, 'wrapText', 'wrap-text-input');
 };
 
 /**
