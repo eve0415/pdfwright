@@ -1,8 +1,23 @@
+import type { HeldCount } from '../error/heldCount.ts';
+
 import { allocateBytes } from '../error/allocation.ts';
 
+const INITIAL_CAPACITY = 256;
+
+/**
+ * Bytes written in order into a buffer that doubles as it fills.
+ * Given `held`, the writer takes each buffer it allocates through it before allocating it, the old and the new buffer together while one is copied into the other, and the array toUint8Array returns; `release` gives back the buffer (CWE-770).
+ */
 export class ByteWriter {
-  private buffer = new Uint8Array(256);
+  private buffer: Uint8Array<ArrayBuffer>;
   private used = 0;
+  private readonly held: HeldCount | undefined;
+
+  constructor(held?: HeldCount) {
+    this.held = held;
+    held?.reserve(INITIAL_CAPACITY);
+    this.buffer = new Uint8Array(INITIAL_CAPACITY);
+  }
 
   get length(): number {
     return this.used;
@@ -22,8 +37,10 @@ export class ByteWriter {
     while (capacity < needed) {
       capacity *= 2;
     }
+    this.held?.reserve(capacity);
     const grown = allocateBytes(capacity, 'the written bytes');
     grown.set(this.buffer);
+    this.held?.release(this.buffer.length);
     this.buffer = grown;
   }
 
@@ -51,15 +68,24 @@ export class ByteWriter {
     }
   }
 
+  /** A copy of the bytes written, taken through `held` before it is allocated, which then stays taken. */
   toUint8Array(): Uint8Array<ArrayBuffer> {
+    this.held?.reserve(this.used);
     const bytes = allocateBytes(this.used, 'the written bytes');
     bytes.set(this.buffer.subarray(0, this.used));
     return bytes;
   }
 
+  /** Gives back through `held` the buffer the writer holds, once it is dropped. */
+  release(): void {
+    this.held?.release(this.buffer.length);
+  }
+
   drain(): Uint8Array<ArrayBuffer> {
     const result = this.toUint8Array();
-    this.buffer = new Uint8Array(256);
+    this.release();
+    this.held?.reserve(INITIAL_CAPACITY);
+    this.buffer = new Uint8Array(INITIAL_CAPACITY);
     this.used = 0;
     return result;
   }
