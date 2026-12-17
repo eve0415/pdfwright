@@ -218,6 +218,19 @@ describe('listColorants maxHeldBytes', () => {
     expect(bounded.processed - unbounded.processed).toBe(51_489);
   });
 
+  it("empties the document's caches before it drops a font for another, keeping both fonts where they fit without the caches", () => {
+    // 100,677 bytes hold both fonts beside what the call holds, as the peak with the caches off gives, but not beside the parsed objects the cache keeps.
+    const held = new HeldBytes({ maxBytes: 100_677, reason: 'max-held-bytes', call: 'listColorants' });
+    const cached = listed(twoFonts, {}, held, {});
+    expect(cached.pages).toStrictEqual(listed(twoFonts, {}, undefined, {}).pages);
+    expect(held.peakBytes).toBe(100_677);
+    // The parsed objects fill the room the fonts leave and give it back as each font needs it, so that both fonts, 85,206 bytes, are kept together.
+    expect(Object.fromEntries(held.accounts.map(({ holder, peakBytes, rawBytes }) => [holder, [peakBytes, rawBytes] as const]))).toStrictEqual({
+      ...callHolders(103, { fonts: 85_206, interpretation: 1042, dropped: 0 }),
+      'The parsed-object caches': [64_488, 0],
+    });
+  });
+
   it('lists at the smallest bound that holds the largest font beside what the call holds, and refuses one byte below it', () => {
     const held = new HeldBytes({ maxBytes: 59_961, reason: 'max-held-bytes', call: 'listColorants' });
     expect(listed(twoFonts, {}, held).pages).toStrictEqual(listed(twoFonts).pages);

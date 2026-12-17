@@ -376,8 +376,14 @@ describe('a HeldBytes ledger nested in another', () => {
       );
       fonts.reserve(4);
       fonts.reserve(4);
-      // 8 bytes at 3/2 count 12 in both ledgers, which leaves 13 in the inner one: 8 bytes more count 24, 12 more, and 9 more 26, 14 more.
-      expect([outer.usedBytes, inner.usedBytes, fonts.countedBytes, fonts.fits(8), fonts.fits(9)]).toStrictEqual([54, 47, 12, true, false]);
+      // 8 bytes at 3/2 count 12 in both ledgers, which leaves 13 in the inner one, and 33 once the cache has dropped its 20: 22 bytes more count 45, 33 more, and 23 more 47, 35 more.
+      expect([outer.usedBytes, inner.usedBytes, fonts.countedBytes, fonts.fitsAfterDropping(22), fonts.fitsAfterDropping(23)]).toStrictEqual([
+        54,
+        47,
+        12,
+        true,
+        false,
+      ]);
       expect([inner.roomAfterDropping, outer.roomAfterDropping]).toStrictEqual([45, 78]);
       (ledger === 'outer' ? outer : inner).reserve(bytes, 'The buffers');
       // The cache gives its 20 bytes, and the fonts, asked for the 4 left, drop an entry of 4, which their multiplier counts at 6.

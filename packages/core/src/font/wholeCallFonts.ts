@@ -1,5 +1,5 @@
 import type { EditedObjects } from '../document/editedObjects.ts';
-import type { ElasticCount, HeldCount } from '../error/heldCount.ts';
+import type { HeldCount } from '../error/heldCount.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfDirectObject } from '../object/pdfObject.ts';
 import type { FontDropListener } from './boundedFonts.ts';
@@ -17,11 +17,12 @@ import { loadFont } from './loadFont.ts';
 // What a model reports to `held` with no count to take it through.
 const nothing = (): void => undefined;
 
-/** The count a `whole-call` FontCache takes what its kept models count through, under a held-bytes ledger (HeldAccount): elastic, and counting at a multiplier, so that `fits` says whether bytes more fit in its room. */
-export interface WholeCallCount extends ElasticCount {
+/** The count a `whole-call` FontCache takes what its kept models count through, an elastic holder of the call's own in its held-bytes ledger (HeldAccount), counting at a multiplier. */
+export interface WholeCallCount extends HeldCount {
   /** What the ledger counts for the bytes taken, after the multiplier. */
   readonly countedBytes: number;
-  fits(bytes: number): boolean;
+  /** Whether bytes more fit once the ledger's other elastic holders have dropped what they keep. */
+  fitsAfterDropping(bytes: number): boolean;
 }
 
 // A kept model, its counted bytes, reported at load and as it grows, and what it keeps for reuse.
@@ -72,7 +73,7 @@ export class WholeCallFonts {
   }
 
   /**
-   * Takes what each font loaded from now on counts through `count`, until the function returned is called, which gives it back: at its load, and as the model grows, after dropping the models read least recently, other than the one growing, that do not leave room for it, and then reserving, which the count refuses when the model does not fit once its ledger's other elastic holders have dropped what they keep; `dropHeld` drops models another holder needs room for.
+   * Takes what each font loaded from now on counts through `count`, until the function returned is called, which gives it back: at its load, and as the model grows, reserving it, which makes the ledger's other elastic holders drop what they keep for it, after dropping the models read least recently, other than the one growing, that it does not fit beside once they have; the count refuses a model that does not fit alone. `dropHeld` drops models another holder needs room for.
    */
   holdIn(count: WholeCallCount): () => void {
     this.holding = count;
@@ -115,7 +116,7 @@ export class WholeCallFonts {
     currentMeter().charge(counted.bytes);
   }
 
-  // Takes `bytes` more of the model of `key` through the count, first dropping the models read least recently, other than that one, that leave no room for them.
+  // Takes `bytes` more of the model of `key` through the count, which makes the ledger's other elastic holders drop what they keep for them, first dropping the models read least recently, other than that one, past what those can give back.
   private take(key: string, bytes: number): void {
     const holding = this.holding;
     if (holding === undefined) {
@@ -125,7 +126,7 @@ export class WholeCallFonts {
     this.taking = key;
     try {
       for (const [other, kept] of this.fonts) {
-        if (holding.fits(bytes)) {
+        if (holding.fitsAfterDropping(bytes)) {
           break;
         }
         if (other !== key) {

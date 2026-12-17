@@ -63,7 +63,7 @@ export class FontCache {
 
   /**
    * With `whole-call` retention, takes what each font loaded from now on counts, its W and W2 lookups included, through `count`, an elastic count of the call's held-bytes ledger, until the function returned is called, which gives it back; with `least-recently-used` retention, which takes through the counts the cache was made with, it takes nothing.
-   * A model is taken at its load and as it grows, once the models read least recently, other than that one, that leave it no room in the count have been dropped; when it still does not fit, the count's ledger refuses it once its other elastic holders have dropped what they keep, and the model is not kept. The ledger asks the cache to drop models for another holder through `dropHeld`. A model dropped is charged its count to the running operation as it is dropped, then emptied of what it kept for reuse, given to the drop listeners, and read again, charged what loading charges, at its next read.
+   * A model is taken at its load and as it grows, making the count's other elastic holders drop what they keep for it and then, past what they can give back, dropping the models read least recently, other than that one; a model that does not fit alone is refused and not kept. The ledger asks the cache to drop models for another holder through `dropHeld`. A model dropped is charged its count to the running operation as it is dropped, then emptied of what it kept for reuse, given to the drop listeners, and read again, charged what loading charges, at its next read.
    */
   holdIn(count: WholeCallCount): () => void {
     return this.whole?.holdIn(count) ?? (() => undefined);
