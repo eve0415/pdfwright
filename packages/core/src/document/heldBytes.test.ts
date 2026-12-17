@@ -12,8 +12,8 @@ import { HeldBytes } from './heldBytes.ts';
 const TOTAL_REASON = 'max-processed-bytes';
 
 describe('HeldBytes', () => {
-  it('counts reservations up to its bound, refuses one byte more without counting it, and names the holder', () => {
-    const held = new HeldBytes({ maxBytes: 30, reason: TOTAL_REASON });
+  it('counts reservations up to its bound, refuses one byte more without counting it, and names the holder and the call', () => {
+    const held = new HeldBytes({ maxBytes: 30, reason: TOTAL_REASON, call: 'extractText' });
     held.reserve(12, 'The fonts');
     held.reserve(18, 'The outlines');
     expect(held.usedBytes).toBe(30);
@@ -23,6 +23,7 @@ describe('HeldBytes', () => {
     expect(over).toThrow(ResourceLimitError);
     expect(over).toThrow(expect.objectContaining({ reason: TOTAL_REASON }));
     expect(over).toThrow(/The kept content/);
+    expect(over).toThrow(/ extractText /u);
     expect(held.usedBytes).toBe(30);
     held.release(12);
     held.reserve(11, 'The fonts');
@@ -54,7 +55,7 @@ describe('HeldBytes', () => {
   });
 
   it.each([-1, 0.5, Number.NaN, Number.POSITIVE_INFINITY, Number.MAX_SAFE_INTEGER + 1])('rejects %s bytes before counting anything', bytes => {
-    const held = new HeldBytes({ maxBytes: 100, reason: TOTAL_REASON });
+    const held = new HeldBytes({ maxBytes: 100, reason: TOTAL_REASON, call: 'renderPage' });
     held.reserve(3, 'A holder');
     expect(() => {
       held.reserve(bytes, 'A holder');
@@ -68,7 +69,7 @@ describe('HeldBytes', () => {
 
 describe('HeldAccount', () => {
   it('counts its bytes at its multiplier under a bound, rounding the total up, and gives back exactly what it took in uneven steps', () => {
-    const held = new HeldBytes({ maxBytes: 1000, reason: TOTAL_REASON });
+    const held = new HeldBytes({ maxBytes: 1000, reason: TOTAL_REASON, call: 'renderPage' });
     const fonts = held.account('The fonts', { numerator: 11, denominator: 10 });
     fonts.reserve(7);
     // ceil(7 × 1.1) = 8, then ceil(16 × 1.1) = 18 and ceil(19 × 1.1) = 21, not 8 + 10 + 4 = 22 per step.
@@ -91,7 +92,7 @@ describe('HeldAccount', () => {
   });
 
   it('refuses at the multiplied figure, at the bound and one byte past it, leaving the account unchanged', () => {
-    const held = new HeldBytes({ maxBytes: 16, reason: TOTAL_REASON });
+    const held = new HeldBytes({ maxBytes: 16, reason: TOTAL_REASON, call: 'renderPage' });
     const content = held.account('The kept content', { numerator: 8, denominator: 5 });
     // 10 bytes at 8/5 are 16, which fits; 11 are ceil(17.6) = 18, which does not.
     content.reserve(10);
@@ -129,7 +130,7 @@ describe('HeldAccount', () => {
 
 describe('maxRenderBytes as a sub-limit', () => {
   it('refuses with max-render-bytes when it has less room than the ledger, at its limit and one byte past it', () => {
-    const held = new HeldBytes({ maxBytes: 100, reason: TOTAL_REASON });
+    const held = new HeldBytes({ maxBytes: 100, reason: TOTAL_REASON, call: 'renderPage' });
     const memory = new RenderMemory({ maxRenderBytes: 40 }, held);
     held.account('The fonts').reserve(30);
     memory.reserve(40);
@@ -145,7 +146,7 @@ describe('maxRenderBytes as a sub-limit', () => {
   });
 
   it('refuses with the ledger reason when the ledger has less room, at its bound and one byte past it', () => {
-    const held = new HeldBytes({ maxBytes: 100, reason: TOTAL_REASON });
+    const held = new HeldBytes({ maxBytes: 100, reason: TOTAL_REASON, call: 'renderPage' });
     const memory = new RenderMemory({ maxRenderBytes: 60 }, held);
     const fonts = held.account('The fonts');
     fonts.reserve(50);
@@ -167,7 +168,7 @@ describe('maxRenderBytes as a sub-limit', () => {
   });
 
   it('refuses with max-render-bytes when both have the same room', () => {
-    const held = new HeldBytes({ maxBytes: 50, reason: TOTAL_REASON });
+    const held = new HeldBytes({ maxBytes: 50, reason: TOTAL_REASON, call: 'renderPage' });
     const memory = new RenderMemory({ maxRenderBytes: 50 }, held);
     memory.reserve(20);
     const over = (): void => {
@@ -178,7 +179,7 @@ describe('maxRenderBytes as a sub-limit', () => {
   });
 
   it('counts holder bytes against the ledger but not against maxRenderBytes', () => {
-    const held = new HeldBytes({ maxBytes: 1000, reason: TOTAL_REASON });
+    const held = new HeldBytes({ maxBytes: 1000, reason: TOTAL_REASON, call: 'renderPage' });
     const memory = new RenderMemory({ maxRenderBytes: 40 }, held);
     held.account('The outlines').reserve(500);
     memory.reserve(40);
@@ -205,7 +206,7 @@ const keeper = (held: HeldBytes, holder: string, sizes: ReadonlyArray<number>, a
 
 describe('HeldBytes with elastic holders', () => {
   it('asks the elastic holders, in the order they were made, to drop what a reservation lacks before refusing it, and no more', () => {
-    const held = new HeldBytes({ maxBytes: 30, reason: TOTAL_REASON });
+    const held = new HeldBytes({ maxBytes: 30, reason: TOTAL_REASON, call: 'renderPage' });
     const asked: Array<readonly [string, number]> = [];
     const first = keeper(held, 'The first cache', [4, 4, 4], asked);
     const second = keeper(held, 'The second cache', [6, 6], asked);
@@ -227,7 +228,7 @@ describe('HeldBytes with elastic holders', () => {
   });
 
   it('refuses a reservation that does not fit once every elastic holder has dropped everything, counting nothing for it', () => {
-    const held = new HeldBytes({ maxBytes: 30, reason: TOTAL_REASON });
+    const held = new HeldBytes({ maxBytes: 30, reason: TOTAL_REASON, call: 'renderPage' });
     const cache = keeper(held, 'The cache', [10, 10], []);
     held.reserve(5, 'The fonts');
     const over = (): void => {
@@ -241,7 +242,7 @@ describe('HeldBytes with elastic holders', () => {
   });
 
   it('does not ask an elastic holder to drop for its own reservation', () => {
-    const held = new HeldBytes({ maxBytes: 20, reason: TOTAL_REASON });
+    const held = new HeldBytes({ maxBytes: 20, reason: TOTAL_REASON, call: 'renderPage' });
     const asked: Array<readonly [string, number]> = [];
     const first = keeper(held, 'The first cache', [8], asked);
     keeper(held, 'The second cache', [8], asked);
@@ -250,7 +251,7 @@ describe('HeldBytes with elastic holders', () => {
   });
 
   it('marks the refusal of a paint reservation as one, and not that of a call reservation', () => {
-    const held = new HeldBytes({ maxBytes: 10, reason: TOTAL_REASON });
+    const held = new HeldBytes({ maxBytes: 10, reason: TOTAL_REASON, call: 'renderPage' });
     const refusalOf = (tier: 'paint' | 'call'): Error | undefined => {
       try {
         held.reserve(11, 'A holder', tier);
@@ -266,7 +267,7 @@ describe('HeldBytes with elastic holders', () => {
   });
 
   it('refuses render buffers past maxRenderBytes even where the elastic holders could drop enough for them, and drops for those within it', () => {
-    const held = new HeldBytes({ maxBytes: 30, reason: TOTAL_REASON });
+    const held = new HeldBytes({ maxBytes: 30, reason: TOTAL_REASON, call: 'renderPage' });
     const cache = keeper(held, 'The cache', [5, 5, 5, 5, 5], []);
     const memory = new RenderMemory({ maxRenderBytes: 10 }, held);
     const over = (): void => {

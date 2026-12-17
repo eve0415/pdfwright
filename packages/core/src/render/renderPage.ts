@@ -518,7 +518,7 @@ const render = (
     );
   }
   const { maxPixels, maxRenderBytes, maxHeldBytes } = settings;
-  const held = ledger ?? new HeldBytes(maxHeldBytes === undefined ? undefined : { maxBytes: maxHeldBytes, reason: 'max-held-bytes' });
+  const held = ledger ?? new HeldBytes(maxHeldBytes === undefined ? undefined : { maxBytes: maxHeldBytes, reason: 'max-held-bytes', call: 'renderPage' });
   const memory = new RenderMemory({ maxPixels, maxRenderBytes }, held);
   // The holders other than the render buffers take through the ledger only while it has a bound of its own, so that without one they do no counting work and nothing they decide depends on it.
   const holding = held.limited ? held : undefined;

@@ -121,12 +121,12 @@ describe('withWork', () => {
     ['maxRenderBytes refuses', (): HeldRecords => new RenderMemory({ maxRenderBytes: 800 }), 'max-processed-bytes'],
     [
       'maxHeldBytes refuses, as one paint owns,',
-      (): HeldRecords => new RenderMemory({}, new HeldBytes({ maxBytes: 800, reason: 'max-held-bytes' })),
+      (): HeldRecords => new RenderMemory({}, new HeldBytes({ maxBytes: 800, reason: 'max-held-bytes', call: 'renderPage' })),
       'max-processed-bytes',
     ],
     [
       'maxHeldBytes refuses, as the call owns,',
-      (): HeldRecords => new HeldBytes({ maxBytes: 800, reason: 'max-held-bytes' }).account('The records'),
+      (): HeldRecords => new HeldBytes({ maxBytes: 800, reason: 'max-held-bytes', call: 'renderPage' }).account('The records'),
       'max-held-bytes',
     ],
   ])('charges the work counted before %s the records, reporting a budget the charge passes unless the refusal ends the call', (_name, held, reason) => {

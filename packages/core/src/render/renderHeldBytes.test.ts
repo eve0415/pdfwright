@@ -14,7 +14,7 @@ import { renderPage, renderPageInterpreted } from './renderPage.ts';
 
 const OPTIONS: RenderPageOptions = { size: { kind: 'resolution', pixelsPerInch: 72 } };
 // A bound no page here comes near, so that the ledger refuses nothing and its holders take through it.
-const LARGE = { maxBytes: 2 ** 40, reason: 'max-processed-bytes' } as const;
+const LARGE = { maxBytes: 2 ** 40, reason: 'max-processed-bytes', call: 'renderPage' } as const;
 
 const glyphs = syntheticTrueType({ name: 'Mono', glyphs: [{ advance: 500 }, { advance: 500, box: [0, 0, 500, 700] }], characters: [[0x41, 1]] });
 

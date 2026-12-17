@@ -421,7 +421,7 @@ describe('GlyphOutlineCache with a held count', () => {
   });
 
   it('keeps nothing new when the ledger refuses, having given back what it evicted', () => {
-    const ledger = new HeldBytes({ maxBytes: 1600, reason: 'max-processed-bytes' });
+    const ledger = new HeldBytes({ maxBytes: 1600, reason: 'max-processed-bytes', call: 'renderPage' });
     const held = ledger.account('The glyph outline cache');
     const cache = new GlyphOutlineCache(2000, held);
     cache.set(F1, 1, unit(1));
