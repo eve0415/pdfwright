@@ -44,7 +44,7 @@ export interface RenderColourWarning {
    * `icc-profile-unusable`: an ICCBased profile that cannot be read or used, converted through its Alternate or the device space of its component count instead.
    * `calibrated-space-unusable`: a CalGray or CalRGB space whose dictionary cannot be used, converted as the device space of its component count.
    * `default-space-unusable`: a DefaultGray, DefaultRGB or DefaultCMYK space that cannot be read or has another number of components, ignored; one refused for what it counts raises this beside its `colour-space-unreadable` warning of reason `color-space-bytes`.
-   * `output-intent-unusable`: an output intent profile that cannot be read or used, ignored.
+   * `output-intent-unusable`: an output intent profile that cannot be read or used, ignored, including a DestOutputProfile that is present but whose object cannot be read (ISO 32000-1:2008, 14.11.5), so that the page converts as with no output intent.
    * `indexed-lookup-short`: an Indexed lookup shorter than m × (hival + 1) bytes, whose missing bytes are taken as 0.
    * `tint-transform-failed`: a tint transform that failed for a colour, which then takes the alternate space's minimum of each component.
    * `colour-space-unreadable`: a colour space that cannot be read at all, which paints nothing.
@@ -60,7 +60,7 @@ export interface RenderColourWarning {
     | 'colour-space-unreadable'
     | 'colorant-not-omitted';
   readonly detail: string;
-  /** The `reason` of the error behind the warning, where it carries one, as an InvalidProfileError does; `color-space-bytes` for a `colour-space-unreadable` space refused because what it read or built counts more than the 16 MiB the kept spaces may count in all. A warning that a space lacks a part carries the reason of the read of that part that failed, such as `xref-entry-offset` for an object not at its cross-reference offset or `stream-data` and `stream-filter` for a stream that cannot be decoded: the space itself, an ICCBased profile stream or its N, an Indexed hival or lookup, a CalGray, CalRGB or Lab dictionary or its WhitePoint and a Separation or DeviceN tint transform (ISO 32000-1:2008, 8.6.5.2, 8.6.5.3, 8.6.5.4, 8.6.5.5, 8.6.6.3 to 8.6.6.5); a part that falls back to a default when it cannot be read, such as Gamma, Matrix or Range, lends no reason, and neither does a part of a base or alternate space, which warns of its own. */
+  /** The `reason` of the error behind the warning, where it carries one, as an InvalidProfileError does; `color-space-bytes` for a `colour-space-unreadable` space refused because what it read or built counts more than the 16 MiB the kept spaces may count in all. A warning that a space lacks a part carries the reason of the read of that part that failed, such as `xref-entry-offset` for an object not at its cross-reference offset or `stream-data` and `stream-filter` for a stream that cannot be decoded: the space itself, an ICCBased profile stream or its N, an Indexed hival or lookup, a CalGray, CalRGB or Lab dictionary or its WhitePoint, a Separation or DeviceN tint transform, and the output intent's DestOutputProfile (ISO 32000-1:2008, 8.6.5.2, 8.6.5.3, 8.6.5.4, 8.6.5.5, 8.6.6.3 to 8.6.6.5 and 14.11.5); a part that falls back to a default when it cannot be read, such as Gamma, Matrix or Range, lends no reason, and neither does a part of a base or alternate space, which warns of its own. */
   readonly reason?: string;
 }
 
@@ -1181,7 +1181,13 @@ export class RenderColours {
         const subtype = this.read(entry?.get(SUBTYPE));
         return subtype?.kind === 'name' && latin1(subtype.bytes) === 'GTS_PDFX';
       }) ?? entries[0];
-    const stream = this.read(chosen?.get(DEST_OUTPUT_PROFILE));
+    const read = this.readOrError(chosen?.get(DEST_OUTPUT_PROFILE));
+    // 14.11.5: a DestOutputProfile that is present but cannot be read is ignored as one that cannot be used is, and the page converts as with no output intent.
+    if (unreadable(read)) {
+      this.warn('output-intent-unusable', detailOf(read), read);
+      return undefined;
+    }
+    const stream = read;
     if (stream === undefined) {
       return undefined;
     }

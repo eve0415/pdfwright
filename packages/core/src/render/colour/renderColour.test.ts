@@ -3015,6 +3015,11 @@ describe('the reasons of colour warnings', () => {
       [{ kind: 'icc-profile-unusable', detail: `${DEFAULT_RGB}the stream cannot be decoded: invalid zlib header`, reason: 'stream-data' }],
     ],
     [
+      'an output intent profile that is misplaced',
+      misplacedIn(onePage('', `${C1} k 0 0 10 10 re f`, [iccStream(9, 4, fograBytes)], outputIntents(['GTS_PDFX', 9])), [9]),
+      [{ kind: 'output-intent-unusable', detail: MISPLACED_9, reason: 'xref-entry-offset' }],
+    ],
+    [
       'an output intent profile that does not inflate',
       misplacedIn(
         onePage('', `${C1} k 0 0 10 10 re f`, [{ number: 9, body: streamBody('/N 4/Filter/FlateDecode', NOT_DEFLATE) }], outputIntents(['GTS_PDFX', 9])),
@@ -3049,5 +3054,15 @@ describe('the reasons of colour warnings', () => {
       warningsIn(misplacedIn(onePage(cs0(calGray), fillCs0('1'), gamma), [9])),
       warningsIn(misplacedIn(onePage(cs0(`[/Indexed${calGray} 300<00ff>]`), fillCs0('1'), gamma), [9])),
     ]).toStrictEqual([[], [{ kind: 'colour-space-unreadable', detail: `${CS0}${INDEXED}` }]]);
+  });
+
+  it('draws a page whose output intent profile is misplaced as the same page with no output intent', () => {
+    // ISO 32000-1:2008, 14.11.5: the profile converts the page's CMYK only where it can be read, and FOGRA28L gives C1 another colour than the built-in profile.
+    const content = `${C1} k 0 0 10 10 re f`;
+    const pixels = (catalog: string, misplaced: ReadonlyArray<number>): Array<number> =>
+      Array.from(renderPage(misplacedIn(onePage('', content, [iccStream(9, 4, fograBytes)], catalog), misplaced)(), 0, FIT).rgba);
+    const none = pixels('', []);
+    expect([pixels(outputIntents(['GTS_PDFX', 9]), [9]), pixels(outputIntents(['GTS_PDFX', 9]), []).slice(0, 4)]).toStrictEqual([none, [...C1_FOGRA, 255]]);
+    expect(none.slice(0, 4)).toStrictEqual([...C1_BUILT_IN, 255]);
   });
 });
