@@ -515,7 +515,7 @@ describe('object changes', () => {
       parsedObjectCacheBytes: 1024,
       maxPinnedObjectStreamBytes: 1024,
     } as const;
-    const objects = new EditedObjects(new ObjectStore(new ByteSource(new Uint8Array()), ObjectIndex.fromEntries([]), context));
+    const objects = new EditedObjects(new ObjectStore(new ByteSource(new Uint8Array()), ObjectIndex.fromSections([]), context));
     expect([objects.add(pdfInteger(1)), objects.size]).toStrictEqual([ref(1), 2]);
   });
 });

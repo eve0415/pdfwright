@@ -1,7 +1,8 @@
 import type { LoadWarning } from '../parse/loadWarning.ts';
 import type { TestPdf, TestSection } from '../testing/pdfBuilder.ts';
+import type { XrefEntry } from '../testing/xrefEntries.ts';
 import type { SectionChain } from './sectionChain.ts';
-import type { XrefEntry, XrefSection } from './xrefSection.ts';
+import type { XrefSection } from './xrefSection.ts';
 
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
@@ -12,6 +13,7 @@ import { DEFAULT_MAX_TOKEN_BYTES } from '../parse/lexer.ts';
 import { DEFAULT_MAX_OBJECT_VALUES } from '../parse/parseObject.ts';
 import { inOperationOf } from '../testing/inOperation.ts';
 import { buildPdf, latin1Bytes } from '../testing/pdfBuilder.ts';
+import { entryList } from '../testing/xrefEntries.ts';
 
 import { locateStartxref as locateStartxrefRaw } from './locate.ts';
 import { readSectionChain as readSectionChainRaw, searchOrder } from './sectionChain.ts';
@@ -205,7 +207,7 @@ const viewOf = (bytes: Uint8Array | ReadonlyArray<Uint8Array>, startxref: number
     },
   );
   return {
-    sections: searchOrder(chain).map(section => [section.kind, section.offset, section.entries, section.trailerStart, section.trailerEnd] as const),
+    sections: searchOrder(chain).map(section => [section.kind, section.offset, entryList(section.entries), section.trailerStart, section.trailerEnd] as const),
     mixed: chain.mixed,
     codes: warnings.map(warning => warning.code),
   };

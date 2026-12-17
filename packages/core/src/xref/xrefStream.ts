@@ -2,7 +2,7 @@ import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfDirectObject } from '../object/pdfObject.ts';
 import type { ByteSource } from '../parse/byteSource.ts';
 import type { IndirectObjectContext } from '../parse/indirectObject.ts';
-import type { XrefEntry, XrefSection } from './xrefSection.ts';
+import type { XrefSection } from './xrefSection.ts';
 
 import { currentMeter } from '../document/operation.ts';
 import { ParseError } from '../error/parseError.ts';
@@ -10,6 +10,7 @@ import { decodeStream } from '../filter/decodeStream.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { parseIndirectObject } from '../parse/indirectObject.ts';
 
+import { COMPRESSED, FREE, IN_FILE, XrefEntries } from './objectIndex.ts';
 import { MAX_GENERATION, MAX_OBJECT_NUMBER } from './xrefSection.ts';
 
 export interface StreamSection extends XrefSection {
@@ -91,7 +92,8 @@ interface EntryReader {
   readonly warn: XrefContext['warn'];
 }
 
-const readEntry = (reader: EntryReader, position: number, objectNumber: number): XrefEntry => {
+// Packs the entry at `position` of the decoded data into `entries`.
+const readEntry = (reader: EntryReader, entries: XrefEntries, position: number, objectNumber: number): void => {
   const [typeWidth, secondWidth, thirdWidth] = reader.widths;
   // Table 17, W: "If the first element is zero, the type field shall not be present, and shall default to type 1."
   const type = typeWidth === 0 ? 1 : readField(reader.data, position, typeWidth);
@@ -100,18 +102,17 @@ const readEntry = (reader: EntryReader, position: number, objectNumber: number):
   if (!Number.isSafeInteger(second) || !Number.isSafeInteger(third) || (type === 1 && third > MAX_GENERATION)) {
     throw new ParseError('a cross-reference stream field exceeds the exact range of a number', reader.at);
   }
-  if (type === 1 || type === 2) {
-    return { objectNumber, type: type === 1 ? 'file' : 'compressed', location: second, generation: third };
-  }
-  if (type === 0) {
-    return { objectNumber, type: 'free', location: second, generation: third };
+  if (type === 0 || type === 1 || type === 2) {
+    entries.add(objectNumber, type === 0 ? FREE : type === 1 ? IN_FILE : COMPRESSED, second, third);
+    return;
   }
   // 7.5.8.3: "In PDF 1.5 through PDF 1.7, only types 0, 1, and 2 are allowed. Any other value shall be interpreted as a reference to the null object".
   reader.warn({ code: 'unknown-xref-entry-type', detail: `cross-reference entry type ${String(type)} read as a free entry`, offset: reader.at, objectNumber });
-  return { objectNumber, type: 'free', location: 0, generation: 0 };
+  entries.add(objectNumber, FREE, 0, 0);
 };
 
-const readEntries = (reader: EntryReader, { index, total }: Layout): Array<XrefEntry> => {
+// ISO 32000-1:2008, 7.5.8.2, Table 17: Index gives the number of entries. The columns are sized for that count once the data is known to hold them.
+const readEntries = (reader: EntryReader, { index, total }: Layout): XrefEntries => {
   const [typeWidth, secondWidth, thirdWidth] = reader.widths;
   const entryWidth = typeWidth + secondWidth + thirdWidth;
   const { data, at } = reader;
@@ -121,7 +122,7 @@ const readEntries = (reader: EntryReader, { index, total }: Layout): Array<XrefE
   if (data.length > entryWidth * total) {
     reader.warn({ code: 'xref-stream-trailing-data', detail: 'the cross-reference stream holds bytes after its last entry', offset: at });
   }
-  const entries: Array<XrefEntry> = [];
+  const entries = new XrefEntries(total);
   let position = 0;
   let previousEnd = 0;
   for (let pair = 0; pair < index.length; pair += 2) {
@@ -133,7 +134,7 @@ const readEntries = (reader: EntryReader, { index, total }: Layout): Array<XrefE
     }
     previousEnd = first + count;
     for (let entry = 0; entry < count; entry++) {
-      entries.push(readEntry(reader, position, first + entry));
+      readEntry(reader, entries, position, first + entry);
       position += entryWidth;
     }
   }
