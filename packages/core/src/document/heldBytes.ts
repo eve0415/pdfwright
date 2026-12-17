@@ -26,6 +26,7 @@ export type HeldTier = 'paint' | 'call';
  * Every byte is given back explicitly, when a cache evicts or drops it and when a paint, a string or a stream ends; no release waits on garbage collection, since a synchronous call runs no finalization callback (ECMA-262, HostEnqueueFinalizationRegistryCleanupJob).
  * A reservation that does not fit first makes the elastic holders, the document's caches, drop what they keep, least recently used first and in the order they were made, until it fits or they keep nothing; only then is it refused, and a refusal of a reservation one paint owns is marked as such (markPaintRefusal). An elastic holder's own growth makes no other holder drop anything: it keeps what fits in the room left.
  * Without a bound it refuses nothing, so that a sub-limit beneath it, such as `maxRenderBytes`, decides alone. Internal: not exported from the package.
+ * A ledger can be nested in the ledger of a call running on the same document (`nestIn`), as the processed-bytes caps chain through enclosing operations: a reservation of its own holders then counts in it and in every ledger it is nested in, and one of the document's holders, which the outermost ledger keeps, counts in that ledger and in every ledger nested in it, so that the outermost bound bounds what the calls hold together and the document's holders are counted once in it, while each nested bound still sees them.
  */
 export class HeldBytes {
   private readonly limit: HeldLimit | undefined;
@@ -33,6 +34,10 @@ export class HeldBytes {
   private readonly elastics: Array<HeldAccount> = [];
   private used = 0;
   private peak = 0;
+  // The ledger this one is nested in, the ledger nested in this one, and the outermost ledger of the chain, which keeps the document's holders.
+  private outer: HeldBytes | undefined;
+  private inner: HeldBytes | undefined;
+  private root: HeldBytes = this;
 
   constructor(limit?: HeldLimit) {
     if (limit !== undefined) {
@@ -41,9 +46,39 @@ export class HeldBytes {
     this.limit = limit;
   }
 
-  /** Whether the ledger has a bound of its own, so that its holders' multipliers are read and holders with no sub-limit are worth counting. */
+  /** Whether the ledger has a bound, its own or that of a ledger it is nested in, so that its holders' multipliers are read and holders with no sub-limit are worth counting. */
   get limited(): boolean {
-    return this.limit !== undefined;
+    return this.limit !== undefined || this.outer !== undefined;
+  }
+
+  /** Whether the ledger is nested in another, so that the document's holders are kept by the outermost ledger rather than by this one. */
+  get nested(): boolean {
+    return this.outer !== undefined;
+  }
+
+  /**
+   * Nests the ledger, which must have counted nothing yet, in `outer`, the ledger of the call it runs inside: from now on a reservation of its own holders also counts in `outer` and in every ledger `outer` is nested in, and it counts the document's holders the outermost ledger keeps, starting from what they count now, until `unnest`.
+   */
+  nestIn(outer: HeldBytes): void {
+    if (this.used !== 0 || this.outer !== undefined || outer.inner !== undefined) {
+      throw new RangeError('A held ledger can be nested only before it counts anything, in a ledger with none nested in it.');
+    }
+    this.outer = outer;
+    this.root = outer.root;
+    outer.inner = this;
+    for (const account of this.root.made) {
+      if (account.document) {
+        this.used += account.countedBytes;
+      }
+    }
+    this.peak = Math.max(this.peak, this.used);
+  }
+
+  /** Ends the nesting `nestIn` began, once the call has given back what its own holders reserved: the document's holders stop counting in this ledger. */
+  unnest(): void {
+    if (this.outer?.inner === this) {
+      this.outer.inner = undefined;
+    }
   }
 
   /** Bytes reserved and not yet released, across every holder. */
@@ -56,26 +91,45 @@ export class HeldBytes {
     return this.peak;
   }
 
-  /** The bytes that can still be reserved without an elastic holder dropping anything: unbounded without a bound. */
+  /** The bytes this ledger's own holders can still reserve without an elastic holder dropping anything, in it and in every ledger it is nested in: unbounded without a bound. */
   get room(): number {
-    return this.limit === undefined ? Number.POSITIVE_INFINITY : this.limit.maxBytes - this.used;
+    return this.roomFor(false);
   }
 
-  /** The bytes that can still be reserved once every elastic holder has dropped what it keeps: unbounded without a bound. */
+  /** The bytes this ledger's own holders can still reserve once every elastic holder has dropped what it keeps: unbounded without a bound. */
   get roomAfterDropping(): number {
     let elastic = 0;
-    for (const account of this.elastics) {
+    for (const account of this.root.elastics) {
       elastic += account.countedBytes;
     }
     return this.room + elastic;
   }
 
+  /** The room left for a reservation of the document's holders when `document`, which counts in the outermost ledger and every ledger nested in it, and otherwise for one of this ledger's own holders. */
+  roomFor(document: boolean): number {
+    let room = Number.POSITIVE_INFINITY;
+    for (let ledger: HeldBytes | undefined = document ? this.root : this; ledger !== undefined; ledger = document ? ledger.inner : ledger.outer) {
+      if (ledger.limit !== undefined) {
+        room = Math.min(room, ledger.limit.maxBytes - ledger.used);
+      }
+    }
+    return room;
+  }
+
   /**
-   * Throws ResourceLimitError with the bound's reason, naming `holder` and the bound's call, when `bytes` more would not fit beside what is reserved once the elastic holders other than `requester` have dropped what they keep, and counts nothing.
-   * The refusal of a reservation of the `paint` tier is marked as one (markPaintRefusal).
+   * Throws ResourceLimitError with the reason of the first bound it does not fit, naming `holder` and that bound's call, when `bytes` more would not fit beside what is reserved once the elastic holders other than `requester` have dropped what they keep, and counts nothing.
+   * The bounds are this ledger's and those of the ledgers it is nested in, or, for a reservation of the document's holders, those of the outermost ledger and of the ledgers nested in it. The refusal of a reservation of the `paint` tier is marked as one (markPaintRefusal).
    */
   ensure(bytes: number, holder: string, tier: HeldTier = 'call', requester?: HeldAccount): void {
     checkBytes(bytes);
+    const document = requester?.document === true;
+    for (let ledger: HeldBytes | undefined = document ? this.root : this; ledger !== undefined; ledger = document ? ledger.inner : ledger.outer) {
+      ledger.fit(bytes, holder, tier, requester);
+    }
+  }
+
+  /** Throws what `ensure` throws when `bytes` more would not fit this ledger's own bound, which `ensure` checks in each ledger of the chain. */
+  fit(bytes: number, holder: string, tier: HeldTier, requester: HeldAccount | undefined): void {
     if (this.limit !== undefined && bytes > this.limit.maxBytes - this.used) {
       this.drop(bytes - (this.limit.maxBytes - this.used), requester);
       if (bytes > this.limit.maxBytes - this.used) {
@@ -94,17 +148,20 @@ export class HeldBytes {
     }
   }
 
-  /** Counts bytes for `holder` until a matching release, refusing them before counting anything when they do not fit, as `ensure` refuses them. */
+  /** Counts bytes for `holder` until a matching release, in every ledger `ensure` checks, refusing them before counting anything when they do not fit, as `ensure` refuses them. */
   reserve(bytes: number, holder: string, tier: HeldTier = 'call', requester?: HeldAccount): void {
     this.ensure(bytes, holder, tier, requester);
-    this.used += bytes;
-    this.peak = Math.max(this.peak, this.used);
+    const document = requester?.document === true;
+    for (let ledger: HeldBytes | undefined = document ? this.root : this; ledger !== undefined; ledger = document ? ledger.inner : ledger.outer) {
+      ledger.used += bytes;
+      ledger.peak = Math.max(ledger.peak, ledger.used);
+    }
   }
 
-  // Asks the elastic holders other than `requester`, in the order they were made, to drop what they keep until `bytes` are given back or they keep nothing.
+  // Asks the elastic holders the outermost ledger keeps, other than `requester`, in the order they were made, to drop what they keep until this ledger has `bytes` given back or they keep nothing.
   private drop(bytes: number, requester: HeldAccount | undefined): void {
     const target = this.used - bytes;
-    for (const account of this.elastics) {
+    for (const account of this.root.elastics) {
       if (this.used <= target) {
         return;
       }
@@ -114,25 +171,37 @@ export class HeldBytes {
     }
   }
 
-  /** Gives back bytes an earlier reservation counted. */
-  release(bytes: number): void {
+  /** Gives back bytes an earlier reservation counted, from every ledger it counted in, `requester` being the holder that reserved them. */
+  release(bytes: number, requester?: HeldAccount): void {
     checkBytes(bytes);
-    if (bytes > this.used) {
-      throw new RangeError('A held release exceeds the reserved bytes.');
+    const document = requester?.document === true;
+    for (let ledger: HeldBytes | undefined = document ? this.root : this; ledger !== undefined; ledger = document ? ledger.inner : ledger.outer) {
+      if (bytes > ledger.used) {
+        throw new RangeError('A held release exceeds the reserved bytes.');
+      }
     }
-    this.used -= bytes;
+    for (let ledger: HeldBytes | undefined = document ? this.root : this; ledger !== undefined; ledger = document ? ledger.inner : ledger.outer) {
+      ledger.used -= bytes;
+    }
   }
 
-  /** A count for one holder, named `holder` in a refusal, counted at its `multiplier` while the ledger has a bound. */
+  /** A count for one holder of the call, named `holder` in a refusal, counted at its `multiplier` while the ledger has a bound. */
   account(holder: string, multiplier?: HeldMultiplier): HeldAccount {
     const account = new HeldAccount(this, holder, multiplier);
     this.made.push(account);
     return account;
   }
 
-  /** A count for an elastic holder, named `holder`, which `drop` asks to give back at least the bytes it is passed, as far as it can, by dropping what it keeps. */
+  /** A count for one of the document's holders, named `holder` in a refusal, which counts in the outermost ledger and in every ledger nested in it. */
+  documentAccount(holder: string): HeldAccount {
+    const account = new HeldAccount(this, holder, undefined, undefined, true);
+    this.made.push(account);
+    return account;
+  }
+
+  /** A count for an elastic holder of the document, named `holder`, counted as documentAccount counts, which `drop` asks to give back at least the bytes it is passed, as far as it can, by dropping what it keeps. */
   elastic(holder: string, drop: (bytes: number) => void): HeldAccount {
-    const account = new HeldAccount(this, holder, undefined, drop);
+    const account = new HeldAccount(this, holder, undefined, drop, true);
     this.made.push(account);
     this.elastics.push(account);
     return account;
@@ -153,11 +222,13 @@ export class HeldAccount implements ElasticCount {
   readonly holder: string;
   private readonly multiplier: HeldMultiplier | undefined;
   private readonly dropper: ((bytes: number) => void) | undefined;
+  /** Whether the holder is the document's, counted in the outermost ledger and in every ledger nested in it, rather than the call's. */
+  readonly document: boolean;
   private raw = 0;
   private counted = 0;
   private peak = 0;
 
-  constructor(ledger: HeldBytes, holder: string, multiplier?: HeldMultiplier, drop?: (bytes: number) => void) {
+  constructor(ledger: HeldBytes, holder: string, multiplier?: HeldMultiplier, drop?: (bytes: number) => void, document = false) {
     if (multiplier !== undefined) {
       const { numerator, denominator } = multiplier;
       if (!Number.isSafeInteger(numerator) || !Number.isSafeInteger(denominator) || denominator <= 0 || numerator < denominator) {
@@ -168,11 +239,12 @@ export class HeldAccount implements ElasticCount {
     this.holder = holder;
     this.multiplier = multiplier;
     this.dropper = drop;
+    this.document = document;
   }
 
-  /** The bytes the ledger can still count without an elastic holder dropping anything, which an elastic holder keeps its growth within. */
+  /** The bytes the ledgers the holder counts in can still count without an elastic holder dropping anything, which an elastic holder keeps its growth within. */
   get room(): number {
-    return this.ledger.room;
+    return this.ledger.roomFor(this.document);
   }
 
   /** Asks the holder, when it is elastic, to give back at least `bytes` by dropping what it keeps. */
@@ -221,7 +293,7 @@ export class HeldAccount implements ElasticCount {
     }
     const raw = this.raw - bytes;
     const counted = this.scaled(raw);
-    this.ledger.release(this.counted - counted);
+    this.ledger.release(this.counted - counted, this);
     this.raw = raw;
     this.counted = counted;
   }
