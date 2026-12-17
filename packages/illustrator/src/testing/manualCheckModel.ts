@@ -110,7 +110,7 @@ const roundedDie = (): PathGeometry => {
 export const manualCheckModel = (): IllustratorDocument => {
   const cut: SpotColor = { name: 'Cut', alternate: { space: 'cmyk', components: [0, 1, 0, 0] } };
   const legacyCut: SpotColor = {
-    name: '�b�t�s',
+    name: 'ＣＵＴ',
     nameBytes: Uint8Array.of(0x82, 0x62, 0x82, 0x74, 0x82, 0x73),
     alternate: { space: 'cmyk', components: [0, 1, 0, 0] },
   };

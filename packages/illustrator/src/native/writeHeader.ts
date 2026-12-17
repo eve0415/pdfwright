@@ -9,7 +9,7 @@ import { InvalidArgumentError, add, formatInteger, multiply, pt, subtract } from
 import { integerBounds } from '../geometry/bounds.ts';
 import { coordinateNumber } from '../model/coordinateNumber.ts';
 import { writtenArtboard } from '../model/firstArtboard.ts';
-import { spotNameBytes, spotNameKey } from '../model/spotName.ts';
+import { spotNameKey } from '../model/spotName.ts';
 
 import { formatNativeNumber, nativeFractionDigits } from './formatNativeNumber.ts';
 import { nativeArtBounds } from './nativeArtBounds.ts';
@@ -33,12 +33,15 @@ const PROCESS_PLATES = ['Cyan', 'Magenta', 'Yellow', 'Black'] as const;
 const ALL_PLATES = (1 << PROCESS_PLATES.length) - 1;
 const number = coordinateNumber;
 
+// The native copy names a spot by `name` in UTF-8, and lists spots in the order of those bytes.
+const nativeNameKey = (spot: SpotColor): string => spotNameKey(encoder.encode(spot.name));
+
 export const documentColors = (document: IllustratorDocument): DocumentColors => {
   const spots = new Map<string, SpotColor>();
   const used = new Set<string>();
   const paint = (value: Paint, visible: boolean): void => {
     if (value.kind === 'spot') {
-      spots.set(spotNameKey(spotNameBytes(value.spot)), value.spot);
+      spots.set(nativeNameKey(value.spot), value.spot);
     } else if (visible) {
       for (const [index, component] of value.cmyk.entries()) {
         if (component > 0) {
@@ -80,7 +83,7 @@ export const documentColors = (document: IllustratorDocument): DocumentColors =>
         }
         case 'raster': {
           if (item.color.space === 'spot') {
-            spots.set(spotNameKey(spotNameBytes(item.color.spot)), item.color.spot);
+            spots.set(nativeNameKey(item.color.spot), item.color.spot);
           } else if (visible) {
             scanRaster(item.color.samples);
           }
@@ -108,14 +111,14 @@ export const documentColors = (document: IllustratorDocument): DocumentColors =>
 
 const writeSpotComments = (writer: NativeWriter, spots: ReadonlyArray<SpotColor>): void => {
   for (const [index, spot] of spots.entries()) {
-    writer.line(index === 0 ? '%%DocumentCustomColors:' : '%%+', { literalBytes: spotNameBytes(spot) });
+    writer.line(index === 0 ? '%%DocumentCustomColors:' : '%%+', { utf8: spot.name });
   }
   for (const space of ['cmyk', 'rgb'] as const) {
     let prefix = space === 'cmyk' ? '%%CMYKCustomColor:' : '%%RGBCustomColor:';
     for (const spot of spots) {
       const { alternate } = spot;
       if (alternate.space === space) {
-        writer.line(prefix, ...alternate.components.map(formatNativeNumber), { literalBytes: spotNameBytes(spot) });
+        writer.line(prefix, ...alternate.components.map(formatNativeNumber), { utf8: spot.name });
         prefix = '%%+';
       }
     }

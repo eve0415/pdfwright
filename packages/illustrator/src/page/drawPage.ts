@@ -10,7 +10,7 @@ import { coordinateNumber } from '../model/coordinateNumber.ts';
 import { cubicSegments } from '../model/cubicSegments.ts';
 import { writtenArtboard } from '../model/firstArtboard.ts';
 import { roundSpotComponent } from '../model/spotAlternate.ts';
-import { spotNameBytes, spotNameKey } from '../model/spotName.ts';
+import { pageColorantBytes, spotNameKey } from '../model/spotName.ts';
 import { refuseUnwrittenFeatures } from '../model/unwrittenFeatures.ts';
 import { validateDocument } from '../model/validateDocument.ts';
 
@@ -196,7 +196,7 @@ export const drawPage = (document: PdfDocument, model: IllustratorDocument, prep
   const page = document.addPage(options);
   const spots = new Map<string, Separation>();
   const separation = (spot: SpotColor): Separation => {
-    const name = spotNameBytes(spot);
+    const name = pageColorantBytes(spot);
     const key = spotNameKey(name);
     let value = spots.get(key);
     if (value === undefined) {

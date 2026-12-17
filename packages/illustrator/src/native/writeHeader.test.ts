@@ -96,10 +96,11 @@ describe('native header comments', () => {
     expect(text).toMatch(/%%EndComments\r$/u);
   });
 
-  it('sorts header and palette colorants by their name bytes and writes the same literal in both', () => {
+  it('sorts header and palette colorants by the UTF-8 bytes of their names and writes each name in UTF-8 whatever its page bytes', () => {
+    // Only the UTF-8 order puts Ｂ (EF BC A2) before 💡 (F0 9F 92 A1): insertion order, UTF-16 order (FF22 after D83D) and page byte order (82 61 after 41) all put it second.
     const colors: ReadonlyArray<SpotColor> = [
-      { name: String.raw`é(\)`, nameBytes: Uint8Array.of(0xc3, 0xa9, 0x28, 0x5c, 0x29), alternate: { space: 'cmyk', components: [0.2, 0, 0, 0] } },
-      { name: '�', nameBytes: Uint8Array.of(0x80), alternate: { space: 'cmyk', components: [0, 1, 0, 0] } },
+      { name: '💡', nameBytes: Uint8Array.of(0x41), alternate: { space: 'cmyk', components: [0.2, 0, 0, 0] } },
+      { name: String.raw`Ｂ(\)`, nameBytes: Uint8Array.of(0x82, 0x61), alternate: { space: 'cmyk', components: [0, 1, 0, 0] } },
     ];
     const model = {
       ...document,
@@ -109,8 +110,8 @@ describe('native header comments', () => {
     writeHeader(header, model);
     const palette = createNativeWriter();
     writePalette(palette, model);
-    const first = String.raw`(\200)`;
-    const second = String.raw`(é\(\\\))`;
+    const first = String.raw`(Ｂ\(\\\))`;
+    const second = '(💡)';
     const decode = new TextDecoder();
     expect(
       decode

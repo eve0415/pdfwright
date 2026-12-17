@@ -78,9 +78,9 @@ export type Anchor = 'corner' | 'smooth';
 
 /** A named spot colorant with its alternate colour. */
 export interface SpotColor {
-  /** Colorant bytes decoded as UTF-8, with a leading U+FEFF kept and invalid sequences, C0 controls and U+007F replaced by U+FFFD. Must be non-empty and contain no lone surrogates. */
+  /** The swatch name, which the native copy always holds in UTF-8, and the page colorant name too when `nameBytes` is absent. Must be non-empty and contain no C0 controls, U+007F or lone surrogates. */
   readonly name: string;
-  /** Exact colorant bytes in the native artwork and visible PDF, from 1 to 127 bytes with no NUL. The reader returns these bytes exactly when `name` does not encode back to them as UTF-8. */
+  /** The colorant name bytes on the visible PDF page when they are not `name` in UTF-8, such as the Shift_JIS bytes Illustrator writes there on a Japanese system; from 1 to 127 bytes with no NUL, and not required to be any encoding of `name`. */
   readonly nameBytes?: Uint8Array;
   /** The full-tint alternate on the PDF page, with components from 0 to 1. An RGB alternate also keeps the native paint's CMYK components. */
   readonly alternate:

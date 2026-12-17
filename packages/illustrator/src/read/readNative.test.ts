@@ -1520,6 +1520,19 @@ describe('grammar of files saved by Illustrator', () => {
       ]);
     });
 
+    it('refuses two spot names that decode alike from different native bytes, and reads one name from equal bytes', () => {
+      const fill = String.raw`0.1 0.2 0.3 0.4 (\200) 0 x`;
+      const spot = { name: '�', nameBytes: Uint8Array.of(0x80), alternate: { space: 'cmyk', components: [0.1, 0.2, 0.3, 0.4] } } as const;
+      expect(read(fillAndStroke(fill, String.raw`0.1 0.2 0.3 0.4 (\200) 0.5 X`))).toStrictEqual([
+        [painted({ kind: 'spot', spot, tint: 1 }, { kind: 'spot', spot, tint: 0.5 })],
+      ]);
+      const stroke = String.raw`0.1 0.2 0.3 0.4 (\377) 0.5 X`;
+      const bytes = savedNative([fillAndStroke(fill, stroke)], date);
+      const refused = () => readNative(bytes, date);
+      expect(refused).toThrow(ParseError);
+      expect(refused).toThrow(expect.objectContaining({ reason: 'native-spot-identity', offset: lineStart(bytes, stroke) }));
+    });
+
     it.each(['0x1 g', '0.2.5 g', '0.1 0.2 0.3 0.4 (placeholder) 0 O Xk'])('refuses %s as malformed', line => {
       const bytes = savedNative([[...blackFill, line]], date);
       const error = thrown(() => readNative(bytes, date));

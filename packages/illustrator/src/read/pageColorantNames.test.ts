@@ -1,0 +1,108 @@
+import type { IllustratorDocument, Item, SpotColor } from '../model/illustratorDocument.ts';
+
+import { pdfDate } from '@pdfwright/core';
+import { describe, expect, it } from 'vitest';
+
+import { withPageColorantBytes } from './pageColorantNames.ts';
+
+const blueShiftJis = Uint8Array.of(0x82, 0x61, 0x82, 0x8c, 0x82, 0x95, 0x82, 0x85);
+const redShiftJis = Uint8Array.of(0x82, 0x71, 0x82, 0x85, 0x82, 0x84);
+const encode = (name: string): Uint8Array => new TextEncoder().encode(name);
+const spot = (name: string, nameBytes?: Uint8Array): SpotColor => ({
+  name,
+  ...(nameBytes === undefined ? null : { nameBytes }),
+  alternate: { space: 'cmyk', components: [0, 1, 0, 0] },
+});
+const geometry = { subpaths: [{ start: [0, 0], segments: [{ kind: 'line', to: [1, 1] }] }] } as const;
+const stroked = (value: SpotColor): Item => ({ kind: 'path', geometry, stroke: { width: 1, paint: { kind: 'spot', spot: value } } });
+const raster = (value: SpotColor): Item => ({
+  kind: 'raster',
+  width: 1,
+  height: 1,
+  bounds: { x: 0, y: 0, width: 1, height: 1 },
+  color: { space: 'spot', spot: value, samples: Uint8Array.of(255) },
+  alpha: Uint8Array.of(255),
+});
+const filled = (value: SpotColor): Item => ({ kind: 'path', geometry, fill: { paint: { kind: 'spot', spot: value } } });
+const lastModified = pdfDate({ year: 2026, month: 12, day: 18, hour: 9, minute: 30, second: 0, offset: 'Z' });
+const document = (...spots: ReadonlyArray<SpotColor>): IllustratorDocument => ({
+  artboards: [{ width: 10, height: 10 }],
+  lastModified,
+  layers: [{ name: 'Art', items: spots.map(filled) }],
+});
+
+const nested = (blue: SpotColor, red: SpotColor): IllustratorDocument => ({
+  artboards: [{ width: 10, height: 10 }],
+  lastModified,
+  layers: [{ name: 'Art', items: [{ kind: 'group', items: [stroked(blue), raster(red)] }] }],
+});
+
+/** The page colorants, with the number of times the pairing read them. */
+const page = (...names: ReadonlyArray<Uint8Array>) => {
+  const reads = { count: 0 };
+  return {
+    reads,
+    names: (): ReadonlyArray<Uint8Array> => {
+      reads.count++;
+      return names;
+    },
+  };
+};
+
+describe('withPageColorantBytes', () => {
+  it('pairs native names with their Shift_JIS page colorants', () => {
+    const colorants = page(redShiftJis, blueShiftJis);
+    expect(withPageColorantBytes(document(spot('Ｂｌｕｅ'), spot('Ｒｅｄ')), colorants.names)).toStrictEqual(
+      document(spot('Ｂｌｕｅ', blueShiftJis), spot('Ｒｅｄ', redShiftJis)),
+    );
+  });
+
+  it('pairs a native name with the page colorant whose invalid UTF-8 and controls decode to it', () => {
+    const bytes = Uint8Array.of(0x80, 0x09, 0x41);
+    expect(withPageColorantBytes(document(spot('��A')), page(bytes).names)).toStrictEqual(document(spot('��A', bytes)));
+  });
+
+  it('pairs a spot in a stroke, a spot raster and a nested group', () => {
+    expect(withPageColorantBytes(nested(spot('Ｂｌｕｅ'), spot('Ｒｅｄ')), page(blueShiftJis, redShiftJis).names)).toStrictEqual(
+      nested(spot('Ｂｌｕｅ', blueShiftJis), spot('Ｒｅｄ', redShiftJis)),
+    );
+  });
+
+  it('keeps no bytes when the page holds the name in UTF-8, even beside a colorant that spells it in Shift_JIS', () => {
+    const input = document(spot('Ｂｌｕｅ'));
+    expect(withPageColorantBytes(input, page(blueShiftJis, encode('Ｂｌｕｅ')).names)).toStrictEqual(input);
+  });
+
+  it('keeps no bytes when several page colorants spell the name, or none does', () => {
+    const input = document(spot('�'));
+    expect(withPageColorantBytes(input, page(Uint8Array.of(0x80), Uint8Array.of(0xff)).names)).toStrictEqual(input);
+    expect(withPageColorantBytes(input, page(redShiftJis).names)).toStrictEqual(input);
+    expect(withPageColorantBytes(input, page(Uint8Array.of(0xff)).names)).toStrictEqual(document(spot('�', Uint8Array.of(0xff))));
+  });
+
+  it('leaves out a page colorant another spot already names', () => {
+    const input = document(spot('Ｂｌｕｅ'), spot('Blue', blueShiftJis));
+    expect(withPageColorantBytes(input, page(blueShiftJis).names)).toStrictEqual(input);
+  });
+
+  it('pairs neither of two names that claim one page colorant', () => {
+    // 82 61 is Ｂ in Shift_JIS and decodes as UTF-8 to U+FFFD followed by a.
+    const input = document(spot('Ｂ'), spot('�a'));
+    expect(withPageColorantBytes(input, page(Uint8Array.of(0x82, 0x61)).names)).toStrictEqual(input);
+    expect(withPageColorantBytes(document(spot('Ｂ')), page(Uint8Array.of(0x82, 0x61)).names)).toStrictEqual(document(spot('Ｂ', Uint8Array.of(0x82, 0x61))));
+  });
+
+  it('reads the page only for a spot without bytes whose name is not printable ASCII', () => {
+    const ascii = page(encode('Cut'));
+    expect(withPageColorantBytes(document(spot('Cut'), spot('Ｂｌｕｅ', blueShiftJis)), ascii.names)).toStrictEqual(
+      document(spot('Cut'), spot('Ｂｌｕｅ', blueShiftJis)),
+    );
+    expect(ascii.reads.count).toBe(0);
+    const tilde = page(encode('~'));
+    withPageColorantBytes(document(spot('~')), tilde.names);
+    expect(tilde.reads.count).toBe(0);
+    const outside = page(encode('\u0080'));
+    withPageColorantBytes(document(spot('\u0080')), outside.names);
+    expect(outside.reads.count).toBe(1);
+  });
+});

@@ -1,0 +1,97 @@
+import type { IllustratorDocument, Item, Paint, SpotColor } from '../model/illustratorDocument.ts';
+
+import { decodeSpotName, pageColorantBytes, spotNameKey } from '../model/spotName.ts';
+
+const encoder = new TextEncoder();
+
+// Illustrator on a Japanese system writes a page colorant name in Shift_JIS while the native copy holds it in UTF-8; a runtime without the decoder pairs no such name.
+const decodeShiftJis = (bytes: Uint8Array): string | undefined => {
+  try {
+    return new TextDecoder('shift_jis', { fatal: true, ignoreBOM: false }).decode(bytes);
+  } catch {
+    return undefined;
+  }
+};
+
+// A name of printable ASCII has one spelling in UTF-8, Shift_JIS and the lossy UTF-8 decoding alike, so only another name can be spelled otherwise on the page.
+const spelledOnlyInAscii = (name: string): boolean => /^[\u0020-\u007e]*$/u.test(name);
+
+const spotsOf = (items: ReadonlyArray<Item>, found: Map<string, SpotColor>): void => {
+  const paint = (value: Paint | undefined): void => {
+    if (value?.kind === 'spot') {
+      found.set(value.spot.name, value.spot);
+    }
+  };
+  for (const item of items) {
+    if (item.kind === 'path') {
+      paint(item.fill?.paint);
+      paint(item.stroke?.paint);
+    } else if (item.kind === 'raster') {
+      if (item.color.space === 'spot') {
+        found.set(item.color.spot.name, item.color.spot);
+      }
+    } else {
+      spotsOf(item.items, found);
+    }
+  }
+};
+
+const withBytes = (items: ReadonlyArray<Item>, pairs: ReadonlyMap<string, Uint8Array>): Array<Item> => {
+  const spot = (value: SpotColor): SpotColor => {
+    const nameBytes = pairs.get(value.name);
+    return nameBytes === undefined ? value : { ...value, nameBytes };
+  };
+  const paint = (value: Paint): Paint => (value.kind === 'spot' ? { ...value, spot: spot(value.spot) } : value);
+  return items.map((item): Item => {
+    if (item.kind === 'path') {
+      return {
+        ...item,
+        ...(item.fill === undefined ? null : { fill: { ...item.fill, paint: paint(item.fill.paint) } }),
+        ...(item.stroke === undefined ? null : { stroke: { ...item.stroke, paint: paint(item.stroke.paint) } }),
+      };
+    }
+    if (item.kind === 'raster') {
+      return item.color.space === 'spot' ? { ...item, color: { ...item.color, spot: spot(item.color.spot) } } : item;
+    }
+    return { ...item, items: withBytes(item.items, pairs) };
+  });
+};
+
+/**
+ * Gives each spot whose native name is not printable ASCII the page colorant that spells it, when the page does not hold the name in UTF-8: the one page colorant that no other spot names whose bytes decode to the name as Shift_JIS, or as UTF-8 with invalid sequences, C0 controls and U+007F replaced by U+FFFD. A spot with no such colorant, or with several, keeps no `nameBytes`.
+ */
+export const withPageColorantBytes = (document: IllustratorDocument, pageSpotColorants: () => ReadonlyArray<Uint8Array>): IllustratorDocument => {
+  const spots = new Map<string, SpotColor>();
+  for (const layer of document.layers) {
+    spotsOf(layer.items, spots);
+  }
+  const wanted = [...spots.values()].filter(spot => spot.nameBytes === undefined && !spelledOnlyInAscii(spot.name));
+  if (wanted.length === 0) {
+    return document;
+  }
+  const page = pageSpotColorants();
+  const onPage = new Set(page.map(spotNameKey));
+  const taken = new Set([...spots.values()].map(spot => spotNameKey(pageColorantBytes(spot))));
+  const claims = new Map<string, Array<string>>();
+  for (const spot of wanted) {
+    if (onPage.has(spotNameKey(encoder.encode(spot.name)))) {
+      continue;
+    }
+    const candidates = page.filter(
+      bytes => !taken.has(spotNameKey(bytes)) && (decodeShiftJis(bytes) === spot.name || decodeSpotName(bytes).name === spot.name),
+    );
+    const [only] = candidates;
+    if (only !== undefined && candidates.length === 1) {
+      const key = spotNameKey(only);
+      claims.set(key, [...(claims.get(key) ?? []), spot.name]);
+    }
+  }
+  const pairs = new Map<string, Uint8Array>();
+  for (const bytes of page) {
+    const [name, ...others] = claims.get(spotNameKey(bytes)) ?? [];
+    if (name !== undefined && others.length === 0) {
+      pairs.set(name, bytes);
+    }
+  }
+  return pairs.size === 0 ? document : { ...document, layers: document.layers.map(layer => ({ ...layer, items: withBytes(layer.items, pairs) })) };
+};

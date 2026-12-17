@@ -9,6 +9,7 @@ import {
   compare,
   contiguousStreamBytes,
   inflateZlib,
+  listColorants,
   loadDocument,
   multiply,
   pdfName,
@@ -17,6 +18,7 @@ import {
 } from '@pdfwright/core';
 
 import { isUint8Array } from '../isUint8Array.ts';
+import { spotNameKey } from '../model/spotName.ts';
 import { contentSizeFieldSize, readFrameContentSize, walkFrameBlocks } from '../zstd/frameLayout.ts';
 
 import { IllustratorContainerError } from './illustratorContainerError.ts';
@@ -56,6 +58,8 @@ export interface ContainerFacts {
   readonly pageCount: number;
   /** The exact width and height of the page's TrimBox, reduced to its MediaBox and scaled by its UserUnit; the page is read only when this is called, and only for those boxes and the CropBox the TrimBox defaults to. */
   readonly pageTrimSize: (index: number) => readonly [width: Length, height: Length];
+  /** The distinct spot colorant names, as bytes, that the pages paint or declare, or none when some page could not be read completely; the page content is read only when this is called. */
+  readonly pageSpotColorants: () => ReadonlyArray<Uint8Array>;
 }
 
 const decoder = new TextDecoder();
@@ -402,6 +406,22 @@ export const readIllustratorContainer = (
         side(left ?? pt(0), right ?? pt(0), mediaLeft ?? pt(0), mediaRight ?? pt(0)),
         side(bottom ?? pt(0), top ?? pt(0), mediaBottom ?? pt(0), mediaTop ?? pt(0)),
       ] as const;
+    },
+    pageSpotColorants: () => {
+      const names = new Map<string, Uint8Array>();
+      const pages = listColorants(loaded);
+      // A colorant missing from a page read in part could be the one that spells a name, so no colorant is offered then.
+      if (pages.some(page => !page.complete)) {
+        return [];
+      }
+      for (const page of pages) {
+        for (const colorant of page.colorants) {
+          if (colorant.kind === 'spot') {
+            names.set(spotNameKey(colorant.name), colorant.name);
+          }
+        }
+      }
+      return [...names.values()];
     },
   };
 };
