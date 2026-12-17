@@ -339,6 +339,21 @@ describe('subsampleRows', () => {
       expect(() => rows.next()).toThrow(failure);
       expect(events).toStrictEqual(['pull 0', 'pull 1', 'pull 2', 'pull 3', 'fail', 'closed']);
     });
+    it('with a row refused after the last row it takes is closed, gives that row and then throws resample-rows', () => {
+      const events: Array<string> = [];
+      // 5 rows onto 2 take rows 1 and 3, and row 4 is one byte long.
+      const rows = subsampleRows(recorded([[10], [20], [30], [40], [1, 2]], events), gray(1, 5, 1, 2));
+      for (let taken = 0; taken < 2; taken++) {
+        events.push(`row ${String(nextValues(rows))}`);
+      }
+      expect(() => rows.next()).toThrow(expect.objectContaining({ reason: 'resample-rows', argument: 'rows' }));
+      expect(events).toStrictEqual(['pull 0', 'pull 1', 'row 20', 'pull 2', 'pull 3', 'pull 4', 'closed', 'row 40']);
+      // A generator throws only once, so a second call shows the class.
+      const again = subsampleRows(recorded([[10], [20], [30], [40], [1, 2]], []), gray(1, 5, 1, 2));
+      again.next();
+      again.next();
+      expect(() => again.next()).toThrow(InvalidArgumentError);
+    });
   });
 
   describe('nearestSteps', () => {
