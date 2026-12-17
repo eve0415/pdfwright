@@ -20,6 +20,8 @@ import { loadDocument } from './loadDocument.ts';
 
 // Eight PNG predictor rows of 12 bytes, each led by the None tag (ISO 32000-1:2008, 7.4.4.4), which make four image rows of 24 bytes.
 const PNG_ROWS = Uint8Array.from({ length: 8 * 13 }, (_, index) => (index % 13 === 0 ? 0 : (index * 7) % 256));
+// Two PNG predictor rows of 300 one-byte samples, each led by the None tag, which make two image rows of 300 bytes.
+const LONG_PNG_ROWS = Uint8Array.from({ length: 2 * 301 }, (_, index) => (index % 301 === 0 ? 0 : (index * 5) % 256));
 // Two TIFF Predictor 2 rows of 300 one-byte samples.
 const TIFF_ROWS = Uint8Array.from({ length: 600 }, (_, index) => (index * 11) % 256);
 // A progressive grey frame of 16 by 16 samples in two scans, which keeps 128 bytes of coefficients for each of its four data units.
@@ -27,10 +29,17 @@ const JPEG = dcRefinementJpeg(2);
 
 const IMAGE = '/Type/XObject/Subtype/Image/BitsPerComponent 8';
 
-// Page 0 shows one glyph of a font with no program, so that a render asks fontProvider for it, and page 1 has no Resources, which leaves one warning at load. Object 101 is a FlateDecode image of 8 by 4 DeviceRGB samples whose PNG predictor rows, of an indirect Columns 104, are half its rows; object 102 the JPEG behind FlateDecode and object 99 behind DCTDecode alone; object 103 an ASCIIHexDecode then FlateDecode image of 300 by 2 DeviceGray samples with TIFF Predictor 2.
+// Page 0 shows one glyph of a font with no program, so that a render asks fontProvider for it, and page 1 has no Resources, which leaves one warning at load. Object 101 is a FlateDecode image of 8 by 4 DeviceRGB samples whose PNG predictor rows, of an indirect Columns 104, are half its rows; object 102 the JPEG behind FlateDecode and object 99 behind DCTDecode alone; object 103 an ASCIIHexDecode then FlateDecode image of 300 by 2 DeviceGray samples with TIFF Predictor 2; object 98, numbered below 104 so that the cross-reference index keeps its size, a FlateDecode image of 300 by 2 DeviceGray samples whose PNG predictor rows, longer than the 256 bytes a row grows from, are its rows.
 const BYTES = textPdfBytes({
   pages: [{ content: 'BT 1 1 Td /F 1 Tf (A) Tj ET', resources: '/Font<</F 100 0 R>>', entries: '/CropBox[0 0 4 2]' }, {}],
   objects: [
+    {
+      number: 98,
+      body: streamBody(
+        `${IMAGE}/Width 300/Height 2/ColorSpace/DeviceGray/Filter/FlateDecode/DecodeParms<</Predictor 12/Columns 300>>`,
+        latin1Text(deflateZlib(LONG_PNG_ROWS)),
+      ),
+    },
     { number: 99, body: streamBody(`${IMAGE}/Width 16/Height 16/ColorSpace/DeviceGray/Filter/DCTDecode`, latin1Text(JPEG)) },
     { number: 100, body: '<</Type/Font/Subtype/TrueType/BaseFont/Missing/Encoding/WinAnsiEncoding/FirstChar 65/LastChar 65/Widths[500]>>' },
     {
@@ -53,6 +62,7 @@ const BYTES = textPdfBytes({
 });
 
 const FLATE_PNG = pdfReference(101, 0);
+const FLATE_LONG_PNG = pdfReference(98, 0);
 const FLATE_JPEG = pdfReference(102, 0);
 const JPEG_ONLY = pdfReference(99, 0);
 const HEX_FLATE_TIFF = pdfReference(103, 0);
@@ -99,6 +109,8 @@ describe('imageRows heldBytes', () => {
   it.each([
     // FlateDecode's stage of 288.25 KiB, the predictor's stage of 128 KiB, its tagged row of 13 bytes and the row above of 12, and the image row of 24 being cut.
     ['a FlateDecode image with a PNG predictor whose rows differ from the image rows', FLATE_PNG, {}, 295_168 + 131_072 + 25 + 24],
+    // FlateDecode's stage, the predictor's stage, its tagged row of 301 bytes and the row above of 300, kept beside it once it has grown to its whole length, and the image row of 300 being cut.
+    ['a FlateDecode image with a PNG predictor whose rows grow past 256 bytes', FLATE_LONG_PNG, {}, 295_168 + 131_072 + 601 + 300],
     // ASCIIHexDecode's stage of 128 KiB and FlateDecode's, the predictor's stage, its row of 300 bytes beside the 256 it grows from, and the image row of 300.
     ['an ASCIIHexDecode then FlateDecode image with TIFF Predictor 2', HEX_FLATE_TIFF, {}, 131_072 + 295_168 + 131_072 + 256 + 300 + 300],
     // The FlateDecode output at maxDecodedBytes, the coefficients of four data units at 128 bytes and the decoder's MCU row of 144 bytes.
@@ -125,6 +137,10 @@ describe('imageRows maxHeldBytes', () => {
     const below = opened(loaded(), FLATE_PNG, { maxHeldBytes: 429_472 });
     expect(at).toStrictEqual({ outcome: 429_473, follows: [104], spent: at.spent });
     expect(below).toStrictEqual({ outcome: REFUSED, follows: [104], spent: at.spent });
+  });
+
+  it('takes 0 as a bound, which refuses every read', () => {
+    expect(opened(loaded(), FLATE_PNG, { maxHeldBytes: 0 }).outcome).toStrictEqual(REFUSED);
   });
 
   it('refuses a JPEG behind FlateDecode before decoding it when the FlateDecode output at its limit does not fit, and once its headers are read when the coefficients do not', () => {
