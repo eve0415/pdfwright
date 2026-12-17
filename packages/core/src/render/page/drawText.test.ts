@@ -848,6 +848,11 @@ describe('the reason on font-not-drawn for a program that cannot be drawn', () =
     ],
     'cff',
   );
+  // A TrueType program with a glyf table and no maxp table, which its outlines need.
+  const noMaxp = syntheticSfnt(
+    [...syntheticFontTables({ name: 'Test', glyphs: NAMED, characters: [] }, 'truetype', false), ['glyf', [0, 0, 0, 0]]],
+    'truetype',
+  );
 
   interface Case {
     readonly name: string;
@@ -909,6 +914,15 @@ describe('the reason on font-not-drawn for a program that cannot be drawn', () =
       why: 'damaged',
       detail: 'Damaged: damaged: the program ends before byte 12',
       reason: 'font-truncated',
+    },
+    {
+      name: 'a FontFile2 with no maxp table',
+      subtype: 'TrueType',
+      entry: '/FontFile2 102 0 R',
+      program: hexProgram('', noMaxp),
+      why: 'damaged',
+      detail: 'Damaged: damaged: the program has no maxp table',
+      reason: 'font-missing-maxp',
     },
     {
       name: 'a FontFile3 Type1C whose Name INDEX offSize is 114',

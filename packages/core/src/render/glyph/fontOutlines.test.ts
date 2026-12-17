@@ -10,6 +10,7 @@ import type { GlyphPath, OutlineWork } from './glyphPath.ts';
 
 import { describe, expect, it } from 'vitest';
 
+import { internalsOf } from '../../document/documentInternals.ts';
 import { currentMeter } from '../../document/operation.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { outlineFont } from '../../font/drawFont.ts';
@@ -20,6 +21,7 @@ import { inOperation } from '../../testing/inOperation.ts';
 import { latin1Bytes, latin1Text, streamBody } from '../../testing/pdfBuilder.ts';
 import { dictNumber, syntheticCff, syntheticCffTable } from '../../testing/syntheticCff.ts';
 import { i16, syntheticFontTables, syntheticSfnt, syntheticTrueType, u16, u32 } from '../../testing/syntheticTrueType.ts';
+import { loadMisplaced } from '../../testing/unreadableContent.ts';
 
 import { fontOutlines } from './fontOutlines.ts';
 import { GlyphOutlineCache } from './glyphOutlineCache.ts';
@@ -53,9 +55,37 @@ interface Loaded {
   readonly font: FontModel;
 }
 
+const fontOf = (source: DocumentInternals): FontModel =>
+  inOperation(() => new FontCache(source, undefined, 'least-recently-used').font(pdfReference(10, 0), '10.0'));
+
 const load = (font: string, objects: ReadonlyArray<TestObject>, options: LoadOptions = {}): Loaded => {
   const source = fontDocument([{ number: 10, body: font }, ...objects], options);
-  return { source, font: inOperation(() => new FontCache(source, undefined, 'least-recently-used').font(pdfReference(10, 0), '10.0')) };
+  return { source, font: fontOf(source) };
+};
+
+// As `load`, with the cross-reference entries of `misplaced` pointing one byte past their objects, so that each fails where it is read with `xref-entry-offset` (ISO 32000-1:2008, 7.5.4).
+const loadMisplacedFont = (font: string, objects: ReadonlyArray<TestObject>, misplaced: ReadonlyArray<number>): Loaded => {
+  const source = internalsOf(
+    loadMisplaced(
+      [
+        {
+          xref: 'classic',
+          objects: [
+            { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+            { number: 2, body: '<</Type/Pages/Kids[]/Count 0>>' },
+            { number: 10, body: font },
+            ...objects,
+          ],
+          trailer: '/Root 1 0 R',
+        },
+      ],
+      misplaced,
+    ),
+  );
+  if (source === undefined) {
+    throw new Error('the document has no internals');
+  }
+  return { source, font: fontOf(source) };
 };
 
 const glyphsOf = (font: FontModel, shown: Uint8Array): ReadonlyArray<FontGlyph> => {
@@ -829,14 +859,16 @@ const statusSummary = (status: ProgramStatus): StatusSummary => {
   }
 };
 
+interface Reading {
+  readonly program: readonly [StatusSummary, StatusSummary];
+  readonly results: Array<Summary>;
+}
+
 // The program status before and after the glyphs are read, and the result for each code of `shown`, through one fontOutlines value reading `replacement`, when given, in place of the descriptor's program.
-const readingOf = (
-  font: string,
-  objects: ReadonlyArray<TestObject>,
-  shown: Uint8Array | string,
-  replacement?: Uint8Array,
-): { readonly program: readonly [StatusSummary, StatusSummary]; readonly results: Array<Summary> } => {
-  const loaded = load(font, objects);
+const readingOf = (font: string, objects: ReadonlyArray<TestObject>, shown: Uint8Array | string, replacement?: Uint8Array): Reading =>
+  readingOfLoaded(load(font, objects), shown, replacement);
+
+const readingOfLoaded = (loaded: Loaded, shown: Uint8Array | string, replacement?: Uint8Array): Reading => {
   const glyphs = glyphsOf(loaded.font, bytesOf(shown));
   return inOperation(() => {
     const outlines = fontOutlines(loaded.source, outlineFont(loaded.font), new GlyphOutlineCache(), undefined, replacement);
@@ -905,6 +937,16 @@ describe('the program status', () => {
     expect(readingOf(simpleFont('Type1', WIDTHS), objects, 'A')).toStrictEqual({
       program: twice(refused(reason, errorReason)),
       results: [cannotDraw(reason, 500, offset, errorReason)],
+    });
+  });
+
+  it.each([
+    ['FontFile2 object', [descriptor(32, '/FontFile2 12 0 R'), program('', syntheticTrueType({ name: 'Test', glyphs: TRUE_TYPE_GLYPHS, characters: [] }))], 12],
+    ['FontFile3 Subtype object', [descriptor(32, '/FontFile3 12 0 R'), program('/Subtype 13 0 R', named), { number: 13, body: '/Type1C' }], 13],
+  ] as const)('reports a program whose %s is not at its cross-reference offset as damaged, with xref-entry-offset', (_, objects, misplaced) => {
+    expect(readingOfLoaded(loadMisplacedFont(simpleFont('Type1', WIDTHS), objects, [misplaced]), 'A')).toStrictEqual({
+      program: twice(refused('damaged', 'xref-entry-offset')),
+      results: [cannotDraw('damaged', 500, undefined, 'xref-entry-offset')],
     });
   });
 
