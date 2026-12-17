@@ -206,8 +206,8 @@ export interface DecodedStream {
   readonly written: number;
 }
 
-// Throws again what decoding a stream threw, with `prefix` before its message: a ParseError or UnsupportedFeatureError as one of its class with its reason and, for a ParseError, its offset, so that the warning of what the stream fails says why (ISO 32000-1:2008, 7.3.8.2, Table 5, and 7.4); any other error as it was thrown. No cause is kept, since a kept failure is counted as holding one error.
-const rethrowUndecodable = (prefix: string, error: unknown): never => {
+/** Throws again what decoding a stream threw, with `prefix` before its message: a ParseError or UnsupportedFeatureError as one of its class with its reason and, for a ParseError, its offset, so that the warning of what the stream fails says why (ISO 32000-1:2008, 7.3.8.2, Table 5, and 7.4); any other error as it was thrown. No cause is kept, since a kept failure is counted as holding one error. */
+export const rethrowUndecodable = (prefix: string, error: unknown): never => {
   if (error instanceof ParseError) {
     throw new ParseError(`${prefix}: ${error.message}`, error.offset, error.reason);
   }
