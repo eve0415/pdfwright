@@ -19,6 +19,7 @@ import { PdfDictionaryEntries, pdfArray, pdfInteger, pdfName, pdfReference } fro
 import { ownedCopy } from '../object/publicObject.ts';
 import { contiguousStreamBytes } from '../object/streamBytes.ts';
 import { Lexer } from '../parse/lexer.ts';
+import { renderPage } from '../render/renderPage.ts';
 import { serializeObject } from '../serialize/serializeObject.ts';
 import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 import { searchedBytes } from '../testing/searchedBytes.ts';
@@ -54,6 +55,8 @@ describe('file object limits', () => {
   const limits = [
     { body: `[${'1 '.repeat(100)}]`, options: { maxObjectValues: 100 }, reason: 'max-object-values' },
     { body: '/ABCDEFGHIJ', options: { maxTokenBytes: 10 }, reason: 'max-token-bytes' },
+    // Above the bytes of the names in any one object the fixtures hold, below those of the string.
+    { body: `(${'A'.repeat(1001)})`, options: { maxObjectBytes: 1000 }, reason: 'max-object-bytes' },
   ];
   const root = '/Root 1 0 R';
 
@@ -285,6 +288,116 @@ const streamAndWarnings = (input: Uint8Array | ReadonlyArray<Uint8Array>): Array
   const document = loadDocument(input);
   return [contiguousValue(document.get(pdfReference(3, 0))), document.warnings];
 };
+
+const stringOf = (value: ReadonlyPdfObject): string | undefined => (value.kind === 'string' ? latin1Text(value.bytes) : undefined);
+
+describe('object byte limit', () => {
+  const root = '/Root 1 0 R';
+
+  it('allocates a string across pages of a RandomAccessSource at maxObjectBytes and refuses it one byte under', () => {
+    const text = 'ab'.repeat(3000);
+    const pdf = buildPdf([{ xref: 'classic', objects: [catalog, pages, limitedObject(`(${text})`)], trailer: root }]);
+    const start = pdf.offsets.get(3) ?? 0;
+    expect([start < 4096, start + text.length > 4096]).toStrictEqual([true, true]);
+    const source = (maxObjectBytes: number): LoadedDocument =>
+      loadDocument(
+        {
+          byteLength: pdf.bytes.length,
+          read(offset, target) {
+            target.set(pdf.bytes.subarray(offset, offset + target.length));
+            return target.length;
+          },
+        },
+        { sourcePageBytes: 4096, maxObjectBytes },
+      );
+    expect(stringOf(source(6000).get(pdfReference(3, 0)))).toBe(text);
+    const document = source(5999);
+    expect(resourceLimit(() => document.get(pdfReference(3, 0)))).toMatchObject({ reason: 'max-object-bytes' });
+  });
+
+  it('bounds each parse on its own: two members just under the bound load, and one member holding both strings is refused', () => {
+    const [first, second] = ['a'.repeat(999), 'b'.repeat(999)];
+    const pdf = buildPdf([
+      {
+        xref: 'stream',
+        objects: [catalog, pages],
+        objectStreams: [
+          {
+            number: 4,
+            members: [
+              { number: 3, body: `(${first})` },
+              { number: 5, body: `(${second})` },
+              { number: 6, body: `[(${first.slice(0, 500)}) (${second.slice(0, 501)})]` },
+            ],
+          },
+        ],
+        trailer: root,
+      },
+    ]);
+    const document = loadDocument(pdf.bytes, { maxObjectBytes: 1000 });
+    expect([stringOf(document.get(pdfReference(3, 0))), stringOf(document.get(pdfReference(5, 0)))]).toStrictEqual([first, second]);
+    expect(resourceLimit(() => document.get(pdfReference(6, 0)))).toMatchObject({ reason: 'max-object-bytes' });
+    expect(loadDocument(pdf.bytes).get(pdfReference(6, 0))).toMatchObject({ kind: 'array' });
+  });
+
+  it.each(['cross-reference entry', 'startxref'] as const)('reads a string longer than maxObjectBytes where a %s offset should be as damage', place => {
+    // Over a bound above the names of every other object.
+    const string = `(${'a'.repeat(21)})`;
+    const pdf = buildPdf([{ xref: 'classic', objects: [catalog, pages, limitedObject(streamBody('', string))], trailer: root }]);
+    const at = String(pdf.text.indexOf(string)).padStart(10, '0');
+    const pagesEntry = `${String(pdf.offsets.get(2)).padStart(10, '0')} 00000 n`;
+    const damaged =
+      place === 'startxref' ? pdf.text.replace(`startxref\n${String(pdf.sections[0])}`, `startxref\n${string}`) : pdf.text.replace(pagesEntry, `${at} 00000 n`);
+    expect(damaged).not.toBe(pdf.text);
+    const document = loadDocument(latin1Bytes(damaged), { maxObjectBytes: 20 });
+    expect([document.structure.status, document.warnings.map(warning => warning.code), document.pageCount]).toStrictEqual([
+      'reconstructed',
+      ['xref-reconstructed'],
+      0,
+    ]);
+  });
+
+  it.each([
+    { extra: `(${'a'.repeat(101)})`, options: { maxObjectBytes: 100 }, reason: 'max-object-bytes' },
+    { extra: `/${'a'.repeat(100)}`, options: { maxTokenBytes: 100 }, reason: 'max-token-bytes' },
+  ])('ends a render whose form XObject dictionary passes the limit with $reason', ({ extra, options, reason }) => {
+    const pdf = buildPdf([
+      {
+        xref: 'classic',
+        objects: [
+          catalog,
+          { ...pages, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+          { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 10 10]/Resources<</XObject<</F 4 0 R>>>>/Contents 5 0 R>>' },
+          { number: 4, body: streamBody(`/Type/XObject/Subtype/Form/BBox[0 0 10 10]/Extra ${extra}`, '0 0 10 10 re f') },
+          { number: 5, body: streamBody('', '/F Do') },
+        ],
+        trailer: root,
+      },
+    ]);
+    const size = { size: { kind: 'fit', width: 10, height: 10 } } as const;
+    expect(renderPage(loadDocument(pdf.bytes), 0, size).warnings).toStrictEqual([]);
+    const document = loadDocument(pdf.bytes, options);
+    expect(resourceLimit(() => renderPage(document, 0, size))).toMatchObject({ reason });
+  });
+
+  it('reads an absent, null or Infinity maxObjectBytes as unbounded and names the option when it refuses a value', () => {
+    // @ts-expect-error -- a caller without type checking can pass null, which leaves the parse unbounded.
+    const nulled = loadDocument(base.bytes, { maxObjectBytes: null }).limits;
+    const infinite = loadDocument(base.bytes, { maxObjectBytes: Number.POSITIVE_INFINITY }).limits;
+    expect([loadDocument(base.bytes).limits.maxObjectBytes, nulled.maxObjectBytes, infinite.maxObjectBytes]).toStrictEqual([
+      Number.POSITIVE_INFINITY,
+      Number.POSITIVE_INFINITY,
+      Number.POSITIVE_INFINITY,
+    ]);
+    for (const maxObjectBytes of [-1, 1.5, Number.NEGATIVE_INFINITY]) {
+      const refused = (): void => {
+        loadDocument(base.bytes, { maxObjectBytes });
+      };
+      expect(refused).toThrow(InvalidArgumentError);
+      expect(refused).toThrow(/maxObjectBytes/u);
+    }
+  });
+});
 
 describe('loading documents', () => {
   it('reads an intact file lazily and returns fresh values', () => {
@@ -901,6 +1014,7 @@ describe('options and arguments', () => {
     'maxPageTreeDepth',
     'maxLoadProcessedBytes',
     'maxSourceReadBytes',
+    'maxObjectBytes',
   ] as const)('refuses a %s that is not a non-negative safe integer', option => {
     expect(
       [-1, 1.5, Number.NaN, 2 ** 53, Number.MAX_SAFE_INTEGER].map(value =>
@@ -976,6 +1090,7 @@ describe('document limits', () => {
       maxPageTreeDepth: 1004,
       maxObjectValues: 1005,
       maxTokenBytes: 1006,
+      maxObjectBytes: 1014,
       maxObjectStreamMembers: 1007,
       maxPinnedObjectStreamBytes: 1013,
       maxProcessedBytes: 100_008,
@@ -991,6 +1106,7 @@ describe('document limits', () => {
       maxPageTreeDepth: 1004,
       maxObjectValues: 1005,
       maxTokenBytes: 1006,
+      maxObjectBytes: 1014,
       maxObjectStreamMembers: 1007,
       maxPinnedObjectStreamBytes: 1013,
       maxProcessedBytes: 100_008,
@@ -1011,6 +1127,7 @@ describe('document limits', () => {
       maxPageTreeDepth: 256,
       maxObjectValues: 100_000,
       maxTokenBytes: 65_536,
+      maxObjectBytes: Number.POSITIVE_INFINITY,
       maxObjectStreamMembers: 100_000,
       maxPinnedObjectStreamBytes: 92_710_144,
       maxProcessedBytes: 1_073_741_824,

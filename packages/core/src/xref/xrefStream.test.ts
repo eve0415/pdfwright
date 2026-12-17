@@ -55,6 +55,7 @@ const read = (dictionary: string, data: Uint8Array, prefix = ''): Read => {
   const section = readXrefStream(new ByteSource(encode(text)), prefix.length, {
     warn,
     maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES,
+    maxObjectBytes: Number.POSITIVE_INFINITY,
     names: new Map(),
     maxNesting: 256,
     maxObjectValues: DEFAULT_MAX_OBJECT_VALUES,
@@ -121,6 +122,7 @@ describe('cross-reference streams', () => {
         const section = readXrefStreamRaw(new ByteSource(input), 0, {
           warn: () => undefined,
           maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES,
+          maxObjectBytes: Number.POSITIVE_INFINITY,
           names: new Map(),
           maxNesting: 256,
           maxObjectValues: DEFAULT_MAX_OBJECT_VALUES,

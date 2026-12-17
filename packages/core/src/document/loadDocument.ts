@@ -100,6 +100,11 @@ export interface LoadOptions {
   maxObjectValues?: number;
   /** Most source bytes in one file-syntax name, number or keyword, including the slash and escapes in a name; default 65,536. */
   maxTokenBytes?: number;
+  /**
+   * Most decoded bytes of the literal strings, hexadecimal strings and names that one parse of file syntax allocates: an indirect object, an object-stream member, a trailer, a cross-reference stream dictionary, a parse made by the reconstruction of a damaged file, or a page's boxes read again at save. Counted as the bytes the values hold rather than their source bytes, which an octal escape makes up to four times as long and hexadecimal digits twice, and a name at its decoded length whether or not the document's table of shared names already holds it; each is checked before it is allocated. Stream data is not counted, and content streams are bounded by `maxDecodedBytes` instead.
+   * Unbounded by default and when `Infinity`, the value `limits` reports for an unbounded parse. Past it, ResourceLimitError with reason `max-object-bytes`, which fails the load when the trailer or the page tree passes it, and the read of an object that passes it later; a value other than a non-negative safe integer or `Infinity` throws InvalidArgumentError.
+   */
+  maxObjectBytes?: number;
   /** Most members one object stream may declare; default 100,000. */
   maxObjectStreamMembers?: number;
   /**
@@ -184,6 +189,8 @@ export interface DocumentLimits {
   readonly maxPageTreeDepth: number;
   readonly maxObjectValues: number;
   readonly maxTokenBytes: number;
+  /** `Infinity` when the option was absent, null or `Infinity`, which leaves the parse unbounded; the option accepts it back. */
+  readonly maxObjectBytes: number;
   readonly maxObjectStreamMembers: number;
   readonly maxPinnedObjectStreamBytes: number;
   readonly maxProcessedBytes: number;
@@ -360,6 +367,12 @@ const count = (value: number | undefined, fallback: number, name: string): numbe
   return result;
 };
 
+// A limit that is unbounded when absent, null from an untyped caller, as a null leaves every other limit at its default, or the Infinity that `limits` reports for it.
+const unboundedCount = (value: number | undefined, name: string): number => {
+  const given: unknown = value;
+  return given === undefined || given === null || given === Number.POSITIVE_INFINITY ? Number.POSITIVE_INFINITY : count(value, 0, name);
+};
+
 const headerValidation = (value: unknown): 'all' | 'on-read' => {
   if (value === undefined || value === 'all' || value === 'on-read') {
     return value ?? 'all';
@@ -439,6 +452,7 @@ const sessionOptions = (options: LoadOptions, sourceLength: number): LoadSession
     maxNesting: count(options.maxNesting, 256, 'maxNesting'),
     maxObjectValues: count(options.maxObjectValues, DEFAULT_MAX_OBJECT_VALUES, 'maxObjectValues'),
     maxTokenBytes: count(options.maxTokenBytes, DEFAULT_MAX_TOKEN_BYTES, 'maxTokenBytes'),
+    maxObjectBytes: unboundedCount(options.maxObjectBytes, 'maxObjectBytes'),
     maxObjectStreamMembers: count(options.maxObjectStreamMembers, 100_000, 'maxObjectStreamMembers'),
     parsedObjectCacheBytes: count(options.parsedObjectCacheBytes, 8 * 1024 * 1024, 'parsedObjectCacheBytes'),
     generationMismatch: options.generationMismatch ?? 'error',
@@ -993,12 +1007,7 @@ const resourcesAbsence = (store: ObjectResolver): ((entry: PageEntry) => boolean
  * Encrypted documents throw EncryptedDocumentError.
  */
 export const loadDocument = (input: Uint8Array | ReadonlyArray<Uint8Array> | RandomAccessSource, options: LoadOptions = {}): LoadedDocument => {
-  // A null from an untyped caller leaves the allowance unbounded, as a null leaves every other limit at its default, and so does the Infinity that `limits` reports for it.
-  const sourceReadBytes: unknown = options.maxSourceReadBytes;
-  const maxSourceReadBytes =
-    sourceReadBytes === undefined || sourceReadBytes === null || sourceReadBytes === Number.POSITIVE_INFINITY
-      ? Number.POSITIVE_INFINITY
-      : count(options.maxSourceReadBytes, 0, 'maxSourceReadBytes');
+  const maxSourceReadBytes = unboundedCount(options.maxSourceReadBytes, 'maxSourceReadBytes');
   // What the source's reads count against when an operation on another document makes them, which holds neither the source's pages nor the document.
   const allowance: SourceAllowance = { maxSourceReadBytes };
   const source = new ByteSource(input, isOfferedSource(input) ? sourcePaging(options, allowance) : undefined);
@@ -1130,6 +1139,7 @@ const load = (
       maxPageTreeDepth,
       maxObjectValues: session.options.maxObjectValues,
       maxTokenBytes: session.options.maxTokenBytes,
+      maxObjectBytes: session.options.maxObjectBytes,
       maxObjectStreamMembers: session.options.maxObjectStreamMembers,
       maxPinnedObjectStreamBytes: session.options.maxPinnedObjectStreamBytes,
       maxProcessedBytes: limits.maxProcessedBytes,

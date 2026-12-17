@@ -4,7 +4,7 @@ import type { PdfObject } from '../object/pdfObject.ts';
 import type { ByteSource } from '../parse/byteSource.ts';
 import type { ParsedIndirectObject } from '../parse/indirectObject.ts';
 import type { LexWindow } from '../parse/lexer.ts';
-import type { LexContext } from '../parse/lexer.ts';
+import type { LexContext, LexLimits } from '../parse/lexer.ts';
 import type { LoadWarning } from '../parse/loadWarning.ts';
 import type { DecodedObjectStream, ObjectStreamContext } from './objectStream.ts';
 import type { XrefEntry } from './xrefSection.ts';
@@ -206,8 +206,9 @@ const TYPE = pdfName('Type').bytes;
 const PAGES = pdfName('Pages').bytes;
 
 // A context per use, so that interned names do not outlive it.
-const quiet = (maxTokenBytes: number): LexContext => ({
+const quiet = ({ maxTokenBytes, maxObjectBytes }: LexLimits): LexContext => ({
   maxTokenBytes,
+  maxObjectBytes,
   warn: (): void => {
     // The scan only locates objects, and a replay reads again what the scan read; objects are parsed again, with warnings, when used.
   },
@@ -515,7 +516,7 @@ class Scanner {
    * Only the attempt that completes, or that fails other than by running out of its segment, is charged, as one parse over the whole file would be.
    */
   private parseWhole<T>(offset: number, parse: (window: LexWindow, local: number, context: LexContext, meter: WorkBudget) => T): T {
-    return this.source.parseAt(offset, quiet(this.context.maxTokenBytes), currentMeter(), parse);
+    return this.source.parseAt(offset, quiet(this.context), currentMeter(), parse);
   }
 
   private parseObjectAt(offset: number): ParsedIndirectObject | undefined {
@@ -933,7 +934,7 @@ class Scanner {
 
   /** The value of a member's span, parsed from its bytes alone as the scan parsed it. */
   parseSpan(bytes: Uint8Array): PdfObject {
-    const lexer = new Lexer({ bytes, base: 0, final: true }, 0, quiet(this.context.maxTokenBytes));
+    const lexer = new Lexer({ bytes, base: 0, final: true }, 0, quiet(this.context));
     try {
       return parseObject(lexer, this.context.maxNesting, fileValueLimit(this.context));
     } finally {
@@ -947,7 +948,7 @@ class Scanner {
   }
 
   private quietContext(): RecoveryContext {
-    return { ...this.context, ...quiet(this.context.maxTokenBytes) };
+    return { ...this.context, ...quiet(this.context) };
   }
 }
 

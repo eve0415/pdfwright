@@ -34,6 +34,7 @@ const ignore = (): void => {
 const context = {
   warn: ignore,
   maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES,
+  maxObjectBytes: Number.POSITIVE_INFINITY,
   names: new Map<string, Uint8Array>(),
   maxNesting: 256,
   maxObjectValues: DEFAULT_MAX_OBJECT_VALUES,
