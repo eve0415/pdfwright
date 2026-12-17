@@ -10,6 +10,7 @@ const bytes = (text: string): Uint8Array => new TextEncoder().encode(text);
 // A lexer context that adds what is reported to the list given.
 const reporting = (reports: Array<readonly [number, IrregularToken]>): LexContext => ({
   maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES,
+  maxObjectBytes: Number.POSITIVE_INFINITY,
   warn: () => {
     // The warnings of these tokens are not what is tested.
   },

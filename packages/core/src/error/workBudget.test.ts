@@ -340,6 +340,7 @@ const propagatedLimits = {
   'max-image-bytes': true,
   'max-native-bytes': false,
   'max-nesting': false,
+  'max-object-bytes': false,
   'max-object-stream-members': false,
   'max-object-values': false,
   'max-operations': false,

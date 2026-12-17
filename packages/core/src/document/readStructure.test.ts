@@ -50,6 +50,7 @@ describe('cross-reference structure', () => {
           maxDecodedBytes: 1_048_576,
           maxNesting: 256,
           maxTokenBytes: 65_536,
+          maxObjectBytes: Number.POSITIVE_INFINITY,
           maxObjectValues: 100_000,
           maxObjectStreamMembers: 100_000,
           parsedObjectCacheBytes: 1_048_576,

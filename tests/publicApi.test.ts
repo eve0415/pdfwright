@@ -3,6 +3,7 @@ import type {
   DocumentLimits,
   EncodedStream,
   ImageRows,
+  ImageRowsJpegLayout,
   ImageRowsLayout,
   ImageRowsOptions,
   ObjectStreamMode,
@@ -587,13 +588,15 @@ describe('@pdfwright/core', () => {
     const options: ImageRowsOptions = { maxRowBytes: 3 };
     const rows: ImageRows = document.imageRows(reference, options);
     const { width, height, components, bitsPerComponent, rowBytes, colorSpaceFamily }: ImageRowsLayout = rows;
-    expect({ width, height, components, bitsPerComponent, rowBytes, colorSpaceFamily }).toStrictEqual({
+    const jpeg: ImageRowsJpegLayout | undefined = rows.jpeg;
+    expect({ width, height, components, bitsPerComponent, rowBytes, colorSpaceFamily, jpeg }).toStrictEqual({
       width: 3,
       height: 2,
       components: 1,
       bitsPerComponent: 8,
       rowBytes: 3,
       colorSpaceFamily: 'DeviceGray',
+      jpeg: undefined,
     });
     expect([...rows]).toStrictEqual([Uint8Array.of(10, 15, 20), Uint8Array.of(11, 16, 21)]);
     expect('imageRows' in created).toBe(false);

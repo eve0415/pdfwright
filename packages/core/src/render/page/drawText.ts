@@ -430,7 +430,7 @@ export class TextDrawer {
   }
 
   /**
-   * What a glyph is drawn as: its outline from the font's program or the provider's, else a box `pdfWidth` wide (500 when the font gives no width) from the font's descent to its ascent (the model's `verticalExtent`, which DrawFont copies), with one `font-not-drawn` warning per font naming its BaseFont and reason, or what its program counts when the program is not kept.
+   * What a glyph is drawn as: its outline from the font's program or the provider's, else a box `pdfWidth` wide (500 when the font gives no width) from the font's descent to its ascent (the model's `verticalExtent`, which DrawFont copies), with one `font-not-drawn` warning per font naming its BaseFont and reason, or what its program counts when the program is not kept, whose `reason` is that of the error that made the program or the glyph one that cannot be drawn, when that error carries one (GlyphOutlineResult `errorReason`).
    * A glyph whose outline passes a glyph-outline limit is drawn as a box with a `paint-not-drawn` warning naming the limit, whose subject is the font key and the glyph's index in the program, so that every code selecting that glyph shares the warning; fontOutlines does not read it again while its program, with the refusal, stays kept.
    */
   shape(glyph: DrawGlyph): GlyphShape {
@@ -460,7 +460,7 @@ export class TextDrawer {
     if (result.kind === 'cannot-draw' || result.kind === 'not-kept') {
       const name = font.baseFont === undefined ? font.key : latin1(font.baseFont);
       const why = result.kind === 'cannot-draw' ? `${result.reason}: ${result.detail}` : result.detail;
-      this.warn('font-not-drawn', font.key, `${name}: ${why}${entry.note}`);
+      this.warn('font-not-drawn', font.key, `${name}: ${why}${entry.note}`, result.kind === 'cannot-draw' ? result.errorReason : undefined);
       return this.box(glyph, result.pdfWidth);
     }
     return this.box(glyph, glyph.glyph.width === undefined ? undefined : glyph.glyph.width * 1000);

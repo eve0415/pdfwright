@@ -34,7 +34,15 @@ const ignore = (): void => {
 const parse = (text: string): Parsed => {
   const bytes = latin1Bytes(text);
   return {
-    node: parseAnnotated(new Lexer({ bytes, base: 0, final: true }, 0, { warn: ignore, maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES, names: new Map() }), 256),
+    node: parseAnnotated(
+      new Lexer({ bytes, base: 0, final: true }, 0, {
+        warn: ignore,
+        maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES,
+        maxObjectBytes: Number.POSITIVE_INFINITY,
+        names: new Map(),
+      }),
+      256,
+    ),
     bytes,
   };
 };

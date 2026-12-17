@@ -278,3 +278,90 @@ describe('HeldBytes with elastic holders', () => {
     expect([cache.countedBytes, held.usedBytes]).toStrictEqual([20, 30]);
   });
 });
+
+// An outer ledger of 100 bytes keeping 10 bytes of fixed document holders and an elastic cache of 20, with a ledger of 60 nested in it that has 5 bytes of its own.
+const chain = (): { readonly outer: HeldBytes; readonly inner: HeldBytes; readonly cache: HeldAccount; readonly dropped: Array<number> } => {
+  const outer = new HeldBytes({ maxBytes: 100, reason: TOTAL_REASON, call: 'the outer call' });
+  const dropped: Array<number> = [];
+  const cache = outer.elastic('The cache', bytes => {
+    const given = Math.min(bytes, cache.rawBytes);
+    dropped.push(given);
+    cache.release(given);
+  });
+  outer.documentAccount('The index').reserve(10);
+  cache.reserve(20);
+  outer.reserve(7, 'The outer page');
+  const inner = new HeldBytes({ maxBytes: 60, reason: 'max-held-bytes', call: 'the inner call' });
+  inner.nestIn(outer);
+  inner.reserve(5, 'The inner page');
+  return { outer, inner, cache, dropped };
+};
+
+describe('a HeldBytes ledger nested in another', () => {
+  it('starts from the document holders and counts its own holders in both ledgers, the document holders once', () => {
+    const { outer, inner } = chain();
+    expect([outer.usedBytes, inner.usedBytes, inner.limited, inner.nested, outer.nested]).toStrictEqual([42, 35, true, true, false]);
+    // The room of its own holders is the smaller of what each bound leaves: 25 in the inner ledger, 58 in the outer.
+    expect([inner.room, inner.roomAfterDropping, outer.room]).toStrictEqual([25, 45, 58]);
+  });
+
+  it('counts a document holder that grows during the nested call in both ledgers, within the room both leave', () => {
+    const { outer, inner, cache } = chain();
+    expect(cache.room).toBe(25);
+    cache.reserve(4);
+    expect([outer.usedBytes, inner.usedBytes, inner.peakBytes]).toStrictEqual([46, 39, 39]);
+    cache.release(24);
+    expect([outer.usedBytes, inner.usedBytes]).toStrictEqual([22, 15]);
+  });
+
+  it('refuses a reservation past the inner bound naming the inner call, after the cache has dropped what it keeps', () => {
+    const { outer, inner, dropped } = chain();
+    const over = (): void => {
+      inner.reserve(46, 'The inner buffers');
+    };
+    expect(over).toThrow(expect.objectContaining({ reason: 'max-held-bytes' }));
+    expect([dropped, outer.usedBytes, inner.usedBytes]).toStrictEqual([[20], 22, 15]);
+    expect(over).toThrow(/^The inner buffers would hold more than the 60 bytes the inner call /u);
+  });
+
+  it('refuses a reservation the inner bound admits that the outer bound does not, naming the outer call, and admits it at the outer bound', () => {
+    const { outer, inner, dropped } = chain();
+    const outerOnly = new HeldBytes();
+    outerOnly.nestIn(new HeldBytes({ maxBytes: 50, reason: TOTAL_REASON, call: 'the outer call' }));
+    // With no bound of its own, a nested ledger is bounded by the one it is nested in.
+    expect(outerOnly.limited).toBe(true);
+    // 95 bytes in the outer ledger leave 25 once the cache has dropped its 20, where the inner ledger has 45 then.
+    outer.reserve(53, 'The outer buffers');
+    expect(() => {
+      inner.reserve(26, 'The inner buffers');
+    }).toThrow(/^The inner buffers would hold more than the 100 bytes the outer call /u);
+    // The inner bound asked the cache for the 1 byte it lacked, and the outer bound for the 19 it lacked then.
+    expect([dropped, outer.usedBytes, inner.usedBytes]).toStrictEqual([[1, 19], 75, 15]);
+    inner.reserve(25, 'The inner buffers');
+    expect([outer.usedBytes, outer.peakBytes, inner.usedBytes]).toStrictEqual([100, 100, 40]);
+  });
+
+  it('gives back from both ledgers, and once unnested counts the document holders in the outer ledger alone', () => {
+    const { outer, inner, cache } = chain();
+    inner.release(5);
+    inner.unnest();
+    expect([outer.usedBytes, inner.usedBytes]).toStrictEqual([37, 30]);
+    cache.release(20);
+    expect([outer.usedBytes, inner.usedBytes]).toStrictEqual([17, 30]);
+    const again = new HeldBytes();
+    again.nestIn(outer);
+    expect(again.usedBytes).toBe(10);
+  });
+
+  it('refuses to nest a ledger that has counted something, or in a ledger that already has one nested in it', () => {
+    const { outer } = chain();
+    const counted = new HeldBytes();
+    counted.reserve(1, 'A holder');
+    expect(() => {
+      counted.nestIn(new HeldBytes());
+    }).toThrow(RangeError);
+    expect(() => {
+      new HeldBytes().nestIn(outer);
+    }).toThrow(RangeError);
+  });
+});

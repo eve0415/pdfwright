@@ -105,7 +105,7 @@ export type { DocumentLimits, LoadOptions, LoadedDocument, ObjectLocation, ReadO
 export type { RandomAccessSource } from './parse/sourcePages.ts';
 export { createBudget } from './document/budget.ts';
 export type { Budget, BudgetOptions, BudgetResult, BudgetUse } from './document/budget.ts';
-export type { ImageColorSpaceFamily, ImageRows, ImageRowsLayout, ImageRowsOptions } from './document/imageRows.ts';
+export type { ImageColorSpaceFamily, ImageRows, ImageRowsJpegLayout, ImageRowsLayout, ImageRowsOptions } from './document/imageRows.ts';
 export type { DecodedStream, DecodeStreamOptions, EncodedStream } from './document/loadedStreams.ts';
 export type { StreamFilter } from './filter/decodeStream.ts';
 export type { DocumentStructure, StructureStatus } from './document/readStructure.ts';

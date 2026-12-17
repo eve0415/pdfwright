@@ -28,6 +28,9 @@ const MARKER = 'Adobe-Identity-UCS';
 // A range of the Line_Break table, which only line breaking holds, as a marker of the table in a bundle.
 const LINE_BREAK_MARKER = '30FC;30FC;CJ';
 
+// A range of the grapheme break table, which only grapheme cluster segmentation holds, as a marker of the table in a bundle.
+const GRAPHEME_BREAK_MARKER = '600;605;PP';
+
 interface Bundled {
   /** Every module the bundler loaded for the export, by absolute path: what its static and dynamic imports reach, whether or not tree shaking keeps their code. */
   readonly modules: ReadonlyArray<string>;
@@ -121,6 +124,14 @@ describe('font writer reachability', () => {
     const loading = await bundled('loadDocument', 'index.ts');
     expect(breaking.modules).toContain(path.join(LINE_BREAK, 'lineBreakProperties.ts'));
     expect([breaking.code.includes(LINE_BREAK_MARKER), loading.code.includes(LINE_BREAK_MARKER)]).toStrictEqual([true, false]);
+  });
+
+  it('keeps the grapheme break table out of the bundles of lineBreaks and loadDocument', async () => {
+    const segmenting = await bundled('graphemeClusterBoundaries', 'font/lineBreak/graphemeClusters.ts');
+    const breaking = await bundled('lineBreaks', 'index.ts');
+    const loading = await bundled('loadDocument', 'index.ts');
+    expect(segmenting.modules).toContain(path.join(LINE_BREAK, 'graphemeBreakProperties.ts'));
+    expect([segmenting.code, breaking.code, loading.code].map(code => code.includes(GRAPHEME_BREAK_MARKER))).toStrictEqual([true, false, false]);
   });
 
   it('finds the interpreter in the module graph of extractText', async () => {

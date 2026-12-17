@@ -91,6 +91,7 @@ const MAX_SHARED_NAMES = 128;
 
 const quiet = (names: NameSharing, irregularToken: LexContext['irregularToken']): LexContext => ({
   maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES,
+  maxObjectBytes: Number.POSITIVE_INFINITY,
   keywordSpelling: true,
   warn: (): void => {
     // Malformed operands are kept as values; the reader of the operations decides what they mean.
