@@ -97,6 +97,7 @@ const expectedInputs = {
   pngRows: 'abd8690376e389eb5e1d5e334fa75779a82b543d435f47a4856870dd57ff73ef',
   recoverySource: '4fdba72f25a20b7cef8672debbcbc626707ea09ac8f7bcde412cee2a8ef5f0ac',
   xrefLengthSource: '45894e69bc9e85aa05b56c3ff8ca5c7e08c0bbee4a3aa98fa57d4a338210d335',
+  longStringSource: '97659a6bac6736dbd0d45fee2df67c1b758734a2212d949e7ef448fe718eef97',
   targetSource: '3926102fd5ed56f55583b1a90580131cb1f81c364a2fe54d15f4d5227729e0c8',
   imageSource: '133a931a2f7677cc96db52a2d7bea1ee78538682358bb2b71b1cc1873ae81702',
   rectangleFillSource: '0e56c7aaab62a1229afa84ec182be0ed707f5a0c58f123b085ad5ead0f866cec',
@@ -1126,6 +1127,20 @@ const xrefLengthSource = (): Uint8Array<ArrayBuffer> => {
   const digits = /^\d+/u.exec(text.slice(at))?.[0] ?? '';
   return latin1Bytes(`${text.slice(0, at)}${'1'.padEnd(digits.length, '0')}${text.slice(at + digits.length)}`);
 };
+
+// Object 3 a literal string of 4,096 bytes, read under a maxObjectBytes of 1,000: the read is refused at the string's 1,001st byte and charged what it scanned up to there.
+const longStringSource = (): Uint8Array<ArrayBuffer> =>
+  buildPdf([
+    {
+      xref: 'classic',
+      trailer: '/Root 1 0 R',
+      objects: [
+        { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+        { number: 2, body: '<</Type/Pages/Kids[]/Count 0>>' },
+        { number: 3, body: `(${'a'.repeat(4096)})` },
+      ],
+    },
+  ]).bytes;
 
 // The bytes cut into segments at one offset for each of `marks`: the end of the first occurrence of its text after the previous mark's text, plus its distance.
 const segmentsAt = (bytes: Uint8Array, marks: ReadonlyArray<readonly [string, number]>): Array<Uint8Array> => {
@@ -3302,6 +3317,7 @@ const inputs = {
   unusedLongNamesSource: unusedLongNamesSource(),
   rangeSource: rangeSource(),
   xrefLengthSource: xrefLengthSource(),
+  longStringSource: longStringSource(),
   recoverySource: recoverySource(),
   inlineSource: inlineSource(),
   glyphProcedureTextSource: glyphProcedureTextSource(),
@@ -4091,6 +4107,24 @@ const chargeMeasurements = () => {
         };
       }),
     'get.compressed': () => charged(inputs.objectsSource, document => document.get(pdfReference(20, 0))),
+    'get.refusedObjectBytes': () =>
+      chargedOn(() => {
+        const document = loadDocument(inputs.longStringSource, { maxObjectBytes: 1000 });
+        return {
+          documents: [document],
+          call: () => {
+            try {
+              document.get(pdfReference(3, 0));
+            } catch (error: unknown) {
+              if (error instanceof ResourceLimitError && error.reason === 'max-object-bytes') {
+                return;
+              }
+              throw error;
+            }
+            throw new Error('the string must pass maxObjectBytes');
+          },
+        };
+      }),
     'read.stream': () => charged(inputs.objectsSource, document => document.read(pdfReference(22, 0))),
     'get.segments': () => charged(segments, document => document.get(pdfReference(22, 0))),
     'get.compressedSegments': () => charged(segments, document => document.get(pdfReference(20, 0))),
