@@ -922,6 +922,26 @@ describe('streamedChunks', () => {
       expect(result.error).toStrictEqual(expect.objectContaining({ offset: 11 }));
     });
 
+    // An open final group is cut only while ! can complete it within 2^32 - 1: s!!!! and s8W-! are at most 2^32 - 1, and uu!!!, t!!!! and s8W.! exceed it (ISO 32000-1:2008, 7.4.3).
+    it('marks an ASCII85Decode final group with no ~ after it as data that ends inside an element in both decoders only while another character can complete it', () => {
+      const marks = ['s', 's8W-', 'uu', 't', 's8W.'].map(tail => {
+        const stream = streamOf(latin1Bytes(`9jqo^${tail}`), [{ name: 'A85' }]);
+        return [decodeWhole(stream).error, decodeStreamed(stream).error].map(error => ({ failure: failure(error), truncated: isTruncatedInput(error) }));
+      });
+      // Each decoder's error is a ParseError stream-data at the length of the whole input, marked for s and s8W- only.
+      const expected = [
+        [6, true],
+        [9, true],
+        [7, false],
+        [6, false],
+        [9, false],
+      ].map(([offset, truncated]) => {
+        const mark = { failure: { type: 'ParseError', reason: 'stream-data', offset }, truncated };
+        return [mark, mark];
+      });
+      expect(marks).toStrictEqual(expected);
+    });
+
     it('yields the RunLengthDecode runs before a literal run the data ends inside, then throws at its length byte', () => {
       const result = decodeStreamed(streamOf(Uint8Array.of(254, 9, 3, 1, 2, 3), [{ name: 'RL' }]));
       expect(result.bytes).toStrictEqual(Uint8Array.of(9, 9, 9));

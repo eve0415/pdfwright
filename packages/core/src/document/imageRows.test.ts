@@ -785,6 +785,7 @@ describe('imageRows', () => {
       // The stored block holds 20 of the 24 bytes: three rows and two bytes of the fourth.
       expect(error).toMatchObject({ reason: 'image-truncated', offset: 20 });
       // The deflate data after the 2-byte zlib header runs out at offset 25: the block header of 5 bytes and 20 bytes of the block.
+      expect(() => document.decodeStream(reference)).toThrow(ParseError);
       expect(() => document.decodeStream(reference)).toThrow(expect.objectContaining({ reason: 'stream-data', offset: 25 }));
     });
 
@@ -803,6 +804,7 @@ describe('imageRows', () => {
       // The predictor yields the two samples of the row its input breaks off inside.
       expect(error).toMatchObject({ reason: 'image-truncated', offset: 20 });
       // The deflate data after the 2-byte zlib header runs out at offset 29: the block header of 5 bytes and 24 bytes of the block.
+      expect(() => document.decodeStream(reference)).toThrow(ParseError);
       expect(() => document.decodeStream(reference)).toThrow(expect.objectContaining({ reason: 'stream-data', offset: 29 }));
     });
 
@@ -823,7 +825,9 @@ describe('imageRows', () => {
         expect.objectContaining({ reason: 'image-truncated', offset: 20 }),
         expect.objectContaining({ reason: 'stream-data', offset: 23 }),
       ]);
+      expect(() => document.decodeStream(cut)).toThrow(ParseError);
       expect(() => document.decodeStream(cut)).toThrow(expect.objectContaining({ reason: 'stream-data', offset: 22 }));
+      expect(() => document.decodeStream(corrupt)).toThrow(ParseError);
       expect(() => document.decodeStream(corrupt)).toThrow(expect.objectContaining({ reason: 'stream-data', offset: 23 }));
     });
 
@@ -842,7 +846,16 @@ describe('imageRows', () => {
         21,
       ],
       ['an ASCII85Decode final group of one character with no ~ after it', { Filter: pdfName('ASCII85Decode') }, latin1Bytes(`${groups}A`), 3, 20, 26],
-      // s8W-! is 2^32 - 1, so s8W- padded with u exceeds it (ISO 32000-1:2008, 7.4.3).
+      // s!!!! is 82 × 85^4, at most 2^32 - 1, so another character can complete s (ISO 32000-1:2008, 7.4.3).
+      [
+        'an ASCII85Decode final group of the highest one character that can be completed',
+        { Filter: pdfName('ASCII85Decode') },
+        latin1Bytes(`${groups}s`),
+        3,
+        20,
+        26,
+      ],
+      // s8W-! is 2^32 - 1, so s8W- padded with u exceeds it, but ! completes it (ISO 32000-1:2008, 7.4.3).
       ['an ASCII85Decode final group that exceeds 2^32 - 1 with no ~ after it', { Filter: pdfName('ASCII85Decode') }, latin1Bytes(`${groups}s8W-`), 3, 20, 29],
     ])(
       'yields the rows decoded and then throws image-truncated at the length decoded for %s, where decodeStream throws stream-data',
@@ -853,6 +866,7 @@ describe('imageRows', () => {
         expect(read).toStrictEqual(rows.slice(0, count));
         expect(error).toBeInstanceOf(ParseError);
         expect(error).toMatchObject({ reason: 'image-truncated', offset });
+        expect(() => document.decodeStream(reference)).toThrow(ParseError);
         expect(() => document.decodeStream(reference)).toThrow(expect.objectContaining({ reason: 'stream-data', offset: decoderOffset }));
       },
     );
@@ -869,8 +883,28 @@ describe('imageRows', () => {
       expect(error).toBeInstanceOf(ParseError);
       // The offset is the length of the whole input, as decodeStream gives it.
       expect(error).toMatchObject({ reason: 'stream-data', offset });
+      expect(() => document.decodeStream(reference)).toThrow(ParseError);
       expect(() => document.decodeStream(reference)).toThrow(expect.objectContaining({ reason: 'stream-data', offset }));
     });
+
+    // A final group above 2^32 - 1 even when completed with !, the lowest digit, is corrupt whatever follows it (ISO 32000-1:2008, 7.4.3): uu!!! is 4,436,439,000, t!!!! is 83 × 85^4 and s8W.! is 2^32 + 84.
+    it.each([
+      ['uu', 27],
+      ['t', 26],
+      ['s8W.', 29],
+    ])(
+      'yields the rows decoded and then throws stream-data for an ASCII85Decode final group %s that no characters can complete, with no ~ after it',
+      (tail, offset) => {
+        const document = load();
+        const reference = addImage(document, { ...gray(6, 4), Filter: pdfName('ASCII85Decode') }, latin1Bytes(`${groups}${tail}`));
+        const { rows: read, error } = readUntilError(document, reference);
+        expect(read).toStrictEqual(rows.slice(0, 3));
+        expect(error).toBeInstanceOf(ParseError);
+        expect(error).toMatchObject({ reason: 'stream-data', offset });
+        expect(() => document.decodeStream(reference)).toThrow(ParseError);
+        expect(() => document.decodeStream(reference)).toThrow(expect.objectContaining({ reason: 'stream-data', offset }));
+      },
+    );
 
     it.each<readonly [string, Uint8Array]>([
       [

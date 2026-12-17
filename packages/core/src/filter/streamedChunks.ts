@@ -383,6 +383,16 @@ const ascii85 = function* (source: ByteSource, writer: ChunkWriter): Generator<U
   if (source.ownData) {
     source.drain();
   }
+  if (byte === undefined) {
+    // An open group above 2^32 - 1 even when completed with !, the lowest digit, is corrupt whatever follows it.
+    let lowest = value;
+    for (let index = digits; index < 5; index++) {
+      lowest *= 85;
+    }
+    if (lowest > 0xff_ff_ff_ff) {
+      throw new ParseError('the final ASCII85Decode group exceeds 2^32 - 1', source.consumed, 'stream-data');
+    }
+  }
   if (digits === 1) {
     throw groupError('the final ASCII85Decode group holds only one character', source.consumed);
   }

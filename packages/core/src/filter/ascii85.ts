@@ -68,6 +68,16 @@ export const decodeAscii85 = (data: StreamBytes, output: BoundedOutput): Uint8Ar
   // A final group with no ~ after it is a group the data ends inside; one that ~ closes is the encoder's.
   const groupError = (message: string): ParseError =>
     closed ? new ParseError(message, data.byteLength, 'stream-data') : truncatedInputError(message, data.byteLength);
+  if (!closed && digits > 0) {
+    // An open group above 2^32 - 1 even when completed with !, the lowest digit, is corrupt whatever follows it.
+    let lowest = value;
+    for (let index = digits; index < 5; index++) {
+      lowest *= 85;
+    }
+    if (lowest > 0xff_ff_ff_ff) {
+      throw new ParseError('the final ASCII85Decode group exceeds 2^32 - 1', data.byteLength, 'stream-data');
+    }
+  }
   if (digits === 1) {
     throw groupError('the final ASCII85Decode group holds only one character');
   }
