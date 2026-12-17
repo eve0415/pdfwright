@@ -105,7 +105,8 @@ export const resampleRows = (rows: Iterable<Uint8Array>, options: ResampleRowsOp
     // 8-bit samples without alpha are codes already, and BoxReducer reads them from the row itself.
     const codes = bits === 8 && !alpha ? undefined : allocate(Uint8Array, width * components, 'the codes of a source row');
     const opacity = alpha ? allocate(Uint8Array, width, 'the alpha of a source row') : undefined;
-    const completed: Array<Uint8Array<ArrayBuffer>> = [];
+    // The target row the last source row completed, not yet yielded: a target row is never taller than a source row, so each source row completes at most one.
+    const pending: { row: Uint8Array<ArrayBuffer> | undefined } = { row: undefined };
     const reducer = new BoxReducer(width, height, grid, components, (_, cellCodes, cellAlpha) => {
       const out = allocate(Uint8Array, targetWidth * channels, 'a resampled row');
       if (alpha) {
@@ -116,11 +117,10 @@ export const resampleRows = (rows: Iterable<Uint8Array>, options: ResampleRowsOp
       } else {
         out.set(cellCodes);
       }
-      completed.push(out);
+      pending.row = out;
     });
     const columns = { start: 0, end: width };
     let received = 0;
-    // A target row is never taller than a source row, so each source row completes at most one target row.
     for (const row of rows) {
       const value: unknown = row;
       if (!isUint8Array(value) || value.length !== bytes) {
@@ -145,9 +145,15 @@ export const resampleRows = (rows: Iterable<Uint8Array>, options: ResampleRowsOp
       if (received === height) {
         break;
       }
-      yield* completed.splice(0);
+      if (pending.row !== undefined) {
+        const out = pending.row;
+        pending.row = undefined;
+        yield out;
+      }
     }
-    yield* completed.splice(0);
+    if (pending.row !== undefined) {
+      yield pending.row;
+    }
     if (received < height) {
       throw new ParseError(`resampleRows: the rows ended after ${String(received)} of ${String(height)}`, received * bytes, 'image-truncated');
     }
