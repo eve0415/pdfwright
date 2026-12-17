@@ -11,6 +11,7 @@ import type { ContentFeatures } from './appendContent.ts';
 import type { ContentContext } from './appendContent.ts';
 import type { ContentBuilder } from './contentBuilder.ts';
 import type { CallbackResult } from './deferredResult.ts';
+import type { DocumentInternals } from './documentInternals.ts';
 import type { ObjectChange } from './editedObjects.ts';
 import type { FormCatalogEdit } from './formRecord.ts';
 import type { GroupOptions, PdfGroup } from './group.ts';
@@ -54,7 +55,7 @@ import { defaultMaxRecoveredObjects } from '../xref/recover.ts';
 
 import { materializeFonts } from './appendContent.ts';
 import { createDocumentHandles } from './documentHandles.ts';
-import { internalsOf, registerInternals } from './documentInternals.ts';
+import { registerInternals } from './documentInternals.ts';
 import { EditedObjects } from './editedObjects.ts';
 import { registerFontHost, undoUnitsOnFailure } from './fontRecord.ts';
 import { registerFormRecords } from './formRecord.ts';
@@ -528,6 +529,7 @@ class LoadedPdf implements LoadedDocument {
   private readonly operationLimits: OperationLimits & { readonly maxSourceReadBytes: number };
   private readonly documentLimits: DocumentLimits;
   private readonly spent: LoadedDocument['loadSpent'];
+  private readonly internals: DocumentInternals;
   private pdfx4Version = false;
   private pdfx4CatalogLowered = false;
 
@@ -557,7 +559,7 @@ class LoadedPdf implements LoadedDocument {
     });
     registerFontHost(this, this.handles.fontHost);
     registerFormRecords(this, this.handles.records.forms);
-    registerInternals(this, {
+    this.internals = {
       objects: this.objects,
       pages: this.pages,
       structure: this.sourceStructure,
@@ -580,7 +582,8 @@ class LoadedPdf implements LoadedDocument {
         this.materializeFonts();
       },
       builtFontTags: () => [...this.fontBuilds.values()].flatMap(build => (build.tag === undefined ? [] : [build.tag])),
-    });
+    };
+    registerInternals(this, this.internals);
   }
 
   get structure(): DocumentStructure {
@@ -805,17 +808,9 @@ class LoadedPdf implements LoadedDocument {
   imageRows(reference: PdfReference, options?: ImageRowsOptions): ImageRows {
     const { maxProcessedBytes, rows } = this.operation(() => {
       const processed = imageRowsMaxProcessedBytes(this.operationLimits.maxProcessedBytes, options);
-      const parts = internalsOf(this);
       return {
         maxProcessedBytes: processed,
-        rows: openImageRows(
-          this.objects,
-          reference,
-          this.maxDecodedBytes,
-          options,
-          this.shown,
-          parts === undefined ? undefined : imageRowsHeld(parts, options),
-        ),
+        rows: openImageRows(this.objects, reference, this.maxDecodedBytes, options, this.shown, imageRowsHeld(this.internals, options)),
       };
     });
     return Object.assign(readInSteps(rows, [this], { ...this.operationLimits, maxProcessedBytes }), rows.layout);
