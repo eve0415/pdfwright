@@ -708,6 +708,11 @@ describe('@pdfwright/core', () => {
       { text: 'AA AA ', start: 0, end: 6, width: 2900 },
       { text: 'A', start: 6, end: 7, width: 600 },
     ]);
+    // AAAAA is 3000 units, so anywhere splits it after its fourth A.
+    expect(wrapText('AAAAA', segment => font.textWidth(segment, 1000), 2900, { overflowWrap: 'anywhere' })).toStrictEqual([
+      { text: 'AAAA', start: 0, end: 4, width: 2400 },
+      { text: 'A', start: 4, end: 5, width: 600 },
+    ]);
     expect(() => wrapText('A', () => Number.NaN, 2900)).toThrow(expect.objectContaining({ name: 'InvalidArgumentError', reason: 'wrap-text-width' }));
   });
 

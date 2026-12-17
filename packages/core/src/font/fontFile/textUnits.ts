@@ -152,6 +152,48 @@ export function* sourceClusters(text: string): Generator<SourceCluster> {
   }
 }
 
+/**
+ * Tells whether a group of `sourceClusters` over the whole text starts at a UTF-16 offset, for offsets asked in increasing order: the grouping of `sourceClusters`, read forward once without collecting units, so with no limit on a group's length.
+ */
+export const sourceClusterStarts = (text: string): ((offset: number) => boolean) => {
+  let index = 0;
+  let last = -1;
+  let starts = false;
+  let hasBase = false;
+  let lookahead = 0;
+  let followedByMark = false;
+  return offset => {
+    while (index <= offset && index < text.length) {
+      const at = index;
+      const codePoint = text.codePointAt(at) ?? 0;
+      index += codePoint > 0xff_ff ? 2 : 1;
+      last = at;
+      if (isVariationSelector(codePoint)) {
+        starts = false;
+        continue;
+      }
+      const isMark = markClass(codePoint) !== 0;
+      const ignorable = isDefaultIgnorable(codePoint);
+      if (!isMark && ignorable && hasBase && at >= lookahead) {
+        lookahead = index;
+        for (let next = text.codePointAt(lookahead); next !== undefined; next = text.codePointAt(lookahead)) {
+          if (!isDefaultIgnorable(next) || (markClass(next) !== 0 && !isVariationSelector(next))) {
+            break;
+          }
+          lookahead += next > 0xff_ff ? 2 : 1;
+        }
+        const next = text.codePointAt(lookahead);
+        followedByMark = next !== undefined && markClass(next) !== 0;
+      }
+      starts = !hasBase || (!isMark && !(ignorable && followedByMark));
+      if (starts) {
+        hasBase = !isMark && !ignorable;
+      }
+    }
+    return last === offset && starts;
+  };
+};
+
 interface ClusterMapping {
   readonly glyphs: ReadonlyArray<ClusterGlyph>;
   readonly exact: boolean;
