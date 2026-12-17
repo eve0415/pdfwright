@@ -35,9 +35,36 @@ export const refuseEscapeCharacter = (value: string): void => {
   }
 };
 
+const pdfDocCodes = new Map<number, number>();
+for (let code = 0; code < 256; code++) {
+  const unicode = pdfDocEncodingUnicode(code);
+  if (unicode !== undefined) {
+    pdfDocCodes.set(unicode, code);
+  }
+}
+
+const encodePdfDoc = (value: string): Uint8Array | undefined => {
+  const bytes = new Uint8Array(value.length);
+  for (let index = 0; index < value.length; index++) {
+    const code = pdfDocCodes.get(value.charCodeAt(index));
+    if (code === undefined) {
+      return undefined;
+    }
+    bytes[index] = code;
+  }
+  // A reader would take these initial bytes for a UTF-16BE byte-order marker.
+  return bytes[0] === 0xfe && bytes[1] === 0xff ? undefined : bytes;
+};
+
 // ISO 32000-1:2008, 7.9.2.2 encodes text strings as PDFDocEncoding or UTF-16BE with a FE FF byte-order marker.
-export const pdfTextString = (value: string): PdfDirectObject => {
+export const pdfTextString = (value: string, encoding: 'ascii' | 'pdfdoc' = 'ascii'): PdfDirectObject => {
   refuseEscapeCharacter(value);
+  if (encoding === 'pdfdoc') {
+    const bytes = encodePdfDoc(value);
+    if (bytes !== undefined) {
+      return pdfString(bytes);
+    }
+  }
   const units: Array<number> = [];
   let ascii = true;
   for (let index = 0; index < value.length; index++) {

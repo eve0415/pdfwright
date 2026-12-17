@@ -600,6 +600,27 @@ const cmykMeshSource = () => {
   return sourcePage('/Shading<</Mesh 5 0 R>>', '/Mesh sh', [{ number: 5, body: streamBody(entries, latin1Text(patch)) }]);
 };
 
+const optionalContent = (): Uint8Array<ArrayBuffer> => {
+  const document = createDocument();
+  const artwork = document.optionalContentGroup('Café');
+  const white = document.optionalContentGroup('白ベタ');
+  const form = document.group({ bbox: mediaBox }, content => {
+    content.optionalContent(white, drawing => {
+      drawing.fillColor(cmyk(0, 0, 0, 0.68));
+      drawing.path(path => path.rect(30, 40, 10, 20));
+      drawing.fill('nonzero');
+    });
+  });
+  document.addPage({ mediaBox }).draw(content => {
+    content.optionalContent(artwork, drawing => {
+      drawing.path(path => path.rect(0, 0, 10, 20));
+      drawing.stroke();
+    });
+    content.group(form, [1, 0, 0, 1, 0, 0]);
+  });
+  return document.save().toBytes();
+};
+
 const sha256 = async (bytes: Uint8Array<ArrayBuffer>): Promise<string> => new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)).toHex();
 const hashBytes = async (entries: Readonly<Record<string, Uint8Array<ArrayBuffer>>>) =>
   Object.fromEntries(await Promise.all(Object.entries(entries).map(async ([name, bytes]) => [name, await sha256(bytes)] as const)));
@@ -653,6 +674,7 @@ it('pins the core output revision and written PDF bytes', async () => {
     cmykMesh: mesh.save({ mode: 'full' }).toBytes(),
     cffFont: cffFont(inputs.cffFontProgram),
     verticalText: verticalText(inputs.verticalFontProgram, inputs.cffVerticalFontProgram),
+    optionalContent: optionalContent(),
   };
   assert.deepEqual(await hashBytes(outputs), expected.hashes, revisionMessage);
 });
