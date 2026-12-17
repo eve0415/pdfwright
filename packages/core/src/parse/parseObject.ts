@@ -352,8 +352,9 @@ class DirectObjectParser {
 /** Work charged per value or dictionary key parsed, measured against the bytes of an inflated stream: 61 ns per integer to 2.7 µs per distinct-key entry is 0.5 to 11 ns per charged byte, against 5 ns per inflated byte. */
 export const VALUE_WEIGHT = 128;
 
-/** Charges a lexer's work to `meter`: VALUE_WEIGHT per value and key parsed from it plus every byte it scanned. Call it once per lexer, after its last token, also when parsing failed. */
+/** Charges a lexer's work to `meter`: VALUE_WEIGHT per value and key parsed from it plus every byte it scanned, and gives back what its strings took from a bounded load. Call it once per lexer, after its last token, also when parsing failed. */
 export const chargeLexer = (meter: WorkBudget, lexer: Lexer): void => {
+  lexer.releaseHeld();
   meter.charge(VALUE_WEIGHT * lexer.values + lexer.scanned);
 };
 

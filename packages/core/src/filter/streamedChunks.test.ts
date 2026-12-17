@@ -8,6 +8,7 @@ import { describe, expect, it } from 'vitest';
 import { encodeAscii85 } from '../colorConvert/inlineAscii85.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
+import { isTruncatedInput } from '../error/truncatedInput.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { processedBytesBudget } from '../error/workBudget.ts';
 import { adler32 } from '../flate/adler32.ts';
@@ -545,6 +546,40 @@ describe('streamedChunks', () => {
         }),
       );
     });
+    it('marks the errors of FlateDecode, RunLengthDecode and ASCII85Decode data cut at every position as data that ends inside an element, and of data with a byte replaced as decodeStream marks them', () => {
+      fc.assert(
+        fc.property(
+          fc.uint8Array({ maxLength: 200 }),
+          fc.constantFrom('FlateDecode', 'RunLengthDecode', 'ASCII85Decode'),
+          fc.nat(255),
+          cutPositions,
+          (data, name, replacement, cuts) => {
+            const encoded = name === 'FlateDecode' ? deflateZlib(data) : name === 'RunLengthDecode' ? runLengthEncode(data) : encodeAscii85(data);
+            // The cut positions whose error is not marked, which none should be.
+            const unmarked: Array<number> = [];
+            for (let at = 0; at <= encoded.length; at++) {
+              const cut = encoded.subarray(0, at);
+              const replaced = Uint8Array.from(encoded, (byte, index) => (index === at ? replacement : byte));
+              for (const damaged of [cut, replaced]) {
+                // decodeStream's decoders over the data in one array and in spans, and the streamed decoders, FlateDecode's after ASCIIHexDecode, since a first FlateDecode stage runs decodeStream's inflater.
+                const contiguous = decodeWhole(streamOf(damaged, [{ name }]));
+                const whole = decodeWhole(streamOf(atCuts(damaged, cuts), [{ name }]));
+                const streamed = decodeStreamed(
+                  streamOf(name === 'FlateDecode' ? hex(damaged) : damaged, [...(name === 'FlateDecode' ? [{ name: 'AHx' }] : []), { name }]),
+                );
+                const marked = (error: unknown) => ({ failure: failure(error), truncated: isTruncatedInput(error) });
+                expect([marked(contiguous.error), marked(streamed.error)]).toStrictEqual([marked(whole.error), marked(whole.error)]);
+                if (damaged === cut && whole.error !== undefined && !isTruncatedInput(whole.error)) {
+                  unmarked.push(at);
+                }
+              }
+            }
+            expect(unmarked).toStrictEqual([]);
+          },
+        ),
+      );
+    });
+
     it("throws the first failure in streaming order through two filters: the later filter's own, none where it ends first, or the earlier filter's once the later has read all of that filter's output", () => {
       fc.assert(
         fc.property(twoStageArbitrary, ({ data, later, laterFails, after, cut, earlier, size }) => {
@@ -885,6 +920,26 @@ describe('streamedChunks', () => {
       expect(result.bytes).toStrictEqual(latin1Bytes('Man '));
       expect(result.error).toBeInstanceOf(ParseError);
       expect(result.error).toStrictEqual(expect.objectContaining({ offset: 11 }));
+    });
+
+    // An open final group is cut only while ! can complete it within 2^32 - 1: s!!!! and s8W-! are at most 2^32 - 1, and uu!!!, t!!!! and s8W.! exceed it (ISO 32000-1:2008, 7.4.3).
+    it('marks an ASCII85Decode final group with no ~ after it as data that ends inside an element in both decoders only while another character can complete it', () => {
+      const marks = ['s', 's8W-', 'uu', 't', 's8W.'].map(tail => {
+        const stream = streamOf(latin1Bytes(`9jqo^${tail}`), [{ name: 'A85' }]);
+        return [decodeWhole(stream).error, decodeStreamed(stream).error].map(error => ({ failure: failure(error), truncated: isTruncatedInput(error) }));
+      });
+      // Each decoder's error is a ParseError stream-data at the length of the whole input, marked for s and s8W- only.
+      const expected = [
+        [6, true],
+        [9, true],
+        [7, false],
+        [6, false],
+        [9, false],
+      ].map(([offset, truncated]) => {
+        const mark = { failure: { type: 'ParseError', reason: 'stream-data', offset }, truncated };
+        return [mark, mark];
+      });
+      expect(marks).toStrictEqual(expected);
     });
 
     it('yields the RunLengthDecode runs before a literal run the data ends inside, then throws at its length byte', () => {

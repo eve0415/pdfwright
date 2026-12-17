@@ -17,6 +17,7 @@ import { COMPRESSED, IN_FILE, ObjectIndex, validateHeaders } from '../xref/objec
 import { reconstructIndex } from '../xref/recover.ts';
 import { readSectionChain, searchOrder } from '../xref/sectionChain.ts';
 
+import { loadHolders } from './loadHeld.ts';
 import { ObjectStore } from './objectStore.ts';
 
 /**
@@ -164,7 +165,22 @@ const mismatchError = (mismatch: HeaderMismatch): ParseError =>
   new ParseError(`object ${String(mismatch.objectNumber)} is not at its cross-reference offset`, mismatch.offset);
 
 // One reading of the section chain, with every offset the file gives moved by `shift`; a ParseError means this reading does not describe the file.
+// A bounded load lets go of the entries of the sections once the reading ends, and of its index too when the reading throws, so that a later reading or a reconstruction does not count them.
 const readWithShift = (session: LoadSession, attempt: ShiftAttempt, log: AttemptLog, probe: LoadPathProbe | undefined): ReadStructure => {
+  const holders = loadHolders();
+  const entries = holders?.entries.rawBytes ?? 0;
+  const index = holders?.index.rawBytes ?? 0;
+  try {
+    return readSections(session, attempt, log, probe);
+  } catch (error: unknown) {
+    holders?.index.release(holders.index.rawBytes - index);
+    throw error;
+  } finally {
+    holders?.entries.release(holders.entries.rawBytes - entries);
+  }
+};
+
+const readSections = (session: LoadSession, attempt: ShiftAttempt, log: AttemptLog, probe: LoadPathProbe | undefined): ReadStructure => {
   const { header, shift } = attempt;
   const { warn } = log;
   const chain = readSectionChain(session.source, { startxref: attempt.startxref, shift }, contextOf(session, warn));

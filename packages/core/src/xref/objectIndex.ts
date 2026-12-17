@@ -2,6 +2,7 @@ import type { ByteSource } from '../parse/byteSource.ts';
 import type { LexContext, LexLimits } from '../parse/lexer.ts';
 import type { XrefSection } from './xrefSection.ts';
 
+import { loadHolders, XREF_ENTRY_BYTES } from '../document/loadHeld.ts';
 import { currentMeter } from '../document/operation.ts';
 import { allocate } from '../error/allocation.ts';
 import { DEFAULT_LEX_LIMITS, Lexer, isTokenLimit } from '../parse/lexer.ts';
@@ -31,6 +32,9 @@ const ABSENT_ENTRY: IndexEntry = { type: ABSENT, location: 0, generation: 0 };
 
 const ENTRIES = 'the cross-reference entries';
 
+// The bytes of the four columns XrefEntries keeps for each entry it has room for.
+const ENTRY_COLUMN_BYTES = 17;
+
 /** Copies `column` into the start of `empty`, a longer column of the same kind, and returns it. */
 export const grown = <T extends Uint8Array | Uint32Array | Int32Array | Float64Array>(column: T, empty: T): T => {
   empty.set(column);
@@ -55,6 +59,8 @@ export class XrefEntries {
 
   /** Columns for `capacity` entries, which grow when more are added. */
   constructor(capacity: number) {
+    // A bounded load counts the columns before they are allocated, as each section's entries are packed (ISO 32000-1:2008, 7.5.4 and 7.5.8).
+    loadHolders()?.entries.reserve(ENTRY_COLUMN_BYTES * capacity);
     this.numbers = allocate(Uint32Array, capacity, ENTRIES);
     this.types = allocate(Uint8Array, capacity, ENTRIES);
     this.locations = allocate(Float64Array, capacity, ENTRIES);
@@ -78,13 +84,17 @@ export class XrefEntries {
     this.highest = Math.max(this.highest, objectNumber);
   }
 
-  // One column is copied at a time, so that the old columns are not all held beside the new ones.
+  // One column is copied at a time, so that the old columns are not all held beside the new ones; a bounded load counts the old and the new together until the copy ends.
   private grow(): void {
-    const capacity = Math.max(16, 2 * this.numbers.length);
+    const old = this.numbers.length;
+    const capacity = Math.max(16, 2 * old);
+    const holders = loadHolders();
+    holders?.entries.reserve(ENTRY_COLUMN_BYTES * capacity);
     this.numbers = grown(this.numbers, allocate(Uint32Array, capacity, ENTRIES));
     this.types = grown(this.types, allocate(Uint8Array, capacity, ENTRIES));
     this.locations = grown(this.locations, allocate(Float64Array, capacity, ENTRIES));
     this.generations = grown(this.generations, allocate(Uint32Array, capacity, ENTRIES));
+    holders?.entries.release(ENTRY_COLUMN_BYTES * old);
   }
 
   objectNumber(row: number): number {
@@ -143,6 +153,8 @@ export class ObjectIndex {
       total += table.count;
     }
     const size = highest + 1;
+    // A bounded load counts the index before it is allocated, at the figure every later call counts it at.
+    loadHolders()?.index.reserve(XREF_ENTRY_BYTES * size);
     if (isDense(size, total)) {
       const index = new ObjectIndex(size, undefined, size);
       for (const table of tables) {
@@ -188,6 +200,7 @@ export class ObjectIndex {
 
   /** An empty index for `count` entries whose object numbers are below `size`, which `append` fills in increasing order of object number. */
   static ascending(size: number, count: number): ObjectIndex {
+    loadHolders()?.index.reserve(XREF_ENTRY_BYTES * size);
     return isDense(size, count)
       ? new ObjectIndex(size, undefined, size)
       : new ObjectIndex(size, allocate(Uint32Array, count, 'the object numbers of the cross-reference index'), count);

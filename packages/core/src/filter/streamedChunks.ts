@@ -9,6 +9,7 @@ import type { PredictorParameters } from './predictor.ts';
 import { allocateBytes } from '../error/allocation.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
+import { truncatedInputError } from '../error/truncatedInput.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { updateAdler32 } from '../flate/adler32.ts';
 import { ChunkedInflateOutput } from '../flate/chunkedInflateOutput.ts';
@@ -343,7 +344,8 @@ const writeGroup = (writer: ChunkWriter, value: number, count: number): void => 
 const ascii85 = function* (source: ByteSource, writer: ChunkWriter): Generator<Uint8Array> {
   let value = 0;
   let digits = 0;
-  for (let byte = source.byte(); byte !== undefined && byte !== 0x7e; byte = source.byte()) {
+  let byte = source.byte();
+  for (; byte !== undefined && byte !== 0x7e; byte = source.byte()) {
     if (isWhitespace(byte)) {
       continue;
     }
@@ -374,19 +376,32 @@ const ascii85 = function* (source: ByteSource, writer: ChunkWriter): Generator<U
   if (digits === 0) {
     return;
   }
+  // A final group with no ~ after it is a group the data ends inside; one that ~ closes is the encoder's.
+  const groupError = (message: string, offset: number): ParseError =>
+    byte === undefined ? truncatedInputError(message, offset) : new ParseError(message, offset, 'stream-data');
   // decodeStream gives the length of the whole input as the offset of an error in the final group, which the stream's own data is read on for; after another filter, the offset is the length read up to the end of data.
   if (source.ownData) {
     source.drain();
   }
+  if (byte === undefined) {
+    // An open group above 2^32 - 1 even when completed with !, the lowest digit, is corrupt whatever follows it.
+    let lowest = value;
+    for (let index = digits; index < 5; index++) {
+      lowest *= 85;
+    }
+    if (lowest > 0xff_ff_ff_ff) {
+      throw new ParseError('the final ASCII85Decode group exceeds 2^32 - 1', source.consumed, 'stream-data');
+    }
+  }
   if (digits === 1) {
-    throw new ParseError('the final ASCII85Decode group holds only one character', source.consumed, 'stream-data');
+    throw groupError('the final ASCII85Decode group holds only one character', source.consumed);
   }
   // A final group of n + 1 characters stands for n bytes, padded with u, the highest digit.
   for (let index = digits; index < 5; index++) {
     value = value * 85 + 84;
   }
   if (value > 0xff_ff_ff_ff) {
-    throw new ParseError('the final ASCII85Decode group exceeds 2^32 - 1', source.consumed, 'stream-data');
+    throw groupError('the final ASCII85Decode group exceeds 2^32 - 1', source.consumed);
   }
   writeGroup(writer, value, digits - 1);
 };
@@ -405,7 +420,7 @@ const runLength = function* (source: ByteSource, writer: ChunkWriter): Generator
       while (have <= length) {
         const read = source.read(literal, have, length + 1 - have);
         if (read === 0) {
-          throw new ParseError('RunLengthDecode data ends inside a literal run', header, 'stream-data');
+          throw truncatedInputError('RunLengthDecode data ends inside a literal run', header);
         }
         have += read;
       }
@@ -413,7 +428,7 @@ const runLength = function* (source: ByteSource, writer: ChunkWriter): Generator
     } else {
       const byte = source.byte();
       if (byte === undefined) {
-        throw new ParseError('RunLengthDecode data ends inside a repeated run', header, 'stream-data');
+        throw truncatedInputError('RunLengthDecode data ends inside a repeated run', header);
       }
       for (let count = 257 - length; count > 0; count--) {
         writer.push(byte);
@@ -526,7 +541,7 @@ class SourceBits {
   readBits(count: number): number {
     this.fill(count);
     if (this.count < count) {
-      throw new ParseError('truncated deflate stream', Math.ceil(this.bitPosition / 8), 'stream-data');
+      throw truncatedInputError('truncated deflate stream', Math.ceil(this.bitPosition / 8));
     }
     const value = this.buffer & ((1 << count) - 1);
     this.buffer >>>= count;
@@ -540,11 +555,10 @@ class SourceBits {
     const entry = huffmanEntry(table, rootBits, this.buffer & ((1 << available) - 1));
     const length = entry >>> HUFFMAN_SYMBOL_BITS;
     if (available === 0 || length === 0 || length > available) {
-      throw new ParseError(
-        available === 0 || length > available ? 'truncated Huffman code' : 'invalid Huffman code',
-        Math.ceil(this.bitPosition / 8),
-        'stream-data',
-      );
+      // A code the data ends inside is truncated, one the table does not hold is invalid.
+      throw available === 0 || length > available
+        ? truncatedInputError('truncated Huffman code', Math.ceil(this.bitPosition / 8))
+        : new ParseError('invalid Huffman code', Math.ceil(this.bitPosition / 8), 'stream-data');
     }
     this.buffer >>>= length;
     this.count -= length;
@@ -607,7 +621,7 @@ const inflate = function* (source: ByteSource, warnings: Array<LoadWarning>, sto
   const cmf = source.byte();
   const flg = source.byte();
   if (cmf === undefined || flg === undefined) {
-    throw new ParseError('truncated zlib header', source.consumed, 'stream-data');
+    throw truncatedInputError('truncated zlib header', source.consumed);
   }
   if ((cmf & 15) !== 8 || cmf >>> 4 > 7 || (cmf * 256 + flg) % 31 !== 0) {
     throw new ParseError('invalid zlib header', 0, 'stream-data');

@@ -13,6 +13,7 @@ import { colorSpaceFamily, componentCount } from '../content/defaultColorSpace.t
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
+import { untilTruncated } from '../error/truncatedInput.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { processedBytesBudget } from '../error/workBudget.ts';
 import { cutRows } from '../filter/cutRows.ts';
@@ -475,8 +476,8 @@ export const openImageRows = (
       maxPredictorRowBytes: Number.POSITIVE_INFINITY,
     })[Symbol.iterator]();
     try {
-      // cutRows stops at the last row without closing the chunks, so that the step after it can read on.
-      yield* cutRows({ [Symbol.iterator]: () => ({ next: () => chunks.next() }) }, size, height);
+      // cutRows stops at the last row without closing the chunks, so that the step after it can read on. Encoded data that ends inside an element ends the rows as data that ends early does, so that cutRows throws image-truncated at the length decoded; corrupt encoding throws its own error.
+      yield* cutRows(untilTruncated({ [Symbol.iterator]: () => ({ next: () => chunks.next() }) }), size, height);
       // FlateDecode is the only filter that warns, and with no filter that decodes, nothing would bound the step, since data copied unfiltered charges no output.
       if (onWarning === undefined || !filters.some(({ name }) => name === 'FlateDecode')) {
         return;

@@ -1,12 +1,16 @@
 import type { SpanCursor } from '../bytes/spanCursor.ts';
 
 import { ParseError } from '../error/parseError.ts';
+import { truncatedInputError } from '../error/truncatedInput.ts';
 
 import { huffmanEntry } from './huffman.ts';
 import { HUFFMAN_SYMBOL_BITS, HUFFMAN_SYMBOL_MASK } from './tables.ts';
 
+// A code the data ends inside is truncated, one the table does not hold is invalid.
 const huffmanError = (position: number, available: number, length: number): ParseError =>
-  new ParseError(available === 0 || length > available ? 'truncated Huffman code' : 'invalid Huffman code', Math.ceil(position / 8), 'stream-data');
+  available === 0 || length > available
+    ? truncatedInputError('truncated Huffman code', Math.ceil(position / 8))
+    : new ParseError('invalid Huffman code', Math.ceil(position / 8), 'stream-data');
 
 // RFC 1951, 3.1.1: "Data elements are packed into bytes in order of increasing bit number within the byte, i.e., starting with the least-significant bit of the byte."
 // The reader keeps the 32-bit word that starts at the byte holding bufferStart and refills it once a read would run past it, with zeros past the end of the data.
@@ -74,7 +78,7 @@ export class BitReader {
 
   readBits(count: number): number {
     if (this.availableBits < count) {
-      throw new ParseError('truncated deflate stream', Math.ceil(this.position / 8), 'stream-data');
+      throw truncatedInputError('truncated deflate stream', Math.ceil(this.position / 8));
     }
     const value = this.peekBits(count);
     this.position += count;
@@ -83,7 +87,7 @@ export class BitReader {
 
   skipBits(count: number): void {
     if (this.availableBits < count) {
-      throw new ParseError('truncated deflate stream', Math.ceil(this.position / 8), 'stream-data');
+      throw truncatedInputError('truncated deflate stream', Math.ceil(this.position / 8));
     }
     this.position += count;
   }
@@ -189,7 +193,7 @@ export class SpanBitReader {
 
   readBits(count: number): number {
     if (this.availableBits < count) {
-      throw new ParseError('truncated deflate stream', Math.ceil(this.position / 8), 'stream-data');
+      throw truncatedInputError('truncated deflate stream', Math.ceil(this.position / 8));
     }
     const value = this.peekBits(count);
     this.position += count;
@@ -198,7 +202,7 @@ export class SpanBitReader {
 
   skipBits(count: number): void {
     if (this.availableBits < count) {
-      throw new ParseError('truncated deflate stream', Math.ceil(this.position / 8), 'stream-data');
+      throw truncatedInputError('truncated deflate stream', Math.ceil(this.position / 8));
     }
     this.position += count;
   }
