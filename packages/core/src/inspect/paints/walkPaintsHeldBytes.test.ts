@@ -1,0 +1,289 @@
+import type { LoadOptions } from '../../document/loadDocument.ts';
+import type { TestObject } from '../../testing/pdfBuilder.ts';
+import type { PagePaint, PaintWalk, WalkPaintsOptions } from './walkPaints.ts';
+
+import { describe, expect, it } from 'vitest';
+
+import { createBudget } from '../../document/budget.ts';
+import { HeldBytes } from '../../document/heldBytes.ts';
+import { loadDocument } from '../../document/loadDocument.ts';
+import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
+import { ResourceLimitError } from '../../error/resourceLimitError.ts';
+import { streamBody } from '../../testing/pdfBuilder.ts';
+import { textPdfBytes } from '../../testing/textPdf.ts';
+import { extractText } from '../text/extractText.ts';
+
+import { walkPaints, walkPaintsHeld } from './walkPaints.ts';
+
+// A bound no page here comes near, so that the ledger refuses nothing and its holders take through it.
+const LARGE = { maxBytes: 2 ** 40, reason: 'max-processed-bytes', call: 'walkPaints' } as const;
+// With no parsed object kept between reads, the document's caches count nothing, so a reservation is never made room for by dropping them, and the counted peak is where the call refuses.
+const UNCACHED = { parsedObjectCacheBytes: 0 } as const satisfies LoadOptions;
+
+// A Helvetica glyph and a fill in a Separation space whose tint transform is an indirect Type 2 function (ISO 32000-1:2008, 8.6.6.4), then `annotations` annotations without an appearance, each an indirect object read after the content, so that the numbers of the objects read grow last.
+const annotated = (annotations: number): Uint8Array => {
+  const numbers = Array.from({ length: annotations }, (_, at) => 110 + at);
+  const objects: Array<TestObject> = [
+    { number: 100, body: '<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>' },
+    { number: 101, body: '[/Separation/Spot/DeviceCMYK 102 0 R]' },
+    { number: 102, body: '<</FunctionType 2/Domain[0 1]/C0[0 0 0 0]/C1[1 0.5 0 0]/N 1>>' },
+    ...numbers.map(number => ({ number, body: '<</Type/Annot/Subtype/Square/Rect[0 0 10 10]/F 4>>' })),
+  ];
+  return textPdfBytes({
+    pages: [
+      {
+        content: 'BT /F1 10 Tf 1 1 Td (a) Tj ET /CS0 cs 0.3 scn 0 0 10 10 re f',
+        resources: '/Font<</F1 100 0 R>>/ColorSpace<</CS0 101 0 R>>',
+        entries: `/Annots[${numbers.map(number => `${String(number)} 0 R`).join(' ')}]`,
+      },
+    ],
+    objects,
+  });
+};
+
+// One empty form drawn in `states` distinct fill colours, so that with `forms: 'once-per-state'` each draw keeps a key of its state and a description of its colour, the key after the draw has run, and the run of an empty form holds nothing that could pass the key.
+const drawn = (states: number): Uint8Array =>
+  textPdfBytes({
+    pages: [
+      {
+        content: Array.from({ length: states }, (_, at) => `${String((at + 1) / 1000)} g /Fm Do`).join(' '),
+        resources: '/XObject<</Fm 100 0 R>>',
+      },
+    ],
+    objects: [{ number: 100, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 10 10]', '') }],
+  });
+
+// A page whose font and colour space are missing from its resources, so that the walk warns.
+const damaged = textPdfBytes({ pages: [{ content: 'BT /F2 10 Tf 1 1 Td (a) Tj ET /Missing cs 0.5 scn 0 0 1 1 re f', resources: '/Font<</F2 999 0 R>>' }] });
+
+interface Walked {
+  readonly paints: ReadonlyArray<PagePaint>;
+  readonly walk: PaintWalk;
+  readonly processed: number;
+}
+
+// What walking the first page of `bytes`, freshly loaded under `load`, visits, returns and charges, under `options` and with `held` as the call's ledger when one is given.
+const walked = (bytes: Uint8Array, options: WalkPaintsOptions = {}, held?: HeldBytes, load: LoadOptions = UNCACHED): Walked => {
+  const document = loadDocument(bytes, load);
+  const budget = createBudget([document]);
+  const paints: Array<PagePaint> = [];
+  const visit = (paint: PagePaint): undefined => {
+    paints.push(paint);
+  };
+  const walk = budget.run(() => (held === undefined ? walkPaints(document, 0, visit, options) : walkPaintsHeld(document, 0, visit, options, held)));
+  return { paints, walk, processed: budget.processedBytes.spent };
+};
+
+// Each holder's peak and what it still takes after the call, under a ledger with a bound no reservation reaches, with the ledger's peak, after checking that the call visits, returns and charges what one without a ledger does and gives everything back.
+const holders = (
+  bytes: Uint8Array,
+  options: WalkPaintsOptions = {},
+): { readonly peak: number; readonly holders: Record<string, readonly [number, number]> } => {
+  const held = new HeldBytes(LARGE);
+  expect(walked(bytes, options, held)).toStrictEqual(walked(bytes, options));
+  expect(held.usedBytes).toBe(0);
+  return {
+    peak: held.peakBytes,
+    holders: Object.fromEntries(held.accounts.map(({ holder, peakBytes, rawBytes }) => [holder, [peakBytes, rawBytes] as const])),
+  };
+};
+
+// What the document holds on every page here: none of its caches keep anything, its cross-reference index counts 16 bytes for each object number and it kept no warning or edit.
+const documentHolders = (objectNumbers: number): Record<string, readonly [number, number]> => ({
+  'The parsed-object caches': [0, 0],
+  'The cross-reference index': [16 * objectNumbers, 0],
+  'The document warnings': [0, 0],
+  'The edited objects': [0, 0],
+  'The endstream index': [0, 0],
+});
+
+// The class, reason and holder of what walking the first page of `bytes`, loaded under `load`, under `options` throws, the holder being what its detail names before "would hold"; undefined when it returns. `visit` runs at each paint with the document.
+const refusal = (
+  bytes: Uint8Array,
+  options: WalkPaintsOptions,
+  load: LoadOptions = UNCACHED,
+  visit: (document: ReturnType<typeof loadDocument>) => void = () => undefined,
+): readonly [boolean, string, string | undefined] | undefined => {
+  const document = loadDocument(bytes, load);
+  try {
+    walkPaints(
+      document,
+      0,
+      () => {
+        visit(document);
+        return undefined;
+      },
+      options,
+    );
+  } catch (error: unknown) {
+    if (!(error instanceof Error)) {
+      throw error;
+    }
+    return [error instanceof ResourceLimitError, 'reason' in error ? String(error.reason) : '', /^(.+?) would hold more than /u.exec(error.message)?.[1]];
+  }
+  return undefined;
+};
+
+// Extracts the text of the first page of `document`, under no bound of its own.
+const extract = (document: ReturnType<typeof loadDocument>): void => {
+  extractText(document, 0);
+};
+
+const heldBy = (holder: string): readonly [boolean, string, string] => [true, 'max-held-bytes', holder];
+
+// The holders every page here has, as the call makes them, with what the document holds of `objectNumbers` object numbers; the font cache, tint transforms, form states and objects read vary between pages.
+const pageHolders = (
+  objectNumbers: number,
+  varying: {
+    readonly fonts: number;
+    readonly tints: number;
+    readonly forms: number;
+    readonly read: number;
+    readonly interpretation: number;
+    readonly content: number;
+  },
+): Record<string, readonly [number, number]> => ({
+  ...documentHolders(objectNumbers),
+  'The font metrics lookups': [0, 0],
+  'The font cache': [varying.fonts, 0],
+  'The font programs': [0, 0],
+  'The optional content': [0, 0],
+  'The tint transforms': [varying.tints, 0],
+  'The objects read': [varying.read, 0],
+  'The content interpretation': [varying.interpretation, 0],
+  'The clipping paths': [0, 0],
+  'The kept content': [varying.content, 0],
+  'The dropped fonts kept': [0, 0],
+  'The form states': [varying.forms, 0],
+});
+
+describe('walkPaints under a held-bytes ledger with a bound', () => {
+  it('counts the number of each object read, so that pages of 20 and 50 annotations differ by 30 numbers', () => {
+    expect([holders(annotated(20), { annotations: 'all' }), holders(annotated(50), { annotations: 'all' })]).toStrictEqual([
+      {
+        peak: 21_786,
+        // 80 bytes for each of the 27 objects read: the catalog, the page tree, the page, its content, the font, the colour space, its function and the 20 annotations. The tint transform is the 10,263 bytes it counts as holding, and 640 and 16 for each of the 13 numbers of its one evaluation.
+        holders: pageHolders(130, { fonts: 5595, tints: 11_111, forms: 0, read: 2160, interpretation: 434, content: 0 }),
+      },
+      {
+        peak: 24_666,
+        holders: pageHolders(160, { fonts: 5595, tints: 11_111, forms: 0, read: 4560, interpretation: 434, content: 0 }),
+      },
+    ]);
+  });
+
+  it('counts the keys of the form states and the descriptions they share, so that 10 and 30 states differ', () => {
+    expect([holders(drawn(10), { forms: 'once-per-state' }), holders(drawn(30), { forms: 'once-per-state' })]).toStrictEqual([
+      {
+        peak: 8678,
+        holders: pageHolders(101, { fonts: 0, tints: 0, forms: 5812, read: 400, interpretation: 338, content: 512 }),
+      },
+      {
+        // The 20 states more add 10,316 bytes: for each, a key and the description of its fill colour, each at 144 bytes and two a code unit.
+        peak: 18_994,
+        holders: pageHolders(101, { fonts: 0, tints: 0, forms: 16_128, read: 400, interpretation: 338, content: 512 }),
+      },
+    ]);
+  });
+
+  it('gives everything back when a holder refuses, whichever refuses', () => {
+    // The objects read, the tint transforms and the form states, at bounds that refuse each.
+    for (const [bytes, options, maxBytes] of [
+      [annotated(20), { annotations: 'all' }, 21_785],
+      [annotated(20), { annotations: 'all' }, 20_185],
+      [drawn(10), { forms: 'once-per-state' }, 8677],
+    ] as const) {
+      const held = new HeldBytes({ maxBytes, reason: 'max-held-bytes', call: 'walkPaints' });
+      expect(() => walked(bytes, options, held)).toThrow(expect.objectContaining({ reason: 'max-held-bytes' }));
+      expect([held.usedBytes, held.accounts.filter(({ rawBytes }) => rawBytes > 0)]).toStrictEqual([0, []]);
+    }
+  });
+
+  it('takes nothing without a bound', () => {
+    const held = new HeldBytes();
+    walked(annotated(20), { annotations: 'all' }, held);
+    expect([held.accounts, held.usedBytes]).toStrictEqual([[], 0]);
+  });
+});
+
+describe('walkPaints maxHeldBytes', () => {
+  it('walks at the counted peak and refuses one byte below it where the objects read set the peak', () => {
+    expect(walked(annotated(20), { annotations: 'all', maxHeldBytes: 21_786 })).toStrictEqual(walked(annotated(20), { annotations: 'all' }));
+    expect(walked(annotated(50), { annotations: 'all', maxHeldBytes: 24_666 })).toStrictEqual(walked(annotated(50), { annotations: 'all' }));
+    expect(() => walkPaints(loadDocument(annotated(20), UNCACHED), 0, () => undefined, { annotations: 'all', maxHeldBytes: 21_785 })).toThrow(
+      ResourceLimitError,
+    );
+    expect([
+      refusal(annotated(20), { annotations: 'all', maxHeldBytes: 21_785 }),
+      refusal(annotated(50), { annotations: 'all', maxHeldBytes: 24_665 }),
+    ]).toStrictEqual([heldBy('The objects read'), heldBy('The objects read')]);
+  });
+
+  it('walks at the counted peak and refuses one byte below it where the form states set the peak', () => {
+    expect(walked(drawn(10), { forms: 'once-per-state', maxHeldBytes: 8678 })).toStrictEqual(walked(drawn(10), { forms: 'once-per-state' }));
+    expect(walked(drawn(30), { forms: 'once-per-state', maxHeldBytes: 18_994 })).toStrictEqual(walked(drawn(30), { forms: 'once-per-state' }));
+    expect([
+      refusal(drawn(10), { forms: 'once-per-state', maxHeldBytes: 8677 }),
+      refusal(drawn(30), { forms: 'once-per-state', maxHeldBytes: 18_993 }),
+    ]).toStrictEqual([heldBy('The form states'), heldBy('The form states')]);
+  });
+
+  it('ends the call when a tint transform is refused, rather than reading its colour as unresolved', () => {
+    expect([refusal(annotated(20), { maxHeldBytes: 9379 }), refusal(annotated(20), { maxHeldBytes: 20_185 })]).toStrictEqual([
+      heldBy('The tint transforms'),
+      heldBy('The tint transforms'),
+    ]);
+  });
+
+  it('takes the smaller of its own bound and the document cap LoadOptions.maxHeldBytes sets', () => {
+    const options = { annotations: 'all' } as const;
+    expect([
+      refusal(annotated(20), { ...options, maxHeldBytes: 21_786 }, { ...UNCACHED, maxHeldBytes: 21_785 }),
+      refusal(annotated(20), { ...options, maxHeldBytes: 21_785 }, { ...UNCACHED, maxHeldBytes: 21_786 }),
+      refusal(annotated(20), { ...options, maxHeldBytes: 21_786 }, { ...UNCACHED, maxHeldBytes: 21_786 }),
+      // The cap alone bounds a call that sets no bound of its own.
+      refusal(annotated(20), options, { ...UNCACHED, maxHeldBytes: 21_786 }),
+      refusal(annotated(20), options, { ...UNCACHED, maxHeldBytes: 21_785 }),
+    ]).toStrictEqual([heldBy('The objects read'), heldBy('The objects read'), undefined, undefined, heldBy('The objects read')]);
+  });
+
+  it('counts what a call made from visit holds in the bound of the walk', () => {
+    // The walk alone fits its peak; text extracted at each paint, under no bound of its own, holds a font cache, glyph records and boxes of its own beside it, which the bound of the walk refuses, starting with the font cache of the extraction.
+    expect([
+      refusal(annotated(20), { annotations: 'all', maxHeldBytes: 21_786 }),
+      refusal(annotated(20), { annotations: 'all', maxHeldBytes: 21_786 }, UNCACHED, extract),
+      refusal(annotated(20), { annotations: 'all' }, UNCACHED, extract),
+    ]).toStrictEqual([undefined, heldBy('The font cache'), undefined]);
+  });
+
+  it('changes nothing at the largest safe integer, the warnings included', () => {
+    for (const [bytes, options] of [
+      [annotated(50), { annotations: 'all' }],
+      [drawn(30), { forms: 'once-per-state' }],
+      [damaged, {}],
+    ] as const) {
+      expect(walked(bytes, { ...options, maxHeldBytes: Number.MAX_SAFE_INTEGER }, undefined, {})).toStrictEqual(walked(bytes, options, undefined, {}));
+    }
+    expect(walked(damaged, {}, undefined, {}).walk.warnings.map(({ code }) => code)).toStrictEqual([
+      'resource-missing',
+      'resource-missing',
+      'resource-missing',
+      'renderers-differ',
+      'renderers-differ',
+    ]);
+  });
+
+  it('refuses a bound that is not a non-negative safe integer, naming it, and reads null as absent', () => {
+    for (const maxHeldBytes of [-1, 1.5, Number.POSITIVE_INFINITY]) {
+      expect(() => walkPaints(loadDocument(annotated(20)), 0, () => undefined, { maxHeldBytes })).toThrow(InvalidArgumentError);
+      expect(() => walkPaints(loadDocument(annotated(20)), 0, () => undefined, { maxHeldBytes })).toThrow(/maxHeldBytes/u);
+    }
+    // A null bound leaves the document cap alone to bound the call, walking at the peak and refusing one byte below it.
+    // @ts-expect-error -- a caller without type checking can pass null.
+    const nulled: WalkPaintsOptions = { annotations: 'all', maxHeldBytes: null };
+    expect([
+      refusal(annotated(20), nulled, { ...UNCACHED, maxHeldBytes: 21_786 }),
+      refusal(annotated(20), nulled, { ...UNCACHED, maxHeldBytes: 21_785 }),
+    ]).toStrictEqual([undefined, heldBy('The objects read')]);
+  });
+});
