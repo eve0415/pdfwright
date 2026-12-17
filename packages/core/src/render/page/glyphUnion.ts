@@ -6,7 +6,7 @@ import type { RenderMemory } from '../renderMemory.ts';
 import type { Frames } from '../transparency/frames.ts';
 import type { CompositeTarget, FillSurface } from './pageRender.ts';
 import type { RenderCharges } from './renderCharges.ts';
-import type { RenderWarningKind } from './renderWarnings.ts';
+import type { RenderWarningKind, RenderWarningReason } from './renderWarnings.ts';
 
 import { allocate } from '../../error/allocation.ts';
 import { isPaintRefusal } from '../../error/heldCount.ts';
@@ -62,11 +62,11 @@ export class GlyphUnion {
   private readonly frames: Frames;
   private readonly memory: RenderMemory;
   private readonly charges: RenderCharges;
-  private readonly warn: (kind: RenderWarningKind, subject: string, detail: string, reason?: string) => void;
+  private readonly warn: (kind: RenderWarningKind, subject: string, detail: string, reason?: RenderWarningReason) => void;
   private run: Run | undefined;
   private reserved = 0;
 
-  constructor(frames: Frames, surface: FillSurface, warn: (kind: RenderWarningKind, subject: string, detail: string, reason?: string) => void) {
+  constructor(frames: Frames, surface: FillSurface, warn: (kind: RenderWarningKind, subject: string, detail: string, reason?: RenderWarningReason) => void) {
     this.frames = frames;
     this.warn = warn;
     this.memory = surface.memory;

@@ -1,6 +1,7 @@
 import type { DocumentInternals } from '../../document/documentInternals.ts';
 import type { HeldCount } from '../../error/heldCount.ts';
 import type { PdfDirectObject, PdfObject } from '../../object/pdfObject.ts';
+import type { RenderWarningReason } from '../page/renderWarnings.ts';
 
 import { countedObject, FAILED_EVALUATION_BYTES } from '../../content/tintTransform.ts';
 import { currentMeter } from '../../document/operation.ts';
@@ -65,7 +66,7 @@ export type TransferReading =
       readonly kind: 'refused';
       readonly why: 'not-a-function' | 'inputs' | 'function-failed';
       readonly errorClass: 'ParseError' | 'UnsupportedFeatureError' | 'ResourceLimitError' | 'InvalidArgumentError' | undefined;
-      readonly reason: string | undefined;
+      readonly reason: RenderWarningReason | undefined;
     };
 
 // A function's output as a byte: clamped to 0 to 1, a value that is not a number read as 0, and rounded.

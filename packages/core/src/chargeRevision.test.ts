@@ -66,7 +66,7 @@ const expectedInputs = {
   filtersSource: 'f66274a1ecdf1f63c3e1b85cedf5522c113578d135cad859b07e75baac37375f',
   imageRowsSource: '218218ac1e578240aa34ad6b9ad7c9530062256b83fe6ff43490b093c29f2911',
   unfilteredImageRowsSource: 'f1255a47dcaa56183b5880fa76c2deed295c6fd167d6d70d22e3ff8879eee398',
-  failedPredictorImageSource: '165d6062cccf1dfc11346a97e6bce781cdb2d7b362b44987c508b995eab7d0fd',
+  failedPredictorImageSource: 'affcd243299719ab46cb07cfa4b9ca6b9d4e1b7a6fe26104869df14ad2f5dc5d',
   trailerStepImageSource: '4121b1c49854e9b1379394aeff23877a1f03f5020917da5f45b119fe82ddb5f8',
   dctImageRowsSource: 'be946f7135f6efd3e132af28b0078d84e2b68b52daf355a463f422fdc578d810',
   colorSpaceRangeImageSource: '20e409c2d75eaee8fdf8be259f937ebdb62db5fe1ecd4a4cff6359ab9309dc2e',
@@ -96,6 +96,7 @@ const expectedInputs = {
   indirectContentsSource: '8285e8384e78e353f1e242a27d13bf20a163dc961df8275d12ef5a75c21e0228',
   pngRows: 'abd8690376e389eb5e1d5e334fa75779a82b543d435f47a4856870dd57ff73ef',
   recoverySource: '4fdba72f25a20b7cef8672debbcbc626707ea09ac8f7bcde412cee2a8ef5f0ac',
+  recoverySharedSpansSource: '8c5dfc796187335a2d77b09c4c6442e0bc08f6ce3bcfb4ce24bf9373e8335d0b',
   xrefLengthSource: '45894e69bc9e85aa05b56c3ff8ca5c7e08c0bbee4a3aa98fa57d4a338210d335',
   longStringSource: '97659a6bac6736dbd0d45fee2df67c1b758734a2212d949e7ef448fe718eef97',
   pollStringSource: '20730eb9b3ca0a5969929ecdb1e32b11747e58ed77f707c538b55f33083b9e45',
@@ -956,6 +957,7 @@ const unfilteredImageRowsSource = (): Uint8Array<ArrayBuffer> => {
 
 // A page that draws object 11, and two DeviceGray images of 100 by 100 samples whose PNG predictor (ISO 32000-1:2008, 7.4.4.4) meets a first row tagged 5, which no PNG filter type is, before 1 MiB of zeros: object 10 behind FlateDecode, and object 11 behind two FlateDecode filters, the predictor on the second.
 // Object 12 is a DeviceGray image of one sample behind FlateDecode and two ASCIIHexDecode filters, the middle of which outputs a chunk of 65,536 bytes that the last fails on at its first byte, G, and then reads a MiB of spaces before its own error.
+// Object 13 is a DeviceGray image of 1 by 2 samples behind FlateDecode and ASCIIHexDecode, whose inflated data is one byte's digits and the EOD marker, followed by a MiB of spaces, so that the ASCIIHexDecode filter ends before its second row.
 const failedPredictorImageSource = (): Uint8Array<ArrayBuffer> => {
   const inflated = new Uint8Array(1_048_577);
   inflated[0] = 5;
@@ -974,6 +976,13 @@ const failedPredictorImageSource = (): Uint8Array<ArrayBuffer> => {
       body: streamBody(
         '/Type/XObject/Subtype/Image/Width 1/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8/Filter[/FlateDecode/ASCIIHexDecode/ASCIIHexDecode]',
         latin1Text(deflateZlib(latin1Bytes(`47${'30'.repeat(65_535)}${' '.repeat(1_048_576)}G`))),
+      ),
+    },
+    {
+      number: 13,
+      body: streamBody(
+        '/Type/XObject/Subtype/Image/Width 1/Height 2/ColorSpace/DeviceGray/BitsPerComponent 8/Filter[/FlateDecode/ASCIIHexDecode]',
+        latin1Text(deflateZlib(latin1Bytes(`41>${' '.repeat(1_048_576)}`))),
       ),
     },
   ]);
@@ -1202,6 +1211,27 @@ const recoverySource = (): Uint8Array<ArrayBuffer> => {
   return latin1Bytes(`${text.slice(0, at)}${'9'.repeat(digits.length)}${text.slice(at + digits.length)}`);
 };
 const recoveryOptions = { maxNesting: RECOVERY_DEPTH + 10 } as const satisfies LoadOptions;
+
+// A file whose startxref points past its end, holding object stream 40, whose members 100 to 1099 share the span of one string and whose members 2000 and 2001 have spans of their own, so that loading reconstructs it and keeps a row for each member that parses nothing.
+const recoverySharedSpansSource = (): Uint8Array<ArrayBuffer> => {
+  const shared = Array.from({ length: 1000 }, (_, index) => `${String(100 + index)} 0 `).join('');
+  const header = `${shared}2000 9 2001 13 `;
+  const { text } = buildPdf([
+    {
+      xref: 'classic',
+      trailer: '/Root 1 0 R',
+      objects: [
+        { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+        { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+        { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]>>' },
+        { number: 40, body: streamBody(`/Type/ObjStm/N 1002/First ${String(header.length)}`, `${header}(shared) (a) (b)`) },
+      ],
+    },
+  ]);
+  const at = text.lastIndexOf('startxref\n') + 'startxref\n'.length;
+  const digits = /^\d+/u.exec(text.slice(at))?.[0] ?? '';
+  return latin1Bytes(`${text.slice(0, at)}${'9'.repeat(digits.length)}${text.slice(at + digits.length)}`);
+};
 
 // A page that shows an inline image whose ASCIIHexDecode filter decides where its data ends (ISO 32000-1:2008, 8.9.7).
 const inlineSource = (): Uint8Array<ArrayBuffer> => onePage('', 'q 8 0 0 4 60 60 cm BI /W 2 /H 1 /CS /G /BPC 8 /F /AHx ID 10f0> EI Q', []);
@@ -3339,6 +3369,7 @@ const inputs = {
   longStringSource: longStringSource(),
   pollStringSource: pollStringSource(),
   recoverySource: recoverySource(),
+  recoverySharedSpansSource: recoverySharedSpansSource(),
   inlineSource: inlineSource(),
   glyphProcedureTextSource: glyphProcedureTextSource(),
   graphicsStateOperandsSource: graphicsStateOperandsSource(),
@@ -3615,6 +3646,7 @@ const loads = new Map<string, readonly [Input, LoadOptions?]>([
   ['loadDocument.wrongLength', [inputs.xrefLengthSource]],
   ['loadDocument.recovered', [inputs.recoverySource, recoveryOptions]],
   ['loadDocument.recoveredSegments', [recoverySegments, recoveryOptions]],
+  ['loadDocument.recoveredSharedSpans', [inputs.recoverySharedSpansSource]],
   ['loadDocument.junkBeforeHeader', [inputs.junkBeforeHeaderSource]],
   ['loadDocument.startxrefBeforeTail', [inputs.startxrefBeforeTailSource]],
   ['loadDocument.blankBeforeSection', [inputs.blankBeforeSectionSource]],
@@ -4373,10 +4405,10 @@ const chargeMeasurements = () => {
         const rows = Array.from(document.imageRows(pdfReference(10, 0), { predictorRows: 'any' }));
         expect(rows.map(row => row.length)).toStrictEqual([3509]);
       }),
-    // Under a maxDecodedBytes of 64,887, the predictor's failure ends the reading of the FlateDecode output it reads from once it has read past 64,887 bytes and a tag for each of its rows, which the first chunk of 65,536 bytes does not pass.
+    // The predictor's failure ends the reading of the FlateDecode output it reads from, after its first chunk.
     'imageRows.failedPredictor': () =>
       chargedOn(() => {
-        const document = loadDocument(inputs.failedPredictorImageSource, { maxDecodedBytes: 64_887 });
+        const document = loadDocument(inputs.failedPredictorImageSource);
         return {
           documents: [document],
           call: () => {
@@ -4392,10 +4424,10 @@ const chargeMeasurements = () => {
           },
         };
       }),
-    // Under a maxDecodedBytes of 131,071, the failure of the last filter ends the reading of the FlateDecode output once the middle filter has read past it, which it has when the last fails.
+    // The failure of the last filter ends the reading of the FlateDecode output after the two chunks the middle filter read for its first chunk.
     'imageRows.failedMiddleFilter': () =>
       chargedOn(() => {
-        const document = loadDocument(inputs.failedPredictorImageSource, { maxDecodedBytes: 131_071 });
+        const document = loadDocument(inputs.failedPredictorImageSource);
         return {
           documents: [document],
           call: () => {
@@ -4409,6 +4441,30 @@ const chargeMeasurements = () => {
               return;
             }
             expect.unreachable('The last ASCIIHexDecode filter must refuse its first byte.');
+          },
+        };
+      }),
+    // The end of the ASCIIHexDecode data ends the read at the second row, after the first chunk of FlateDecode output.
+    'imageRows.endedChain': () =>
+      chargedOn(() => {
+        const document = loadDocument(inputs.failedPredictorImageSource);
+        return {
+          documents: [document],
+          call: () => {
+            const rows: Array<Uint8Array> = [];
+            try {
+              for (const row of document.imageRows(pdfReference(13, 0))) {
+                rows.push(row);
+              }
+            } catch (error: unknown) {
+              if (!(error instanceof ParseError)) {
+                throw error;
+              }
+              expect(error).toMatchObject({ reason: 'image-truncated', offset: 1 });
+              expect(rows).toStrictEqual([Uint8Array.of(0x41)]);
+              return;
+            }
+            expect.unreachable('The data must end before the second row.');
           },
         };
       }),
@@ -4445,7 +4501,7 @@ const chargeMeasurements = () => {
       }),
     'renderPage.failedPredictorChain': () =>
       chargedOn(() => {
-        const document = loadDocument(inputs.failedPredictorImageSource, { maxDecodedBytes: 64_887 });
+        const document = loadDocument(inputs.failedPredictorImageSource);
         return {
           documents: [document],
           call: () => {

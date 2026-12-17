@@ -1,6 +1,7 @@
 import type { DocumentInternals } from '../../document/documentInternals.ts';
 import type { PdfDictionaryEntries, PdfReference } from '../../object/pdfObject.ts';
 import type { StreamBytes } from '../../object/streamBytes.ts';
+import type { RenderWarningReason } from '../page/renderWarnings.ts';
 import type { ImageEntries } from './imageDescription.ts';
 
 import { ParseError } from '../../error/parseError.ts';
@@ -15,7 +16,12 @@ import { readImageEntries } from './imageDescription.ts';
 export type ImageReading =
   | ImageEntries
   | { readonly kind: 'undecodable'; readonly filter: string }
-  | { readonly kind: 'refused'; readonly warning: 'image-damaged' | 'image-over-limit'; readonly why: string; readonly reason: string | undefined };
+  | {
+      readonly kind: 'refused';
+      readonly warning: 'image-damaged' | 'image-over-limit';
+      readonly why: string;
+      readonly reason: RenderWarningReason | undefined;
+    };
 
 /** The image dictionaries one call keeps read: at most 1,024 at the default keptStateScaleBytes, which scales it. */
 export const KEPT_IMAGE_READS = 1024;

@@ -7,6 +7,7 @@
  * They include loading a file after 3,000 bytes of junk, which searches for its header past the first 1,024 bytes, and one followed by a comment of 5,000 bytes, which searches for startxref before the last 4,096.
  * They include loading a file whose startxref points at 70,000 bytes of white space before its cross-reference section, which loading charges as it skips them.
  * They include loading a file whose startxref points at a letter between runs of NUL bytes before its cross-reference section, whose correction rejects the candidates in the runs and at the letter without lexing from them.
+ * They include loading a file whose cross-reference data is rebuilt from an object stream whose members share the span of one string, each after the first charged for the row it keeps.
  * The figures also include a repeated endstream search in a block beyond the index's retention bound, and `decodeStream` of a stream whose Length is wrong, followed by 3,000 bytes after the last endstream keyword, which the first search reads backward.
  * They include a walk once per state that selects long ColorSpace resource names without drawing under them, then draws twice in each of 1,180 distinct DeviceN states.
  * They also cover a soft mask whose group's content crosses a page side that ends inside a pixel, clipped to the page box, and one whose group's fill and stroke, knocked out, end inside that pixel and are cut to the page box.
@@ -44,7 +45,7 @@
  * They include `renderPage` of a fill under Multiply over another, a transparency group drawn at alpha 1 under Multiply, an isolated transparency group drawn at alpha 1, and a non-isolated transparency group at ca 0.5 that takes in its backdrop for a fill under Multiply.
  * They include `renderPage` of a page that selects 64 indirect ExtGStates in turn four times on a document that keeps no parsed object, which the page reads once each and applies again at later selections.
  * They include `imageRows` and `renderPage` of an image whose TIFF predictor row is longer than its row, read with `predictorRows` `'any'` and, in `renderPage`, drawn as the placeholder without it, and `renderPage` of an image whose PNG predictor rows are shorter than its rows.
- * They include `imageRows` and `renderPage`, under a `maxDecodedBytes` of 64,887 bytes, of images whose PNG predictor refuses the first row's tag before 1 MiB of FlateDecode output, behind one FlateDecode filter and behind two, and `imageRows`, under a `maxDecodedBytes` of 131,071 bytes, of an image whose last of three filters fails on its first byte while the one before it reads a MiB of FlateDecode output that it outputs nothing for.
+ * They include `imageRows` and `renderPage` of images whose PNG predictor refuses the first row's tag before 1 MiB of FlateDecode output, behind one FlateDecode filter and behind two, and `imageRows` of an image whose last of three filters fails on its first byte before the one before it reads a MiB of FlateDecode output that it outputs nothing for, and of an image whose ASCIIHexDecode filter ends before its second row, before a MiB of FlateDecode output.
  * They include `renderPage` in `optionalContent: 'print'` of a group whose View usage, named by a usage application dictionary with Event Print, is read to note the state that dictionary would give.
  * They include the `imageRows` call on an image in an ICCBased space whose profile's Range is indirect and on one in a Lab space whose dictionary is indirect, neither of which counting the components reads.
  * They include an incremental save, after an object is added, of a document that keeps no parsed object, which reads no page whose boundaries are direct and whose dictionary and page tree nodes it does not change.
@@ -72,4 +73,4 @@
  * They include the bytes that `extractText` asks of such a source for a page whose unfiltered content shows a literal string of 20,000 bytes over five of its pages, each of which the lexer reads past the cache as the string is counted and again as it is decoded.
  * They include `get` of a literal string of 131,072 bytes in a file held in memory under a `maxProcessedBytes` it passes, refused at the check 65,536 bytes into the string before the string is allocated.
  */
-export const CHARGE_REVISION: number = 72;
+export const CHARGE_REVISION: number = 74;

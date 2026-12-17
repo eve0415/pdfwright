@@ -1,5 +1,6 @@
 import type { PdfDirectObject } from '../../object/pdfObject.ts';
 import type { TestObject } from '../../testing/pdfBuilder.ts';
+import type { RenderWarningReason } from '../page/renderWarnings.ts';
 import type { TransferReading } from './transfer.ts';
 
 import { describe, expect, it } from 'vitest';
@@ -81,7 +82,7 @@ const functions: ReadonlyArray<TestObject> = [
 type ErrorClass = Extract<TransferReading, { readonly kind: 'refused' }>['errorClass'];
 
 // The refusal of a function whose build or evaluation failed with an error of the class `errorClass` and the reason `reason`.
-const functionFailed = (errorClass: ErrorClass, reason: string | undefined): TransferReading => ({
+const functionFailed = (errorClass: ErrorClass, reason: RenderWarningReason | undefined): TransferReading => ({
   kind: 'refused',
   why: 'function-failed',
   errorClass,
