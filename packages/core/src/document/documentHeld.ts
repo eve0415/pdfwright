@@ -93,6 +93,25 @@ export const editedObjectsHeldBytes = (changes: ReadonlyMap<number, ObjectChange
 const running = new WeakMap<DocumentInternals, HeldBytes>();
 
 /**
+ * The holders of the document that no earlier call changes, each with what it is named in a refusal and its size now: the cross-reference index, at XREF_ENTRY_BYTES for each object number; the warnings the document kept when loading returned, at LOAD_WARNING_BYTES each, those later operations added being left out, as the 1,024 the document keeps at most bound them; and the edited objects, as editedObjectsHeldBytes counts them.
+ */
+export const documentHolders = (parts: DocumentInternals): ReadonlyArray<readonly [string, number]> => {
+  const { store } = parts.objects;
+  return [
+    ['The cross-reference index', XREF_ENTRY_BYTES * store.index.size],
+    ['The document warnings', LOAD_WARNING_BYTES * parts.loadWarnings],
+    ['The edited objects', editedObjectsHeldBytes(parts.objects.changes, store.source)],
+  ];
+};
+
+/**
+ * Throws ResourceLimitError with the reason of the first bound it does not fit, naming `holder`, when `bytes` more would not fit the bound of the innermost bounded call running on the document or of a call it runs inside, once their elastic holders have dropped what they keep, as a reservation of that call's own holders is checked (HeldBytes.ensure); counts nothing, and checks nothing when no bounded call runs.
+ */
+export const ensureEnclosingHeld = (parts: DocumentInternals, bytes: number, holder: string): void => {
+  running.get(parts)?.ensure(bytes, holder);
+};
+
+/**
  * Nests `held`, the ledger of a call on the document that has counted nothing yet, in the ledger of the bounded call running on the document, if there is one, as processed-bytes caps chain through the operations they enclose (CWE-770), until the function returned is called; the call is then bounded by that ledger even without a bound of its own.
  */
 export const nestHeld = (parts: DocumentInternals, held: HeldBytes): (() => void) => {
@@ -109,7 +128,7 @@ export const nestHeld = (parts: DocumentInternals, held: HeldBytes): (() => void
 /**
  * Takes through `held`, the call's ledger, what the document holds while the call runs and, when it is given, the page buffer's `pageBytes`, until the function returned is called, which gives it all back; until then a call on the document started inside this one nests its ledger in `held` (nestHeld).
  * The document's caches, its parsed objects with its spare and pinned object streams, for a document read from a RandomAccessSource the pages its cache keeps, and its index of `endstream` keywords, are elastic: they are counted at their live fill as they grow and shrink, keep only what fits, and drop what they keep, least recently used first and the index all at once, before the ledger refuses another holder.
- * The holders no earlier call changes are counted at their size when the call starts: the cross-reference index, at XREF_ENTRY_BYTES for each object number; the warnings the document kept when loading returned, at LOAD_WARNING_BYTES each, those later operations added being left out, as the 1,024 the document keeps at most bound them; and the edited objects, as editedObjectsHeldBytes counts them. A refusal of any of these ends the call with the ledger's reason, naming the holder.
+ * The holders no earlier call changes, documentHolders, are counted at their size when the call starts. A refusal of any of these ends the call with the ledger's reason, naming the holder.
  * A nested `held` takes only the page buffer, if any: the document's holders stay with the outermost ledger, counted once, and count in `held` too from when it was nested.
  */
 export const holdDocument = (parts: DocumentInternals, held: HeldBytes, pageBytes?: number): (() => void) => {
@@ -154,9 +173,9 @@ export const holdDocument = (parts: DocumentInternals, held: HeldBytes, pageByte
           ),
         );
       }
-      fixed(held.documentAccount('The cross-reference index'), XREF_ENTRY_BYTES * store.index.size);
-      fixed(held.documentAccount('The document warnings'), LOAD_WARNING_BYTES * parts.loadWarnings);
-      fixed(held.documentAccount('The edited objects'), editedObjectsHeldBytes(parts.objects.changes, store.source));
+      for (const [holder, bytes] of documentHolders(parts)) {
+        fixed(held.documentAccount(holder), bytes);
+      }
       const { endstreams } = store;
       releases.push(
         endstreams.holdIn(

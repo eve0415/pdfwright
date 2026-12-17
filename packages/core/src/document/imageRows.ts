@@ -6,6 +6,7 @@ import type { PdfObject, PdfReference, ReadonlyPdfDictionary } from '../object/p
 import type { ReadonlyPdfObject } from '../object/publicObject.ts';
 import type { StreamBytes } from '../object/streamBytes.ts';
 import type { LoadWarning } from '../parse/loadWarning.ts';
+import type { DocumentInternals } from './documentInternals.ts';
 import type { EditedObjects } from './editedObjects.ts';
 import type { Follow, ShowObject } from './loadedStreams.ts';
 
@@ -20,12 +21,14 @@ import { cutRows } from '../filter/cutRows.ts';
 import { decodeOwnedStream, readStreamFilters } from '../filter/decodeStream.ts';
 import { jpegRows, openJpegRows, readColorTransform } from '../filter/jpegRows.ts';
 import { predictorRowBytes } from '../filter/predictor.ts';
-import { checkedPredictors, streamedChunks } from '../filter/streamedChunks.ts';
+import { chainHeldBytes, checkedPredictors, streamedChunks } from '../filter/streamedChunks.ts';
 import { cloneDirect } from '../object/cloneObject.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { inMemory } from '../object/publicObject.ts';
 import { isSourceStreamBytes, readStreamBytes, streamSpans } from '../object/streamBytes.ts';
 
+import { documentHolders, ensureEnclosingHeld } from './documentHeld.ts';
+import { heldBytesCap } from './documentInternals.ts';
 import { FilterOutputMeter, isIndirectReadObserver, observedFollow, resolveStream } from './loadedStreams.ts';
 import { currentMeter, runningMeter } from './operation.ts';
 
@@ -59,6 +62,12 @@ export interface ImageRowsOptions {
    * Past it, the call throws ResourceLimitError with reason `max-scans` at the SOS marker past it, before any row is decoded. A value that is not a positive safe integer throws InvalidArgumentError with reason `stream-options`, for any image.
    */
   readonly maxScans?: number;
+  /**
+   * Most bytes the read may hold at once, as `heldBytes` counts them; by default the document's `LoadOptions.maxHeldBytes`, and at most that cap, so it can only lower it, and with neither no limit.
+   * The call computes the figure before it returns and refuses it with ResourceLimitError `max-held-bytes` past the smaller of the two, before any data is decoded; for an image whose last filter is DCTDecode after other filters, the part known before those filters are decoded is checked before them, and the whole figure once the JPEG's headers are read, before any row is decoded (CWE-770).
+   * When the call is made while another call on the document bounded by `maxHeldBytes` runs, such as from a `walkPaints` `visit` or a `renderPage` `fontProvider` callback, the figure less what the document holds, which that call already counts, must also fit that call's bound and that of every call it runs inside: the caches those calls count, the document's among them, first drop what they keep to make room, as for a reservation of that call, and are read and charged again when next needed, and past that the call throws ResourceLimitError `max-held-bytes` naming the enclosing call. It reserves nothing there, since the rows can be read after that call returns. A value that is not a non-negative safe integer throws InvalidArgumentError with reason `stream-options`.
+   */
+  readonly maxHeldBytes?: number;
   /**
    * Which FlateDecode or LZWDecode predictor rows the read accepts: `within-image-row`, the default, those no longer than the image row, for every predictor in the chain, refusing a longer one with ResourceLimitError `predictor-row-bytes` before any data is read; `any`, every row maxRowBytes allows.
    * ISO 32000-1:2008, 7.4.4.3, Table 8 gives a predictor its own Colors, BitsPerComponent and Columns, so its rows can differ from the image's; a shorter row is read in either mode.
@@ -119,6 +128,13 @@ export interface ImageRowsLayout {
    * They give what the rows charge. For DCTDecode alone, a read of every row charges `encoded + coefficientBytes × scans + rowBytes × height` processed bytes, where `encoded` is the byte length of the stream's data as read, bytes after the EOI marker included, not its Length entry, which can be indirect or corrected; the first row charges all of it up to the end of its MCU row, and each later MCU row charges its own rows when its first row is read. After other filters, the call charges their input and output, and the rows charge `coefficientBytes × scans` and their own output.
    */
   readonly jpeg: ImageRowsJpegLayout | undefined;
+  /**
+   * The most bytes the read holds at once, as the call counts them before it returns, which `maxHeldBytes` bounds: a figure computed from the image's filters, geometry and headers and the read's options rather than the heap, so that identical input and options give the same figure.
+   * For an image whose last filter is not DCTDecode, what each filter's stage reserves as it decodes, 288.25 KiB for FlateDecode, 156 KiB for LZWDecode, 128 KiB and 128 bytes for RunLengthDecode, 128 KiB for ASCIIHexDecode and ASCII85Decode and none for the identity Crypt filter, each predictor's stage of 128 KiB and the most its rows reserve at once, a PNG predictor's tagged row and the row above and TIFF Predictor 2's row, each with the buffer it replaces while it grows, and `rowBytes` for the row being cut.
+   * For an image whose last filter is DCTDecode, the output of the filters before it, which the call decodes whole and the read keeps, at its limit, the smaller of the document's `maxDecodedBytes` and `maxFilterOutputBytes`, none for DCTDecode alone, `jpeg.coefficientBytes`, and the MCU row of decoded samples the rows hold, which `maxRowBytes` bounds as `DecodeJpegOptions.maxRowBytes` bounds it.
+   * Either adds what the document holds that no earlier call changes, counted as `renderPage`'s `maxHeldBytes` counts it: its cross-reference index at 16 bytes an object number, the warnings it kept when `loadDocument` returned at 1,280 bytes each and its edited objects. It leaves out the document's caches, which each step holds only while it runs, the encoded data, which the document holds, the data of a converted image, which the read generates whole at its first row, the transient buffers of the decode of the filters before DCTDecode, and the rows the caller keeps. The call resolves it with the rest of the layout, so reading it follows, charges and reports nothing more.
+   */
+  readonly heldBytes: number;
 }
 
 /** The fields of a JPEG's headers that the rows of a DCTDecode image give, named and described as `DecodedJpeg` names and describes them. */
@@ -158,15 +174,24 @@ const COLOR_SPACE = pdfName('ColorSpace').bytes;
 // ISO 32000-1:2008, 7.4.1, Table 6: the filters a row read decodes as a stream; of the filters that decode only to images, DCTDecode is read as the last filter, and JPXDecode, JBIG2Decode and CCITTFaxDecode are refused, as is any filter this library does not implement.
 const STREAM_FILTERS: ReadonlySet<string> = new Set(['FlateDecode', 'LZWDecode', 'ASCIIHexDecode', 'ASCII85Decode', 'RunLengthDecode', 'Crypt']);
 
-// What the read holds besides the rows it is cutting: each filter's working bytes and a predictor's rows, bounded by MAX_FILTER_STAGES and maxRowBytes, which are checked before the read starts, so nothing is refused here.
+// What the read holds besides the rows it is cutting: each filter's working bytes, a predictor's rows and the JPEG's MCU row, which the call counted in heldBytes and checked against maxHeldBytes before the read starts, so nothing is refused here.
 const HELD = { reserve: (): void => undefined, release: (): void => undefined };
+
+/** What a read of rows is bounded by in what it holds: `maxBytes`, the smaller of its `maxHeldBytes` and the document's cap, undefined when neither is set; `documentBytes`, what the document holds that no earlier call changes, which heldBytes adds; and `ensureEnclosing`, which refuses bytes of the read's own that do not fit the bounded calls on the document it is opened inside. */
+export interface ImageRowsHeld {
+  readonly maxBytes: number | undefined;
+  readonly documentBytes: number;
+  readonly ensureEnclosing: (bytes: number) => void;
+}
+
+const UNBOUNDED: ImageRowsHeld = { maxBytes: undefined, documentBytes: 0, ensureEnclosing: () => undefined };
 
 const invalid = (detail: string): ParseError => new ParseError(`the image ${detail}`, 0, 'image-invalid');
 
 // The option `name` of `options`, undefined when absent, or a safe integer of at least `least`.
 const readCount = (
   options: unknown,
-  name: 'maxRowBytes' | 'maxProcessedBytes' | 'maxFilterOutputBytes' | 'maxCoefficientBytes' | 'maxScans',
+  name: 'maxRowBytes' | 'maxProcessedBytes' | 'maxFilterOutputBytes' | 'maxCoefficientBytes' | 'maxScans' | 'maxHeldBytes',
   least = 0,
 ): number | undefined => {
   if (options === null || typeof options !== 'object') {
@@ -189,9 +214,13 @@ const readCount = (
             ? 'maxCoefficientBytes' in options
               ? options.maxCoefficientBytes
               : undefined
-            : 'maxScans' in options
-              ? options.maxScans
-              : undefined;
+            : name === 'maxScans'
+              ? 'maxScans' in options
+                ? options.maxScans
+                : undefined
+              : 'maxHeldBytes' in options
+                ? options.maxHeldBytes
+                : undefined;
   if (value === undefined) {
     return undefined;
   }
@@ -237,6 +266,37 @@ const readPredictorRows = (options: unknown): 'within-image-row' | 'any' => {
 /** The processed bytes a read of rows may charge its own budgets under `options`, for a document whose own limit is `documentLimit`: the smaller of the two, or the document's when `options` sets none. Invalid options throw InvalidArgumentError with reason `stream-options`. */
 export const imageRowsMaxProcessedBytes = (documentLimit: number, options: unknown = {}): number =>
   Math.min(readCount(options, 'maxProcessedBytes') ?? documentLimit, documentLimit);
+
+/**
+ * What a read of rows of the document `parts` describes is bounded by under `options` in what it holds: the smaller of its `maxHeldBytes` and `LoadOptions.maxHeldBytes` through heldBytesCap, what the document holds that no earlier call changes, and the room left in the bounded calls the read is opened inside. An invalid `maxHeldBytes` throws InvalidArgumentError with reason `stream-options`, as the read's other limits do.
+ */
+export const imageRowsHeld = (parts: DocumentInternals, options: unknown = {}): ImageRowsHeld => {
+  const own = readCount(options, 'maxHeldBytes');
+  let documentBytes = 0;
+  for (const [, bytes] of documentHolders(parts)) {
+    documentBytes += bytes;
+  }
+  return {
+    maxBytes: heldBytesCap('imageRows', own === undefined ? {} : { maxHeldBytes: own }, parts),
+    documentBytes,
+    ensureEnclosing: bytes => {
+      ensureEnclosingHeld(parts, bytes, 'The read of rows');
+    },
+  };
+};
+
+// CWE-770: refuses a read whose figure, `own` bytes of its own beside what the document holds, passes its bound, or whose own bytes do not fit the bounded calls it is opened inside, which already count what the document holds, once their caches have dropped what they keep; nothing is reserved there, since the read's steps outlive those calls.
+const checkHeld = (own: number, held: ImageRowsHeld): number => {
+  const bytes = own + held.documentBytes;
+  if (held.maxBytes !== undefined && bytes > held.maxBytes) {
+    throw new ResourceLimitError(
+      'max-held-bytes',
+      `The read of rows would hold ${String(bytes)} bytes, more than the ${String(held.maxBytes)} bytes imageRows may hold at once.`,
+    );
+  }
+  held.ensureEnclosing(own);
+  return bytes;
+};
 
 const checkRow = (bytes: number, what: string, maxRowBytes: number): void => {
   if (!Number.isSafeInteger(bytes) || bytes > maxRowBytes) {
@@ -305,6 +365,7 @@ interface JpegImage {
   readonly maxCoefficientBytes: number;
   readonly maxScans: number | undefined;
   readonly onWarning: ((warning: LoadWarning) => void) | undefined;
+  readonly held: ImageRowsHeld;
 }
 
 // An image whose last filter is DCTDecode: the filters before it are decoded whole and the JPEG's headers read here, so that the frame, which its rows follow, is checked before the call returns, as renderPage reads it.
@@ -319,6 +380,9 @@ const openJpegImage = (image: JpegImage): OpenedImageRows => {
     checkRow(predictorRowBytes(parameters), 'a predictor row', maxRowBytes);
   }
   const colorTransform = readColorTransform(filters.at(-1)?.parameters, image.follow);
+  // The output of the filters before DCTDecode, which the read keeps for its rows, taken at its limit, so that it is checked before it is decoded.
+  const decodedBytes = filters.length > 1 ? Math.min(maxDecodedBytes, maxFilterOutputBytes ?? Number.POSITIVE_INFINITY) : 0;
+  checkHeld(decodedBytes, image.held);
   const encoded = readStreamBytes(stream.data);
   const warnings: Array<LoadWarning> = [];
   let data: StreamBytes = encoded;
@@ -353,6 +417,8 @@ const openJpegImage = (image: JpegImage): OpenedImageRows => {
   const { jpeg } = opened;
   const rowBytes = jpeg.width * jpeg.components;
   checkRow(rowBytes, 'an image row', maxRowBytes);
+  // The coefficients and the MCU row jpegRows reserves are allocated only when the rows start.
+  const heldBytes = checkHeld(decodedBytes + jpeg.coefficientBytes + opened.bandBytes, image.held);
   const { onWarning } = image;
   const layout = {
     width: jpeg.width,
@@ -369,6 +435,7 @@ const openJpegImage = (image: JpegImage): OpenedImageRows => {
       frameComponents: jpeg.frameComponents,
       adobeColorTransform: jpeg.adobeColorTransform,
     },
+    heldBytes,
   };
   const rows = function* (): Generator<Uint8Array<ArrayBuffer>> {
     const meter = runningMeter;
@@ -399,6 +466,7 @@ export const openImageRows = (
   maxDecodedBytes: number,
   options: unknown = {},
   show: ShowObject = inMemory,
+  held: ImageRowsHeld = UNBOUNDED,
 ): OpenedImageRows => {
   const maxRowBytes = readCount(options, 'maxRowBytes') ?? DEFAULT_MAX_ROW_BYTES;
   const predictorRows = readPredictorRows(options);
@@ -451,13 +519,15 @@ export const openImageRows = (
       maxCoefficientBytes,
       maxScans,
       onWarning,
+      held,
     });
   }
   // ISO 32000-1:2008, 8.9.3: each row starts on a byte boundary.
   const size = Math.ceil((width * components * bitsPerComponent) / 8);
   checkRow(size, 'an image row', maxRowBytes);
   // ISO 32000-1:2008, 7.4.4.3, Table 8 gives each predictor its own Colors, BitsPerComponent and Columns. A predictor row longer than the image row is refused unless asked for, before any data is read, so that the image's own row bounds the decoded bytes one predictor row spans (CWE-400); a shorter one is read either way.
-  for (const parameters of checkedPredictors(filters, follow)) {
+  const predictors = checkedPredictors(filters, follow);
+  for (const parameters of predictors) {
     const predictorRow = predictorRowBytes(parameters);
     checkRow(predictorRow, 'a predictor row', maxRowBytes);
     if (predictorRows === 'within-image-row' && predictorRow > size) {
@@ -467,9 +537,10 @@ export const openImageRows = (
       );
     }
   }
+  const heldBytes = checkHeld(chainHeldBytes(filters, predictors) + size, held);
   // The producer is the one the stream has now, so that an edit before the first row, which can drop or replace it, cannot pair its data with these filters and this geometry.
   const generate = objects.streamGenerator(reference.objectNumber);
-  const layout = { width, height, components, bitsPerComponent, rowBytes: size, colorSpaceFamily: family, jpeg: undefined };
+  const layout = { width, height, components, bitsPerComponent, rowBytes: size, colorSpaceFamily: family, jpeg: undefined, heldBytes };
   const rows = function* (): Generator<Uint8Array<ArrayBuffer>> {
     // Each step of the read can run under different budgets, so every charge goes to the meter of the step that makes it.
     const meter = runningMeter;
