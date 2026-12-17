@@ -153,3 +153,43 @@ export const dcJpeg = (image: DcImage): Uint8Array => {
     entropy,
   );
 };
+
+// A progressive grey frame (SOF2) of 16 × 16 samples, four data units, coded in `count` DC scans, from 1 to 14: a first scan at Al = count - 1, then count - 1 refinements, each one bit lower (ITU-T T.81 (1992), G.1.1.1.2); every DC is 0.
+export const dcRefinementJpeg = (count: number): Uint8Array => {
+  const al = count - 1;
+  const parts: Array<Array<number>> = [
+    Q_EIGHT,
+    DC_CATEGORIES,
+    sof({ width: 16, height: 16, components: [[1, 0x11, 0]], marker: 0xc2 }),
+    sos([[1, 0x00]], [0, 0, al]),
+    entropyBytes(Array.from({ length: 4 }, () => dcBits(0)).join('')),
+  ];
+  for (let refinement = 1; refinement < count; refinement++) {
+    const ah = al - refinement + 1;
+    // ITU-T T.81 (1992), G.1.2.1: a DC refinement scan codes one bit per data unit.
+    parts.push(sos([[1, 0x00]], [0, 0, ah * 16 + (ah - 1)]), entropyBytes('0000'));
+  }
+  return Uint8Array.from([0xff, 0xd8, ...parts.flat(), 0xff, 0xd9]);
+};
+
+// The same progressive grey frame coded in `count` scans, up to 883: one DC first scan, then for each AC coefficient from 1 to 63 in turn a first scan at Al = 13 and its 13 refinements, each one bit lower, every data unit ending its band at once (ITU-T T.81 (1992), G.1.1.1.2 and G.1.2.2).
+export const acBandJpeg = (count: number): Uint8Array => {
+  const parts: Array<Array<number>> = [
+    Q_EIGHT,
+    DC_CATEGORIES,
+    AC_EOB,
+    sof({ width: 16, height: 16, components: [[1, 0x11, 0]], marker: 0xc2 }),
+    sos([[1, 0x00]], [0, 0, 0]),
+    entropyBytes(Array.from({ length: 4 }, () => dcBits(0)).join('')),
+  ];
+  let scans = 1;
+  for (let band = 1; band <= 63 && scans < count; band++) {
+    parts.push(sos([[1, 0x00]], [band, band, 13]), entropyBytes('0000'));
+    scans++;
+    for (let bit = 13; bit >= 1 && scans < count; bit--) {
+      parts.push(sos([[1, 0x00]], [band, band, bit * 16 + bit - 1]), entropyBytes('0000'));
+      scans++;
+    }
+  }
+  return Uint8Array.from([0xff, 0xd8, ...parts.flat(), 0xff, 0xd9]);
+};

@@ -1,4 +1,4 @@
-import type { StreamBytes } from '../object/streamBytes.ts';
+import type { SegmentedStreamBytes, StreamBytes } from '../object/streamBytes.ts';
 import type { IrregularToken, Keyword, Token } from './lexer.ts';
 import type { LoadWarning } from './loadWarning.ts';
 
@@ -21,15 +21,25 @@ const ignore = (): void => {
 };
 
 const lexer = (text: string, final = true): Lexer =>
-  new Lexer({ bytes: encode(text), base: 0, final }, 0, { warn: ignore, maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES, names: new Map() });
+  new Lexer({ bytes: encode(text), base: 0, final }, 0, {
+    warn: ignore,
+    maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES,
+    maxObjectBytes: Number.POSITIVE_INFINITY,
+    names: new Map(),
+  });
 
 const readShortToken = (text: string, final: boolean): Token =>
-  new Lexer({ bytes: encode(text), base: 0, final }, 0, { warn: ignore, names: new Map(), maxTokenBytes: 4 }).next();
+  new Lexer({ bytes: encode(text), base: 0, final }, 0, { warn: ignore, names: new Map(), maxTokenBytes: 4, maxObjectBytes: Number.POSITIVE_INFINITY }).next();
 
 it('keeps a lone greater-than sign separate from the following token across spans', () => {
   const bytes = encode('>q');
   for (const data of [bytes, ...atEveryCut(bytes)]) {
-    const source = lexerForView(byteView(data), 0, 0, true, { warn: ignore, names: new Map(), maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES });
+    const source = lexerForView(byteView(data), 0, 0, true, {
+      warn: ignore,
+      names: new Map(),
+      maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES,
+      maxObjectBytes: Number.POSITIVE_INFINITY,
+    });
     expect([source.next(), source.next(), source.next()]).toStrictEqual([
       { kind: 'invalid', reason: 'stray-delimiter', start: 0, end: 1 },
       { kind: 'keyword', keyword: 'other', start: 1, end: 2 },
@@ -39,16 +49,17 @@ it('keeps a lone greater-than sign separate from the following token across span
 });
 
 describe('token byte limit', () => {
-  it('recognizes only token-byte resource-limit errors', () => {
+  it('recognizes only token-byte and object-byte resource-limit errors', () => {
     expect(
       [
         new ResourceLimitError('max-token-bytes', 'token'),
+        new ResourceLimitError('max-object-bytes', 'object'),
         new ResourceLimitError('max-processed-bytes', 'operation'),
         new Error('token'),
         { reason: 'max-token-bytes' },
         null,
       ].map(isTokenLimit),
-    ).toStrictEqual([true, false, false, false, false]);
+    ).toStrictEqual([true, true, false, false, false, false]);
   });
 
   it.each([
@@ -96,6 +107,154 @@ describe('token byte limit', () => {
   });
 });
 
+// A lexer over `data` that may allocate `maxObjectBytes` decoded bytes of strings and names, sharing `names` when given.
+const capped = (data: Uint8Array | SegmentedStreamBytes, maxObjectBytes: number, names?: Map<string, Uint8Array>): Lexer =>
+  lexerForView(byteView(data), 0, 0, true, { warn: ignore, maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES, maxObjectBytes, names });
+
+const tokens = (source: Lexer): Array<Token> => {
+  const read: Array<Token> = [];
+  for (let token = source.next(); token.kind !== 'eof'; token = source.next()) {
+    read.push(token);
+  }
+  return read;
+};
+
+// The ResourceLimitError a read throws, or undefined when it returns; any other error fails the test. The read is made once, since a lexer moves on.
+const refusalOf = (read: () => void): ResourceLimitError | undefined => {
+  try {
+    read();
+  } catch (error: unknown) {
+    if (error instanceof ResourceLimitError) {
+      return error;
+    }
+    throw error;
+  }
+  return undefined;
+};
+
+// The same bytes cut in two, so that the string crosses spans and leaves the one-span copy.
+const crossing = (bytes: Uint8Array): SegmentedStreamBytes => ({ byteLength: bytes.length, spans: [bytes.subarray(0, 3), bytes.subarray(3)] });
+
+describe('object byte limit', () => {
+  const decoded = 300;
+  const letters = 'ab'.repeat(decoded / 2);
+  it.each([
+    { path: 'a literal string in one span', data: encode(`(${letters})`), token: { kind: 'string', encoding: 'literal' } },
+    { path: 'an escaped literal string in one span', data: encode(`(\\n${letters.slice(1)})`), token: { kind: 'string', encoding: 'literal' } },
+    { path: 'a literal string across spans', data: crossing(encode(`(${letters})`)), token: { kind: 'string', encoding: 'literal' } },
+    { path: 'a hexadecimal string', data: encode(`<${'6162'.repeat(decoded / 2)}>`), token: { kind: 'string', encoding: 'hex' } },
+    { path: 'a name with escapes', data: encode(`/${'#61#62'.repeat(decoded / 2)}`), token: { kind: 'name' } },
+  ])('allocates $path at maxObjectBytes and refuses it one byte under', ({ path, data, token }) => {
+    const expected = encode(path === 'an escaped literal string in one span' ? `\n${letters.slice(1)}` : letters);
+    expect(capped(data, decoded).next()).toStrictEqual({ ...token, bytes: expected, start: 0, end: data.byteLength });
+    const refused = (): Token => capped(data, decoded - 1).next();
+    expect(refused).toThrow(ResourceLimitError);
+    expect(refused).toThrow(expect.objectContaining({ reason: 'max-object-bytes' }));
+  });
+
+  it('counts decoded bytes, not source bytes: an octal escape counts 1, two hexadecimal digits 1 and an odd final digit 1', () => {
+    const count = 50;
+    const octal = encode(`(${String.raw`\101`.repeat(count)})`);
+    const hex = encode(`<${'41'.repeat(count)}>`);
+    const odd = encode('<414>');
+    expect([capped(octal, count).next(), capped(hex, count).next(), capped(odd, 2).next()]).toStrictEqual([
+      { kind: 'string', bytes: new Uint8Array(count).fill(0x41), encoding: 'literal', start: 0, end: octal.length },
+      { kind: 'string', bytes: new Uint8Array(count).fill(0x41), encoding: 'hex', start: 0, end: hex.length },
+      { kind: 'string', bytes: Uint8Array.of(0x41, 0x40), encoding: 'hex', start: 0, end: odd.length },
+    ]);
+    for (const [data, cap] of [
+      [octal, count - 1],
+      [hex, count - 1],
+      [odd, 1],
+    ] as const) {
+      expect(refusalOf(() => capped(data, cap).next())?.reason).toBe('max-object-bytes');
+    }
+  });
+
+  it('counts every string and name one lexer reads, a name its table already holds included, and refuses at the one that passes the bound', () => {
+    const data = encode('[/Ab (cd) /Ab <6566>]');
+    const all = [
+      { kind: 'arrayOpen', start: 0, end: 1 },
+      { kind: 'name', bytes: encode('Ab'), start: 1, end: 4, spelling: 'Ab' },
+      { kind: 'string', bytes: encode('cd'), encoding: 'literal', start: 5, end: 9 },
+      { kind: 'name', bytes: encode('Ab'), start: 10, end: 13, spelling: 'Ab' },
+      { kind: 'string', bytes: encode('ef'), encoding: 'hex', start: 14, end: 20 },
+      { kind: 'arrayClose', start: 20, end: 21 },
+    ];
+    expect(tokens(capped(data, 8, new Map()))).toStrictEqual(all);
+    // One byte fewer refuses the last string, and two fewer the second spelling of a name the table already holds, after the tokens before it.
+    for (const [cap, read] of [
+      [7, 4],
+      [5, 3],
+    ] as const) {
+      const source = capped(data, cap, new Map());
+      expect(Array.from({ length: read }, () => source.next())).toStrictEqual(all.slice(0, read));
+      expect(refusalOf(() => source.next())?.reason).toBe('max-object-bytes');
+    }
+    // Each lexer counts from zero, so a second parse of the same bytes allocates as much again.
+    expect(tokens(capped(data, 8, new Map()))).toStrictEqual(all);
+  });
+
+  it.each([
+    { path: 'in one span', data: encode('  (abcdef)'), scanned: 7 },
+    { path: 'escaped', data: encode(String.raw`  (\nbcdef)`), scanned: 8 },
+    { path: 'across spans', data: crossing(encode('  (abcdef)')), scanned: 7 },
+    { path: 'hexadecimal', data: encode('  <616263646566>'), scanned: 11 },
+  ])('counts a refused string $path as scanned through the source of the byte that passed the bound', ({ data, scanned }) => {
+    const source = capped(data, 3);
+    expect(refusalOf(() => source.next())?.reason).toBe('max-object-bytes');
+    expect(source.scanned).toBe(scanned);
+  });
+
+  it('counts a refused name as scanned to its end', () => {
+    const source = capped(encode(' /abcd /e'), 3);
+    expect(refusalOf(() => source.next())?.reason).toBe('max-object-bytes');
+    expect(source.scanned).toBe(6);
+  });
+
+  it.each([
+    { path: 'an escaped literal string', source: `(\\n${'a'.repeat(99_999)})` },
+    { path: 'a hexadecimal string', source: `<${'61'.repeat(100_000)}>` },
+  ])('holds at most maxObjectBytes in the chunks of $path it refuses', ({ source }) => {
+    const bytes = encode(source);
+    const lengths: Array<number> = [];
+    const NativeUint8Array = Uint8Array;
+    vi.stubGlobal(
+      'Uint8Array',
+      new Proxy(NativeUint8Array, {
+        construct(target, args: ReadonlyArray<unknown>, newTarget) {
+          const [length] = args;
+          if (typeof length === 'number') {
+            lengths.push(length);
+          }
+          const result: unknown = Reflect.construct(target, args, newTarget);
+          if (typeof result !== 'object' || result === null) {
+            throw new TypeError('expected a typed array');
+          }
+          return result;
+        },
+      }),
+    );
+    try {
+      expect(refusalOf(() => capped(bytes, 1000).next())?.reason).toBe('max-object-bytes');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    expect(lengths).toStrictEqual([256, 512, 232]);
+  });
+
+  it('allocates an empty string under a bound of 0 and refuses one byte', () => {
+    expect([capped(encode('()'), 0).next(), capped(encode('<>'), 0).next(), capped(encode('/'), 0).next()]).toStrictEqual([
+      { kind: 'string', bytes: new Uint8Array(), encoding: 'literal', start: 0, end: 2 },
+      { kind: 'string', bytes: new Uint8Array(), encoding: 'hex', start: 0, end: 2 },
+      { kind: 'name', bytes: new Uint8Array(), start: 0, end: 1 },
+    ]);
+    for (const source of ['(a)', String.raw`(\na)`, '<61>', '/a']) {
+      expect(refusalOf(() => capped(encode(source), 0).next())?.reason).toBe('max-object-bytes');
+    }
+  });
+});
+
 interface Lexed {
   tokens: Array<Token>;
   warnings: Array<LoadWarning>;
@@ -108,6 +267,7 @@ const lex = (text: string): Lexed => {
       warnings.push(warning);
     },
     maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES,
+    maxObjectBytes: Number.POSITIVE_INFINITY,
     names: new Map(),
   });
   const tokens: Array<Token> = [];
@@ -157,7 +317,7 @@ describe('pdf lexer', () => {
     const left = Object.assign(encode(' (Az)\n(Cr'), { subarray: () => Uint8Array.of(0) });
     const right = encode('oss) (By)');
     const view = byteView({ byteLength: left.length + right.length, spans: [left, right] });
-    const source = lexerForView(view, 70, 0, true, { warn: ignore, maxTokenBytes: 4 });
+    const source = lexerForView(view, 70, 0, true, { warn: ignore, maxTokenBytes: 4, maxObjectBytes: Number.POSITIVE_INFINITY });
     const slice = vi.spyOn(Uint8Array.prototype, 'slice');
     const read = Array.from({ length: 3 }, () => [source.next(), source.scanned]);
     const slices = slice.mock.calls.length;
@@ -200,7 +360,11 @@ describe('pdf lexer', () => {
     const read = (() => {
       try {
         return views.map(view => {
-          const token = lexerForView(view, 0, 0, true, { warn: ignore, maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES }).next();
+          const token = lexerForView(view, 0, 0, true, {
+            warn: ignore,
+            maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES,
+            maxObjectBytes: Number.POSITIVE_INFINITY,
+          }).next();
           return [token, lengths.splice(0)];
         });
       } finally {
@@ -215,6 +379,7 @@ describe('pdf lexer', () => {
     const irregular: Array<readonly [number, string]> = [];
     const source = new Lexer({ bytes: encode('/A#G1 /B#41'), base: 40, final: true }, 0, {
       maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES,
+      maxObjectBytes: Number.POSITIVE_INFINITY,
       warn: ignore,
       irregularToken: (offset, kind) => {
         irregular.push([offset, kind]);
@@ -328,6 +493,7 @@ describe('pdf lexer', () => {
         warnings.push(warning);
       },
       maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES,
+      maxObjectBytes: Number.POSITIVE_INFINITY,
       names: new Map(),
     });
     source.next();
@@ -351,6 +517,7 @@ describe('pdf lexer', () => {
     const source = new Lexer({ bytes: encode(`/A /B /${long} /${long}L /C /A /B /${long} /${long}L /C`), base: 0, final: true }, 0, {
       warn: ignore,
       maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES,
+      maxObjectBytes: Number.POSITIVE_INFINITY,
       names,
       maxNames: 3,
     });
@@ -457,6 +624,7 @@ describe('pdf lexer', () => {
         warnings.push(warning);
       },
       maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES,
+      maxObjectBytes: Number.POSITIVE_INFINITY,
       names: new Map(),
     });
     expect([summary(source.peekSecond()), source.position]).toStrictEqual(['/B#zz', 0]);
@@ -498,6 +666,7 @@ const readSpanTokens = (data: StreamBytes) => {
     0,
     {
       maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES,
+      maxObjectBytes: Number.POSITIVE_INFINITY,
       warn: warning => {
         warnings.push(warning);
       },
@@ -617,6 +786,7 @@ const read = (
   const irregular: Array<number> = [];
   const source = lexerForView(byteView(data), base, 0, true, {
     maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES,
+    maxObjectBytes: Number.POSITIVE_INFINITY,
     warn: warning => {
       warnings.push([warning.code, warning.offset ?? -1]);
     },
@@ -713,6 +883,7 @@ describe('names and keywords', () => {
       const source = new Lexer({ bytes: encode(text), base: 0, final: false }, 0, {
         warn: ignore,
         maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES,
+        maxObjectBytes: Number.POSITIVE_INFINITY,
         names: new Map(),
         keywordSpelling,
       });
@@ -746,6 +917,7 @@ const pollsOver = (length: number, shape: 'white space' | 'comment', polled: boo
     const context = {
       warn: ignore,
       maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES,
+      maxObjectBytes: Number.POSITIVE_INFINITY,
       ...(polled && {
         poll: (pending: number) => {
           polls.push(pending);
@@ -771,6 +943,7 @@ describe('polling long blank runs', () => {
         const source = lexerForView(byteView(data), 0, 0, true, {
           warn: ignore,
           maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES,
+          maxObjectBytes: Number.POSITIVE_INFINITY,
           poll: () => {
             throw stop;
           },

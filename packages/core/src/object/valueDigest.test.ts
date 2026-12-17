@@ -22,6 +22,7 @@ const parse = (text: string): PdfDirectObject =>
         // Warnings are not under test here.
       },
       maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES,
+      maxObjectBytes: Number.POSITIVE_INFINITY,
       names: new Map(),
     }),
     256,

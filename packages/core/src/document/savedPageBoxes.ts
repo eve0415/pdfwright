@@ -52,6 +52,7 @@ const savedResolver = (store: ObjectStore, context: SavedBoxContext): ObjectReso
     const limits = store.parseLimits;
     const lexer = new Lexer({ bytes, base: 0, final: true }, 0, {
       maxTokenBytes: limits.maxTokenBytes,
+      maxObjectBytes: limits.maxObjectBytes,
       names: new Map(),
       warn: (): void => {
         // Loading and saving report the source's warnings.

@@ -256,6 +256,7 @@ describe('object serialization', () => {
         expect(ascii(bytes)).toBe(expected);
         const lexer = new Lexer({ bytes, base: 0, final: true }, 0, {
           maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES,
+          maxObjectBytes: Number.POSITIVE_INFINITY,
           names: new Map(),
           warn: warning => expect.unreachable(warning.detail),
         });
@@ -373,6 +374,7 @@ describe('object serialization', () => {
     const parsed = parseObject(
       new Lexer({ bytes, base: 0, final: true }, 0, {
         maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES,
+        maxObjectBytes: Number.POSITIVE_INFINITY,
         names: new Map(),
         warn: warning => expect.unreachable(warning.detail),
       }),
@@ -481,6 +483,7 @@ describe('properties', () => {
         const bytes = serializeObject(object, { fractionDigits: 5 });
         const lexer = new Lexer({ bytes, base: 0, final: true }, 0, {
           maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES,
+          maxObjectBytes: Number.POSITIVE_INFINITY,
           names: new Map(),
           warn: warning => expect.unreachable(warning.detail),
         });

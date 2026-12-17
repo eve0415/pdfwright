@@ -249,7 +249,7 @@ export class ObjectStore {
     if (this.index.headerChecked(objectNumber)) {
       return true;
     }
-    if (!headerMatches(this.source, location, { objectNumber, generation }, this.context.maxTokenBytes)) {
+    if (!headerMatches(this.source, location, { objectNumber, generation }, this.context)) {
       this.headerMismatch ??= { objectNumber, offset: location };
       return false;
     }
@@ -978,6 +978,7 @@ export class ObjectStore {
     let carriageReturn = false;
     const context: LexContext = {
       maxTokenBytes: this.context.maxTokenBytes,
+      maxObjectBytes: this.context.maxObjectBytes,
       warn: quietly,
       irregularToken: (_offset, kind) => {
         if (kind === 'string') {
@@ -1120,6 +1121,7 @@ export class ObjectStore {
     let regular = true;
     const lexer = new Lexer({ bytes: stream.data.subarray(0, stream.first), base: 0, final: true }, 0, {
       maxTokenBytes: this.context.maxTokenBytes,
+      maxObjectBytes: this.context.maxObjectBytes,
       warn: quietly,
       irregularToken: () => {
         regular = false;

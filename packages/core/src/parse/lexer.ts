@@ -2,7 +2,6 @@ import type { ByteView } from '../bytes/spanView.ts';
 import type { InvalidObjectReason } from '../object/pdfObject.ts';
 import type { LoadWarning } from './loadWarning.ts';
 
-import { ByteWriter } from '../bytes/byteWriter.ts';
 import { ChunkedByteWriter } from '../bytes/chunkedByteWriter.ts';
 import { byteAt, SpanView } from '../bytes/spanView.ts';
 import { allocateBytes } from '../error/allocation.ts';
@@ -43,11 +42,20 @@ export interface LexWindow {
 /** Default source bytes per name, number or keyword token. */
 export const DEFAULT_MAX_TOKEN_BYTES: number = 65_536;
 
-/** Whether an error is a token longer than maxTokenBytes, which a probe for an object header or a startxref offset reads as no match. */
-export const isTokenLimit = (error: unknown): boolean => error instanceof ResourceLimitError && error.reason === 'max-token-bytes';
+/** The limits a lexer of file syntax takes from the document. */
+export type LexLimits = Pick<LexContext, 'maxTokenBytes' | 'maxObjectBytes'>;
+
+/** The default limits of a lexer of file syntax: the default maxTokenBytes, and no bound on maxObjectBytes. */
+export const DEFAULT_LEX_LIMITS: LexLimits = { maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES, maxObjectBytes: Number.POSITIVE_INFINITY };
+
+/** Whether an error is a token longer than maxTokenBytes or a string or name past maxObjectBytes, which a probe for an object header or a startxref offset reads as no match. */
+export const isTokenLimit = (error: unknown): boolean =>
+  error instanceof ResourceLimitError && (error.reason === 'max-token-bytes' || error.reason === 'max-object-bytes');
 
 export interface LexContext {
   readonly maxTokenBytes: number;
+  /** Most decoded bytes of literal strings, hexadecimal strings and names one lexer allocates, counted before each is allocated; `Infinity` for no bound. */
+  readonly maxObjectBytes: number;
   readonly warn: (warning: LoadWarning) => void;
   /** Keeps the original spelling of keywords that a content reader can treat as operators. */
   readonly keywordSpelling?: boolean;
@@ -249,6 +257,8 @@ export class Lexer {
   scanned = 0;
   /** Values and dictionary keys that parsers have read from this lexer. */
   values = 0;
+  // Decoded bytes of the strings and names read so far, which maxObjectBytes bounds.
+  private allocated = 0;
   // Where the token being read started, or -1 between tokens.
   private scanFrom = -1;
   private peeked: Token | undefined = undefined;
@@ -283,6 +293,41 @@ export class Lexer {
       this.scanned += Math.max(0, position - this.scanFrom);
       this.scanFrom = -1;
     }
+  }
+
+  // ISO 32000-1:2008, 7.3.4.2, 7.3.4.3 and 7.3.5 set no length for a string or a name in file syntax, and Annex C, Table C.1's 32,767 bytes binds strings only in content streams, so maxObjectBytes bounds what one parse allocates for them (CWE-770). Refuses at `position`, counting the bytes read up to it.
+  private refuseObjectBytes(position: number): never {
+    this.stopAt(position);
+    throw new ResourceLimitError(
+      'max-object-bytes',
+      `a parse allocates more than maxObjectBytes (${String(this.context.maxObjectBytes)}) decoded bytes of strings and names`,
+    );
+  }
+
+  // The decoded bytes this lexer may still allocate for strings and names.
+  private room(): number {
+    return this.context.maxObjectBytes - this.allocated;
+  }
+
+  // Counts `length` decoded bytes about to be allocated, refusing at `position` when they pass the room left.
+  private take(length: number, position: number): void {
+    if (length > this.room()) {
+      this.refuseObjectBytes(position);
+    }
+    this.allocated += length;
+  }
+
+  // Writes one decoded byte of a string, refusing at `position` when it passes the room left.
+  private put(output: ChunkedByteWriter, byte: number, position: number): void {
+    if (!output.writeByte(byte)) {
+      this.refuseObjectBytes(position);
+    }
+  }
+
+  // Counts what a writer holds as allocated and joins it.
+  private joined(output: ChunkedByteWriter): Uint8Array {
+    this.allocated += output.length;
+    return output.toUint8Array();
   }
 
   /** The byte at `position`, or undefined past the window. */
@@ -577,6 +622,7 @@ export class Lexer {
         decoded.push(byte);
       }
     }
+    this.take(decoded.length, end);
     // ISO 32000-1:2008, 7.3.5 excludes the null character from names, and Annex C, Table C.1 limits a name to 127 bytes; both are kept as read.
     if (decoded.includes(0)) {
       this.warn({ code: 'name-contains-null', detail: 'a name contains a null byte' }, start);
@@ -588,7 +634,8 @@ export class Lexer {
     if (irregularToken !== undefined && (decoded.includes(0) || decoded.length > 127 || malformed(bytes, start + 1 - base, end - base))) {
       irregularToken(this.base + start, 'name');
     }
-    const candidate = Uint8Array.from(decoded);
+    const candidate = allocateBytes(decoded.length, 'the bytes of a name');
+    candidate.set(decoded);
     if (names === undefined) {
       return { kind: 'name', bytes: candidate, start, end };
     }
@@ -605,6 +652,8 @@ export class Lexer {
 
   // A name that plainName accepts: its spelling is its own bytes, looked up before any array is made.
   private plainNameToken(bytes: Uint8Array, from: number, to: number, start: number, end: number): Token {
+    // Counted whether or not the table holds the name, so that what a parse may read does not depend on the parses before it.
+    this.take(to - from, end);
     const { names, maxNames } = this.context;
     if (names === undefined) {
       return { kind: 'name', bytes: copyBytes(bytes, from, to), start, end };
@@ -636,9 +685,11 @@ export class Lexer {
     const first = span?.bytes ?? bytes;
     const base = span?.start ?? 0;
     const body = start - base + 1;
+    const room = this.room();
     for (let end = body; end < first.length; end++) {
       const byte = first[end];
       if (byte === 0x29) {
+        this.allocated += end - body;
         const copy = allocateBytes(end - body, 'the bytes of a literal string');
         for (let offset = 0; offset < copy.length; offset++) {
           copy[offset] = first[body + offset] ?? 0;
@@ -648,9 +699,13 @@ export class Lexer {
       if (byte === 0x5c || byte === 0x28 || byte === 0x0d) {
         break;
       }
+      // This byte is the string's next decoded byte, so the scan stops as soon as one passes the room left.
+      if (end - body >= room) {
+        this.refuseObjectBytes(base + end + 1);
+      }
     }
-    // ISO 32000-1:2008, 7.3.4.2 sets no length for a literal string, so its bytes are written in chunks and joined once at their exact length.
-    const output = new ChunkedByteWriter('a literal string');
+    // ISO 32000-1:2008, 7.3.4.2 sets no length for a literal string, so its bytes are written in chunks, which hold at most the room left, and joined once at their exact length.
+    const output = new ChunkedByteWriter('a literal string', this.room());
     let depth = 1;
     let index = start + 1;
     for (;;) {
@@ -666,7 +721,7 @@ export class Lexer {
         if ((spans === undefined ? bytes[index] : spans.at(index)) === 0x0a) {
           index++;
         }
-        output.writeByte(0x0a);
+        this.put(output, 0x0a, index);
       } else {
         // "Balanced pairs of parentheses within a string require no special treatment."
         if (byte === 0x28) {
@@ -677,7 +732,7 @@ export class Lexer {
         if (depth === 0) {
           break;
         }
-        output.writeByte(byte);
+        this.put(output, byte, index);
       }
     }
     const callback = this.context.irregularToken;
@@ -687,7 +742,7 @@ export class Lexer {
         callback(this.base + start, 'string');
       }
     }
-    return { kind: 'string', bytes: output.toUint8Array(), encoding: 'literal', start, end: index };
+    return { kind: 'string', bytes: this.joined(output), encoding: 'literal', start, end: index };
   }
 
   private readEscape(position: number, output: ChunkedByteWriter, start: number): number {
@@ -695,7 +750,7 @@ export class Lexer {
     const letter = (spans === undefined ? bytes[position] : spans.at(position)) ?? 0;
     const simple = ESCAPES.get(letter);
     if (simple !== undefined) {
-      output.writeByte(simple);
+      this.put(output, simple, position + 1);
       return position + 1;
     }
     if (letter >= 0x30 && letter <= 0x37) {
@@ -711,7 +766,7 @@ export class Lexer {
         value = value * 8 + (digit - 0x30);
         index++;
       }
-      output.writeByte(value % 256);
+      this.put(output, value % 256, index);
       return index;
     }
     // "The REVERSE SOLIDUS (5Ch) (backslash character) at the end of a line shall be used to indicate that the string continues on the following line. A conforming reader shall disregard the REVERSE SOLIDUS and the end-of-line marker following it"
@@ -729,7 +784,7 @@ export class Lexer {
   // ISO 32000-1:2008, 7.3.4.3: white space is ignored, and "if there is an odd number of digits—the final digit shall be assumed to be 0."
   private readHexString(start: number): Token {
     const { bytes, spans } = this;
-    const output = new ByteWriter();
+    const output = new ChunkedByteWriter('a hexadecimal string', this.room());
     let high = -1;
     let index = start + 1;
     for (;;) {
@@ -750,14 +805,14 @@ export class Lexer {
       if (high < 0) {
         high = value;
       } else {
-        output.writeByte(high * 16 + value);
+        this.put(output, high * 16 + value, index);
         high = -1;
       }
     }
     if (high >= 0) {
-      output.writeByte(high * 16);
+      this.put(output, high * 16, index);
     }
-    return { kind: 'string', bytes: output.toUint8Array(), encoding: 'hex', start, end: index };
+    return { kind: 'string', bytes: this.joined(output), encoding: 'hex', start, end: index };
   }
 }
 
