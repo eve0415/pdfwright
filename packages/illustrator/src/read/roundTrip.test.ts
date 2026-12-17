@@ -274,6 +274,8 @@ const board = (items: ReadonlyArray<Item>): IllustratorDocument => ({
 });
 
 const encodeName = (name: string): Uint8Array => new TextEncoder().encode(name);
+const containsBytes = (haystack: Uint8Array, needle: Uint8Array): boolean =>
+  haystack.some((_, start) => needle.every((byte, index) => haystack[start + index] === byte));
 const colorantBytes = (spot: SpotColor): Uint8Array => spot.nameBytes ?? encodeName(spot.name);
 const spotAlternate = { space: 'cmyk', components: [0, 1, 0, 0] } as const;
 const namedSpot = (name: string): SpotColor => ({ name, alternate: spotAlternate });
@@ -391,14 +393,46 @@ describe('spot colour names', () => {
     expect(pageNames(pdf)).toStrictEqual(names.map(encodeName));
   });
 
-  it('keeps distinct bytes even when two native names decode to the same label', () => {
-    const bytes = [Uint8Array.of(0x80), Uint8Array.of(0xff)];
-    const model = board(bytes.flatMap(nameBytes => spotArtwork(byteNamedSpot('�', nameBytes))));
+  it('writes a Shift_JIS page colorant beside the UTF-8 native name, as Illustrator saves it, and reads both back', () => {
+    // As measured in files saved by Illustrator on a Japanese system: the page names each colorant in Shift_JIS, and every native position holds the name in UTF-8.
+    const blueShiftJis = Uint8Array.of(0x82, 0x61, 0x82, 0x8c, 0x82, 0x95, 0x82, 0x85);
+    const redShiftJis = Uint8Array.of(0x82, 0x71, 0x82, 0x85, 0x82, 0x84);
+    const blue: SpotColor = {
+      name: 'Ｂｌｕｅ',
+      nameBytes: blueShiftJis,
+      alternate: { space: 'rgb', components: [0, 0, 1], nativeCmyk: [0.9243763089, 0.7461814284, 0, 0] },
+    };
+    const red: SpotColor = { name: 'Ｒｅｄ', nameBytes: redShiftJis, alternate: { space: 'cmyk', components: [0, 1, 1, 0] } };
+    expect([...encodeName(blue.name)]).toStrictEqual([0xef, 0xbc, 0xa2, 0xef, 0xbd, 0x8c, 0xef, 0xbd, 0x95, 0xef, 0xbd, 0x85]);
+    expect([...encodeName(red.name)]).toStrictEqual([0xef, 0xbc, 0xb2, 0xef, 0xbd, 0x85, 0xef, 0xbd, 0x84]);
+    const model = board([...spotArtwork(red), { ...die, stroke: { width: 1, paint: { kind: 'spot', spot: blue } } }]);
     const pdf = writeIllustratorPdf(model);
-    const { document } = readIllustratorPdf(pdf);
-    expect(document).toStrictEqual(normalizeModel(model));
-    expect(pageNames(pdf)).toStrictEqual(bytes);
-    expect(pageNames(writeIllustratorPdf(document))).toStrictEqual(bytes);
+    expect(pageNames(pdf)).toStrictEqual([blueShiftJis, redShiftJis]);
+    const result = readIllustratorPdf(pdf);
+    const nameLines = new TextDecoder()
+      .decode(result.native)
+      .split('\r')
+      .filter(line => /Ｂｌｕｅ|Ｒｅｄ|\\[0-7]{3}/u.test(line));
+    expect(nameLines).toStrictEqual([
+      '%%DocumentCustomColors: (Ｂｌｕｅ)',
+      '%%+ (Ｒｅｄ)',
+      '%%CMYKCustomColor: 0 1 1 0 (Ｒｅｄ)',
+      '%%RGBCustomColor: 0 0 1 (Ｂｌｕｅ)',
+      '0.9243763089 0.7461814284 0 0 0 0 1 (Ｂｌｕｅ) 0 1 Xx',
+      '(Ｂｌｕｅ)',
+      '0 1 1 0 (Ｒｅｄ) 0 x',
+      '(Ｒｅｄ)',
+      '0 1 1 0 (Ｒｅｄ) 0 x',
+      '0 1 1 0 (Ｒｅｄ) 0 X',
+      '0 1 1 0 (Ｒｅｄ) 0 x',
+      '1 [0 1 1 0 /DeviceCMYK (Ｒｅｄ) /Separation] XC',
+      '0.9243763089 0.7461814284 0 0 0 0 1 (Ｂｌｕｅ) 0 1 XX',
+    ]);
+    expect([blueShiftJis, redShiftJis].map(bytes => containsBytes(result.native, bytes))).toStrictEqual([false, false]);
+    expect(result.document).toStrictEqual(normalizeModel(model));
+    const again = writeIllustratorPdf(result.document);
+    expect(pageNames(again)).toStrictEqual([blueShiftJis, redShiftJis]);
+    expect(comparison(readIllustratorPdf(again).native, result.native)).toStrictEqual([result.native.byteLength, -1]);
   });
 });
 const placed = (width: number, height: number, bounds: RasterItem['bounds']): Item => ({
@@ -782,7 +816,7 @@ const withNonDefault = (document: IllustratorDocument, value: NonDefault, slot: 
 };
 
 describe('properties', () => {
-  it('round trips distinct colorant bytes into a model that validates', () => {
+  it('round trips colorant bytes whose names differ into a model that validates', () => {
     const bytes = fc.array(fc.integer({ min: 1, max: 255 }), { minLength: 1, maxLength: 127 }).map(values => Uint8Array.from(values));
     const decoder = new TextDecoder('utf-8', { ignoreBOM: true });
     const spotNames = fc.oneof(
@@ -793,10 +827,13 @@ describe('properties', () => {
         .map(encodeName)
         .filter(name => name.length <= 127),
     );
+    // The native copy names a spot by its decoded name, so colorants whose bytes decode to one name are one swatch there, which the writer refuses.
+    const decodedName = (nameBytes: Uint8Array): string =>
+      Array.from(decoder.decode(nameBytes), character => (character < ' ' || character === '\u007f' ? '�' : character)).join('');
     fc.assert(
-      fc.property(fc.uniqueArray(spotNames, { minLength: 2, maxLength: 2, selector: name => name.toHex() }), names => {
+      fc.property(fc.uniqueArray(spotNames, { minLength: 2, maxLength: 2, selector: decodedName }), names => {
         const spots = names.map(nameBytes => {
-          const name = Array.from(decoder.decode(nameBytes), character => (character < ' ' || character === '\u007f' ? '�' : character)).join('');
+          const name = decodedName(nameBytes);
           return encodeName(name).toHex() === nameBytes.toHex() ? namedSpot(name) : byteNamedSpot(name, nameBytes);
         });
         const model = board(spots.flatMap(spotArtwork));

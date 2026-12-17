@@ -1,6 +1,6 @@
-import { escapeNativeBytes, escapeNativeString } from './nativeString.ts';
+import { escapeNativeString } from './nativeString.ts';
 
-export type NativeToken = string | { readonly utf8: string } | { readonly literalBytes: Uint8Array };
+export type NativeToken = string | { readonly utf8: string };
 
 export interface NativeWriter {
   readonly offset: number;
@@ -15,7 +15,7 @@ const tokenBytes = (token: NativeToken): Uint8Array => {
   if (typeof token === 'string') {
     return encoder.encode(token);
   }
-  return 'utf8' in token ? escapeNativeString(token.utf8) : escapeNativeBytes(token.literalBytes);
+  return escapeNativeString(token.utf8);
 };
 
 export const createNativeWriter = (): NativeWriter => {

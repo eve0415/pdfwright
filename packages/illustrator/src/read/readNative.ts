@@ -27,7 +27,7 @@ import type { Length, PdfDate } from '@pdfwright/core';
 import { InvalidArgumentError, ParseError, ResourceLimitError, UnsupportedFeatureError, pt, subtract } from '@pdfwright/core';
 
 import { sameAlternate } from '../model/spotAlternate.ts';
-import { decodeSpotName, spotNameBytes, spotNameKey } from '../model/spotName.ts';
+import { decodeSpotName, pageColorantBytes, spotNameKey } from '../model/spotName.ts';
 import { GROUP_NESTING_LIMIT } from '../model/validateDocument.ts';
 import { formatNativeNumber, nativeFractionDigits } from '../native/formatNativeNumber.ts';
 
@@ -1060,7 +1060,7 @@ const parseRaster = (cursor: Cursor, state: LayerState): RasterItem | Unholdable
     spot !== undefined &&
     (fill?.kind !== 'spot' ||
       (fill.tint ?? 1) !== 1 ||
-      spotNameKey(spotNameBytes(fill.spot)) !== spotNameKey(spot.nameBytes) ||
+      spotNameKey(pageColorantBytes(fill.spot)) !== spotNameKey(spot.nameBytes) ||
       fill.spot.alternate.space !== 'cmyk' ||
       fill.spot.alternate.components.some((component, index) => component !== spot.components[index]))
   ) {
@@ -1542,7 +1542,8 @@ const collectKeptSpots = (items: ReadonlyArray<Item>, kept: Set<SpotColor>): voi
   }
 };
 
-type SpotAlternates = Map<string, SpotColor['alternate']>;
+// Each retained spot name with the bytes of its native literal, which give the page colorant for a name that is not UTF-8, and its alternate.
+type SpotAlternates = Map<string, { readonly bytes: string; readonly alternate: SpotColor['alternate'] }>;
 
 const checkKeptSpots = (items: ReadonlyArray<Item>, offsets: ReadonlyMap<SpotColor, number>, spots: SpotAlternates): void => {
   if (offsets.size === 0) {
@@ -1553,14 +1554,18 @@ const checkKeptSpots = (items: ReadonlyArray<Item>, offsets: ReadonlyMap<SpotCol
   collectKeptSpots(items, kept);
   for (const [spot, offset] of offsets) {
     if (kept.has(spot)) {
-      const key = spotNameKey(spotNameBytes(spot));
-      const earlier = spots.get(key);
+      // Before the page is read, a spot's page colorant bytes are the bytes of its native literal, and the writer holds one name to one set of them.
+      const bytes = spotNameKey(pageColorantBytes(spot));
+      const earlier = spots.get(spot.name);
       if (earlier === undefined) {
-        spots.set(key, spot.alternate);
+        spots.set(spot.name, { bytes, alternate: spot.alternate });
         continue;
       }
+      if (earlier.bytes !== bytes) {
+        throw new ParseError('native spot names have conflicting colorant bytes', offset, 'native-spot-identity');
+      }
       try {
-        if (sameAlternate(earlier, spot.alternate)) {
+        if (sameAlternate(earlier.alternate, spot.alternate)) {
           continue;
         }
       } catch (error: unknown) {

@@ -26,6 +26,9 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `glyph-missing` — Text includes a character the font does not map to a glyph, or an unpaired surrogate.
  * - `text-object` — A text or graphics operation violates the current text or path scope.
  * - `foreign-form` — A placed form is drawn outside the document that owns it.
+ * - `optional-content-name` — An optional content group name is empty or cannot be written as a PDF text string.
+ * - `foreign-optional-content-group` — An optional content group is drawn outside the document that owns it.
+ * - `optional-content-scope` — A path or graphics state save crosses an optional content boundary, or a callback left the marked-content sequence open.
  * - `page-box-empty` — A page box selected for placement has no area inside the MediaBox.
  * - `illustrator-spot-identity` — Illustrator spot colorants with the same name bytes have conflicting definitions.
  * - `illustrator-model` — The Illustrator artwork model or an Illustrator write option is invalid.
@@ -56,6 +59,9 @@ export type ValidationReason =
   | 'glyph-missing'
   | 'text-object'
   | 'foreign-form'
+  | 'optional-content-name'
+  | 'foreign-optional-content-group'
+  | 'optional-content-scope'
   | 'page-box-empty'
   | 'illustrator-spot-identity'
   | 'illustrator-model'
