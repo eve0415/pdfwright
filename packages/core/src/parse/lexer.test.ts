@@ -207,6 +207,23 @@ describe('object byte limit', () => {
     expect(source.scanned).toBe(scanned);
   });
 
+  // ISO 32000-1:2008, 7.3.4.2: the fourth decoded byte, one past the bound of 3 and the last of the string, comes from an escape of Table 3, an octal escape that the closing parenthesis ends, or a CR LF read as one LF, each ending at offset 8.
+  it.each([
+    { path: 'an escape of Table 3', text: String.raw`  (abc\n)`, last: 0x0a },
+    { path: 'an octal escape that a byte other than a digit ends', text: String.raw`  (abc\1)`, last: 0x01 },
+    { path: 'a CR LF', text: '  (abc\r\n)', last: 0x0a },
+  ])(
+    'allocates a string whose last byte is $path at maxObjectBytes, and refuses it one byte under as scanned through it, in one span and cut at each byte',
+    ({ text, last }) => {
+      const bytes = encode(text);
+      for (const data of [bytes, ...atEveryCut(bytes)]) {
+        expect(capped(data, 4).next()).toStrictEqual({ kind: 'string', bytes: Uint8Array.of(0x61, 0x62, 0x63, last), encoding: 'literal', start: 2, end: 9 });
+        const source = capped(data, 3);
+        expect([refusalOf(() => source.next())?.reason, source.scanned]).toStrictEqual(['max-object-bytes', 8]);
+      }
+    },
+  );
+
   it('counts a refused name as scanned to its end', () => {
     const source = capped(encode(' /abcd /e'), 3);
     expect(refusalOf(() => source.next())?.reason).toBe('max-object-bytes');
