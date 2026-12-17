@@ -529,6 +529,34 @@ describe('masks that fail as they begin', () => {
     expect(page.warnings).toStrictEqual([maskFailed('102 0 R', reason)]);
   });
 
+  // ISO 32000-1:2008, 11.6.5.2, Table 144, 7.3.8.2, Table 5, and 7.4: a TR stream whose data cannot be decoded fails the mask with the reason of its decoding error, and a TR that fails with an error of no reason, as FunctionType 7 does, with soft-mask-transfer.
+  it.each([
+    [
+      'whose stream does not inflate',
+      streamBody('/FunctionType 0/Domain[0 1]/Range[0 1]/Size[2]/BitsPerSample 8/Filter/FlateDecode', 'not deflate data at all'),
+      'stream-data',
+    ],
+    [
+      'whose stream names a filter that is none',
+      streamBody('/FunctionType 0/Domain[0 1]/Range[0 1]/Size[2]/BitsPerSample 8/Filter/Foo', 'ab'),
+      'stream-filter',
+    ],
+    ['of no function type', '<</FunctionType 7/Domain[0 1]>>', 'soft-mask-transfer'],
+  ] as const)('draws the paints unmasked, warning with the reason of its error, when TR is a function %s', (_, transfer, reason) => {
+    const page = after('/Bad<</SMask<</S/Luminosity/G 102 0 R/TR 130 0 R>>>>', [
+      form(102, inSpace('/DeviceGray'), '0.6 g 0 0 6 1 re f'),
+      { number: 130, body: transfer },
+    ]);
+    expect(pixelsOf(page)).toStrictEqual(AFTER);
+    expect(page.warnings).toStrictEqual([
+      {
+        kind: 'transparency-approximated',
+        detail: 'a soft mask is not applied, and the paints under the mask whose group is 102 0 R are drawn unmasked',
+        reason,
+      },
+    ]);
+  });
+
   it.each([
     // A number is neither a name nor a function.
     ['a number', '5'],

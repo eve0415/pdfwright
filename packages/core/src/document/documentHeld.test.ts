@@ -1,23 +1,23 @@
-import type { ObjectChange } from '../document/editedObjects.ts';
 import type { PdfDirectObject } from '../object/pdfObject.ts';
-import type { RenderPageOptions } from './renderPage.ts';
+import type { RenderPageOptions } from '../render/renderPage.ts';
+import type { ObjectChange } from './editedObjects.ts';
 
 import { describe, expect, it } from 'vitest';
 
-import { createBudget } from '../document/budget.ts';
-import { internalsOf } from '../document/documentInternals.ts';
-import { loadDocument } from '../document/loadDocument.ts';
 import { parsedDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
+import { renderPage, renderPageInterpreted } from '../render/renderPage.ts';
 import { textPdfBytes } from '../testing/textPdf.ts';
 
+import { createBudget } from './budget.ts';
 import { editedObjectsHeldBytes } from './documentHeld.ts';
+import { internalsOf } from './documentInternals.ts';
 import { HeldBytes } from './heldBytes.ts';
-import { renderPage, renderPageInterpreted } from './renderPage.ts';
+import { loadDocument } from './loadDocument.ts';
 
 const OPTIONS: RenderPageOptions = { size: { kind: 'resolution', pixelsPerInch: 72 } };
 
 // A bound no page here comes near, with a reason no limit of these pages uses, so that the ledger refuses nothing and every holder takes through it.
-const LARGE = { maxBytes: 2 ** 40, reason: 'max-processed-bytes' } as const;
+const LARGE = { maxBytes: 2 ** 40, reason: 'max-processed-bytes', call: 'renderPage' } as const;
 
 const latin1 = (text: string): Uint8Array => Uint8Array.from(text, character => character.charCodeAt(0));
 
@@ -120,7 +120,14 @@ describe('what a render counts of the document', () => {
     const read = (maxBytes: number): readonly [number, Array<number>] => {
       const { document, reads } = paged();
       const loaded = reads();
-      const page = renderPageInterpreted(document, 0, OPTIONS, () => undefined, undefined, new HeldBytes({ maxBytes, reason: 'max-processed-bytes' }));
+      const page = renderPageInterpreted(
+        document,
+        0,
+        OPTIONS,
+        () => undefined,
+        undefined,
+        new HeldBytes({ maxBytes, reason: 'max-processed-bytes', call: 'renderPage' }),
+      );
       return [reads() - loaded, [...page.rgba]];
     };
     const [atPeak, below] = [read(18_800), read(9800)];
@@ -132,7 +139,7 @@ describe('what a render counts of the document', () => {
     const text = new TextDecoder('latin1').decode(textPdfBytes({ pages: [{ content: '0 g 0 0 1 1 re f', resources: '', entries: '/CropBox[0 0 4 2]' }] }));
     const document = (): ReturnType<typeof loadDocument> => loadDocument(latin1(text.replace('/Length 16', '/Length 3 ')));
     const kept = (maxBytes: number): readonly [number | undefined, Array<number>] => {
-      const held = new HeldBytes({ maxBytes, reason: 'max-processed-bytes' });
+      const held = new HeldBytes({ maxBytes, reason: 'max-processed-bytes', call: 'renderPage' });
       const page = renderPageInterpreted(document(), 0, OPTIONS, () => undefined, undefined, held);
       return [held.accounts.find(({ holder }) => holder === 'The endstream index')?.peakBytes, [...page.rgba]];
     };

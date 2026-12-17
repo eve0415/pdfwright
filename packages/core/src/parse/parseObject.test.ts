@@ -39,7 +39,12 @@ const parse = (text: string, maxNesting = 256, maxNodes?: number): Parsed => {
   const warn = (warning: LoadWarning): void => {
     warnings.push(warning);
   };
-  const lexer = new Lexer({ bytes: encode(text), base: 0, final: true }, 0, { warn, maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES, names: new Map() });
+  const lexer = new Lexer({ bytes: encode(text), base: 0, final: true }, 0, {
+    warn,
+    maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES,
+    maxObjectBytes: Number.POSITIVE_INFINITY,
+    names: new Map(),
+  });
   const value = parseObject(lexer, maxNesting, maxNodes === undefined ? undefined : { max: maxNodes, reason: 'object-values' });
   return { value, warnings, end: lexer.position };
 };
@@ -93,7 +98,7 @@ describe('direct object parser', () => {
     const warn = (warning: LoadWarning): void => {
       warnings.push(warning);
     };
-    const context = { warn, maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES, names: new Map<string, Uint8Array>() };
+    const context = { warn, maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES, maxObjectBytes: Number.POSITIVE_INFINITY, names: new Map<string, Uint8Array>() };
     parseObject(new Lexer({ bytes: encode('<</K 1 /K 2>>'), base: 0, final: true }, 0, context), 256);
     for (const warning of warnings) {
       warning.key?.fill(0x58);
@@ -153,7 +158,13 @@ describe('direct object parser', () => {
       const warn = (warning: LoadWarning): void => {
         warnings.push(warning);
       };
-      const lexer = new Lexer({ bytes: encode(source), base: 0, final: true }, 0, { warn, maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES, names: names(), maxNames });
+      const lexer = new Lexer({ bytes: encode(source), base: 0, final: true }, 0, {
+        warn,
+        maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES,
+        maxObjectBytes: Number.POSITIVE_INFINITY,
+        names: names(),
+        maxNames,
+      });
       const value = read(lexer);
       const dictionary = value.kind === 'array' ? value.items[0] : undefined;
       expect([
@@ -250,7 +261,12 @@ describe.each([
     { source: '[[]<</A[2]>>]', count: 6, written: '[[] <</A[2]>>]' },
   ])('counts $source as $count values', ({ source, count, written }) => {
     const parseAtLimit = (max: number): PdfDirectObject => {
-      const lexer = new Lexer({ bytes: encode(source), base: 0, final: true }, 0, { warn: ignore, maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES, names: new Map() });
+      const lexer = new Lexer({ bytes: encode(source), base: 0, final: true }, 0, {
+        warn: ignore,
+        maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES,
+        maxObjectBytes: Number.POSITIVE_INFINITY,
+        names: new Map(),
+      });
       return read(lexer, 256, { max, reason: 'max-object-values' });
     };
     expect(text(parseAtLimit(count))).toBe(written);
@@ -260,7 +276,12 @@ describe.each([
 });
 
 const annotated = (source: string, maxNesting = 256): SourceNode => {
-  const lexer = new Lexer({ bytes: encode(source), base: 0, final: true }, 0, { warn: ignore, maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES, names: new Map() });
+  const lexer = new Lexer({ bytes: encode(source), base: 0, final: true }, 0, {
+    warn: ignore,
+    maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES,
+    maxObjectBytes: Number.POSITIVE_INFINITY,
+    names: new Map(),
+  });
   return parseAnnotated(lexer, maxNesting);
 };
 
@@ -320,7 +341,15 @@ const readerOf = (source: string, final = true): Read => {
   const warn = (warning: LoadWarning): void => {
     warnings.push(warning);
   };
-  return { lexer: new Lexer({ bytes: encode(source), base: 0, final }, 0, { warn, maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES, names: new Map() }), warnings };
+  return {
+    lexer: new Lexer({ bytes: encode(source), base: 0, final }, 0, {
+      warn,
+      maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES,
+      maxObjectBytes: Number.POSITIVE_INFINITY,
+      names: new Map(),
+    }),
+    warnings,
+  };
 };
 
 // What a parse leaves behind: the value written back, or the error's class, reason and offset; then the warnings and the lexer's counts.
@@ -542,7 +571,12 @@ describe('properties', () => {
     fc.assert(
       fc.property(value, original => {
         const written = serializeObject(original, { fractionDigits: 6 });
-        const lexer = new Lexer({ bytes: written, base: 0, final: true }, 0, { warn: ignore, maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES, names: new Map() });
+        const lexer = new Lexer({ bytes: written, base: 0, final: true }, 0, {
+          warn: ignore,
+          maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES,
+          maxObjectBytes: Number.POSITIVE_INFINITY,
+          names: new Map(),
+        });
         expect(deepEqual(parseObject(lexer, 256), original, 'strict')).toBe(true);
       }),
     );
@@ -667,7 +701,12 @@ describe('properties', () => {
 });
 
 const lexerOf = (text: string): Lexer =>
-  new Lexer({ bytes: latin1Bytes(text), base: 0, final: true }, 0, { maxTokenBytes: 65_536, warn: ignore, names: new Map() });
+  new Lexer({ bytes: latin1Bytes(text), base: 0, final: true }, 0, {
+    maxTokenBytes: 65_536,
+    maxObjectBytes: Number.POSITIVE_INFINITY,
+    warn: ignore,
+    names: new Map(),
+  });
 
 describe('chargeLexer', () => {
   it('charges 128 per value and dictionary key and 1 per byte lexed', () => {
@@ -697,7 +736,12 @@ describe('chargeLexer', () => {
   });
 
   it('counts a token that passes maxTokenBytes up to where the limit stopped it', () => {
-    const lexer = new Lexer({ bytes: latin1Bytes(' /ABCDEFGH'), base: 0, final: true }, 0, { maxTokenBytes: 4, warn: ignore, names: new Map() });
+    const lexer = new Lexer({ bytes: latin1Bytes(' /ABCDEFGH'), base: 0, final: true }, 0, {
+      maxTokenBytes: 4,
+      maxObjectBytes: Number.POSITIVE_INFINITY,
+      warn: ignore,
+      names: new Map(),
+    });
     expect(() => lexer.next()).toThrow(expect.objectContaining({ reason: 'max-token-bytes' }));
     expect(lexer.scanned).toBe(5);
   });

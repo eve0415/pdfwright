@@ -266,29 +266,30 @@ const units = (text: string, strictness: LineBreakStrictness): Units => {
   };
 };
 
-// The strictness a call asks for, after checking its arguments as a caller without type checking can pass them.
-const strictnessOf = (text: unknown, options: unknown): LineBreakStrictness => {
-  if (typeof text !== 'string') {
-    throw new InvalidArgumentError(`lineBreaks: text ${shownValue(text)} is not a string`, 'line-break-input', 'text');
-  }
+// The strictness the options of a call to `caller` ask for, `strict` by default, after checking them as a caller without type checking can pass them, and refusing them with `reason`.
+export const strictnessOption = (options: unknown, caller: 'lineBreaks' | 'wrapText', reason: 'line-break-input' | 'wrap-text-input'): LineBreakStrictness => {
   if (options === undefined) {
     return 'strict';
   }
   if (typeof options !== 'object' || options === null) {
-    throw new InvalidArgumentError(`lineBreaks: options ${shownValue(options)} is not an object`, 'line-break-input', 'options');
+    throw new InvalidArgumentError(`${caller}: options ${shownValue(options)} is not an object`, reason, 'options');
   }
   const strictness = 'strictness' in options ? options.strictness : undefined;
   if (strictness === undefined) {
     return 'strict';
   }
   if (!isStrictness(strictness)) {
-    throw new InvalidArgumentError(
-      `lineBreaks: strictness ${shownValue(strictness)} is not 'strict', 'normal' or 'loose'`,
-      'line-break-input',
-      'options.strictness',
-    );
+    throw new InvalidArgumentError(`${caller}: strictness ${shownValue(strictness)} is not 'strict', 'normal' or 'loose'`, reason, 'options.strictness');
   }
   return strictness;
+};
+
+// The strictness a call asks for, after checking its arguments as a caller without type checking can pass them.
+const strictnessOf = (text: unknown, options: unknown): LineBreakStrictness => {
+  if (typeof text !== 'string') {
+    throw new InvalidArgumentError(`lineBreaks: text ${shownValue(text)} is not a string`, 'line-break-input', 'text');
+  }
+  return strictnessOption(options, 'lineBreaks', 'line-break-input');
 };
 
 /**

@@ -124,9 +124,28 @@ describe('object index', () => {
       },
     };
     const mismatch = (objectNumber: number, offset: number): ReturnType<typeof validateHeaders> =>
-      validateHeaders(source, ObjectIndex.fromEntries([entry(objectNumber, 'file', [offset, 0])]), validation, 4);
+      validateHeaders(source, ObjectIndex.fromEntries([entry(objectNumber, 'file', [offset, 0])]), validation, {
+        maxTokenBytes: 4,
+        maxObjectBytes: Number.POSITIVE_INFINITY,
+      });
     expect(mismatch(1234, 2)).toBeUndefined();
     expect(mismatch(12_345, 25)).toStrictEqual({ objectNumber: 12_345, offset: 25 });
+  });
+
+  it('reads a string past maxObjectBytes at an entry offset as a mismatch', () => {
+    const source = new ByteSource(latin1Bytes('%\n(abc) 0 obj null endobj\n(abcd) 0 obj null endobj\n'));
+    const validation = {
+      skip: new Map<number, number>(),
+      offsetZero: (): void => {
+        throw new Error('no entry has offset 0');
+      },
+    };
+    const mismatch = (offset: number): ReturnType<typeof validateHeaders> =>
+      validateHeaders(source, ObjectIndex.fromEntries([entry(1, 'file', [offset, 0])]), validation, { maxTokenBytes: 4, maxObjectBytes: 3 });
+    expect([mismatch(2), mismatch(26)]).toStrictEqual([
+      { objectNumber: 1, offset: 2 },
+      { objectNumber: 1, offset: 26 },
+    ]);
   });
 
   it('checks neither compressed entries nor in-file entries at or past the end of the file as headers', () => {
