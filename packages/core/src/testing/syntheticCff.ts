@@ -13,6 +13,8 @@ export interface SyntheticCffGlyph {
   readonly fd?: number;
   /** A standard string ID for a name-keyed glyph, which otherwise gets a generated name. */
   readonly sid?: number;
+  /** A custom string for a name-keyed glyph without `sid`, in place of the generated name. */
+  readonly name?: string;
   /** A complete Type 2 program in place of the generated charstring, with the advance and box still used for the OpenType metrics. */
   readonly data?: ReadonlyArray<number>;
 }
@@ -286,7 +288,7 @@ const glyphIdentifiers = (glyphs: ReadonlyArray<SyntheticCffGlyph>, cid: boolean
     if (id === undefined) {
       // Adobe Technical Note #5176, §10 and Appendix A: custom strings start at SID 391.
       id = 391 + names.length;
-      names.push(tag(`glyph${String(i + 1)}`));
+      names.push(tag(glyph.name ?? `glyph${String(i + 1)}`));
     }
     if (!Number.isInteger(id) || id < 1 || id > (cid ? 65_535 : 64_999) || ids.has(id) || (!cid && glyph.sid !== undefined && id >= 391)) {
       throw new RangeError(`Invalid CFF charset identifier ${String(id)}`);
