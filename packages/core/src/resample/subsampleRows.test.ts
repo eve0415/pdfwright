@@ -312,6 +312,17 @@ describe('subsampleRows', () => {
       expect(() => rows.next()).toThrow(failure);
       expect(events).toStrictEqual(['pull 0', 'pull 1', 'pull 2', 'fail', 'closed']);
     });
+
+    it('that throws after the last row it takes gives that row and then propagates its error unchanged', () => {
+      const failure = new ParseError('damaged', 7, 'stream-data');
+      const events: Array<string> = [];
+      // 5 rows onto 2 take rows 1 and 3, and the source throws when row 4 is asked for.
+      const rows = subsampleRows(recorded([[10], [20], [30], [40]], events, failure), gray(1, 5, 1, 2));
+      expect(nextValues(rows)).toStrictEqual([20]);
+      expect(nextValues(rows)).toStrictEqual([40]);
+      expect(() => rows.next()).toThrow(failure);
+      expect(events).toStrictEqual(['pull 0', 'pull 1', 'pull 2', 'pull 3', 'fail', 'closed']);
+    });
   });
 
   describe('nearestSteps', () => {

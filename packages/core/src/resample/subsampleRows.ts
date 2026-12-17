@@ -139,31 +139,39 @@ export const subsampleRows = (rows: Iterable<Uint8Array>, options: SubsampleRows
     // The last target row, held until the source is closed.
     let last: Uint8Array<ArrayBuffer> | undefined;
     let received = 0;
-    for (const row of rows) {
-      const value: unknown = row;
-      if (!isUint8Array(value) || value.length !== bytes) {
-        throw new InvalidArgumentError(
-          `subsampleRows: row ${String(received)} ${shownValue(value)} is not a Uint8Array of ${String(bytes)} bytes`,
-          'resample-rows',
-          'rows',
-        );
-      }
-      // A target row is never taller than a source row, so each source row is taken by at most one.
-      const out = received === wanted ? allocateBytes(targetBytes, 'a subsampled row') : undefined;
-      received++;
-      if (out !== undefined) {
-        pick(value, width, targetWidth, channels, bits, out);
-        picked++;
-        wanted = lines.next();
-        if (picked === targetHeight) {
-          last = out;
-        } else {
-          yield out;
+    try {
+      for (const row of rows) {
+        const value: unknown = row;
+        if (!isUint8Array(value) || value.length !== bytes) {
+          throw new InvalidArgumentError(
+            `subsampleRows: row ${String(received)} ${shownValue(value)} is not a Uint8Array of ${String(bytes)} bytes`,
+            'resample-rows',
+            'rows',
+          );
+        }
+        // A target row is never taller than a source row, so each source row is taken by at most one.
+        const out = received === wanted ? allocateBytes(targetBytes, 'a subsampled row') : undefined;
+        received++;
+        if (out !== undefined) {
+          pick(value, width, targetWidth, channels, bits, out);
+          picked++;
+          wanted = lines.next();
+          if (picked === targetHeight) {
+            last = out;
+          } else {
+            yield out;
+          }
+        }
+        if (received === height) {
+          break;
         }
       }
-      if (received === height) {
-        break;
+    } catch (error) {
+      // The target rows complete before an error are yielded before it, including the last one, held until the source is closed.
+      if (last !== undefined) {
+        yield last;
       }
+      throw error;
     }
     if (last !== undefined) {
       yield last;
