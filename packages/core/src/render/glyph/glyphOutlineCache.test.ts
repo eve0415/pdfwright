@@ -2,8 +2,8 @@ import type { CachedGlyphResult } from './glyphOutlineCache.ts';
 
 import { describe, expect, it } from 'vitest';
 
+import { HeldBytes } from '../../document/heldBytes.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
-import { HeldBytes } from '../heldBytes.ts';
 
 import { cachedBytes, cachedFontBytes, DEFAULT_GLYPH_OUTLINE_CACHE_BYTES, GlyphOutlineCache } from './glyphOutlineCache.ts';
 
@@ -421,7 +421,7 @@ describe('GlyphOutlineCache with a held count', () => {
   });
 
   it('keeps nothing new when the ledger refuses, having given back what it evicted', () => {
-    const ledger = new HeldBytes({ maxBytes: 1600, reason: 'max-processed-bytes' });
+    const ledger = new HeldBytes({ maxBytes: 1600, reason: 'max-processed-bytes', call: 'renderPage' });
     const held = ledger.account('The glyph outline cache');
     const cache = new GlyphOutlineCache(2000, held);
     cache.set(F1, 1, unit(1));

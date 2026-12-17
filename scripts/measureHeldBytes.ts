@@ -8,8 +8,8 @@ import { once } from 'node:events';
 import { text } from 'node:stream/consumers';
 
 import { createBudget } from '../packages/core/src/document/budget.ts';
+import { HeldBytes } from '../packages/core/src/document/heldBytes.ts';
 import { loadDocument } from '../packages/core/src/document/loadDocument.ts';
-import { HeldBytes } from '../packages/core/src/render/heldBytes.ts';
 import { renderPage, renderPageInterpreted } from '../packages/core/src/render/renderPage.ts';
 import { buildPdf, streamBody } from '../packages/core/src/testing/pdfBuilder.ts';
 
@@ -145,7 +145,7 @@ const measure = (name: string): void => {
   };
   const bytes = fixture();
   // The counted peak P, from a ledger whose bound nothing reaches, so that every holder counts at its multiplier and no cache drops anything, as at maxHeldBytes: P.
-  const ledger = new HeldBytes({ maxBytes: Number.MAX_SAFE_INTEGER, reason: 'max-held-bytes' });
+  const ledger = new HeldBytes({ maxBytes: Number.MAX_SAFE_INTEGER, reason: 'max-held-bytes', call: 'renderPage' });
   const counting = measured(bytes, collect, document => renderPageInterpreted(document, 0, {}, () => undefined, undefined, ledger));
   const counted = ledger.peakBytes;
   const bounded = measured(bytes, collect, document => renderPage(document, 0, { maxHeldBytes: counted }));

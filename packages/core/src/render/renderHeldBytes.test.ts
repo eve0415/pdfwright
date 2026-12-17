@@ -3,18 +3,18 @@ import type { RenderedPage, RenderPageOptions } from './renderPage.ts';
 import { describe, expect, it } from 'vitest';
 
 import { createBudget } from '../document/budget.ts';
+import { HeldBytes } from '../document/heldBytes.ts';
 import { loadDocument } from '../document/loadDocument.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 import { syntheticTrueType } from '../testing/syntheticTrueType.ts';
 import { textPdfBytes } from '../testing/textPdf.ts';
 
-import { HeldBytes } from './heldBytes.ts';
 import { renderPage, renderPageInterpreted } from './renderPage.ts';
 
 const OPTIONS: RenderPageOptions = { size: { kind: 'resolution', pixelsPerInch: 72 } };
 // A bound no page here comes near, so that the ledger refuses nothing and its holders take through it.
-const LARGE = { maxBytes: 2 ** 40, reason: 'max-processed-bytes' } as const;
+const LARGE = { maxBytes: 2 ** 40, reason: 'max-processed-bytes', call: 'renderPage' } as const;
 
 const glyphs = syntheticTrueType({ name: 'Mono', glyphs: [{ advance: 500 }, { advance: 500, box: [0, 0, 500, 700] }], characters: [[0x41, 1]] });
 
