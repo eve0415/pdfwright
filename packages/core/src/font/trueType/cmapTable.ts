@@ -88,7 +88,7 @@ export const format4 = (table: Uint8Array): Pick<TrueTypeCmap, 'glyph' | 'charac
   const length = Math.min(read.u16(2), table.length);
   const count = read.u16(6) / 2;
   if (!Number.isInteger(count) || 16 + 8 * count > length) {
-    throw new ParseError('the format 4 segment count does not fit the subtable', 0);
+    throw new ParseError('the format 4 segment count does not fit the subtable', 0, 'font-invalid');
   }
   const segments: Array<Segment> = [];
   for (let index = 0; index < count; index++) {
@@ -96,7 +96,7 @@ export const format4 = (table: Uint8Array): Pick<TrueTypeCmap, 'glyph' | 'charac
     const end = read.u16(14 + 2 * index);
     const start = read.u16(16 + 2 * count + 2 * index);
     if (start > end || (segments.length > 0 && start <= (segments.at(-1)?.end ?? 0))) {
-      throw new ParseError('the format 4 segments are not ordered and disjoint', 0);
+      throw new ParseError('the format 4 segments are not ordered and disjoint', 0, 'font-invalid');
     }
     segments.push({
       end,
@@ -142,7 +142,7 @@ export const format12 = (table: Uint8Array): Pick<TrueTypeCmap, 'glyph' | 'chara
   const read = sfntReader(table);
   const count = read.u32(12);
   if (16 + 12 * count > Math.min(read.u32(4), table.length)) {
-    throw new ParseError('the format 12 group count does not fit the subtable', 0);
+    throw new ParseError('the format 12 group count does not fit the subtable', 0, 'font-invalid');
   }
   const groups: Array<Group> = [];
   for (let index = 0; index < count; index++) {
@@ -150,7 +150,7 @@ export const format12 = (table: Uint8Array): Pick<TrueTypeCmap, 'glyph' | 'chara
     const start = read.u32(at);
     const end = read.u32(at + 4);
     if (start > end || end > 0x10_ff_ff || (groups.length > 0 && start <= (groups.at(-1)?.end ?? 0))) {
-      throw new ParseError('the format 12 groups are not ordered and disjoint', 0);
+      throw new ParseError('the format 12 groups are not ordered and disjoint', 0, 'font-invalid');
     }
     groups.push({ start, end, glyph: read.u32(at + 8) });
   }
@@ -195,7 +195,7 @@ const format14 = (table: Uint8Array): ReadonlyMap<number, Selector> => {
   const read = sfntReader(table);
   const count = read.u32(6);
   if (10 + 11 * count > Math.min(read.u32(2), table.length)) {
-    throw new ParseError('the format 14 record count does not fit the subtable', 0);
+    throw new ParseError('the format 14 record count does not fit the subtable', 0, 'font-invalid');
   }
   if (count > MAX_VARIATION_ENTRIES) {
     throw new ResourceLimitError('cmap-variation-entries', `the format 14 cmap exceeds ${String(MAX_VARIATION_ENTRIES)} variation entries`);
@@ -210,7 +210,7 @@ const format14 = (table: Uint8Array): ReadonlyMap<number, Selector> => {
     const mappings = new Map<number, number>();
     const ranges = defaultOffset === 0 ? 0 : read.u32(defaultOffset);
     if (defaultOffset !== 0 && defaultOffset + 4 + 4 * ranges > table.length) {
-      throw new ParseError('a default UVS table does not fit the subtable', 0);
+      throw new ParseError('a default UVS table does not fit the subtable', 0, 'font-invalid');
     }
     entries += ranges;
     if (entries > MAX_VARIATION_ENTRIES) {
@@ -222,7 +222,7 @@ const format14 = (table: Uint8Array): ReadonlyMap<number, Selector> => {
     }
     const pairs = mappingOffset === 0 ? 0 : read.u32(mappingOffset);
     if (mappingOffset !== 0 && mappingOffset + 4 + 5 * pairs > table.length) {
-      throw new ParseError('a non-default UVS table does not fit the subtable', 0);
+      throw new ParseError('a non-default UVS table does not fit the subtable', 0, 'font-invalid');
     }
     entries += pairs;
     if (entries > MAX_VARIATION_ENTRIES) {
@@ -264,7 +264,7 @@ const rank = (subtable: Subtable): number =>
 
 /**
  * Reads the Unicode subtable of a `cmap` table given as its own bytes: `absent` when it has no format 4 or 12 Unicode subtable.
- * Damaged bytes throw ParseError, whose offset is relative to the table.
+ * Damaged bytes throw ParseError, whose offset is relative to the table: reason `font-truncated` for a read past the table's end, and `font-invalid` for a count that does not fit its subtable or ranges that are not ordered and disjoint.
  */
 export const readCmapTable = (table: Uint8Array): Extract<CmapReading, { kind: 'cmap' | 'absent' }> => {
   const read = sfntReader(table);

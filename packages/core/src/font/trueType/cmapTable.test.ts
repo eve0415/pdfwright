@@ -4,10 +4,11 @@ import type { TestSegment } from './cmapTableFixture.ts';
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
+import { ParseError } from '../../error/parseError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 
-import { readTrueTypeCmap } from './cmapTable.ts';
-import { cmapTable, format12, format14, format4, u16, u24, u32 } from './cmapTableFixture.ts';
+import { readCmapTable, readTrueTypeCmap } from './cmapTable.ts';
+import { bytes, cmapTable, format12, format14, format4, u16, u24, u32 } from './cmapTableFixture.ts';
 
 // A font program holding only a table directory and the given tables, each at a 4-byte aligned offset.
 const program = (tables: ReadonlyArray<readonly [string, ReadonlyArray<number>]>): Uint8Array => {
@@ -330,6 +331,147 @@ describe('embedded TrueType cmap tables', () => {
     const collection = Uint8Array.of(0x74, 0x74, 0x63, 0x66, 0, 1);
     const kinds = [truncated, bigCount, collection, new Uint8Array(3)].map(input => readTrueTypeCmap(input).kind);
     expect(kinds).toStrictEqual(['unreadable', 'unreadable', 'unreadable', 'unreadable']);
+  });
+});
+
+// The bytes of a cmap table with the given subtables, with the big-endian unsigned integers of the given byte widths overwritten at the given offsets in the table.
+const patched = (
+  subtables: ReadonlyArray<readonly [number, number, ReadonlyArray<number>]>,
+  fields: ReadonlyArray<readonly [offset: number, width: number, value: number]>,
+): Uint8Array => {
+  const table = Uint8Array.from(cmapTable(subtables));
+  for (const [offset, width, value] of fields) {
+    table.set(bytes([value, width]), offset);
+  }
+  return table;
+};
+
+// One format 4 subtable follows the 4-byte cmap header and one 8-byte encoding record, at 12; with a format 4 subtable of two segments first (32 bytes), a second subtable starts at 4 + 16 + 32 = 52.
+const ONE_SEGMENT = format4([{ start: 0x41, end: 0x41, delta: 1 }]);
+const FIRST = 12;
+const SECOND = 52;
+
+describe('cmap table refusals', () => {
+  it.each([
+    // The cmap header's numTables is the uint16 at bytes 2 and 3, so a three-byte table ends inside it.
+    { label: 'a table that ends inside its header', table: Uint8Array.of(0, 0, 0), reason: 'font-truncated', offset: 3 },
+    // OpenType 1.9.1, cmap, Format 4: segCountX2 at 6 is twice the segment count, which needs 16 + 8 × segCount bytes of the subtable's length at 2.
+    { label: 'a format 4 segCountX2 that is odd', table: patched([[3, 1, ONE_SEGMENT]], [[FIRST + 6, 2, 5]]), reason: 'font-invalid', offset: 0 },
+    {
+      label: 'a format 4 segment count past the subtable',
+      table: patched([[3, 1, ONE_SEGMENT]], [[FIRST + 6, 2, 0x10_04]]),
+      reason: 'font-invalid',
+      offset: 0,
+    },
+    {
+      label: 'a format 4 length one byte short of its segments',
+      table: patched([[3, 1, ONE_SEGMENT]], [[FIRST + 2, 2, 31]]),
+      reason: 'font-invalid',
+      offset: 0,
+    },
+    {
+      label: 'format 4 segments out of order',
+      table: Uint8Array.from(
+        cmapTable([
+          [
+            3,
+            1,
+            format4([
+              { start: 100, end: 100, delta: 1 },
+              { start: 65, end: 65, delta: 1 },
+            ]),
+          ],
+        ]),
+      ),
+      reason: 'font-invalid',
+      offset: 0,
+    },
+    // Format 12: length at 4 and numGroups at 12, with 16 + 12 × numGroups bytes needed.
+    {
+      label: 'a format 12 group count past the subtable',
+      table: patched([[3, 10, format12([[0x41, 0x41, 1]])]], [[FIRST + 12, 4, 2]]),
+      reason: 'font-invalid',
+      offset: 0,
+    },
+    {
+      label: 'a format 12 length one byte short of its groups',
+      table: patched([[3, 10, format12([[0x41, 0x41, 1]])]], [[FIRST + 4, 4, 27]]),
+      reason: 'font-invalid',
+      offset: 0,
+    },
+    {
+      label: 'format 12 groups that overlap',
+      table: Uint8Array.from(
+        cmapTable([
+          [
+            3,
+            10,
+            format12([
+              [65, 100, 3],
+              [100, 120, 7],
+            ]),
+          ],
+        ]),
+      ),
+      reason: 'font-invalid',
+      offset: 0,
+    },
+    // Format 14: length at 2 and numVarSelectorRecords at 6, with 10 + 11 × numVarSelectorRecords bytes needed; this fixture's one record gives the default UVS table at 21.
+    {
+      label: 'a format 14 length one byte short of its records',
+      table: patched(
+        [
+          [3, 1, ONE_SEGMENT],
+          [0, 5, format14(0xfe_00, [], [])],
+        ],
+        [[SECOND + 2, 4, 20]],
+      ),
+      reason: 'font-invalid',
+      offset: 0,
+    },
+    {
+      label: 'a default UVS table whose range count runs past the subtable',
+      table: patched(
+        [
+          [3, 1, ONE_SEGMENT],
+          [0, 5, format14(0xfe_00, [[0x41, 0]], [])],
+        ],
+        [[SECOND + 21, 4, 0x1_00]],
+      ),
+      reason: 'font-invalid',
+      offset: 0,
+    },
+    // With no default ranges, the default UVS table is its 4-byte count alone, so the non-default UVS table starts at 25.
+    {
+      label: 'a non-default UVS table whose mapping count runs past the subtable',
+      table: patched(
+        [
+          [3, 1, ONE_SEGMENT],
+          [0, 5, format14(0xfe_00, [], [[0x41, 7]])],
+        ],
+        [[SECOND + 25, 4, 0x1_00]],
+      ),
+      reason: 'font-invalid',
+      offset: 0,
+    },
+  ])('refuses $label with ParseError reason $reason', ({ table, reason, offset }) => {
+    expect(() => readCmapTable(table)).toThrow(ParseError);
+    expect(() => readCmapTable(table)).toThrow(expect.objectContaining({ reason, offset }));
+  });
+
+  it('reads each subtable whose length exactly fits its contents', () => {
+    const fits = [
+      patched([[3, 1, ONE_SEGMENT]], [[FIRST + 2, 2, 32]]),
+      patched([[3, 10, format12([[0x41, 0x41, 1]])]], [[FIRST + 4, 4, 28]]),
+      patched(
+        [
+          [3, 1, ONE_SEGMENT],
+          [0, 5, format14(0xfe_00, [], [])],
+        ],
+        [[SECOND + 2, 4, 21]],
+      ),
+    ];
+    expect(fits.map(table => readCmapTable(table).kind)).toStrictEqual(['cmap', 'cmap', 'cmap']);
   });
 });
 
