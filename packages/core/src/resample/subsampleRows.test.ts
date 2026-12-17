@@ -181,6 +181,10 @@ describe('subsampleRows', () => {
       expect(() => subsampleRows([], options)).toThrow(InvalidArgumentError);
       expect(() => subsampleRows([], options)).toThrow(expect.objectContaining({ reason: 'resample-options', argument: 'options.channels' }));
       expect(() => subsampleRows([], { ...options, channels: 2 ** 9 - 1 })).not.toThrow();
+      // 441,650,591 samples of 20,394,401 values of 1 bit: 2^53 − 1 bits.
+      expect(() =>
+        subsampleRows([], { width: 441_650_591, height: 1, channels: 20_394_401, bitsPerComponent: 1, targetWidth: 1, targetHeight: 1 }),
+      ).not.toThrow();
     });
 
     it('rows that are not iterable', () => {
@@ -208,6 +212,8 @@ describe('subsampleRows', () => {
       const rows = attempt(source, gray(2, 3, 2, 1));
       expect(() => rows.next()).toThrow(expect.objectContaining({ reason: 'resample-rows', argument: 'rows' }));
       expect(events).toStrictEqual(['closed']);
+      // A generator throws only once, so a second call shows the class.
+      expect(() => attempt([wrong], gray(2, 3, 2, 1)).next()).toThrow(InvalidArgumentError);
     });
   });
 
@@ -233,6 +239,12 @@ describe('subsampleRows', () => {
       const pulls: Array<number> = [];
       expect(() => subsampleRows(untouched(pulls), options)).toThrow(ResourceLimitError);
       expect(() => subsampleRows(untouched(pulls), options)).toThrow(expect.objectContaining({ reason: 'resample-weights' }));
+      expect(pulls).toStrictEqual([]);
+    });
+
+    it('accepts width × targetWidth at 2^53 − 1 before asking for a row', () => {
+      const pulls: Array<number> = [];
+      expect(() => subsampleRows(untouched(pulls), gray(HEIGHT, 1, TARGET, 1))).not.toThrow();
       expect(pulls).toStrictEqual([]);
     });
 
@@ -302,6 +314,10 @@ describe('subsampleRows', () => {
       expect(nextValues(rows)).toStrictEqual([20]);
       expect(nextValues(rows)).toStrictEqual([40]);
       expect(() => rows.next()).toThrow(expect.objectContaining({ reason: 'image-truncated', offset: 4 }));
+      const again = subsampleRows(recorded([[10], [20], [30], [40]], []), gray(1, 5, 1, 2));
+      again.next();
+      again.next();
+      expect(() => again.next()).toThrow(ParseError);
     });
 
     it('that throws propagates its error unchanged after the target rows complete before it', () => {
