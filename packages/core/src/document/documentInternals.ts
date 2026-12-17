@@ -90,3 +90,18 @@ export const processedBytesCap = (caller: string, options: { readonly maxProcess
   }
   return maxProcessedBytes;
 };
+
+/**
+ * The bound a call's `maxHeldBytes` option sets on what the call holds at once: the smaller of the option and the document's own cap, `LoadOptions.maxHeldBytes`, or undefined when both are unbounded, the option absent or `null` (CWE-770).
+ * A value that is not a non-negative safe integer throws InvalidArgumentError naming `caller`, as processedBytesCap does; a call that refuses a `null` limit checks the option itself first.
+ */
+export const heldBytesCap = (caller: string, options: { readonly maxHeldBytes?: number }, parts: DocumentInternals): number | undefined => {
+  // As processedBytesCap reads them, options that are neither an object nor a function are left to the call's own checks, and null reads as absent.
+  const given: unknown = options;
+  const own = (typeof given === 'object' || typeof given === 'function') && given !== null && 'maxHeldBytes' in given ? given.maxHeldBytes : undefined;
+  if (own !== undefined && own !== null && (typeof own !== 'number' || !Number.isSafeInteger(own) || own < 0)) {
+    throw new InvalidArgumentError(`${caller}: maxHeldBytes ${shownValue(own)} is not a non-negative safe integer`);
+  }
+  const bound = Math.min(typeof own === 'number' ? own : Number.POSITIVE_INFINITY, parts.maxHeldBytes);
+  return bound === Number.POSITIVE_INFINITY ? undefined : bound;
+};

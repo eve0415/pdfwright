@@ -17,8 +17,8 @@ import { srgbColorSource } from '../color/srgbSource.ts';
 import { HELD_FONTS_HELD } from '../content/fontSelections.ts';
 import { CLIP_PATHS_HELD, DEFAULT_KEPT_CONTENT_BYTES, interpretPage, KEPT_GRAPHICS_STATES } from '../content/interpreter.ts';
 import { OptionalContent } from '../content/optionalContent.ts';
-import { holdDocument } from '../document/documentHeld.ts';
-import { internalsOf, processedBytesCap, withCappedDocumentOperation } from '../document/documentInternals.ts';
+import { holdDocument, nestHeld } from '../document/documentHeld.ts';
+import { heldBytesCap, internalsOf, processedBytesCap, withCappedDocumentOperation } from '../document/documentInternals.ts';
 import { HeldBytes } from '../document/heldBytes.ts';
 import { inherited } from '../document/loadedPage.ts';
 import { currentMeter } from '../document/operation.ts';
@@ -90,7 +90,7 @@ export interface RenderPageOptions {
   /** The most bytes the rendering buffers other than the page's may hold at once, by default 33,554,432 (32 MiB); an object whose buffers would pass it is skipped with a `paint-not-drawn` warning, an image whose own buffers would pass it is drawn as a grey placeholder with an `image-over-limit` warning, a transparency group whose buffer would pass it is drawn directly, and unmasked when it has a soft mask, and a soft mask whose buffers would pass it is not applied, each with a `transparency-approximated` warning. */
   readonly maxRenderBytes?: number;
   /**
-   * The most bytes the call may hold at once as its holders count them, a non-negative safe integer; absent, the default, it bounds nothing. It counts the page's pixels, the drawing buffers `maxRenderBytes` counts, the caches the call keeps across paints, at the multiples of what they count that docs/rendering.md gives, what the content interpreter holds of operands, shown glyphs, dash arrays, fonts, clipping paths and kept content, and what the document holds during the call: its caches of parsed objects and decoded object streams and, for a document read from a RandomAccessSource, its cache of pages and its index of `endstream` keywords, as full as they are, and its cross-reference index, the warnings it kept when loadDocument returned and its edited objects, as they are when the call starts. The count is of deterministic figures, not of the heap, so identical input and options are counted identically, and docs/rendering.md lists what it leaves out.
+   * The most bytes the call may hold at once as its holders count them, a non-negative safe integer, capped by the document's own `LoadOptions.maxHeldBytes`; absent, the default, the document's cap alone bounds the call, and without one nothing does. A call made while another bounded call on the document runs, such as a render from `fontProvider`, also counts what it holds of its own in the enclosing call's bound, which bounds it even without a bound of its own, and what the document holds is counted once, in the outermost call (CWE-770). It counts the page's pixels, the drawing buffers `maxRenderBytes` counts, the caches the call keeps across paints, at the multiples of what they count that docs/rendering.md gives, what the content interpreter holds of operands, shown glyphs, dash arrays, fonts, clipping paths and kept content, and what the document holds during the call: its caches of parsed objects and decoded object streams and, for a document read from a RandomAccessSource, its cache of pages and its index of `endstream` keywords, as full as they are, and its cross-reference index, the warnings it kept when loadDocument returned and its edited objects, as they are when the call starts. The count is of deterministic figures, not of the heap, so identical input and options are counted identically, and docs/rendering.md lists what it leaves out.
    * When a reservation does not fit, the document's caches first drop what they keep, least recently used first, to be read and charged again when next needed. A reservation of one paint's drawing buffers that still does not fit skips that paint with a `paint-not-drawn` warning whose reason is `max-held-bytes`, as `maxRenderBytes` does, an image's drawing it as the grey placeholder with an `image-over-limit` warning, a transparency group's buffer drawing the group directly and a soft mask's leaving the paints under it unmasked, each with a `transparency-approximated` warning; any other ends the page with ResourceLimitError `max-held-bytes`, whose detail names the holder, which every tolerant reader lets through (`mustPropagate`).
    */
   readonly maxHeldBytes?: number;
@@ -343,7 +343,6 @@ interface Checked {
   readonly fontProvider: FontProvider | undefined;
   readonly maxPixels: number | undefined;
   readonly maxRenderBytes: number | undefined;
-  readonly maxHeldBytes: number | undefined;
   readonly maxFontBytes: number | undefined;
   readonly maxCoefficientBytes: number;
   readonly predictorRows: 'within-image-row' | 'any';
@@ -397,6 +396,8 @@ const checked = (options: RenderPageOptions): Checked => {
   ) {
     throw refused('cmapProvider', cmapProvider, 'an object with a cmap function');
   }
+  // heldBytesCap reads maxHeldBytes once the call starts, and would read a null as absent.
+  count('maxHeldBytes', options.maxHeldBytes);
   const result: Checked = {
     size: sizeOf(options.size),
     box: oneOf('box', options.box, BOXES, 'CropBox', isBox),
@@ -407,7 +408,6 @@ const checked = (options: RenderPageOptions): Checked => {
     fontProvider: options.fontProvider,
     maxPixels: count('maxPixels', options.maxPixels),
     maxRenderBytes: count('maxRenderBytes', options.maxRenderBytes),
-    maxHeldBytes: count('maxHeldBytes', options.maxHeldBytes),
     maxFontBytes: count('maxFontBytes', options.maxFontBytes),
     maxCoefficientBytes:
       options.maxCoefficientBytes === undefined ? DEFAULT_COEFFICIENT_BYTES : positiveCount('maxCoefficientBytes', options.maxCoefficientBytes),
@@ -517,20 +517,26 @@ const render = (
       'pageIndex',
     );
   }
-  const { maxPixels, maxRenderBytes, maxHeldBytes } = settings;
+  const { maxPixels, maxRenderBytes } = settings;
+  const maxHeldBytes = heldBytesCap('renderPage', options, parts);
   const held = ledger ?? new HeldBytes(maxHeldBytes === undefined ? undefined : { maxBytes: maxHeldBytes, reason: 'max-held-bytes', call: 'renderPage' });
-  const memory = new RenderMemory({ maxPixels, maxRenderBytes }, held);
-  // The holders other than the render buffers take through the ledger only while it has a bound of its own, so that without one they do no counting work and nothing they decide depends on it.
-  const holding = held.limited ? held : undefined;
-  observe(memory);
-  const geometry = readPageGeometry(document, pageIndex, settings.box);
-  const device = deviceSpace(geometry, settings.size, memory);
-  const { width, height } = device;
-  const release = holding === undefined ? undefined : holdDocument(parts, holding, width * height * 4);
+  const unnest = nestHeld(parts, held);
   try {
-    return paintPage(parts, pageIndex, options, settings, interpretation, memory, holding, geometry, device);
+    const memory = new RenderMemory({ maxPixels, maxRenderBytes }, held);
+    // The holders other than the render buffers take through the ledger only while it has a bound, its own or that of a call it runs inside, so that without one they do no counting work and nothing they decide depends on it.
+    const holding = held.limited ? held : undefined;
+    observe(memory);
+    const geometry = readPageGeometry(document, pageIndex, settings.box);
+    const device = deviceSpace(geometry, settings.size, memory);
+    const { width, height } = device;
+    const release = holding === undefined ? undefined : holdDocument(parts, holding, width * height * 4);
+    try {
+      return paintPage(parts, pageIndex, options, settings, interpretation, memory, holding, geometry, device);
+    } finally {
+      release?.();
+    }
   } finally {
-    release?.();
+    unnest();
   }
 };
 
