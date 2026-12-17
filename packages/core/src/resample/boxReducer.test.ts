@@ -32,6 +32,27 @@ const windowed = (columns: { start: number; end: number }, rows: { start: number
 
 const sink = (): void => undefined;
 
+// Sample (x, y), channel c, of the images the literal-code tests reduce: away from a plane, so that a misplaced weight moves a mean.
+const sampleValue = (x: number, y: number, channel: number): number => (x * x * 7 + y * y * 13 + x * y * 3 + channel * 89 + x * 5) % 256;
+
+// The cell rows a reducer emits for an image of sampleValue, every row given in order with only the columns the reducer reads, and the alpha of sample (x, y) from `alphaAt` when given.
+const reduceImage = (width: number, height: number, grid: CellGrid, channels: number, alphaAt?: (x: number, y: number) => number): Array<CellRow> => {
+  const emitted: Array<CellRow> = [];
+  const reducer = new BoxReducer(width, height, grid, channels, (row, codes, alpha) => {
+    emitted.push({ row, codes: [...codes], alpha: [...alpha] });
+  });
+  const columns = Array.from({ length: reducer.columns.end - reducer.columns.start }, (_, at) => reducer.columns.start + at);
+  for (let row = 0; row < height; row++) {
+    reducer.add(
+      row,
+      Uint8Array.from(columns.flatMap(x => Array.from({ length: channels }, (_, channel) => sampleValue(x, row, channel)))),
+      alphaAt === undefined ? undefined : Uint8Array.from(columns.map(x => alphaAt(x, row))),
+    );
+  }
+  reducer.finish();
+  return emitted;
+};
+
 // The cell rows a reducer emits for `rows`, each copied as it arrives; `finish` is called after the rows given, which need not be all of them.
 const reduce = (width: number, height: number, grid: CellGrid, channels: number, rows: ReadonlyArray<SampleRow | undefined>): Array<CellRow> => {
   const emitted: Array<CellRow> = [];
@@ -46,6 +67,51 @@ const reduce = (width: number, height: number, grid: CellGrid, channels: number,
   reducer.finish();
   return emitted;
 };
+
+// The length two spans share, each from its start up to but not including its end.
+const shared = (start: number, end: number, otherStart: number, otherEnd: number): bigint =>
+  BigInt(Math.max(0, Math.min(end, otherEnd) - Math.max(start, otherStart)));
+
+// An independent area-weighted mean of every cell of the window, in exact integers: in units where a sample is columns × rows in area and a cell width × height, a cell's alpha is Σ area × alpha / (width × height) and its codes Σ area × alpha × code / Σ area × alpha, each rounded half up, and codes 0 where no sample shows.
+const areaMean = (
+  width: number,
+  height: number,
+  grid: CellGrid,
+  channels: number,
+  codes: ReadonlyArray<ReadonlyArray<number>>,
+  alpha: ReadonlyArray<ReadonlyArray<number>>,
+): Array<CellRow> => {
+  const { window } = grid;
+  const cellArea = BigInt(width * height);
+  return Array.from({ length: window.rows.end - window.rows.start }, (_, rowAt) => {
+    const row = window.rows.start + rowAt;
+    const cellCodes: Array<number> = [];
+    const cellAlpha: Array<number> = [];
+    for (let cell = window.columns.start; cell < window.columns.end; cell++) {
+      let shown = 0n;
+      const sums = Array.from({ length: channels }, () => 0n);
+      for (let y = 0; y < height; y++) {
+        const down = shared(y * grid.rows, (y + 1) * grid.rows, row * height, (row + 1) * height);
+        for (let x = 0; x < width; x++) {
+          const weight = down * shared(x * grid.columns, (x + 1) * grid.columns, cell * width, (cell + 1) * width) * BigInt(alpha[y]?.[x] ?? 0);
+          shown += weight;
+          for (let channel = 0; channel < channels; channel++) {
+            sums[channel] = (sums[channel] ?? 0n) + weight * BigInt(codes[y]?.[x * channels + channel] ?? 0);
+          }
+        }
+      }
+      cellAlpha.push(Number((2n * shown + cellArea) / (2n * cellArea)));
+      cellCodes.push(...sums.map(sum => (shown > 0n ? Number((2n * sum + shown) / (2n * shown)) : 0)));
+    }
+    return { row, codes: cellCodes, alpha: cellAlpha };
+  });
+};
+
+// A span of `count` cells, not empty.
+const span = (count: number): fc.Arbitrary<{ start: number; end: number }> =>
+  fc
+    .tuple(fc.integer({ min: 0, max: count - 1 }), fc.integer({ min: 0, max: count - 1 }))
+    .map(([one, other]) => ({ start: Math.min(one, other), end: Math.max(one, other) + 1 }));
 
 describe('BoxReducer', () => {
   it('averages two by two samples into each cell', () => {
@@ -182,6 +248,65 @@ describe('BoxReducer', () => {
     ]);
   });
 
+  // The codes of these shapes were recorded from the reducer that looked up each sample's cells by division, so that its horizontal pass can change without the comparison becoming one with itself.
+  describe('codes of reductions across', () => {
+    it('reduces 8 samples of 3 channels onto 2 cells, each sample ending on or before a cell edge', () => {
+      expect(reduceImage(8, 2, wholeGrid(2, 1), 3)).toStrictEqual([{ row: 0, codes: [41, 130, 155, 135, 160, 121], alpha: [255, 255] }]);
+    });
+
+    it('reduces 13 by 3 samples of 4 channels onto 5 by 2 cells, samples split across cell edges', () => {
+      expect(reduceImage(13, 3, wholeGrid(5, 2), 4)).toStrictEqual([
+        { row: 0, codes: [19, 108, 197, 30, 110, 179, 71, 121, 119, 130, 140, 130, 141, 138, 109, 152, 119, 136, 127, 130], alpha: [255, 255, 255, 255, 255] },
+        { row: 1, codes: [57, 146, 195, 68, 145, 162, 93, 156, 126, 136, 133, 137, 118, 128, 152, 129, 159, 84, 101, 104], alpha: [255, 255, 255, 255, 255] },
+      ]);
+    });
+
+    it('reduces 11 samples onto 10 cells, where nearly every sample starts in the cell after the one before', () => {
+      expect(reduceImage(11, 1, wholeGrid(10, 1), 1)).toStrictEqual([
+        { row: 0, codes: [1, 17, 49, 98, 163, 105, 87, 202, 124, 225], alpha: [255, 255, 255, 255, 255, 255, 255, 255, 255, 255] },
+      ]);
+    });
+
+    it('reduces 7 by 2 samples of 5 channels onto 3 cells', () => {
+      expect(reduceImage(7, 2, wholeGrid(3, 1), 5)).toStrictEqual([
+        { row: 0, codes: [18, 107, 196, 29, 118, 93, 182, 88, 104, 156, 130, 109, 162, 141, 102], alpha: [255, 255, 255] },
+      ]);
+    });
+
+    it('places the opaque samples after a transparent one in their own cells when the transparent one starts past a cell edge', () => {
+      // Seven samples onto six cells: in units where a sample is 6 long and a cell 7, sample 3 (alpha 0) spans 18 to 24 and starts past the edge at 14, and sample 4 starts past the edge at 21.
+      const alpha = [200, 90, 255, 0, 255, 255, 40];
+      expect(reduceImage(7, 1, wholeGrid(6, 1), 3, x => alpha[x] ?? 0)).toStrictEqual([
+        { row: 0, codes: [1, 90, 179, 26, 115, 204, 38, 127, 216, 132, 221, 54, 181, 87, 103, 116, 73, 162], alpha: [184, 137, 146, 146, 255, 71] },
+      ]);
+    });
+
+    it('reads the samples that partly cover a window starting and ending inside a sample', () => {
+      // Thirteen samples onto five cells, of which the window keeps cells 1 to 3: in units where a sample is 5 long and a cell 13, the window spans 13 to 52, inside sample 2 (10 to 15) and sample 10 (50 to 55).
+      const grid: CellGrid = { columns: 5, rows: 3, window: { columns: { start: 1, end: 4 }, rows: { start: 1, end: 2 } } };
+      expect(reduceImage(13, 4, grid, 3)).toStrictEqual([{ row: 1, codes: [140, 170, 91, 129, 139, 140, 107, 137, 147], alpha: [255, 255, 255] }]);
+    });
+
+    it('reduces 7 by 2 samples of 4 channels, some transparent, onto one cell', () => {
+      const alpha = [0, 255, 30, 0, 255, 120, 0];
+      expect(reduceImage(7, 2, wholeGrid(1, 1), 4, (x, y) => alpha[(x + y) % 7] ?? 0)).toStrictEqual([{ row: 0, codes: [84, 149, 116, 95], alpha: [94] }]);
+    });
+
+    it('enlarges 3 by 2 samples onto 8 by 3 cells, each sample spanning cells, in a window starting and ending inside a sample', () => {
+      // In units where a sample is 8 long and a cell 3, the window's cells 1 to 6 span 3 to 21, inside sample 0 (0 to 8) and sample 2 (16 to 24).
+      const grid: CellGrid = { columns: 8, rows: 3, window: { columns: { start: 1, end: 7 }, rows: { start: 0, end: 3 } } };
+      const alpha = [
+        [255, 0, 160],
+        [90, 255, 255],
+      ];
+      expect(reduceImage(3, 2, grid, 1, (x, y) => alpha[y]?.[x] ?? 0)).toStrictEqual([
+        { row: 0, codes: [0, 0, 0, 0, 38, 38], alpha: [255, 170, 0, 0, 107, 160] },
+        { row: 1, codes: [3, 10, 28, 28, 45, 50], alpha: [173, 158, 128, 128, 181, 208] },
+        { row: 2, codes: [13, 22, 28, 28, 47, 57], alpha: [90, 145, 255, 255, 255, 255] },
+      ]);
+    });
+  });
+
   it('gives the bytes of three rows of cells of channels + 1 doubles and one row of codes and alpha bytes', () => {
     // 3 × 5 × 4 × 8 + 5 × 4 and 3 × 1 × 2 × 8 + 1 × 2.
     expect([BoxReducer.bytes(5, 3), BoxReducer.bytes(1, 1)]).toStrictEqual([500, 50]);
@@ -257,6 +382,55 @@ describe('BoxReducer', () => {
             );
           },
         ),
+      );
+    });
+
+    it('gives the area-weighted mean of the samples, rounded half up, over sizes, grids that reduce or enlarge, alpha and windows', () => {
+      const reduction = fc
+        .record({
+          width: fc.integer({ min: 1, max: 14 }),
+          height: fc.integer({ min: 1, max: 5 }),
+          columns: fc.integer({ min: 1, max: 14 }),
+          rows: fc.integer({ min: 1, max: 5 }),
+          channels: fc.integer({ min: 1, max: 5 }),
+          opaque: fc.boolean(),
+        })
+        .chain(({ width, height, columns, rows, channels, opaque }) =>
+          fc.record({
+            width: fc.constant(width),
+            height: fc.constant(height),
+            channels: fc.constant(channels),
+            opaque: fc.constant(opaque),
+            grid: fc.record({ columns: fc.constant(columns), rows: fc.constant(rows), window: fc.record({ columns: span(columns), rows: span(rows) }) }),
+            codes: fc.array(fc.array(fc.integer({ min: 0, max: 255 }), { minLength: width * channels, maxLength: width * channels }), {
+              minLength: height,
+              maxLength: height,
+            }),
+            // Alpha 0 and 255 as often as any other value, so that transparent samples land on every kind of position.
+            alpha: fc.array(fc.array(fc.oneof(fc.constant(0), fc.constant(255), fc.integer({ min: 0, max: 255 })), { minLength: width, maxLength: width }), {
+              minLength: height,
+              maxLength: height,
+            }),
+          }),
+        );
+      fc.assert(
+        fc.property(reduction, ({ width, height, channels, opaque, grid, codes, alpha }) => {
+          const emitted: Array<CellRow> = [];
+          const reducer = new BoxReducer(width, height, grid, channels, (row, cellCodes, cellAlpha) => {
+            emitted.push({ row, codes: [...cellCodes], alpha: [...cellAlpha] });
+          });
+          const { start, end } = reducer.columns;
+          for (const [row, values] of codes.entries()) {
+            reducer.add(
+              row,
+              Uint8Array.from(values.slice(start * channels, end * channels)),
+              opaque ? undefined : Uint8Array.from((alpha[row] ?? []).slice(start, end)),
+            );
+          }
+          reducer.finish();
+          const used = opaque ? codes.map(() => Array.from({ length: width }, () => 255)) : alpha;
+          expect(emitted).toStrictEqual(areaMean(width, height, grid, channels, codes, used));
+        }),
       );
     });
   });

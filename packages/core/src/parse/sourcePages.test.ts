@@ -30,29 +30,39 @@ const file = latin1Bytes(`${'a'.repeat(4090)}endstream${'a'.repeat(4087)}   %ab\
 // The value a parse at 4,000 reads and what it charges.
 const parsedAt4000 = (source: ByteSource) => {
   const meter = new WorkBudget(1_000_000, 'max-processed-bytes', 'test');
-  const value = source.parseAt(4000, { warn: () => undefined, maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES }, meter, (window, local, context, parseMeter) => {
-    const lexer = new Lexer(window, local, context);
-    try {
-      return parseObject(lexer, 64);
-    } finally {
-      chargeLexer(parseMeter, lexer);
-    }
-  });
+  const value = source.parseAt(
+    4000,
+    { warn: () => undefined, maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES, maxObjectBytes: Number.POSITIVE_INFINITY },
+    meter,
+    (window, local, context, parseMeter) => {
+      const lexer = new Lexer(window, local, context);
+      try {
+        return parseObject(lexer, 64);
+      } finally {
+        chargeLexer(parseMeter, lexer);
+      }
+    },
+  );
   return [value, meter.used];
 };
 
 // The bytes and end of the string token a parse at `offset` reads, and what it charges.
 const stringAt = (source: ByteSource, offset: number) => {
   const meter = new WorkBudget(1_000_000, 'max-processed-bytes', 'test');
-  const token = source.parseAt(offset, { warn: () => undefined, maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES }, meter, (window, local, context, parseMeter) => {
-    const lexer = new Lexer(window, local, context);
-    try {
-      const next = lexer.next();
-      return next.kind === 'string' ? [[...next.bytes], window.base + next.end] : [];
-    } finally {
-      chargeLexer(parseMeter, lexer);
-    }
-  });
+  const token = source.parseAt(
+    offset,
+    { warn: () => undefined, maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES, maxObjectBytes: Number.POSITIVE_INFINITY },
+    meter,
+    (window, local, context, parseMeter) => {
+      const lexer = new Lexer(window, local, context);
+      try {
+        const next = lexer.next();
+        return next.kind === 'string' ? [[...next.bytes], window.base + next.end] : [];
+      } finally {
+        chargeLexer(parseMeter, lexer);
+      }
+    },
+  );
   return [token, meter.used];
 };
 

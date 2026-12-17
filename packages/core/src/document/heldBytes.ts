@@ -4,10 +4,11 @@ import type { ResourceLimitReason } from '../error/resourceLimitError.ts';
 import { markPaintRefusal } from '../error/heldCount.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 
-/** A bound on the bytes a HeldBytes ledger counts at once, and the reason of the ResourceLimitError a reservation past it is refused with. */
+/** A bound on the bytes a HeldBytes ledger counts at once, the reason of the ResourceLimitError a reservation past it is refused with, and the call whose bound it is, which the refusal names. */
 export interface HeldLimit {
   readonly maxBytes: number;
   readonly reason: ResourceLimitReason;
+  readonly call: string;
 }
 
 const checkBytes = (bytes: number): void => {
@@ -70,7 +71,7 @@ export class HeldBytes {
   }
 
   /**
-   * Throws ResourceLimitError with the bound's reason, naming `holder`, when `bytes` more would not fit beside what is reserved once the elastic holders other than `requester` have dropped what they keep, and counts nothing.
+   * Throws ResourceLimitError with the bound's reason, naming `holder` and the bound's call, when `bytes` more would not fit beside what is reserved once the elastic holders other than `requester` have dropped what they keep, and counts nothing.
    * The refusal of a reservation of the `paint` tier is marked as one (markPaintRefusal).
    */
   ensure(bytes: number, holder: string, tier: HeldTier = 'call', requester?: HeldAccount): void {
@@ -80,7 +81,7 @@ export class HeldBytes {
       if (bytes > this.limit.maxBytes - this.used) {
         const error = new ResourceLimitError(
           this.limit.reason,
-          `${holder} would hold more than the ${String(this.limit.maxBytes)} bytes a render may hold at once.`,
+          `${holder} would hold more than the ${String(this.limit.maxBytes)} bytes ${this.limit.call} may hold at once.`,
         );
         if (tier === 'paint') {
           markPaintRefusal(error);

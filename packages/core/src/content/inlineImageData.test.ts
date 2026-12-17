@@ -20,7 +20,12 @@ const quiet = (): void => {
 // Reads the data after the first ID in the text and returns it with the text that follows EI.
 // Reads the data after the ID at or after `from` with the stream's record of image ends.
 const readWith = (bytes: Uint8Array, ends: InlineImageEnds, parameters: ReadonlyArray<PdfDirectObject>, from: number): readonly [string, string] => {
-  const lexer = new Lexer({ bytes, base: 0, final: true }, 0, { warn: quiet, maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES, names: new Map() });
+  const lexer = new Lexer({ bytes, base: 0, final: true }, 0, {
+    warn: quiet,
+    maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES,
+    maxObjectBytes: Number.POSITIVE_INFINITY,
+    names: new Map(),
+  });
   lexer.seek(latin1Text(bytes).indexOf('ID', from) + 2);
   const data = inlineImageData(lexer, parameters, ends);
   return [latin1Text(data), latin1Text(bytes.subarray(lexer.position))];
@@ -110,7 +115,12 @@ describe('inline image data', () => {
       locateSpan: position =>
         position < prefix.length ? { bytes: prefix, start: 0 } : position >= end ? { bytes: suffix, start: end } : { bytes: zero, start: position },
     });
-    const lexer = lexerForView(bytes, 0, 2, true, { warn: quiet, maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES, names: new Map() });
+    const lexer = lexerForView(bytes, 0, 2, true, {
+      warn: quiet,
+      maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES,
+      maxObjectBytes: Number.POSITIVE_INFINITY,
+      names: new Map(),
+    });
     expect(inlineImageExtent(lexer, gray(2 ** 50, 1, 16), new InlineImageEnds(bytes))).toStrictEqual({ start: 3, end: 4 });
     expect(lexer.position).toBe(7);
   });

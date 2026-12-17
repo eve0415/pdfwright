@@ -17,7 +17,9 @@ import { srgbColorSource } from '../color/srgbSource.ts';
 import { HELD_FONTS_HELD } from '../content/fontSelections.ts';
 import { CLIP_PATHS_HELD, DEFAULT_KEPT_CONTENT_BYTES, interpretPage, KEPT_GRAPHICS_STATES } from '../content/interpreter.ts';
 import { OptionalContent } from '../content/optionalContent.ts';
+import { holdDocument } from '../document/documentHeld.ts';
 import { internalsOf, processedBytesCap, withCappedDocumentOperation } from '../document/documentInternals.ts';
+import { HeldBytes } from '../document/heldBytes.ts';
 import { inherited } from '../document/loadedPage.ts';
 import { currentMeter } from '../document/operation.ts';
 import { allocate } from '../error/allocation.ts';
@@ -33,9 +35,7 @@ import { pdfName } from '../object/pdfObject.ts';
 import { MAX_COLORANT_NAME_BYTES, MAX_OMITTED_COLORANTS, OmittedColorants } from './colour/omittedColorants.ts';
 import { KEPT_SPACES_HELD, RenderColours } from './colour/renderColour.ts';
 import { compositeOntoPaper } from './composite.ts';
-import { holdDocument } from './documentHeld.ts';
 import { GLYPH_OUTLINE_HELD } from './glyph/glyphOutlineCache.ts';
-import { HeldBytes } from './heldBytes.ts';
 import { ImageReads } from './image/imageReads.ts';
 import { DEFAULT_KEPT_STATE_SCALE_BYTES, scaledBound, scaledCount } from './keptStateScale.ts';
 import { ClipChain } from './page/clipChain.ts';
@@ -518,7 +518,7 @@ const render = (
     );
   }
   const { maxPixels, maxRenderBytes, maxHeldBytes } = settings;
-  const held = ledger ?? new HeldBytes(maxHeldBytes === undefined ? undefined : { maxBytes: maxHeldBytes, reason: 'max-held-bytes' });
+  const held = ledger ?? new HeldBytes(maxHeldBytes === undefined ? undefined : { maxBytes: maxHeldBytes, reason: 'max-held-bytes', call: 'renderPage' });
   const memory = new RenderMemory({ maxPixels, maxRenderBytes }, held);
   // The holders other than the render buffers take through the ledger only while it has a bound of its own, so that without one they do no counting work and nothing they decide depends on it.
   const holding = held.limited ? held : undefined;

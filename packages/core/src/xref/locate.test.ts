@@ -33,8 +33,16 @@ const source = (text: string, chunk = 0): ByteSource => {
 };
 
 it.each([
-  { dictionary: '<</Type/XRef/Extra 0>>', limits: { maxObjectValues: 4, maxTokenBytes: 10 }, reason: 'max-object-values' },
-  { dictionary: '<</Type/XRef/Extra /ABCDEFGHIJ>>', limits: { maxObjectValues: 5, maxTokenBytes: 10 }, reason: 'max-token-bytes' },
+  {
+    dictionary: '<</Type/XRef/Extra 0>>',
+    limits: { maxObjectValues: 4, maxTokenBytes: 10, maxObjectBytes: Number.POSITIVE_INFINITY },
+    reason: 'max-object-values',
+  },
+  {
+    dictionary: '<</Type/XRef/Extra /ABCDEFGHIJ>>',
+    limits: { maxObjectValues: 5, maxTokenBytes: 10, maxObjectBytes: Number.POSITIVE_INFINITY },
+    reason: 'max-token-bytes',
+  },
 ])('propagates $reason from the xref probe even if a classic section is nearby', ({ dictionary, limits, reason }) => {
   const bytes = source(`7 0 obj ${dictionary}\nxref\n`);
   const probe = (): ReturnType<typeof sectionStartNear> => sectionStartNear(bytes, 0, limits);
@@ -43,11 +51,21 @@ it.each([
 });
 
 it('reads a token longer than maxTokenBytes where a startxref offset or an object header should be as no match', () => {
-  expect(locateStartxref(source('startxref\n123456789\n%%EOF'), 9)).toStrictEqual({ keyword: 0, offset: 123_456_789 });
-  expect(locateStartxref(source('startxref\n1234567890\n%%EOF'), 9)).toBeUndefined();
-  const limits = { maxObjectValues: 100, maxTokenBytes: 9 };
+  expect(locateStartxref(source('startxref\n123456789\n%%EOF'), { maxTokenBytes: 9, maxObjectBytes: Number.POSITIVE_INFINITY })).toStrictEqual({
+    keyword: 0,
+    offset: 123_456_789,
+  });
+  expect(locateStartxref(source('startxref\n1234567890\n%%EOF'), { maxTokenBytes: 9, maxObjectBytes: Number.POSITIVE_INFINITY })).toBeUndefined();
+  const limits = { maxObjectValues: 100, maxTokenBytes: 9, maxObjectBytes: Number.POSITIVE_INFINITY };
   expect(sectionStartNear(source('123456789 0 obj <</Type/XRef>>'), 0, limits)).toStrictEqual({ offset: 0, corrected: false });
   expect(sectionStartNear(source('1234567890 0 obj <</Type/XRef>>\nxref\n'), 0, limits)).toStrictEqual({ offset: 32, corrected: true });
+});
+
+it('reads a string past maxObjectBytes where a startxref offset or an object header should be as no match', () => {
+  const limits = { maxObjectValues: 100, maxTokenBytes: 9, maxObjectBytes: 3 };
+  expect(locateStartxref(source('startxref\n(abcd)\n%%EOF'), limits)).toBeUndefined();
+  expect(sectionStartNear(source('7 (abc) obj <</Type/XRef>>\nxref\n'), 0, limits)).toStrictEqual({ offset: 27, corrected: true });
+  expect(sectionStartNear(source('7 (abcd) obj <</Type/XRef>>\nxref\n'), 0, limits)).toStrictEqual({ offset: 28, corrected: true });
 });
 
 // What `run` charges the operation it runs in, under a budget of `maxProcessedBytes`.

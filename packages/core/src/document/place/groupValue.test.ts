@@ -50,6 +50,7 @@ const readValue = (text: string): PdfDirectObject =>
         throw new Error(warning.detail);
       },
       maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES,
+      maxObjectBytes: Number.POSITIVE_INFINITY,
       names: new Map(),
     }),
     256,

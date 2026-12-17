@@ -46,6 +46,7 @@ it('lets go of the warnings of a parse past the first 1,024 and the first of the
         passed++;
       },
       maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES,
+      maxObjectBytes: Number.POSITIVE_INFINITY,
     },
     processedBytesBudget(Number.POSITIVE_INFINITY),
     (_window, _local, context) => {

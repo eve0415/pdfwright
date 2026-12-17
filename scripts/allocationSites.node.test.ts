@@ -19,6 +19,7 @@ const CONVERTED = [
   'document/appendContent.ts',
   'document/contentBuilder.ts',
   'document/encodedImage.ts',
+  'filter/cutRows.ts',
   'filter/predictor.ts',
   'filter/streamedChunks.ts',
   'flate/inflate.ts',
