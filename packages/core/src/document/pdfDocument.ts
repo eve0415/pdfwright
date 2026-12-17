@@ -14,6 +14,7 @@ import type { DocumentPieceInfoInput, PieceInfoInput, PieceInfoRecord } from './
 import type { PdfRect } from './rect.ts';
 import type { GroupRecord, ImageObjectNumbers, ResourceNumbers, ResourceRecord } from './resourceRecord.ts';
 import type { Separation, SeparationOptions } from './separation.ts';
+import type { PdfOptionalContentGroup } from './writeOptionalContent.ts';
 
 import { pdfDateObject } from '../date/pdfDate.ts';
 import { ValidationError } from '../error/validationError.ts';
@@ -39,6 +40,7 @@ import { currentMeter, defaultMaxImageBytes, defaultMaxProcessedBytes, withOpera
 import { pieceInfoRecord } from './pieceInfo.ts';
 import { rect } from './rect.ts';
 import { createContentHooks, createResourceRecord, resourceDictionary } from './resourceRecord.ts';
+import { optionalContentGroupObject, optionalContentProperties } from './writeOptionalContent.ts';
 
 /** Settings for a new PDF: five fractional digits by default, XMP with Info by default, and no ASCII-only colourant policy unless selected; XMP without modificationDate raises ValidationError reason `metadata-date-required` under ISO 32000-1:2008, 14.3–14.4. */
 export interface DocumentOptions {
@@ -76,7 +78,7 @@ export interface PageOptions {
   group?: { colorSpace: 'DeviceCMYK' | 'DeviceRGB' | 'DeviceGray' };
 }
 
-/** Creates pages, plates, images, groups, objects, and page-piece data, then saves buffered bytes; invalid page or colour inputs raise ValidationError, and ISO 32000-1:2008, 7.7–8.9 and 14.5 define the written structures. */
+/** Creates pages, plates, images, groups, optional content, objects, and page-piece data, then saves buffered bytes under ISO 32000-1:2008, 7.7–8.11 and 14.5. */
 export interface PdfDocument {
   addPage: (options: PageOptions) => PdfPage;
   separation: (options: SeparationOptions) => Separation;
@@ -86,6 +88,8 @@ export interface PdfDocument {
    */
   image: (options: ImageOptions | ImageSourceOptions) => PdfImage;
   group: (options: GroupOptions, render: (content: ContentBuilder) => void) => PdfGroup;
+  /** Creates a group that is on by default and listed in creation order (ISO 32000-1:2008, 8.11.2 and 8.11.4). A name that is empty, contains an unpaired surrogate or contains U+001B throws ValidationError with reason `optional-content-name`. */
+  optionalContentGroup: (name: string) => PdfOptionalContentGroup;
   /**
    * Adds an indirect object, keeping the value and snapshotting a stream's span list.
    * Stream arrays in shared or resizable memory are copied. The fixed arrays are borrowed and must stay unchanged.
@@ -286,6 +290,7 @@ export const createDocument = (options: DocumentOptions = {}): PdfDocument => {
   }
   const pages: Array<PageRecord> = [];
   const callerObjects: Array<PdfObject> = [];
+  const optionalContentGroups: Array<PdfReference> = [];
   let documentPieceInfo: PieceInfoRecord | undefined;
   const limits = { maxProcessedBytes: defaultMaxProcessedBytes(0), maxImageBytes: defaultMaxImageBytes(0) };
   const fractionDigits = options.fractionDigits ?? DEFAULT_FRACTION_DIGITS;
@@ -293,6 +298,13 @@ export const createDocument = (options: DocumentOptions = {}): PdfDocument => {
   const { records, images, groups } = handles;
 
   const document: PdfDocument = {
+    optionalContentGroup: (name): PdfOptionalContentGroup => {
+      const reference = document.object(optionalContentGroupObject(name));
+      const handle: PdfOptionalContentGroup = Object.freeze({ kind: 'PdfOptionalContentGroup' });
+      records.optionalContentGroups.set(handle, reference);
+      optionalContentGroups.push(reference);
+      return handle;
+    },
     object: (value): PdfReference => {
       return withOperation([document], limits, () => {
         const meter = currentMeter();
@@ -338,12 +350,12 @@ export const createDocument = (options: DocumentOptions = {}): PdfDocument => {
       return {
         draw: (render): void => {
           // Writer policy: without a page group the blending space is the device's own, and print devices are DeviceCMYK.
-          const commitForms: Array<() => void> = [];
+          const commitResources: Array<() => void> = [];
           const hooks = createContentHooks(record, records, {
             blendingSpace: normalized.group?.colorSpace ?? 'DeviceCMYK',
-            useForm: use => {
+            useResource: use => {
               if (!use.drawn) {
-                commitForms.push(() => {
+                commitResources.push(() => {
                   use.drawn = true;
                 });
               }
@@ -367,7 +379,7 @@ export const createDocument = (options: DocumentOptions = {}): PdfDocument => {
             throw error;
           }
           record.contents.push(isolateContent(data));
-          for (const commit of commitForms) {
+          for (const commit of commitResources) {
             commit();
           }
         },
@@ -384,6 +396,9 @@ export const createDocument = (options: DocumentOptions = {}): PdfDocument => {
       ]);
       if (documentPieceInfo !== undefined) {
         catalog.set(pdfName('PieceInfo').bytes, documentPieceInfo.value);
+      }
+      if (optionalContentGroups.length > 0) {
+        catalog.set(pdfName('OCProperties').bytes, optionalContentProperties(optionalContentGroups));
       }
       const pageStart = callerObjects.length + 3;
       const kids = pages.map((_, index) => pdfReference(index + pageStart, 0));
@@ -426,6 +441,7 @@ export const createDocument = (options: DocumentOptions = {}): PdfDocument => {
           formObjects[number - formStart] = value;
         },
       };
+      const resolve = (number: number): PdfObject | undefined => (number < pageStart ? callerObjects[number - 3] : formObjects[number - formStart]);
       // Building the forms and editing the catalog for them is one operation, so that the reads of every form's data from a paged source share one allowance of that source.
       withOperation([document], limits, () => {
         for (const record of [...pages, ...groups]) {
@@ -437,8 +453,8 @@ export const createDocument = (options: DocumentOptions = {}): PdfDocument => {
         }
         for (const update of formWriter.catalogEdits) {
           update(catalog, {
-            generationOf: number => (formObjects[number - formStart] === undefined ? undefined : 0),
-            resolve: number => formObjects[number - formStart] ?? { kind: 'null' },
+            generationOf: number => (resolve(number) === undefined ? undefined : 0),
+            resolve: number => resolve(number) ?? { kind: 'null' },
           });
         }
       });

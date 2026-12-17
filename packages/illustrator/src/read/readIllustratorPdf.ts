@@ -7,6 +7,7 @@ import type { Length, PdfDate } from '@pdfwright/core';
 
 import { InvalidArgumentError, ParseError, ValidationError, compare, negate, parsePdfDate, pt, subtract } from '@pdfwright/core';
 
+import { withPageColorantBytes } from './pageColorantNames.ts';
 import { readIllustratorContainer } from './readContainer.ts';
 import { readNative } from './readNative.ts';
 
@@ -22,7 +23,7 @@ export interface ReadIllustratorPdfOptions {
 
 /** What `readIllustratorPdf` recovers from the first page's Illustrator page-piece data. */
 export interface IllustratorPdfContents {
-  /** The layer artwork in model coordinates, measured from the first artboard's lower-left corner wherever the native copy puts it, with every artboard in page order, with artwork defaults materialized and every number at the native copy's precision; optional names and original name bytes remain absent when not needed, and negative zero is read as zero. */
+  /** The layer artwork in model coordinates, measured from the first artboard's lower-left corner wherever the native copy puts it, with every artboard in page order, with artwork defaults materialized and every number at the native copy's precision; optional names remain absent when not needed, a spot carries `nameBytes` only for a page colorant that is not its name in UTF-8, and negative zero is read as zero. */
   readonly document: IllustratorDocument;
   /** The native content left out of `document` because the model cannot hold it, one entry per kind, ordered by first offset; empty when nothing was left out, as for this package's output. */
   readonly skipped: ReadonlyArray<SkippedNativeContent>;
@@ -92,15 +93,15 @@ export const readIllustratorPdfParts = (
   unsupportedContent?: UnsupportedNativeContent,
 ): IllustratorPdfRead => {
   const facts = readIllustratorContainer(pdf, zstandard, maxNativeBytes);
-  const read = readNative(facts.native, pageDate(facts.pageDate), unsupportedContent);
-  checkPages(facts, read.document.artboards);
-  return { facts, read };
+  const native = readNative(facts.native, pageDate(facts.pageDate), unsupportedContent);
+  checkPages(facts, native.document.artboards);
+  return { facts, read: { ...native, document: withPageColorantBytes(native.document, facts.pageSpotColorants) } };
 };
 
 /**
  * Reads the Illustrator-native layer copy of a PDF's first page back into an `IllustratorDocument`, with its native header and container facts. The PDF may be one array or an ordered array of input segments.
  *
- * Conflicting alternate colours for the same spot name bytes in retained artwork raise ParseError with reason 'native-spot-identity' in either unsupported-content mode. Empty groups and groups containing only a clipping path are retained; groups emptied by skipped content are omitted and counted as 'emptied-group'.
+ * Conflicting alternate colours for the same spot name bytes, and different native literal bytes that decode to the same spot name, in retained artwork raise ParseError with reason 'native-spot-identity' in either unsupported-content mode. A spot whose native name is not printable ASCII takes as `nameBytes` the one page colorant that spells it in Shift_JIS or in lossy UTF-8 when the page does not hold it in UTF-8 and every page can be read completely, which reads the page content with `listColorants` from `@pdfwright/core`. Empty groups and groups containing only a clipping path are retained; groups emptied by skipped content are omitted and counted as 'emptied-group'.
  *
  * When the Zstandard decoder throws, the reader raises `ParseError` with reason `native-zstandard` and the original thrown value as its cause. The same reason identifies a decoder result whose length differs from the declared content size of a payload containing exactly one ordinary frame. A truncated content-size field in an ordinary frame header raises `ParseError` at the end of the payload.
  * A PDF without Illustrator page-piece data, and native data with several artboards whose PDF has another number of pages or a page whose TrimBox is not its artboard's size, raise `ValidationError`; malformed container objects, dates, native bytes and numbers raise `ParseError`; an unknown compression wrapper, an external-file stream, an unsupported stream filter and native grammar the reader does not support raise `UnsupportedFeatureError`; native data larger than `options.maxNativeBytes` and groups and clipping groups nested deeper than 128 levels in the native data or recovered model and more than 1000 artboards in the native data raise `ResourceLimitError`; and an `options.zstandard` that is not a function or returns something other than a `Uint8Array`, an `options.maxNativeBytes` that is not a non-negative safe integer, or an `options.unsupportedContent` other than `'skip'` and `'refuse'` raises `InvalidArgumentError`. Native content the model cannot hold is left out of `document` and counted in `skipped`, or refused under `options.unsupportedContent: 'refuse'`.

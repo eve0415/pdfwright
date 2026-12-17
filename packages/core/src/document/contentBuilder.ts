@@ -10,6 +10,7 @@ import type { PdfImage } from './image.ts';
 import type { PathCommand } from './pathShape.ts';
 import type { Separation } from './separation.ts';
 import type { TextBuilder, TextStateKnowledge } from './textObject.ts';
+import type { PdfOptionalContentGroup } from './writeOptionalContent.ts';
 
 import { allocate } from '../error/allocation.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
@@ -88,6 +89,7 @@ export interface ContentHooks {
   groupSummary?: (group: PdfGroup) => ContentSummary;
   registerGroup?: (group: PdfGroup) => string;
   registerForm?: (form: PdfForm) => { readonly name: string; readonly reset: string };
+  registerOptionalContentGroup?: (group: PdfOptionalContentGroup) => string;
   registerFont?: (font: PdfFont) => string;
   prepareText?: (font: PdfFont, text: string, placeMarks: boolean, missingGlyph: MissingGlyph) => PreparedText;
   prepareGlyphs?: (font: PdfFont, clusters: ReadonlyArray<GlyphCluster>) => EncodedGlyphRun;
@@ -152,6 +154,12 @@ export interface ContentBuilder {
    */
   form: (form: PdfForm, matrix: [ContentNumber, ContentNumber, ContentNumber, ContentNumber, ContentNumber, ContentNumber]) => void;
   group: (group: PdfGroup, matrix: [ContentNumber, ContentNumber, ContentNumber, ContentNumber, ContentNumber, ContentNumber], options?: PaintOptions) => void;
+  /**
+   * Draws optional content inside BDC and EMC (ISO 32000-1:2008, 8.11.3.2 and 14.6.2). Groups may nest, and the callback uses the current graphics state.
+   * Start between paths and text objects, finish any path in the callback, and balance graphics state saves within it. A violation throws ValidationError with reason `optional-content-scope` or, inside a text object, `text-object`.
+   * A group from another document throws ValidationError with reason `foreign-optional-content-group`. If the callback throws, the containing draw cannot be saved.
+   */
+  optionalContent: (group: PdfOptionalContentGroup, draw: (content: ContentBuilder) => void) => void;
   /**
    * Writes a text object, BT and ET around what `draw` writes (ISO 32000-1:2008, 9.4).
    * Inside it only text operations, `fillColor`, `strokeColor` and `graphicsState` may be used, as Figure 9 of 8.2 allows; any other operation, a nested `text` included, throws ValidationError reason `text-object`.
@@ -270,11 +278,11 @@ export const isolateContent = (data: Uint8Array): Uint8Array => {
 export const createContentBuilder = (fractionDigits: number, hooks: ContentHooks = {}): ContentSession => {
   const commands: Array<string> = [];
   let finished = false;
-  // Set when a text callback throws: its BT has been written without an ET, so nothing more may be drawn.
-  let broken = false;
+  // A failed callback can leave a text object or a marked-content sequence open.
+  let broken: ValidationError | undefined;
   const ensureWhole = (): void => {
-    if (broken) {
-      throw new ValidationError('a text callback threw, leaving its text object open, so the content can draw nothing more', 'text-object');
+    if (broken !== undefined) {
+      throw broken;
     }
   };
   const ensureOpen = (): void => {
@@ -288,6 +296,7 @@ export const createContentBuilder = (fractionDigits: number, hooks: ContentHooks
     commands.push(command);
   };
   let depth = 0;
+  let optionalContentSaveDepth: number | undefined;
   let deepest = 0;
   // ISO 32000-1:2008, Annex C, Table C.1 limits graphics state nesting to 28 levels.
   const maxDepth = hooks.maxDepth ?? 28;
@@ -316,6 +325,11 @@ export const createContentBuilder = (fractionDigits: number, hooks: ContentHooks
     outsideText();
     if (pathOpen) {
       throw new ValidationError('an XObject cannot be drawn while a path is being constructed; paint or clip it first', 'text-object');
+    }
+  };
+  const betweenPaths = (): void => {
+    if (pathOpen) {
+      throw new ValidationError('finish the path before crossing an optional content boundary', 'optional-content-scope');
     }
   };
   const blendingSpace = hooks.blendingSpace ?? 'DeviceCMYK';
@@ -489,6 +503,9 @@ export const createContentBuilder = (fractionDigits: number, hooks: ContentHooks
     },
     restore: (): void => {
       outsideText();
+      if (depth === optionalContentSaveDepth) {
+        throw new ValidationError('a graphics state save must be restored in the scope that made it', 'optional-content-scope');
+      }
       if (depth === 0) {
         throw new ValidationError('graphics state restore has no matching save');
       }
@@ -660,6 +677,31 @@ export const createContentBuilder = (fractionDigits: number, hooks: ContentHooks
       push(`/${name} Do\n`);
       emit('Q');
     },
+    optionalContent: (group, draw): void => {
+      outsideText();
+      betweenPaths();
+      const name = hooks.registerOptionalContentGroup?.(group);
+      if (name === undefined) {
+        throw new ValidationError('optional content needs a group created by this document', 'foreign-optional-content-group');
+      }
+      const previous = optionalContentSaveDepth;
+      optionalContentSaveDepth = depth;
+      // ISO 32000-1:2008, 8.11.3.2 and 14.6.2: the OC tag takes a named property list and brackets complete graphics objects.
+      push(`/OC /${name} BDC\n`);
+      try {
+        draw(content);
+        betweenPaths();
+        if (depth !== optionalContentSaveDepth) {
+          throw new ValidationError('balance graphics state saves inside optional content', 'optional-content-scope');
+        }
+        emit('EMC');
+      } catch (error: unknown) {
+        broken ??= new ValidationError('an optional content callback left its marked-content sequence open', 'optional-content-scope');
+        throw error;
+      } finally {
+        optionalContentSaveDepth = previous;
+      }
+    },
     text: (draw): void => {
       outsideText();
       if (pathOpen) {
@@ -697,7 +739,7 @@ export const createContentBuilder = (fractionDigits: number, hooks: ContentHooks
           draw,
         );
       } catch (error: unknown) {
-        broken = true;
+        broken ??= new ValidationError('a text callback threw, leaving its text object open, so the content can draw nothing more', 'text-object');
         throw error;
       } finally {
         inText = false;

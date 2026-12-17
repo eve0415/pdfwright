@@ -1,4 +1,4 @@
-import type { PdfDirectObject } from '../object/pdfObject.ts';
+import type { PdfDirectObject, PdfReference } from '../object/pdfObject.ts';
 import type { BlendingSpace, ContentHooks, ContentSummary, GraphicsStateOptions } from './contentBuilder.ts';
 import type { FontFace, FontNumbers, FontRecord, PdfFont } from './fontRecord.ts';
 import type { FormRecord, PdfForm } from './formRecord.ts';
@@ -6,6 +6,7 @@ import type { GroupAttributes, PdfGroup } from './group.ts';
 import type { ImageRecord, PdfImage } from './image.ts';
 import type { PieceInfoRecord } from './pieceInfo.ts';
 import type { Separation, SeparationRecord } from './separation.ts';
+import type { PdfOptionalContentGroup } from './writeOptionalContent.ts';
 
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ValidationError } from '../error/validationError.ts';
@@ -17,7 +18,7 @@ import { colorantKey, separationObject } from './separation.ts';
 
 // The resources one content stream uses, registered while it is built and named in the order they are first used; shared by created and loaded documents.
 
-interface FormUse {
+interface ResourceUse {
   readonly name: string;
   drawn: boolean;
 }
@@ -27,7 +28,8 @@ export interface ResourceRecord {
   separations: Map<string, { name: string; separation: SeparationRecord }>;
   images: Map<ImageRecord, string>;
   groups: Map<GroupRecord, string>;
-  forms: Map<FormRecord, FormUse>;
+  forms: Map<FormRecord, ResourceUse>;
+  optionalContentGroups: Map<PdfReference, ResourceUse>;
   pageInitialState?: string;
   /** Keyed by the face of each handle, so that a font drawn with both writing modes has a name for each of its Type 0 fonts. */
   fonts: Map<FontFace, string>;
@@ -48,6 +50,7 @@ export interface DocumentRecords {
   images: WeakMap<PdfImage, ImageRecord>;
   groups: WeakMap<PdfGroup, GroupRecord>;
   forms: WeakMap<PdfForm, FormRecord>;
+  optionalContentGroups: WeakMap<PdfOptionalContentGroup, PdfReference>;
   fonts: WeakMap<PdfFont, FontFace>;
   /** The FontHost's commit counts, which showing text updates. */
   fontCommits: { uses: number; draws: number; appends: number };
@@ -100,6 +103,7 @@ export const createResourceRecord = (): ResourceRecord => ({
   images: new Map(),
   groups: new Map(),
   forms: new Map(),
+  optionalContentGroups: new Map(),
   fonts: new Map(),
 });
 
@@ -146,7 +150,7 @@ export type RegisteredResource =
   | { readonly kind: 'font'; readonly record: FontFace };
 
 export interface HookOptions {
-  readonly useForm?: (use: FormUse) => void;
+  readonly useResource?: (use: ResourceUse) => void;
   readonly blendingSpace: BlendingSpace;
   /** A name the content's resources already give this resource, which is used instead of a new one. */
   readonly existing?: (resource: RegisteredResource) => string | undefined;
@@ -216,12 +220,25 @@ export const createContentHooks = (resources: ResourceRecord, records: DocumentR
       let use = resources.forms.get(record);
       if (use === undefined) {
         const assigned = options.existing?.({ kind: 'form', record }) ?? name('Fm', resources.groups.size + resources.forms.size + 1);
-        use = { name: assigned, drawn: options.useForm === undefined };
+        use = { name: assigned, drawn: options.useResource === undefined };
         resources.forms.set(record, use);
       }
-      options.useForm?.(use);
+      options.useResource?.(use);
       resources.pageInitialState ??= name('GS', resources.graphicsStates.size + 1);
       return { name: use.name, reset: resources.pageInitialState };
+    },
+    registerOptionalContentGroup: group => {
+      const reference = records.optionalContentGroups.get(group);
+      if (reference === undefined) {
+        throw new ValidationError('the optional content group was not created by this document', 'foreign-optional-content-group');
+      }
+      let use = resources.optionalContentGroups.get(reference);
+      if (use === undefined) {
+        use = { name: `MC${String(resources.optionalContentGroups.size)}`, drawn: options.useResource === undefined };
+        resources.optionalContentGroups.set(reference, use);
+      }
+      options.useResource?.(use);
+      return use.name;
     },
     registerFont: font => {
       const record = fontRecord(records, font);
@@ -286,6 +303,12 @@ const pageInitialState = (): PdfDirectObject => {
 
 export const resourceDictionary = (record: ResourceRecord, numbers: ResourceNumbers): PdfDirectObject | undefined => {
   const forms = [...record.forms].filter(([, use]) => use.drawn);
+  const properties = new PdfDictionaryEntries();
+  for (const [reference, use] of record.optionalContentGroups) {
+    if (use.drawn) {
+      properties.set(pdfName(use.name).bytes, reference);
+    }
+  }
   const reset = forms.length === 0 ? undefined : record.pageInitialState;
   if (
     record.graphicsStates.size === 0 &&
@@ -293,11 +316,16 @@ export const resourceDictionary = (record: ResourceRecord, numbers: ResourceNumb
     record.images.size === 0 &&
     record.groups.size === 0 &&
     forms.length === 0 &&
+    properties.size === 0 &&
     record.fonts.size === 0
   ) {
     return undefined;
   }
   const resources = new PdfDictionaryEntries();
+  if (properties.size > 0) {
+    // ISO 32000-1:2008, 8.11.3.2 and 14.6.2 resolve a BDC property name through Properties.
+    resources.set(pdfName('Properties').bytes, pdfDictionary(properties));
+  }
   if (record.separations.size > 0) {
     const colorSpaces = new PdfDictionaryEntries();
     for (const space of record.separations.values()) {

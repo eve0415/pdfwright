@@ -9,6 +9,7 @@ import type {
   ObjectStreamMode,
   PdfDirectObject,
   PdfObject,
+  PdfOptionalContentGroup,
   RandomAccessSource,
   SaveOptions,
   SegmentedStreamBytes,
@@ -792,6 +793,23 @@ describe('@pdfwright/core', () => {
     ]);
   });
 
+  it('writes a named optional content group through the main entry', () => {
+    const document = createDocument();
+    const group = document.optionalContentGroup('Finishing');
+    document.addPage({ mediaBox: rect(pt(0), pt(0), pt(20), pt(20)) }).draw(content => {
+      content.optionalContent(group, drawing => {
+        drawing.path(path => path.rect(1, 2, 3, 4));
+        drawing.fill('nonzero');
+      });
+    });
+    const loaded = loadDocument(document.save().toBytes());
+    const properties = loaded.page(0).resources().get(pdfName('Properties').bytes);
+    const reference = properties?.kind === 'dictionary' ? properties.entries.get(pdfName('MC0').bytes) : undefined;
+    const entry = reference?.kind === 'reference' ? loaded.get(reference) : undefined;
+    const name = entry?.kind === 'dictionary' ? entry.entries.get(pdfName('Name').bytes) : undefined;
+    expect(name?.kind === 'string' ? new TextDecoder().decode(name.bytes) : name).toBe('Finishing');
+  });
+
   it('refuses bytes that are not a PDF with the exported error classes', () => {
     const notPdf = new TextEncoder().encode('not a pdf');
     expect(() => loadDocument(notPdf)).toThrow(ParseError);
@@ -1080,6 +1098,7 @@ it('declares newly allocated bytes with ArrayBuffer backing', () => {
   expectTypeOf<ReturnType<typeof joinSpans>>().toEqualTypeOf<Bytes>();
   expectTypeOf<ReturnType<Page['addResource']>>().toEqualTypeOf<Bytes>();
   expectTypeOf<Form['placement']['colorants']>().toEqualTypeOf<ReadonlyArray<Bytes>>();
+  expectTypeOf<ReturnType<ReturnType<Core['createDocument']>['optionalContentGroup']>>().toEqualTypeOf<PdfOptionalContentGroup>();
   expectTypeOf<Colorant['name']>().toEqualTypeOf<Bytes>();
   expectTypeOf<ReturnType<Render['renderPage']>['rgba']>().toEqualTypeOf<Uint8ClampedArray<ArrayBuffer>>();
   expectTypeOf<ReturnType<Render['encodePng']>>().toEqualTypeOf<Bytes>();

@@ -10,7 +10,7 @@ import { coordinateNumber } from '../model/coordinateNumber.ts';
 import { cubicSegments } from '../model/cubicSegments.ts';
 import { writtenArtboard } from '../model/firstArtboard.ts';
 import { roundSpotComponent } from '../model/spotAlternate.ts';
-import { spotNameBytes, spotNameKey } from '../model/spotName.ts';
+import { pageColorantBytes, spotNameKey } from '../model/spotName.ts';
 import { refuseUnwrittenFeatures } from '../model/unwrittenFeatures.ts';
 import { validateDocument } from '../model/validateDocument.ts';
 
@@ -165,7 +165,7 @@ const drawItem = (content: ContentBuilder, item: Item, resources: PageResources)
   }
 };
 
-/** Draws visible paths and clipping groups into a PDF 1.7 CMYK page. */
+/** Draws the visible layers as optional content in a PDF 1.7 CMYK page. */
 export const drawPage = (document: PdfDocument, model: IllustratorDocument, prepared?: PreparedDocument): PdfPage => {
   if (prepared === undefined) {
     validateDocument(model);
@@ -196,7 +196,7 @@ export const drawPage = (document: PdfDocument, model: IllustratorDocument, prep
   const page = document.addPage(options);
   const spots = new Map<string, Separation>();
   const separation = (spot: SpotColor): Separation => {
-    const name = spotNameBytes(spot);
+    const name = pageColorantBytes(spot);
     const key = spotNameKey(name);
     let value = spots.get(key);
     if (value === undefined) {
@@ -219,21 +219,24 @@ export const drawPage = (document: PdfDocument, model: IllustratorDocument, prep
       if (layer.visible === false) {
         continue;
       }
-      if (layer.opacity === undefined || layer.opacity === 1) {
-        for (const item of layer.items) {
-          drawItem(content, item, resources);
+      const optional = document.optionalContentGroup(layer.name);
+      content.optionalContent(optional, drawing => {
+        if (layer.opacity === undefined || layer.opacity === 1) {
+          for (const item of layer.items) {
+            drawItem(drawing, item, resources);
+          }
+          return;
         }
-      } else {
         const group = document.group({ bbox, isolated: false, knockout: false }, groupContent => {
           for (const item of layer.items) {
             drawItem(groupContent, item, resources);
           }
         });
-        content.save();
-        content.graphicsState({ fillAlpha: layer.opacity, strokeAlpha: layer.opacity });
-        content.group(group, [1, 0, 0, 1, 0, 0]);
-        content.restore();
-      }
+        drawing.save();
+        drawing.graphicsState({ fillAlpha: layer.opacity, strokeAlpha: layer.opacity });
+        drawing.group(group, [1, 0, 0, 1, 0, 0]);
+        drawing.restore();
+      });
     }
   });
   return page;

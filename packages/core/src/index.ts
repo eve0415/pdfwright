@@ -97,6 +97,7 @@ export type {
 } from './object/pdfObject.ts';
 export { serializeObject } from './serialize/serializeObject.ts';
 export { createDocument } from './document/pdfDocument.ts';
+export type { PdfOptionalContentGroup } from './document/writeOptionalContent.ts';
 export { placePage } from './document/place/placePage.ts';
 export type { PlacePageOptions } from './document/place/placePage.ts';
 export type { PdfForm, PlacementReport } from './document/formRecord.ts';

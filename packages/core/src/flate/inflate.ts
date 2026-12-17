@@ -1,3 +1,4 @@
+import type { HeldCount } from '../error/heldCount.ts';
 import type { WorkMeter } from '../error/workBudget.ts';
 import type { SegmentedStreamBytes, SourceStreamBytes, StreamBytes } from '../object/streamBytes.ts';
 
@@ -57,6 +58,8 @@ const DEFAULT_MAX_OUTPUT_BYTES = 256 * 1024 * 1024;
 
 // Copies up to this long are written byte by byte, which costs less than a copyWithin call for the short matches of deflate data.
 const SHORT_COPY = 32;
+// The bytes of the buffer an output starts with, which doubles as it fills.
+const INITIAL_CAPACITY = 256;
 
 const maxOutputBytes = (options?: InflateOptions): number => {
   const limit = options?.maxOutputBytes ?? DEFAULT_MAX_OUTPUT_BYTES;
@@ -68,7 +71,8 @@ const maxOutputBytes = (options?: InflateOptions): number => {
 
 /** Inflated bytes under `limit`, throwing `max-output-bytes` past it, or the meter's own error past what the meter has left; the caller charges `uncharged` to the meter once the inflate returns or throws, and a refusal by the meter charges the bytes inflated before it refuses. */
 export class InflateOutput {
-  private buffer = new Uint8Array(256);
+  private buffer: Uint8Array<ArrayBuffer>;
+  private readonly held: HeldCount | undefined;
   private used = 0;
   private readonly limit: number;
   private cap: number;
@@ -80,7 +84,11 @@ export class InflateOutput {
   // The output length below which a literal is written with no check, as one more byte then stays within the cap and the buffer and short of pollAt.
   private room: number;
 
-  constructor(limit: number, meter: WorkMeter | undefined) {
+  /** Given `held`, the output takes each buffer through it before allocating it, the old and the new buffer together while one is copied into the other, and the array toUint8Array returns; the caller calls `release` once the inflate returns or throws (CWE-770). */
+  constructor(limit: number, meter: WorkMeter | undefined, held?: HeldCount) {
+    this.held = held;
+    held?.reserve(INITIAL_CAPACITY);
+    this.buffer = new Uint8Array(INITIAL_CAPACITY);
     this.limit = limit;
     this.meter = meter;
     this.cap = meter === undefined ? limit : Math.min(limit, meter.remaining);
@@ -159,8 +167,10 @@ export class InflateOutput {
     while (capacity < needed) {
       capacity *= 2;
     }
+    this.held?.reserve(capacity);
     const grown = allocateBytes(capacity, 'the inflated data');
     grown.set(this.buffer);
+    this.held?.release(this.buffer.length);
     this.buffer = grown;
     this.room = this.nextRoom();
   }
@@ -216,9 +226,15 @@ export class InflateOutput {
   }
 
   toUint8Array(): Uint8Array<ArrayBuffer> {
+    this.held?.reserve(this.used);
     const bytes = allocateBytes(this.used, 'the inflated data');
     bytes.set(this.buffer.subarray(0, this.used));
     return bytes;
+  }
+
+  /** Gives back the buffer taken through `held`, once the output is dropped. */
+  release(): void {
+    this.held?.release(this.buffer.length);
   }
 }
 

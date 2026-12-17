@@ -587,3 +587,39 @@ describe('pages of several artboards', () => {
     expect(read(['/MediaBox[0 0 100 70]', '/MediaBox[0 0 50 30]/TrimBox[0 0 60 40]'])).toThrow(expect.objectContaining({ reason: 'illustrator-page-size' }));
   });
 });
+
+const artwork = (item: PathItem): IllustratorDocument => ({
+  artboards: [{ width: 200, height: 200 }],
+  layers: [{ name: 'Art', items: [item] }],
+  lastModified: date,
+});
+
+describe('page colorant names', () => {
+  // As Illustrator saves it on a Japanese system: the native copy names the swatch Ｂｌｕｅ in UTF-8, and the page names its colorant in Shift_JIS.
+  const blue = { name: 'Ｂｌｕｅ', alternate: { space: 'cmyk', components: [0.9, 0.7, 0, 0] } } as const;
+  const blueShiftJis = Uint8Array.of(0x82, 0x61, 0x82, 0x8c, 0x82, 0x95, 0x82, 0x85);
+  const square: PathItem = { kind: 'path', geometry: { subpaths: [outline] }, fill: { paint: { kind: 'spot', spot: blue } } };
+  const native = writeNative(artwork(square)).bytes;
+  const pdfWith = (content: string): Uint8Array =>
+    illustratorShapedPdf({
+      streams: [{ key: 'AIPDFPrivateData1', stored: zlibWrapped(native) }],
+      pageDate: pdfDateString(date),
+      update: [
+        {
+          number: 3,
+          body: `<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]/Resources<</ColorSpace<</CS0[/Separation/#82a#82#8C#82#95#82#85/DeviceCMYK<</FunctionType 2/Domain[0 1]/C0[0 0 0 0]/C1[0.9 0.7 0 0]/N 1>>]>>>>/Contents 40 0 R/PieceInfo<< /Illustrator 5 0 R >>/LastModified(${pdfDateString(date)})>>`,
+        },
+        { number: 40, body: `<</Length ${String(content.length)}>>\nstream\n${content}\nendstream` },
+      ],
+    });
+
+  it('reads the Shift_JIS page colorant of a native name as its nameBytes', () => {
+    const read = readIllustratorPdf(pdfWith('/CS0 cs 1 scn 10 10 20 20 re f'), options);
+    expect(read.document).toStrictEqual(normalizeModel(artwork({ ...square, fill: { paint: { kind: 'spot', spot: { ...blue, nameBytes: blueShiftJis } } } })));
+  });
+
+  it('pairs no page colorant when a page could not be read completely', () => {
+    const read = readIllustratorPdf(pdfWith('/CS0 cs 1 scn 10 10 20 20 re f /Missing Do'), options);
+    expect(read.document).toStrictEqual(normalizeModel(artwork(square)));
+  });
+});
