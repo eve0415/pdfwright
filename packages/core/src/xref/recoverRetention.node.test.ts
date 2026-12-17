@@ -51,6 +51,7 @@ it('holds at most about the first 1,024 warnings of a member span that a later m
   reconstructIndex(new ByteSource(latin1Bytes(file)), {
     warn,
     maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES,
+    maxObjectBytes: Number.POSITIVE_INFINITY,
     names: new Map(),
     maxNesting: 256,
     maxObjectValues: DEFAULT_MAX_OBJECT_VALUES,

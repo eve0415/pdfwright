@@ -1,4 +1,5 @@
-import type { ReadonlyPdfDirectObject } from '../object/pdfObject.ts';
+import type { PdfReference, ReadonlyPdfDictionary, ReadonlyPdfDirectObject } from '../object/pdfObject.ts';
+import type { PdfObject, ReadonlyPdfObject } from '../object/publicObject.ts';
 import type { TestObject } from '../testing/pdfBuilder.ts';
 import type { LoadedDocument, LoadOptions } from './loadDocument.ts';
 import type { ResourcesEntry } from './loadedPage.ts';
@@ -12,7 +13,7 @@ import { ParseError } from '../error/parseError.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { mm } from '../length/length.ts';
 import { pdfInteger, pdfName, pdfReference } from '../object/pdfObject.ts';
-import { buildPdf, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
+import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 
 import { objectText, streamBytes } from './inspectSaved.ts';
 import { loadDocument } from './loadDocument.ts';
@@ -430,19 +431,64 @@ const savedResource = (bytes: Uint8Array, name: Uint8Array): string => {
   return value.kind === 'stream' ? `${objectText(value)} ${latin1Text(streamBytes(value))}` : objectText(value);
 };
 
+// A dictionary over a Map, implementing the public ReadonlyPdfDictionary (object/pdfObject.ts:61-66) so that it holds values from read without copying them.
+class MapEntries implements ReadonlyPdfDictionary {
+  readonly #map: ReadonlyMap<string, readonly [Uint8Array, ReadonlyPdfDirectObject]>;
+  constructor(pairs: ReadonlyArray<readonly [string, ReadonlyPdfDirectObject]>) {
+    this.#map = new Map(pairs.map(([key, value]) => [key, [latin1Bytes(key), value] as const]));
+  }
+  get(nameBytes: Uint8Array): ReadonlyPdfDirectObject | undefined {
+    return this.#map.get(latin1Text(nameBytes))?.[1];
+  }
+  has(nameBytes: Uint8Array): boolean {
+    return this.#map.has(latin1Text(nameBytes));
+  }
+  get size(): number {
+    return this.#map.size;
+  }
+  entries(): IterableIterator<readonly [Uint8Array, ReadonlyPdfDirectObject]> {
+    return this.#map.values();
+  }
+}
+
+const directValue = (value: PdfObject | ReadonlyPdfObject): ReadonlyPdfDirectObject => {
+  if (value.kind === 'stream') {
+    throw new Error('the fixture holds a direct value');
+  }
+  return value;
+};
+
+type Take = (reference: PdfReference) => PdfObject | ReadonlyPdfObject;
+
 describe('adding a resource', () => {
-  it.each([
-    ['a real', 9, '0.25'],
-    ['a string', 10, '(Spot)'],
-    ['a nested dictionary', 11, '<</A<</B[1 2]>>/C/D>>'],
-    ['an array', 12, '[/Separation /Spot /DeviceCMYK 9 0 R]'],
-    ['a stream', 13, '<</Subtype/Form/Length 3>> q Q'],
-  ])('saves %s borrowed from read as it saves the same value from get', (_, number, saved) => {
-    const reference = pdfReference(number, 0);
+  it.each<readonly [string, (take: Take) => PdfObject | ReadonlyPdfObject, string]>([
+    ['a real', take => take(pdfReference(9, 0)), '0.25'],
+    ['a string', take => take(pdfReference(10, 0)), '(Spot)'],
+    ['a nested dictionary', take => take(pdfReference(11, 0)), '<</A<</B[1 2]>>/C/D>>'],
+    ['an array', take => take(pdfReference(12, 0)), '[/Separation /Spot /DeviceCMYK 9 0 R]'],
+    ['a stream', take => take(pdfReference(13, 0)), '<</Subtype/Form/Length 3>> q Q'],
+    [
+      "a caller's ReadonlyPdfDictionary of values",
+      take => ({
+        kind: 'dictionary',
+        entries: new MapEntries([
+          ['S', directValue(take(pdfReference(12, 0)))],
+          ['T', directValue(take(pdfReference(11, 0)))],
+        ]),
+      }),
+      '<</S[/Separation /Spot /DeviceCMYK 9 0 R]/T<</A<</B[1 2]>>/C/D>>>>',
+    ],
+  ])('saves %s borrowed from read as it saves the same value from get', (_, value, saved) => {
     const borrowing = load('', resourceValues);
     const owning = load('', resourceValues);
-    const borrowedName = borrowing.page(0).addResource('Properties', borrowing.read(reference));
-    const ownedName = owning.page(0).addResource('Properties', owning.get(reference));
+    const borrowedName = borrowing.page(0).addResource(
+      'Properties',
+      value(reference => borrowing.read(reference)),
+    );
+    const ownedName = owning.page(0).addResource(
+      'Properties',
+      value(reference => owning.get(reference)),
+    );
     const bytes = borrowing.save().toBytes();
     expect([latin1Text(borrowedName), savedResource(bytes, borrowedName), bytes]).toStrictEqual([latin1Text(ownedName), saved, owning.save().toBytes()]);
   });

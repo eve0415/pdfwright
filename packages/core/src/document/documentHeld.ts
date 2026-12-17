@@ -2,7 +2,7 @@ import type { PdfDirectObject } from '../object/pdfObject.ts';
 import type { ByteSource } from '../parse/byteSource.ts';
 import type { DocumentInternals } from './documentInternals.ts';
 import type { ObjectChange } from './editedObjects.ts';
-import type { HeldBytes } from './heldBytes.ts';
+import type { HeldAccount, HeldBytes } from './heldBytes.ts';
 
 import { isUint8Array } from '../bytes/isUint8Array.ts';
 import {
@@ -93,10 +93,28 @@ export const editedObjectsHeldBytes = (changes: ReadonlyMap<number, ObjectChange
   return bytes;
 };
 
+// The innermost ledger of a bounded call running on each document, which a call on the document started inside it nests its own ledger in.
+const running = new WeakMap<DocumentInternals, HeldBytes>();
+
 /**
- * Takes through `held`, the call's ledger, what the document holds while a render runs and the page buffer's `pageBytes`, until the function returned is called, which gives it all back.
+ * Nests `held`, the ledger of a call on the document that has counted nothing yet, in the ledger of the bounded call running on the document, if there is one, as processed-bytes caps chain through the operations they enclose (CWE-770), until the function returned is called; the call is then bounded by that ledger even without a bound of its own.
+ */
+export const nestHeld = (parts: DocumentInternals, held: HeldBytes): (() => void) => {
+  const outer = running.get(parts);
+  if (outer === undefined) {
+    return () => undefined;
+  }
+  held.nestIn(outer);
+  return () => {
+    held.unnest();
+  };
+};
+
+/**
+ * Takes through `held`, the call's ledger, what the document holds while the call runs and the page buffer's `pageBytes`, until the function returned is called, which gives it all back; until then a call on the document started inside this one nests its ledger in `held` (nestHeld).
  * The document's caches, its parsed objects with its spare and pinned object streams, for a document read from a RandomAccessSource the pages its cache keeps, and its index of `endstream` keywords, are elastic: they are counted at their live fill as they grow and shrink, keep only what fits, and drop what they keep, least recently used first and the index all at once, before the ledger refuses another holder.
  * The holders no earlier call changes are counted at their size when the call starts: the cross-reference index, at XREF_ENTRY_BYTES for each object number; the warnings the document kept when loading returned, at LOAD_WARNING_BYTES each, those later operations added being left out, as the 1,024 the document keeps at most bound them; and the edited objects, as editedObjectsHeldBytes counts them. A refusal of any of these ends the call with the ledger's reason, naming the holder.
+ * A nested `held` takes only the page buffer: the document's holders stay with the outermost ledger, counted once, and count in `held` too from when it was nested.
  */
 export const holdDocument = (parts: DocumentInternals, held: HeldBytes, pageBytes: number): (() => void) => {
   const { store } = parts.objects;
@@ -106,43 +124,53 @@ export const holdDocument = (parts: DocumentInternals, held: HeldBytes, pageByte
       release();
     }
   };
+  const fixed = (account: HeldAccount, bytes: number): void => {
+    account.reserve(bytes);
+    releases.push(() => {
+      account.release(bytes);
+    });
+  };
   try {
-    releases.push(
-      store.holdIn(
-        held.elastic('The parsed-object caches', bytes => {
-          store.dropHeld(bytes);
-        }),
-      ),
-    );
-    const pages = store.source.pages;
-    if (pages !== undefined) {
+    const previous = running.get(parts);
+    running.set(parts, held);
+    releases.push(() => {
+      if (previous === undefined) {
+        running.delete(parts);
+      } else {
+        running.set(parts, previous);
+      }
+    });
+    if (!held.nested) {
       releases.push(
-        pages.holdIn(
-          held.elastic('The source page cache', bytes => {
-            pages.dropHeld(bytes);
+        store.holdIn(
+          held.elastic('The parsed-object caches', bytes => {
+            store.dropHeld(bytes);
+          }),
+        ),
+      );
+      const pages = store.source.pages;
+      if (pages !== undefined) {
+        releases.push(
+          pages.holdIn(
+            held.elastic('The source page cache', bytes => {
+              pages.dropHeld(bytes);
+            }),
+          ),
+        );
+      }
+      fixed(held.documentAccount('The cross-reference index'), XREF_ENTRY_BYTES * store.index.size);
+      fixed(held.documentAccount('The document warnings'), LOAD_WARNING_BYTES * parts.loadWarnings);
+      fixed(held.documentAccount('The edited objects'), editedObjectsHeldBytes(parts.objects.changes, store.source));
+      const { endstreams } = store;
+      releases.push(
+        endstreams.holdIn(
+          held.elastic('The endstream index', () => {
+            endstreams.dropHeld();
           }),
         ),
       );
     }
-    const fixed = (holder: string, bytes: number): void => {
-      const account = held.account(holder);
-      account.reserve(bytes);
-      releases.push(() => {
-        account.release(bytes);
-      });
-    };
-    fixed('The cross-reference index', XREF_ENTRY_BYTES * store.index.size);
-    fixed('The document warnings', LOAD_WARNING_BYTES * parts.loadWarnings);
-    fixed('The edited objects', editedObjectsHeldBytes(parts.objects.changes, store.source));
-    const { endstreams } = store;
-    releases.push(
-      endstreams.holdIn(
-        held.elastic('The endstream index', () => {
-          endstreams.dropHeld();
-        }),
-      ),
-    );
-    fixed('The page buffer', pageBytes);
+    fixed(held.account('The page buffer'), pageBytes);
   } catch (error: unknown) {
     releaseAll();
     throw error;

@@ -388,6 +388,7 @@ describe('properties', () => {
       // Members written by the packer are well formed; a warning would show as a difference in the values compared.
     },
     maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES,
+    maxObjectBytes: Number.POSITIVE_INFINITY,
     names: new Map<string, Uint8Array>(),
     maxNesting: 256,
     maxObjectValues: DEFAULT_MAX_OBJECT_VALUES,

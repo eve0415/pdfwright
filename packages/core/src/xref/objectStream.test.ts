@@ -29,6 +29,7 @@ const context = (warnings: Array<LoadWarning>, maxObjectStreamMembers = 100): Pa
     warnings.push(warning);
   },
   maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES,
+  maxObjectBytes: Number.POSITIVE_INFINITY,
   names: new Map(),
   maxNesting: 256,
   maxObjectValues: DEFAULT_MAX_OBJECT_VALUES,

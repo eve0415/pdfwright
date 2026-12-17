@@ -198,7 +198,7 @@ const readWithShift = (session: LoadSession, attempt: ShiftAttempt, log: Attempt
       },
       headers: session.options.headerValidation,
     },
-    session.options.maxTokenBytes,
+    session.options,
   );
   if (mismatch !== undefined) {
     throw mismatchError(mismatch);
@@ -239,7 +239,7 @@ const readWithShift = (session: LoadSession, attempt: ShiftAttempt, log: Attempt
  * Offsets in a file with bytes before its header are read relative to the header first, then as absolute offsets, and each reading must describe the whole file, or under headerValidation 'on-read' every object the load reads: the catalog, the first object, and what `probe` reads.
  */
 export const readFromChain = (session: LoadSession, header: HeaderLocation, probe?: LoadPathProbe): ReadStructure => {
-  const startxref = locateStartxref(session.source, session.options.maxTokenBytes);
+  const startxref = locateStartxref(session.source, session.options);
   if (startxref === undefined) {
     throw new ParseError('no startxref', session.source.length);
   }
