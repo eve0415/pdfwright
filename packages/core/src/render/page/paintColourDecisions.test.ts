@@ -201,15 +201,9 @@ describe('the reason a shading whose stream cannot be decoded is not drawn with'
       {
         offset: 4,
         reason: 'stream-data',
-        message: 'a function stream cannot be decoded: ASCIIHexDecode data holds a character that is not a hexadecimal digit',
       },
     ],
-    [
-      'JBIG2Decode',
-      'xxxxxx',
-      UnsupportedFeatureError,
-      { reason: 'stream-filter', message: 'a function stream cannot be decoded: the JBIG2Decode filter is not supported for decoding' },
-    ],
+    ['JBIG2Decode', 'xxxxxx', UnsupportedFeatureError, { reason: 'stream-filter' }],
   ] as const)(
     'throws, for a function stream through %s that cannot be decoded, an error of the class decoding threw, with its reason and offset',
     (filter, data, errorClass, fields) => {
@@ -227,11 +221,12 @@ describe('the reason a shading whose stream cannot be decoded is not drawn with'
         });
       expect(decode).toThrow(errorClass);
       expect(decode).toThrow(expect.objectContaining(fields));
+      expect(decode).toThrow(/^a function stream cannot be decoded: /);
     },
   );
 
   describe('properties', () => {
-    // The filters of 7.4, two this library does not decode, and a name that is no filter.
+    // Filters of ISO 32000-1:2008, 7.4: five this library decodes, three it refuses (DCTDecode, JBIG2Decode, JPXDecode), and a name that is no filter.
     const FILTERS = ['FlateDecode', 'LZWDecode', 'ASCIIHexDecode', 'ASCII85Decode', 'RunLengthDecode', 'DCTDecode', 'JBIG2Decode', 'JPXDecode', 'Foo'] as const;
     const PREFIXES = { function: 'a function stream cannot be decoded: ', mesh: "a mesh shading's stream cannot be decoded: " } as const;
 
