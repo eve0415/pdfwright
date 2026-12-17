@@ -7,6 +7,7 @@
  * They include loading a file after 3,000 bytes of junk, which searches for its header past the first 1,024 bytes, and one followed by a comment of 5,000 bytes, which searches for startxref before the last 4,096.
  * They include loading a file whose startxref points at 70,000 bytes of white space before its cross-reference section, which loading charges as it skips them.
  * They include loading a file whose startxref points at a letter between runs of NUL bytes before its cross-reference section, whose correction rejects the candidates in the runs and at the letter without lexing from them.
+ * They include loading a file whose cross-reference data is rebuilt from an object stream whose members share the span of one string, each after the first charged for the row it keeps.
  * The figures also include a repeated endstream search in a block beyond the index's retention bound, and `decodeStream` of a stream whose Length is wrong, followed by 3,000 bytes after the last endstream keyword, which the first search reads backward.
  * They include a walk once per state that selects long ColorSpace resource names without drawing under them, then draws twice in each of 1,180 distinct DeviceN states.
  * They also cover a soft mask whose group's content crosses a page side that ends inside a pixel, clipped to the page box, and one whose group's fill and stroke, knocked out, end inside that pixel and are cut to the page box.
@@ -72,4 +73,4 @@
  * They include the bytes that `extractText` asks of such a source for a page whose unfiltered content shows a literal string of 20,000 bytes over five of its pages, each of which the lexer reads past the cache as the string is counted and again as it is decoded.
  * They include `get` of a literal string of 131,072 bytes in a file held in memory under a `maxProcessedBytes` it passes, refused at the check 65,536 bytes into the string before the string is allocated.
  */
-export const CHARGE_REVISION: number = 72;
+export const CHARGE_REVISION: number = 73;

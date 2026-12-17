@@ -63,6 +63,17 @@ const chargedBy = (text: string): number =>
     return currentMeter().used;
   });
 
+// A reconstruction of `text` in an operation that may charge `maxProcessedBytes`.
+const underAllowance = (text: string, maxProcessedBytes: number): Reconstruction =>
+  withOperation([], { maxProcessedBytes, maxImageBytes: Number.MAX_SAFE_INTEGER }, () => reconstructIndexRaw(new ByteSource(latin1Bytes(text)), contextOf([])));
+
+// Object stream 3, whose header, padded to 48 bytes, lists member 10 with a span of its own, members 11 to 10 + `shared` sharing the readable span of (b), members 20 and 21 sharing a span of two values, which cannot be read, and member 30 with a span of its own.
+const sharedSpans = (shared: number): string => {
+  const repeats = Array.from({ length: shared }, (_, index) => `${String(11 + index)} 4 `).join('');
+  const header = `10 0 ${repeats}20 8 21 8 30 12 `.padEnd(48);
+  return `%PDF-1.5\n3 0 obj\n${streamBody(`/Type/ObjStm/N ${String(shared + 4)}/First 48`, `${header}(a) (b) 1 2 (c)`)}\nendobj\n`;
+};
+
 // The stop checks a reconstruction of `text` asks, once when the operation starts and then as it charges, and the asks due: one when it starts and one for each multiple of 65,536 that its charges reach.
 const asksDuring = (text: string): [number, number] => {
   let count = 0;
@@ -298,8 +309,8 @@ describe('cross-reference reconstruction', () => {
   ])('parses and compares the span that members of %s share once', (_, header, numbers) => {
     const data = `[${'1 '.repeat(100)}]`;
     const shared = paddedObjectStream(3, header, data);
-    // The files differ only in their headers: the shared one scans 10 more header bytes and charges nothing for its second and third members.
-    expect(chargedBy(shared) - chargedBy(paddedObjectStream(1, '11 0', data))).toBe(10);
+    // The files differ only in their headers: the shared one scans 10 more header bytes and parses nothing for its second and third members, each charged 72 for the row it keeps.
+    expect(chargedBy(shared) - chargedBy(paddedObjectStream(1, '11 0', data))).toBe(154);
     const { reconstruction, warnings } = reconstruct(shared);
     expect([located(reconstruction), reconstruction.ambiguous, reconstruction.unreadable, warnings]).toStrictEqual([
       [[3, 'file', 9], ...numbers.map(number => [number, 'compressed', 3])],
@@ -315,8 +326,8 @@ describe('cross-reference reconstruction', () => {
   ])('compares a span that members of %s share with a later copy of it once', (_, header) => {
     // The later stream spells the same array with one more space, so its copies differ in bytes and are compared by value.
     const later = `[ ${HUNDRED_ONES}]`;
-    // The files differ only in their headers: each shared one scans 10 more header bytes when the scan decodes it and again when the copies, whose digests are equal, are read again, and the copies are compared once whichever members share them.
-    expect(chargedBy(twoObjectStreams(3, header, later)) - chargedBy(twoObjectStreams(1, '11 0', later))).toBe(40);
+    // The files differ only in their headers: each shared one scans 10 more header bytes when the scan decodes it and again when the copies, whose digests are equal, are read again, its second and third members are each charged 72 for the row they keep, and the copies are compared once whichever members share them.
+    expect(chargedBy(twoObjectStreams(3, header, later)) - chargedBy(twoObjectStreams(1, '11 0', later))).toBe(328);
     const { reconstruction } = reconstruct(twoObjectStreams(3, header, later));
     expect([reconstruction.ambiguous, reconstruction.index.get(11)]).toStrictEqual([[], { type: COMPRESSED, location: 4, generation: 0 }]);
   });
@@ -892,6 +903,25 @@ describe('copies compared by digest', () => {
     expect(() => recovered(4)).toThrow(ResourceLimitError);
     expect(() => recovered(4)).toThrow(expect.objectContaining({ reason: 'max-recovered-objects' }));
   });
+
+  it.each([
+    // Members 12 onward share the span member 11 parsed and are each charged 72 for the row they keep, and the member the second case adds also lexes 5 more header bytes. Members 20 and 21 keep no row, and members 10 and 30 parse spans of their own.
+    [3, 3337],
+    [4, 3414],
+  ])(
+    'charges the row of each member past the first of %i that share a readable span, and reconstructs at that charge but not one byte under it',
+    (shared, charge) => {
+      const text = sharedSpans(shared);
+      expect(chargedBy(text)).toBe(charge);
+      const reconstruction = underAllowance(text, charge);
+      expect([located(reconstruction), reconstruction.unreadable]).toStrictEqual([
+        [[3, 'file', 9], [10, 'compressed', 3], ...Array.from({ length: shared }, (_, index) => [11 + index, 'compressed', 3]), [30, 'compressed', 3]],
+        [20, 21],
+      ]);
+      expect(() => underAllowance(text, charge - 1)).toThrow(ResourceLimitError);
+      expect(() => underAllowance(text, charge - 1)).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
+    },
+  );
 });
 
 describe('properties', () => {

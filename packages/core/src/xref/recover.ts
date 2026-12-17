@@ -58,6 +58,10 @@ export const defaultMaxRecoveredObjects = (sourceLength: number): number => Math
 // The carrier of a copy that is a top-level object rather than an object-stream member.
 const TOP_LEVEL = -1;
 
+// The processed bytes charged for the row of a readable copy whose own read charged less, a member that shares a span another member read.
+// Measured in Node 26.15 on generated damaged files of 1,000,000 to 4,000,000 top-level copies, members with spans of their own and members sharing one span: averaged over 1,000,000 or more further copies, the peak resident set rose by at most 66 bytes for each, rounded up; within one growth of the table it rises by more, since growth holds the old columns beside the new. Every other copy parses a value and is charged at least VALUE_WEIGHT, more than this.
+const ROW_CHARGE = 72;
+
 /** One readable copy of an object, as `CopyTable` records it. */
 interface Copy {
   readonly objectNumber: number;
@@ -709,6 +713,7 @@ class Scanner {
           continue;
         }
         let reading = spans.get(member.start);
+        const repeat = reading !== undefined;
         if (reading === undefined) {
           reading = this.readSpan(stream, member.objectNumber, index);
           spans.set(member.start, reading);
@@ -720,6 +725,10 @@ class Scanner {
           this.unreadable.add(member.objectNumber);
         } else {
           this.count();
+          // CWE-770, CWE-400: a member that reuses another member's reading parsed nothing of its own, so the row it keeps is charged before it is kept, and the load allowance bounds the rows of every shape.
+          if (repeat) {
+            currentMeter().charge(ROW_CHARGE);
+          }
           this.copies.add({
             objectNumber: member.objectNumber,
             generation: index,
