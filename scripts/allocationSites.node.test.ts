@@ -61,6 +61,7 @@ const CONVERTED = [
   'resample/subsampleRows.ts',
   'save/xrefWriter.ts',
   'write/savedPdf.ts',
+  'xref/objectIndex.ts',
   'xref/recover.ts',
 ] as const;
 

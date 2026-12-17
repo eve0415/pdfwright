@@ -31,6 +31,7 @@ export type EntryType = typeof FREE | typeof IN_FILE | typeof COMPRESSED;
 const ABSENT_ENTRY: IndexEntry = { type: ABSENT, location: 0, generation: 0 };
 
 const ENTRIES = 'the cross-reference entries';
+const INDEX = 'the slots of the cross-reference index';
 
 // The bytes of the four columns XrefEntries keeps for each entry it has room for.
 const ENTRY_COLUMN_BYTES = 17;
@@ -139,9 +140,9 @@ export class ObjectIndex {
   private constructor(size: number, numbers: Uint32Array | undefined, count: number) {
     this.size = size;
     this.numbers = numbers;
-    this.types = new Uint8Array(count);
-    this.locations = new Float64Array(count);
-    this.generations = new Uint32Array(count);
+    this.types = allocate(Uint8Array, count, INDEX);
+    this.locations = allocate(Float64Array, count, INDEX);
+    this.generations = allocate(Uint32Array, count, INDEX);
   }
 
   /** Builds the index from tables of entries in precedence order: the first entry for an object number wins. */
@@ -283,7 +284,7 @@ export class ObjectIndex {
 
   /** Leaves every in-file entry to be checked against its object's header when the object is read. */
   deferHeaderChecks(): void {
-    this.checkedHeaders = new Uint8Array(this.types.length);
+    this.checkedHeaders = allocate(Uint8Array, this.types.length, 'the header checks of the cross-reference index');
   }
 
   /** Whether any entry was ever left to be checked when its object is read. */
