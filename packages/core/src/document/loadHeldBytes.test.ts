@@ -21,8 +21,15 @@ const objects = (count: number): Array<TestObject> => [
   ...Array.from({ length: count }, (_, at) => ({ number: 3 + at, body: 'null' })),
 ];
 
-// A classic table of 258 entries, objects 0 to 257 (ISO 32000-1:2008, 7.5.4), so that its columns grow from room for 256 entries to room for 512 for the last two, holding both until the copy ends, which is more than the 512 entries' room beside the index of 258 numbers.
+// A classic table of 259 entries, objects 0 to 258 (ISO 32000-1:2008, 7.5.4), so that its columns grow from room for 256 entries to room for 512 for the last three, holding both until the copy ends, which is more than the 512 entries' room beside the index of 259 numbers.
 const entries = buildPdf([{ xref: 'classic', trailer: '/Root 1 0 R', objects: objects(256) }]).bytes;
+
+// A classic table of 303 entries whose last in-use entry's offset is moved by 2, so that the reading of the chain builds its index and then throws at that entry's header, and the load reconstructs.
+const misplaced = (() => {
+  const text = buildPdf([{ xref: 'classic', trailer: '/Root 1 0 R', objects: objects(300) }]).text;
+  const at = text.lastIndexOf(' 00000 n');
+  return latin1Bytes(`${text.slice(0, at - 10)}${String(Number(text.slice(at - 10, at)) + 2).padStart(10, '0')}${text.slice(at)}`);
+})();
 
 // 1,100 objects with no startxref, so that a reconstruction finds 1,100 copies and its table grows from room for 1,024 rows to room for 2,048, holding both until the copy ends.
 const damaged = latin1Bytes(buildPdf([{ xref: 'classic', trailer: '/Root 1 0 R', objects: objects(1098) }]).text.replace('startxref', 'startxrex'));
@@ -142,6 +149,27 @@ describe('a load under a held-bytes ledger', () => {
         "The reconstruction's endstream index": [0, 0],
       },
     });
+  });
+
+  it('gives back the index of a reading that throws before a reconstruction builds its own', () => {
+    expect(counted(misplaced)).toStrictEqual({
+      // The table's room for 1,024 rows beside the reconstruction's index of 303 numbers, without the failed reading's index of 303.
+      peak: 78_576,
+      used: 0,
+      holders: {
+        'The cross-reference entries': [13_056, 0],
+        'The cross-reference index': [4848, 0],
+        'The recovered copies': [73_728, 0],
+        'The load warnings': [1280, 0],
+        'The strings being parsed': [0, 0],
+        'The endstream index': [0, 0],
+        "The reconstruction's endstream index": [0, 0],
+      },
+    });
+    expect([refusal(misplaced, { maxLoadHeldBytes: 78_576 }), refusal(misplaced, { maxLoadHeldBytes: 78_575 })]).toStrictEqual([
+      undefined,
+      [true, 'max-held-bytes', 'The cross-reference index'],
+    ]);
   });
 
   it('counts the index of endstream keywords a reconstruction keeps for its scan, giving it back', () => {
