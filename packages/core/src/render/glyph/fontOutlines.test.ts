@@ -1202,6 +1202,14 @@ describe("a program read in place of the descriptor's", () => {
       });
     });
 
+    it('keeps the built-in encoding of the program given for Symbol whose embedded program cannot be read', () => {
+      const damaged = embedded(4, 'FontFile3', '/Subtype/Type1C', cffTable({ glyphs: NAMED_GLYPHS, malformed: 'two-names' }));
+      expect(readingOf('<</Type/Font/Subtype/Type1/BaseFont/Symbol/FontDescriptor 11 0 R>>', damaged, 'abgdp', greek)).toStrictEqual({
+        program: twice(DRAWABLE),
+        results: symbolWidths([5, 4, 2, 3, 1], SYMBOL_WIDTHS),
+      });
+    });
+
     it('selects by name under a Differences array over a BaseEncoding, as before', () => {
       expect(
         readingOf(`<</Type/Font/Subtype/Type1/BaseFont/Symbol/Encoding<</BaseEncoding/WinAnsiEncoding${GREEK_NAMES}>>>>`, [], 'abgdp', greek),
