@@ -24,7 +24,7 @@ export type HeldTier = 'paint' | 'call';
  * The bytes one render call holds at once, as its holders count them: the render buffers RenderMemory reserves, the caches kept across paints as they grow and evict, and what the content interpreter takes through its `held` count (CWE-770).
  * It bounds counted bytes, not the heap: each holder counts a deterministic figure computed from what identical input and options give, so that identical input is counted identically, and the engine can hold more than a holder counts, which a holder's multiplier covers while the ledger has a bound.
  * Every byte is given back explicitly, when a cache evicts or drops it and when a paint, a string or a stream ends; no release waits on garbage collection, since a synchronous call runs no finalization callback (ECMA-262, HostEnqueueFinalizationRegistryCleanupJob).
- * A reservation that does not fit first makes the elastic holders, the document's caches, drop what they keep, least recently used first and in the order they were made, until it fits or they keep nothing; only then is it refused, and a refusal of a reservation one paint owns is marked as such (markPaintRefusal). An elastic holder's own growth makes no other holder drop anything: it keeps what fits in the room left.
+ * A reservation that does not fit first makes the elastic holders, the document's caches and those of the calls it counts in, drop what they keep, least recently used first and in the order they were made, until it fits or they keep nothing; only then is it refused, and a refusal of a reservation one paint owns is marked as such (markPaintRefusal). An elastic holder's own growth makes no other holder drop anything: it keeps what fits in the room left.
  * Without a bound it refuses nothing, so that a sub-limit beneath it, such as `maxRenderBytes`, decides alone. Internal: not exported from the package.
  * A ledger can be nested in the ledger of a call running on the same document (`nestIn`), as the processed-bytes caps chain through enclosing operations: a reservation of its own holders then counts in it and in every ledger it is nested in, and one of the document's holders, which the outermost ledger keeps, counts in that ledger and in every ledger nested in it, so that the outermost bound bounds what the calls hold together and the document's holders are counted once in it, while each nested bound still sees them.
  */
@@ -99,10 +99,23 @@ export class HeldBytes {
   /** The bytes this ledger's own holders can still reserve once every elastic holder has dropped what it keeps: unbounded without a bound. */
   get roomAfterDropping(): number {
     let elastic = 0;
-    for (const account of this.root.elastics) {
+    for (const account of this.elasticsCounted()) {
       elastic += account.countedBytes;
     }
     return this.room + elastic;
+  }
+
+  // The elastic holders whose bytes this ledger counts, in the order they were made: those of the document, which the outermost ledger keeps, and the call's own of this ledger and of every ledger nested in it, outermost first.
+  private *elasticsCounted(): Generator<HeldAccount> {
+    let reached = false;
+    for (let ledger: HeldBytes | undefined = this.root; ledger !== undefined; ledger = ledger.inner) {
+      reached ||= ledger === this;
+      for (const account of ledger.elastics) {
+        if (account.document || reached) {
+          yield account;
+        }
+      }
+    }
   }
 
   /** The room left for a reservation of the document's holders when `document`, which counts in the outermost ledger and every ledger nested in it, and otherwise for one of this ledger's own holders. */
@@ -158,10 +171,10 @@ export class HeldBytes {
     }
   }
 
-  // Asks the elastic holders the outermost ledger keeps, other than `requester`, in the order they were made, to drop what they keep until this ledger has `bytes` given back or they keep nothing.
+  // Asks the elastic holders this ledger counts, other than `requester`, in the order they were made, to drop what they keep until this ledger has `bytes` given back or they keep nothing.
   private drop(bytes: number, requester: HeldAccount | undefined): void {
     const target = this.used - bytes;
-    for (const account of this.root.elastics) {
+    for (const account of this.elasticsCounted()) {
       if (this.used <= target) {
         return;
       }
@@ -199,9 +212,11 @@ export class HeldBytes {
     return account;
   }
 
-  /** A count for an elastic holder of the document, named `holder`, counted as documentAccount counts, which `drop` asks to give back at least the bytes it is passed, as far as it can, by dropping what it keeps. */
-  elastic(holder: string, drop: (bytes: number) => void): HeldAccount {
-    const account = new HeldAccount(this, holder, undefined, drop, true);
+  /**
+   * A count for an elastic holder, named `holder`, which `drop` asks to give back at least the bytes it is passed, as far as it can, by dropping what it keeps: of the document, counted as documentAccount counts, by default, or with `call`, one of the call's own, counted as `account` counts at `multiplier`, which this ledger and every ledger it is nested in ask to drop.
+   */
+  elastic(holder: string, drop: (bytes: number) => void, tier: 'document' | 'call' = 'document', multiplier?: HeldMultiplier): HeldAccount {
+    const account = new HeldAccount(this, holder, multiplier, drop, tier === 'document');
     this.made.push(account);
     this.elastics.push(account);
     return account;
@@ -245,6 +260,11 @@ export class HeldAccount implements ElasticCount {
   /** The bytes the ledgers the holder counts in can still count without an elastic holder dropping anything, which an elastic holder keeps its growth within. */
   get room(): number {
     return this.ledger.roomFor(this.document);
+  }
+
+  /** Whether `bytes` more of the holder, before its multiplier, fit in its `room`. */
+  fits(bytes: number): boolean {
+    return this.scaled(this.raw + bytes) - this.counted <= this.room;
   }
 
   /** Asks the holder, when it is elastic, to give back at least `bytes` by dropping what it keeps. */

@@ -353,6 +353,39 @@ describe('a HeldBytes ledger nested in another', () => {
     expect(again.usedBytes).toBe(10);
   });
 
+  it("asks an elastic holder of the nested call's own, counted at its multiplier, to drop after the document's, for a reservation in either ledger", () => {
+    // Each reservation lacks 24 bytes in its ledger: 70 in the outer, which has 46 left, and 37 in the inner, which has 13.
+    for (const [ledger, bytes] of [
+      ['outer', 70],
+      ['inner', 37],
+    ] as const) {
+      const { outer, inner, dropped } = chain();
+      const asked: Array<number> = [];
+      const kept = [4, 4];
+      const fonts = inner.elastic(
+        'The fonts',
+        wanted => {
+          asked.push(wanted);
+          const size = kept.shift();
+          if (size !== undefined) {
+            fonts.release(size);
+          }
+        },
+        'call',
+        { numerator: 3, denominator: 2 },
+      );
+      fonts.reserve(4);
+      fonts.reserve(4);
+      // 8 bytes at 3/2 count 12 in both ledgers, which leaves 13 in the inner one: 8 bytes more count 24, 12 more, and 9 more 26, 14 more.
+      expect([outer.usedBytes, inner.usedBytes, fonts.countedBytes, fonts.fits(8), fonts.fits(9)]).toStrictEqual([54, 47, 12, true, false]);
+      expect([inner.roomAfterDropping, outer.roomAfterDropping]).toStrictEqual([45, 78]);
+      (ledger === 'outer' ? outer : inner).reserve(bytes, 'The buffers');
+      // The cache gives its 20 bytes, and the fonts, asked for the 4 left, drop an entry of 4, which their multiplier counts at 6.
+      expect([dropped, asked, fonts.countedBytes]).toStrictEqual([[20], [4], 6]);
+      expect([outer.usedBytes, inner.usedBytes]).toStrictEqual(ledger === 'outer' ? [98, 21] : [65, 58]);
+    }
+  });
+
   it('refuses to nest a ledger that has counted something, or in a ledger that already has one nested in it', () => {
     const { outer } = chain();
     const counted = new HeldBytes();
