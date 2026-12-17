@@ -15,7 +15,7 @@ import { sourceEvaluator } from '../color/profilePipeline.ts';
 import { readContentByteSpans } from '../content/contentOperations.ts';
 import { pageContent } from '../content/pageContent.ts';
 import { internalsOf } from '../document/documentInternals.ts';
-import { allocateBytes } from '../error/allocation.ts';
+import { allocateBytes, copiedBytes } from '../error/allocation.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
@@ -447,7 +447,7 @@ const planGrayShadings = (
       }
       return gray(values);
     });
-    plans.push({ name: Uint8Array.from(operand.bytes), ...planned });
+    plans.push({ name: copiedBytes(operand.bytes, 'the bytes of a name'), ...planned });
   }
   return plans;
 };
@@ -545,13 +545,21 @@ const planGrayXObjects = (scan: MaskScan, walk: GrayWalk): ReadonlyArray<GrayXOb
     }
     const subtype = nameOf(scan.internals.objects.deref(object.dictionary.get(SUBTYPE)));
     if (subtype === 'Form') {
-      plans.push(planGrayForm(scan, { name: Uint8Array.from(operand.bytes), reference, form: object, walk, recurse: child => planGrayXObjects(scan, child) }));
+      plans.push(
+        planGrayForm(scan, {
+          name: copiedBytes(operand.bytes, 'the bytes of a name'),
+          reference,
+          form: object,
+          walk,
+          recurse: child => planGrayXObjects(scan, child),
+        }),
+      );
       continue;
     }
     if (subtype !== 'Image') {
       throw new UnsupportedFeatureError('luminosity mask XObject subtype is unsupported');
     }
-    const planned = planGrayImage(scan, { name: Uint8Array.from(operand.bytes), image: object, resources, paintGray: walk.paintGray });
+    const planned = planGrayImage(scan, { name: copiedBytes(operand.bytes, 'the bytes of a name'), image: object, resources, paintGray: walk.paintGray });
     if (planned !== undefined) {
       plans.push(planned);
     }
@@ -713,7 +721,7 @@ const planRgbLuminosityMask = (
   scan.resources.push({
     owner,
     resources,
-    stateName: Uint8Array.from(name),
+    stateName: copiedBytes(name, 'the bytes of a name'),
     state,
     mask: convertBackdrop(mask, backdropGray),
     group: groupReference.objectNumber,
@@ -741,7 +749,7 @@ const planMask = (scan: MaskScan, input: { owner: PdfReference; resources: PdfDi
       scan.resources.push({
         owner,
         resources,
-        stateName: Uint8Array.from(name),
+        stateName: copiedBytes(name, 'the bytes of a name'),
         state,
         mask: maskValue.entries,
         group: groupForm.reference.objectNumber,

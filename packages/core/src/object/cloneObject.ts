@@ -4,6 +4,8 @@ import type { PdfDirectObject, PdfObject, ReadonlyPdfDictionary, ReadonlyPdfDire
 import type { PdfObject as PublicPdfObject } from './publicObject.ts';
 import type { StreamBytes } from './streamBytes.ts';
 
+import { copiedBytes } from '../error/allocation.ts';
+
 import { copiedDictionaryEntries } from './pdfDictionaryEntries.ts';
 import { copyStreamBytes } from './streamBytes.ts';
 import { DEFAULT_COPY_LIMITS, ValueWalk } from './valueWalk.ts';
@@ -27,7 +29,7 @@ type Open =
 
 const copyScalar = (value: Leaf): PdfDirectObject => {
   if (value.kind === 'name' || value.kind === 'string' || value.kind === 'invalid') {
-    return { ...value, bytes: Uint8Array.from(value.bytes) };
+    return { ...value, bytes: copiedBytes(value.bytes, 'the bytes of a copied value') };
   }
   if (value.kind === 'real' && typeof value.value !== 'number') {
     const { numerator, denominator } = value.value;

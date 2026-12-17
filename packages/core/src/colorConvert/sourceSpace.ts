@@ -6,6 +6,7 @@ import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
 
 import { internalsOf } from '../document/documentInternals.ts';
+import { copiedBytes } from '../error/allocation.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { decodedData } from '../font/fontValues.ts';
@@ -223,7 +224,7 @@ const lookupBytes = (context: ResolveContext, value: PdfDirectObject | undefined
 const readLookup = (context: ResolveContext, value: PdfDirectObject | undefined): Uint8Array => {
   const lookup = deref(context, value);
   if (lookup?.kind === 'string') {
-    return Uint8Array.from(lookup.bytes);
+    return copiedBytes(lookup.bytes, 'an Indexed lookup');
   }
   if (lookup?.kind === 'stream') {
     const internals = internalsOf(context.document);
@@ -234,7 +235,7 @@ const readLookup = (context: ResolveContext, value: PdfDirectObject | undefined)
     if (typeof decoded === 'string') {
       return invalid(`Indexed lookup cannot be read: ${decoded}`);
     }
-    return Uint8Array.from(decoded);
+    return copiedBytes(decoded, 'an Indexed lookup');
   }
   return invalid('Indexed lookup is not a byte string or stream');
 };
@@ -256,7 +257,7 @@ const colorantNames = (context: ResolveContext, value: PdfDirectObject | undefin
     if (first?.kind !== 'name') {
       return invalid('Separation colorant name is invalid');
     }
-    return [Uint8Array.from(first.bytes)];
+    return [copiedBytes(first.bytes, 'the bytes of a name')];
   }
   if (first?.kind !== 'array') {
     return invalid('DeviceN colorant names are invalid');
@@ -267,7 +268,7 @@ const colorantNames = (context: ResolveContext, value: PdfDirectObject | undefin
     if (name?.kind !== 'name') {
       return invalid('DeviceN colorant name is invalid');
     }
-    bytes.push(Uint8Array.from(name.bytes));
+    bytes.push(copiedBytes(name.bytes, 'the bytes of a name'));
   }
   return bytes;
 };

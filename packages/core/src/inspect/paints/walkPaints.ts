@@ -35,6 +35,7 @@ import { holdDocument, nestHeld } from '../../document/documentHeld.ts';
 import { heldBytesCap, internalsOf, processedBytesCap, withCappedDocumentOperation } from '../../document/documentInternals.ts';
 import { HeldBytes } from '../../document/heldBytes.ts';
 import { currentMeter } from '../../document/operation.ts';
+import { copiedBytes } from '../../error/allocation.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { shownValue } from '../../error/shownValue.ts';
 import { FONT_CACHE_HELD } from '../../font/boundedFonts.ts';
@@ -490,7 +491,7 @@ class PaintWalker {
         family,
         colorant: colorantText(bytes),
         get colorantBytes(): Uint8Array {
-          return Uint8Array.from(bytes);
+          return copiedBytes(bytes, 'the bytes of a colorant name');
         },
       });
     }
@@ -503,7 +504,7 @@ class PaintWalker {
         family,
         colorants: Object.freeze(names.map(({ bytes }) => colorantText(bytes))),
         get colorantBytes(): ReadonlyArray<Uint8Array> {
-          return names.map(({ bytes }) => Uint8Array.from(bytes));
+          return names.map(({ bytes }) => copiedBytes(bytes, 'the bytes of a colorant name'));
         },
       });
     }

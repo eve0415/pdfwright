@@ -15,6 +15,7 @@ import { IDENTITY, multiply } from '../../content/matrix.ts';
 import { countedObject, FAILED_EVALUATION_BYTES } from '../../content/tintTransform.ts';
 import { unreadable } from '../../content/unreadable.ts';
 import { currentMeter } from '../../document/operation.ts';
+import { allocate, allocateBytes } from '../../error/allocation.ts';
 import { HeldMirror } from '../../error/heldCount.ts';
 import { ParseError } from '../../error/parseError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
@@ -647,7 +648,7 @@ export class PaintColours {
       );
     }
     const { outputs, width } = this.evaluate(key, entry, inputs, space.components);
-    const table = new Uint8Array(inputs.length * 3);
+    const table = allocateBytes(inputs.length * 3, 'the sRGB samples of a shading');
     for (let index = 0; index < inputs.length; index++) {
       const [red, green, blue] = this.convert(space, Array.from(outputs.subarray(index * width, index * width + width)));
       table[index * 3] = red;
@@ -737,7 +738,7 @@ export class PaintColours {
             );
           }
           this.makeRoom(counted);
-          outputs = new Float64Array(inputs.length * width);
+          outputs = allocate(Float64Array, inputs.length * width, 'the outputs of the functions of a shading');
         }
         outputs.set(sample, index * width);
       }
