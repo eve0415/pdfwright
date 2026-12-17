@@ -1,6 +1,6 @@
 import { ParseError } from '../../error/parseError.ts';
 
-/** Big-endian reads of a font program's bytes, which throw ParseError past the end of the view so that a reader of a table can turn damage into a reason. */
+/** Big-endian reads of a font program's bytes, which throw ParseError with reason `font-truncated` and the missing byte's offset past the end of the view, so that a reader of a table can turn damage into a reason. */
 export interface SfntReader {
   readonly u8: (offset: number) => number;
   readonly u16: (offset: number) => number;
@@ -12,7 +12,7 @@ export const sfntReader = (data: Uint8Array): SfntReader => {
   const byte = (offset: number): number => {
     const value = data[offset];
     if (value === undefined || offset < 0) {
-      throw new ParseError(`the program ends before byte ${String(offset)}`, offset);
+      throw new ParseError(`the program ends before byte ${String(offset)}`, offset, 'font-truncated');
     }
     return value;
   };
@@ -26,13 +26,13 @@ export const sfntReader = (data: Uint8Array): SfntReader => {
 
 /**
  * The bytes of a table of a TrueType or OpenType program, found in its table directory: sfntVersion, numTables, three search fields, then 16-byte records of tag, checksum, offset and length (the OpenType specification's font file chapter).
- * Undefined when the program has no such table; ParseError when the program is not a TrueType or OpenType font or the table runs past its end.
+ * Undefined when the program has no such table; ParseError with reason `font-invalid` when the program is not a TrueType or OpenType font, and with reason `font-truncated` when the directory or the table runs past its end.
  */
 export const findTable = (data: Uint8Array, tag: string): Uint8Array | undefined => {
   const read = sfntReader(data);
   const version = read.u32(0);
   if (version !== 0x00_01_00_00 && version !== 0x74_72_75_65 && version !== 0x4f_54_54_4f) {
-    throw new ParseError('the program is not a TrueType or OpenType font', 0);
+    throw new ParseError('the program is not a TrueType or OpenType font', 0, 'font-invalid');
   }
   const count = read.u16(4);
   for (let index = 0; index < count; index++) {
@@ -44,7 +44,7 @@ export const findTable = (data: Uint8Array, tag: string): Uint8Array | undefined
     const offset = read.u32(record + 8);
     const length = read.u32(record + 12);
     if (offset + length > data.length) {
-      throw new ParseError(`the ${tag} table runs past the end of the program`, 0);
+      throw new ParseError(`the ${tag} table runs past the end of the program`, 0, 'font-truncated');
     }
     return data.subarray(offset, offset + length);
   }

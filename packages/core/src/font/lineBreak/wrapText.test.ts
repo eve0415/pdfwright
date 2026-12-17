@@ -11,9 +11,9 @@ import { lineBreaks } from './lineBreaks.ts';
 import { wrapText } from './wrapText.ts';
 
 // A caller without type checking can pass any value, so the tests do.
-const untyped = (text: unknown, measure: unknown, maxWidth: unknown): Array<WrappedLine> =>
+const untyped = (text: unknown, measure: unknown, maxWidth: unknown, options?: unknown): Array<WrappedLine> =>
   // @ts-expect-error -- a caller without type checking can pass any value.
-  wrapText(text, measure, maxWidth);
+  wrapText(text, measure, maxWidth, options);
 
 // Widths that differ per character, so that a piece measured at the wrong boundary changes the sum.
 const WEIGHTS = new Map([
@@ -28,6 +28,7 @@ const WEIGHTS = new Map([
   [' ', 5],
   ['漢', 13],
   ['ぁ', 4],
+  ['〜', 3],
   ['、', 17],
   ['「', 2],
   ['\u200B', 0],
@@ -167,6 +168,40 @@ describe('wrapText', () => {
       { text: 'ぁ漢', start: 3, end: 5, width: 1500 },
     ]);
     expect(calls).toStrictEqual(['漢ぁぁ', '漢', '漢ぁ\u200B', 'ぁ', '漢']);
+  });
+
+  it('breaks at the opportunities of the strictness it is given, strict by default', () => {
+    // lineBreaks gives 漢〜漢ぁ the offsets [2, 4] under strict, [1, 2, 4] under normal and [1, 2, 3, 4] under loose; 13 is the width of 漢.
+    const strict = [
+      { text: '漢〜', start: 0, end: 2, width: 16 },
+      { text: '漢ぁ', start: 2, end: 4, width: 17 },
+    ];
+    expect(wrapText('漢〜漢ぁ', weigh, 13)).toStrictEqual(strict);
+    expect(wrapText('漢〜漢ぁ', weigh, 13, {})).toStrictEqual(strict);
+    expect(wrapText('漢〜漢ぁ', weigh, 13, { strictness: 'strict' })).toStrictEqual(strict);
+    expect(wrapText('漢〜漢ぁ', weigh, 13, { strictness: 'normal' })).toStrictEqual([
+      { text: '漢', start: 0, end: 1, width: 13 },
+      { text: '〜', start: 1, end: 2, width: 3 },
+      { text: '漢ぁ', start: 2, end: 4, width: 17 },
+    ]);
+    expect(wrapText('漢〜漢ぁ', weigh, 13, { strictness: 'loose' })).toStrictEqual([
+      { text: '漢', start: 0, end: 1, width: 13 },
+      { text: '〜', start: 1, end: 2, width: 3 },
+      { text: '漢', start: 2, end: 3, width: 13 },
+      { text: 'ぁ', start: 3, end: 4, width: 4 },
+    ]);
+  });
+
+  it('refuses options that are not an object and a strictness other than strict, normal and loose', () => {
+    for (const options of [null, 'loose', 42]) {
+      expect(() => untyped('ab', weigh, 10, options)).toThrow(InvalidArgumentError);
+      expect(() => untyped('ab', weigh, 10, options)).toThrow(expect.objectContaining({ reason: 'wrap-text-input', argument: 'options' }));
+    }
+    expect(() => untyped('ab', weigh, 10, { strictness: 'anywhere' })).toThrow(InvalidArgumentError);
+    expect(() => untyped('ab', weigh, 10, { strictness: 'anywhere' })).toThrow(
+      expect.objectContaining({ reason: 'wrap-text-input', argument: 'options.strictness' }),
+    );
+    expect(untyped('ab', weigh, 10, { strictness: undefined })).toStrictEqual([{ text: 'ab', start: 0, end: 2, width: 18 }]);
   });
 
   it('refuses a text that is not a string, a measure that is not a function and a maxWidth below 0', () => {
