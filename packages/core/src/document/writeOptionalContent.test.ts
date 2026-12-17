@@ -255,6 +255,34 @@ describe('writing optional content', () => {
     },
   );
 
+  it('restores the enclosing scope save depth when a nested scope ends', () => {
+    const document = createDocument();
+    const outer = document.optionalContentGroup('Outer');
+    const inner = document.optionalContentGroup('Inner');
+    const page = document.addPage({ mediaBox });
+    page.draw(content => {
+      content.optionalContent(outer, drawing => {
+        drawing.save();
+        drawing.optionalContent(inner, nested => {
+          nested.save();
+          paint(nested);
+          nested.restore();
+        });
+        drawing.restore();
+      });
+      content.save();
+      content.restore();
+    });
+    const unmatched = (): void => {
+      page.draw(content => {
+        content.optionalContent(outer, paint);
+        content.restore();
+      });
+    };
+    expect(unmatched).toThrow(ValidationError);
+    expect(unmatched).toThrow(expect.objectContaining({ reason: undefined }));
+  });
+
   it('propagates a callback error and refuses to finish a draw that caught it', () => {
     const document = createDocument();
     const group = document.optionalContentGroup('Art');
