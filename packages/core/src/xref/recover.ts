@@ -8,6 +8,7 @@ import type { LexContext, LexLimits } from '../parse/lexer.ts';
 import type { LoadWarning } from '../parse/loadWarning.ts';
 import type { DecodedObjectStream, ObjectStreamContext } from './objectStream.ts';
 
+import { loadHolders } from '../document/loadHeld.ts';
 import { currentMeter } from '../document/operation.ts';
 import { allocate, allocateBytes } from '../error/allocation.ts';
 import { ParseError } from '../error/parseError.ts';
@@ -90,13 +91,25 @@ const RADIX = 1 << RADIX_BITS;
 class CopyTable {
   count = 0;
   private capacity = INITIAL_CAPACITY;
-  private objectNumbers = new Uint32Array(INITIAL_CAPACITY);
-  private generations = new Uint32Array(INITIAL_CAPACITY);
-  private locations = new Float64Array(INITIAL_CAPACITY);
-  private carriers = new Int32Array(INITIAL_CAPACITY);
-  private starts = new Float64Array(INITIAL_CAPACITY);
-  private ends = new Float64Array(INITIAL_CAPACITY);
-  private digests = new Uint32Array(INITIAL_CAPACITY);
+  private objectNumbers: Uint32Array;
+  private generations: Uint32Array;
+  private locations: Float64Array;
+  private carriers: Int32Array;
+  private starts: Float64Array;
+  private ends: Float64Array;
+  private digests: Uint32Array;
+
+  constructor() {
+    // A bounded load counts each row the table has room for at ROW_CHARGE, the figure `maxRecoveredObjects` documents for the row a copy keeps, before the columns are allocated.
+    loadHolders()?.copies.reserve(ROW_CHARGE * INITIAL_CAPACITY);
+    this.objectNumbers = new Uint32Array(INITIAL_CAPACITY);
+    this.generations = new Uint32Array(INITIAL_CAPACITY);
+    this.locations = new Float64Array(INITIAL_CAPACITY);
+    this.carriers = new Int32Array(INITIAL_CAPACITY);
+    this.starts = new Float64Array(INITIAL_CAPACITY);
+    this.ends = new Float64Array(INITIAL_CAPACITY);
+    this.digests = new Uint32Array(INITIAL_CAPACITY);
+  }
 
   add(copy: Copy): void {
     if (this.count === this.capacity) {
@@ -112,7 +125,11 @@ class CopyTable {
     this.digests[row] = copy.digest;
   }
 
+  // Growth holds the old columns beside the new until the copy ends, so a bounded load counts both rows until then.
   private grow(): void {
+    const old = this.capacity;
+    const holders = loadHolders();
+    holders?.copies.reserve(ROW_CHARGE * 2 * old);
     this.capacity *= 2;
     const what = 'the table of recovered copies';
     this.objectNumbers = grown(this.objectNumbers, allocate(Uint32Array, this.capacity, what));
@@ -122,6 +139,7 @@ class CopyTable {
     this.starts = grown(this.starts, allocate(Float64Array, this.capacity, what));
     this.ends = grown(this.ends, allocate(Float64Array, this.capacity, what));
     this.digests = grown(this.digests, allocate(Uint32Array, this.capacity, what));
+    holders?.copies.release(ROW_CHARGE * old);
   }
 
   /** Every row, in order of object number and, within one object, in the order found: a stable radix sort of the object numbers, which fit in 32 bits, linear in the rows. */
@@ -488,8 +506,8 @@ class Scanner {
   // Readable copies found so far.
   private recovered = 0;
 
-  // Where each stream whose Length does not hold ends, from an index of the reconstruction's own, which charges what it reads as the document's index does and keeps every entry until the reconstruction ends, so that it reads each block at most once.
-  private readonly endstreams: EndstreamIndex;
+  // Where each stream whose Length does not hold ends, from an index of the reconstruction's own, which charges what it reads as the document's index does and keeps every entry until the reconstruction ends, so that it reads each block at most once, unless a bounded load has no room for it (maxLoadHeldBytes), when it keeps what fits and reads the rest again.
+  readonly endstreams: EndstreamIndex;
 
   constructor(source: ByteSource, context: RecoveryContext) {
     // The file is scanned as it is held, one buffer, segments or pages, and stream data is taken from it as a range, so that no copy of the file or of a stream is made.
@@ -1010,7 +1028,21 @@ const reportExtendsCycles = (streams: ReadonlyArray<ExtendsLink>, context: Objec
  * Each copy is kept as the digest of its value and where its span is, so a reconstruction holds neither parsed values nor decoded object streams beyond the one it reads; copies with equal digests are read again to compare them, keeping the bytes of their spans in object streams.
  */
 export const reconstructIndex = (input: ByteSource, context: RecoveryContext): Reconstruction => {
+  const holders = loadHolders();
+  const copies = holders?.copies;
+  const before = copies?.rawBytes ?? 0;
   const scanner = new Scanner(input, context);
+  const detach = holders?.holdScanIndex(scanner.endstreams);
+  try {
+    return reconstructWith(scanner, context);
+  } finally {
+    // The copies' rows and the scan's index are let go once the index is built from them.
+    detach?.();
+    copies?.release(copies.rawBytes - before);
+  }
+};
+
+const reconstructWith = (scanner: Scanner, context: RecoveryContext): Reconstruction => {
   scanner.scan();
   // ISO 32000-1:2008, 7.6.1: an Encrypt entry makes the document encrypted, and its object streams cannot be decoded without decrypting them, so encryption is checked first.
   refuseEncryption(scanner.trailers);

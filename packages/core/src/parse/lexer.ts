@@ -1,9 +1,11 @@
 import type { ByteView, LocatedSpan } from '../bytes/spanView.ts';
+import type { HeldCount } from '../error/heldCount.ts';
 import type { InvalidObjectReason } from '../object/pdfObject.ts';
 import type { LoadWarning } from './loadWarning.ts';
 
 import { byteAt, SpanView } from '../bytes/spanView.ts';
 import { allocateBytes } from '../error/allocation.ts';
+import { parseStringsCount } from '../error/heldCount.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { STOP_POLL_BYTES } from '../error/workBudget.ts';
@@ -278,6 +280,9 @@ export class Lexer {
   values = 0;
   // Decoded bytes of the strings and names read so far, which maxObjectBytes bounds.
   private allocated = 0;
+  // The count of a bounded load the strings read so far take through, and what they have taken.
+  private heldIn: HeldCount | undefined = undefined;
+  private heldBytes = 0;
   // Where the token being read started, or -1 between tokens.
   private scanFrom = -1;
   private peeked: Token | undefined = undefined;
@@ -704,9 +709,27 @@ export class Lexer {
     };
   }
 
+  /** Gives back what this lexer's strings took from the holders of a bounded load, once the parse that read them ends, as chargeLexer does. */
+  releaseHeld(): void {
+    this.heldIn?.release(this.heldBytes);
+    this.heldBytes = 0;
+  }
+
   // Allocates the bytes a count pass found and fills them with the decode pass; a decode pass that throws, as a read of the source can, counts the string as scanned.
+  // A bounded load counts the string before it is allocated, until the parse ends (releaseHeld), so that the strings of one value in progress count together.
   private decoded(counted: StringCount, what: string, decode: (target: Uint8Array) => void): Uint8Array {
     this.allocated += counted.length;
+    const strings = parseStringsCount();
+    if (strings !== undefined) {
+      try {
+        strings.reserve(counted.length);
+      } catch (error: unknown) {
+        this.stopAt(counted.end);
+        throw error;
+      }
+      this.heldIn = strings;
+      this.heldBytes += counted.length;
+    }
     const target = allocateBytes(counted.length, what);
     try {
       decode(target);
