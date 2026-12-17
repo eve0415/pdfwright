@@ -57,6 +57,7 @@ export class WholeCallFonts {
         chargesCMapProblems: this.includeToUnicodeWarnings,
         held: nothing,
         counts: false,
+        compares: false,
         sharesName: this.source.objects.sharesName,
         sharedByEdits: [],
         residency: { kept: true, onDrop: [] },
