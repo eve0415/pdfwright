@@ -54,9 +54,9 @@ const covers = textPdfBytes({
   objects: cidFont(),
 });
 
-// A page showing two glyphs of a Type 3 font under a clip, inside a marked-content sequence with an MCID, whose procedure paints a filled square after a d1 (ISO 32000-1:2008, 9.6.5, Table 113).
+// A page showing three glyphs of a Type 3 font in three shows of one glyph under a clip, inside a marked-content sequence with an MCID, whose procedure paints a filled square after a d1 (ISO 32000-1:2008, 9.6.5, Table 113), so that each show's pending glyph replaces the one before it.
 const type3 = textPdfBytes({
-  pages: [{ content: 'q 0 0 50 50 re W n BT /F3 10 Tf 1 1 Td /P <</MCID 3>> BDC (aa) Tj EMC ET Q', resources: '/Font<</F3 110 0 R>>' }],
+  pages: [{ content: 'q 0 0 50 50 re W n BT /F3 10 Tf 1 1 Td /P <</MCID 3>> BDC (a) Tj (a) Tj (a) Tj EMC ET Q', resources: '/Font<</F3 110 0 R>>' }],
   objects: [
     {
       number: 110,
@@ -201,7 +201,7 @@ describe('extractText under a held-bytes ledger with a bound', () => {
 
   it('counts the texts and marked content of a record, and the Type 3 glyphs waiting for their procedure', () => {
     expect(holders(type3)).toStrictEqual({
-      peak: 16_669,
+      peak: 17_536,
       holders: {
         ...documentHolders(112),
         'The font metrics lookups': [0, 0],
@@ -209,8 +209,9 @@ describe('extractText under a held-bytes ledger with a bound', () => {
         'The font programs': [0, 0],
         'The optional content': [0, 0],
         // 733 bytes a glyph: 608, a byte of code, two bytes for each of its text and its encoding text, a, and 120 for its one marked-content sequence.
-        'The glyph records': [1466, 0],
-        'The glyph boxes': [672, 0],
+        'The glyph records': [2199, 0],
+        'The glyph boxes': [1008, 0],
+        // 136 bytes for the glyph of the show being added and 136 for the one of the show before it, which the added one replaces.
         'The pending Type 3 glyphs': [272, 0],
         'The covers': [0, 0],
         'The cover index': [0, 0],
@@ -235,7 +236,7 @@ describe('extractText under a held-bytes ledger with a bound', () => {
       [glyphs(3), 17_795],
       [glyphs(3), 14_162],
       [covers, 46_659],
-      [type3, 16_668],
+      [type3, 17_535],
     ] as const) {
       const held = new HeldBytes({ maxBytes, reason: 'max-held-bytes', call: 'extractText' });
       expect(() => extracted(bytes, {}, held)).toThrow(expect.objectContaining({ reason: 'max-held-bytes' }));
