@@ -496,7 +496,7 @@ const layerOf = (kind: LayerKind, data: Uint8Array, size: number, fails: boolean
   };
 };
 
-// A later filter's data, possibly followed by bytes it does not read, cut at a position and encoded by an earlier filter that ends or fails after it.
+// A later filter's data, possibly followed by bytes it does not read, cut at a position, for an earlier filter to encode.
 const twoStageArbitrary = fc.record({
   data: fc.uint8Array({ maxLength: 30 }),
   later: fc.constantFrom<LayerKind>('AHx', 'RL', 'Fl'),
@@ -504,7 +504,6 @@ const twoStageArbitrary = fc.record({
   after: fc.uint8Array({ maxLength: 6 }),
   cut: fc.nat(),
   earlier: fc.constantFrom<LayerKind>('AHx', 'RL', 'Fl'),
-  earlierFails: fc.boolean(),
   size: fc.integer({ min: 1, max: 9 }),
 });
 
@@ -548,24 +547,27 @@ describe('streamedChunks', () => {
     });
     it("throws the first failure in streaming order through two filters: the later filter's own, none where it ends first, or the earlier filter's once the later has read all of that filter's output", () => {
       fc.assert(
-        fc.property(twoStageArbitrary, ({ data, later, laterFails, after, cut, earlier, earlierFails, size }) => {
+        fc.property(twoStageArbitrary, ({ data, later, laterFails, after, cut, earlier, size }) => {
           const second = layerOf(later, data, size, laterFails);
           // Bytes after the later filter's data only where it reads no further than its own end or failure.
           const input = concat([second.encoded, Number.isFinite(second.stop) ? after : new Uint8Array()]);
           const length = cut % (input.length + 1);
           const output = input.subarray(0, length);
-          const first = layerOf(earlier, output, size, earlierFails);
-          // The oracle decodes the earlier filter whole, which outputs `output` and then ends or fails, and the later filter over that output alone.
-          const firstWhole = decodeWhole(streamOf(first.encoded, [first.link]));
-          expect(firstWhole.error === undefined ? firstWhole.bytes : undefined).toStrictEqual(earlierFails ? undefined : output);
           const secondAlone = decodeWhole(streamOf(output, [second.link]));
-          const needsMore =
-            firstWhole.error === undefined
-              ? { bytes: secondAlone.error === undefined ? secondAlone.bytes : second.written(length), failure: failure(secondAlone.error) }
-              : { bytes: second.written(length), failure: failure(firstWhole.error) };
-          const expected = length >= second.stop ? { bytes: data, failure: second.fails ? failure(secondAlone.error) : undefined } : needsMore;
-          const streamed = decodeStreamed(streamOf(first.encoded, [first.link, second.link]));
-          expect({ bytes: streamed.bytes, failure: failure(streamed.error) }).toStrictEqual(expected);
+          // Each case runs with an earlier filter that ends after `output` and with one that fails after it, so the later filter's own failure is also checked against a failing earlier filter.
+          for (const earlierFails of [false, true]) {
+            const first = layerOf(earlier, output, size, earlierFails);
+            // The oracle decodes the earlier filter whole, which outputs `output` and then ends or fails, and the later filter over that output alone.
+            const firstWhole = decodeWhole(streamOf(first.encoded, [first.link]));
+            expect(firstWhole.error === undefined ? firstWhole.bytes : undefined).toStrictEqual(earlierFails ? undefined : output);
+            const needsMore =
+              firstWhole.error === undefined
+                ? { bytes: secondAlone.error === undefined ? secondAlone.bytes : second.written(length), failure: failure(secondAlone.error) }
+                : { bytes: second.written(length), failure: failure(firstWhole.error) };
+            const expected = length >= second.stop ? { bytes: data, failure: second.fails ? failure(secondAlone.error) : undefined } : needsMore;
+            const streamed = decodeStreamed(streamOf(first.encoded, [first.link, second.link]));
+            expect({ bytes: streamed.bytes, failure: failure(streamed.error) }).toStrictEqual(expected);
+          }
         }),
       );
     });
