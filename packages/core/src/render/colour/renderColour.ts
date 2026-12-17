@@ -2,6 +2,7 @@ import type { ColorSource, ColorTransformOptions } from '../../color/createColor
 import type { Counted } from '../../content/tintTransform.ts';
 import type { DocumentInternals } from '../../document/documentInternals.ts';
 import type { HeldCount, HeldMultiplier } from '../../error/heldCount.ts';
+import type { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts';
 import type { FontSource } from '../../font/fontValues.ts';
 import type { FunctionResolver, PdfFunction } from '../../function/pdfFunction.ts';
 import type { IccProfile } from '../../icc/iccProfile.ts';
@@ -24,7 +25,7 @@ import { InvalidProfileError } from '../../error/invalidProfileError.ts';
 import { ParseError } from '../../error/parseError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { isSourceRefusal } from '../../error/workBudget.ts';
-import { decodedData, dictionaryOf, latin1, numberOf } from '../../font/fontValues.ts';
+import { decodedDataOrError, dictionaryOf, latin1, numberOf } from '../../font/fontValues.ts';
 import { pdfFunctionReader } from '../../function/pdfFunction.ts';
 import { parseIccProfile } from '../../icc/iccProfile.ts';
 import { colorSpaceChannels } from '../../icc/iccStructure.ts';
@@ -32,7 +33,7 @@ import { nameIs } from '../../object/nameBytes.ts';
 import { pdfName } from '../../object/pdfObject.ts';
 import { functionEvaluationCost } from '../functionEvaluationCost.ts';
 import { DEFAULT_KEPT_STATE_SCALE_BYTES, scaledBound, scaledCount } from '../keptStateScale.ts';
-import { functionStreamBytes, meteredFunctionStream } from '../page/paintColour.ts';
+import { functionStreamBytes, meteredFunctionStream, rethrowUndecodable } from '../page/paintColour.ts';
 import { quotedName } from '../page/renderWarnings.ts';
 
 import { defaultCmykProfile } from './defaultCmykProfile.ts';
@@ -59,7 +60,7 @@ export interface RenderColourWarning {
     | 'colour-space-unreadable'
     | 'colorant-not-omitted';
   readonly detail: string;
-  /** The `reason` of the error behind the warning, where it carries one, as an InvalidProfileError does; `color-space-bytes` for a `colour-space-unreadable` space refused because what it read or built counts more than the 16 MiB the kept spaces may count in all. */
+  /** The `reason` of the error behind the warning, where it carries one, as an InvalidProfileError does; `color-space-bytes` for a `colour-space-unreadable` space refused because what it read or built counts more than the 16 MiB the kept spaces may count in all. A warning that a space lacks a part carries the reason of the read of that part that failed, such as `xref-entry-offset` for an object not at its cross-reference offset or `stream-data` and `stream-filter` for a stream that cannot be decoded: the space itself, an ICCBased profile stream or its N, an Indexed hival or lookup, a CalGray, CalRGB or Lab dictionary or its WhitePoint and a Separation or DeviceN tint transform (ISO 32000-1:2008, 8.6.5.2, 8.6.5.3, 8.6.5.4, 8.6.5.5, 8.6.6.3 to 8.6.6.5); a part that falls back to a default when it cannot be read, such as Gamma, Matrix or Range, lends no reason, and neither does a part of a base or alternate space, which warns of its own. */
   readonly reason?: string;
 }
 
@@ -210,6 +211,14 @@ const unusable = (error: unknown): boolean =>
 const detailOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 const reasonOf = (error: unknown): string | undefined =>
   error instanceof Error && 'reason' in error && typeof error.reason === 'string' ? error.reason : undefined;
+
+// The errors that make an object unreadable (`unreadable`).
+type Unreadable = ParseError | UnsupportedFeatureError;
+// What a read whose failure a warning reports gives: the object, undefined for a null or absent one, or the error that made it unreadable, whose reason the warning carries.
+type ReadOrError = PdfObject | Unreadable | undefined;
+const objectOf = (read: ReadOrError): PdfObject | undefined => (unreadable(read) ? undefined : read);
+// The first of `reads` that failed, the error a warning reporting what they lack carries.
+const failureOf = (...reads: ReadonlyArray<unknown>): Unreadable | undefined => reads.find(unreadable);
 
 // The colours one resolver keeps converted for paints, each by the space it was converted in and that space's own components exactly, those past them being ignored by the conversion: at most MEMO_COLOURS colours for all the resolver's spaces together, whose keys hold at most MEMO_KEY_CHARACTERS characters in all, however many components each space has, dropped all at once when either bound would be passed. A colour whose key alone passes the bound is converted each time.
 class ConvertedColours {
@@ -1010,12 +1019,31 @@ export class RenderColours {
 
   // The object `value` names, counted in the reading of the kept space being built when it is read through a reference, and then the object that reading first read through the reference; undefined for a null or unreadable object.
   private read(value: PdfObject | undefined): PdfObject | undefined {
-    const object = this.uncounted(value);
-    return object !== undefined && value?.kind === 'reference' ? this.note(object, value) : object;
+    return objectOf(this.readOrError(value));
+  }
+
+  // The object `value` names as `read` gives it, or the ParseError or UnsupportedFeatureError that made it unreadable, for a read whose failure a warning reports with that error's reason.
+  private readOrError(value: PdfObject | undefined): ReadOrError {
+    const object = this.uncountedOrError(value);
+    return object !== undefined && !unreadable(object) && value?.kind === 'reference' ? this.note(object, value) : object;
+  }
+
+  // The object `value` names as `read` gives it, throwing the error that made it unreadable.
+  private readOrThrow(value: PdfObject | undefined): PdfObject | undefined {
+    const object = this.readOrError(value);
+    if (unreadable(object)) {
+      throw object;
+    }
+    return object;
   }
 
   // The object `value` names, undefined for a null or unreadable object, without counting it.
   private uncounted(value: PdfObject | undefined): PdfObject | undefined {
+    return objectOf(this.uncountedOrError(value));
+  }
+
+  // The object `value` names as `uncounted` gives it, or the error that made it unreadable.
+  private uncountedOrError(value: PdfObject | undefined): ReadOrError {
     if (value?.kind !== 'reference') {
       return value;
     }
@@ -1026,7 +1054,7 @@ export class RenderColours {
       if (!unreadable(error)) {
         throw error;
       }
-      return undefined;
+      return error;
     }
   }
 
@@ -1069,12 +1097,20 @@ export class RenderColours {
   }
 
   private numbers(value: PdfObject | undefined, length: number): Array<number> | undefined {
-    const array = this.read(value);
+    const numbers = this.numbersOrError(value, length);
+    return Array.isArray(numbers) ? numbers : undefined;
+  }
+
+  // The numbers as `numbers` reads them, or the error that made the array or the first of its items that failed unreadable, every item read all the same.
+  private numbersOrError(value: PdfObject | undefined, length: number): Array<number> | Unreadable | undefined {
+    const read = this.readOrError(value);
+    const array = objectOf(read);
     if (array?.kind !== 'array' || array.items.length !== length) {
-      return undefined;
+      return failureOf(read);
     }
-    const values = array.items.map(item => numberOf(this.read(item)));
-    return values.every(item => item !== undefined && Number.isFinite(item)) ? values.map(item => item ?? 0) : undefined;
+    const items = array.items.map(item => this.readOrError(item));
+    const values = items.map(item => numberOf(objectOf(item)));
+    return values.every(item => item !== undefined && Number.isFinite(item)) ? values.map(item => item ?? 0) : failureOf(...items);
   }
 
   private srgb(): IccProfile {
@@ -1109,10 +1145,11 @@ export class RenderColours {
     };
   }
 
+  // A stream's decoded data, counted; one that cannot be decoded throws the error decoding threw, of its class and with its reason, its message after `the stream cannot be decoded: ` (ISO 32000-1:2008, 7.3.8.2, Table 5, and 7.4).
   private decoded(stream: PdfObject & { readonly kind: 'stream' }): Uint8Array {
-    const data = decodedData(this.document, stream);
-    if (typeof data === 'string') {
-      throw new ParseError(`the stream cannot be decoded: ${data}`, 0);
+    const data = decodedDataOrError(this.document, stream);
+    if (unreadable(data)) {
+      return rethrowUndecodable('the stream cannot be decoded', data);
     }
     this.count(data.byteLength);
     return data;
@@ -1254,12 +1291,15 @@ export class RenderColours {
     this.checkDepth(scope.depth);
     // Spaces where Default spaces apply are kept, a name given directly by its family, unless longer than any name need be, and any other space, a name given through a reference among them, by its object; the others are parts of a kept space, whose reading counts what they read.
     if (!scope.defaults) {
+      let failure: Unreadable | undefined = undefined;
       const built = this.part(() => {
-        const value = this.read(space);
+        const read = this.readOrError(space);
+        failure = failureOf(read);
+        const value = objectOf(read);
         return value === undefined ? undefined : this.build(value, resources, scope);
       });
       if (built === undefined) {
-        this.warn('colour-space-unreadable', 'the colour space is missing');
+        this.warn('colour-space-unreadable', 'the colour space is missing', failure);
         return UNREADABLE;
       }
       return built;
@@ -1279,6 +1319,7 @@ export class RenderColours {
     // Every object a kept space reads, the space itself among them unless it is a name, and every stream it decodes is counted in its reading.
     const reading: Reading = { objects: new Map(), first: new Map(), bytes: 0, held: 0, chain: { bytes: 0, held: 0 } };
     const keyed: KeyFound = { key: undefined };
+    let failure: Unreadable | undefined = undefined;
     // A space read through a reference, here or by the caller, is remembered as refused under that reference, which stays the same however often the document parses the space again.
     const at = space?.kind === 'reference' ? keyOf(space) : scope.reference;
     const { drops } = this.ledger;
@@ -1290,7 +1331,9 @@ export class RenderColours {
       try {
         found = this.within(reading, () => {
           // The space is counted once its key is found, so that a space refused for what reading it alone counts is kept under that key and not read again.
-          const value = this.uncounted(space);
+          const read = this.uncountedOrError(space);
+          failure = failureOf(read);
+          const value = objectOf(read);
           if (value === undefined) {
             return undefined;
           }
@@ -1314,7 +1357,7 @@ export class RenderColours {
         return this.keepRefused(keyed.key, at, resources, this.deepest - scope.depth);
       }
       if (found === undefined) {
-        this.warn('colour-space-unreadable', 'the colour space is missing');
+        this.warn('colour-space-unreadable', 'the colour space is missing', failure);
         return UNREADABLE;
       }
       if ('known' in found) {
@@ -1463,11 +1506,13 @@ export class RenderColours {
 
   private icc(value: PdfDirectObject | undefined, resources: PdfDictionaryEntries | undefined, scope: Scope): Resolved {
     // ISO 32000-1:2008, 8.6.5.5, Table 66: N is 1, 3 or 4, Range defaults to 0 to 1 for each component, and Alternate, or else the device space of N components, is used for a profile the reader cannot use.
-    const stream = this.read(value);
+    const streamRead = this.readOrError(value);
+    const stream = objectOf(streamRead);
     const dictionary = stream?.kind === 'stream' ? stream.dictionary : undefined;
-    const components = numberOf(this.read(dictionary?.get(N)));
+    const componentsRead = this.readOrError(dictionary?.get(N));
+    const components = numberOf(objectOf(componentsRead));
     if (stream?.kind !== 'stream' || dictionary === undefined || (components !== 1 && components !== 3 && components !== 4)) {
-      this.warn('colour-space-unreadable', 'an ICCBased space has no profile stream with N of 1, 3 or 4');
+      this.warn('colour-space-unreadable', 'an ICCBased space has no profile stream with N of 1, 3 or 4', failureOf(streamRead, componentsRead));
       return UNREADABLE;
     }
     const given = this.numbers(dictionary.get(RANGE), components * 2);
@@ -1519,13 +1564,16 @@ export class RenderColours {
 
   private calibrated(family: 'CalGray' | 'CalRGB', value: PdfDirectObject | undefined): Resolved {
     // ISO 32000-1:2008, 8.6.5.2 and 8.6.5.3: WhitePoint is required; Gamma defaults to 1 and Matrix to the identity.
-    const dictionary = dictionaryOf(this.read(value));
-    const white = this.numbers(dictionary?.get(WHITE_POINT), 3);
+    const dictionaryRead = this.readOrError(value);
+    const dictionary = dictionaryOf(objectOf(dictionaryRead));
+    const white = this.numbersOrError(dictionary?.get(WHITE_POINT), 3);
     const components = family === 'CalGray' ? 1 : 3;
+    if (!Array.isArray(white)) {
+      // The reason of the dictionary or WhitePoint read that failed, if one did.
+      this.warn('calibrated-space-unusable', `${family} has no WhitePoint of three numbers`, failureOf(dictionaryRead, white));
+      return holdingNothing(this.device(deviceOf(components)), this.converted);
+    }
     try {
-      if (white === undefined) {
-        throw new InvalidArgumentError(`${family} has no WhitePoint of three numbers`);
-      }
       const whitePoint = { x: white[0] ?? 0, y: white[1] ?? 0, z: white[2] ?? 0 };
       let source: ColorSource;
       if (family === 'CalGray') {
@@ -1562,11 +1610,12 @@ export class RenderColours {
 
   private lab(value: PdfDirectObject | undefined): Resolved {
     // ISO 32000-1:2008, 8.6.5.4, Table 65: L* is 0 to 100, Range bounds a* and b*, -100 to 100 by default, and the components decode to XYZ under the space's WhitePoint, which is then adapted to the PCS white as CalGray and CalRGB are (ICC.1:2022, Annex E.3).
-    const dictionary = dictionaryOf(this.read(value));
-    const white = this.numbers(dictionary?.get(WHITE_POINT), 3);
-    const [whiteX = 0, whiteY = 0, whiteZ = 0] = white ?? [];
+    const dictionaryRead = this.readOrError(value);
+    const dictionary = dictionaryOf(objectOf(dictionaryRead));
+    const white = this.numbersOrError(dictionary?.get(WHITE_POINT), 3);
+    const [whiteX = 0, whiteY = 0, whiteZ = 0] = Array.isArray(white) ? white : [];
     if (!(whiteX > 0 && whiteY === 1 && whiteZ > 0)) {
-      this.warn('colour-space-unreadable', 'a Lab space has no WhitePoint with positive X and Z and Y of 1');
+      this.warn('colour-space-unreadable', 'a Lab space has no WhitePoint with positive X and Z and Y of 1', failureOf(dictionaryRead, white));
       return UNREADABLE;
     }
     const whitePoint = { x: whiteX, y: whiteY, z: whiteZ };
@@ -1600,20 +1649,24 @@ export class RenderColours {
     if (base.space.kind === 'omitted') {
       return omitted(1, true);
     }
-    const hival = this.read(items[2]);
-    const lookup = this.read(items[3]);
+    const hivalRead = this.readOrError(items[2]);
+    const hival = objectOf(hivalRead);
+    const lookupRead = this.readOrError(items[3]);
+    const lookup = objectOf(lookupRead);
     let table: Uint8Array | undefined;
+    let undecoded: Unreadable | undefined = undefined;
     try {
       table = lookup?.kind === 'string' ? lookup.bytes : lookup?.kind === 'stream' ? this.decoded(lookup) : undefined;
     } catch (error: unknown) {
       if (!unreadable(error)) {
         throw error;
       }
+      undecoded = error;
     }
     const baseConverter = base.converter;
-    // 8.6.6.3: hival is an integer from 0 to 255 and the lookup holds m × (hival + 1) bytes.
+    // 8.6.6.3: hival is an integer from 0 to 255 and the lookup holds m × (hival + 1) bytes. The warning carries the reason of the hival or lookup read, or the lookup decode, that failed, and never one of the base, which warns of its own.
     if (baseConverter === undefined || hival?.kind !== 'integer' || hival.value < 0 || hival.value > 255 || table === undefined) {
-      this.warn('colour-space-unreadable', 'an Indexed space has no usable base, hival or lookup');
+      this.warn('colour-space-unreadable', 'an Indexed space has no usable base, hival or lookup', failureOf(hivalRead, lookupRead, undecoded));
       return UNREADABLE;
     }
     const entries = hival.value + 1;
@@ -1722,11 +1775,13 @@ export class RenderColours {
     };
     let tint: PdfFunction | undefined;
     let cost = 0;
+    let failure: unknown = undefined;
     try {
       const transform = items[3];
       if (transform !== undefined) {
         ({ fn: tint, cost } = builtFunction(transform, {
-          read: value => this.read(value),
+          // An object of the tint transform that cannot be read fails its build with the error that says why: the reader refuses an absent one all the same (`functionReads`).
+          read: value => this.readOrThrow(value),
           counted: object => this.countOf(object),
           decoded: stream => ({ data: this.decoded(stream), written: 0 }),
           charges: 'values',
@@ -1738,9 +1793,11 @@ export class RenderColours {
       if (!unusable(error)) {
         throw error;
       }
+      failure = error;
     }
+    // ISO 32000-1:2008, 8.6.6.4 and 8.6.6.5: the warning carries the reason of the error the tint transform's build failed with; an alternate space that cannot be read warns of its own.
     if (alternateConverter === undefined || tint === undefined) {
-      this.warn('colour-space-unreadable', `a ${family} space has no usable alternate space or tint transform`);
+      this.warn('colour-space-unreadable', `a ${family} space has no usable alternate space or tint transform`, failure);
       return UNREADABLE;
     }
     const tintTransform = tint;

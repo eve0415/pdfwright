@@ -1,9 +1,11 @@
 import type { DocumentInternals } from '../../document/documentInternals.ts';
+import type { LoadedDocument } from '../../document/loadDocument.ts';
 import type { IccProfile } from '../../icc/iccProfile.ts';
 import type { PdfDictionaryEntries } from '../../object/pdfDictionaryEntries.ts';
 import type { PdfObject } from '../../object/pdfObject.ts';
 import type { TestObject } from '../../testing/pdfBuilder.ts';
 import type { TextPdf } from '../../testing/textPdf.ts';
+import type { RenderedPage } from '../renderPage.ts';
 import type { ColourMode, RenderColourWarning, RenderColoursOptions, RenderSpace } from './renderColour.ts';
 
 import fc from 'fast-check';
@@ -30,8 +32,10 @@ import { pdfArray, pdfInteger, pdfName, pdfReference, pdfString } from '../../ob
 import { writeGtsPdfxOutputIntent } from '../../pdfx/writeOutputIntent.ts';
 import { gammaCurveTag, iccProfileBytes, matrixLutTag, rawIccProfileBytes, sampledCurveTag, xyzTag } from '../../testing/iccProfileBytes.ts';
 import { inOperation } from '../../testing/inOperation.ts';
-import { latin1Bytes, latin1Text, streamBody } from '../../testing/pdfBuilder.ts';
+import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../../testing/pdfBuilder.ts';
 import { textPdfBytes } from '../../testing/textPdf.ts';
+import { loadMisplaced } from '../../testing/unreadableContent.ts';
+import { renderPage } from '../renderPage.ts';
 
 import { defaultCmykProfile } from './defaultCmykProfile.ts';
 import { OmittedColorants } from './omittedColorants.ts';
@@ -2838,5 +2842,212 @@ describe('objects a space reads through a reference', () => {
       parses: [1, 1],
       names: [['C'.repeat(1000), 'M'.repeat(1000), 'Y', 'M'.repeat(1000), 'Y', 'M'.repeat(1000)]],
     });
+  });
+});
+
+// Data that FlateDecode refuses for its zlib header (RFC 1950, 2.2).
+const NOT_DEFLATE = 'not deflate data at all';
+const CS0 = "colour space /CS0, which has no object number, in the page's content: ";
+const CS1 = "colour space /CS1, which has no object number, in the page's content: ";
+const DEFAULT_RGB = "colour space /DefaultRGB, which has no object number, in the page's content: ";
+const DEFAULT_GRAY = "colour space /DefaultGray, which has no object number, in the page's content: ";
+const INDEXED = 'an Indexed space has no usable base, hival or lookup';
+const NO_PROFILE = 'an ICCBased space has no profile stream with N of 1, 3 or 4';
+const NO_TINT = 'a Separation space has no usable alternate space or tint transform';
+const MISPLACED_9 = 'object 9 is not at its cross-reference offset';
+// A type 2 tint transform from one tint to DeviceCMYK magenta.
+const TINT = '<</FunctionType 2/Domain[0 1]/C0[0 0 0 0]/C1[0 1 0 0]/N 1>>';
+const D65 = '[0.9505 1 1.089]';
+
+// A 10 by 10 page whose content is `content`, under the resources `resources` and the catalog entries `catalog`, with `objects` beside it.
+const onePage = (resources: string, content: string, objects: ReadonlyArray<TestObject>, catalog = ''): Array<TestObject> => [
+  { number: 1, body: `<</Type/Catalog/Pages 2 0 R${catalog}>>` },
+  { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+  { number: 3, body: `<</Type/Page/Parent 2 0 R/MediaBox[0 0 10 10]/Resources<<${resources}>>/Contents 4 0 R>>` },
+  { number: 4, body: streamBody('', content) },
+  ...objects,
+];
+// The page's objects loaded under headerValidation on-read with the cross-reference entries of `misplaced` one byte past their objects, so that reading one fails with `xref-entry-offset`.
+const misplacedIn =
+  (objects: ReadonlyArray<TestObject>, misplaced: ReadonlyArray<number>): (() => LoadedDocument) =>
+  () =>
+    loadMisplaced([{ xref: 'classic', objects, trailer: '/Root 1 0 R' }], misplaced);
+// The page's objects with `packed` in object stream 20, whose data is not the Flate data its Filter names.
+const packedIn =
+  (objects: ReadonlyArray<TestObject>, packed: ReadonlyArray<TestObject>): (() => LoadedDocument) =>
+  () =>
+    loadDocument(
+      buildPdf([{ xref: 'stream', objects, objectStreams: [{ number: 20, members: packed, dictionary: '/Filter/FlateDecode' }], trailer: '/Root 1 0 R' }])
+        .bytes,
+    );
+const FIT = { size: { kind: 'fit', width: 10, height: 10 } } as const;
+// The warnings of the page as the renderer names its colour spaces, with those the content interpreter raises after them.
+const warningsIn = (load: () => LoadedDocument): RenderedPage['warnings'] => renderPage(load(), 0, FIT).warnings;
+// Fills the page with CS0 at the colour `colour`.
+const fillCs0 = (colour: string): string => `/CS0 cs ${colour} sc 0 0 10 10 re f`;
+const cs0 = (space: string): string => `/ColorSpace<</CS0${space}>>`;
+
+describe('the reasons of colour warnings', () => {
+  it.each([
+    [
+      'an Indexed lookup that is misplaced',
+      misplacedIn(onePage(cs0('[/Indexed/DeviceRGB 1 9 0 R]'), fillCs0('1'), [{ number: 9, body: '<ff000000ff00>' }]), [9]),
+      [{ kind: 'colour-space-unreadable', detail: `${CS0}${INDEXED}`, reason: 'xref-entry-offset' }],
+    ],
+    [
+      'an Indexed lookup that does not inflate',
+      misplacedIn(onePage(cs0('[/Indexed/DeviceRGB 1 9 0 R]'), fillCs0('1'), [{ number: 9, body: streamBody('/Filter/FlateDecode', NOT_DEFLATE) }]), []),
+      [{ kind: 'colour-space-unreadable', detail: `${CS0}${INDEXED}`, reason: 'stream-data' }],
+    ],
+    [
+      'an Indexed lookup through a filter that is not decoded',
+      misplacedIn(onePage(cs0('[/Indexed/DeviceRGB 1 9 0 R]'), fillCs0('1'), [{ number: 9, body: streamBody('/Filter/JBIG2Decode', 'xxxxxx') }]), []),
+      [{ kind: 'colour-space-unreadable', detail: `${CS0}${INDEXED}`, reason: 'stream-filter' }],
+    ],
+    [
+      'an Indexed hival that is misplaced',
+      misplacedIn(onePage(cs0('[/Indexed/DeviceRGB 9 0 R<ff0000>]'), fillCs0('0'), [{ number: 9, body: '0' }]), [9]),
+      [{ kind: 'colour-space-unreadable', detail: `${CS0}${INDEXED}`, reason: 'xref-entry-offset' }],
+    ],
+    [
+      'an ICCBased profile stream that is misplaced',
+      misplacedIn(onePage(cs0('[/ICCBased 9 0 R]'), fillCs0('1 0 0'), [iccStream(9, 3, fograBytes)]), [9]),
+      [
+        { kind: 'colour-space-unreadable', detail: `${CS0}${NO_PROFILE}`, reason: 'xref-entry-offset' },
+        { kind: 'content-unreadable', detail: `an object cannot be read: ${MISPLACED_9}`, reason: 'xref-entry-offset' },
+      ],
+    ],
+    [
+      'an ICCBased profile stream that does not inflate',
+      misplacedIn(onePage(cs0('[/ICCBased 9 0 R]'), fillCs0('1 0 0'), [{ number: 9, body: streamBody('/N 3/Filter/FlateDecode', NOT_DEFLATE) }]), []),
+      [{ kind: 'icc-profile-unusable', detail: `${CS0}the stream cannot be decoded: invalid zlib header`, reason: 'stream-data' }],
+    ],
+    [
+      'an ICCBased N that is misplaced',
+      misplacedIn(
+        onePage(cs0('[/ICCBased 9 0 R]'), fillCs0('1 0 0'), [
+          { number: 9, body: streamBody('/N 10 0 R', 'x') },
+          { number: 10, body: '3' },
+        ]),
+        [10],
+      ),
+      [
+        { kind: 'colour-space-unreadable', detail: `${CS0}${NO_PROFILE}`, reason: 'xref-entry-offset' },
+        { kind: 'content-unreadable', detail: 'an object cannot be read: object 10 is not at its cross-reference offset', reason: 'xref-entry-offset' },
+      ],
+    ],
+    [
+      'a Separation tint transform that is misplaced',
+      misplacedIn(onePage(cs0('[/Separation/Spot/DeviceCMYK 9 0 R]'), fillCs0('1'), [{ number: 9, body: TINT }]), [9]),
+      [{ kind: 'colour-space-unreadable', detail: `${CS0}${NO_TINT}`, reason: 'xref-entry-offset' }],
+    ],
+    [
+      'a Separation tint transform that does not inflate',
+      misplacedIn(
+        onePage(cs0('[/Separation/Spot/DeviceCMYK 9 0 R]'), fillCs0('1'), [
+          { number: 9, body: streamBody('/FunctionType 0/Domain[0 1]/Range[0 1 0 1 0 1 0 1]/Size[2]/BitsPerSample 8/Filter/FlateDecode', NOT_DEFLATE) },
+        ]),
+        [],
+      ),
+      [{ kind: 'colour-space-unreadable', detail: `${CS0}${NO_TINT}`, reason: 'stream-data' }],
+    ],
+    [
+      'a Separation alternate space that is misplaced, which the warning of the missing space reports',
+      misplacedIn(onePage(cs0(`[/Separation/Spot 9 0 R${TINT}]`), fillCs0('1'), [{ number: 9, body: '/DeviceCMYK' }]), [9]),
+      [
+        { kind: 'colour-space-unreadable', detail: `${CS0}the colour space is missing`, reason: 'xref-entry-offset' },
+        { kind: 'colour-space-unreadable', detail: `${CS0}${NO_TINT}` },
+      ],
+    ],
+    [
+      'an alternate space that is misplaced inside a Default space, which the warning of the missing space reports',
+      misplacedIn(onePage(`/ColorSpace<</DefaultGray[/Separation/Spot 9 0 R${TINT}]>>`, '0.5 g 0 0 10 10 re f', [{ number: 9, body: '/DeviceCMYK' }]), [9]),
+      [
+        { kind: 'colour-space-unreadable', detail: `${DEFAULT_GRAY}the colour space is missing`, reason: 'xref-entry-offset' },
+        { kind: 'colour-space-unreadable', detail: `${DEFAULT_GRAY}${NO_TINT}` },
+        { kind: 'default-space-unusable', detail: `${DEFAULT_GRAY}the Default space for DeviceGray is not a colour space of 1 components` },
+      ],
+    ],
+    [
+      'a CalRGB dictionary that is misplaced',
+      misplacedIn(onePage(cs0('[/CalRGB 9 0 R]'), fillCs0('1 0 0'), [{ number: 9, body: `<</WhitePoint${D65}>>` }]), [9]),
+      [{ kind: 'calibrated-space-unusable', detail: `${CS0}CalRGB has no WhitePoint of three numbers`, reason: 'xref-entry-offset' }],
+    ],
+    [
+      'a CalRGB dictionary in an object stream that does not inflate',
+      packedIn(onePage(cs0('[/CalRGB 9 0 R]'), fillCs0('1 0 0'), []), [{ number: 9, body: `<</WhitePoint${D65}>>` }]),
+      [{ kind: 'calibrated-space-unusable', detail: `${CS0}CalRGB has no WhitePoint of three numbers`, reason: 'stream-data' }],
+    ],
+    [
+      'a CalRGB WhitePoint that is misplaced',
+      misplacedIn(onePage(cs0('[/CalRGB<</WhitePoint 9 0 R>>]'), fillCs0('1 0 0'), [{ number: 9, body: D65 }]), [9]),
+      [{ kind: 'calibrated-space-unusable', detail: `${CS0}CalRGB has no WhitePoint of three numbers`, reason: 'xref-entry-offset' }],
+    ],
+    [
+      'a CalGray WhitePoint item that is misplaced',
+      misplacedIn(onePage(cs0('[/CalGray<</WhitePoint[0.9505 9 0 R 1.089]>>]'), fillCs0('1'), [{ number: 9, body: '1' }]), [9]),
+      [{ kind: 'calibrated-space-unusable', detail: `${CS0}CalGray has no WhitePoint of three numbers`, reason: 'xref-entry-offset' }],
+    ],
+    [
+      'a Lab dictionary that is misplaced',
+      misplacedIn(onePage(cs0('[/Lab 9 0 R]'), fillCs0('50 0 0'), [{ number: 9, body: `<</WhitePoint${D65}>>` }]), [9]),
+      [
+        { kind: 'colour-space-unreadable', detail: `${CS0}a Lab space has no WhitePoint with positive X and Z and Y of 1`, reason: 'xref-entry-offset' },
+        { kind: 'content-unreadable', detail: `an object cannot be read: ${MISPLACED_9}`, reason: 'xref-entry-offset' },
+      ],
+    ],
+    [
+      'a DefaultRGB profile stream that is misplaced, whose Default space warning has no reason of its own',
+      misplacedIn(onePage('/ColorSpace<</DefaultRGB[/ICCBased 9 0 R]>>', '1 0 0 rg 0 0 10 10 re f', [iccStream(9, 3, fograBytes)]), [9]),
+      [
+        { kind: 'colour-space-unreadable', detail: `${DEFAULT_RGB}${NO_PROFILE}`, reason: 'xref-entry-offset' },
+        { kind: 'default-space-unusable', detail: `${DEFAULT_RGB}the Default space for DeviceRGB is not a colour space of 3 components` },
+      ],
+    ],
+    [
+      'a DefaultRGB profile stream that does not inflate',
+      misplacedIn(
+        onePage('/ColorSpace<</DefaultRGB[/ICCBased 9 0 R]>>', '1 0 0 rg 0 0 10 10 re f', [
+          { number: 9, body: streamBody('/N 3/Filter/FlateDecode', NOT_DEFLATE) },
+        ]),
+        [],
+      ),
+      [{ kind: 'icc-profile-unusable', detail: `${DEFAULT_RGB}the stream cannot be decoded: invalid zlib header`, reason: 'stream-data' }],
+    ],
+    [
+      'an output intent profile that does not inflate',
+      misplacedIn(
+        onePage('', `${C1} k 0 0 10 10 re f`, [{ number: 9, body: streamBody('/N 4/Filter/FlateDecode', NOT_DEFLATE) }], outputIntents(['GTS_PDFX', 9])),
+        [],
+      ),
+      [{ kind: 'output-intent-unusable', detail: 'the stream cannot be decoded: invalid zlib header', reason: 'stream-data' }],
+    ],
+  ])('warns of %s with the reason of the read that failed', (_name, load, warnings) => {
+    expect(warningsIn(load)).toStrictEqual(warnings);
+  });
+
+  it('gives no reason for an Indexed space whose hival is out of range, which warns with the detail of an unreadable lookup', () => {
+    expect(warningsIn(misplacedIn(onePage(cs0('[/Indexed/DeviceRGB 300<ff0000>]'), fillCs0('0'), []), []))).toStrictEqual([
+      { kind: 'colour-space-unreadable', detail: `${CS0}${INDEXED}` },
+    ]);
+  });
+
+  it('gives the reason only to the space whose read failed, of two on one page', () => {
+    const resources = '/ColorSpace<</CS0[/Indexed/DeviceRGB 1 9 0 R]/CS1[/Indexed/DeviceRGB 300<ff0000>]>>';
+    const content = '/CS0 cs 0 sc 0 0 5 5 re f /CS1 cs 0 sc 5 5 5 5 re f';
+    expect(warningsIn(misplacedIn(onePage(resources, content, [{ number: 9, body: '<ff000000ff00>' }]), [9]))).toStrictEqual([
+      { kind: 'colour-space-unreadable', detail: `${CS0}${INDEXED}`, reason: 'xref-entry-offset' },
+      { kind: 'colour-space-unreadable', detail: `${CS1}${INDEXED}` },
+    ]);
+  });
+
+  it('lends no reason to an Indexed warning from a misplaced Gamma of its base, which falls back to 1 and draws', () => {
+    // ISO 32000-1:2008, 8.6.5.2: Gamma defaults to 1, so a CalGray space whose Gamma cannot be read is drawn.
+    const calGray = `[/CalGray<</WhitePoint${D65}/Gamma 9 0 R>>]`;
+    const gamma = [{ number: 9, body: '2.2' }];
+    expect([
+      warningsIn(misplacedIn(onePage(cs0(calGray), fillCs0('1'), gamma), [9])),
+      warningsIn(misplacedIn(onePage(cs0(`[/Indexed${calGray} 300<00ff>]`), fillCs0('1'), gamma), [9])),
+    ]).toStrictEqual([[], [{ kind: 'colour-space-unreadable', detail: `${CS0}${INDEXED}` }]]);
   });
 });
