@@ -5,7 +5,7 @@ import type { PdfDirectObject } from '../../object/pdfObject.ts';
 import type { TestObject } from '../../testing/pdfBuilder.ts';
 import type { SyntheticCffGlyph, SyntheticCffOptions } from '../../testing/syntheticCff.ts';
 import type { SyntheticGlyph } from '../../testing/syntheticTrueType.ts';
-import type { CannotDrawReason, FontOutlines, GlyphOutlineResult, ProgramCannotDrawReason, ProgramStatus } from './fontOutlines.ts';
+import type { CannotDrawErrorReason, CannotDrawReason, FontOutlines, GlyphOutlineResult, ProgramCannotDrawReason, ProgramStatus } from './fontOutlines.ts';
 import type { GlyphPath, OutlineWork } from './glyphPath.ts';
 
 import { describe, expect, it } from 'vitest';
@@ -92,12 +92,30 @@ const outlinesOf = (
 // A result with its cannot-draw detail, which is prose, left out.
 type Summary =
   | Exclude<GlyphOutlineResult, { readonly kind: 'cannot-draw' }>
-  | { readonly kind: 'cannot-draw'; readonly reason: CannotDrawReason; readonly offset: number | undefined; readonly pdfWidth: number | undefined };
+  | {
+      readonly kind: 'cannot-draw';
+      readonly reason: CannotDrawReason;
+      readonly offset: number | undefined;
+      readonly pdfWidth: number | undefined;
+      readonly errorReason?: CannotDrawErrorReason;
+    };
+
+// The errorReason entry of a result, none when it has none.
+const errorReasonEntry = (errorReason: CannotDrawErrorReason | undefined): { readonly errorReason?: CannotDrawErrorReason } =>
+  errorReason === undefined ? {} : { errorReason };
 
 const summary = (result: GlyphOutlineResult): Summary =>
-  result.kind === 'cannot-draw' ? { kind: result.kind, reason: result.reason, offset: result.offset, pdfWidth: result.pdfWidth } : result;
+  result.kind === 'cannot-draw'
+    ? { kind: result.kind, reason: result.reason, offset: result.offset, pdfWidth: result.pdfWidth, ...errorReasonEntry(result.errorReason) }
+    : result;
 
-const cannotDraw = (reason: CannotDrawReason, pdfWidth: number | undefined, offset?: number): Summary => ({ kind: 'cannot-draw', reason, offset, pdfWidth });
+const cannotDraw = (reason: CannotDrawReason, pdfWidth: number | undefined, offset?: number, errorReason?: CannotDrawErrorReason): Summary => ({
+  kind: 'cannot-draw',
+  reason,
+  offset,
+  pdfWidth,
+  ...errorReasonEntry(errorReason),
+});
 
 const path = (verbs: ReadonlyArray<number>, points: ReadonlyArray<number>): GlyphPath => ({ verbs: Uint8Array.from(verbs), points: Float64Array.from(points) });
 
@@ -396,24 +414,35 @@ describe('cannot-draw', () => {
   const named = cffTable({ glyphs: NAMED_GLYPHS, keying: { kind: 'name', encoding: ROTATED } });
 
   it.each([
-    ['no embedded program', descriptor(32, ''), [], 'not-embedded'],
-    ['a FontFile Type 1 program', descriptor(32, '/FontFile 12 0 R'), [program('', latin1Bytes('%!PS-AdobeFont-1.0'))], 'type1'],
+    ['no embedded program', descriptor(32, ''), [], 'not-embedded', undefined],
+    ['a FontFile Type 1 program', descriptor(32, '/FontFile 12 0 R'), [program('', latin1Bytes('%!PS-AdobeFont-1.0'))], 'type1', undefined],
     [
       'a FontFile3 Subtype other than Type1C, CIDFontType0C and OpenType',
       descriptor(32, '/FontFile3 12 0 R'),
       [program('/Subtype/Type1', named)],
       'unsupported-program',
+      undefined,
     ],
-    ['a FontFile3 without a Subtype', descriptor(32, '/FontFile3 12 0 R'), [program('', named)], 'unsupported-program'],
-    ['a bare CFF2 program', descriptor(32, '/FontFile3 12 0 R'), [program('/Subtype/Type1C', Uint8Array.of(2, 0, 5, 0, 0))], 'cff2'],
-  ] as const)('gives the reason for %s, with the width from the font dictionary', (_, fontDescriptor, objects, reason) => {
-    expect(outlinesOf(simpleFont('Type1', WIDTHS), [fontDescriptor, ...objects], 'AB').map(summary)).toStrictEqual([
-      cannotDraw(reason, 500),
-      cannotDraw(reason, 250),
-    ]);
-  });
+    ['a FontFile3 without a Subtype', descriptor(32, '/FontFile3 12 0 R'), [program('', named)], 'unsupported-program', undefined],
+    ['a bare CFF2 program', descriptor(32, '/FontFile3 12 0 R'), [program('/Subtype/Type1C', Uint8Array.of(2, 0, 5, 0, 0))], 'cff2', 'font-cff2'],
+    [
+      'a synthetic CFF font',
+      descriptor(32, '/FontFile3 12 0 R'),
+      [program('/Subtype/Type1C', cffTable({ glyphs: NAMED_GLYPHS, extraDict: { top: [139, 12, 20] } }))],
+      'unsupported-program',
+      'font-cff-synthetic',
+    ],
+  ] as const)(
+    'gives the reason for %s, with the width from the font dictionary and the reason of the error behind it',
+    (_, fontDescriptor, objects, reason, errorReason) => {
+      expect(outlinesOf(simpleFont('Type1', WIDTHS), [fontDescriptor, ...objects], 'AB').map(summary)).toStrictEqual([
+        cannotDraw(reason, 500, undefined, errorReason),
+        cannotDraw(reason, 250, undefined, errorReason),
+      ]);
+    },
+  );
 
-  it('gives cff2 for an OpenType program with a CFF2 table and no CFF or glyf table', () => {
+  it('gives cff2, with no error reason, for an OpenType program with a CFF2 table and no CFF or glyf table, which is refused without an error', () => {
     const options = { name: 'Test', glyphs: CFF_GLYPHS, characters: [] };
     const bytes = syntheticSfnt(
       [...syntheticFontTables(options, 'cff', false), ['CFF2', [2, 0, 5, 0, 0]], ['maxp', [...u32(0x00_00_50_00), ...u16(CFF_GLYPHS.length)]]],
@@ -445,8 +474,8 @@ describe('cannot-draw', () => {
     // The Name INDEX, which must hold one name, starts after a header of 6 bytes.
     const bytes = cffTable({ glyphs: NAMED_GLYPHS, malformed: 'two-names', headerSize: 6 });
     expect(outlinesOf(simpleFont('Type1', WIDTHS), type1C(bytes), 'AB').map(summary)).toStrictEqual([
-      cannotDraw('damaged', 500, 6),
-      cannotDraw('damaged', 250, 6),
+      cannotDraw('damaged', 500, 6, 'font-invalid'),
+      cannotDraw('damaged', 250, 6, 'font-invalid'),
     ]);
   });
 
@@ -479,7 +508,7 @@ describe('cannot-draw', () => {
       ],
     });
     expect(outlinesOf(simpleFont('TrueType', `/Encoding/WinAnsiEncoding${WIDTHS}`), fontFile2(32, bytes), 'AB').map(summary)).toStrictEqual([
-      cannotDraw('damaged', 500, 46),
+      cannotDraw('damaged', 500, 46, 'font-truncated'),
       widthOf(TRUE_TYPE_OUTLINES[2], 250),
     ]);
   });
@@ -572,6 +601,7 @@ describe('a damaged built-in Encoding', () => {
           bytes[encoding] = 2;
           return encoding;
         }),
+      'font-invalid',
     ],
     [
       'a format 0 code count past the table',
@@ -580,6 +610,7 @@ describe('a damaged built-in Encoding', () => {
           bytes[encoding + 1] = 255;
           return encoding;
         }),
+      'font-truncated',
     ],
     [
       'a format 1 range count past the table',
@@ -588,6 +619,7 @@ describe('a damaged built-in Encoding', () => {
           bytes[encoding + 1] = 255;
           return encoding;
         }),
+      'font-truncated',
     ],
     [
       'supplements past the table',
@@ -597,12 +629,13 @@ describe('a damaged built-in Encoding', () => {
           bytes[encoding + 5] = 255;
           return encoding + 5;
         }),
+      'font-truncated',
     ],
-  ] as const)('gives damaged with the offset for %s, for every code the built-in encoding selects', (_, fixture) => {
+  ] as const)('gives damaged with the offset and the reason of the error for %s, for every code the built-in encoding selects', (_, fixture, errorReason) => {
     const { bytes, offset } = fixture();
     expect(outlinesOf(simpleFont('Type1', WIDTHS), type1C(bytes), 'AB').map(summary)).toStrictEqual([
-      cannotDraw('damaged', 500, offset),
-      cannotDraw('damaged', 250, offset),
+      cannotDraw('damaged', 500, offset, errorReason),
+      cannotDraw('damaged', 250, offset, errorReason),
     ]);
   });
 
@@ -612,7 +645,7 @@ describe('a damaged built-in Encoding', () => {
       return encoding;
     });
     expect(outlinesOf(simpleFont('Type1', `/Encoding<</Differences[66/A]>>${WIDTHS}`), type1C(bytes), 'AB').map(summary)).toStrictEqual([
-      cannotDraw('damaged', 500, offset),
+      cannotDraw('damaged', 500, offset, 'font-invalid'),
       widthOf(CFF_OUTLINES[1], 250),
     ]);
   });
@@ -645,7 +678,10 @@ describe('the program the descriptor embeds', () => {
 
   it('gives damaged, with no offset, for a program stream that cannot be decoded', () => {
     const objects = [descriptor(32, '/FontFile3 12 0 R'), { number: 12, body: streamBody('/Subtype/Type1C/Filter/FlateDecode', 'not deflate data') }];
-    expect(outlinesOf(simpleFont('Type1', WIDTHS), objects, 'AB').map(summary)).toStrictEqual([cannotDraw('damaged', 500), cannotDraw('damaged', 250)]);
+    expect(outlinesOf(simpleFont('Type1', WIDTHS), objects, 'AB').map(summary)).toStrictEqual([
+      cannotDraw('damaged', 500, undefined, 'stream-data'),
+      cannotDraw('damaged', 250, undefined, 'stream-data'),
+    ]);
   });
 
   it('gives damaged, with no offset, for an OpenType program with neither a CFF nor a glyf table', () => {
@@ -777,12 +813,15 @@ describe('the work counter', () => {
 });
 
 // A program status with its cannot-draw and not-kept details, which are prose, left out.
-type StatusSummary = { readonly kind: 'drawable' } | { readonly kind: 'cannot-draw'; readonly reason: ProgramCannotDrawReason } | { readonly kind: 'not-kept' };
+type StatusSummary =
+  | { readonly kind: 'drawable' }
+  | { readonly kind: 'cannot-draw'; readonly reason: ProgramCannotDrawReason; readonly errorReason?: CannotDrawErrorReason }
+  | { readonly kind: 'not-kept' };
 
 const statusSummary = (status: ProgramStatus): StatusSummary => {
   switch (status.kind) {
     case 'cannot-draw':
-      return { kind: status.kind, reason: status.reason };
+      return { kind: status.kind, reason: status.reason, ...errorReasonEntry(status.errorReason) };
     case 'not-kept':
       return { kind: status.kind };
     case 'drawable':
@@ -810,35 +849,63 @@ const readingOf = (
 const twice = (status: StatusSummary): readonly [StatusSummary, StatusSummary] => [status, status];
 
 const DRAWABLE = { kind: 'drawable' } as const;
-const refused = (reason: ProgramCannotDrawReason): StatusSummary => ({ kind: 'cannot-draw', reason });
+const refused = (reason: ProgramCannotDrawReason, errorReason?: CannotDrawErrorReason): StatusSummary => ({
+  kind: 'cannot-draw',
+  reason,
+  ...errorReasonEntry(errorReason),
+});
 
 describe('the program status', () => {
   const named = cffTable({ glyphs: NAMED_GLYPHS, keying: { kind: 'name', encoding: ROTATED } });
 
   it.each([
-    ['no embedded program', [descriptor(32, '')], 'not-embedded', undefined],
-    ['a FontFile Type 1 program', [descriptor(32, '/FontFile 12 0 R'), program('', latin1Bytes('%!PS-AdobeFont-1.0'))], 'type1', undefined],
-    ['a bare CFF2 program', [descriptor(32, '/FontFile3 12 0 R'), program('/Subtype/Type1C', Uint8Array.of(2, 0, 5, 0, 0))], 'cff2', undefined],
-    ['a FontFile3 Subtype that is not read', [descriptor(32, '/FontFile3 12 0 R'), program('/Subtype/Type1', named)], 'unsupported-program', undefined],
-    ['a program that cannot be read', type1C(cffTable({ glyphs: NAMED_GLYPHS, malformed: 'two-names' })), 'damaged', 4],
+    ['no embedded program', [descriptor(32, '')], 'not-embedded', undefined, undefined],
+    ['a FontFile Type 1 program', [descriptor(32, '/FontFile 12 0 R'), program('', latin1Bytes('%!PS-AdobeFont-1.0'))], 'type1', undefined, undefined],
+    ['a bare CFF2 program', [descriptor(32, '/FontFile3 12 0 R'), program('/Subtype/Type1C', Uint8Array.of(2, 0, 5, 0, 0))], 'cff2', undefined, 'font-cff2'],
+    [
+      'a FontFile3 Subtype that is not read',
+      [descriptor(32, '/FontFile3 12 0 R'), program('/Subtype/Type1', named)],
+      'unsupported-program',
+      undefined,
+      undefined,
+    ],
+    ['a program that cannot be read', type1C(cffTable({ glyphs: NAMED_GLYPHS, malformed: 'two-names' })), 'damaged', 4, 'font-invalid'],
     [
       'a program stream that cannot be decoded',
       [descriptor(32, '/FontFile3 12 0 R'), { number: 12, body: streamBody('/Subtype/Type1C/Filter/FlateDecode', 'not deflate data') }],
       'damaged',
       undefined,
+      'stream-data',
     ],
-    ['a FontFile2 whose object does not parse', [descriptor(32, '/FontFile2 12 0 R'), { number: 12, body: '<</Length 3>> ]]] ' }], 'damaged', undefined],
-    ['a FontFile3 whose object does not parse', [descriptor(32, '/FontFile3 12 0 R'), { number: 12, body: ') garbage (' }], 'damaged', undefined],
-    ['a FontFile whose object does not parse', [descriptor(32, '/FontFile 12 0 R'), { number: 12, body: '<</A <</B ' }], 'damaged', undefined],
+    [
+      'a program stream under JBIG2Decode, which is not decoded',
+      [descriptor(32, '/FontFile3 12 0 R'), { number: 12, body: streamBody('/Subtype/Type1C/Filter/JBIG2Decode', 'xyzxyz') }],
+      'damaged',
+      undefined,
+      'stream-filter',
+    ],
+    [
+      'a FontFile2 whose object does not parse',
+      [descriptor(32, '/FontFile2 12 0 R'), { number: 12, body: '<</Length 3>> ]]] ' }],
+      'damaged',
+      undefined,
+      undefined,
+    ],
+    ['a FontFile3 whose object does not parse', [descriptor(32, '/FontFile3 12 0 R'), { number: 12, body: ') garbage (' }], 'damaged', undefined, undefined],
+    ['a FontFile whose object does not parse', [descriptor(32, '/FontFile 12 0 R'), { number: 12, body: '<</A <</B ' }], 'damaged', undefined, undefined],
     [
       'a FontFile3 whose Subtype names an object that does not parse',
       [descriptor(32, '/FontFile3 12 0 R'), program('/Subtype 13 0 R', named), { number: 13, body: ') garbage (' }],
       'damaged',
       undefined,
+      undefined,
     ],
-  ] as const)('reports %s as a program that cannot be drawn', (_, objects, reason, offset) => {
+  ] as const)('reports %s as a program that cannot be drawn, with the reason of the error behind it', (_, objects, reason, offset, errorReason) => {
     // The Name INDEX of a program that cannot be read starts after its 4-byte header.
-    expect(readingOf(simpleFont('Type1', WIDTHS), objects, 'A')).toStrictEqual({ program: twice(refused(reason)), results: [cannotDraw(reason, 500, offset)] });
+    expect(readingOf(simpleFont('Type1', WIDTHS), objects, 'A')).toStrictEqual({
+      program: twice(refused(reason, errorReason)),
+      results: [cannotDraw(reason, 500, offset, errorReason)],
+    });
   });
 
   it('reports drawable for a program one of whose glyphs gives damaged', () => {
@@ -912,14 +979,16 @@ describe("a program read in place of the descriptor's", () => {
         trueType,
         'unsupported-program',
         undefined,
+        undefined,
       ],
-      ['a TrueType program under a CIDFontType0 descendant', type0Font('/Identity-H', CID_FONT_TYPE0), trueType, 'unsupported-program', undefined],
-      ['a bare name-keyed CFF program', type0Font('/Identity-H', CID_FONT_TYPE0), named, 'unsupported-program', undefined],
+      ['a TrueType program under a CIDFontType0 descendant', type0Font('/Identity-H', CID_FONT_TYPE0), trueType, 'unsupported-program', undefined, undefined],
+      ['a bare name-keyed CFF program', type0Font('/Identity-H', CID_FONT_TYPE0), named, 'unsupported-program', undefined, undefined],
       [
         'an OpenType name-keyed CFF program',
         type0Font('/Identity-H', CID_FONT_TYPE0),
         syntheticCff({ name: 'Test', glyphs: NAMED_GLYPHS, characters: [], keying: { kind: 'name', encoding: ROTATED } }),
         'unsupported-program',
+        undefined,
         undefined,
       ],
       [
@@ -935,13 +1004,21 @@ describe("a program read in place of the descriptor's", () => {
         ),
         'cff2',
         undefined,
+        undefined,
       ],
-      ['a program that cannot be read', type0Font('/Identity-H', CID_FONT_TYPE0), cffTable({ glyphs: NAMED_GLYPHS, malformed: 'two-names' }), 'damaged', 4],
-    ] as const)('uses no glyph of %s, for the whole font', (_, font, replacement, reason, offset) => {
+      [
+        'a program that cannot be read',
+        type0Font('/Identity-H', CID_FONT_TYPE0),
+        cffTable({ glyphs: NAMED_GLYPHS, malformed: 'two-names' }),
+        'damaged',
+        4,
+        'font-invalid',
+      ],
+    ] as const)('uses no glyph of %s, for the whole font', (_, font, replacement, reason, offset, errorReason) => {
       // Codes 1 and 2 are glyphs 1 and 2 of each program, by glyph index or through the charset of a name-keyed program; the Name INDEX of the program that cannot be read starts after its 4-byte header.
       expect(readingOf(font, [descriptor(4, '')], codes(1, 2), replacement)).toStrictEqual({
-        program: twice(refused(reason)),
-        results: [cannotDraw(reason, 1000, offset), cannotDraw(reason, 1000, offset)],
+        program: twice(refused(reason, errorReason)),
+        results: [cannotDraw(reason, 1000, offset, errorReason), cannotDraw(reason, 1000, offset, errorReason)],
       });
     });
   });
@@ -994,17 +1071,21 @@ describe("a program read in place of the descriptor's", () => {
         ),
         'damaged',
         undefined,
+        undefined,
       ],
-      ['a bare CFF2 program', Uint8Array.of(2, 0, 5, 0, 0), 'cff2', undefined],
+      ['a bare CFF2 program', Uint8Array.of(2, 0, 5, 0, 0), 'cff2', undefined, 'font-cff2'],
       // A bare CFF header holds 4 bytes, so three bytes end before its offSize byte at offset 3.
-      ['three bytes', Uint8Array.of(1, 0, 4), 'damaged', 3],
-      ['no bytes', new Uint8Array(), 'damaged', 0],
-    ] as const)('reports %s as a program that cannot be drawn, in place of a drawable embedded one', (_, replacement, reason, offset) => {
-      expect(readingOf(simpleFont('Type1', `/Encoding/WinAnsiEncoding${WIDTHS}`), type1C(named), 'AB', replacement)).toStrictEqual({
-        program: twice(refused(reason)),
-        results: [cannotDraw(reason, 500, offset), cannotDraw(reason, 250, offset)],
-      });
-    });
+      ['three bytes', Uint8Array.of(1, 0, 4), 'damaged', 3, 'font-truncated'],
+      ['no bytes', new Uint8Array(), 'damaged', 0, 'font-truncated'],
+    ] as const)(
+      'reports %s as a program that cannot be drawn, in place of a drawable embedded one, with the reason of the error behind it',
+      (_, replacement, reason, offset, errorReason) => {
+        expect(readingOf(simpleFont('Type1', `/Encoding/WinAnsiEncoding${WIDTHS}`), type1C(named), 'AB', replacement)).toStrictEqual({
+          program: twice(refused(reason, errorReason)),
+          results: [cannotDraw(reason, 500, offset, errorReason), cannotDraw(reason, 250, offset, errorReason)],
+        });
+      },
+    );
   });
 });
 

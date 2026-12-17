@@ -3,6 +3,7 @@ import type { TestObject } from '../../testing/pdfBuilder.ts';
 import type { SyntheticCffGlyph } from '../../testing/syntheticCff.ts';
 import type { SyntheticGlyph } from '../../testing/syntheticTrueType.ts';
 import type { MissingFont } from './drawText.ts';
+import type { RenderWarning } from './renderWarnings.ts';
 
 import { describe, expect, it } from 'vitest';
 
@@ -11,8 +12,9 @@ import { loadDocument } from '../../document/loadDocument.ts';
 import { ParseError } from '../../error/parseError.ts';
 import { latin1Bytes, streamBody } from '../../testing/pdfBuilder.ts';
 import { dictNumber, syntheticCff, syntheticCffTable } from '../../testing/syntheticCff.ts';
-import { syntheticTrueType } from '../../testing/syntheticTrueType.ts';
+import { syntheticFontTables, syntheticSfnt, syntheticTrueType, u16, u32 } from '../../testing/syntheticTrueType.ts';
 import { textPdfBytes } from '../../testing/textPdf.ts';
+import { loadMisplaced } from '../../testing/unreadableContent.ts';
 import { renderPage } from '../renderPage.ts';
 
 const PPI_72 = { kind: 'resolution', pixelsPerInch: 72 } as const;
@@ -797,6 +799,177 @@ describe('fontProvider', () => {
       thrown = error;
     }
     expect(thrown).toBe(value);
+  });
+});
+
+// ISO 32000-1:2008, 9.9: the font descriptor's FontFile2 or FontFile3 entry, object 102, holds the program; a reference whose cross-reference entry is misplaced fails as 7.5.4 describes.
+// Damaged, object 100, shows A from (1, 1); its descriptor is object 101, and `misplaced` lists the objects whose cross-reference entries point one byte past them.
+const programPage = (
+  subtype: string,
+  entry: string,
+  program: string,
+  objects: ReadonlyArray<TestObject> = [],
+  misplaced: ReadonlyArray<number> = [],
+): LoadedDocument =>
+  loadMisplaced(
+    [
+      {
+        xref: 'classic',
+        objects: [
+          { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+          { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+          { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 12 6]/Resources<</Font<</F1 100 0 R>>>>/Contents 4 0 R>>' },
+          { number: 4, body: streamBody('', 'BT /F1 10 Tf 1 1 Td (A) Tj ET') },
+          {
+            number: 100,
+            body: `<</Type/Font/Subtype/${subtype}/BaseFont/Damaged/Encoding/WinAnsiEncoding/FirstChar 65/LastChar 65/Widths[500]/FontDescriptor 101 0 R>>`,
+          },
+          { number: 101, body: `<</Type/FontDescriptor/FontName/Damaged/Flags 32/Ascent 300/Descent -100${entry}>>` },
+          { number: 102, body: program },
+          ...objects,
+        ],
+        trailer: '/Root 1 0 R',
+      },
+    ],
+    misplaced,
+  );
+
+const hexProgram = (dictionary: string, bytes: Uint8Array | ReadonlyArray<number>): string =>
+  streamBody(`${dictionary}/Filter/ASCIIHexDecode`, hex(Uint8Array.from(bytes)));
+describe('the reason on font-not-drawn for a program that cannot be drawn', () => {
+  const NOT_DEFLATE = 'not deflate data';
+  const NAMED: ReadonlyArray<SyntheticCffGlyph> = [{ advance: 0 }, { advance: 500, box: [0, 0, 300, 200], sid: 34 }];
+  // An OpenType program whose only outlines are a CFF2 table, which sfnt reading refuses without an error.
+  const cff2OpenType = syntheticSfnt(
+    [
+      ...syntheticFontTables({ name: 'Test', glyphs: NAMED, characters: [] }, 'cff', false),
+      ['CFF2', [2, 0, 5, 0, 0]],
+      ['maxp', [...u32(0x00_00_50_00), ...u16(NAMED.length)]],
+    ],
+    'cff',
+  );
+
+  interface Case {
+    readonly name: string;
+    readonly subtype: 'TrueType' | 'Type1';
+    readonly entry: string;
+    readonly program: string;
+    readonly objects?: ReadonlyArray<TestObject>;
+    readonly misplaced?: ReadonlyArray<number>;
+    readonly why: MissingFont['reason'];
+    readonly detail: string;
+    readonly reason?: string;
+  }
+
+  it.each([
+    {
+      name: 'a FontFile2 whose object is misplaced',
+      subtype: 'TrueType',
+      entry: '/FontFile2 102 0 R',
+      program: streamBody('', 'junk'),
+      misplaced: [102],
+      why: 'damaged',
+      detail: 'Damaged: damaged: the font program cannot be read: object 102 is not at its cross-reference offset',
+      reason: 'xref-entry-offset',
+    },
+    {
+      name: 'a FontFile2 whose data does not inflate',
+      subtype: 'TrueType',
+      entry: '/FontFile2 102 0 R',
+      program: streamBody('/Filter/FlateDecode', NOT_DEFLATE),
+      why: 'damaged',
+      detail: 'Damaged: damaged: the font program stream cannot be decoded: invalid zlib header',
+      reason: 'stream-data',
+    },
+    {
+      name: 'a FontFile2 whose DecodeParms object is misplaced',
+      subtype: 'TrueType',
+      entry: '/FontFile2 102 0 R',
+      program: streamBody('/Filter/FlateDecode/DecodeParms 103 0 R', NOT_DEFLATE),
+      objects: [{ number: 103, body: '<</Predictor 1>>' }],
+      misplaced: [103],
+      why: 'damaged',
+      detail: 'Damaged: damaged: the font program stream cannot be decoded: object 103 is not at its cross-reference offset',
+      reason: 'xref-entry-offset',
+    },
+    {
+      name: 'a FontFile2 under JBIG2Decode, which is not decoded',
+      subtype: 'TrueType',
+      entry: '/FontFile2 102 0 R',
+      program: streamBody('/Filter/JBIG2Decode', 'xyzxyz'),
+      why: 'damaged',
+      detail: 'Damaged: damaged: the font program stream cannot be decoded: the JBIG2Decode filter is not supported for decoding',
+      reason: 'stream-filter',
+    },
+    {
+      name: 'a FontFile2 of six bytes',
+      subtype: 'TrueType',
+      entry: '/FontFile2 102 0 R',
+      program: hexProgram('', [0, 1, 0, 0, 0, 9]),
+      why: 'damaged',
+      detail: 'Damaged: damaged: the program ends before byte 12',
+      reason: 'font-truncated',
+    },
+    {
+      name: 'a FontFile3 Type1C whose Name INDEX offSize is 114',
+      subtype: 'Type1',
+      entry: '/FontFile3 102 0 R',
+      program: hexProgram('/Subtype/Type1C', latin1Bytes('\u0001\u0000\u0004\u0004garbage')),
+      why: 'damaged',
+      detail: 'Damaged: damaged: the Name INDEX offSize 114 is not from 1 to 4',
+      reason: 'font-invalid',
+    },
+    {
+      name: 'a FontFile3 Type1C holding a synthetic font',
+      subtype: 'Type1',
+      entry: '/FontFile3 102 0 R',
+      program: hexProgram('/Subtype/Type1C', syntheticCffTable({ name: 'Test', characters: [], glyphs: NAMED, extraDict: { top: [139, 12, 20] } }).bytes),
+      why: 'unsupported-program',
+      detail: 'Damaged: unsupported-program: the CFF font is a synthetic font',
+      reason: 'font-cff-synthetic',
+    },
+    {
+      name: 'a FontFile3 Type1C holding CFF2 data',
+      subtype: 'Type1',
+      entry: '/FontFile3 102 0 R',
+      program: hexProgram('/Subtype/Type1C', [2, 0, 5, 0, 0]),
+      why: 'cff2',
+      detail: 'Damaged: cff2: the CFF table holds CFF2 data, which is not read',
+      reason: 'font-cff2',
+    },
+    {
+      name: 'a FontFile3 OpenType program with a CFF2 table, refused without an error',
+      subtype: 'Type1',
+      entry: '/FontFile3 102 0 R',
+      program: hexProgram('/Subtype/OpenType', cff2OpenType),
+      why: 'cff2',
+      detail: 'Damaged: cff2: the OpenType program has CFF2 outlines',
+    },
+    {
+      name: 'a font with no program',
+      subtype: 'TrueType',
+      entry: '',
+      program: streamBody('', 'unused'),
+      why: 'not-embedded',
+      detail: 'Damaged: not-embedded: the font embeds no program',
+    },
+  ] satisfies Array<Case>)('gives $name the reason of the error behind it, and asks fontProvider for a program by why it cannot be drawn', (row: Case) => {
+    const document = programPage(row.subtype, row.entry, row.program, row.objects, row.misplaced);
+    const warning = (detail: string): RenderWarning =>
+      row.reason === undefined ? { kind: 'font-not-drawn', detail } : { kind: 'font-not-drawn', detail, reason: row.reason };
+    const asked: Array<MissingFont> = [];
+    const provided = renderPage(document, 0, {
+      size: PPI_72,
+      fontProvider: font => {
+        asked.push(font);
+        return undefined;
+      },
+    });
+    expect([renderPage(document, 0, { size: PPI_72 }).warnings, provided.warnings, asked]).toStrictEqual([
+      [warning(row.detail)],
+      [warning(`${row.detail}; fontProvider gave no program`)],
+      [{ name: 'Damaged', subtype: row.subtype, reason: row.why, flags: 32, ordering: undefined }],
+    ]);
   });
 });
 
