@@ -4,6 +4,7 @@ import type { CellGrid, Span } from '../../resample/boxReducer.ts';
 import type { ColourConverter, RenderSpace, SampleRowConverter } from '../colour/renderColour.ts';
 import type { CompositeTarget, PageRender, PartCoverage } from '../page/pageRender.ts';
 import type { Srgb } from '../page/paintColour.ts';
+import type { RenderWarningReason } from '../page/renderWarnings.ts';
 import type { Bounds, Point } from '../path.ts';
 import type { ImageDescription, SampleStream } from './imageDescription.ts';
 import type { IgnoredEntry, ImagePlan, MaskPlan } from './imagePlan.ts';
@@ -22,6 +23,7 @@ import { rowCacheSlots } from '../colour/renderColour.ts';
 import { inverse, singular } from '../inverseMatrix.ts';
 import { GeometryError } from '../page/pageRender.ts';
 import { MIDDLE_GREY, paintStream } from '../page/paintColour.ts';
+import { errorReason } from '../page/renderWarnings.ts';
 import { namedReference, referenceSubject } from '../page/warningSubject.ts';
 import { bandPixels } from '../path.ts';
 
@@ -80,16 +82,20 @@ type ImageWarning = 'image-not-drawn' | 'image-damaged' | 'image-over-limit';
 
 // What reading an image's data or its mask's came to where it failed: the placeholder, or the rows read before damage; `mask` marks a failure of its mask's data, which its warning names.
 type Failure =
-  | { readonly kind: 'placeholder'; readonly warning: ImageWarning; readonly why: string; readonly reason: string | undefined; readonly mask?: boolean }
-  | { readonly kind: 'partial'; readonly why: string; readonly reason: string | undefined; readonly mask?: boolean };
+  | {
+      readonly kind: 'placeholder';
+      readonly warning: ImageWarning;
+      readonly why: string;
+      readonly reason: RenderWarningReason | undefined;
+      readonly mask?: boolean;
+    }
+  | { readonly kind: 'partial'; readonly why: string; readonly reason: RenderWarningReason | undefined; readonly mask?: boolean };
 
 // Whether a failure is a limit that bounds one image, which ends the reading of the image and its mask at once.
 const endsAll = (failure: Failure): boolean => failure.kind === 'placeholder' && failure.warning === 'image-over-limit';
 
 // A failure as it is reported beside the placeholder, which draws none of the rows read before damage.
 const asPlaceholder = (failure: Failure): Failure => (failure.kind === 'partial' ? { ...failure, kind: 'placeholder', warning: 'image-damaged' } : failure);
-
-const reasonOf = (error: Error): string | undefined => ('reason' in error && typeof error.reason === 'string' ? error.reason : undefined);
 
 // How one image's error changes what is drawn, or undefined when it does not: a limit that bounds one image gives the placeholder, damage the rows read before it or else the placeholder, a filter or feature that cannot be decoded the placeholder, and every other error, the image budget and the processed-bytes meter among them, propagates.
 const outcomeOf = (error: unknown, rowsRead: number): Failure | undefined => {
@@ -99,7 +105,7 @@ const outcomeOf = (error: unknown, rowsRead: number): Failure | undefined => {
       : undefined;
   }
   if (error instanceof ParseError || error instanceof UnsupportedFeatureError || (error instanceof InvalidArgumentError && !isSourceRefusal(error))) {
-    const reason = reasonOf(error);
+    const reason = errorReason(error);
     if (rowsRead > 0) {
       return { kind: 'partial', why: error.message, reason };
     }
@@ -501,7 +507,7 @@ export const drawImage = (page: PageRender, image: ImagePaint): void => {
   }
   const named = naming(page, image);
   // An entry ignored as written, and damage to its mask's data, are each their own cause of `image-damaged`, keyed apart from the image's other warnings, so that one hides no other; the subject puts the cause first, so a subject cut to its first code points keeps it. The other kinds keep one subject for each image.
-  const warn = (kind: ImageWarning, why: string, reason?: string, entry?: IgnoredEntry | 'mask-data' | 'mask-space' | 'd1-glyph'): void => {
+  const warn = (kind: ImageWarning, why: string, reason?: RenderWarningReason, entry?: IgnoredEntry | 'mask-data' | 'mask-space' | 'd1-glyph'): void => {
     const subject = entry === undefined || kind !== 'image-damaged' ? named.subject : `${entry}\u0000${named.subject}`;
     page.warn(kind, subject, `${named.name} ${kind === 'image-damaged' ? 'is damaged' : 'is not drawn'}: ${why}`, reason);
   };

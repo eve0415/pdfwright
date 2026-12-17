@@ -6,7 +6,7 @@ export { resampleRows } from './resample/resampleRows.ts';
 export { subsampleRows } from './resample/subsampleRows.ts';
 export type { RenderSize } from './render/page/deviceSpace.ts';
 export type { FontProvider, MissingFont, MissingFontReason } from './render/page/drawText.ts';
-export type { RenderWarning, RenderWarningKind } from './render/page/renderWarnings.ts';
+export type { RenderWarning, RenderWarningKind, RenderWarningReason } from './render/page/renderWarnings.ts';
 export type { EncodePngOptions } from './render/publicEncodePng.ts';
 export type { ColorantName, RenderBox, RenderedPage, RenderPageOptions } from './render/renderPage.ts';
 export type { ResampleRowsOptions } from './resample/resampleRows.ts';

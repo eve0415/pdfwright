@@ -30,7 +30,7 @@ describe('RenderWarnings', () => {
     const warnings = new RenderWarnings();
     warnings.add('image-not-drawn', 'image 7 0 R', 'first');
     warnings.add('image-not-drawn', 'image 7 0 R', 'second');
-    warnings.add('image-not-drawn', 'image 7 0 R', 'third', 'some-reason');
+    warnings.add('image-not-drawn', 'image 7 0 R', 'third', 'stream-data');
     expect(warnings.list()).toStrictEqual([{ kind: 'image-not-drawn', detail: 'first' }]);
   });
 
@@ -52,11 +52,9 @@ describe('RenderWarnings', () => {
     const warnings = new RenderWarnings();
     warnings.add('paint-not-drawn', 'paint 1', 'with a reason', 'max-render-bytes');
     warnings.add('paint-not-drawn', 'paint 2', 'without a reason');
-    warnings.add('paint-not-drawn', 'paint 3', 'with an empty reason', '');
     expect(warnings.list()).toStrictEqual([
       { kind: 'paint-not-drawn', detail: 'with a reason', reason: 'max-render-bytes' },
       { kind: 'paint-not-drawn', detail: 'without a reason' },
-      { kind: 'paint-not-drawn', detail: 'with an empty reason', reason: '' },
     ]);
   });
 

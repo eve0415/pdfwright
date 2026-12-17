@@ -8,7 +8,7 @@ import type { CannotDrawReason, FontOutlines, KeptProgram } from '../glyph/fontO
 import type { GlyphPath, OutlineWork } from '../glyph/glyphPath.ts';
 import type { DevicePath, PathSegment, PathSubpath, Point } from '../path.ts';
 import type { CoverageMode } from '../scan.ts';
-import type { RenderWarningKind } from './renderWarnings.ts';
+import type { RenderWarningKind, RenderWarningReason } from './renderWarnings.ts';
 
 import { isUint8Array } from '../../bytes/isUint8Array.ts';
 import { unreadable } from '../../content/unreadable.ts';
@@ -194,7 +194,7 @@ export const shapePath = (shape: GlyphShape, matrix: Matrix): DevicePath => {
 export class TextDrawer {
   private readonly document: DocumentInternals;
   private readonly provider: FontProvider | undefined;
-  private readonly warn: (kind: RenderWarningKind, subject: string, detail: string, reason?: string) => void;
+  private readonly warn: (kind: RenderWarningKind, subject: string, detail: string, reason?: RenderWarningReason) => void;
   // What fontProvider gave, for each font key, with the request it was asked with.
   private readonly provided = new Map<string, ProvidedFont>();
   // A selection keeps its answer as long as its font identity can still be drawn.
@@ -218,7 +218,7 @@ export class TextDrawer {
   constructor(
     document: DocumentInternals,
     provider: FontProvider | undefined,
-    warn: (kind: RenderWarningKind, subject: string, detail: string, reason?: string) => void,
+    warn: (kind: RenderWarningKind, subject: string, detail: string, reason?: RenderWarningReason) => void,
     maxProgramBytes: number = DEFAULT_FONT_PROGRAM_BYTES,
     keptStateScaleBytes: number = DEFAULT_KEPT_STATE_SCALE_BYTES,
     held?: { readonly outlines: HeldCount; readonly programs: HeldCount },

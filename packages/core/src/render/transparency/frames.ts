@@ -4,7 +4,7 @@ import type { ColourMode, NamedColorants, RenderColours } from '../colour/render
 import type { Blending, CoverageMask, Raster } from '../composite.ts';
 import type { CompositeTarget } from '../page/pageRender.ts';
 import type { RenderCharges } from '../page/renderCharges.ts';
-import type { RenderWarningKind } from '../page/renderWarnings.ts';
+import type { RenderWarningKind, RenderWarningReason } from '../page/renderWarnings.ts';
 import type { Bounds } from '../path.ts';
 import type { RenderMemory } from '../renderMemory.ts';
 import type { SoftMasks } from './softMasks.ts';
@@ -107,7 +107,7 @@ export interface MaskBuild {
 export interface DirectIsolatedGroup {
   readonly subject: string;
   readonly group: string;
-  readonly reason: string | undefined;
+  readonly reason: RenderWarningReason | undefined;
 }
 
 /**
@@ -144,7 +144,7 @@ export interface FrameParts {
   /** The page box in device space, whose right and bottom sides can lie inside the buffer's last column and row. */
   readonly pageBox: Bounds;
   /** The call's warning sink. */
-  readonly warn: (kind: RenderWarningKind, subject: string, detail: string, reason?: string) => void;
+  readonly warn: (kind: RenderWarningKind, subject: string, detail: string, reason?: RenderWarningReason) => void;
 }
 
 // The bytes a frame's group alpha holds on the render memory.

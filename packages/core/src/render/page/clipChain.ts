@@ -7,7 +7,7 @@ import type { Bounds, DevicePath, FlatPath, FlatSubpath, PathSubpath } from '../
 import type { CoverageMode } from '../scan.ts';
 import type { GlyphShape, TextDrawer } from './drawText.ts';
 import type { FillSurface, FlatPart } from './pageRender.ts';
-import type { RenderWarningKind } from './renderWarnings.ts';
+import type { RenderWarningKind, RenderWarningReason } from './renderWarnings.ts';
 
 import { multiply } from '../../content/matrix.ts';
 import { allocate } from '../../error/allocation.ts';
@@ -89,7 +89,7 @@ export const clipApproximatedDetail = (ordinal: number, glyphs: number): string 
   `text clip number ${String(ordinal)} built glyph by glyph on the page: its ${String(glyphs)} glyphs flatten to more than ${String(MAX_PATH_SEGMENTS)} segments together, so glyphs sharing a pixel can leave a seam or cover it more than their area, and opposite windings do not cancel`;
 
 // The reason a node's build failed with: that of a limit or of an error that carries one.
-const reasonOf = (error: unknown): string | undefined =>
+const reasonOf = (error: unknown): RenderWarningReason | undefined =>
   error instanceof ResourceLimitError || error instanceof ParseError || error instanceof UnsupportedFeatureError ? error.reason : undefined;
 
 /**
@@ -108,7 +108,7 @@ const reasonOf = (error: unknown): string | undefined =>
 export class ClipChain {
   private nodes = new WeakMap<DrawClip, ChainRecord>();
   // The failed nodes, each with the reason of the failure, where the error carries one.
-  private broken = new WeakMap<DrawClip, string | undefined>();
+  private broken = new WeakMap<DrawClip, RenderWarningReason | undefined>();
   // The text clip nodes built glyph by glyph and reported, so that a node built again after it left the chain is reported once.
   private approximated = new WeakSet<DrawClip>();
   private approximations = 0;
@@ -119,14 +119,14 @@ export class ClipChain {
   private readonly root: Clip;
   private readonly device: Matrix;
   private readonly text: TextDrawer;
-  private readonly warn: (kind: RenderWarningKind, subject: string, detail: string, reason?: string) => void;
+  private readonly warn: (kind: RenderWarningKind, subject: string, detail: string, reason?: RenderWarningReason) => void;
 
   constructor(
     surface: FillSurface,
     root: Clip,
     device: Matrix,
     text: TextDrawer,
-    warn: (kind: RenderWarningKind, subject: string, detail: string, reason?: string) => void,
+    warn: (kind: RenderWarningKind, subject: string, detail: string, reason?: RenderWarningReason) => void,
   ) {
     this.surface = surface;
     this.root = root;
@@ -177,7 +177,7 @@ export class ClipChain {
   }
 
   /** The reason of the limit or error that failed `node`, or the failed node above it, where that carries one; undefined for a node that has not failed. */
-  failureOf(node: DrawClip | undefined): string | undefined {
+  failureOf(node: DrawClip | undefined): RenderWarningReason | undefined {
     return node === undefined ? undefined : this.broken.get(node);
   }
 
@@ -198,7 +198,7 @@ export class ClipChain {
     }
   }
 
-  private fail(nodes: ReadonlyArray<DrawClip>, reason: string | undefined): void {
+  private fail(nodes: ReadonlyArray<DrawClip>, reason: RenderWarningReason | undefined): void {
     for (const node of nodes) {
       this.broken.set(node, reason);
     }

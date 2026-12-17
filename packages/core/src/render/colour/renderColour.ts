@@ -9,6 +9,7 @@ import type { IccProfile } from '../../icc/iccProfile.ts';
 import type { PdfDictionaryEntries } from '../../object/pdfDictionaryEntries.ts';
 import type { PdfDirectObject, PdfObject, PdfReference } from '../../object/pdfObject.ts';
 import type { DecodedStream } from '../page/paintColour.ts';
+import type { RenderWarningReason } from '../page/renderWarnings.ts';
 import type { OmittedColorants } from './omittedColorants.ts';
 
 import { adapt } from '../../color/calibratedSource.ts';
@@ -34,7 +35,7 @@ import { pdfName } from '../../object/pdfObject.ts';
 import { functionEvaluationCost } from '../functionEvaluationCost.ts';
 import { DEFAULT_KEPT_STATE_SCALE_BYTES, scaledBound, scaledCount } from '../keptStateScale.ts';
 import { functionStreamBytes, meteredFunctionStream, rethrowUndecodable } from '../page/paintColour.ts';
-import { quotedName } from '../page/renderWarnings.ts';
+import { errorReason, quotedName } from '../page/renderWarnings.ts';
 
 import { defaultCmykProfile } from './defaultCmykProfile.ts';
 
@@ -61,7 +62,7 @@ export interface RenderColourWarning {
     | 'colorant-not-omitted';
   readonly detail: string;
   /** The `reason` of the error behind the warning, where it carries one, as an InvalidProfileError does; `color-space-bytes` for a `colour-space-unreadable` space refused because what it read or built counts more than the 16 MiB the kept spaces may count in all. A warning that a space lacks a part carries the reason of the read of that part that failed, such as `xref-entry-offset` for an object not at its cross-reference offset or `stream-data` and `stream-filter` for a stream that cannot be decoded: the space itself, an ICCBased profile stream or its N, an Indexed hival or lookup, a CalGray, CalRGB or Lab dictionary or its WhitePoint, a Separation or DeviceN tint transform, and the output intent's DestOutputProfile (ISO 32000-1:2008, 8.6.5.2, 8.6.5.3, 8.6.5.4, 8.6.5.5, 8.6.6.3 to 8.6.6.5 and 14.11.5); a part that falls back to a default when it cannot be read, such as Gamma, Matrix or Range, lends no reason, and neither does a part of a base or alternate space, which warns of its own. */
-  readonly reason?: string;
+  readonly reason?: RenderWarningReason;
 }
 
 /**
@@ -209,8 +210,6 @@ const unusable = (error: unknown): boolean =>
   unreadable(error) || error instanceof InvalidProfileError || (error instanceof InvalidArgumentError && !isSourceRefusal(error));
 
 const detailOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
-const reasonOf = (error: unknown): string | undefined =>
-  error instanceof Error && 'reason' in error && typeof error.reason === 'string' ? error.reason : undefined;
 
 // The errors that make an object unreadable (`unreadable`).
 type Unreadable = ParseError | UnsupportedFeatureError;
@@ -414,7 +413,7 @@ const NOTHING_KEPT: AloneKept = { counted: 0, spaces: 0, profiles: new Set() };
 // Thrown while a space is built, once what it has read or built counts more than KEPT_SPACE_BYTES, so that the innermost space being built is refused before it reads or builds more.
 class PastSpaceBytesError extends Error {}
 
-const REFUSED_REASON = 'color-space-bytes';
+const REFUSED_REASON = 'color-space-bytes' satisfies RenderWarningReason;
 
 // The key a kept space is kept under, once building it has found one.
 interface KeyFound {
@@ -997,7 +996,7 @@ export class RenderColours {
     kind: RenderColourWarning['kind'],
     message: string,
     error?: unknown,
-    reason: string | undefined = reasonOf(error),
+    reason: RenderWarningReason | undefined = errorReason(error),
     naming: (() => string) | undefined = this.naming,
   ): void {
     if (this.warnings.length >= MAX_WARNINGS) {
@@ -1840,7 +1839,7 @@ export class RenderColours {
           meter.charge(FAILED_EVALUATION_BYTES);
           if (!failed) {
             failed = true;
-            this.warn('tint-transform-failed', detailOf(error), error, reasonOf(error), naming);
+            this.warn('tint-transform-failed', detailOf(error), error, errorReason(error), naming);
           }
         }
         // The outputs clipped to the alternate space's ranges, a missing one at its minimum.

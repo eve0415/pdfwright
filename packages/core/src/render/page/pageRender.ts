@@ -8,7 +8,7 @@ import type { RenderMemory } from '../renderMemory.ts';
 import type { CoverageMode } from '../scan.ts';
 import type { PaintColours } from './paintColour.ts';
 import type { RenderCharges } from './renderCharges.ts';
-import type { RenderWarningKind } from './renderWarnings.ts';
+import type { RenderWarningKind, RenderWarningReason } from './renderWarnings.ts';
 
 import { currentMeter } from '../../document/operation.ts';
 import { allocate } from '../../error/allocation.ts';
@@ -69,7 +69,7 @@ export interface PageRender {
   readonly memory: RenderMemory;
   readonly document: DocumentInternals;
   readonly charge: (bytes: number) => void;
-  readonly warn: (kind: RenderWarningKind, subject: string, detail: string, reason?: string) => void;
+  readonly warn: (kind: RenderWarningKind, subject: string, detail: string, reason?: RenderWarningReason) => void;
   /** The call's paint colours, which resolve a paint's colour spaces with their warnings named and forwarded. */
   readonly paints: PaintColours;
   /** The call's drawing charges, at the rates the fills pay. */

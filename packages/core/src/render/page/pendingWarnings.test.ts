@@ -11,6 +11,11 @@ interface Added {
   readonly detail: string;
 }
 
+// An annotation warning, whose subject is the reason it carries.
+interface AddedAfter extends Added {
+  readonly subject: 'no-normal-appearance' | 'need-appearances';
+}
+
 // The subject of index `index`: most are short, and some pairs are alike in their first 256 code points, astral ones among them, so that they share a key.
 const subjectOf = (index: number): string => {
   if (index % 40 === 1) {
@@ -25,7 +30,7 @@ const subjectOf = (index: number): string => {
 const KINDS = ['content-unreadable', 'font-not-drawn'] as const satisfies Array<RenderWarningKind>;
 
 // The warnings after the renderer's warnings, the forwarded ones added one at a time as they were reported, and the annotation warnings added after them.
-const addedInTurn = (renderer: ReadonlyArray<Added>, forwarded: ReadonlyArray<Added>, after: ReadonlyArray<Added>): RenderWarnings => {
+const addedInTurn = (renderer: ReadonlyArray<Added>, forwarded: ReadonlyArray<Added>, after: ReadonlyArray<AddedAfter>): RenderWarnings => {
   const warnings = new RenderWarnings();
   for (const { kind, subject, detail } of renderer) {
     warnings.add(kind, subject, detail);
@@ -40,7 +45,7 @@ const addedInTurn = (renderer: ReadonlyArray<Added>, forwarded: ReadonlyArray<Ad
 };
 
 // The same, with the forwarded warnings held by a PendingWarnings and added after the renderer's; and what it held.
-const addedPending = (renderer: ReadonlyArray<Added>, forwarded: ReadonlyArray<Added>, after: ReadonlyArray<Added>) => {
+const addedPending = (renderer: ReadonlyArray<Added>, forwarded: ReadonlyArray<Added>, after: ReadonlyArray<AddedAfter>) => {
   const warnings = new RenderWarnings();
   const pending = new PendingWarnings();
   for (const { kind, subject, detail } of forwarded) {
@@ -62,7 +67,7 @@ const added = (kinds: ReadonlyArray<RenderWarningKind>, subjects: number): fc.Ar
     .record({ kind: fc.constantFrom(...kinds), subject: fc.nat({ max: subjects - 1 }), variant: fc.nat({ max: 3 }) })
     .map(({ kind, subject, variant }) => ({ kind, subject: subjectOf(subject), detail: `${subjectOf(subject)} ${String(variant)}` }));
 
-const AFTER: ReadonlyArray<Added> = [
+const AFTER: ReadonlyArray<AddedAfter> = [
   { kind: 'annotation-not-drawn', subject: 'no-normal-appearance', detail: '2 annotations' },
   { kind: 'annotation-not-drawn', subject: 'need-appearances', detail: '1 widget' },
 ];
