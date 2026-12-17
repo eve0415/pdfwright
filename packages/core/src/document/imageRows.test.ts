@@ -14,6 +14,7 @@ import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
+import { mustPropagate } from '../error/workBudget.ts';
 import { adler32 } from '../flate/adler32.ts';
 import { deflateZlib } from '../flate/deflate.ts';
 import { walkPaints } from '../inspect/paints/walkPaints.ts';
@@ -1361,6 +1362,34 @@ describe('imageRows', () => {
       expect(() => document.imageRows(atLimit)).not.toThrow();
       expect(() => document.imageRows(pastLimit)).toThrow(ResourceLimitError);
       expect(() => document.imageRows(pastLimit)).toThrow(expect.objectContaining({ reason: 'max-row-bytes' }));
+    });
+
+    it('opens a row the engine cannot allocate and throws ResourceLimitError allocation-failed at the first row, which mustPropagate lets through', () => {
+      // pdfInteger refuses a Width past 2^31 - 1, so the file text carries it.
+      const document = loadDocument(
+        buildPdf([
+          {
+            xref: 'classic',
+            trailer: '/Root 1 0 R',
+            objects: [
+              { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+              { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+              { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 10 10]>>' },
+              {
+                number: 4,
+                body: streamBody('/Type/XObject/Subtype/Image/Width 9007199254740991/Height 2/ColorSpace/DeviceGray/BitsPerComponent 8', '01234567'),
+              },
+            ],
+          },
+        ]).bytes,
+      );
+      const rows = document.imageRows(pdfReference(4, 0), { maxRowBytes: Number.MAX_SAFE_INTEGER });
+      expect(rows.rowBytes).toBe(9_007_199_254_740_991);
+      const { rows: yielded, error } = rowsUntilError(rows);
+      expect(yielded).toStrictEqual([]);
+      expect(error).toBeInstanceOf(ResourceLimitError);
+      expect(error).toStrictEqual(expect.objectContaining({ reason: 'allocation-failed', length: 9_007_199_254_740_991 }));
+      expect(mustPropagate(error)).toBe(true);
     });
 
     it.each([

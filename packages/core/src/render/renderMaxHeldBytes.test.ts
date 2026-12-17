@@ -154,8 +154,9 @@ describe('renderPage maxHeldBytes', () => {
     expect([refusal(12_548, shown), refusal(12_547, shown)]).toStrictEqual([undefined, heldBy('The content interpretation')]);
   });
 
-  it('refuses at 0 before anything is drawn, naming the first holder, and bounds nothing at the largest safe integer', () => {
+  it('refuses at 0 before anything is drawn, naming the first holder and the call, and bounds nothing at the largest safe integer', () => {
     expect(refusal(0)).toStrictEqual(heldBy('The cross-reference index'));
+    expect(() => renderPage(loadDocument(twoFills()), 0, { ...OPTIONS, maxHeldBytes: 0 })).toThrow(/ renderPage /u);
     expect(rendered({ maxHeldBytes: Number.MAX_SAFE_INTEGER })).toStrictEqual(unbounded);
   });
 
