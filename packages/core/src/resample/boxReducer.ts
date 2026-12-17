@@ -101,38 +101,153 @@ export class BoxReducer {
     across.fill(0);
     const first = window.columns.start;
     const last = window.columns.end;
-    // The horizontal pass: each sample into the cells it overlaps, weighted by the length they share. A sample spans [sample × columns, (sample + 1) × columns) and a cell [cell × width, (cell + 1) × width) in units where a sample is `columns` long and a cell `width` long, so the cells it overlaps run from floor(sample × columns / width) up to ceil((sample + 1) × columns / width).
-    for (let sample = this.columns.start; sample < this.columns.end; sample++) {
-      const at = sample - this.columns.start;
-      const opacity = alpha === undefined ? 255 : (alpha[at] ?? 0);
-      if (opacity === 0) {
-        continue;
-      }
-      const sampleStart = sample * cellColumns;
-      const sampleEnd = (sample + 1) * cellColumns;
-      const from = Math.max(Math.floor(sampleStart / width), first);
-      const to = Math.min(Math.ceil(sampleEnd / width), last);
-      const source = at * channels;
-      for (let cell = from; cell < to; cell++) {
-        const weight = (Math.min(sampleEnd, (cell + 1) * width) - Math.max(sampleStart, cell * width)) * opacity;
-        const offset = (cell - first) * stride;
-        if (channels === 1) {
-          across[offset] = (across[offset] ?? 0) + weight * (codes[source] ?? 0);
-        } else if (channels === 3) {
-          across[offset] = (across[offset] ?? 0) + weight * (codes[source] ?? 0);
-          across[offset + 1] = (across[offset + 1] ?? 0) + weight * (codes[source + 1] ?? 0);
-          across[offset + 2] = (across[offset + 2] ?? 0) + weight * (codes[source + 2] ?? 0);
-        } else if (channels === 4) {
-          across[offset] = (across[offset] ?? 0) + weight * (codes[source] ?? 0);
-          across[offset + 1] = (across[offset + 1] ?? 0) + weight * (codes[source + 1] ?? 0);
-          across[offset + 2] = (across[offset + 2] ?? 0) + weight * (codes[source + 2] ?? 0);
-          across[offset + 3] = (across[offset + 3] ?? 0) + weight * (codes[source + 3] ?? 0);
-        } else {
-          for (let channel = 0; channel < channels; channel++) {
-            across[offset + channel] = (across[offset + channel] ?? 0) + weight * (codes[source + channel] ?? 0);
+    // The horizontal pass: each sample of a row of Width samples (ISO 32000-1:2008, 8.9.5, Table 89) into the cells it overlaps, weighted by the length they share times its alpha. A sample spans [sample × columns, (sample + 1) × columns) and a cell [cell × width, (cell + 1) × width) in units where a sample is `columns` long and a cell `width` long, and only the window's cells, `first` up to `last`, are kept.
+    // Both passes keep two things the codes depend on: each cell takes its samples in their order, and each weight is (length × alpha) × code. The sums are integers, but those of the vertical pass are not bounded below 2^53 for every grid the renderer draws (render/image/drawImage.ts, `exact`), so regrouping them could round them differently.
+    const count = this.columns.end - this.columns.start;
+    if (cellColumns <= width) {
+      // A grid that reduces or keeps its samples across: a sample is no longer than a cell, so it lies in the cell it starts in or across that cell's end into the next. The pass tracks that cell and its end by addition from the first sample read.
+      let start = this.columns.start * cellColumns;
+      let cell = Math.floor(start / width);
+      let edge = (cell + 1) * width;
+      for (let at = 0; at < count; at++) {
+        // The previous sample started before `edge` and is no longer than a cell, so this one starts before the next edge: at most one step. A transparent sample takes it too.
+        if (start >= edge) {
+          cell++;
+          edge += width;
+        }
+        const end = start + cellColumns;
+        const opacity = alpha === undefined ? 255 : (alpha[at] ?? 0);
+        if (opacity !== 0) {
+          const source = at * channels;
+          const offset = (cell - first) * stride;
+          if (end <= edge) {
+            // `columns` is the floor and ceiling of the window's edges, so a sample lying wholly inside one cell lies inside the window.
+            const weight = cellColumns * opacity;
+            if (channels === 3) {
+              across[offset] = (across[offset] ?? 0) + weight * (codes[source] ?? 0);
+              across[offset + 1] = (across[offset + 1] ?? 0) + weight * (codes[source + 1] ?? 0);
+              across[offset + 2] = (across[offset + 2] ?? 0) + weight * (codes[source + 2] ?? 0);
+              across[offset + 3] = (across[offset + 3] ?? 0) + weight;
+            } else if (channels === 1) {
+              across[offset] = (across[offset] ?? 0) + weight * (codes[source] ?? 0);
+              across[offset + 1] = (across[offset + 1] ?? 0) + weight;
+            } else if (channels === 4) {
+              across[offset] = (across[offset] ?? 0) + weight * (codes[source] ?? 0);
+              across[offset + 1] = (across[offset + 1] ?? 0) + weight * (codes[source + 1] ?? 0);
+              across[offset + 2] = (across[offset + 2] ?? 0) + weight * (codes[source + 2] ?? 0);
+              across[offset + 3] = (across[offset + 3] ?? 0) + weight * (codes[source + 3] ?? 0);
+              across[offset + 4] = (across[offset + 4] ?? 0) + weight;
+            } else {
+              for (let channel = 0; channel < channels; channel++) {
+                across[offset + channel] = (across[offset + channel] ?? 0) + weight * (codes[source + channel] ?? 0);
+              }
+              across[offset + channels] = (across[offset + channels] ?? 0) + weight;
+            }
+          } else {
+            const before = (edge - start) * opacity;
+            const after = (end - edge) * opacity;
+            const next = offset + stride;
+            const inside = cell >= first && cell < last;
+            const nextInside = cell + 1 >= first && cell + 1 < last;
+            if (inside && nextInside) {
+              if (channels === 3) {
+                const c0 = codes[source] ?? 0;
+                const c1 = codes[source + 1] ?? 0;
+                const c2 = codes[source + 2] ?? 0;
+                across[offset] = (across[offset] ?? 0) + before * c0;
+                across[offset + 1] = (across[offset + 1] ?? 0) + before * c1;
+                across[offset + 2] = (across[offset + 2] ?? 0) + before * c2;
+                across[offset + 3] = (across[offset + 3] ?? 0) + before;
+                across[next] = (across[next] ?? 0) + after * c0;
+                across[next + 1] = (across[next + 1] ?? 0) + after * c1;
+                across[next + 2] = (across[next + 2] ?? 0) + after * c2;
+                across[next + 3] = (across[next + 3] ?? 0) + after;
+              } else if (channels === 1) {
+                const code = codes[source] ?? 0;
+                across[offset] = (across[offset] ?? 0) + before * code;
+                across[offset + 1] = (across[offset + 1] ?? 0) + before;
+                across[next] = (across[next] ?? 0) + after * code;
+                across[next + 1] = (across[next + 1] ?? 0) + after;
+              } else if (channels === 4) {
+                const c0 = codes[source] ?? 0;
+                const c1 = codes[source + 1] ?? 0;
+                const c2 = codes[source + 2] ?? 0;
+                const c3 = codes[source + 3] ?? 0;
+                across[offset] = (across[offset] ?? 0) + before * c0;
+                across[offset + 1] = (across[offset + 1] ?? 0) + before * c1;
+                across[offset + 2] = (across[offset + 2] ?? 0) + before * c2;
+                across[offset + 3] = (across[offset + 3] ?? 0) + before * c3;
+                across[offset + 4] = (across[offset + 4] ?? 0) + before;
+                across[next] = (across[next] ?? 0) + after * c0;
+                across[next + 1] = (across[next + 1] ?? 0) + after * c1;
+                across[next + 2] = (across[next + 2] ?? 0) + after * c2;
+                across[next + 3] = (across[next + 3] ?? 0) + after * c3;
+                across[next + 4] = (across[next + 4] ?? 0) + after;
+              } else {
+                for (let channel = 0; channel < channels; channel++) {
+                  const code = codes[source + channel] ?? 0;
+                  across[offset + channel] = (across[offset + channel] ?? 0) + before * code;
+                  across[next + channel] = (across[next + channel] ?? 0) + after * code;
+                }
+                across[offset + channels] = (across[offset + channels] ?? 0) + before;
+                across[next + channels] = (across[next + channels] ?? 0) + after;
+              }
+            } else {
+              // A sample across the window's first or last edge: only the part inside the window is kept.
+              for (let channel = 0; channel < channels; channel++) {
+                const code = codes[source + channel] ?? 0;
+                if (inside) {
+                  across[offset + channel] = (across[offset + channel] ?? 0) + before * code;
+                }
+                if (nextInside) {
+                  across[next + channel] = (across[next + channel] ?? 0) + after * code;
+                }
+              }
+              if (inside) {
+                across[offset + channels] = (across[offset + channels] ?? 0) + before;
+              }
+              if (nextInside) {
+                across[next + channels] = (across[next + channels] ?? 0) + after;
+              }
+            }
           }
         }
-        across[offset + channels] = (across[offset + channels] ?? 0) + weight;
+        start = end;
+      }
+    } else {
+      // A grid that enlarges across: a sample spans one cell or more, from floor(sample × columns / width) up to ceil((sample + 1) × columns / width).
+      for (let sample = this.columns.start; sample < this.columns.end; sample++) {
+        const at = sample - this.columns.start;
+        const opacity = alpha === undefined ? 255 : (alpha[at] ?? 0);
+        if (opacity === 0) {
+          continue;
+        }
+        const sampleStart = sample * cellColumns;
+        const sampleEnd = (sample + 1) * cellColumns;
+        const from = Math.max(Math.floor(sampleStart / width), first);
+        const to = Math.min(Math.ceil(sampleEnd / width), last);
+        const source = at * channels;
+        for (let cell = from; cell < to; cell++) {
+          const weight = (Math.min(sampleEnd, (cell + 1) * width) - Math.max(sampleStart, cell * width)) * opacity;
+          const offset = (cell - first) * stride;
+          if (channels === 1) {
+            across[offset] = (across[offset] ?? 0) + weight * (codes[source] ?? 0);
+          } else if (channels === 3) {
+            across[offset] = (across[offset] ?? 0) + weight * (codes[source] ?? 0);
+            across[offset + 1] = (across[offset + 1] ?? 0) + weight * (codes[source + 1] ?? 0);
+            across[offset + 2] = (across[offset + 2] ?? 0) + weight * (codes[source + 2] ?? 0);
+          } else if (channels === 4) {
+            across[offset] = (across[offset] ?? 0) + weight * (codes[source] ?? 0);
+            across[offset + 1] = (across[offset + 1] ?? 0) + weight * (codes[source + 1] ?? 0);
+            across[offset + 2] = (across[offset + 2] ?? 0) + weight * (codes[source + 2] ?? 0);
+            across[offset + 3] = (across[offset + 3] ?? 0) + weight * (codes[source + 3] ?? 0);
+          } else {
+            for (let channel = 0; channel < channels; channel++) {
+              across[offset + channel] = (across[offset + channel] ?? 0) + weight * (codes[source + channel] ?? 0);
+            }
+          }
+          across[offset + channels] = (across[offset + channels] ?? 0) + weight;
+        }
       }
     }
     // The vertical pass: the row's sums into each cell row it overlaps, weighted by the height they share.
