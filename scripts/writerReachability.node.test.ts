@@ -126,12 +126,18 @@ describe('font writer reachability', () => {
     expect([breaking.code.includes(LINE_BREAK_MARKER), loading.code.includes(LINE_BREAK_MARKER)]).toStrictEqual([true, false]);
   });
 
-  it('keeps the grapheme break table out of the bundles of lineBreaks and loadDocument', async () => {
+  it('bundles the grapheme break table with wrapText and keeps it out of the bundles of lineBreaks and loadDocument', async () => {
     const segmenting = await bundled('graphemeClusterBoundaries', 'font/lineBreak/graphemeClusters.ts');
+    const wrapping = await bundled('wrapText', 'index.ts');
     const breaking = await bundled('lineBreaks', 'index.ts');
     const loading = await bundled('loadDocument', 'index.ts');
     expect(segmenting.modules).toContain(path.join(LINE_BREAK, 'graphemeBreakProperties.ts'));
-    expect([segmenting.code, breaking.code, loading.code].map(code => code.includes(GRAPHEME_BREAK_MARKER))).toStrictEqual([true, false, false]);
+    expect([segmenting.code, wrapping.code, breaking.code, loading.code].map(code => code.includes(GRAPHEME_BREAK_MARKER))).toStrictEqual([
+      true,
+      true,
+      false,
+      false,
+    ]);
   });
 
   it('finds the interpreter in the module graph of extractText', async () => {

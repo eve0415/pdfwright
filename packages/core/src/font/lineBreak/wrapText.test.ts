@@ -6,7 +6,9 @@ import { describe, expect, it } from 'vitest';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { syntheticTrueType } from '../../testing/syntheticTrueType.ts';
 import { parseOpenTypeFont } from '../fontFile/parseOpenTypeFont.ts';
+import { sourceClusters } from '../fontFile/textUnits.ts';
 
+import { graphemeClusterBoundaries } from './graphemeClusters.ts';
 import { lineBreaks } from './lineBreaks.ts';
 import { wrapText } from './wrapText.ts';
 
@@ -32,6 +34,17 @@ const WEIGHTS = new Map([
   ['、', 17],
   ['「', 2],
   ['\u200B', 0],
+  ['\u0301', 2],
+  ['\u2060', 1],
+  ['\u0E01', 6],
+  ['\u0E33', 4],
+  ['\u0915', 9],
+  ['\u094D', 1],
+  ['\u0937', 8],
+  ['\u093F', 3],
+  ['\u1000', 3],
+  ['\u102C', 5],
+  ['\u0600', 4],
 ]);
 
 const weigh = (segment: string): number => {
@@ -67,6 +80,44 @@ const recorded = (inner: TextMeasure = weigh): { calls: Array<string>; measure: 
 
 // The text up to its trailing spaces and line terminator.
 const trimmed = (text: string): string => text.replace(/ *(?:\r\n|[\n\v\f\r\u0085\u2028\u2029])?$/u, '');
+
+// Half a unit per UTF-16 code unit.
+const half: TextMeasure = segment => segment.length / 2;
+
+// wrapText by WEIGHTS under overflowWrap anywhere.
+const anywhere = (text: string, maxWidth: number): Array<WrappedLine> => wrapText(text, weigh, maxWidth, { overflowWrap: 'anywhere' });
+
+// The offsets where anywhere may split: extended grapheme cluster boundaries that are also boundaries of sourceClusters.
+const splitOffsets = (text: string): Array<number> => {
+  const groupEnds = new Set<number>();
+  let end = 0;
+  for (const cluster of sourceClusters(text)) {
+    end += cluster.text.length;
+    groupEnds.add(end);
+  }
+  return graphemeClusterBoundaries(text).filter(offset => groupEnds.has(offset));
+};
+const clusterTexts = fc.string({
+  unit: fc.constantFrom(
+    'a',
+    'b',
+    ' ',
+    '\n',
+    '漢',
+    '、',
+    '\u200B',
+    '\u0301',
+    '\u2060',
+    '\u0E01',
+    '\u0E33',
+    '\u0915',
+    '\u094D',
+    '\u0937',
+    '\u1000',
+    '\u102C',
+    '\u0600',
+  ),
+});
 
 describe('wrapText', () => {
   it('fits a line exactly maxWidth wide and breaks one a unit wider, not counting the spaces at its end', () => {
@@ -226,6 +277,173 @@ describe('wrapText', () => {
     expect(wrapText('ab cd', () => 0, 0)).toStrictEqual([{ text: 'ab cd', start: 0, end: 5, width: 0 }]);
   });
 
+  describe('overflowWrap', () => {
+    it('splits the address of the example into two lines under anywhere and leaves it whole under normal', () => {
+      // UAX #14 LB25 keeps the hyphen with the digit after it, so the address has no opportunity.
+      const address = 'order-1234567890@example.com';
+      const whole = [{ text: address, start: 0, end: 28, width: 14 }];
+      expect(wrapText(address, half, 8)).toStrictEqual(whole);
+      expect(wrapText(address, half, 8, { overflowWrap: 'normal' })).toStrictEqual(whole);
+      expect(untyped(address, half, 8, { overflowWrap: undefined })).toStrictEqual(whole);
+      expect(wrapText(address, half, 8, { overflowWrap: 'anywhere' })).toStrictEqual([
+        { text: 'order-1234567890', start: 0, end: 16, width: 8 },
+        { text: '@example.com', start: 16, end: 28, width: 6 },
+      ]);
+    });
+
+    it('splits a segment one unit wider than maxWidth and not one exactly maxWidth wide', () => {
+      // abc is 7 + 11 + 10 = 28.
+      const exact = recorded();
+      expect(wrapText('abc', exact.measure, 28, { overflowWrap: 'anywhere' })).toStrictEqual([{ text: 'abc', start: 0, end: 3, width: 28 }]);
+      expect(exact.calls).toStrictEqual(['abc']);
+      expect(wrapText('abc', weigh, 27, { overflowWrap: 'anywhere' })).toStrictEqual([
+        { text: 'ab', start: 0, end: 2, width: 18 },
+        { text: 'c', start: 2, end: 3, width: 10 },
+      ]);
+      // A piece that brings the line to exactly maxWidth stays on it: aba is 25.
+      expect(wrapText('abab', weigh, 25, { overflowWrap: 'anywhere' })).toStrictEqual([
+        { text: 'aba', start: 0, end: 3, width: 25 },
+        { text: 'b', start: 3, end: 4, width: 11 },
+      ]);
+    });
+
+    it('moves an overflowing segment to a new line before splitting it, and lets the next segment share its last line', () => {
+      // Four a are 28, and aa b is 14 + 5 + 11 = 30.
+      const text = `ab ${'a'.repeat(10)} b`;
+      expect(wrapText(text, weigh, 30)).toStrictEqual([
+        { text: 'ab ', start: 0, end: 3, width: 18 },
+        { text: 'aaaaaaaaaa ', start: 3, end: 14, width: 70 },
+        { text: 'b', start: 14, end: 15, width: 11 },
+      ]);
+      expect(wrapText(text, weigh, 30, { overflowWrap: 'anywhere' })).toStrictEqual([
+        { text: 'ab ', start: 0, end: 3, width: 18 },
+        { text: 'aaaa', start: 3, end: 7, width: 28 },
+        { text: 'aaaa', start: 7, end: 11, width: 28 },
+        { text: 'aa b', start: 11, end: 15, width: 30 },
+      ]);
+    });
+
+    it('hangs the spaces at the end of a piece at the end of a line and counts them inside one', () => {
+      // UAX #14 LB13 keeps 、 with the spaces before it, so each text is one segment.
+      expect(wrapText('ab 、', weigh, 20, { overflowWrap: 'anywhere' })).toStrictEqual([
+        { text: 'ab ', start: 0, end: 3, width: 18 },
+        { text: '、', start: 3, end: 4, width: 17 },
+      ]);
+      // a 、 is 7 + 5 + 17 = 29.
+      expect(wrapText('a 、、', weigh, 30, { overflowWrap: 'anywhere' })).toStrictEqual([
+        { text: 'a 、', start: 0, end: 3, width: 29 },
+        { text: '、', start: 3, end: 4, width: 17 },
+      ]);
+      // UAX #14 LB7 and LB13 keep both spaces with the 、 after them in one segment, and the two space-only pieces add up: a 、 after them is 7 + 5 + 5 + 17 = 34.
+      expect(wrapText('a  、、', weigh, 35, { overflowWrap: 'anywhere' })).toStrictEqual([
+        { text: 'a  、', start: 0, end: 4, width: 34 },
+        { text: '、', start: 4, end: 5, width: 17 },
+      ]);
+      // The space after the Prepend U+0600 ends its cluster (UAX #29 GB9b), and is measured apart from it as a segment's trailing spaces are.
+      const prepended = recorded();
+      expect(wrapText('a\u0600 、', prepended.measure, 20, { overflowWrap: 'anywhere' })).toStrictEqual([
+        { text: 'a\u0600 ', start: 0, end: 3, width: 11 },
+        { text: '、', start: 3, end: 4, width: 17 },
+      ]);
+      expect(prepended.calls).toStrictEqual(['a\u0600 、', 'a', '\u0600', ' ', '、']);
+    });
+
+    it('puts one cluster on each line at maxWidth 0', () => {
+      expect(wrapText('ae\u0301b c', weigh, 0, { overflowWrap: 'anywhere' })).toStrictEqual([
+        { text: 'a', start: 0, end: 1, width: 7 },
+        { text: 'e\u0301', start: 1, end: 3, width: 12 },
+        { text: 'b ', start: 3, end: 5, width: 11 },
+        { text: 'c', start: 5, end: 6, width: 10 },
+      ]);
+    });
+
+    it('splits a segment around a group longer than the 256 code units sourceClusters allows', () => {
+      const marks = '\u0301'.repeat(300);
+      expect(anywhere(`a${marks}b`, 0)).toStrictEqual([
+        { text: `a${marks}`, start: 0, end: 301, width: 607 },
+        { text: 'b', start: 301, end: 302, width: 11 },
+      ]);
+    });
+
+    it('keeps a split offset inside a segment when the last cluster of the segment before runs into it', () => {
+      // U+0600 is a Prepend (UAX #29 GB9b), so its cluster takes the space and both marks after it, across the opportunity UAX #14 LB18 gives after the space.
+      expect(anywhere('a\u0600 \u0301\u0301bb', 0)).toStrictEqual([
+        { text: 'a', start: 0, end: 1, width: 7 },
+        { text: '\u0600 ', start: 1, end: 3, width: 4 },
+        { text: '\u0301\u0301', start: 3, end: 5, width: 4 },
+        { text: 'b', start: 5, end: 6, width: 11 },
+        { text: 'b', start: 6, end: 7, width: 11 },
+      ]);
+    });
+
+    it('splits a kinsoku pair only when it is wider than maxWidth on its own', () => {
+      // 漢 is 13 and 、 17; UAX #14 LB13 keeps 、 with the character before it.
+      expect(wrapText('漢、', weigh, 20)).toStrictEqual([{ text: '漢、', start: 0, end: 2, width: 30 }]);
+      expect(wrapText('漢、', weigh, 20, { overflowWrap: 'anywhere' })).toStrictEqual([
+        { text: '漢', start: 0, end: 1, width: 13 },
+        { text: '、', start: 1, end: 2, width: 17 },
+      ]);
+      const pairs = [
+        { text: '漢、', start: 0, end: 2, width: 30 },
+        { text: '漢、', start: 2, end: 4, width: 30 },
+      ];
+      expect(wrapText('漢、漢、', weigh, 30)).toStrictEqual(pairs);
+      expect(wrapText('漢、漢、', weigh, 30, { overflowWrap: 'anywhere' })).toStrictEqual(pairs);
+    });
+
+    it('splits only between extended grapheme clusters that sourceClusters also keeps apart', () => {
+      // Each width is below one cluster, so a split inside a cluster would put its pieces on separate lines.
+      expect(anywhere('e\u0301'.repeat(3), 11)).toStrictEqual([
+        { text: 'e\u0301', start: 0, end: 2, width: 12 },
+        { text: 'e\u0301', start: 2, end: 4, width: 12 },
+        { text: 'e\u0301', start: 4, end: 6, width: 12 },
+      ]);
+      // U+0E33 THAI CHARACTER SARA AM is a SpacingMark (UAX #29 GB9a), which sourceClusters does not group.
+      expect(anywhere('\u0E01\u0E33'.repeat(3), 9)).toStrictEqual([
+        { text: '\u0E01\u0E33', start: 0, end: 2, width: 10 },
+        { text: '\u0E01\u0E33', start: 2, end: 4, width: 10 },
+        { text: '\u0E01\u0E33', start: 4, end: 6, width: 10 },
+      ]);
+      // UAX #29 GB9c keeps the conjunct whole, while sourceClusters splits it after the virama.
+      expect(anywhere('\u0915\u094D\u0937\u093F'.repeat(2), 20)).toStrictEqual([
+        { text: '\u0915\u094D\u0937\u093F', start: 0, end: 4, width: 21 },
+        { text: '\u0915\u094D\u0937\u093F', start: 4, end: 8, width: 21 },
+      ]);
+      // UAX #29 breaks after U+2060 WORD JOINER, a Control (GB5), but sourceClusters keeps it with the base and the mark after it. The first group is 10 and the second 14, so 13 separates a split before b from one after either U+2060.
+      expect(anywhere('a\u2060\u0301b\u2060\u0301', 13)).toStrictEqual([
+        { text: 'a\u2060\u0301', start: 0, end: 3, width: 10 },
+        { text: 'b\u2060\u0301', start: 3, end: 6, width: 14 },
+      ]);
+      // UAX #29 leaves the Mc U+102C MYANMAR VOWEL SIGN AA as Other, but sourceClusters groups it with its base. A cluster is 8; at 8, U+1000 and U+102C would fill the line apart as well as together, so 7 is the width that tells them apart.
+      expect(anywhere('\u1000\u102C'.repeat(2), 7)).toStrictEqual([
+        { text: '\u1000\u102C', start: 0, end: 2, width: 8 },
+        { text: '\u1000\u102C', start: 2, end: 4, width: 8 },
+      ]);
+    });
+
+    it('measures each piece of an overflowing segment once more, in order, and nothing more when every segment fits', () => {
+      const splitting = recorded();
+      expect(wrapText('ab abc', splitting.measure, 20, { overflowWrap: 'anywhere' })).toStrictEqual([
+        { text: 'ab ', start: 0, end: 3, width: 18 },
+        { text: 'ab', start: 3, end: 5, width: 18 },
+        { text: 'c', start: 5, end: 6, width: 10 },
+      ]);
+      expect(splitting.calls).toStrictEqual(['ab', ' ', 'abc', 'a', 'b', 'c']);
+      const fitting = recorded();
+      wrapText('ab cd ef', fitting.measure, 43, { overflowWrap: 'anywhere' });
+      expect(fitting.calls).toStrictEqual(['ab', ' ', 'cd', ' ', 'ef']);
+    });
+
+    it('refuses an overflowWrap other than normal and anywhere', () => {
+      for (const overflowWrap of ['break-word', null, 1]) {
+        expect(() => untyped('ab', weigh, 10, { overflowWrap })).toThrow(InvalidArgumentError);
+        expect(() => untyped('ab', weigh, 10, { overflowWrap })).toThrow(
+          expect.objectContaining({ reason: 'wrap-text-input', argument: 'options.overflowWrap' }),
+        );
+      }
+    });
+  });
+
   describe('properties', () => {
     const texts = fc.string({ unit: fc.constantFrom('a', 'b', ' ', '\n', '漢', 'ぁ', '、', '「', '\u200B') });
 
@@ -251,6 +469,50 @@ describe('wrapText', () => {
             .filter(line => allowed.has(line.end))
             .map(line => weigh(trimmed(text.slice(line.start, breaks.find(({ offset }) => offset > line.end)?.offset))));
           expect(taking.filter(width => width <= maxWidth)).toStrictEqual([]);
+        }),
+      );
+    });
+
+    it('under anywhere, splits only overflowing segments and only between clusters', () => {
+      fc.assert(
+        fc.property(clusterTexts, fc.integer({ min: 0, max: 40 }), (text, maxWidth) => {
+          const lines = wrapText(text, checkedWeigh, maxWidth, { overflowWrap: 'anywhere' });
+          const breaks = lineBreaks(text).map(({ offset }) => offset);
+          const splits = splitOffsets(text);
+          expect(lines.map(line => line.text).join('')).toBe(text);
+          expect(lines.map(line => line.start)).toStrictEqual(lines.map((_, index) => lines[index - 1]?.end ?? 0));
+          expect(lines.map(line => line.text)).toStrictEqual(lines.map(({ start, end }) => text.slice(start, end)));
+          expect(lines.map(line => line.width)).toStrictEqual(lines.map(line => weigh(trimmed(line.text))));
+          // A line wider than maxWidth holds one cluster.
+          const inside = lines
+            .filter(line => line.width > maxWidth)
+            .flatMap(line => splits.filter(offset => offset > line.start && offset < line.start + trimmed(line.text).length));
+          expect(inside).toStrictEqual([]);
+          // Every line end is an opportunity, or a split offset inside a segment wider than maxWidth on its own.
+          const overflowing = breaks
+            .map((offset, index) => {
+              const start = breaks[index - 1] ?? 0;
+              return { start, end: start + trimmed(text.slice(start, offset)).length };
+            })
+            .filter(({ start, end }) => weigh(text.slice(start, end)) > maxWidth);
+          const stray = lines.filter(
+            ({ end }) => !breaks.includes(end) && !(splits.includes(end) && overflowing.some(segment => end > segment.start && end < segment.end)),
+          );
+          expect(stray).toStrictEqual([]);
+        }),
+      );
+    });
+
+    it('under anywhere, gives the lines and calls of normal when every segment fits', () => {
+      fc.assert(
+        fc.property(clusterTexts, fc.integer({ min: 0, max: 20 }), (text, slack) => {
+          const breaks = lineBreaks(text).map(({ offset }) => offset);
+          const widest = Math.max(0, ...breaks.map((offset, index) => weigh(trimmed(text.slice(breaks[index - 1] ?? 0, offset)))));
+          const normal = recorded(checkedWeigh);
+          const splitting = recorded(checkedWeigh);
+          const lines = wrapText(text, splitting.measure, widest + slack, { overflowWrap: 'anywhere' });
+          expect(lines).toStrictEqual(wrapText(text, normal.measure, widest + slack));
+          expect(splitting.calls).toStrictEqual(normal.calls);
         }),
       );
     });

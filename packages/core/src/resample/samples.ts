@@ -12,7 +12,8 @@ export const sampleAt = (row: Uint8Array, index: number, bits: number): number =
     return (row[index * 2] ?? 0) * 256 + (row[index * 2 + 1] ?? 0);
   }
   const bit = index * bits;
-  return ((row[bit >> 3] ?? 0) >> (8 - bits - (bit & 7))) & ((1 << bits) - 1);
+  // Math.floor rather than `bit >> 3`, which wraps past 2^31 bits; `bit & 7` keeps the low bits of any safe integer.
+  return ((row[Math.floor(bit / 8)] ?? 0) >> (8 - bits - (bit & 7))) & ((1 << bits) - 1);
 };
 
 /**
