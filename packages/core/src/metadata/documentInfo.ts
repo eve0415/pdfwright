@@ -52,8 +52,11 @@ const encodePdfDoc = (value: string): Uint8Array | undefined => {
     }
     bytes[index] = code;
   }
-  // A reader would take these initial bytes for a UTF-16BE byte-order marker.
-  return bytes[0] === 0xfe && bytes[1] === 0xff ? undefined : bytes;
+  // A reader would take these initial bytes for a UTF-16BE, UTF-16LE or UTF-8 byte-order mark (ISO 32000-2:2020, 7.9.2.2).
+  const utf16be = bytes[0] === 0xfe && bytes[1] === 0xff;
+  const utf16le = bytes[0] === 0xff && bytes[1] === 0xfe;
+  const utf8 = bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf;
+  return utf16be || utf16le || utf8 ? undefined : bytes;
 };
 
 // ISO 32000-1:2008, 7.9.2.2 encodes text strings as PDFDocEncoding or UTF-16BE with a FE FF byte-order marker.

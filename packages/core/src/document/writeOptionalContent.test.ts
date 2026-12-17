@@ -73,6 +73,8 @@ describe('optional content group names', () => {
     ['Café • € ˙', '436166e9208020a0201b', 'literal'],
     ['白 😀', 'feff767d0020d83dde00', 'hex'],
     ['þÿ', 'feff00fe00ff', 'hex'],
+    ['ÿþAB', 'feff00ff00fe00410042', 'hex'],
+    ['ï»¿X', 'feff00ef00bb00bf0058', 'hex'],
     ['\u00a0', 'feff00a0', 'hex'],
   ])('encodes %j as a PDF text string', (name, bytes, encoding) => {
     const text = dictionaryOf(optionalContentGroupObject(name))?.get(key('Name'));
