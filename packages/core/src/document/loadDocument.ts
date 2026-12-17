@@ -11,6 +11,7 @@ import type { ContentFeatures } from './appendContent.ts';
 import type { ContentContext } from './appendContent.ts';
 import type { ContentBuilder } from './contentBuilder.ts';
 import type { CallbackResult } from './deferredResult.ts';
+import type { DocumentInternals } from './documentInternals.ts';
 import type { ObjectChange } from './editedObjects.ts';
 import type { FormCatalogEdit } from './formRecord.ts';
 import type { GroupOptions, PdfGroup } from './group.ts';
@@ -59,7 +60,7 @@ import { EditedObjects } from './editedObjects.ts';
 import { registerFontHost, undoUnitsOnFailure } from './fontRecord.ts';
 import { registerFormRecords } from './formRecord.ts';
 import { HeldBytes } from './heldBytes.ts';
-import { imageRowsMaxProcessedBytes, openImageRows } from './imageRows.ts';
+import { imageRowsHeld, imageRowsMaxProcessedBytes, openImageRows } from './imageRows.ts';
 import { createInheritedCache, createLoadedPage, inherited, isBoxName } from './loadedPage.ts';
 import { readDecodedStream, readEncodedStream } from './loadedStreams.ts';
 import { holdLoad } from './loadHeld.ts';
@@ -149,7 +150,7 @@ export interface LoadOptions {
    */
   maxSourceReadBytes?: number;
   /**
-   * The most bytes every call on the document that takes a `maxHeldBytes` option may hold at once as its holders count them, a non-negative safe integer or `Infinity`: each such call, `renderPage`, `extractText`, `walkPaints`, `listColorants` and `decodeStream` among them, runs under the smaller of its own option and this cap, so that one value set here bounds them all (CWE-770). Unbounded by default and when `null` or `Infinity`, the value `limits` reports for an unbounded cap.
+   * The most bytes every call on the document that takes a `maxHeldBytes` option may hold at once as its holders count them, a non-negative safe integer or `Infinity`: each such call, `renderPage`, `extractText`, `walkPaints`, `listColorants`, `decodeStream` and `imageRows`, which checks it when the read opens, among them, runs under the smaller of its own option and this cap, so that one value set here bounds them all (CWE-770). Unbounded by default and when `null` or `Infinity`, the value `limits` reports for an unbounded cap.
    * A bounded call made while another bounded call on the document runs, such as from a `fontProvider` callback, counts what it holds in its own bound and in the enclosing call's, so that the cap bounds what the calls hold together; what the document holds is counted once, in the outermost call. Any other value throws InvalidArgumentError naming the option.
    * It is the default of `maxLoadHeldBytes`, so that set alone it bounds loading too and the load can throw ResourceLimitError with reason `max-held-bytes`; `maxLoadHeldBytes: Infinity` leaves the load unbounded.
    */
@@ -528,6 +529,7 @@ class LoadedPdf implements LoadedDocument {
   private readonly operationLimits: OperationLimits & { readonly maxSourceReadBytes: number };
   private readonly documentLimits: DocumentLimits;
   private readonly spent: LoadedDocument['loadSpent'];
+  private readonly internals: DocumentInternals;
   private pdfx4Version = false;
   private pdfx4CatalogLowered = false;
 
@@ -557,7 +559,7 @@ class LoadedPdf implements LoadedDocument {
     });
     registerFontHost(this, this.handles.fontHost);
     registerFormRecords(this, this.handles.records.forms);
-    registerInternals(this, {
+    this.internals = {
       objects: this.objects,
       pages: this.pages,
       structure: this.sourceStructure,
@@ -580,7 +582,8 @@ class LoadedPdf implements LoadedDocument {
         this.materializeFonts();
       },
       builtFontTags: () => [...this.fontBuilds.values()].flatMap(build => (build.tag === undefined ? [] : [build.tag])),
-    });
+    };
+    registerInternals(this, this.internals);
   }
 
   get structure(): DocumentStructure {
@@ -803,10 +806,13 @@ class LoadedPdf implements LoadedDocument {
   }
 
   imageRows(reference: PdfReference, options?: ImageRowsOptions): ImageRows {
-    const { maxProcessedBytes, rows } = this.operation(() => ({
-      maxProcessedBytes: imageRowsMaxProcessedBytes(this.operationLimits.maxProcessedBytes, options),
-      rows: openImageRows(this.objects, reference, this.maxDecodedBytes, options, this.shown),
-    }));
+    const { maxProcessedBytes, rows } = this.operation(() => {
+      const processed = imageRowsMaxProcessedBytes(this.operationLimits.maxProcessedBytes, options);
+      return {
+        maxProcessedBytes: processed,
+        rows: openImageRows(this.objects, reference, this.maxDecodedBytes, options, this.shown, imageRowsHeld(this.internals, options)),
+      };
+    });
     return Object.assign(readInSteps(rows, [this], { ...this.operationLimits, maxProcessedBytes }), rows.layout);
   }
 

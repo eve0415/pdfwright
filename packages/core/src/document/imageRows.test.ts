@@ -266,8 +266,9 @@ const readRows = (document: LoadedDocument, reference: PdfReference, options?: I
   ...document.imageRows(reference, options),
 ];
 
-// The layout fields of a read of rows.
-const layoutOf = ({ width, height, components, bitsPerComponent, rowBytes, colorSpaceFamily, jpeg }: ImageRowsLayout): ImageRowsLayout => ({
+// The layout fields of a read of rows other than heldBytes, which imageRowsHeldBytes.test.ts covers.
+type RowsLayout = Omit<ImageRowsLayout, 'heldBytes'>;
+const layoutOf = ({ width, height, components, bitsPerComponent, rowBytes, colorSpaceFamily, jpeg }: ImageRowsLayout): RowsLayout => ({
   width,
   height,
   components,
@@ -968,7 +969,7 @@ describe('imageRows', () => {
 
   describe('layout', () => {
     // Each image's Width, Height, components, BitsPerComponent and row size differ from one another where its geometry allows, so that a field read from another fails.
-    it.each<readonly [string, (document: LoadedDocument) => Entries, ImageRowsLayout]>([
+    it.each<readonly [string, (document: LoadedDocument) => Entries, RowsLayout]>([
       [
         'a 16-bit DeviceGray image',
         () => gray(3, 5, 16),
@@ -1395,7 +1396,7 @@ describe('imageRows', () => {
     });
 
     // Each frame differs from the others in its scans, its coefficient bytes, its SOF height and DNL, its component identifiers and sampling, or its Adobe transform, so that a field read from another frame or another field fails.
-    it.each<readonly [string, string, Uint8Array, ImageRowsLayout]>([
+    it.each<readonly [string, string, Uint8Array, RowsLayout]>([
       [
         'a sequential grey',
         'DeviceGray',
