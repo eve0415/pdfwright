@@ -31,6 +31,7 @@ const CONVERTED = [
   'font/embed/writeSfnt.ts',
   'font/fontFile/fontTables.ts',
   'font/fontFile/parseOpenTypeFont.ts',
+  'font/fontFile/woffFile.ts',
   'font/lineBreak/lineBreaks.ts',
   'font/writtenForm.ts',
   'icc/iccStructure.ts',
