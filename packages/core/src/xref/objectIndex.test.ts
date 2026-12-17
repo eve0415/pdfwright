@@ -407,6 +407,24 @@ describe('an index over a fixed file', () => {
   });
 });
 
+describe('a reconstructed index', () => {
+  // Two objects allow 4 * 2 + 1,024 = 1,032 slots. Object 1 has two copies, so a limit counted from the three copies (1,036 slots) would keep the second file dense.
+  it.each([
+    [1031, true],
+    [1032, false],
+  ])('switches to sparse numbering above four slots per object plus 1,024, highest %i', (far, dense) => {
+    const text = `%PDF-1.4\n1 0 obj (one) endobj\n1 0 obj (one) endobj\n${String(far)} 0 obj (far) endobj\n`;
+    const { index } = reconstructIndex(new ByteSource(latin1Bytes(text)), chainContext([]));
+    expect([index.dense, index.size, index.get(1), index.get(far), index.get(far - 1).type]).toStrictEqual([
+      dense,
+      far + 1,
+      { type: IN_FILE, location: 30, generation: 0 },
+      { type: IN_FILE, location: 51, generation: 0 },
+      ABSENT,
+    ]);
+  });
+});
+
 // A field of a cross-reference stream entry, `width` bytes with the high-order byte first (ISO 32000-1:2008, 7.5.8.3).
 const field = (value: number, width: number): Array<number> =>
   Array.from({ length: width }, (_, position) => Math.floor(value / 256 ** (width - 1 - position)) % 256);
