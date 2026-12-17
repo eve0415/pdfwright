@@ -2,6 +2,7 @@ import type { FlatPath, HeldRecords } from '../path.ts';
 
 import { describe, expect, it } from 'vitest';
 
+import { HeldBytes } from '../../document/heldBytes.ts';
 import { loadDocument } from '../../document/loadDocument.ts';
 import { withBudgets } from '../../document/operation.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
@@ -9,7 +10,6 @@ import { imageBytesBudget, processedBytesBudget, sourceReadBytesBudget, structur
 import { textPdfBytes } from '../../testing/textPdf.ts';
 import { compositeBand } from '../composite.ts';
 import { DashPattern } from '../dash.ts';
-import { HeldBytes } from '../heldBytes.ts';
 import { bandPixels, checkPoint } from '../path.ts';
 import { RenderMemory } from '../renderMemory.ts';
 import { renderPage } from '../renderPage.ts';
@@ -121,12 +121,12 @@ describe('withWork', () => {
     ['maxRenderBytes refuses', (): HeldRecords => new RenderMemory({ maxRenderBytes: 800 }), 'max-processed-bytes'],
     [
       'maxHeldBytes refuses, as one paint owns,',
-      (): HeldRecords => new RenderMemory({}, new HeldBytes({ maxBytes: 800, reason: 'max-held-bytes' })),
+      (): HeldRecords => new RenderMemory({}, new HeldBytes({ maxBytes: 800, reason: 'max-held-bytes', call: 'renderPage' })),
       'max-processed-bytes',
     ],
     [
       'maxHeldBytes refuses, as the call owns,',
-      (): HeldRecords => new HeldBytes({ maxBytes: 800, reason: 'max-held-bytes' }).account('The records'),
+      (): HeldRecords => new HeldBytes({ maxBytes: 800, reason: 'max-held-bytes', call: 'renderPage' }).account('The records'),
       'max-held-bytes',
     ],
   ])('charges the work counted before %s the records, reporting a budget the charge passes unless the refusal ends the call', (_name, held, reason) => {
