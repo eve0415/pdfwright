@@ -226,7 +226,7 @@ The two reads treat filter parameters differently.
 
 PNG predictors count the sample bytes after stripping row tags. Flate or LZW output before prediction is separately capped at the sample limit plus the possible row tags. Both stages count against `maxProcessedBytes`.
 
-A raised limit is bounded only by that operation budget, and the read can allocate buffers up to the requested limit plus space for row tags and decoder work.
+A raised limit is bounded only by that operation budget, and the read can allocate buffers up to the requested limit plus space for row tags and decoder work, unless `maxHeldBytes` bounds what it holds at once, a bound that a raised `maxDecodedBytes` does not raise: see [What `maxHeldBytes` bounds](rendering.md#what-maxheldbytes-bounds).
 
 Each method is one [document operation](../packages/core/README.md#work-per-operation), and a budget from [`createBudget`](../packages/core/README.md#one-budget-across-several-calls) charges several to one allowance. The decoded read charges the stream to `maxProcessedBytes` and the encoded read charges the work of resolving objects. Both reads run any pending conversion that produces the stream.
 
