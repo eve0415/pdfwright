@@ -7,7 +7,7 @@ import { loadDocument } from '../../document/loadDocument.ts';
 import { PdfDictionaryEntries } from '../../object/pdfDictionaryEntries.ts';
 import { pdfName, pdfReference } from '../../object/pdfObject.ts';
 import { CLEAR, grey, imageObject, PLACEHOLDER, renderImagePage, rgbaRows, streamObject } from '../../testing/imagePage.ts';
-import { streamBody } from '../../testing/pdfBuilder.ts';
+import { buildPdf, streamBody } from '../../testing/pdfBuilder.ts';
 import { textPdfBytes } from '../../testing/textPdf.ts';
 import { renderPage } from '../renderPage.ts';
 
@@ -573,5 +573,36 @@ describe('an image drawn under a matrix that maps the unit square to a point', (
     expect([...page.rgba]).toStrictEqual(
       rgbaRows([CLEAR, CLEAR, CLEAR, CLEAR], [CLEAR, CLEAR, BLUE, CLEAR], [CLEAR, CLEAR, CLEAR, CLEAR], [CLEAR, CLEAR, CLEAR, CLEAR]),
     );
+  });
+});
+
+describe('an image whose loaded segment is detached', () => {
+  it('draws it as damaged, with the reason of the InvalidArgumentError the read throws', () => {
+    // The image's object starts its own segment, so detaching that segment after a first render, which parsed the page, its content and the image's dictionary, leaves only the image's data to read from it.
+    const pdf = buildPdf([
+      {
+        xref: 'classic',
+        objects: [
+          { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+          { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+          { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 10 10]/Resources<</XObject<</Im1 6 0 R>>>>/Contents 5 0 R>>' },
+          { number: 5, body: streamBody('', '10 0 0 10 0 0 cm /Im1 Do') },
+          { number: 6, body: streamBody('/Type/XObject/Subtype/Image/Width 2/Height 2/ColorSpace/DeviceRGB/BitsPerComponent 8', 'ÿ\u0000\u0000'.repeat(4)) },
+        ],
+        trailer: '/Root 1 0 R',
+      },
+    ]);
+    const at = pdf.offsets.get(6) ?? 0;
+    const image = pdf.bytes.slice(at);
+    const document = loadDocument([pdf.bytes.slice(0, at), image]);
+    expect(renderPage(document, 0, { size: PPI_72 }).warnings).toStrictEqual([]);
+    image.buffer.transfer();
+    expect(renderPage(document, 0, { size: PPI_72 }).warnings).toStrictEqual([
+      {
+        kind: 'image-damaged',
+        detail: 'image /Im1 (6 0 R) is damaged: an input buffer was detached or resized below the retained byte range',
+        reason: 'detached-input',
+      },
+    ]);
   });
 });
