@@ -10,12 +10,14 @@ import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { processedBytesBudget } from '../error/workBudget.ts';
+import { adler32 } from '../flate/adler32.ts';
 import { deflateZlib } from '../flate/deflate.ts';
 import { PdfDictionaryEntries, pdfArray, pdfDictionary, pdfInteger, pdfName, pdfReference } from '../object/pdfObject.ts';
 import { RenderMemory } from '../render/renderMemory.ts';
 import { latin1Bytes } from '../testing/pdfBuilder.ts';
 import { seededBytes } from '../testing/seededBytes.ts';
 import { atCuts, cutPositions } from '../testing/streamCuts.ts';
+import { zeroRunZlib } from '../testing/zeroRunZlib.ts';
 
 import { decodeStream, readStreamFilters } from './decodeStream.ts';
 import { streamedChunks } from './streamedChunks.ts';
@@ -96,10 +98,10 @@ const decodeWhole = (stream: PdfStream, maxDecodedBytes = Number.MAX_SAFE_INTEGE
   }
 };
 
-// Every chunk streamedChunks yields, copied as it arrives, the error it ends with, what it charged and the warnings it reported.
+// Every chunk streamedChunks yields, copied as it arrives, the error it ends with, what it charged and the warnings it reported; with `readOn`, a stage that ends reads its input on to its end.
 const decodeStreamed = (
   stream: PdfStream,
-  options: { readonly memory?: RenderMemory; readonly limit?: number; readonly maxDecodedBytes?: number; readonly maxPredictorRowBytes?: number } = {},
+  options: { readonly memory?: RenderMemory; readonly limit?: number; readonly readOn?: boolean; readonly maxPredictorRowBytes?: number } = {},
 ): Decoded => {
   const meter = processedBytesBudget(options.limit ?? Number.MAX_SAFE_INTEGER);
   const chunks: Array<Uint8Array> = [];
@@ -113,7 +115,7 @@ const decodeStreamed = (
       memory: options.memory ?? new RenderMemory(),
       deref,
       warn,
-      maxDecodedBytes: options.maxDecodedBytes ?? Number.MAX_SAFE_INTEGER,
+      readOn: () => options.readOn ?? false,
       maxPredictorRowBytes: options.maxPredictorRowBytes ?? Number.POSITIVE_INFINITY,
     })) {
       chunks.push(Uint8Array.from(chunk));
@@ -364,26 +366,37 @@ const predict = (data: Uint8Array, predictor: Predictor | undefined, firstTag: n
   return predictor.predictor === 2 ? tiffEncode(data, predictor) : pngEncode(data, predictor, firstTag);
 };
 
-const specArbitrary: fc.Arbitrary<Spec> = fc.oneof(
-  fc.record({ predictor: predictorArbitrary, tag: fc.nat(4), name: fc.constantFrom('FlateDecode', 'Fl') }).map(({ predictor, tag, name }): Spec => ({
-    link: { name, parameters: predictor === undefined ? undefined : predictorParameters(predictor) },
-    encode: data => deflateZlib(predict(data, predictor, tag)),
-  })),
-  fc
-    .record({ predictor: predictorArbitrary, tag: fc.nat(4), early: fc.constantFrom<0 | 1>(0, 1), clear: fc.boolean() })
-    .map(({ predictor, tag, early, clear }): Spec => ({
-      link: { name: 'LZWDecode', parameters: [['EarlyChange', pdfInteger(early)], ...(predictor === undefined ? [] : predictorParameters(predictor))] },
-      encode: data => lzwEncode(predict(data, predictor, tag), early, clear),
+// The filters of a generated chain, each FlateDecode and LZWDecode filter with a predictor that `predictors` gives.
+const specsWith = (predictors: fc.Arbitrary<Predictor | undefined>): fc.Arbitrary<Spec> =>
+  fc.oneof(
+    fc.record({ predictor: predictors, tag: fc.nat(4), name: fc.constantFrom('FlateDecode', 'Fl') }).map(({ predictor, tag, name }): Spec => ({
+      link: { name, parameters: predictor === undefined ? undefined : predictorParameters(predictor) },
+      encode: data => deflateZlib(predict(data, predictor, tag)),
     })),
-  fc.constant<Spec>({ link: { name: 'RunLengthDecode' }, encode: runLengthEncode }),
-  fc.integer({ min: 1, max: 9 }).map((spacing): Spec => ({ link: { name: 'AHx' }, encode: data => asciiHexEncode(data, spacing) })),
-  fc.constant<Spec>({ link: { name: 'ASCII85Decode' }, encode: encodeAscii85 }),
-);
+    fc
+      .record({ predictor: predictors, tag: fc.nat(4), early: fc.constantFrom<0 | 1>(0, 1), clear: fc.boolean() })
+      .map(({ predictor, tag, early, clear }): Spec => ({
+        link: { name: 'LZWDecode', parameters: [['EarlyChange', pdfInteger(early)], ...(predictor === undefined ? [] : predictorParameters(predictor))] },
+        encode: data => lzwEncode(predict(data, predictor, tag), early, clear),
+      })),
+    fc.constant<Spec>({ link: { name: 'RunLengthDecode' }, encode: runLengthEncode }),
+    fc.integer({ min: 1, max: 9 }).map((spacing): Spec => ({ link: { name: 'AHx' }, encode: data => asciiHexEncode(data, spacing) })),
+    fc.constant<Spec>({ link: { name: 'ASCII85Decode' }, encode: encodeAscii85 }),
+  );
+
+const specArbitrary = specsWith(predictorArbitrary);
 
 // A chain of one to four filters, possibly after the identity Crypt filter, and its data encoded from the last filter to the first.
 const chainArbitrary = fc.record({
   data: fc.uint8Array({ maxLength: 1500 }),
   specs: fc.array(specArbitrary, { minLength: 1, maxLength: 4 }),
+  crypt: fc.boolean(),
+});
+
+// One filter without a predictor, which decodes as a single stage, possibly after the identity Crypt filter.
+const singleStageArbitrary = fc.record({
+  data: fc.uint8Array({ maxLength: 1500 }),
+  specs: fc.tuple(specsWith(fc.constant(undefined))),
   crypt: fc.boolean(),
 });
 
@@ -415,6 +428,86 @@ const runs = (count: number): ReadonlyArray<Link> => Array.from({ length: count 
 const failingAfter = (first: string, count: number): Uint8Array =>
   latin1Bytes(`${[...latin1Bytes(first.padEnd(count, '0'))].map(byte => byte.toString(16)).join('')}G>`);
 
+/** The data a filter of a two-stage chain encodes, and how that filter reads it. */
+interface Layer {
+  readonly link: Link;
+  readonly encoded: Uint8Array;
+  /** The bytes of its input the filter reads before it ends or fails, or Infinity when it reads on to the end of its input. */
+  readonly stop: number;
+  readonly fails: boolean;
+  /** The bytes the filter has written once it has read the first `length` bytes of its input, below `stop`. */
+  readonly written: (length: number) => Uint8Array;
+}
+
+type LayerKind = 'AHx' | 'RL' | 'Fl';
+
+// The pieces `data` splits into, each of at most `size` bytes.
+const piecesOf = (data: Uint8Array, size: number): ReadonlyArray<Uint8Array> =>
+  Array.from({ length: Math.ceil(data.length / size) }, (_, index) => data.subarray(index * size, (index + 1) * size));
+
+// `data` encoded by a filter of `kind` and closed by its end of data, or by damage it fails on when `fails`, or for RunLengthDecode by nothing when `fails` is undefined: ASCIIHexDecode with no white space, then > or G (ISO 32000-1:2008, 7.4.2); RunLengthDecode as literal runs of at most `size` bytes, then 128 or a literal run that the data ends inside (7.4.5); FlateDecode as stored blocks of at most `size` bytes after the zlib header 78 01, then a last empty stored block and the Adler-32, or a block of the reserved type 11 (RFC 1950, 2.2; RFC 1951, 3.2.3 and 3.2.4). The written bytes count only what the filter writes once its input is in: a pair of digits, a whole run, or the stored bytes present.
+const layerOf = (kind: LayerKind, data: Uint8Array, size: number, fails: boolean | undefined): Layer => {
+  const pieces = piecesOf(data, size);
+  if (kind === 'AHx') {
+    const encoded = hex(data, fails === true ? 'G' : '>');
+    return { link: { name: 'AHx' }, encoded, stop: encoded.length, fails: fails === true, written: length => data.subarray(0, Math.floor(length / 2)) };
+  }
+  if (kind === 'RL') {
+    const runs = pieces.map(piece => [piece.length - 1, ...piece]);
+    const end = fails === undefined ? [] : fails ? [5, 1, 2] : [128];
+    const encoded = Uint8Array.from([...runs.flat(), ...end]);
+    return {
+      link: { name: 'RL' },
+      encoded,
+      stop: fails === false ? encoded.length : Number.POSITIVE_INFINITY,
+      fails: false,
+      written: length => {
+        let at = 0;
+        let whole = 0;
+        for (const run of runs) {
+          at += run.length;
+          if (at <= length) {
+            whole += run.length - 1;
+          }
+        }
+        return data.subarray(0, whole);
+      },
+    };
+  }
+  const check = adler32(data);
+  const blocks = pieces.map(piece => [0x00, piece.length, 0x00, 255 - piece.length, 0xff, ...piece]);
+  const end = fails === true ? [0x07] : [0x01, 0x00, 0x00, 0xff, 0xff, check >>> 24, (check >>> 16) & 0xff, (check >>> 8) & 0xff, check & 0xff];
+  const encoded = Uint8Array.from([0x78, 0x01, ...blocks.flat(), ...end]);
+  return {
+    link: { name: 'Fl' },
+    encoded,
+    // The inflater reads one byte past the Adler-32 to find data after it.
+    stop: fails === true ? encoded.length : encoded.length + 1,
+    fails: fails === true,
+    written: length => {
+      let at = 2;
+      let present = 0;
+      for (const block of blocks) {
+        present += Math.max(0, Math.min(length - at - 5, block.length - 5));
+        at += block.length;
+      }
+      return data.subarray(0, present);
+    },
+  };
+};
+
+// A later filter's data, possibly followed by bytes it does not read, cut at a position and encoded by an earlier filter that ends or fails after it.
+const twoStageArbitrary = fc.record({
+  data: fc.uint8Array({ maxLength: 30 }),
+  later: fc.constantFrom<LayerKind>('AHx', 'RL', 'Fl'),
+  laterFails: fc.constantFrom<boolean | undefined>(false, true, undefined),
+  after: fc.uint8Array({ maxLength: 6 }),
+  cut: fc.nat(),
+  earlier: fc.constantFrom<LayerKind>('AHx', 'RL', 'Fl'),
+  earlierFails: fc.boolean(),
+  size: fc.integer({ min: 1, max: 9 }),
+});
+
 describe('streamedChunks', () => {
   describe('properties', () => {
     it('yields what decodeStream gives, charged what it charges less the encoded length, for chains of up to four filters', () => {
@@ -433,9 +526,9 @@ describe('streamedChunks', () => {
       );
     });
 
-    it('throws the error class, reason and offset decodeStream throws for damaged data, and yields its bytes when it throws none', () => {
+    it('throws the error class, reason and offset decodeStream throws for damaged data through a single filter without a predictor, and yields its bytes and warnings when it throws none', () => {
       fc.assert(
-        fc.property(chainArbitrary, fc.nat(), fc.option(fc.nat(255), { nil: undefined }), ({ data, specs, crypt }, position, replacement) => {
+        fc.property(singleStageArbitrary, fc.nat(), fc.option(fc.nat(255), { nil: undefined }), ({ data, specs, crypt }, position, replacement) => {
           const encoded = encodeChain(data, specs);
           const at = position % (encoded.length + 1);
           // Either the data is cut at `at`, or the byte there is replaced.
@@ -453,33 +546,27 @@ describe('streamedChunks', () => {
         }),
       );
     });
-    it('throws what decodeStream throws under the same maxDecodedBytes for damaged data, wherever decodeStream does not refuse an output past it', () => {
+    it("throws the first failure in streaming order through two filters: the later filter's own, none where it ends first, or the earlier filter's once the later has read all of that filter's output", () => {
       fc.assert(
-        fc.property(
-          chainArbitrary,
-          fc.nat(),
-          fc.option(fc.nat(255), { nil: undefined }),
-          fc.nat(4000),
-          ({ data, specs, crypt }, position, replacement, maxDecodedBytes) => {
-            const encoded = encodeChain(data, specs);
-            const at = position % (encoded.length + 1);
-            const damaged =
-              replacement === undefined ? encoded.subarray(0, at) : Uint8Array.from(encoded, (byte, index) => (index === at ? replacement : byte));
-            const stream = streamOf(damaged, linksOf(specs, crypt));
-            const whole = decodeWhole(stream, maxDecodedBytes);
-            // There decodeStream refuses the output of a filter, the last one's included, which streamedChunks reads only as far as it needs.
-            if (whole.error instanceof ResourceLimitError && whole.error.reason === 'max-decoded-bytes') {
-              return;
-            }
-            const streamed = decodeStreamed(stream, { maxDecodedBytes });
-            const compared = whole.error === undefined;
-            expect({ failure: failure(streamed.error), bytes: compared ? streamed.bytes : undefined, warnings: streamed.warnings }).toStrictEqual({
-              failure: failure(whole.error),
-              bytes: compared ? whole.bytes : undefined,
-              warnings: whole.warnings,
-            });
-          },
-        ),
+        fc.property(twoStageArbitrary, ({ data, later, laterFails, after, cut, earlier, earlierFails, size }) => {
+          const second = layerOf(later, data, size, laterFails);
+          // Bytes after the later filter's data only where it reads no further than its own end or failure.
+          const input = concat([second.encoded, Number.isFinite(second.stop) ? after : new Uint8Array()]);
+          const length = cut % (input.length + 1);
+          const output = input.subarray(0, length);
+          const first = layerOf(earlier, output, size, earlierFails);
+          // The oracle decodes the earlier filter whole, which outputs `output` and then ends or fails, and the later filter over that output alone.
+          const firstWhole = decodeWhole(streamOf(first.encoded, [first.link]));
+          expect(firstWhole.error === undefined ? firstWhole.bytes : undefined).toStrictEqual(earlierFails ? undefined : output);
+          const secondAlone = decodeWhole(streamOf(output, [second.link]));
+          const needsMore =
+            firstWhole.error === undefined
+              ? { bytes: secondAlone.error === undefined ? secondAlone.bytes : second.written(length), failure: failure(secondAlone.error) }
+              : { bytes: second.written(length), failure: failure(firstWhole.error) };
+          const expected = length >= second.stop ? { bytes: data, failure: second.fails ? failure(secondAlone.error) : undefined } : needsMore;
+          const streamed = decodeStreamed(streamOf(first.encoded, [first.link, second.link]));
+          expect({ bytes: streamed.bytes, failure: failure(streamed.error) }).toStrictEqual(expected);
+        }),
       );
     });
 
@@ -586,20 +673,23 @@ describe('streamedChunks', () => {
       expect(streamed.charged).toBe(whole.charged - encoded.length);
     });
 
-    it.each(chains)('throws for %s cut or changed three quarters in what decodeStream throws', (_, links, encoded) => {
-      const at = Math.floor((encoded.length * 3) / 4);
-      for (const damaged of [encoded.subarray(0, at), Uint8Array.from(encoded, (byte, index) => (index === at ? byte ^ 0x5a : byte))]) {
-        const stream = streamOf(damaged, links);
-        const whole = decodeWhole(stream);
-        const streamed = decodeStreamed(stream);
-        const compared = whole.error === undefined;
-        expect({ failure: failure(streamed.error), bytes: compared ? streamed.bytes : undefined, warnings: streamed.warnings }).toStrictEqual({
-          failure: failure(whole.error),
-          bytes: compared ? whole.bytes : undefined,
-          warnings: whole.warnings,
-        });
-      }
-    });
+    it.each(chains)(
+      'throws for %s cut or changed three quarters what decodeStream throws, where a filter that ends reads its input on',
+      (_, links, encoded) => {
+        const at = Math.floor((encoded.length * 3) / 4);
+        for (const damaged of [encoded.subarray(0, at), Uint8Array.from(encoded, (byte, index) => (index === at ? byte ^ 0x5a : byte))]) {
+          const stream = streamOf(damaged, links);
+          const whole = decodeWhole(stream);
+          const streamed = decodeStreamed(stream, { readOn: true });
+          const compared = whole.error === undefined;
+          expect({ failure: failure(streamed.error), bytes: compared ? streamed.bytes : undefined, warnings: streamed.warnings }).toStrictEqual({
+            failure: failure(whole.error),
+            bytes: compared ? whole.bytes : undefined,
+            warnings: whole.warnings,
+          });
+        }
+      },
+    );
   });
 
   describe('each filter', () => {
@@ -731,14 +821,14 @@ describe('streamedChunks', () => {
       });
     });
 
-    it('refuses predictor 3 with UnsupportedFeatureError stream-filter after the data decodes, and Colors 0 with a PNG predictor with ParseError stream-filter', () => {
+    it('refuses predictor 3 with UnsupportedFeatureError stream-filter and Colors 0 with a PNG predictor with ParseError stream-filter, before the data is inflated', () => {
       const data = deflateZlib(Uint8Array.of(1, 2));
       const three = streamOf(data, [{ name: 'Fl', parameters: [['Predictor', pdfInteger(3)]] }]);
       const refused = decodeStreamed(three);
       expect(refused.error).toBeInstanceOf(UnsupportedFeatureError);
       expect(refused.error).toStrictEqual(expect.objectContaining({ reason: 'stream-filter' }));
-      // The two inflated bytes are charged before the refusal, as decodeStream charges them.
-      expect(refused.charged).toBe(2);
+      // The predictor is refused before it reads the inflated data, where decodeStream inflates and charges the two bytes first.
+      expect(refused.charged).toBe(0);
       expect(decodeWhole(three).charged - data.length).toBe(2);
       const colors = decodeStreamed(
         streamOf(data, [
@@ -757,22 +847,19 @@ describe('streamedChunks', () => {
       expect(colors.charged).toBe(0);
     });
 
-    it('refuses Predictor 10 for its parameters before the data is inflated, and Predictor 9 only after it, as decodeStream checks a PNG predictor first (ISO 32000-1:2008, 7.4.4.4, Table 10)', () => {
+    it('refuses Predictor 10 and Predictor 9 for their parameters before the data is inflated, where decodeStream inflates the data before it checks Predictor 9 (ISO 32000-1:2008, 7.4.4.4, Table 10)', () => {
       const data = deflateZlib(Uint8Array.of(1, 2));
       // A zlib header whose check bits are wrong (RFC 1950, 2.2): 0x7801 is a multiple of 31, 0x7802 is not.
       const damaged = Uint8Array.of(0x78, 0x02, 0x03, 0x00);
-      const tenDamagedStream = streamOf(damaged, [{ name: 'Fl', parameters: colorsZero(10) }]);
-      const ten = decodeStreamed(streamOf(data, [{ name: 'Fl', parameters: colorsZero(10) }]));
-      const nine = decodeStreamed(streamOf(data, [{ name: 'Fl', parameters: colorsZero(9) }]));
-      const tenDamaged = decodeStreamed(tenDamagedStream);
-      const damagedAlone = decodeStreamed(streamOf(damaged, [{ name: 'Fl' }]));
-      // Predictor 10 is refused with nothing inflated or charged; Predictor 9 is refused once the two inflated bytes are charged.
-      expect([failure(ten.error), ten.charged]).toStrictEqual([{ type: 'ParseError', reason: 'stream-filter', offset: 0 }, 0]);
-      expect([failure(nine.error), nine.charged]).toStrictEqual([{ type: 'ParseError', reason: 'stream-filter', offset: 0 }, 2]);
-      // The damaged header fails on its own with an error of the inflater, which the refusal of Predictor 10 comes before.
-      expect(failure(damagedAlone.error)).not.toStrictEqual(failure(ten.error));
-      expect([failure(tenDamaged.error), tenDamaged.charged]).toStrictEqual([failure(ten.error), 0]);
-      expect(failure(decodeWhole(tenDamagedStream).error)).toStrictEqual(failure(ten.error));
+      const refusal = { type: 'ParseError', reason: 'stream-filter', offset: 0 };
+      const inflaterError = failure(decodeStreamed(streamOf(damaged, [{ name: 'Fl' }])).error);
+      expect(inflaterError).toStrictEqual({ type: 'ParseError', reason: 'stream-data', offset: 0 });
+      for (const predictor of [10, 9]) {
+        const intact = decodeStreamed(streamOf(data, [{ name: 'Fl', parameters: colorsZero(predictor) }]));
+        const damagedStream = streamOf(damaged, [{ name: 'Fl', parameters: colorsZero(predictor) }]);
+        expect([failure(intact.error), intact.charged, failure(decodeStreamed(damagedStream).error)]).toStrictEqual([refusal, 0, refusal]);
+        expect(failure(decodeWhole(damagedStream).error)).toStrictEqual(predictor === 10 ? refusal : inflaterError);
+      }
     });
   });
 
@@ -856,18 +943,7 @@ describe('streamedChunks', () => {
       expect(result.error).toStrictEqual(expect.objectContaining({ offset: 3 }));
     });
 
-    it('throws the error of the earlier filter after more than a chunk of its output when the later one fails on its first bytes', () => {
-      // The inflater refuses the zlib header 00 00 in the first chunk, and the hexadecimal text holds a bad character after more than 64 KiB of output.
-      const text = asciiHexEncode(concat([Uint8Array.of(0, 0), sampleData(100_000, 37)]));
-      const damaged = concat([text.subarray(0, -1), latin1Bytes('G>')]);
-      const stream = streamOf(damaged, [{ name: 'AHx' }, { name: 'Fl' }]);
-      const streamed = decodeStreamed(stream);
-      expect(streamed.error).toBeInstanceOf(ParseError);
-      expect(streamed.error).toStrictEqual(expect.objectContaining({ offset: damaged.length - 2 }));
-      expect(failure(streamed.error)).toStrictEqual(failure(decodeWhole(stream).error));
-    });
-
-    it('throws the error of the earlier filter when a later one fails first in the output, as decodeStream does', () => {
+    it('throws the error of the earlier filter once the later one has read all of its output, as decodeStream does', () => {
       // The inflated data ends early, and the hexadecimal text holds a bad character after it.
       const compressed = deflateZlib(sampleData(10_000, 19));
       const text = latin1Bytes(`${[...compressed.subarray(0, 100)].map(byte => byte.toString(16).padStart(2, '0')).join('')}ZZ>`);
@@ -877,158 +953,93 @@ describe('streamedChunks', () => {
       expect(streamed.error).toStrictEqual(expect.objectContaining({ offset: 200 }));
       expect(failure(streamed.error)).toStrictEqual(failure(decodeWhole(stream).error));
     });
-
-    it('throws the error of the earlier filter before a later filter refused for its parameters', () => {
-      const stream = streamOf(latin1Bytes('41Z>'), [{ name: 'AHx' }, { name: 'LZW', parameters: [['EarlyChange', pdfName('One')]] }]);
-      const streamed = decodeStreamed(stream);
-      expect(streamed.error).toBeInstanceOf(ParseError);
-      expect(streamed.error).toStrictEqual(expect.objectContaining({ offset: 2 }));
-    });
-
-    it('throws an error of an earlier filter that lies after the end of data of a later one', () => {
-      const stream = streamOf(latin1Bytes(`${[...deflateZlib(Uint8Array.of(1, 2, 3))].map(byte => byte.toString(16).padStart(2, '0')).join('')}00G>`), [
-        { name: 'AHx' },
-        { name: 'Fl' },
-      ]);
-      const streamed = decodeStreamed(stream);
-      expect(streamed.bytes).toStrictEqual(Uint8Array.of(1, 2, 3));
-      expect(streamed.error).toBeInstanceOf(ParseError);
-      expect(failure(streamed.error)).toStrictEqual(failure(decodeWhole(stream).error));
-    });
   });
 
-  describe('the output of an earlier filter read after a later one ends or fails', () => {
-    it.each<readonly [string, number, Failure]>([
-      ['at maxDecodedBytes, the error of the earlier filter, as decodeStream throws it', 100, { type: 'ParseError', reason: 'stream-data', offset: 200 }],
-      ['one byte past maxDecodedBytes, the error of the later filter', 101, { type: 'ParseError', reason: 'stream-data', offset: 0 }],
-    ])('throws, for a later filter that fails on its first byte and an earlier one that fails after an output %s', (_name, count, expected) => {
-      // The second ASCIIHexDecode filter reads X, which is not a hexadecimal digit, as its first byte.
-      const stream = streamOf(failingAfter('X', count), [{ name: 'AHx' }, { name: 'AHx' }]);
-      expect(failure(decodeStreamed(stream, { maxDecodedBytes: 100 }).error)).toStrictEqual(expected);
-      expect(failure(decodeWhole(stream, 100).error)).toStrictEqual(count === 100 ? expected : { type: 'ResourceLimitError', reason: 'max-decoded-bytes' });
-    });
-
-    it.each<readonly [string, number, Failure | undefined]>([
-      ['at maxDecodedBytes, the error of the earlier filter, as decodeStream throws it', 100, { type: 'ParseError', reason: 'stream-data', offset: 200 }],
-      ['one byte past maxDecodedBytes, no error', 101, undefined],
-    ])('throws, for a later filter that ends at its first byte and an earlier one that fails after an output %s', (_name, count, expected) => {
-      // The second ASCIIHexDecode filter reads >, its end of data, as its first byte.
-      const stream = streamOf(failingAfter('>', count), [{ name: 'AHx' }, { name: 'AHx' }]);
-      const streamed = decodeStreamed(stream, { maxDecodedBytes: 100 });
-      expect(streamed.bytes).toStrictEqual(new Uint8Array());
-      expect(failure(streamed.error)).toStrictEqual(expected);
-    });
-
-    it.each<readonly [string, number, Failure]>([
-      ['at maxDecodedBytes, the error of the earlier filter', 100, { type: 'ParseError', reason: 'stream-data', offset: 200 }],
-      ['one byte past maxDecodedBytes, its own error at the length of the input it read', 101, { type: 'ParseError', reason: 'stream-data', offset: 101 }],
-    ])('throws, for an ASCII85Decode final group of one character after an output of an earlier filter that fails %s', (_name, count, expected) => {
-      const stream = streamOf(failingAfter('9~>', count), [{ name: 'AHx' }, { name: 'A85' }]);
-      expect(failure(decodeStreamed(stream, { maxDecodedBytes: 100 }).error)).toStrictEqual(expected);
-    });
-
-    it.each<readonly [string, number, ReadonlyArray<string>]>([
-      ['reports them when that output ends at maxDecodedBytes, as decodeStream does', 100, ['flate-checksum-mismatch', 'flate-trailing-data']],
-      ['reports none when it runs one byte past maxDecodedBytes', 101, []],
-    ])('reads the output of an earlier filter after the trailer of a FlateDecode filter with warnings, and %s', (_name, count, expected) => {
-      // A zlib stream of 1, 2, 3 with a wrong checksum, followed by zeros up to `count` bytes.
-      const compressed = deflateZlib(Uint8Array.of(1, 2, 3));
-      const zlib = Uint8Array.from({ length: count }, (_, index) =>
-        index === compressed.length - 1 ? (compressed[index] ?? 0) ^ 1 : (compressed[index] ?? 0),
-      );
-      const stream = streamOf(hex(zlib), [{ name: 'AHx' }, { name: 'Fl' }]);
-      const streamed = decodeStreamed(stream, { maxDecodedBytes: 100 });
-      expect(streamed.error).toBeUndefined();
-      expect(streamed.bytes).toStrictEqual(Uint8Array.of(1, 2, 3));
-      expect(streamed.warnings.map(({ code }) => code)).toStrictEqual(expected);
-    });
-
-    it.each<readonly [string, number, Failure]>([
-      [
-        'at maxDecodedBytes and a tag for each row, the error of the FlateDecode filter, as decodeStream throws it',
-        111,
-        { type: 'ParseError', reason: 'stream-data', offset: 117 },
-      ],
-      ['one byte past it, the error of the predictor', 112, { type: 'ParseError', reason: 'stream-data', offset: 0 }],
-    ])('throws, for a PNG predictor that fails on its first tag and a FlateDecode output that fails after %s', (_name, count, expected) => {
-      // RFC 1951, 3.2.3 and 3.2.4: a zlib header, a stored block that is not the last of `count` bytes, the first a tag of 5, which no PNG filter type is, then a block of the reserved type 11.
-      const zlib = Uint8Array.of(0x78, 0x01, 0x00, count, 0x00, 255 - count, 0xff, 5, ...new Uint8Array(count - 1), 0x07);
-      // Rows of 10 bytes, so that decodeStream lets FlateDecode output 100 bytes and a tag for each of 11 rows (ISO 32000-1:2008, 7.4.4.4).
-      const stream = streamOf(zlib, [{ name: 'Fl', parameters: predictorParameters({ predictor: 12, colors: 1, bits: 8, columns: 10 }) }]);
-      expect(failure(decodeStreamed(stream, { maxDecodedBytes: 100 }).error)).toStrictEqual(expected);
-      expect(failure(decodeWhole(stream, 100).error)).toStrictEqual(count === 111 ? expected : { type: 'ResourceLimitError', reason: 'max-decoded-bytes' });
-    });
-
-    it('reads the stream data itself to its end after a filter fails, past maxDecodedBytes, as decodeStream does', () => {
-      // An ASCII85Decode final group of one character, whose error counts the whole input as its offset, in data of two spans.
-      const data = latin1Bytes('9~>'.padEnd(300, ' '));
-      const stream = streamOf(atCuts(data, [50]), [{ name: 'A85' }]);
-      expect(failure(decodeStreamed(stream, { maxDecodedBytes: 10 }).error)).toStrictEqual({ type: 'ParseError', reason: 'stream-data', offset: 300 });
-      expect(failure(decodeWhole(stream, 10).error)).toStrictEqual({ type: 'ParseError', reason: 'stream-data', offset: 300 });
-    });
-
-    describe('a FlateDecode output whose PNG predictor fails on its first tag', () => {
-      // A first row tagged 5, which no PNG filter type is, and 1 MiB of zeros after it, in rows of 100 bytes.
-      const inflated = new Uint8Array(1_048_577);
-      inflated[0] = 5;
-      const stream = streamOf(deflateZlib(inflated), [{ name: 'Fl', parameters: predictorParameters({ predictor: 12, colors: 1, bits: 8, columns: 100 }) }]);
-
-      // The predictor may read maxDecodedBytes and a tag for each of its whole rows and the partial one after them (ISO 32000-1:2008, 7.4.4.4): 64,886 + 648 + 1 bytes, which the first chunk of 65,536 bytes passes, and 64,887 + 648 + 1, which it does not, though it passes 64,887 alone.
-      it.each([
-        [64_886, 65_536],
-        [64_887, 131_072],
-      ])('reads it under a maxDecodedBytes of %i only up to the chunk that passes that allowance, charging %i', (maxDecodedBytes, charged) => {
-        const capped = decodeStreamed(stream, { maxDecodedBytes });
-        expect(failure(capped.error)).toStrictEqual({ type: 'ParseError', reason: 'stream-data', offset: 0 });
-        expect(capped.charged).toBe(charged);
+  describe('a later filter that fails or ends before an earlier filter does', () => {
+    it("throws the later filter's error after one chunk of the earlier filter's output, where decodeStream throws the earlier filter's", () => {
+      // The inflater refuses the zlib header 00 00 in the first chunk, and the hexadecimal text holds a bad character after more than 64 KiB of output.
+      const text = asciiHexEncode(concat([Uint8Array.of(0, 0), sampleData(100_000, 37)]));
+      const damaged = concat([text.subarray(0, -1), latin1Bytes('G>')]);
+      const stream = streamOf(damaged, [{ name: 'AHx' }, { name: 'Fl' }]);
+      const streamed = decodeStreamed(stream);
+      expect({ bytes: streamed.bytes, failure: failure(streamed.error), charged: streamed.charged }).toStrictEqual({
+        bytes: new Uint8Array(),
+        failure: { type: 'ParseError', reason: 'stream-data', offset: 0 },
+        charged: 65_536,
       });
+      expect(failure(decodeWhole(stream).error)).toStrictEqual({ type: 'ParseError', reason: 'stream-data', offset: damaged.length - 2 });
+    });
 
-      it('reads it whole without a limit', () => {
-        const whole = decodeStreamed(stream);
-        expect(failure(whole.error)).toStrictEqual({ type: 'ParseError', reason: 'stream-data', offset: 0 });
-        expect(whole.charged).toBe(1_048_577);
+    it.each([
+      ['1 MiB', 4065],
+      ['64 MiB', 260_113],
+    ])('charges a PNG predictor that refuses its first tag the first chunk of a FlateDecode output that runs on for %s', (_name, matches) => {
+      // A first row tagged 5, which no PNG filter type is, in rows of 100 bytes, and 258 zeros for each match after it.
+      const stream = streamOf(zeroRunZlib([5], matches), [
+        { name: 'Fl', parameters: predictorParameters({ predictor: 12, colors: 1, bits: 8, columns: 100 }) },
+      ]);
+      const streamed = decodeStreamed(stream);
+      expect({ bytes: streamed.bytes, failure: failure(streamed.error), charged: streamed.charged }).toStrictEqual({
+        bytes: new Uint8Array(),
+        failure: { type: 'ParseError', reason: 'stream-data', offset: 0 },
+        charged: 65_536,
       });
     });
 
-    describe('through a filter between them that reads much and outputs little', () => {
+    it("stops a FlateDecode output that a middle filter reads much of and outputs little for at the chunk the last filter fails on, where decodeStream throws the middle filter's error", () => {
       // The middle ASCIIHexDecode filter's input, which FlateDecode outputs: a chunk of 65,536 bytes, G and then zeros, in 131,072 characters, a MiB of spaces, and G, which is not a hexadecimal digit, at offset 1,179,648. The last ASCIIHexDecode filter fails on G, its first byte.
       const middle = latin1Bytes(`47${'30'.repeat(65_535)}${' '.repeat(1_048_576)}G`);
       const stream = streamOf(deflateZlib(middle), [{ name: 'Fl' }, { name: 'AHx' }, { name: 'AHx' }]);
-
-      it.each<readonly [string, number, number]>([
-        ['one byte below the output the middle filter has read when the drain begins, reads no more of it', 131_071, 0],
-        ['at the output the middle filter has read when the drain begins, reads one chunk more', 131_072, 65_536],
-      ])('stops reading the FlateDecode output under a maxDecodedBytes %s, and throws the error of the last filter', (_name, maxDecodedBytes, more) => {
-        const capped = decodeStreamed(stream, { maxDecodedBytes });
-        expect(failure(capped.error)).toStrictEqual({ type: 'ParseError', reason: 'stream-data', offset: 0 });
-        // Two chunks of FlateDecode output, the one more, and the middle filter's chunk.
-        expect(capped.charged).toBe(131_072 + more + 65_536);
-        expect(failure(decodeWhole(stream, maxDecodedBytes).error)).toStrictEqual({ type: 'ResourceLimitError', reason: 'max-decoded-bytes' });
+      const streamed = decodeStreamed(stream);
+      // Two chunks of FlateDecode output and the middle filter's first chunk.
+      expect({ bytes: streamed.bytes, failure: failure(streamed.error), charged: streamed.charged }).toStrictEqual({
+        bytes: new Uint8Array(),
+        failure: { type: 'ParseError', reason: 'stream-data', offset: 0 },
+        charged: 131_072 + 65_536,
       });
-
-      it('reads the whole FlateDecode output without a limit, and throws the error of the middle filter, as decodeStream does', () => {
-        const whole = decodeStreamed(stream);
-        expect(failure(whole.error)).toStrictEqual({ type: 'ParseError', reason: 'stream-data', offset: 1_179_648 });
-        expect(failure(decodeWhole(stream).error)).toStrictEqual({ type: 'ParseError', reason: 'stream-data', offset: 1_179_648 });
-        expect(whole.charged).toBe(middle.length + 65_536);
-      });
+      expect(failure(decodeWhole(stream).error)).toStrictEqual({ type: 'ParseError', reason: 'stream-data', offset: 1_179_648 });
     });
 
-    it.each<readonly [string, number, Failure]>([
-      ['past which, the error of the last filter', 131_072, { type: 'ParseError', reason: 'stream-data', offset: 0 }],
-      [
-        'within which, the error of the middle filter, as decodeStream throws it',
-        Number.MAX_SAFE_INTEGER,
-        { type: 'ParseError', reason: 'stream-data', offset: 131_072 },
-      ],
-    ])('throws, where the middle of three filters fails while the last reads on and the output of the first runs on %s', (_name, maxDecodedBytes, expected) => {
-      // The middle ASCIIHexDecode filter outputs a chunk of 65,536 bytes, G and then zeros, which the last fails on at its first byte, and then fails on G at offset 131,072, after which the first filter outputs 70,000 spaces more, so that the middle filter reads past 131,072 bytes of that output as soon as it fails.
-      const middle = latin1Bytes(`47${'30'.repeat(65_535)}G${' '.repeat(70_000)}`);
-      const stream = streamOf(hex(middle), [{ name: 'AHx' }, { name: 'AHx' }, { name: 'AHx' }]);
-      expect(failure(decodeStreamed(stream, { maxDecodedBytes }).error)).toStrictEqual(expected);
-      expect(failure(decodeWhole(stream, maxDecodedBytes).error)).toStrictEqual(
-        maxDecodedBytes === Number.MAX_SAFE_INTEGER ? expected : { type: 'ResourceLimitError', reason: 'max-decoded-bytes' },
-      );
+    it('throws the error of a later filter refused for its parameters without reading the earlier filter', () => {
+      const stream = streamOf(latin1Bytes('41Z>'), [{ name: 'AHx' }, { name: 'LZW', parameters: [['EarlyChange', pdfName('One')]] }]);
+      const streamed = decodeStreamed(stream);
+      expect({ bytes: streamed.bytes, failure: failure(streamed.error), charged: streamed.charged }).toStrictEqual({
+        bytes: new Uint8Array(),
+        failure: { type: 'ParseError', reason: 'stream-filter', offset: 0 },
+        charged: 0,
+      });
+      expect(failure(decodeWhole(stream).error)).toStrictEqual({ type: 'ParseError', reason: 'stream-data', offset: 2 });
+    });
+
+    it("ends without an error where a later filter ends before an earlier filter's damage, and throws that damage, as decodeStream does, where the later filter reads its input on", () => {
+      const compressed = deflateZlib(Uint8Array.of(1, 2, 3));
+      const stream = streamOf(hex(compressed, '00G>'), [{ name: 'AHx' }, { name: 'Fl' }]);
+      expect(decodeStreamed(stream)).toStrictEqual({ bytes: Uint8Array.of(1, 2, 3), error: undefined, charged: compressed.length + 1 + 3, warnings: [] });
+      const readOn = decodeStreamed(stream, { readOn: true });
+      expect({ bytes: readOn.bytes, failure: failure(readOn.error), warnings: readOn.warnings }).toStrictEqual({
+        bytes: Uint8Array.of(1, 2, 3),
+        failure: { type: 'ParseError', reason: 'stream-data', offset: 2 * compressed.length + 2 },
+        warnings: [],
+      });
+      expect(failure(decodeWhole(stream).error)).toStrictEqual(failure(readOn.error));
+    });
+
+    it("gives a final ASCII85Decode group of one character after another filter the length of the input read up to ~ as its offset, without reading on to that filter's damage", () => {
+      const stream = streamOf(failingAfter('9~>', 100), [{ name: 'AHx' }, { name: 'A85' }]);
+      const streamed = decodeStreamed(stream);
+      expect({ bytes: streamed.bytes, failure: failure(streamed.error) }).toStrictEqual({
+        bytes: new Uint8Array(),
+        failure: { type: 'ParseError', reason: 'stream-data', offset: 2 },
+      });
+      expect(failure(decodeWhole(stream).error)).toStrictEqual({ type: 'ParseError', reason: 'stream-data', offset: 200 });
+    });
+
+    it('reads the stream data itself to its end after a filter fails, as decodeStream does', () => {
+      // An ASCII85Decode final group of one character, whose error counts the whole input as its offset, in data of two spans.
+      const data = latin1Bytes('9~>'.padEnd(300, ' '));
+      const stream = streamOf(atCuts(data, [50]), [{ name: 'A85' }]);
+      expect(failure(decodeStreamed(stream).error)).toStrictEqual({ type: 'ParseError', reason: 'stream-data', offset: 300 });
+      expect(failure(decodeWhole(stream).error)).toStrictEqual({ type: 'ParseError', reason: 'stream-data', offset: 300 });
     });
   });
 
@@ -1079,7 +1090,7 @@ describe('streamedChunks', () => {
         warn: () => {
           expect.unreachable();
         },
-        maxDecodedBytes: Number.MAX_SAFE_INTEGER,
+        readOn: () => false,
         maxPredictorRowBytes: Number.POSITIVE_INFINITY,
       })) {
         yielded += chunk.byteLength;
@@ -1195,7 +1206,7 @@ describe('streamedChunks', () => {
         warn: () => {
           expect.unreachable();
         },
-        maxDecodedBytes: Number.MAX_SAFE_INTEGER,
+        readOn: () => false,
         maxPredictorRowBytes: Number.POSITIVE_INFINITY,
       });
       const first = chunks.next();
@@ -1205,6 +1216,23 @@ describe('streamedChunks', () => {
       expect(memory.usedBytes).toBe(FLATE + STAGE + 201 + STAGE);
       chunks.return(undefined);
       expect(memory.usedBytes).toBe(0);
+    });
+
+    it('releases the reservations of a stage whose output a later stage ended before when the generator ends, and reads that output on to its end only with readOn', () => {
+      const stream = streamOf(deflateZlib(latin1Bytes(`414243>${' '.repeat(200_000)}`)), [{ name: 'Fl' }, { name: 'AHx' }]);
+      for (const [readOn, inflated] of [
+        [false, 65_536],
+        [true, 200_007],
+      ] as const) {
+        const memory = new RenderMemory();
+        const streamed = decodeStreamed(stream, { memory, readOn });
+        expect({ bytes: streamed.bytes, error: streamed.error, charged: streamed.charged, used: memory.usedBytes }).toStrictEqual({
+          bytes: latin1Bytes('ABC'),
+          error: undefined,
+          charged: inflated + 3,
+          used: 0,
+        });
+      }
     });
 
     it('releases the reservations once the rows are read to their end, and after an error', () => {
@@ -1270,9 +1298,9 @@ describe('streamedChunks', () => {
       ],
     ];
 
-    it.each(cases)('reports the FlateDecode warnings of %s on the stream data and after another filter, as decodeStream does', (_, zlib, expected) => {
+    it.each(cases)('reports the FlateDecode warnings of %s on the stream data and after another filter read on, as decodeStream does', (_, zlib, expected) => {
       for (const stream of [streamOf(zlib, [{ name: 'Fl' }]), streamOf(hex(zlib), [{ name: 'AHx' }, { name: 'Fl' }])]) {
-        const streamed = decodeStreamed(stream);
+        const streamed = decodeStreamed(stream, { readOn: true });
         expect(streamed.bytes).toStrictEqual(Uint8Array.of(1, 2, 3));
         expect(streamed.warnings).toStrictEqual(expected);
         expect(decodeWhole(stream).warnings).toStrictEqual(expected);
@@ -1292,13 +1320,15 @@ describe('streamedChunks', () => {
       expect(decodeWhole(stream).warnings).toStrictEqual(expected);
     });
 
-    it('reports no warning of a FlateDecode filter whose input fails after the trailer, as decodeStream does', () => {
-      const stream = streamOf(hex(concat([compressed, Uint8Array.of(0)]), 'G>'), [{ name: 'AHx' }, { name: 'Fl' }]);
-      const streamed = decodeStreamed(stream);
-      expect(streamed.error).toBeInstanceOf(ParseError);
-      expect(streamed.error).toStrictEqual(expect.objectContaining({ offset: 2 * compressed.length + 2 }));
-      expect(streamed.warnings).toStrictEqual([]);
-      expect(decodeWhole(stream).warnings).toStrictEqual([]);
+    it('reports the warnings of a FlateDecode filter whose input runs on past its trailer only once that input is read on to its end', () => {
+      // A wrong checksum and a byte after it, then the end of the ASCIIHexDecode data.
+      const stream = streamOf(hex(concat([wrong, Uint8Array.of(0)])), [{ name: 'AHx' }, { name: 'Fl' }]);
+      const expected = [
+        { code: 'flate-checksum-mismatch', detail: `FlateDecode data: checksum-mismatch at byte ${String(trailer)}` },
+        { code: 'flate-trailing-data', detail: `FlateDecode data: trailing-data at byte ${String(trailer + 4)}` },
+      ];
+      expect(decodeStreamed(stream).warnings).toStrictEqual([]);
+      expect(decodeStreamed(stream, { readOn: true }).warnings).toStrictEqual(expected);
     });
   });
 

@@ -20,7 +20,7 @@ import { pdfName } from '../object/pdfObject.ts';
 import { isSourceStreamBytes, streamSpans } from '../object/streamBytes.ts';
 import { isWhitespace } from '../parse/characterClass.ts';
 
-import { predictorInputLimit, predictorRowBytes, undoPngBytes, undoTiffComponents, validatePredictor, wholeTiffComponents } from './predictor.ts';
+import { predictorRowBytes, undoPngBytes, undoTiffComponents, validatePredictor, wholeTiffComponents } from './predictor.ts';
 
 type Deref = (value: PdfDirectObject | undefined) => PdfObject | undefined;
 
@@ -40,8 +40,8 @@ export interface StreamedChunksOptions {
   readonly deref: Deref;
   /** Receives the FlateDecode trailer warnings decodeStream reports, each once its stage has read all of its input. */
   readonly warn: (warning: LoadWarning) => void;
-  /** The most bytes decodeStream lets a filter output, which bounds how far a stage reads the output of the one before it once it has ended or failed. */
-  readonly maxDecodedBytes: number;
+  /** Whether a stage that reaches its own end of data now reads the output of the filter before it on to its end, so that its warnings can be reported; asked when a stage ends and when the last one has. */
+  readonly readOn: () => boolean;
   /** The longest row a FlateDecode or LZWDecode predictor may have, in bytes without a PNG row's tag; a predictor whose row is longer throws ResourceLimitError `predictor-row-bytes` before its stage reads any of its input. */
   readonly maxPredictorRowBytes: number;
 }
@@ -129,39 +129,28 @@ class ChunkWriter {
   }
 }
 
-/** How many drains of a chain's sources are running, shared by every source of the chain. */
-interface ChainDrain {
-  depth: number;
-}
-
-// Thrown by a source read past its limit while a drain runs, and caught by the drain that runs outermost, which it stops.
-class DrainStoppedError extends Error {}
-
-// A stage's input, read byte by byte or in pieces from the chunks the stage before it yields, counting the bytes read.
+// A stage's input, read byte by byte or in pieces from the chunks the stage before it yields, or from the stream's own data, counting the bytes read.
 class ByteSource {
   private readonly chunks: Iterator<Uint8Array>;
-  private readonly chain: ChainDrain;
   private chunk: Uint8Array = EMPTY;
   private at = 0;
+  /** Whether the input is the stream's own data, which decodes nothing when it is read and is charged in full before any stage runs. */
+  readonly ownData: boolean;
   /** Bytes of the input read so far, including those `drain` read. */
   consumed = 0;
-  /** The most input decodeStream would decode whole: the limit on the output of the filter before, past which no source of the chain reads while a drain runs. */
-  limit: number;
+  /** Whether a read has found the end of the input. */
+  ended = false;
 
-  constructor(chunks: Iterator<Uint8Array>, limit: number, chain: ChainDrain) {
+  constructor(chunks: Iterator<Uint8Array>, ownData: boolean) {
     this.chunks = chunks;
-    this.limit = limit;
-    this.chain = chain;
+    this.ownData = ownData;
   }
 
   private refill(): boolean {
-    // While a drain runs, an input already past its limit, which decodeStream refuses with `max-decoded-bytes`, is read no further, whichever stage of the chain reads it.
-    if (this.chain.depth > 0 && this.consumed > this.limit) {
-      throw new DrainStoppedError();
-    }
     for (;;) {
       const step = this.chunks.next();
       if (step.done === true) {
+        this.ended = true;
         return false;
       }
       if (step.value.length > 0) {
@@ -204,27 +193,13 @@ class ByteSource {
     return bytes;
   }
 
-  /**
-   * Reads the rest of the input, so that the stages before this one decode all of theirs, charging it and throwing their errors, and returns true; or, once a source of the chain, this one or one a stage before reads from, has read more than its `limit`, where decodeStream refuses that output with `max-decoded-bytes`, stops after the chunk that passed it and returns false, or, inside another drain, stops that drain too.
-   * The limits keep a stage that ends or fails early from decoding the rest of a highly compressed input, including through a filter before it that reads much and outputs little (CWE-409).
-   */
-  drain(): boolean {
+  /** Reads the rest of the input, so that the stages before this one decode all of theirs, charging it and throwing their errors. */
+  drain(): void {
     this.consumed += this.chunk.length - this.at;
     this.at = this.chunk.length;
-    this.chain.depth++;
-    try {
-      while (this.refill()) {
-        this.consumed += this.chunk.length;
-        this.at = this.chunk.length;
-      }
-      return true;
-    } catch (error: unknown) {
-      if (error instanceof DrainStoppedError && this.chain.depth === 1) {
-        return false;
-      }
-      throw error;
-    } finally {
-      this.chain.depth--;
+    while (this.refill()) {
+      this.consumed += this.chunk.length;
+      this.at = this.chunk.length;
     }
   }
 
@@ -233,20 +208,33 @@ class ByteSource {
   }
 }
 
+/** A stage that reached its own end of data before its input ended and outside a read-on, with the warnings it holds until that input is read on to its end. */
+interface PendingEnd {
+  readonly source: ByteSource;
+  readonly warnings: ReadonlyArray<LoadWarning>;
+}
+
 /** What a stage charges, reserves and reports to. */
 interface StageContext {
   readonly meter: WorkMeter;
   readonly memory: ChunkMemory;
   readonly warn: (warning: LoadWarning) => void;
-  readonly maxDecodedBytes: number;
   readonly maxPredictorRowBytes: number;
-  readonly drain: ChainDrain;
+  readonly readOn: () => boolean;
+  /** The stages that ended before their input did, in the order they ended, which is chain order: once a stage has ended this way, no stage before it is read again until a read-on. */
+  readonly pending: Array<PendingEnd>;
 }
+
+const report = (context: StageContext, warnings: ReadonlyArray<LoadWarning>): void => {
+  for (const warning of warnings) {
+    context.warn(warning);
+  }
+};
 
 /**
  * One filter's decoding as a stage: each chunk the decoder yields, then what its writer still holds, charged to `meter` before it is yielded, with `reserved` bytes reserved against `memory` from the first chunk asked for until the stage ends or is returned.
- * decodeStream decodes each filter of a chain whole before the next, so a stage reads the rest of its input after its own end of data, and before it throws an error of its own, which a failure of an earlier stage then replaces; the charges and the error are those decodeStream gives, and the warnings the decoder gathered are reported only once the rest of the input has been read without one. The meter's or the memory's ResourceLimitError is thrown at once.
- * The rest of the input is read only while every source of the chain is within its limit, past which decodeStream refuses that filter's output with `max-decoded-bytes`: there the stage ends with its own error, or, after its own end of data, without one and without its warnings.
+ * A stage reads its input no further after its own error, as every reader that pulls a chain does, so that the error is the first failure in streaming order, after the bytes decoded before it; ISO 32000-1:2008, 7.4 does not say which failure of a chain is reported. The meter's or the memory's ResourceLimitError is thrown at once, without those bytes.
+ * After its own end of data, a stage reports its warnings once its input has ended; an input the stage has not read to its end is read on only during a read-on, and otherwise kept pending with the warnings, unread, for the read-on after the last stage ends. The stream's own data, which decodes nothing and is charged in full before any stage runs, is read to its end after the stage ends or fails, as decodeStream reads it.
  */
 const stage = function* (
   source: ByteSource | undefined,
@@ -258,6 +246,7 @@ const stage = function* (
   memory.reserve(reserved);
   const writer = new ChunkWriter();
   const warnings: Array<LoadWarning> = [];
+  let pending = false;
   try {
     for (const chunk of decode(writer, warnings)) {
       meter.charge(chunk.byteLength);
@@ -267,13 +256,15 @@ const stage = function* (
       meter.charge(chunk.byteLength);
       yield chunk;
     }
-    if (source?.drain() ?? true) {
-      for (const warning of warnings) {
-        context.warn(warning);
-      }
+    if (source === undefined || source.ended || source.ownData || context.readOn()) {
+      source?.drain();
+      report(context, warnings);
+    } else {
+      context.pending.push({ source, warnings });
+      pending = true;
     }
   } catch (error: unknown) {
-    if (error instanceof ResourceLimitError || error instanceof DrainStoppedError) {
+    if (error instanceof ResourceLimitError) {
       throw error;
     }
     // The bytes decoded before the failure.
@@ -281,10 +272,14 @@ const stage = function* (
       meter.charge(chunk.byteLength);
       yield chunk;
     }
-    source?.drain();
+    if (source?.ownData === true) {
+      source.drain();
+    }
     throw error;
   } finally {
-    source?.close();
+    if (!pending) {
+      source?.close();
+    }
     memory.release(reserved);
   }
 };
@@ -371,8 +366,10 @@ const ascii85 = function* (source: ByteSource, writer: ChunkWriter): Generator<U
   if (digits === 0) {
     return;
   }
-  // decodeStream gives the length of the whole input as the offset of an error in the final group; where the drain stops at a limit, the offset is the length read up to the chunk that passed it, and the bytes of a final group that holds no error are yielded although decodeStream refuses that output.
-  source.drain();
+  // decodeStream gives the length of the whole input as the offset of an error in the final group, which the stream's own data is read on for; after another filter, the offset is the length read up to the end of data.
+  if (source.ownData) {
+    source.drain();
+  }
   if (digits === 1) {
     throw new ParseError('the final ASCII85Decode group holds only one character', source.consumed, 'stream-data');
   }
@@ -651,7 +648,7 @@ const inflate = function* (source: ByteSource, warnings: Array<LoadWarning>, sto
       output.endBlock();
     }
   } catch (error: unknown) {
-    if (error instanceof ResourceLimitError || error instanceof DrainStoppedError) {
+    if (error instanceof ResourceLimitError) {
       throw error;
     }
     for (let chunk = output.take(); chunk !== undefined; chunk = output.take()) {
@@ -806,7 +803,7 @@ const tiffRows = function* (source: ByteSource, writer: ChunkWriter, parameters:
   }
 };
 
-// ISO 32000-1:2008, 7.4.4.4, Table 10: predictor 2 is TIFF and 10 or more PNG; decodeStream checks the parameters of any other predictor after decoding the filter's data, so the decoded data is read first.
+// ISO 32000-1:2008, 7.4.4.4, Table 10: predictor 2 is TIFF and 10 or more PNG; decodeStream checks the parameters of any other predictor after decoding the filter's data, and the predictor's stage checks them before it reads any of that data, as a filter refused for its parameters reads none of its input.
 const predicted = function* (source: ByteSource, writer: ChunkWriter, parameters: PredictorParameters, context: StageContext): Generator<Uint8Array> {
   validatePredictor(parameters);
   const size = predictorRowBytes(parameters);
@@ -914,15 +911,11 @@ const rawChunks = function* (data: StreamBytes): Generator<Uint8Array> {
   }
 };
 
-// decodeStream reads the stream's own data with no limit on its length, and the output of a stage up to the limit decodeStream sets on it.
-const sourceOf = (input: StageInput, context: StageContext): ByteSource =>
-  input.kind === 'raw'
-    ? new ByteSource(rawChunks(input.data), Number.POSITIVE_INFINITY, context.drain)
-    : new ByteSource(input.chunks, context.maxDecodedBytes, context.drain);
+const sourceOf = (input: StageInput): ByteSource => (input.kind === 'raw' ? new ByteSource(rawChunks(input.data), true) : new ByteSource(input.chunks, false));
 
-// A stage that throws `error` after reading the rest of its input, which decodeStream decodes whole before it reaches the refused filter.
+// A stage that throws `error` before reading its input.
 const refused = (input: StageInput, error: Error, context: StageContext): StageInput => {
-  const source = sourceOf(input, context);
+  const source = sourceOf(input);
   return {
     kind: 'chunks',
     chunks: stage(source, context, 0, function* (): Generator<Uint8Array> {
@@ -963,7 +956,7 @@ const rawInflate = function* (data: StreamBytes, step: PlannedFilter, warnings: 
 
 const decoderStage = (step: PlannedFilter, input: StageInput, context: StageContext): StageInput => {
   const chunks = (reserved: number, decode: (source: ByteSource, writer: ChunkWriter, warnings: Array<LoadWarning>) => Iterable<Uint8Array>): StageInput => {
-    const source = sourceOf(input, context);
+    const source = sourceOf(input);
     return { kind: 'chunks', chunks: stage(source, context, reserved, (writer, warnings) => decode(source, writer, warnings)) };
   };
   switch (step.name) {
@@ -978,7 +971,7 @@ const decoderStage = (step: PlannedFilter, input: StageInput, context: StageCont
     }
     case 'FlateDecode':
     case 'LZWDecode': {
-      // A parameter error is thrown by the stage, which reads its input first, as decodeStream decodes the filters before this one first.
+      // A parameter error is thrown by the stage before it reads its input.
       const decoded: StageInput =
         step.name === 'LZWDecode'
           ? chunks(LZW_BYTES, function* (source, writer): Generator<Uint8Array> {
@@ -995,15 +988,10 @@ const decoderStage = (step: PlannedFilter, input: StageInput, context: StageCont
         // Without an integer Predictor, the decoding stage throws before it yields anything.
         return decoded;
       }
-      const source = sourceOf(decoded, context);
+      const source = sourceOf(decoded);
       return {
         kind: 'chunks',
-        chunks: stage(source, context, STAGE_BYTES, writer => {
-          const { parameters } = lzwFlateSettings(step);
-          // decodeStream limits the output of a filter whose predictor it undoes to what can decode to maxDecodedBytes, with the tag that begins each PNG row (ISO 32000-1:2008, 7.4.4.4).
-          source.limit = predictorInputLimit(parameters, context.maxDecodedBytes);
-          return predicted(source, writer, parameters, context);
-        }),
+        chunks: stage(source, context, STAGE_BYTES, writer => predicted(source, writer, lzwFlateSettings(step).parameters, context)),
       };
     }
     default: {
@@ -1022,7 +1010,7 @@ const plannedChain = (filters: ReadonlyArray<StreamFilter>, deref: Deref): Reado
 };
 
 /**
- * Throws, before any data is read, each refusal streamedChunks throws for the chain's decode parameters once it has read the data before the refused filter, reading them through `deref` as streamedChunks reads them, in chain order: ResourceLimitError `render-filter-stages`; ParseError `stream-filter` for a Crypt filter after the first, a Crypt Name that is not a name, or a decode parameter that is not an integer or that ISO 32000-1:2008, 7.4.4.3, Table 8 does not allow for a predictor; UnsupportedFeatureError `crypt-filter` for a Crypt filter that needs decryption, and `stream-filter` for a predictor Table 10 does not define. A filter streamedChunks does not decode is the caller's to refuse.
+ * Throws, before any data is read, each refusal streamedChunks throws for the chain's decode parameters when the refused filter's stage first runs, before it reads its input, reading them through `deref` as streamedChunks reads them, in chain order: ResourceLimitError `render-filter-stages`; ParseError `stream-filter` for a Crypt filter after the first, a Crypt Name that is not a name, or a decode parameter that is not an integer or that ISO 32000-1:2008, 7.4.4.3, Table 8 does not allow for a predictor; UnsupportedFeatureError `crypt-filter` for a Crypt filter that needs decryption, and `stream-filter` for a predictor Table 10 does not define. A filter streamedChunks does not decode is the caller's to refuse.
  * Returns the parameters of each FlateDecode and LZWDecode predictor streamedChunks undoes, those whose Predictor is not 1, with Table 8's defaults applied.
  */
 export const checkedPredictors = (filters: ReadonlyArray<StreamFilter>, deref: Deref): ReadonlyArray<PredictorParameters> => {
@@ -1059,9 +1047,8 @@ export const checkedPredictors = (filters: ReadonlyArray<StreamFilter>, deref: D
  * - a predictor, a stage of its own, also the rows it keeps: a PNG predictor's tagged row of rowBytes + 1 and, from the end of the first whole row, the row above, of rowBytes, and TIFF Predictor 2 one row, where rowBytes comes from the predictor's Colors, BitsPerComponent and Columns; a row grows from 256 bytes, doubling as its bytes arrive, so a long row of which only part arrives holds at most twice that part.
  * A reservation that does not fit throws ResourceLimitError `max-render-bytes`, so a chain can hold at most 32 × (288.25 + 128) KiB, 13 MiB, and its rows.
  * With no filter that decodes, the chunks are the spans of `data` itself and nothing is charged, where decodeStream charges a copy that joins segmented data. Each chunk a stage yields, a predictor's included, is charged to `meter` after it is decoded and before it is yielded, so that a stream read to its end is charged what decodeStream charges less the encoded length.
- * Damaged data yields every byte each stage decoded before the damage and then throws the error decodeStream throws for it; a stage reads the rest of its input before it throws, so that the failure of an earlier filter, which decodeStream would meet first, takes precedence. A ResourceLimitError of the meter or of `memory` is thrown at once, without the bytes a stage holds and has not yielded. The FlateDecode trailer warnings go to `warn` as decodeStream reports them, once the stage has read the rest of its input.
- * A stage reads the rest of an earlier filter's output, after its own end of data or its own error, only while the output of every filter before it is within the limit decodeStream sets on it, `maxDecodedBytes`, or for a FlateDecode or LZWDecode filter with a PNG predictor that limit and a tag for each row; each stage before it reads the chunk that passes its limit and no more, so that a stage that ends or fails early decodes at most that much of each earlier filter's output, however much a filter between them reads without output. Past a limit, where decodeStream throws ResourceLimitError `max-decoded-bytes`, the stage that began reading the rest throws its own error, or ends without one and without its warnings, and an ASCII85Decode final group's error counts its offset in the input read up to that chunk, or its bytes are yielded where decodeStream refuses them. The stream's own data is read to its end.
- * Reading before a stage's own end of data or its own error has no such limit.
+ * Damaged data yields every byte each stage decoded before the damage and then throws the first failure in streaming order: a stage that fails or ends reads the output of the filter before it no further, as every reader that pulls a chain does, so a later filter that fails or ends before it has read an earlier filter's damage throws its own error, or none, where decodeStream, which decodes each filter whole before the next, throws the earlier filter's; ISO 32000-1:2008, 7.4 does not say which failure of a chain is reported. A filter refused for its parameters reads none of its input. The exceptions are FlateDecode, which reads one byte past its Adler-32 to detect data after it (RFC 1950, 2.2), and the stream's own data, which the first filter reads to its end after it ends or fails, since reading it decodes nothing and it is charged in full, so that a single filter without a predictor throws the error decodeStream throws, an ASCII85Decode final group's error at the length of the whole input included. Not decoding the rest of a highly compressed input once a filter after it has failed or ended keeps a small damaged stream from costing what its filters could output (CWE-409; OWASP Denial of Service Cheat Sheet), so a damaged stream is charged what its stages decoded up to the failure. A ResourceLimitError of the meter or of `memory` is thrown at once, without the bytes a stage holds and has not yielded.
+ * The FlateDecode trailer warnings go to `warn` as decodeStream reports them, once the stage has read the rest of its input: at once where that input has ended or is the stream's own data, and otherwise only through a read-on. A stage that ends while `readOn` gives true reads the output of the filter before it on to its end, charging what that decodes and throwing its errors, and then reports its warnings; one that ends while it gives false keeps its input unread with its warnings, and once the last stage has ended, if `readOn` then gives true, the inputs kept are read on in turn, from the stage nearest the last filter toward the first, each stage's warnings reported once its input has ended. A stage whose input is never read on reports none.
  */
 export const streamedChunks = function* (data: StreamBytes, filters: ReadonlyArray<StreamFilter>, options: StreamedChunksOptions): Generator<Uint8Array> {
   const planned = plannedChain(filters, options.deref);
@@ -1069,9 +1056,9 @@ export const streamedChunks = function* (data: StreamBytes, filters: ReadonlyArr
     meter: options.meter,
     memory: options.memory,
     warn: options.warn,
-    maxDecodedBytes: options.maxDecodedBytes,
     maxPredictorRowBytes: options.maxPredictorRowBytes,
-    drain: { depth: 0 },
+    readOn: options.readOn,
+    pending: [],
   };
   let input: StageInput = { kind: 'raw', data };
   for (const step of planned) {
@@ -1089,5 +1076,19 @@ export const streamedChunks = function* (data: StreamBytes, filters: ReadonlyArr
     }
     input = decoderStage(step, input, context);
   }
-  yield* input.kind === 'raw' ? rawChunks(input.data) : input.chunks;
+  try {
+    yield* input.kind === 'raw' ? rawChunks(input.data) : input.chunks;
+    // A read-on reads the inputs of the stages that ended before them, the one nearest the last filter first, and reports each stage's warnings once its input has ended.
+    if (options.readOn()) {
+      for (let pending = context.pending.at(-1); pending !== undefined; pending = context.pending.at(-1)) {
+        pending.source.drain();
+        context.pending.pop();
+        report(context, pending.warnings);
+      }
+    }
+  } finally {
+    for (const { source } of context.pending) {
+      source.close();
+    }
+  }
 };

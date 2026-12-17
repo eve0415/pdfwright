@@ -9,6 +9,7 @@ import { describe, expect, it } from 'vitest';
 import { CLEAR, grey, imageObject, PLACEHOLDER, renderImagePage, rgbaRows, streamObject } from '../../testing/imagePage.ts';
 import { AC_EOB, DC_CATEGORIES, dcJpeg, jpeg, Q_EIGHT, sof, sos } from '../../testing/jpegFixture.ts';
 import { textPdfBytes } from '../../testing/textPdf.ts';
+import { zeroRunZlib } from '../../testing/zeroRunZlib.ts';
 import { renderPageObserved } from '../renderPage.ts';
 
 // Drawn at 72 pixels per inch, each point is one pixel.
@@ -167,6 +168,20 @@ const hexPage = (end: string): Charged =>
 // What a page charges that draws `image` under an ExtGState whose ca is `alpha` (ISO 32000-1:2008, 11.6.4.4), the nonstroking alpha, which applies to images.
 const alphaPage = (image: PlacedImage, alpha: number): Charged =>
   charged(pagePdf(`/XObject<</I1000 1000 0 R>>/ExtGState<</G0<</ca ${String(alpha)}>>>>`, `/G0 gs ${image.line}`, [image.object]));
+
+// A page of three DeviceGray images of 100 by 1 samples behind FlateDecode with Predictor 12, whose first row is tagged 5, which is no PNG filter type, followed by 258 zeros for each of `matches` matches, and the encoded data they share.
+const failedTagPage = (matches: number) => {
+  const data = zeroRunZlib([5], matches);
+  const images = [1000, 1001, 1002].map((number, index) =>
+    placed(
+      number,
+      '/Width 100/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8/Filter/FlateDecode/DecodeParms<</Predictor 12/Columns 100>>',
+      data,
+      `100 0 0 1 0 ${String(10 + index)}`,
+    ),
+  );
+  return { data, bytes: imagesPage(images) };
+};
 
 describe('the charges of images', () => {
   it('charges 1,000 Separation images the sum of what each image charges and what the page charges once', () => {
@@ -343,6 +358,21 @@ describe('the charges of images', () => {
       warnings: [1, 1],
       more: [6, 0],
     });
+  });
+
+  it('draws the placeholder for each of three images whose PNG predictor refuses the first tag, charged only the first chunk of the FlateDecode output after it, however long that output runs', () => {
+    // 1 MiB of zeros, or 180,600, which also run past the first inflated chunk of 65,536 bytes; the encoded data of either takes four digits in its Length.
+    const long = failedTagPage(4065);
+    const short = failedTagPage(700);
+    // Under a MiB of processed bytes, less than one image's output after its tag.
+    const document = loadDocument(long.bytes, { maxProcessedBytes: 1_048_576 });
+    const budget = createBudget([document]);
+    const { warnings } = budget.run(() => renderPage(document, 0, { size: PPI_72 }));
+    expect(warnings.map(warning => [warning.kind, 'reason' in warning ? warning.reason : undefined])).toStrictEqual(
+      Array.from({ length: 3 }, () => ['image-damaged', 'stream-data']),
+    );
+    // Against the images whose output is shorter, each image charges only its longer encoded data.
+    expect(budget.processedBytes.spent - charged(short.bytes).processed).toBe(3 * (long.data.length - short.data.length));
   });
 
   it('charges a progressive frame its coefficient bytes for each scan before its scans are decoded, when decoding them fails', () => {
