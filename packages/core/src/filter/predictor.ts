@@ -1,3 +1,4 @@
+import type { HeldCount } from '../error/heldCount.ts';
 import type { WorkMeter } from '../error/workBudget.ts';
 
 import { allocateBytes } from '../error/allocation.ts';
@@ -131,11 +132,12 @@ export const undoPngBytes = (
 };
 
 // ISO 32000-1:2008, 7.4.4.4: "The postprediction data for each PNG-predicted row shall begin with an explicit algorithm tag", and the PNG group predicts each byte from the corresponding byte of earlier samples.
-const undoPng = (data: Uint8Array, parameters: PredictorParameters, meter: WorkMeter | undefined): Uint8Array<ArrayBuffer> => {
+const undoPng = (data: Uint8Array, parameters: PredictorParameters, meter: WorkMeter | undefined, held: HeldCount | undefined): Uint8Array<ArrayBuffer> => {
   const rowBytes = predictorRowBytes(parameters);
   const bytesPerPixel = Math.max(1, Math.ceil((parameters.colors * parameters.bitsPerComponent) / 8));
   const rowCount = Math.ceil(data.length / (rowBytes + 1));
   meter?.charge(data.length - rowCount);
+  held?.reserve(data.length - rowCount);
   const output = allocateBytes(data.length - rowCount, 'the data a PNG predictor undoes');
   let previous = -1;
   for (let row = 0; row < rowCount; row++) {
@@ -200,9 +202,10 @@ export const wholeTiffComponents = ({ colors, bitsPerComponent, columns }: Predi
   Math.min(colors * columns, Math.floor((length * 8) / bitsPerComponent));
 
 // ISO 32000-1:2008, 7.4.4.4 does not say how a partial last row is undone: it is undone as far as its whole components go, as a PNG-predicted one is and as MuPDF undoes it, and the part of a 16-bit component after them is left as it is.
-const undoTiff = (data: Uint8Array, parameters: PredictorParameters, meter: WorkMeter | undefined): Uint8Array<ArrayBuffer> => {
+const undoTiff = (data: Uint8Array, parameters: PredictorParameters, meter: WorkMeter | undefined, held: HeldCount | undefined): Uint8Array<ArrayBuffer> => {
   const rowBytes = predictorRowBytes(parameters);
   meter?.charge(data.byteLength);
+  held?.reserve(data.byteLength);
   const output = allocateBytes(data.length, 'the data a TIFF predictor undoes');
   output.set(data);
   for (let start = 0; start < output.length; start += rowBytes) {
@@ -215,18 +218,20 @@ const undoTiff = (data: Uint8Array, parameters: PredictorParameters, meter: Work
 /**
  * Reverses the predictor an LZWDecode or FlateDecode stream was encoded with (ISO 32000-1:2008, 7.4.4.4, Table 10).
  * With a meter, the output length is charged to it before the output is allocated; standalone image decoding passes none, since its own limits bound it.
+ * With `held`, a new output is taken through it before it is allocated, beside `data`, which the caller gives back once it drops it; Predictor 1 returns `data` itself and takes nothing.
  */
 export const undoPredictor = <Backing extends ArrayBufferLike>(
   data: Uint8Array<Backing>,
   parameters: PredictorParameters,
   meter: WorkMeter | undefined,
+  held?: HeldCount,
 ): Uint8Array<Backing | ArrayBuffer> => {
   if (parameters.predictor === 1) {
     return data;
   }
   validatePredictor(parameters);
   if (parameters.predictor === 2) {
-    return undoTiff(data, parameters, meter);
+    return undoTiff(data, parameters, meter, held);
   }
-  return undoPng(data, parameters, meter);
+  return undoPng(data, parameters, meter, held);
 };

@@ -1,3 +1,4 @@
+import type { HeldCount } from '../error/heldCount.ts';
 import type { WorkMeter } from '../error/workBudget.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
@@ -44,6 +45,11 @@ export interface DecodeContext {
   readonly warn: (warning: LoadWarning) => void;
   /** Follows indirect references in Filter, DecodeParms and the decode parameters, one step each; without it they must be direct. */
   readonly deref?: (value: PdfDirectObject | undefined) => PdfObject | undefined;
+  /**
+   * Takes, before each is allocated, every buffer a filter writes into as it grows, the old and the new buffer together while one is copied into the other, the array of each filter's output and of each predictor's, and the copy of the stream's data that decodeOwnedStream makes when no filter decodes it (CWE-770).
+   * A filter's output stays taken until the next filter has written its own, and the last one, the decoded data, until the caller gives it back with everything else still taken; without it nothing is taken.
+   */
+  readonly held?: HeldCount | undefined;
 }
 
 type PdfStream = Extract<PdfObject, { kind: 'stream' }>;
@@ -292,7 +298,7 @@ const settledReads = (data: StreamBytes, output: { settle(): void }): StreamByte
     : data;
 
 const inflate = (data: StreamBytes, context: DecodeContext, limit: number): FilterOutput => {
-  const output = new InflateOutput(limit, context.meter);
+  const output = new InflateOutput(limit, context.meter, context.held);
   const inflated = ((): ReturnType<typeof inflateStreamInto> => {
     try {
       return inflateStreamInto(settledReads(data, output), output);
@@ -305,6 +311,7 @@ const inflate = (data: StreamBytes, context: DecodeContext, limit: number): Filt
     } finally {
       // Output produced before a failure was work done, so it is charged too, once.
       context.meter.charge(output.uncharged);
+      output.release();
     }
   })();
   for (const warning of inflated.warnings) {
@@ -321,11 +328,12 @@ const bounded = (
   decode: (data: StreamBytes, output: BoundedOutput) => Uint8Array<ArrayBuffer>,
   limit = context.maxDecodedBytes,
 ): Uint8Array<ArrayBuffer> => {
-  const output = new BoundedOutput(limit, name, context.meter);
+  const output = new BoundedOutput(limit, name, context.meter, context.held);
   try {
     return decode(settledReads(data, output), output);
   } finally {
     context.meter.charge(output.uncharged);
+    output.release();
   }
 };
 
@@ -335,13 +343,22 @@ const checkDecodedLength = (length: number, limit: number): void => {
   }
 };
 
+// The predictor's output for `decoded`, a filter's output, which is given back through the context's held count once a predictor replaces it.
+const predicted = (decoded: Uint8Array<ArrayBuffer>, parameters: PredictorParameters, context: DecodeContext): Uint8Array<ArrayBuffer> => {
+  const output = undoPredictor(decoded, parameters, context.meter, context.held);
+  if (output !== decoded) {
+    context.held?.release(decoded.byteLength);
+  }
+  return output;
+};
+
 const applyFilter = ({ name, values }: DecoderStep, data: StreamBytes, context: DecodeContext, readEnd = false): FilterOutput => {
   switch (name) {
     case 'FlateDecode': {
       const parameters = predictorParameters(values);
       const limit = predictorInputLimit(parameters, context.maxDecodedBytes);
       const inflated = inflate(data, context, limit);
-      return { data: undoPredictor(inflated.data, parameters, context.meter), end: inflated.end };
+      return { data: predicted(inflated.data, parameters, context), end: inflated.end };
     }
     case 'LZWDecode': {
       const earlyChange = integerParameter(values, 'EarlyChange', 1);
@@ -359,7 +376,7 @@ const applyFilter = ({ name, values }: DecoderStep, data: StreamBytes, context: 
         },
         limit,
       );
-      return { data: undoPredictor(decoded, parameters, context.meter), end };
+      return { data: predicted(decoded, parameters, context), end };
     }
     case 'ASCIIHexDecode': {
       return { data: bounded(name, context, data, (read, output) => decodeAsciiHex(read, output)), end: readEnd ? asciiHexEnd(byteView(data)) : undefined };
@@ -388,7 +405,12 @@ const applyFilters = (input: StreamBytes, filters: ReadonlyArray<PlannedFilter>,
       checkDecodedLength((decoded ?? input).byteLength, context.maxDecodedBytes);
     } else {
       // CWE-770: the first filter that decodes reads data still in a source read in pages a page at a time as it reaches it, so the whole encoded data is never held, and a decode that fails, or ends at its filter's end of data (ISO 32000-1:2008, 7.4.2 to 7.4.5; RFC 1951, 3.2.3, BFINAL), reads no page past where it stops.
-      decoded = applyFilter(step, decoded ?? decoderStreamBytes(input), outputContext).data;
+      const previous = decoded;
+      decoded = applyFilter(step, previous ?? decoderStreamBytes(input), outputContext).data;
+      // The previous filter's output is held until this filter has written its own.
+      if (previous !== undefined) {
+        context.held?.release(previous.byteLength);
+      }
     }
   }
   checkDecodedLength((decoded ?? input).byteLength, context.maxDecodedBytes);
@@ -496,8 +518,15 @@ export const decodeOwnedStream = (
   const { data, remainingFilters } = stopAtImage
     ? decodeImagePrefix(stream, input, context)
     : { data: decodeAllFilters(stream, input, context), remainingFilters: [] };
+  if (data !== undefined) {
+    return { data, remainingFilters };
+  }
+  // The copy of the data, or the join of generated data in segments, is the result; generated data already in one array is the result itself and is not copied.
+  if (generated === undefined || !isUint8Array(generated)) {
+    context.held?.reserve(input.byteLength);
+  }
   return {
-    data: data ?? (generated === undefined ? copyContiguousStreamBytes(input, context.meter) : contiguousStreamBytes(generated, context.meter)),
+    data: generated === undefined ? copyContiguousStreamBytes(input, context.meter) : contiguousStreamBytes(generated, context.meter),
     remainingFilters,
   };
 };

@@ -1,4 +1,5 @@
 import type { SpanCursor } from '../bytes/spanCursor.ts';
+import type { HeldCount } from '../error/heldCount.ts';
 import type { WorkMeter } from '../error/workBudget.ts';
 
 import { ByteWriter } from '../bytes/byteWriter.ts';
@@ -8,16 +9,18 @@ import { refuseAfter } from '../error/workBudget.ts';
 /**
  * Decoder output that throws ResourceLimitError instead of growing past a limit: `max-decoded-bytes` past `limit`, or the meter's own error past what the meter has left.
  * The decoder's caller charges `uncharged` to the meter once the decoder returns or throws; a refusal by the meter charges the bytes written before it refuses.
+ * Given `held`, the buffer is taken through it as ByteWriter takes it, and the caller calls `release` once the decoder returns or throws.
  */
 export class BoundedOutput {
-  private readonly writer = new ByteWriter();
+  private readonly writer: ByteWriter;
   private readonly limit: number;
   private cap: number;
   private readonly meter: WorkMeter | undefined;
   private readonly filter: string;
   private charged = 0;
 
-  constructor(limit: number, filter: string, meter: WorkMeter | undefined) {
+  constructor(limit: number, filter: string, meter: WorkMeter | undefined, held?: HeldCount) {
+    this.writer = new ByteWriter(held);
     this.limit = limit;
     this.meter = meter;
     this.cap = meter === undefined ? limit : Math.min(limit, meter.remaining);
@@ -93,5 +96,10 @@ export class BoundedOutput {
 
   toUint8Array(): Uint8Array<ArrayBuffer> {
     return this.writer.toUint8Array();
+  }
+
+  /** Gives back the buffer taken through `held`, once the output is dropped. */
+  release(): void {
+    this.writer.release();
   }
 }

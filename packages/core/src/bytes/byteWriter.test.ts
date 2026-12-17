@@ -1,6 +1,7 @@
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
+import { HeldBytes } from '../document/heldBytes.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 
 import { ByteWriter } from './byteWriter.ts';
@@ -67,6 +68,17 @@ describe('growable byte writer', () => {
     writer.writeBytes(head);
     writer.writeBytes(tail);
     expect(writer.toUint8Array()).toStrictEqual(Uint8Array.from([...head, ...tail]));
+  });
+
+  it('counts the old and the new buffer together while it grows, and the copy toUint8Array returns beside its buffer', () => {
+    const held = new HeldBytes();
+    const writer = new ByteWriter(held.account('The written bytes'));
+    writer.writeRepeated(1, 300);
+    const grown = [held.peakBytes, held.usedBytes];
+    writer.toUint8Array();
+    const copied = held.usedBytes;
+    writer.release();
+    expect([...grown, copied, held.usedBytes]).toStrictEqual([256 + 512, 512, 512 + 300, 300]);
   });
 
   it('leaves the length unchanged for an empty write', () => {

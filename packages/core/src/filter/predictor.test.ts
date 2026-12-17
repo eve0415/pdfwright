@@ -3,6 +3,7 @@ import type { PredictorParameters } from './predictor.ts';
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
+import { HeldBytes } from '../document/heldBytes.ts';
 import { ParseError } from '../error/parseError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 
@@ -128,6 +129,17 @@ describe('predictors', () => {
   it('passes data through for predictor 1', () => {
     const data = Uint8Array.of(1, 2, 3);
     expect(undoPredictor(data, { predictor: 1, colors: 1, bitsPerComponent: 8, columns: 1 })).toStrictEqual(data);
+  });
+
+  it('counts the output of TIFF Predictor 2 at the length of its data, a partial last row included', () => {
+    const held = new HeldBytes();
+    const output = undoPredictorMetered(
+      Uint8Array.of(1, 2, 3, 4, 5, 6, 7),
+      { predictor: 2, colors: 1, bitsPerComponent: 8, columns: 3 },
+      undefined,
+      held.account('The predictor output'),
+    );
+    expect([output, held.usedBytes]).toStrictEqual([Uint8Array.of(1, 3, 6, 4, 9, 15, 7), 7]);
   });
 
   it('undoes every PNG row tag, including different tags per row', () => {
