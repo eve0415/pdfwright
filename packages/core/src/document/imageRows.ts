@@ -53,6 +53,11 @@ export interface ImageRowsOptions {
    */
   readonly maxCoefficientBytes?: number;
   /**
+   * Most scans the JPEG of an image whose last filter is DCTDecode may hold, 500 by default, as `decodeJpeg`'s. ITU-T T.81 (1992), B.2.3 and Annex G set no limit on the scans of a progressive frame, and the rows decode every scan and charge its coefficient bytes before the first row, so a frame of many small scans makes work out of proportion to its size (CWE-400, CWE-770); libjpeg-turbo bounds the same with `TJPARAM_SCANLIMIT`.
+   * Past it, the call throws ResourceLimitError with reason `max-scans` at the SOS marker past it, before any row is decoded. A value that is not a positive safe integer throws InvalidArgumentError with reason `stream-options`, for any image.
+   */
+  readonly maxScans?: number;
+  /**
    * Which FlateDecode or LZWDecode predictor rows the read accepts: `within-image-row`, the default, those no longer than the image row, for every predictor in the chain, refusing a longer one with ResourceLimitError `predictor-row-bytes` before any data is read; `any`, every row maxRowBytes allows.
    * ISO 32000-1:2008, 7.4.4.3, Table 8 gives a predictor its own Colors, BitsPerComponent and Columns, so its rows can differ from the image's; a shorter row is read in either mode.
    * The filters before DCTDecode, which are decoded whole, are read in either mode, as `renderPage` reads them.
@@ -150,7 +155,7 @@ const invalid = (detail: string): ParseError => new ParseError(`the image ${deta
 // The option `name` of `options`, undefined when absent, or a safe integer of at least `least`.
 const readCount = (
   options: unknown,
-  name: 'maxRowBytes' | 'maxProcessedBytes' | 'maxFilterOutputBytes' | 'maxCoefficientBytes',
+  name: 'maxRowBytes' | 'maxProcessedBytes' | 'maxFilterOutputBytes' | 'maxCoefficientBytes' | 'maxScans',
   least = 0,
 ): number | undefined => {
   if (options === null || typeof options !== 'object') {
@@ -169,9 +174,13 @@ const readCount = (
           ? 'maxFilterOutputBytes' in options
             ? options.maxFilterOutputBytes
             : undefined
-          : 'maxCoefficientBytes' in options
-            ? options.maxCoefficientBytes
-            : undefined;
+          : name === 'maxCoefficientBytes'
+            ? 'maxCoefficientBytes' in options
+              ? options.maxCoefficientBytes
+              : undefined
+            : 'maxScans' in options
+              ? options.maxScans
+              : undefined;
   if (value === undefined) {
     return undefined;
   }
@@ -256,6 +265,7 @@ interface JpegImage {
   readonly maxProcessedBytes: number | undefined;
   readonly maxFilterOutputBytes: number | undefined;
   readonly maxCoefficientBytes: number;
+  readonly maxScans: number | undefined;
   readonly onWarning: ((warning: LoadWarning) => void) | undefined;
 }
 
@@ -297,6 +307,7 @@ const openJpegImage = (image: JpegImage): OpenedImageRows => {
     colorTransform,
     maxDecodedBytes,
     maxCoefficientBytes: image.maxCoefficientBytes,
+    maxScans: image.maxScans,
     channels: image.components,
     scaleOf: undefined,
   });
@@ -342,7 +353,7 @@ const openJpegImage = (image: JpegImage): OpenedImageRows => {
  * Opens the rows of the image XObject `reference` names, inside the running operation: resolves the stream, checks its filters, reads its geometry, checks `options` and every row size against maxRowBytes, and reads the decode parameters its filters read, telling `options.onIndirectRead` of each follow, so that every refusal that needs no data is thrown here.
  * Returns the reading itself, with the layout of its rows as `layout`, to run inside the steps of a read: it charges the encoded bytes once and each filter's output to the running meter, and nothing for the rows it copies out of the data, and yields Height rows of ceil(Width × components × BitsPerComponent / 8) bytes (ISO 32000-1:2008, 8.9.3), each a fresh array, reading no chunk past the last row; with `options.onWarning`, it then takes the step that option describes when it is asked for the row after the last.
  * A filter that ends or fails reads the output of the filters before it on only while each is within `maxDecodedBytes`, the document's limit on a filter's output, as streamedChunks describes.
- * DCTDecode is read as the last filter only: the call decodes the filters before it whole and reads the JPEG's headers, checking BitsPerComponent 8, the frame's components against the colour space's, its coefficient bytes against `options.maxCoefficientBytes` and its row against maxRowBytes, and the reading yields the frame's rows through the decoder `renderPage` uses, charging the encoded bytes of data no filter decoded, the coefficient bytes of each scan and each MCU row's output to the running meter.
+ * DCTDecode is read as the last filter only: the call decodes the filters before it whole and reads the JPEG's headers, checking BitsPerComponent 8, the frame's components against the colour space's, its coefficient bytes against `options.maxCoefficientBytes`, its scans against `options.maxScans` and its row against maxRowBytes, and the reading yields the frame's rows through the decoder `renderPage` uses, charging the encoded bytes of data no filter decoded, the coefficient bytes of each scan and each MCU row's output to the running meter.
  */
 export const openImageRows = (
   objects: EditedObjects,
@@ -355,6 +366,7 @@ export const openImageRows = (
   const predictorRows = readPredictorRows(options);
   const maxFilterOutputBytes = readCount(options, 'maxFilterOutputBytes');
   const maxCoefficientBytes = readCount(options, 'maxCoefficientBytes', 1) ?? DEFAULT_MAX_COEFFICIENT_BYTES;
+  const maxScans = readCount(options, 'maxScans', 1);
   const observer = typeof options === 'object' && options !== null && 'onIndirectRead' in options ? options.onIndirectRead : undefined;
   if (observer !== undefined && !isIndirectReadObserver(observer)) {
     throw new InvalidArgumentError('onIndirectRead must be a function', 'stream-options');
@@ -398,6 +410,7 @@ export const openImageRows = (
       maxProcessedBytes: readCount(options, 'maxProcessedBytes'),
       maxFilterOutputBytes,
       maxCoefficientBytes,
+      maxScans,
       onWarning,
     });
   }
