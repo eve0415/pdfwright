@@ -23,6 +23,8 @@ export interface DocumentInternals {
   readonly maxImageBytes: number;
   /** The bytes one operation on the document may ask a RandomAccessSource's read for. */
   readonly maxSourceReadBytes: number;
+  /** The most bytes every call on the document that takes a `maxHeldBytes` option may hold at once, `LoadOptions.maxHeldBytes`; `Infinity` when unbounded. */
+  readonly maxHeldBytes: number;
   /** The check of the document's `shouldStop`, which every operation on the document runs; none without one. */
   readonly stops?: ReadonlyArray<StopCheck> | undefined;
   readonly maxNesting: number;

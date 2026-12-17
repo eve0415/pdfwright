@@ -983,6 +983,7 @@ describe('document limits', () => {
       maxImageBytes: 1010,
       maxSourceReadBytes: 1011,
       maxRecoveredObjects: 1012,
+      maxHeldBytes: 1014,
     });
     expect(document.limits).toStrictEqual({
       maxDecodedBytes: 1001,
@@ -998,6 +999,7 @@ describe('document limits', () => {
       maxImageBytes: 1010,
       maxSourceReadBytes: 1011,
       maxRecoveredObjects: 1012,
+      maxHeldBytes: 1014,
     });
     // A limit option added to LoadOptions without a field here fails type checking.
     expectTypeOf<keyof DocumentLimits>().toEqualTypeOf<Extract<keyof LoadOptions, `max${string}`>>();
@@ -1018,6 +1020,7 @@ describe('document limits', () => {
       maxImageBytes: 4_294_967_296,
       maxSourceReadBytes: Number.POSITIVE_INFINITY,
       maxRecoveredObjects: 1_000_000,
+      maxHeldBytes: Number.POSITIVE_INFINITY,
     });
   });
 
@@ -1041,6 +1044,22 @@ describe('document limits', () => {
       Number.POSITIVE_INFINITY,
       Number.POSITIVE_INFINITY,
     ]);
+  });
+
+  it('reads an absent, null or Infinity maxHeldBytes as unbounded, takes 0 and the largest safe integer, and refuses any other value, naming the option', () => {
+    // @ts-expect-error -- a caller without type checking can pass null, which leaves the cap unbounded, as it leaves every other limit at its default.
+    const nulled = loadDocument(base.bytes, { maxHeldBytes: null }).limits;
+    expect(
+      [
+        loadDocument(base.bytes).limits,
+        nulled,
+        ...[Number.POSITIVE_INFINITY, 0, Number.MAX_SAFE_INTEGER].map(maxHeldBytes => loadDocument(base.bytes, { maxHeldBytes }).limits),
+      ].map(({ maxHeldBytes }) => maxHeldBytes),
+    ).toStrictEqual([Number.POSITIVE_INFINITY, Number.POSITIVE_INFINITY, Number.POSITIVE_INFINITY, 0, Number.MAX_SAFE_INTEGER]);
+    for (const maxHeldBytes of [-1, 1.5, Number.MAX_SAFE_INTEGER + 1, Number.NEGATIVE_INFINITY, Number.NaN]) {
+      expect(() => loadDocument(base.bytes, { maxHeldBytes })).toThrow(InvalidArgumentError);
+      expect(() => loadDocument(base.bytes, { maxHeldBytes })).toThrow(/maxHeldBytes/u);
+    }
   });
 
   it('is frozen, so a caller cannot change what it reports', () => {
