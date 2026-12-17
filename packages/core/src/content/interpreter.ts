@@ -110,6 +110,17 @@ export const CLIP_GLYPH_BYTES = 48;
  */
 export const CLIP_GLYPH_HEAP_BYTES = 164;
 
+/**
+ * The bytes a shown string is counted through `InterpretOptions.held` for each byte of it, before its font splits it, until the string and its glyph procedures are done: a slot of 8 bytes in the array of codes the split reads and one in the array of glyphs it gives, a string giving at most one glyph a byte (ISO 32000-1:2008, 9.4.3).
+ */
+const SHOWN_SLOT_HELD_BYTES = 16;
+
+/** The bytes a shown string whose glyphs are kept for a paint, a glyph procedure or a text handler is counted through `InterpretOptions.held` for each glyph, before the arrays are made: six 8-byte numbers of its text matrix and a byte for whether its position is known. */
+const SHOWN_GLYPH_HELD_BYTES = 49;
+
+/** The bytes such a string's two typed arrays are counted beside their elements. */
+const SHOWN_ARRAYS_HELD_BYTES = 256;
+
 /** What a held-bytes ledger with a bound of its own counts `InterpretOptions.kept.clips` at: 1.1 times what it takes, above the 4.9 MiB the paths and text clip glyphs of the clipping paths kept were measured to hold at 4,718,592 bytes counted (docs/rendering.md, Memory). */
 export const CLIP_PATHS_HELD: HeldMultiplier = { numerator: 11, denominator: 10 };
 
@@ -707,7 +718,7 @@ export interface InterpretOptions extends InterpretHandlers {
    */
   readonly resourceChains?: 'bounded' | 'all';
   /**
-   * Takes the bytes of what the interpretation holds of its operands, its copies of ExtGState dash arrays and the glyphs fonts make for one string alone, before it holds them, and gives them back when it drops them: operandHeldBytes for each operand from the time it is read until its operator has run, so that the operands before a Do stay counted while its form runs; dashCopyHeldBytes for each array of the `D` entry of a graphics state parameter dictionary that gs copies (ISO 32000-1:2008, 8.4.5, Table 58), until the interpretation ends; and what FontModel `glyphs` takes for the glyphs a shown string makes outside its font's store (9.4.3), until the string and the glyph procedures of a Type 3 font (9.6.5) are done, or, when the string adds them to a text clip (9.3.6), until the interpretation ends. Absent, nothing is counted.
+   * Takes the bytes of what the interpretation holds of its operands, its copies of ExtGState dash arrays and the glyphs fonts make for one string alone, before it holds them, and gives them back when it drops them: operandHeldBytes for each operand from the time it is read until its operator has run, so that the operands before a Do stay counted while its form runs; SHOWN_SLOT_HELD_BYTES for each byte of a shown string before its font splits it, and SHOWN_GLYPH_HELD_BYTES for each glyph and SHOWN_ARRAYS_HELD_BYTES more before the arrays that keep its glyphs' text matrices are made, until the string and its glyph procedures are done; dashCopyHeldBytes for each array of the `D` entry of a graphics state parameter dictionary that gs copies (ISO 32000-1:2008, 8.4.5, Table 58), until the interpretation ends; and what FontModel `glyphs` takes for the glyphs a shown string makes outside its font's store (9.4.3), until the string and the glyph procedures of a Type 3 font (9.6.5) are done, or, when the string adds them to a text clip (9.3.6), until the interpretation ends. Absent, nothing is counted.
    * The font cache made when `fonts` is absent takes through it too, as FontCache `releaseHeld` describes, and gives back when the interpretation ends; a cache passed as `fonts` takes through the HeldCount it was made with.
    */
   readonly held?: HeldCount | undefined;
@@ -3334,6 +3345,14 @@ class Interpreter {
     return this.maxGlyphs - this.shownGlyphs;
   }
 
+  // Takes `bytes` of a shown string's own arrays through `held` before they are made, noting them in `taken` once taken, so that the string gives them back when it is done.
+  private takeShown(taken: { shown: number } | undefined, bytes: number): void {
+    if (taken !== undefined && this.held !== undefined) {
+      this.held.reserve(bytes);
+      taken.shown += bytes;
+    }
+  }
+
   private claimGlyphs(count: number): void {
     this.shownGlyphs += count;
   }
@@ -3346,7 +3365,8 @@ class Interpreter {
       return;
     }
     // The bytes taken for the glyphs the font made for this string alone, given back once the string and its glyph procedures are done.
-    const taken = this.held === undefined ? undefined : { bytes: 0 };
+    // `shown`, the bytes taken for the string's own arrays, which a text clip does not keep.
+    const taken = this.held === undefined ? undefined : { bytes: 0, shown: 0 };
     try {
       const procedures = this.showString(step, use, value, adjustment, taken);
       // The procedures run with the selection held, not the model, which each glyph takes again, so that no frame keeps a model while a procedure runs.
@@ -3362,7 +3382,7 @@ class Interpreter {
       }
     } finally {
       if (taken !== undefined) {
-        this.held?.release(taken.bytes);
+        this.held?.release(taken.bytes + taken.shown);
       }
     }
   }
@@ -3373,7 +3393,7 @@ class Interpreter {
     use: FontUse,
     value: PdfDirectObject | undefined,
     adjustment: number | undefined,
-    taken: { bytes: number } | undefined,
+    taken: { bytes: number; shown: number } | undefined,
   ): { readonly shown: ShownGlyphs; readonly hidden: Hiding; readonly page: number | undefined } | undefined {
     const { scope } = step;
     const string = value?.kind === 'string' ? value.bytes : new Uint8Array();
@@ -3389,6 +3409,7 @@ class Interpreter {
     const drawn = this.draw !== undefined && font.type3 === undefined;
     const kept = drawGlyphs || drawn || (scope.pageText && this.handlers.text !== undefined);
     const remaining = this.glyphBudget();
+    this.takeShown(taken, string.length * SHOWN_SLOT_HELD_BYTES);
     const split: FontString = this.font(font.key, () => font.glyphs(string, remaining, this.codespace, this.held)) ?? {
       kind: 'undecodable',
       reason: 'the font cannot be read',
@@ -3402,6 +3423,7 @@ class Interpreter {
       this.claimGlyphs(count);
       // The string's glyphs are kept as the font's array of them and two typed arrays, a slot, six numbers and a byte a glyph, rather than an object and a matrix each, since one string can show up to maxGlyphs glyphs.
       if (kept) {
+        this.takeShown(taken, count * SHOWN_GLYPH_HELD_BYTES + SHOWN_ARRAYS_HELD_BYTES);
         glyphs = {
           glyphs: split.glyphs,
           textMatrices: allocate(Float64Array, 6 * count, 'the text matrices of a shown string'),

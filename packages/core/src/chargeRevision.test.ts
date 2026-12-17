@@ -133,6 +133,7 @@ const expectedInputs = {
   rowScannedTextClipSource: 'f34952cc3371e9d81ddfde71909a1c304f411aaf82d56e710eaaffdded2b29b4',
   rowScannedMaskClipSource: 'ce81d2ba04f47c159a64bc2b6d0678efc125d85fa5cd3c01405619f4d4168986',
   repeatedShadingSource: 'd2893fcb33c5b9349dc95bc72b47d0c02477e687d1b73fe221d5301784b47387',
+  heldShownStringSource: 'b15b646069069bb256abc8f8c4bcca2fe75a1f8cea2b66608d660067c37a021a',
   clipPathsGlyphsSource: '25d9b98e3bf952b68e7c736945f29fccd22f7af8e5e2c0f1898b6ab42b8c4259',
   clipPathsNodeSource: '5f49002782b08ab5eede526bf9d56c3068cd0b3d151d95feaa234e4260e4e02b',
   clipFont512ItemsSource: '958a756289e9c8a0dc7d0f020a3f84a6fada126b175fb684ab7a2caaf4618d52',
@@ -2789,6 +2790,13 @@ const repeatedShadingSource = (): Uint8Array<ArrayBuffer> =>
     { number: 11, body: streamBody('/FunctionType 4/Domain[0 1]/Range[0 1]', '{0.5 mul 0.25 add}') },
   ]);
 
+// Form 11 drawn before and after a string of 200 glyphs of Helvetica, font 10, whose own arrays maxHeldBytes counts: under a maxHeldBytes of 30,000 the document's caches drop the form to make room for them, and the second Do parses it again.
+const heldShownStringSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource('/Font<</F 10 0 R>>/XObject<</X 11 0 R>>', `/X Do BT /F 1 Tf 0 0 Td (${'a'.repeat(200)}) Tj ET /X Do`, [
+    { number: 10, body: '<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>' },
+    { number: 11, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 10 10]', FILL) },
+  ]);
+
 // A text clip of `glyphs` copies of A in Helvetica, which has no program, so that each is kept as its box: beside the 1,181 bytes the font counts (768, 15 for its key direct:3.0:4631, 9 for Helvetica, and 389 for its Subtype Type1), 28,765 copies pass the 4,718,592 bytes of path renderPage lets a page's clips keep when they are shown, and 28,764 leave 115 bytes, which `then` may pass.
 const clipPathsSource = (glyphs: number, then = ''): Uint8Array<ArrayBuffer> =>
   renderSource(
@@ -3356,6 +3364,7 @@ const inputs = {
   rowScannedTextClipSource: rowScannedTextClipSource(),
   rowScannedMaskClipSource: rowScannedMaskClipSource(),
   repeatedShadingSource: repeatedShadingSource(),
+  heldShownStringSource: heldShownStringSource(),
   keptFontEntriesSource: keptFontEntriesSource(),
   cidWidthsSource: cidWidthsSource(),
   useCMapChainSource: useCMapChainSource(),
@@ -4696,6 +4705,7 @@ const chargeMeasurements = () => {
     'renderPage.rowScannedTextClip': () => rendered(inputs.rowScannedTextClipSource, { maxRenderBytes: 66_984 }),
     'renderPage.rowScannedMaskClip': () => drawn(inputs.rowScannedMaskClipSource, { maxRenderBytes: 130_512 }),
     'renderPage.repeatedShading': () => rendered(inputs.repeatedShadingSource),
+    'renderPage.heldShownString': () => rendered(inputs.heldShownStringSource, { maxHeldBytes: 30_000 }),
     'renderPage.clipPathsGlyphs': () => renderedUntil(inputs.clipPathsGlyphsSource, 'clip-paths'),
     'renderPage.clipPathsNode': () => renderedUntil(inputs.clipPathsNodeSource, 'clip-paths'),
     'renderPage.clipFont512Items': () => rendered(inputs.clipFont512ItemsSource, clipFontOptions),

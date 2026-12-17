@@ -41,10 +41,10 @@ const rendered = (options: RenderPageOptions, bytes = twoFills()): Rendered => {
   };
 };
 
-// The class, reason and holder of what a render under `maxHeldBytes` throws, the holder being what its detail names before "would hold"; undefined when it renders.
-const refusal = (maxHeldBytes: number): readonly [boolean, string, string | undefined] | undefined => {
+// The class, reason and holder of what a render of `bytes` under `maxHeldBytes` throws, the holder being what its detail names before "would hold"; undefined when it renders.
+const refusal = (maxHeldBytes: number, bytes = twoFills()): readonly [boolean, string, string | undefined] | undefined => {
   try {
-    renderPage(loadDocument(twoFills()), 0, { ...OPTIONS, maxHeldBytes });
+    renderPage(loadDocument(bytes), 0, { ...OPTIONS, maxHeldBytes });
   } catch (error: unknown) {
     if (!(error instanceof Error)) {
       throw error;
@@ -143,6 +143,15 @@ describe('renderPage maxHeldBytes', () => {
       ['paint-not-drawn', 'max-held-bytes'],
     ]);
     expect(refusal(10_738)).toStrictEqual(heldBy('The content interpretation'));
+  });
+
+  it('renders at the peak a shown string sets with its own arrays, and ends the page one byte below it', () => {
+    // A 4 by 2 point page that shows seven glyphs of Helvetica in one string, whose slots, 16 bytes a byte, and text matrices, 49 bytes a glyph and 256 for the two arrays, set the peak of what the call cannot drop.
+    const shown = textPdfBytes({
+      pages: [{ content: 'BT /F 1 Tf (abcdefg) Tj ET', resources: '/Font<</F 120 0 R>>', entries: '/CropBox[0 0 4 2]' }],
+      objects: [{ number: 120, body: '<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>' }],
+    });
+    expect([refusal(12_548, shown), refusal(12_547, shown)]).toStrictEqual([undefined, heldBy('The content interpretation')]);
   });
 
   it('refuses at 0 before anything is drawn, naming the first holder, and bounds nothing at the largest safe integer', () => {
