@@ -1088,8 +1088,8 @@ export const chainHeldBytes = (filters: ReadonlyArray<StreamFilter>, predictors:
   }
   for (const parameters of predictors) {
     const size = predictorRowBytes(parameters);
-    // ISO 32000-1:2008, 7.4.4.4: a PNG predictor keeps the row above beside the tagged row it undoes; the tagged row has reached its whole length when the row above is first kept.
-    bytes += STAGE_BYTES + (parameters.predictor >= 10 ? Math.max(rowBufferPeak(size + 1), 2 * size + 1) : rowBufferPeak(size));
+    // ISO 32000-1:2008, 7.4.4.4: a PNG predictor keeps the row above beside the tagged row it undoes; the tagged row is at its whole size + 1 bytes when the row above is first reserved, and no point of its growth before that holds more, since each step holds less than twice what it grows to.
+    bytes += STAGE_BYTES + (parameters.predictor >= 10 ? 2 * size + 1 : rowBufferPeak(size));
   }
   return bytes;
 };
