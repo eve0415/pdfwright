@@ -1125,11 +1125,11 @@ describe('damaged programs', () => {
     const head = findTable(base, 'head');
     const maxp = findTable(base, 'maxp');
     expect(() => read(new Map([['head', head?.subarray(0, 18)]]))).toThrow(ParseError);
-    expect(() => read(new Map([['head', head?.subarray(0, 18)]]))).toThrow(expect.objectContaining({ reason: undefined, offset: 18 }));
+    expect(() => read(new Map([['head', head?.subarray(0, 18)]]))).toThrow(expect.objectContaining({ reason: 'font-truncated', offset: 18 }));
     expect(() => read(new Map([['head', head?.subarray(0, 51)]]))).toThrow(ParseError);
-    expect(() => read(new Map([['head', head?.subarray(0, 51)]]))).toThrow(expect.objectContaining({ reason: undefined, offset: 51 }));
+    expect(() => read(new Map([['head', head?.subarray(0, 51)]]))).toThrow(expect.objectContaining({ reason: 'font-truncated', offset: 51 }));
     expect(() => read(new Map([['maxp', maxp?.subarray(0, 4)]]))).toThrow(ParseError);
-    expect(() => read(new Map([['maxp', maxp?.subarray(0, 4)]]))).toThrow(expect.objectContaining({ reason: undefined, offset: 4 }));
+    expect(() => read(new Map([['maxp', maxp?.subarray(0, 4)]]))).toThrow(expect.objectContaining({ reason: 'font-truncated', offset: 4 }));
   });
 
   it.each([

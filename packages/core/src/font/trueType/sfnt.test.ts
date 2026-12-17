@@ -23,13 +23,22 @@ describe('sfnt table directories', () => {
     expect(findTable(programOf(version, 3, 3), 'test')).toStrictEqual(Uint8Array.of(1, 2, 3));
   });
 
-  it('refuses a program of another sfntVersion', () => {
+  it('refuses a program of another sfntVersion as invalid', () => {
     expect(() => findTable(programOf(0x74_74_63_66, 3, 3), 'test')).toThrow(ParseError);
+    expect(() => findTable(programOf(0x74_74_63_66, 3, 3), 'test')).toThrow(expect.objectContaining({ reason: 'font-invalid', offset: 0 }));
   });
 
-  it('accepts a table that ends at the end of the program and refuses one a byte longer', () => {
+  it('accepts a table that ends at the end of the program and refuses one a byte longer as truncated', () => {
     expect(findTable(programOf(0x00_01_00_00, 3, 3), 'test')).toHaveLength(3);
     expect(() => findTable(programOf(0x00_01_00_00, 4, 3), 'test')).toThrow(ParseError);
+    expect(() => findTable(programOf(0x00_01_00_00, 4, 3), 'test')).toThrow(expect.objectContaining({ reason: 'font-truncated', offset: 0 }));
+  });
+
+  it('reads a directory that ends after numTables and refuses one a byte shorter as truncated at the missing byte', () => {
+    // numTables is the uint16 at bytes 4 and 5, so a six-byte program lists no tables and a five-byte one ends inside the field.
+    expect(findTable(Uint8Array.of(0, 1, 0, 0, 0, 0), 'test')).toBeUndefined();
+    expect(() => findTable(Uint8Array.of(0, 1, 0, 0, 0), 'test')).toThrow(ParseError);
+    expect(() => findTable(Uint8Array.of(0, 1, 0, 0, 0), 'test')).toThrow(expect.objectContaining({ reason: 'font-truncated', offset: 5 }));
   });
 
   it('gives no table for a tag the directory does not list', () => {

@@ -47,7 +47,7 @@ export type { FontRun } from './font/embed/splitByFont.ts';
 export { lineBreaks } from './font/lineBreak/lineBreaks.ts';
 export type { LineBreak, LineBreakKind, LineBreakOptions, LineBreakStrictness } from './font/lineBreak/lineBreaks.ts';
 export { wrapText } from './font/lineBreak/wrapText.ts';
-export type { TextMeasure, WrappedLine } from './font/lineBreak/wrapText.ts';
+export type { TextMeasure, WrapTextOptions, WrappedLine } from './font/lineBreak/wrapText.ts';
 export type { PdfFont } from './document/fontRecord.ts';
 export { parseIccProfile } from './icc/iccProfile.ts';
 export type { IccProfile, LutTag, ParseIccProfileOptions } from './icc/iccProfile.ts';

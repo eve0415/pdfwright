@@ -762,6 +762,32 @@ const afterRefusal = (listed: LoadedDocument, options: BudgetOptions, call: () =
   return { reason: error.reason, named: namedLimit(error), spent, runOut: spent > limit, noRoom: remaining === 0, free, called, charging };
 };
 
+// How a call ended: done, or the reason of the ResourceLimitError it threw and the limit that error names.
+const refusedNaming = (run: () => void): string => {
+  try {
+    run();
+    return 'done';
+  } catch (error: unknown) {
+    if (error instanceof ResourceLimitError) {
+      return `${error.reason} ${String(namedLimit(error))}`;
+    }
+    throw error;
+  }
+};
+
+// One entry of an outer budget of `outerLimit`, inside which a budget of `innerLimit` extracts the page's text and is refused, and then a budget of `nextLimit` extracts it again in the same entry. Returns the outer's processed-bytes readings at the inner refusal, how the next budget's extraction ended and whether the outer counted any of it, and the outcome of a later outer entry that extracts the text again.
+const afterInnerRefusal = (outerLimit: number, innerLimit: number, nextLimit: number) => {
+  const document = loadDocument(shown);
+  const outer = createBudget([document], { maxProcessedBytes: outerLimit });
+  const inEntry = outer.run(() => {
+    const error = refusedBy(() => createBudget([document], { maxProcessedBytes: innerLimit }).run(() => extractText(document, 0)));
+    const { limit, spent, remaining } = outer.processedBytes;
+    const next = refusedNaming(() => createBudget([document], { maxProcessedBytes: nextLimit }).run(() => extractText(document, 0)));
+    return { named: namedLimit(error), spent, runOut: spent > limit, noRoom: remaining === 0, next, nextCharged: outer.processedBytes.spent > spent };
+  });
+  return { ...inEntry, later: refusal(() => outer.run(() => extractText(document, 0))) };
+};
+
 describe('reading whether a budget has run out', () => {
   const extractCost = (() => {
     const document = loadDocument(shown);
@@ -778,6 +804,13 @@ describe('reading whether a budget has run out', () => {
   const compareCost = (() => {
     const [a, b] = [loadDocument(shown), loadDocument(shown)];
     return spending(a, () => compareDocuments(a, b));
+  })();
+  // What an outer budget with no limit of its own has spent when a budget of `cap` entered inside its entry refuses the call.
+  const reachedInner = (() => {
+    const document = loadDocument(shown);
+    const outer = createBudget([document]);
+    outer.run(() => refusedBy(() => createBudget([document], { maxProcessedBytes: cap }).run(() => extractText(document, 0))));
+    return outer.processedBytes.spent;
   })();
 
   it('measures a cap that refuses before the budget is reached, at a charge short of the whole call', () => {
@@ -828,6 +861,67 @@ describe('reading whether a budget has run out', () => {
         charging: 'ResourceLimitError max-processed-bytes',
       },
     ]);
+  });
+
+  it('measures an inner budget that refuses before the outer is reached, at a charge short of the whole call', () => {
+    expect([cap < reachedInner - 1, reachedInner < extractCost]).toStrictEqual([true, true]);
+  });
+
+  it('reads the outer budget after an inner budget entered in its entry is refused, whose error names the inner limit even when the same charge ran the outer out', () => {
+    const roomy = 4 * extractCost;
+    const refused = 'ResourceLimitError max-processed-bytes';
+    expect([
+      // The inner binds and the outer has room left.
+      afterInnerRefusal(roomy, cap, roomy),
+      // The outer binds.
+      afterInnerRefusal(extractCost - 1, roomy, roomy),
+      // The inner binds, and its refused charge reaches the outer's limit exactly, or passes it by one byte.
+      afterInnerRefusal(reachedInner, cap, roomy),
+      afterInnerRefusal(reachedInner - 1, cap, roomy),
+    ]).toStrictEqual([
+      { named: String(cap), spent: reachedInner, runOut: false, noRoom: false, next: 'done', nextCharged: true, later: 'done' },
+      {
+        named: String(extractCost - 1),
+        spent: extractCost,
+        runOut: true,
+        noRoom: true,
+        next: `max-processed-bytes ${String(extractCost - 1)}`,
+        nextCharged: false,
+        later: refused,
+      },
+      // At the limit the outer refuses the next budget only after its first charge has counted against the outer.
+      {
+        named: String(cap),
+        spent: reachedInner,
+        runOut: false,
+        noRoom: true,
+        next: `max-processed-bytes ${String(reachedInner)}`,
+        nextCharged: true,
+        later: refused,
+      },
+      {
+        named: String(cap),
+        spent: reachedInner,
+        runOut: true,
+        noRoom: true,
+        next: `max-processed-bytes ${String(reachedInner - 1)}`,
+        nextCharged: false,
+        later: refused,
+      },
+    ]);
+  });
+
+  it("throws the entry's budget's error on a tie with a call's own maxProcessedBytes", () => {
+    // The budget lists a second document and spends the whole extraction of its page first, which leaves it `cap` of room under a limit of `extractCost + cap`.
+    const [document, other] = [loadDocument(shown), loadDocument(shown)];
+    const budget = createBudget([document, other], { maxProcessedBytes: extractCost + cap });
+    budget.run(() => extractText(other, 0));
+    const error = refusedBy(() => {
+      budget.run(() => {
+        extractText(document, 0, { maxProcessedBytes: cap });
+      });
+    });
+    expect(namedLimit(error)).toBe(String(extractCost + cap));
   });
 
   it('reads the same way for a call on a listed and an unlisted document, which runs under the smaller document limit inside the entry', () => {
