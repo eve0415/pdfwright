@@ -7,18 +7,27 @@ import { describe, expect, it } from 'vitest';
 const SOURCE = path.join(path.dirname(import.meta.dirname), 'packages', 'core', 'src');
 
 // The modules that route each typed array or ArrayBuffer whose length the input, a limit the caller can raise or a render reservation sets through `allocate` or `allocateBytes` (packages/core/src/error/allocation.ts), as #409, #410, #411, #412 and #414 converted them and as render/renderPage.ts allocates the page buffer, so that the engine's refusal is a ResourceLimitError with reason `allocation-failed` (CWE-755) rather than a bare RangeError.
+// Two kinds of allocation stay outside the scan on purpose (ECMA-262 16th edition (ES2025), 6.2.9.1 and 25.1.3.1; CWE-770).
+// `new TextEncoder().encode(...)` is tier D: its input is a JS string the engine already holds and its output is at most three times that string's length, while `encodeInto` into an `allocateBytes` buffer would hold three times the string up front.
+// Copies made with prototype methods such as `.slice()` cannot be told from string and array methods by syntax, so the name copies in parse/parseObject.ts, content/interpreter.ts, document/place/placePage.ts and inspect/colorants/listColorants.ts go through `copiedBytes` with nothing here to keep them there.
 const CONVERTED = [
   'bytes/byteWriter.ts',
   'bytes/fixedBytes.ts',
   'bytes/spanView.ts',
+  'colorConvert/convertForms.ts',
   'colorConvert/convertImages.ts',
   'colorConvert/imageRows.ts',
   'colorConvert/inlineAscii85.ts',
   'colorConvert/luminosityInline.ts',
   'colorConvert/luminosityMasks.ts',
+  'colorConvert/rewriteContent.ts',
+  'colorConvert/sourceSpace.ts',
+  'content/interpreter.ts',
   'document/appendContent.ts',
   'document/contentBuilder.ts',
   'document/encodedImage.ts',
+  'document/place/copyPage.ts',
+  'document/place/placePage.ts',
   'filter/cutRows.ts',
   'filter/predictor.ts',
   'filter/streamedChunks.ts',
@@ -31,16 +40,20 @@ const CONVERTED = [
   'font/embed/writeSfnt.ts',
   'font/fontFile/fontTables.ts',
   'font/fontFile/parseOpenTypeFont.ts',
+  'font/fontFile/woffFile.ts',
   'font/lineBreak/lineBreaks.ts',
   'font/writtenForm.ts',
   'icc/iccStructure.ts',
   'icc/iccTags.ts',
+  'inspect/paints/walkPaints.ts',
   'jpeg/decodeJpeg.ts',
   'jpeg/jpegCoefficients.ts',
   'jpeg/jpegMetadata.ts',
+  'object/cloneObject.ts',
   'object/streamBytes.ts',
   'parse/byteSource.ts',
   'parse/lexer.ts',
+  'parse/parseObject.ts',
   'png/decodePng.ts',
   'render/clip.ts',
   'render/encodePng.ts',
@@ -51,6 +64,7 @@ const CONVERTED = [
   'render/page/drawPath.ts',
   'render/page/glyphUnion.ts',
   'render/page/pageRender.ts',
+  'render/page/paintColour.ts',
   'render/renderPage.ts',
   'render/scan.ts',
   'render/shading/meshTriangles.ts',
@@ -60,6 +74,7 @@ const CONVERTED = [
   'resample/subsampleRows.ts',
   'save/xrefWriter.ts',
   'write/savedPdf.ts',
+  'xref/objectIndex.ts',
   'xref/recover.ts',
 ] as const;
 

@@ -159,8 +159,10 @@ export interface LoadContext {
   readonly chargesCMapProblems: boolean;
   // Reports bytes the model keeps, counted as FontCache describes: at load, and as the model grows.
   readonly held: (bytes: number) => void;
-  // Whether the cache reads the counts `held` reports; a whole-call cache, which drops nothing, does not, so the load does not walk the dictionaries for them.
+  // Whether the cache reads the counts `held` reports; a whole-call cache does only under a held-bytes ledger, which can ask it to drop models, so that otherwise the load does not walk the dictionaries for them.
   readonly counts: boolean;
+  // Whether the cache compares a font with the value it was read from, for which a direct font whose model keeps a copy of its dictionary keeps the canonical form of the dictionary as written; a whole-call cache, which reads no font again after an edit, does not.
+  readonly compares: boolean;
   readonly sharesName: EditedObjects['sharesName'];
   // The name and key arrays the load counted as shared only because an edit held them, one for each place the model holds one, which the cache asks about again after a later edit (BoundedFonts `revise`).
   readonly sharedByEdits: Array<Uint8Array>;
@@ -1004,8 +1006,8 @@ const withoutMetricArrays = (
     entries.push([name, sameBytes(name, DESCENDANT_FONTS) ? { kind: 'array', items: [{ kind: 'dictionary', entries: copy }, ...rest] } : value]);
   });
   const fontCopy = parsedDictionaryEntries(entries);
-  // Only a least-recently-used cache, which counts its models, compares a font with the value it was read from; the form is counted with the model that holds it, and the steps past MAX_COMPARED_FONT_STEPS of the walk that writes it are charged, the walk stopping past the operation's room.
-  if (direct && context.counts) {
+  // Only a least-recently-used cache compares a font with the value it was read from; the form is counted with the model that holds it, and the steps past MAX_COMPARED_FONT_STEPS of the walk that writes it are charged, the walk stopping past the operation's room.
+  if (direct && context.compares) {
     const form = keepWrittenForm(fontCopy, dictionary);
     context.held(form.bytes?.length ?? 0);
   }

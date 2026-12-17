@@ -26,7 +26,7 @@ import { byteAt, byteView } from '../bytes/spanView.ts';
 import { createInheritedCache, inherited } from '../document/loadedPage.ts';
 import { currentMeter, pollStop, withCredit } from '../document/operation.ts';
 import { ancestorsOf } from '../document/pageTree.ts';
-import { allocate } from '../error/allocation.ts';
+import { allocate, copiedBytes } from '../error/allocation.ts';
 import { HeldMirror } from '../error/heldCount.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
@@ -4410,7 +4410,7 @@ const inlineShape = (image: InlineImage<MemoryStreamBytes>): DrawShape => {
     const value = image.parameters[index + 1];
     if (key?.kind === 'name' && value !== undefined && value.kind !== 'stray-delimiter') {
       const full = key.bytes.length <= LONGEST_INLINE_KEY ? INLINE_KEYS.get(latin1(key.bytes)) : undefined;
-      entries.push([full === undefined ? key.bytes.slice() : pdfName(full).bytes, value]);
+      entries.push([full === undefined ? copiedBytes(key.bytes, 'the bytes of a name') : pdfName(full).bytes, value]);
     }
   }
   return { kind: 'inline-image', image: { ...image, parameters: [...image.parameters] }, parameters: parsedDictionaryEntries(entries) };

@@ -48,7 +48,7 @@ An absent or `null` option is the default.
 The same four take `maxProcessedBytes`, which caps the bytes the whole call processes below the document's own `maxProcessedBytes` and never raises it.
 See [a cap on one call](../packages/core/README.md#a-cap-on-one-call).
 
-`extractText` and `walkPaints` also take `maxHeldBytes`, which bounds what the call holds at once as its holders count it, the glyph records `extractText` returns included, under the document's own `LoadOptions.maxHeldBytes`; an absent or `null` option leaves the document's cap alone to bound it.
+`extractText`, `walkPaints` and `listColorants` also take `maxHeldBytes`, which bounds what the call holds at once as its holders count it, the glyph records `extractText` returns and the fonts `listColorants` keeps for the call included, under the document's own `LoadOptions.maxHeldBytes`; an absent or `null` option leaves the document's cap alone to bound it.
 See [what `maxHeldBytes` bounds](rendering.md#what-maxheldbytes-bounds).
 
 ### Limits

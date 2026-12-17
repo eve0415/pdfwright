@@ -1,6 +1,6 @@
 import { describe, expect, expectTypeOf, it } from 'vitest';
 
-import { AllocationLengthError, allocate, allocateBytes } from './allocation.ts';
+import { AllocationLengthError, allocate, allocateBytes, copiedBytes } from './allocation.ts';
 import { ResourceLimitError } from './resourceLimitError.ts';
 
 describe('allocate', () => {
@@ -77,5 +77,23 @@ describe('allocateBytes', () => {
     const ask = () => allocateBytes(length, 'the bytes');
     expect(ask).toThrow(AllocationLengthError);
     expect(ask).toThrow(expect.objectContaining({ length }));
+  });
+});
+
+describe('copiedBytes', () => {
+  it('copies only the bytes of a view into an array of its own', () => {
+    const buffer = Uint8Array.of(1, 2, 3, 4, 5);
+    const copy = copiedBytes(buffer.subarray(1, 4), 'the bytes');
+    buffer.fill(0);
+    expectTypeOf(copy).toEqualTypeOf<Uint8Array<ArrayBuffer>>();
+    expect([copy, copy.buffer.byteLength, copiedBytes(new Uint8Array(0), 'nothing')]).toStrictEqual([Uint8Array.of(2, 3, 4), 3, new Uint8Array(0)]);
+  });
+
+  it('throws ResourceLimitError allocation-failed with the bytes asked for when the bytes report more than can be allocated', () => {
+    // Only the length is read before the copy is allocated.
+    const reported = new Proxy(Uint8Array.of(1), { get: (_target, key) => (key === 'length' ? Number.MAX_SAFE_INTEGER : undefined) });
+    const copy = () => copiedBytes(reported, 'the bytes');
+    expect(copy).toThrow(ResourceLimitError);
+    expect(copy).toThrow(expect.objectContaining({ reason: 'allocation-failed', length: Number.MAX_SAFE_INTEGER }));
   });
 });
