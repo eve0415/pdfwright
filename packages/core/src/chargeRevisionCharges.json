@@ -1,5 +1,5 @@
 {
-  "revision": 70,
+  "revision": 71,
   "nodeCharges": {
     "searchEndstream.unkeptBlock": 1024,
     "decodeStream.unkeptEndstream": 1455,
@@ -197,6 +197,7 @@
     "renderPage.rowScannedTextClip": 33738,
     "renderPage.rowScannedMaskClip": 36397,
     "renderPage.repeatedShading": 83885,
+    "renderPage.heldShownString": 34339,
     "renderPage.clipPathsGlyphs": 29214,
     "renderPage.clipPathsNode": 1410630,
     "renderPage.clipFont512Items": 2021,
