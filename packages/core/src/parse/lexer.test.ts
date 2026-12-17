@@ -8,6 +8,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { byteView } from '../bytes/spanView.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
+import { allocatedLengths } from '../testing/allocatedLengths.ts';
 import { comparison } from '../testing/byteComparison.ts';
 import { atCuts, atEveryCut, cutPositions } from '../testing/streamCuts.ts';
 
@@ -213,34 +214,15 @@ describe('object byte limit', () => {
   });
 
   it.each([
+    { path: 'a literal string', source: `(${'a'.repeat(100_000)})` },
     { path: 'an escaped literal string', source: `(\\n${'a'.repeat(99_999)})` },
     { path: 'a hexadecimal string', source: `<${'61'.repeat(100_000)}>` },
-  ])('holds at most maxObjectBytes in the chunks of $path it refuses', ({ source }) => {
+  ])('allocates nothing for $path it refuses', ({ source }) => {
     const bytes = encode(source);
-    const lengths: Array<number> = [];
-    const NativeUint8Array = Uint8Array;
-    vi.stubGlobal(
-      'Uint8Array',
-      new Proxy(NativeUint8Array, {
-        construct(target, args: ReadonlyArray<unknown>, newTarget) {
-          const [length] = args;
-          if (typeof length === 'number') {
-            lengths.push(length);
-          }
-          const result: unknown = Reflect.construct(target, args, newTarget);
-          if (typeof result !== 'object' || result === null) {
-            throw new TypeError('expected a typed array');
-          }
-          return result;
-        },
-      }),
-    );
-    try {
-      expect(refusalOf(() => capped(bytes, 1000).next())?.reason).toBe('max-object-bytes');
-    } finally {
-      vi.unstubAllGlobals();
+    for (const data of [bytes, crossing(bytes)]) {
+      const { result, lengths } = allocatedLengths(() => refusalOf(() => capped(data, 1000).next())?.reason);
+      expect([result, lengths]).toStrictEqual(['max-object-bytes', []]);
     }
-    expect(lengths).toStrictEqual([256, 512, 232]);
   });
 
   it('allocates an empty string under a bound of 0 and refuses one byte', () => {
@@ -251,6 +233,80 @@ describe('object byte limit', () => {
     ]);
     for (const source of ['(a)', String.raw`(\na)`, '<61>', '/a']) {
       expect(refusalOf(() => capped(encode(source), 0).next())?.reason).toBe('max-object-bytes');
+    }
+  });
+});
+
+// ISO 32000-1:2008, 7.3.4.2: each escape of Table 3; octal escapes of one, two and three digits, two whose high-order overflow is ignored and one followed by a fourth digit, which is read as itself; an escape Table 3 does not list, whose backslash is dropped; line continuations after CR, LF and CR LF; a CR, a CR LF and an LF, each read as one LF; balanced parentheses; and an octal escape and a CR just before the closing parenthesis.
+const LITERAL = encode(`(${String.raw`\n\r\t\b\f\(\)\\\101\7\77\777\400\1234\q`}a\\\rb\\\nc\\\r\nde\rf\r\ng\n(h(i)j)\\5\r)`);
+// Table 3's escapes; the octal escapes; the escape Table 3 does not list; the continued lines; the end-of-line markers; the parentheses; the last escape and CR.
+const LITERAL_BYTES = Uint8Array.from(
+  [
+    [0x0a, 0x0d, 0x09, 0x08, 0x0c, 0x28, 0x29, 0x5c],
+    [0x41, 0x07, 0x3f, 0xff, 0x00, 0x53, 0x34],
+    [0x71],
+    [0x61, 0x62, 0x63, 0x64],
+    [0x65, 0x0a, 0x66, 0x0a, 0x67, 0x0a],
+    [0x28, 0x68, 0x28, 0x69, 0x29, 0x6a, 0x29],
+    [0x05, 0x0a],
+  ].flat(),
+);
+// ISO 32000-1:2008, 7.3.4.3: white space of each kind between and inside digit pairs, digits of both cases, and an odd final digit read as followed by 0.
+const HEX = encode('< 41 4a\n\tb\r\nC\f0\u0000d E f7 >');
+const HEX_BYTES = Uint8Array.of(0x41, 0x4a, 0xbc, 0x0d, 0xef, 0x70);
+
+// The offsets of the tokens of `text` a lexer reports as irregular.
+const reportedIrregular = (text: string): Array<number> => {
+  const offsets: Array<number> = [];
+  const source = lexerForView(byteView(encode(text)), 0, 0, true, {
+    warn: ignore,
+    maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES,
+    maxObjectBytes: Number.POSITIVE_INFINITY,
+    irregularToken: offset => {
+      offsets.push(offset);
+    },
+  });
+  tokens(source);
+  return offsets;
+};
+
+describe('strings decoded in two passes', () => {
+  it.each([
+    { path: 'a literal string', data: LITERAL, token: { kind: 'string', bytes: LITERAL_BYTES, encoding: 'literal' }, irregular: [[0, 'string']] },
+    { path: 'a hexadecimal string', data: HEX, token: { kind: 'string', bytes: HEX_BYTES, encoding: 'hex' }, irregular: [] },
+  ])('decodes $path in one span and cut at each byte, allocated at maxObjectBytes and refused one byte under', ({ data, token, irregular }) => {
+    for (const cut of [data, ...atEveryCut(data)]) {
+      const reported: Array<readonly [number, IrregularToken]> = [];
+      const source = lexerForView(byteView(cut), 0, 0, true, {
+        warn: ignore,
+        maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES,
+        maxObjectBytes: token.bytes.length,
+        irregularToken: (offset, kind) => {
+          reported.push([offset, kind]);
+        },
+      });
+      expect([source.next(), source.scanned, reported]).toStrictEqual([{ ...token, start: 0, end: data.length }, data.length, irregular]);
+      expect(refusalOf(() => capped(cut, token.bytes.length - 1).next())?.reason).toBe('max-object-bytes');
+    }
+  });
+
+  it('reports a literal string as irregular for a CR in its source, a line continuation included, and not for the escape that stands for one', () => {
+    expect([
+      reportedIrregular(String.raw`(a\rb) (c)`),
+      reportedIrregular('(a) (b\\\rc)'),
+      reportedIrregular('(a) (b\rc)'),
+      reportedIrregular('(a\\\nb)'),
+    ]).toStrictEqual([[], [4], [4], []]);
+  });
+
+  it.each([
+    { path: 'a literal string', data: LITERAL, length: LITERAL_BYTES.length },
+    { path: 'a hexadecimal string', data: HEX, length: HEX_BYTES.length },
+    { path: 'a literal string with nothing to decode', data: encode(`(${'ab'.repeat(5000)}(c))`), length: 10_003 },
+  ])('allocates $path it reads once, at its decoded length, in one span and across spans', ({ data, length }) => {
+    for (const cut of [data, crossing(data)]) {
+      const { result, lengths } = allocatedLengths(() => capped(cut, Number.POSITIVE_INFINITY).next());
+      expect([result.kind === 'string' ? result.bytes.length : -1, lengths]).toStrictEqual([length, [length]]);
     }
   });
 });
@@ -332,46 +388,17 @@ describe('pdf lexer', () => {
     expect(slices).toBe(0);
   });
 
-  // ISO 32000-1:2008, 7.3.4.2 sets no length for a literal string, so an escaped one is written into chunks that double from 256 bytes up to 65,536 and are joined once into an array of its exact length.
-  it.each([
-    { decoded: 298, chunks: [256, 512] },
-    { decoded: 200_000, chunks: [256, 512, 1024, 2048, 4096, 8192, 16_384, 32_768, 65_536, 65_536, 65_536] },
-  ])('writes an escaped literal string of $decoded decoded bytes in chunks joined once at its exact length', ({ decoded, chunks }) => {
+  // ISO 32000-1:2008, 7.3.4.2 sets no length for a literal string, so an escaped one is counted first and written into one array of its exact length.
+  it.each([298, 200_000])('writes an escaped literal string of %i decoded bytes into one array of its exact length', decoded => {
     const bytes = encode(`     (\\n${'a'.repeat(decoded - 1)}) `);
     const views = [byteView(bytes), byteView({ byteLength: bytes.length, spans: [bytes.subarray(0, 150), bytes.subarray(150)] })];
-    const lengths: Array<number> = [];
-    const NativeUint8Array = Uint8Array;
-    vi.stubGlobal(
-      'Uint8Array',
-      new Proxy(NativeUint8Array, {
-        construct(target, args: ReadonlyArray<unknown>, newTarget) {
-          const [length] = args;
-          if (typeof length === 'number') {
-            lengths.push(length);
-          }
-          const result: unknown = Reflect.construct(target, args, newTarget);
-          if (typeof result !== 'object' || result === null) {
-            throw new TypeError('expected a typed array');
-          }
-          return result;
-        },
-      }),
-    );
-    const read = (() => {
-      try {
-        return views.map(view => {
-          const token = lexerForView(view, 0, 0, true, {
-            warn: ignore,
-            maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES,
-            maxObjectBytes: Number.POSITIVE_INFINITY,
-          }).next();
-          return [token, lengths.splice(0)];
-        });
-      } finally {
-        vi.unstubAllGlobals();
-      }
-    })();
-    const expected = [{ kind: 'string', bytes: encode(`\n${'a'.repeat(decoded - 1)}`), encoding: 'literal', start: 5, end: 8 + decoded }, [...chunks, decoded]];
+    const read = views.map(view => {
+      const { result, lengths } = allocatedLengths(() =>
+        lexerForView(view, 0, 0, true, { warn: ignore, maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES, maxObjectBytes: Number.POSITIVE_INFINITY }).next(),
+      );
+      return [result, lengths];
+    });
+    const expected = [{ kind: 'string', bytes: encode(`\n${'a'.repeat(decoded - 1)}`), encoding: 'literal', start: 5, end: 8 + decoded }, [decoded]];
     expect(read).toStrictEqual([expected, expected]);
   });
 

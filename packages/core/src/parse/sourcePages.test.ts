@@ -117,13 +117,14 @@ describe('a source read in pages', () => {
     ]);
   });
 
-  // A dictionary of three pages from 4,000, in a file of five pages: the attempt in page 0 reads it into the cache and runs out of it, and the parse over the view takes page 0 from the cache and reads pages 1 and 2 past it, each once, and no page after the one where the dictionary ends (ISO 32000-1:2008, 7.2).
+  // A dictionary of three pages from 4,000, in a file of five pages, whose string ends in page 1: the attempt in page 0 reads it into the cache and runs out of it, and the parse over the view takes page 0 from the cache and reads pages 1 and 2 past it, each once, and no page after the one where the dictionary ends (ISO 32000-1:2008, 7.2).
   it('parses a value across pages reading each page it reaches once, in reads of at most a page, as a parse of the file in one array', () => {
-    const text = `${' '.repeat(4000)}<</A (${'p'.repeat(5000)}) /B [${'1 '.repeat(1500)}]>>${' '.repeat(10_000)}`;
+    const text = `${' '.repeat(4000)}<</A (${'p'.repeat(3000)}) /B [${'1 '.repeat(2500)}]>>${' '.repeat(10_000)}`;
     const bytes = latin1Bytes(text);
     const reads: Array<readonly [number, number]> = [];
     const paged = parsedAt4000(new ByteSource(sourceOf(bytes, reads), { pageBytes: 4096, cacheBytes: 8192 }));
-    expect([bytes.length > 4 * 4096, text.indexOf('>>') + 2 < 3 * 4096, paged, reads]).toStrictEqual([
+    expect([bytes.length > 4 * 4096, text.indexOf(')') < 2 * 4096, text.indexOf('>>') + 2 < 3 * 4096, paged, reads]).toStrictEqual([
+      true,
       true,
       true,
       parsedAt4000(new ByteSource(bytes)),

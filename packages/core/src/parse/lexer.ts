@@ -1,8 +1,7 @@
-import type { ByteView } from '../bytes/spanView.ts';
+import type { ByteView, LocatedSpan } from '../bytes/spanView.ts';
 import type { InvalidObjectReason } from '../object/pdfObject.ts';
 import type { LoadWarning } from './loadWarning.ts';
 
-import { ChunkedByteWriter } from '../bytes/chunkedByteWriter.ts';
 import { byteAt, SpanView } from '../bytes/spanView.ts';
 import { allocateBytes } from '../error/allocation.ts';
 import { ParseError } from '../error/parseError.ts';
@@ -76,6 +75,21 @@ export interface LexContext {
    */
   readonly poll?: ((pending: number) => void) | undefined;
 }
+
+// What the count pass over a string found: the position after it, its decoded length, and whether its source holds a CARRIAGE RETURN.
+interface StringCount {
+  readonly end: number;
+  readonly length: number;
+  readonly cr: boolean;
+}
+
+// The states of the decoder of a literal string between two of its bytes (ISO 32000-1:2008, 7.3.4.2): bytes that stand for themselves, after a REVERSE SOLIDUS, after one and two digits of an octal escape, after a CARRIAGE RETURN that a LINE FEED may follow in the same end-of-line marker, and after a REVERSE SOLIDUS and a CARRIAGE RETURN.
+const TEXT = 0;
+const ESCAPE = 1;
+const OCTAL_ONE = 2;
+const OCTAL_TWO = 3;
+const LINE_END = 4;
+const CONTINUED = 5;
 
 /** What a token a lexer reports as irregular is. */
 export type IrregularToken = 'number' | 'name' | 'string';
@@ -315,19 +329,6 @@ export class Lexer {
       this.refuseObjectBytes(position);
     }
     this.allocated += length;
-  }
-
-  // Writes one decoded byte of a string, refusing at `position` when it passes the room left.
-  private put(output: ChunkedByteWriter, byte: number, position: number): void {
-    if (!output.writeByte(byte)) {
-      this.refuseObjectBytes(position);
-    }
-  }
-
-  // Counts what a writer holds as allocated and joins it.
-  private joined(output: ChunkedByteWriter): Uint8Array {
-    this.allocated += output.length;
-    return output.toUint8Array();
   }
 
   /** The byte at `position`, or undefined past the window. */
@@ -677,142 +678,210 @@ export class Lexer {
     }
   }
 
-  // ISO 32000-1:2008, 7.3.4.2 defines literal strings: balanced parentheses, the escapes of Table 3, line continuation and end-of-line normalisation.
+  // ISO 32000-1:2008, 7.3.4.2 and 7.3.4.3 set no length for a string in file syntax, so a string is read twice: a count pass finds its end and its decoded length, refusing what passes maxObjectBytes before anything is allocated (CWE-770), and a decode pass writes it into one array of that length, so that it is held once.
   private readLiteralString(start: number): Token {
-    const { bytes, spans } = this;
-    // A complete literal in one span without escapes, nested parentheses or CR needs only an owned copy.
-    const span = spans?.containing(start);
-    const first = span?.bytes ?? bytes;
-    const base = span?.start ?? 0;
-    const body = start - base + 1;
-    const room = this.room();
-    for (let end = body; end < first.length; end++) {
-      const byte = first[end];
-      if (byte === 0x29) {
-        this.allocated += end - body;
-        const copy = allocateBytes(end - body, 'the bytes of a literal string');
-        for (let offset = 0; offset < copy.length; offset++) {
-          copy[offset] = first[body + offset] ?? 0;
-        }
-        return { kind: 'string', bytes: copy, encoding: 'literal', start, end: base + end + 1 };
-      }
-      if (byte === 0x5c || byte === 0x28 || byte === 0x0d) {
-        break;
-      }
-      // This byte is the string's next decoded byte, so the scan stops as soon as one passes the room left.
-      if (end - body >= room) {
-        this.refuseObjectBytes(base + end + 1);
-      }
+    const counted = this.walkLiteral(start, undefined);
+    const bytes = this.decoded(counted, 'the bytes of a literal string', target => this.walkLiteral(start, target));
+    if (counted.cr) {
+      this.context.irregularToken?.(this.base + start, 'string');
     }
-    // ISO 32000-1:2008, 7.3.4.2 sets no length for a literal string, so its bytes are written in chunks, which hold at most the room left, and joined once at their exact length.
-    const output = new ChunkedByteWriter('a literal string', this.room());
+    return { kind: 'string', bytes, encoding: 'literal', start, end: counted.end };
+  }
+
+  private readHexString(start: number): Token {
+    const counted = this.walkHex(start, undefined);
+    return {
+      kind: 'string',
+      bytes: this.decoded(counted, 'the bytes of a hexadecimal string', target => this.walkHex(start, target)),
+      encoding: 'hex',
+      start,
+      end: counted.end,
+    };
+  }
+
+  // Allocates the bytes a count pass found and fills them with the decode pass; a decode pass that throws, as a read of the source can, counts the string as scanned.
+  private decoded(counted: StringCount, what: string, decode: (target: Uint8Array) => void): Uint8Array {
+    this.allocated += counted.length;
+    const target = allocateBytes(counted.length, what);
+    try {
+      decode(target);
+    } catch (error: unknown) {
+      this.stopAt(counted.end);
+      throw error;
+    }
+    return target;
+  }
+
+  // Counts one decoded byte of a string, refusing at `position` when it passes `room`, or with `target` writes it; returns the bytes counted so far.
+  private written(target: Uint8Array | undefined, length: number, room: number, value: number, position: number): number {
+    if (target === undefined) {
+      if (length >= room) {
+        this.refuseObjectBytes(position);
+      }
+    } else {
+      target[length] = value;
+    }
+    return length + 1;
+  }
+
+  // The span that holds `position`, or the whole window when it has no spans.
+  private spanAt(position: number): LocatedSpan {
+    return this.spans === undefined ? { bytes: this.bytes, start: 0 } : this.spans.containing(position);
+  }
+
+  /**
+   * Walks the literal string that starts at `start` (ISO 32000-1:2008, 7.3.4.2): balanced parentheses, the escapes of Table 3, line continuation and end-of-line normalisation.
+   * Without `target` it is the count pass, which counts the decoded bytes, and refuses at the byte that passes the room left; with `target` it is the decode pass, which writes them there.
+   */
+  private walkLiteral(start: number, target: Uint8Array | undefined): StringCount {
+    const room = target === undefined ? this.room() : Number.POSITIVE_INFINITY;
+    let state = TEXT;
     let depth = 1;
+    let octal = 0;
+    let length = 0;
+    let cr = false;
     let index = start + 1;
     for (;;) {
       this.unterminated(index, start, 'literal string');
-      const byte = (spans === undefined ? bytes[index] : spans.at(index)) ?? 0;
-      index++;
-      if (byte === 0x5c) {
-        this.unterminated(index, start, 'literal string');
-        index = this.readEscape(index, output, start);
-      } else if (byte === 0x0d) {
-        // "An end-of-line marker appearing within a literal string without a preceding REVERSE SOLIDUS shall be treated as a byte value of (0Ah), irrespective of whether the end-of-line marker was a CARRIAGE RETURN (0Dh), a LINE FEED (0Ah), or both."
-        this.unterminated(index, start, 'literal string');
-        if ((spans === undefined ? bytes[index] : spans.at(index)) === 0x0a) {
-          index++;
+      const { bytes: span, start: base } = this.spanAt(index);
+      const stop = span.length;
+      let offset = index - base;
+      while (offset < stop) {
+        if (state === TEXT) {
+          // A run of bytes that stand for themselves is counted, or copied, at once.
+          let run = offset;
+          while (run < stop) {
+            const byte = span[run];
+            if (byte === 0x5c || byte === 0x28 || byte === 0x29 || byte === 0x0d) {
+              break;
+            }
+            run++;
+          }
+          if (target === undefined) {
+            if (run - offset > room - length) {
+              this.refuseObjectBytes(base + offset + room - length + 1);
+            }
+          } else {
+            // Byte by byte, so that no method of the source's arrays, whatever subclass of Uint8Array they are, is called.
+            for (let from = offset; from < run; from++) {
+              target[length + from - offset] = span[from] ?? 0;
+            }
+          }
+          length += run - offset;
+          offset = run;
+          if (offset === stop) {
+            break;
+          }
         }
-        this.put(output, 0x0a, index);
-      } else {
-        // "Balanced pairs of parentheses within a string require no special treatment."
-        if (byte === 0x28) {
-          depth++;
-        } else if (byte === 0x29) {
-          depth--;
+        const byte = span[offset] ?? 0;
+        offset++;
+        switch (state) {
+          case TEXT: {
+            if (byte === 0x5c) {
+              state = ESCAPE;
+            } else if (byte === 0x0d) {
+              cr = true;
+              state = LINE_END;
+            } else {
+              // "Balanced pairs of parentheses within a string require no special treatment."
+              depth += byte === 0x28 ? 1 : -1;
+              if (depth === 0) {
+                return { end: base + offset, length, cr };
+              }
+              length = this.written(target, length, room, byte, base + offset);
+            }
+            break;
+          }
+          case ESCAPE: {
+            state = TEXT;
+            if (byte >= 0x30 && byte <= 0x37) {
+              // "The number ddd may consist of one, two, or three octal digits; high-order overflow shall be ignored."
+              octal = byte - 0x30;
+              state = OCTAL_ONE;
+            } else if (byte === 0x0d) {
+              // "The REVERSE SOLIDUS (5Ch) (backslash character) at the end of a line shall be used to indicate that the string continues on the following line. A conforming reader shall disregard the REVERSE SOLIDUS and the end-of-line marker following it"
+              cr = true;
+              state = CONTINUED;
+            } else if (byte !== 0x0a) {
+              // "If the character following the REVERSE SOLIDUS is not one of those shown in Table 3, the REVERSE SOLIDUS shall be ignored."
+              length = this.written(target, length, room, ESCAPES.get(byte) ?? byte, base + offset);
+            }
+            break;
+          }
+          case OCTAL_ONE:
+          case OCTAL_TWO: {
+            if (byte >= 0x30 && byte <= 0x37) {
+              octal = octal * 8 + (byte - 0x30);
+              if (state === OCTAL_ONE) {
+                state = OCTAL_TWO;
+                break;
+              }
+            } else {
+              // A byte that is not an octal digit ends the escape and is read again as itself.
+              offset--;
+            }
+            state = TEXT;
+            length = this.written(target, length, room, octal % 256, base + offset);
+            break;
+          }
+          case LINE_END: {
+            // "An end-of-line marker appearing within a literal string without a preceding REVERSE SOLIDUS shall be treated as a byte value of (0Ah), irrespective of whether the end-of-line marker was a CARRIAGE RETURN (0Dh), a LINE FEED (0Ah), or both."
+            if (byte !== 0x0a) {
+              offset--;
+            }
+            state = TEXT;
+            length = this.written(target, length, room, 0x0a, base + offset);
+            break;
+          }
+          default: {
+            // The LINE FEED of a CR LF that ends a continued line is disregarded with it; any other byte is read again.
+            if (byte !== 0x0a) {
+              offset--;
+            }
+            state = TEXT;
+          }
         }
-        if (depth === 0) {
-          break;
-        }
-        this.put(output, byte, index);
       }
+      index = base + offset;
     }
-    const callback = this.context.irregularToken;
-    if (callback !== undefined) {
-      const cr = spans === undefined ? bytes.subarray(start, index).includes(0x0d) : spans.indexOf(0x0d, start, index) >= 0;
-      if (cr) {
-        callback(this.base + start, 'string');
-      }
-    }
-    return { kind: 'string', bytes: this.joined(output), encoding: 'literal', start, end: index };
   }
 
-  private readEscape(position: number, output: ChunkedByteWriter, start: number): number {
-    const { bytes, spans } = this;
-    const letter = (spans === undefined ? bytes[position] : spans.at(position)) ?? 0;
-    const simple = ESCAPES.get(letter);
-    if (simple !== undefined) {
-      this.put(output, simple, position + 1);
-      return position + 1;
-    }
-    if (letter >= 0x30 && letter <= 0x37) {
-      // "The number ddd may consist of one, two, or three octal digits; high-order overflow shall be ignored."
-      let value = 0;
-      let index = position;
-      while (index < position + 3) {
-        this.unterminated(index, start, 'literal string');
-        const digit = (spans === undefined ? bytes[index] : spans.at(index)) ?? 0;
-        if (digit < 0x30 || digit > 0x37) {
-          break;
-        }
-        value = value * 8 + (digit - 0x30);
-        index++;
-      }
-      this.put(output, value % 256, index);
-      return index;
-    }
-    // "The REVERSE SOLIDUS (5Ch) (backslash character) at the end of a line shall be used to indicate that the string continues on the following line. A conforming reader shall disregard the REVERSE SOLIDUS and the end-of-line marker following it"
-    if (letter === 0x0d) {
-      this.unterminated(position + 1, start, 'literal string');
-      return (spans === undefined ? bytes[position + 1] : spans.at(position + 1)) === 0x0a ? position + 2 : position + 1;
-    }
-    if (letter === 0x0a) {
-      return position + 1;
-    }
-    // "If the character following the REVERSE SOLIDUS is not one of those shown in Table 3, the REVERSE SOLIDUS shall be ignored."
-    return position;
-  }
-
-  // ISO 32000-1:2008, 7.3.4.3: white space is ignored, and "if there is an odd number of digits—the final digit shall be assumed to be 0."
-  private readHexString(start: number): Token {
-    const { bytes, spans } = this;
-    const output = new ChunkedByteWriter('a hexadecimal string', this.room());
+  /** As walkLiteral, for the hexadecimal string that starts at `start` (ISO 32000-1:2008, 7.3.4.3): white space is ignored, and "if there is an odd number of digits—the final digit shall be assumed to be 0." */
+  private walkHex(start: number, target: Uint8Array | undefined): StringCount {
+    const room = target === undefined ? this.room() : Number.POSITIVE_INFINITY;
     let high = -1;
+    let length = 0;
     let index = start + 1;
     for (;;) {
       this.unterminated(index, start, 'hexadecimal string');
-      const byte = (spans === undefined ? bytes[index] : spans.at(index)) ?? 0;
-      index++;
-      if (byte === 0x3e) {
-        break;
+      const { bytes: span, start: base } = this.spanAt(index);
+      const stop = span.length;
+      let offset = index - base;
+      while (offset < stop) {
+        const byte = span[offset] ?? 0;
+        offset++;
+        if (byte === 0x3e) {
+          if (high >= 0) {
+            length = this.written(target, length, room, high * 16, base + offset);
+          }
+          return { end: base + offset, length, cr: false };
+        }
+        if (!isWhitespace(byte)) {
+          const value = hexValue(byte);
+          if (value < 0) {
+            this.stopAt(base + offset);
+            throw new ParseError('invalid digit in a hexadecimal string', this.base + base + offset - 1);
+          }
+          if (high < 0) {
+            high = value;
+          } else {
+            length = this.written(target, length, room, high * 16 + value, base + offset);
+            high = -1;
+          }
+        }
       }
-      if (isWhitespace(byte)) {
-        continue;
-      }
-      const value = hexValue(byte);
-      if (value < 0) {
-        this.stopAt(index);
-        throw new ParseError('invalid digit in a hexadecimal string', this.base + index - 1);
-      }
-      if (high < 0) {
-        high = value;
-      } else {
-        this.put(output, high * 16 + value, index);
-        high = -1;
-      }
+      index = base + offset;
     }
-    if (high >= 0) {
-      this.put(output, high * 16, index);
-    }
-    return { kind: 'string', bytes: this.joined(output), encoding: 'hex', start, end: index };
   }
 }
 

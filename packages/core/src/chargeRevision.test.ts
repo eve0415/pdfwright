@@ -4009,16 +4009,18 @@ const pagedParse = (): number => {
   return spent;
 };
 
-// The processed bytes of reading object 22 of `pagedParseSource` read in pages of 4,096 bytes when the source's read of the second page, which the parse over the pages reaches, makes a decode of stream 22 of `pagedStreamSource` in memory under the same budget, whose maxProcessedBytes leaves room for all of that decode and for one byte less than what the read charges, all of it after the source's read, since the attempt in the first page that ran out of it is not charged: the parse is refused when it charges what it read, one byte past the limit.
+// The processed bytes of reading object 22 of `pagedParseSource` read in pages of 4,096 bytes when the source's first read of the second page, which the parse over the pages reaches, makes a decode of stream 22 of `pagedStreamSource` in memory under the same budget, whose maxProcessedBytes leaves room for all of that decode and for one byte less than what the read charges, all of it after the source's read, since the attempt in the first page that ran out of it is not charged: the parse is refused when it charges what it read, one byte past the limit.
 const spentDuringPagedParse = (): number => {
   const object = pdfReference(22, 0);
-  // The source of `pagedParseSource` whose read of the second page runs `atRead`.
+  // The source of `pagedParseSource` whose first read of the second page runs `atRead`; the string that crosses it is read again as it is decoded.
   const readingAt = (atRead: () => void) => {
     let reads = 0;
     const document = pagedStream(inputs.pagedParseSource, offset => {
       if (offset === 4096) {
         reads++;
-        atRead();
+        if (reads === 1) {
+          atRead();
+        }
       }
     });
     return { document, reads: () => reads };
@@ -4041,8 +4043,28 @@ const spentDuringPagedParse = (): number => {
   expect(
     [alone.reads(), spentAtRead, refused, shared.reads(), budget.processedBytes.spent],
     'The attempt in the first page must charge nothing, and the budget must refuse the read one byte past its limit when the parse ends after the read of the second page.',
-  ).toStrictEqual([1, 0, true, 1, limit + 1]);
+  ).toStrictEqual([2, 0, true, 2, limit + 1]);
   return budget.processedBytes.spent;
+};
+
+// The processed bytes of reading object 22 of `pagedLongParseSource` read in pages of 4,096 bytes under the default cache of 16 MiB, larger than the file, charged as the same file in one array charges it: its string of 30,000 bytes runs over seven pages, more than the two the lexer keeps, and each byte of it is charged once however often its pages are read.
+const pagedLongParse = (): number => {
+  const spent = chargedOn(() => {
+    const document = pagedStream(inputs.pagedLongParseSource);
+    return { documents: [document], call: () => document.get(pdfReference(22, 0)) };
+  });
+  expect(spent, 'A parse across pages must be charged as in one array.').toBe(
+    charged(inputs.pagedLongParseSource, document => document.get(pdfReference(22, 0))),
+  );
+  return spent;
+};
+
+// The bytes that reading object 22 of `pagedLongParseSource` as in `pagedLongParse` asks the source for: each page of its string that the cache does not keep is read as the string is counted and again as it is decoded.
+const pagedLongParseSourceReads = (): number => {
+  const document = pagedStream(inputs.pagedLongParseSource);
+  const budget = createBudget([document]);
+  budget.run(() => document.get(pdfReference(22, 0)));
+  return budget.sourceReadBytes.spent;
 };
 
 // The processed bytes of reading object 22 of `pagedLongParseSource` read in pages of 4,096 bytes when the source's read of the second page makes a decode of stream 22 of `pagedStreamSource` in memory under the same budget, whose maxProcessedBytes leaves room for all of that decode and for one byte less than the bytes from the object's start to the second page, which the parse charges once it ends: the parse is refused once that read returns, one byte past the limit, reading no later page, where with room for those bytes it reads the third page too and is refused once that read returns.
@@ -4201,6 +4223,8 @@ const chargeMeasurements = () => {
     'get.pagedParse': pagedParse,
     'get.pagedParseReadSpent': spentDuringPagedParse,
     'get.pagedParseReadExhausted': spentWhenPagedReadExhausts,
+    'get.pagedLongParse': pagedLongParse,
+    'get.pagedLongParseSourceReadBytes': pagedLongParseSourceReads,
     'set.segments': () =>
       charged(inputs.objectsSource, document => {
         document.set(pdfReference(22, 0), {

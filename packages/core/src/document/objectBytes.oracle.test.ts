@@ -18,10 +18,16 @@ const STRING_BYTES = 805_306_368;
 
 const MAX_OBJECT_BYTES = 16_777_216;
 
-// Loads, through a RandomAccessSource that generates its bytes on each read, a file whose trailer holds a literal string of argv[3] bytes crossing many pages, with the library argv[2] and the maxObjectBytes argv[4] when given, and the processed allowances past the file. Prints one line holding the soft address-space limit and the address space mapped before the load, in bytes, then one holding what the load threw, or `loaded`.
+// 1.75 GiB, which leaves about 645 MiB once the child has loaded the library. Measured on Node 26.13, a load of a string of HELD_STRING_BYTES peaked at 1,716 to 1,750 MB of the 1,879 MB the limit allows, about 180 MB of it the pages read and not yet collected, and the chunks and joined copy of the same string were refused in every run.
+const HELD_ADDRESS_SPACE_KIB = 1_835_008;
+
+// 352 MiB, which the room under HELD_ADDRESS_SPACE_KIB holds once and not twice.
+const HELD_STRING_BYTES = 369_098_752;
+
+// With the library argv[2], in mode argv[3], for a literal string of argv[4] decoded bytes that starts with an escape: 'load' loads, through a RandomAccessSource that generates its bytes on each read, a file whose trailer holds the string, crossing many pages, with the maxObjectBytes argv[5] when given and the processed allowances past the file; 'join' writes as many bytes into chunks that double from 256 bytes to 64 KiB and joins them into one array, as a string was held before it was read in two passes. Prints one line holding the soft address-space limit and the address space mapped before the work, in bytes, then one holding what the work threw, or `loaded` or `joined`.
 const CHILD = `
 import { readFileSync } from 'node:fs';
-const [moduleUrl, stringBytes, maxObjectBytes] = process.argv.slice(2);
+const [moduleUrl, mode, stringBytes, maxObjectBytes] = process.argv.slice(2);
 const { loadDocument } = await import(moduleUrl);
 const length = Number(stringBytes);
 const encode = text => Uint8Array.from(text, character => character.codePointAt(0));
@@ -33,10 +39,11 @@ const offsets = bodies.map((body, index) => {
   return offset;
 });
 const entries = offsets.map(offset => String(offset).padStart(10, '0') + ' 00000 n \\n').join('');
-const prefix = encode(head + 'xref\\n0 3\\n0000000000 65535 f \\n' + entries + 'trailer\\n<</Size 3/Root 1 0 R/X (');
+const prefix = encode(head + 'xref\\n0 3\\n0000000000 65535 f \\n' + entries + 'trailer\\n<</Size 3/Root 1 0 R/X (\\\\n');
+const fill = length - 1;
 const suffix = encode(')>>\\nstartxref\\n' + String(head.length) + '\\n%%EOF\\n');
 const source = {
-  byteLength: prefix.length + length + suffix.length,
+  byteLength: prefix.length + fill + suffix.length,
   read(offset, target) {
     for (let index = 0; index < target.length; ) {
       const at = offset + index;
@@ -44,12 +51,12 @@ const source = {
         const part = prefix.subarray(at, at + target.length - index);
         target.set(part, index);
         index += part.length;
-      } else if (at < prefix.length + length) {
-        const end = Math.min(target.length, index + prefix.length + length - at);
+      } else if (at < prefix.length + fill) {
+        const end = Math.min(target.length, index + prefix.length + fill - at);
         target.fill(0x61, index, end);
         index = end;
       } else {
-        const part = suffix.subarray(at - prefix.length - length, at - prefix.length - length + target.length - index);
+        const part = suffix.subarray(at - prefix.length - fill, at - prefix.length - fill + target.length - index);
         target.set(part, index);
         index += part.length;
       }
@@ -62,12 +69,54 @@ const mapped = Number(/^VmSize:\\s+(\\d+) kB$/mu.exec(readFileSync('/proc/self/s
 console.log(limit + ' ' + String(mapped));
 const options = { maxProcessedBytes: 2 ** 40, maxLoadProcessedBytes: 2 ** 40 };
 try {
-  loadDocument(source, maxObjectBytes === undefined ? options : { ...options, maxObjectBytes: Number(maxObjectBytes) });
-  console.log('loaded');
+  if (mode === 'join') {
+    const chunks = [];
+    let total = 0;
+    for (let size = 256; total < length; size = Math.min(2 * size, 65536)) {
+      const chunk = new Uint8Array(Math.min(size, length - total)).fill(0x61);
+      chunks.push(chunk);
+      total += chunk.length;
+    }
+    const joined = new Uint8Array(length);
+    let at = 0;
+    for (const chunk of chunks) {
+      joined.set(chunk, at);
+      at += chunk.length;
+    }
+    console.log('joined');
+  } else {
+    loadDocument(source, maxObjectBytes === undefined ? options : { ...options, maxObjectBytes: Number(maxObjectBytes) });
+    console.log('loaded');
+  }
 } catch (error) {
   console.log(error.name + ' ' + error.reason + ' ' + String(error.cause instanceof RangeError));
 }
 `;
+
+// The lines a child run in `mode` under an address-space limit of `limitKib` printed, then `heap out of memory` when V8 ended it for want of address space for its heap, which it can meet before an array is refused.
+const runChild = async (child: string, limitKib: number, mode: 'load' | 'join', stringBytes: number, ...cap: ReadonlyArray<string>): Promise<Array<string>> => {
+  const moduleUrl = pathToFileURL(path.join(import.meta.dirname, '..', 'index.ts')).href;
+  const command = ['-c', `ulimit -v ${String(limitKib)} || exit 3; exec "$0" "$@"`, execPath, child, moduleUrl, mode, String(stringBytes), ...cap];
+  try {
+    const { stdout } = await run('sh', command, { maxBuffer: 1024 * 1024 });
+    return stdout.trim().split('\n');
+  } catch (error: unknown) {
+    if (
+      typeof error === 'object' &&
+      error !== null &&
+      'stdout' in error &&
+      typeof error.stdout === 'string' &&
+      'stderr' in error &&
+      typeof error.stderr === 'string'
+    ) {
+      return [...error.stdout.trim().split('\n'), ...(error.stderr.includes('JavaScript heap out of memory') ? ['heap out of memory'] : [])];
+    }
+    throw error;
+  }
+};
+
+// What `runChild` prints when the engine refuses an array: the library's ResourceLimitError over the engine's RangeError, the engine's RangeError itself in the child's own code, or V8 ending the child.
+const REFUSED = /^(?:ResourceLimitError (?:source-read-)?allocation-failed true|RangeError undefined false|heap out of memory)$/u;
 
 // Linux only: the child reads its limit from /proc/self/limits and its mapped address space from /proc/self/status, and what it can allocate depends on the address space a 64-bit V8 reserves. A shell that cannot set the limit fails the test rather than skipping it.
 describe('a long string under an address-space limit', () => {
@@ -75,35 +124,33 @@ describe('a long string under an address-space limit', () => {
     await using directory = await mkdtempDisposable(path.join(tmpdir(), 'pdfwright-object-bytes-'));
     const child = path.join(directory.path, 'load.mjs');
     await writeFile(child, CHILD);
-    const moduleUrl = pathToFileURL(path.join(import.meta.dirname, '..', 'index.ts')).href;
-    // The lines the child printed, then `heap out of memory` when V8 ended it for want of address space for its heap, which it can meet before an array is refused.
-    const load = async (...cap: ReadonlyArray<string>): Promise<Array<string>> => {
-      const command = ['-c', `ulimit -v ${String(ADDRESS_SPACE_KIB)} || exit 3; exec "$0" "$@"`, execPath, child, moduleUrl, String(STRING_BYTES), ...cap];
-      try {
-        const { stdout } = await run('sh', command, { maxBuffer: 1024 * 1024 });
-        return stdout.trim().split('\n');
-      } catch (error: unknown) {
-        if (
-          typeof error === 'object' &&
-          error !== null &&
-          'stdout' in error &&
-          typeof error.stdout === 'string' &&
-          'stderr' in error &&
-          typeof error.stderr === 'string'
-        ) {
-          return [...error.stdout.trim().split('\n'), ...(error.stderr.includes('JavaScript heap out of memory') ? ['heap out of memory'] : [])];
-        }
-        throw error;
-      }
-    };
-    const [capped, uncapped] = [await load(String(MAX_OBJECT_BYTES)), await load()];
+    const [capped, uncapped] = [
+      await runChild(child, ADDRESS_SPACE_KIB, 'load', STRING_BYTES, String(MAX_OBJECT_BYTES)),
+      await runChild(child, ADDRESS_SPACE_KIB, 'load', STRING_BYTES),
+    ];
     const [limit = Number.NaN, mapped = Number.NaN] = (uncapped[0] ?? '').split(' ').map(Number);
     expect(limit).toBe(ADDRESS_SPACE_KIB * 1024);
     expect(limit - mapped, 'The limit must leave less room than the string, so that no load can hold it.').toBeLessThan(STRING_BYTES);
     expect([capped[0]?.split(' ')[0], capped[1], capped.length]).toStrictEqual([String(limit), 'ResourceLimitError max-object-bytes false', 2]);
-    expect([uncapped[1], uncapped.length]).toStrictEqual([
-      expect.stringMatching(/^(?:ResourceLimitError (?:source-read-)?allocation-failed true|heap out of memory)$/u),
-      2,
-    ]);
+    expect([uncapped[1], uncapped.length]).toStrictEqual([expect.stringMatching(REFUSED), 2]);
+  }, 120_000);
+
+  // ISO 32000-1:2008, 7.3.4.2 sets no length for a literal string, so a string read in two passes is held once, in one array of its decoded length (CWE-770).
+  it('loads a string held once inside a limit that holding it twice, as chunks and their joined copy, cannot pass', async () => {
+    await using directory = await mkdtempDisposable(path.join(tmpdir(), 'pdfwright-object-bytes-'));
+    const child = path.join(directory.path, 'load.mjs');
+    await writeFile(child, CHILD);
+    const [loaded, joined] = [
+      await runChild(child, HELD_ADDRESS_SPACE_KIB, 'load', HELD_STRING_BYTES),
+      await runChild(child, HELD_ADDRESS_SPACE_KIB, 'join', HELD_STRING_BYTES),
+    ];
+    const [limit = Number.NaN, mapped = Number.NaN] = (loaded[0] ?? '').split(' ').map(Number);
+    expect(limit).toBe(HELD_ADDRESS_SPACE_KIB * 1024);
+    expect(
+      [limit - mapped > HELD_STRING_BYTES, limit - mapped < 2 * HELD_STRING_BYTES],
+      'The limit must leave room for the string once and not twice.',
+    ).toStrictEqual([true, true]);
+    expect([loaded[1], loaded.length]).toStrictEqual(['loaded', 2]);
+    expect([joined[0]?.split(' ')[0], joined[1], joined.length]).toStrictEqual([String(limit), expect.stringMatching(REFUSED), 2]);
   }, 120_000);
 });
