@@ -1193,6 +1193,22 @@ describe("a program read in place of the descriptor's", () => {
       });
     });
 
+    it('selects through StandardEncoding for Helvetica with a nonsymbolic descriptor that names no program', () => {
+      const named = cffTable({ glyphs: NAMED_GLYPHS, keying: { kind: 'name', encoding: ROTATED } });
+      expect(readingOf('<</Type/Font/Subtype/Type1/BaseFont/Helvetica/FontDescriptor 11 0 R>>', [descriptor(32, '')], 'ABC', named)).toStrictEqual({
+        program: twice(DRAWABLE),
+        results: [widthOf(CFF_OUTLINES[1], 667), widthOf(CFF_OUTLINES[2], 667), widthOf(CFF_OUTLINES[3], 722)],
+      });
+    });
+
+    // ISO 32000-1:2008, Table 114: an Encoding name that is not predefined leaves every code to the built-in encoding.
+    it('selects through the Symbol encoding for Symbol whose Encoding is a name that is not predefined', () => {
+      expect(readingOf('<</Type/Font/Subtype/Type1/BaseFont/Symbol/Encoding/Foo>>', [], 'abgdp', greek)).toStrictEqual({
+        program: twice(DRAWABLE),
+        results: symbolWidths([1, 2, 3, 4, 5], SYMBOL_WIDTHS),
+      });
+    });
+
     it('keeps the built-in encoding of a program Symbol embeds', () => {
       expect(
         readingOf('<</Type/Font/Subtype/Type1/BaseFont/Symbol/FontDescriptor 11 0 R>>', embedded(4, 'FontFile3', '/Subtype/Type1C', greek), 'abgdp'),
