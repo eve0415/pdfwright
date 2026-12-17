@@ -2,6 +2,7 @@ import type { WorkBudget } from '../error/workBudget.ts';
 import type { PdfDirectObject } from '../object/pdfObject.ts';
 import type { LexLimits, Lexer, Token } from './lexer.ts';
 
+import { copiedBytes } from '../error/allocation.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { parsedDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
@@ -97,7 +98,10 @@ const spellingOf = (key: NameToken): string => key.spelling ?? latin1(key.bytes)
 const noteKey = (lexer: Lexer, seen: Set<string>, key: NameToken): void => {
   const spelling = spellingOf(key);
   if (seen.has(spelling)) {
-    lexer.warn({ code: 'duplicate-key', detail: `duplicate dictionary key /${quotedBytes(key.bytes)}`, key: key.bytes.slice() }, key.start);
+    lexer.warn(
+      { code: 'duplicate-key', detail: `duplicate dictionary key /${quotedBytes(key.bytes)}`, key: copiedBytes(key.bytes, 'the bytes of a name') },
+      key.start,
+    );
   }
   seen.add(spelling);
 };
