@@ -303,6 +303,12 @@ const damagedLast = (data: Uint8Array): Uint8Array<ArrayBuffer> => {
   return damaged;
 };
 
+// `bytes` as hexadecimal digits, followed by `tail`.
+const hexOf = (bytes: Uint8Array, tail = ''): Uint8Array => new TextEncoder().encode(`${bytes.toHex()}${tail}`);
+// A zlib stream of `bytes` with a wrong Adler-32, then a byte after it and `after` spaces.
+const trailedZlib = (bytes: Uint8Array, after = 0): Uint8Array =>
+  concat([damagedLast(deflateZlib(bytes)), Uint8Array.of(0), new TextEncoder().encode(' '.repeat(after))]);
+
 // The rows read, what the read throws, and every warning onWarning is given, in order.
 const readWarnings = (document: LoadedDocument, reference: PdfReference, options?: ImageRowsOptions) => {
   const warnings: Array<LoadWarning> = [];
@@ -2255,6 +2261,36 @@ describe('imageRows', () => {
       expect(readWarnings(intact.document, intact.reference)).toStrictEqual({ rows: middleSamples, error: undefined, warnings });
       const damaged = middleEnded('G>');
       expect(readWarnings(damaged.document, damaged.reference)).toStrictEqual({ rows: middleSamples, error: undefined, warnings: [] });
+    });
+
+    // A DeviceGray image of 6 by 4 samples behind `filters`, whose data `encode` gives from the digits of the samples, and the warnings decodeStream and the read with onWarning give for it.
+    const chainWarnings = (filters: ReadonlyArray<string>, encode: (digits: Uint8Array) => Uint8Array) => {
+      const document = load();
+      const reference = addImage(
+        document,
+        { ...gray(6, 4), Filter: pdfArray(filters.map(name => pdfName(name))) },
+        encode(new TextEncoder().encode(concat(middleSamples).toHex())),
+      );
+      return { decoded: document.decodeStream(reference).warnings, read: readWarnings(document, reference) };
+    };
+
+    it.each<readonly [string, ReadonlyArray<string>, (digits: Uint8Array) => Uint8Array, ReadonlyArray<string>]>([
+      [
+        'a FlateDecode filter whose input ends at its Adler-32, after one the step reads on',
+        ['ASCIIHexDecode', 'FlateDecode', 'FlateDecode', 'ASCIIHexDecode'],
+        digits => hexOf(trailedZlib(damagedLast(deflateZlib(digits))), '>'),
+        ['flate-checksum-mismatch', 'flate-trailing-data', 'flate-checksum-mismatch'],
+      ],
+      [
+        'two FlateDecode filters that both ended before the last row, read on from the later',
+        ['ASCIIHexDecode', 'FlateDecode', 'ASCIIHexDecode', 'FlateDecode', 'ASCIIHexDecode'],
+        digits => hexOf(trailedZlib(hexOf(trailedZlib(digits, 10)), 10), '>'),
+        ['flate-checksum-mismatch', 'flate-trailing-data', 'flate-checksum-mismatch', 'flate-trailing-data'],
+      ],
+    ])('reports in chain order, as decodeStream does, the warnings of %s', (_name, filters, encode, codes) => {
+      const { decoded, read } = chainWarnings(filters, encode);
+      expect(decoded.map(({ code }) => code)).toStrictEqual(codes);
+      expect(read).toStrictEqual({ rows: middleSamples, error: undefined, warnings: decoded });
     });
 
     it('reports in chain order, as decodeStream does, the warnings of two FlateDecode filters that the step reads on the output of, the first of them ending only as the second is read on', () => {

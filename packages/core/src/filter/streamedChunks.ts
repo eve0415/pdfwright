@@ -38,7 +38,7 @@ export interface StreamedChunksOptions {
   readonly memory: ChunkMemory;
   /** Follows an indirect reference in a filter's decode parameters, one step. */
   readonly deref: Deref;
-  /** Receives the FlateDecode trailer warnings decodeStream reports, each once its stage has read all of its input. */
+  /** Receives the FlateDecode trailer warnings decodeStream reports, of each stage that has read all of its input, in chain order when the chunks end, are returned or throw. */
   readonly warn: (warning: LoadWarning) => void;
   /** Whether a stage that reaches its own end of data now reads the output of the filter before it on to its end, so that its warnings can be reported; asked when a stage ends and when the last one has. */
   readonly readOn: () => boolean;
@@ -208,39 +208,36 @@ class ByteSource {
   }
 }
 
-/** A stage that reached its own end of data before its input ended and outside a read-on, with the warnings it holds until that input is read on to its end. */
+/** A stage that reached its own end of data before its input ended and outside a read-on, with the warnings it holds until that input is read on to its end and the place they are reported to. */
 interface PendingEnd {
   readonly source: ByteSource;
   readonly warnings: ReadonlyArray<LoadWarning>;
+  readonly reported: Array<LoadWarning>;
 }
 
 /** What a stage charges, reserves and reports to. */
 interface StageContext {
   readonly meter: WorkMeter;
   readonly memory: ChunkMemory;
-  readonly warn: (warning: LoadWarning) => void;
   readonly maxPredictorRowBytes: number;
   readonly readOn: () => boolean;
+  /** The warnings each stage has reported, one array for each stage in chain order, since the stages are made in that order, so that they go to `warn` in chain order whichever stage reaches the end of its input first. */
+  readonly reported: Array<Array<LoadWarning>>;
   /** The stages that ended before their input did, in the order they ended, which is chain order: once a stage has ended this way, no stage before it is read again until a read-on. */
   readonly pending: Array<PendingEnd>;
 }
-
-const report = (context: StageContext, warnings: ReadonlyArray<LoadWarning>): void => {
-  for (const warning of warnings) {
-    context.warn(warning);
-  }
-};
 
 /**
  * One filter's decoding as a stage: each chunk the decoder yields, then what its writer still holds, charged to `meter` before it is yielded, with `reserved` bytes reserved against `memory` from the first chunk asked for until the stage ends or is returned.
  * A stage reads its input no further after its own error, as every reader that pulls a chain does, so that the error is the first failure in streaming order, after the bytes decoded before it; ISO 32000-1:2008, 7.4 does not say which failure of a chain is reported. The meter's or the memory's ResourceLimitError is thrown at once, without those bytes.
  * After its own end of data, a stage reports its warnings once its input has ended; an input the stage has not read to its end is read on only during a read-on, and otherwise kept pending with the warnings, unread, for the read-on after the last stage ends. The stream's own data, which decodes nothing and is charged in full before any stage runs, is read to its end after the stage ends or fails, as decodeStream reads it.
  */
-const stage = function* (
+const stageChunks = function* (
   source: ByteSource | undefined,
   context: StageContext,
   reserved: number,
   decode: (writer: ChunkWriter, warnings: Array<LoadWarning>) => Iterable<Uint8Array>,
+  reported: Array<LoadWarning>,
 ): Generator<Uint8Array> {
   const { meter, memory } = context;
   memory.reserve(reserved);
@@ -258,9 +255,9 @@ const stage = function* (
     }
     if (source === undefined || source.ended || source.ownData || context.readOn()) {
       source?.drain();
-      report(context, warnings);
+      reported.push(...warnings);
     } else {
-      context.pending.push({ source, warnings });
+      context.pending.push({ source, warnings, reported });
       pending = true;
     }
   } catch (error: unknown) {
@@ -282,6 +279,17 @@ const stage = function* (
     }
     memory.release(reserved);
   }
+};
+
+const stage = (
+  source: ByteSource | undefined,
+  context: StageContext,
+  reserved: number,
+  decode: (writer: ChunkWriter, warnings: Array<LoadWarning>) => Iterable<Uint8Array>,
+): Generator<Uint8Array> => {
+  const reported: Array<LoadWarning> = [];
+  context.reported.push(reported);
+  return stageChunks(source, context, reserved, decode, reported);
 };
 
 // ISO 32000-1:2008, 7.4.2: white space is ignored, > is EOD, any other character that is not a hexadecimal digit is an error, and an odd final digit is followed by a 0.
@@ -1048,17 +1056,17 @@ export const checkedPredictors = (filters: ReadonlyArray<StreamFilter>, deref: D
  * A reservation that does not fit throws ResourceLimitError `max-render-bytes`, so a chain can hold at most 32 × (288.25 + 128) KiB, 13 MiB, and its rows.
  * With no filter that decodes, the chunks are the spans of `data` itself and nothing is charged, where decodeStream charges a copy that joins segmented data. Each chunk a stage yields, a predictor's included, is charged to `meter` after it is decoded and before it is yielded, so that a stream read to its end is charged what decodeStream charges less the encoded length.
  * Damaged data yields every byte each stage decoded before the damage and then throws the first failure in streaming order: a stage that fails or ends reads the output of the filter before it no further, as every reader that pulls a chain does, so a later filter that fails or ends before it has read an earlier filter's damage throws its own error, or none, where decodeStream, which decodes each filter whole before the next, throws the earlier filter's; ISO 32000-1:2008, 7.4 does not say which failure of a chain is reported. A filter refused for its parameters reads none of its input. The exceptions are FlateDecode, which reads one byte past its Adler-32 to detect data after it (RFC 1950, 2.2), and the stream's own data, which the first filter reads to its end after it ends or fails, since reading it decodes nothing and it is charged in full, so that a single filter without a predictor throws the error decodeStream throws, an ASCII85Decode final group's error at the length of the whole input included. Not decoding the rest of a highly compressed input once a filter after it has failed or ended keeps a small damaged stream from costing what its filters could output (CWE-409; OWASP Denial of Service Cheat Sheet), so a damaged stream is charged what its stages decoded up to the failure. A ResourceLimitError of the meter or of `memory` is thrown at once, without the bytes a stage holds and has not yielded.
- * The FlateDecode trailer warnings go to `warn` as decodeStream reports them, once the stage has read the rest of its input: at once where that input has ended or is the stream's own data, and otherwise only through a read-on. A stage that ends while `readOn` gives true reads the output of the filter before it on to its end, charging what that decodes and throwing its errors, and then reports its warnings; one that ends while it gives false keeps its input unread with its warnings, and once the last stage has ended, if `readOn` then gives true, the inputs kept are read on in turn, from the stage nearest the last filter toward the first, each stage's warnings reported once its input has ended. A stage whose input is never read on reports none.
+ * The FlateDecode trailer warnings go to `warn`, in chain order as decodeStream reports them, when the generator ends, is returned or throws, for each stage that has read the rest of its input by then: its input has ended, is the stream's own data, or was read on. A stage that ends while `readOn` gives true reads the output of the filter before it on to its end, charging what that decodes and throwing its errors; one that ends while it gives false keeps its input unread, and once the last stage has ended, if `readOn` then gives true, the inputs kept are read on in turn, from the stage nearest the last filter toward the first. A stage whose input is never read on reports no warnings.
  */
 export const streamedChunks = function* (data: StreamBytes, filters: ReadonlyArray<StreamFilter>, options: StreamedChunksOptions): Generator<Uint8Array> {
   const planned = plannedChain(filters, options.deref);
   const context: StageContext = {
     meter: options.meter,
     memory: options.memory,
-    warn: options.warn,
     maxPredictorRowBytes: options.maxPredictorRowBytes,
     readOn: options.readOn,
     pending: [],
+    reported: [],
   };
   let input: StageInput = { kind: 'raw', data };
   for (const step of planned) {
@@ -1083,12 +1091,15 @@ export const streamedChunks = function* (data: StreamBytes, filters: ReadonlyArr
       for (let pending = context.pending.at(-1); pending !== undefined; pending = context.pending.at(-1)) {
         pending.source.drain();
         context.pending.pop();
-        report(context, pending.warnings);
+        pending.reported.push(...pending.warnings);
       }
     }
   } finally {
     for (const { source } of context.pending) {
       source.close();
+    }
+    for (const warning of context.reported.flat()) {
+      options.warn(warning);
     }
   }
 };
