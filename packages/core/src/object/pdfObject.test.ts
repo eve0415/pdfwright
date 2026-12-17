@@ -3,6 +3,7 @@ import type { PdfObject } from './pdfObject.ts';
 import { describe, expect, it } from 'vitest';
 
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
+import { ResourceLimitError } from '../error/resourceLimitError.ts';
 
 import {
   PdfDictionaryEntries,
@@ -74,6 +75,14 @@ describe('pdf objects', () => {
     const string = pdfString(input);
     input.fill(0x5a);
     expect([name.bytes, string.bytes]).toStrictEqual([Uint8Array.of(0x41, 0x42), Uint8Array.of(0x41, 0x42)]);
+  });
+
+  it('throws ResourceLimitError allocation-failed with the bytes asked for when string bytes report more than can be allocated', () => {
+    // Only the length is read before the copy is allocated.
+    const reported = new Proxy(Uint8Array.of(1), { get: (_target, key) => (key === 'length' ? Number.MAX_SAFE_INTEGER : undefined) });
+    const copy = () => pdfString(reported);
+    expect(copy).toThrow(ResourceLimitError);
+    expect(copy).toThrow(expect.objectContaining({ reason: 'allocation-failed', length: Number.MAX_SAFE_INTEGER }));
   });
 
   it('rejects invalid object inputs', () => {

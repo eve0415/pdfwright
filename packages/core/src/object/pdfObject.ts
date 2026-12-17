@@ -2,6 +2,7 @@ import type { Length } from '../length/length.ts';
 import type { PdfObject as PublicPdfObject } from './publicObject.ts';
 import type { StreamBytes } from './streamBytes.ts';
 
+import { copiedBytes } from '../error/allocation.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { formatInteger } from '../number/formatNumber.ts';
 
@@ -112,10 +113,11 @@ export const pdfName = (ascii: string): PdfName<ArrayBuffer> => {
  * Copies PDF string bytes with literal encoding by default, or hex encoding when selected, under ISO 32000-1:2008, 7.3.4.
  * @param bytes The encoded string bytes.
  * @param encoding `literal` by default or `hex`; this constructor imposes no byte-length limit and throws no validation error.
+ * @throws ResourceLimitError `allocation-failed` when the engine refuses to allocate the copy.
  */
 export const pdfString = (bytes: Uint8Array, encoding: 'literal' | 'hex' = 'literal'): PdfString<ArrayBuffer> => ({
   kind: 'string',
-  bytes: Uint8Array.from(bytes),
+  bytes: copiedBytes(bytes, 'the bytes of a string'),
   encoding,
 });
 
