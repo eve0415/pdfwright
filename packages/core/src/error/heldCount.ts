@@ -48,6 +48,23 @@ export interface ElasticCount extends HeldCount {
   readonly room: number;
 }
 
+// The count the strings of each parse in progress take through, while the operation `applies` says is the one it was set for runs.
+let parseStrings: { readonly count: HeldCount; readonly applies: () => boolean } | undefined;
+
+/** The count the strings a lexer decodes take through, set by countParseStrings, or undefined, so that only the parses of the call that set it count. */
+export const parseStringsCount = (): HeldCount | undefined => (parseStrings !== undefined && parseStrings.applies() ? parseStrings.count : undefined);
+
+/** Runs `run` with `count` as what parseStringsCount gives while `applies` holds, such as while the operation that set it is the one running, and puts back what was set before when `run` returns or throws. */
+export const countParseStrings = <T>(count: HeldCount, applies: () => boolean, run: () => T): T => {
+  const outer = parseStrings;
+  parseStrings = { count, applies };
+  try {
+    return run();
+  } finally {
+    parseStrings = outer;
+  }
+};
+
 // The refusals of reservations that one paint owns, which skip that paint rather than end the call.
 const paintRefusals = new WeakSet<object>();
 

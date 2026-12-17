@@ -58,9 +58,11 @@ import { registerInternals } from './documentInternals.ts';
 import { EditedObjects } from './editedObjects.ts';
 import { registerFontHost, undoUnitsOnFailure } from './fontRecord.ts';
 import { registerFormRecords } from './formRecord.ts';
+import { HeldBytes } from './heldBytes.ts';
 import { imageRowsMaxProcessedBytes, openImageRows } from './imageRows.ts';
 import { createInheritedCache, createLoadedPage, inherited, isBoxName } from './loadedPage.ts';
 import { readDecodedStream, readEncodedStream } from './loadedStreams.ts';
+import { holdLoad } from './loadHeld.ts';
 import { LoadLog } from './loadLog.ts';
 import { defaultMaxPinnedObjectStreamBytes } from './objectStore.ts';
 import {
@@ -150,6 +152,12 @@ export interface LoadOptions {
    * A bounded call made while another bounded call on the document runs, such as from a `fontProvider` callback, counts what it holds in its own bound and in the enclosing call's, so that the cap bounds what the calls hold together; what the document holds is counted once, in the outermost call. Any other value throws InvalidArgumentError naming the option.
    */
   maxHeldBytes?: number;
+  /**
+   * The most bytes loading may hold at once as its holders count them, a non-negative safe integer or `Infinity`; default `maxHeldBytes`, so unbounded when neither is set, and `null` reads as absent (CWE-770). It may be smaller or larger than `maxHeldBytes`, which still bounds every later call.
+   * It counts the pages a RandomAccessSource's cache keeps the index of `endstream` keywords and the one a reconstruction keeps for its scan at their live fill, each dropping what it keeps, least recently used first and an index all at once, before another holder is refused; the cross-reference entries of each section as they are packed, at 17 bytes an entry of the columns they fill, until the index is built from them; the cross-reference index at 16 bytes for each object number, as every later call counts it; the rows of the copies a reconstruction finds, at 72 bytes a row of the table they fill, reserved before each growth, while the old rows are held beside the new; the warnings the load keeps, at 1,280 bytes each; and the strings of each parse in progress, at their decoded length, before each is allocated. Each is reserved before the allocation it counts.
+   * Past it, ResourceLimitError with reason `max-held-bytes`, whose detail names the holder. A value other than a non-negative safe integer, `Infinity` or `null` throws InvalidArgumentError naming the option. Absent, with `maxHeldBytes` absent too, nothing is counted.
+   */
+  maxLoadHeldBytes?: number;
   /** A page tree whose Count disagrees with its leaves: throw ('error', the default) or use the leaves. */
   pageCountMismatch?: 'error' | 'use-leaves';
   /** A reference whose generation differs from its object's in-use entry: throw ('error', the default) or read it as null. */
@@ -206,6 +214,8 @@ export interface DocumentLimits {
   readonly maxRecoveredObjects: number;
   /** `Infinity` when the option was absent, null or `Infinity`, which leaves the cap unbounded; the option accepts it back. */
   readonly maxHeldBytes: number;
+  /** `maxHeldBytes` when the option was absent or null, and `Infinity` when the load was unbounded; the option accepts it back. */
+  readonly maxLoadHeldBytes: number;
 }
 
 /** A read of the source a loaded document is about to make: the parse of object `objectNumber` where the index locates it, or the decode of object stream `objectNumber`, whose object is at `offset` in the file. A read the caches serve is not made, so it is not reported. */
@@ -1015,9 +1025,23 @@ const resourcesAbsence = (store: ObjectResolver): ((entry: PageEntry) => boolean
  * Reconstruction skips unreadable objects, object streams and members, reports load warnings, and reads references to absent objects as null; resource limits still throw ResourceLimitError.
  * Encrypted documents throw EncryptedDocumentError.
  */
-export const loadDocument = (input: Uint8Array | ReadonlyArray<Uint8Array> | RandomAccessSource, options: LoadOptions = {}): LoadedDocument => {
+export const loadDocument = (input: Uint8Array | ReadonlyArray<Uint8Array> | RandomAccessSource, options: LoadOptions = {}): LoadedDocument =>
+  loadDocumentHeld(input, options);
+
+/** Loads as loadDocument does, counting what the load holds in `held` when it is given, in place of a ledger bounded by `maxLoadHeldBytes`. Internal: not exported from the package. */
+export const loadDocumentHeld = (
+  input: Uint8Array | ReadonlyArray<Uint8Array> | RandomAccessSource,
+  options: LoadOptions = {},
+  held?: HeldBytes,
+): LoadedDocument => {
   const maxSourceReadBytes = unboundedCount(options.maxSourceReadBytes, 'maxSourceReadBytes');
   const maxHeldBytes = unboundedCount(options.maxHeldBytes, 'maxHeldBytes');
+  // Absent or null, from an untyped caller, it takes maxHeldBytes, as maxLoadProcessedBytes takes maxProcessedBytes.
+  const givenLoadHeld: unknown = options.maxLoadHeldBytes;
+  const maxLoadHeldBytes = givenLoadHeld === undefined || givenLoadHeld === null ? maxHeldBytes : unboundedCount(options.maxLoadHeldBytes, 'maxLoadHeldBytes');
+  const loadHeld =
+    held ??
+    (maxLoadHeldBytes === Number.POSITIVE_INFINITY ? undefined : new HeldBytes({ maxBytes: maxLoadHeldBytes, reason: 'max-held-bytes', call: 'loadDocument' }));
   // What the source's reads count against when an operation on another document makes them, which holds neither the source's pages nor the document.
   const allowance: SourceAllowance = { maxSourceReadBytes };
   const source = new ByteSource(input, isOfferedSource(input) ? sourcePaging(options, allowance) : undefined);
@@ -1033,7 +1057,7 @@ export const loadDocument = (input: Uint8Array | ReadonlyArray<Uint8Array> | Ran
   const processedBytesOption = options.maxLoadProcessedBytes === undefined ? 'maxProcessedBytes' : 'maxLoadProcessedBytes';
   // The source stands for the document until it exists, so a load made inside another document's operation has its own budget. The load spends its own allowance, and the document keeps `limits` for every later call.
   return withOperation([source], { ...limits, maxProcessedBytes: maxLoadProcessedBytes, processedBytesOption }, () => {
-    const document = load(source, { options, limits, maxLoadProcessedBytes, maxHeldBytes });
+    const document = load(source, { options, limits, maxLoadProcessedBytes, maxHeldBytes, maxLoadHeldBytes, held: loadHeld });
     registerSourceOwner(document, allowance);
     return document;
   });
@@ -1046,10 +1070,35 @@ const load = (
     limits,
     maxLoadProcessedBytes,
     maxHeldBytes,
-  }: { options: LoadOptions; limits: LoadedParts['limits']; maxLoadProcessedBytes: number; maxHeldBytes: number },
+    maxLoadHeldBytes,
+    held,
+  }: {
+    options: LoadOptions;
+    limits: LoadedParts['limits'];
+    maxLoadProcessedBytes: number;
+    maxHeldBytes: number;
+    maxLoadHeldBytes: number;
+    held: HeldBytes | undefined;
+  },
 ): LoadedDocument => {
   // One index of the source's endstream keywords and runs of white space serves the cross-reference streams and the document's reads.
   const endstreams = new EndstreamIndex(source);
+  return held === undefined
+    ? loadParts(source, endstreams, { options, limits, maxLoadProcessedBytes, maxHeldBytes, maxLoadHeldBytes })
+    : holdLoad(held, source, endstreams, () => loadParts(source, endstreams, { options, limits, maxLoadProcessedBytes, maxHeldBytes, maxLoadHeldBytes }));
+};
+
+const loadParts = (
+  source: ByteSource,
+  endstreams: EndstreamIndex,
+  {
+    options,
+    limits,
+    maxLoadProcessedBytes,
+    maxHeldBytes,
+    maxLoadHeldBytes,
+  }: { options: LoadOptions; limits: LoadedParts['limits']; maxLoadProcessedBytes: number; maxHeldBytes: number; maxLoadHeldBytes: number },
+): LoadedDocument => {
   const session: LoadSession = {
     source,
     log: new LoadLog(),
@@ -1163,6 +1212,7 @@ const load = (
       maxSourceReadBytes: limits.maxSourceReadBytes,
       maxRecoveredObjects: session.options.maxRecoveredObjects,
       maxHeldBytes,
+      maxLoadHeldBytes,
     }),
     loadSpent,
     maxHeldBytes,
