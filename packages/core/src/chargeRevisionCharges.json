@@ -21,6 +21,7 @@
     "get.streamHeaderOnRead": 994,
     "get.compressed": 7616,
     "get.refusedObjectBytes": 1010,
+    "get.refusedInString": 65544,
     "read.stream": 962,
     "get.segments": 2266,
     "get.compressedSegments": 8464,

@@ -21,6 +21,7 @@ import { contiguousStreamBytes } from '../object/streamBytes.ts';
 import { Lexer } from '../parse/lexer.ts';
 import { renderPage } from '../render/renderPage.ts';
 import { serializeObject } from '../serialize/serializeObject.ts';
+import { allocatedLengths } from '../testing/allocatedLengths.ts';
 import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 import { searchedBytes } from '../testing/searchedBytes.ts';
 import { seededBytes } from '../testing/seededBytes.ts';
@@ -396,6 +397,39 @@ describe('object byte limit', () => {
       expect(refused).toThrow(InvalidArgumentError);
       expect(refused).toThrow(/maxObjectBytes/u);
     }
+  });
+});
+
+// A file held in memory whose object 3 is a string of `length` bytes that stand for themselves, with no run of white space before it.
+const stringFile = (length: number): Uint8Array =>
+  buildPdf([{ xref: 'classic', objects: [catalog, pages, limitedObject(`(${'a'.repeat(length)})`)], trailer: '/Root 1 0 R' }]).bytes;
+
+// The reason `get` of object 3 of `stringFile(length)` is refused under a budget with `options`, the calls it makes to the budget's shouldStop, which turns true once it has been called more than `calls` times, the processed bytes it charges, and whether it allocates an array the length of the string.
+const getUnder = (length: number, options: { readonly maxProcessedBytes?: number }, calls = Number.POSITIVE_INFINITY) => {
+  const document = loadDocument(stringFile(length));
+  let called = 0;
+  const budget = createBudget([document], {
+    ...options,
+    shouldStop: () => {
+      called++;
+      return called > calls;
+    },
+  });
+  const { result, lengths } = allocatedLengths(() => resourceLimit(() => budget.run(() => document.get(pdfReference(3, 0)))));
+  return { reason: result?.reason, called, spent: budget.processedBytes.spent, allocated: lengths.includes(length) };
+};
+
+describe('long strings in memory', () => {
+  it('asks shouldStop inside a long string, at a poll that the same file with a short string does not reach, and stops there before allocating it', () => {
+    const short = getUnder(10, {});
+    expect([short.reason, short.allocated]).toStrictEqual([undefined, true]);
+    // The poll comes 65,536 bytes from the string's start, so the get is charged the 8 bytes of `3 0 obj\n` and those 65,536, less than the string's 262,144 bytes.
+    expect(getUnder(4 * 65_536, {}, short.called)).toStrictEqual({ reason: 'stopped', called: short.called + 1, spent: 65_544, allocated: false });
+  });
+
+  it('refuses a string of 64 KiB under a maxProcessedBytes it passes before allocating it, charged the object up to the point where it passed', () => {
+    // Charged as the stopped get above, at the same poll.
+    expect(getUnder(65_536, { maxProcessedBytes: 32_768 })).toStrictEqual({ reason: 'max-processed-bytes', called: 2, spent: 65_544, allocated: false });
   });
 });
 

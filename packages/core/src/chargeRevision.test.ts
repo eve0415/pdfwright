@@ -98,6 +98,7 @@ const expectedInputs = {
   recoverySource: '4fdba72f25a20b7cef8672debbcbc626707ea09ac8f7bcde412cee2a8ef5f0ac',
   xrefLengthSource: '45894e69bc9e85aa05b56c3ff8ca5c7e08c0bbee4a3aa98fa57d4a338210d335',
   longStringSource: '97659a6bac6736dbd0d45fee2df67c1b758734a2212d949e7ef448fe718eef97',
+  pollStringSource: '20730eb9b3ca0a5969929ecdb1e32b11747e58ed77f707c538b55f33083b9e45',
   targetSource: '3926102fd5ed56f55583b1a90580131cb1f81c364a2fe54d15f4d5227729e0c8',
   imageSource: '133a931a2f7677cc96db52a2d7bea1ee78538682358bb2b71b1cc1873ae81702',
   rectangleFillSource: '0e56c7aaab62a1229afa84ec182be0ed707f5a0c58f123b085ad5ead0f866cec',
@@ -1138,6 +1139,20 @@ const longStringSource = (): Uint8Array<ArrayBuffer> =>
         { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
         { number: 2, body: '<</Type/Pages/Kids[]/Count 0>>' },
         { number: 3, body: `(${'a'.repeat(4096)})` },
+      ],
+    },
+  ]).bytes;
+
+// Object 3 a literal string of 131,072 bytes in a file held in memory, read under a maxProcessedBytes of 32,768: the read is refused at the poll 65,536 bytes into the string, before the string is allocated, and charged what it scanned up to there.
+const pollStringSource = (): Uint8Array<ArrayBuffer> =>
+  buildPdf([
+    {
+      xref: 'classic',
+      trailer: '/Root 1 0 R',
+      objects: [
+        { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+        { number: 2, body: '<</Type/Pages/Kids[]/Count 0>>' },
+        { number: 3, body: `(${'a'.repeat(131_072)})` },
       ],
     },
   ]).bytes;
@@ -3318,6 +3333,7 @@ const inputs = {
   rangeSource: rangeSource(),
   xrefLengthSource: xrefLengthSource(),
   longStringSource: longStringSource(),
+  pollStringSource: pollStringSource(),
   recoverySource: recoverySource(),
   inlineSource: inlineSource(),
   glyphProcedureTextSource: glyphProcedureTextSource(),
@@ -4147,6 +4163,15 @@ const chargeMeasurements = () => {
           },
         };
       }),
+    'get.refusedInString': () => {
+      const document = loadDocument(inputs.pollStringSource);
+      const budget = createBudget([document], { maxProcessedBytes: 32_768 });
+      expect(
+        refusedForBytes(() => budget.run(() => document.get(pdfReference(3, 0)))),
+        'The string must pass maxProcessedBytes.',
+      ).toBe(true);
+      return budget.processedBytes.spent;
+    },
     'read.stream': () => charged(inputs.objectsSource, document => document.read(pdfReference(22, 0))),
     'get.segments': () => charged(segments, document => document.get(pdfReference(22, 0))),
     'get.compressedSegments': () => charged(segments, document => document.get(pdfReference(20, 0))),

@@ -70,10 +70,15 @@ export interface LexContext {
    */
   readonly irregularToken?: ((offset: number, kind: IrregularToken) => void) | undefined;
   /**
-   * Called each time one run of white space and comments between two tokens reaches another STOP_POLL_BYTES bytes, with the lexer's work not yet charged: what chargeLexer would charge for the tokens read so far plus the run so far.
-   * A parser that charges its lexer only once it ends sets it to its budget's `pollWhenDue`, so that a long run is asked as it is skipped (CWE-834).
+   * Called each time one run of white space and comments between two tokens, or one string, reaches another STOP_POLL_BYTES bytes, with the lexer's work not yet charged: what chargeLexer would charge for the tokens read so far plus the run or the token so far.
+   * A parser that charges its lexer only once it ends sets it to its budget's `pollWhenDue`, so that a long run or string is asked as it is read (CWE-834).
    */
   readonly poll?: ((pending: number) => void) | undefined;
+  /**
+   * Called each time one string reaches another STOP_POLL_BYTES source bytes, before `poll` and with the same work, which it throws to refuse once that is more than the parse may still charge, so that a string longer than the work left is refused before its bytes are allocated (CWE-770).
+   * A parser that charges its lexer only once it ends sets it from the same budget as `poll`; absent, a string is bounded only by what its parser charges once it ends.
+   */
+  readonly checkPending?: ((pending: number) => void) | undefined;
 }
 
 // What the count pass over a string found: the position after it, its decoded length, and whether its source holds a CARRIAGE RETURN.
@@ -678,7 +683,7 @@ export class Lexer {
     }
   }
 
-  // ISO 32000-1:2008, 7.3.4.2 and 7.3.4.3 set no length for a string in file syntax, so a string is read twice: a count pass finds its end and its decoded length, refusing what passes maxObjectBytes before anything is allocated (CWE-770), and a decode pass writes it into one array of that length, so that it is held once.
+  // ISO 32000-1:2008, 7.3.4.2 and 7.3.4.3 set no length for a string in file syntax, so a string is read twice: a count pass finds its end and its decoded length, refusing what passes maxObjectBytes or the work the parse has left before anything is allocated (CWE-770), and a decode pass writes it into one array of that length, so that it is held once.
   private readLiteralString(start: number): Token {
     const counted = this.walkLiteral(start, undefined);
     const bytes = this.decoded(counted, 'the bytes of a literal string', target => this.walkLiteral(start, target));
@@ -724,6 +729,22 @@ export class Lexer {
     return length + 1;
   }
 
+  // Asks the context, at `position` in a string, whether the parse may go on, passing what chargeLexer would charge for the tokens read so far plus the token so far to checkPending and then to poll; a hook that throws stops the read there, and the token so far counts as scanned.
+  private askPending(position: number): void {
+    const { checkPending, poll } = this.context;
+    if (checkPending === undefined && poll === undefined) {
+      return;
+    }
+    const pending = VALUE_WEIGHT * this.values + this.scanned + position - this.scanFrom;
+    try {
+      checkPending?.(pending);
+      poll?.(pending);
+    } catch (error: unknown) {
+      this.stopAt(position);
+      throw error;
+    }
+  }
+
   // The span that holds `position`, or the whole window when it has no spans.
   private spanAt(position: number): LocatedSpan {
     return this.spans === undefined ? { bytes: this.bytes, start: 0 } : this.spans.containing(position);
@@ -731,10 +752,11 @@ export class Lexer {
 
   /**
    * Walks the literal string that starts at `start` (ISO 32000-1:2008, 7.3.4.2): balanced parentheses, the escapes of Table 3, line continuation and end-of-line normalisation.
-   * Without `target` it is the count pass, which counts the decoded bytes, and refuses at the byte that passes the room left; with `target` it is the decode pass, which writes them there.
+   * Without `target` it is the count pass, which counts the decoded bytes, refuses at the byte that passes the room left, and asks the context's hooks each STOP_POLL_BYTES of the string; with `target` it is the decode pass, which writes them there.
    */
   private walkLiteral(start: number, target: Uint8Array | undefined): StringCount {
     const room = target === undefined ? this.room() : Number.POSITIVE_INFINITY;
+    let pollAt = target === undefined ? start + STOP_POLL_BYTES : Number.POSITIVE_INFINITY;
     let state = TEXT;
     let depth = 1;
     let octal = 0;
@@ -742,9 +764,13 @@ export class Lexer {
     let cr = false;
     let index = start + 1;
     for (;;) {
+      if (index === pollAt) {
+        this.askPending(index);
+        pollAt += STOP_POLL_BYTES;
+      }
       this.unterminated(index, start, 'literal string');
       const { bytes: span, start: base } = this.spanAt(index);
-      const stop = span.length;
+      const stop = Math.min(span.length, pollAt - base);
       let offset = index - base;
       while (offset < stop) {
         if (state === TEXT) {
@@ -849,13 +875,18 @@ export class Lexer {
   /** As walkLiteral, for the hexadecimal string that starts at `start` (ISO 32000-1:2008, 7.3.4.3): white space is ignored, and "if there is an odd number of digits—the final digit shall be assumed to be 0." */
   private walkHex(start: number, target: Uint8Array | undefined): StringCount {
     const room = target === undefined ? this.room() : Number.POSITIVE_INFINITY;
+    let pollAt = target === undefined ? start + STOP_POLL_BYTES : Number.POSITIVE_INFINITY;
     let high = -1;
     let length = 0;
     let index = start + 1;
     for (;;) {
+      if (index === pollAt) {
+        this.askPending(index);
+        pollAt += STOP_POLL_BYTES;
+      }
       this.unterminated(index, start, 'hexadecimal string');
       const { bytes: span, start: base } = this.spanAt(index);
-      const stop = span.length;
+      const stop = Math.min(span.length, pollAt - base);
       let offset = index - base;
       while (offset < stop) {
         const byte = span[offset] ?? 0;

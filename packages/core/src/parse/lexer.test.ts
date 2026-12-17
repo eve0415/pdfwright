@@ -311,6 +311,122 @@ describe('strings decoded in two passes', () => {
   });
 });
 
+// A string of `length` source bytes, plain, escaped or hexadecimal, and the bytes it decodes to.
+const stringOfLength = (length: number, shape: 'plain' | 'escaped' | 'hexadecimal'): { text: string; bytes: Uint8Array } => {
+  if (shape === 'hexadecimal') {
+    const digits = length - 2;
+    return { text: `<${'6'.repeat(digits)}>`, bytes: Uint8Array.from({ length: Math.ceil(digits / 2) }, (_, index) => (2 * index + 1 < digits ? 0x66 : 0x60)) };
+  }
+  if (shape === 'escaped') {
+    const bytes = new Uint8Array(length - 3).fill(0x61);
+    bytes[0] = 0x0a;
+    return { text: `(\\n${'a'.repeat(length - 4)})`, bytes };
+  }
+  return { text: `(${'a'.repeat(length - 2)})`, bytes: new Uint8Array(length - 2).fill(0x61) };
+};
+
+// The string token after `/K `, with one value read, the lexer's scanned bytes after it, and the work passed to each poll and each check of the work left; flat, and with spans cut 65,535, 65,536 and 65,537 bytes into the string.
+const stringPolls = (length: number, shape: 'plain' | 'escaped' | 'hexadecimal', hooked: boolean) => {
+  const prefix = '/K ';
+  const bytes = encode(`${prefix}${stringOfLength(length, shape).text}`);
+  const at = prefix.length + 65_535;
+  const cuts = [
+    bytes,
+    { byteLength: bytes.length, spans: [bytes.subarray(0, at), bytes.subarray(at, at + 1), bytes.subarray(at + 1, at + 2), bytes.subarray(at + 2)] },
+  ];
+  return cuts.map(data => {
+    const polls: Array<number> = [];
+    const checks: Array<number> = [];
+    const context = {
+      warn: ignore,
+      maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES,
+      maxObjectBytes: Number.POSITIVE_INFINITY,
+      ...(hooked && {
+        poll: (pending: number) => {
+          polls.push(pending);
+        },
+        checkPending: (pending: number) => {
+          checks.push(pending);
+        },
+      }),
+    };
+    const source = lexerForView(byteView(data), 0, 0, true, context);
+    source.next();
+    source.values = 1;
+    const token = source.next();
+    return { token, scanned: source.scanned, polls, checks };
+  });
+};
+
+describe('polling long strings', () => {
+  // Each hook is passed VALUE_WEIGHT (128) for the value read, the 2 bytes of `/K` scanned, and the space and the string so far.
+  it.each([
+    [65_536, []],
+    [65_537, [65_667]],
+    [2 * 65_536, [65_667]],
+    [2 * 65_536 + 1, [65_667, 131_203]],
+  ])(
+    'polls and checks the work left of a string of %i source bytes at each 65,536 bytes of it, and reads the same token and scanned bytes as with neither',
+    (length, polls) => {
+      for (const shape of ['plain', 'escaped', 'hexadecimal'] as const) {
+        const token = {
+          kind: 'string',
+          bytes: stringOfLength(length, shape).bytes,
+          encoding: shape === 'hexadecimal' ? 'hex' : 'literal',
+          start: 3,
+          end: 3 + length,
+        };
+        const expected = { token, scanned: 3 + length };
+        expect(stringPolls(length, shape, true)).toStrictEqual([
+          { ...expected, polls, checks: polls },
+          { ...expected, polls, checks: polls },
+        ]);
+        expect(stringPolls(length, shape, false)).toStrictEqual([
+          { ...expected, polls: [], checks: [] },
+          { ...expected, polls: [], checks: [] },
+        ]);
+      }
+    },
+  );
+
+  it.each(['checkPending', 'poll'] as const)(
+    'ends the read of a string with what %s throws, allocating nothing and counting the string up to that point as scanned',
+    hook => {
+      const stop = new Error('stopped');
+      for (const shape of ['plain', 'escaped', 'hexadecimal'] as const) {
+        const bytes = encode(stringOfLength(3 * 65_536, shape).text);
+        for (const data of [bytes, crossing(bytes)]) {
+          const called: Array<string> = [];
+          const source = lexerForView(byteView(data), 0, 0, true, {
+            warn: ignore,
+            maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES,
+            maxObjectBytes: Number.POSITIVE_INFINITY,
+            checkPending: () => {
+              called.push('checkPending');
+              if (hook === 'checkPending') {
+                throw stop;
+              }
+            },
+            poll: () => {
+              called.push('poll');
+              throw stop;
+            },
+          });
+          const { result, lengths } = allocatedLengths(() => {
+            try {
+              source.next();
+              return undefined;
+            } catch (error: unknown) {
+              return error;
+            }
+          });
+          expect([result, lengths, source.scanned, called]).toStrictEqual([stop, [], 65_536, hook === 'poll' ? ['checkPending', 'poll'] : ['checkPending']]);
+        }
+      }
+    },
+  );
+});
+
 interface Lexed {
   tokens: Array<Token>;
   warnings: Array<LoadWarning>;
