@@ -842,6 +842,8 @@ describe('imageRows', () => {
         21,
       ],
       ['an ASCII85Decode final group of one character with no ~ after it', { Filter: pdfName('ASCII85Decode') }, latin1Bytes(`${groups}A`), 3, 20, 26],
+      // s8W-! is 2^32 - 1, so s8W- padded with u exceeds it (ISO 32000-1:2008, 7.4.3).
+      ['an ASCII85Decode final group that exceeds 2^32 - 1 with no ~ after it', { Filter: pdfName('ASCII85Decode') }, latin1Bytes(`${groups}s8W-`), 3, 20, 29],
     ])(
       'yields the rows decoded and then throws image-truncated at the length decoded for %s, where decodeStream throws stream-data',
       (_name, entries, data, count, offset, decoderOffset) => {
@@ -855,16 +857,19 @@ describe('imageRows', () => {
       },
     );
 
-    it('yields the rows decoded and then throws stream-data for an ASCII85Decode final group of one character that ~> closes, since one character encodes no byte', () => {
+    // A final group that ~> closes is the encoder's, so one of one character, which encodes no byte, or one that exceeds 2^32 - 1 is malformed rather than cut (ISO 32000-1:2008, 7.4.3).
+    it.each([
+      ['one character', 'A~>', 28],
+      ['four characters that exceed 2^32 - 1', 's8W-~>', 31],
+    ])('yields the rows decoded and then throws stream-data for an ASCII85Decode final group of %s that ~> closes', (_name, tail, offset) => {
       const document = load();
-      const data = latin1Bytes(`${groups}A~>`);
-      const reference = addImage(document, { ...gray(6, 4), Filter: pdfName('ASCII85Decode') }, data);
+      const reference = addImage(document, { ...gray(6, 4), Filter: pdfName('ASCII85Decode') }, latin1Bytes(`${groups}${tail}`));
       const { rows: read, error } = readUntilError(document, reference);
       expect(read).toStrictEqual(rows.slice(0, 3));
       expect(error).toBeInstanceOf(ParseError);
       // The offset is the length of the whole input, as decodeStream gives it.
-      expect(error).toMatchObject({ reason: 'stream-data', offset: 28 });
-      expect(() => document.decodeStream(reference)).toThrow(expect.objectContaining({ reason: 'stream-data', offset: 28 }));
+      expect(error).toMatchObject({ reason: 'stream-data', offset });
+      expect(() => document.decodeStream(reference)).toThrow(expect.objectContaining({ reason: 'stream-data', offset }));
     });
 
     it.each<readonly [string, Uint8Array]>([
