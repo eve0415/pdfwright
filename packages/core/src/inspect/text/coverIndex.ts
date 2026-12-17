@@ -1,5 +1,6 @@
 import type { Quad } from '../../content/clip.ts';
 import type { CoverEvent } from '../../content/interpreter.ts';
+import type { HeldCount } from '../../error/heldCount.ts';
 
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 
@@ -33,16 +34,57 @@ const partOf = (value: number, low: number, high: number, count: number): number
 
 const band = (value: number, low: number, high: number): number => partOf(value, low, high, LARGE_BANDS);
 
-const addBand = (index: Map<number, Array<CoverEvent>>, span: { readonly first: number; readonly last: number }, cover: CoverEvent): void => {
-  for (let at = span.first; at <= span.last; at++) {
-    const list = index.get(at);
-    if (list === undefined) {
-      index.set(at, [cover]);
-    } else {
-      list.push(cover);
-    }
+// What a CoverIndex counts for what it adds, each above what the same structure held on Node 26, measured as heap used plus ArrayBuffers after a forced collection over 100,000 to 300,000 entries:
+// a rectangle's key among those seen under its clip, beside a byte for each character of the key, above the 84 bytes a key of 19 characters and its entry in a Set held, at most, in the index of 50,000 to 150,000 fills after one glyph, its entry in a list left out;
+const INDEX_KEY_HELD_BYTES = 72;
+// a clip's Set of keys and its entry in the WeakMap of clips, above the 312 bytes they held with one such key;
+const INDEX_CLIP_HELD_BYTES = 248;
+// an entry of a list of fills, above the 10.4 bytes an entry held as a list grows;
+const INDEX_SLOT_HELD_BYTES = 12;
+// and a new list of one fill under a new cell or band, above the 105 bytes it and its entry in a Map held.
+const INDEX_LIST_HELD_BYTES = 112;
+
+// Adds `cover` to the list of `index` under `key`, making the list when there is none, after taking what that adds through `held`.
+const addTo = (index: Map<number, Array<CoverEvent>>, key: number, cover: CoverEvent, held: CoverIndexHeld | undefined): void => {
+  const list = index.get(key);
+  held?.take(list === undefined ? INDEX_LIST_HELD_BYTES : INDEX_SLOT_HELD_BYTES);
+  if (list === undefined) {
+    index.set(key, [cover]);
+  } else {
+    list.push(cover);
   }
 };
+
+const addBand = (
+  index: Map<number, Array<CoverEvent>>,
+  span: { readonly first: number; readonly last: number },
+  cover: CoverEvent,
+  held: CoverIndexHeld | undefined,
+): void => {
+  for (let at = span.first; at <= span.last; at++) {
+    addTo(index, at, cover, held);
+  }
+};
+
+// What a CoverIndex has taken through its HeldCount, given back all at once when the index is dropped.
+class CoverIndexHeld {
+  private readonly held: HeldCount;
+  private bytes = 0;
+
+  constructor(held: HeldCount) {
+    this.held = held;
+  }
+
+  take(bytes: number): void {
+    this.held.reserve(bytes);
+    this.bytes += bytes;
+  }
+
+  release(): void {
+    this.held.release(this.bytes);
+    this.bytes = 0;
+  }
+}
 
 /** The bounds of the quads whose coordinates are all finite, or undefined when there are none; a quad that is not finite cannot be placed, so it is skipped rather than allowed to unbound the rest. */
 export const quadBounds = (quads: Iterable<Quad>): Bounds | undefined => {
@@ -75,11 +117,16 @@ export class CoverIndex {
   private readonly rowBands = new Map<number, Array<CoverEvent>>();
   private readonly columnBands = new Map<number, Array<CoverEvent>>();
   private readonly seen = new WeakMap<CoverEvent['clip'], Set<string>>();
+  private readonly held: CoverIndexHeld | undefined;
   private comparisons = 0;
 
-  /** A grid over `bounds` with cells about the size that gives each of `count` glyphs one. */
-  constructor(bounds: Bounds, count: number) {
+  /**
+   * A grid over `bounds` with cells about the size that gives each of `count` glyphs one.
+   * With `held`, each fill added takes what it adds to the index before it is added, until releaseHeld: INDEX_KEY_HELD_BYTES and a byte for each character of its rectangle's key among the rectangles seen under its clip, INDEX_CLIP_HELD_BYTES more for the first fill under a clip, and for each cell or band it is listed in INDEX_SLOT_HELD_BYTES, or INDEX_LIST_HELD_BYTES where it starts the list (CWE-770).
+   */
+  constructor(bounds: Bounds, count: number, held?: HeldCount) {
     this.bounds = bounds;
+    this.held = held === undefined ? undefined : new CoverIndexHeld(held);
     const [width, height] = [bounds.right - bounds.left, bounds.top - bounds.bottom];
     const side = Math.sqrt((width * height) / Math.max(1, count));
     // A width or height that overflows to Infinity makes the cell side Infinity too, and then each axis is one cell.
@@ -109,6 +156,7 @@ export class CoverIndex {
     if (rectangles?.has(rectangleKey) === true) {
       return;
     }
+    this.held?.take(INDEX_KEY_HELD_BYTES + rectangleKey.length + (rectangles === undefined ? INDEX_CLIP_HELD_BYTES : 0));
     if (rectangles === undefined) {
       this.seen.set(cover.clip, new Set([rectangleKey]));
     } else {
@@ -120,23 +168,22 @@ export class CoverIndex {
       const [firstBandRow, lastBandRow] = [band(bottom - tolerance, bounds.bottom, bounds.top), band(top + tolerance, bounds.bottom, bounds.top)];
       const [firstBandColumn, lastBandColumn] = [band(left - tolerance, bounds.left, bounds.right), band(right + tolerance, bounds.left, bounds.right)];
       if (lastBandRow - firstBandRow <= lastBandColumn - firstBandColumn) {
-        addBand(this.rowBands, { first: firstBandRow, last: lastBandRow }, cover);
+        addBand(this.rowBands, { first: firstBandRow, last: lastBandRow }, cover, this.held);
       } else {
-        addBand(this.columnBands, { first: firstBandColumn, last: lastBandColumn }, cover);
+        addBand(this.columnBands, { first: firstBandColumn, last: lastBandColumn }, cover, this.held);
       }
       return;
     }
     for (let row = firstRow; row <= lastRow; row++) {
       for (let column = firstColumn; column <= lastColumn; column++) {
-        const key = row * this.columns + column;
-        const list = this.cells.get(key);
-        if (list === undefined) {
-          this.cells.set(key, [cover]);
-        } else {
-          list.push(cover);
-        }
+        addTo(this.cells, row * this.columns + column, cover, this.held);
       }
     }
+  }
+
+  /** Gives back what the fills added took through the index's `held`, once the index is no longer used. */
+  releaseHeld(): void {
+    this.held?.release();
   }
 
   /** Whether a fill added so far paints over the point: the point lies in its rectangle and inside the clip it was painted under. */
