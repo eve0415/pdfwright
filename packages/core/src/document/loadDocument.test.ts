@@ -1,4 +1,4 @@
-import type { PdfDirectObject, PdfReference } from '../object/pdfObject.ts';
+import type { PdfDirectObject, PdfReference, ReadonlyPdfDictionary, ReadonlyPdfDirectObject } from '../object/pdfObject.ts';
 import type { PdfObject, ReadonlyPdfObject, ReadonlyPdfObjectWithoutData } from '../object/publicObject.ts';
 import type { RandomAccessSource } from '../parse/sourcePages.ts';
 import type { TestObject, TestSection } from '../testing/pdfBuilder.ts';
@@ -1423,6 +1423,97 @@ describe('edits made with borrowed values', () => {
     copy.items.push(pdfInteger(3));
     expect(written(document.get(array))).toBe('[1 2.5 (s) /N <</A 1>>]');
     expect(written(copy)).toBe('[9 2.5 (x) /N <</A 2>> 3]');
+  });
+});
+
+// A dictionary over a Map the caller keeps, implementing the public ReadonlyPdfDictionary (object/pdfObject.ts:61-66) so that it holds values from read without copying them.
+class MapEntries implements ReadonlyPdfDictionary {
+  readonly #map: ReadonlyMap<string, readonly [Uint8Array, ReadonlyPdfDirectObject]>;
+  constructor(map: ReadonlyMap<string, readonly [Uint8Array, ReadonlyPdfDirectObject]>) {
+    this.#map = map;
+  }
+  get(nameBytes: Uint8Array): ReadonlyPdfDirectObject | undefined {
+    return this.#map.get(latin1Text(nameBytes))?.[1];
+  }
+  has(nameBytes: Uint8Array): boolean {
+    return this.#map.has(latin1Text(nameBytes));
+  }
+  get size(): number {
+    return this.#map.size;
+  }
+  entries(): IterableIterator<readonly [Uint8Array, ReadonlyPdfDirectObject]> {
+    return this.#map.values();
+  }
+}
+const entryMap = (pairs: ReadonlyArray<readonly [string, ReadonlyPdfDirectObject]>): Map<string, readonly [Uint8Array, ReadonlyPdfDirectObject]> =>
+  new Map(pairs.map(([key, value]) => [key, [latin1Bytes(key), value] as const]));
+// Object 7 is an Indexed colour space (ISO 32000-1:2008, 8.6.6.3) whose lookup string reads differently backwards.
+const indexed = buildPdf([
+  { xref: 'classic', trailer: '/Root 1 0 R', objects: [catalog, pages, { number: 7, body: '[/Indexed/DeviceRGB 1 <0A1B2C3D4E5F>]' }] },
+]);
+const space = pdfReference(7, 0);
+// An image dictionary `width` samples wide whose ColorSpace is `colorSpace`, so that two images differ in Width.
+const imageMap = (width: number, colorSpace: ReadonlyPdfDirectObject): Map<string, readonly [Uint8Array, ReadonlyPdfDirectObject]> =>
+  entryMap([
+    ['Type', pdfName('XObject')],
+    ['Subtype', pdfName('Image')],
+    ['Width', pdfInteger(width)],
+    ['Height', pdfInteger(1)],
+    ['BitsPerComponent', pdfInteger(8)],
+    ['ColorSpace', colorSpace],
+  ]);
+const directValue = (value: PdfObject | ReadonlyPdfObject): ReadonlyPdfDirectObject => {
+  if (value.kind === 'stream') {
+    throw new Error('the fixture holds a direct value');
+  }
+  return value;
+};
+
+describe('dictionaries of borrowed values that the caller builds', () => {
+  it('saves values from read held in such a dictionary and given to object as it saves the same values from get', () => {
+    const edited = (
+      take: (document: LoadedDocument, reference: PdfReference) => PdfObject | ReadonlyPdfObject,
+    ): readonly [Uint8Array, ReadonlyArray<PdfReference>, readonly [string, string]] => {
+      const document = loadDocument(indexed.bytes);
+      const colorSpace = directValue(take(document, space));
+      const before = written(ownedCopy(document.read(space)));
+      const images = [1, 2].map(width =>
+        document.object({ kind: 'stream', dictionary: new MapEntries(imageMap(width, colorSpace)), data: latin1Bytes('ab'.slice(0, width)) }),
+      );
+      const bytes = document.save({ mode: 'full' }).toBytes();
+      return [bytes, images, [before, written(ownedCopy(document.read(space)))]];
+    };
+    const [fromRead, images, spaceText] = edited((document, reference) => document.read(reference));
+    const [fromGet] = edited((document, reference) => document.get(reference));
+    const reloaded = loadDocument(fromRead);
+    expect(fromRead).toStrictEqual(fromGet);
+    expect([...images, space].map(reference => written(reloaded.get(reference)))).toStrictEqual([
+      '<</Type/XObject/Subtype/Image/Width 1/Height 1/BitsPerComponent 8/ColorSpace[/Indexed /DeviceRGB 1 <0A1B2C3D4E5F>]/Length 1>>\nstream\na\nendstream',
+      '<</Type/XObject/Subtype/Image/Width 2/Height 1/BitsPerComponent 8/ColorSpace[/Indexed /DeviceRGB 1 <0A1B2C3D4E5F>]/Length 2>>\nstream\nab\nendstream',
+      '[/Indexed /DeviceRGB 1 <0A1B2C3D4E5F>]',
+    ]);
+    expect(spaceText).toStrictEqual(['[/Indexed /DeviceRGB 1 <0A1B2C3D4E5F>]', '[/Indexed /DeviceRGB 1 <0A1B2C3D4E5F>]']);
+  });
+
+  it('keeps the dictionary it was given when the caller replaces an entry of its map afterwards', () => {
+    const changed = loadDocument(indexed.bytes);
+    const unchanged = loadDocument(indexed.bytes);
+    const map = imageMap(1, directValue(changed.read(space)));
+    changed.object({ kind: 'stream', dictionary: new MapEntries(map), data: latin1Bytes('a') });
+    unchanged.object({ kind: 'stream', dictionary: new MapEntries(imageMap(1, directValue(unchanged.read(space)))), data: latin1Bytes('a') });
+    map.set('ColorSpace', [latin1Bytes('ColorSpace'), pdfName('DeviceGray')]);
+    expect(changed.save({ mode: 'full' }).toBytes()).toStrictEqual(unchanged.save({ mode: 'full' }).toBytes());
+  });
+
+  it('checks the names such a dictionary yields as PdfDictionaryEntries.set checks them', () => {
+    const document = loadDocument(indexed.bytes);
+    const [atLimit, pastLimit] = [127, 128].map(length => new MapEntries(entryMap([['A'.repeat(length), pdfInteger(1)]])));
+    if (atLimit === undefined || pastLimit === undefined) {
+      throw new Error('two dictionaries were built');
+    }
+    const accepted = document.object({ kind: 'dictionary', entries: atLimit });
+    expect(() => document.object({ kind: 'dictionary', entries: pastLimit })).toThrow(InvalidArgumentError);
+    expect(written(loadDocument(document.save({ mode: 'full' }).toBytes()).get(accepted))).toBe(`<</${'A'.repeat(127)} 1>>`);
   });
 });
 
