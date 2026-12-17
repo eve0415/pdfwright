@@ -8,6 +8,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { byteView } from '../bytes/spanView.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
+import { allocatedLengths } from '../testing/allocatedLengths.ts';
 import { comparison } from '../testing/byteComparison.ts';
 import { atCuts, atEveryCut, cutPositions } from '../testing/streamCuts.ts';
 
@@ -206,6 +207,42 @@ describe('object byte limit', () => {
     expect(source.scanned).toBe(scanned);
   });
 
+  // ISO 32000-1:2008, 7.3.4.2: the fourth decoded byte, one past the bound of 3 and the last of the string, comes from an escape of Table 3, an octal escape that the closing parenthesis ends, or a CR LF read as one LF, each ending at offset 8.
+  it.each([
+    { path: 'an escape of Table 3', text: String.raw`  (abc\n)`, last: 0x0a },
+    { path: 'an octal escape that a byte other than a digit ends', text: String.raw`  (abc\1)`, last: 0x01 },
+    { path: 'a CR LF', text: '  (abc\r\n)', last: 0x0a },
+  ])(
+    'allocates a string whose last byte is $path at maxObjectBytes, and refuses it one byte under as scanned through it, in one span and cut at each byte',
+    ({ text, last }) => {
+      const bytes = encode(text);
+      for (const data of [bytes, ...atEveryCut(bytes)]) {
+        expect(capped(data, 4).next()).toStrictEqual({ kind: 'string', bytes: Uint8Array.of(0x61, 0x62, 0x63, last), encoding: 'literal', start: 2, end: 9 });
+        const source = capped(data, 3);
+        expect([refusalOf(() => source.next())?.reason, source.scanned]).toStrictEqual(['max-object-bytes', 8]);
+      }
+    },
+  );
+
+  // ISO 32000-1:2008, 7.3.4.2: "Balanced pairs of parentheses within a string require no special treatment", so the opening parenthesis at offset 6 is the fourth decoded byte.
+  it('refuses a string whose fourth decoded byte is a nested parenthesis under a bound of 3 as scanned through it, in one span and cut at each byte', () => {
+    const bytes = encode('  (abc())');
+    for (const data of [bytes, ...atEveryCut(bytes)]) {
+      const source = capped(data, 3);
+      expect([refusalOf(() => source.next())?.reason, source.scanned]).toStrictEqual(['max-object-bytes', 7]);
+    }
+  });
+
+  // ISO 32000-1:2008, 7.3.4.3: the odd final digit 7, read as followed by 0, is the fourth decoded byte, and the closing angle bracket at offset 10 completes it.
+  it('allocates a hexadecimal string whose last byte is an odd final digit at maxObjectBytes, and refuses it one byte under as scanned through the closing bracket, in one span and cut at each byte', () => {
+    const bytes = encode('  <6162637>');
+    for (const data of [bytes, ...atEveryCut(bytes)]) {
+      expect(capped(data, 4).next()).toStrictEqual({ kind: 'string', bytes: Uint8Array.of(0x61, 0x62, 0x63, 0x70), encoding: 'hex', start: 2, end: 11 });
+      const source = capped(data, 3);
+      expect([refusalOf(() => source.next())?.reason, source.scanned]).toStrictEqual(['max-object-bytes', 11]);
+    }
+  });
+
   it('counts a refused name as scanned to its end', () => {
     const source = capped(encode(' /abcd /e'), 3);
     expect(refusalOf(() => source.next())?.reason).toBe('max-object-bytes');
@@ -213,34 +250,15 @@ describe('object byte limit', () => {
   });
 
   it.each([
+    { path: 'a literal string', source: `(${'a'.repeat(100_000)})` },
     { path: 'an escaped literal string', source: `(\\n${'a'.repeat(99_999)})` },
     { path: 'a hexadecimal string', source: `<${'61'.repeat(100_000)}>` },
-  ])('holds at most maxObjectBytes in the chunks of $path it refuses', ({ source }) => {
+  ])('allocates nothing for $path it refuses', ({ source }) => {
     const bytes = encode(source);
-    const lengths: Array<number> = [];
-    const NativeUint8Array = Uint8Array;
-    vi.stubGlobal(
-      'Uint8Array',
-      new Proxy(NativeUint8Array, {
-        construct(target, args: ReadonlyArray<unknown>, newTarget) {
-          const [length] = args;
-          if (typeof length === 'number') {
-            lengths.push(length);
-          }
-          const result: unknown = Reflect.construct(target, args, newTarget);
-          if (typeof result !== 'object' || result === null) {
-            throw new TypeError('expected a typed array');
-          }
-          return result;
-        },
-      }),
-    );
-    try {
-      expect(refusalOf(() => capped(bytes, 1000).next())?.reason).toBe('max-object-bytes');
-    } finally {
-      vi.unstubAllGlobals();
+    for (const data of [bytes, crossing(bytes)]) {
+      const { result, lengths } = allocatedLengths(() => refusalOf(() => capped(data, 1000).next())?.reason);
+      expect([result, lengths]).toStrictEqual(['max-object-bytes', []]);
     }
-    expect(lengths).toStrictEqual([256, 512, 232]);
   });
 
   it('allocates an empty string under a bound of 0 and refuses one byte', () => {
@@ -253,6 +271,196 @@ describe('object byte limit', () => {
       expect(refusalOf(() => capped(encode(source), 0).next())?.reason).toBe('max-object-bytes');
     }
   });
+});
+
+// ISO 32000-1:2008, 7.3.4.2: each escape of Table 3; octal escapes of one, two and three digits, two whose high-order overflow is ignored and one followed by a fourth digit, which is read as itself; an escape Table 3 does not list, whose backslash is dropped; line continuations after CR, LF and CR LF; a CR, a CR LF and an LF, each read as one LF; balanced parentheses; and an octal escape and a CR just before the closing parenthesis.
+const LITERAL = encode(`(${String.raw`\n\r\t\b\f\(\)\\\101\7\77\777\400\1234\q`}a\\\rb\\\nc\\\r\nde\rf\r\ng\n(h(i)j)\\5\r)`);
+// Table 3's escapes; the octal escapes; the escape Table 3 does not list; the continued lines; the end-of-line markers; the parentheses; the last escape and CR.
+const LITERAL_BYTES = Uint8Array.from(
+  [
+    [0x0a, 0x0d, 0x09, 0x08, 0x0c, 0x28, 0x29, 0x5c],
+    [0x41, 0x07, 0x3f, 0xff, 0x00, 0x53, 0x34],
+    [0x71],
+    [0x61, 0x62, 0x63, 0x64],
+    [0x65, 0x0a, 0x66, 0x0a, 0x67, 0x0a],
+    [0x28, 0x68, 0x28, 0x69, 0x29, 0x6a, 0x29],
+    [0x05, 0x0a],
+  ].flat(),
+);
+// ISO 32000-1:2008, 7.3.4.3: white space of each kind between and inside digit pairs, digits of both cases, and an odd final digit read as followed by 0.
+const HEX = encode('< 41 4a\n\tb\r\nC\f0\u0000d E f7 >');
+const HEX_BYTES = Uint8Array.of(0x41, 0x4a, 0xbc, 0x0d, 0xef, 0x70);
+
+// The offsets of the tokens of `text` a lexer reports as irregular.
+const reportedIrregular = (text: string): Array<number> => {
+  const offsets: Array<number> = [];
+  const source = lexerForView(byteView(encode(text)), 0, 0, true, {
+    warn: ignore,
+    maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES,
+    maxObjectBytes: Number.POSITIVE_INFINITY,
+    irregularToken: offset => {
+      offsets.push(offset);
+    },
+  });
+  tokens(source);
+  return offsets;
+};
+
+describe('strings decoded in two passes', () => {
+  it.each([
+    { path: 'a literal string', data: LITERAL, token: { kind: 'string', bytes: LITERAL_BYTES, encoding: 'literal' }, irregular: [[0, 'string']] },
+    { path: 'a hexadecimal string', data: HEX, token: { kind: 'string', bytes: HEX_BYTES, encoding: 'hex' }, irregular: [] },
+  ])('decodes $path in one span and cut at each byte, allocated at maxObjectBytes and refused one byte under', ({ data, token, irregular }) => {
+    for (const cut of [data, ...atEveryCut(data)]) {
+      const reported: Array<readonly [number, IrregularToken]> = [];
+      const source = lexerForView(byteView(cut), 0, 0, true, {
+        warn: ignore,
+        maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES,
+        maxObjectBytes: token.bytes.length,
+        irregularToken: (offset, kind) => {
+          reported.push([offset, kind]);
+        },
+      });
+      expect([source.next(), source.scanned, reported]).toStrictEqual([{ ...token, start: 0, end: data.length }, data.length, irregular]);
+      expect(refusalOf(() => capped(cut, token.bytes.length - 1).next())?.reason).toBe('max-object-bytes');
+    }
+  });
+
+  it('reports a literal string as irregular for a CR in its source, a line continuation included, and not for the escape that stands for one', () => {
+    expect([
+      reportedIrregular(String.raw`(a\rb) (c)`),
+      reportedIrregular('(a) (b\\\rc)'),
+      reportedIrregular('(a) (b\rc)'),
+      reportedIrregular('(a\\\nb)'),
+    ]).toStrictEqual([[], [4], [4], []]);
+  });
+
+  it.each([
+    { path: 'a literal string', data: LITERAL, length: LITERAL_BYTES.length },
+    { path: 'a hexadecimal string', data: HEX, length: HEX_BYTES.length },
+    { path: 'a literal string with nothing to decode', data: encode(`(${'ab'.repeat(5000)}(c))`), length: 10_003 },
+  ])('allocates $path it reads once, at its decoded length, in one span and across spans', ({ data, length }) => {
+    for (const cut of [data, crossing(data)]) {
+      const { result, lengths } = allocatedLengths(() => capped(cut, Number.POSITIVE_INFINITY).next());
+      expect([result.kind === 'string' ? result.bytes.length : -1, lengths]).toStrictEqual([length, [length]]);
+    }
+  });
+});
+
+// A string of `length` source bytes, plain, escaped or hexadecimal, and the bytes it decodes to.
+const stringOfLength = (length: number, shape: 'plain' | 'escaped' | 'hexadecimal'): { text: string; bytes: Uint8Array } => {
+  if (shape === 'hexadecimal') {
+    const digits = length - 2;
+    return { text: `<${'6'.repeat(digits)}>`, bytes: Uint8Array.from({ length: Math.ceil(digits / 2) }, (_, index) => (2 * index + 1 < digits ? 0x66 : 0x60)) };
+  }
+  if (shape === 'escaped') {
+    const bytes = new Uint8Array(length - 3).fill(0x61);
+    bytes[0] = 0x0a;
+    return { text: `(\\n${'a'.repeat(length - 4)})`, bytes };
+  }
+  return { text: `(${'a'.repeat(length - 2)})`, bytes: new Uint8Array(length - 2).fill(0x61) };
+};
+
+// The string token after `/K `, with one value read, the lexer's scanned bytes after it, and the work passed to each poll and each check of the work left; flat, and with spans cut 65,535, 65,536 and 65,537 bytes into the string.
+const stringPolls = (length: number, shape: 'plain' | 'escaped' | 'hexadecimal', hooked: boolean) => {
+  const prefix = '/K ';
+  const bytes = encode(`${prefix}${stringOfLength(length, shape).text}`);
+  const at = prefix.length + 65_535;
+  const cuts = [
+    bytes,
+    { byteLength: bytes.length, spans: [bytes.subarray(0, at), bytes.subarray(at, at + 1), bytes.subarray(at + 1, at + 2), bytes.subarray(at + 2)] },
+  ];
+  return cuts.map(data => {
+    const polls: Array<number> = [];
+    const checks: Array<number> = [];
+    const context = {
+      warn: ignore,
+      maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES,
+      maxObjectBytes: Number.POSITIVE_INFINITY,
+      ...(hooked && {
+        poll: (pending: number) => {
+          polls.push(pending);
+        },
+        checkPending: (pending: number) => {
+          checks.push(pending);
+        },
+      }),
+    };
+    const source = lexerForView(byteView(data), 0, 0, true, context);
+    source.next();
+    source.values = 1;
+    const token = source.next();
+    return { token, scanned: source.scanned, polls, checks };
+  });
+};
+
+describe('polling long strings', () => {
+  // Each hook is passed VALUE_WEIGHT (128) for the value read, the 2 bytes of `/K` scanned, and the space and the string so far.
+  it.each([
+    [65_536, []],
+    [65_537, [65_667]],
+    [2 * 65_536, [65_667]],
+    [2 * 65_536 + 1, [65_667, 131_203]],
+  ])(
+    'polls and checks the work left of a string of %i source bytes at each 65,536 bytes of it, and reads the same token and scanned bytes as with neither',
+    (length, polls) => {
+      for (const shape of ['plain', 'escaped', 'hexadecimal'] as const) {
+        const token = {
+          kind: 'string',
+          bytes: stringOfLength(length, shape).bytes,
+          encoding: shape === 'hexadecimal' ? 'hex' : 'literal',
+          start: 3,
+          end: 3 + length,
+        };
+        const expected = { token, scanned: 3 + length };
+        expect(stringPolls(length, shape, true)).toStrictEqual([
+          { ...expected, polls, checks: polls },
+          { ...expected, polls, checks: polls },
+        ]);
+        expect(stringPolls(length, shape, false)).toStrictEqual([
+          { ...expected, polls: [], checks: [] },
+          { ...expected, polls: [], checks: [] },
+        ]);
+      }
+    },
+  );
+
+  it.each(['checkPending', 'poll'] as const)(
+    'ends the read of a string with what %s throws, allocating nothing and counting the string up to that point as scanned',
+    hook => {
+      const stop = new Error('stopped');
+      for (const shape of ['plain', 'escaped', 'hexadecimal'] as const) {
+        const bytes = encode(stringOfLength(3 * 65_536, shape).text);
+        for (const data of [bytes, crossing(bytes)]) {
+          const called: Array<string> = [];
+          const source = lexerForView(byteView(data), 0, 0, true, {
+            warn: ignore,
+            maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES,
+            maxObjectBytes: Number.POSITIVE_INFINITY,
+            checkPending: () => {
+              called.push('checkPending');
+              if (hook === 'checkPending') {
+                throw stop;
+              }
+            },
+            poll: () => {
+              called.push('poll');
+              throw stop;
+            },
+          });
+          const { result, lengths } = allocatedLengths(() => {
+            try {
+              source.next();
+              return undefined;
+            } catch (error: unknown) {
+              return error;
+            }
+          });
+          expect([result, lengths, source.scanned, called]).toStrictEqual([stop, [], 65_536, hook === 'poll' ? ['checkPending', 'poll'] : ['checkPending']]);
+        }
+      }
+    },
+  );
 });
 
 interface Lexed {
@@ -332,46 +540,17 @@ describe('pdf lexer', () => {
     expect(slices).toBe(0);
   });
 
-  // ISO 32000-1:2008, 7.3.4.2 sets no length for a literal string, so an escaped one is written into chunks that double from 256 bytes up to 65,536 and are joined once into an array of its exact length.
-  it.each([
-    { decoded: 298, chunks: [256, 512] },
-    { decoded: 200_000, chunks: [256, 512, 1024, 2048, 4096, 8192, 16_384, 32_768, 65_536, 65_536, 65_536] },
-  ])('writes an escaped literal string of $decoded decoded bytes in chunks joined once at its exact length', ({ decoded, chunks }) => {
+  // ISO 32000-1:2008, 7.3.4.2 sets no length for a literal string, so an escaped one is counted first and written into one array of its exact length.
+  it.each([298, 200_000])('writes an escaped literal string of %i decoded bytes into one array of its exact length', decoded => {
     const bytes = encode(`     (\\n${'a'.repeat(decoded - 1)}) `);
     const views = [byteView(bytes), byteView({ byteLength: bytes.length, spans: [bytes.subarray(0, 150), bytes.subarray(150)] })];
-    const lengths: Array<number> = [];
-    const NativeUint8Array = Uint8Array;
-    vi.stubGlobal(
-      'Uint8Array',
-      new Proxy(NativeUint8Array, {
-        construct(target, args: ReadonlyArray<unknown>, newTarget) {
-          const [length] = args;
-          if (typeof length === 'number') {
-            lengths.push(length);
-          }
-          const result: unknown = Reflect.construct(target, args, newTarget);
-          if (typeof result !== 'object' || result === null) {
-            throw new TypeError('expected a typed array');
-          }
-          return result;
-        },
-      }),
-    );
-    const read = (() => {
-      try {
-        return views.map(view => {
-          const token = lexerForView(view, 0, 0, true, {
-            warn: ignore,
-            maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES,
-            maxObjectBytes: Number.POSITIVE_INFINITY,
-          }).next();
-          return [token, lengths.splice(0)];
-        });
-      } finally {
-        vi.unstubAllGlobals();
-      }
-    })();
-    const expected = [{ kind: 'string', bytes: encode(`\n${'a'.repeat(decoded - 1)}`), encoding: 'literal', start: 5, end: 8 + decoded }, [...chunks, decoded]];
+    const read = views.map(view => {
+      const { result, lengths } = allocatedLengths(() =>
+        lexerForView(view, 0, 0, true, { warn: ignore, maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES, maxObjectBytes: Number.POSITIVE_INFINITY }).next(),
+      );
+      return [result, lengths];
+    });
+    const expected = [{ kind: 'string', bytes: encode(`\n${'a'.repeat(decoded - 1)}`), encoding: 'literal', start: 5, end: 8 + decoded }, [decoded]];
     expect(read).toStrictEqual([expected, expected]);
   });
 

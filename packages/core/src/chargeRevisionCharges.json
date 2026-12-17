@@ -1,5 +1,5 @@
 {
-  "revision": 71,
+  "revision": 72,
   "nodeCharges": {
     "searchEndstream.unkeptBlock": 1024,
     "decodeStream.unkeptEndstream": 1455,
@@ -21,6 +21,7 @@
     "get.streamHeaderOnRead": 994,
     "get.compressed": 7616,
     "get.refusedObjectBytes": 1010,
+    "get.refusedInString": 65544,
     "read.stream": 962,
     "get.segments": 2266,
     "get.compressedSegments": 8464,
@@ -44,6 +45,9 @@
     "get.pagedParse": 10411,
     "get.pagedParseReadSpent": 31101,
     "get.pagedParseReadExhausted": 24519,
+    "get.pagedLongParse": 30411,
+    "get.pagedLongParseSourceReadBytes": 49152,
+    "get.pagedStringDecodeRefused": 30274,
     "set.segments": 640,
     "set.resizable": 1000,
     "decodeStream.none": 3283,
@@ -120,6 +124,7 @@
     "extractText.cidWidths": 10599,
     "extractText.useCMapChain": 8389,
     "extractText.largeCollectionCid": 5318,
+    "extractText.pagedStringSourceReadBytes": 40022,
     "extractText.predefinedOrdering": 4625,
     "listColorants.paints": 19469,
     "listColorants.keptFonts": 128721028,
