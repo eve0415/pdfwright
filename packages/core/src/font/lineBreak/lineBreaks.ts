@@ -212,7 +212,7 @@ const KOREAN: ReadonlySet<LineBreakClass> = new Set(['JL', 'JV', 'JT', 'H2', 'H3
 const isLetter = (lineBreak: LineBreakClass): boolean => lineBreak === 'AL' || lineBreak === 'HL';
 const isHyphen = (lineBreak: LineBreakClass): boolean => lineBreak === 'HY' || lineBreak === 'HH';
 
-const isStrictness = (value: unknown): value is LineBreakStrictness => value === 'strict' || value === 'normal' || value === 'loose';
+export const isStrictness = (value: unknown): value is LineBreakStrictness => value === 'strict' || value === 'normal' || value === 'loose';
 
 const units = (text: string, strictness: LineBreakStrictness): Units => {
   const { classes, widths, pictographic } = loaded();
