@@ -174,6 +174,8 @@ export interface LoadContext {
   readonly metrics: MetricsSlot;
   // Takes the bytes of the W and W2 lookups the load builds as cidMetrics takes them, for a cache that counts what it holds; undefined counts nothing.
   readonly metricsHeld: HeldCount | undefined;
+  // Takes the decoded bytes of each embedded TrueType program the load decodes and the cache's store keeps for the call, for a cache that counts them; undefined counts nothing.
+  readonly programsHeld: HeldCount | undefined;
   // The objects whose reads decide the model and the cache that records the model's later reads into them, undefined with `whole-call` retention.
   readonly recording: Recording | undefined;
 }
@@ -457,10 +459,18 @@ const onceFrom = <T>(compute: (source: FontSource) => T): ((source: FontSource) 
 };
 
 // Table 122, FontFile2: "(Optional; PDF 1.1) A stream containing a TrueType font program". The program is decoded once, on the first call that reads it, through the source of the model that calls, and each table is read once. `fontFile` is the descriptor's FontFile2 entry when it is a reference: a stream is always an indirect object (7.3.8.1), so a direct entry names no program.
-const readEmbeddedTables = (fontFile: PdfReference | undefined): EmbeddedTables => {
+// The decoded program, kept for the call, is taken through `held` at its length once decoded, unless it is a view of bytes the document's source holds anyway; a refusal keeps nothing, so the next read decodes it again.
+const readEmbeddedTables = (fontFile: PdfReference | undefined, held: HeldCount | undefined): EmbeddedTables => {
   const program = onceFrom((source): Uint8Array | string | undefined => {
     const stream = source.objects.deref(fontFile);
-    return stream?.kind === 'stream' ? decodedData(source, stream) : undefined;
+    if (stream?.kind !== 'stream') {
+      return undefined;
+    }
+    const data = decodedData(source, stream);
+    if (held !== undefined && typeof data !== 'string' && !source.objects.store.source.holds(data)) {
+      held.reserve(data.byteLength);
+    }
+    return data;
   });
   return {
     embeddedCmap: onceFrom((source): CmapReading | undefined => {
@@ -482,7 +492,7 @@ const readEmbeddedTables = (fontFile: PdfReference | undefined): EmbeddedTables 
 
 const NO_TABLES: Pick<FontModel, 'embeddedCmap' | 'embeddedGlyphBounds'> = { embeddedCmap: () => undefined, embeddedGlyphBounds: () => undefined };
 
-// The tables of the program `descriptor` embeds, taken from the cache's store, where they are put on the first read of either, so that a model of the same identity read again after its cache dropped it decodes nothing again. The store is not counted: a program is charged its decode, once for each identity serial of a key.
+// The tables of the program `descriptor` embeds, taken from the cache's store, where they are put on the first read of either, so that a model of the same identity read again after its cache dropped it decodes nothing again. A program is charged its decode, once for each identity serial of a key, and the store counts its programs only through the load's `programsHeld`.
 // The functions keep the descriptor's FontFile2 reference and what finding the tables in the store and recording the reads need, not the descriptor or the load's context, so that what reads a model's tables after its cache dropped it, such as extractText's list of shown fonts, keeps no dictionary of the font.
 const embeddedTablesOf = (context: LoadContext, descriptor?: PdfDictionaryEntries): Pick<FontModel, 'embeddedCmap' | 'embeddedGlyphBounds'> => {
   if (descriptor === undefined) {
@@ -490,11 +500,11 @@ const embeddedTablesOf = (context: LoadContext, descriptor?: PdfDictionaryEntrie
   }
   const entry = descriptor.get(FONT_FILE_2);
   const fontFile = entry?.kind === 'reference' ? entry : undefined;
-  const { source, tables: store, tablesKey, identity, recording } = context;
+  const { source, tables: store, tablesKey, identity, recording, programsHeld } = context;
   const tables = onceFrom((): EmbeddedTables => {
     const stored = store.get(tablesKey);
     if (stored === undefined) {
-      const read = readEmbeddedTables(fontFile);
+      const read = readEmbeddedTables(fontFile, programsHeld);
       store.set(tablesKey, { tables: read, identity });
       return read;
     }
