@@ -340,20 +340,21 @@ describe('object byte limit', () => {
     expect(loadDocument(pdf.bytes).get(pdfReference(6, 0))).toMatchObject({ kind: 'array' });
   });
 
-  it.each([
-    { place: 'cross-reference entry', status: 'reconstructed', warning: 'xref-reconstructed' },
-    { place: 'startxref', status: 'tolerated', warning: 'startxref-corrected' },
-  ] as const)('reads a $place offset that lands on a string longer than maxObjectBytes as damage', ({ place, status, warning }) => {
-    // Short enough for the search near a startxref offset to reach the section, and over a bound above the names of every other object.
+  it.each(['cross-reference entry', 'startxref'] as const)('reads a string longer than maxObjectBytes where a %s offset should be as damage', place => {
+    // Over a bound above the names of every other object.
     const string = `(${'a'.repeat(21)})`;
     const pdf = buildPdf([{ xref: 'classic', objects: [catalog, pages, limitedObject(streamBody('', string))], trailer: root }]);
     const at = String(pdf.text.indexOf(string)).padStart(10, '0');
     const pagesEntry = `${String(pdf.offsets.get(2)).padStart(10, '0')} 00000 n`;
     const damaged =
-      place === 'startxref' ? pdf.text.replace(`startxref\n${String(pdf.sections[0])}`, `startxref\n${at}`) : pdf.text.replace(pagesEntry, `${at} 00000 n`);
+      place === 'startxref' ? pdf.text.replace(`startxref\n${String(pdf.sections[0])}`, `startxref\n${string}`) : pdf.text.replace(pagesEntry, `${at} 00000 n`);
     expect(damaged).not.toBe(pdf.text);
     const document = loadDocument(latin1Bytes(damaged), { maxObjectBytes: 20 });
-    expect([document.structure.status, document.warnings.at(-1)?.code, document.pageCount]).toStrictEqual([status, warning, 0]);
+    expect([document.structure.status, document.warnings.map(warning => warning.code), document.pageCount]).toStrictEqual([
+      'reconstructed',
+      ['xref-reconstructed'],
+      0,
+    ]);
   });
 
   it.each([

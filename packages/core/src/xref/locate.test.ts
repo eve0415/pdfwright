@@ -64,7 +64,8 @@ it('reads a token longer than maxTokenBytes where a startxref offset or an objec
 it('reads a string past maxObjectBytes where a startxref offset or an object header should be as no match', () => {
   const limits = { maxObjectValues: 100, maxTokenBytes: 9, maxObjectBytes: 3 };
   expect(locateStartxref(source('startxref\n(abcd)\n%%EOF'), limits)).toBeUndefined();
-  expect(sectionStartNear(source('(abcd) 0 obj <</Type/XRef>>\nxref\n'), 0, limits)).toStrictEqual({ offset: 28, corrected: true });
+  expect(sectionStartNear(source('7 (abc) obj <</Type/XRef>>\nxref\n'), 0, limits)).toStrictEqual({ offset: 27, corrected: true });
+  expect(sectionStartNear(source('7 (abcd) obj <</Type/XRef>>\nxref\n'), 0, limits)).toStrictEqual({ offset: 28, corrected: true });
 });
 
 // What `run` charges the operation it runs in, under a budget of `maxProcessedBytes`.
