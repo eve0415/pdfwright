@@ -1,5 +1,6 @@
 import type { SoftMask } from '../../content/interpreter.ts';
 import type { CoverageMask } from '../composite.ts';
+import type { RenderWarningReason } from '../page/renderWarnings.ts';
 import type { RenderMemory } from '../renderMemory.ts';
 
 import { luminosityByte } from '../composite.ts';
@@ -14,7 +15,7 @@ export const KEPT_MASK_RECORD_BYTES = 1024;
 export type MaskState =
   | { readonly kind: 'building' }
   | { readonly kind: 'built'; readonly coverage: CoverageMask }
-  | { readonly kind: 'failed'; readonly reason: string | undefined };
+  | { readonly kind: 'failed'; readonly reason: RenderWarningReason | undefined };
 
 interface Kept {
   readonly mask: SoftMask;
@@ -70,7 +71,7 @@ export class SoftMasks {
   }
 
   /** Marks `mask`, begun at `begin`, failed, releasing what it holds and keeping its record unreserved. */
-  fail(begin: number, mask: SoftMask, reason: string | undefined): void {
+  fail(begin: number, mask: SoftMask, reason: RenderWarningReason | undefined): void {
     this.drop(begin);
     this.add(begin, { mask, state: { kind: 'failed', reason }, reserved: 0 });
   }

@@ -18,7 +18,7 @@ import type { TransferReading, TransferTables } from '../transparency/transfer.t
 import type { TextDrawer } from './drawText.ts';
 import type { CompositeTarget, FillSurface, PageRender } from './pageRender.ts';
 import type { PaintColour, PaintColours, ShadingPaint, Srgb, TilingPaint } from './paintColour.ts';
-import type { RenderWarningKind } from './renderWarnings.ts';
+import type { RenderWarningKind, RenderWarningReason } from './renderWarnings.ts';
 
 import { drawGlyphAt, FILLING_MODES, STROKING_MODES, ownPaintAlpha } from '../../content/interpreter.ts';
 import { multiply } from '../../content/matrix.ts';
@@ -93,19 +93,19 @@ const Y_STEP = pdfName('YStep').bytes;
 const TILING_TYPE = pdfName('TilingType').bytes;
 
 /** The reason a soft mask fails with when its group stream has a Subtype other than Form, or, for S Luminosity, its Group dictionary, group colour space or resources cannot be read, and the error carries no reason of its own. */
-const MASK_GROUP_REASON = 'soft-mask-group';
+const MASK_GROUP_REASON = 'soft-mask-group' satisfies RenderWarningReason;
 
 /** The reason a soft mask fails with when its S is neither Alpha nor Luminosity. */
-const MASK_SUBTYPE_REASON = 'soft-mask-subtype';
+const MASK_SUBTYPE_REASON = 'soft-mask-subtype' satisfies RenderWarningReason;
 
 /** The reason a soft mask fails with when its TR cannot be used and no error reason says why. */
-const MASK_TRANSFER_REASON = 'soft-mask-transfer';
+const MASK_TRANSFER_REASON = 'soft-mask-transfer' satisfies RenderWarningReason;
 
 // Whether an error is one that fails a mask reading its group or its TR, as it fails an object.
 const unreadable = (error: unknown): error is ParseError | UnsupportedFeatureError => error instanceof ParseError || error instanceof UnsupportedFeatureError;
 
 // Why an error skips one object, or undefined when it ends the page.
-const skipped = (error: unknown): { readonly reason: string | undefined } | undefined => {
+const skipped = (error: unknown): { readonly reason: RenderWarningReason | undefined } | undefined => {
   if (error instanceof ResourceLimitError) {
     const { reason } = error;
     return OBJECT_LIMITS.has(reason) && (reason !== 'max-held-bytes' || isPaintRefusal(error)) ? { reason } : undefined;
@@ -243,7 +243,7 @@ export interface PageDrawerParts {
   readonly text: TextDrawer;
   readonly colours: RenderColours;
   readonly document: DocumentInternals;
-  readonly warn: (kind: RenderWarningKind, subject: string, detail: string, reason?: string) => void;
+  readonly warn: (kind: RenderWarningKind, subject: string, detail: string, reason?: RenderWarningReason) => void;
   readonly maxCoefficientBytes: number;
   readonly predictorRows: 'within-image-row' | 'any';
   /** The call's image readings, which every image XObject's dictionary is read through. */
@@ -682,7 +682,7 @@ export class PageDrawer {
   private formEntry(
     form: PdfStream,
     key: Uint8Array,
-  ): { readonly kind: 'read'; readonly value: PdfObject | undefined } | { readonly kind: 'failed'; readonly reason: string } {
+  ): { readonly kind: 'read'; readonly value: PdfObject | undefined } | { readonly kind: 'failed'; readonly reason: RenderWarningReason } {
     try {
       return { kind: 'read', value: this.parts.document.objects.deref(form.dictionary.get(key)) };
     } catch (error: unknown) {
@@ -974,7 +974,7 @@ export class PageDrawer {
   }
 
   // Draws a held paint in its pattern's flat colour, with `pattern-approximated` saying why: by default that its cell never began.
-  private drawHeldFlat(held: HeldPaint | undefined = this.held, why = 'its cell is not drawn', reason?: string): void {
+  private drawHeldFlat(held: HeldPaint | undefined = this.held, why = 'its cell is not drawn', reason?: RenderWarningReason): void {
     if (held === undefined) {
       return;
     }
@@ -1359,7 +1359,7 @@ export class PageDrawer {
   // The glyphs of one text paint, each drawn as its own object with `paint`.
   private glyphsOf(event: PaintEvent, glyphs: Extract<DrawShape, { readonly kind: 'glyphs' }>['glyphs'], sequence: number, paint: GlyphPaint): void {
     const { warn } = this.parts;
-    const failures = new Map<string | undefined, { readonly first: number; readonly message: string; count: number }>();
+    const failures = new Map<RenderWarningReason | undefined, { readonly first: number; readonly message: string; count: number }>();
     for (let index = 0; index < glyphs.shown.glyphs.length; index++) {
       const glyph = drawGlyphAt(glyphs, index);
       if (glyph === undefined) {

@@ -1,3 +1,15 @@
+import type { InvalidArgumentReason } from '../../error/invalidArgumentError.ts';
+import type { InvalidProfileReason } from '../../error/invalidProfileError.ts';
+import type { ParseReason } from '../../error/parseError.ts';
+import type { ResourceLimitReason } from '../../error/resourceLimitError.ts';
+import type { UnsupportedFeatureReason } from '../../error/unsupportedFeatureError.ts';
+
+import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
+import { InvalidProfileError } from '../../error/invalidProfileError.ts';
+import { ParseError } from '../../error/parseError.ts';
+import { ResourceLimitError } from '../../error/resourceLimitError.ts';
+import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts';
+import { isSourceRefusal } from '../../error/workBudget.ts';
 import { truncatedDetail } from '../../warning/warningText.ts';
 
 /**
@@ -44,11 +56,44 @@ export type RenderWarningKind =
 export interface RenderWarning {
   readonly kind: RenderWarningKind;
   readonly detail: string;
-  readonly reason?: string;
+  readonly reason?: RenderWarningReason;
 }
 
+/**
+ * The reason a RenderWarning can carry: the reason of the error behind it, a `ParseReason`, `UnsupportedFeatureReason`, `ResourceLimitReason`, `InvalidProfileReason` or `InvalidArgumentReason`, each union taken whole, or one of the renderer's own, which no error carries.
+ * The class a name came from is not kept, and a name two unions share keeps the meaning of each: `stream-filter` from ParseError means a stream's filter chain or decode parameters are malformed (ISO 32000-1:2008, 7.3.8.2, Table 5), and from UnsupportedFeatureError that the stream names a filter pdfwright does not decode (7.4.1, Table 6) or a Predictor that 7.4.4.4, Table 10 does not define; `xref-entry-offset` is ParseError's, an object not at the offset its cross-reference entry gives (7.3.10, 7.5.4), since InvalidArgumentError's is defined for an incremental save, which never runs under `renderPage`. An InvalidArgumentError behind a render warning carries `detached-input` when an input buffer the document borrows was detached or resized below the byte range it reads.
+ * - `color-space-bytes` — A `colour-space-unreadable` space was refused because what it read or built counts more than the colour resolver's bound.
+ * - `soft-mask-subtype` — A soft mask's S is neither Alpha nor Luminosity (ISO 32000-1:2008, 11.6.5.2, Table 144).
+ * - `soft-mask-transfer` — A soft mask's TR cannot be used, and no error reason says why.
+ * - `soft-mask-group` — A soft mask's group stream has a Subtype other than Form or, for a luminosity mask, a Group dictionary, group colour space or resources that cannot be read, and no error reason says why.
+ * - `no-normal-appearance` — An annotation has no normal appearance stream that its AS entry selects, one that cannot be decoded, or no Rect to place one (ISO 32000-1:2008, Table 164).
+ * - `need-appearances` — A widget in a document whose interactive form sets NeedAppearances is drawn from the appearance it has rather than one constructed for its field (ISO 32000-1:2008, 12.7.2, Table 218).
+ */
+export type RenderWarningReason =
+  | ParseReason
+  | UnsupportedFeatureReason
+  | ResourceLimitReason
+  | InvalidProfileReason
+  | InvalidArgumentReason
+  | 'color-space-bytes'
+  | 'soft-mask-subtype'
+  | 'soft-mask-transfer'
+  | 'soft-mask-group'
+  | 'no-normal-appearance'
+  | 'need-appearances';
+
+/** The reason of `error` a render warning built from it carries: that of a ParseError, UnsupportedFeatureError, ResourceLimitError or InvalidProfileError, or of an InvalidArgumentError other than a source refusal, which propagates rather than becoming a warning; undefined for any other value or an error without one. */
+export const errorReason = (error: unknown): RenderWarningReason | undefined =>
+  error instanceof ParseError ||
+  error instanceof UnsupportedFeatureError ||
+  error instanceof ResourceLimitError ||
+  error instanceof InvalidProfileError ||
+  (error instanceof InvalidArgumentError && !isSourceRefusal(error))
+    ? error.reason
+    : undefined;
+
 /** The option a warning's detail names as refusing a buffer, for the reason of the refusal: `maxHeldBytes` for `max-held-bytes`, and `maxRenderBytes` otherwise. */
-export const bufferLimitName = (reason: string | undefined): string => (reason === 'max-held-bytes' ? 'maxHeldBytes' : 'maxRenderBytes');
+export const bufferLimitName = (reason: RenderWarningReason | undefined): string => (reason === 'max-held-bytes' ? 'maxHeldBytes' : 'maxRenderBytes');
 
 /** The most warnings a page keeps before the rest are counted in one `warnings-truncated` warning. */
 export const MAX_RENDER_WARNINGS = 256;
@@ -97,16 +142,16 @@ export class RenderWarnings {
   private dropped = 0;
 
   /** Adds a warning the renderer found. */
-  add(kind: RenderWarningKind, subject: string, detail: string, reason?: string): void {
+  add(kind: RenderWarningKind, subject: string, detail: string, reason?: RenderWarningReason): void {
     this.keep(kind, subject, detail, reason, false);
   }
 
   /** Adds a warning the content interpreter found; one whose key is already kept from the renderer marks that warning forwarded, as if it had been added so. */
-  addForwarded(kind: RenderWarningKind, subject: string, detail: string, reason?: string): void {
+  addForwarded(kind: RenderWarningKind, subject: string, detail: string, reason?: RenderWarningReason): void {
     this.keep(kind, subject, detail, reason, true);
   }
 
-  private keep(kind: RenderWarningKind, subject: string, detail: string, reason: string | undefined, forwarded: boolean): void {
+  private keep(kind: RenderWarningKind, subject: string, detail: string, reason: RenderWarningReason | undefined, forwarded: boolean): void {
     const key = keyOf(kind, subject);
     const found = this.keys.get(key);
     if (found !== undefined) {
@@ -147,7 +192,7 @@ interface Pending {
   readonly kind: RenderWarningKind;
   readonly subject: string;
   readonly detail: string;
-  readonly reason: string | undefined;
+  readonly reason: RenderWarningReason | undefined;
 }
 
 /**
@@ -159,7 +204,7 @@ export class PendingWarnings {
   private past = 0;
 
   /** Holds a warning the content interpreter found, for `addTo`. */
-  add(kind: RenderWarningKind, subject: string, detail: string, reason?: string): void {
+  add(kind: RenderWarningKind, subject: string, detail: string, reason?: RenderWarningReason): void {
     const key = keyOf(kind, subject);
     if (this.first.has(key)) {
       return;

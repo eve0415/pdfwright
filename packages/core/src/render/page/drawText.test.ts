@@ -3,7 +3,7 @@ import type { TestObject } from '../../testing/pdfBuilder.ts';
 import type { SyntheticCffGlyph } from '../../testing/syntheticCff.ts';
 import type { SyntheticGlyph } from '../../testing/syntheticTrueType.ts';
 import type { MissingFont } from './drawText.ts';
-import type { RenderWarning } from './renderWarnings.ts';
+import type { RenderWarning, RenderWarningReason } from './renderWarnings.ts';
 
 import { describe, expect, it } from 'vitest';
 
@@ -863,7 +863,7 @@ describe('the reason on font-not-drawn for a program that cannot be drawn', () =
     readonly misplaced?: ReadonlyArray<number>;
     readonly why: MissingFont['reason'];
     readonly detail: string;
-    readonly reason?: string;
+    readonly reason?: RenderWarningReason;
   }
 
   it.each([
