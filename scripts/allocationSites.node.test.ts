@@ -9,11 +9,12 @@ const SOURCE = path.join(path.dirname(import.meta.dirname), 'packages', 'core', 
 // The modules that route each typed array or ArrayBuffer whose length the input, a limit the caller can raise or a render reservation sets through `allocate` or `allocateBytes` (packages/core/src/error/allocation.ts), as #409, #410, #411, #412 and #414 converted them and as render/renderPage.ts allocates the page buffer, so that the engine's refusal is a ResourceLimitError with reason `allocation-failed` (CWE-755) rather than a bare RangeError.
 // Two kinds of allocation stay outside the scan on purpose (ECMA-262 16th edition (ES2025), 6.2.9.1 and 25.1.3.1; CWE-770).
 // `new TextEncoder().encode(...)` is tier D: its input is a JS string the engine already holds and its output is at most three times that string's length, while `encodeInto` into an `allocateBytes` buffer would hold three times the string up front.
-// Copies made with prototype methods such as `.slice()` cannot be told from string and array methods by syntax, so the name copies in parse/parseObject.ts, content/interpreter.ts and document/place/placePage.ts go through `copiedBytes` with nothing here to keep them there.
+// Copies made with prototype methods such as `.slice()` cannot be told from string and array methods by syntax, so the name copies in parse/parseObject.ts, content/interpreter.ts, document/place/placePage.ts and inspect/colorants/listColorants.ts go through `copiedBytes` with nothing here to keep them there.
 const CONVERTED = [
   'bytes/byteWriter.ts',
   'bytes/fixedBytes.ts',
   'bytes/spanView.ts',
+  'colorConvert/convertForms.ts',
   'colorConvert/convertImages.ts',
   'colorConvert/imageRows.ts',
   'colorConvert/inlineAscii85.ts',

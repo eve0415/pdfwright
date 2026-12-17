@@ -11,6 +11,7 @@ import { ByteWriter } from '../bytes/byteWriter.ts';
 import { byteView, writeByteRange } from '../bytes/spanView.ts';
 import { pageContent } from '../content/pageContent.ts';
 import { internalsOf } from '../document/documentInternals.ts';
+import { copiedBytes } from '../error/allocation.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { deflateStreamBytes } from '../flate/deflateStreamBytes.ts';
@@ -126,7 +127,7 @@ const assign = (internals: DocumentInternals, scope: Scope, use: FormUse, plan: 
       return;
     }
   }
-  scope.assignments.set(key, { name: Uint8Array.from(use.name), plan });
+  scope.assignments.set(key, { name: copiedBytes(use.name, 'the bytes of a name'), plan });
 };
 
 const applyNameEdits = (bytes: StreamBytes, edits: ReadonlyArray<NameEdit>): Uint8Array => {
