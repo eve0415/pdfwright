@@ -1,5 +1,5 @@
 {
-  "revision": 25,
+  "revision": 26,
   "hashes": {
     "fillRules": {
       "rgba": "756b6b689ef7e12723e8c9378e5c440e97861002b81227f10de026c3c8397b9d",
@@ -180,6 +180,10 @@
     "tilingPatterns": {
       "rgba": "116d2ee2149034922081645990106837f82fe2773ffceb9d6b0c03c7c339a3e6",
       "png": "ead750d73a0fab6a14af50941d06cd2eda611ba39f83933429a3d186281a8d67"
+    },
+    "providedSymbol": {
+      "rgba": "b810ed01ae66711edf6448e14edc1352ed58786d2ca0a136e51082f17db1e651",
+      "png": "2a72804881ab2e37d2c809923cd15bef846d2df20d6c2380ecbc3f432a9a8fbc"
     }
   },
   "resampleRows": "920943a39a01c1b005e42303cc1cf838e599bbb4bc6954919a01cb8bf475eac6",
