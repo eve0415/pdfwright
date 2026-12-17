@@ -111,7 +111,7 @@ const readEntry = (reader: EntryReader, entries: XrefEntries, position: number, 
   entries.add(objectNumber, FREE, 0, 0);
 };
 
-// ISO 32000-1:2008, 7.5.8.3: the entries are read into columns sized for the count the Index gives, once the data is known to hold them.
+// ISO 32000-1:2008, 7.5.8.2, Table 17: Index gives the number of entries. The columns are sized for that count once the data is known to hold them.
 const readEntries = (reader: EntryReader, { index, total }: Layout): XrefEntries => {
   const [typeWidth, secondWidth, thirdWidth] = reader.widths;
   const entryWidth = typeWidth + secondWidth + thirdWidth;
