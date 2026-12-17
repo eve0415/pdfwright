@@ -38,6 +38,7 @@ const CONVERTED = [
   'jpeg/decodeJpeg.ts',
   'jpeg/jpegCoefficients.ts',
   'jpeg/jpegMetadata.ts',
+  'object/cloneObject.ts',
   'object/streamBytes.ts',
   'parse/byteSource.ts',
   'parse/lexer.ts',

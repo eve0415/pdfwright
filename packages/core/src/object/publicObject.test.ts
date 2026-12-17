@@ -173,4 +173,15 @@ describe('ownedCopy', () => {
     expect(() => ownedCopy(sparse)).toThrow(InvalidArgumentError);
     expect(() => ownedCopy(sparse)).toThrow(expect.objectContaining({ reason: 'sparse-array' }));
   });
+
+  it.each([
+    ['name', (bytes: Uint8Array): ReadonlyPdfDirectObject => ({ kind: 'name', bytes })],
+    ['string', (bytes: Uint8Array): ReadonlyPdfDirectObject => ({ kind: 'string', bytes, encoding: 'literal' })],
+  ])('throws ResourceLimitError allocation-failed with the bytes asked for when a %s reports more bytes than can be allocated', (_, value) => {
+    // Only the length is read before the copy is allocated.
+    const reported = new Proxy(Uint8Array.of(0x6e), { get: (_target, key) => (key === 'length' ? Number.MAX_SAFE_INTEGER : undefined) });
+    const copy = () => ownedCopy(value(reported));
+    expect(copy).toThrow(ResourceLimitError);
+    expect(copy).toThrow(expect.objectContaining({ reason: 'allocation-failed', length: Number.MAX_SAFE_INTEGER }));
+  });
 });
