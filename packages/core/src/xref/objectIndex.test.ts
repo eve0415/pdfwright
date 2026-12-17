@@ -407,7 +407,107 @@ describe('an index over a fixed file', () => {
   });
 });
 
+// A field of a cross-reference stream entry, `width` bytes with the high-order byte first (ISO 32000-1:2008, 7.5.8.3).
+const field = (value: number, width: number): Array<number> =>
+  Array.from({ length: width }, (_, position) => Math.floor(value / 256 ** (width - 1 - position)) % 256);
+
 describe('properties', () => {
+  // ISO 32000-1:2008, 7.5.4 and 7.5.8: sections written here from generated entries, the oldest first, each naming the one before it as Prev, behind `shift` bytes of junk.
+  interface GeneratedEntry {
+    readonly type: 0 | 1 | 2;
+    readonly location: number;
+    readonly generation: number;
+  }
+  interface GeneratedSection {
+    readonly kind: 'classic' | 'stream';
+    readonly subsections: ReadonlyArray<{ readonly first: number; readonly entries: ReadonlyArray<GeneratedEntry> }>;
+  }
+
+  const firstNumber = fc.oneof(fc.integer({ min: 0, max: 300 }), fc.integer({ min: 0, max: 20_000 }));
+  const classicEntry = fc.record({
+    type: fc.constantFrom<0 | 1>(0, 1),
+    location: fc.integer({ min: 0, max: 9_999_999_999 }),
+    generation: fc.integer({ min: 0, max: 65_535 }),
+  });
+  // A compressed entry's index may pass 2^32 - 1, which Table 18 does not bound.
+  const streamEntry = fc.oneof(
+    fc.record({ type: fc.constantFrom<0 | 1>(0, 1), location: fc.integer({ min: 0, max: 2 ** 40 }), generation: fc.integer({ min: 0, max: 4_294_967_295 }) }),
+    fc.record({ type: fc.constant<2>(2), location: fc.integer({ min: 0, max: 20_000 }), generation: fc.integer({ min: 0, max: 2 ** 33 }) }),
+  );
+  const subsections = (entry: fc.Arbitrary<GeneratedEntry>): fc.Arbitrary<GeneratedSection['subsections']> =>
+    fc.array(fc.record({ first: firstNumber, entries: fc.array(entry, { maxLength: 8 }) }), { minLength: 1, maxLength: 3 });
+  const sectionOf = fc.oneof(
+    subsections(classicEntry).map((list): GeneratedSection => ({ kind: 'classic', subsections: list })),
+    subsections(streamEntry).map((list): GeneratedSection => ({ kind: 'stream', subsections: list })),
+  );
+
+  // The text of `sections`, each written at its offset from the header, and the offset of the newest.
+  const written = (sections: ReadonlyArray<GeneratedSection>): { readonly text: string; readonly startxref: number } => {
+    let text = '%PDF-1.7\n';
+    let previous: number | undefined;
+    for (const [number, section] of sections.entries()) {
+      const offset = text.length;
+      const prev = previous === undefined ? '' : `/Prev ${String(previous)}`;
+      if (section.kind === 'classic') {
+        text += 'xref\n';
+        for (const { first, entries } of section.subsections) {
+          text += `${String(first)} ${String(entries.length)}\n`;
+          for (const { type, location, generation } of entries) {
+            text += `${String(location).padStart(10, '0')} ${String(generation).padStart(5, '0')} ${type === 1 ? 'n' : 'f'} \n`;
+          }
+        }
+        text += `trailer\n<</Size 1${prev}>>\n`;
+      } else {
+        const index = section.subsections.flatMap(({ first, entries }) => [first, entries.length]);
+        const data = section.subsections.flatMap(({ entries }) =>
+          entries.flatMap(({ type, location, generation }) => [type, ...field(location, 6), ...field(generation, 5)]),
+        );
+        text += `${String(30_000 + number)} 0 obj\n<</Type/XRef/Size 1/W[1 6 5]/Index[${index.join(' ')}]/Length ${String(data.length)}${prev}>>\nstream\n`;
+        text += `${String.fromCodePoint(...data)}\nendstream\nendobj\n`;
+      }
+      previous = offset;
+    }
+    return { text: `${text}startxref\n${String(previous ?? 0)}\n%%EOF\n`, startxref: previous ?? 0 };
+  };
+
+  // Every listed number, the numbers either side of it and the numbers past the highest, and every number up to 2,048, so that both layouts are probed where entries are absent too.
+  it('answers every number as the first entry the generated sections list for it, newest section first', () => {
+    fc.assert(
+      fc.property(fc.array(sectionOf, { minLength: 1, maxLength: 3 }), fc.integer({ min: 0, max: 64 }), (sections, shift) => {
+        const { text, startxref } = written(sections);
+        const chain = readSectionChain(new ByteSource(latin1Bytes(`${'J'.repeat(shift)}${text}`)), { startxref, shift }, chainContext([]));
+        const index = ObjectIndex.fromSections(searchOrder(chain), shift);
+        const model = new Map<number, IndexEntry>();
+        for (const section of sections.toReversed()) {
+          for (const { first, entries } of section.subsections) {
+            for (const [position, { type, location, generation }] of entries.entries()) {
+              if (!model.has(first + position)) {
+                const code = type === 0 ? FREE : type === 1 ? IN_FILE : COMPRESSED;
+                model.set(first + position, { type: code, location: code === IN_FILE ? location + shift : location, generation });
+              }
+            }
+          }
+        }
+        const size = Math.max(-1, ...model.keys()) + 1;
+        const probes = new Set([...Array.from({ length: 2050 }, (_, position) => position - 1), size, size + 1]);
+        for (const objectNumber of model.keys()) {
+          probes
+            .add(objectNumber - 1)
+            .add(objectNumber)
+            .add(objectNumber + 1);
+        }
+        const numbers = [...probes].toSorted((left, right) => left - right);
+        const listed = [...model.entries()].toSorted(([left], [right]) => left - right);
+        expect([index.size, numbers.map(objectNumber => index.get(objectNumber)), [...index.inUse()], [...index.freeEntries()]]).toStrictEqual([
+          size,
+          numbers.map(objectNumber => model.get(objectNumber) ?? { type: ABSENT, location: 0, generation: 0 }),
+          listed.flatMap(([objectNumber, item]) => (item.type === FREE ? [] : [objectNumber])),
+          listed.flatMap(([objectNumber, item]) => (item.type === FREE ? [objectNumber] : [])),
+        ]);
+      }),
+    );
+  });
+
   const entryOf = fc.record({
     objectNumber: fc.integer({ min: 0, max: 3000 }),
     type: fc.constantFrom<XrefEntry['type']>('free', 'file', 'compressed'),
