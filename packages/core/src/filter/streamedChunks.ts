@@ -700,6 +700,18 @@ const reserveRows = (memory: ChunkMemory, bytes: number): void => {
 // The smallest buffer a predictor row starts with; it doubles from there as bytes arrive, up to the whole row.
 const FIRST_ROW_BYTES = 256;
 
+// The most bytes a RowBuffer of `size` reserves at once while it grows to `size` by the rule of `hold`, the buffer it replaces included while it is copied.
+const rowBufferPeak = (size: number): number => {
+  let held = 0;
+  let peak = 0;
+  while (held < size) {
+    const grown = Math.min(size, Math.max(held + 1, held * 2, FIRST_ROW_BYTES));
+    peak = Math.max(peak, held + grown);
+    held = grown;
+  }
+  return peak;
+};
+
 /** A row buffer that grows towards `size` only as far as the bytes read need, reserving against `memory` what it holds, the old buffer included while it is copied. */
 class RowBuffer {
   bytes: Uint8Array = EMPTY;
@@ -1055,6 +1067,31 @@ export const checkedPredictors = (filters: ReadonlyArray<StreamFilter>, deref: D
     }
   }
   return predictors;
+};
+
+/**
+ * The most bytes the stages of `filters` reserve against `memory` at once, given the `predictors` checkedPredictors returned for them, so that a caller can bound what a read will hold before it reads anything: each filter's stage at what it reserves, below, the identity Crypt filter and the stream's own data none, and each predictor a stage and the most its rows reserve at once, a PNG predictor's tagged row and the row above, and TIFF Predictor 2's one row, each with the buffer it replaces while it grows.
+ */
+export const chainHeldBytes = (filters: ReadonlyArray<StreamFilter>, predictors: ReadonlyArray<PredictorParameters>): number => {
+  let bytes = 0;
+  for (const { name } of filters) {
+    bytes +=
+      name === 'FlateDecode'
+        ? FLATE_BYTES
+        : name === 'LZWDecode'
+          ? LZW_BYTES
+          : name === 'RunLengthDecode'
+            ? RUN_LENGTH_BYTES
+            : name === 'ASCIIHexDecode' || name === 'ASCII85Decode'
+              ? STAGE_BYTES
+              : 0;
+  }
+  for (const parameters of predictors) {
+    const size = predictorRowBytes(parameters);
+    // ISO 32000-1:2008, 7.4.4.4: a PNG predictor keeps the row above beside the tagged row it undoes; the tagged row has reached its whole length when the row above is first kept.
+    bytes += STAGE_BYTES + (parameters.predictor >= 10 ? Math.max(rowBufferPeak(size + 1), 2 * size + 1) : rowBufferPeak(size));
+  }
+  return bytes;
 };
 
 /**
