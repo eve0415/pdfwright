@@ -43,7 +43,11 @@ export interface SimpleGlyphNames {
  * The encoding a font program has built in, as far as it is known without reading the program: the Symbol and ZapfDingbats encodings of Annex D.5 and D.6 for those fonts, StandardEncoding for a nonsymbolic Type 1 font and for the other standard 14 fonts, and nothing otherwise.
  * ISO 32000-1:2008, 9.6.6.2: "A Type 1 font’s built-in encoding shall be defined by an Encoding array that is part of the font program", which pdfwright does not parse.
  */
-const builtInEncoding = (subtype: FontSubtype, baseFont: string | undefined, descriptor: Descriptor): EncodingTable | undefined => {
+const builtInEncoding = (
+  subtype: FontSubtype,
+  baseFont: string | undefined,
+  descriptor: Pick<Descriptor, 'dictionary' | 'nonsymbolic'>,
+): EncodingTable | undefined => {
   if (subtype === 'Type3') {
     return undefined;
   }
@@ -57,6 +61,17 @@ const builtInEncoding = (subtype: FontSubtype, baseFont: string | undefined, des
   const standard14 = descriptor.dictionary === undefined && baseFont !== undefined && STANDARD_14.has(baseFont);
   return descriptor.nonsymbolic || standard14 ? STANDARD_ENCODING : undefined;
 };
+
+/**
+ * Whether a font is a Type 1 font named as one of the standard 14 fonts (ISO 32000-1:2008, 9.6.2.2) whose built-in encoding `builtInEncoding` knows from Annex D, so that its glyph names (`simpleGlyphNames`) give that encoding wherever the font defers to its built-in encoding (9.6.6.1, Table 114): the Symbol encoding (D.5) for Symbol, the ZapfDingbats encoding (D.6) for ZapfDingbats and StandardEncoding for the others (9.6.6.2).
+ * A font outside the standard 14 is not one, although `builtInEncoding` gives a nonsymbolic one StandardEncoding.
+ */
+export const knownStandardEncoding = (
+  subtype: FontSubtype,
+  baseFont: string | undefined,
+  descriptor: Pick<Descriptor, 'dictionary' | 'nonsymbolic'>,
+): boolean =>
+  subtype === 'Type1' && baseFont !== undefined && STANDARD_14.has(withoutSubsetTag(baseFont)) && builtInEncoding(subtype, baseFont, descriptor) !== undefined;
 
 const GLYPH_INDEX_NAME = /^g[0-9A-F]+$/u;
 
