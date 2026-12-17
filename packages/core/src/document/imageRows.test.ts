@@ -21,7 +21,7 @@ import { walkPaints } from '../inspect/paints/walkPaints.ts';
 import { decodeJpeg, decodeJpegRows } from '../jpeg/decodeJpeg.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfInteger, pdfName, pdfReference, pdfString } from '../object/pdfObject.ts';
-import { DC_CATEGORIES, dcBits, dcJpeg, entropyBytes, jpeg, layout, Q_EIGHT, segment, sof, sos } from '../testing/jpegFixture.ts';
+import { AC_EOB, DC_CATEGORIES, dcBits, dcJpeg, dcRefinementJpeg, entropyBytes, jpeg, layout, Q_EIGHT, segment, sof, sos } from '../testing/jpegFixture.ts';
 import { buildPdf, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 import { atCuts, atEveryCut, cutPositions } from '../testing/streamCuts.ts';
 
@@ -244,13 +244,14 @@ const readRows = (document: LoadedDocument, reference: PdfReference, options?: I
 ];
 
 // The layout fields of a read of rows.
-const layoutOf = ({ width, height, components, bitsPerComponent, rowBytes, colorSpaceFamily }: ImageRowsLayout): ImageRowsLayout => ({
+const layoutOf = ({ width, height, components, bitsPerComponent, rowBytes, colorSpaceFamily, jpeg }: ImageRowsLayout): ImageRowsLayout => ({
   width,
   height,
   components,
   bitsPerComponent,
   rowBytes,
   colorSpaceFamily,
+  jpeg,
 });
 
 // An ICCBased space whose profile gives an indirect N of `components` (ISO 32000-1:2008, 8.6.5.5, Table 66).
@@ -796,48 +797,52 @@ describe('imageRows', () => {
       [
         'a 16-bit DeviceGray image',
         () => gray(3, 5, 16),
-        { width: 3, height: 5, components: 1, bitsPerComponent: 16, rowBytes: 6, colorSpaceFamily: 'DeviceGray' },
+        { width: 3, height: 5, components: 1, bitsPerComponent: 16, rowBytes: 6, colorSpaceFamily: 'DeviceGray', jpeg: undefined },
       ],
-      ['a DeviceRGB image', () => rgb(2, 7), { width: 2, height: 7, components: 3, bitsPerComponent: 8, rowBytes: 6, colorSpaceFamily: 'DeviceRGB' }],
+      [
+        'a DeviceRGB image',
+        () => rgb(2, 7),
+        { width: 2, height: 7, components: 3, bitsPerComponent: 8, rowBytes: 6, colorSpaceFamily: 'DeviceRGB', jpeg: undefined },
+      ],
       [
         'a DeviceCMYK image',
         () => ({ ...gray(3, 2), ColorSpace: pdfName('DeviceCMYK') }),
-        { width: 3, height: 2, components: 4, bitsPerComponent: 8, rowBytes: 12, colorSpaceFamily: 'DeviceCMYK' },
+        { width: 3, height: 2, components: 4, bitsPerComponent: 8, rowBytes: 12, colorSpaceFamily: 'DeviceCMYK', jpeg: undefined },
       ],
       [
         'an ICCBased image of four components, as many as DeviceCMYK',
         document => ({ ...gray(3, 2), ColorSpace: iccBased(document, 4) }),
-        { width: 3, height: 2, components: 4, bitsPerComponent: 8, rowBytes: 12, colorSpaceFamily: 'ICCBased' },
+        { width: 3, height: 2, components: 4, bitsPerComponent: 8, rowBytes: 12, colorSpaceFamily: 'ICCBased', jpeg: undefined },
       ],
       [
         'an ICCBased image of one component',
         document => ({ ...gray(5, 2, 4), ColorSpace: iccBased(document, 1) }),
-        { width: 5, height: 2, components: 1, bitsPerComponent: 4, rowBytes: 3, colorSpaceFamily: 'ICCBased' },
+        { width: 5, height: 2, components: 1, bitsPerComponent: 4, rowBytes: 3, colorSpaceFamily: 'ICCBased', jpeg: undefined },
       ],
       [
         'an Indexed image over DeviceRGB, whose samples are one index each (ISO 32000-1:2008, 8.6.6.3)',
         () => ({ ...gray(13, 3, 2), ColorSpace: pdfArray([pdfName('Indexed'), pdfName('DeviceRGB'), pdfInteger(3), pdfString(new Uint8Array(12))]) }),
-        { width: 13, height: 3, components: 1, bitsPerComponent: 2, rowBytes: 4, colorSpaceFamily: 'Indexed' },
+        { width: 13, height: 3, components: 1, bitsPerComponent: 2, rowBytes: 4, colorSpaceFamily: 'Indexed', jpeg: undefined },
       ],
       [
         'a 1-bit DeviceGray image whose row rounds up to a byte (ISO 32000-1:2008, 8.9.3)',
         () => gray(3, 4, 1),
-        { width: 3, height: 4, components: 1, bitsPerComponent: 1, rowBytes: 1, colorSpaceFamily: 'DeviceGray' },
+        { width: 3, height: 4, components: 1, bitsPerComponent: 1, rowBytes: 1, colorSpaceFamily: 'DeviceGray', jpeg: undefined },
       ],
       [
         'an image mask, which has no colour space (ISO 32000-1:2008, 8.9.6.2)',
         () => ({ Width: pdfInteger(10), Height: pdfInteger(3), ImageMask: { kind: 'boolean', value: true } }),
-        { width: 10, height: 3, components: 1, bitsPerComponent: 1, rowBytes: 2, colorSpaceFamily: undefined },
+        { width: 10, height: 3, components: 1, bitsPerComponent: 1, rowBytes: 2, colorSpaceFamily: undefined, jpeg: undefined },
       ],
       [
         'a Separation image',
         document => ({ ...gray(6, 2, 4), ColorSpace: pdfArray([pdfName('Separation'), pdfName('Spot'), pdfName('DeviceCMYK'), tint(document)]) }),
-        { width: 6, height: 2, components: 1, bitsPerComponent: 4, rowBytes: 3, colorSpaceFamily: 'Separation' },
+        { width: 6, height: 2, components: 1, bitsPerComponent: 4, rowBytes: 3, colorSpaceFamily: 'Separation', jpeg: undefined },
       ],
       [
         'a DeviceN image of five colorants',
         document => ({ ...gray(2, 3), ColorSpace: pdfArray([pdfName('DeviceN'), inkNames(5), pdfName('DeviceCMYK'), tint(document)]) }),
-        { width: 2, height: 3, components: 5, bitsPerComponent: 8, rowBytes: 10, colorSpaceFamily: 'DeviceN' },
+        { width: 2, height: 3, components: 5, bitsPerComponent: 8, rowBytes: 10, colorSpaceFamily: 'DeviceN', jpeg: undefined },
       ],
       [
         'a Lab image',
@@ -845,7 +850,7 @@ describe('imageRows', () => {
           ...gray(4, 2),
           ColorSpace: pdfArray([pdfName('Lab'), pdfDictionary(dictionaryOf({ WhitePoint: pdfArray([pdfInteger(1), pdfInteger(1), pdfInteger(1)]) }))]),
         }),
-        { width: 4, height: 2, components: 3, bitsPerComponent: 8, rowBytes: 12, colorSpaceFamily: 'Lab' },
+        { width: 4, height: 2, components: 3, bitsPerComponent: 8, rowBytes: 12, colorSpaceFamily: 'Lab', jpeg: undefined },
       ],
     ])('gives the layout of %s, which its rows have', (_name, entries, expected) => {
       const document = load();
@@ -853,6 +858,21 @@ describe('imageRows', () => {
       const rows = document.imageRows(reference);
       expect(layoutOf(rows)).toStrictEqual(expected);
       expect([...rows].map(row => row.length)).toStrictEqual(Array.from({ length: expected.height }, () => expected.rowBytes));
+    });
+
+    it('gives no JPEG header fields for a FlateDecode image', () => {
+      const document = load();
+      const rows = document.imageRows(addImage(document, { ...rgb(2, 3), ...flate() }, deflateZlib(concat(sampleRows(6, 3, 11)))));
+      expect(layoutOf(rows)).toStrictEqual({
+        width: 2,
+        height: 3,
+        components: 3,
+        bitsPerComponent: 8,
+        rowBytes: 6,
+        colorSpaceFamily: 'DeviceRGB',
+        jpeg: undefined,
+      });
+      expect([...rows]).toStrictEqual(sampleRows(6, 3, 11));
     });
 
     it('gives the layout before the first row, reading nothing from the source and following nothing more', () => {
@@ -891,7 +911,7 @@ describe('imageRows', () => {
       reads.length = 0;
       const fields = layoutOf(rows);
       expect([fields, reads, numbers]).toStrictEqual([
-        { width: 2, height: 3, components: 3, bitsPerComponent: 8, rowBytes: 6, colorSpaceFamily: 'ICCBased' },
+        { width: 2, height: 3, components: 3, bitsPerComponent: 8, rowBytes: 6, colorSpaceFamily: 'ICCBased', jpeg: undefined },
         [],
         follows,
       ]);
@@ -1058,6 +1078,20 @@ describe('imageRows', () => {
     const CMYK_FRAME = { width: 16, height: 8, sampling: [0x11, 0x11, 0x11, 0x11] };
     const CMYK = sequential(CMYK_FRAME, [ADOBE_YCCK]);
     const PROGRESSIVE = progressive({ width: 16, height: 16 });
+    // The rows of GREY with a SOF height of 0 and a DNL segment of 24 lines after the first scan (ITU-T T.81 (1992), B.2.5).
+    const DNL = dcJpeg({ width: 16, height: 24, differences: differencesOf({ width: 16, height: 24 }), dnl: { frameHeight: 0, lines: 24 } });
+    // Three components whose identifiers are 'R', 'G' and 'B' rather than their indices, with no Adobe or JFIF marker (ITU-T T.81 (1992), B.2.2).
+    const NAMED_IDS = [0x52, 0x47, 0x42];
+    const NAMED_RGB = jpeg(
+      [Q_EIGHT, DC_CATEGORIES, AC_EOB, sof({ width: 8, height: 8, components: NAMED_IDS.map(id => [id, 0x11, 0]) }), sos(NAMED_IDS.map(id => [id, 0x00]))],
+      entropyBytes([10, -5, 7].map(difference => `${dcBits(difference)}0`).join('')),
+    );
+    // The same Adobe segment with transform 0, the samples as stored.
+    const ADOBE_STORED = segment(0xee, [0x41, 0x64, 0x6f, 0x62, 0x65, 0, 100, 0, 0, 0, 0, 0]);
+    const CMYK_STORED = sequential(CMYK_FRAME, [ADOBE_STORED]);
+    const TEN_SCANS = dcRefinementJpeg(10);
+    const GREY_COMPONENT = { id: 1, horizontal: 1, vertical: 1, quantizationTable: 0 };
+    const CMYK_COMPONENTS = [1, 2, 3, 4].map(id => ({ id, horizontal: 1, vertical: 1, quantizationTable: 0 }));
 
     it('decodes every fixture to rows its colour transform changes, so that a read under the wrong transform differs', () => {
       expect(decoded(SUBSAMPLED)).not.toStrictEqual(decoded(SUBSAMPLED, 0));
@@ -1093,15 +1127,194 @@ describe('imageRows', () => {
       expect(rows).toStrictEqual(decoded(GREY));
     });
 
+    // Each frame differs from the others in its scans, its coefficient bytes, its SOF height and DNL, its component identifiers and sampling, or its Adobe transform, so that a field read from another frame or another field fails.
     it.each<readonly [string, string, Uint8Array, ImageRowsLayout]>([
-      ['a grey', 'DeviceGray', GREY, { width: 16, height: 24, components: 1, bitsPerComponent: 8, rowBytes: 16, colorSpaceFamily: 'DeviceGray' }],
-      ['an RGB', 'DeviceRGB', SUBSAMPLED, { width: 32, height: 16, components: 3, bitsPerComponent: 8, rowBytes: 96, colorSpaceFamily: 'DeviceRGB' }],
-      ['a CMYK', 'DeviceCMYK', CMYK, { width: 16, height: 8, components: 4, bitsPerComponent: 8, rowBytes: 64, colorSpaceFamily: 'DeviceCMYK' }],
-    ])('gives the layout of %s frame, not Width and Height, before the first row', (_name, space, data, expected) => {
+      [
+        'a sequential grey',
+        'DeviceGray',
+        GREY,
+        {
+          width: 16,
+          height: 24,
+          components: 1,
+          bitsPerComponent: 8,
+          rowBytes: 16,
+          colorSpaceFamily: 'DeviceGray',
+          jpeg: { scans: 1, coefficientBytes: 0, sofHeight: 24, hasDnl: false, frameComponents: [GREY_COMPONENT], adobeColorTransform: undefined },
+        },
+      ],
+      [
+        'a 10-scan progressive grey',
+        'DeviceGray',
+        TEN_SCANS,
+        {
+          width: 16,
+          height: 16,
+          components: 1,
+          bitsPerComponent: 8,
+          rowBytes: 16,
+          colorSpaceFamily: 'DeviceGray',
+          jpeg: { scans: 10, coefficientBytes: 512, sofHeight: 16, hasDnl: false, frameComponents: [GREY_COMPONENT], adobeColorTransform: undefined },
+        },
+      ],
+      [
+        'a DNL grey',
+        'DeviceGray',
+        DNL,
+        {
+          width: 16,
+          height: 24,
+          components: 1,
+          bitsPerComponent: 8,
+          rowBytes: 16,
+          colorSpaceFamily: 'DeviceGray',
+          jpeg: { scans: 1, coefficientBytes: 0, sofHeight: 0, hasDnl: true, frameComponents: [GREY_COMPONENT], adobeColorTransform: undefined },
+        },
+      ],
+      [
+        'a 4:2:0 RGB',
+        'DeviceRGB',
+        SUBSAMPLED,
+        {
+          width: 32,
+          height: 16,
+          components: 3,
+          bitsPerComponent: 8,
+          rowBytes: 96,
+          colorSpaceFamily: 'DeviceRGB',
+          jpeg: {
+            scans: 1,
+            coefficientBytes: 0,
+            sofHeight: 16,
+            hasDnl: false,
+            frameComponents: [
+              { id: 1, horizontal: 2, vertical: 2, quantizationTable: 0 },
+              { id: 2, horizontal: 1, vertical: 1, quantizationTable: 0 },
+              { id: 3, horizontal: 1, vertical: 1, quantizationTable: 0 },
+            ],
+            adobeColorTransform: undefined,
+          },
+        },
+      ],
+      [
+        'an R, G and B identified RGB',
+        'DeviceRGB',
+        NAMED_RGB,
+        {
+          width: 8,
+          height: 8,
+          components: 3,
+          bitsPerComponent: 8,
+          rowBytes: 24,
+          colorSpaceFamily: 'DeviceRGB',
+          jpeg: {
+            scans: 1,
+            coefficientBytes: 0,
+            sofHeight: 8,
+            hasDnl: false,
+            frameComponents: [
+              { id: 82, horizontal: 1, vertical: 1, quantizationTable: 0 },
+              { id: 71, horizontal: 1, vertical: 1, quantizationTable: 0 },
+              { id: 66, horizontal: 1, vertical: 1, quantizationTable: 0 },
+            ],
+            adobeColorTransform: undefined,
+          },
+        },
+      ],
+      [
+        'a YCCK',
+        'DeviceCMYK',
+        CMYK,
+        {
+          width: 16,
+          height: 8,
+          components: 4,
+          bitsPerComponent: 8,
+          rowBytes: 64,
+          colorSpaceFamily: 'DeviceCMYK',
+          jpeg: { scans: 1, coefficientBytes: 0, sofHeight: 8, hasDnl: false, frameComponents: CMYK_COMPONENTS, adobeColorTransform: 2 },
+        },
+      ],
+      [
+        'a stored CMYK',
+        'DeviceCMYK',
+        CMYK_STORED,
+        {
+          width: 16,
+          height: 8,
+          components: 4,
+          bitsPerComponent: 8,
+          rowBytes: 64,
+          colorSpaceFamily: 'DeviceCMYK',
+          jpeg: { scans: 1, coefficientBytes: 0, sofHeight: 8, hasDnl: false, frameComponents: CMYK_COMPONENTS, adobeColorTransform: 0 },
+        },
+      ],
+    ])('gives the layout of %s frame, not Width and Height, with its header fields, before the first row', (_name, space, data, expected) => {
       const document = load();
       const rows = document.imageRows(addImage(document, dct(space, 5, 7), data));
       expect(layoutOf(rows)).toStrictEqual(expected);
       expect([...rows].map(row => row.length)).toStrictEqual(Array.from({ length: expected.height }, () => expected.rowBytes));
+    });
+
+    it('gives the header fields of a JPEG behind another filter', () => {
+      const document = load();
+      const rows = document.imageRows(addImage(document, dct('DeviceGray', 16, 24, ['FlateDecode', 'DCTDecode']), deflateZlib(TEN_SCANS)));
+      expect(rows.jpeg).toStrictEqual({
+        scans: 10,
+        coefficientBytes: 512,
+        sofHeight: 16,
+        hasDnl: false,
+        frameComponents: [GREY_COMPONENT],
+        adobeColorTransform: undefined,
+      });
+    });
+
+    it('gives the header fields before the first row, charging nothing and following no more than before', () => {
+      const document = load();
+      // An indirect ColorTransform, which the call follows and reports (ISO 32000-1:2008, 7.4.8, Table 13).
+      const transform = document.object(pdfInteger(0));
+      const reference = addImage(document, { ...dct('DeviceCMYK', 16, 8), DecodeParms: pdfDictionary(dictionaryOf({ ColorTransform: transform })) }, CMYK);
+      const budget = createBudget([document]);
+      const [numbers, rows] = budget.run(() => observe(onIndirectRead => document.imageRows(reference, { onIndirectRead })));
+      const fields = budget.run(() => rows.jpeg);
+      expect([fields, numbers, budget.processedBytes.spent]).toStrictEqual([
+        { scans: 1, coefficientBytes: 0, sofHeight: 8, hasDnl: false, frameComponents: CMYK_COMPONENTS, adobeColorTransform: 2 },
+        [transform.objectNumber],
+        0,
+      ]);
+      // The rows, read in the budget's entry, charge it the encoded bytes and 8 rows of 64 bytes, and follow nothing more.
+      expect([budget.run(() => [...rows]), numbers, budget.processedBytes.spent]).toStrictEqual([decoded(CMYK), [transform.objectNumber], CMYK.length + 512]);
+    });
+
+    // The charge the header fields give for DCTDecode alone: the encoded bytes, then the coefficient bytes once per scan, then rowBytes for each row of an MCU row of 8 rows, each charged when its first row is read.
+    it.each<readonly [string, Uint8Array, number, number, number]>([
+      ['a 10-scan', TEN_SCANS, 230, 5478, 5606],
+      ['a 2-scan', dcRefinementJpeg(2), 142, 1294, 1422],
+    ])('reads %s progressive frame within the charge its header fields give, and a byte less stops it', (_name, data, encoded, firstRow, everyRow) => {
+      const document = load();
+      const reference = addImage(document, dct('DeviceGray', 16, 16), data);
+      const { jpeg: fields, rowBytes } = document.imageRows(reference);
+      expect(data.length).toBe(encoded);
+      expect(fields === undefined ? undefined : encoded + fields.coefficientBytes * fields.scans + rowBytes * 8).toBe(firstRow);
+      expect(fields === undefined ? undefined : encoded + fields.coefficientBytes * fields.scans + rowBytes * 16).toBe(everyRow);
+      const read = (maxProcessedBytes: number) => {
+        const { rows, error } = rowsUntilError(document.imageRows(reference, { maxProcessedBytes }));
+        return { rows: rows.length, error: error instanceof ResourceLimitError ? error.reason : error };
+      };
+      expect([read(firstRow - 1), read(firstRow), read(everyRow - 1), read(everyRow)]).toStrictEqual([
+        { rows: 0, error: 'max-processed-bytes' },
+        { rows: 8, error: 'max-processed-bytes' },
+        { rows: 8, error: 'max-processed-bytes' },
+        { rows: 16, error: undefined },
+      ]);
+    });
+
+    it.each<readonly [string, Uint8Array]>([
+      ['the 10-scan frame', TEN_SCANS],
+      ['the 2-scan frame', dcRefinementJpeg(2)],
+    ])('decodes %s to the rows decodeJpeg gives', (_name, data) => {
+      const document = load();
+      expect(readRows(document, addImage(document, dct('DeviceGray', 16, 16), data))).toStrictEqual(decoded(data));
     });
 
     it.each<readonly [string, string, Uint8Array, number]>([
