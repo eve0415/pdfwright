@@ -3,6 +3,7 @@ import type { LexContext, LexLimits } from '../parse/lexer.ts';
 import type { XrefEntry, XrefSection } from './xrefSection.ts';
 
 import { currentMeter } from '../document/operation.ts';
+import { allocate } from '../error/allocation.ts';
 import { DEFAULT_LEX_LIMITS, Lexer, isTokenLimit } from '../parse/lexer.ts';
 import { chargeLexer } from '../parse/parseObject.ts';
 
@@ -23,9 +24,15 @@ export interface IndexEntry {
   readonly generation: number;
 }
 
-const TYPES: Readonly<Record<XrefEntry['type'], IndexType>> = { free: FREE, file: IN_FILE, compressed: COMPRESSED };
+/** The type of an entry a section lists: free, in the file or in an object stream. */
+export type EntryType = typeof FREE | typeof IN_FILE | typeof COMPRESSED;
+
+const TYPES: Readonly<Record<XrefEntry['type'], EntryType>> = { free: FREE, file: IN_FILE, compressed: COMPRESSED };
 
 const ABSENT_ENTRY: IndexEntry = { type: ABSENT, location: 0, generation: 0 };
+
+// The layout the index takes: numbering that is dense enough is indexed directly by object number.
+const isDense = (size: number, entries: number): boolean => size <= 4 * entries + 1024;
 
 /**
  * The merged cross-reference information, one entry per object number, in typed arrays.
@@ -42,6 +49,8 @@ export class ObjectIndex {
   private largeIndexes: Map<number, number> | undefined;
   /** 1 for each slot whose in-file entry has been checked against its object's header, once checks are deferred; undefined while every entry is taken as checked. */
   private checkedHeaders: Uint8Array | undefined;
+  /** The slots `append` has filled. */
+  private appended = 0;
 
   private constructor(size: number, numbers: Uint32Array | undefined, count: number) {
     this.size = size;
@@ -58,10 +67,10 @@ export class ObjectIndex {
       highest = Math.max(highest, entry.objectNumber);
     }
     const size = highest + 1;
-    if (size <= 4 * entries.length + 1024) {
+    if (isDense(size, entries.length)) {
       const index = new ObjectIndex(size, undefined, size);
       for (const entry of entries) {
-        index.fill(entry.objectNumber, entry, shift);
+        index.fill(entry.objectNumber, TYPES[entry.type], entry.location, entry.generation, shift);
       }
       return index;
     }
@@ -75,7 +84,7 @@ export class ObjectIndex {
       unique.length,
     );
     for (const [slot, item] of unique.entries()) {
-      index.fill(slot, item.entry, shift);
+      index.fill(slot, TYPES[item.entry.type], item.entry.location, item.entry.generation, shift);
     }
     return index;
   }
@@ -88,23 +97,39 @@ export class ObjectIndex {
     );
   }
 
+  /** An empty index for `count` entries whose object numbers are below `size`, which `append` fills in increasing order of object number. */
+  static ascending(size: number, count: number): ObjectIndex {
+    return isDense(size, count)
+      ? new ObjectIndex(size, undefined, size)
+      : new ObjectIndex(size, allocate(Uint32Array, count, 'the object numbers of the cross-reference index'), count);
+  }
+
+  /** Adds the entry of `objectNumber`, which is above that of every entry appended before it, to an index made by `ascending`. */
+  append(objectNumber: number, type: EntryType, location: number, generation: number): void {
+    const { numbers } = this;
+    const slot = numbers === undefined ? objectNumber : this.appended++;
+    if (numbers !== undefined) {
+      numbers[slot] = objectNumber;
+    }
+    this.fill(slot, type, location, generation, 0);
+  }
+
   get dense(): boolean {
     return this.numbers === undefined;
   }
 
-  private fill(slot: number, entry: XrefEntry, shift: number): void {
+  private fill(slot: number, type: EntryType, location: number, generation: number, shift: number): void {
     if (this.types[slot] !== ABSENT) {
       return;
     }
-    const type = TYPES[entry.type];
     this.types[slot] = type;
-    this.locations[slot] = type === IN_FILE ? entry.location + shift : entry.location;
+    this.locations[slot] = type === IN_FILE ? location + shift : location;
     // ISO 32000-1:2008, 7.5.6: "the most recent copy of each object shall be the one accessed", so only the entry that wins is held; Table 18 bounds no index within an object stream, so one above MAX_GENERATION is kept exactly and reading the member refuses an index no member has.
-    if (entry.type === 'compressed' && entry.generation > MAX_GENERATION) {
+    if (type === COMPRESSED && generation > MAX_GENERATION) {
       this.largeIndexes ??= new Map();
-      this.largeIndexes.set(slot, entry.generation);
+      this.largeIndexes.set(slot, generation);
     } else {
-      this.generations[slot] = entry.generation;
+      this.generations[slot] = generation;
     }
   }
 
