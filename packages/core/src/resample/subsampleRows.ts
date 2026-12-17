@@ -31,7 +31,7 @@ export interface NearestSteps {
 
 /**
  * Steps through floor((2i + 1) × source / (2 × target)) for i = 0, 1, … with integers only: the quotient and remainder of (2i + 1) × source by 2 × target, which grow by floor(source / target) and 2 × (source mod target) each step, carrying once when the remainder reaches 2 × target.
- * Every value it computes is below 4 × target or at most source, so it is exact while 4 × target and source are at most 2^53. Internal.
+ * For i below target, each index it returns is below source and each remainder below 4 × target, so those are exact while 4 × target and source are at most 2^53. Internal.
  */
 export const nearestSteps = (source: number, target: number): NearestSteps => {
   const twice = target * 2;
