@@ -1,14 +1,16 @@
+import type { LoadOptions } from '../document/loadDocument.ts';
 import type { RenderPageOptions } from './renderPage.ts';
 
 import { describe, expect, it } from 'vitest';
 
 import { createBudget } from '../document/budget.ts';
+import { HeldBytes } from '../document/heldBytes.ts';
 import { loadDocument } from '../document/loadDocument.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { streamBody } from '../testing/pdfBuilder.ts';
 import { textPdfBytes } from '../testing/textPdf.ts';
 
-import { renderPage } from './renderPage.ts';
+import { renderPage, renderPageInterpreted } from './renderPage.ts';
 
 const OPTIONS: RenderPageOptions = { size: { kind: 'resolution', pixelsPerInch: 72 } };
 
@@ -26,9 +28,9 @@ interface Rendered {
   readonly later: number;
 }
 
-// Renders the first page of a freshly loaded `bytes` under `options`, and then again without them.
-const rendered = (options: RenderPageOptions, bytes = twoFills()): Rendered => {
-  const document = loadDocument(bytes);
+// Renders the first page of `bytes`, freshly loaded under `load`, under `options`, and then again without them.
+const rendered = (options: RenderPageOptions, bytes = twoFills(), load: LoadOptions = {}): Rendered => {
+  const document = loadDocument(bytes, load);
   const first = createBudget([document]);
   const page = first.run(() => renderPage(document, 0, { ...OPTIONS, ...options }));
   const second = createBudget([document]);
@@ -41,10 +43,10 @@ const rendered = (options: RenderPageOptions, bytes = twoFills()): Rendered => {
   };
 };
 
-// The class, reason and holder of what a render of `bytes` under `maxHeldBytes` throws, the holder being what its detail names before "would hold"; undefined when it renders.
-const refusal = (maxHeldBytes: number, bytes = twoFills()): readonly [boolean, string, string | undefined] | undefined => {
+// The class, reason and holder of what a render of `bytes`, loaded under `load`, under `maxHeldBytes` throws, the holder being what its detail names before "would hold"; undefined when it renders.
+const refusal = (maxHeldBytes: number | undefined, bytes = twoFills(), load: LoadOptions = {}): readonly [boolean, string, string | undefined] | undefined => {
   try {
-    renderPage(loadDocument(bytes), 0, { ...OPTIONS, maxHeldBytes });
+    renderPage(loadDocument(bytes, load), 0, maxHeldBytes === undefined ? OPTIONS : { ...OPTIONS, maxHeldBytes });
   } catch (error: unknown) {
     if (!(error instanceof Error)) {
       throw error;
@@ -160,10 +162,79 @@ describe('renderPage maxHeldBytes', () => {
     expect(rendered({ maxHeldBytes: Number.MAX_SAFE_INTEGER })).toStrictEqual(unbounded);
   });
 
+  it('takes the smaller of its own bound and the document cap LoadOptions.maxHeldBytes sets, refusing one byte below the peak of what the call cannot drop under either', () => {
+    // 10,739 bytes: the peak of what the call holds outside its paints, as above.
+    const skipped = [
+      ['paint-not-drawn', 'max-held-bytes'],
+      ['paint-not-drawn', 'max-held-bytes'],
+    ];
+    expect([refusal(10_739, twoFills(), { maxHeldBytes: 10_738 }), refusal(10_738, twoFills(), { maxHeldBytes: 10_739 })]).toStrictEqual([
+      heldBy('The content interpretation'),
+      heldBy('The content interpretation'),
+    ]);
+    expect(rendered({ maxHeldBytes: 10_739 }, twoFills(), { maxHeldBytes: 10_739 }).warnings).toStrictEqual(skipped);
+    // The cap alone bounds a call that sets no bound of its own.
+    expect([rendered({}, twoFills(), { maxHeldBytes: 10_739 }).warnings, refusal(undefined, twoFills(), { maxHeldBytes: 10_738 })]).toStrictEqual([
+      skipped,
+      heldBy('The content interpretation'),
+    ]);
+  });
+
   it('gives the same result on a document an earlier call filled the caches of, which it drops to make room', () => {
     const document = loadDocument(twoFills());
     renderPage(document, 0, OPTIONS);
     const warm = renderPage(document, 0, { ...OPTIONS, maxHeldBytes: 18_163 });
     expect([[...warm.rgba], warm.warnings]).toStrictEqual([unbounded.rgba, []]);
   });
+});
+
+describe('renderPage maxHeldBytes inside another bounded call on the document', () => {
+  // A 4 by 2 point page showing one glyph of a font with no program, so that fontProvider is asked for it while the call holds 11,257 bytes, and a 100 by 100 point page with no content, whose page buffer, 40,000 bytes, is all its render holds of its own beside the 2,896 bytes the document's holders count: its cross-reference index of 101 object numbers and the one warning it kept at load. With no parsed object kept between reads, the document's caches count nothing, so no reservation is made room for by dropping them.
+  const bytes = textPdfBytes({
+    pages: [
+      { content: 'BT 1 1 Td /F 1 Tf (A) Tj ET', resources: '/Font<</F 100 0 R>>', entries: '/CropBox[0 0 4 2]' },
+      { content: '', entries: '/CropBox[0 0 100 100]' },
+    ],
+    objects: [{ number: 100, body: '<</Type/Font/Subtype/TrueType/BaseFont/Missing/Encoding/WinAnsiEncoding/FirstChar 65/LastChar 65/Widths[500]>>' }],
+  });
+  const load = { parsedObjectCacheBytes: 0 } as const satisfies LoadOptions;
+  // 11,257 bytes the outer call holds when fontProvider is asked, plus the 40,000 the inner call holds of its own at its peak, recorded from each call: more than the outer call's own peak of 12,491 bytes, and less than the sum with the document's holders counted again.
+  const together = 11_257 + 40_000;
+
+  it('counts the inner call in the outer ledger, the document holders once', () => {
+    const document = loadDocument(bytes, load);
+    const held = new HeldBytes({ maxBytes: together, reason: 'max-held-bytes', call: 'renderPage' });
+    const fontProvider = (): undefined => {
+      renderPage(document, 1, { ...OPTIONS, maxHeldBytes: Number.MAX_SAFE_INTEGER });
+      return undefined;
+    };
+    renderPageInterpreted(document, 0, { ...OPTIONS, fontProvider }, () => undefined, undefined, held);
+    expect([held.peakBytes, held.usedBytes]).toStrictEqual([together, 0]);
+  });
+
+  type Settings = readonly [RenderPageOptions, RenderPageOptions, LoadOptions];
+  // Where the outer bound is set, as the outer call's options, the inner call's and the document's for a bound of `bound`.
+  const placements: ReadonlyArray<readonly [string, (bound: number) => Settings]> = [
+    ['on the outer call, the inner call bounded too', bound => [{ maxHeldBytes: bound }, { maxHeldBytes: Number.MAX_SAFE_INTEGER }, load]],
+    ['on the outer call alone', bound => [{ maxHeldBytes: bound }, {}, load]],
+    ['as the document cap, which bounds both calls', bound => [{}, {}, { ...load, maxHeldBytes: bound }]],
+  ];
+  const nested = ([outer, inner, loadOptions]: Settings): ReturnType<typeof renderPage> => {
+    const document = loadDocument(bytes, loadOptions);
+    const fontProvider = (): undefined => {
+      renderPage(document, 1, { ...OPTIONS, ...inner });
+      return undefined;
+    };
+    return renderPage(document, 0, { ...OPTIONS, ...outer, fontProvider });
+  };
+
+  it.each(placements)(
+    'renders when the two calls together reach the outer bound set %s, and refuses one byte below it, naming the inner page buffer',
+    (_, place) => {
+      expect(nested(place(together)).warnings.map(({ kind }) => kind)).toStrictEqual(['font-not-drawn']);
+      expect(() => nested(place(together - 1))).toThrow(ResourceLimitError);
+      expect(() => nested(place(together - 1))).toThrow(expect.objectContaining({ reason: 'max-held-bytes' }));
+      expect(() => nested(place(together - 1))).toThrow(/^The page buffer would hold /u);
+    },
+  );
 });

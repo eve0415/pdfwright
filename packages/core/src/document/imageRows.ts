@@ -1,5 +1,6 @@
 import type { WorkMeter } from '../error/workBudget.ts';
 import type { StreamFilter } from '../filter/decodeStream.ts';
+import type { DecodedJpeg } from '../jpeg/decodeJpeg.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfObject, PdfReference } from '../object/pdfObject.ts';
 import type { ReadonlyPdfObject } from '../object/publicObject.ts';
@@ -97,7 +98,15 @@ export interface ImageRowsLayout {
   readonly rowBytes: number;
   /** The family of ColorSpace, undefined for an image mask, which has none (8.9.6.2). */
   readonly colorSpaceFamily: ImageColorSpaceFamily | undefined;
+  /**
+   * For an image whose last filter is DCTDecode, what the JPEG's headers give, as `decodeJpeg` reports it: the scans of the frame (ITU-T T.81 (1992), B.2.3, and Annex G for a progressive frame), the bytes of coefficients the frame keeps, which each scan charges again, the SOF height and whether a DNL segment gives the height instead (B.2.2 and B.2.5), the SOF components with their identifiers (B.2.2), and the transform of an Adobe APP14 segment (Adobe Technical Note #5116), which overrides ColorTransform (ISO 32000-1:2008, 7.4.8, Table 13); undefined for any other image. The call reads them with the headers, so reading them follows, charges and reports nothing more.
+   * They give what the rows charge. For DCTDecode alone, a read of every row charges `encoded + coefficientBytes × scans + rowBytes × height` processed bytes, where `encoded` is the byte length of the stream's data as read, bytes after the EOI marker included, not its Length entry, which can be indirect or corrected; the first row charges all of it up to the end of its MCU row, and each later MCU row charges its own rows when its first row is read. After other filters, the call charges their input and output, and the rows charge `coefficientBytes × scans` and their own output.
+   */
+  readonly jpeg: ImageRowsJpegLayout | undefined;
 }
+
+/** The fields of a JPEG's headers that the rows of a DCTDecode image give, named and described as `DecodedJpeg` names and describes them. */
+export type ImageRowsJpegLayout = Pick<DecodedJpeg, 'scans' | 'coefficientBytes' | 'sofHeight' | 'hasDnl' | 'frameComponents' | 'adobeColorTransform'>;
 
 /** The rows of an image, top first, with their layout as fields the call resolved, so that reading a field follows, charges and reports nothing. */
 export interface ImageRows extends Generator<Uint8Array<ArrayBuffer>>, ImageRowsLayout {}
@@ -303,6 +312,14 @@ const openJpegImage = (image: JpegImage): OpenedImageRows => {
     bitsPerComponent: 8,
     rowBytes,
     colorSpaceFamily: image.colorSpaceFamily,
+    jpeg: {
+      scans: jpeg.scans,
+      coefficientBytes: jpeg.coefficientBytes,
+      sofHeight: jpeg.sofHeight,
+      hasDnl: jpeg.hasDnl,
+      frameComponents: jpeg.frameComponents,
+      adobeColorTransform: jpeg.adobeColorTransform,
+    },
   };
   const rows = function* (): Generator<Uint8Array<ArrayBuffer>> {
     const meter = runningMeter;
@@ -400,7 +417,7 @@ export const openImageRows = (
   }
   // The producer is the one the stream has now, so that an edit before the first row, which can drop or replace it, cannot pair its data with these filters and this geometry.
   const generate = objects.streamGenerator(reference.objectNumber);
-  const layout = { width, height, components, bitsPerComponent, rowBytes: size, colorSpaceFamily: family };
+  const layout = { width, height, components, bitsPerComponent, rowBytes: size, colorSpaceFamily: family, jpeg: undefined };
   const rows = function* (): Generator<Uint8Array<ArrayBuffer>> {
     // Each step of the read can run under different budgets, so every charge goes to the meter of the step that makes it.
     const meter = runningMeter;

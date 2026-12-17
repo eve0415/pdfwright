@@ -145,6 +145,11 @@ export interface LoadOptions {
    * Never reached for a Uint8Array or an array of them, which are not read; a value other than a non-negative safe integer or `Infinity` throws InvalidArgumentError for any input.
    */
   maxSourceReadBytes?: number;
+  /**
+   * The most bytes every call on the document that takes a `maxHeldBytes` option may hold at once as its holders count them, a non-negative safe integer or `Infinity`: each such call, `renderPage` among them, runs under the smaller of its own option and this cap, so that one value set here bounds them all (CWE-770). Unbounded by default and when `null` or `Infinity`, the value `limits` reports for an unbounded cap.
+   * A bounded call made while another bounded call on the document runs, such as from a `fontProvider` callback, counts what it holds in its own bound and in the enclosing call's, so that the cap bounds what the calls hold together; what the document holds is counted once, in the outermost call. Any other value throws InvalidArgumentError naming the option.
+   */
+  maxHeldBytes?: number;
   /** A page tree whose Count disagrees with its leaves: throw ('error', the default) or use the leaves. */
   pageCountMismatch?: 'error' | 'use-leaves';
   /** A reference whose generation differs from its object's in-use entry: throw ('error', the default) or read it as null. */
@@ -199,6 +204,8 @@ export interface DocumentLimits {
   /** `Infinity` when the option was absent, null or `Infinity`, which leaves the allowance unbounded; the option accepts it back. */
   readonly maxSourceReadBytes: number;
   readonly maxRecoveredObjects: number;
+  /** `Infinity` when the option was absent, null or `Infinity`, which leaves the cap unbounded; the option accepts it back. */
+  readonly maxHeldBytes: number;
 }
 
 /** A read of the source a loaded document is about to make: the parse of object `objectNumber` where the index locates it, or the decode of object stream `objectNumber`, whose object is at `offset` in the file. A read the caches serve is not made, so it is not reported. */
@@ -317,7 +324,7 @@ export interface LoadedDocument {
   encodedStream: (reference: PdfReference) => EncodedStream;
   /**
    * Reads an image XObject's rows one at a time, top first, each `ceil(Width × components × BitsPerComponent / 8)` bytes of packed samples (ISO 32000-1:2008, 8.9.3), or for a DCTDecode image the JPEG frame's width times its components, with the filters and their predictors undone, holding one row and each filter's working bytes rather than the decoded image, and for a converted image the whole encoded data the read generates. Each row is a fresh array the caller owns. A row the engine cannot allocate, which an `options.maxRowBytes` above the default can admit, throws ResourceLimitError with reason `allocation-failed` from the step that reads it, which `mustPropagate` lets through.
-   * The generator carries the layout of the rows as `ImageRowsLayout` describes it, `width`, `height`, `components`, `bitsPerComponent`, `rowBytes` and `colorSpaceFamily`, which the call resolves before it returns, so reading them follows, charges and reports nothing; for a DCTDecode image, `width`, `height` and `rowBytes` give the JPEG frame. An Indexed image's samples are indices into its lookup table (ISO 32000-1:2008, 8.6.6.3): Decode maps each to its index (8.9.5.2, Table 90) and the caller expands it through the table before averaging; for every other family Decode is the caller's to apply to the codes, after averaging when it downscales, so a DeviceGray image with `/Decode [1 0]` reads code 0 as white.
+   * The generator carries the layout of the rows as `ImageRowsLayout` describes it, `width`, `height`, `components`, `bitsPerComponent`, `rowBytes`, `colorSpaceFamily` and `jpeg`, which the call resolves before it returns, so reading them follows, charges and reports nothing; for a DCTDecode image, `width`, `height` and `rowBytes` give the JPEG frame, and `jpeg` gives the fields of its headers from which a caller computes what the rows charge, undefined for any other image. An Indexed image's samples are indices into its lookup table (ISO 32000-1:2008, 8.6.6.3): Decode maps each to its index (8.9.5.2, Table 90) and the caller expands it through the table before averaging; for every other family Decode is the caller's to apply to the codes, after averaging when it downscales, so a DeviceGray image with `/Decode [1 0]` reads code 0 as white.
    * The call resolves the stream, its filters, its geometry and the decode parameters its filters read, telling `options.onIndirectRead` of each indirect reference it follows, and checks `options`, those decode parameters and every row size, throwing what any of them refuses, as `decodeStream` would refuse the decode parameters, before it returns. Rows are decoded as the generator is read: each step runs under budgets of the document's limits, with `options.maxProcessedBytes` when it is lower, that the read keeps for itself across its steps, and a step run inside an entry of a budget from `createBudget` on the document charges that budget too, the image bytes of a conversion that generates the data included, which, once it has run out, refuses a step inside its entry before it decodes anything. A step run while a call on the document capped by its `maxProcessedBytes` option runs counts against that cap too. Through a filter that decodes, the read is charged the encoded data and every byte of each chunk of up to 64 KiB that a filter or predictor decodes, and decodes no chunk past the one that holds the last row but, with `options.onWarning` and a FlateDecode filter in the chain, those of the step after it, which `ImageRowsOptions.onWarning` describes, of at most 64 KiB, so a read of every row is charged less than `decodeStream` only when the decoded data runs past them; with no filter or the Identity crypt filter alone, nothing decodes, and the read is charged the encoded data once, bytes past the last row included, and nothing for the copy `decodeStream` charges when it copies the data.
    * Data that ends before Height rows yields every whole row and then throws ParseError with reason `image-truncated` whose offset is the length of the decoded data; a filter's own error for damaged data, such as a deflate stream cut short, ParseError with reason `stream-data` at the offset `decodeStream` reports, is thrown once the rows before it are yielded, unless every row came first. A filter that ends or fails reads on through the output of the filters before it, so that an earlier filter's error takes precedence as in `decodeStream`, but only while each of those outputs is within the document's `maxDecodedBytes`, past which `decodeStream` throws `max-decoded-bytes`; there the read throws the error of the filter that read on, or ends without one after that filter's end of data, and the rows it yielded stand, so it can yield rows `decodeStream` refuses. No chunk past the one that holds the last row is decoded without `options.onWarning`, and damage after the last row is not reported; with it, a limit, a stop or damage that the step after the last row meets ends the read without error, and FlateDecode trailer warnings go to `options.onWarning` only when every filter has reached its end within that step.
    * DCTDecode is read as the last filter, and its rows follow the JPEG frame, which takes precedence over Width and Height (ISO 32000-1:2008, 7.4.8 and 8.9.5.1 do not say which applies): the call decodes the filters before it whole, as `decodeStream` decodes them, charged to the call within `options.maxProcessedBytes` and `options.maxFilterOutputBytes`, and reads the JPEG's headers, throwing what `decodeJpeg` refuses in them, ParseError `image-invalid` for a BitsPerComponent other than 8 or a frame whose components are not the colour space's, ParseError `stream-filter` for a ColorTransform other than 0 or 1, and ResourceLimitError `max-row-bytes` for a frame row, its width times its components, past `options.maxRowBytes` and `max-coefficient-bytes` for coefficients past `options.maxCoefficientBytes`. The rows are the samples `decodeJpeg` decodes, one MCU row at a time, each charged before it is decoded, after the coefficient bytes of each scan of a frame that keeps them; the JPEG's own output does not count toward `options.maxFilterOutputBytes`. A sequential scan whose data ends early yields the rows decoded before it and then throws ParseError `image-truncated`. Data alone in a `RandomAccessSource` across pages is read a page at a time and no page after the one that holds the EOI marker is read, by the call for the headers and again by the rows.
@@ -483,6 +490,7 @@ interface LoadedParts {
   readonly asciiOnlyColorants: boolean;
   readonly documentLimits: DocumentLimits;
   readonly loadSpent: LoadedDocument['loadSpent'];
+  readonly maxHeldBytes: number;
 }
 
 const VERSION = pdfName('Version').bytes;
@@ -544,6 +552,7 @@ class LoadedPdf implements LoadedDocument {
       maxDecodedBytes: parts.maxDecodedBytes,
       ...parts.limits,
       maxNesting: parts.maxNesting,
+      maxHeldBytes: parts.maxHeldBytes,
       loadWarnings: parts.log.warnings.length,
       maxCarrierScanSteps: parts.maxCarrierScanSteps,
       lowerPdfX4Version: catalogLowered => {
@@ -1008,6 +1017,7 @@ const resourcesAbsence = (store: ObjectResolver): ((entry: PageEntry) => boolean
  */
 export const loadDocument = (input: Uint8Array | ReadonlyArray<Uint8Array> | RandomAccessSource, options: LoadOptions = {}): LoadedDocument => {
   const maxSourceReadBytes = unboundedCount(options.maxSourceReadBytes, 'maxSourceReadBytes');
+  const maxHeldBytes = unboundedCount(options.maxHeldBytes, 'maxHeldBytes');
   // What the source's reads count against when an operation on another document makes them, which holds neither the source's pages nor the document.
   const allowance: SourceAllowance = { maxSourceReadBytes };
   const source = new ByteSource(input, isOfferedSource(input) ? sourcePaging(options, allowance) : undefined);
@@ -1023,7 +1033,7 @@ export const loadDocument = (input: Uint8Array | ReadonlyArray<Uint8Array> | Ran
   const processedBytesOption = options.maxLoadProcessedBytes === undefined ? 'maxProcessedBytes' : 'maxLoadProcessedBytes';
   // The source stands for the document until it exists, so a load made inside another document's operation has its own budget. The load spends its own allowance, and the document keeps `limits` for every later call.
   return withOperation([source], { ...limits, maxProcessedBytes: maxLoadProcessedBytes, processedBytesOption }, () => {
-    const document = load(source, { options, limits, maxLoadProcessedBytes });
+    const document = load(source, { options, limits, maxLoadProcessedBytes, maxHeldBytes });
     registerSourceOwner(document, allowance);
     return document;
   });
@@ -1031,7 +1041,12 @@ export const loadDocument = (input: Uint8Array | ReadonlyArray<Uint8Array> | Ran
 
 const load = (
   source: ByteSource,
-  { options, limits, maxLoadProcessedBytes }: { options: LoadOptions; limits: LoadedParts['limits']; maxLoadProcessedBytes: number },
+  {
+    options,
+    limits,
+    maxLoadProcessedBytes,
+    maxHeldBytes,
+  }: { options: LoadOptions; limits: LoadedParts['limits']; maxLoadProcessedBytes: number; maxHeldBytes: number },
 ): LoadedDocument => {
   // One index of the source's endstream keywords and runs of white space serves the cross-reference streams and the document's reads.
   const endstreams = new EndstreamIndex(source);
@@ -1147,7 +1162,9 @@ const load = (
       maxImageBytes: limits.maxImageBytes,
       maxSourceReadBytes: limits.maxSourceReadBytes,
       maxRecoveredObjects: session.options.maxRecoveredObjects,
+      maxHeldBytes,
     }),
     loadSpent,
+    maxHeldBytes,
   });
 };

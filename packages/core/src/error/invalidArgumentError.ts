@@ -52,7 +52,7 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `font-face` — A face index or PostScript name selects no face of the font file, or a face index is not a safe integer of 0 or more.
  * - `font-language` — `embedFont` was given a language system for a horizontal handle, or one other than the language system of the vertical handle it already issued for the font.
  * - `line-break-input` — `lineBreaks` was given a text that is not a string, options that are not an object, or a `strictness` other than `strict`, `normal` and `loose`, which `argument` names.
- * - `wrap-text-input` — `wrapText` was given a text that is not a string, a measure that is not a function, a `maxWidth` that is not a number of 0 or more, options that are not an object, or a `strictness` other than `strict`, `normal` and `loose`, which `argument` names.
+ * - `wrap-text-input` — `wrapText` was given a text that is not a string, a measure that is not a function, a `maxWidth` that is not a number of 0 or more, options that are not an object, a `strictness` other than `strict`, `normal` and `loose`, or an `overflowWrap` other than `normal` and `anywhere`, which `argument` names.
  * - `wrap-text-width` — The measure given to `wrapText` returned a value that is not a finite number of 0 or more.
  * - `budget-documents` — `createBudget` was given no document, or a value `loadDocument` did not return.
  * - `budget-options` — `createBudget` was given options that are not a plain object, that name a limit that is not a non-negative safe integer, or whose `shouldStop` is not a function.
@@ -70,8 +70,8 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `png-page` — `encodePng` was given a page that is not an object, or whose `width`, `height` or `rgba` no PNG can be encoded from, which `argument` names.
  * - `png-options` — `encodePng` was given options that are not an object, or an option outside its domain, which `argument` names.
  * - `decoded-png` — `pngToRgba8` was given a PNG whose `width` or `height` is not a non-negative safe integer, which `argument` names, or whose width × height × 4 bytes pass 2^53 − 1, with `argument` `png`.
- * - `resample-rows` — `resampleRows` was given rows that are not iterable, or a row that is not a `Uint8Array` of the row size its options give; `argument` is `rows`.
- * - `resample-options` — `resampleRows` was given options that are not an object, an option outside its domain, or a target larger than the source on either axis, which `argument` names.
+ * - `resample-rows` — `resampleRows` or `subsampleRows` was given rows that are not iterable, or a row that is not a `Uint8Array` of the row size its options give; `argument` is `rows`.
+ * - `resample-options` — `resampleRows` or `subsampleRows` was given options that are not an object, an option outside its domain, or a target larger than the source on either axis, which `argument` names.
  * - `page-box-name` — `LoadedPage.geometry` was given a box that is not MediaBox, CropBox, BleedBox, TrimBox or ArtBox.
  */
 export type InvalidArgumentReason =

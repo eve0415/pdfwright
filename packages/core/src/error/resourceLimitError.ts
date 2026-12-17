@@ -59,7 +59,7 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `max-font-tables` — Tables in a font file's table directory, bounded by maxFontTables.
  * - `max-generated-xref-entries` — Entries for unused object numbers in a generated cross-reference stream, bounded by maxGeneratedXrefEntries.
  * - `max-glyphs` — Glyphs read from shown text, bounded by maxGlyphs.
- * - `max-held-bytes` — Bytes one render holds at once as its holders count them: the page's pixels, its drawing buffers, the caches it keeps across paints, what the content interpreter holds and what the document holds during it, bounded by maxHeldBytes.
+ * - `max-held-bytes` — Bytes one render holds at once as its holders count them: the page's pixels, its drawing buffers, the caches it keeps across paints, what the content interpreter holds and what the document holds during it, bounded by the call's maxHeldBytes, the document's LoadOptions.maxHeldBytes, or the bound of a call on the document it runs inside.
  * - `max-icc-profile-bytes` — ICC profile input bytes, bounded by maxIccProfileBytes.
  * - `max-image-bytes` — Decoded image bytes that colour conversion reads in one operation, bounded by maxImageBytes.
  * - `max-native-bytes` — Decompressed Illustrator native data and the private-data blocks that wrap it, bounded by maxNativeBytes.
@@ -104,7 +104,7 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `render-image-weights` — Weights the box filter of one image or mask drawn by renderPage counts along its axes, each a count of samples times cells times 255, at most 2^53 − 1 so that it stays exact.
  * - `render-path-segments` — Line and close segments in a flattened path or stroke outline, at most 65,536.
  * - `repeated-values` — Values copied or written again because an array or dictionary occurs more than once in one value, at most 16,777,216 for a write once the value has passed 4,194,304 values, or 65,536 for a copy once it has passed 1,000,000.
- * - `resample-weights` — Weights the box filter of `resampleRows` sums: the source's samples times 65,025, or along either axis a count of source samples times target samples, at most 2^53 − 1 so that they stay exact.
+ * - `resample-weights` — Weights the box filter of `resampleRows` sums: the source's samples times 65,025, or along either axis a count of source samples times target samples, at most 2^53 − 1 so that they stay exact; `subsampleRows` checks the two axis products only, which keep its selection exact.
  * - `sampled-function-entries` — Entries in the sample table of a PDF function.
  * - `shading-function-bytes` — Bytes renderPage counts the Functions of one shading as holding while it builds them to sample them, with the outputs of their samples, or the transfer function of one soft mask while it builds it, at most 4 MiB.
  * - `stream-resolution-depth` — Parses and object-stream decodes nested in one another while resolving streams' Length, Filter or DecodeParms, at most 32.
