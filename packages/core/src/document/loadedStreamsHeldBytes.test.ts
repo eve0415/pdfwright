@@ -27,8 +27,8 @@ const hex = (bytes: Uint8Array): string => `${[...bytes].map(byte => byte.toStri
 const decoded = latin1Bytes('abcdefghijklmnopqrstuvwxy'.repeat(120));
 const compressed = deflateZlib(decoded);
 
-// A page whose object 4 is a stream with `dictionary` and `data`.
-const pdf = (dictionary: string, data: string): Uint8Array =>
+// A page whose object 4 is a stream with `dictionary` and `data`, beside `others`.
+const pdf = (dictionary: string, data: string, others: ReadonlyArray<{ readonly number: number; readonly body: string }> = []): Uint8Array =>
   buildPdf([
     {
       xref: 'classic',
@@ -38,6 +38,7 @@ const pdf = (dictionary: string, data: string): Uint8Array =>
         { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
         { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 10 10]/Resources<<>>>>' },
         { number: 4, body: streamBody(dictionary, data) },
+        ...others,
       ],
     },
   ]).bytes;
@@ -52,6 +53,20 @@ const payload = latin1Bytes('0123456789'.repeat(100));
 const payloadHex = latin1Bytes(hex(payload));
 const tagged = Uint8Array.from({ length: 23 * 88 }, (_, at) => (at % 88 === 0 ? 0 : (payloadHex[Math.floor(at / 88) * 87 + (at % 88) - 1] ?? 0)));
 const predictedThenHex = pdf('/Filter[/FlateDecode/ASCIIHexDecode]/DecodeParms[<</Predictor 10/Columns 87>>null]', latin1Text(deflateZlib(tagged)));
+
+// Object 4 names its one filter, ASCIIHexDecode, through object 5, which onIndirectRead is told of before any filter runs; object 6 is the FlateDecode stream of flateAlone.
+const nested = pdf('/Filter 5 0 R', '41>', [
+  { number: 5, body: '/ASCIIHexDecode' },
+  { number: 6, body: streamBody('/Filter/FlateDecode', latin1Text(compressed)) },
+]);
+
+// Options for decoding object 4 of nested under `maxHeldBytes`, whose onIndirectRead reads object 6 of `document` with no bound of its own.
+const nestedOptions = (document: LoadedDocument, maxHeldBytes: number): DecodeStreamOptions => ({
+  maxHeldBytes,
+  onIndirectRead: () => {
+    expect(document.decodeStream(pdfReference(6, 0)).data).toStrictEqual(decoded);
+  },
+});
 
 interface Decoded {
   readonly result: DecodedStream;
@@ -72,6 +87,13 @@ const decodeHeld = (document: LoadedDocument, options: DecodeStreamOptions, held
     throw new Error('expected a loaded document');
   }
   return withDocumentOperation(document, () => readDecodedStream(parts.objects, reference, parts.maxDecodedBytes, options, undefined, parts, held));
+};
+
+// Object 4 of nested, freshly loaded, decoded under `maxHeldBytes`, or with `held` as the call's ledger when one is given.
+const decodeNested = (maxHeldBytes: number, held?: HeldBytes): DecodedStream => {
+  const document = loadDocument(nested, UNCACHED);
+  const options = nestedOptions(document, maxHeldBytes);
+  return held === undefined ? document.decodeStream(reference, options) : decodeHeld(document, options, held);
 };
 
 // The ledger's peak and each holder's peak and what it still takes after the decode, under a ledger with a bound no reservation reaches, after checking that the decode returns and charges what one without a ledger does and gives everything back.
@@ -168,6 +190,16 @@ describe('decodeStream maxHeldBytes', () => {
       'The stream decode',
     ]);
     expect(refusalOf(() => decode(flateAlone, {}, undefined, { ...UNCACHED, maxHeldBytes: peak - 1 }))).toStrictEqual(['max-held-bytes', 'The stream decode']);
+  });
+
+  it('counts in its bound what a read made from onIndirectRead holds', () => {
+    // The cross-reference index of seven object numbers, and the inflate buffer and copy of the nested read, which outweigh the 256-byte buffer and 1-byte copy of the read's own ASCIIHexDecode.
+    const peak = 112 + 4096 + 3000;
+    const held = new HeldBytes(LARGE);
+    expect(decodeNested(0, held).data).toStrictEqual(latin1Bytes('A'));
+    expect([held.peakBytes, held.usedBytes]).toStrictEqual([peak, 0]);
+    expect(decodeNested(peak).data).toStrictEqual(latin1Bytes('A'));
+    expect(refusalOf(() => decodeNested(peak - 1))).toStrictEqual(['max-held-bytes', 'The stream decode']);
   });
 
   it('counts the copy of data no filter decodes', () => {
