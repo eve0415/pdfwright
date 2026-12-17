@@ -1,5 +1,5 @@
 {
-  "revision": 72,
+  "revision": 73,
   "nodeCharges": {
     "searchEndstream.unkeptBlock": 1024,
     "decodeStream.unkeptEndstream": 1455,
@@ -9,8 +9,9 @@
     "loadDocument.paints": 26238,
     "loadDocument.objectStreams": 12606,
     "loadDocument.wrongLength": 13456,
-    "loadDocument.recovered": 339937,
-    "loadDocument.recoveredSegments": 341245,
+    "loadDocument.recovered": 340009,
+    "loadDocument.recoveredSegments": 341317,
+    "loadDocument.recoveredSharedSpans": 96059,
     "loadDocument.junkBeforeHeader": 28286,
     "loadDocument.startxrefBeforeTail": 27262,
     "loadDocument.blankBeforeSection": 96238,

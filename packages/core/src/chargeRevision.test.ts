@@ -96,6 +96,7 @@ const expectedInputs = {
   indirectContentsSource: '8285e8384e78e353f1e242a27d13bf20a163dc961df8275d12ef5a75c21e0228',
   pngRows: 'abd8690376e389eb5e1d5e334fa75779a82b543d435f47a4856870dd57ff73ef',
   recoverySource: '4fdba72f25a20b7cef8672debbcbc626707ea09ac8f7bcde412cee2a8ef5f0ac',
+  recoverySharedSpansSource: '8c5dfc796187335a2d77b09c4c6442e0bc08f6ce3bcfb4ce24bf9373e8335d0b',
   xrefLengthSource: '45894e69bc9e85aa05b56c3ff8ca5c7e08c0bbee4a3aa98fa57d4a338210d335',
   longStringSource: '97659a6bac6736dbd0d45fee2df67c1b758734a2212d949e7ef448fe718eef97',
   pollStringSource: '20730eb9b3ca0a5969929ecdb1e32b11747e58ed77f707c538b55f33083b9e45',
@@ -1202,6 +1203,27 @@ const recoverySource = (): Uint8Array<ArrayBuffer> => {
   return latin1Bytes(`${text.slice(0, at)}${'9'.repeat(digits.length)}${text.slice(at + digits.length)}`);
 };
 const recoveryOptions = { maxNesting: RECOVERY_DEPTH + 10 } as const satisfies LoadOptions;
+
+// A file whose startxref points past its end, holding object stream 40, whose members 100 to 1099 share the span of one string and whose members 2000 and 2001 have spans of their own, so that loading reconstructs it and keeps a row for each member that parses nothing.
+const recoverySharedSpansSource = (): Uint8Array<ArrayBuffer> => {
+  const shared = Array.from({ length: 1000 }, (_, index) => `${String(100 + index)} 0 `).join('');
+  const header = `${shared}2000 9 2001 13 `;
+  const { text } = buildPdf([
+    {
+      xref: 'classic',
+      trailer: '/Root 1 0 R',
+      objects: [
+        { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+        { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+        { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]>>' },
+        { number: 40, body: streamBody(`/Type/ObjStm/N 1002/First ${String(header.length)}`, `${header}(shared) (a) (b)`) },
+      ],
+    },
+  ]);
+  const at = text.lastIndexOf('startxref\n') + 'startxref\n'.length;
+  const digits = /^\d+/u.exec(text.slice(at))?.[0] ?? '';
+  return latin1Bytes(`${text.slice(0, at)}${'9'.repeat(digits.length)}${text.slice(at + digits.length)}`);
+};
 
 // A page that shows an inline image whose ASCIIHexDecode filter decides where its data ends (ISO 32000-1:2008, 8.9.7).
 const inlineSource = (): Uint8Array<ArrayBuffer> => onePage('', 'q 8 0 0 4 60 60 cm BI /W 2 /H 1 /CS /G /BPC 8 /F /AHx ID 10f0> EI Q', []);
@@ -3339,6 +3361,7 @@ const inputs = {
   longStringSource: longStringSource(),
   pollStringSource: pollStringSource(),
   recoverySource: recoverySource(),
+  recoverySharedSpansSource: recoverySharedSpansSource(),
   inlineSource: inlineSource(),
   glyphProcedureTextSource: glyphProcedureTextSource(),
   graphicsStateOperandsSource: graphicsStateOperandsSource(),
@@ -3615,6 +3638,7 @@ const loads = new Map<string, readonly [Input, LoadOptions?]>([
   ['loadDocument.wrongLength', [inputs.xrefLengthSource]],
   ['loadDocument.recovered', [inputs.recoverySource, recoveryOptions]],
   ['loadDocument.recoveredSegments', [recoverySegments, recoveryOptions]],
+  ['loadDocument.recoveredSharedSpans', [inputs.recoverySharedSpansSource]],
   ['loadDocument.junkBeforeHeader', [inputs.junkBeforeHeaderSource]],
   ['loadDocument.startxrefBeforeTail', [inputs.startxrefBeforeTailSource]],
   ['loadDocument.blankBeforeSection', [inputs.blankBeforeSectionSource]],
