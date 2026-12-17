@@ -1381,7 +1381,7 @@ Noto Sans CJK JP (Debian's fonts-noto-cjk 20240730) draws the ordinary glyphs fo
 - `max-font-tables` — Tables in a font file's table directory, bounded by maxFontTables.
 - `max-generated-xref-entries` — Entries for unused object numbers in a generated cross-reference stream, bounded by maxGeneratedXrefEntries.
 - `max-glyphs` — Glyphs read from shown text, bounded by maxGlyphs.
-- `max-held-bytes` — Bytes one render holds at once as its holders count them: the page's pixels, its drawing buffers, the caches it keeps across paints, what the content interpreter holds and what the document holds during it, bounded by maxHeldBytes.
+- `max-held-bytes` — Bytes one render holds at once as its holders count them: the page's pixels, its drawing buffers, the caches it keeps across paints, what the content interpreter holds and what the document holds during it, bounded by the call's maxHeldBytes, the document's LoadOptions.maxHeldBytes, or the bound of a call on the document it runs inside.
 - `max-icc-profile-bytes` — ICC profile input bytes, bounded by maxIccProfileBytes.
 - `max-image-bytes` — Decoded image bytes that colour conversion reads in one operation, bounded by maxImageBytes.
 - `max-native-bytes` — Decompressed Illustrator native data and the private-data blocks that wrap it, bounded by maxNativeBytes.
