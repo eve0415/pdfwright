@@ -53,6 +53,9 @@ const drawn = (states: number): Uint8Array =>
     objects: [{ number: 100, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 10 10]', '') }],
   });
 
+// A page whose font and colour space are missing from its resources, so that the walk warns.
+const damaged = textPdfBytes({ pages: [{ content: 'BT /F2 10 Tf 1 1 Td (a) Tj ET /Missing cs 0.5 scn 0 0 1 1 re f', resources: '/Font<</F2 999 0 R>>' }] });
+
 interface Walked {
   readonly paints: ReadonlyArray<PagePaint>;
   readonly walk: PaintWalk;
@@ -253,13 +256,21 @@ describe('walkPaints maxHeldBytes', () => {
     ]).toStrictEqual([undefined, heldBy('The font cache'), undefined]);
   });
 
-  it('changes nothing at the largest safe integer', () => {
+  it('changes nothing at the largest safe integer, the warnings included', () => {
     for (const [bytes, options] of [
       [annotated(50), { annotations: 'all' }],
       [drawn(30), { forms: 'once-per-state' }],
+      [damaged, {}],
     ] as const) {
       expect(walked(bytes, { ...options, maxHeldBytes: Number.MAX_SAFE_INTEGER }, undefined, {})).toStrictEqual(walked(bytes, options, undefined, {}));
     }
+    expect(walked(damaged, {}, undefined, {}).walk.warnings.map(({ code }) => code)).toStrictEqual([
+      'resource-missing',
+      'resource-missing',
+      'resource-missing',
+      'renderers-differ',
+      'renderers-differ',
+    ]);
   });
 
   it('refuses a bound that is not a non-negative safe integer, naming it, and reads null as absent', () => {
