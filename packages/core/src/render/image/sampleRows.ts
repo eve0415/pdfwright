@@ -9,6 +9,7 @@ import type { SampleStream } from './imageDescription.ts';
 import { chargeImageRead } from '../../colorConvert/drainRows.ts';
 import { imageByteRows } from '../../colorConvert/imageRows.ts';
 import { chargeImage, currentMeter } from '../../document/operation.ts';
+import { untilTruncated } from '../../error/truncatedInput.ts';
 import { cutRows } from '../../filter/cutRows.ts';
 import { decodeOwnedStream } from '../../filter/decodeStream.ts';
 import { jpegRows, openJpegRows, readColorTransform } from '../../filter/jpegRows.ts';
@@ -148,7 +149,7 @@ export const openSampleRows = (document: DocumentInternals, stream: SampleStream
     const predictor = deref(first.parameters?.get(PREDICTOR));
     if (predictor === undefined || predictor.kind === 'null' || (predictor.kind === 'integer' && predictor.value === 1)) {
       const chunks = inflateStreamChunksOnce(stream.data, { maxOutputBytes: Number.MAX_SAFE_INTEGER, meter: currentMeter() });
-      return { ...shape, rows: cutRows(chunks, size, height) };
+      return { ...shape, rows: cutRows(untilTruncated(chunks), size, height) };
     }
   }
   const chunks = streamedChunks(stream.data, filters, {
@@ -161,5 +162,6 @@ export const openSampleRows = (document: DocumentInternals, stream: SampleStream
     readOn: () => false,
     maxPredictorRowBytes: options.predictorRows === 'any' ? Number.POSITIVE_INFINITY : size,
   });
-  return { ...shape, rows: cutRows(chunks, size, height) };
+  // Encoded data that ends inside an element ends the rows as data that ends early does, as imageRows reads it.
+  return { ...shape, rows: cutRows(untilTruncated(chunks), size, height) };
 };

@@ -4,6 +4,7 @@ import type { BoundedOutput } from './boundedOutput.ts';
 
 import { byteAt, SpanView } from '../bytes/spanView.ts';
 import { ParseError } from '../error/parseError.ts';
+import { truncatedInputError } from '../error/truncatedInput.ts';
 import { eachStreamSpan } from '../object/streamBytes.ts';
 import { isWhitespace } from '../parse/characterClass.ts';
 
@@ -28,10 +29,12 @@ export const decodeAscii85 = (data: StreamBytes, output: BoundedOutput): Uint8Ar
   let value = 0;
   let digits = 0;
   let base = 0;
+  let closed = false;
   spans: for (const span of eachStreamSpan(data)) {
     for (let offset = 0; offset < span.length; offset++) {
       const byte = span[offset] ?? 0;
       if (byte === 0x7e) {
+        closed = true;
         break spans;
       }
       if (isWhitespace(byte)) {
@@ -62,8 +65,11 @@ export const decodeAscii85 = (data: StreamBytes, output: BoundedOutput): Uint8Ar
     }
     base += span.length;
   }
+  // A final group with no ~ after it is a group the data ends inside; one that ~ closes is the encoder's.
+  const groupError = (message: string): ParseError =>
+    closed ? new ParseError(message, data.byteLength, 'stream-data') : truncatedInputError(message, data.byteLength);
   if (digits === 1) {
-    throw new ParseError('the final ASCII85Decode group holds only one character', data.byteLength, 'stream-data');
+    throw groupError('the final ASCII85Decode group holds only one character');
   }
   if (digits > 1) {
     // A final group of n + 1 characters stands for n bytes; the encoder padded it with zero bytes, so the decoder pads with u, the highest digit.
@@ -72,7 +78,7 @@ export const decodeAscii85 = (data: StreamBytes, output: BoundedOutput): Uint8Ar
     }
     // The padded group is a group of 5 characters too, so its value cannot exceed 2^32 - 1 either.
     if (value > 0xff_ff_ff_ff) {
-      throw new ParseError('the final ASCII85Decode group exceeds 2^32 - 1', data.byteLength, 'stream-data');
+      throw groupError('the final ASCII85Decode group exceeds 2^32 - 1');
     }
     writeGroup(output, value, digits - 1);
   }

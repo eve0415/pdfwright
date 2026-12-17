@@ -8,6 +8,7 @@ import { allocateBytes } from '../error/allocation.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
+import { truncatedInputError } from '../error/truncatedInput.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { STOP_POLL_BYTES, refuseAfter } from '../error/workBudget.ts';
 import { isSourceStreamBytes } from '../object/streamBytes.ts';
@@ -411,7 +412,7 @@ export const inflateRaw = (data: Uint8Array, options?: InflateOptions): Uint8Arr
 // RFC 1950, 2.2 requires CM=8, CINFO≤7, a header divisible by 31, and a preset dictionary marker when FDICT is set.
 const checkZlibHeader = (length: number, cmf: number, flg: number): void => {
   if (length < 2) {
-    throw new ParseError('truncated zlib header', length, 'stream-data');
+    throw truncatedInputError('truncated zlib header', length);
   }
   if ((cmf & 15) !== 8 || cmf >>> 4 > 7 || (cmf * 256 + flg) % 31 !== 0) {
     throw new ParseError('invalid zlib header', 0, 'stream-data');

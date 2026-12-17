@@ -8,6 +8,7 @@ import { describe, expect, it } from 'vitest';
 import { encodeAscii85 } from '../colorConvert/inlineAscii85.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
+import { isTruncatedInput } from '../error/truncatedInput.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { processedBytesBudget } from '../error/workBudget.ts';
 import { adler32 } from '../flate/adler32.ts';
@@ -545,6 +546,40 @@ describe('streamedChunks', () => {
         }),
       );
     });
+    it('marks the errors of FlateDecode, RunLengthDecode and ASCII85Decode data cut at every position as data that ends inside an element, and of data with a byte replaced as decodeStream marks them', () => {
+      fc.assert(
+        fc.property(
+          fc.uint8Array({ maxLength: 200 }),
+          fc.constantFrom('FlateDecode', 'RunLengthDecode', 'ASCII85Decode'),
+          fc.nat(255),
+          cutPositions,
+          (data, name, replacement, cuts) => {
+            const encoded = name === 'FlateDecode' ? deflateZlib(data) : name === 'RunLengthDecode' ? runLengthEncode(data) : encodeAscii85(data);
+            // The cut positions whose error is not marked, which none should be.
+            const unmarked: Array<number> = [];
+            for (let at = 0; at <= encoded.length; at++) {
+              const cut = encoded.subarray(0, at);
+              const replaced = Uint8Array.from(encoded, (byte, index) => (index === at ? replacement : byte));
+              for (const damaged of [cut, replaced]) {
+                // decodeStream's decoders over the data in one array and in spans, and the streamed decoders, FlateDecode's after ASCIIHexDecode, since a first FlateDecode stage runs decodeStream's inflater.
+                const contiguous = decodeWhole(streamOf(damaged, [{ name }]));
+                const whole = decodeWhole(streamOf(atCuts(damaged, cuts), [{ name }]));
+                const streamed = decodeStreamed(
+                  streamOf(name === 'FlateDecode' ? hex(damaged) : damaged, [...(name === 'FlateDecode' ? [{ name: 'AHx' }] : []), { name }]),
+                );
+                const marked = (error: unknown) => ({ failure: failure(error), truncated: isTruncatedInput(error) });
+                expect([marked(contiguous.error), marked(streamed.error)]).toStrictEqual([marked(whole.error), marked(whole.error)]);
+                if (damaged === cut && whole.error !== undefined && !isTruncatedInput(whole.error)) {
+                  unmarked.push(at);
+                }
+              }
+            }
+            expect(unmarked).toStrictEqual([]);
+          },
+        ),
+      );
+    });
+
     it("throws the first failure in streaming order through two filters: the later filter's own, none where it ends first, or the earlier filter's once the later has read all of that filter's output", () => {
       fc.assert(
         fc.property(twoStageArbitrary, ({ data, later, laterFails, after, cut, earlier, size }) => {
