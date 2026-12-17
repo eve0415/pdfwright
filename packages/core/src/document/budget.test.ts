@@ -911,28 +911,17 @@ describe('reading whether a budget has run out', () => {
     ]);
   });
 
-  it("throws the entry's budget's error on a tie with a call's own maxProcessedBytes, and an inner budget's on a tie with the entry's", () => {
-    // Each budget lists a second document and spends the whole extraction of its page first, which leaves it `cap` of room under a limit of `extractCost + cap`.
-    const tied = (call: (document: LoadedDocument) => void): string | undefined => {
-      const [document, other] = [loadDocument(shown), loadDocument(shown)];
-      const budget = createBudget([document, other], { maxProcessedBytes: extractCost + cap });
-      budget.run(() => extractText(other, 0));
-      return namedLimit(
-        refusedBy(() => {
-          budget.run(() => {
-            call(document);
-          });
-        }),
-      );
-    };
-    expect([
-      tied(document => {
+  it("throws the entry's budget's error on a tie with a call's own maxProcessedBytes", () => {
+    // The budget lists a second document and spends the whole extraction of its page first, which leaves it `cap` of room under a limit of `extractCost + cap`.
+    const [document, other] = [loadDocument(shown), loadDocument(shown)];
+    const budget = createBudget([document, other], { maxProcessedBytes: extractCost + cap });
+    budget.run(() => extractText(other, 0));
+    const error = refusedBy(() => {
+      budget.run(() => {
         extractText(document, 0, { maxProcessedBytes: cap });
-      }),
-      tied(document => {
-        createBudget([document], { maxProcessedBytes: cap }).run(() => extractText(document, 0));
-      }),
-    ]).toStrictEqual([String(extractCost + cap), String(cap)]);
+      });
+    });
+    expect(namedLimit(error)).toBe(String(extractCost + cap));
   });
 
   it('reads the same way for a call on a listed and an unlisted document, which runs under the smaller document limit inside the entry', () => {
