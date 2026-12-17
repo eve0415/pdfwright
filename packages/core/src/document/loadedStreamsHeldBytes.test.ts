@@ -45,6 +45,8 @@ const pdf = (dictionary: string, data: string, others: ReadonlyArray<{ readonly 
 
 // ASCIIHexDecode and then FlateDecode (ISO 32000-1:2008, 7.4.2 and 7.4.4).
 const hexThenFlate = pdf('/Filter[/ASCIIHexDecode/FlateDecode]', hex(compressed));
+// ASCIIHexDecode twice and then FlateDecode, whose first ASCIIHexDecode output, the 105 bytes of hexThenFlate's data, would raise the peak if it were still held in the inflate.
+const twiceHexThenFlate = pdf('/Filter[/ASCIIHexDecode/ASCIIHexDecode/FlateDecode]', hex(latin1Bytes(hex(compressed))));
 // FlateDecode alone over the same data.
 const flateAlone = pdf('/Filter/FlateDecode', latin1Text(compressed));
 
@@ -139,6 +141,17 @@ describe('decodeStream maxHeldBytes', () => {
   it('counts the ASCIIHexDecode output beside the inflate buffer and the decoded data', () => {
     // The 52 bytes ASCIIHexDecode wrote, the inflate buffer of 4,096 bytes and the exact copy of the 3,000 bytes it holds.
     expect(holders(hexThenFlate)).toStrictEqual({
+      peak: 52 + 4096 + 3000 + INDEX,
+      holders: {
+        ...DOCUMENT,
+        'The stream decode': [52 + 4096 + 3000, 0],
+      },
+    });
+  });
+
+  it("gives back a filter's output once the filter after it has written its own", () => {
+    // The second ASCIIHexDecode output of 52 bytes beside the inflate buffer of 4,096 bytes and the exact copy of the 3,000 bytes it holds, without the 105 bytes of the first.
+    expect(holders(twiceHexThenFlate)).toStrictEqual({
       peak: 52 + 4096 + 3000 + INDEX,
       holders: {
         ...DOCUMENT,
