@@ -1,13 +1,15 @@
 import type { ByteSource } from '../parse/byteSource.ts';
 import type { IndirectObjectContext } from '../parse/indirectObject.ts';
 import type { Token } from '../parse/lexer.ts';
-import type { XrefEntry, XrefSection } from './xrefSection.ts';
+import type { EntryType } from './objectIndex.ts';
+import type { XrefSection } from './xrefSection.ts';
 
 import { currentMeter } from '../document/operation.ts';
 import { ParseError } from '../error/parseError.ts';
 import { Lexer } from '../parse/lexer.ts';
 import { chargeLexer, fileValueLimit, parseObject } from '../parse/parseObject.ts';
 
+import { FREE, IN_FILE, XrefEntries } from './objectIndex.ts';
 import { MAX_GENERATION, MAX_OBJECT_NUMBER } from './xrefSection.ts';
 
 export interface ClassicSection extends XrefSection {
@@ -18,15 +20,15 @@ export interface ClassicSection extends XrefSection {
 
 const isKeyword = (token: Token, keyword: string): boolean => token.kind === 'keyword' && token.keyword === keyword;
 
-const entryType = (lexer: Lexer, token: Token): 'free' | 'file' | undefined => {
+const entryType = (lexer: Lexer, token: Token): EntryType | undefined => {
   if (token.kind !== 'keyword' || token.keyword !== 'other' || token.end - token.start !== 1) {
     return undefined;
   }
   const letter = lexer.byte(token.start);
   if (letter === 0x6e) {
-    return 'file';
+    return IN_FILE;
   }
-  return letter === 0x66 ? 'free' : undefined;
+  return letter === 0x66 ? FREE : undefined;
 };
 
 const CR = 0x0d;
@@ -49,14 +51,14 @@ const lineEnd = (lexer: Lexer, from: number, limit: number): number => {
 };
 
 // ISO 32000-1:2008, 7.5.4: "Each cross-reference section shall begin with a line containing the keyword xref. Following this line shall be one or more cross-reference subsections".
-// Entries are read as tokens rather than fixed 20-byte slices, so entries with other line ends parse too; their lengths are reported.
+// Entries are read as tokens rather than fixed 20-byte slices, so entries with other line ends parse too; their lengths are reported. Each entry is packed into the section's columns as it is read.
 const parseSection = (lexer: Lexer, context: IndirectObjectContext): ClassicSection => {
   lexer.skipWhitespace();
   const offset = lexer.base + lexer.position;
   if (!isKeyword(lexer.next(), 'xref')) {
     throw new ParseError('expected the keyword xref', offset);
   }
-  const entries: Array<XrefEntry> = [];
+  const entries = new XrefEntries(0);
   const lengths = new Set<number>();
   let previousStart: number | undefined;
   let previousEnd = 0;
@@ -89,7 +91,7 @@ const parseSection = (lexer: Lexer, context: IndirectObjectContext): ClassicSect
       }
       previousStart = location.start;
       previousEnd = typeToken.end;
-      entries.push({ objectNumber: token.value + index, type, location: location.value, generation: generation.value });
+      entries.add(token.value + index, type, location.value, generation.value);
     }
     lexer.skipWhitespace();
   }

@@ -32,22 +32,27 @@ export const readColorTransform = (parameters: PdfDictionaryEntries | undefined,
   return number;
 };
 
-/** How a JPEG's rows are opened: the DecodeParms ColorTransform, the decoder's limits, the components the image's colour space has, and the chooser of its scale, or undefined for full scale. */
+/** How a JPEG's rows are opened: the DecodeParms ColorTransform, the decoder's limits, `maxScans` undefined for the decoder's default, the components the image's colour space has, and the chooser of its scale, or undefined for full scale. */
 export interface JpegRowsOptions {
   readonly colorTransform: 0 | 1 | undefined;
   readonly maxDecodedBytes: number;
   readonly maxCoefficientBytes: number;
+  readonly maxScans: number | undefined;
   readonly channels: number;
   readonly scaleOf: JpegScaleChooser | undefined;
 }
 
 /**
- * Reads the headers of the JPEG `encoded` holds, through decodeJpegRows, checking its components against the colour space's and its coefficient bytes against `maxCoefficientBytes` before any row is decoded.
+ * Reads the headers of the JPEG `encoded` holds, through decodeJpegRows, checking its components against the colour space's, its coefficient bytes against `maxCoefficientBytes` and its scans against `maxScans` before any row is decoded.
  * Data still in a source read in pages across pages is read a page at a time as the decoder reaches it, keeping the two pages read last, so no page after the one that holds the EOI marker is read (ITU-T T.81 (1992), B.2.1); the rows read the scans again from the first one's start, reading again the pages it no longer keeps. Data within one page is read whole, as the view a segment gives.
  */
 export const openJpegRows = (encoded: StreamBytes, options: JpegRowsOptions): RowByRowJpeg => {
   // ISO 32000-1:2008, 7.4.8, Table 13: ColorTransform, which an Adobe marker in the data overrides.
-  const limits = { maxDecodedBytes: options.maxDecodedBytes, maxCoefficientBytes: options.maxCoefficientBytes };
+  const limits = {
+    maxDecodedBytes: options.maxDecodedBytes,
+    maxCoefficientBytes: options.maxCoefficientBytes,
+    ...(options.maxScans === undefined ? null : { maxScans: options.maxScans }),
+  };
   const decodeOptions = options.colorTransform === undefined ? limits : { ...limits, colorTransform: options.colorTransform };
   const opened =
     isSourceStreamBytes(encoded) && encoded.spanCount > 1

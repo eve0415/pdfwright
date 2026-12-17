@@ -4,6 +4,7 @@ import type { ContentSource, CoverEvent, GlyphDrawnEvent, GraphicsState, MarkedC
 import type { DocumentInternals } from '../../document/documentInternals.ts';
 import type { ObjectEditHistory } from '../../document/editedObjects.ts';
 import type { LoadedDocument } from '../../document/loadDocument.ts';
+import type { HeldCount } from '../../error/heldCount.ts';
 import type { CMapProvider } from '../../font/cmap/cmapProvider.ts';
 import type { FontGlyph, FontModel } from '../../font/fontModel.ts';
 import type { ReadSet } from '../../font/readSet.ts';
@@ -13,15 +14,19 @@ import type { EmbeddedCmap } from './glyphEvidence.ts';
 import type { ActualTextSpan } from './textUnits.ts';
 
 import { Clip } from '../../content/clip.ts';
+import { HELD_FONTS_HELD } from '../../content/fontSelections.ts';
 import { PageWarnings } from '../../content/inspectWarning.ts';
-import { INSPECTION_KEPT_CONTENT_LIMITS, FILLING_MODES, STROKING_MODES, interpretPage, interpreterLimits } from '../../content/interpreter.ts';
+import { CLIP_PATHS_HELD, INSPECTION_KEPT_CONTENT_LIMITS, FILLING_MODES, STROKING_MODES, interpretPage, interpreterLimits } from '../../content/interpreter.ts';
 import { OptionalContent, optionalContentMode } from '../../content/optionalContent.ts';
 import { unreadable } from '../../content/unreadable.ts';
-import { internalsOf, processedBytesCap, withCappedDocumentOperation } from '../../document/documentInternals.ts';
+import { holdDocument, nestHeld } from '../../document/documentHeld.ts';
+import { heldBytesCap, internalsOf, processedBytesCap, withCappedDocumentOperation } from '../../document/documentInternals.ts';
+import { HeldBytes } from '../../document/heldBytes.ts';
 import { createInheritedCache, effectiveBoxes } from '../../document/loadedPage.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { shownValue } from '../../error/shownValue.ts';
+import { FONT_CACHE_HELD } from '../../font/boundedFonts.ts';
 import { FontCache } from '../../font/fontCache.ts';
 import { fontDictionaryForm, sameFontDictionary } from '../../font/fontValueComparison.ts';
 import { latin1, numberOf } from '../../font/fontValues.ts';
@@ -186,6 +191,12 @@ export interface ExtractTextOptions {
    */
   readonly maxProcessedBytes?: number;
   /**
+   * The most bytes the call may hold at once as its holders count them, a non-negative safe integer, capped by the document's own `LoadOptions.maxHeldBytes`; absent, the default, also when `null`, the document's cap alone bounds the call, and without one nothing does. A call made while another bounded call on the document runs, such as from a `cmapProvider`, also counts what it holds of its own in the enclosing call's bound, which bounds it even without a bound of its own, and what the document holds is counted once, in the outermost call (CWE-770).
+   * It counts each glyph record the call returns before it is kept (ISO 32000-1:2008, 9.4.3), at 608 bytes beside a byte for each byte of its `code`, two for each UTF-16 code unit of its `text`, `toUnicode` and `encodingText` and 120 for each marked-content sequence it lists, and 336 bytes a glyph more for its box and clip kept until the call ends; 152 bytes for each opaque rectangle fill kept to test the glyphs against, and what the index of the fills that reach a glyph adds; 136 bytes for each glyph of a Type 3 font waiting for its procedure; the fonts the content interpreter's font cache keeps, at 1.15 times what they count, their W and W2 lookups, and each embedded TrueType program it decodes for the call, at its decoded length unless it is a view of a file held in memory; the operands, shown strings, optional content readings, kept content, clipping paths and dropped fonts the content interpreter holds; and what the document holds during the call, as `renderPage`'s `maxHeldBytes` counts it. The figures are deterministic, not the heap: measured on Node 26, the returned records hold about 540 to 604 bytes a glyph, and the call holds at its peak about 930 bytes a glyph and 150 a fill.
+   * When a reservation does not fit, the document's caches first drop what they keep, least recently used first, to be read and charged again when next needed; a reservation that still does not fit ends the call with ResourceLimitError `max-held-bytes`, whose detail names the holder, which every tolerant reader lets through (`mustPropagate`).
+   */
+  readonly maxHeldBytes?: number;
+  /**
    * `default` hides the optional content that the document's default configuration turns off, as a printing application does (ISO 32000-1:2008, 8.11.4.5); `print` does so too, except that a group OCProperties OCGs lists whose usage dictionary has a Print entry with a PrintState takes that state, ON or OFF (Table 102), as MuPDF 1.25.1 prints and `renderPage`'s `print` mode draws, where Ghostscript 10.05.1 with `-dPrinted` and pdf.js apply only OFF; `ignore` reads every glyph as a reader without optional content support draws it (8.11.3.1, NOTE 5), which is what some renderers and RIPs print.
    * Default `default`, also when `null`.
    */
@@ -194,6 +205,40 @@ export interface ExtractTextOptions {
 
 /** The default for `ExtractTextOptions.maxGlyphs`. */
 const MAX_GLYPHS = 1_000_000;
+
+/**
+ * What a glyph's record is counted at under a held-bytes ledger with a bound, beside the bytes of its code and two bytes for each UTF-16 code unit of its texts: 608, above the 603.8 bytes a glyph, at most, that 50,000 to 400,000 glyphs of Helvetica, each shown by a Tj of its own, kept in the returned records on Node 26, measured as heap used plus ArrayBuffers after a forced collection, their code and texts included, which the font's store of glyphs shares between records.
+ * A glyph of its own Tj is the most a record holds, since the source and the list of marked-content sequences each text-show event makes are its alone; 100 glyphs a TJ kept 541 bytes a glyph.
+ */
+const GLYPH_RECORD_HELD_BYTES = 608;
+
+/** What each marked-content sequence a glyph's record lists is counted at beside it: 120, above the 117.9 bytes a glyph more, at most, that the same glyphs held at the in-call peak each in a sequence of its own with an MCID. */
+const MARKED_CONTENT_HELD_BYTES = 120;
+
+/** What the collector keeps for each glyph beside its record until the call ends, its event sequence, clip and two quads of its core box, is counted at: 336, above the 331 bytes a glyph, at most, the glyphs measured for GLYPH_RECORD_HELD_BYTES held beside their records at the in-call peak, under a clip, as the fills are tested against them. */
+const GLYPH_BOXES_HELD_BYTES = 336;
+
+/** What a glyph of a Type 3 font is counted at while it waits for its procedure, until the next text-show event: 136, above the 130 bytes each of 100,000 to 300,000 such entries with what decides their visibility held on Node 26. */
+const PENDING_TYPE3_HELD_BYTES = 136;
+
+/** What each opaque rectangle fill kept to test the glyphs against is counted at: 152, above the 150.4 bytes a fill, at most, that 100,000 to 400,000 distinct fills after one glyph held once the content was interpreted, on Node 26. */
+const COVER_HELD_BYTES = 152;
+
+/** The counts a TextCollector takes what it keeps through, under a held-bytes ledger with a bound. */
+interface CollectorHeld {
+  readonly records: HeldCount;
+  readonly boxes: HeldCount;
+  readonly pending: HeldCount;
+}
+
+// What a glyph's record counts: GLYPH_RECORD_HELD_BYTES, a byte for each byte of its code, two for each UTF-16 code unit of each of its texts, and MARKED_CONTENT_HELD_BYTES for each marked-content sequence it lists.
+const recordHeldBytes = (code: Uint8Array, texts: ReadonlyArray<string | null>, markedContent: number): number => {
+  let bytes = GLYPH_RECORD_HELD_BYTES + code.length + markedContent * MARKED_CONTENT_HELD_BYTES;
+  for (const text of texts) {
+    bytes += 2 * (text?.length ?? 0);
+  }
+  return bytes;
+};
 
 // The innermost content stream other than the page's own.
 const sourceOf = (sources: ReadonlyArray<ContentSource>): GlyphSource => {
@@ -522,12 +567,28 @@ class TextCollector {
   private readonly document: DocumentInternals;
   private readonly maxGlyphs: number;
   private readonly changedBetween: ObjectEditHistory;
+  private readonly held: CollectorHeld | undefined;
+  // What is taken through `held`: for the records, for the boxes and sequences of the glyphs, and for the pending Type 3 glyphs of the latest text-show event, and of the one before it while this one's are added.
+  private heldRecords = 0;
+  private heldBoxes = 0;
+  private heldPending = 0;
 
-  constructor(document: DocumentInternals, maxGlyphs: number, changedBetween: ObjectEditHistory) {
+  constructor(document: DocumentInternals, maxGlyphs: number, changedBetween: ObjectEditHistory, held?: CollectorHeld) {
     this.document = document;
     this.maxGlyphs = maxGlyphs;
     this.changedBetween = changedBetween;
+    this.held = held;
     this.spans = new ActualTextSpans(document);
+  }
+
+  /** Gives back what the collector took through its counts, when the call ends. */
+  releaseHeld(): void {
+    this.held?.records.release(this.heldRecords);
+    this.held?.boxes.release(this.heldBoxes);
+    this.held?.pending.release(this.heldPending);
+    this.heldRecords = 0;
+    this.heldBoxes = 0;
+    this.heldPending = 0;
   }
 
   private tag(bytes: Uint8Array): Uint8Array {
@@ -577,6 +638,8 @@ class TextCollector {
     // ISO 32000-1:2008, 8.7.3.1: "Painting with the pattern replicates the cell at fixed horizontal and vertical intervals to fill an area"; the area is not tracked, so where the cell's glyphs land is unknown.
     const inPattern = event.context.sources.some(({ kind }) => kind === 'tiling-pattern');
     const pending: Array<{ index: number; state: GraphicsState; visibility: Visibility }> = [];
+    // What `held` took for the entries pending from the previous text-show event, which this event's replace once it is done.
+    const earlierPending = this.heldPending;
     // The glyph's text matrix is read in place, `textMatrix[at]` to `textMatrix[at + 5]`, from the string's packed matrices.
     const push = (
       glyph: FontGlyph | undefined,
@@ -595,7 +658,19 @@ class TextCollector {
         empty,
       };
       const invisibleBecause = invisibility(state, visibility);
+      const code = glyph?.bytes ?? event.string;
+      const encodingText = glyph?.encodingText ?? null;
+      if (this.held !== undefined) {
+        // ISO 32000-1:2008, 9.4.3: each string a text-showing operator shows makes one record a glyph, kept for the call and returned, so the records are counted before each is kept (CWE-770, CWE-400).
+        const record = recordHeldBytes(code, [layers.text, layers.toUnicode, encodingText], markedContent.length);
+        this.held.records.reserve(record);
+        this.heldRecords += record;
+        this.held.boxes.reserve(GLYPH_BOXES_HELD_BYTES);
+        this.heldBoxes += GLYPH_BOXES_HELD_BYTES;
+      }
       if (glyph !== undefined && visibility.type3) {
+        this.held?.pending.reserve(PENDING_TYPE3_HELD_BYTES);
+        this.heldPending += PENDING_TYPE3_HELD_BYTES;
         pending.push({ index, state, visibility });
       }
       this.sequences.push(event.sequence);
@@ -603,14 +678,14 @@ class TextCollector {
       this.cores.push([geometry.core, geometry.coreInner]);
       this.glyphs.push({
         index,
-        code: glyph?.bytes ?? event.string,
+        code,
         cid: glyph?.cid,
         gid: glyph?.gid,
         font: font.key,
         text: layers.text,
         reason: layers.reason,
         toUnicode: layers.toUnicode,
-        encodingText: glyph?.encodingText ?? null,
+        encodingText,
         notdef: glyph?.notdef ?? false,
         empty,
         actualText: this.spans.add(index, event.markedContent),
@@ -646,6 +721,8 @@ class TextCollector {
       this.compareFont(shown, font);
     }
     this.type3 = { sequence: event.sequence, glyphs: pending };
+    this.held?.pending.release(earlierPending);
+    this.heldPending -= earlierPending;
   }
 
   // Table 113: a d0 glyph's procedure "specifies both its shape and its colour", so whether it is hidden or seen at alpha 0 is what its own paints say, as for a procedure that declares neither; a d1 glyph's shape is painted with the text's colour and fill alpha, and only where its procedure paints, so a procedure that paints only in hidden content draws nothing.
@@ -671,19 +748,41 @@ class TextCollector {
     });
   }
 
-  /** The glyphs, each marked covered when opaque rectangle fills after it cover its box, and with how much of its core box the clip and those fills hide; covers come in content order. */
-  markCoverage(covers: ReadonlyArray<CoverEvent>): Array<PageGlyph> {
+  // The advance boxes and then the core boxes of the glyphs, one at a time, so that no array of them is made beside the glyphs.
+  private *boxes(): Generator<Quad> {
+    for (const glyph of this.glyphs) {
+      yield glyph.quad;
+    }
+    for (const [core] of this.cores) {
+      yield core;
+    }
+  }
+
+  /**
+   * The glyphs, each marked covered when opaque rectangle fills after it cover its box, and with how much of its core box the clip and those fills hide; covers come in content order.
+   * A glyph marked so is replaced in the collector's own array, so that no copy of the array or of a record is held beside it; what the index of fills adds is taken through `held` and given back once the glyphs are marked.
+   */
+  markCoverage(covers: ReadonlyArray<CoverEvent>, held?: HeldCount): Array<PageGlyph> {
     // Without clipping or covers, the glyphs keep their initial cover and core visibility fields.
     if (covers.length === 0 && this.clips.every(clip => clip === Clip.NONE)) {
       return this.glyphs;
     }
     // The grid spans the core boxes as well as the advance boxes, since a glyph's ink box, which hiddenPart samples, can reach past its advance box.
-    const bounds = quadBounds([...this.glyphs.map(glyph => glyph.quad), ...this.cores.map(([core]) => core)]);
+    const bounds = quadBounds(this.boxes());
     if (bounds === undefined) {
       return this.glyphs;
     }
-    const index = new CoverIndex(bounds, this.glyphs.length);
-    const result = [...this.glyphs];
+    const index = new CoverIndex(bounds, this.glyphs.length, held);
+    try {
+      this.markWith(index, covers);
+    } finally {
+      index.releaseHeld();
+    }
+    return this.glyphs;
+  }
+
+  private markWith(index: CoverIndex, covers: ReadonlyArray<CoverEvent>): void {
+    const result = this.glyphs;
     let next = covers.length - 1;
     // From the last glyph back, adding each fill before the glyphs shown ahead of it, so that each glyph is tested against the fills after it only.
     for (let at = result.length - 1; at >= 0; at--) {
@@ -704,7 +803,6 @@ class TextCollector {
         result[at] = { ...glyph, covered, coreHidden };
       }
     }
-    return result;
   }
 }
 
@@ -730,9 +828,15 @@ const boxesOf = (document: DocumentInternals, pageIndex: number, warnings: PageW
  * The glyphs a page shows, in content order, each with its code, font, text layers and advance box in the page's default user space.
  * Text that optional content hides under the document's default configuration is listed with `visible: false` and `invisibleBecause: 'optional-content'`, and a fill it hides covers nothing; `optionalContent: 'print'` also applies each listed group's own PrintState, and `optionalContent: 'ignore'` reads the page as a reader without optional content support draws it.
  * Each page can hold at most 65,536 colour values in arrays of more than 4 values created by content across its current and saved graphics states in all open streams, with shared arrays counted once. Past that it throws ResourceLimitError `graphics-state-operands`.
- * Damaged content never throws: it becomes warnings and `complete: false`. A page index that is not a page, or an `annotations`, `optionalContent`, `maxGlyphs`, `maxOperations`, `maxContentBytes` or `maxProcessedBytes` value outside its type, throws InvalidArgumentError, and content past `maxOperations`, `maxContentBytes`, `maxGlyphs`, `maxProcessedBytes`, the interpreter's fixed limits or the limits on reading optional content throws ResourceLimitError, as do tests of glyphs and fills against the clipping path past the processed bytes of the call, which they charge by the paths and edges they visit.
+ * Damaged content never throws: it becomes warnings and `complete: false`. A page index that is not a page, or an `annotations`, `optionalContent`, `maxGlyphs`, `maxOperations`, `maxContentBytes`, `maxProcessedBytes` or `maxHeldBytes` value outside its type, throws InvalidArgumentError, and content past `maxOperations`, `maxContentBytes`, `maxGlyphs`, `maxProcessedBytes`, the interpreter's fixed limits or the limits on reading optional content throws ResourceLimitError, as do tests of glyphs and fills against the clipping path past the processed bytes of the call, which they charge by the paths and edges they visit, and a reservation that `maxHeldBytes`, the document's `LoadOptions.maxHeldBytes` or the bound of a call on the document this one runs inside refuses once the document's caches have dropped what they keep, which throws ResourceLimitError `max-held-bytes`.
  */
 export const extractText = (document: LoadedDocument, pageIndex: number, options: ExtractTextOptions = {}): PageText =>
+  extractTextHeld(document, pageIndex, options, undefined);
+
+/**
+ * extractText with `ledger` as the call's held-bytes ledger in place of the one `maxHeldBytes` makes, which it then does not read, so that a test can read what each holder takes and gives back.
+ */
+export const extractTextHeld = (document: LoadedDocument, pageIndex: number, options: ExtractTextOptions, ledger: HeldBytes | undefined): PageText =>
   withCappedDocumentOperation(document, processedBytesCap('extractText', options), () => {
     const parts = internalsOf(document);
     if (parts === undefined) {
@@ -745,40 +849,111 @@ export const extractText = (document: LoadedDocument, pageIndex: number, options
     }
     const limits = interpreterLimits('extractText', options);
     const optionalContent = optionalContentMode('extractText', options.optionalContent);
-    return parts.objects.withEditHistory(changedBetween => {
-      const collector = new TextCollector(parts, maxGlyphs, changedBetween);
-      const covers: Array<CoverEvent> = [];
-      const warnings = new PageWarnings('with-repeats');
-      const result = interpretPage(parts, pageIndex, {
-        fonts: new FontCache(parts, options.cmapProvider, 'least-recently-used'),
-        maxGlyphs,
-        ...limits,
-        ...INSPECTION_KEPT_CONTENT_LIMITS,
-        annotations: options.annotations ?? 'none',
-        optionalContent: optionalContent === 'ignore' ? 'ignore' : new OptionalContent(parts, optionalContent),
-        text: event => {
-          collector.add(event);
-        },
-        glyph: event => {
-          collector.drawn(event);
-        },
-        cover: event => {
-          covers.push(event);
-        },
-        warning: ({ code, detail, reason }) => {
-          warnings.add(code, detail, 0, reason);
-        },
-      });
-      const { cropBox, mediaBox } = boxesOf(parts, pageIndex, warnings);
-      return {
-        page: pageIndex,
-        glyphs: collector.markCoverage(covers),
-        fonts: collector.fonts(),
-        actualText: collector.spans.spans,
-        cropBox,
-        mediaBox,
-        complete: result.complete && cropBox !== undefined,
-        warnings: warnings.result(),
-      };
-    });
+    const maxHeldBytes = heldBytesCap('extractText', options, parts);
+    const held = ledger ?? new HeldBytes(maxHeldBytes === undefined ? undefined : { maxBytes: maxHeldBytes, reason: 'max-held-bytes', call: 'extractText' });
+    const unnest = nestHeld(parts, held);
+    try {
+      // The holders take through the ledger only while it has a bound, its own or that of a call it runs inside, so that without one they do no counting work and nothing they decide depends on it.
+      const holding = held.limited ? held : undefined;
+      const release = holding === undefined ? undefined : holdDocument(parts, holding);
+      try {
+        return parts.objects.withEditHistory(changedBetween =>
+          collectText(parts, pageIndex, options, { maxGlyphs, limits, optionalContent, changedBetween }, holding),
+        );
+      } finally {
+        release?.();
+      }
+    } finally {
+      unnest();
+    }
   });
+
+interface CollectSettings {
+  readonly maxGlyphs: number;
+  readonly limits: ReturnType<typeof interpreterLimits>;
+  readonly optionalContent: ReturnType<typeof optionalContentMode>;
+  readonly changedBetween: ObjectEditHistory;
+}
+
+// Interprets the page and collects its text, with the holders taking through `holding` when it is given and giving everything back before it returns or throws.
+const collectText = (
+  parts: DocumentInternals,
+  pageIndex: number,
+  options: ExtractTextOptions,
+  settings: CollectSettings,
+  holding: HeldBytes | undefined,
+): PageText => {
+  const { maxGlyphs, limits, optionalContent, changedBetween } = settings;
+  const fonts = new FontCache(
+    parts,
+    options.cmapProvider,
+    'least-recently-used',
+    'all',
+    holding?.account('The font metrics lookups'),
+    holding?.account('The font cache', FONT_CACHE_HELD),
+    holding?.account('The font programs'),
+  );
+  const reader = optionalContent === 'ignore' ? 'ignore' : new OptionalContent(parts, optionalContent, holding?.account('The optional content'));
+  const collector = new TextCollector(
+    parts,
+    maxGlyphs,
+    changedBetween,
+    holding === undefined
+      ? undefined
+      : { records: holding.account('The glyph records'), boxes: holding.account('The glyph boxes'), pending: holding.account('The pending Type 3 glyphs') },
+  );
+  const coversHeld = holding?.account('The covers');
+  const indexHeld = holding?.account('The cover index');
+  const covers: Array<CoverEvent> = [];
+  const warnings = new PageWarnings('with-repeats');
+  try {
+    const result = interpretPage(parts, pageIndex, {
+      fonts,
+      maxGlyphs,
+      ...limits,
+      ...INSPECTION_KEPT_CONTENT_LIMITS,
+      held: holding?.account('The content interpretation'),
+      kept:
+        holding === undefined
+          ? undefined
+          : {
+              clips: holding.account('The clipping paths', CLIP_PATHS_HELD),
+              content: holding.account('The kept content'),
+              fonts: holding.account('The dropped fonts kept', HELD_FONTS_HELD),
+            },
+      annotations: options.annotations ?? 'none',
+      optionalContent: reader,
+      text: event => {
+        collector.add(event);
+      },
+      glyph: event => {
+        collector.drawn(event);
+      },
+      cover: event => {
+        coversHeld?.reserve(COVER_HELD_BYTES);
+        covers.push(event);
+      },
+      warning: ({ code, detail, reason }) => {
+        warnings.add(code, detail, 0, reason);
+      },
+    });
+    const { cropBox, mediaBox } = boxesOf(parts, pageIndex, warnings);
+    return {
+      page: pageIndex,
+      glyphs: collector.markCoverage(covers, indexHeld),
+      fonts: collector.fonts(),
+      actualText: collector.spans.spans,
+      cropBox,
+      mediaBox,
+      complete: result.complete && cropBox !== undefined,
+      warnings: warnings.result(),
+    };
+  } finally {
+    coversHeld?.release(coversHeld.rawBytes);
+    collector.releaseHeld();
+    fonts.releaseHeld();
+    if (reader !== 'ignore') {
+      reader.releaseHeld();
+    }
+  }
+};

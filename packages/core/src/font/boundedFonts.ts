@@ -17,7 +17,7 @@ import { DroppedFontRecords } from './droppedFontRecords.ts';
 import { BYTES_OBJECT_BYTES, loadFont } from './loadFont.ts';
 import { ReadSet } from './readSet.ts';
 
-// The bytes one load takes through the cache's `held` for the W and W2 lookups it builds.
+// The bytes one load takes through the cache's `held` for the W and W2 lookups it builds, or the cache takes through its `programsHeld` for the programs it keeps.
 class MetricsHeld implements HeldCount {
   private readonly held: HeldCount;
   bytes = 0;
@@ -101,6 +101,8 @@ export class BoundedFonts implements ReadRecorder {
   private heldMetrics = 0;
   // What is taken through `keptHeld` for the kept models and the records of dropped fonts, moved to what they count as the cache grows and drops.
   private readonly heldKept: HeldMirror;
+  // What is taken through `programsHeld` for the TrueType programs the store of embedded tables keeps for the call.
+  private readonly heldPrograms: MetricsHeld | undefined;
 
   constructor(
     source: FontSource & { readonly objects: EditedObjects },
@@ -108,10 +110,12 @@ export class BoundedFonts implements ReadRecorder {
     includeToUnicodeWarnings: boolean,
     held?: HeldCount,
     keptHeld?: HeldCount,
+    programsHeld?: HeldCount,
   ) {
     this.source = source;
     this.held = held;
     this.heldKept = new HeldMirror(keptHeld);
+    this.heldPrograms = programsHeld === undefined ? undefined : new MetricsHeld(programsHeld);
     this.cmaps = cmaps;
     this.includeToUnicodeWarnings = includeToUnicodeWarnings;
     this.compared = this.values.compared;
@@ -137,11 +141,12 @@ export class BoundedFonts implements ReadRecorder {
     };
   }
 
-  /** Gives back what the cache took through `held` for the W and W2 lookups it keeps, and through `keptHeld` for its models and records, when its call ends. */
+  /** Gives back what the cache took through `held` for the W and W2 lookups it keeps, through `keptHeld` for its models and records, and through `programsHeld` for the programs it keeps, when its call ends. */
   releaseHeld(): void {
     this.held?.release(this.heldMetrics);
     this.heldMetrics = 0;
     this.heldKept.to(0);
+    this.heldPrograms?.release(this.heldPrograms.bytes);
   }
 
   /** Calls `listener` with each model the cache drops, and the bytes the model counted then, until the function returned is called. */
@@ -285,6 +290,7 @@ export class BoundedFonts implements ReadRecorder {
       origins: this.origins,
       metrics,
       metricsHeld,
+      programsHeld: this.heldPrograms,
       recording: { reads, recorder: this },
     };
     const parts = { key, identity, identitySerial, reads, loadRevision: checked };

@@ -1,5 +1,5 @@
 import type { PdfDirectObject } from '../object/pdfObject.ts';
-import type { XrefEntry } from '../xref/xrefSection.ts';
+import type { XrefEntry } from '../testing/xrefEntries.ts';
 import type { Entry } from './xrefWriter.ts';
 
 import fc from 'fast-check';
@@ -19,6 +19,7 @@ import { DEFAULT_MAX_OBJECT_VALUES } from '../parse/parseObject.ts';
 import { serializeObject } from '../serialize/serializeObject.ts';
 import { inOperationOf } from '../testing/inOperation.ts';
 import { latin1Bytes, latin1Text } from '../testing/pdfBuilder.ts';
+import { entryList } from '../testing/xrefEntries.ts';
 import { readClassicSection as readClassicSectionRaw } from '../xref/classicSection.ts';
 import { readXrefStream as readXrefStreamRaw } from '../xref/xrefStream.ts';
 
@@ -197,7 +198,7 @@ const readPredicted = (entries: ReadonlyMap<number, Entry>, size: number): Reado
     },
     { fractionDigits: 0 },
   );
-  return readXrefStream(new ByteSource(latin1Bytes(`9 0 obj\n${latin1Text(value)}\nendobj\n`)), 0, context).entries;
+  return entryList(readXrefStream(new ByteSource(latin1Bytes(`9 0 obj\n${latin1Text(value)}\nendobj\n`)), 0, context).entries);
 };
 
 describe('cross-reference stream data', () => {
@@ -291,7 +292,7 @@ describe('properties', () => {
         // ISO 32000-1:2008, 7.5.8.2, Table 17: Size, W and Index describe the rows.
         const dictionary = `/Type/XRef/Size ${String(size)}/W[1 ${String(widths[0])} ${String(widths[1])}]/Index[${integers(indexRuns(entries)).join(' ')}]/Length ${String(data.length)}`;
         const bytes = latin1Bytes(`9 0 obj\n<<${dictionary}>>\nstream\n${data}\nendstream\nendobj\n`);
-        expect(readXrefStream(new ByteSource(bytes), 0, context).entries).toStrictEqual(entries.map(entry => asRead(entry)));
+        expect(entryList(readXrefStream(new ByteSource(bytes), 0, context).entries)).toStrictEqual(entries.map(entry => asRead(entry)));
       }),
     );
   });
@@ -303,7 +304,7 @@ describe('properties', () => {
           writeTable(writer, entries);
         });
         const section = readClassicSection(new ByteSource(latin1Bytes(`${table}trailer\n<</Size 1>>\n`)), 0, context);
-        expect([section.entries, section.entryLengths]).toStrictEqual([entries.map(entry => asRead(entry)), entries.length === 0 ? [] : [20]]);
+        expect([entryList(section.entries), section.entryLengths]).toStrictEqual([entries.map(entry => asRead(entry)), entries.length === 0 ? [] : [20]]);
       }),
     );
   });

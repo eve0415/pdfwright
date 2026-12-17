@@ -21,7 +21,21 @@ import { walkPaints } from '../inspect/paints/walkPaints.ts';
 import { decodeJpeg, decodeJpegRows } from '../jpeg/decodeJpeg.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfInteger, pdfName, pdfReference, pdfString } from '../object/pdfObject.ts';
-import { AC_EOB, DC_CATEGORIES, dcBits, dcJpeg, dcRefinementJpeg, entropyBytes, jpeg, layout, Q_EIGHT, segment, sof, sos } from '../testing/jpegFixture.ts';
+import {
+  AC_EOB,
+  acBandJpeg,
+  DC_CATEGORIES,
+  dcBits,
+  dcJpeg,
+  dcRefinementJpeg,
+  entropyBytes,
+  jpeg,
+  layout,
+  Q_EIGHT,
+  segment,
+  sof,
+  sos,
+} from '../testing/jpegFixture.ts';
 import { buildPdf, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 import { atCuts, atEveryCut, cutPositions } from '../testing/streamCuts.ts';
 
@@ -1348,6 +1362,49 @@ describe('imageRows', () => {
       // A sequential frame in one scan keeps no coefficients.
       const grey = addImage(document, dct('DeviceGray', 16, 24), GREY);
       expect(readRows(document, grey, { maxCoefficientBytes: 1 })).toStrictEqual(decoded(GREY));
+    });
+
+    it('reads the 10-scan frame under a maxScans of 10 and refuses it under 9 from the call', () => {
+      const document = load();
+      const reference = addImage(document, dct('DeviceGray', 16, 16), TEN_SCANS);
+      expect(readRows(document, reference, { maxScans: 10 })).toStrictEqual(decoded(TEN_SCANS));
+      expect(() => document.imageRows(reference, { maxScans: 9 })).toThrow(ResourceLimitError);
+      expect(() => document.imageRows(reference, { maxScans: 9 })).toThrow(expect.objectContaining({ reason: 'max-scans' }));
+    });
+
+    it('reads a 500-scan frame by default and refuses a 501-scan frame from the call', () => {
+      const document = load();
+      const atLimit = acBandJpeg(500);
+      const pastLimit = acBandJpeg(501);
+      // The 501-scan frame is well formed: decodeJpeg reads it under a limit of 501.
+      expect(decodeJpeg(pastLimit, { maxScans: 501 }).scans).toBe(501);
+      const reference = addImage(document, dct('DeviceGray', 16, 16), atLimit);
+      expect(document.imageRows(reference).jpeg?.scans).toBe(500);
+      expect(readRows(document, reference)).toStrictEqual(decoded(atLimit));
+      const past = addImage(document, dct('DeviceGray', 16, 16), pastLimit);
+      expect(() => document.imageRows(past)).toThrow(ResourceLimitError);
+      expect(() => document.imageRows(past)).toThrow(expect.objectContaining({ reason: 'max-scans' }));
+    });
+
+    it.each<readonly [string, () => readonly [Entries, Uint8Array]]>([
+      ['a DCTDecode image', () => [dct('DeviceGray', 16, 16), TEN_SCANS]],
+      ['a FlateDecode image', () => [{ ...gray(3, 2), ...flate() }, deflateZlib(Uint8Array.of(1, 2, 3, 4, 5, 6))]],
+    ])('refuses a maxScans of 0, 1.5, a string or null from the call on %s', (_name, image) => {
+      const document = load();
+      const [entries, data] = image();
+      const reference = addImage(document, entries, data);
+      for (const value of [0, 1.5, '4', null]) {
+        const options = Object.defineProperty({} satisfies ImageRowsOptions, 'maxScans', { value });
+        expect(() => document.imageRows(reference, options)).toThrow(InvalidArgumentError);
+        expect(() => document.imageRows(reference, options)).toThrow(expect.objectContaining({ reason: 'stream-options' }));
+      }
+    });
+
+    it('reads a FlateDecode image under a maxScans of 1 as it reads it without one', () => {
+      const document = load();
+      const reference = addImage(document, { ...gray(3, 2), ...flate() }, deflateZlib(Uint8Array.of(1, 2, 3, 4, 5, 6)));
+      expect(readRows(document, reference, { maxScans: 1 })).toStrictEqual([Uint8Array.of(1, 2, 3), Uint8Array.of(4, 5, 6)]);
+      expect(readRows(document, reference)).toStrictEqual([Uint8Array.of(1, 2, 3), Uint8Array.of(4, 5, 6)]);
     });
 
     it("counts the output of the filters before DCTDecode against maxFilterOutputBytes, and not the JPEG's own rows", () => {

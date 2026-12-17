@@ -24,7 +24,7 @@ interface KeptSpan extends LocatedSpan {
   readonly index: number;
 }
 
-// Runs `run` with the warnings it reports held as HeldWarnings holds them, and replays them once it returns, so that those of a run that throws are dropped, and with LexContext.poll asking `meter` for its stop checks.
+// Runs `run` with the warnings it reports held as HeldWarnings holds them, and replays them once it returns, so that those of a run that throws are dropped, with LexContext.poll asking `meter` for its stop checks, and with LexContext.checkPending throwing `meter`'s error once the work pending passes what `meter` has left.
 const heldWarnings = <T>(context: LexContext, meter: WorkBudget, run: (context: LexContext) => T): T => {
   const warnings = new HeldWarnings();
   const result = run({
@@ -34,6 +34,11 @@ const heldWarnings = <T>(context: LexContext, meter: WorkBudget, run: (context: 
     },
     poll: pending => {
       meter.pollWhenDue(pending);
+    },
+    checkPending: pending => {
+      if (pending > meter.remaining) {
+        throw meter.error();
+      }
     },
   });
   warnings.replay(warning => {
@@ -394,7 +399,7 @@ export class ByteSource {
    * The first attempt is charged to a StagedBudget that charges `meter` only once it is kept, so a parse that crosses a segment is charged what its one parse over the view charges, each byte once.
    * The view ends one byte past what `meter` has left, so that a parse that reaches its end, having read more bytes than `meter` can charge, is refused with `meter`'s error rather than read on, as is one whose read of a page past the cache leaves `meter` less than the bytes before that page (CWE-770); `parse` must therefore charge `meter`, by the time it ends, at least each byte of the source it reads from `offset` on.
    * The warnings of an attempt are held as HeldWarnings holds them and replayed once it returns; those of an attempt that throws are dropped, so each is reported once.
-   * The context `parse` gets asks the attempt's budget for its stop checks with LexContext.poll, so that a lexer built on it is asked as it skips a long run of white space and comments, before `parse` charges it.
+   * The context `parse` gets asks the attempt's budget for its stop checks with LexContext.poll, so that a lexer built on it is asked as it skips a long run of white space and comments or reads a long string, before `parse` charges it, and refuses a long string with LexContext.checkPending once the lexer's work passes what that budget has left, before the string is allocated, which a source held in memory, whose window is final, otherwise reaches only when `parse` charges it.
    */
   parseAt<T>(
     offset: number,

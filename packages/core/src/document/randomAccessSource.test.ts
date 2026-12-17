@@ -1419,7 +1419,7 @@ describe('a full rewrite of a document read from a random-access source', () => 
     expect(saved.warnings).toStrictEqual([
       { code: 'junk-dropped', detail: '12309 bytes after the located %%EOF are left out, including any incomplete update or objects there' },
     ]);
-    // The search for startxref reads the pages of the white space back from the end. After the 256 bytes that hold %%EOF, the check of the bytes after it stops at the comment there, in a page the cache holds, and reads no page of the white space.
+    // The search for startxref reads the pages of the white space back from the end. After the 256 bytes that hold %%EOF, the check of the bytes after it stops at the comment there, in a page the cache holds, and reads no page of the white space. The string in object 6 runs across three pages, so the pages of it past the cache are read twice, once as it is counted and once as it is decoded.
     expect(reads).toStrictEqual([
       [47_226, PAGE],
       [45_056, PAGE],
@@ -1442,6 +1442,8 @@ describe('a full rewrite of a document read from a random-access source', () => 
       [28_672, PAGE],
       [32_768, PAGE],
       [36_864, PAGE],
+      [32_768, PAGE],
+      [36_864, PAGE],
       [36_864, PAGE],
       [0, PAGE],
       [16_384, PAGE],
@@ -1456,7 +1458,7 @@ describe('a full rewrite of a document read from a random-access source', () => 
     reads.length = 0;
     document.save(GENERATE);
     expect(reads.filter(([, length]) => length > PAGE)).toStrictEqual([]);
-    // The dictionary of object 6 runs from byte 32,659 to byte 38,680, across two pages, and is read again as [32_659, PAGE] and [36_755, 1925] once the cache of two pages no longer holds it.
+    // The dictionary of object 6 runs from byte 32,659 to byte 38,680, across three pages, and its string is read as it is counted and again as it is decoded, so the two pages of it past the cache are read twice; it is read again as [32_659, PAGE] and [36_755, 1925] once the cache of two pages no longer holds it.
     expect(reads).toStrictEqual([
       [35_035, PAGE],
       [39_089, 42],
@@ -1467,6 +1469,8 @@ describe('a full rewrite of a document read from a random-access source', () => 
       [20_480, PAGE],
       [24_576, PAGE],
       [28_672, PAGE],
+      [32_768, PAGE],
+      [36_864, 2267],
       [32_768, PAGE],
       [36_864, 2267],
       [36_864, 2267],

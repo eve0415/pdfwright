@@ -48,6 +48,9 @@ An absent or `null` option is the default.
 The same four take `maxProcessedBytes`, which caps the bytes the whole call processes below the document's own `maxProcessedBytes` and never raises it.
 See [a cap on one call](../packages/core/README.md#a-cap-on-one-call).
 
+`extractText` also takes `maxHeldBytes`, which bounds what the call holds at once as its holders count it, its returned glyph records included, under the document's own `LoadOptions.maxHeldBytes`; an absent or `null` option leaves the document's cap alone to bound it.
+See [what `maxHeldBytes` bounds](rendering.md#what-maxheldbytes-bounds).
+
 ### Limits
 
 The inspection functions bound content interpretation as follows.
