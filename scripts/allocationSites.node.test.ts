@@ -172,6 +172,10 @@ const ALLOWED = {
     sites: 1,
     why: 'D: two bytes for each UTF-16 code unit of a JS string the caller already holds',
   },
+  'metadata/documentInfo.ts: new Uint8Array(value.length)': {
+    sites: 1,
+    why: 'D: one byte for each UTF-16 code unit of a JS string the caller already holds',
+  },
   'object/pdfObject.ts: new Uint8Array(ascii.length)': { sites: 1, why: 'D: one byte for each character of a JS string the caller already holds' },
   'object/pdfObject.ts: new Uint8Array(text.length)': { sites: 1, why: 'D: one byte for each character of a JS string the caller already holds' },
   'object/valueDigest.ts: new Uint32Array(doubles.buffer)': {
