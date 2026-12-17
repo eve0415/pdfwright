@@ -1,5 +1,6 @@
 import type { WorkMeter } from '../error/workBudget.ts';
 import type { StreamFilter } from '../filter/decodeStream.ts';
+import type { DecodedJpeg } from '../jpeg/decodeJpeg.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfObject, PdfReference } from '../object/pdfObject.ts';
 import type { ReadonlyPdfObject } from '../object/publicObject.ts';
@@ -52,6 +53,11 @@ export interface ImageRowsOptions {
    */
   readonly maxCoefficientBytes?: number;
   /**
+   * Most scans the JPEG of an image whose last filter is DCTDecode may hold, 500 by default, as `decodeJpeg`'s. ITU-T T.81 (1992), B.2.3 and Annex G set no limit on the scans of a progressive frame, and the rows decode every scan and charge its coefficient bytes before the first row, so a frame of many small scans makes work out of proportion to its size (CWE-400, CWE-770); libjpeg-turbo bounds the same with `TJPARAM_SCANLIMIT`.
+   * Past it, the call throws ResourceLimitError with reason `max-scans` at the SOS marker past it, before any row is decoded. A value that is not a positive safe integer throws InvalidArgumentError with reason `stream-options`, for any image.
+   */
+  readonly maxScans?: number;
+  /**
    * Which FlateDecode or LZWDecode predictor rows the read accepts: `within-image-row`, the default, those no longer than the image row, for every predictor in the chain, refusing a longer one with ResourceLimitError `predictor-row-bytes` before any data is read; `any`, every row maxRowBytes allows.
    * ISO 32000-1:2008, 7.4.4.3, Table 8 gives a predictor its own Colors, BitsPerComponent and Columns, so its rows can differ from the image's; a shorter row is read in either mode.
    * The filters before DCTDecode, which are decoded whole, are read in either mode, as `renderPage` reads them.
@@ -97,7 +103,15 @@ export interface ImageRowsLayout {
   readonly rowBytes: number;
   /** The family of ColorSpace, undefined for an image mask, which has none (8.9.6.2). */
   readonly colorSpaceFamily: ImageColorSpaceFamily | undefined;
+  /**
+   * For an image whose last filter is DCTDecode, what the JPEG's headers give, as `decodeJpeg` reports it: the scans of the frame (ITU-T T.81 (1992), B.2.3, and Annex G for a progressive frame), the bytes of coefficients the frame keeps, which each scan charges again, the SOF height and whether a DNL segment gives the height instead (B.2.2 and B.2.5), the SOF components with their identifiers (B.2.2), and the transform of an Adobe APP14 segment (Adobe Technical Note #5116), which overrides ColorTransform (ISO 32000-1:2008, 7.4.8, Table 13); undefined for any other image. The call reads them with the headers, so reading them follows, charges and reports nothing more.
+   * They give what the rows charge. For DCTDecode alone, a read of every row charges `encoded + coefficientBytes × scans + rowBytes × height` processed bytes, where `encoded` is the byte length of the stream's data as read, bytes after the EOI marker included, not its Length entry, which can be indirect or corrected; the first row charges all of it up to the end of its MCU row, and each later MCU row charges its own rows when its first row is read. After other filters, the call charges their input and output, and the rows charge `coefficientBytes × scans` and their own output.
+   */
+  readonly jpeg: ImageRowsJpegLayout | undefined;
 }
+
+/** The fields of a JPEG's headers that the rows of a DCTDecode image give, named and described as `DecodedJpeg` names and describes them. */
+export type ImageRowsJpegLayout = Pick<DecodedJpeg, 'scans' | 'coefficientBytes' | 'sofHeight' | 'hasDnl' | 'frameComponents' | 'adobeColorTransform'>;
 
 /** The rows of an image, top first, with their layout as fields the call resolved, so that reading a field follows, charges and reports nothing. */
 export interface ImageRows extends Generator<Uint8Array<ArrayBuffer>>, ImageRowsLayout {}
@@ -141,7 +155,7 @@ const invalid = (detail: string): ParseError => new ParseError(`the image ${deta
 // The option `name` of `options`, undefined when absent, or a safe integer of at least `least`.
 const readCount = (
   options: unknown,
-  name: 'maxRowBytes' | 'maxProcessedBytes' | 'maxFilterOutputBytes' | 'maxCoefficientBytes',
+  name: 'maxRowBytes' | 'maxProcessedBytes' | 'maxFilterOutputBytes' | 'maxCoefficientBytes' | 'maxScans',
   least = 0,
 ): number | undefined => {
   if (options === null || typeof options !== 'object') {
@@ -160,9 +174,13 @@ const readCount = (
           ? 'maxFilterOutputBytes' in options
             ? options.maxFilterOutputBytes
             : undefined
-          : 'maxCoefficientBytes' in options
-            ? options.maxCoefficientBytes
-            : undefined;
+          : name === 'maxCoefficientBytes'
+            ? 'maxCoefficientBytes' in options
+              ? options.maxCoefficientBytes
+              : undefined
+            : 'maxScans' in options
+              ? options.maxScans
+              : undefined;
   if (value === undefined) {
     return undefined;
   }
@@ -247,6 +265,7 @@ interface JpegImage {
   readonly maxProcessedBytes: number | undefined;
   readonly maxFilterOutputBytes: number | undefined;
   readonly maxCoefficientBytes: number;
+  readonly maxScans: number | undefined;
   readonly onWarning: ((warning: LoadWarning) => void) | undefined;
 }
 
@@ -288,6 +307,7 @@ const openJpegImage = (image: JpegImage): OpenedImageRows => {
     colorTransform,
     maxDecodedBytes,
     maxCoefficientBytes: image.maxCoefficientBytes,
+    maxScans: image.maxScans,
     channels: image.components,
     scaleOf: undefined,
   });
@@ -303,6 +323,14 @@ const openJpegImage = (image: JpegImage): OpenedImageRows => {
     bitsPerComponent: 8,
     rowBytes,
     colorSpaceFamily: image.colorSpaceFamily,
+    jpeg: {
+      scans: jpeg.scans,
+      coefficientBytes: jpeg.coefficientBytes,
+      sofHeight: jpeg.sofHeight,
+      hasDnl: jpeg.hasDnl,
+      frameComponents: jpeg.frameComponents,
+      adobeColorTransform: jpeg.adobeColorTransform,
+    },
   };
   const rows = function* (): Generator<Uint8Array<ArrayBuffer>> {
     const meter = runningMeter;
@@ -325,7 +353,7 @@ const openJpegImage = (image: JpegImage): OpenedImageRows => {
  * Opens the rows of the image XObject `reference` names, inside the running operation: resolves the stream, checks its filters, reads its geometry, checks `options` and every row size against maxRowBytes, and reads the decode parameters its filters read, telling `options.onIndirectRead` of each follow, so that every refusal that needs no data is thrown here.
  * Returns the reading itself, with the layout of its rows as `layout`, to run inside the steps of a read: it charges the encoded bytes once and each filter's output to the running meter, and nothing for the rows it copies out of the data, and yields Height rows of ceil(Width × components × BitsPerComponent / 8) bytes (ISO 32000-1:2008, 8.9.3), each a fresh array, reading no chunk past the last row; with `options.onWarning`, it then takes the step that option describes when it is asked for the row after the last.
  * A filter that ends or fails reads the output of the filters before it on only while each is within `maxDecodedBytes`, the document's limit on a filter's output, as streamedChunks describes.
- * DCTDecode is read as the last filter only: the call decodes the filters before it whole and reads the JPEG's headers, checking BitsPerComponent 8, the frame's components against the colour space's, its coefficient bytes against `options.maxCoefficientBytes` and its row against maxRowBytes, and the reading yields the frame's rows through the decoder `renderPage` uses, charging the encoded bytes of data no filter decoded, the coefficient bytes of each scan and each MCU row's output to the running meter.
+ * DCTDecode is read as the last filter only: the call decodes the filters before it whole and reads the JPEG's headers, checking BitsPerComponent 8, the frame's components against the colour space's, its coefficient bytes against `options.maxCoefficientBytes`, its scans against `options.maxScans` and its row against maxRowBytes, and the reading yields the frame's rows through the decoder `renderPage` uses, charging the encoded bytes of data no filter decoded, the coefficient bytes of each scan and each MCU row's output to the running meter.
  */
 export const openImageRows = (
   objects: EditedObjects,
@@ -338,6 +366,7 @@ export const openImageRows = (
   const predictorRows = readPredictorRows(options);
   const maxFilterOutputBytes = readCount(options, 'maxFilterOutputBytes');
   const maxCoefficientBytes = readCount(options, 'maxCoefficientBytes', 1) ?? DEFAULT_MAX_COEFFICIENT_BYTES;
+  const maxScans = readCount(options, 'maxScans', 1);
   const observer = typeof options === 'object' && options !== null && 'onIndirectRead' in options ? options.onIndirectRead : undefined;
   if (observer !== undefined && !isIndirectReadObserver(observer)) {
     throw new InvalidArgumentError('onIndirectRead must be a function', 'stream-options');
@@ -381,6 +410,7 @@ export const openImageRows = (
       maxProcessedBytes: readCount(options, 'maxProcessedBytes'),
       maxFilterOutputBytes,
       maxCoefficientBytes,
+      maxScans,
       onWarning,
     });
   }
@@ -400,7 +430,7 @@ export const openImageRows = (
   }
   // The producer is the one the stream has now, so that an edit before the first row, which can drop or replace it, cannot pair its data with these filters and this geometry.
   const generate = objects.streamGenerator(reference.objectNumber);
-  const layout = { width, height, components, bitsPerComponent, rowBytes: size, colorSpaceFamily: family };
+  const layout = { width, height, components, bitsPerComponent, rowBytes: size, colorSpaceFamily: family, jpeg: undefined };
   const rows = function* (): Generator<Uint8Array<ArrayBuffer>> {
     // Each step of the read can run under different budgets, so every charge goes to the meter of the step that makes it.
     const meter = runningMeter;

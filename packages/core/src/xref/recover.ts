@@ -7,7 +7,6 @@ import type { LexWindow } from '../parse/lexer.ts';
 import type { LexContext, LexLimits } from '../parse/lexer.ts';
 import type { LoadWarning } from '../parse/loadWarning.ts';
 import type { DecodedObjectStream, ObjectStreamContext } from './objectStream.ts';
-import type { XrefEntry } from './xrefSection.ts';
 
 import { currentMeter } from '../document/operation.ts';
 import { allocate, allocateBytes } from '../error/allocation.ts';
@@ -26,7 +25,7 @@ import { HeldWarnings } from '../parse/loadWarning.ts';
 import { VALUE_WEIGHT, chargeLexer, fileValueLimit, parseObject } from '../parse/parseObject.ts';
 
 import { refuseEncryption } from './encryption.ts';
-import { ObjectIndex } from './objectIndex.ts';
+import { ABSENT, COMPRESSED, IN_FILE, ObjectIndex, grown } from './objectIndex.ts';
 import { decodeObjectStream, parseMember } from './objectStream.ts';
 import { MAX_GENERATION, MAX_OBJECT_NUMBER } from './xrefSection.ts';
 
@@ -75,11 +74,6 @@ interface Copy {
 }
 
 const INITIAL_CAPACITY = 1024;
-
-const grown = <T extends Uint32Array | Int32Array | Float64Array>(column: T, empty: T): T => {
-  empty.set(column);
-  return empty;
-};
 
 // Object numbers are sorted 16 bits at a time.
 const RADIX_BITS = 16;
@@ -354,9 +348,10 @@ interface SpanReading {
   readonly charged: number;
 }
 
-/** The cross-reference entry of each object's latest copy, in increasing order of object number, and the objects whose copies differ, in the same order. */
+/** The index of each object's latest copy, how many objects it holds, and the objects whose copies differ, in increasing order of object number. */
 interface Ranking {
-  readonly ranked: Array<XrefEntry>;
+  readonly index: ObjectIndex;
+  readonly objects: number;
   readonly ambiguous: Array<number>;
 }
 
@@ -751,12 +746,19 @@ class Scanner {
    */
   rank(): Ranking {
     const meter = currentMeter();
-    const ranked: Array<XrefEntry> = [];
     const ambiguous: Array<number> = [];
     // Pairs of rows, an earlier copy and the latest copy of the same object, whose digests are equal.
     const earlier: Array<number> = [];
     const latest: Array<number> = [];
     const order = this.copies.byObject();
+    // The rows come in increasing order of object number, so the index is made for the objects counted here and each entry is written into it as its object is ranked.
+    let objects = 0;
+    for (let position = 0; position < order.length; position++) {
+      if (position === 0 || this.copies.objectNumber(order[position] ?? 0) !== this.copies.objectNumber(order[position - 1] ?? 0)) {
+        objects++;
+      }
+    }
+    const index = ObjectIndex.ascending(order.length === 0 ? 0 : this.copies.objectNumber(order.at(-1) ?? 0) + 1, objects);
     for (let first = 0; first < order.length;) {
       const objectNumber = this.copies.objectNumber(order[first] ?? 0);
       let end = first + 1;
@@ -775,7 +777,7 @@ class Scanner {
           newest = copy;
         }
       }
-      ranked.push({ objectNumber, type: newest.carrier === TOP_LEVEL ? 'file' : 'compressed', location: newest.location, generation: newest.generation });
+      index.append(objectNumber, newest.carrier === TOP_LEVEL ? IN_FILE : COMPRESSED, newest.location, newest.generation);
       if (this.unreadable.has(objectNumber)) {
         ambiguous.push(objectNumber);
         continue;
@@ -815,7 +817,7 @@ class Scanner {
     for (const objectNumber of this.confirm(earlier, latest)) {
       ambiguous.push(objectNumber);
     }
-    return { ranked, ambiguous: ambiguous.toSorted((left, right) => left - right) };
+    return { index, objects, ambiguous: ambiguous.toSorted((left, right) => left - right) };
   }
 
   /**
@@ -993,21 +995,6 @@ const reportExtendsCycles = (streams: ReadonlyArray<ExtendsLink>, context: Objec
   }
 };
 
-// Whether `entries`, in increasing order of object number, hold one for `objectNumber`.
-const hasEntry = (entries: ReadonlyArray<XrefEntry>, objectNumber: number): boolean => {
-  let low = 0;
-  let high = entries.length;
-  while (low < high) {
-    const middle = Math.floor((low + high) / 2);
-    if ((entries[middle]?.objectNumber ?? 0) < objectNumber) {
-      low = middle + 1;
-    } else {
-      high = middle;
-    }
-  }
-  return entries[low]?.objectNumber === objectNumber;
-};
-
 /**
  * Rebuilds the cross-reference information by scanning the file for "n g obj" headers, trailers and object streams.
  * A later copy of an object outranks an earlier one; pdfwright reports differing copies as ambiguous and uses the latest only when recovery: 'latest' is selected.
@@ -1020,15 +1007,15 @@ export const reconstructIndex = (input: ByteSource, context: RecoveryContext): R
   refuseEncryption(scanner.trailers);
   const links = scanner.members();
   reportExtendsCycles(links, context);
-  const { ranked, ambiguous } = scanner.rank();
-  const unreadable = [...scanner.unreadable].filter(objectNumber => !hasEntry(ranked, objectNumber));
+  const { index, objects, ambiguous } = scanner.rank();
+  const unreadable = [...scanner.unreadable].filter(objectNumber => index.get(objectNumber).type === ABSENT);
   return {
-    index: ObjectIndex.fromEntries(ranked),
+    index,
     trailers: scanner.trailers,
     catalogs: scanner.catalogs,
     ambiguous,
     unreadable: unreadable.toSorted((left, right) => left - right),
-    objects: ranked.length,
+    objects,
     objectStreams: links.length,
   };
 };

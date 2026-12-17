@@ -47,7 +47,7 @@ export type { FontRun } from './font/embed/splitByFont.ts';
 export { lineBreaks } from './font/lineBreak/lineBreaks.ts';
 export type { LineBreak, LineBreakKind, LineBreakOptions, LineBreakStrictness } from './font/lineBreak/lineBreaks.ts';
 export { wrapText } from './font/lineBreak/wrapText.ts';
-export type { TextMeasure, WrapTextOptions, WrappedLine } from './font/lineBreak/wrapText.ts';
+export type { OverflowWrap, TextMeasure, WrapTextOptions, WrappedLine } from './font/lineBreak/wrapText.ts';
 export type { PdfFont } from './document/fontRecord.ts';
 export { parseIccProfile } from './icc/iccProfile.ts';
 export type { IccProfile, LutTag, ParseIccProfileOptions } from './icc/iccProfile.ts';
@@ -105,7 +105,7 @@ export type { DocumentLimits, LoadOptions, LoadedDocument, ObjectLocation, ReadO
 export type { RandomAccessSource } from './parse/sourcePages.ts';
 export { createBudget } from './document/budget.ts';
 export type { Budget, BudgetOptions, BudgetResult, BudgetUse } from './document/budget.ts';
-export type { ImageColorSpaceFamily, ImageRows, ImageRowsLayout, ImageRowsOptions } from './document/imageRows.ts';
+export type { ImageColorSpaceFamily, ImageRows, ImageRowsJpegLayout, ImageRowsLayout, ImageRowsOptions } from './document/imageRows.ts';
 export type { DecodedStream, DecodeStreamOptions, EncodedStream } from './document/loadedStreams.ts';
 export type { StreamFilter } from './filter/decodeStream.ts';
 export type { DocumentStructure, StructureStatus } from './document/readStructure.ts';

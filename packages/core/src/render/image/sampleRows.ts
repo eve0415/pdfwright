@@ -90,6 +90,7 @@ const jpegRowsOf = (encoded: StreamBytes, filter: StreamFilter, document: Docume
     colorTransform,
     maxDecodedBytes: document.maxDecodedBytes,
     maxCoefficientBytes: options.maxCoefficientBytes,
+    maxScans: undefined,
     channels: options.channels,
     scaleOf,
   });

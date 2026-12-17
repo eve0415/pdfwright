@@ -57,6 +57,7 @@ const CONVERTED = [
   'render/transparency/frames.ts',
   'resample/boxReducer.ts',
   'resample/resampleRows.ts',
+  'resample/subsampleRows.ts',
   'save/xrefWriter.ts',
   'write/savedPdf.ts',
   'xref/recover.ts',

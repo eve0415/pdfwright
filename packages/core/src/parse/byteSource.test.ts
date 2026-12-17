@@ -13,6 +13,7 @@ import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { processedBytesBudget } from '../error/workBudget.ts';
 import { contiguousStreamBytes } from '../object/streamBytes.ts';
+import { allocatedLengths } from '../testing/allocatedLengths.ts';
 import { segmentReads } from '../testing/segmentReads.ts';
 
 import { ByteSource } from './byteSource.ts';
@@ -124,6 +125,44 @@ const stringAt20 = (source: ByteSource) => {
   );
   return [token, meter.used];
 };
+
+// A parse at 0 of a string of 65,536 bytes in its parentheses and 10,000 spaces after it, held as one segment or cut 70,000 bytes in, so that the parse is a first attempt charged to a StagedBudget, under a budget of `limit`: the reason of its refusal, what the budget is charged, and the arrays the parse allocates.
+const refusedString = (limit: number, segmented: boolean) => {
+  const bytes = encode(`(${'a'.repeat(65_536)})${' '.repeat(10_000)}`);
+  const source = new ByteSource(segmented ? [bytes.subarray(0, 70_000), bytes.subarray(70_000)] : bytes);
+  const meter = processedBytesBudget(limit);
+  const { result, lengths } = allocatedLengths(() => {
+    try {
+      source.parseAt(
+        0,
+        { warn: ignore, maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES, maxObjectBytes: Number.POSITIVE_INFINITY },
+        meter,
+        (window, local, context, parseMeter) => {
+          const lexer = new Lexer(window, local, context);
+          try {
+            lexer.next();
+          } finally {
+            chargeLexer(parseMeter, lexer);
+          }
+        },
+      );
+      return 'parsed';
+    } catch (error: unknown) {
+      return error instanceof ResourceLimitError ? error.reason : String(error);
+    }
+  });
+  return { reason: result, used: meter.used, lengths };
+};
+
+it.each([false, true])(
+  'refuses a string once its first 65,536 bytes pass what the budget has left, before allocating it, and at that limit when the string is charged: segmented %s',
+  segmented => {
+    expect([refusedString(65_536, segmented), refusedString(65_535, segmented)]).toStrictEqual([
+      { reason: 'max-processed-bytes', used: 65_538, lengths: [65_536] },
+      { reason: 'max-processed-bytes', used: 65_536, lengths: [] },
+    ]);
+  },
+);
 
 const joined = (views: ReadonlyArray<Uint8Array>): string => views.map(view => new TextDecoder('latin1').decode(view)).join('');
 

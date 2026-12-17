@@ -1,8 +1,8 @@
 import type { PdfObject } from '../object/pdfObject.ts';
 import type { LoadWarning } from '../parse/loadWarning.ts';
 import type { TestObject, TestPdf } from '../testing/pdfBuilder.ts';
+import type { XrefEntry } from '../testing/xrefEntries.ts';
 import type { DecodedObjectStream } from '../xref/objectStream.ts';
-import type { XrefEntry } from '../xref/xrefSection.ts';
 import type { LoadOptions, SourceRead } from './loadDocument.ts';
 
 import fc from 'fast-check';
@@ -25,6 +25,7 @@ import { originalValue } from '../save/originalValue.ts';
 import { inOperation, inOperationOf } from '../testing/inOperation.ts';
 import { buildPdf, latin1Bytes, streamBody } from '../testing/pdfBuilder.ts';
 import { searchedBytes } from '../testing/searchedBytes.ts';
+import { indexOfEntries } from '../testing/xrefEntries.ts';
 import { ObjectIndex } from '../xref/objectIndex.ts';
 import { readSectionChain as readSectionChainRaw, searchOrder } from '../xref/sectionChain.ts';
 
@@ -75,7 +76,7 @@ const storeFrom = (bytes: Uint8Array, startxref: number, options: StoreOptions =
 // A store over hand-made cross-reference entries, for entries no well-formed file has.
 const storeOfEntries = (bytes: Uint8Array, entries: ReadonlyArray<XrefEntry>, options: StoreOptions = {}): Store => {
   const warnings: Array<LoadWarning> = [];
-  return { store: new ObjectStore(new ByteSource(bytes), ObjectIndex.fromEntries(entries), contextOf(warnings, options)), warnings };
+  return { store: new ObjectStore(new ByteSource(bytes), indexOfEntries(entries), contextOf(warnings, options)), warnings };
 };
 
 // The cross-reference entry of member `index` of object stream `location`.
@@ -340,7 +341,7 @@ describe('object store', () => {
       maxPinnedObjectStreamBytes: Number.MAX_SAFE_INTEGER,
     };
     const source = new ByteSource(pdf.bytes);
-    const store = new ObjectStore(source, ObjectIndex.fromEntries(entries), context);
+    const store = new ObjectStore(source, indexOfEntries(entries), context);
     expect(() => store.parse(2)).toThrow(ParseError);
   });
 
