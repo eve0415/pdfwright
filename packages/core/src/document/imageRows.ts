@@ -2,7 +2,7 @@ import type { WorkMeter } from '../error/workBudget.ts';
 import type { StreamFilter } from '../filter/decodeStream.ts';
 import type { DecodedJpeg } from '../jpeg/decodeJpeg.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
-import type { PdfObject, PdfReference } from '../object/pdfObject.ts';
+import type { PdfObject, PdfReference, ReadonlyPdfDictionary } from '../object/pdfObject.ts';
 import type { ReadonlyPdfObject } from '../object/publicObject.ts';
 import type { StreamBytes } from '../object/streamBytes.ts';
 import type { LoadWarning } from '../parse/loadWarning.ts';
@@ -21,6 +21,7 @@ import { decodeOwnedStream, readStreamFilters } from '../filter/decodeStream.ts'
 import { jpegRows, openJpegRows, readColorTransform } from '../filter/jpegRows.ts';
 import { predictorRowBytes } from '../filter/predictor.ts';
 import { checkedPredictors, streamedChunks } from '../filter/streamedChunks.ts';
+import { cloneDirect } from '../object/cloneObject.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { inMemory } from '../object/publicObject.ts';
 import { isSourceStreamBytes, readStreamBytes, streamSpans } from '../object/streamBytes.ts';
@@ -65,7 +66,13 @@ export interface ImageRowsOptions {
    */
   readonly predictorRows?: 'within-image-row' | 'any';
   /**
-   * Called by the call, before it follows each indirect reference after the stream itself, cache hits included: F, then Filter and its items, then DecodeParms and its items (ISO 32000-1:2008, 7.3.8.2, Table 5), then Width, Height, ImageMask, BitsPerComponent and, unless ImageMask is true, ColorSpace and what counting its components reads (8.9.5.1, Table 89): the family name, an ICCBased stream and its N, a DeviceN names array or an Indexed hival, but not a Range or a Lab dictionary, then the decoder values of every filter, which are Predictor, Colors, BitsPerComponent, Columns and EarlyChange (7.4.4.3, Table 8), the Crypt filter's Name (7.4.10, Table 14) and DCTDecode's ColorTransform (7.4.8, Table 13).
+   * The ColorSpace subdictionary of the resources in force where the caller found the image drawn, the page's or the form's (ISO 32000-1:2008, 7.8.3), as `read` returns it; none by default.
+   * ISO 32000-1:2008, 8.9.5.1, Table 89 and 8.9.7 allow an image XObject's ColorSpace to be a colour space only, and a name of a ColorSpace resource only for an inline image, so by default an image whose ColorSpace is such a name throws ParseError with reason `image-invalid`. With this option, a ColorSpace that is a name but not a colour space family name (8.6.3, Table 62) is looked up here, and the value it maps to is read as the image's colour space, following references as ColorSpace itself is followed, charged and told to `onIndirectRead`. A name the dictionary does not map, or a value that is not a colour space an image may use, any family but Pattern, still throws `image-invalid`; the value is not itself looked up again. The same image can be drawn from several pages and forms whose resources map the name apart, so the caller gives the resources of the context it reads the image for. `renderPage` still refuses such an image.
+   * A family name is read as that family and the dictionary is not consulted. A value that is not a dictionary throws InvalidArgumentError with reason `stream-options`, for any image.
+   */
+  readonly colorSpaceResources?: { readonly kind: 'dictionary'; readonly entries: ReadonlyPdfDictionary };
+  /**
+   * Called by the call, before it follows each indirect reference after the stream itself, cache hits included: F, then Filter and its items, then DecodeParms and its items (ISO 32000-1:2008, 7.3.8.2, Table 5), then Width, Height, ImageMask, BitsPerComponent and, unless ImageMask is true, ColorSpace, the value `colorSpaceResources` gives a ColorSpace that names a resource, and what counting its components reads (8.9.5.1, Table 89): the family name, an ICCBased stream and its N, a DeviceN names array or an Indexed hival, but not a Range or a Lab dictionary, then the decoder values of every filter, which are Predictor, Colors, BitsPerComponent, Columns and EarlyChange (7.4.4.3, Table 8), the Crypt filter's Name (7.4.10, Table 14) and DCTDecode's ColorTransform (7.4.8, Table 13).
    * A reference that appears several times is reported each time it is followed, and each `read` returns the object its own follow resolves, so two references to one object can give two equal objects, as when the document keeps no parsed object. Reading the rows follows nothing more and reports nothing. Not reported: an indirect Length, which is read with the stream, and the objects that the generated data of an image `convertToCmyk` converted is produced from.
    * `reference` is a fresh copy, and `read` returns the object the call resolves, resolving it at most once: a later call returns the same object or throws the same error. When the callback throws or returns a deferred result before calling `read`, `read` resolves nothing and throws the error the call throws. The object is borrowed from the document: leave it, its contents and its byte arrays unchanged, since a change can reach this read and later reads of the document. An edit of the document from the callback is not refused, and one made while the call runs can leave it inconsistent. From a RandomAccessSource, the data `read` gives of a stream across pages, such as an ICCBased profile, is read into new arrays without charging that copy, so that a callback that calls `read` charges the call as one that does not; a first call after the call returns reads it in an operation of its own, as `read` of the document does.
    * A throw refuses the call before it returns and propagates unchanged. The callback is synchronous: a result whose work runs when it is consumed, such as the promise of an async callback, a thenable, an iterator or an async iterable, throws InvalidArgumentError with reason `read-observer-callback`, and a value that is not a function throws InvalidArgumentError with reason `stream-options`.
@@ -83,6 +90,9 @@ export interface ImageRowsOptions {
 
 // ISO 32000-1:2008, 8.6.3, Table 62: the colour space families an image XObject may use, every family but Pattern (8.9.5.1, Table 89).
 const IMAGE_FAMILIES = ['DeviceGray', 'DeviceRGB', 'DeviceCMYK', 'CalGray', 'CalRGB', 'Lab', 'ICCBased', 'Indexed', 'Separation', 'DeviceN'] as const;
+
+// ISO 32000-1:2008, 8.6.3, Table 62: every colour space family name, Pattern included, none of which names a resource.
+const FAMILY_NAMES: ReadonlySet<string> = new Set<string>([...IMAGE_FAMILIES, 'Pattern']);
 
 /** The family of an image's colour space: its name, or the first element of its array (ISO 32000-1:2008, 8.6.3). */
 export type ImageColorSpaceFamily = (typeof IMAGE_FAMILIES)[number];
@@ -191,6 +201,30 @@ const readCount = (
   return value;
 };
 
+/** The ColorSpace resources a caller gives, which only a dictionary whose entries can be looked up can be. */
+const isColorSpaceResources = (value: unknown): value is NonNullable<ImageRowsOptions['colorSpaceResources']> =>
+  typeof value === 'object' &&
+  value !== null &&
+  'kind' in value &&
+  value.kind === 'dictionary' &&
+  'entries' in value &&
+  typeof value.entries === 'object' &&
+  value.entries !== null &&
+  'get' in value.entries &&
+  typeof value.entries.get === 'function';
+
+// The option colorSpaceResources of `options`, which readCount has checked are an object, undefined when absent.
+const readColorSpaceResources = (options: unknown): ReadonlyPdfDictionary | undefined => {
+  const value = typeof options === 'object' && options !== null && 'colorSpaceResources' in options ? options.colorSpaceResources : undefined;
+  if (value === undefined) {
+    return undefined;
+  }
+  if (!isColorSpaceResources(value)) {
+    throw new InvalidArgumentError('colorSpaceResources must be a dictionary', 'stream-options');
+  }
+  return value.entries;
+};
+
 // The option predictorRows of `options`, which readCount has checked are an object, `within-image-row` when absent.
 const readPredictorRows = (options: unknown): 'within-image-row' | 'any' => {
   const value = typeof options === 'object' && options !== null && 'predictorRows' in options ? options.predictorRows : undefined;
@@ -225,8 +259,8 @@ interface Geometry {
   readonly colorSpaceFamily: ImageColorSpaceFamily | undefined;
 }
 
-// ISO 32000-1:2008, 8.9.5.1, Table 89: Width, Height, BitsPerComponent and ColorSpace; an image mask (ImageMask true) has one component, and its BitsPerComponent, if present, is 1. The family is read through `resolved`, which finds what counting the components followed already resolved, so that it is neither followed nor reported again.
-const readGeometry = (follow: Follow, resolved: Follow, entries: PdfDictionaryEntries): Geometry => {
+// ISO 32000-1:2008, 8.9.5.1, Table 89: Width, Height, BitsPerComponent and ColorSpace; an image mask (ImageMask true) has one component, and its BitsPerComponent, if present, is 1. The family is read through `resolved`, which finds what counting the components followed already resolved, so that it is neither followed nor reported again. A ColorSpace that is a name but no family is read from `resources`, when given, as the caller's choice of the ColorSpace resources in force where the image is drawn (7.8.3); 8.9.7 allows such a name only for an inline image.
+const readGeometry = (follow: Follow, resolved: Follow, entries: PdfDictionaryEntries, resources: ReadonlyPdfDictionary | undefined): Geometry => {
   const deref = (value: PdfObject | undefined): PdfObject | undefined => (value?.kind === 'reference' ? follow(value) : value);
   const width = positiveInteger(deref(entries.get(WIDTH)), 'Width');
   const height = positiveInteger(deref(entries.get(HEIGHT)), 'Height');
@@ -242,7 +276,10 @@ const readGeometry = (follow: Follow, resolved: Follow, entries: PdfDictionaryEn
   if (bits?.kind !== 'integer' || ![1, 2, 4, 8, 16].includes(bits.value)) {
     throw invalid('BitsPerComponent is not 1, 2, 4, 8 or 16');
   }
-  const space = deref(entries.get(COLOR_SPACE));
+  const written = deref(entries.get(COLOR_SPACE));
+  const named =
+    resources !== undefined && written?.kind === 'name' && !FAMILY_NAMES.has(colorSpaceFamily(deref, written) ?? '') ? resources.get(written.bytes) : undefined;
+  const space = named === undefined ? written : deref(cloneDirect(named));
   // componentCount gives none for a Pattern space, which has no components of its own, or for a space it cannot read.
   const components = componentCount(deref, space);
   const name = colorSpaceFamily(value => (value?.kind === 'reference' ? resolved(value) : value), space);
@@ -376,6 +413,7 @@ export const openImageRows = (
   if (onWarning !== undefined && !isWarningCallback(onWarning)) {
     throw new InvalidArgumentError('onWarning must be a function', 'stream-options');
   }
+  const colorSpaceResources = readColorSpaceResources(options);
   // Each reference the call meets is resolved once, here, so that the decode, which meets the same references, reads the values that were checked; two references to one object are resolved apart, as decodeStream resolves them. The observer is told of every follow the call makes, one of a reference already resolved included, and the decode's own lookups are not followed again.
   const followed = new Map<PdfReference, PdfObject>();
   const resolve = (value: PdfReference): PdfObject => {
@@ -396,7 +434,7 @@ export const openImageRows = (
   if (refused !== undefined) {
     throw new UnsupportedFeatureError(`the ${refused.name} filter is not supported for reading rows`, 'stream-filter');
   }
-  const { width, height, components, bitsPerComponent, colorSpaceFamily: family } = readGeometry(follow, deref, stream.dictionary);
+  const { width, height, components, bitsPerComponent, colorSpaceFamily: family } = readGeometry(follow, deref, stream.dictionary, colorSpaceResources);
   if (dct) {
     return openJpegImage({
       stream,

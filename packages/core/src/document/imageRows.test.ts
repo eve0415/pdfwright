@@ -83,6 +83,9 @@ const rgb = (width: number, height: number, bits = 8) => ({ ...gray(width, heigh
 const flate = (parameters?: Entries) =>
   parameters === undefined ? { Filter: pdfName('FlateDecode') } : { Filter: pdfName('FlateDecode'), DecodeParms: pdfDictionary(dictionaryOf(parameters)) };
 
+// A ColorSpace resource dictionary of `entries` (ISO 32000-1:2008, 7.8.3).
+const spaces = (entries: Entries) => pdfDictionary(dictionaryOf(entries));
+
 const concat = (parts: ReadonlyArray<Uint8Array>): Uint8Array<ArrayBuffer> => {
   const output = new Uint8Array(parts.reduce((total, part) => total + part.length, 0));
   let at = 0;
@@ -1176,36 +1179,128 @@ describe('imageRows', () => {
       expect(readRows(document, pdfReference(4, 0))).toStrictEqual(rows);
     });
 
-    it('refuses an image whose ColorSpace names a colour space resource of the page that draws it', () => {
-      // ISO 32000-1:2008, 8.9.5.1, Table 89: an image XObject's ColorSpace is a colour space; only an inline image may name a ColorSpace resource (8.9.7).
-      const document = loadDocument(
-        buildPdf([
-          {
-            xref: 'classic',
-            trailer: '/Root 1 0 R',
-            objects: [
-              { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
-              { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
-              {
-                number: 3,
-                body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 10 10]/Resources<</ColorSpace<</CS0/DeviceGray>>/XObject<</Im 5 0 R>>>>/Contents 4 0 R>>',
-              },
-              { number: 4, body: streamBody('', '/Im Do') },
-              { number: 5, body: streamBody('/Type/XObject/Subtype/Image/Width 2/Height 2/BitsPerComponent 8/ColorSpace/CS0', '\u0000\u0040\u0080\u00ff') },
-            ],
-          },
-        ]).bytes,
-      );
-      expect(() => document.imageRows(pdfReference(5, 0))).toThrow(ParseError);
-      expect(() => document.imageRows(pdfReference(5, 0))).toThrow(expect.objectContaining({ reason: 'image-invalid' }));
-    });
-
     it('reads through 32 filters that decode and refuses 33 from the call', () => {
       const document = load();
       expect(readRows(document, addImage(document, runLengthChain(32), encodedRuns(32)))).toStrictEqual([Uint8Array.of(42)]);
       const refused = addImage(document, runLengthChain(33), encodedRuns(33));
       expect(() => document.imageRows(refused)).toThrow(ResourceLimitError);
       expect(() => document.imageRows(refused)).toThrow(expect.objectContaining({ reason: 'render-filter-stages' }));
+    });
+  });
+
+  describe('colour space resources', () => {
+    // Twelve distinct bytes: two rows of two samples read as DeviceGray take the first four, and as DeviceRGB all twelve, so a read in the wrong space gives other rows.
+    const samples = Uint8Array.from({ length: 12 }, (_, index) => index * 17 + 3);
+    // ISO 32000-1:2008, 7.8.3: image 5 names /CS0, which the page's ColorSpace resources map to DeviceGray and those of the form it also draws, object 6, to DeviceRGB; image 8 names /CS1, which only the form maps, to an indirect Indexed space, and image 9 names /CS2, which the form maps to Pattern.
+    const document = loadDocument(
+      buildPdf([
+        {
+          xref: 'classic',
+          trailer: '/Root 1 0 R',
+          objects: [
+            { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+            { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+            {
+              number: 3,
+              body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 10 10]/Resources<</ColorSpace<</CS0/DeviceGray>>/XObject<</Im 5 0 R/Fm 6 0 R>>>>/Contents 4 0 R>>',
+            },
+            { number: 4, body: streamBody('', '/Im Do /Fm Do') },
+            { number: 5, body: streamBody('/Type/XObject/Subtype/Image/Width 2/Height 2/BitsPerComponent 8/ColorSpace/CS0', latin1Text(samples)) },
+            {
+              number: 6,
+              body: streamBody(
+                '/Type/XObject/Subtype/Form/BBox[0 0 10 10]/Resources<</ColorSpace<</CS0/DeviceRGB/CS1 7 0 R/CS2/Pattern>>/XObject<</Im 5 0 R/Ix 8 0 R/Pt 9 0 R>>>>',
+                '/Im Do /Ix Do /Pt Do',
+              ),
+            },
+            { number: 7, body: '[/Indexed/DeviceRGB 1<000000FFFFFF>]' },
+            { number: 8, body: streamBody('/Type/XObject/Subtype/Image/Width 2/Height 2/BitsPerComponent 8/ColorSpace/CS1', '\u0000\u0001\u0001\u0000') },
+            { number: 9, body: streamBody('/Type/XObject/Subtype/Image/Width 2/Height 2/BitsPerComponent 8/ColorSpace/CS2', '\u0000\u0001\u0001\u0000') },
+            { number: 10, body: streamBody('/Type/XObject/Subtype/Image/Width 2/Height 2/BitsPerComponent 8/ColorSpace/DeviceGray', latin1Text(samples)) },
+            { number: 11, body: streamBody('/Type/XObject/Subtype/Image/Width 2/Height 2/BitsPerComponent 8/ColorSpace/Pattern', latin1Text(samples)) },
+          ],
+        },
+      ]).bytes,
+    );
+
+    // The ColorSpace subdictionary of the Resources of object `number`, a page or a form, as `read` returns it.
+    const colorSpacesOf = (number: number) => {
+      const object = document.read(pdfReference(number, 0));
+      const entries = object.kind === 'dictionary' ? object.entries : object.kind === 'stream' ? object.dictionary : undefined;
+      const resources = entries?.get(pdfName('Resources').bytes);
+      const colorSpaces = resources?.kind === 'dictionary' ? resources.entries.get(pdfName('ColorSpace').bytes) : undefined;
+      if (colorSpaces?.kind !== 'dictionary') {
+        throw new Error(`object ${String(number)} has no ColorSpace resources`);
+      }
+      return colorSpaces;
+    };
+    const page = colorSpacesOf(3);
+    const form = colorSpacesOf(6);
+
+    it('refuses an image whose ColorSpace names a resource unless the resources it is drawn with are given', () => {
+      // ISO 32000-1:2008, 8.9.5.1, Table 89: an image XObject's ColorSpace is a colour space; only an inline image may name a ColorSpace resource (8.9.7).
+      expect(() => document.imageRows(pdfReference(5, 0))).toThrow(ParseError);
+      expect(() => document.imageRows(pdfReference(5, 0))).toThrow(expect.objectContaining({ reason: 'image-invalid' }));
+    });
+
+    it('resolves the name against the resources given, so one image reads in the space of each context that draws it', () => {
+      const asPage = document.imageRows(pdfReference(5, 0), { colorSpaceResources: page });
+      const asForm = document.imageRows(pdfReference(5, 0), { colorSpaceResources: form });
+      expect([layoutOf(asPage), [...asPage], layoutOf(asForm), [...asForm]]).toStrictEqual([
+        { width: 2, height: 2, components: 1, bitsPerComponent: 8, rowBytes: 2, colorSpaceFamily: 'DeviceGray', jpeg: undefined },
+        sampleRowsOf(samples.subarray(0, 4), 2),
+        { width: 2, height: 2, components: 3, bitsPerComponent: 8, rowBytes: 6, colorSpaceFamily: 'DeviceRGB', jpeg: undefined },
+        sampleRowsOf(samples, 6),
+      ]);
+    });
+
+    it('follows a reference the resources give, reporting it to onIndirectRead', () => {
+      const [numbers, rows] = observe(onIndirectRead => {
+        const read = document.imageRows(pdfReference(8, 0), { colorSpaceResources: form, onIndirectRead });
+        return [layoutOf(read), [...read]];
+      });
+      expect([numbers, rows]).toStrictEqual([
+        [7],
+        [
+          { width: 2, height: 2, components: 1, bitsPerComponent: 8, rowBytes: 2, colorSpaceFamily: 'Indexed', jpeg: undefined },
+          [Uint8Array.of(0, 1), Uint8Array.of(1, 0)],
+        ],
+      ]);
+    });
+
+    it.each<readonly [string, number, () => NonNullable<ImageRowsOptions['colorSpaceResources']>]>([
+      ['a name the resources do not map', 8, () => page],
+      ['a name the resources map to Pattern', 9, () => form],
+      ['a name the resources map to a Pattern array', 9, () => spaces({ CS2: pdfArray([pdfName('Pattern'), pdfName('DeviceRGB')]) })],
+      ['a name the resources map to another name', 5, () => spaces({ CS0: pdfName('CS1'), CS1: pdfName('DeviceGray') })],
+      ['a Pattern ColorSpace, whatever the resources map it to', 11, () => spaces({ Pattern: pdfName('DeviceGray') })],
+    ])('refuses %s', (_name, number, resources) => {
+      expect(() => document.imageRows(pdfReference(number, 0), { colorSpaceResources: resources() })).toThrow(ParseError);
+      expect(() => document.imageRows(pdfReference(number, 0), { colorSpaceResources: resources() })).toThrow(
+        expect.objectContaining({ reason: 'image-invalid' }),
+      );
+    });
+
+    it('reads an image whose ColorSpace is a family name in that family, whatever the resources map the name to', () => {
+      const read = document.imageRows(pdfReference(10, 0), { colorSpaceResources: spaces({ DeviceGray: pdfName('DeviceRGB') }) });
+      expect([layoutOf(read), [...read]]).toStrictEqual([
+        { width: 2, height: 2, components: 1, bitsPerComponent: 8, rowBytes: 2, colorSpaceFamily: 'DeviceGray', jpeg: undefined },
+        sampleRowsOf(samples.subarray(0, 4), 2),
+      ]);
+    });
+
+    it.each<readonly [string, unknown]>([
+      ['a name', pdfName('DeviceGray')],
+      ['a reference', pdfReference(7, 0)],
+      ['an array', pdfArray([])],
+      ['a dictionary with no entries', { kind: 'dictionary' }],
+      ['a dictionary whose entries cannot be looked up', { kind: 'dictionary', entries: {} }],
+      ['null', null],
+      ['a number', 5],
+    ])('refuses %s as the resources, for an image that names no resource too', (_name, value) => {
+      const options = Object.defineProperty({} satisfies ImageRowsOptions, 'colorSpaceResources', { value });
+      expect(() => document.imageRows(pdfReference(10, 0), options)).toThrow(InvalidArgumentError);
+      expect(() => document.imageRows(pdfReference(10, 0), options)).toThrow(expect.objectContaining({ reason: 'stream-options' }));
     });
   });
 
