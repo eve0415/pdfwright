@@ -3,6 +3,8 @@ import type { LoadWarning } from '../parse/loadWarning.ts';
 import { MAX_LOAD_WARNINGS, keptWarning } from '../parse/loadWarning.ts';
 import { truncatedDetail } from '../warning/warningText.ts';
 
+import { LOAD_WARNING_BYTES, loadHolders } from './loadHeld.ts';
+
 // Warnings that no common reader reports, or that describe values rather than structure, leave the status intact.
 const INTACT_CODES = new Set<LoadWarning['code']>(['dangling-reference', 'resources-missing', 'generation-mismatch', 'page-count-mismatch']);
 
@@ -122,6 +124,8 @@ export class LoadLog {
       this.#unreadable.push(unreadable);
     }
     if (this.#kept.length < MAX_LOAD_WARNINGS) {
+      // A bounded load counts each warning it keeps before keeping it.
+      loadHolders()?.warnings.reserve(LOAD_WARNING_BYTES);
       this.#kept.push(keptWarning(warning));
     } else {
       this.#dropped++;

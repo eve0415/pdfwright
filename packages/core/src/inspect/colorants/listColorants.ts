@@ -27,6 +27,7 @@ import { holdDocument, nestHeld } from '../../document/documentHeld.ts';
 import { heldBytesCap, internalsOf, processedBytesCap, withCappedDocumentOperation } from '../../document/documentInternals.ts';
 import { HeldBytes } from '../../document/heldBytes.ts';
 import { createInheritedCache, inherited } from '../../document/loadedPage.ts';
+import { copiedBytes } from '../../error/allocation.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { shownValue } from '../../error/shownValue.ts';
 import { FONT_CACHE_HELD } from '../../font/boundedFonts.ts';
@@ -523,7 +524,7 @@ class PageScan {
         }
         return {
           // A copy, because the parsed names belong to the loaded document, which later calls read again.
-          name: use.name.slice(),
+          name: copiedBytes(use.name, 'the bytes of a colorant name'),
           kind: use.kind,
           painted: PAINTED_ORDER.filter(painter => use.painted.has(painter)),
           selected: SELECTED_ORDER.filter(reason => selected.has(reason)),

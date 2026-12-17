@@ -55,3 +55,10 @@ export const allocateBytes = (length: number, what: string): Uint8Array<ArrayBuf
     throw error;
   }
 };
+
+/** A copy of `bytes` in a new Uint8Array allocated by `allocateBytes`, `what` naming it in the error, so that a copy refused for its length is reported as `allocateBytes` reports it. */
+export const copiedBytes = (bytes: Uint8Array, what: string): Uint8Array<ArrayBuffer> => {
+  const copy = allocateBytes(bytes.length, what);
+  copy.set(bytes);
+  return copy;
+};

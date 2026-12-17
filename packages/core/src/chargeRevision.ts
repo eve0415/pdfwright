@@ -8,6 +8,7 @@
  * They include loading a file whose startxref points at 70,000 bytes of white space before its cross-reference section, which loading charges as it skips them.
  * They include loading a file whose startxref points at a letter between runs of NUL bytes before its cross-reference section, whose correction rejects the candidates in the runs and at the letter without lexing from them.
  * They include loading a file whose cross-reference data is rebuilt from an object stream whose members share the span of one string, each after the first charged for the row it keeps.
+ * They include a `get` after a load under `LoadOptions.maxHeldBytes`, which bounds the load when `maxLoadHeldBytes` is absent, so that the load drops the document's index of `endstream` keywords and the read searches and charges again.
  * The figures also include a repeated endstream search in a block beyond the index's retention bound, and `decodeStream` of a stream whose Length is wrong, followed by 3,000 bytes after the last endstream keyword, which the first search reads backward.
  * They include a walk once per state that selects long ColorSpace resource names without drawing under them, then draws twice in each of 1,180 distinct DeviceN states.
  * They also cover a soft mask whose group's content crosses a page side that ends inside a pixel, clipped to the page box, and one whose group's fill and stroke, knocked out, end inside that pixel and are cut to the page box.
@@ -74,4 +75,4 @@
  * They include `get` of a literal string of 131,072 bytes in a file held in memory under a `maxProcessedBytes` it passes, refused at the check 65,536 bytes into the string before the string is allocated.
  * They include `renderPage` of a page that shows two glyphs of Symbol, which embeds no program and has no Encoding, from a CFF program `fontProvider` gives, selected by the names the Symbol encoding gives their codes, which the program's own built-in encoding gives no glyph.
  */
-export const CHARGE_REVISION: number = 75;
+export const CHARGE_REVISION: number = 76;

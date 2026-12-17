@@ -1,5 +1,6 @@
 // Wraps an sfnt as a W3C WOFF File Format 1.0 file for tests, with the choices a WOFF producer has: which tables to compress, the extended metadata and private data blocks, and, to build malformed files, other bytes to compress in place of a table.
 
+import { allocateBytes } from '../../error/allocation.ts';
 import { deflateZlib } from '../../flate/deflate.ts';
 
 export interface WoffFileOptions {
@@ -87,7 +88,7 @@ export const woffFile = (sfnt: Uint8Array, options: WoffFileOptions = {}): Uint8
     ...u32(table.data.length),
     ...u32(table.checksum),
   ]);
-  const file = new Uint8Array(offset);
+  const file = allocateBytes(offset, 'a WOFF file');
   file.set([...header, ...directory]);
   let at = directoryEnd;
   for (const chunk of chunks) {

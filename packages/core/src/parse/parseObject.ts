@@ -2,6 +2,7 @@ import type { WorkBudget } from '../error/workBudget.ts';
 import type { PdfDirectObject } from '../object/pdfObject.ts';
 import type { LexLimits, Lexer, Token } from './lexer.ts';
 
+import { copiedBytes } from '../error/allocation.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { parsedDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
@@ -97,7 +98,10 @@ const spellingOf = (key: NameToken): string => key.spelling ?? latin1(key.bytes)
 const noteKey = (lexer: Lexer, seen: Set<string>, key: NameToken): void => {
   const spelling = spellingOf(key);
   if (seen.has(spelling)) {
-    lexer.warn({ code: 'duplicate-key', detail: `duplicate dictionary key /${quotedBytes(key.bytes)}`, key: key.bytes.slice() }, key.start);
+    lexer.warn(
+      { code: 'duplicate-key', detail: `duplicate dictionary key /${quotedBytes(key.bytes)}`, key: copiedBytes(key.bytes, 'the bytes of a name') },
+      key.start,
+    );
   }
   seen.add(spelling);
 };
@@ -352,8 +356,9 @@ class DirectObjectParser {
 /** Work charged per value or dictionary key parsed, measured against the bytes of an inflated stream: 61 ns per integer to 2.7 µs per distinct-key entry is 0.5 to 11 ns per charged byte, against 5 ns per inflated byte. */
 export const VALUE_WEIGHT = 128;
 
-/** Charges a lexer's work to `meter`: VALUE_WEIGHT per value and key parsed from it plus every byte it scanned. Call it once per lexer, after its last token, also when parsing failed. */
+/** Charges a lexer's work to `meter`: VALUE_WEIGHT per value and key parsed from it plus every byte it scanned, and gives back what its strings took from a bounded load. Call it once per lexer, after its last token, also when parsing failed. */
 export const chargeLexer = (meter: WorkBudget, lexer: Lexer): void => {
+  lexer.releaseHeld();
   meter.charge(VALUE_WEIGHT * lexer.values + lexer.scanned);
 };
 

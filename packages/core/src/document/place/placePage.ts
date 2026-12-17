@@ -10,6 +10,7 @@ import type { PlacedOptionalContent } from './mergeOptionalContent.ts';
 import type { CopiedObject } from './placementHost.ts';
 
 import { unreadable } from '../../content/unreadable.ts';
+import { copiedBytes } from '../../error/allocation.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { ParseError } from '../../error/parseError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
@@ -258,7 +259,7 @@ const featuresOf = (page: PageCopy): Features => {
     }
   }
   const sorted = [...colorants].toSorted(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0));
-  return { transparency, membership, expression, layers, overprint, colorants: sorted.map(([, bytes]) => bytes.slice()) };
+  return { transparency, membership, expression, layers, overprint, colorants: sorted.map(([, bytes]) => copiedBytes(bytes, 'the bytes of a colorant name')) };
 };
 
 interface FormGroup {
