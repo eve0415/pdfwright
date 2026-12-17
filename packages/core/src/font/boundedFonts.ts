@@ -281,6 +281,7 @@ export class BoundedFonts implements ReadRecorder {
       chargesCMapProblems: this.includeToUnicodeWarnings,
       held,
       counts: true,
+      compares: true,
       sharesName: this.source.objects.sharesName,
       sharedByEdits: [],
       residency,

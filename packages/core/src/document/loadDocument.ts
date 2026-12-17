@@ -149,7 +149,7 @@ export interface LoadOptions {
    */
   maxSourceReadBytes?: number;
   /**
-   * The most bytes every call on the document that takes a `maxHeldBytes` option may hold at once as its holders count them, a non-negative safe integer or `Infinity`: each such call, `renderPage`, `extractText` and `walkPaints` among them, runs under the smaller of its own option and this cap, so that one value set here bounds them all (CWE-770). Unbounded by default and when `null` or `Infinity`, the value `limits` reports for an unbounded cap.
+   * The most bytes every call on the document that takes a `maxHeldBytes` option may hold at once as its holders count them, a non-negative safe integer or `Infinity`: each such call, `renderPage`, `extractText`, `walkPaints` and `listColorants` among them, runs under the smaller of its own option and this cap, so that one value set here bounds them all (CWE-770). Unbounded by default and when `null` or `Infinity`, the value `limits` reports for an unbounded cap.
    * A bounded call made while another bounded call on the document runs, such as from a `fontProvider` callback, counts what it holds in its own bound and in the enclosing call's, so that the cap bounds what the calls hold together; what the document holds is counted once, in the outermost call. Any other value throws InvalidArgumentError naming the option.
    * It is the default of `maxLoadHeldBytes`, so that set alone it bounds loading too and the load can throw ResourceLimitError with reason `max-held-bytes`; `maxLoadHeldBytes: Infinity` leaves the load unbounded.
    */

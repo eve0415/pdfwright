@@ -1,5 +1,14 @@
 import type { InspectWarning } from '../../content/inspectWarning.ts';
-import type { ColorSelectEvent, ColorSpaceUse, DrawnEvent, PaintContext, PaintEvent, InterpreterLimits, TextShowEvent } from '../../content/interpreter.ts';
+import type {
+  ColorSelectEvent,
+  ColorSpaceUse,
+  DrawnEvent,
+  InterpretOptions,
+  PaintContext,
+  PaintEvent,
+  InterpreterLimits,
+  TextShowEvent,
+} from '../../content/interpreter.ts';
 import type { DocumentInternals } from '../../document/documentInternals.ts';
 import type { LoadedDocument } from '../../document/loadDocument.ts';
 import type { Found, InheritedCache } from '../../document/loadedPage.ts';
@@ -9,15 +18,19 @@ import type { AlternateSummary, ColorantKind, ColorantsBudget, SpaceColorant } f
 
 import { compareBytes } from '../../bytes/compareBytes.ts';
 import { DefaultColorSpaces } from '../../content/defaultColorSpace.ts';
+import { HELD_FONTS_HELD } from '../../content/fontSelections.ts';
 import { inspectWarning, MAX_INSPECT_WARNINGS, PageWarnings } from '../../content/inspectWarning.ts';
-import { INSPECTION_KEPT_CONTENT_LIMITS, interpretPage, interpreterLimits, paintAlpha } from '../../content/interpreter.ts';
+import { CLIP_PATHS_HELD, INSPECTION_KEPT_CONTENT_LIMITS, interpretPage, interpreterLimits, paintAlpha } from '../../content/interpreter.ts';
 import { OptionalContent, optionalContentMode } from '../../content/optionalContent.ts';
 import { unreadable } from '../../content/unreadable.ts';
-import { internalsOf, processedBytesCap, withCappedDocumentOperation } from '../../document/documentInternals.ts';
+import { holdDocument, nestHeld } from '../../document/documentHeld.ts';
+import { heldBytesCap, internalsOf, processedBytesCap, withCappedDocumentOperation } from '../../document/documentInternals.ts';
+import { HeldBytes } from '../../document/heldBytes.ts';
 import { createInheritedCache, inherited } from '../../document/loadedPage.ts';
 import { copiedBytes } from '../../error/allocation.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { shownValue } from '../../error/shownValue.ts';
+import { FONT_CACHE_HELD } from '../../font/boundedFonts.ts';
 import { FontCache } from '../../font/fontCache.ts';
 import { dictionaryOf, latin1, numberOf } from '../../font/fontValues.ts';
 import { pageResourcesOwner } from '../../font/loadFont.ts';
@@ -88,7 +101,7 @@ export interface PageColorants {
   readonly warnings: ReadonlyArray<InspectWarning>;
 }
 
-/** Selects zero-based pages to inspect, omission inspecting every page, and bounds the content read of each page with `maxOperations` and `maxContentBytes`; an invalid index or limit raises InvalidArgumentError without a reason. No option sets the glyphs a page may show: they count, text inside Type 3 glyph procedures included, against the fixed limit of 1,000,000 per page. */
+/** Selects zero-based pages to inspect, omission inspecting every page, bounds the content read of each page with `maxOperations` and `maxContentBytes`, and the whole call with `maxProcessedBytes` and `maxHeldBytes`; an invalid index or limit raises InvalidArgumentError without a reason. No option sets the glyphs a page may show: they count, text inside Type 3 glyph procedures included, against the fixed limit of 1,000,000 per page. */
 export interface ListColorantsOptions {
   /** 0-based indexes of the pages to inspect; all pages when absent. */
   readonly pages?: ReadonlyArray<number>;
@@ -101,6 +114,12 @@ export interface ListColorantsOptions {
    * The call runs under the smaller of this and the document's own limit, and inside an entry of a budget (`createBudget`), or a call on the same document, it also stops where that has no bytes left. Building the fonts appended content shows, which the call does first, charges no processed bytes, so the cap does not bound it. Only processed bytes are capped: image limits are as without the option. Default: no cap, also when `null`.
    */
   readonly maxProcessedBytes?: number;
+  /**
+   * The most bytes the call may hold at once as its holders count them, a non-negative safe integer, capped by the document's own `LoadOptions.maxHeldBytes`; absent, the default, also when `null`, the document's cap alone bounds the call, and without one nothing does. A call made while another bounded call on the document runs counts what it holds of its own in the enclosing call's bound too, and what the document holds is counted once, in the outermost call (CWE-770).
+   * It counts the fonts the call keeps for every page it reads, at 1.15 times what each counts (see `FontCache`), with the W and W2 lookups each built; the operands, shown strings, kept content, clipping paths and dropped fonts the content interpreter holds; what the reader of optional content keeps; and what the document holds during the call, as `renderPage`'s `maxHeldBytes` counts it. The colorants returned are not counted. The figures are deterministic, not the heap.
+   * When a reservation does not fit, a font's own included, the document's caches drop what they keep, least recently used first, and then the fonts, least recently read first, other than the one the reservation is for. A font dropped is charged its count as it is dropped and read again, charged what loading charges, when next selected, so the colorants are those of a call without a bound, and a bound that is not reached drops nothing and charges nothing more. A reservation that still does not fit ends the call with ResourceLimitError `max-held-bytes`, whose detail names the holder.
+   */
+  readonly maxHeldBytes?: number;
   /**
    * `default` reads the optional content that the document's default configuration turns off as hidden, as a printing application does (ISO 32000-1:2008, 8.11.4.5); `print` does so too, except that a group OCProperties OCGs lists whose usage dictionary has a Print entry with a PrintState takes that state, ON or OFF (Table 102), as MuPDF 1.25.1 prints and `renderPage`'s `print` mode draws, where Ghostscript 10.05.1 with `-dPrinted` and pdf.js apply only OFF; `ignore` reads every paint as a reader without optional content support draws it (8.11.3.1, NOTE 5), which is what some renderers and RIPs print.
    * Default `default`, also when `null`.
@@ -525,6 +544,8 @@ interface Scan {
   readonly limits: InterpreterLimits;
   /** The reader of the document's optional content, shared between the pages, or `ignore`. */
   readonly optionalContent: OptionalContent | 'ignore';
+  /** The counts each page's interpretation takes what it holds through, under a held-bytes ledger with a bound. */
+  readonly held: Pick<InterpretOptions, 'held' | 'kept'>;
 }
 
 const scanResources = ({ document, cache }: Scan, index: number, scan: PageScan): void => {
@@ -578,6 +599,7 @@ const scanPage = (context: Scan, index: number, warnings: PageWarnings): PageCol
     ...INSPECTION_KEPT_CONTENT_LIMITS,
     annotations: 'all',
     optionalContent: context.optionalContent,
+    ...context.held,
     paint: event => {
       scan.paint(event);
     },
@@ -624,9 +646,15 @@ const pagesOf = (document: DocumentInternals, pages: unknown): Array<number> => 
  * Lists the colorants of each page: those painting operators reach in content, forms, patterns, Type 3 glyphs, images, shadings and annotation appearances (`painted`), those executed content selects without a visible mark (`selected`), and those named without being executed (`declared`), each with every reason that applies.
  * Optional content is read under the document's default configuration, with each listed group's own PrintState applied in `print` mode: a paint it hides counts as `hidden-optional-content`, not painted, while a colour space selected in hidden marked content is still selected, since it is still set, unless the selection is in a form, image, annotation, tiling cell or Type 3 glyph procedure that optional content hides whole; `optionalContent: 'print'` also applies each listed group's own PrintState, and `optionalContent: 'ignore'` reads the page as a reader without optional content support draws it.
  * Each page can hold at most 65,536 colour values in arrays of more than 4 values created by content across its current and saved graphics states in all open streams, with shared arrays counted once. Past that it throws ResourceLimitError `graphics-state-operands`.
- * Tints and geometry are not considered: a colorant painted at tint 0, outside the crop box or wholly clipped away is painted. Damaged content becomes warnings and `complete: false`; a page index that is not a page, a `pages` that is not an array, an `optionalContent` outside its type, or a `maxOperations`, `maxContentBytes` or `maxProcessedBytes` that is not a non-negative safe integer throws InvalidArgumentError, and content past `maxOperations`, `maxContentBytes`, `maxProcessedBytes`, the interpreter's fixed limits, among them 1,000,000 glyphs shown per page, text inside Type 3 glyph procedures included, or the limits on reading optional content, or more than 65,536 reads of Colorants entries for a page, throws ResourceLimitError.
+ * Tints and geometry are not considered: a colorant painted at tint 0, outside the crop box or wholly clipped away is painted. Damaged content becomes warnings and `complete: false`; a page index that is not a page, a `pages` that is not an array, an `optionalContent` outside its type, or a `maxOperations`, `maxContentBytes`, `maxProcessedBytes` or `maxHeldBytes` that is not a non-negative safe integer throws InvalidArgumentError, and content past `maxOperations`, `maxContentBytes`, `maxProcessedBytes`, the interpreter's fixed limits, among them 1,000,000 glyphs shown per page, text inside Type 3 glyph procedures included, or the limits on reading optional content, or more than 65,536 reads of Colorants entries for a page, throws ResourceLimitError, as does a reservation that `maxHeldBytes`, the document's `LoadOptions.maxHeldBytes` or the bound of a call on the document this one runs inside refuses once the document's caches and the call's fonts have dropped what they keep, which throws ResourceLimitError `max-held-bytes`.
  */
 export const listColorants = (document: LoadedDocument, options: ListColorantsOptions = {}): ReadonlyArray<PageColorants> =>
+  listColorantsHeld(document, options, undefined);
+
+/**
+ * listColorants with `ledger` as the call's held-bytes ledger in place of the one `maxHeldBytes` makes, which it then does not read, so that a test can read what each holder takes and gives back.
+ */
+export const listColorantsHeld = (document: LoadedDocument, options: ListColorantsOptions, ledger: HeldBytes | undefined): ReadonlyArray<PageColorants> =>
   withCappedDocumentOperation(document, processedBytesCap('listColorants', options), () => {
     const parts = internalsOf(document);
     if (parts === undefined) {
@@ -635,8 +663,58 @@ export const listColorants = (document: LoadedDocument, options: ListColorantsOp
     const pages = pagesOf(parts, options.pages);
     const limits = interpreterLimits('listColorants', options);
     const mode = optionalContentMode('listColorants', options.optionalContent);
-    const optionalContent = mode === 'ignore' ? 'ignore' : new OptionalContent(parts, mode);
-    const context: Scan = { document: parts, fonts: new FontCache(parts, undefined, 'whole-call'), cache: createInheritedCache(), limits, optionalContent };
+    const maxHeldBytes = heldBytesCap('listColorants', options, parts);
+    const held = ledger ?? new HeldBytes(maxHeldBytes === undefined ? undefined : { maxBytes: maxHeldBytes, reason: 'max-held-bytes', call: 'listColorants' });
+    const unnest = nestHeld(parts, held);
+    try {
+      // The holders take through the ledger only while it has a bound, its own or that of a call it runs inside, so that without one they do no counting work and nothing they decide depends on it.
+      const holding = held.limited ? held : undefined;
+      const release = holding === undefined ? undefined : holdDocument(parts, holding);
+      try {
+        return scanPages(parts, pages, { limits, mode }, holding);
+      } finally {
+        release?.();
+      }
+    } finally {
+      unnest();
+    }
+  });
+
+// Scans `pages` through one font cache, inheritance cache and optional content reader, with the holders taking through `holding` when it is given and giving everything back before it returns or throws.
+const scanPages = (
+  parts: DocumentInternals,
+  pages: ReadonlyArray<number>,
+  { limits, mode }: { readonly limits: InterpreterLimits; readonly mode: ReturnType<typeof optionalContentMode> },
+  holding: HeldBytes | undefined,
+): ReadonlyArray<PageColorants> => {
+  const fonts = new FontCache(parts, undefined, 'whole-call');
+  const releaseFonts =
+    holding === undefined
+      ? undefined
+      : fonts.holdIn(
+          holding.elastic(
+            'The font cache',
+            bytes => {
+              fonts.dropHeld(bytes);
+            },
+            'call',
+            FONT_CACHE_HELD,
+          ),
+        );
+  const optionalContent = mode === 'ignore' ? 'ignore' : new OptionalContent(parts, mode, holding?.account('The optional content'));
+  const held: Scan['held'] =
+    holding === undefined
+      ? {}
+      : {
+          held: holding.account('The content interpretation'),
+          kept: {
+            clips: holding.account('The clipping paths', CLIP_PATHS_HELD),
+            content: holding.account('The kept content'),
+            fonts: holding.account('The dropped fonts kept', HELD_FONTS_HELD),
+          },
+        };
+  const context: Scan = { document: parts, fonts, cache: createInheritedCache(), limits, optionalContent, held };
+  try {
     let warningsLeft = MAX_INSPECT_WARNINGS;
     return pages.map(index => {
       const warnings = new PageWarnings('distinct', warningsLeft);
@@ -644,4 +722,10 @@ export const listColorants = (document: LoadedDocument, options: ListColorantsOp
       warningsLeft -= warnings.size;
       return page;
     });
-  });
+  } finally {
+    releaseFonts?.();
+    if (optionalContent !== 'ignore') {
+      optionalContent.releaseHeld();
+    }
+  }
+};
