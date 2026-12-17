@@ -224,6 +224,25 @@ describe('object byte limit', () => {
     },
   );
 
+  // ISO 32000-1:2008, 7.3.4.2: "Balanced pairs of parentheses within a string require no special treatment", so the opening parenthesis at offset 6 is the fourth decoded byte.
+  it('refuses a string whose fourth decoded byte is a nested parenthesis under a bound of 3 as scanned through it, in one span and cut at each byte', () => {
+    const bytes = encode('  (abc())');
+    for (const data of [bytes, ...atEveryCut(bytes)]) {
+      const source = capped(data, 3);
+      expect([refusalOf(() => source.next())?.reason, source.scanned]).toStrictEqual(['max-object-bytes', 7]);
+    }
+  });
+
+  // ISO 32000-1:2008, 7.3.4.3: the odd final digit 7, read as followed by 0, is the fourth decoded byte, and the closing angle bracket at offset 10 completes it.
+  it('allocates a hexadecimal string whose last byte is an odd final digit at maxObjectBytes, and refuses it one byte under as scanned through the closing bracket, in one span and cut at each byte', () => {
+    const bytes = encode('  <6162637>');
+    for (const data of [bytes, ...atEveryCut(bytes)]) {
+      expect(capped(data, 4).next()).toStrictEqual({ kind: 'string', bytes: Uint8Array.of(0x61, 0x62, 0x63, 0x70), encoding: 'hex', start: 2, end: 11 });
+      const source = capped(data, 3);
+      expect([refusalOf(() => source.next())?.reason, source.scanned]).toStrictEqual(['max-object-bytes', 11]);
+    }
+  });
+
   it('counts a refused name as scanned to its end', () => {
     const source = capped(encode(' /abcd /e'), 3);
     expect(refusalOf(() => source.next())?.reason).toBe('max-object-bytes');
