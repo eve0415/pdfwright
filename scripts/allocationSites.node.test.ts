@@ -8,8 +8,9 @@ import { describe, expect, it } from 'vitest';
 
 const SOURCE = path.join(path.dirname(import.meta.dirname), 'packages', 'core', 'src');
 
-// Every module under packages/core/src routes each typed array or ArrayBuffer whose length the input, a limit the caller can raise or a render reservation sets through `allocate` or `allocateBytes` (packages/core/src/error/allocation.ts), as #409, #410, #411, #412, #414 and #449 converted them, so that the engine's refusal is a ResourceLimitError with reason `allocation-failed` (CWE-755) rather than a bare RangeError.
+// Every module under packages/core/src routes each typed array or ArrayBuffer whose length the input, a limit the caller can raise or a render reservation sets through `allocate`, `allocateBytes` or `copiedBytes` (packages/core/src/error/allocation.ts), as #409, #410, #411, #412, #414 and #449 converted them, so that the engine's refusal is a ResourceLimitError with reason `allocation-failed` (CWE-755) rather than a bare RangeError.
 // The scan reads every non-test `.ts` file Git lists there, tracked or untracked and not ignored, so a new module is scanned before it is added, except the paths below, each with its reason and each required to name a file Git lists.
+// It flags a `new` of a computed length and a copy made with a typed array's static `from` or `of` (ECMA-262 16th edition (ES2025), 23.2.2.1 and 23.2.2.2), which allocates as a `new` does.
 // Two kinds of allocation stay outside the scan on purpose (ECMA-262 16th edition (ES2025), 6.2.9.1 and 25.1.3.1; CWE-770).
 // `new TextEncoder().encode(...)` is tier D: its input is a JS string the engine already holds and its output is at most three times that string's length, while `encodeInto` into an `allocateBytes` buffer would hold three times the string up front.
 // Copies made with prototype methods such as `.slice()` cannot be told from string and array methods by syntax, so the name copies in parse/parseObject.ts, content/interpreter.ts, document/place/placePage.ts and inspect/colorants/listColorants.ts go through `copiedBytes` with nothing here to keep them there.
@@ -19,6 +20,9 @@ const EXCLUDED = {
   'document/productionPageFixture.ts': 'a test fixture no shipped module imports',
   'flate/testData.ts': 'a test fixture no shipped module imports',
   'png/pngTestEncoder.ts': 'a test fixture no shipped module imports',
+  'color/testing/iccProfiles.ts': 'a test fixture no shipped module imports',
+  'document/encodedImageFixture.ts': 'a test fixture no shipped module imports',
+  'font/testing/largeCidPage.ts': 'a test fixture no shipped module imports',
 } as const satisfies Record<string, string>;
 
 const CONSTRUCTORS: ReadonlySet<string> = new Set([
@@ -37,7 +41,7 @@ const CONSTRUCTORS: ReadonlySet<string> = new Set([
   'Uint8ClampedArray',
 ]);
 
-// Each raw allocation of a computed length the scanned modules keep, by the module and the expression's text, with the number of times it occurs. Each is of a size no input or raisable limit takes past a small fixed bound (tier A a size the code fixes, tier D a count bounded by the format or by what was already parsed and charged), or else is not an allocation the scan should flag, which its reason states.
+// Each raw allocation of a computed length or static copy the scanned modules keep, by the module and the expression's text, with the number of times it occurs. Each is of a size no input or raisable limit takes past a small fixed bound (tier A a size the code fixes, tier D a count bounded by the format or by what was already parsed and charged), or else is not an allocation the scan should flag, which its reason states.
 const ALLOWED = {
   'color/clut.ts: new Float64Array(2 * outputs * first)': {
     sites: 1,
@@ -75,7 +79,40 @@ const ALLOWED = {
     sites: 1,
     why: 'D: four bytes for each of at most 256 Indexed entries, hival being at most 255 (ISO 32000-1:2008, 8.6.6.3), checked at colorConvert/sourceSpace.ts:247',
   },
+  'colorConvert/convertMeshes.ts: Float64Array.from(fn(input))': {
+    sites: 1,
+    why: 'D: the outputs of a mesh colour function, a JS array already held, as the components of one Gray or RGB colour',
+  },
+  'colorConvert/convertMeshes.ts: Float64Array.from(fn(values))': {
+    sites: 1,
+    why: 'D: the outputs of a mesh colour function, a JS array already held, as the components of one Gray or RGB colour',
+  },
+  'colorConvert/convertMeshes.ts: Float64Array.from(input)': {
+    sites: 1,
+    why: 'D: the Background components of a mesh, as many as its Gray or RGB space has, read into a JS array already held',
+  },
+  'colorConvert/convertOtherCarriers.ts: Float64Array.from(rgb)': { sites: 1, why: 'D: the components of one RGB colour, a JS array already held' },
+  'colorConvert/convertShadings.ts: Float64Array.from(fn(input))': {
+    sites: 1,
+    why: 'D: the outputs of a shading colour function, a JS array already held, as the components of one Gray or RGB colour',
+  },
+  'colorConvert/convertShadings.ts: Float64Array.from(fn(values))': {
+    sites: 1,
+    why: 'D: the outputs of a shading colour function, a JS array already held, as the components of one Gray or RGB colour',
+  },
+  'colorConvert/convertShadings.ts: Float64Array.from(input)': {
+    sites: 1,
+    why: 'D: the Background components of a shading, as many as its Gray or RGB space has, read into a JS array already held',
+  },
+  'colorConvert/convertSpots.ts: Float64Array.from(original(tints))': {
+    sites: 1,
+    why: 'D: the outputs of a tint transform, a JS array already held, as the components of one colour of the alternate space',
+  },
   'colorConvert/imageRows.ts: new Float64Array(channels)': { sites: 1, why: 'D: one double for each colour channel of a sample' },
+  'colorConvert/meshBitWriter.ts: Uint8Array.from(this.bytes)': {
+    sites: 1,
+    why: 'D: the bytes of a JS array already held, checked against mesh-working-bytes just before',
+  },
   'colorConvert/meshSamples.ts: new Float64Array(options.channels)': {
     sites: 1,
     why: 'A: the one or three channels of a Gray or RGB mesh (colorConvert/convertMeshes.ts:145)',
@@ -84,15 +121,43 @@ const ALLOWED = {
     sites: 1,
     why: 'A: the four channels of a CMYK mesh (colorConvert/convertMeshes.ts:172)',
   },
+  'colorConvert/meshSubdivision.ts: Float64Array.from(rgb)': { sites: 1, why: 'D: the components of one RGB colour, a JS array already held' },
+  'colorConvert/paintScan.ts: Uint8Array.from(name, character => character.codePointAt(0) ?? 0)': {
+    sites: 1,
+    why: "D: one byte for each code point of a JS string already held, a glyph name from the font's encoding",
+  },
+  'colorConvert/rewriteContent.ts: Float64Array.from(values)': { sites: 1, why: 'D: the operands of one colour operator, a JS array already held' },
+  'colorConvert/sampleCmykFunction.ts: Float64Array.from({ length: 4 }, (_, channel) => ((values[index * 4 + channel] ?? 0) + (values[(index + 1) * 4 + channel] ?? 0)) / 2)':
+    { sites: 1, why: 'A: the four channels of one CMYK sample' },
   'colorConvert/sampleCmykFunction.ts: new Float64Array(count * 4)': {
     sites: 1,
     why: 'A: four values for each of at most 100,000 samples of a colour function table, checked just before',
   },
+  'compare/documentFonts.ts: Uint8Array.from(text, character => character.codePointAt(0) ?? 0)': {
+    sites: 1,
+    why: 'D: one byte for each code point of a JS string already held',
+  },
+  'compare/resolvedText.ts: Uint8Array.from(text, character => character.codePointAt(0) ?? 0)': {
+    sites: 1,
+    why: 'D: one byte for each code point of a JS string already held',
+  },
   'content/bands.ts: new Int32Array(count + 1)': { sites: 1, why: 'D: one offset for each band, at most as many bands as the intervals already held' },
   'content/bands.ts: new Int32Array(entries)': { sites: 1, why: 'D: at most maxEntries entries, checked just before' },
+  'content/clip.ts: Float64Array.from(edges, ([a, b]) => Math.max(a[1], b[1]) + margin)': {
+    sites: 1,
+    why: 'D: one value for each edge of a clipping path already held and charged',
+  },
+  'content/clip.ts: Float64Array.from(edges, ([a, b]) => Math.min(a[1], b[1]) - margin)': {
+    sites: 1,
+    why: 'D: one value for each edge of a clipping path already held and charged',
+  },
   'content/clip.ts: new Int32Array(edges.length)': { sites: 1, why: 'D: one entry for each edge of a clipping path already held and charged' },
   'content/inlineImageData.ts: new Int32Array(Math.ceil(bytes.length / BLOCK))': { sites: 1, why: 'D: one entry for each 64 bytes of content already held' },
   'content/inlineImageData.ts: new Uint8Array(Math.ceil(this.bytes.length / 8) + 1)': { sites: 1, why: 'D: one bit for each byte of content already held' },
+  'content/interpreter.ts: Uint8Array.from(name, character => character.codePointAt(0) ?? 0)': {
+    sites: 1,
+    why: "D: one byte for each code point of a JS string already held, a glyph name from the font's encoding",
+  },
   'content/rawPath.ts: new Float64Array(Math.max(needed, this.points.length * 2))': {
     sites: 1,
     why: 'A: at most twice the coordinates of MAX_PATH_POINTS (1,048,576) points, since no caller passes maxPathPoints and no public option reaches it (content/interpreter.ts:1464, content/interpreter.ts:758, render/renderPage.ts:356)',
@@ -100,6 +165,10 @@ const ALLOWED = {
   'content/rawPath.ts: new Uint8Array(this.verbs.length * 2)': {
     sites: 1,
     why: 'A: at most twice the verbs of a path of at most MAX_PATH_POINTS (1,048,576) points, since no caller passes maxPathPoints and no public option reaches it (content/interpreter.ts:1464, content/interpreter.ts:758, render/renderPage.ts:356)',
+  },
+  'document/editedObjects.ts: Uint8Array.from(key)': {
+    sites: 1,
+    why: 'A: the trailer key of the one caller, the four-byte name Info (metadata/setMetadata.ts:171)',
   },
   'flate/deflate.ts: new Uint32Array(Math.min(data.length, BLOCK_BYTES))': {
     sites: 1,
@@ -128,6 +197,26 @@ const ALLOWED = {
     sites: 1,
     why: 'D: one identifier for each glyph, at most the 65,535 objects a CFF INDEX counts (Adobe Technical Note #5176, 5)',
   },
+  'font/cff/cffSubroutines.ts: Uint8Array.from(type2Integer(number - subroutineBias(count)))': {
+    sites: 1,
+    why: 'A: a Type 2 integer of at most five bytes (Adobe Technical Note #5177, 3.2)',
+  },
+  'font/cmap/cmap.ts: Uint8Array.from(bounds)': { sites: 1, why: 'D: a copy of a JS array already held, never larger than that array' },
+  'font/cmap/cmapProblems.ts: Uint32Array.from(this.values)': { sites: 1, why: 'D: a copy of a JS array already held, never larger than that array' },
+  'font/cmap/cmapProblems.ts: Uint8Array.from(this.codes)': { sites: 1, why: 'D: a copy of a JS array already held, never larger than that array' },
+  'font/cmap/codeMappings.ts: Float64Array.from(values)': { sites: 1, why: 'D: a copy of a JS array already held, never larger than that array' },
+  'font/cmap/codeMappings.ts: Uint16Array.from(values)': { sites: 1, why: 'D: a copy of a JS array already held, never larger than that array' },
+  'font/cmap/codeMappings.ts: Uint32Array.from(values)': { sites: 1, why: 'D: a copy of a JS array already held, never larger than that array' },
+  "font/cmap/identityCMap.ts: Uint8Array.from('Adobe', character => character.codePointAt(0) ?? 0)": { sites: 1, why: 'A: the five bytes of a fixed string' },
+  "font/cmap/identityCMap.ts: Uint8Array.from('Identity', character => character.codePointAt(0) ?? 0)": {
+    sites: 1,
+    why: 'A: the eight bytes of a fixed string',
+  },
+  'font/cmap/mappingTable.ts: Float64Array.from(values)': { sites: 1, why: 'D: a copy of a JS array already held, never larger than that array' },
+  'font/cmap/mappingTable.ts: Uint16Array.from(values)': { sites: 1, why: 'D: a copy of a JS array already held, never larger than that array' },
+  'font/cmap/mappingTable.ts: Uint32Array.from(order)': { sites: 1, why: 'D: a copy of a JS array already held, never larger than that array' },
+  'font/cmap/mappingTable.ts: Uint32Array.from(values)': { sites: 1, why: 'D: a copy of a JS array already held, never larger than that array' },
+  'font/cmap/mappingTable.ts: Uint8Array.from(values)': { sites: 1, why: 'D: a copy of a JS array already held, never larger than that array' },
   'font/embed/cidWidths.ts: new Float64Array(count + 1)': {
     sites: 1,
     why: 'D: one entry for each CID of a run, at most one for each of the 65,535 glyphs a font can hold',
@@ -145,8 +234,15 @@ const ALLOWED = {
     sites: 1,
     why: 'D: one advance for each long metric, at most numGlyphs, a uint16, checked at font/fontFile/fontMetrics.ts:95',
   },
+  'font/fontFile/woffFile.ts: Uint8Array.from(padding(offset))': { sites: 1, why: 'A: at most three bytes of padding to a four-byte boundary' },
+  'font/fontFile/woffFile.ts: Uint8Array.from(padding(table.stored.length))': { sites: 1, why: 'A: at most three bytes of padding to a four-byte boundary' },
   'font/lineBreak/lineBreaks.ts: new Int32Array(lines.length)': { sites: 2, why: 'A: one entry for each line of a generated Unicode table' },
+  'font/loadFont.ts: Uint8Array.from(text, character => character.codePointAt(0) ?? 0)': {
+    sites: 1,
+    why: 'D: one byte for each code point of a JS string already held',
+  },
   'font/loadFont.ts: new Uint8Array(code.length)': { sites: 1, why: 'D: a CMap code of at most four bytes (ISO 32000-1:2008, 9.7.6.2)' },
+  'hash/md5.ts: Uint32Array.from(state)': { sites: 1, why: 'A: the four words of the MD5 state (RFC 1321, 3.3)' },
   'hash/md5.ts: new Uint8Array(pendingLength < 56 ? 64 : 128)': { sites: 1, why: 'A: the 64- or 128-byte tail of the padded message (RFC 1321, 3.1)' },
   'icc/iccLut.ts: new Uint16Array(clutEntries)': {
     sites: 1,
@@ -160,14 +256,23 @@ const ALLOWED = {
     sites: 1,
     why: 'D: at most 16,777,216 CLUT entries, checked against icc-clut-entries first (ICC.1:2022, 10.10 to 10.13)',
   },
+  'inspect/colorants/colorSpaceColorants.ts: Uint8Array.from(text, character => character.codePointAt(0) ?? 0)': {
+    sites: 1,
+    why: 'D: one byte for each code point of a JS string already held',
+  },
   'inspect/text/alignment.ts: new Int32Array(2 * most)': {
     sites: 2,
     why: 'D: about one entry for each item of a range of the search text and the page clusters, both already held',
+  },
+  'jpeg/decodeJpeg.ts: Float64Array.from({ length: 64 }, (_, index) => cosine(Math.floor(index / 8), index % 8))': {
+    sites: 1,
+    why: 'A: the 64 cosine factors of the 8 × 8 inverse DCT (ITU-T T.81, A.3.3)',
   },
   'jpeg/decodeJpeg.ts: new Int8Array(state.frame.components.length * 64)': {
     sites: 1,
     why: 'D: 64 coefficients for each of at most 255 frame components (ITU-T T.81, B.2.2)',
   },
+  'metadata/documentInfo.ts: Uint8Array.from(units)': { sites: 1, why: 'D: one byte for each UTF-16 code unit of a JS string the caller already holds' },
   'metadata/documentInfo.ts: new Uint8Array(units.length * 2 + 2)': {
     sites: 1,
     why: 'D: two bytes for each UTF-16 code unit of a JS string the caller already holds',
@@ -176,15 +281,36 @@ const ALLOWED = {
     sites: 1,
     why: 'D: one byte for each UTF-16 code unit of a JS string the caller already holds',
   },
+  'object/pdfDictionaryEntries.ts: Uint8Array.from(nameBytes)': {
+    sites: 1,
+    why: 'D: a name of at most 127 bytes, checked by assertNameBytes just before (ISO 32000-1:2008, Annex C, Table C.1)',
+  },
+  'object/pdfObject.ts: Uint8Array.from(bytes)': {
+    sites: 1,
+    why: 'D: a name of at most 127 bytes, checked by assertNameBytes just before (ISO 32000-1:2008, Annex C, Table C.1)',
+  },
   'object/pdfObject.ts: new Uint8Array(ascii.length)': { sites: 1, why: 'D: one byte for each character of a JS string the caller already holds' },
   'object/pdfObject.ts: new Uint8Array(text.length)': { sites: 1, why: 'D: one byte for each character of a JS string the caller already holds' },
   'object/valueDigest.ts: new Uint32Array(doubles.buffer)': {
     sites: 1,
     why: 'a view over the buffer of an eight-byte Float64Array (ECMA-262 16th edition (ES2025), 23.2.5.1); a `.buffer` argument is not read as a view in general, since a field named `buffer` is a Uint8Array at flate/chunkedInflateOutput.ts:18',
   },
+  'parse/endstreamIndex.ts: Uint16Array.from(entries)': {
+    sites: 1,
+    why: 'D: one offset for each endstream keyword in a block of at most BLOCK_BYTES, a JS array already held',
+  },
+  'parse/lexer.ts: Uint8Array.from(keyword, character => character.codePointAt(0) ?? 0)': {
+    sites: 1,
+    why: 'A: the bytes of a keyword from the fixed keyword list',
+  },
   'parse/sourcePages.ts: new Uint8Array(length)': {
     sites: 1,
     why: 'wrapped by hand: a refusal is a ResourceLimitError with reason source-read-allocation-failed',
+  },
+  'png/decodePng.ts: Uint8Array.from(chunk.data)': { sites: 1, why: 'A: a PLTE chunk of at most 768 bytes, checked just before (PNG Third Edition, 11.2.2)' },
+  'png/decodePng.ts: Uint8Array.from(data)': {
+    sites: 1,
+    why: 'A: a tRNS alpha table of at most 256 bytes, no more entries than PLTE, checked just before (PNG Third Edition, 11.3.1.1)',
   },
   'render/colour/defaultCmykProfile.ts: new Uint8Array(DEFAULT_CMYK_PROFILE_HEX.length / 2)': {
     sites: 1,
@@ -244,9 +370,18 @@ const ALLOWED = {
     sites: 1,
     why: 'D: one flag for each point of a simple glyph of at most MAX_OUTLINE_POINTS (65,536) points, checked just before',
   },
+  'render/page/warningSubject.ts: Uint8Array.from({ length: hex.length / 2 }, (_, index) => Number.parseInt(hex.slice(index * 2, index * 2 + 2), 16))': {
+    sites: 1,
+    why: 'D: one byte for each two hex digits of a JS string already held',
+  },
   'render/shading/meshTriangles.ts: new Float64Array(row * 2)': { sites: 1, why: 'A: two rows of at most MAX_PATCH_STEPS + 1 points of a patch grid' },
   'render/shading/meshTriangles.ts: new Float64Array(slot(4))': { sites: 4, why: 'A: four vertices' },
   'render/shading/meshTriangles.ts: new Float64Array(slot(count))': { sites: 1, why: 'A: the 12 or 16 control points of a patch' },
+  'render/transparency/transfer.ts: Uint8Array.from({ length: 256 }, (_, index) => index)': { sites: 1, why: 'A: a table of 256 entries' },
+  'save/objectStreamWriter.ts: Uint8Array.from(text, character => character.codePointAt(0) ?? 0)': {
+    sites: 1,
+    why: 'D: one byte for each code point of a JS string already held, the header of an object stream of at most MAX_MEMBERS members',
+  },
   'save/objectStreamWriter.ts: new Uint8Array(header.length + offset - 1)': {
     sites: 1,
     why: 'A: at most MAX_MEMBER_BYTES (65,536) bytes of at most MAX_MEMBERS members in all, checked at save/objectStreamWriter.ts:227, with their header',
@@ -348,31 +483,70 @@ const moduleConstants = (program: unknown): ReadonlySet<string> => {
   return constants;
 };
 
+const isSpread = (value: unknown): boolean => isNode(value) && value.type === 'SpreadElement';
+
 /**
- * Each `new` of a typed array or an ArrayBuffer in `source` whose length is not a constant, as its text with runs of white space made one space.
+ * A call of a typed array's static `from` or `of` that copies a length the source does not fix (ECMA-262 16th edition (ES2025), 23.2.2.1 and 23.2.2.2): `from` of anything but an array literal without a spread element, and `of` with a spread argument.
+ */
+const isStaticCopy = (node: Node): boolean => {
+  if (node.type !== 'CallExpression' || !('callee' in node) || !('arguments' in node)) {
+    return false;
+  }
+  const { callee } = node;
+  if (
+    !isNode(callee) ||
+    callee.type !== 'MemberExpression' ||
+    !('object' in callee) ||
+    !('property' in callee) ||
+    !('computed' in callee) ||
+    callee.computed !== false
+  ) {
+    return false;
+  }
+  const constructor = identifierName(callee.object);
+  if (constructor === undefined || constructor === 'ArrayBuffer' || !CONSTRUCTORS.has(constructor)) {
+    return false;
+  }
+  const [first, ...rest] = nodeList(node.arguments);
+  switch (identifierName(callee.property)) {
+    case 'from':
+      return first !== undefined && !isFixedArray(first);
+    case 'of':
+      return [first, ...rest].some(isSpread);
+    default:
+      return false;
+  }
+};
+
+/**
+ * A `new` of a typed array or an ArrayBuffer whose length is not a constant.
  * A typed array constructed with no argument is empty, and one constructed with two or more is a view over an existing buffer (ECMA-262 16th edition (ES2025), 23.2.5.1), so neither allocates. One argument that is not a constant is a computed length or an array to copy, and both allocate, except an array literal without a spread element, whose length the source fixes. An ArrayBuffer allocates whatever its second argument (25.1.4.1).
  */
+const isComputedNew = (node: Node, constants: ReadonlySet<string>): boolean => {
+  if (node.type !== 'NewExpression' || !('callee' in node) || !('arguments' in node)) {
+    return false;
+  }
+  const callee = identifierName(node.callee);
+  const [length, ...rest] = nodeList(node.arguments);
+  return (
+    callee !== undefined &&
+    CONSTRUCTORS.has(callee) &&
+    length !== undefined &&
+    (callee === 'ArrayBuffer' || rest.length === 0) &&
+    !isConstant(length, constants) &&
+    !isFixedArray(length)
+  );
+};
+
+// Each allocation in `source` that `isComputedNew` or `isStaticCopy` flags, in source order, as its text with runs of white space made one space.
 const rawAllocations = (source: string): ReadonlyArray<string> => {
   const program = parseAst(source, { lang: 'ts' });
   const constants = moduleConstants(program);
   const found: Array<string> = [];
   for (const node of walk(program)) {
-    if (node.type !== 'NewExpression' || !('callee' in node) || !('arguments' in node)) {
-      continue;
+    if (isComputedNew(node, constants) || isStaticCopy(node)) {
+      found.push(source.slice(node.start, node.end).replaceAll(/\s+/gu, ' '));
     }
-    const callee = identifierName(node.callee);
-    const [length, ...rest] = nodeList(node.arguments);
-    if (
-      callee === undefined ||
-      !CONSTRUCTORS.has(callee) ||
-      length === undefined ||
-      (callee !== 'ArrayBuffer' && rest.length > 0) ||
-      isConstant(length, constants) ||
-      isFixedArray(length)
-    ) {
-      continue;
-    }
-    found.push(source.slice(node.start, node.end).replaceAll(/\s+/gu, ' '));
   }
   return found;
 };
@@ -409,7 +583,22 @@ describe('allocation sites', () => {
     ]);
   });
 
-  it('allocates a computed length only through allocate in every module outside the excluded paths, beside the listed sites of a bounded size', async () => {
+  it('flags a static from of anything but an array literal without spread, and an of with a spread argument', () => {
+    const source = [
+      'Uint8Array.from(a); Float64Array.from(a, f); Uint8Array.from([1, 2]); Uint32Array.of(1, 2); Uint8Array.of(...a);',
+      'Uint8Array.from([...a]); Uint16Array.of(1, ...a); Uint8Array.from({ length: 4 }); Array.from(a); Array.of(...a); Uint8Array.of();',
+    ].join('\n');
+    expect(rawAllocations(source)).toStrictEqual([
+      'Uint8Array.from(a)',
+      'Float64Array.from(a, f)',
+      'Uint8Array.of(...a)',
+      'Uint8Array.from([...a])',
+      'Uint16Array.of(1, ...a)',
+      'Uint8Array.from({ length: 4 })',
+    ]);
+  });
+
+  it('allocates a computed length or a static copy only through the allocation helpers in every module outside the excluded paths, beside the listed sites of a bounded size', async () => {
     const modules = await sourceModules();
     const excluded = Object.keys(EXCLUDED);
     expect(excluded.filter(prefix => !modules.some(file => file.startsWith(prefix)))).toStrictEqual([]);
