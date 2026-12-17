@@ -343,6 +343,7 @@ interface Checked {
   readonly fontProvider: FontProvider | undefined;
   readonly maxPixels: number | undefined;
   readonly maxRenderBytes: number | undefined;
+  readonly maxHeldBytes: number | undefined;
   readonly maxFontBytes: number | undefined;
   readonly maxCoefficientBytes: number;
   readonly predictorRows: 'within-image-row' | 'any';
@@ -396,8 +397,6 @@ const checked = (options: RenderPageOptions): Checked => {
   ) {
     throw refused('cmapProvider', cmapProvider, 'an object with a cmap function');
   }
-  // heldBytesCap reads maxHeldBytes once the call starts, and would read a null as absent.
-  count('maxHeldBytes', options.maxHeldBytes);
   const result: Checked = {
     size: sizeOf(options.size),
     box: oneOf('box', options.box, BOXES, 'CropBox', isBox),
@@ -408,6 +407,8 @@ const checked = (options: RenderPageOptions): Checked => {
     fontProvider: options.fontProvider,
     maxPixels: count('maxPixels', options.maxPixels),
     maxRenderBytes: count('maxRenderBytes', options.maxRenderBytes),
+    // heldBytesCap reads maxHeldBytes once the call starts, and would read a null as absent, so it is checked here in its turn.
+    maxHeldBytes: count('maxHeldBytes', options.maxHeldBytes),
     maxFontBytes: count('maxFontBytes', options.maxFontBytes),
     maxCoefficientBytes:
       options.maxCoefficientBytes === undefined ? DEFAULT_COEFFICIENT_BYTES : positiveCount('maxCoefficientBytes', options.maxCoefficientBytes),
