@@ -49,16 +49,17 @@ it('keeps a lone greater-than sign separate from the following token across span
 });
 
 describe('token byte limit', () => {
-  it('recognizes only token-byte resource-limit errors', () => {
+  it('recognizes only token-byte and object-byte resource-limit errors', () => {
     expect(
       [
         new ResourceLimitError('max-token-bytes', 'token'),
+        new ResourceLimitError('max-object-bytes', 'object'),
         new ResourceLimitError('max-processed-bytes', 'operation'),
         new Error('token'),
         { reason: 'max-token-bytes' },
         null,
       ].map(isTokenLimit),
-    ).toStrictEqual([true, false, false, false, false]);
+    ).toStrictEqual([true, true, false, false, false, false]);
   });
 
   it.each([
@@ -118,6 +119,19 @@ const tokens = (source: Lexer): Array<Token> => {
   return read;
 };
 
+// The ResourceLimitError a read throws, or undefined when it returns; any other error fails the test. The read is made once, since a lexer moves on.
+const refusalOf = (read: () => void): ResourceLimitError | undefined => {
+  try {
+    read();
+  } catch (error: unknown) {
+    if (error instanceof ResourceLimitError) {
+      return error;
+    }
+    throw error;
+  }
+  return undefined;
+};
+
 // The same bytes cut in two, so that the string crosses spans and leaves the one-span copy.
 const crossing = (bytes: Uint8Array): SegmentedStreamBytes => ({ byteLength: bytes.length, spans: [bytes.subarray(0, 3), bytes.subarray(3)] });
 
@@ -153,7 +167,7 @@ describe('object byte limit', () => {
       [hex, count - 1],
       [odd, 1],
     ] as const) {
-      expect(() => capped(data, cap).next()).toThrow(expect.objectContaining({ reason: 'max-object-bytes' }));
+      expect(refusalOf(() => capped(data, cap).next())?.reason).toBe('max-object-bytes');
     }
   });
 
@@ -175,7 +189,7 @@ describe('object byte limit', () => {
     ] as const) {
       const source = capped(data, cap, new Map());
       expect(Array.from({ length: read }, () => source.next())).toStrictEqual(all.slice(0, read));
-      expect(() => source.next()).toThrow(expect.objectContaining({ reason: 'max-object-bytes' }));
+      expect(refusalOf(() => source.next())?.reason).toBe('max-object-bytes');
     }
     // Each lexer counts from zero, so a second parse of the same bytes allocates as much again.
     expect(tokens(capped(data, 8, new Map()))).toStrictEqual(all);
@@ -188,13 +202,13 @@ describe('object byte limit', () => {
     { path: 'hexadecimal', data: encode('  <616263646566>'), scanned: 11 },
   ])('counts a refused string $path as scanned through the source of the byte that passed the bound', ({ data, scanned }) => {
     const source = capped(data, 3);
-    expect(() => source.next()).toThrow(expect.objectContaining({ reason: 'max-object-bytes' }));
+    expect(refusalOf(() => source.next())?.reason).toBe('max-object-bytes');
     expect(source.scanned).toBe(scanned);
   });
 
   it('counts a refused name as scanned to its end', () => {
     const source = capped(encode(' /abcd /e'), 3);
-    expect(() => source.next()).toThrow(expect.objectContaining({ reason: 'max-object-bytes' }));
+    expect(refusalOf(() => source.next())?.reason).toBe('max-object-bytes');
     expect(source.scanned).toBe(6);
   });
 
@@ -222,7 +236,7 @@ describe('object byte limit', () => {
       }),
     );
     try {
-      expect(() => capped(bytes, 1000).next()).toThrow(expect.objectContaining({ reason: 'max-object-bytes' }));
+      expect(refusalOf(() => capped(bytes, 1000).next())?.reason).toBe('max-object-bytes');
     } finally {
       vi.unstubAllGlobals();
     }
@@ -236,7 +250,7 @@ describe('object byte limit', () => {
       { kind: 'name', bytes: new Uint8Array(), start: 0, end: 1 },
     ]);
     for (const source of ['(a)', String.raw`(\na)`, '<61>', '/a']) {
-      expect(() => capped(encode(source), 0).next()).toThrow(expect.objectContaining({ reason: 'max-object-bytes' }));
+      expect(refusalOf(() => capped(encode(source), 0).next())?.reason).toBe('max-object-bytes');
     }
   });
 });

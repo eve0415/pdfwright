@@ -311,11 +311,8 @@ describe('object byte limit', () => {
         { sourcePageBytes: 4096, maxObjectBytes },
       );
     expect(stringOf(source(6000).get(pdfReference(3, 0)))).toBe(text);
-    const refused = (): void => {
-      source(5999).get(pdfReference(3, 0));
-    };
-    expect(refused).toThrow(ResourceLimitError);
-    expect(refused).toThrow(expect.objectContaining({ reason: 'max-object-bytes' }));
+    const document = source(5999);
+    expect(resourceLimit(() => document.get(pdfReference(3, 0)))).toMatchObject({ reason: 'max-object-bytes' });
   });
 
   it('bounds each parse on its own: two members just under the bound load, and one member holding both strings is refused', () => {
@@ -378,11 +375,8 @@ describe('object byte limit', () => {
     ]);
     const size = { size: { kind: 'fit', width: 10, height: 10 } } as const;
     expect(renderPage(loadDocument(pdf.bytes), 0, size).warnings).toStrictEqual([]);
-    const render = (): void => {
-      renderPage(loadDocument(pdf.bytes, options), 0, size);
-    };
-    expect(render).toThrow(ResourceLimitError);
-    expect(render).toThrow(expect.objectContaining({ reason }));
+    const document = loadDocument(pdf.bytes, options);
+    expect(resourceLimit(() => renderPage(document, 0, size))).toMatchObject({ reason });
   });
 
   it('reads an absent, null or Infinity maxObjectBytes as unbounded and names the option when it refuses a value', () => {
