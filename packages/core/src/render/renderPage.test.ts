@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { createBudget } from '../document/budget.ts';
 import { loadDocument } from '../document/loadDocument.ts';
+import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { FontCache } from '../font/fontCache.ts';
 import { listFonts } from '../inspect/fonts/listFonts.ts';
 import { inOperation } from '../testing/inOperation.ts';
@@ -26,6 +27,21 @@ describe('renderPage', () => {
     const document = loadDocument(textPdfBytes({ pages: [{ content: '', entries: '/CropBox[0 0 4 3]/Rotate 90/UserUnit 2' }] }));
     const page = renderPage(document, 0, { size: { kind: 'resolution', pixelsPerInch: 144 } });
     expect([page.width, page.height, page.pageWidth, page.pageHeight]).toStrictEqual([12, 16, 6, 8]);
+  });
+
+  // A 1 by 1 point page fitted to 2^24 by 2^24 pixels is 2^48 pixels, which maxPixels admits, and 2^50 bytes of RGBA, more than any engine maps.
+  it('reports a page buffer that maxPixels admits and the engine cannot allocate as allocation-failed', () => {
+    const document = loadDocument(textPdfBytes({ pages: [{ content: '', entries: '/CropBox[0 0 1 1]' }] }));
+    const render = () => renderPage(document, 0, { size: { kind: 'fit', width: 2 ** 24, height: 2 ** 24 }, maxPixels: 2 ** 48 });
+    let refusal: unknown;
+    try {
+      render();
+    } catch (error: unknown) {
+      refusal = error;
+    }
+    expect(refusal).toBeInstanceOf(ResourceLimitError);
+    expect(refusal).toMatchObject({ reason: 'allocation-failed', length: 2 ** 50 });
+    expect(refusal instanceof ResourceLimitError ? refusal.cause : undefined).toBeInstanceOf(RangeError);
   });
 });
 

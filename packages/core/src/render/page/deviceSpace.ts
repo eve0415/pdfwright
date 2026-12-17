@@ -24,7 +24,7 @@ export interface DeviceSpace {
 
 /**
  * The device space of a page of `geometry` at `size`: scaled uniformly by `pixelsPerInch / 72`, or for `fit` by the largest scale at which the rotated box fits, its buffer max(1, floor(w × scale + 0.5)) by max(1, floor(h × scale + 0.5)) pixels for the rotated box's w by h in points, the content not stretched to the rounded size.
- * Checks the buffer's area with `memory` before anything is allocated, throwing ResourceLimitError `max-render-pixels` past `maxPixels`, and for an area that is not a finite safe integer.
+ * Checks the buffer's area with `memory` before anything is allocated, throwing ResourceLimitError `max-render-pixels` past `maxPixels`, and for an area whose RGBA bytes, four a pixel, are not a finite safe integer.
  */
 export const deviceSpace = (geometry: PagePlacement, size: RenderSize, memory: RenderMemory): DeviceSpace => {
   const { width: w, height: h } = geometry;
@@ -34,7 +34,7 @@ export const deviceSpace = (geometry: PagePlacement, size: RenderSize, memory: R
   const width = Math.max(1, Math.floor(deviceWidth + 0.5));
   const height = Math.max(1, Math.floor(deviceHeight + 0.5));
   const pixels = width * height;
-  memory.checkPixels(Number.isSafeInteger(width) && Number.isSafeInteger(height) && Number.isSafeInteger(pixels) ? pixels : Infinity);
+  memory.checkPixels(Number.isSafeInteger(width) && Number.isSafeInteger(height) && Number.isSafeInteger(pixels * 4) ? pixels : Infinity);
   const [a = 0, b = 0, c = 0, d = 0, e = 0, f = 0] = geometry.matrix;
   // The box's lower left corner goes to the bottom left of the buffer and y turns downward.
   const matrix = multiply([a, b, c, d, e, f], [scale, 0, 0, -scale, 0, deviceHeight]);
