@@ -99,6 +99,7 @@ const expectedInputs = {
   recoverySharedSpansSource: '8c5dfc796187335a2d77b09c4c6442e0bc08f6ce3bcfb4ce24bf9373e8335d0b',
   xrefLengthSource: '45894e69bc9e85aa05b56c3ff8ca5c7e08c0bbee4a3aa98fa57d4a338210d335',
   longStringSource: '97659a6bac6736dbd0d45fee2df67c1b758734a2212d949e7ef448fe718eef97',
+  heldLoadSource: 'd70a38d0ec9ebb569c54be675b10b83578cdcc9e9ae5b4525ccbc04ec09dfaa9',
   pollStringSource: '20730eb9b3ca0a5969929ecdb1e32b11747e58ed77f707c538b55f33083b9e45',
   targetSource: '3926102fd5ed56f55583b1a90580131cb1f81c364a2fe54d15f4d5227729e0c8',
   imageSource: '133a931a2f7677cc96db52a2d7bea1ee78538682358bb2b71b1cc1873ae81702',
@@ -1154,6 +1155,20 @@ const longStringSource = (): Uint8Array<ArrayBuffer> =>
         { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
         { number: 2, body: '<</Type/Pages/Kids[]/Count 0>>' },
         { number: 3, body: `(${'a'.repeat(4096)})` },
+      ],
+    },
+  ]).bytes;
+
+// Object 3 first in the file, a stream whose Length does not hold, so that the check for a linearization dictionary keeps its endstream search in the document's index, which a load under a maxHeldBytes of 1,500 drops to keep its warning, and a later read of object 3 searches and charges again.
+const heldLoadSource = (): Uint8Array<ArrayBuffer> =>
+  buildPdf([
+    {
+      xref: 'classic',
+      trailer: '/Root 1 0 R',
+      objects: [
+        { number: 3, body: '<</Length 1>>\nstream\nabcdefgh\nendstream' },
+        { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+        { number: 2, body: '<</Type/Pages/Kids[]/Count 0>>' },
       ],
     },
   ]).bytes;
@@ -3382,6 +3397,7 @@ const inputs = {
   rangeSource: rangeSource(),
   xrefLengthSource: xrefLengthSource(),
   longStringSource: longStringSource(),
+  heldLoadSource: heldLoadSource(),
   pollStringSource: pollStringSource(),
   recoverySource: recoverySource(),
   recoverySharedSpansSource: recoverySharedSpansSource(),
@@ -4264,6 +4280,16 @@ const chargeMeasurements = () => {
       ).toBe(true);
       return budget.processedBytes.spent;
     },
+    'get.afterHeldLoad': () =>
+      chargedOn(() => {
+        const document = loadDocument(inputs.heldLoadSource, { maxHeldBytes: 1500, parsedObjectCacheBytes: 0 });
+        return {
+          documents: [document],
+          call: () => {
+            document.get(pdfReference(3, 0));
+          },
+        };
+      }),
     'read.stream': () => charged(inputs.objectsSource, document => document.read(pdfReference(22, 0))),
     'get.segments': () => charged(segments, document => document.get(pdfReference(22, 0))),
     'get.compressedSegments': () => charged(segments, document => document.get(pdfReference(20, 0))),
