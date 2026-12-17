@@ -15,6 +15,9 @@ const entries = await Promise.all(
   }),
 );
 
+// The reason types with sections of their own: a union that takes one whole names it rather than listing its members again.
+const documented = new Set(entries.flat().map(({ name }) => name));
+
 const declaration = (name: string, text: string): RegExpMatchArray | null => new RegExp(`^export type ${name}\\s*=\\s*([^;]+);`, 'mu').exec(text);
 
 const terms = (union: string): Array<string> =>
@@ -23,7 +26,8 @@ const terms = (union: string): Array<string> =>
     .split('|')
     .map(term => term.trim());
 
-const members = async (name: string, source: URL): Promise<Array<string>> => {
+// The members of `name` its documentation lists, the documented reason types it takes whole pushed to `named` instead.
+const members = async (name: string, source: URL, named: Array<string>): Promise<Array<string>> => {
   const text = await readFile(source, 'utf8');
   const union = declaration(name, text.replaceAll(/\/\*\*[\s\S]*?\*\//gu, ''))?.[1]?.trim();
   if (union === undefined) {
@@ -31,12 +35,12 @@ const members = async (name: string, source: URL): Promise<Array<string>> => {
     if (imported === undefined) {
       throw new Error(`missing declaration for ${name}`);
     }
-    return members(name, new URL(imported, source));
+    return members(name, new URL(imported, source), named);
   }
   const exclude = /^Exclude<(\w+),\s*([^>]+)>$/u.exec(union);
   if (exclude?.[1] !== undefined && exclude[2] !== undefined) {
     const omitted = new Set(terms(exclude[2]));
-    return (await members(exclude[1], source)).filter(member => !omitted.has(`'${member}'`));
+    return (await members(exclude[1], source, named)).filter(member => !omitted.has(`'${member}'`));
   }
   return (
     await Promise.all(
@@ -48,7 +52,11 @@ const members = async (name: string, source: URL): Promise<Array<string>> => {
         if (!/^\w+$/u.test(term)) {
           throw new Error(`unsupported member of ${name}: ${term}`);
         }
-        return members(term, source);
+        if (documented.has(term)) {
+          named.push(term);
+          return [];
+        }
+        return members(term, source, named);
       }),
     )
   ).flat();
@@ -64,7 +72,12 @@ it.each(entries.flat())('documents $name in declaration order', async ({ name, s
   const section = readme.split(`${heading}\n`)[1]?.split(/^#{1,6} /mu)[0] ?? '';
   const docList = doc.match(/^- `.+$/gmu) ?? [];
   const readmeList = section.match(/^- `.+$/gmu) ?? [];
-  const expected = await members(name, source);
+  const named: Array<string> = [];
+  const expected = await members(name, source, named);
   expect({ doc: reasons(doc), readme: reasons(section) }).toStrictEqual({ doc: expected, readme: expected });
+  expect({ doc: named.filter(type => !doc.includes(`\`${type}\``)), readme: named.filter(type => !section.includes(`\`${type}\``)) }).toStrictEqual({
+    doc: [],
+    readme: [],
+  });
   expect(readmeList).toStrictEqual(docList);
 });

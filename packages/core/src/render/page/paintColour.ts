@@ -8,7 +8,7 @@ import type { FunctionResolver, PdfFunction } from '../../function/pdfFunction.t
 import type { PdfDictionaryEntries, PdfDirectObject, PdfObject, PdfReference } from '../../object/pdfObject.ts';
 import type { ColourConverter, NamedColorants, RenderColours, RenderSpace } from '../colour/renderColour.ts';
 import type { ShadeOptions, ShadingPlan } from '../shading/shadeBand.ts';
-import type { RenderWarningKind } from './renderWarnings.ts';
+import type { RenderWarningKind, RenderWarningReason } from './renderWarnings.ts';
 import type { HoldingStream } from './warningSubject.ts';
 
 import { IDENTITY, multiply } from '../../content/matrix.ts';
@@ -308,7 +308,7 @@ const unpack = (packed: number): Srgb => [(packed >> 16) & 0xff, (packed >> 8) &
 export class PaintColours {
   private readonly colours: RenderColours;
   private readonly document: DocumentInternals;
-  private readonly warn: (kind: RenderWarningKind, subject: string, detail: string, reason?: string) => void;
+  private readonly warn: (kind: RenderWarningKind, subject: string, detail: string, reason?: RenderWarningReason) => void;
   // The colour of each shading painted, by the reference of a shading that is an indirect object, which stays the same however often the document parses it again, and by the dictionary of a direct one, least recently used first, and the bytes they are counted as holding.
   private shadings = new Map<PdfDictionaryEntries | string, ShadingColour>();
   private heldBytes = 0;
@@ -326,7 +326,7 @@ export class PaintColours {
   constructor(
     colours: RenderColours,
     document: DocumentInternals,
-    warn: (kind: RenderWarningKind, subject: string, detail: string, reason?: string) => void,
+    warn: (kind: RenderWarningKind, subject: string, detail: string, reason?: RenderWarningReason) => void,
     keptStateScaleBytes: number = DEFAULT_KEPT_STATE_SCALE_BYTES,
     held?: HeldCount,
   ) {
