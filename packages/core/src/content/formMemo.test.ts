@@ -358,4 +358,15 @@ describe('held bytes', () => {
     });
     expect(taken).toStrictEqual([194, 194, 468, 468, 632, 632, 632, 358, 0]);
   });
+
+  it('gives back at releaseHeld the names of a read that never ended', () => {
+    const account = new HeldBytes({ maxBytes: 2 ** 40, reason: 'max-held-bytes', call: 'walkPaints' }).account('The form states');
+    const memo = new FormMemo(FORM_MEMO_LIMITS, account);
+    const taken: Array<number> = [];
+    noted(memo, 'L'.repeat(65), 1);
+    taken.push(account.rawBytes);
+    memo.releaseHeld();
+    taken.push(account.rawBytes);
+    expect(taken).toStrictEqual([274, 0]);
+  });
 });
