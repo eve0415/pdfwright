@@ -4,6 +4,7 @@ import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { compareDocuments } from '../compare/compareDocuments.ts';
+import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { listColorants } from '../inspect/colorants/listColorants.ts';
 import { pt } from '../length/length.ts';
@@ -156,6 +157,19 @@ describe('separation colour spaces', () => {
     const record = createSeparationRecord({ name: 'Spot', alternate }, false);
     components[3] = 0.9;
     expect(latin1Text(serializeObject(separationObject(record), { fractionDigits: 5 }))).toContain('/C1[0 0 0 0.5]');
+  });
+
+  it('copies the name bytes, so a later change to the caller’s bytes does not reach the record', () => {
+    const name = Uint8Array.of(0x53, 0x70, 0x6f, 0x74);
+    const record = createSeparationRecord({ name, alternate: gray(1) }, false);
+    name.fill(0x58);
+    expect(record.name).toStrictEqual(Uint8Array.of(0x53, 0x70, 0x6f, 0x74));
+  });
+
+  it('refuses a name past 127 bytes with InvalidArgumentError before copying it', () => {
+    // Only the length is read before the name is refused, so a name reporting more bytes than can be allocated is refused as a long one.
+    const reported = new Proxy(Uint8Array.of(0x41), { get: (_target, key) => (key === 'length' ? Number.MAX_SAFE_INTEGER : undefined) });
+    expect(() => createSeparationRecord({ name: reported, alternate: gray(1) }, false)).toThrow(InvalidArgumentError);
   });
 
   it.each([
