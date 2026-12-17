@@ -429,14 +429,15 @@ describe('cmap table refusals', () => {
       reason: 'font-invalid',
       offset: 0,
     },
+    // This fixture's one default range and empty non-default table make the subtable 21 + 8 + 4 = 33 bytes, the last in the table, so a default UVS table of 3 ranges needs 21 + 4 + 4 × 3 = 37.
     {
-      label: 'a default UVS table whose range count runs past the subtable',
+      label: 'a default UVS table one range past the subtable',
       table: patched(
         [
           [3, 1, ONE_SEGMENT],
           [0, 5, format14(0xfe_00, [[0x41, 0]], [])],
         ],
-        [[SECOND + 21, 4, 0x1_00]],
+        [[SECOND + 21, 4, 3]],
       ),
       reason: 'font-invalid',
       offset: 0,
@@ -470,8 +471,16 @@ describe('cmap table refusals', () => {
         ],
         [[SECOND + 2, 4, 21]],
       ),
+      // A default UVS table of 2 ranges in the same 33-byte subtable needs 21 + 4 + 4 × 2 = 33 bytes.
+      patched(
+        [
+          [3, 1, ONE_SEGMENT],
+          [0, 5, format14(0xfe_00, [[0x41, 0]], [])],
+        ],
+        [[SECOND + 21, 4, 2]],
+      ),
     ];
-    expect(fits.map(table => readCmapTable(table).kind)).toStrictEqual(['cmap', 'cmap', 'cmap']);
+    expect(fits.map(table => readCmapTable(table).kind)).toStrictEqual(['cmap', 'cmap', 'cmap', 'cmap']);
   });
 });
 
